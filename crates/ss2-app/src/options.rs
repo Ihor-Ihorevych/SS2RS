@@ -10,12 +10,14 @@ use ss2_core::math::Vec2;
 use ss2_core::settings::Settings;
 use ss2_game::player_view::{MAIN_FOV_X_AT_4_3_DEG, main_view_fov_y, main_view_fov_y_for};
 use ss2_game::settings::{
-    GameSettings, GameplaySettings, build_screen_without, options_text_has_quality,
+    GameSettings, GameplaySettings, build_screen_with_keys, options_text_has_quality,
     options_text_has_row,
 };
 use ss2_platform_api::{MonitorInfo, resolution_list, select_monitor};
 use ss2_render_api::{Camera, Projection};
 use ss2_ui::options_panel::OptionsPanel;
+
+use crate::controls::KeyMap;
 
 /// The rows of the settings screen the app cannot put to work yet, so it does not show them: how the UI meets a wide window and the UI size (the app
 /// lays every screen out on the fixed 16:9 canvas, `ss2_ui::Canvas::fit`). They keep the value the options file has.
@@ -49,6 +51,8 @@ pub(crate) struct Loaded {
     pub(crate) game: GameSettings,
     pub(crate) quality_chosen: bool,
     pub(crate) resolution_chosen: bool,
+    /// Whether the options file holds the mouse sensitivity (without it the app starts from the original's `Sam2.ini`).
+    pub(crate) mouse_chosen: bool,
 }
 
 /// The settings file's values with the options file's over them. A missing or unreadable options file is the same as an empty one: this never fails.
@@ -67,6 +71,7 @@ pub(crate) fn load(core: &Settings, options_path: Option<&Path>) -> Loaded {
         game: GameSettings::from_core(core).with_options_text(&text),
         quality_chosen: options_text_has_quality(&text),
         resolution_chosen: options_text_has_row(&text, "resolution"),
+        mouse_chosen: options_text_has_row(&text, "mouse_sensitivity"),
     }
 }
 
@@ -101,8 +106,25 @@ pub(crate) fn resolutions(monitors: &[MonitorInfo]) -> Vec<(u32, u32)> {
 }
 
 /// The options screen showing `game`; `None` (and a warning) if it cannot be built, which leaves the menu on its built-in rows.
-pub(crate) fn panel(game: &GameSettings, resolutions: &[(u32, u32)]) -> Option<OptionsPanel> {
-    match build_screen_without(game, resolutions, CONFIRM_SECS, &HIDDEN_ROWS) {
+pub(crate) fn panel(
+    game: &GameSettings,
+    resolutions: &[(u32, u32)],
+    keys: &KeyMap,
+    key_defaults: &KeyMap,
+) -> Option<OptionsPanel> {
+    let built = build_screen_with_keys(
+        game,
+        resolutions,
+        CONFIRM_SECS,
+        &HIDDEN_ROWS,
+        key_defaults.rows(),
+    );
+    match built.and_then(|mut screen| {
+        for info in &crate::controls::ACTIONS {
+            screen.load(&crate::controls::row_id(info.id), &keys.row_text(info.id))?;
+        }
+        Ok(screen)
+    }) {
         Ok(screen) => Some(OptionsPanel::new(screen)),
         Err(e) => {
             tracing::warn!("cannot build the options screen: {e}");

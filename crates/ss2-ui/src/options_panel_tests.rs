@@ -407,3 +407,119 @@ fn from_the_pause_menu_back_returns_to_it_and_the_clock_runs_out_a_countdown() {
     m.handle(nav(NavInput::Back));
     assert_eq!(m.screen(), ScreenId::Pause);
 }
+
+// ------------------------------------------------------------------ T10-049: key rows and scrolling
+
+fn keys_panel() -> OptionsPanel {
+    let mut rows: Vec<RowSpec> = (0..15)
+        .map(|i| {
+            RowSpec::new(
+                &format!("key_{i}"),
+                &format!("Action {i}"),
+                RowKind::Key,
+                "",
+            )
+        })
+        .collect();
+    rows[0] = RowSpec::new("key_0", "Action 0", RowKind::Key, "W");
+    rows[1] = RowSpec::new("key_1", "Action 1", RowKind::Key, "Space / Enter");
+    OptionsPanel::new(SettingsScreen::new(vec![TabSpec::new("Controls", rows)], 15.0).unwrap())
+}
+
+fn into_rows(p: &mut OptionsPanel) {
+    press(p, NavInput::Down);
+}
+
+#[test]
+fn activating_a_key_row_waits_for_a_key_and_the_key_goes_first() {
+    let mut p = keys_panel();
+    into_rows(&mut p);
+    assert_eq!(p.capturing(), None);
+    assert_eq!(press(&mut p, NavInput::Activate), PanelOutcome::NONE);
+    assert_eq!(p.capturing(), Some("key_0"));
+    assert!(texts(&p).iter().any(|t| t == "Press a key..."));
+    let outcome = p.capture(Some("Q"));
+    assert!(outcome.applied);
+    assert_eq!(p.capturing(), None);
+    // The new key is first and the one before is kept as the second.
+    assert_eq!(p.screen().applied("key_0"), Some("Q / W"));
+    // A third key pushes the oldest out.
+    press(&mut p, NavInput::Activate);
+    p.capture(Some("E"));
+    assert_eq!(p.screen().applied("key_0"), Some("E / Q"));
+}
+
+#[test]
+fn a_key_is_taken_from_the_other_rows_and_escape_or_delete_end_the_wait() {
+    let mut p = keys_panel();
+    into_rows(&mut p);
+    press(&mut p, NavInput::Activate);
+    p.capture(Some("Space"));
+    assert_eq!(p.screen().applied("key_0"), Some("Space / W"));
+    assert_eq!(
+        p.screen().applied("key_1"),
+        Some("Enter"),
+        "Space left row 1"
+    );
+    // Esc keeps the keys.
+    press(&mut p, NavInput::Activate);
+    assert!(!p.capture(None).applied);
+    assert_eq!(p.screen().applied("key_0"), Some("Space / W"));
+    // Delete takes them all.
+    press(&mut p, NavInput::Activate);
+    assert!(p.capture_clear().applied);
+    assert_eq!(p.screen().applied("key_0"), Some(""));
+    assert!(texts(&p).iter().any(|t| t == "Not set"));
+    // Left and right do nothing to a key row.
+    assert_eq!(press(&mut p, NavInput::Left), PanelOutcome::NONE);
+    assert_eq!(p.capturing(), None);
+}
+
+#[test]
+fn a_long_tab_scrolls_with_the_focus() {
+    let mut p = keys_panel();
+    into_rows(&mut p);
+    let shown = |p: &OptionsPanel| {
+        texts(p)
+            .iter()
+            .filter(|t| t.starts_with("Action "))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(shown(&p).len(), VISIBLE_ROWS);
+    assert_eq!(shown(&p)[0], "Action 0");
+    for _ in 0..13 {
+        press(&mut p, NavInput::Down);
+    }
+    let rows = shown(&p);
+    assert_eq!(rows.len(), VISIBLE_ROWS);
+    assert_eq!(
+        rows.last().unwrap(),
+        "Action 13",
+        "the focused row is last in view"
+    );
+    assert_eq!(rows[0], "Action 3");
+    assert!(texts(&p).iter().any(|t| t == "^"));
+    // The pointer finds the rows where they are drawn now.
+    let at = p.row_rect(0);
+    p.handle(UiInput::PointerMoved(Vec2 {
+        x: at.x + 10.0,
+        y: at.y + 10.0,
+    }));
+    assert_eq!(p.screen().focused(), "key_3");
+    // A click on a key row starts the wait whatever side it is on.
+    p.handle(UiInput::PointerPressed(Vec2 {
+        x: at.x + at.w - 10.0,
+        y: at.y + 10.0,
+    }));
+    assert_eq!(p.capturing(), Some("key_3"));
+}
+
+#[test]
+fn key_names_split_on_the_separator() {
+    assert_eq!(
+        split_keys("Left Shift / Mouse Button 3"),
+        ["Left Shift", "Mouse Button 3"]
+    );
+    assert!(split_keys("").is_empty());
+}

@@ -5,6 +5,7 @@ mod app;
 mod audio_out;
 mod cli;
 mod combat_particles;
+mod controls;
 mod cutscene_view;
 mod data_location;
 #[cfg(test)]

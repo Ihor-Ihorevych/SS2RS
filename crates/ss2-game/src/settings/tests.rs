@@ -13,7 +13,7 @@ fn default_screen() -> SettingsScreen {
 }
 
 fn all_ids(screen: &SettingsScreen) -> Vec<String> {
-    (0..5)
+    (0..6)
         .flat_map(|t| screen.rows_in(t).iter().map(|r| r.id.clone()))
         .collect()
 }
@@ -62,23 +62,32 @@ fn everything_different() -> GameSettings {
 }
 
 #[test]
-fn the_screen_has_five_tabs_and_a_row_for_every_option_the_game_has() {
+fn the_screen_has_six_tabs_and_a_row_for_every_option_the_game_has() {
     let screen = default_screen();
     assert_eq!(
         screen.tab_names(),
-        ["Video", "Graphics", "Audio", "Gameplay", "Accessibility"]
+        [
+            "Video",
+            "Graphics",
+            "Audio",
+            "Gameplay",
+            "Controls",
+            "Accessibility"
+        ]
     );
     assert_eq!(screen.rows_in(0).len(), 6);
     assert_eq!(screen.rows_in(1).len(), QualitySettings::options().len());
     assert_eq!(screen.rows_in(1).len(), 11);
     assert_eq!(screen.rows_in(2).len(), 5);
     assert_eq!(screen.rows_in(3).len(), GAMEPLAY_ROWS.len());
-    assert_eq!(screen.rows_in(4).len(), OPTION_NAMES.len());
+    assert_eq!(screen.rows_in(4).len(), CONTROLS_ROWS.len());
+    assert_eq!(screen.rows_in(5).len(), OPTION_NAMES.len());
     let ids = all_ids(&screen);
     for id in VIDEO_ROWS
         .iter()
         .chain(&AUDIO_ROWS)
         .chain(&GAMEPLAY_ROWS)
+        .chain(&CONTROLS_ROWS)
         .chain(&OPTION_NAMES)
     {
         assert!(ids.iter().any(|i| i == id), "no row {id}");
@@ -94,6 +103,7 @@ fn the_screen_has_five_tabs_and_a_row_for_every_option_the_game_has() {
         Section::Graphics,
         Section::Audio,
         Section::Gameplay,
+        Section::Controls,
         Section::Accessibility,
     ]
     .into_iter()
@@ -922,14 +932,10 @@ fn the_gameplay_tab_has_the_weapon_options_and_the_mouse() {
     let ids: Vec<&str> = screen.rows_in(3).iter().map(|r| r.id.as_str()).collect();
     assert_eq!(
         ids,
-        [
-            "difficulty",
-            "combo_weapons",
-            "vertical_weapons_list",
-            "mouse_sensitivity",
-            "invert_mouse"
-        ]
+        ["difficulty", "combo_weapons", "vertical_weapons_list"]
     );
+    let ids: Vec<&str> = screen.rows_in(4).iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids, ["mouse_sensitivity", "invert_mouse"]);
     assert_eq!(screen.row("combo_weapons").unwrap().label, "Combo weapons");
     assert_eq!(
         screen.row("vertical_weapons_list").unwrap().label,

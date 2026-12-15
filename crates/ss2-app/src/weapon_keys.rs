@@ -21,9 +21,7 @@
 //! ```
 //!
 //! The action names are `weapon_slot_1` to `weapon_slot_9`, `next_weapon`, `previous_weapon` and
-//! `toggle_last_weapon`. There is no screen for it yet (T10-012b).
-
-use std::path::Path;
+//! `toggle_last_weapon`. The Controls tab of the options screen writes the same file (`crate::controls`), with the other actions too.
 
 use ss2_game::weapon_switch::SwitchRequest;
 use ss2_platform_api::{ActionMap, Binding, GamepadButton, KeyCode};
@@ -115,46 +113,14 @@ impl WeaponKeys {
         Self { map }
     }
 
-    /// The defaults with the actions `file` names replaced by the file's bindings.
-    pub(crate) fn with_file(file: &ActionMap) -> Self {
-        let mut keys = Self::standard();
-        let named: Vec<String> = file.actions().map(|a| a.as_str().to_owned()).collect();
-        for action in named {
-            if !is_weapon_action(&action) {
-                continue;
-            }
-            keys.map.clear(&action);
-            for &binding in file.bindings(&action) {
-                keys.map.bind(action.as_str(), binding);
-            }
-        }
-        keys
+    /// The weapon keys of a full key map (`crate::controls::KeyMap`); the other actions in it are not read.
+    pub(crate) fn from_map(map: ActionMap) -> Self {
+        Self { map }
     }
 
-    /// The bindings of the player's `bindings.toml` over the defaults. A missing file gives the defaults; a file
-    /// that cannot be read is logged and ignored.
-    pub(crate) fn load(path: Option<&Path>) -> Self {
-        let Some(path) = path else {
-            return Self::standard();
-        };
-        let text = match std::fs::read_to_string(path) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Self::standard(),
-            Err(e) => {
-                tracing::warn!("cannot read the bindings {}: {e}", path.display());
-                return Self::standard();
-            }
-        };
-        match toml::from_str::<ActionMap>(&text) {
-            Ok(file) => Self::with_file(&file),
-            Err(e) => {
-                tracing::warn!(
-                    "the bindings {} are not understood ({e}); using the defaults",
-                    path.display()
-                );
-                Self::standard()
-            }
-        }
+    /// The bindings, as an [`ActionMap`] to build the others on.
+    pub(crate) fn into_map(self) -> ActionMap {
+        self.map
     }
 
     /// What `binding` asks for, if it is bound to a weapon action. When one input is bound to two actions the first
@@ -175,10 +141,6 @@ impl WeaponKeys {
             None
         }
     }
-}
-
-fn is_weapon_action(name: &str) -> bool {
-    SLOT_ACTIONS.contains(&name) || [NEXT_ACTION, PREVIOUS_ACTION, LAST_ACTION].contains(&name)
 }
 
 /// The weapon keys and what is held of them: next and previous wait for their release.
@@ -299,46 +261,5 @@ mod tests {
             input.event(key(KeyCode::V), false, false),
             Some(SwitchRequest::Previous)
         );
-    }
-
-    #[test]
-    fn a_file_replaces_only_the_actions_it_names() {
-        let text = r#"
-            [actions]
-            toggle_last_weapon = [{ Key = "Q" }]
-            next_weapon = [{ Key = "E" }, { Mouse = "Forward" }]
-            previous_weapon = []
-            fire = [{ Key = "Space" }]
-        "#;
-        let file: ActionMap = toml::from_str(text).unwrap();
-        let keys = WeaponKeys::with_file(&file);
-        assert_eq!(keys.command(key(KeyCode::Q)), Some(WeaponCommand::Last));
-        assert_eq!(keys.command(key(KeyCode::E)), Some(WeaponCommand::Next));
-        assert_eq!(
-            keys.command(Binding::Mouse(ss2_platform_api::MouseButton::Forward)),
-            Some(WeaponCommand::Next)
-        );
-        // The old keys of a replaced action are gone, an emptied action has none, the rest are as they were.
-        assert_eq!(keys.command(key(KeyCode::B)), None);
-        assert_eq!(keys.command(key(KeyCode::V)), None);
-        assert_eq!(
-            keys.command(key(KeyCode::Digit2)),
-            Some(WeaponCommand::Slot(2))
-        );
-        // Other actions of the file are not weapon actions: not taken.
-        assert_eq!(keys.command(key(KeyCode::Space)), None);
-    }
-
-    #[test]
-    fn a_missing_or_broken_file_gives_the_defaults() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("bindings.toml");
-        assert_eq!(WeaponKeys::load(Some(&path)), WeaponKeys::standard());
-        assert_eq!(WeaponKeys::load(None), WeaponKeys::standard());
-        std::fs::write(&path, "this is [not valid").unwrap();
-        assert_eq!(WeaponKeys::load(Some(&path)), WeaponKeys::standard());
-        std::fs::write(&path, "[actions]\nnext_weapon = [{ Key = \"N\" }]\n").unwrap();
-        let keys = WeaponKeys::load(Some(&path));
-        assert_eq!(keys.command(key(KeyCode::N)), Some(WeaponCommand::Next));
     }
 }

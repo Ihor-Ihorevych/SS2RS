@@ -51,6 +51,7 @@ use ss2_ui::{Canvas, Color, DrawList, Menu, MenuCommand, UiInput, Vec2, theme};
 #[cfg(doc)]
 use ss2_world::scene::LevelScene;
 
+use crate::controls::{self, KeyMap};
 use crate::cutscene_view::CutsceneView;
 use crate::door_render::{self, DoorDraws, DoorModelCache};
 use crate::frame_stats::{self, FrameStats, Stage};
@@ -76,7 +77,6 @@ use crate::scenery_render;
 use crate::script_anim::ScriptDraw;
 use crate::state::{AppState, Effects, Scene};
 use crate::viewmodel::{self, Posed, ViewModelCache, WeaponViewModel};
-use crate::weapon_keys::WeaponKeys;
 use crate::wizard_scene::{Outcome, SceneMaker, WizardScene};
 use crate::{profiling, screenshot};
 use ss2_game::save_game::SaveGame;
@@ -442,6 +442,10 @@ struct App {
     sound: AppAudio,
     phase: Option<Phase>,
     controls: PlayControls,
+    /// What the Controls tab's **Defaults** return to: the standard keys with the player's profile over them.
+    key_defaults: KeyMap,
+    /// Where the player's rebound keys are saved (`bindings.toml`).
+    bindings_path: Option<PathBuf>,
     /// `--level NAME`: load this level at the first frame (after the wizard, when it shows).
     start_level: Option<String>,
     /// `--chapter NAME` (T09-020g): the first level loaded starts at its chapter of this name
@@ -611,15 +615,29 @@ impl App {
         frames_left: Option<u32>,
         levels: Levels,
     ) -> Self {
-        let weapon_keys = WeaponKeys::load(
-            settings_path
-                .as_deref()
-                .and_then(Path::parent)
-                .map(|dir| dir.join("bindings.toml"))
-                .as_deref(),
-        );
+        let bindings_path = settings_path
+            .as_deref()
+            .and_then(Path::parent)
+            .map(|dir| dir.join("bindings.toml"));
         let options_path = settings_path.as_deref().map(options::options_file);
-        let loaded = options::load(&settings, options_path.as_deref());
+        let mut loaded = options::load(&settings, options_path.as_deref());
+        let imported = levels
+            .vfs()
+            .map(controls::import_profile)
+            .unwrap_or_default();
+        if !loaded.mouse_chosen {
+            // Not chosen yet: start from the mouse of the original's own options.
+            let (low, high) = ss2_game::settings::SENSITIVITY_RANGE;
+            let gameplay = &mut loaded.game.gameplay;
+            if let Some(s) = imported.sensitivity {
+                gameplay.mouse_sensitivity = s.clamp(low, high);
+            }
+            if let Some(invert) = imported.invert {
+                gameplay.invert_mouse = invert;
+            }
+        }
+        let key_defaults = KeyMap::standard().with_profile(&imported.keys);
+        let keys = key_defaults.clone().load_over(bindings_path.as_deref());
         Self {
             state: AppState::new(settings.clone()),
             menu: Menu::new(settings),
@@ -643,7 +661,9 @@ impl App {
             levels: Arc::new(levels),
             sound: AppAudio::none(),
             phase: None,
-            controls: PlayControls::with_weapon_keys(weapon_keys),
+            controls: PlayControls::with_keys(keys),
+            key_defaults,
+            bindings_path,
             start_level: None,
             start_chapter: None,
             wizard: None,
@@ -1119,7 +1139,12 @@ impl App {
             .as_ref()
             .map(PlatformWindow::monitors)
             .unwrap_or_default();
-        if let Some(panel) = options::panel(&self.game, &options::resolutions(&monitors)) {
+        if let Some(panel) = options::panel(
+            &self.game,
+            &options::resolutions(&monitors),
+            self.controls.keys(),
+            &self.key_defaults,
+        ) {
             self.menu.set_options_panel(panel);
         }
     }
@@ -1129,6 +1154,11 @@ impl App {
         let Some(screen) = self.menu.options_screen() else {
             return;
         };
+        let keys = self
+            .controls
+            .keys()
+            .clone()
+            .with_rows(|id| screen.applied(id).map(str::to_owned));
         let new = match applied_settings_over(screen, &self.game) {
             Ok(new) => new,
             Err(e) => {
@@ -1136,6 +1166,14 @@ impl App {
                 return;
             }
         };
+        if keys != *self.controls.keys() {
+            if let Some(path) = &self.bindings_path
+                && let Err(e) = keys.save(path)
+            {
+                tracing::warn!("could not save the bindings: {e}");
+            }
+            self.controls.set_keys(keys);
+        }
         if new == self.game {
             return;
         }
@@ -1251,6 +1289,48 @@ impl App {
         }
     }
 
+    /// A key or mouse button while the Controls tab waits for one to bind: it goes to the row, not to the menu. `true` when the event was used.
+    fn menu_capture(&mut self, event: &PlatformEvent) -> bool {
+        if !self.menu.options_capturing() {
+            return false;
+        }
+        let PlatformEvent::Input(input) = event else {
+            return false;
+        };
+        let (name, clear) = match *input {
+            InputEvent::Key {
+                key: KeyCode::Escape,
+                pressed: true,
+                ..
+            } => (None, false),
+            InputEvent::Key {
+                key: KeyCode::Delete,
+                pressed: true,
+                ..
+            } => (None, true),
+            InputEvent::Key {
+                key,
+                pressed: true,
+                repeat: false,
+            } => match controls::name_of(Binding::Key(key)) {
+                Some(name) => (Some(name), false),
+                // A key the game has no name for: keep waiting.
+                None => return true,
+            },
+            InputEvent::MouseButton {
+                button,
+                pressed: true,
+            } => match controls::name_of(Binding::Mouse(button)) {
+                Some(name) => (Some(name), false),
+                None => return true,
+            },
+            _ => return false,
+        };
+        let commands = self.menu.options_capture(name.as_deref(), clear);
+        self.run_menu_commands(commands);
+        true
+    }
+
     fn key_pressed(&mut self, key: KeyCode, repeat: bool) {
         if key == KeyCode::F12 {
             if !repeat {
@@ -1259,7 +1339,11 @@ impl App {
                     tracing::warn!("no screenshot folder is available");
                 }
             }
-        } else if key == KeyCode::F9 && matches!(self.phase, Some(Phase::Playing(_))) {
+        } else if self
+            .controls
+            .is_bound(controls::QUICK_LOAD, Binding::Key(key))
+            && matches!(self.phase, Some(Phase::Playing(_)))
+        {
             // T10-045: the quick load also works from the pause and game-over screens.
             if !repeat {
                 self.state.scene = Scene::Playing;
@@ -1294,96 +1378,59 @@ impl App {
                 pressed: true,
                 repeat,
             } => self.key_pressed(KeyCode::F12, repeat),
-            // T10-045: the original's quick save and quick load keys.
-            InputEvent::Key {
-                key: KeyCode::F6,
-                pressed: true,
-                repeat: false,
-            } => self.quick_save(),
-            InputEvent::Key {
-                key: KeyCode::F9,
-                pressed: true,
-                repeat: false,
-            } => self.quick_load(),
-            InputEvent::MouseButton {
-                button: MouseButton::Right,
-                pressed: true,
-            } => {
+            other => {
+                if let Some((binding, pressed, repeat)) = crate::play_input::binding_of(&other) {
+                    self.bound_input(binding, pressed, repeat);
+                }
+                if let InputEvent::Scroll { dy, .. } = other {
+                    // T09-036: the wheel already scrolls the level picker (`AppHandler::event`); here,
+                    // `play_input` only runs while actually playing, so this is the one place it
+                    // cycles weapons instead.
+                    if let Some(req) = scroll_switch_request(dy) {
+                        self.request_weapon_switch(req);
+                    }
+                }
+                self.controls.on_event(&other);
+            }
+        }
+    }
+
+    /// A key or button of the controls went down or up while playing: what the actions of its bindings do beyond what the controls hold
+    /// ([`crate::controls`]).
+    fn bound_input(&mut self, binding: Binding, pressed: bool, repeat: bool) {
+        use controls::{ALT_FIRE, CHOOSE_LEFT, QUICK_LOAD, QUICK_SAVE, TOGGLE_DUAL};
+        if pressed && !repeat {
+            // A click also takes the mouse back after a lost focus, whatever the button does.
+            if binding == Binding::Mouse(MouseButton::Left) {
+                self.capture_cursor(true);
+            }
+            if self.controls.is_bound(QUICK_SAVE, binding) {
+                // T10-045: the original's quick save and quick load keys.
+                self.quick_save();
+            }
+            if self.controls.is_bound(QUICK_LOAD, binding) {
+                self.quick_load();
+            }
+            if self.controls.is_bound(ALT_FIRE, binding) {
                 self.toggle_sniper_zoom();
-                // Also the left hand's fire with combo weapons (T09-037).
-                self.controls.on_event(&input);
             }
             // T09-037: the combo weapons keys (nothing without the option).
-            InputEvent::Key {
-                key: KeyCode::Z,
-                pressed: true,
-                repeat: false,
-            } => self.toggle_dual_wielding(),
-            InputEvent::Key {
-                key: KeyCode::AltLeft,
-                pressed,
-                ..
-            } => {
-                self.controls.on_event(&input);
-                if let Some(Phase::Playing(playing)) = &mut self.phase
-                    && let Some(weapons) = playing.weapons.as_mut()
-                {
-                    weapons.hold_choose_left(pressed);
-                }
+            if self.controls.is_bound(TOGGLE_DUAL, binding) {
+                self.toggle_dual_wielding();
             }
-            InputEvent::MouseButton {
-                button: MouseButton::Left,
-                pressed: true,
-            } => {
-                self.capture_cursor(true);
-                // Also the fire key (T09-036, `PlayControls::fire_held`): a click both recaptures
-                // a lost cursor and starts firing, exactly as if the two were unrelated — a
-                // player regaining focus with a held trigger does fire on the same click.
-                self.controls.on_event(&input);
-            }
-            // T09-185, T09-186: the weapon keys (`crate::weapon_keys`): a slot or the last weapon on the press,
-            // next and previous on the release; a held key asks once.
-            InputEvent::Key {
-                key,
-                pressed,
-                repeat,
-            } if self.controls.is_weapon_key(Binding::Key(key)) => {
-                if let Some(req) = self
-                    .controls
-                    .weapon_event(Binding::Key(key), pressed, repeat)
-                {
-                    self.request_weapon_switch(req);
-                }
-            }
-            InputEvent::GamepadButton {
-                button, pressed, ..
-            } if self.controls.is_weapon_key(Binding::GamepadButton(button)) => {
-                if let Some(req) =
-                    self.controls
-                        .weapon_event(Binding::GamepadButton(button), pressed, false)
-                {
-                    self.request_weapon_switch(req);
-                }
-            }
-            InputEvent::MouseButton { button, pressed }
-                if self.controls.is_weapon_key(Binding::Mouse(button)) =>
-            {
-                if let Some(req) =
-                    self.controls
-                        .weapon_event(Binding::Mouse(button), pressed, false)
-                {
-                    self.request_weapon_switch(req);
-                }
-            }
-            InputEvent::Scroll { dy, .. } => {
-                // T09-036: the wheel already scrolls the level picker (`AppHandler::event`); here,
-                // `play_input` only runs while actually playing, so this is the one place it
-                // cycles weapons instead.
-                if let Some(req) = scroll_switch_request(dy) {
-                    self.request_weapon_switch(req);
-                }
-            }
-            other => self.controls.on_event(&other),
+        }
+        if self.controls.is_bound(CHOOSE_LEFT, binding)
+            && let Some(Phase::Playing(playing)) = &mut self.phase
+            && let Some(weapons) = playing.weapons.as_mut()
+        {
+            weapons.hold_choose_left(pressed);
+        }
+        // T09-185, T09-186: the weapon keys (`crate::weapon_keys`): a slot or the last weapon on the press,
+        // next and previous on the release; a held key asks once.
+        if self.controls.is_weapon_key(binding)
+            && let Some(req) = self.controls.weapon_event(binding, pressed, repeat)
+        {
+            self.request_weapon_switch(req);
         }
     }
 
@@ -1500,6 +1547,18 @@ impl App {
                     self.sound.set_vfs(vfs);
                 }
                 self.levels = Arc::new(levels);
+                // The profile of the newly chosen install may have other keys.
+                let imported = self
+                    .levels
+                    .vfs()
+                    .map(controls::import_profile)
+                    .unwrap_or_default();
+                self.key_defaults = KeyMap::standard().with_profile(&imported.keys);
+                let keys = self
+                    .key_defaults
+                    .clone()
+                    .load_over(self.bindings_path.as_deref());
+                self.controls.set_keys(keys);
                 self.menu_view.reset(self.renderer.as_mut());
                 self.menu.set_original(false);
                 self.close_wizard();
@@ -2776,6 +2835,9 @@ impl AppHandler for App {
             && self.wizard.is_some()
         {
             self.wizard_input(input);
+            return self.control();
+        }
+        if self.menu_capture(&event) {
             return self.control();
         }
         if let PlatformEvent::Input(input) = &event

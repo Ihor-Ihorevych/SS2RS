@@ -54,6 +54,12 @@ const CLICK_DOWN_FROM: f32 = 720.0;
 const CLICK_UP_FROM: f32 = 900.0;
 const TEXT_SIZE: f32 = 32.0;
 const TEXT_TOP: f32 = 9.0;
+/// How many rows show at once; a longer tab scrolls with the focus.
+pub(crate) const VISIBLE_ROWS: usize = 11;
+/// What separates the names of the keys of one row (`RowKind::Key`).
+pub const KEY_SEPARATOR: &str = " / ";
+/// How many keys of a row are kept: a newly captured key goes first and pushes the oldest out.
+const KEYS_PER_ROW: usize = 2;
 
 /// Where the focus is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,6 +101,10 @@ impl PanelOutcome {
 pub struct OptionsPanel {
     screen: SettingsScreen,
     slot: Slot,
+    /// The first row of the tab that shows (a tab longer than [`VISIBLE_ROWS`] scrolls).
+    scroll: usize,
+    /// The key row waiting for a key (the host feeds the next key or button to [`OptionsPanel::capture`]).
+    capturing: Option<String>,
     /// The time of the last [`OptionsPanel::tick`], what applying and the countdown use.
     now: f32,
 }
@@ -105,8 +115,86 @@ impl OptionsPanel {
         Self {
             screen,
             slot: Slot::Tabs,
+            scroll: 0,
+            capturing: None,
             now: 0.0,
         }
+    }
+
+    /// The row that waits for a key or button, if the player chose one to rebind. While it does, the host gives every key and button to
+    /// [`OptionsPanel::capture`] instead of [`OptionsPanel::handle`].
+    pub fn capturing(&self) -> Option<&str> {
+        self.capturing.as_deref()
+    }
+
+    /// The player pressed `name` (or `None`: cancelled) while a row waited for a key. The key becomes the row's first one (the one it had before is kept as
+    /// the second, the oldest is dropped) and is taken from every other key row, then it is applied.
+    pub fn capture(&mut self, name: Option<&str>) -> PanelOutcome {
+        let Some(id) = self.capturing.take() else {
+            return PanelOutcome::NONE;
+        };
+        let Some(name) = name.map(str::trim).filter(|n| !n.is_empty()) else {
+            return PanelOutcome::NONE;
+        };
+        let mut names = vec![name.to_owned()];
+        for old in split_keys(self.screen.pending(&id).unwrap_or_default()) {
+            if names.len() < KEYS_PER_ROW && !names.contains(&old) {
+                names.push(old);
+            }
+        }
+        let _ = self.screen.set_text(&id, &names.join(KEY_SEPARATOR));
+        for other in self.key_rows() {
+            if other != id {
+                let kept: Vec<String> = split_keys(self.screen.pending(&other).unwrap_or_default())
+                    .into_iter()
+                    .filter(|n| n != name)
+                    .collect();
+                let _ = self.screen.set_text(&other, &kept.join(KEY_SEPARATOR));
+            }
+        }
+        self.apply_ordinary()
+    }
+
+    /// The row waiting for a key has all its keys taken away (Delete while capturing).
+    pub fn capture_clear(&mut self) -> PanelOutcome {
+        let Some(id) = self.capturing.take() else {
+            return PanelOutcome::NONE;
+        };
+        let _ = self.screen.set_text(&id, "");
+        self.apply_ordinary()
+    }
+
+    fn key_rows(&self) -> Vec<String> {
+        (0..self.screen.tab_names().len())
+            .flat_map(|t| self.screen.rows_in(t))
+            .filter(|r| r.kind == RowKind::Key)
+            .map(|r| r.id.clone())
+            .collect()
+    }
+
+    /// Whether the focused row is one of keys.
+    fn focused_is_key(&self) -> bool {
+        self.screen
+            .row(self.screen.focused())
+            .is_some_and(|r| r.kind == RowKind::Key)
+    }
+
+    /// The first row of the tab that shows, and how many rows the tab has.
+    pub(crate) fn scroll_window(&self) -> (usize, usize) {
+        (self.scroll, self.rows_in_tab())
+    }
+
+    /// Keep the focused row on the screen.
+    fn follow_focus(&mut self) {
+        let at = self.row_index();
+        if at < self.scroll {
+            self.scroll = at;
+        } else if at >= self.scroll + VISIBLE_ROWS {
+            self.scroll = at + 1 - VISIBLE_ROWS;
+        }
+        self.scroll = self
+            .scroll
+            .min(self.rows_in_tab().saturating_sub(VISIBLE_ROWS));
     }
 
     /// The screen: its applied values are what the game uses.
@@ -132,6 +220,22 @@ impl OptionsPanel {
 
     /// Handle one input.
     pub fn handle(&mut self, input: UiInput) -> PanelOutcome {
+        let outcome = self.handle_input(input);
+        self.follow_focus();
+        outcome
+    }
+
+    fn handle_input(&mut self, input: UiInput) -> PanelOutcome {
+        if self.capturing.is_some() {
+            // A click or a direction while waiting for a key: the host's keys come through `capture`; this stops the wait.
+            if matches!(
+                input,
+                UiInput::Nav(NavInput::Back) | UiInput::PointerPressed(_)
+            ) {
+                self.capturing = None;
+            }
+            return PanelOutcome::NONE;
+        }
         match input {
             UiInput::Nav(n) => self.handle_nav(n),
             UiInput::PointerMoved(p) => {
@@ -166,10 +270,12 @@ impl OptionsPanel {
             }
             (Slot::Tabs, NavInput::Left) => {
                 self.screen.prev_tab();
+                self.scroll = 0;
                 PanelOutcome::NONE
             }
             (Slot::Tabs, NavInput::Right | NavInput::Activate) => {
                 self.screen.next_tab();
+                self.scroll = 0;
                 PanelOutcome::NONE
             }
             (Slot::Tabs, NavInput::Down) => {
@@ -219,6 +325,12 @@ impl OptionsPanel {
 
     /// A left, right or activate on the focused row: edit it, then apply what is not risky.
     fn edit_row(&mut self, input: NavInput) -> PanelOutcome {
+        if self.focused_is_key() {
+            if input == NavInput::Activate {
+                self.capturing = Some(self.screen.focused().to_owned());
+            }
+            return PanelOutcome::NONE;
+        }
         match self.screen.press(input) {
             Ok(Nav::Changed) => self.apply_ordinary(),
             _ => PanelOutcome::NONE,
@@ -291,13 +403,16 @@ impl OptionsPanel {
                     (0..self.screen.tab_names().len()).find(|&t| self.tab_rect(t).contains(p))
                 {
                     self.screen.select_tab(tab);
+                    self.scroll = 0;
                 }
                 PanelOutcome::NONE
             }
             Slot::Row => {
-                let left = self.row_rect(self.row_index()).x;
+                let left = self
+                    .row_rect(self.row_index().saturating_sub(self.scroll))
+                    .x;
                 let dx = p.x - left;
-                let input = if dx < CLICK_DOWN_FROM {
+                let input = if dx < CLICK_DOWN_FROM || self.focused_is_key() {
                     NavInput::Activate
                 } else if dx < CLICK_UP_FROM {
                     NavInput::Left
@@ -362,6 +477,8 @@ impl OptionsPanel {
             .screen
             .rows_in(self.screen.tab())
             .iter()
+            .skip(self.scroll)
+            .take(VISIBLE_ROWS)
             .map(|r| r.id.clone())
             .collect();
         for (i, id) in ids.iter().enumerate() {
@@ -415,6 +532,7 @@ impl OptionsPanel {
         });
         self.draw_tabs(list);
         self.draw_rows(list);
+        self.draw_scroll_marks(list);
         self.draw_footer(list);
         if self.screen.is_confirming() {
             self.draw_confirm(list);
@@ -461,7 +579,9 @@ impl OptionsPanel {
     }
 
     fn draw_rows(&self, list: &mut DrawList) {
-        for (i, row) in self.screen.view(self.screen.tab()).iter().enumerate() {
+        let view = self.screen.view(self.screen.tab());
+        let shown = view.iter().skip(self.scroll).take(VISIBLE_ROWS);
+        for (i, row) in shown.enumerate() {
             let r = self.row_rect(i);
             let focused = self.slot == Slot::Row && row.focused;
             list.quads.push(Quad {
@@ -494,7 +614,10 @@ impl OptionsPanel {
             if row.can_increase {
                 Self::label(list, r, r.x + RIGHT_ARROW_X, ">", TextAlign::Center);
             }
-            let value = if row.changed {
+            let waiting = self.capturing.as_deref() == Some(row.id.as_str());
+            let value = if waiting {
+                "Press a key...".to_owned()
+            } else if row.changed {
                 format!("{} *", row.value)
             } else {
                 row.value.clone()
@@ -511,6 +634,33 @@ impl OptionsPanel {
                 } else {
                     theme::TEXT
                 },
+                align: TextAlign::Center,
+            });
+        }
+    }
+
+    /// The marks that say a long tab has rows above or below the ones shown.
+    fn draw_scroll_marks(&self, list: &mut DrawList) {
+        let (first, total) = self.scroll_window();
+        let x = (CANVAS_W + ROW_W) / 2.0 + 30.0;
+        if first > 0 {
+            list.texts.push(TextRun {
+                pos: Vec2 { x, y: ROWS_Y },
+                text: "^".into(),
+                size: TEXT_SIZE,
+                color: theme::TEXT,
+                align: TextAlign::Center,
+            });
+        }
+        if first + VISIBLE_ROWS < total {
+            list.texts.push(TextRun {
+                pos: Vec2 {
+                    x,
+                    y: ROWS_Y + (VISIBLE_ROWS - 1) as f32 * (ROW_H + ROW_GAP),
+                },
+                text: "v".into(),
+                size: TEXT_SIZE,
+                color: theme::TEXT,
                 align: TextAlign::Center,
             });
         }
@@ -545,7 +695,11 @@ impl OptionsPanel {
             };
             Self::label(list, r, r.x + r.w / 2.0, text, TextAlign::Center);
         }
-        let hint = if self.screen.has_changes() {
+        let hint = if self.capturing.is_some() {
+            "Press the key or mouse button to use. Delete takes the keys away, Esc keeps them."
+        } else if self.focused_is_key() {
+            "Enter then a key rebinds it: the new key goes first, the one before stays second, and no other action keeps it."
+        } else if self.screen.has_changes() {
             "* Marked values wait for Apply; the display mode and the resolution ask before they stay."
         } else {
             "Left and right change a value. Changes take effect at once, except the display mode and the resolution: they wait for Apply."
@@ -607,6 +761,15 @@ impl OptionsPanel {
             align: TextAlign::Center,
         });
     }
+}
+
+/// The key names of a row's value (`RowKind::Key`), in order.
+pub fn split_keys(text: &str) -> Vec<String> {
+    text.split(KEY_SEPARATOR)
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 fn footer_rect(i: usize) -> Rect {

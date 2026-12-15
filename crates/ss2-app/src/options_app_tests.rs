@@ -55,7 +55,14 @@ fn the_main_menus_options_opens_the_tabbed_screen() {
     let screen = a.menu.options_screen().unwrap();
     assert_eq!(
         screen.tab_names(),
-        ["Video", "Graphics", "Audio", "Gameplay", "Accessibility"]
+        [
+            "Video",
+            "Graphics",
+            "Audio",
+            "Gameplay",
+            "Controls",
+            "Accessibility"
+        ]
     );
     // the rows the app cannot use are not offered
     assert!(screen.row("ui_scale").is_none() && screen.row("aspect").is_none());
@@ -77,8 +84,11 @@ fn an_edit_reaches_the_settings_the_game_reads_and_both_files() {
     assert!(a.state.settings.combo_weapons, "the settings file's value");
     assert!(a.game.gameplay.combo_weapons);
     assert!(combo_option(false, &a.state.settings));
-    // two rows further down the mouse sensitivity, a step up
-    taps(&mut a, &[Down, Down, Right]);
+    // the Controls tab one to the right (up to the strip first), its first row is the mouse sensitivity, a step up
+    taps(
+        &mut a,
+        &[KeyCode::ArrowUp, KeyCode::ArrowUp, Right, Down, Right],
+    );
     assert_eq!(a.game.gameplay.mouse_sensitivity, 1.25);
     let settings = std::fs::read_to_string(dir.path().join("settings.toml")).unwrap();
     assert!(settings.contains("combo_weapons = true"), "{settings}");
