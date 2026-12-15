@@ -1896,6 +1896,23 @@ impl App {
                             playing.door_draws = DoorDraws::default();
                             playing.door_built = false;
                             playing.script_draw.reset();
+                            // T09-282: what can fly is read now, not in the frame it appears.
+                            if let Some(vfs) = self.levels.vfs() {
+                                let start = std::time::Instant::now();
+                                let flying = playing.session.gameplay().flying_models();
+                                let projectiles = playing.projectile_models.preload(renderer, vfs);
+                                let pieces = playing.debris.preload(renderer, vfs, &flying);
+                                for model in &flying.items {
+                                    playing.item_cache.load(renderer, vfs, model);
+                                }
+                                tracing::info!(
+                                    projectiles,
+                                    pieces,
+                                    items = flying.items.len(),
+                                    ms = start.elapsed().as_millis(),
+                                    "flying models loaded"
+                                );
+                            }
                         }
                         Err(e) => {
                             self.failure = Some(format!("cannot upload {}: {e}", playing.name));
