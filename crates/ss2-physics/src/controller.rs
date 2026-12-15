@@ -100,7 +100,7 @@ use ss2_core::math::{Vec2, Vec3};
 
 pub use crate::fluid::FluidColumn;
 use crate::geometry::Ray;
-use crate::query::{Hit, PhysMaterialId, QueryFilter, Shape, SpatialQuery};
+use crate::query::{ColliderId, Hit, PhysMaterialId, QueryFilter, Shape, SpatialQuery};
 use crate::spatial::Layers;
 
 /// Over this fraction of the body in the water, it dives (the legged movement step, T07-018).
@@ -396,6 +396,10 @@ pub struct FootstepEvent {
     pub fluid_surface: Option<f32>,
 }
 
+/// The longest move of the ground under a walker that still carries it in one step, metres
+/// (T07-056); a bigger jump of a platform (it restarted its path) leaves the walker where it is.
+pub const MAX_CARRY: f32 = 3.0;
+
 /// A walking body.
 #[derive(Default, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -413,6 +417,9 @@ pub struct Walker {
     crouched: bool,
     /// The material of the ground last stood on (T09-007; for [`FootstepEvent::material`]).
     ground_material: PhysMaterialId,
+    /// The moving collider stood on, as of the last substep (T07-056); `None` on the static
+    /// world or in the air.
+    ground_collider: Option<ColliderId>,
     /// Distance accumulated towards the next footstep while grounded and moving, metres
     /// (T09-007).
     footstep_phase: f32,
@@ -456,6 +463,7 @@ impl Walker {
             carry: 0.0,
             crouched: false,
             ground_material: PhysMaterialId::default(),
+            ground_collider: None,
             footstep_phase: 0.0,
             footsteps: Vec::new(),
             air_peak_y: None,
@@ -549,6 +557,38 @@ impl Walker {
     /// today.
     pub fn landed_fall_height(&self) -> Option<f32> {
         self.landed_fall_height
+    }
+
+    /// The moving collider the walker stood on after the last [`Walker::step`], if it stood on
+    /// one (T07-056): a lift's platform, a door. `None` on the static world or in the air.
+    pub fn ground_collider(&self) -> Option<ColliderId> {
+        self.ground_collider
+    }
+
+    /// Carry the walker along with the moving ground it stands on, which moved by `delta` since
+    /// the last step (T07-056). The rise or fall goes with the ground at once (the feet stay on
+    /// it); the sideways move is a walk-like slide, so a platform cannot carry the body through
+    /// a wall. Velocity is left alone, as in the original, where the body keeps its own motion
+    /// and the ground's comes on top. Nothing happens when not grounded, for a non-finite
+    /// `delta`, or one longer than [`MAX_CARRY`] (a platform that jumped back, not one that moved).
+    pub fn ride(&mut self, world: &dyn SpatialQuery, cfg: &WalkConfig, delta: Vec3) {
+        if !self.grounded
+            || !delta.is_finite()
+            || delta.length_squared() > MAX_CARRY * MAX_CARRY
+            || delta == Vec3::ZERO
+        {
+            return;
+        }
+        let height = if self.crouched {
+            cfg.crouch_height
+        } else {
+            cfg.height
+        };
+        self.position.y += delta.y;
+        let sideways = Vec3::new(delta.x, 0.0, delta.z);
+        if sideways != Vec3::ZERO {
+            self.slide(world, cfg, sideways, height, true);
+        }
     }
 
     /// Advance by `dt` seconds. A non-finite or non-positive `dt` does nothing; more than
@@ -771,6 +811,7 @@ impl Walker {
         // out of a jump or off a ledge (there is nothing to stand on yet).
         let skip_probe = jumped || (!was_grounded && self.velocity.y > 0.0);
         let mut grounded_now = false;
+        let mut ground = None;
         if !skip_probe {
             let probe = if was_grounded {
                 cfg.step_down
@@ -798,11 +839,13 @@ impl Walker {
                     }
                 }
                 grounded_now = true;
+                ground = hit.collider;
                 self.velocity.y = 0.0;
                 self.ground_material = hit.material;
             }
         }
         self.grounded = grounded_now;
+        self.ground_collider = ground;
 
         // Fall-height measurement and footstep events (T09-007), from this substep's final
         // grounded state.
@@ -970,6 +1013,7 @@ impl Walker {
 
         // On the bottom, or on a bank, unless rising.
         let mut grounded_now = false;
+        let mut ground = None;
         if self.velocity.y <= 0.0
             && let Some(hit) = cast_sphere(
                 world,
@@ -983,10 +1027,12 @@ impl Walker {
                 self.position.y -= (hit.distance - SKIN).max(0.0);
             }
             grounded_now = true;
+            ground = hit.collider;
             self.velocity.y = 0.0;
             self.ground_material = hit.material;
         }
         self.grounded = grounded_now;
+        self.ground_collider = ground;
         self.footstep_phase = 0.0;
     }
 

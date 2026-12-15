@@ -1158,3 +1158,70 @@ fn a_walker_slides_on_over_the_joint_of_two_faces_of_a_wall() {
     }
     assert!(p.position.x > 6.0, "{}", p.position);
 }
+
+/// A moving slab 4 m square and 0.4 m thick, its top at `top`, centred on x = z = 0.
+fn slab(top: f32) -> crate::query::DynamicCollider {
+    crate::query::DynamicCollider {
+        id: crate::query::ColliderId(7),
+        layers: Layers::PLATFORM,
+        shape: Shape::Box {
+            half_extents: Vec3::new(2.0, 0.2, 2.0),
+        },
+        position: Vec3::new(0.0, top - 0.2, 0.0),
+        material: PhysMaterialId::default(),
+    }
+}
+
+#[test]
+fn a_walker_remembers_the_moving_collider_it_stands_on_and_is_carried_by_it() {
+    let mut w = world(&[floor()]);
+    w.set_dynamic(vec![slab(1.0)]);
+    let cfg = WalkConfig::PROVISIONAL;
+    let mut p = Walker::new(Vec3::new(0.0, 1.5, 0.0));
+    run(&w, &mut p, &WalkInput::default(), 1.0);
+    assert!(
+        p.grounded && (p.position.y - 1.0).abs() < 0.02,
+        "{}",
+        p.position
+    );
+    assert_eq!(p.ground_collider(), Some(crate::query::ColliderId(7)));
+    // The slab rises 0.5 m and goes 0.4 m sideways; the walker goes with it.
+    w.set_dynamic(vec![{
+        let mut s = slab(1.5);
+        s.position.x = 0.4;
+        s
+    }]);
+    p.ride(&w, &cfg, Vec3::new(0.4, 0.5, 0.0));
+    assert!((p.position.y - 1.5).abs() < 0.02, "{}", p.position);
+    assert!((p.position.x - 0.4).abs() < 0.02, "{}", p.position);
+    run(&w, &mut p, &WalkInput::default(), 0.2);
+    assert!(p.grounded && p.ground_collider().is_some());
+    // The floor is the static world: nothing to remember.
+    let mut q = Walker::new(Vec3::new(10.0, 0.5, 10.0));
+    run(&w, &mut q, &WalkInput::default(), 1.0);
+    assert!(q.grounded);
+    assert_eq!(q.ground_collider(), None);
+}
+
+#[test]
+fn the_ground_does_not_carry_a_walker_through_a_wall_or_one_in_the_air() {
+    // A wall at x = 1 (a metre thick) beside the slab, tall enough to stop a body.
+    let mut w = world(&[
+        floor(),
+        (Vec3::new(1.0, 0.0, -5.0), Vec3::new(2.0, 6.0, 5.0)),
+    ]);
+    w.set_dynamic(vec![slab(1.0)]);
+    let cfg = WalkConfig::PROVISIONAL;
+    let mut p = Walker::new(Vec3::new(0.0, 1.5, 0.0));
+    run(&w, &mut p, &WalkInput::default(), 1.0);
+    assert!(p.grounded);
+    p.ride(&w, &cfg, Vec3::new(2.0, 0.0, 0.0));
+    assert!(p.position.x < 1.0 - cfg.radius + 0.05, "{}", p.position);
+    // In the air nothing carries it, and a platform that jumped across the level does not either.
+    let mut a = Walker::new(Vec3::new(0.0, 20.0, 0.0));
+    a.ride(&w, &cfg, Vec3::new(0.0, 0.5, 0.0));
+    assert_eq!(a.position, Vec3::new(0.0, 20.0, 0.0));
+    let at = p.position;
+    p.ride(&w, &cfg, Vec3::new(0.0, MAX_CARRY + 1.0, 0.0));
+    assert_eq!(p.position, at);
+}
