@@ -26,6 +26,16 @@ pub enum ScreenId {
     /// `ss2_game::play::PlaySession::game_over`): "Continue Playing" / "Restart Level"
     /// (`docs/re/chapter-restore-players.md` §1, boot types 4/5).
     GameOver,
+    /// The original's main menu (T10-047, [`Menu::set_original`]).
+    Title,
+    /// The original's single player screen without a saved game.
+    SingleNew,
+    /// The single player screen with "Continue Playing".
+    SingleContinue,
+    /// The original's difficulty choice for a new game.
+    Difficulty,
+    /// The pause menu with the original's labels.
+    PauseOriginal,
 }
 
 /// Input events the menu understands.
@@ -44,8 +54,10 @@ pub enum UiInput {
 /// What the app must do in response to menu input.
 #[derive(Debug, Clone, PartialEq)]
 pub enum MenuCommand {
-    /// Start a new game.
+    /// Start a new game: the list of levels.
     StartGame,
+    /// "New Game" with a difficulty chosen, 0 (Tourist) to 4 (Serious): the campaign from its first level.
+    NewCampaign(u8),
     /// "Continue" on the main menu: load the last saved game.
     ContinueGame,
     /// "Save Game" on the pause menu: the quick save.
@@ -102,6 +114,7 @@ pub(crate) enum Action {
     ChooseGameFolder,
     ContinuePlaying,
     RestartLevel,
+    NewCampaign(u8),
     Open(ScreenId),
     Back,
 }
@@ -129,9 +142,11 @@ pub(crate) enum Item {
 
 pub(crate) fn title(screen: ScreenId) -> &'static str {
     match screen {
-        ScreenId::Main | ScreenId::MainContinue => "SS2RS",
+        ScreenId::Main | ScreenId::MainContinue | ScreenId::Title => "SS2RS",
+        ScreenId::SingleNew | ScreenId::SingleContinue => "Single Player",
+        ScreenId::Difficulty => "Select Difficulty",
         ScreenId::Options => "Options",
-        ScreenId::Pause => "Paused",
+        ScreenId::Pause | ScreenId::PauseOriginal => "Paused",
         ScreenId::About => "About",
         ScreenId::GameOver => "Game Over",
     }
@@ -275,6 +290,96 @@ pub(crate) fn items(screen: ScreenId) -> &'static [Item] {
                 action: QuitToMenu,
             },
         ],
+        ScreenId::Title => &[
+            Item::Button {
+                label: "SINGLE PLAYER",
+                action: Open(ScreenId::SingleNew),
+            },
+            Item::Button {
+                label: "OPTIONS",
+                action: Open(ScreenId::Options),
+            },
+            Item::Button {
+                label: "CHOOSE GAME FOLDER",
+                action: ChooseGameFolder,
+            },
+            Item::Button {
+                label: "ABOUT",
+                action: Open(ScreenId::About),
+            },
+            Item::Button {
+                label: "QUIT",
+                action: Quit,
+            },
+        ],
+        ScreenId::SingleNew => &[
+            Item::Button {
+                label: "NEW GAME",
+                action: Open(ScreenId::Difficulty),
+            },
+            Item::Button {
+                label: "CUSTOM LEVEL",
+                action: StartGame,
+            },
+        ],
+        ScreenId::SingleContinue => &[
+            Item::Button {
+                label: "CONTINUE PLAYING",
+                action: ContinueGame,
+            },
+            Item::Button {
+                label: "NEW GAME",
+                action: Open(ScreenId::Difficulty),
+            },
+            Item::Button {
+                label: "CUSTOM LEVEL",
+                action: StartGame,
+            },
+        ],
+        ScreenId::Difficulty => &[
+            Item::Button {
+                label: "TOURIST",
+                action: NewCampaign(0),
+            },
+            Item::Button {
+                label: "EASY",
+                action: NewCampaign(1),
+            },
+            Item::Button {
+                label: "NORMAL",
+                action: NewCampaign(2),
+            },
+            Item::Button {
+                label: "HARD",
+                action: NewCampaign(3),
+            },
+            Item::Button {
+                label: "SERIOUS",
+                action: NewCampaign(4),
+            },
+        ],
+        ScreenId::PauseOriginal => &[
+            Item::Button {
+                label: "CONTINUE PLAYING",
+                action: Resume,
+            },
+            Item::Button {
+                label: "SAVE GAME",
+                action: SaveGame,
+            },
+            Item::Button {
+                label: "LOAD GAME",
+                action: LoadGame,
+            },
+            Item::Button {
+                label: "OPTIONS",
+                action: Open(ScreenId::Options),
+            },
+            Item::Button {
+                label: "QUIT",
+                action: QuitToMenu,
+            },
+        ],
         ScreenId::GameOver => &[
             Item::Button {
                 label: "Continue Playing",
@@ -290,6 +395,10 @@ pub(crate) fn items(screen: ScreenId) -> &'static [Item] {
             },
         ],
     }
+}
+
+fn is_single(screen: ScreenId) -> bool {
+    matches!(screen, ScreenId::SingleNew | ScreenId::SingleContinue)
 }
 
 pub(crate) fn focusable(item: &Item) -> bool {
@@ -321,6 +430,8 @@ pub struct Menu {
     pub(crate) pressed: Option<usize>,
     /// Whether the main menu offers "Continue".
     can_continue: bool,
+    /// Whether the screens are the original's ([`Menu::set_original`]).
+    original: bool,
     /// The tabbed options screen the host attached (T04-052); the options screen shows it instead of the built-in rows while there is one.
     pub(crate) options: Option<OptionsPanel>,
 }
@@ -334,6 +445,7 @@ impl Menu {
             settings: settings.clamped(),
             pressed: None,
             can_continue: false,
+            original: false,
             options: None,
         };
         m.reset_focus();
@@ -342,7 +454,11 @@ impl Menu {
 
     /// Show the pause screen (used when the player presses Escape in game).
     pub fn open_pause(&mut self) {
-        self.stack = vec![ScreenId::Pause];
+        self.stack = vec![if self.original {
+            ScreenId::PauseOriginal
+        } else {
+            ScreenId::Pause
+        }];
         self.reset_focus();
     }
 
@@ -367,7 +483,16 @@ impl Menu {
         }
         let old = self.main_screen();
         self.can_continue = can;
-        if self.stack.first() == Some(&old) {
+        let single = self.single_screen();
+        if let Some(top) = self.stack.iter_mut().find(|s| is_single(**s))
+            && *top != single
+        {
+            *top = single;
+            if is_single(self.screen()) {
+                self.reset_focus();
+            }
+        }
+        if self.stack.first() == Some(&old) && old != self.main_screen() {
             self.stack[0] = self.main_screen();
             if self.stack.len() == 1 {
                 self.reset_focus();
@@ -375,8 +500,38 @@ impl Menu {
         }
     }
 
-    fn main_screen(&self) -> ScreenId {
+    /// Show the original's screens and flow (main menu, single player, difficulty), for a host that draws them
+    /// with [`crate::menu_skin::MenuSkin`]; off, the placeholder's. A change while the main or pause menu is up
+    /// shows that menu again.
+    pub fn set_original(&mut self, original: bool) {
+        if self.original == original {
+            return;
+        }
+        self.original = original;
+        match self.stack.first() {
+            Some(ScreenId::Pause | ScreenId::PauseOriginal) => self.open_pause(),
+            Some(ScreenId::Main | ScreenId::MainContinue | ScreenId::Title) => self.open_main(),
+            _ => {}
+        }
+    }
+
+    /// Whether the original's screens are shown.
+    pub fn is_original(&self) -> bool {
+        self.original
+    }
+
+    fn single_screen(&self) -> ScreenId {
         if self.can_continue {
+            ScreenId::SingleContinue
+        } else {
+            ScreenId::SingleNew
+        }
+    }
+
+    fn main_screen(&self) -> ScreenId {
+        if self.original {
+            ScreenId::Title
+        } else if self.can_continue {
             ScreenId::MainContinue
         } else {
             ScreenId::Main
@@ -456,7 +611,12 @@ impl Menu {
 
     fn reset_focus(&mut self) {
         self.pressed = None;
-        self.focus = items(self.screen()).iter().position(focusable).unwrap_or(0);
+        self.focus = if self.screen() == ScreenId::Difficulty {
+            // Normal.
+            2
+        } else {
+            items(self.screen()).iter().position(focusable).unwrap_or(0)
+        };
     }
 
     fn handle_nav(&mut self, n: NavInput) -> Vec<MenuCommand> {
@@ -531,11 +691,17 @@ impl Menu {
             Action::ChooseGameFolder => vec![MenuCommand::ChooseGameFolder],
             Action::ContinuePlaying => vec![MenuCommand::ContinuePlaying],
             Action::RestartLevel => vec![MenuCommand::RestartLevel],
+            Action::NewCampaign(difficulty) => vec![MenuCommand::NewCampaign(difficulty)],
             Action::QuitToMenu => {
                 self.open_main();
                 vec![MenuCommand::QuitToMenu]
             }
             Action::Open(screen) => {
+                let screen = if is_single(screen) {
+                    self.single_screen()
+                } else {
+                    screen
+                };
                 self.stack.push(screen);
                 self.reset_focus();
                 if screen == ScreenId::Options {
@@ -554,7 +720,7 @@ impl Menu {
             self.stack.pop();
             self.reset_focus();
             Vec::new()
-        } else if self.screen() == ScreenId::Pause {
+        } else if matches!(self.screen(), ScreenId::Pause | ScreenId::PauseOriginal) {
             vec![MenuCommand::Resume]
         } else {
             Vec::new()

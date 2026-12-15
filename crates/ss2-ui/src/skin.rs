@@ -14,7 +14,8 @@ const TEXT_TOP: f32 = 14.0;
 impl Menu {
     /// One rectangle per item of the current screen (spacers included), in canvas units.
     pub fn item_rects(&self) -> Vec<Rect> {
-        item_rects(items(self.screen()))
+        crate::menu_skin::item_rects(self.screen())
+            .unwrap_or_else(|| item_rects(items(self.screen())))
     }
 
     /// Everything to draw for the current screen, back to front. Allocates a new list: a frame loop should keep one and call [`Menu::draw_into`].

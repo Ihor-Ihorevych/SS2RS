@@ -698,6 +698,8 @@ pub(crate) struct AppAudio {
     focused: bool,
     suspended: bool,
     volumes: Option<[f32; 3]>,
+    /// Whether the menus' music is playing.
+    menu_music: bool,
     /// The voice and interface volumes of the options screen (the settings file has no room for them), and whether the mixer has them yet.
     extra: [f32; 2],
     extra_sent: bool,
@@ -710,6 +712,7 @@ impl AppAudio {
             focused: true,
             suspended: false,
             volumes: None,
+            menu_music: false,
             extra: [1.0, 1.0],
             extra_sent: false,
         }
@@ -759,9 +762,49 @@ impl AppAudio {
         }
     }
 
+    /// Ask for the menus' sounds, so that the first click is heard (a level's end drops every sound).
+    pub(crate) fn load_menu_sounds(&mut self, paths: &[&str]) {
+        if let Some(audio) = &mut self.audio {
+            for path in paths {
+                audio.resources().sound(path);
+            }
+        }
+    }
+
+    /// A menu's sound, on the interface bus (heard while the level behind a pause menu is suspended).
+    pub(crate) fn menu_sound(&mut self, path: &str) {
+        if let Some(audio) = &mut self.audio {
+            let sound = audio.resources().sound(path);
+            if let Err(why) = audio.play(sound, &PlayParams::ui()) {
+                tracing::warn!("menu sound not played: {why}");
+            }
+        }
+    }
+
+    /// Start, keep or stop the menus' music. Call once a frame; only while no level is loaded.
+    pub(crate) fn menu_music(&mut self, path: &str, on: bool) {
+        let Some(audio) = &mut self.audio else {
+            return;
+        };
+        if !on && !self.menu_music {
+            return;
+        }
+        self.menu_music = on;
+        // A generation no level's slot reaches, so that either side's next track starts.
+        let slot = MusicSlot {
+            path: on.then(|| path.to_string()),
+            generation: if on { u32::MAX - 1 } else { u32::MAX },
+            paused: false,
+            gain: 1.0,
+            looped: true,
+        };
+        audio.update_music(&[slot]);
+    }
+
     /// Once a frame: apply the master, music and effects volumes of the settings when they changed, and suspend the sound while the window
-    /// is not focused or no level is being played (the pause menu, a loading screen).
-    pub(crate) fn sync(&mut self, settings: &Settings, playing: bool) {
+    /// is not focused or a level is held (the pause menu, a loading screen). `menu` is the main menu and the level list, which have no
+    /// level behind them and sound.
+    pub(crate) fn sync(&mut self, settings: &Settings, playing: bool, menu: bool) {
         let Some(audio) = &mut self.audio else {
             return;
         };
@@ -781,7 +824,7 @@ impl AppAudio {
             audio.set_bus_volume(Bus::Ui, self.extra[1]);
             self.extra_sent = true;
         }
-        let suspend = !self.focused || !playing;
+        let suspend = !self.focused || !(playing || menu);
         if suspend != self.suspended {
             audio.set_suspended(suspend);
             self.suspended = suspend;

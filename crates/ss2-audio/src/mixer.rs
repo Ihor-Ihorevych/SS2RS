@@ -11,7 +11,7 @@
 //!   playing, so they are in the right place if they become audible again, but cost no mixing. Which voices stay audible: higher priority first,
 //!   then the louder, then the older. **`Priority::CRITICAL` voices are never virtualized by pressure**, and do not count against the limit.
 //!   A voice beyond its `max_distance` is silent and so virtualized too.
-//! * **Suspend** (`set_suspended`) fades the output to silence and back without dropping voices.
+//! * **Suspend** (`set_suspended`) fades the output (all but [`Bus::Ui`]) to silence and back without dropping voices.
 //! * **Smooth**: gains change by a ramp across each block (and stops fade out), so nothing clicks.
 //!
 //! **Deterministic**: voices are visited in id order, all arithmetic is `f32` (the playback cursor is `f64`), nothing reads a clock: the same calls give the
@@ -418,7 +418,8 @@ impl Mixer {
         self.bus[bus_index(bus)]
     }
 
-    /// Fade the output to silence (the app is suspended or unfocused) or back, without dropping voices.
+    /// Fade the output to silence (the app is suspended or unfocused) or back, without dropping voices. The
+    /// interface bus is left alone: a pause menu's sounds are heard.
     pub fn set_suspended(&mut self, suspended: bool) {
         self.suspended = suspended;
     }
@@ -595,6 +596,12 @@ impl Mixer {
                 v.gain = [0.0; 2];
                 v.fresh = false;
             }
+            // The interface bus is heard while the rest is suspended (the pause menu's clicks).
+            let (suspend_from, suspend_to) = if v.params.bus == Bus::Ui {
+                (1.0, 1.0)
+            } else {
+                (suspend_from, suspend_to)
+            };
             let ctx = BlockCtx {
                 frames,
                 mixer_rate,

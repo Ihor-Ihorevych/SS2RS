@@ -1,0 +1,259 @@
+//! The menus in the original's look (T10-047): their pictures and fonts loaded from the install, the frame
+//! `ss2_ui::menu_skin` draws turned into the renderer's commands, and which sound a menu input makes.
+//!
+//! Without game data (or with an install whose fonts cannot be read) nothing is loaded and the menus keep the
+//! placeholder skin.
+
+use std::collections::HashMap;
+
+use ss2_render::{ImageHandle, Renderer, UiFrame, push_hud_frame};
+use ss2_ui::hud::{HudFrame, HudImage};
+use ss2_ui::menu_skin::{MenuImage, MenuSkin};
+use ss2_ui::{CANVAS_H, CANVAS_W, Canvas, Color, DrawList, Menu, ScreenId, UiInput, Vec2};
+use ss2_vfs::Vfs;
+
+use crate::hud_assets::{load_font, read_texture};
+
+const TEXTURES: &str = "content/serioussam2/textures/menu";
+const ZURICH: &str = "content/serioussam2/fonts/seriouszurich_hd.fnt";
+const VERDANA: &str = "content/serioussam2/fonts/seriousverdana_menu.fnt";
+
+const DIFFICULTIES: [&str; 5] = ["tourist", "easy", "normal", "hard", "serious"];
+
+/// The texture of each picture, by the file's name in the menu textures.
+fn pictures() -> impl Iterator<Item = (MenuImage, String)> {
+    [
+        (MenuImage::Background, "background_blue_pc"),
+        (MenuImage::UpperBar, "upper_background_bar"),
+        (MenuImage::LowerBar, "bottom_background_bar"),
+        (MenuImage::Logo, "serioussam2logo"),
+        (MenuImage::Sam, "sam_menu_pc"),
+        (MenuImage::BoxCorner, "ingame_menu_corner"),
+        (MenuImage::BoxTile, "ingame_menu_tile"),
+        (MenuImage::ActiveTile, "active_item_tile"),
+        (MenuImage::Enter, "pc_enter"),
+        (MenuImage::Esc, "pc_esc"),
+    ]
+    .into_iter()
+    .map(|(image, name)| (image, name.to_string()))
+    .chain(
+        (0u8..)
+            .zip(DIFFICULTIES)
+            .map(|(i, name)| (MenuImage::Difficulty(i), format!("difficulty{name}"))),
+    )
+}
+
+struct Assets {
+    skin: MenuSkin,
+    images: HashMap<HudImage, ImageHandle>,
+}
+
+impl Assets {
+    fn load(renderer: &mut Renderer, vfs: &dyn Vfs) -> Result<Assets, String> {
+        let mut images = HashMap::new();
+        let mut font = |renderer: &mut Renderer, path, role: MenuImage| {
+            let role = HudImage::Menu(role);
+            load_font(renderer, vfs, path, role).map(|(font, handle, _)| {
+                images.insert(role, handle);
+                font
+            })
+        };
+        let zurich = font(renderer, ZURICH, MenuImage::ZurichFont)?;
+        let verdana = font(renderer, VERDANA, MenuImage::VerdanaFont)?;
+        for (role, name) in pictures() {
+            let path = format!("{TEXTURES}/{name}.tex");
+            let uploaded = read_texture(vfs, &path)
+                .and_then(|image| renderer.create_image(&image).map_err(|e| e.to_string()));
+            match uploaded {
+                Ok(handle) => {
+                    images.insert(HudImage::Menu(role), handle);
+                }
+                Err(e) => tracing::warn!("menu picture not loaded: {e}"),
+            }
+        }
+        Ok(Assets {
+            skin: MenuSkin::new(zurich, verdana),
+            images,
+        })
+    }
+}
+
+/// The menus' assets and the frame built from them.
+#[derive(Default)]
+pub(crate) struct MenuView {
+    assets: Option<Assets>,
+    /// Whether loading was tried (once per game folder).
+    tried: bool,
+    hud: HudFrame,
+    frame: UiFrame,
+}
+
+impl MenuView {
+    /// Load the pictures and fonts, the first time only.
+    pub(crate) fn load(&mut self, renderer: &mut Renderer, vfs: &dyn Vfs) {
+        if self.tried {
+            return;
+        }
+        self.tried = true;
+        match Assets::load(renderer, vfs) {
+            Ok(assets) => self.assets = Some(assets),
+            Err(e) => tracing::warn!("the menus keep the placeholder skin: {e}"),
+        }
+    }
+
+    /// Forget the assets (another game folder was chosen).
+    pub(crate) fn reset(&mut self, renderer: Option<&mut Renderer>) {
+        if let (Some(renderer), Some(assets)) = (renderer, self.assets.take()) {
+            for handle in assets.images.into_values() {
+                renderer.destroy_image(handle);
+            }
+        }
+        self.assets = None;
+        self.tried = false;
+    }
+
+    /// Whether the original's look can be drawn.
+    pub(crate) fn ready(&self) -> bool {
+        self.assets.is_some()
+    }
+
+    /// Build the frame of the menu's screen; `list` is what `menu` drew. `false` without assets.
+    pub(crate) fn build_menu(&mut self, menu: &Menu, list: &DrawList, time: f32) -> bool {
+        let Some(assets) = &self.assets else {
+            return false;
+        };
+        self.hud.clear();
+        if !assets.skin.draw(menu, time, &mut self.hud) {
+            assets.skin.draw_list(list, &mut self.hud);
+        }
+        self.convert()
+    }
+
+    /// Build the frame of any other screen from its `list`. `false` without assets.
+    pub(crate) fn build_list(&mut self, list: &DrawList) -> bool {
+        let Some(assets) = &self.assets else {
+            return false;
+        };
+        self.hud.clear();
+        assets.skin.draw_list(list, &mut self.hud);
+        self.convert()
+    }
+
+    fn convert(&mut self) -> bool {
+        self.frame.clear();
+        if let Some(assets) = &self.assets {
+            push_canvas_frame(&self.hud, assets, &mut self.frame);
+        }
+        true
+    }
+
+    /// Append a centred line of the menus' large font to another screen's frame (`at` its top middle, `height`
+    /// the line's height, in canvas units). `false`, and nothing appended, without assets.
+    pub(crate) fn centered_line(
+        &self,
+        out: &mut UiFrame,
+        text: &str,
+        at: Vec2,
+        height: f32,
+        color: Color,
+    ) -> bool {
+        let Some(assets) = &self.assets else {
+            return false;
+        };
+        let mut hud = HudFrame::default();
+        assets.skin.centered_line(text, at, height, color, &mut hud);
+        push_canvas_frame(&hud, assets, out);
+        true
+    }
+
+    /// The frame last built.
+    pub(crate) fn frame(&self) -> &UiFrame {
+        &self.frame
+    }
+}
+
+/// `hud` is in canvas units already: the conversion's canvas is the identity.
+fn push_canvas_frame(hud: &HudFrame, assets: &Assets, out: &mut UiFrame) {
+    let Some(canvas) = Canvas::fit(CANVAS_W as u32, CANVAS_H as u32) else {
+        return;
+    };
+    push_hud_frame(
+        hud,
+        &canvas,
+        &|image| assets.images.get(&image).copied(),
+        out,
+    );
+}
+
+/// Where the menus stand: which screen and which row has the focus.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Place {
+    /// A screen of the menu.
+    Menu(ScreenId, Option<usize>),
+    /// The level list.
+    Levels(Option<String>),
+}
+
+/// The original's menu sounds.
+pub(crate) const MOVE_SOUND: &str = "content/serioussam2/sounds/menu/move1.wav";
+pub(crate) const SELECT_SOUND: &str = "content/serioussam2/sounds/menu/select2.wav";
+pub(crate) const BACK_SOUND: &str = "content/serioussam2/sounds/menu/back2.wav";
+/// The main menu's music (`Databases/MenuLayout.rsc`).
+pub(crate) const MUSIC: &str = "content/serioussam2/music/menu/menu.ogg";
+
+/// The sound `input` made when it took the menus from `before` to `after` (`None`: no menu is up).
+pub(crate) fn click(
+    before: Option<&Place>,
+    after: Option<&Place>,
+    input: UiInput,
+) -> Option<&'static str> {
+    use ss2_core::input::NavInput;
+    let before = before?;
+    let screen_changed = match (before, after) {
+        (Place::Menu(a, _), Some(Place::Menu(b, _))) => a != b,
+        (Place::Levels(_), Some(Place::Levels(_))) => false,
+        _ => true,
+    };
+    match input {
+        UiInput::Nav(NavInput::Back) => screen_changed.then_some(BACK_SOUND),
+        UiInput::Nav(NavInput::Activate) => Some(SELECT_SOUND),
+        UiInput::Nav(NavInput::Left | NavInput::Right) => Some(MOVE_SOUND),
+        UiInput::PointerReleased(_) => screen_changed.then_some(SELECT_SOUND),
+        UiInput::Nav(NavInput::Up | NavInput::Down) | UiInput::PointerMoved(_) => {
+            (!screen_changed && Some(before) != after).then_some(MOVE_SOUND)
+        }
+        UiInput::PointerPressed(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ss2_core::input::NavInput;
+
+    use super::*;
+
+    #[test]
+    fn inputs_sound_by_what_they_did() {
+        let main = Place::Menu(ScreenId::Title, Some(0));
+        let below = Place::Menu(ScreenId::Title, Some(1));
+        let single = Place::Menu(ScreenId::SingleNew, Some(0));
+        let down = UiInput::Nav(NavInput::Down);
+        assert_eq!(click(Some(&main), Some(&below), down), Some(MOVE_SOUND));
+        assert_eq!(click(Some(&main), Some(&main), down), None);
+        let enter = UiInput::Nav(NavInput::Activate);
+        assert_eq!(click(Some(&main), Some(&single), enter), Some(SELECT_SOUND));
+        assert_eq!(click(Some(&main), None, enter), Some(SELECT_SOUND));
+        let back = UiInput::Nav(NavInput::Back);
+        assert_eq!(click(Some(&single), Some(&main), back), Some(BACK_SOUND));
+        assert_eq!(click(Some(&main), Some(&main), back), None);
+        assert_eq!(click(None, Some(&main), enter), None);
+    }
+
+    #[test]
+    fn without_assets_nothing_is_built() {
+        let mut view = MenuView::default();
+        assert!(!view.ready());
+        assert!(!view.build_list(&DrawList::default()));
+        assert!(view.frame().is_empty());
+    }
+}

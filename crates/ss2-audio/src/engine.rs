@@ -840,6 +840,8 @@ impl Engine {
     fn finish(&mut self) {
         if matches!(self.sink, Sink::Open(_)) {
             self.mixer.set_suspended(true);
+            // Suspending leaves the interface bus alone: its voices are stopped with the same fade.
+            self.mixer.stop_all(self.cfg.mixer.declick_ms);
             // Two declick times of the fade, rendered into the ring behind what is queued.
             let blocks = (2.0 * f64::from(self.cfg.mixer.declick_ms) / 1000.0
                 * f64::from(self.cfg.mixer.sample_rate)

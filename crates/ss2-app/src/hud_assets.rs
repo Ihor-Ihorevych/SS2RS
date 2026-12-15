@@ -103,7 +103,7 @@ pub(crate) fn transpose(image: &ImageRgba8) -> ImageRgba8 {
 }
 
 /// Make a [`BitmapFont`] of a `.fnt` file and upload its atlas as `role`.
-fn load_font(
+pub(crate) fn load_font(
     renderer: &mut Renderer,
     vfs: &dyn Vfs,
     path: &str,

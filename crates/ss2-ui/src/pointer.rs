@@ -42,6 +42,12 @@ impl Menu {
                 self.pressed = Some(i);
                 Vec::new()
             }
+            UiInput::PointerReleased(p)
+                if crate::menu_skin::back_rect(self.screen()).is_some_and(|r| r.contains(p)) =>
+            {
+                self.pressed = None;
+                self.perform(crate::menu::Action::Back)
+            }
             UiInput::PointerReleased(p) => match (self.pressed.take(), hit(p)) {
                 (Some(a), Some(b)) if a == b => {
                     self.focus = a;

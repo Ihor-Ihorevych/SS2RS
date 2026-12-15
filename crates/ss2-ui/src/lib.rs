@@ -17,6 +17,7 @@ pub mod lobby;
 pub use draw::*;
 pub use geometry::*;
 pub mod menu;
+pub mod menu_skin;
 pub use menu::*;
 #[cfg(test)]
 mod about_tests;

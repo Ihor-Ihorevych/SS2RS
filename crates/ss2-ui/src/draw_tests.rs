@@ -113,6 +113,11 @@ fn pointer_and_nav_fuzz_never_panics_and_keeps_focus_valid() {
         ScreenId::Pause,
         ScreenId::About,
         ScreenId::GameOver,
+        ScreenId::Title,
+        ScreenId::SingleNew,
+        ScreenId::SingleContinue,
+        ScreenId::Difficulty,
+        ScreenId::PauseOriginal,
     ] {
         let mut m = Menu::new(Settings::default());
         match screen {
@@ -128,6 +133,20 @@ fn pointer_and_nav_fuzz_never_panics_and_keeps_focus_valid() {
             ScreenId::GameOver => m.open_game_over(),
             ScreenId::Main => {}
             ScreenId::MainContinue => m.set_can_continue(true),
+            ScreenId::Title => m.set_original(true),
+            ScreenId::SingleNew | ScreenId::SingleContinue | ScreenId::Difficulty => {
+                m.set_original(true);
+                m.set_can_continue(screen == ScreenId::SingleContinue);
+                m.handle(UiInput::Nav(NavInput::Activate));
+                if screen == ScreenId::Difficulty {
+                    m.handle(UiInput::Nav(NavInput::Activate));
+                }
+                assert_eq!(m.screen(), screen);
+            }
+            ScreenId::PauseOriginal => {
+                m.set_original(true);
+                m.open_pause();
+            }
         }
         for _ in 0..200 {
             let p = Vec2 {

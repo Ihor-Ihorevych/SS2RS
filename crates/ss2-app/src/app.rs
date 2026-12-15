@@ -19,6 +19,7 @@ use ss2_core::settings::Settings;
 use ss2_game::campaign::PlayerCarry;
 use ss2_game::chapter_start;
 use ss2_game::debug_viz::{self, ImpactMarks};
+use ss2_game::difficulty::Difficulty;
 use ss2_game::entities::level_id_from_next_level_path;
 use ss2_game::play::{Mode, PlaySession};
 use ss2_game::projectile::ProjectileWorld;
@@ -62,6 +63,7 @@ use crate::level_session::{
     SKY, WorldUpload, pose_attachments, pose_skinned, send_static_world, upload_with,
 };
 use crate::loading_screen::LoadingScreen;
+use crate::menu_view::{self, MenuView, Place};
 use crate::mover_render;
 use crate::muzzle::{Muzzle, ViewModelSlots};
 use crate::options;
@@ -225,6 +227,8 @@ struct Playing {
 /// **T09-020g, stand-in**: how long "THE END" shows when the scripts ask for the campaign's end
 /// sequence, in place of its movies and statistics screen.
 const THE_END_SECONDS: f32 = 10.0;
+/// The level "New Game" starts the campaign with.
+const FIRST_LEVEL: &str = "1_1_jungle";
 
 /// Start `session`'s level at its chapter called `name` (`--chapter`, T09-020g); a name the level
 /// has no chapter of on its chain is logged and the level starts at its first chapter.
@@ -411,6 +415,8 @@ struct App {
     draw_list: DrawList,
     /// The pictures and the frame of the screen a level loads behind (T10-009b).
     loading_screen: LoadingScreen,
+    /// The menus in the original's look (T10-047).
+    menu_view: MenuView,
     /// T10-020b: the statistics of the level just ended, on screen until "Continue".
     level_end: Option<LevelEnd>,
     /// The in-game HUD (T10-003): its assets, lines, flashes and the frame it draws over the world.
@@ -617,6 +623,7 @@ impl App {
             menu: Menu::new(settings),
             draw_list: DrawList::default(),
             loading_screen: LoadingScreen::default(),
+            menu_view: MenuView::default(),
             level_end: None,
             hud: HudView::new(),
             settings_path,
@@ -967,7 +974,59 @@ impl App {
         }
     }
 
+    /// Where the menus stand, `None` when none is up.
+    fn menu_place(&self) -> Option<Place> {
+        if self.wizard.is_some() || self.level_end.is_some() {
+            return None;
+        }
+        match (self.state.scene, &self.phase) {
+            (Scene::Menu, _) => Some(Place::Menu(self.menu.screen(), self.menu.focused())),
+            (Scene::Playing, Some(Phase::Picking(picker))) => {
+                Some(Place::Levels(picker.focused().map(str::to_string)))
+            }
+            _ => None,
+        }
+    }
+
+    /// "New Game" with a difficulty chosen: keep it and load the campaign's first level.
+    fn new_campaign(&mut self, difficulty: u8) {
+        if let Some(chosen) = Difficulty::ALL.get(usize::from(difficulty)) {
+            self.game.gameplay.difficulty = *chosen;
+            let mut core = self.state.settings.clone();
+            self.game.write_core(&mut core);
+            let mut effects = self.state.apply(MenuCommand::SettingsChanged(core));
+            effects.save_settings = true;
+            // The options file is read over the settings file at start: it must agree.
+            if let Some(path) = &self.options_path
+                && let Err(e) = options::save(path, &self.game)
+            {
+                tracing::warn!("could not save the options: {e}");
+            }
+            self.run_effects(effects);
+        }
+        let entries = self.levels.entries();
+        let first = entries
+            .iter()
+            .find(|e| e.id.eq_ignore_ascii_case(FIRST_LEVEL))
+            .or(entries.first());
+        if let Some(id) = first.map(|e| e.id.clone()) {
+            self.start_loading(&id);
+        }
+    }
+
+    /// An input, and the sound it made if a menu took it.
     fn dispatch(&mut self, input: UiInput) {
+        let before = self.menu_place();
+        self.take_input(input);
+        if self.menu_view.ready()
+            && let Some(sound) =
+                menu_view::click(before.as_ref(), self.menu_place().as_ref(), input)
+        {
+            self.sound.menu_sound(sound);
+        }
+    }
+
+    fn take_input(&mut self, input: UiInput) {
         if let Some(wizard) = &mut self.wizard {
             wizard.handle(WizardInput::Ui(input));
             return;
@@ -1010,6 +1069,7 @@ impl App {
                 MenuCommand::StartGame => {
                     self.phase = Some(Phase::Picking(self.new_picker()));
                 }
+                MenuCommand::NewCampaign(difficulty) => self.new_campaign(difficulty),
                 MenuCommand::Resume => {
                     if self.phase.is_none() {
                         self.phase = Some(Phase::Picking(self.new_picker()));
@@ -1437,6 +1497,8 @@ impl App {
                     self.sound.set_vfs(vfs);
                 }
                 self.levels = Arc::new(levels);
+                self.menu_view.reset(self.renderer.as_mut());
+                self.menu.set_original(false);
                 self.close_wizard();
             }
             // Opened from the menu, quitting goes back to it with the levels of before.
@@ -1823,6 +1885,14 @@ impl App {
         // T09-039: this frame's debug lines (live-projectile crosses and fading impact marks);
         // empty outside `Playing`, which also clears whatever the renderer drew last.
         let mut debug_lines = Vec::new();
+        // T10-047: the original's menus, once their pictures and fonts are read.
+        if let (Some(renderer), Some(vfs)) = (self.renderer.as_mut(), self.levels.vfs()) {
+            self.menu_view.load(renderer, vfs);
+            self.menu.set_original(self.menu_view.ready());
+        }
+        // Whether the frame of `menu_view` is this frame's picture.
+        let mut skinned = false;
+        let menu_time = self.clock.as_secs_f32();
         let clear = match (self.state.scene, &mut self.phase) {
             _ if self.wizard.is_some() => {
                 if let Some(wizard) = &self.wizard {
@@ -1832,6 +1902,9 @@ impl App {
             }
             (Scene::Menu, _) => {
                 self.menu.draw_into(&mut self.draw_list);
+                skinned = self
+                    .menu_view
+                    .build_menu(&self.menu, &self.draw_list, menu_time);
                 theme::BACKGROUND
             }
             (Scene::Playing, _) if self.level_end.is_some() => {
@@ -1839,11 +1912,13 @@ impl App {
                 if let Some(end) = &self.level_end {
                     end.screen.draw(&mut self.draw_list);
                 }
+                skinned = self.menu_view.build_list(&self.draw_list);
                 theme::BACKGROUND
             }
             (Scene::Playing, Some(Phase::Picking(picker))) => {
                 self.draw_list.clear();
                 picker.draw(&mut self.draw_list);
+                skinned = self.menu_view.build_list(&self.draw_list);
                 theme::BACKGROUND
             }
             (Scene::Playing, Some(Phase::Loading(loading))) => {
@@ -1852,7 +1927,7 @@ impl App {
                     self.loading_screen
                         .prepare(renderer, &self.levels, &loading.id);
                 }
-                self.loading_screen.build(loading);
+                self.loading_screen.build(loading, &self.menu_view);
                 loading_shown = true;
                 Color([0.0, 0.0, 0.0, 1.0])
             }
@@ -2616,6 +2691,7 @@ impl App {
                     None if loading_shown => {
                         renderer.render_frame(self.loading_screen.frame(), clear)
                     }
+                    None if skinned => renderer.render_frame(self.menu_view.frame(), clear),
                     None => renderer.render(&self.draw_list, clear),
                 })
             };
@@ -2638,6 +2714,9 @@ impl App {
                         ),
                     Some(camera) => {
                         renderer.render_world_to_image(camera, Some(&self.draw_list), clear)
+                    }
+                    None if skinned => {
+                        renderer.render_frame_to_image(self.menu_view.frame(), clear)
                     }
                     None => renderer.capture_frame(Some(&self.draw_list), clear),
                 };
@@ -2768,7 +2847,18 @@ impl AppHandler for App {
         {
             self.dispatch(UiInput::Nav(nav));
         }
-        self.sound.sync(&self.state.settings, self.is_playing());
+        let menu = self.menu_view.ready() && self.phase.is_none()
+            || matches!(self.phase, Some(Phase::Picking(_)));
+        if self.menu_view.ready() {
+            self.sound.load_menu_sounds(&[
+                menu_view::MOVE_SOUND,
+                menu_view::SELECT_SOUND,
+                menu_view::BACK_SOUND,
+            ]);
+            self.sound.menu_music(menu_view::MUSIC, menu);
+        }
+        self.sound
+            .sync(&self.state.settings, self.is_playing(), menu);
         let ticking = Instant::now();
         {
             profiling::profile_scope!("logic");

@@ -66,7 +66,7 @@ matching line. Binaries are unsigned ([RELEASING](RELEASING.md) section 6); sign
 | `-h`/`--help`, `-V`/`--version` | usage / version | usage / version |
 
 `ss2-app` also has `--smoke-frames N` (open, render N frames, exit; see [install](user/install.md)) and
-`--screenshot main|options|pause OUT.png [--size WxH]`. Environment: `SS2_DATA_DIR` (install folder), `SS2_LOG`
+`--screenshot main|single|difficulty|levels|options|pause|about|game_over OUT.png [--size WxH]`. Environment: `SS2_DATA_DIR` (install folder), `SS2_LOG`
 (log filter, e.g. `SS2_LOG=debug`; `crates/ss2-core/src/logging.rs`).
 
 ## 3. Structured feedback form
