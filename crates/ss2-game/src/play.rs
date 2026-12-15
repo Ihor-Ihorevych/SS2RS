@@ -1480,7 +1480,12 @@ impl PlaySession {
         if points != 0 {
             self.game_mode.add_score(points);
         }
-        self.walker.velocity += self.gameplay.take_player_push();
+        let push = self.gameplay.take_player_push();
+        self.walker.velocity += push;
+        // A kick's throw lifts him off the ground, or its friction would eat it (T09-287).
+        if push.y > 0.0 {
+            self.walker.grounded = false;
+        }
         // T09-166: a launch pad throws the player (and the puppets that walk onto it).
         let on_foot = player.map(|hull| (hull, self.walker.velocity));
         if let Some(velocity) = self.gameplay.step_bouncers(on_foot, dt) {

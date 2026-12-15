@@ -547,6 +547,12 @@ pub fn rolling_top_speed(params: &EntityParams) -> Option<f32> {
     number(&params.root, "rbpp_fMaxLinearVelocity").filter(|top| *top > 0.0)
 }
 
+/// How fast it picks that speed up (`rbpp_fLinearAccel`), metres a second squared.
+#[must_use]
+pub(crate) fn rolling_acceleration(params: &EntityParams) -> f32 {
+    number(&params.root, "rbpp_fLinearAccel").unwrap_or(15.0)
+}
+
 fn mobility(params: &EntityParams) -> Option<Mobility> {
     let root = &params.root;
     if let Some(forward) = number(root, "hpp_fMaxVelForward") {

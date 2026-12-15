@@ -5651,6 +5651,8 @@ impl GameplayWorld {
                     puppet.position + way.clamp_length_max(engagement.chase_speed * dt)
                 }
             };
+            // T09-287: what the mover asks of a rolling ball, which turns to no way first.
+            let mover_step = new_position - puppet.position;
             // T09-097: the body turns (`crate::facing`), and a puppet that is not facing its way
             // does not walk.
             let mut turned = 0.0;
@@ -5811,6 +5813,37 @@ impl GameplayWorld {
                     let to = Vec3::new(to.x, to.y.max(floor.min(puppet.position.y)), to.z);
                     air::keep_out(puppet.position, to, &puppet.hull, &breakables)
                 }
+            } else if let Some((top, accel)) = self.rides.ball_motor(puppet.params_path.as_deref())
+            {
+                // T09-287: a rolling ball drives at its foe, on through him, or else the way its
+                // mover or its patrol asks, at its own speed (`crate::ball_drive`).
+                let from = puppet.position;
+                let aim = steering.movement_goal_override.or_else(|| {
+                    target.filter(|_| steering.mover == crate::movers::MoverKind::TowardsFoe)
+                });
+                let way = aim.map_or(mover_step, |a| a - from);
+                let way = Vec3::new(way.x, 0.0, way.z).normalize_or_zero();
+                let adjust = brain_plan.as_ref().map(|p| p.velocity);
+                let top = top
+                    * motion::puppet_speed_multiplier(puppet.motion.as_ref(), evil, enemy_speed)
+                    * adjust.map_or(1.0, |v| v.speed)
+                    * patrol.speed_factor;
+                let accel = accel * adjust.map_or(1.0, |v| v.acceleration);
+                let driven =
+                    crate::ball_drive::steer(puppet.vigour.velocity(), way, top, accel, dt);
+                let radius = (-puppet.hull.bottom).max(puppet.hull.radius.min(0.5));
+                let (to, mut velocity) = crate::ball_drive::roll(physics, from, driven, radius, dt);
+                let kept = if barrier_set.is_empty() {
+                    to
+                } else {
+                    let barred = BarrierBody::puppet(barrier_modes.mode_of(puppet.entity));
+                    barrier_set.constrain(from, to, &barred)
+                };
+                if kept != to {
+                    velocity = (kept - from) / dt;
+                }
+                puppet.vigour.set_velocity(velocity);
+                kept
             } else if puppet.walks_on_ground() {
                 // T09-130: the feelers and the de-blocking turn the step, then the hull keeps the
                 // puppet out of the barrier fields, the other puppets and the level's solid
