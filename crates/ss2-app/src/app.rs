@@ -1918,25 +1918,25 @@ impl App {
                 self.hud.set_boss(playing.session.gameplay().boss_bar());
                 // T09-169: "press to use" over a ride the player can get into.
                 // T09-177: and "The door is locked" over a locked door.
+                let use_key = self.controls.keys().first_name(controls::USE, "E");
                 let ride = playing
                     .session
                     .ride_to_enter()
-                    .map(|_| hud_view::RIDE_PROMPT);
+                    .map(|_| hud_view::ride_prompt(&use_key));
                 let locked = || {
                     playing
                         .session
                         .locked_door_in_view()
-                        .then_some(hud_view::DOOR_LOCKED_PROMPT)
+                        .then(|| hud_view::DOOR_LOCKED_PROMPT.to_string())
                 };
                 // T09-176: "press to take" over a prop.
                 let take = || {
                     playing
                         .session
                         .prop_to_take_in_view()
-                        .then_some(hud_view::TAKE_PROMPT)
+                        .then(|| hud_view::take_prompt(&use_key))
                 };
-                self.hud
-                    .set_prompt(ride.or_else(take).or_else(locked).map(str::to_string));
+                self.hud.set_prompt(ride.or_else(take).or_else(locked));
                 playing.hud_state = state;
             }
             _ => {}
@@ -2573,8 +2573,15 @@ impl App {
                     playing.session.mode() == Mode::Fly,
                 );
                 // T10-048: the game's own text over the world is the HUD's, in the game's fonts.
-                self.hud
-                    .set_announcements(playing.session.waiting_to_respawn(), playing.the_end > 0.0);
+                let fire_key = self
+                    .controls
+                    .keys()
+                    .first_name(controls::FIRE, "Mouse Button 1");
+                self.hud.set_announcements(
+                    playing.session.waiting_to_respawn(),
+                    playing.the_end > 0.0,
+                    &fire_key,
+                );
                 self.hud
                     .set_power_ups(hud_view::power_ups(&playing.session.active_power_ups()));
                 // The debug lines, freshly drawn from the session's own state every frame.
