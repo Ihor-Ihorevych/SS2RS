@@ -40,7 +40,7 @@ Phase 2; until then keep quality tiers as plain settings and avoid designs that 
 - [ ] **T04-010** · Lighting: baked lightmaps (if used) + dynamic lights (point/spot), light culling/clustering, light budget per tier · `XL` → split · `P0` · Deps: T01-045
 - [ ] **T04-011** · Dynamic shadows (cascades/cube/spot), filtering, bias, tier toggles · `L` · `P1`
 - [ ] **T04-015** · Sky (box/dome/procedural?), fog (distance/height), water (reflection/refraction/flow), glass, heat haze · `L` · `P1`
-- [ ] **T04-014** · Decals (bullet holes, blood, scorches), lifetime/pool, projection on static world · `M` · `P2`
+- [~] **T04-014** [INPRG @Ihor-Ihorevych/agent · branch `T04-014-decals-bullet-holes-blood` · 2026-12-15] · Decals (bullet holes, blood, scorches), lifetime/pool, projection on static world · `M` · `P2`
 - [ ] **T04-025** · Occlusion culling (HZB/software) optional, only if profiling shows need · `L` · `P3`
 
 ## Effects & post
