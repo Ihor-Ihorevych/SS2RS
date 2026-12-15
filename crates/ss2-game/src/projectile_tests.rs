@@ -321,9 +321,9 @@ fn area_damage_at_matches_the_hand_computed_linear_falloff() {
     // from `area_damage_at` itself.
     assert_eq!(area_damage_at(0.0, 4.0, 10.0, 80.0), 80.0);
     assert_eq!(area_damage_at(4.0, 4.0, 10.0, 80.0), 80.0, "hot-spot edge");
-    assert!((area_damage_at(7.0, 4.0, 10.0, 80.0) - 56.0).abs() < 1e-4);
-    assert!((area_damage_at(9.0, 4.0, 10.0, 80.0) - 40.0).abs() < 1e-4);
-    assert_eq!(area_damage_at(14.0, 4.0, 10.0, 80.0), 0.0, "fall-off edge");
+    assert!((area_damage_at(7.0, 4.0, 10.0, 80.0) - 40.0).abs() < 1e-4);
+    assert!((area_damage_at(8.5, 4.0, 10.0, 80.0) - 20.0).abs() < 1e-4);
+    assert_eq!(area_damage_at(10.0, 4.0, 10.0, 80.0), 0.0, "outer radius");
     assert_eq!(area_damage_at(20.0, 4.0, 10.0, 80.0), 0.0, "well beyond");
     assert_eq!(
         area_damage_at(-1.0, 4.0, 10.0, 80.0),
@@ -351,8 +351,8 @@ fn an_explosion_applies_direct_and_falling_off_area_damage_by_distance() {
     let mut at_centre = TestTarget::new(2, Vec3::ZERO); // the direct hit, also inside the hot spot.
     let mut at_hotspot_edge = TestTarget::new(3, Vec3::new(4.0, 0.0, 0.0));
     let mut mid_falloff = TestTarget::new(4, Vec3::new(7.0, 0.0, 0.0));
-    let mut further_out = TestTarget::new(5, Vec3::new(9.0, 0.0, 0.0));
-    let mut at_falloff_edge = TestTarget::new(6, Vec3::new(14.0, 0.0, 0.0));
+    let mut further_out = TestTarget::new(5, Vec3::new(8.5, 0.0, 0.0));
+    let mut at_falloff_edge = TestTarget::new(6, Vec3::new(10.0, 0.0, 0.0));
     let mut well_beyond = TestTarget::new(7, Vec3::new(20.0, 0.0, 0.0));
     let mut targets: Vec<&mut dyn DamageTarget> = vec![
         &mut at_centre,
@@ -371,9 +371,9 @@ fn an_explosion_applies_direct_and_falling_off_area_damage_by_distance() {
     );
     assert_eq!(at_hotspot_edge.received, Some((80.0, DamageType::Impact)));
     let (mid_amount, _) = mid_falloff.received.expect("in the fall-off band");
-    assert!((mid_amount - 56.0).abs() < 1e-4, "{mid_amount}");
+    assert!((mid_amount - 40.0).abs() < 1e-4, "{mid_amount}");
     let (further_amount, _) = further_out.received.expect("still in the fall-off band");
-    assert!((further_amount - 40.0).abs() < 1e-4, "{further_amount}");
+    assert!((further_amount - 20.0).abs() < 1e-4, "{further_amount}");
     assert_eq!(
         at_falloff_edge.received, None,
         "exactly at the edge: none left"

@@ -42,11 +42,6 @@
 //!   [`PROBE_RADIUS`], the sphere this module casts to detect a touch, is likewise provisional:
 //!   the projectile's own collision radius (its mechanism's hull) is not a value this crate's
 //!   clean-room sources give a number for.
-//! - **Provisional, the area-damage fall-off curve** ([`area_damage_at`]): linear from full area
-//!   damage inside `damage_hotspot` to zero at `damage_hotspot + damage_falloff` is the natural
-//!   reading of "a radius, then another radius", but `docs/re/weapon-runtime-behaviour.md` section
-//!   4 says plainly the spatial shape was **not confirmed** ("low/open") — a disassembly pass or a
-//!   live measurement could show a different curve.
 //! - **Target acquisition** (T09-015: `CBaseProjectileEntity::AcquireSeekTarget`/`OnStep`): a homing
 //!   projectile with no target given at spawn searches every `seek.frequency` seconds among the
 //!   hostile [`DamageTarget`]s (a puppet's shot: the player, [`ProjectileWorld::set_player`]) for
@@ -258,7 +253,7 @@ pub struct ProjectileClass {
     /// `bp_fDamageHotspot`/`Max`: radius of full area damage.
     pub damage_hotspot: Pair,
     /// `bp_fDamageFalloff`/`Max`: distance beyond the hot spot over which the area damage falls to
-    /// zero ([`area_damage_at`] — **provisional** spatial curve, module docs).
+    /// zero ([`area_damage_at`]).
     pub damage_falloff: Pair,
     /// `bp_dtDirectDamageType`: shared by the direct hit and the area damage.
     pub damage_type: DamageType,
@@ -482,8 +477,9 @@ pub fn met(target: &dyn DamageTarget, hit: &ss2_physics::query::Hit) -> bool {
 }
 
 /// The area damage at `distance` from the blast centre, given the resolved hot-spot radius,
-/// fall-off distance and area damage at the centre. **Provisional** spatial curve (module docs):
-/// full damage inside `hotspot`, linear down to zero at `hotspot + falloff`, zero beyond.
+/// fall-off radius and area damage at the centre: full damage inside `hotspot`, then linear down to
+/// zero at `falloff`, which is the outer radius of the blast (not a width beyond the hot spot), as
+/// a puppet's death explosion reads the same pair.
 pub fn area_damage_at(distance: f32, hotspot: f32, falloff: f32, area_damage: f32) -> f32 {
     if area_damage == 0.0 || distance < 0.0 {
         return 0.0;
@@ -491,14 +487,10 @@ pub fn area_damage_at(distance: f32, hotspot: f32, falloff: f32, area_damage: f3
     if distance <= hotspot {
         return area_damage;
     }
-    if falloff <= 0.0 {
+    if distance >= falloff {
         return 0.0;
     }
-    let edge = hotspot + falloff;
-    if distance >= edge {
-        return 0.0;
-    }
-    area_damage * (1.0 - (distance - hotspot) / falloff)
+    area_damage * (falloff - distance) / (falloff - hotspot)
 }
 
 /// Apply one [`Explosion`] to `targets`: the direct hit (if any, to the touched target only) plus

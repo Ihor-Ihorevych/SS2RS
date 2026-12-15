@@ -2199,7 +2199,7 @@ fn launch_from_player(s: &mut PlaySession, class: ProjectileClass, ahead: f32) {
 
 /// The player's own splash reaches the player, scaled by the file's own owner multiplier: a rocket
 /// (0.5) bursting 3 m away, inside the 4 m hot spot, costs half of its 80 area damage; the same
-/// burst 20 m away, beyond hot spot + fall-off (14 m), costs nothing.
+/// burst 20 m away, beyond the fall-off radius (10 m), costs nothing.
 #[test]
 fn a_rocket_bursting_next_to_the_player_hurts_by_half_and_far_away_not_at_all() {
     let mut s = session();
@@ -2229,7 +2229,7 @@ fn a_rocket_bursting_next_to_the_player_hurts_by_half_and_far_away_not_at_all() 
 #[test]
 fn the_player_s_splash_damage_falls_off_with_distance_like_anyone_s() {
     let mut s = session();
-    launch_from_player(&mut s, splash_class(80.0, 0.5, 0.03), 9.0);
+    launch_from_player(&mut s, splash_class(80.0, 0.5, 0.03), 7.0);
     for _ in 0..5 {
         s.update(&PlayInput::default(), DT);
     }
@@ -2443,14 +2443,14 @@ fn burst(owner: TargetId, position: Vec3) -> Explosion {
     }
 }
 
-/// The player's own blast is measured to the nearest point of its hull: 9 m over the head (hot
+/// The player's own blast is measured to the nearest point of its hull: 7 m over the head (hot
 /// spot 4, fall-off 10) is half way down the fall-off, and the owner takes its share of that.
 #[test]
 fn the_player_s_own_blast_is_measured_to_the_nearest_point_of_its_hull() {
     let mut s = session();
     run(&mut s, &PlayInput::default(), 0.5);
     let head = s.feet() + Vec3::Y * crate::player_hull::PLAYER_HULL_HEIGHT;
-    s.last_explosions = vec![burst(PLAYER_TARGET, head + Vec3::Y * 9.0)];
+    s.last_explosions = vec![burst(PLAYER_TARGET, head + Vec3::Y * 7.0)];
     s.hurt_player_with_explosions();
     let lost = crate::player::NOMINAL_HEALTH - s.health();
     assert!((lost - 20.0).abs() < 0.5, "lost {lost}");

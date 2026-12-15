@@ -1424,8 +1424,7 @@ impl PlaySession {
                 .into_iter()
                 .map(|p| ((p - explosion.position).length(), p))
                 .filter(|&(distance, _)| {
-                    distance < explosion.damage_hotspot + explosion.damage_falloff
-                        || distance <= explosion.damage_hotspot
+                    distance < explosion.damage_falloff || distance <= explosion.damage_hotspot
                 })
                 .filter(|&(_, p)| self.blast_reaches(explosion.position, p))
                 .min_by(|a, b| a.0.total_cmp(&b.0));

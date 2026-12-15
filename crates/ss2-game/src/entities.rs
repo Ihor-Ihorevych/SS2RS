@@ -4709,21 +4709,24 @@ impl GameplayWorld {
         counts
     }
 
-    /// The (parameter file, behaviour file) pair of every spawner's template (a spawner's copies
-    /// are made from it later).
+    /// The (parameter file, behaviour file) pair of every spawner's templates (a spawner's copies
+    /// are made from them later): its own template and, for a multi-spawner, every one of its
+    /// template list.
     fn spawner_template_kinds(&self) -> Vec<(String, Option<String>)> {
         let mut templates = Vec::new();
         for setup in self.spawner_setups.values() {
-            let text =
-                |owner: &str, name: &str| match setup.template.find(&MemberKey::named(owner, name))
-                {
-                    Some(RecordValue::File(p) | RecordValue::Text(p)) if !p.is_empty() => {
-                        Some(p.clone())
-                    }
-                    _ => None,
-                };
-            if let Some(params) = text("SPuppetEntity", "en_pppPuppetParams") {
-                templates.push((params, text("SPuppetEntity", "en_pcbCharacterBehavior")));
+            let listed = setup.extras.multi.iter().flat_map(|m| &m.templates);
+            for template in std::iter::once(&setup.template).chain(listed.map(|(t, _)| t)) {
+                let text =
+                    |name: &str| match template.find(&MemberKey::named("SPuppetEntity", name)) {
+                        Some(RecordValue::File(p) | RecordValue::Text(p)) if !p.is_empty() => {
+                            Some(p.clone())
+                        }
+                        _ => None,
+                    };
+                if let Some(params) = text("en_pppPuppetParams") {
+                    templates.push((params, text("en_pcbCharacterBehavior")));
+                }
             }
         }
         templates
