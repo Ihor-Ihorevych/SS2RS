@@ -187,12 +187,40 @@ const MAX_PENDING_HITS: usize = 16;
 /// `ggp_fRayFromViewDistance`: how far the player's view ray looks, metres.
 const VIEW_RAY_DISTANCE: f32 = 1000.0;
 
+/// T07-056: the mover's part the walker stood on last tick has moved since; the walker goes with
+/// it (a rise or fall at once, a sideways move as a slide that a wall stops), if it still stands
+/// on that part.
+fn carry_walker(
+    walker: &mut Walker,
+    rider: &mut Option<crate::entities::Riding>,
+    gameplay: &GameplayWorld,
+    walk: &WalkConfig,
+    world: &dyn SpatialQuery,
+) {
+    let Some(riding) = rider.take() else {
+        return;
+    };
+    let stands = walker.grounded
+        && gameplay
+            .rider_on(walker.ground_collider())
+            .is_some_and(|now| now.part == riding.part);
+    if !stands {
+        return;
+    }
+    if let Some((to, _)) = gameplay.carry_rider(riding, walker.position) {
+        walker.ride(world, walk, to - walker.position);
+    }
+}
+
 /// One level being played.
 pub struct PlaySession {
     scene: Arc<LevelScene>,
     physics: QueryWorld,
     walk: WalkConfig,
     walker: Walker,
+    /// The mover's part the walker stood on at the end of the last tick (T07-056): the part's
+    /// motion since then carries the walker.
+    rider: Option<crate::entities::Riding>,
     /// What holds the walker among the characters (module `bodies`).
     grip: crate::solid_bodies::Grip,
     camera: FreeFlyCamera,
@@ -352,6 +380,7 @@ impl PlaySession {
             physics,
             walk,
             walker: Walker::new(start),
+            rider: None,
             grip: crate::solid_bodies::Grip::default(),
             camera: FreeFlyCamera::new(start, FreeFlyConfig::default()),
             mode: Mode::Walk,
@@ -1010,6 +1039,14 @@ impl PlaySession {
                 let fields = self.gameplay.barrier_set();
                 let world = fields.around(&self.physics, BarrierMover::Player);
                 let stood = self.walker.grounded;
+                // T07-056: the moving ground under the feet carries the walker first.
+                carry_walker(
+                    &mut self.walker,
+                    &mut self.rider,
+                    &self.gameplay,
+                    &self.walk,
+                    &world,
+                );
                 // T09-205: the characters' bodies are in the way too.
                 bodies::walk_among(
                     &mut self.walker,
@@ -1022,6 +1059,7 @@ impl PlaySession {
                     &walk,
                     dt,
                 );
+                self.rider = self.gameplay.rider_on(self.walker.ground_collider());
                 self.hear_walk(stood && walk.jump, walk.rise, dt);
                 self.step_water(dt);
                 // The fall-damage hook (T09-007): `ss2_game::fall_damage` always returns `None`
