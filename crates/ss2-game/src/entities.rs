@@ -200,6 +200,9 @@ pub use air::Vigour;
 // T09-158: weight plates, motors and carried props.
 #[path = "entities_plates.rs"]
 mod plates_glue;
+// T09-176: how a carried or thrown prop turns.
+#[path = "entities_carry.rs"]
+mod carry_glue;
 // T07-068: props pushed by hits and by the walking player.
 #[path = "entities_push.rs"]
 mod push_glue;

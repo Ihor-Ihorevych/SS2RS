@@ -3,7 +3,7 @@
 //! the props that set off the custom detectors they are registered with, and the props the player
 //! takes, carries and throws ([`crate::play::PlaySession`] has the keys).
 //!
-//! **Stand-ins, labelled.** A taken prop has no rotation: it keeps the way it stood, follows the
+//! **Stand-ins, labelled.** A taken prop turns as [`super::carry_glue`] says, follows the
 //! view without a joint (a wall stops it short) and falls as a [`FreeBody`] of the ball that fits
 //! its smallest side. A prop that is hit or pushed by the walking player moves the same way
 //! (T07-068, [`crate::prop_push`]), and so does one that lay on it. A heavy prop, one on a joint
@@ -332,9 +332,16 @@ impl GameplayWorld {
         };
         prop.carried = true;
         prop.loose = None;
+        prop.grip = None;
+        prop.spin = Vec3::ZERO;
+        prop.tumbling = false;
+        let under = bounds_of(prop.hulls());
         self.carried = Some(id);
         self.items_revision += 1;
+        // What lay on it falls.
+        self.wake_props_on(under.as_slice());
         self.raise_spawner_event("BeenTaken", id);
+        self.raise_spawner_event("ObjectTaken", player_entity_id(0));
         true
     }
 
@@ -357,6 +364,7 @@ impl GameplayWorld {
         };
         if let Some(prop) = self.props.get_mut(&id) {
             prop.carried = false;
+            prop.tumbling = true;
             let mut body =
                 FreeBody::new(prop.position, false).with_own_collider(ColliderId(id.to_u64()));
             // A body at rest in mid-air would be left there: give it a push downwards.
@@ -365,6 +373,7 @@ impl GameplayWorld {
             self.items_revision += 1;
         }
         self.raise_spawner_event("BeenThrown", id);
+        self.raise_spawner_event("ObjectThrown", player_entity_id(0));
         true
     }
 
@@ -404,6 +413,7 @@ impl GameplayWorld {
             prop.shift(by);
             self.items_revision += 1;
         }
+        self.turn_carried(id, forward, dt);
     }
 
     /// Let the props that have been put down, thrown, hit or pushed fall (after the moving colliders of this
@@ -425,7 +435,15 @@ impl GameplayWorld {
             .collect();
         let mut splashes = Vec::new();
         let mut moved = false;
+        // T09-176: what the player let go, with the velocity it had before this step.
+        let mut tumbling = Vec::new();
         for prop in self.props.values_mut() {
+            if prop.tumbling
+                && !prop.carried
+                && let Some(body) = prop.loose
+            {
+                tumbling.push((prop.entity, body.velocity()));
+            }
             let Some(mut body) = prop.loose.filter(|b| b.is_awake() && !prop.carried) else {
                 continue;
             };
@@ -524,6 +542,9 @@ impl GameplayWorld {
         }
         if moved {
             self.items_revision += 1;
+        }
+        for (id, before) in tumbling {
+            self.tumble_prop(id, before, dt);
         }
         splashes
     }

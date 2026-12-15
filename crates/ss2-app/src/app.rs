@@ -1866,8 +1866,15 @@ impl App {
                         .locked_door_in_view()
                         .then_some(hud_view::DOOR_LOCKED_PROMPT)
                 };
+                // T09-176: "press to take" over a prop.
+                let take = || {
+                    playing
+                        .session
+                        .prop_to_take_in_view()
+                        .then_some(hud_view::TAKE_PROMPT)
+                };
                 self.hud
-                    .set_prompt(ride.or_else(locked).map(str::to_string));
+                    .set_prompt(ride.or_else(take).or_else(locked).map(str::to_string));
                 playing.hud_state = state;
             }
             _ => {}

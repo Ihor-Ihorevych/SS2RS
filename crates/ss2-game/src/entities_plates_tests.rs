@@ -418,3 +418,48 @@ fn a_motor_held_by_the_world_slides_its_prop_along_the_driven_axis() {
     let back = world.prop(ids[0]).unwrap().position;
     assert!((back.z + 60.0).abs() < 0.1, "back: {back:?}");
 }
+
+#[test]
+fn a_carried_thing_turns_with_the_view_and_lies_flat_after_a_throw() {
+    let (mut world, ids) = world();
+    let mut physics = QueryWorld::default();
+    let corners = [[-60.0, -60.0], [60.0, -60.0], [60.0, 60.0], [-60.0, 60.0]]
+        .map(|[x, z]| Vec3::new(x, -0.15, z));
+    let floor = TriMesh::new(&corners, &[0, 2, 1, 0, 3, 2]).unwrap();
+    physics
+        .set_static(floor, vec![ss2_physics::query::PhysMaterialId(0); 2])
+        .unwrap();
+    // A stone lying on the one that is taken falls.
+    let at = world.prop(ids[2]).unwrap().position;
+    let lift = at + Vec3::Y * 0.3 - world.prop(ids[3]).unwrap().position;
+    world.props.get_mut(&ids[3]).unwrap().shift(lift);
+    assert!(world.take_prop(ids[2]));
+    assert!(world.prop(ids[3]).unwrap().loose.is_some());
+    let eye = at + Vec3::Y * 2.0;
+    world.carry_prop(&physics, eye, Vec3::NEG_Z, 2.0, 1.0 / 60.0);
+    let before = world.prop(ids[2]).unwrap().rotation;
+    for _ in 0..60 {
+        world.carry_prop(&physics, eye, Vec3::X, 2.0, 1.0 / 60.0);
+    }
+    let turned = world.prop(ids[2]).unwrap().rotation;
+    assert!((turned.angle_between(before) - std::f32::consts::FRAC_PI_2).abs() < 0.01);
+    assert!(world.release_prop(Vec3::new(8.0, 3.0, 2.0)));
+    let mut most = 0.0_f32;
+    for _ in 0..600 {
+        physics.set_dynamic(world.colliders());
+        world.step_props(&physics, 1.0 / 60.0);
+        most = most.max((world.prop(ids[2]).unwrap().rotation * Vec3::Y).angle_between(Vec3::Y));
+    }
+    let stone = world.prop(ids[2]).unwrap();
+    assert!(most > 0.3, "it tumbled: {most}");
+    assert!(!stone.tumbling);
+    let level = [Vec3::X, Vec3::Y, Vec3::Z]
+        .map(|a| (stone.rotation * a).y.abs())
+        .into_iter()
+        .fold(0.0, f32::max);
+    assert!(level > 0.999, "lies flat: {level}");
+    let low = crate::prop_hulls::bounds_of(stone.hulls()).unwrap().min.y;
+    assert!((low + 0.15).abs() < 0.05, "on the floor: {low}");
+    let above = world.prop(ids[3]).unwrap().position.y;
+    assert!(above < 0.05, "what lay on it fell: {above}");
+}
