@@ -297,6 +297,15 @@ impl GameplayWorld {
                 .filter(|p| p.present())
                 .map(|p| Toucher::puppet(p.entity, &p.hull, p.position)),
         );
+        // T09-144: a killer's `DMT_KILLER` goes to any entity, not only the characters: the
+        // props that stand in it are touched at the middle of their bounds. (Items and the
+        // breaking scenery are left alone: the scenery lies under many a killer volume.)
+        touchers.extend(
+            self.props
+                .values()
+                .filter(|p| p.present() && !p.carried)
+                .map(|p| Toucher::point(p.entity, p.position(), false)),
+        );
         for (&id, killer) in &mut self.killers {
             if self.flow.hidden.contains(&id) {
                 continue;
@@ -319,6 +328,15 @@ impl GameplayWorld {
                 };
                 if toucher.is_player {
                     hits.player.push((amount, damage_type));
+                } else if let Some(prop) = self.props.get_mut(&toucher.entity) {
+                    let hit = DamageHit {
+                        amount,
+                        damage_type,
+                        dealer: prop.target_id(),
+                        direction: Vec3::ZERO,
+                        point: prop.position(),
+                    };
+                    prop.receive_damage(hit);
                 } else if let Some(puppet) = self
                     .puppets
                     .get_mut(&toucher.entity)
@@ -335,9 +353,11 @@ impl GameplayWorld {
                 }
             }
         }
-        let puppets = &self.puppets;
+        let (puppets, props) = (&self.puppets, &self.props);
         for killer in self.killers.values_mut() {
-            killer.forget(|id| id == player_id || puppets.contains_key(&id));
+            killer.forget(|id| {
+                id == player_id || puppets.contains_key(&id) || props.contains_key(&id)
+            });
         }
         hits
     }

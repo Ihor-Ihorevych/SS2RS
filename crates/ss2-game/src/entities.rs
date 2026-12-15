@@ -279,6 +279,16 @@ pub const MAX_SPAWNS_PER_THINK: usize = 64;
 /// [`crate::damage::Damage`], rather than defining a second copy of the same spec'd number.
 pub(crate) const KILL_SENTINEL: f32 = 2_147_483_647.0;
 
+/// Whether a hit goes through invulnerability (T09-144): only the kill sentinel does, and not of
+/// the kill-all cheat or the Serious Bomb (`DMT_KILLER` and `DMT_ABYSS` pierce it).
+pub(crate) fn pierces_invulnerability(amount: f32, damage_type: DamageType) -> bool {
+    amount >= KILL_SENTINEL
+        && !matches!(
+            damage_type,
+            DamageType::KillAllCheat | DamageType::SeriousBomb
+        )
+}
+
 /// `en_baAlignment`/`ep_baAlignment` (`docs/re/puppet-entity-classes.md` section 3, group
 /// "Identity..."): the Team component. `Other` keeps a raw value the four named ones do not cover
 /// (none should occur in the retail data).
@@ -1405,7 +1415,8 @@ impl DamageTarget for PuppetRuntime {
             return false;
         }
         // T09-076: `BeInvulnerable` ignores everything but an instant kill.
-        if self.invulnerable && hit.amount < queries::INSTAKILL_DAMAGE {
+        // T09-144: and not a kill-all cheat or a Serious Bomb, which respect it.
+        if self.invulnerable && !pierces_invulnerability(hit.amount, hit.damage_type) {
             return false;
         }
         // T09-020a: the registered boss ignores an instant kill.
