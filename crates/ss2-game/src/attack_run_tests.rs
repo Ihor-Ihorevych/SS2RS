@@ -1013,6 +1013,52 @@ fn a_blow_is_measured_from_the_attachment_to_the_foes_body_not_from_the_eye() {
 }
 
 #[test]
+fn a_blast_whose_attachment_the_model_lacks_lands_nothing_but_unposed_models_keep_the_stand_in() {
+    let at = |places| {
+        clips(
+            vec![clip(
+                "Swing",
+                1.0,
+                vec![blast_at(BlastKind::Melee, "Blast", 0.4, places)],
+            )],
+            &["Swing"],
+            &[],
+            0.2,
+        )
+    };
+    let mut sw = swing();
+    sw.blasts[0].attachment = "Fist".into();
+    let land = |table: &_, ctx: ExecContext| {
+        let mut rng = Seq(vec![0.5], 0);
+        let mut run = MeleeRun::start(&attack(), Some(&sw), Some(table), &mut rng, &ctx).unwrap();
+        run_melee(&mut run, |_| ctx).0
+    };
+    // The model has attachments, not the blast's: nothing, however close the foe is.
+    let other = at(vec![placed("Elbow", Vec3::ZERO)]);
+    assert!(land(&other, ctx()).is_empty());
+    // The model's attachments are not known: the stand-in measure (3 m blast, foe at 2 m).
+    let unknown = at(vec![]);
+    assert_eq!(land(&unknown, ctx()).len(), 1);
+    // The stand-in counts the foe's body radius, not a metre: 3 m blast, eye 3.5 m away.
+    let body = Some(crate::enemy_bullets::PlayerBody {
+        feet: Vec3::ZERO,
+        radius: 0.4,
+        height: 2.0,
+    });
+    let far = ExecContext {
+        foe_distance: Some(3.5),
+        foe_body: body,
+        ..ctx()
+    };
+    assert!(land(&unknown, far).is_empty());
+    let near = ExecContext {
+        foe_distance: Some(3.3),
+        ..far
+    };
+    assert_eq!(land(&unknown, near).len(), 1);
+}
+
+#[test]
 fn a_series_forces_its_mover_from_the_order_to_the_end_and_a_stopped_puppet_stays_stopped() {
     use crate::movers::MoverKind;
     let mut s = series();

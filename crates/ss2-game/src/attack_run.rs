@@ -18,8 +18,9 @@
 //! * **The blow lands at the animation's `Melee blast (<id>)` event**, once per event, in the
 //!   blast of that id: the foe is hit when it is inside `mb_fDamageRadius` of the puppet at that
 //!   moment, measured from the blast's attachment on the model to the foe's body. Where the
-//!   attachment or the body is not known, the eye-to-foe reach plus
-//!   [`ExecContext::melee_slack`] stands in, **labelled**. A clip with no such event hurts nobody,
+//!   attachment or the body is not known, the eye-to-foe reach plus the foe's body radius
+//!   ([`ExecContext::melee_slack`] without a body) stands in, **labelled**. A blast whose
+//!   attachment the model lacks (T09-312) lands nothing, as in the original. A clip with no such event hurts nobody,
 //!   as in the original.
 //! * No clips read (a puppet whose model could not be read, a hand-built puppet): a **stand-in**
 //!   swing of [`ExecContext::melee_busy`] with the first blast landing in the middle.
@@ -155,7 +156,10 @@ pub(crate) struct PlannedBlow {
 }
 
 /// The blows of the clip `picked` of the swing `sw`: one at each `Melee blast` event of the clip
-/// that names a blast of the attack, none later than the swing's `length`.
+/// that names a blast of the attack, none later than the swing's `length`. A blast whose
+/// attachment the model does not have lands nothing (`puppet-attacks.md` section 7 step 4: the
+/// original prints a complaint and does nothing); that is only said when the model's attachments
+/// are known (the event carries some), else the blow stays and is measured by the stand-in.
 pub(crate) fn planned_blows(picked: &PickedClip, sw: &MeleeSwing, length: f32) -> Vec<PlannedBlow> {
     picked
         .blasts
@@ -163,6 +167,9 @@ pub(crate) fn planned_blows(picked: &PickedClip, sw: &MeleeSwing, length: f32) -
         .filter(|e| e.kind == BlastKind::Melee)
         .filter_map(|e| {
             let blast = sw.blasts.iter().find(|b| b.id == e.id)?;
+            if !e.places.is_empty() && e.place(&blast.attachment).is_none() {
+                return None;
+            }
             Some(PlannedBlow {
                 at: e.seconds.min(length),
                 damage: blast.damage,
@@ -259,16 +266,17 @@ impl MeleeRun {
 }
 
 /// Whether a blow reaches the foe: the foe's body is within the blast's radius of the blast's
-/// attachment (`puppet-attacks.md` section 7 step 5). Without the attachment or the foe's body
-/// (a hand-built puppet) the old stand-in stands: the puppet-to-foe reach plus
-/// [`ExecContext::melee_slack`].
+/// attachment (`puppet-attacks.md` section 7 step 5). Without the attachment's geometry (a model
+/// whose attachments were not read, a hand-built puppet) the stand-in stands: the puppet-to-foe
+/// reach to the foe's eye, less the foe's body radius when the body is known (the nearest point
+/// of the body is that much closer than its eye), else plus [`ExecContext::melee_slack`].
 fn blow_reaches(blow: &Blow, ctx: &ExecContext) -> bool {
     if let (Some(origin), Some(body)) = (blow.origin, ctx.foe_body) {
         let at = origin.transformed(&ctx.model).position;
         return body.distance_to(at) <= blow.radius;
     }
-    ctx.foe_distance
-        .is_some_and(|d| d <= blow.radius + ctx.melee_slack)
+    let slack = ctx.foe_body.map_or(ctx.melee_slack, |b| b.radius);
+    ctx.foe_distance.is_some_and(|d| d <= blow.radius + slack)
 }
 
 // ---- the series ----------------------------------------------------------------------------------
