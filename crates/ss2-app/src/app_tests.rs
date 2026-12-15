@@ -551,13 +551,13 @@ fn restart_level_builds_a_fresh_session() {
 }
 
 #[test]
-fn f_switches_to_flying_and_the_gamepad_start_button_pauses() {
+fn l_switches_to_flying_and_the_gamepad_start_button_pauses() {
     let mut a = app();
     a.start_level = Some(TEST_ROOM_ID.to_string());
     until_playing(&mut a);
     run_script(
         &mut a,
-        tap(KeyCode::F).into_iter().chain([ScriptStep::Frame]),
+        tap(KeyCode::L).into_iter().chain([ScriptStep::Frame]),
     );
     assert_eq!(session(&a).mode(), Mode::Fly);
     let mut steps = vec![key(KeyCode::Space, true)];
