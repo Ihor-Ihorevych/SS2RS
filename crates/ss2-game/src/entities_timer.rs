@@ -26,7 +26,16 @@ impl GameplayWorld {
             "ActivateTimer" => Some(args.first().and_then(MacroValue::number)? as f32),
             _ => None,
         };
+        self.timer_total = self.timer.unwrap_or(0.0);
         Some(ActionOutcome::Done)
+    }
+
+    /// What the HUD's time bar shows while the world info's timer runs: the seconds left and the seconds it was
+    /// started with (`CTimeSimpleHudElement`: hidden while no timer runs).
+    #[must_use]
+    pub fn timer_bar(&self) -> Option<(f32, f32)> {
+        let left = self.timer.filter(|l| *l > 0.0)?;
+        Some((left, self.timer_total.max(left)))
     }
 
     /// Count the timer down by `dt` seconds.
@@ -47,6 +56,21 @@ mod tests {
     use ss2_sim::Record;
 
     use super::*;
+
+    #[test]
+    fn the_time_bar_follows_the_running_timer() {
+        let mut world = GameplayWorld::new();
+        let records = [Record::new(1, "CWorldInfoEntity")];
+        let report = world.spawn_records(&records);
+        world.collect_music(&records, &report);
+        let info = report.entities[0].1.unwrap();
+        assert_eq!(world.timer_bar(), None);
+        world.timer_action(&[info], "ActivateTimer", &[MacroValue::Int(60)]);
+        world.step_timer(15.0);
+        assert_eq!(world.timer_bar(), Some((45.0, 60.0)));
+        world.timer_action(&[info], "StopTimer", &[]);
+        assert_eq!(world.timer_bar(), None);
+    }
 
     #[test]
     fn the_timer_raises_its_event_once_when_the_time_is_up() {

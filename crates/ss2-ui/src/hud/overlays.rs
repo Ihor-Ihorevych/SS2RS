@@ -37,6 +37,8 @@ const FALLBACK_PX: f32 = 14.0;
 /// `SBossSimpleHudElementParams`: position, name offset, bar offset, bar length and holder tile.
 const BOSS_POS: (f32, f32) = (210.0, 45.0);
 const BOSS_TEXT: (f32, f32) = (40.0, 10.0);
+/// The boss's picture: offset from the position and its stretch.
+const BOSS_ICON: (f32, f32, f32) = (4.723, 6.92, 0.19);
 const BOSS_BAR: BarCfg = BarCfg {
     rel: (30.0, 20.0),
     length: 200.0,
@@ -112,8 +114,34 @@ fn line(
 }
 
 /// The boss's element at the top of the screen: its health bar and its name over it.
-pub fn boss(m: &HudMetrics, res: &HudResources<'_>, out: &mut HudFrame, name: &str, ratio: f32) {
+///
+/// The boss's own picture (`mpp_ptxBossIcon`; `icon` is its [`HudImage::BossIcon`] number) stands left of the bar; the
+/// name `cecil` means "no name" (`CBossSimpleHudElement`).
+pub fn boss(
+    m: &HudMetrics,
+    res: &HudResources<'_>,
+    out: &mut HudFrame,
+    name: &str,
+    ratio: f32,
+    icon: Option<u8>,
+) {
     draw_bar(m, res, out, BOSS_POS, &BOSS_BAR, ratio.clamp(0.0, 1.0), 0.0);
+    if let Some(index) = icon {
+        let image = HudImage::BossIcon(index);
+        if let Some((w, h)) = (res.image_size)(image) {
+            let (ix, iy, stretch) = BOSS_ICON;
+            let rect = m.rect(
+                BOSS_POS.0 + ix,
+                BOSS_POS.1 + iy,
+                w as f32 * stretch,
+                h as f32 * stretch,
+            );
+            out.image(image, rect, WHITE);
+        }
+    }
+    if name.eq_ignore_ascii_case("cecil") {
+        return;
+    }
     let at = m.point(BOSS_POS.0 + BOSS_TEXT.0, BOSS_POS.1 + BOSS_TEXT.1);
     line(
         m,

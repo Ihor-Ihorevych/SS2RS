@@ -52,6 +52,14 @@ pub struct HudShot {
     /// The shots left of a ride the player sits in (`--ride-ammo N`, T09-246): shows the player's helicopter's
     /// vehicle element (80 of 100 health) and its ammunition element; default none (on foot).
     pub ride_ammo: Option<i64>,
+    /// How frozen the player is, 0 to 1 (`--freezing F`, T10-039): the frozen element.
+    pub freezing: Option<f32>,
+    /// How full the air bar is, 0 to 1 (`--air F`, T10-039).
+    pub air: Option<f32>,
+    /// The script timer: seconds left and seconds it started with (`--timer LEFT,TOTAL`, T10-039).
+    pub timer: Option<(f32, f32)>,
+    /// A boss fight's health from 0 to 1 (`--boss F`, T10-039): Kwongo's element with his own picture.
+    pub boss: Option<f32>,
     /// Seconds the HUD has been running before the shot (default 0.6): how far a line has faded in and a flash
     /// has faded out.
     pub age: Option<f32>,
@@ -376,6 +384,24 @@ fn parse_level_screenshot(args: Vec<String>) -> Result<Mode, String> {
                     .parse::<i64>()
                     .map_err(|_| format!("invalid count '{text}' in --ride-ammo"))?;
                 view.hud.get_or_insert_with(HudShot::default).ride_ammo = Some(n);
+            }
+            "--freezing" => hud_float(&mut view, "--freezing", &value("--freezing")?, |h, v| {
+                h.freezing = Some(v)
+            })?,
+            "--air" => hud_float(&mut view, "--air", &value("--air")?, |h, v| h.air = Some(v))?,
+            "--boss" => hud_float(&mut view, "--boss", &value("--boss")?, |h, v| {
+                h.boss = Some(v)
+            })?,
+            "--timer" => {
+                let text = value("--timer")?;
+                let bad = || format!("invalid timer '{text}': expected LEFT,TOTAL, e.g. 45,60");
+                let parts: Vec<f32> = text
+                    .split(',')
+                    .map(|p| p.trim().parse::<f32>().ok().filter(|v| v.is_finite()))
+                    .collect::<Option<_>>()
+                    .ok_or_else(bad)?;
+                let [left, total] = <[f32; 2]>::try_from(parts).map_err(|_| bad())?;
+                view.hud.get_or_insert_with(HudShot::default).timer = Some((left, total));
             }
             "--hit" => {
                 let text = value("--hit")?;

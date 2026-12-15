@@ -1051,6 +1051,59 @@ fn the_air_bar_is_drawn_while_there_is_one_and_turns_red_as_it_empties() {
     assert!(red[0] > 0.9 && red[1] < 0.1, "{red:?}");
 }
 
+/// T10-039: the frozen element is the frost picture and one bar of the freezing ratio; the time element is the
+/// clock, a bar of the time left and the seconds, and sits under the air element when both show.
+#[test]
+fn the_frozen_and_time_bars_are_drawn_and_the_time_stacks_under_the_air() {
+    let hud = Hud::new();
+    let with = |freezing: f32, air: Option<f32>, timer: Option<TimerShown>| {
+        let state = HudState {
+            freezing,
+            air,
+            timer,
+            ..HudState::default()
+        };
+        draw(&hud, (1280, 720), &state)
+    };
+    let timer = Some(TimerShown {
+        left: 15.0,
+        total: 60.0,
+    });
+    let base = with(0.0, None, None);
+    assert_eq!(count_of(&base, HudImage::Frost), 0);
+    assert_eq!(count_of(&base, HudImage::Clock), 0);
+
+    let frozen = with(0.5, None, None);
+    assert_eq!(count_of(&frozen, HudImage::Frost), 1);
+    let fill_of =
+        |f: &HudFrame| count_of(f, HudImage::BarFillTile) - count_of(&base, HudImage::BarFillTile);
+    assert_eq!(fill_of(&frozen), 1);
+
+    let time = with(0.0, None, timer);
+    assert_eq!(count_of(&time, HudImage::Clock), 1);
+    assert_eq!(fill_of(&time), 1);
+    // A quarter of the bar is filled: the fill is a quarter of the 200-unit bar (720 / 480 scale 1.5).
+    let widths = fill_widths(&time);
+    assert!(
+        (widths[widths.len() - 1] - 200.0 * 0.25 * 1.5).abs() < 0.5,
+        "{widths:?}"
+    );
+    // The seconds are drawn in the number font.
+    assert!(count_of(&time, HudImage::NumberFont) > count_of(&base, HudImage::NumberFont));
+
+    let both = with(0.0, Some(1.0), timer);
+    let (air, clock) = (
+        images(&both, HudImage::Oxygen)[0],
+        images(&both, HudImage::Clock)[0],
+    );
+    assert!(
+        clock.y > air.y,
+        "the time element sits under the air element"
+    );
+    let alone = images(&time, HudImage::Clock)[0];
+    assert!(clock.y > alone.y);
+}
+
 // ---- the vehicle element (T09-230) -----------------------------------------------------------------------
 
 /// While the player rides, the vehicle element shows the ride's picture in the right bottom corner and one bar of
@@ -1189,7 +1242,7 @@ fn the_overlays_use_the_games_fonts() {
     assert!(out.cmds.iter().all(|c| !matches!(c, HudCmd::Text { .. })));
 
     out.clear();
-    overlays::boss(&m, &res, &mut out, "Kwongo", 0.5);
+    overlays::boss(&m, &res, &mut out, "Kwongo", 0.5, Some(3));
     let images = |image| {
         out.cmds
             .iter()
@@ -1198,6 +1251,27 @@ fn the_overlays_use_the_games_fonts() {
     };
     assert_eq!(images(HudImage::BarFillTile), 1);
     assert_eq!(images(HudImage::MessageFont), 12, "six letters and shadows");
+    assert_eq!(images(HudImage::BossIcon(3)), 1, "the boss's own picture");
+
+    // T10-039: the name `cecil` stands for none, and a boss without a picture draws none.
+    out.clear();
+    overlays::boss(&m, &res, &mut out, "cecil", 1.0, None);
+    assert!(out.cmds.iter().all(|c| !matches!(
+        c,
+        HudCmd::Image {
+            image: HudImage::MessageFont,
+            ..
+        }
+    )));
+    assert!(out.cmds.iter().all(|c| !matches!(
+        c,
+        HudCmd::Image {
+            image: HudImage::BossIcon(_),
+            ..
+        }
+    )));
+    out.clear();
+    overlays::boss(&m, &res, &mut out, "Kwongo", 0.5, Some(3));
 
     out.clear();
     let power = |index| PowerUpShown {

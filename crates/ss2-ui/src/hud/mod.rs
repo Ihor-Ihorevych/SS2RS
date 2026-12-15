@@ -202,6 +202,40 @@ fn gradient(keys: &[(f32, u32)], at: f32) -> [f32; 4] {
     argb(before.1)
 }
 
+/// `SFrozenSimpleHudElementParams`: how frozen the player is as one bar, the frost picture at its left. The fill's
+/// colour is not tabulated in the spec (**chosen**: ice blue).
+const FROZEN: SimpleCfg = SimpleCfg {
+    pos: (195.0, 45.0),
+    text: (0.0, 0.0, 0.0),
+    icon: (-2.0, 8.0, 0.2),
+    bar: Some(BarCfg {
+        rel: (30.0, 20.0),
+        length: 200.0,
+        tile: 15.0,
+        holder: argb(0xFFDF_DFDF),
+        phase1: argb(0xEF8C_D2FF),
+        phase2: argb(0xFFFF_FFFF),
+        flip: false,
+    }),
+};
+
+/// `STimeSimpleHudElementParams`: the clock, one bar of the time left and the seconds as its text. It stacks under
+/// the air element (the same position, `docs/re/hud-classes.md` section 8). The fill's colour is **chosen**.
+const TIME: SimpleCfg = SimpleCfg {
+    pos: (195.0, 55.0),
+    text: (40.0, 10.0, 4.0),
+    icon: (0.0, 0.0, 0.25),
+    bar: Some(BarCfg {
+        rel: (30.0, 20.0),
+        length: 200.0,
+        tile: 30.0,
+        holder: argb(0xFFDF_DFDF),
+        phase1: argb(0xEFFF_FFFF),
+        phase2: argb(0xFFFF_FFFF),
+        flip: false,
+    }),
+};
+
 /// `SLivesSimpleHudElementParams`.
 const LIVES: SimpleCfg = SimpleCfg {
     pos: (12.0, 27.0),
@@ -277,6 +311,15 @@ pub struct VehicleAmmoShown {
     pub icon: Option<u8>,
 }
 
+/// The script timer the time bar shows (`CTimeSimpleHudElement`, T10-039).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TimerShown {
+    /// Seconds left.
+    pub left: f32,
+    /// Seconds the timer was started with (the bar is full there).
+    pub total: f32,
+}
+
 /// The crosshair as the player chose it (`en_ptxCrosshairTexture`, `en_fCrosshairSize`, `en_colCrosshairColor`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CrosshairShown {
@@ -308,6 +351,8 @@ pub struct HudState {
     pub air: Option<f32>,
     /// How frozen the player is, 0 to 1 (T09-144); 0 draws nothing.
     pub freezing: f32,
+    /// The world info's countdown while a script timer runs (T10-039); `None` draws no time bar.
+    pub timer: Option<TimerShown>,
     /// The weapon in hand's ammunition, when it has any.
     pub ammo: Option<AmmoShown>,
     /// The left hand's ammunition, when it holds a weapon with another kind than the right's.
@@ -338,6 +383,7 @@ impl Default for HudState {
             max_armor: 200.0,
             air: None,
             freezing: 0.0,
+            timer: None,
             ammo: None,
             left_ammo: None,
             grenades: None,
@@ -362,7 +408,7 @@ pub struct HudResources<'a> {
 }
 
 /// The number of values whose change shakes their text.
-const SHAKING: usize = 8;
+const SHAKING: usize = 9;
 /// Indexes into the shake table.
 const S_HEALTH: usize = 0;
 const S_ARMOR: usize = 1;
@@ -372,6 +418,7 @@ const S_SCORE: usize = 4;
 const S_BOMBS: usize = 5;
 const S_VEHICLE: usize = 6;
 const S_VEHICLE_AMMO: usize = 7;
+const S_TIME: usize = 8;
 
 /// The HUD's own state: the shakes of changing numbers, the damage flashes and the message lines.
 #[derive(Clone, Debug, PartialEq)]
@@ -431,6 +478,7 @@ impl Hud {
                 .vehicle
                 .map(|v| vital_text_value(v.health, v.max_health)),
             state.vehicle_ammo.map(|a| a.count),
+            state.timer.map(|t| t.left.max(0.0).ceil() as i64),
         ];
         for ((last, since), now) in self.last.iter_mut().zip(&mut self.since).zip(now) {
             *since = (*since + dt).min(SHAKE_END);
@@ -563,8 +611,24 @@ impl Hud {
                 Some(value),
             );
         }
+        if state.freezing > 0.0 {
+            let fill = state.freezing.clamp(0.0, 1.0);
+            self.bar_element(&m, res, out, &FROZEN, Some(HudImage::Frost), fill, None);
+        }
+        // The air and time elements share a position, so the second sits under the first (`hud-classes.md` 8).
+        let mut stacked = 0.0;
         if let Some(air) = state.air {
-            self.air(&m, res, out, air.clamp(0.0, 1.0));
+            stacked += self.air(&m, res, out, air.clamp(0.0, 1.0));
+        }
+        if let Some(t) = state.timer {
+            let fill = if t.total > 0.0 { t.left / t.total } else { 0.0 };
+            let seconds = Some(t.left.max(0.0).ceil() as i64);
+            let at = SimpleCfg {
+                pos: (TIME.pos.0, TIME.pos.1 + stacked),
+                ..TIME
+            };
+            let clock = Some(HudImage::Clock);
+            self.bar_element(&m, res, out, &at, clock, fill.clamp(0.0, 1.0), seconds);
         }
         if let Some(score) = state.score {
             self.points(&m, res, out, score);
@@ -635,16 +699,44 @@ impl Hud {
         }
     }
 
-    /// The air element: an icon and one bar, coloured by how full it is.
-    fn air(&self, m: &HudMetrics, res: &HudResources<'_>, out: &mut HudFrame, left: f32) {
-        let icon = Some(HudImage::Oxygen);
-        // The icon is a simple element's; its bar is not one of halves, so drawn here.
-        let bare = SimpleCfg { bar: None, ..AIR };
-        self.simple(m, res, out, &bare, S_HEALTH, icon, 0.0, 0.0, None);
-        if let Some(mut bar) = AIR.bar {
-            bar.phase1 = gradient(&AIR_GRADIENT, left);
-            draw_bar(m, res, out, AIR.pos, &bar, left, 0.0);
+    /// An element of an icon, one bar of `fill` (0 to 1) and optionally a number at the text's place (the frozen, time and
+    /// air elements); returns the height it takes in its stack, canvas units.
+    #[allow(clippy::too_many_arguments)]
+    fn bar_element(
+        &self,
+        m: &HudMetrics,
+        res: &HudResources<'_>,
+        out: &mut HudFrame,
+        cfg: &SimpleCfg,
+        icon: Option<HudImage>,
+        fill: f32,
+        number: Option<i64>,
+    ) -> f32 {
+        // The icon is a simple element's; its bar is not one of halves, so drawn here. The original draws the bar,
+        // the icon and then the text over both.
+        let bare = SimpleCfg { bar: None, ..*cfg };
+        if let Some(bar) = &cfg.bar {
+            draw_bar(m, res, out, cfg.pos, bar, fill, 0.0);
         }
+        self.simple(m, res, out, &bare, S_HEALTH, icon, 0.0, 0.0, None);
+        if let Some(n) = number {
+            let (sx, sy) = self.shake(S_TIME, cfg.text.2);
+            let at = m.point(cfg.pos.0 + cfg.text.0 + sx, cfg.pos.1 + cfg.text.1 + sy);
+            number_text(m, res, out, n, at, HAlign::Left, NUMBER_SCALE, WHITE);
+        }
+        let icon_bottom = icon
+            .and_then(|image| (res.image_size)(image))
+            .map_or(0.0, |(_, h)| cfg.icon.1 + h as f32 * cfg.icon.2);
+        icon_bottom.max(BAR_HEIGHT + 14.0)
+    }
+
+    /// The air element: an icon and one bar, coloured by how full it is; returns its height.
+    fn air(&self, m: &HudMetrics, res: &HudResources<'_>, out: &mut HudFrame, left: f32) -> f32 {
+        let mut cfg = AIR;
+        if let Some(bar) = &mut cfg.bar {
+            bar.phase1 = gradient(&AIR_GRADIENT, left);
+        }
+        self.bar_element(m, res, out, &cfg, Some(HudImage::Oxygen), left, None)
     }
 
     fn points(&self, m: &HudMetrics, res: &HudResources<'_>, out: &mut HudFrame, score: i64) {

@@ -837,6 +837,18 @@ pub fn read_ride(vfs: &dyn Vfs, path: &str) -> Option<RideProfile> {
     })
 }
 
+/// `mpp_ptxBossIcon` of the parameter file at `path`: the texture path of the picture the boss's HUD element shows
+/// (`CBossSimpleHudElement`); `None` for a character that has none (seven files have one).
+#[must_use]
+pub fn boss_icon(vfs: &dyn Vfs, path: &str) -> Option<String> {
+    let bytes = vfs.read(&VfsPath::new(path).ok()?).ok()?;
+    let params = EntityParams::from_bytes(&bytes).ok()?;
+    object(&params.root, "pp_mppMiscPuppetParams")?
+        .find("mpp_ptxBossIcon")
+        .and_then(ParamValue::as_file)
+        .map(str::to_string)
+}
+
 /// `SPuppetHealthParams.1` of the parameter file at `path`: the health a character made from it
 /// starts with.
 #[must_use]
