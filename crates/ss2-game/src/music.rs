@@ -465,6 +465,12 @@ impl WorldMusic {
                     slot.paused = true;
                     slot.now = 0.0;
                 }
+                // A step longer than the fade (a level's first frame after a long load) must still bring the fade to its end: the
+                // current track's volume reaches its target instead of staying at the start's 0 until the next crossfade.
+                if (slot.now - slot.target).abs() > f32::EPSILON {
+                    slot.now = slot.target;
+                    slot.gain = slot.channel_volume();
+                }
             }
             return;
         }
