@@ -43,7 +43,7 @@ use crate::difficulty::{CoopScaling, Difficulty, DifficultyTable, Effective, Mod
 use crate::enemy_bullets::{self, BulletShot, DrawnPairs, PlayerBody, RayContext, RayEnd};
 use crate::entities::{
     AttackTarget, BarrierMover, EffectEvent, GameplayError, GameplayWorld, USAGE_DISTANCE,
-    UsageTarget,
+    UsageTarget, player_entity_id,
 };
 use crate::flames::Flames;
 use crate::freefly::{FreeFlyCamera, FreeFlyConfig, FreeFlyInput};
@@ -1235,6 +1235,8 @@ impl PlaySession {
             (AttackTarget::Player, Mode::Walk) => self.walker.velocity,
             _ => Vec3::ZERO,
         };
+        // T09-116: the shooter's bullets pass its ride and its riders.
+        let skip = self.gameplay.mount_colliders(attacker);
         let Some(puppet) = self.gameplay.puppet_mut(attacker) else {
             return;
         };
@@ -1243,8 +1245,9 @@ impl PlaySession {
         let (_, rotation, _) = puppet.model_transform.to_scale_rotation_translation();
         let forward = rotation * Vec3::NEG_Z;
         // The blast's attachment on the model at the puppet's stretch, else its eye (T09-147).
+        let eye = puppet.eye_point(self.ai_profile.eye_height);
         let origin = aim.origin.map_or_else(
-            || puppet.eye_point(self.ai_profile.eye_height),
+            || eye,
             |place| place.transformed(&puppet.world_from_model()).position,
         );
         let draws = match shot {
@@ -1283,8 +1286,32 @@ impl PlaySession {
         };
         let frame = aim::frame_of(direction);
         let ring = aim.spec.ring_at(aim.ratio);
+        // T09-116: what stands between the eye and the muzzle is hit; nothing is shot through it.
+        let body = PlayerBody::of(&self.player_hull());
+        let mut bodies = QueryWorld::new();
+        bodies.set_dynamic(
+            self.gameplay
+                .colliders()
+                .into_iter()
+                .filter(|c| c.layers == crate::hull::PUPPET_LAYER && !skip.contains(&c.id))
+                .collect(),
+        );
+        let ctx = RayContext {
+            world: &self.physics,
+            owner,
+            owner_collider: Some(owner_collider),
+            // "Invisibility" only hides the player from the AI's eyes: a bullet still hits.
+            player: Some(body),
+            bodies: &bodies,
+            skip: &skip,
+        };
+        let wall = enemy_bullets::muzzle_wall(&ctx, eye, origin);
         match shot {
             EnemyShot::Projectile(class, count) => {
+                // Behind a wall the projectile is made on the shooter's side of it.
+                let origin = wall.map_or(origin, |w| {
+                    w.point() - (origin - eye).normalize_or_zero() * enemy_bullets::WALL_BACK_OFF
+                });
                 for _ in 0..count.max(1) {
                     self.projectiles.spawn(ProjectileSpawn {
                         class,
@@ -1301,7 +1328,7 @@ impl PlaySession {
                     });
                 }
             }
-            EnemyShot::Bullets(b) if !b.kind.is_ray() => {
+            EnemyShot::Bullets(b) if !b.kind.is_ray() && wall.is_none() => {
                 let class = enemy_bullets::physical_bullet_class(&b);
                 for _ in 0..b.count {
                     let (u1, u2) = drawn.next_pair();
@@ -1330,28 +1357,24 @@ impl PlaySession {
                     });
                 }
             }
+            // A physical bullet whose muzzle is behind a wall hits it as a ray does.
             EnemyShot::Bullets(b) => {
-                let body = PlayerBody::of(&self.player_hull());
-                let ctx = RayContext {
-                    world: &self.physics,
-                    owner,
-                    owner_collider: Some(owner_collider),
-                    // "Invisibility" only hides the player from the AI's eyes: a bullet still hits.
-                    player: Some(body),
-                };
                 let mut targets = self.gameplay.damage_targets_mut();
                 let rays = enemy_bullets::fire_rays(
                     &b,
                     ring,
                     origin,
                     direction,
+                    wall,
                     &ctx,
                     &mut drawn,
                     &mut targets,
                 );
                 drop(targets);
+                crate::combat_fx::bullet_effects(b.kind, &rays, &self.gameplay, &mut self.fx);
                 for ray in rays {
                     if let RayEnd::Player(hit) = ray.end {
+                        self.push_player_by_bullet(hit.direction);
                         tracing::debug!(attacker = ?attacker, amount = hit.amount, "T09-112: enemy bullet hit the player");
                         self.apply_damage_to_player(Damage {
                             amount: hit.amount,
@@ -1363,6 +1386,19 @@ impl PlaySession {
                     }
                 }
             }
+        }
+    }
+
+    /// T09-116: a bullet's impulse on the player's body. None while invulnerable or during a
+    /// cutscene (the brain's `DisablesForceImpulses`), and a seated player's body is the ride's.
+    fn push_player_by_bullet(&mut self, direction: Vec3) {
+        if self.mode == Mode::Walk
+            && self.vitals.is_alive()
+            && !self.is_power_up_active(PowerUpIndex::Invulnerability)
+            && self.gameplay.current_camera().is_none()
+            && self.gameplay.ride_of(player_entity_id(0)).is_none()
+        {
+            self.walker.velocity += enemy_bullets::player_push(direction);
         }
     }
 
