@@ -54,8 +54,14 @@
 //! (`ggp_fPuppetThreatDistance`) hears **about the screamer's foe**. It is ignored by sensitivity
 //! 3 or less, by a puppet with the sound check disabled (791 placed puppets), by a short-sighted
 //! one farther than its short sight distance; sensitivity 7 takes the foe at once, the others
-//! need a clear line to it. A hearer that cannot see the foe would walk to the screamer
-//! (`BS_EXAMINE_THREAT_SOUND`): not done here (follow-up in the roadmap).
+//! need a clear line to it. A hearer that cannot see the foe walks to the sound's origin
+//! (`BS_EXAMINE_THREAT_SOUND`, T09-118) when a ray to it is clear; see [`EXAMINE_TIMEOUT`].
+//!
+//! A shot is a threat sound as well: a weapon fired (the player's, a puppet's) is heard
+//! within [`WEAPON_FIRE_THREAT_DISTANCE`] about its shooter, and a hearer that cannot see the
+//! shooter walks to the shot. The alarm entity and a dying puppet are not emitters here
+//! (the first is not in the engine yet, the second matters only to puppets that are not enemies
+//! of the dead one).
 //!
 //! # Numbers
 //!
@@ -88,6 +94,12 @@ pub const SHORTSIGHTED_DISTANCE: f32 = 40.0;
 pub const CHARACTER_FOV_DEGREES: f32 = 360.0;
 /// `ggp_fPuppetThreatDistance`: how far a screaming puppet is heard.
 pub const PUPPET_THREAT_DISTANCE: f32 = 100.0;
+/// `ggp_fWeaponFireThreatDistance`: how far a shot is heard.
+pub const WEAPON_FIRE_THREAT_DISTANCE: f32 = 100.0;
+/// Stand-in: a puppet walking to a sound gives up after this many seconds (the original's go-to-point
+/// ends only at the point or on a foe, but its own path following is not ours yet, so a blocked
+/// puppet would stand in the examine state for good).
+pub const EXAMINE_TIMEOUT: f32 = 60.0;
 /// What a long-sighted puppet sees: a distance no level reaches (the original's `3.0e38`).
 pub const UNLIMITED_SIGHT: f32 = 3.0e38;
 /// A scream comes this long after the foe was assigned, plus the puppet's own draw (`[0, 1]`).
@@ -463,7 +475,13 @@ pub fn threat_sound_reaction(senses: &Senses, distance: f32) -> Heard {
 /// Whether `screamer` is heard by a puppet at `hearer` (strictly nearer than the threat distance).
 #[must_use]
 pub fn within_scream(screamer: Vec3, hearer: Vec3) -> bool {
-    (screamer - hearer).length() < PUPPET_THREAT_DISTANCE
+    within(screamer, hearer, PUPPET_THREAT_DISTANCE)
+}
+
+/// Whether a sound of `radius` made at `origin` is heard at `hearer` (strictly nearer).
+#[must_use]
+pub fn within(origin: Vec3, hearer: Vec3, radius: f32) -> bool {
+    (origin - hearer).length() < radius
 }
 
 #[cfg(test)]

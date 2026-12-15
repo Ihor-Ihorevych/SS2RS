@@ -127,6 +127,77 @@ fn a_puppet_that_has_had_its_foe_a_while_wakes_the_group_around_it() {
     assert_eq!(foe_of(&world, ids[3]), None, "out of earshot");
 }
 
+/// A wall across the puppet's way to the player, 20 units in front of the puppet (along -z).
+fn wall_world() -> QueryWorld {
+    use ss2_physics::query::PhysMaterialId;
+    use ss2_physics::spatial::TriMesh;
+    let z = -20.0;
+    let v = [
+        Vec3::new(-50.0, -50.0, z),
+        Vec3::new(50.0, -50.0, z),
+        Vec3::new(50.0, 50.0, z),
+        Vec3::new(-50.0, 50.0, z),
+    ];
+    let mut w = QueryWorld::new();
+    w.set_static(
+        TriMesh::new(&v, &[0, 1, 2, 0, 2, 3]).unwrap(),
+        vec![PhysMaterialId(0); 2],
+    )
+    .unwrap();
+    w
+}
+
+fn run_in(world: &mut GameplayWorld, physics: &QueryWorld, player: Vec3, seconds: f32) {
+    let profile = AiProfile::default();
+    for _ in 0..(seconds * 60.0).round() as usize {
+        let _ = world.think_ai(physics, &[player], &profile, 1.0 / 60.0);
+    }
+}
+
+/// A shot the puppet cannot place its shooter from but that comes from a place it sees: it walks
+/// there (`BS_EXAMINE_THREAT_SOUND`), and the walk ends at the point.
+#[test]
+fn a_puppet_that_hears_a_shot_it_cannot_place_a_foe_from_walks_to_it() {
+    let physics = wall_world();
+    // The player is behind the wall; the shot's origin is on the puppet's side of it.
+    let player = Vec3::new(0.0, 0.0, -40.0);
+    let origin = Vec3::new(10.0, 0.0, 5.0);
+    let (mut world, ids) = world_of(&[
+        puppet(1, Vec3::ZERO, &[("1300", 5)]),
+        // Tied to its place: it does not leave it.
+        puppet(2, Vec3::new(0.0, 0.0, 1.0), &[("1300", 5)]).member(
+            "SPuppetEntity",
+            "en_fAllowedMovingRange",
+            RecordValue::Float(5.0),
+        ),
+        // Ignores threat sounds.
+        puppet(
+            3,
+            Vec3::new(0.0, 0.0, 2.0),
+            &[("1300", 5), ("en_bDisableThreatSoundCheck", 1)],
+        ),
+    ]);
+    run_in(&mut world, &physics, player, 0.3);
+    assert_eq!(foe_of(&world, ids[0]), None, "the wall hides the player");
+    world.emit_player_shot(origin);
+    run_in(&mut world, &physics, player, 0.1);
+    assert_eq!(
+        world.puppet(ids[0]).unwrap().examine.map(|e| e.point),
+        Some(origin)
+    );
+    assert!(world.puppet(ids[1]).unwrap().examine.is_none());
+    assert!(world.puppet(ids[2]).unwrap().examine.is_none());
+    run_in(&mut world, &physics, player, 15.0);
+    let puppet = world.puppet(ids[0]).unwrap();
+    assert!(puppet.examine.is_none(), "the walk ended");
+    assert!(
+        (puppet.position - origin).length() < 1.0,
+        "it stands at the sound: {:?}",
+        puppet.position
+    );
+    assert_eq!(foe_of(&world, ids[0]), None);
+}
+
 /// Data-gated census of the senses the retail worlds place (`brain_senses_verify.py` counts the
 /// same members): every placed puppet record reads, the sensitivities add up, and the kamikaze of
 /// `Demo_0002`'s village is placed with sensitivity 8 (sees through walls).

@@ -191,6 +191,7 @@ mod foes_glue;
 #[path = "entities_senses.rs"]
 mod senses_glue;
 pub use foes_glue::AttackTarget;
+pub use senses_glue::Examine;
 
 #[path = "entities_air.rs"]
 mod air;
@@ -717,6 +718,9 @@ pub struct PuppetRuntime {
     pub(crate) damaged_by: Option<TargetId>,
     /// A spawner made it and it has not had a think tick yet.
     pub(crate) just_spawned: bool,
+    /// The sound it is walking to (`BS_EXAMINE_THREAT_SOUND`, T09-118).
+    #[serde(default)]
+    pub examine: Option<senses_glue::Examine>,
     /// The characters that are not evil: their hits are not another enemy's.
     pub(crate) friends: Arc<BTreeSet<TargetId>>,
     /// How fast a fixed mount's gun turns, radians per second (`tpp_fRotationSpeed`); `None`
@@ -2324,6 +2328,9 @@ pub struct GameplayWorld {
     war: WarRing,
     /// The AI-clock time of the next war-measure sample.
     war_sample_at: f32,
+    /// The shots fired since the puppets last listened (T09-118, [`Self::emit_shot`]).
+    #[serde(skip)]
+    threat_sounds: Vec<senses_glue::ThreatSound>,
     /// The world's dynamic music (T06-005, `crate::music`).
     music: music_glue::MusicState,
     /// The level's own authored navigation mesh (T07-051, [`Self::set_nav_graph`]), `None`
@@ -2649,6 +2656,7 @@ impl GameplayWorld {
             ai_time: 0.0,
             war: WarRing::default(),
             war_sample_at: 1.0,
+            threat_sounds: Vec::new(),
             music: music_glue::MusicState::default(),
             nav: None,
             path_budget: crate::ai_budget::PathBudget::new(crate::ai_budget::PathConfig::default()),
@@ -2896,6 +2904,7 @@ impl GameplayWorld {
             foes: crate::foe::FoeMemory::default(),
             damaged_by: None,
             just_spawned: false,
+            examine: None,
             friends: Arc::default(),
             turn_rate: None,
             gun_accel: None,
