@@ -24,6 +24,7 @@ fn alternatives_are_picked_by_weight() {
 fn a_flame_s_size_grows_with_the_puppet_between_the_graph_s_points() {
     let look = FlameLook {
         effect: "f.pfx".into(),
+        model_effect: None,
         min_size: 0.5,
         max_size: 1.5,
         multiplier: 1.0,
@@ -44,6 +45,31 @@ fn a_flame_s_size_grows_with_the_puppet_between_the_graph_s_points() {
         ..look
     };
     assert!((flat.size(4.0, 0.5) - 1.0).abs() < 1e-6);
+}
+
+/// T09-328: a step-up graph is a ramp from its first point to its second, and no more.
+#[test]
+fn a_flame_size_graph_is_read_between_its_first_two_points_only() {
+    let look = FlameLook {
+        effect: "f.pfx".into(),
+        model_effect: None,
+        min_size: 1.0,
+        max_size: 1.0,
+        multiplier: 2.0,
+        graph: vec![[1.0, 0.5], [3.0, 1.5], [10.0, 9.0]],
+    };
+    assert!(
+        (look.size(0.0, 0.0) - 1.0).abs() < 1e-6,
+        "flat before the first point"
+    );
+    assert!(
+        (look.size(2.0, 0.0) - 2.0).abs() < 1e-6,
+        "halfway up the ramp"
+    );
+    assert!(
+        (look.size(6.0, 0.0) - 3.0).abs() < 1e-6,
+        "flat after the second, the third unread"
+    );
 }
 
 /// T09-015l: the flame entity's burning sound is named by the global parameters.
@@ -192,6 +218,7 @@ fn every_combat_effect_of_the_real_install() {
     let flame = flame_look(&vfs).unwrap();
     println!("flames: {flame:?}");
     effects.insert(flame.effect.clone());
+    effects.extend(flame.model_effect.clone());
 
     let (mut read_ok, mut unread) = (0usize, Vec::new());
     for e in &effects {

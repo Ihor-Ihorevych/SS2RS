@@ -606,6 +606,8 @@ pub fn puppet_effects(vfs: &dyn Vfs, params_path: &str) -> Result<PuppetEffects,
 pub struct FlameLook {
     /// `ffp_pefPuppetFlame`.
     pub effect: String,
+    /// `ffp_pefModelFlame`: the flame where a flame touched what is not a puppet (T09-328).
+    pub model_effect: Option<String>,
     /// `ffp_fMinFlameSize`.
     pub min_size: f32,
     /// `ffp_fMaxFlameSize`.
@@ -618,23 +620,22 @@ pub struct FlameLook {
 
 impl FlameLook {
     /// The stretch of a flame on a puppet of `size` metres, `roll` (0 to 1) choosing between the smallest and the
-    /// largest. The graph is read between its points in a straight line (**chosen**: the shape of a step-up graph
-    /// between points is not read here), flat outside them.
+    /// largest. The graph is a step-up graph (`CStepUpGraph`): a straight ramp from its first point to its second,
+    /// flat before the first and after the second; points beyond those two are not read (T09-328, read in the
+    /// original's evaluation, which uses the first two only).
     #[must_use]
     pub fn size(&self, size: f32, roll: f32) -> f32 {
         let graph = match self.graph.as_slice() {
             [] => 1.0,
-            points => {
-                let mut value = points[0][1];
-                for pair in points.windows(2) {
-                    let ([x0, y0], [x1, y1]) = (pair[0], pair[1]);
-                    if size >= x1 {
-                        value = y1;
-                    } else if size > x0 && x1 > x0 {
-                        value = y0 + (y1 - y0) * (size - x0) / (x1 - x0);
-                    }
+            [only] => only[1],
+            [[x0, y0], [x1, y1], ..] => {
+                if size >= *x1 {
+                    *y1
+                } else if size > *x0 && x1 > x0 {
+                    y0 + (y1 - y0) * (size - x0) / (x1 - x0)
+                } else {
+                    *y0
                 }
-                value
             }
         };
         let own = self.min_size + (self.max_size - self.min_size) * roll.clamp(0.0, 1.0);
@@ -668,6 +669,7 @@ pub fn flame_look(vfs: &dyn Vfs) -> Result<FlameLook, String> {
             .and_then(ParamValue::as_file)
             .ok_or("no ffp_pefPuppetFlame")?
             .to_string(),
+        model_effect: member(1).and_then(ParamValue::as_file).map(str::to_string),
         min_size: number(3, 1.0),
         max_size: number(4, 1.0),
         multiplier: holder
