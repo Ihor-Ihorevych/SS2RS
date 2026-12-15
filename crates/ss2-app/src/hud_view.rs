@@ -37,6 +37,8 @@ pub(crate) struct HudView {
     /// The use key's prompt for what the player looks at (T09-169: a ride to get into).
     prompt: Option<String>,
     respawn: bool,
+    /// What the respawn prompt says (it names the fire key).
+    respawn_text: String,
     the_end: bool,
     power_ups: Vec<PowerUpShown>,
     /// The enemy marker of this frame, and the seconds since another one was aimed at (T09-191).
@@ -156,6 +158,7 @@ impl HudView {
             boss: None,
             prompt: None,
             respawn: false,
+            respawn_text: respawn_prompt("Mouse Button 1"),
             the_end: false,
             power_ups: Vec::new(),
             target: None,
@@ -208,8 +211,11 @@ impl HudView {
     }
 
     /// Whether the dead player is asked to press fire, and whether the campaign's end is showing.
-    pub(crate) fn set_announcements(&mut self, respawn: bool, the_end: bool) {
+    pub(crate) fn set_announcements(&mut self, respawn: bool, the_end: bool, fire_key: &str) {
         self.respawn = respawn;
+        if respawn && !self.respawn_text.contains(fire_key) {
+            self.respawn_text = respawn_prompt(fire_key);
+        }
         self.the_end = the_end;
     }
 
@@ -320,7 +326,7 @@ impl HudView {
         // Shown whatever the view is: the player is dead, or the campaign over.
         if let Some(m) = &metrics {
             if self.respawn {
-                overlays::respawn_prompt(m, &res, &mut self.frame, RESPAWN_PROMPT);
+                overlays::respawn_prompt(m, &res, &mut self.frame, &self.respawn_text);
             }
             if self.the_end {
                 overlays::the_end(m, &res, &mut self.frame, THE_END);
@@ -338,17 +344,23 @@ impl HudView {
 }
 
 /// What a dead player waiting to come back reads (`ETRSGamePlayerRespawn`, English only).
-pub(crate) const RESPAWN_PROMPT: &str = "Press fire to respawn";
+pub(crate) fn respawn_prompt(fire: &str) -> String {
+    format!("Press {fire} to respawn")
+}
 /// T09-020g: what shows while the campaign's end sequence runs.
 pub(crate) const THE_END: &str = "THE END";
 
 /// The prompt over a ride the player can get into (`docs/re/puppet-carry-rides.md` 1.2: a ridable
-/// puppet's `Press {plcmdUse} to enter`, the use command being bound to E here). **Stand-in**:
+/// puppet's `Press {plcmdUse} to enter`, the use command being whatever key the player bound). **Stand-in**:
 /// English only, and not the ride that needs fixing first.
-pub(crate) const RIDE_PROMPT: &str = "Press E to enter";
+pub(crate) fn ride_prompt(use_key: &str) -> String {
+    format!("Press {use_key} to enter")
+}
 /// The prompt over a prop the player can take (`ETRSObjectActionMessage.UseButtonToTake`,
 /// English only).
-pub(crate) const TAKE_PROMPT: &str = "Press E to take";
+pub(crate) fn take_prompt(use_key: &str) -> String {
+    format!("Press {use_key} to take")
+}
 /// The prompt over a locked door (`ETRSObjectActionMessage.TheDoorIsLocked`, English only).
 pub(crate) const DOOR_LOCKED_PROMPT: &str = "The door is locked";
 
@@ -491,6 +503,22 @@ mod tests {
     fn pair(value: &ParamValue) -> Option<(f32, f32)> {
         let o = value.as_object()?;
         Some((o.find("1")?.as_f64()? as f32, o.find("2")?.as_f64()? as f32))
+    }
+
+    #[test]
+    fn the_prompts_name_the_bound_keys() {
+        use crate::controls::{FIRE, KeyMap, USE};
+        assert_eq!(ride_prompt("F"), "Press F to enter");
+        assert_eq!(take_prompt("Enter"), "Press Enter to take");
+        let standard = KeyMap::standard();
+        assert_eq!(standard.first_name(USE, "?"), "E");
+        assert_eq!(
+            respawn_prompt(&standard.first_name(FIRE, "?")),
+            "Press Mouse Button 1 to respawn"
+        );
+        let mut hud = HudView::new();
+        hud.set_announcements(true, false, "Space");
+        assert_eq!(hud.respawn_text, "Press Space to respawn");
     }
 
     #[test]

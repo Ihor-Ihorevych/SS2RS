@@ -350,6 +350,15 @@ impl KeyMap {
             .collect()
     }
 
+    /// The name of the first keyboard or mouse binding of `action`, as the prompts spell it
+    /// (`fallback` when it has none).
+    pub(crate) fn first_name(&self, action: &str, fallback: &str) -> String {
+        self.names(action)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| fallback.to_owned())
+    }
+
     /// Replace the keyboard and mouse bindings of `action` by `keys`; the gamepad buttons stay.
     fn set_keys(&mut self, action: &str, keys: &[Binding]) {
         let pads: Vec<Binding> = self
