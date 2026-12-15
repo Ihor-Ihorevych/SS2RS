@@ -35,6 +35,8 @@ pub(crate) struct HudView {
     ui: UiFrame,
     /// The registered boss's name and its health from 0 to 1 (T09-020a).
     boss: Option<(String, f32)>,
+    /// The boss's own picture (`mpp_ptxBossIcon`, T10-039), and the character file it was read for.
+    boss_icon: Option<(String, Option<u8>)>,
     /// The use key's prompt for what the player looks at (T09-169: a ride to get into).
     prompt: Option<String>,
     respawn: bool,
@@ -159,6 +161,7 @@ impl HudView {
             frame: HudFrame::default(),
             ui: UiFrame::new(),
             boss: None,
+            boss_icon: None,
             prompt: None,
             respawn: false,
             respawn_text: respawn_prompt("Mouse Button 1"),
@@ -250,8 +253,25 @@ impl HudView {
     }
 
     /// The boss fight's health bar for this frame, if one is on.
-    pub(crate) fn set_boss(&mut self, boss: Option<(String, f32)>) {
+    ///
+    /// `params` is the boss character's parameter file: its `mpp_ptxBossIcon` is read once per file (T10-039).
+    pub(crate) fn set_boss(
+        &mut self,
+        boss: Option<(String, f32)>,
+        params: Option<&str>,
+        vfs: Option<&dyn Vfs>,
+    ) {
         self.boss = boss;
+        let Some(path) = params.filter(|_| self.boss.is_some()) else {
+            return;
+        };
+        if self.boss_icon.as_ref().is_some_and(|(p, _)| p == path) {
+            return;
+        }
+        let icon = vfs
+            .and_then(|vfs| ss2_game::rides::boss_icon(vfs, path))
+            .and_then(|file| crate::hud_assets::boss_icon(Some(&file)));
+        self.boss_icon = Some((path.to_string(), icon));
     }
 
     /// The use key's prompt for this frame, if there is one.
@@ -339,7 +359,8 @@ impl HudView {
             && let Some(m) = &metrics
         {
             if let Some((name, ratio)) = &self.boss {
-                overlays::boss(m, &res, &mut self.frame, name, *ratio);
+                let icon = self.boss_icon.as_ref().and_then(|(_, icon)| *icon);
+                overlays::boss(m, &res, &mut self.frame, name, *ratio, icon);
             }
             if let Some(prompt) = &self.prompt {
                 overlays::action_prompt(m, &res, &mut self.frame, prompt);

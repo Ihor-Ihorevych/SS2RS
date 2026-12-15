@@ -2597,6 +2597,8 @@ pub struct GameplayWorld {
     event_log: Option<Vec<(String, Option<EntityId>)>>,
     /// Seconds left on the world info's script timer, while it runs (`timer`).
     timer: Option<f32>,
+    /// The seconds the running timer was started with (`timer`; the HUD's time bar is full there).
+    timer_total: f32,
     /// T09-020g: the player's birth and the campaign's end sequence (`campaign_end`).
     campaign_end: campaign_end::CampaignEnd,
     /// The macro entities whose `CMacroEntity.4` is 0: the boot does not start their function
@@ -2758,6 +2760,7 @@ impl GameplayWorld {
             names: BTreeMap::new(),
             event_log: None,
             timer: None,
+            timer_total: 0.0,
             campaign_end: Default::default(),
             macro_idle: std::collections::BTreeSet::new(),
             damage_reports: std::collections::BTreeSet::new(),

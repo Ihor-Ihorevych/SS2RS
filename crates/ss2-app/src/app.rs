@@ -44,7 +44,8 @@ use ss2_render_api::scene_data::TextureData;
 use ss2_render_api::{DebugCategory, DebugColor, DebugDraw, Projection};
 use ss2_ui::data_wizard::WizardInput;
 use ss2_ui::hud::{
-    AmmoShown, CrosshairShown, DEFAULT_CROSSHAIR_SIZE, HudState, VehicleAmmoShown, VehicleShown,
+    AmmoShown, CrosshairShown, DEFAULT_CROSSHAIR_SIZE, HudState, TimerShown, VehicleAmmoShown,
+    VehicleShown,
 };
 use ss2_ui::level_select::{LevelPicker, PickerCommand};
 use ss2_ui::slot_screen::{SlotMode, SlotScreen};
@@ -348,6 +349,12 @@ fn hud_state_of(
         air: playing.session.air_bar(),
         // T09-144: and the frost of the cold.
         freezing: playing.session.freezing_ratio(),
+        // T10-039: the world info's countdown.
+        timer: playing
+            .session
+            .gameplay()
+            .timer_bar()
+            .map(|(left, total)| TimerShown { left, total }),
         ammo,
         left_ammo,
         grenades: playing
@@ -1946,7 +1953,12 @@ impl App {
                 let vertical = self.state.settings.vertical_weapons_list;
                 let state = hud_state_of(playing, self.levels.vfs(), aimed.as_ref(), vertical);
                 self.hud.update(dt, &state);
-                self.hud.set_boss(playing.session.gameplay().boss_bar());
+                let gameplay = playing.session.gameplay();
+                self.hud.set_boss(
+                    gameplay.boss_bar(),
+                    gameplay.boss_params_path(),
+                    self.levels.vfs(),
+                );
                 // T09-169: "press to use" over a ride the player can get into.
                 // T09-177: and "The door is locked" over a locked door.
                 let use_key = self.controls.keys().first_name(controls::USE, "E");

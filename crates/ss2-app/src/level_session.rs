@@ -1342,7 +1342,8 @@ fn shot_hud(
     level_id: &str,
 ) -> ss2_render::UiFrame {
     use ss2_ui::hud::{
-        AmmoShown, CrosshairShown, DEFAULT_CROSSHAIR_SIZE, HudState, VehicleAmmoShown, VehicleShown,
+        AmmoShown, CrosshairShown, DEFAULT_CROSSHAIR_SIZE, HudState, TimerShown, VehicleAmmoShown,
+        VehicleShown,
     };
     let weapon = shot.weapon.unwrap_or(crate::viewmodel::DEFAULT_WEAPON);
     let kind = ss2_game::weapon_data::WeaponDataCache::new(false)
@@ -1358,6 +1359,9 @@ fn shot_hud(
             count: Some(shot.ammo.unwrap_or(40)),
         }),
         lives: shot.lives,
+        freezing: shot.freezing.unwrap_or(0.0),
+        air: shot.air,
+        timer: shot.timer.map(|(left, total)| TimerShown { left, total }),
         score: Some(shot.score.unwrap_or(0)),
         crosshair: Some(CrosshairShown {
             index: 0,
@@ -1386,6 +1390,14 @@ fn shot_hud(
     }
     if let Some([x, y, z, amount]) = shot.hit {
         hud.hit(amount, Some([x, y, z]));
+    }
+    if let Some(ratio) = shot.boss {
+        // T10-039: Kwongo's element, his picture read from his own parameter file.
+        hud.set_boss(
+            Some(("Kwongo".to_string(), ratio)),
+            Some("content/serioussam2/databases/puppets/bosses/kwongo.ep"),
+            Some(game.vfs()),
+        );
     }
     if shot.netricsa {
         let mut lines = crate::app::netricsa::objective_lines(gameplay);

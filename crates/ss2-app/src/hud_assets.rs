@@ -180,6 +180,30 @@ pub(crate) fn vehicle_icon(path: Option<&str>) -> u8 {
         .map_or(0, |(i, _)| i)
 }
 
+/// The boss element's pictures (T10-039), [`HudImage::BossIcon`] by position: the `mpp_ptxBossIcon` pictures.
+pub(crate) const BOSS_FILES: [&str; 9] = [
+    "boss_chan",
+    "boss_dragon",
+    "boss_kleerofski",
+    "boss_kwongo",
+    "boss_pyramid",
+    "boss_spaceship",
+    "boss_transformer",
+    "boss_ughzan",
+    "boss_zumzum",
+];
+
+/// The [`HudImage::BossIcon`] number of a boss's picture (`mpp_ptxBossIcon`, a texture path): its place in
+/// [`BOSS_FILES`]; `None` for none or another file (the element then shows no picture).
+pub(crate) fn boss_icon(path: Option<&str>) -> Option<u8> {
+    let stem = path?.rsplit(['/', '\\']).next()?;
+    let stem = stem.rsplit_once('.').map_or(stem, |(s, _)| s);
+    (0u8..)
+        .zip(BOSS_FILES)
+        .find(|(_, f)| f.eq_ignore_ascii_case(stem))
+        .map(|(i, _)| i)
+}
+
 /// The vehicle ammunition element's pictures (T09-246), [`HudImage::RideAmmo`] by position: the rides'
 /// `mpp_ptxRideAmmoIcon` pictures, in the ammunition icons' folder.
 pub(crate) const RIDE_AMMO_FILES: [&str; 2] = ["copter_rockets", "crossbow_arrows"];
@@ -221,6 +245,8 @@ impl HudAssets {
             (HudImage::Armor, hud("armor")),
             (HudImage::Oxygen, hud("oxygen")),
             (HudImage::Lives, hud("sam_life")),
+            (HudImage::Frost, hud("frost")),
+            (HudImage::Clock, hud("clock")),
             (HudImage::Grenade, hud("grenade")),
             (HudImage::NetricsaIcon, hud("netricsa")),
             (HudImage::BarFillTile, hud("barfilltile")),
@@ -308,6 +334,9 @@ impl HudAssets {
         }
         for (index, name) in (0u8..).zip(VEHICLE_FILES) {
             assets.add_texture(renderer, vfs, HudImage::Vehicle(index), &hud(name));
+        }
+        for (index, name) in (0u8..).zip(BOSS_FILES) {
+            assets.add_texture(renderer, vfs, HudImage::BossIcon(index), &hud(name));
         }
         for (index, name) in (0u8..).zip(RIDE_AMMO_FILES) {
             let path = format!("{AMMO}/{name}.tex");
@@ -463,6 +492,16 @@ mod vehicle_icon_tests {
         assert_eq!(vehicle_icon(Some(turret)), 7);
         assert_eq!(vehicle_icon(Some("Textures/Other.tex")), 0);
         assert_eq!(vehicle_icon(None), 0);
+    }
+
+    /// T10-039: a boss's `mpp_ptxBossIcon` picks its picture by the file's name; none or another file shows none.
+    #[test]
+    fn a_boss_picks_its_picture_by_the_files_name() {
+        use super::boss_icon;
+        let kwongo = "Content/SeriousSam2/Textures/Interface/Hud/Boss_Kwongo.tex";
+        assert_eq!(boss_icon(Some(kwongo)), Some(3));
+        assert_eq!(boss_icon(Some("Textures/Other.tex")), None);
+        assert_eq!(boss_icon(None), None);
     }
 
     /// T09-246: a ride's `mpp_ptxRideAmmoIcon` picks its picture by the file's name; none or another file shows none.
