@@ -14,6 +14,7 @@ use ss2_sim::{EntityId, Record, RecordValue, Transform};
 
 use super::{GameData, SKY, WorldUpload, data_dir, pose_skinned, upload};
 use crate::combat_particles::Fight;
+use crate::muzzle::{Muzzle, Sight, ViewModelSlots};
 use crate::particles_view::LevelParticles;
 use crate::puppet_render::{self, PuppetModelCache};
 use crate::test_frames::{differing_pixels, gpu_guard, read_png};
@@ -33,6 +34,7 @@ struct Stage {
     weapon_cache: WeaponDataCache,
     viewmodel: WeaponViewModel,
     particles: LevelParticles,
+    muzzle: Muzzle,
     /// Where the effects are watched from, when not from the player's eye.
     eye: Option<Vec3>,
     time: f32,
@@ -73,6 +75,7 @@ impl Stage {
         particles.load_fight(&scene, session.gameplay(), game.vfs());
         Some(Self {
             particles,
+            muzzle: Muzzle::default(),
             eye: None,
             game,
             renderer,
@@ -130,14 +133,33 @@ impl Stage {
                 {
                     fired += count;
                     self.viewmodel.note_fired(self.time);
+                    let model = &self.viewmodel;
+                    let view = self.session.view();
+                    self.muzzle
+                        .fired(&viewmodel::Posed { model, view }, self.time);
                     self.session
                         .fire_weapon_shot(weapon, fire_power, count, false, vfs, &mut [])
                         .unwrap();
                 }
             }
+            self.casings();
             self.effects();
         }
         fired
+    }
+
+    /// Step what the weapon's shots show and throw, as the app does.
+    fn casings(&mut self) {
+        let model = &self.viewmodel;
+        let view = self.session.view();
+        let aspect = SIZE.0 as f32 / SIZE.1 as f32;
+        let sight = Sight {
+            camera: self.session.rendered_camera(aspect),
+            aspect,
+            pass_fov_x: ss2_render::widen_fov_x(self.viewmodel.fov(), aspect).unwrap(),
+        };
+        self.muzzle
+            .update(&viewmodel::Posed { model, view }, self.time, Some(sight));
     }
 
     /// One frame of the fight's effects, as the app plays them.
@@ -184,6 +206,19 @@ impl Stage {
         let weapon =
             held.then(|| viewmodel::pose(&self.viewmodel, self.time, &self.session.view()));
         self.renderer.set_viewmodel(weapon).unwrap();
+        let view = self.session.view();
+        let model = &self.viewmodel;
+        let posed = viewmodel::Posed { model, view };
+        let posed = held.then_some(&posed as &dyn ViewModelSlots);
+        let mut shots = Default::default();
+        self.muzzle.append(
+            &mut self.renderer,
+            Some(self.game.vfs()),
+            posed,
+            self.time,
+            &mut shots,
+        );
+        self.muzzle.send(&mut self.renderer, &shots);
         self.particles
             .draw(&mut self.renderer, Some(self.game.vfs()), &camera);
         self.renderer
@@ -311,6 +346,31 @@ fn the_beam_gun_is_drawn_burning_a_kleer_and_missing() {
         "nothing met"
     );
     assert!(changed > 100, "the miss effect: {changed}");
+}
+
+/// T04-051: the minigun at work throws its casings into the world.
+#[test]
+fn the_minigun_is_drawn_throwing_casings() {
+    use ss2_game::weapon_data::AmmoKind;
+    let _dir = ss2_testkit::require_game_data!();
+    let _gpu = gpu_guard();
+    let Some(mut stage) = Stage::new("1_1_jungle", 5) else {
+        return;
+    };
+    stage.weapons.ammo_mut().add(AmmoKind::Bullets, 300);
+    stage.run(0.5, false);
+    assert!(
+        !stage.viewmodel.shots().events.is_empty(),
+        "the minigun's shot events"
+    );
+    let fired = stage.run(2.0, true);
+    assert!(fired > 10, "{fired}");
+    let live = stage.muzzle.live_casings();
+    stage.picture("minigun_casings");
+    stage.run(3.0, false);
+    eprintln!("minigun: {fired} shots, {live} casings in the air");
+    assert!(live >= 10, "casings in the air: {live}");
+    assert_eq!(stage.muzzle.live_casings(), 0, "they expire");
 }
 
 /// The three weapons the first level starts with, each drawn at rest, and the saw's blades turning

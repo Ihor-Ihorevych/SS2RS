@@ -43,7 +43,7 @@ pub use image_diff::*;
 pub use nine_slice::*;
 pub use scissor::*;
 pub use ui_frame::{Filter, ImageDraw, ImageHandle, NineSliceDraw, UiCommand, UiFrame};
-pub use viewmodel::ViewModel;
+pub use viewmodel::{ViewModel, widen_fov_x};
 pub use world::crumbs::{CrumbField, CrumbInstance, CrumbLighting, CrumbPart, CrumbRun, CrumbTile};
 pub use world::layered::{LayerTexture, LayeredBatch};
 pub use world::passes::{PassLook, PassLookProgram};

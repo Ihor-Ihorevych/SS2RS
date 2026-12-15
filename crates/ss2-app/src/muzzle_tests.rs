@@ -95,10 +95,10 @@ fn fake() -> Fake {
 fn a_flash_lasts_one_frame_and_the_effects_play_when_their_event_is_due() {
     let mut model = fake();
     let mut muzzle = Muzzle::default();
-    muzzle.update(&model, 1.0);
+    muzzle.update(&model, 1.0, None);
     assert!(muzzle.flashes().is_empty() && muzzle.effect_count() == 0);
     muzzle.fired(&model, 1.0);
-    muzzle.update(&model, 1.0);
+    muzzle.update(&model, 1.0, None);
     assert_eq!(muzzle.flashes().len(), 1);
     assert_eq!(muzzle.effect_count(), 1, "the later one waits");
     // The flare is the slot's: turned about its own length, stretched, in the slot's place.
@@ -113,14 +113,14 @@ fn a_flash_lasts_one_frame_and_the_effects_play_when_their_event_is_due() {
         let off = Vec3::new(v.position[0], v.position[1] - 0.1, 0.0).length();
         assert!((off - 0.2).abs() < 1e-5, "{off}");
     }
-    muzzle.update(&model, 1.016);
+    muzzle.update(&model, 1.016, None);
     assert!(muzzle.flashes().is_empty(), "one frame");
-    muzzle.update(&model, 1.11);
+    muzzle.update(&model, 1.11, None);
     assert_eq!(muzzle.effect_count(), 2);
     // The attached smoke follows its slot; the other stays where it started.
     model.at = Vec3::new(3.0, 0.0, 0.0);
-    muzzle.update(&model, 1.15);
-    muzzle.update(&model, 1.17);
+    muzzle.update(&model, 1.15, None);
+    muzzle.update(&model, 1.17, None);
     muzzle
         .system
         .build_frame(&Camera::default(), &mut muzzle.quads);
@@ -138,7 +138,7 @@ fn a_flash_lasts_one_frame_and_the_effects_play_when_their_event_is_due() {
     let mut t = 1.17;
     while t < 2.5 {
         t += 0.016;
-        muzzle.update(&model, t);
+        muzzle.update(&model, t, None);
     }
     assert_eq!((muzzle.effect_count(), muzzle.system.len()), (0, 0));
 }
@@ -149,12 +149,12 @@ fn another_weapon_forgets_the_shot_and_rapid_fire_stays_bounded() {
     let mut muzzle = Muzzle::default();
     muzzle.fired(&model, 0.0);
     muzzle.clear();
-    muzzle.update(&model, 1.0);
+    muzzle.update(&model, 1.0, None);
     assert!(muzzle.flashes().is_empty() && muzzle.effect_count() == 0);
     for i in 0..400 {
         let t = 2.0 + i as f32 * 0.005;
         muzzle.fired(&model, t);
-        muzzle.update(&model, t);
+        muzzle.update(&model, t, None);
         assert_eq!(muzzle.flashes().len(), 1, "one flare however many shots");
         assert!(muzzle.effect_count() <= MAX_EFFECTS);
         assert!(muzzle.system.live_particles() <= BUDGET);
@@ -215,6 +215,7 @@ fn the_shots_of_the_retail_weapons() {
             .map(|e| match &e.action {
                 ShotAction::Flash => format!("flash at {:.3} s", e.delay),
                 ShotAction::Effect { path, .. } => format!("{} at {:.3} s", name_of(path), e.delay),
+                ShotAction::Casing(_) => format!("casings at {:.3} s", e.delay),
             })
             .collect();
         println!(
@@ -333,4 +334,74 @@ fn the_view_models_of_the_colt_and_the_rocket_launcher_have_a_barrel() {
         let shots = weapon_shots(&vfs, path, "Fire", false).unwrap();
         assert!(shots.barrel.is_some(), "weapon {index} has no barrel slot");
     }
+}
+
+#[test]
+fn a_shots_casings_are_thrown_once_and_not_drawn_in_the_view() {
+    let mut casing = effect(0, 0.2, 200.0, 1.5);
+    casing.particle_effects[0].texture.texture =
+        Some("Content/SeriousSam2/Textures/Effects/Bullets/UziBullets.tex".into());
+    let mut both = casing.clone();
+    both.particle_effects
+        .push(effect(0, 0.2, 40.0, 0.2).particle_effects.remove(0));
+    let (casings, rest) = split_casings(&both);
+    assert_eq!(casings.as_ref(), Some(&casing));
+    assert_eq!(rest.map(|r| r.particle_effects.len()), Some(1));
+    assert_eq!(split_casings(&casing).1, None);
+
+    let mut model = fake();
+    model.shots.events = vec![ShotEvent {
+        delay: 0.0,
+        slot: 1,
+        action: ShotAction::Casing(Arc::new(casing)),
+    }];
+    let sight = sight(Camera::default());
+    let mut muzzle = Muzzle::default();
+    muzzle.fired(&model, 0.0);
+    muzzle.fired(&model, 0.0);
+    muzzle.update(&model, 0.0, Some(sight));
+    muzzle.update(&model, 0.1, Some(sight));
+    assert_eq!(muzzle.effect_count(), 0, "none in the view's own system");
+    assert_eq!(muzzle.thrown.len(), 2, "one throw a shot");
+    assert!(muzzle.live_casings() > 0);
+    muzzle.clear();
+    muzzle.fired(&model, 0.2);
+    muzzle.update(&model, 0.2, None);
+    muzzle.update(&model, 0.3, None);
+    assert_eq!(
+        muzzle.live_casings(),
+        0,
+        "none with no view to throw it into"
+    );
+}
+
+fn sight(camera: Camera) -> Sight {
+    Sight {
+        camera,
+        aspect: 16.0 / 9.0,
+        pass_fov_x: 1.0,
+    }
+}
+
+#[test]
+fn a_casing_starts_in_the_world_where_its_slot_is_seen_and_is_drawn_back_there() {
+    let fov_y = 1.2_f32;
+    let sight = sight(Camera {
+        position: Vec3::new(10.0, 2.0, -3.0),
+        rotation: Quat::from_rotation_y(0.7),
+        projection: Projection::Perspective { fov_y, near: 0.1 },
+    });
+    let slot = Placement {
+        position: Vec3::new(0.2, -0.1, -0.8),
+        rotation: Quat::IDENTITY,
+    };
+    let world = sight.to_world(slot).unwrap().position;
+    let seen = sight.camera.rotation.inverse() * (world - sight.camera.position);
+    assert!((seen.z + 0.8).abs() < 1e-5, "the same depth");
+    // The same share of the half screen as in the weapon's pass.
+    let half_world = 0.8 * (fov_y * 0.5).tan() * sight.aspect;
+    let half_pass = 0.8 * (sight.pass_fov_x * 0.5).tan();
+    assert!((seen.x / half_world - 0.2 / half_pass).abs() < 1e-5);
+    assert!((seen.y / half_world + 0.1 / half_pass).abs() < 1e-5);
+    assert!(sight.to_pass(world).unwrap().distance(slot.position) < 1e-5);
 }

@@ -724,7 +724,7 @@ fn a_shot_flashes_at_the_weapon_s_muzzle() {
             .set_viewmodel(Some(viewmodel::pose(model, time, &view)))
             .unwrap();
         let posed = Posed { model, view };
-        muzzle.update(&posed, time);
+        muzzle.update(&posed, time, None);
         muzzle.draw(
             &mut stage.renderer,
             Some(stage.game.vfs()),
@@ -811,7 +811,7 @@ fn a_shot_flashes_at_the_weapon_s_muzzle() {
                 view,
             };
             let started = std::time::Instant::now();
-            muzzle.update(&posed, time);
+            muzzle.update(&posed, time, None);
             muzzle.draw(
                 &mut stage.renderer,
                 Some(stage.game.vfs()),
