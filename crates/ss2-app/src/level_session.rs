@@ -575,6 +575,39 @@ pub(crate) fn bloom_bias(vfs: &dyn Vfs) -> f32 {
         .unwrap_or(ss2_render::DEFAULT_BLOOM_BIAS)
 }
 
+/// The anti-aliasing level the original runs with: `gfx_iAntiAliasing` in the install's options file, clamped to 0 to
+/// 4 as the original clamps it, or its shipped 2 when the file or the line is missing. `SS2_ANTI_ALIASING` overrides it
+/// (a diagnostic, to compare pictures).
+pub(crate) fn anti_aliasing_level(vfs: &dyn Vfs) -> u32 {
+    /// What the install's `Sam2.ini` holds (the video options' middle step).
+    const DEFAULT_LEVEL: i64 = 2;
+    let from_env = std::env::var("SS2_ANTI_ALIASING")
+        .ok()
+        .and_then(|v| v.trim().parse::<i64>().ok());
+    let from_file = || {
+        ss2_vfs::VfsPath::new(OPTIONS_FILE)
+            .ok()
+            .and_then(|path| vfs.read(&path).ok())
+            .and_then(|bytes| ini_number(&String::from_utf8_lossy(&bytes), "gfx_iAntiAliasing"))
+            .filter(|v| v.is_finite())
+            .map(|v| v as i64)
+    };
+    from_env
+        .or_else(from_file)
+        .unwrap_or(DEFAULT_LEVEL)
+        .clamp(0, 4) as u32
+}
+
+/// Make the renderer draw with the original's anti-aliasing option: its level `n` means `1 << n` samples, which the
+/// renderer lowers to what the device supports. Call before the level is uploaded (a change drops the world).
+pub(crate) fn apply_anti_aliasing(renderer: &mut Renderer, vfs: &dyn Vfs) {
+    let wanted = 1u32 << anti_aliasing_level(vfs);
+    let used = renderer.set_msaa(wanted);
+    if used != renderer.msaa() || used != wanted {
+        tracing::info!(wanted, used, "anti-aliasing samples");
+    }
+}
+
 /// Put `scene` on the GPU as the renderer's world, replacing what was there: one mesh and one batch per model part,
 /// with every placement of its model.
 ///
@@ -1449,6 +1482,7 @@ pub(crate) fn take_level_screenshot(
     let loaded = started.elapsed();
     tracing::info!(level = %info.id, ?stages, "load stages began at (ms)");
     let mut renderer = Renderer::new_offscreen(size).map_err(|e| e.to_string())?;
+    apply_anti_aliasing(&mut renderer, game.vfs());
     let upload_started = std::time::Instant::now();
     // As the app does (T02-021): the texels go to the GPU and are dropped there.
     let textures = scene.take_textures();
@@ -1806,6 +1840,24 @@ mod tests {
     use ss2_vfs::MemoryVfs;
 
     /// The bloom bias comes from the original's own options file, else the engine's default.
+    #[test]
+    fn the_anti_aliasing_level_is_the_original_s_option_clamped() {
+        let mut vfs = MemoryVfs::new();
+        if std::env::var_os("SS2_ANTI_ALIASING").is_some() {
+            return;
+        }
+        assert_eq!(anti_aliasing_level(&vfs), 2);
+        vfs.insert(OPTIONS_FILE, b"gfx_iAntiAliasing = 3;\r\n".to_vec())
+            .unwrap();
+        assert_eq!(anti_aliasing_level(&vfs), 3);
+        vfs.insert(OPTIONS_FILE, b"gfx_iAntiAliasing = 9;\r\n".to_vec())
+            .unwrap();
+        assert_eq!(anti_aliasing_level(&vfs), 4);
+        vfs.insert(OPTIONS_FILE, b"gfx_iAntiAliasing = 0;\r\n".to_vec())
+            .unwrap();
+        assert_eq!(anti_aliasing_level(&vfs), 0);
+    }
+
     #[test]
     fn the_bloom_bias_is_the_original_s_option() {
         let mut vfs = MemoryVfs::new();

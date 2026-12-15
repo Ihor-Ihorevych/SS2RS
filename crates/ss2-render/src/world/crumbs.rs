@@ -14,7 +14,10 @@ use ss2_core::math::{Mat4, Vec3};
 use ss2_render_api::{Aabb, Frustum, Projection, Visibility};
 use wgpu::util::DeviceExt;
 
-use super::{DEPTH_FORMAT, GpuMesh, MeshHandle, TextureHandle, WorldGpu};
+use super::{
+    DEPTH_FORMAT, GpuMesh, MeshHandle, TextureHandle, WorldGpu, coverage_options,
+    coverage_write_mask, multisample,
+};
 use crate::context::RenderError;
 
 /// One part of a crumb model: a mesh with its look (like a [`super::WorldBatch`] without instances).
@@ -115,6 +118,7 @@ impl CrumbsGpu {
     pub(super) fn new(
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
+        samples: u32,
         camera_layout: &wgpu::BindGroupLayout,
         material_layout: &wgpu::BindGroupLayout,
     ) -> Self {
@@ -173,11 +177,11 @@ impl CrumbsGpu {
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
                 entry_point: Some("fs_crumb"),
-                compilation_options: Default::default(),
+                compilation_options: coverage_options(samples),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
                     blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
+                    write_mask: coverage_write_mask(samples),
                 })],
             }),
             // Two-sided like the world pass: a tuft's blades are single quads.
@@ -189,7 +193,7 @@ impl CrumbsGpu {
                 stencil: wgpu::StencilState::default(),
                 bias: wgpu::DepthBiasState::default(),
             }),
-            multisample: wgpu::MultisampleState::default(),
+            multisample: multisample(samples, true),
             multiview_mask: None,
             cache: None,
         });

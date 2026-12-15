@@ -15,7 +15,7 @@ use ss2_core::math::Mat4;
 use ss2_render_api::material_animation::LayeredAnimation;
 use wgpu::util::DeviceExt;
 
-use super::{DEPTH_FORMAT, GpuMesh, MeshHandle, TextureHandle, WorldGpu};
+use super::{DEPTH_FORMAT, GpuMesh, MeshHandle, TextureHandle, WorldGpu, multisample};
 use crate::context::RenderError;
 
 /// One texture of a [`LayeredBatch`].
@@ -118,6 +118,7 @@ impl LayeredGpu {
     pub(super) fn new(
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
+        samples: u32,
         camera_layout: &wgpu::BindGroupLayout,
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -218,7 +219,7 @@ impl LayeredGpu {
                 stencil: wgpu::StencilState::default(),
                 bias: wgpu::DepthBiasState::default(),
             }),
-            multisample: wgpu::MultisampleState::default(),
+            multisample: multisample(samples, false),
             multiview_mask: None,
             cache: None,
         });

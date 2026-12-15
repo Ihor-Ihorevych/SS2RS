@@ -105,6 +105,8 @@ pub struct Renderer {
     vertex_capacity: u64,
     text: TextPainter,
     world: WorldGpu,
+    /// Samples per pixel the world is drawn with ([`Renderer::set_msaa`]); 1 is no multisampling.
+    msaa: u32,
     /// The bloom chain and the blooms of the next frames ([`Renderer::set_blooms`]).
     bloom: BloomGpu,
     blooms: Vec<Bloom>,
@@ -356,7 +358,7 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let text = TextPainter::new(&device, &queue, format);
-        let world = WorldGpu::new(&device, &queue, format, 0);
+        let world = WorldGpu::new(&device, &queue, format, 1, 0);
         let bloom = BloomGpu::new(&device, format);
         let blit_vertices = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("render-scale upscale quad"),
@@ -382,6 +384,7 @@ impl Renderer {
             vertex_capacity,
             text,
             world,
+            msaa: 1,
             bloom,
             blooms: Vec::new(),
             bloom_bias: crate::bloom::DEFAULT_BLOOM_BIAS,
@@ -489,10 +492,13 @@ impl Renderer {
         fresh.stats.device_rebuilds += 1;
         fresh.started = self.started;
         // The world is not kept on the CPU: it is dropped, and its owner uploads it again.
+        // Multisampling is kept when the new device has it for this format, else it falls back as `set_msaa` does.
+        fresh.msaa = fresh.supported_samples(self.msaa);
         fresh.world = WorldGpu::new(
             &fresh.device,
             &fresh.queue,
             fresh.format,
+            fresh.msaa,
             self.world.generation() + 1,
         );
         fresh.world.set_refraction_mip(self.world.refraction_mip());
@@ -545,6 +551,58 @@ impl Renderer {
         if scale.is_finite() {
             self.render_scale = scale.clamp(0.5, 1.0);
         }
+    }
+
+    /// The largest sample count up to `wanted` (a power of two, 1 to 8) the device can draw the world with into the
+    /// frame's format and the depth buffer: the original too goes down a step at a time until the device agrees.
+    fn supported_samples(&self, wanted: u32) -> u32 {
+        let has = |format: wgpu::TextureFormat, n: u32| {
+            let name = format!("{format:?}");
+            self.report
+                .msaa
+                .iter()
+                .any(|(f, counts)| *f == name && counts.contains(&n))
+        };
+        let mut n = wanted.clamp(1, 8).next_power_of_two().min(8);
+        if n > wanted {
+            n /= 2;
+        }
+        while n > 1
+            && !(has(self.format.remove_srgb_suffix(), n) && has(crate::world::DEPTH_FORMAT, n))
+        {
+            n /= 2;
+        }
+        n.max(1)
+    }
+
+    /// Draw the world (and the view model, flares and particles with it) with `samples` samples per pixel:
+    /// multisampled anti-aliasing, with alpha-tested edges (grass blades, leaves) written as coverage so they are
+    /// smoothed too. The original's option (`gfx_iAntiAliasing`) is a level `n` for `1 << n` samples; this takes the
+    /// count. A count the device cannot do is lowered to the nearest it can (1 is always possible). Returns the count
+    /// now in use. The UI and the render-scale upscale are never multisampled.
+    ///
+    /// The pipelines depend on the count, so a change drops the world (see [`Renderer::world_generation`]): set it
+    /// before the level is uploaded. Setting the count already in use does nothing.
+    pub fn set_msaa(&mut self, samples: u32) -> u32 {
+        let samples = self.supported_samples(samples);
+        if samples != self.msaa {
+            self.msaa = samples;
+            let refraction_mip = self.world.refraction_mip();
+            self.world = WorldGpu::new(
+                &self.device,
+                &self.queue,
+                self.format,
+                samples,
+                self.world.generation() + 1,
+            );
+            self.world.set_refraction_mip(refraction_mip);
+        }
+        samples
+    }
+
+    /// The sample count set by [`Renderer::set_msaa`] (1 until changed).
+    pub fn msaa(&self) -> u32 {
+        self.msaa
     }
 
     /// The render scale set by [`Renderer::set_render_scale`] (1.0 until changed).

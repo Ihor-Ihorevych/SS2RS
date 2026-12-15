@@ -14,7 +14,7 @@ use std::ops::Range;
 use ss2_core::math::Mat4;
 use ss2_render_api::particles::{ParticleBlend, ParticleFactor, ParticleVertex};
 
-use crate::world::DEPTH_FORMAT;
+use crate::world::{DEPTH_FORMAT, multisample};
 
 /// The wgpu blend factor of a particle blend factor.
 pub(crate) fn wgpu_factor(f: ParticleFactor) -> wgpu::BlendFactor {
@@ -91,7 +91,7 @@ pub(crate) struct ParticlesGpu {
 }
 
 impl ParticlesGpu {
-    pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+    pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat, samples: u32) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("particles"),
             source: wgpu::ShaderSource::Wgsl(include_str!("particles.wgsl").into()),
@@ -194,7 +194,7 @@ impl ParticlesGpu {
                         stencil: wgpu::StencilState::default(),
                         bias: wgpu::DepthBiasState::default(),
                     }),
-                    multisample: wgpu::MultisampleState::default(),
+                    multisample: multisample(samples, false),
                     multiview_mask: None,
                     cache: None,
                 })

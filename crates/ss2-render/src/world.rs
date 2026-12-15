@@ -45,6 +45,43 @@ pub(crate) mod water;
 /// The depth buffer's format.
 pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
+/// The multisample state of a pipeline drawing into the world's targets at `samples` samples. With
+/// `alpha_to_coverage` (and more than one sample) the alpha the fragment writes becomes the share of the pixel's
+/// samples it covers.
+pub(crate) fn multisample(samples: u32, alpha_to_coverage: bool) -> wgpu::MultisampleState {
+    wgpu::MultisampleState {
+        count: samples.max(1),
+        mask: !0,
+        alpha_to_coverage_enabled: alpha_to_coverage && samples > 1,
+    }
+}
+
+/// The shader constants of a fragment stage that writes alpha-tested edges as coverage: `A2C` is on when the target
+/// is multisampled.
+pub(crate) fn coverage_options(samples: u32) -> wgpu::PipelineCompilationOptions<'static> {
+    wgpu::PipelineCompilationOptions {
+        constants: if samples > 1 { &[("A2C", 1.0)] } else { &[] },
+        ..Default::default()
+    }
+}
+
+/// The colour channels a coverage pipeline writes: not the alpha, which holds the coverage there and would leave the
+/// frame translucent.
+pub(crate) fn coverage_write_mask(samples: u32) -> wgpu::ColorWrites {
+    if samples > 1 {
+        wgpu::ColorWrites::COLOR
+    } else {
+        wgpu::ColorWrites::ALL
+    }
+}
+
+/// The multisampled colour target the world's passes draw into before it is resolved into the frame's own texture.
+struct MsaaColor {
+    view: wgpu::TextureView,
+    size: (u32, u32),
+    format: wgpu::TextureFormat,
+}
+
 /// A mesh uploaded with [`crate::Renderer::create_mesh`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct MeshHandle {
@@ -466,6 +503,10 @@ pub(crate) struct WorldGpu {
     /// The viewmodel pass's own depth attachment, cleared fresh every frame; never the world's `depth` (module
     /// docs of `ss2_render::viewmodel`: the two passes share no depth buffer, so neither can occlude the other).
     viewmodel_depth: Option<(wgpu::TextureView, (u32, u32))>,
+    /// Samples per pixel of every target of the world's passes (1: no multisampling).
+    samples: u32,
+    /// The multisampled colour the passes draw into when `samples > 1`; resolved into the frame's texture.
+    msaa_colour: Option<MsaaColor>,
     /// The sky cube: six quads, one per face in [`CubeFace::ALL`] order (6 indices each).
     sky_mesh: GpuMesh,
     /// The sky cube's matrix, written every frame (it follows the camera).
@@ -534,8 +575,10 @@ impl WorldGpu {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         format: wgpu::TextureFormat,
+        samples: u32,
         generation: u64,
     ) -> Self {
+        let samples = samples.max(1);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("world"),
             source: wgpu::ShaderSource::Wgsl(include_str!("world.wgsl").into()),
@@ -783,7 +826,8 @@ impl WorldGpu {
                              layout: &wgpu::PipelineLayout,
                              entry_point: &str,
                              buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
-                             blend: Option<wgpu::BlendState>| {
+                             blend: Option<wgpu::BlendState>,
+                             coverage: bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(layout),
@@ -796,11 +840,19 @@ impl WorldGpu {
                 fragment: Some(wgpu::FragmentState {
                     module: &shader,
                     entry_point: Some("fs_main"),
-                    compilation_options: Default::default(),
+                    compilation_options: if coverage {
+                        coverage_options(samples)
+                    } else {
+                        Default::default()
+                    },
                     targets: &[Some(wgpu::ColorTargetState {
                         format,
                         blend,
-                        write_mask: wgpu::ColorWrites::ALL,
+                        write_mask: if coverage {
+                            coverage_write_mask(samples)
+                        } else {
+                            wgpu::ColorWrites::ALL
+                        },
                     })],
                 }),
                 // No face culling: the winding of the game's meshes is not verified yet, and mirrored placements
@@ -813,7 +865,7 @@ impl WorldGpu {
                     stencil: wgpu::StencilState::default(),
                     bias: wgpu::DepthBiasState::default(),
                 }),
-                multisample: wgpu::MultisampleState::default(),
+                multisample: multisample(samples, coverage),
                 multiview_mask: None,
                 cache: None,
             })
@@ -826,6 +878,7 @@ impl WorldGpu {
             "vs_main",
             &static_buffers,
             None,
+            true,
         );
         // The sky is drawn first, behind everything, and leaves the depth buffer to the world.
         let sky_pipeline = make_pipeline(
@@ -836,6 +889,7 @@ impl WorldGpu {
             "vs_main",
             &static_buffers,
             None,
+            false,
         );
         let skinned_pipeline = make_pipeline(
             "skinned",
@@ -845,6 +899,7 @@ impl WorldGpu {
             "vs_skinned",
             &skinned_buffers,
             None,
+            true,
         );
         // Blended surfaces are depth-tested against the opaque ones but do not hide what is drawn after them.
         let blend_pipelines = ParticleBlend::ALL
@@ -860,6 +915,7 @@ impl WorldGpu {
                         "vs_main",
                         &static_buffers,
                         Some(blend),
+                        false,
                     ),
                     make_pipeline(
                         "skinned blended",
@@ -869,6 +925,7 @@ impl WorldGpu {
                         "vs_skinned",
                         &skinned_buffers,
                         Some(blend),
+                        false,
                     ),
                 ))
             })
@@ -927,15 +984,22 @@ impl WorldGpu {
                 &[255, 255, 255, 255],
             )
             .create_view(&wgpu::TextureViewDescriptor::default());
-        let crumbs = crumbs::CrumbsGpu::new(device, format, &camera_layout, &material_layout);
-        let layered = layered::LayeredGpu::new(device, format, &camera_layout);
-        let water = water::WaterGpu::new(device, format, &camera_layout);
-        let refraction =
-            refraction::RefractionGpu::new(device, format, &camera_layout, &palette_layout);
+        let crumbs =
+            crumbs::CrumbsGpu::new(device, format, samples, &camera_layout, &material_layout);
+        let layered = layered::LayeredGpu::new(device, format, samples, &camera_layout);
+        let water = water::WaterGpu::new(device, format, samples, &camera_layout);
+        let refraction = refraction::RefractionGpu::new(
+            device,
+            format,
+            samples,
+            &camera_layout,
+            &palette_layout,
+        );
         let passes = passes::PassesGpu::new(
             device,
             queue,
             format,
+            samples,
             &camera_layout,
             &material_layout,
             &palette_layout,
@@ -953,6 +1017,8 @@ impl WorldGpu {
             viewmodel_camera_buffer,
             viewmodel_camera_group,
             viewmodel_depth: None,
+            samples,
+            msaa_colour: None,
             sky_mesh,
             sky_instance,
             sky: None,
@@ -973,14 +1039,14 @@ impl WorldGpu {
             bc: device
                 .features()
                 .contains(wgpu::Features::TEXTURE_COMPRESSION_BC),
-            debug_lines: DebugLinesGpu::new(device, format),
-            particles: ParticlesGpu::new(device, format),
-            flares: FlaresGpu::new(device, format),
+            debug_lines: DebugLinesGpu::new(device, format, samples),
+            particles: ParticlesGpu::new(device, format, samples),
+            flares: FlaresGpu::new(device, format, samples),
             crumbs,
             layered,
             water,
             refraction,
-            viewmodel_particles: ParticlesGpu::new(device, format),
+            viewmodel_particles: ParticlesGpu::new(device, format, samples),
             lights: None,
             lights_generation: 0,
             #[cfg(test)]
@@ -2114,7 +2180,7 @@ impl WorldGpu {
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
-                sample_count: 1,
+                sample_count: self.samples,
                 dimension: wgpu::TextureDimension::D2,
                 format: DEPTH_FORMAT,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT
@@ -2202,20 +2268,17 @@ impl WorldGpu {
             );
         }
         self.flares.prepare(device, queue, camera, size);
+        self.ensure_msaa_colour(device, view, size);
         let Some((depth, _)) = &self.depth else {
             return;
         };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("world"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            color_attachments: &[Some(Self::colour_attachment(
+                &self.msaa_colour,
                 view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(clear),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
+                wgpu::LoadOp::Clear(clear),
+            ))],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: depth,
                 depth_ops: Some(wgpu::Operations {
@@ -2318,15 +2381,11 @@ impl WorldGpu {
             let target = view.texture();
             self.refraction
                 .prepare(device, queue, camera, &self.white, target);
-            let colors = [Some(wgpu::RenderPassColorAttachment {
+            let colors = [Some(Self::colour_attachment(
+                &self.msaa_colour,
                 view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-            })];
+                wgpu::LoadOp::Load,
+            ))];
             let refraction_pass = wgpu::RenderPassDescriptor {
                 label: Some("world refraction"),
                 color_attachments: &colors,
@@ -2379,7 +2438,79 @@ impl WorldGpu {
         // behind whatever this frame drew (T04-018b).
         self.debug_lines.encode(&mut pass);
         drop(pass);
-        self.flares.encode(device, encoder, view, depth);
+        let (target, resolve) = Self::colour_target(&self.msaa_colour, view);
+        self.flares.encode(device, encoder, target, resolve, depth);
+    }
+
+    /// Make (or remake) the multisampled colour target for a `view` of `size`; nothing without multisampling.
+    fn ensure_msaa_colour(
+        &mut self,
+        device: &wgpu::Device,
+        view: &wgpu::TextureView,
+        size: (u32, u32),
+    ) {
+        if self.samples <= 1 {
+            return;
+        }
+        let format = view.texture().format();
+        if self
+            .msaa_colour
+            .as_ref()
+            .is_some_and(|m| m.size == size && m.format == format)
+        {
+            return;
+        }
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("world multisampled colour"),
+            size: wgpu::Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: self.samples,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        self.msaa_colour = Some(MsaaColor {
+            view: texture.create_view(&wgpu::TextureViewDescriptor::default()),
+            size,
+            format,
+        });
+    }
+
+    /// What a pass draws into and what it resolves into: `view` itself without multisampling, else the multisampled
+    /// colour (made by the world pass) resolved into `view`.
+    fn colour_target<'a>(
+        msaa: &'a Option<MsaaColor>,
+        view: &'a wgpu::TextureView,
+    ) -> (&'a wgpu::TextureView, Option<&'a wgpu::TextureView>) {
+        match msaa {
+            Some(m) => (&m.view, Some(view)),
+            None => (view, None),
+        }
+    }
+
+    /// A colour attachment of the world's passes over `view`, loading with `load`. With multisampling the samples are
+    /// kept for the next pass and resolved into `view` at the end of every pass, so `view` always shows the frame so
+    /// far (the refraction copies from it, the bloom reads it).
+    fn colour_attachment<'a>(
+        msaa: &'a Option<MsaaColor>,
+        view: &'a wgpu::TextureView,
+        load: wgpu::LoadOp<wgpu::Color>,
+    ) -> wgpu::RenderPassColorAttachment<'a> {
+        let (target, resolve) = Self::colour_target(msaa, view);
+        wgpu::RenderPassColorAttachment {
+            view: target,
+            depth_slice: None,
+            resolve_target: resolve,
+            ops: wgpu::Operations {
+                load,
+                store: wgpu::StoreOp::Store,
+            },
+        }
     }
 
     /// The screen glare of the flares last encoded (T04-089), over the frame the world, the view model and the bloom
@@ -2455,7 +2586,7 @@ impl WorldGpu {
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
-                sample_count: 1,
+                sample_count: self.samples,
                 dimension: wgpu::TextureDimension::D2,
                 format: DEPTH_FORMAT,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -2496,20 +2627,17 @@ impl WorldGpu {
         // The pass's particles see through the same camera (its view matrix is the identity).
         self.viewmodel_particles
             .update_camera(queue, camera.view_projection(aspect));
+        self.ensure_msaa_colour(device, view, size);
         let Some((depth, _)) = &self.viewmodel_depth else {
             return;
         };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("viewmodel"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            color_attachments: &[Some(Self::colour_attachment(
+                &self.msaa_colour,
                 view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
+                wgpu::LoadOp::Load,
+            ))],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: depth,
                 depth_ops: Some(wgpu::Operations {

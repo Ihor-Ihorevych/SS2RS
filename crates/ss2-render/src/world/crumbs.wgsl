@@ -82,6 +82,10 @@ fn vs_crumb(v: CrumbIn) -> CrumbOut {
     return out;
 }
 
+// Set by the pipeline of a multisampled target: the blade's edge is written as coverage (alpha-to-coverage) instead of
+// being cut at the material's alpha reference.
+override A2C: bool = false;
+
 @fragment
 fn fs_crumb(f: CrumbOut) -> @location(0) vec4<f32> {
     let texel = textureSample(base_texture, base_sampler, f.uv) * material.tint;
@@ -91,7 +95,8 @@ fn fs_crumb(f: CrumbOut) -> @location(0) vec4<f32> {
     let scale = view_scale();
     let fade = clamp((field.range.x * scale - d) / max(field.range.y * scale, 1e-4), 0.0, 1.0);
     let cutoff = mix(1.001, material.params.x, fade);
-    if texel.a < cutoff {
+    let edge = fwidth(texel.a);
+    if !A2C && texel.a < cutoff {
         discard;
     }
     // The game's shade programs double their constant colour (the crumb's colour) when full bright, which its grass
@@ -111,5 +116,7 @@ fn fs_crumb(f: CrumbOut) -> @location(0) vec4<f32> {
     let depth = dot(f.world - camera.eye.xyz, camera.light_dir.xyz);
     let span = max(camera.fog_range.y - camera.fog_range.x, 1e-4);
     let fog = camera.fog_colour.a * clamp((depth - camera.fog_range.x) / span, 0.0, 1.0);
-    return vec4<f32>(mix(lit, camera.fog_colour.rgb, fog), 1.0);
+    // The alpha sharpened to about one pixel around the cutoff is the coverage; a crumb faded out past 1 is none.
+    let coverage = select(clamp((texel.a - cutoff) / max(edge, 1e-4) + 0.5, 0.0, 1.0), 0.0, cutoff > 1.0);
+    return vec4<f32>(mix(lit, camera.fog_colour.rgb, fog), select(1.0, coverage, A2C));
 }
