@@ -924,6 +924,12 @@ impl PuppetRuntime {
         self.alive && !self.hidden
     }
 
+    /// Whether the puppet rides on something (T07-061).
+    #[must_use]
+    pub(crate) fn is_riding(&self) -> bool {
+        self.riding.is_some()
+    }
+
     /// The moving abilities the puppet has now: its `.ep`'s, changed by what its `.cb` actions
     /// did ([`crate::action_run::AbilityMask`]).
     #[must_use]
@@ -2410,6 +2416,9 @@ pub struct GameplayWorld {
     path_budget: crate::ai_budget::PathBudget,
     /// The tick counter the path budget ages its requests by: one per [`Self::think_ai`].
     path_tick: u64,
+    /// Which quiet puppets are stepped this tick and which coast (T09-017b, [`crate::think_rate`]); not saved: a loaded game steps everyone once.
+    #[serde(skip)]
+    think_gate: crate::think_rate::ThinkGate,
     /// The magnitude of the level's gravity, metres per second squared: what pulls a puppet that
     /// has no floor under it down (T09-125, [`crate::ground`]).
     gravity: f32,
@@ -2730,6 +2739,7 @@ impl GameplayWorld {
             nav: None,
             path_budget: crate::ai_budget::PathBudget::new(crate::ai_budget::PathConfig::default()),
             path_tick: 0,
+            think_gate: crate::think_rate::ThinkGate::default(),
             gravity: crate::ground::DEFAULT_GRAVITY,
             markers: crate::markers::Markers::new(),
             tactics: BTreeMap::new(),
@@ -5217,6 +5227,38 @@ impl GameplayWorld {
         let mut moment_swings: Vec<(EntityId, String)> = Vec::new();
         // T09-246: where a shot with no shots left clicked.
         let mut empty_clicks: Vec<Vec3> = Vec::new();
+        // T09-017b: the quiet puppets far from every player are stepped on the scheduler's ticks
+        // only (`crate::think_rate`); the others, and every puppet with no player to measure
+        // from, are stepped every tick as before.
+        let quiet: Vec<(u64, f32)> = if player_positions.is_empty() {
+            Vec::new()
+        } else {
+            self.puppets
+                .values()
+                .filter(|p| !in_flight.contains_key(&p.entity) && crate::think_rate::is_quiet(p))
+                .map(|p| {
+                    let nearest = player_positions
+                        .iter()
+                        .map(|&at| at.distance(p.position))
+                        .fold(f32::INFINITY, f32::min);
+                    (p.entity.to_u64(), nearest)
+                })
+                .collect()
+        };
+        let stepped = self.think_gate.plan(path_tick, &quiet);
+        for key in stepped {
+            // Whoever is stepped now has its sight refreshed, from the nearest player's eye.
+            let Some(puppet) = self.puppets.get(&EntityId::from_u64(key)) else {
+                continue;
+            };
+            let eye = puppet.eye_point(profile.eye_height);
+            let seen = player_positions
+                .iter()
+                .min_by(|a, b| a.distance(eye).total_cmp(&b.distance(eye)))
+                .is_some_and(|&from| clear_line(physics, from, eye, puppet.collider_id()));
+            self.think_gate.note_seen(key, seen);
+        }
+        let think_gate = &self.think_gate;
         for puppet in self.puppets.values_mut().filter(|p| p.present()) {
             puppet.forget_damage(dt);
             if puppet.ko_restart_gate > 0.0 {
@@ -5272,6 +5314,15 @@ impl GameplayWorld {
                 puppet.anim = puppet_anim::resolve_intent(false, None, 0.0, run_threshold);
                 let standing = Movement::default();
                 animate_movement(puppet, &self.anims.puppet_clips, standing, dt);
+                settle_in_place(&mut self.model, puppet, &ground_env, dt);
+                continue;
+            }
+            if think_gate.coasts(puppet.entity.to_u64()) {
+                // T09-017b: a quiet puppet far from the players between two of its steps stays
+                // settled and keeps its idle animation moving, like a passive one.
+                let run_threshold = puppet_anim::run_threshold_of(puppet, profile.chase_speed);
+                puppet.anim = puppet_anim::resolve_intent(false, None, 0.0, run_threshold);
+                animate_movement(puppet, &self.anims.puppet_clips, Movement::default(), dt);
                 settle_in_place(&mut self.model, puppet, &ground_env, dt);
                 continue;
             }
@@ -6594,6 +6645,12 @@ fn clear_line<S: SpatialQuery>(
 }
 
 impl GameplayWorld {
+    /// Test-only: how many quiet puppets coast on this tick (T09-017b, [`crate::think_rate`]).
+    #[cfg(test)]
+    pub(crate) fn coasting_for_test(&self) -> usize {
+        self.think_gate.coasting()
+    }
+
     /// Test-only: `crate::macros::MacroHost::call` through the real [`macro_glue::WorldHost`]
     /// (T09-071), for a hand-built case that does not want to boot a whole macro program just to
     /// reach one call (`IsInside`/`GetLastActivator`'s own tests).
