@@ -781,7 +781,7 @@ impl OptionsPanel {
         } else if self.screen.has_changes() {
             "* Marked values wait for Apply; the display mode and the resolution ask before they stay."
         } else {
-            "Left and right change a value. Changes take effect at once, except the display mode and the resolution: they wait for Apply."
+            "Left and right change a value. Most take effect at once; the display mode and the resolution wait for Apply; anti-aliasing applies on the next level load."
         }
     }
 

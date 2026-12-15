@@ -11,7 +11,6 @@
 | `shadows` | off | low | medium | high |
 | `texture_detail` | quarter | half | full | full |
 | `anisotropy` | 1 | 4 | 8 | 16 |
-| `anti_aliasing` | off | fxaa | msaa2 | msaa4 |
 | `lod_bias` | 2.0 | 1.0 | 0.0 | -0.5 |
 | `view_distance` | 0.6 | 0.8 | 1.0 | 1.5 |
 | `particle_density` | 0.3 | 0.6 | 0.85 | 1.0 |

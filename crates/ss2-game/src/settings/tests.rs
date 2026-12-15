@@ -77,7 +77,7 @@ fn the_screen_has_six_tabs_and_a_row_for_every_option_the_game_has() {
     );
     assert_eq!(screen.rows_in(0).len(), 7);
     assert_eq!(screen.rows_in(1).len(), QualitySettings::options().len());
-    assert_eq!(screen.rows_in(1).len(), 11);
+    assert_eq!(screen.rows_in(1).len(), 10);
     assert_eq!(screen.rows_in(2).len(), 5);
     assert_eq!(screen.rows_in(3).len(), GAMEPLAY_ROWS.len());
     assert_eq!(screen.rows_in(4).len(), CONTROLS_ROWS.len());
@@ -308,7 +308,7 @@ fn the_graphics_rows_say_no_in_the_same_words_and_for_the_same_values_as_the_set
             }
         }
     }
-    assert_eq!(agreed, 11 * probes.len());
+    assert_eq!(agreed, 10 * probes.len());
 }
 
 #[test]
@@ -601,7 +601,6 @@ fn rows_read_the_way_a_player_expects() {
     assert_eq!(show("ui_scale"), "100%");
     assert_eq!(show("shadows"), "Medium");
     assert_eq!(show("anisotropy"), "8x");
-    assert_eq!(show("anti_aliasing"), "Msaa2");
     assert_eq!(show("render_scale"), "100%");
     assert_eq!(show("view_distance"), "100%");
     assert_eq!(show("particle_density"), "85%");
@@ -1110,4 +1109,19 @@ fn the_anti_aliasing_row_offers_the_original_levels_and_is_saved_once_chosen() {
     let back = GameSettings::default().with_options_text(&text);
     assert_eq!(back.video.anti_aliasing, Some(4));
     assert_eq!(back, s);
+}
+
+#[test]
+fn an_options_file_from_before_the_graphics_anti_aliasing_row_still_loads() {
+    // The old Graphics-tab row is gone: its line is skipped, and the rest of the file is read as before.
+    let text = "anti_aliasing = \"fxaa\"\nmsaa = \"8x\"\nbloom = \"off\"\n";
+    let back = GameSettings::default().with_options_text(text);
+    assert_eq!(back.video.anti_aliasing, Some(3));
+    assert!(!back.quality.bloom);
+    assert_eq!(back.quality.get("anti_aliasing"), None);
+    assert!(
+        options_text_has_quality(text),
+        "bloom is still a graphics setting"
+    );
+    assert!(!options_text_has_quality("anti_aliasing = \"fxaa\"\n"));
 }

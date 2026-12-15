@@ -69,7 +69,7 @@ The resolution row lists what the caller gives `build_screen` (use `ss2_platform
 - **The screen has the original's look only with the game's data** (T10-050; the placeholder otherwise). A tab longer than the rows in view scrolls with the focus (the Controls tab, T10-049); no mouse wheel. No "Preset" selector (`set_quality_preset` and `quality_label_of` exist, nothing shows them), no slider drag, no `ss2_ui::focus` hookup (T10-005b), labels are English literals (T10-011), not the original's layout (hub with Video, Audio, Game and Network screens). The golden images of the screens are of the **built-in** options rows (no panel attached); the tabbed screen has none yet (T10-015b).
 - **Not put to work:** the accessibility options, the UI aspect and size (rows hidden), the refresh rate and the monitor (not rows). Exclusive fullscreen asks the window layer for the closest video mode of the chosen resolution, falling back to borderless when the monitor lists none; it was not tried on a real display here.
 - **No controls tab (T03-005 rebinding), no network tab**: the title names them; they are not done. The rest of the session options (`crate::rules::GameRules`: lives, sprinting, ...) have no row.
-- **Choice words are shown capitalised, not translated or prettified**: `anti_aliasing` reads `Msaa2`, not `MSAA 2x`.
+- **Choice words are shown capitalised, not translated or prettified**: `shadows` reads `Medium`.
 - **The 15-second countdown is a guess.**
 - **No "unsaved changes?" flow**: Back drops what is waiting.
 - **The settings module still lives in `ss2-game`** (the model and the panel are in `ss2-ui`).
