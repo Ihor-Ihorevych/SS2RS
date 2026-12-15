@@ -60,16 +60,39 @@ pub(crate) type Choices = Vec<(SoundId, Alternative)>;
 pub(crate) struct SchemeBook {
     schemes: BTreeMap<String, Option<SchemeRef<SoundScheme>>>,
     events: BTreeMap<(String, String), Choices>,
+    /// The weight of each event's empty slots.
+    silences: BTreeMap<(String, String), u32>,
 }
 
 impl SchemeBook {
     /// The weight of `event`'s empty slots: how often it plays nothing.
     pub(crate) fn silence(&mut self, vfs: &dyn Vfs, model: &str, event: &str) -> u32 {
-        self.schemes
-            .entry(model.to_ascii_lowercase())
+        let key = (model.to_ascii_lowercase(), event.to_owned());
+        if let Some(&silent) = self.silences.get(&key) {
+            return silent;
+        }
+        let silent = self
+            .schemes
+            .entry(key.0.clone())
             .or_insert_with(|| read_scheme(vfs, model))
             .as_ref()
-            .map_or(0, |scheme| event_silence(vfs, scheme, event))
+            .map_or(0, |scheme| event_silence(vfs, scheme, event));
+        self.silences.insert(key, silent);
+        silent
+    }
+
+    /// [`choose`] among `event`'s slots, the empty ones included: an event plays nothing as often
+    /// as its empty slots weigh (T06-004).
+    pub(crate) fn draw(
+        &mut self,
+        audio: &mut dyn Audio,
+        vfs: &dyn Vfs,
+        model: &str,
+        event: &str,
+        rng: &mut SoundRng,
+    ) -> Option<(SoundId, PlayParams)> {
+        let silent = self.silence(vfs, model, event);
+        choose_or_silence(self.choices(audio, vfs, model, event), silent, rng)
     }
 
     /// The alternatives of `event` in the sound scheme of the model file `model`.
@@ -107,9 +130,23 @@ fn read_scheme(vfs: &dyn Vfs, model: &str) -> Option<SchemeRef<SoundScheme>> {
 
 /// One of `choices` by weight as what to play, with the alternative's volume and varied pitch.
 pub(crate) fn choose(choices: &Choices, rng: &mut SoundRng) -> Option<(SoundId, PlayParams)> {
+    choose_or_silence(choices, 0, rng)
+}
+
+/// [`choose`] with `silent` as the weight of playing nothing.
+fn choose_or_silence(
+    choices: &Choices,
+    silent: u32,
+    rng: &mut SoundRng,
+) -> Option<(SoundId, PlayParams)> {
     let roll = rng.next_f32();
     let u = rng.next_f32();
-    let (sound, alt) = pick(choices, roll)?;
+    let voiced: u32 = choices.iter().map(|(_, a)| a.weight).sum();
+    let at = roll * (voiced + silent) as f32;
+    if at >= voiced as f32 {
+        return None;
+    }
+    let (sound, alt) = pick(choices, at / voiced as f32)?;
     let params = PlayParams::sfx()
         .with_volume(alt.volume)
         .with_pitch(vary_pitch(alt.pitch, alt.variation, u).clamp(0.1, 4.0));
@@ -283,8 +320,10 @@ impl FightAudio {
                     else {
                         continue;
                     };
-                    let choices = self.book.choices(audio, vfs, &model, EXPLODE_EVENT);
-                    if let Some((sound, params)) = choose(choices, &mut self.rng) {
+                    let cry = self
+                        .book
+                        .draw(audio, vfs, &model, EXPLODE_EVENT, &mut self.rng);
+                    if let Some((sound, params)) = cry {
                         let params =
                             placed(params.with_priority(Priority::HIGH), position, PUPPET_RANGE);
                         self.bursts.play(audio, sound, &params);
@@ -405,10 +444,10 @@ impl FightAudio {
         let Some(sounds) = self.projectiles.as_ref().and_then(|t| t.get(&source)) else {
             return;
         };
-        let choices = self
+        let chosen = self
             .book
-            .choices(audio, vfs, &sounds.model, EXPLOSION_EVENT);
-        if let Some((sound, params)) = choose(choices, &mut self.rng) {
+            .draw(audio, vfs, &sounds.model, EXPLOSION_EVENT, &mut self.rng);
+        if let Some((sound, params)) = chosen {
             let params = placed(
                 params.with_priority(Priority::HIGH),
                 position,
