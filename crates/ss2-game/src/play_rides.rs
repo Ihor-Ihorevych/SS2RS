@@ -757,7 +757,6 @@ impl PlaySession {
                 owner: PLAYER_TARGET,
                 damage_multiplier: 1.0,
                 homing_target: None,
-                bounce_factor: 0.0,
                 max_bounces: 0,
             });
         }
@@ -790,7 +789,6 @@ impl PlaySession {
                     owner: PLAYER_TARGET,
                     damage_multiplier: 1.0,
                     homing_target: None,
-                    bounce_factor: 0.0,
                     max_bounces: 0,
                 });
             }

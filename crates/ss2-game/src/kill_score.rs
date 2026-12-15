@@ -70,6 +70,25 @@ pub fn resolve_one(vfs: &dyn Vfs, params_path: Option<&str>) -> i64 {
     }
 }
 
+/// A puppet's `mpp_fSniperDamageMultiplier`, what a sniper bullet's damage is multiplied by (the
+/// Albino's 0.75): 1.0 without a readable parameter file or the member.
+#[must_use]
+pub fn resolve_sniper_multiplier(vfs: &dyn Vfs, params_path: Option<&str>) -> f32 {
+    params_path
+        .and_then(|path| vfs.read(&VfsPath::new(path).ok()?).ok())
+        .and_then(|bytes| EntityParams::from_bytes(&bytes).ok())
+        .and_then(|ep| {
+            ep.root
+                .find("pp_mppMiscPuppetParams")
+                .and_then(ParamValue::as_object)?
+                .find("mpp_fSniperDamageMultiplier")
+                .and_then(ParamValue::as_f64)
+        })
+        .map(|m| m as f32)
+        .filter(|m| m.is_finite() && *m >= 0.0)
+        .unwrap_or(1.0)
+}
+
 #[cfg(test)]
 #[path = "kill_score_tests.rs"]
 mod tests;

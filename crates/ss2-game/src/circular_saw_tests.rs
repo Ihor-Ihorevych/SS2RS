@@ -363,7 +363,7 @@ fn the_retail_blades_fly_at_100_and_hit_for_50() {
             }
         }
         let mut targets: [&mut dyn DamageTarget; 1] = [&mut body];
-        crate::projectile::apply_explosion(&burst[0], &mut targets);
+        crate::projectile::apply_explosion(&burst[0], &w, &mut targets);
         assert_eq!(body.health, 50.0);
     }
 }

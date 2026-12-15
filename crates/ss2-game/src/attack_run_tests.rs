@@ -14,6 +14,7 @@ const DT: f32 = 1.0 / 60.0;
 
 fn projectile(speed: f32) -> ProjectileClass {
     ProjectileClass {
+        body: crate::free_body::Surface::DEFAULT,
         source: crate::combat_fx::ProjectileSource::NONE,
         falls_under_gravity: false,
         homing: false,

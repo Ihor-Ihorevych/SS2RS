@@ -32,15 +32,16 @@
 //!   `range_damage_owner_multiplier`/`direct_damage_owner_multiplier`, `stop_seeking_distance`,
 //!   `seeking_angular_velocity_deg` (the homing **turn rate**, degrees per second at full power)
 //!   and `min_power_seeking_ratio` (the turn rate at fire power 0, as a share of the full one).
-//! - **Provisional, not in the spec** (`docs/re/projectile-classes.md` section 5.1's own open
-//!   question 1 and the "Open questions" list leave the exact bounce physics and collision radius
-//!   unresolved): [`ProjectileSpawn::bounce_factor`] (a restitution — the fraction of speed a
-//!   bounce keeps) and [`ProjectileSpawn::max_bounces`] (a cap, so a degenerate bit of geometry
-//!   cannot bounce a grenade forever) are **not loaded from any `.ep` member** — nothing in the
-//!   data names either number — and are given per spawn instead, by whatever launches the
-//!   projectile (a provisional default is the launcher's business, not this module's).
-//!   [`PROBE_RADIUS`], the sphere this module casts to detect a touch, is likewise provisional:
-//!   the projectile's own collision radius (its mechanism's hull) is not a value this crate's
+//! - **Bounce** (a class that does not explode on first touch): the original has none of its own,
+//!   its physics body bounces by the contact rule [`crate::free_body`] uses for items: the
+//!   restitution is the product of the bounce numbers of the body's material
+//!   ([`ProjectileClass::body`]) and the touched one ([`ProjectileWorld::set_surfaces`]), friction
+//!   takes the product of their friction numbers times the impulse, and it waits for its life time
+//!   (or a puppet). **Stand-ins:** the body does not spin, so an impact's friction takes at most the
+//!   2/7 of the sliding speed that would set a ball rolling, and a body that no longer bounces rolls
+//!   on with a fifth of the friction. The body's bounce multiplier is taken as 1.
+//! - **Provisional:** [`PROBE_RADIUS`], the sphere this module casts to detect a touch: the
+//!   projectile's own collision radius (its mechanism's hull) is not a value this crate's
 //!   clean-room sources give a number for.
 //! - **Target acquisition** (T09-015: `CBaseProjectileEntity::AcquireSeekTarget`/`OnStep`): a homing
 //!   projectile with no target given at spawn searches every `seek.frequency` seconds among the
@@ -58,15 +59,48 @@
 
 use ss2_core::math::{Quat, Vec3};
 use ss2_physics::ballistics::{ignore_collider, sweep_hit};
-use ss2_physics::query::{ColliderId, SpatialQuery};
+use ss2_physics::geometry::Ray;
+use ss2_physics::query::{ColliderId, QueryFilter, SpatialQuery};
 
 use crate::combat_fx::{ProjectileBurst, ProjectileContact, ProjectileSource, ProjectileView};
 use crate::damage::{Dealer, KillCredit};
+use crate::free_body::{Surface, SurfaceTable, bounce_over, solid_filter};
 
 /// The sphere this module casts each step to detect a touch against the world. **Provisional**
 /// (module docs): the real projectile's own collision radius is not a number the clean-room specs
 /// give.
 pub const PROBE_RADIUS: f32 = 0.1;
+
+/// The share of the friction that slows a body rolling along a surface. **Stand-in**.
+const ROLL_SLOWING: f32 = 0.2;
+
+/// The gap a sliding body keeps from its surface, so that its next sweep does not start in it.
+const SLIDE_GAP: f32 = 0.002;
+
+/// The velocity after a contact with a surface of unit `normal` (module docs, "Bounce"), and
+/// whether it bounced: an arrival no faster than `over` leaves the surface alone and only slides.
+fn contact(velocity: Vec3, normal: Vec3, mu: f32, bounce: f32, over: f32) -> (Vec3, bool) {
+    let into = -velocity.dot(normal);
+    if into <= 0.0 {
+        return (velocity, false);
+    }
+    let bounced = into > over && bounce > 0.0;
+    let back = if bounced { into * bounce } else { 0.0 };
+    let along = velocity + normal * into;
+    let speed = along.length();
+    let friction = mu.max(0.0) * (into + back);
+    let lost = if bounced {
+        friction.min(speed * 2.0 / 7.0)
+    } else {
+        friction * ROLL_SLOWING
+    };
+    let along = if speed > 0.0 {
+        along * ((speed - lost).max(0.0) / speed)
+    } else {
+        along
+    };
+    (along + normal * back, bounced)
+}
 
 /// Stable identity of a damageable target (`docs/re/puppet-damage.md`'s "health and armour belong
 /// to the thing hit, not the weapon"), independent of the physics layer's own [`ColliderId`] — a
@@ -243,6 +277,9 @@ pub struct ProjectileClass {
     /// `bp_bExplodesOnFirstTouch`: `false` means the projectile bounces instead of exploding, until
     /// its life time (or its bounces, see [`ProjectileSpawn::max_bounces`]) runs out.
     pub explodes_on_first_touch: bool,
+    /// The material of the projectile's physics body, for its bounces.
+    #[serde(default)]
+    pub body: Surface,
     /// `bp_bExplodesOnPuppets`: explode when the thing touched is a puppet even though the class
     /// bounces off everything else (the grenade, the cannon ball, the Klodovik).
     pub explodes_on_puppets: bool,
@@ -329,12 +366,9 @@ pub struct ProjectileSpawn {
     /// A homing projectile's target, fixed for the whole flight (module docs: no acquisition here).
     /// Ignored when [`ProjectileClass::homing`] is `false`.
     pub homing_target: Option<TargetId>,
-    /// **Provisional** (module docs): the fraction of speed a bounce keeps, `0..=1`. Only matters
-    /// when [`ProjectileClass::explodes_on_first_touch`] is `false`.
-    pub bounce_factor: f32,
-    /// **Provisional** (module docs): bounces left before the projectile explodes outright even
-    /// though [`ProjectileClass::explodes_on_first_touch`] is `false` (a safety cap — the real
-    /// engine's own limit, if it has one, is not in the data).
+    /// Touches left before the projectile explodes outright even though
+    /// [`ProjectileClass::explodes_on_first_touch`] is `false`: [`u32::MAX`] for a launcher's shot
+    /// (the original has no cap), 0 for what bursts on whatever it meets.
     pub max_bounces: u32,
 }
 
@@ -491,8 +525,31 @@ pub fn area_damage_at(distance: f32, hotspot: f32, falloff: f32, area_damage: f3
     area_damage * (falloff - distance) / (falloff - hotspot)
 }
 
+/// Whether a ray of range damage from `centre` gets to `to`: nothing solid but characters in the
+/// way (the level, its doors, movers and props). `victim`'s own collider or triangles are not in its
+/// way.
+#[must_use]
+pub fn blast_reaches(
+    world: &dyn SpatialQuery,
+    centre: Vec3,
+    to: Vec3,
+    victim: Option<&dyn DamageTarget>,
+) -> bool {
+    let delta = to - centre;
+    // A hull's lowest point may lie on the ground itself: the ray stops just short of its end.
+    let distance = delta.length() - 0.01;
+    let Some(ray) = Ray::new(centre, delta).filter(|_| distance > 0.0) else {
+        return true;
+    };
+    world
+        .raycast(&ray, distance, &solid_filter())
+        .is_none_or(|hit| victim.is_some_and(|v| met(v, &hit)))
+}
+
 /// Apply one [`Explosion`] to `targets`: the direct damage to what the projectile touched (if
 /// anything), and area damage by distance ([`area_damage_at`]) to every **other** target in range,
+/// measured to the nearest of its [`DamageTarget::blast_points_at`] that the blast reaches through
+/// `world` ([`blast_reaches`]),
 /// each scaled by the owner multiplier when that target *is* the explosion's own owner
 /// (`docs/re/projectile-classes.md` section 5.1: "when that entity is the owner the amount ... is
 /// scaled by `bp_fDirectDamageOwnerMultiplier`" / `bp_fRangeDamageOwnerMultiplier`). The original
@@ -505,6 +562,7 @@ pub fn area_damage_at(distance: f32, hotspot: f32, falloff: f32, area_damage: f3
 /// score work, T09-050).
 pub fn apply_explosion(
     explosion: &Explosion,
+    world: &dyn SpatialQuery,
     targets: &mut [&mut dyn DamageTarget],
 ) -> Vec<KillCredit> {
     let mut kills = Vec::new();
@@ -521,12 +579,26 @@ pub fn apply_explosion(
                 explosion.direct_damage_owner_multiplier,
             )
         } else {
-            let area = area_damage_at(
-                t.blast_distance(explosion.position),
-                explosion.damage_hotspot,
-                explosion.damage_falloff,
-                explosion.area_damage,
-            );
+            let centre = explosion.position;
+            let reached = t
+                .blast_points_at(centre)
+                .into_iter()
+                .map(|p| ((p - centre).length(), p))
+                .filter(|&(d, _)| {
+                    explosion.area_damage != 0.0
+                        && (d < explosion.damage_falloff || d <= explosion.damage_hotspot)
+                })
+                .filter(|&(_, p)| blast_reaches(world, centre, p, Some(&**t)))
+                .map(|(d, _)| d)
+                .min_by(f32::total_cmp);
+            let area = reached.map_or(0.0, |distance| {
+                area_damage_at(
+                    distance,
+                    explosion.damage_hotspot,
+                    explosion.damage_falloff,
+                    explosion.area_damage,
+                )
+            });
             (area, explosion.range_damage_owner_multiplier)
         };
         let amount = base * if is_owner { owner_multiplier } else { 1.0 };
@@ -580,7 +652,6 @@ struct Projectile {
     damage_multiplier: f32,
     age: f32,
     bounces_left: u32,
-    bounce_factor: f32,
     homing_target: Option<TargetId>,
     /// `en_bTargetMissed`: the target was lost, passed or reached; no more steering unless the
     /// class seeks more than once.
@@ -597,12 +668,6 @@ enum StepOutcome {
     Explode(Option<TargetId>, Option<ProjectileContact>),
 }
 
-/// `v` reflected off a unit surface `normal` (the angle of incidence equals the angle of
-/// reflection; a bounce's own speed loss is the caller's `bounce_factor`, applied separately).
-fn reflect(v: Vec3, normal: Vec3) -> Vec3 {
-    v - 2.0 * v.dot(normal) * normal
-}
-
 /// A sim-safe world of flying projectiles (module docs): [`spawn`](Self::spawn) adds one from a
 /// [`ProjectileSpawn`], [`step`](Self::step) advances every live one by `dt` and returns the
 /// [`Explosion`]s that happened this step (impact or expiry) — applying them to the game's own
@@ -616,6 +681,9 @@ pub struct ProjectileWorld {
     /// The projectiles that burst and were not yet taken ([`Self::take_bursts`]), for the presentation only; at
     /// most [`crate::combat_fx::MAX_QUEUED`], the oldest dropped.
     bursts: std::collections::VecDeque<ProjectileBurst>,
+    /// The materials of the level's triangles ([`Self::set_surfaces`]).
+    #[serde(default)]
+    surfaces: SurfaceTable,
 }
 
 impl ProjectileWorld {
@@ -626,7 +694,19 @@ impl ProjectileWorld {
             live: Vec::new(),
             player: None,
             bursts: std::collections::VecDeque::new(),
+            surfaces: SurfaceTable::default(),
         }
+    }
+
+    /// The materials of the level's static triangles, for the bounces.
+    pub fn set_surfaces(&mut self, surfaces: SurfaceTable) {
+        self.surfaces = surfaces;
+    }
+
+    /// How many materials [`Self::set_surfaces`] gave.
+    #[must_use]
+    pub fn surface_count(&self) -> usize {
+        self.surfaces.len()
     }
 
     /// Every live projectile as the presentation sees it (its trail follows these).
@@ -734,7 +814,6 @@ impl ProjectileWorld {
             damage_multiplier: event.damage_multiplier,
             age: 0.0,
             bounces_left: event.max_bounces,
-            bounce_factor: event.bounce_factor.clamp(0.0, 1.0),
             homing_target: event.homing_target,
             target_missed: false,
             looking_toward: false,
@@ -913,6 +992,7 @@ impl ProjectileWorld {
         gravity: Vec3,
         targets: &[&dyn DamageTarget],
         player: Option<SeekPoint>,
+        surfaces: &SurfaceTable,
     ) -> StepOutcome {
         p.age += dt;
         Self::resolve_homing(p, dt, targets, player);
@@ -956,7 +1036,26 @@ impl ProjectileWorld {
                 return StepOutcome::Explode(touched, Some(contact));
             }
             p.bounces_left = p.bounces_left.saturating_sub(1);
-            p.velocity = reflect(p.velocity, h.normal) * p.bounce_factor;
+            let (mu, bounce) = surfaces.for_body(p.class.body).between(h.material);
+            let pull = if p.class.falls_under_gravity {
+                gravity.length()
+            } else {
+                0.0
+            };
+            let over = bounce_over(pull, bounce) * dt;
+            let (velocity, bounced) = contact(p.velocity, h.normal, mu, bounce, over);
+            p.velocity = velocity;
+            if !bounced {
+                // Sliding: the rest of this step runs along the surface.
+                p.position += h.normal * SLIDE_GAP;
+                let left = 1.0 - (h.distance / delta.length()).clamp(0.0, 1.0);
+                let to = p.position + velocity * (dt * left);
+                let blocked =
+                    sweep_hit(world, PROBE_RADIUS, p.position, to, &QueryFilter::default());
+                if matches!(blocked, Ok(None)) {
+                    p.position = to;
+                }
+            }
         } else {
             p.position += delta;
         }
@@ -991,8 +1090,15 @@ impl ProjectileWorld {
         let mut explosions = Vec::new();
         let mut i = 0;
         while i < self.live.len() {
-            let outcome =
-                Self::step_one(&mut self.live[i], dt, world, gravity, targets, self.player);
+            let outcome = Self::step_one(
+                &mut self.live[i],
+                dt,
+                world,
+                gravity,
+                targets,
+                self.player,
+                &self.surfaces,
+            );
             match outcome {
                 StepOutcome::Fly => i += 1,
                 StepOutcome::Explode(direct_hit, contact) => {

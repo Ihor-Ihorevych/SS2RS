@@ -348,7 +348,6 @@ pub fn throw_blade(
         owner,
         damage_multiplier,
         homing_target: None,
-        bounce_factor: 0.0,
         max_bounces: 0,
     })
 }

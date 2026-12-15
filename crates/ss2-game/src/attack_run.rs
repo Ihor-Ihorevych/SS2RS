@@ -17,9 +17,10 @@
 //!   animation scheme; the swing ends after `max(clip length - blend time, 1e-5)`.
 //! * **The blow lands at the animation's `Melee blast (<id>)` event**, once per event, in the
 //!   blast of that id: the foe is hit when it is inside `mb_fDamageRadius` of the puppet at that
-//!   moment (the original measures from the blast's attachment on the model; this engine has no
-//!   skeleton attachments, so the existing eye-to-foe reach plus [`ExecContext::melee_slack`]
-//!   stands in, **labelled**). A clip with no such event hurts nobody, as in the original.
+//!   moment, measured from the blast's attachment on the model to the foe's body. Where the
+//!   attachment or the body is not known, the eye-to-foe reach plus
+//!   [`ExecContext::melee_slack`] stands in, **labelled**. A clip with no such event hurts nobody,
+//!   as in the original.
 //! * No clips read (a puppet whose model could not be read, a hand-built puppet): a **stand-in**
 //!   swing of [`ExecContext::melee_busy`] with the first blast landing in the middle.
 //!

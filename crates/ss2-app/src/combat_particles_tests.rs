@@ -281,6 +281,7 @@ impl Bench {
 fn bursts_of_a_real_flight() -> Vec<ProjectileBurst> {
     let mut world = ProjectileWorld::new();
     let class = ss2_game::projectile::ProjectileClass {
+        body: ss2_game::free_body::Surface::DEFAULT,
         source: rocket(),
         falls_under_gravity: false,
         homing: false,
@@ -313,7 +314,6 @@ fn bursts_of_a_real_flight() -> Vec<ProjectileBurst> {
         owner: TargetId(1),
         damage_multiplier: 1.0,
         homing_target: None,
-        bounce_factor: 0.0,
         max_bounces: 0,
     });
     let empty = QueryWorld::new();

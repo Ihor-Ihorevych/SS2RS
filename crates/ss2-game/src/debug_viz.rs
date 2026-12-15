@@ -257,6 +257,7 @@ mod tests {
 
     fn toy_class() -> ProjectileClass {
         ProjectileClass {
+            body: crate::free_body::Surface::DEFAULT,
             source: crate::combat_fx::ProjectileSource::NONE,
             falls_under_gravity: false,
             homing: false,
@@ -295,7 +296,6 @@ mod tests {
             owner: TargetId(0),
             damage_multiplier: 1.0,
             homing_target: None,
-            bounce_factor: 0.0,
             max_bounces: 0,
         });
         draw_projectiles(&mut off, &world, DebugColor::YELLOW);
@@ -320,7 +320,6 @@ mod tests {
             owner: TargetId(0),
             damage_multiplier: 1.0,
             homing_target: None,
-            bounce_factor: 0.0,
             max_bounces: 0,
         });
         draw_projectiles(&mut d, &world, DebugColor::YELLOW);

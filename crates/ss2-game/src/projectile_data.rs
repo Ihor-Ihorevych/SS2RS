@@ -29,6 +29,7 @@ use ss2_format_ep::{EntityParams, ParamValue};
 use ss2_vfs::{Vfs, VfsPath};
 
 use crate::combat_fx::ProjectileSource;
+use crate::free_body::Surface;
 use crate::projectile::{DamageType, Pair, ProjectileClass, SeekParams};
 use crate::weapon_data::{nth_member, weapon_params_path};
 
@@ -61,8 +62,20 @@ pub fn load_projectile_class(vfs: &dyn Vfs, path: &VfsPath) -> Result<Projectile
     // PF_SEEK_TARGET (2), never both.
     let flags = int(1).unwrap_or(0);
     let life_time = num(24).ok_or_else(|| format!("{}: no bp_fLifeTime", path.as_str()))? as f32;
+    let explodes_on_first_touch = int(27).unwrap_or(1) != 0;
+    // Only a bouncing class needs its body's material: that of its model's (`bp_pmcModel`,
+    // position 0) default mechanism.
+    let body = (!explodes_on_first_touch)
+        .then(|| {
+            let model = nth_member(&params.root, PARAMS_OWNER, 0)?.as_file()?;
+            let bytes = vfs.read(&VfsPath::new(model).ok()?).ok()?;
+            Surface::of_model(vfs, &bytes)
+        })
+        .flatten()
+        .unwrap_or(Surface::DEFAULT);
     Ok(ProjectileClass {
         source: ProjectileSource::of(path.as_str()),
+        body,
         falls_under_gravity: flags == 1,
         homing: flags == 2,
         add_shooter_velocity: int(3).unwrap_or(0) != 0,
@@ -70,7 +83,7 @@ pub fn load_projectile_class(vfs: &dyn Vfs, path: &VfsPath) -> Result<Projectile
         life_time,
         ignore_launcher_period: num(25).unwrap_or(0.0) as f32,
         dont_explode_period: num(26).unwrap_or(0.0) as f32,
-        explodes_on_first_touch: int(27).unwrap_or(1) != 0,
+        explodes_on_first_touch,
         explodes_on_puppets: int(28).unwrap_or(1) != 0,
         direct_damage: pair(12, 13),
         area_damage: pair(16, 17),

@@ -87,11 +87,8 @@ const THROWN_TOOL_PITCH: f32 = 20.0;
 /// How far below its eyes a character's throwing hand is, metres (T09-213). **Stand-in**.
 const THROWING_HAND_DROP: f32 = 0.5;
 
-/// Reused from `crate::weapon_fire`'s own provisional bounce numbers (module docs there: neither
-/// is in the data) — an AI shot that does not explode on first touch still needs *some* bounce
-/// behaviour, and there is no reason to invent a second pair of guesses.
-const ENEMY_SHOT_BOUNCE_FACTOR: f32 = 0.5;
-const ENEMY_SHOT_MAX_BOUNCES: u32 = 8;
+/// An enemy's shot that does not explode on first touch bounces until its life time, as anyone's.
+const ENEMY_SHOT_MAX_BOUNCES: u32 = u32::MAX;
 
 /// What an enemy's blast launches (T09-113): a projectile class and how many, or bullets.
 #[derive(Clone, Copy, Debug)]
@@ -685,6 +682,11 @@ impl PlaySession {
                 position: self.camera.position(),
                 velocity: self.player_velocity(),
             }));
+            // The level's materials, for the bounces (read with the level's items).
+            if self.projectiles.surface_count() != self.gameplay.surfaces().len() {
+                self.projectiles
+                    .set_surfaces(self.gameplay.surfaces().clone());
+            }
             let exploded = self
                 .projectiles
                 .step(dt, &self.physics, self.scene.gravity, &targets);
@@ -706,8 +708,11 @@ impl PlaySession {
         if !self.last_explosions.is_empty() {
             let mut targets = self.gameplay.damage_targets_mut();
             for explosion in &self.last_explosions {
-                self.last_kills
-                    .extend(projectile::apply_explosion(explosion, &mut targets));
+                self.last_kills.extend(projectile::apply_explosion(
+                    explosion,
+                    &self.physics,
+                    &mut targets,
+                ));
             }
             drop(targets);
             // T09-050: credit each kill's own `GetKillScore` (`crate::kill_score` module docs)
@@ -866,7 +871,6 @@ impl PlaySession {
                                 owner,
                                 damage_multiplier: 1.0,
                                 homing_target: projectile.homing.then_some(hunted),
-                                bounce_factor: ENEMY_SHOT_BOUNCE_FACTOR,
                                 max_bounces: ENEMY_SHOT_MAX_BOUNCES,
                             });
                         }
@@ -1317,7 +1321,6 @@ impl PlaySession {
                         owner,
                         damage_multiplier: 1.0,
                         homing_target: class.homing.then_some(foe_target),
-                        bounce_factor: ENEMY_SHOT_BOUNCE_FACTOR,
                         max_bounces: ENEMY_SHOT_MAX_BOUNCES,
                     });
                 }
@@ -1346,7 +1349,6 @@ impl PlaySession {
                         owner,
                         damage_multiplier: 1.0,
                         homing_target: None,
-                        bounce_factor: 0.0,
                         max_bounces: 0,
                     });
                 }
@@ -1417,7 +1419,9 @@ impl PlaySession {
                 .filter(|&(distance, _)| {
                     distance < explosion.damage_falloff || distance <= explosion.damage_hotspot
                 })
-                .filter(|&(_, p)| self.blast_reaches(explosion.position, p))
+                .filter(|&(_, p)| {
+                    projectile::blast_reaches(&self.physics, explosion.position, p, None)
+                })
                 .min_by(|a, b| a.0.total_cmp(&b.0));
             let Some((distance, point)) = reached else {
                 continue;
@@ -1445,19 +1449,6 @@ impl PlaySession {
                 });
             }
         }
-    }
-
-    /// Whether a ray of range damage from `centre` gets to `to`: nothing solid but characters in
-    /// the way.
-    fn blast_reaches(&self, centre: Vec3, to: Vec3) -> bool {
-        let delta = to - centre;
-        let distance = delta.length();
-        let Some(ray) = Ray::new(centre, delta).filter(|_| distance > 1e-3) else {
-            return true;
-        };
-        self.physics
-            .raycast(&ray, distance, &crate::free_body::solid_filter())
-            .is_none()
     }
 
     /// T09-142: the level's killers against the player and the puppets, then the freezing zones
@@ -1585,7 +1576,6 @@ impl PlaySession {
             owner,
             damage_multiplier: 1.0,
             homing_target: None,
-            bounce_factor: ENEMY_SHOT_BOUNCE_FACTOR,
             max_bounces: ENEMY_SHOT_MAX_BOUNCES,
         });
     }

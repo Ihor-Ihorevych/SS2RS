@@ -231,7 +231,7 @@ impl Surfaces<'_> {
 /// that hops comes down about three substeps' pull faster than it left, because it is found at the
 /// skin's width over the surface and the substeps are coarser than the solver's; a bounce `bounce`
 /// times the arrival must not be over the threshold again, or a body at rest would keep hopping).
-fn bounce_over(pull: f32, bounce: f32) -> f32 {
+pub(crate) fn bounce_over(pull: f32, bounce: f32) -> f32 {
     let keep = 1.0 - bounce.clamp(0.0, 0.9);
     BOUNCE_STEP_SPEED.max(3.2 * pull.max(0.0) / keep)
 }
