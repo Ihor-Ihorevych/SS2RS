@@ -2066,6 +2066,10 @@ impl App {
                     } else {
                         std::mem::take(&mut playing.textures)
                     };
+                    // The original's anti-aliasing option, before the level (a change of the count drops the world).
+                    if let Some(vfs) = self.levels.vfs() {
+                        crate::level_session::apply_anti_aliasing(renderer, vfs);
+                    }
                     let result = upload_with(renderer, playing.session.scene(), &textures);
                     drop(textures);
                     match result {

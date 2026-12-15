@@ -1042,6 +1042,23 @@ drawn as `texture * colour * 2` whatever light its field has (the game's shade p
 lit); a lit part is drawn as before. The grass tufts of `1_1_jungle` are full bright, the pebbles are lit. The app
 fills the flag from the part's `ShadeMaterial::full_bright`; a part without a shade material is lit.
 
+### Amendment 34: multisampled anti-aliasing of the world (T04-093)
+
+`ss2_render::Renderer` gains `set_msaa(samples: u32) -> u32` and `msaa() -> u32`. The world, the view model, the
+flares, the particles and the debug lines are drawn into multisampled colour and depth targets (the count lowered to the
+nearest the device supports for the frame's format and the depth buffer, 1 always possible) which are resolved into
+the frame after every pass; the UI, the render-scale upscale and the screen glare stay single-sampled. With more than
+one sample, the opaque pipelines of the world, of the skinned models and of the ground crumbs write an alpha-tested
+material's edge as alpha-to-coverage (the alpha sharpened to about a pixel around the material's reference) instead of
+discarding below it; blended surfaces and the later passes of a material are unchanged. The pipelines depend on the
+count, so a change of count drops the world (`world_generation` changes) and the owner uploads it again: set it before
+the level is uploaded. The default is 1 sample, so nothing changes for a caller that does not set it.
+
+The app reads the original's option `gfx_iAntiAliasing` from the install's `Sam2.ini` (a level 0 to 4, clamped as the
+original clamps it; 2 when the file or the line is missing, the value the install ships) and asks for `1 << level`
+samples before a level is uploaded; `SS2_ANTI_ALIASING` (a level) overrides it as a diagnostic. The device is asked for
+the adapter-specific format features, where it has them, so counts of 2 and 8 can be used besides the guaranteed 4.
+
 ## Open questions
 
 - The UV v-direction and front-face winding of meshes are not yet verified (`docs/re/bmf.md`). The first

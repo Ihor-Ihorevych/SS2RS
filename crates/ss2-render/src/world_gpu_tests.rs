@@ -97,6 +97,52 @@ fn the_nearer_surface_wins_whatever_the_draw_order() {
     }
 }
 
+/// Multisampling (RFC 0013 amendment 34): the nearer surface still wins, the world's edge takes a share of the samples
+/// (a pixel that is neither the sky nor the square), and the same edge without it is all or nothing.
+#[test]
+fn a_multisampled_world_blends_the_edge_of_a_square_and_keeps_the_depth_order() {
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((64, 64)) else {
+        return;
+    };
+    let mesh_edges = |r: &mut Renderer| {
+        let mesh = r.create_mesh(&square()).unwrap();
+        // Turned, so that its edges are not along the pixel grid.
+        let turned = WorldBatch {
+            instances: vec![at(-3.0) * Mat4::from_rotation_z(0.3)],
+            ..batch(mesh, RED, -3.0)
+        };
+        r.set_world(vec![turned, batch(mesh, GREEN, -6.0)]).unwrap();
+        let img = r.render_world_to_image(&camera(), None, SKY).unwrap();
+        let mut between = 0;
+        for y in 0..64 {
+            for x in 0..64 {
+                let p = px(&img, x, y);
+                let known = [SKY_PX, [255, 0, 0, 255], [0, 255, 0, 255]];
+                if !known.iter().any(|k| close(p, *k, 6)) {
+                    between += 1;
+                }
+            }
+        }
+        (px(&img, 32, 32), between)
+    };
+    let (centre, hard) = mesh_edges(&mut r);
+    assert!(close(centre, [255, 0, 0, 255], 2), "{centre:?}");
+    assert_eq!(r.msaa(), 1);
+    let used = r.set_msaa(4);
+    assert_eq!(r.msaa(), used);
+    if used < 2 {
+        eprintln!("SKIPPED (no multisampling on this adapter)");
+        return;
+    }
+    let (centre, soft) = mesh_edges(&mut r);
+    assert!(close(centre, [255, 0, 0, 255], 2), "{centre:?}");
+    assert!(
+        soft > hard,
+        "{soft} pixels between the colours with {used} samples, {hard} without"
+    );
+}
+
 /// A full-bright additive shade surface (RFC 0013 amendment 17) adds its doubled colour to what is behind it, even
 /// when it is given before that: blended surfaces are drawn after the opaque ones and write no depth.
 #[test]

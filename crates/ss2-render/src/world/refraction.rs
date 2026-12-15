@@ -19,7 +19,7 @@ use wgpu::util::DeviceExt;
 
 use super::{
     DEPTH_FORMAT, GpuMesh, GpuSkinnedDraw, GpuSkinnedMesh, MeshHandle, SkinnedVertex,
-    TextureHandle, WorldGpu,
+    TextureHandle, WorldGpu, multisample,
 };
 use crate::context::RenderError;
 
@@ -184,6 +184,7 @@ impl RefractionGpu {
     pub(super) fn new(
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
+        samples: u32,
         camera_layout: &wgpu::BindGroupLayout,
         palette_layout: &wgpu::BindGroupLayout,
     ) -> Self {
@@ -308,7 +309,7 @@ impl RefractionGpu {
                         stencil: wgpu::StencilState::default(),
                         bias: wgpu::DepthBiasState::default(),
                     }),
-                    multisample: wgpu::MultisampleState::default(),
+                    multisample: multisample(samples, false),
                     multiview_mask: None,
                     cache: None,
                 })

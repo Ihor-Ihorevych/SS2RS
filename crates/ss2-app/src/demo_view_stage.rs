@@ -70,6 +70,7 @@ impl Stage {
     /// When the level cannot be uploaded.
     pub(crate) fn build(renderer: &mut Renderer, loaded: &mut Loaded) -> Result<Stage, String> {
         let scene = loaded.session.scene().clone();
+        crate::level_session::apply_anti_aliasing(renderer, loaded.vfs.as_ref());
         let world = upload(renderer, &scene)?;
         let vfs: &dyn Vfs = loaded.vfs.as_ref();
         renderer.set_bloom_bias(crate::level_session::bloom_bias(vfs));
