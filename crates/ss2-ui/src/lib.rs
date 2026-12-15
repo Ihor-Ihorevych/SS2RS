@@ -34,6 +34,7 @@ pub mod session_screens;
 mod session_screens_tests;
 pub mod settings_model;
 mod skin;
+pub mod slot_screen;
 pub mod statistics_screen;
 pub mod subtitles;
 #[cfg(test)]

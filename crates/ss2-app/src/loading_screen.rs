@@ -52,6 +52,17 @@ fn upload(renderer: &mut Renderer, vfs: &dyn Vfs, paths: &[&str]) -> Option<Imag
     None
 }
 
+/// The loading picture of level `id` on the GPU (T10-033: the picture of a save in the save and load lists).
+pub(crate) fn level_picture(
+    renderer: &mut Renderer,
+    levels: &Levels,
+    id: &str,
+) -> Option<ImageHandle> {
+    let vfs = levels.vfs()?;
+    let named = levels.loading_picture(id)?;
+    upload(renderer, vfs, &[&named, DEFAULT_PICTURE])
+}
+
 /// A rectangle given in the original's 640 by 480 units.
 fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect {
