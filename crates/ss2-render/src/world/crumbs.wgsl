@@ -12,7 +12,7 @@ struct Camera {
 
 struct Material {
     tint: vec4<f32>,
-    // x: alpha cutoff (0 keeps all).
+    // x: alpha cutoff (0 keeps all); y: 1 = full bright (not lit, whatever the field's light).
     params: vec4<f32>,
 };
 
@@ -94,12 +94,12 @@ fn fs_crumb(f: CrumbOut) -> @location(0) vec4<f32> {
     if texel.a < cutoff {
         discard;
     }
-    // The game's shade programs double their constant colour (the crumb's colour) when full bright; lit, they
-    // multiply it by the light and by 4. The light reaches them as second-order spherical harmonics, whose response
+    // The game's shade programs double their constant colour (the crumb's colour) when full bright, which its grass
+    // materials are; lit (the pebbles), they multiply it by the light and by 4. The light reaches them as second-order spherical harmonics, whose response
     // to one directional light is a softened cosine that never goes negative. Both are worked in the stored
     // (sRGB-encoded) values, then made linear.
     var light = vec3<f32>(2.0);
-    if field.light_colour.a > 0.5 {
+    if field.light_colour.a > 0.5 && material.params.y < 0.5 {
         let c = dot(normalize(f.normal), -field.light_dir.xyz);
         let sun = max(0.25 + 0.5 * c + 0.15625 * (3.0 * c * c - 1.0), 0.0);
         light = 4.0 * (field.ambient.rgb + field.light_colour.rgb * sun);
