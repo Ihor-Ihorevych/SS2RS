@@ -42,6 +42,8 @@ const FOOTER_H: f32 = 60.0;
 const FOOTER_W: f32 = 240.0;
 const FOOTER_GAP: f32 = 20.0;
 const LABELS: [&str; 3] = ["Apply", "Defaults", "Back"];
+/// The width of the rows and the tab strip in the original's look (the width of its list screens).
+const ORIGINAL_ROW_W: f32 = 531.0 * SX;
 /// Where things sit inside a row, from its left edge.
 const LABEL_X: f32 = 24.0;
 const TRACK_X: f32 = 470.0;
@@ -56,6 +58,11 @@ const TEXT_SIZE: f32 = 32.0;
 const TEXT_TOP: f32 = 9.0;
 /// How many rows show at once; a longer tab scrolls with the focus.
 pub(crate) const VISIBLE_ROWS: usize = 11;
+/// The same in the original's look, whose rows are smaller but whose screen is shorter.
+const ORIGINAL_VISIBLE_ROWS: usize = 10;
+/// The original's screens are 640 by 480 units stretched to the canvas.
+const SX: f32 = CANVAS_W / 640.0;
+const SY: f32 = CANVAS_H / 480.0;
 /// What separates the names of the keys of one row (`RowKind::Key`).
 pub const KEY_SEPARATOR: &str = " / ";
 /// How many keys of a row are kept: a newly captured key goes first and pushes the oldest out.
@@ -103,6 +110,8 @@ pub struct OptionsPanel {
     slot: Slot,
     /// The first row of the tab that shows (a tab longer than [`VISIBLE_ROWS`] scrolls).
     scroll: usize,
+    /// Whether the screen has the original's look and so its positions (`MenuSkin::draw`) rather than the placeholder's.
+    original: bool,
     /// The key row waiting for a key (the host feeds the next key or button to [`OptionsPanel::capture`]).
     capturing: Option<String>,
     /// The time of the last [`OptionsPanel::tick`], what applying and the countdown use.
@@ -116,8 +125,24 @@ impl OptionsPanel {
             screen,
             slot: Slot::Tabs,
             scroll: 0,
+            original: false,
             capturing: None,
             now: 0.0,
+        }
+    }
+
+    /// Lay the screen out as the original's (`true`) or as the placeholder's; the host that draws it with `MenuSkin` says which.
+    pub fn set_original(&mut self, original: bool) {
+        self.original = original;
+        self.follow_focus();
+    }
+
+    /// How many rows of a tab show at once.
+    pub(crate) fn visible(&self) -> usize {
+        if self.original {
+            ORIGINAL_VISIBLE_ROWS
+        } else {
+            VISIBLE_ROWS
         }
     }
 
@@ -189,12 +214,12 @@ impl OptionsPanel {
         let at = self.row_index();
         if at < self.scroll {
             self.scroll = at;
-        } else if at >= self.scroll + VISIBLE_ROWS {
-            self.scroll = at + 1 - VISIBLE_ROWS;
+        } else if at >= self.scroll + self.visible() {
+            self.scroll = at + 1 - self.visible();
         }
         self.scroll = self
             .scroll
-            .min(self.rows_in_tab().saturating_sub(VISIBLE_ROWS));
+            .min(self.rows_in_tab().saturating_sub(self.visible()));
     }
 
     /// The screen: its applied values are what the game uses.
@@ -478,7 +503,7 @@ impl OptionsPanel {
             .rows_in(self.screen.tab())
             .iter()
             .skip(self.scroll)
-            .take(VISIBLE_ROWS)
+            .take(self.visible())
             .map(|r| r.id.clone())
             .collect();
         for (i, id) in ids.iter().enumerate() {
@@ -488,14 +513,24 @@ impl OptionsPanel {
             }
         }
         (0..LABELS.len())
-            .find(|&i| footer_rect(i).contains(p))
+            .find(|&i| self.footer_rect(i).contains(p))
             .map(Slot::Footer)
     }
 
     // ------------------------------------------------------------------ layout
 
-    fn tab_rect(&self, tab: usize) -> Rect {
+    pub(crate) fn tab_rect(&self, tab: usize) -> Rect {
         let n = self.screen.tab_names().len() as f32;
+        if self.original {
+            // The tabs share the width of the rows, side by side.
+            let w = ORIGINAL_ROW_W / n;
+            return Rect {
+                x: (CANVAS_W - ORIGINAL_ROW_W) / 2.0 + tab as f32 * w,
+                y: 98.0 * SY,
+                w,
+                h: 22.0 * SY,
+            };
+        }
         let total = n * TAB_W + (n - 1.0) * TAB_GAP;
         Rect {
             x: (CANVAS_W - total) / 2.0 + tab as f32 * (TAB_W + TAB_GAP),
@@ -505,7 +540,15 @@ impl OptionsPanel {
         }
     }
 
-    fn row_rect(&self, row: usize) -> Rect {
+    pub(crate) fn row_rect(&self, row: usize) -> Rect {
+        if self.original {
+            return Rect {
+                x: (CANVAS_W - ORIGINAL_ROW_W) / 2.0,
+                y: (124.0 + row as f32 * 22.0) * SY,
+                w: ORIGINAL_ROW_W,
+                h: 20.0 * SY,
+            };
+        }
         Rect {
             x: (CANVAS_W - ROW_W) / 2.0,
             y: ROWS_Y + row as f32 * (ROW_H + ROW_GAP),
@@ -558,6 +601,27 @@ impl OptionsPanel {
         });
     }
 
+    pub(crate) fn footer_rect(&self, i: usize) -> Rect {
+        let n = LABELS.len() as f32;
+        if self.original {
+            let (w, gap) = (96.0 * SX, 12.0 * SX);
+            let total = n * w + (n - 1.0) * gap;
+            return Rect {
+                x: (CANVAS_W - total) / 2.0 + i as f32 * (w + gap),
+                y: 362.0 * SY,
+                w,
+                h: 22.0 * SY,
+            };
+        }
+        let total = n * FOOTER_W + (n - 1.0) * FOOTER_GAP;
+        Rect {
+            x: (CANVAS_W - total) / 2.0 + i as f32 * (FOOTER_W + FOOTER_GAP),
+            y: FOOTER_Y,
+            w: FOOTER_W,
+            h: FOOTER_H,
+        }
+    }
+
     fn draw_tabs(&self, list: &mut DrawList) {
         for (t, name) in self.screen.tab_names().iter().enumerate() {
             let r = self.tab_rect(t);
@@ -580,7 +644,7 @@ impl OptionsPanel {
 
     fn draw_rows(&self, list: &mut DrawList) {
         let view = self.screen.view(self.screen.tab());
-        let shown = view.iter().skip(self.scroll).take(VISIBLE_ROWS);
+        let shown = view.iter().skip(self.scroll).take(self.visible());
         for (i, row) in shown.enumerate() {
             let r = self.row_rect(i);
             let focused = self.slot == Slot::Row && row.focused;
@@ -652,11 +716,11 @@ impl OptionsPanel {
                 align: TextAlign::Center,
             });
         }
-        if first + VISIBLE_ROWS < total {
+        if first + self.visible() < total {
             list.texts.push(TextRun {
                 pos: Vec2 {
                     x,
-                    y: ROWS_Y + (VISIBLE_ROWS - 1) as f32 * (ROW_H + ROW_GAP),
+                    y: ROWS_Y + (self.visible() - 1) as f32 * (ROW_H + ROW_GAP),
                 },
                 text: "v".into(),
                 size: TEXT_SIZE,
@@ -682,7 +746,7 @@ impl OptionsPanel {
 
     fn draw_footer(&self, list: &mut DrawList) {
         for (i, name) in LABELS.iter().enumerate() {
-            let r = footer_rect(i);
+            let r = self.footer_rect(i);
             let focused = self.slot == Slot::Footer(i);
             list.quads.push(Quad {
                 rect: r,
@@ -695,15 +759,7 @@ impl OptionsPanel {
             };
             Self::label(list, r, r.x + r.w / 2.0, text, TextAlign::Center);
         }
-        let hint = if self.capturing.is_some() {
-            "Press the key or mouse button to use. Delete takes the keys away, Esc keeps them."
-        } else if self.focused_is_key() {
-            "Enter then a key rebinds it: the new key goes first, the one before stays second, and no other action keeps it."
-        } else if self.screen.has_changes() {
-            "* Marked values wait for Apply; the display mode and the resolution ask before they stay."
-        } else {
-            "Left and right change a value. Changes take effect at once, except the display mode and the resolution: they wait for Apply."
-        };
+        let hint = self.hint();
         list.texts.push(TextRun {
             pos: Vec2 {
                 x: CANVAS_W / 2.0,
@@ -714,6 +770,92 @@ impl OptionsPanel {
             color: theme::TEXT,
             align: TextAlign::Center,
         });
+    }
+
+    /// The line under the buttons: what the focused part does.
+    fn hint(&self) -> &'static str {
+        if self.capturing.is_some() {
+            "Press the key or mouse button to use. Delete takes the keys away, Esc keeps them."
+        } else if self.focused_is_key() {
+            "Enter then a key rebinds it: the new key goes first, the one before stays second, and no other action keeps it."
+        } else if self.screen.has_changes() {
+            "* Marked values wait for Apply; the display mode and the resolution ask before they stay."
+        } else {
+            "Left and right change a value. Changes take effect at once, except the display mode and the resolution: they wait for Apply."
+        }
+    }
+
+    /// What there is to draw, with the positions of the screen's layout (the original's when [`OptionsPanel::set_original`] was called): for a host that
+    /// draws the screen in its own look (`MenuSkin::draw`) instead of [`OptionsPanel::draw_into`].
+    pub fn view(&self) -> OptionsView {
+        let tabs = self
+            .screen
+            .tab_names()
+            .iter()
+            .enumerate()
+            .map(|(t, name)| ViewTab {
+                rect: self.tab_rect(t),
+                name: if self.screen.changed_in_tab(t) > 0 {
+                    format!("{name} *")
+                } else {
+                    (*name).to_owned()
+                },
+                current: t == self.screen.tab(),
+                focused: self.slot == Slot::Tabs && t == self.screen.tab(),
+            })
+            .collect();
+        let rows = self
+            .screen
+            .view(self.screen.tab())
+            .iter()
+            .skip(self.scroll)
+            .take(self.visible())
+            .enumerate()
+            .map(|(i, row)| ViewRow {
+                rect: self.row_rect(i),
+                label: row.label.clone(),
+                value: if self.capturing.as_deref() == Some(row.id.as_str()) {
+                    "Press a key...".to_owned()
+                } else if row.changed {
+                    format!("{} *", row.value)
+                } else {
+                    row.value.clone()
+                },
+                focused: self.slot == Slot::Row && row.focused,
+                changed: row.changed,
+                waiting: self.capturing.as_deref() == Some(row.id.as_str()),
+                fraction: self.fraction(row),
+                can_decrease: row.can_decrease,
+                can_increase: row.can_increase,
+            })
+            .collect();
+        let buttons = LABELS
+            .iter()
+            .enumerate()
+            .map(|(i, name)| ViewButton {
+                rect: self.footer_rect(i),
+                label: if i == 0 && self.screen.has_changes() {
+                    format!("{name} ({})", self.screen.changed().len())
+                } else {
+                    (*name).to_owned()
+                },
+                focused: self.slot == Slot::Footer(i),
+            })
+            .collect();
+        let (first, total) = self.scroll_window();
+        OptionsView {
+            tabs,
+            rows,
+            buttons,
+            hint: self.hint(),
+            more_above: first > 0,
+            more_below: first + self.visible() < total,
+            confirm: self.screen.is_confirming().then(|| {
+                self.screen
+                    .confirm_prompt(self.now)
+                    .unwrap_or_else(|| "Keep these settings?".to_owned())
+            }),
+        }
     }
 
     fn draw_confirm(&self, list: &mut DrawList) {
@@ -763,6 +905,72 @@ impl OptionsPanel {
     }
 }
 
+/// A tab of an [`OptionsView`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct ViewTab {
+    /// Where it is, in canvas units.
+    pub rect: Rect,
+    /// Its name, with a star when it has edits that wait for Apply.
+    pub name: String,
+    /// Whether it is the open tab.
+    pub current: bool,
+    /// Whether the focus is on the strip (and this is the open tab).
+    pub focused: bool,
+}
+
+/// A row of an [`OptionsView`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct ViewRow {
+    /// Where it is, in canvas units.
+    pub rect: Rect,
+    /// What it is called.
+    pub label: String,
+    /// Its value as shown (a star when it waits for Apply, "Press a key..." while it waits for a key).
+    pub value: String,
+    /// Whether it has the focus.
+    pub focused: bool,
+    /// Whether the value waits for Apply.
+    pub changed: bool,
+    /// Whether it waits for a key to bind.
+    pub waiting: bool,
+    /// How far along its range a slider is, 0 to 1.
+    pub fraction: Option<f32>,
+    /// Whether a step down changes the value.
+    pub can_decrease: bool,
+    /// Whether a step up changes the value.
+    pub can_increase: bool,
+}
+
+/// A button of an [`OptionsView`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct ViewButton {
+    /// Where it is, in canvas units.
+    pub rect: Rect,
+    /// What it says.
+    pub label: String,
+    /// Whether it has the focus.
+    pub focused: bool,
+}
+
+/// What the options screen shows, without a look: see [`OptionsPanel::view`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct OptionsView {
+    /// The tab strip.
+    pub tabs: Vec<ViewTab>,
+    /// The rows that show.
+    pub rows: Vec<ViewRow>,
+    /// Apply, Defaults and Back.
+    pub buttons: Vec<ViewButton>,
+    /// The line of help.
+    pub hint: &'static str,
+    /// Whether there are rows above the ones shown.
+    pub more_above: bool,
+    /// Whether there are rows below the ones shown.
+    pub more_below: bool,
+    /// The question of the open "keep these settings?" countdown.
+    pub confirm: Option<String>,
+}
+
 /// The key names of a row's value (`RowKind::Key`), in order.
 pub fn split_keys(text: &str) -> Vec<String> {
     text.split(KEY_SEPARATOR)
@@ -770,17 +978,6 @@ pub fn split_keys(text: &str) -> Vec<String> {
         .filter(|n| !n.is_empty())
         .map(str::to_owned)
         .collect()
-}
-
-fn footer_rect(i: usize) -> Rect {
-    let n = LABELS.len() as f32;
-    let total = n * FOOTER_W + (n - 1.0) * FOOTER_GAP;
-    Rect {
-        x: (CANVAS_W - total) / 2.0 + i as f32 * (FOOTER_W + FOOTER_GAP),
-        y: FOOTER_Y,
-        w: FOOTER_W,
-        h: FOOTER_H,
-    }
 }
 
 #[cfg(test)]

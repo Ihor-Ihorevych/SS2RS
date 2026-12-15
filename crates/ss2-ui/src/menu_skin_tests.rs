@@ -134,3 +134,50 @@ fn the_focus_pulses_between_grey_and_white_once_a_second() {
     assert!((focus_color(0.75).0[0] - 144.0 / 255.0).abs() < 1e-5);
     assert!((focus_color(1.25).0[0] - focus_color(0.25).0[0]).abs() < 1e-4);
 }
+
+// ------------------------------------------------------------------ T10-050: the options screen
+
+fn options_menu() -> Menu {
+    use crate::settings_model::{RowKind, RowSpec, SettingsScreen, TabSpec};
+    let rows = vec![
+        RowSpec::new("vsync", "Vertical sync", RowKind::Toggle, "on"),
+        RowSpec::new("key_use", "Use", RowKind::Key, "F"),
+    ];
+    let screen = SettingsScreen::new(vec![TabSpec::new("Video", rows)], 15.0).unwrap();
+    let mut menu = original();
+    // Title -> Options: the second row of the original's main menu.
+    menu.handle(UiInput::Nav(NavInput::Down));
+    menu.handle(UiInput::Nav(NavInput::Activate));
+    assert_eq!(menu.screen(), ScreenId::Options);
+    menu.set_options_panel(crate::options_panel::OptionsPanel::new(screen));
+    menu
+}
+
+#[test]
+fn the_options_screen_has_the_original_s_look_and_its_positions() {
+    let menu = options_menu();
+    let mut frame = HudFrame::default();
+    assert!(skin().draw(&menu, 0.25, &mut frame));
+    assert!(draws(&frame, MenuImage::Background) && draws(&frame, MenuImage::Logo));
+    assert!(draws(&frame, MenuImage::Enter) && draws(&frame, MenuImage::Esc));
+    // The rows the pointer finds are the rows the skin draws: 531 by 20 units of the original's screen.
+    let view = menu.options_panel().unwrap().view();
+    assert_eq!(view.rows.len(), 2);
+    let row = view.rows[0].rect;
+    assert_eq!((row.x, row.w), (54.5 * SX, 531.0 * SX));
+    assert!((row.h - 20.0 * SY).abs() < 0.01);
+    assert!(view.tabs[0].rect.y + view.tabs[0].rect.h <= row.y + 1.0);
+    assert!(view.buttons[0].rect.y > view.rows[1].rect.y);
+}
+
+#[test]
+fn without_the_original_the_options_keep_the_placeholder_layout() {
+    let menu = options_menu();
+    let mut panel = menu.options_panel().unwrap().clone();
+    let original_row = panel.view().rows[0].rect;
+    panel.set_original(false);
+    let placeholder_row = panel.view().rows[0].rect;
+    // The placeholder's rows are the larger ones, on its own 1920 by 1080 layout.
+    assert!(placeholder_row.h > original_row.h);
+    assert_ne!(placeholder_row.y, original_row.y);
+}
