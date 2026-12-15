@@ -158,3 +158,26 @@ fn the_retail_fight_is_heard() {
     fight.fight(&mut audio, &vfs, &[bang], &[]);
     assert_eq!(fight.playing(&audio), [1, 0, 0, 0], "the bang");
 }
+
+/// T06-004: an event's empty slots are drawn like the others and play nothing.
+#[test]
+fn an_empty_slot_is_as_likely_as_its_weight() {
+    let mut audio = NullAudio::new();
+    let choices: Choices = vec![(
+        audio.resources().sound("Sounds/taunt.wav"),
+        Alternative {
+            path: "Sounds/taunt.wav".into(),
+            weight: 1,
+            volume: 1.0,
+            pitch: 1.0,
+            variation: 0.0,
+            looped: false,
+        },
+    )];
+    let mut rng = SoundRng::new(7);
+    let heard = (0..1000)
+        .filter(|_| choose_or_silence(&choices, 3, &mut rng).is_some())
+        .count();
+    assert!((200..300).contains(&heard), "{heard} of 1000");
+    assert!((0..100).all(|_| choose(&choices, &mut rng).is_some()));
+}

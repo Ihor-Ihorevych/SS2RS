@@ -288,3 +288,22 @@ fn the_fade_is_linear_and_the_pause_zeroes_the_slot() {
     assert!(m.view().slots[0].paused);
     assert_eq!(m.slots[0].now, 0.0);
 }
+
+/// T06-032: after a chapter restore the relaxing track starts again (a new generation, not the
+/// one still playing) and a fight's track is stopped.
+#[test]
+fn a_restored_chapter_starts_its_music_over() {
+    let mut before = booted();
+    run(&mut before, 1.0, false);
+    run(&mut before, 1.0, true);
+    let mut after = WorldMusic::new(&level());
+    after.continue_from(&before);
+    after.boot();
+    let (old, new) = (before.view(), after.view());
+    let relax = MusicType::Relaxing.index();
+    assert_ne!(new.slots[relax].generation, old.slots[relax].generation);
+    assert_eq!(new.slots[relax].sound.as_deref(), Some("relax.ogg"));
+    let fight = MusicType::Fight.index();
+    assert_ne!(new.slots[fight].generation, old.slots[fight].generation);
+    assert_eq!(new.slots[fight].sound, None);
+}

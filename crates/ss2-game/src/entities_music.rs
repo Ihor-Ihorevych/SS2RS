@@ -87,6 +87,11 @@ impl GameplayWorld {
         }
     }
 
+    /// The music of a chapter restore goes on from the channels of the world `before` it.
+    pub(super) fn keep_music_channels(&mut self, before: &Self) {
+        self.music.music.continue_from(&before.music.music);
+    }
+
     /// The chapter starts: the music starts over (`ResetWorldToChapter`).
     pub(super) fn boot_music(&mut self) {
         self.music.music.boot();
