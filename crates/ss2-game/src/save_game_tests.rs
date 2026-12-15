@@ -40,6 +40,8 @@ fn a_saved_session_comes_back_into_a_fresh_one_and_plays_on_the_same() {
         .write(&path)
         .expect("writes");
 
+    // The header alone is enough for a list of saves.
+    assert_eq!(SaveInfo::read(&path).expect("reads the header"), info());
     let save = SaveGame::read(&path).expect("reads");
     std::fs::remove_dir_all(&folder).expect("cleans up");
     assert_eq!(save.info, info());
@@ -72,4 +74,15 @@ fn a_damaged_or_foreign_file_is_refused() {
     flipped[middle] ^= 0x55;
     assert!(SaveGame::from_bytes(&flipped).is_err());
     assert!(PlaySession::check_state(&save.state[..save.state.len() - 1]).is_err());
+}
+
+#[test]
+fn the_header_of_something_that_is_not_a_save_is_refused() {
+    let folder = std::env::temp_dir().join(format!("ss2rs-notsave-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).expect("folder");
+    let path = folder.join("other.ss2save");
+    std::fs::write(&path, b"not a saved game at all").expect("writes");
+    let result = SaveInfo::read(&path);
+    std::fs::remove_dir_all(&folder).expect("cleans up");
+    assert!(matches!(result, Err(SaveGameError::NotASave)));
 }

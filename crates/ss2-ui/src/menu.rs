@@ -60,9 +60,9 @@ pub enum MenuCommand {
     NewCampaign(u8),
     /// "Continue" on the main menu: load the last saved game.
     ContinueGame,
-    /// "Save Game" on the pause menu: the quick save.
+    /// "Save Game" on the pause menu: show the save list (T10-033; the quick save is F6).
     SaveGame,
-    /// "Load Game" on the pause and game-over menus: the quick load.
+    /// "Load Game" on the pause, game-over and single player menus: show the load list (the quick load is F9).
     LoadGame,
     /// Leave the pause menu and continue playing.
     Resume,
@@ -330,6 +330,10 @@ pub(crate) fn items(screen: ScreenId) -> &'static [Item] {
             Item::Button {
                 label: "NEW GAME",
                 action: Open(ScreenId::Difficulty),
+            },
+            Item::Button {
+                label: "LOAD GAME",
+                action: LoadGame,
             },
             Item::Button {
                 label: "CUSTOM LEVEL",

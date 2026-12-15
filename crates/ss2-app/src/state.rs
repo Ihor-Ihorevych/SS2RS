@@ -51,8 +51,6 @@ impl AppState {
             | MenuCommand::NewCampaign(_)
             | MenuCommand::Resume
             | MenuCommand::ContinueGame
-            | MenuCommand::SaveGame
-            | MenuCommand::LoadGame
             | MenuCommand::ContinuePlaying
             | MenuCommand::RestartLevel => self.scene = Scene::Playing,
             // The menu stays the scene: the wizard shows over it until it closes (`app`).
@@ -60,6 +58,8 @@ impl AppState {
             MenuCommand::Quit => fx.exit = true,
             // The options screen's own business (`App::run_menu_commands`): nothing in the scene or the file settings changes here.
             MenuCommand::OpenOptions | MenuCommand::OptionsApplied => {}
+            // The save and load lists open over the menu (T10-033); a save or load then moves the scene.
+            MenuCommand::SaveGame | MenuCommand::LoadGame => {}
             MenuCommand::SettingsChanged(new) => {
                 if new.vsync != self.settings.vsync {
                     fx.set_vsync = Some(new.vsync);

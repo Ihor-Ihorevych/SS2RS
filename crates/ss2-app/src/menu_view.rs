@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use ss2_render::{ImageHandle, Renderer, UiFrame, push_hud_frame};
 use ss2_ui::hud::{HudFrame, HudImage};
 use ss2_ui::menu_skin::{MenuImage, MenuSkin};
+use ss2_ui::slot_screen::SlotView;
 use ss2_ui::{CANVAS_H, CANVAS_W, Canvas, Color, DrawList, Menu, ScreenId, UiInput, Vec2};
 use ss2_vfs::Vfs;
 
@@ -139,6 +140,38 @@ impl MenuView {
         self.convert()
     }
 
+    /// Build the frame of the save or load screen. `false` without assets.
+    pub(crate) fn build_slots(&mut self, view: &SlotView<'_>, time: f32) -> bool {
+        let Some(assets) = &self.assets else {
+            return false;
+        };
+        self.hud.clear();
+        assets.skin.draw_slots(view, time, &mut self.hud);
+        self.convert()
+    }
+
+    /// Show `picture` as the level picture of the save screens (the old one is destroyed).
+    pub(crate) fn set_level_picture(
+        &mut self,
+        renderer: &mut Renderer,
+        picture: Option<ImageHandle>,
+    ) {
+        let Some(assets) = &mut self.assets else {
+            if let Some(handle) = picture {
+                renderer.destroy_image(handle);
+            }
+            return;
+        };
+        let role = HudImage::Menu(MenuImage::Level);
+        let old = match picture {
+            Some(handle) => assets.images.insert(role, handle),
+            None => assets.images.remove(&role),
+        };
+        if let Some(old) = old {
+            renderer.destroy_image(old);
+        }
+    }
+
     fn convert(&mut self) -> bool {
         self.frame.clear();
         if let Some(assets) = &self.assets {
@@ -192,6 +225,8 @@ pub(crate) enum Place {
     Menu(ScreenId, Option<usize>),
     /// The level list.
     Levels(Option<String>),
+    /// The save or load list, with the focused row.
+    Slots(usize),
 }
 
 /// The original's menu sounds.
@@ -211,7 +246,9 @@ pub(crate) fn click(
     let before = before?;
     let screen_changed = match (before, after) {
         (Place::Menu(a, _), Some(Place::Menu(b, _))) => a != b,
-        (Place::Levels(_), Some(Place::Levels(_))) => false,
+        (Place::Levels(_), Some(Place::Levels(_))) | (Place::Slots(_), Some(Place::Slots(_))) => {
+            false
+        }
         _ => true,
     };
     match input {

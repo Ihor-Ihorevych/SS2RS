@@ -47,6 +47,7 @@ use ss2_ui::hud::{
     AmmoShown, CrosshairShown, DEFAULT_CROSSHAIR_SIZE, HudState, VehicleAmmoShown, VehicleShown,
 };
 use ss2_ui::level_select::{LevelPicker, PickerCommand};
+use ss2_ui::slot_screen::{SlotMode, SlotScreen};
 use ss2_ui::{Canvas, Color, DrawList, Menu, MenuCommand, UiInput, Vec2, theme};
 #[cfg(doc)]
 use ss2_world::scene::LevelScene;
@@ -86,6 +87,8 @@ use ss2_ui::hud::messages::Talker;
 pub(crate) mod netricsa;
 #[path = "app_saves.rs"]
 mod saves;
+#[path = "app_slots.rs"]
+mod slots_screen;
 
 /// What the game scene is doing.
 enum Phase {
@@ -485,6 +488,10 @@ struct App {
     pending_carry: Option<PlayerCarry>,
     /// T10-045: the saved game to lay over the level being loaded (module `saves`).
     pending_load: Option<SaveGame>,
+    /// T10-033: the save or load list, while it is up over a menu.
+    slots: Option<SlotScreen>,
+    /// The level whose picture the list shows now.
+    slots_picture: Option<String>,
     /// T10-045: where the saves are; `None` in a run that keeps nothing.
     save_dir: Option<PathBuf>,
     /// `--debug-shots`: draw the debug marks of shots over the game ([`draw_shot_marks`]). Off by default.
@@ -683,6 +690,8 @@ impl App {
                 .expect("the default dynamic-resolution config and ceiling are valid"),
             pending_carry: None,
             pending_load: None,
+            slots: None,
+            slots_picture: None,
             save_dir: None,
             debug_shots: false,
             combo_weapons: false,
@@ -762,6 +771,7 @@ impl App {
         self.sound.end_level();
         self.level_end = None;
         self.pending_load = None;
+        self.close_slots();
         self.state.scene = Scene::Playing;
         self.phase = Some(Phase::Loading(Loading::start(self.levels.clone(), id)));
     }
@@ -994,6 +1004,7 @@ impl App {
         self.sound.end_level();
         self.level_end = None;
         self.pending_load = None;
+        self.close_slots();
         self.phase = None;
         self.refresh_continue();
         self.controls.release_all();
@@ -1007,6 +1018,9 @@ impl App {
     fn menu_place(&self) -> Option<Place> {
         if self.wizard.is_some() || self.level_end.is_some() {
             return None;
+        }
+        if let Some(slots) = &self.slots {
+            return Some(Place::Slots(slots.focus()));
         }
         match (self.state.scene, &self.phase) {
             (Scene::Menu, _) => Some(Place::Menu(self.menu.screen(), self.menu.focused())),
@@ -1066,6 +1080,10 @@ impl App {
             }
             return;
         }
+        if self.slots.is_some() {
+            self.slots_input(input);
+            return;
+        }
         match self.state.scene {
             Scene::Playing => match &mut self.phase {
                 Some(Phase::Picking(picker)) => match picker.handle(input) {
@@ -1109,13 +1127,8 @@ impl App {
                 }
                 MenuCommand::QuitToMenu => self.leave_game(),
                 MenuCommand::ContinueGame => self.continue_game(),
-                MenuCommand::SaveGame => {
-                    self.quick_save();
-                    if self.is_playing() {
-                        self.capture_cursor(true);
-                    }
-                }
-                MenuCommand::LoadGame => self.quick_load(),
+                MenuCommand::SaveGame => self.open_slots(SlotMode::Save),
+                MenuCommand::LoadGame => self.open_slots(SlotMode::Load),
                 MenuCommand::ChooseGameFolder => self.choose_game_folder(),
                 MenuCommand::ContinuePlaying => self.continue_after_game_over(),
                 MenuCommand::RestartLevel => self.restart_level(),
@@ -1984,6 +1997,12 @@ impl App {
                 if let Some(wizard) = &self.wizard {
                     wizard.draw_into(&mut self.draw_list);
                 }
+                theme::BACKGROUND
+            }
+            (Scene::Menu, _) if self.slots.is_some() => {
+                let mut list = std::mem::take(&mut self.draw_list);
+                skinned = self.draw_slots(&mut list, menu_time);
+                self.draw_list = list;
                 theme::BACKGROUND
             }
             (Scene::Menu, _) => {
@@ -2895,7 +2914,9 @@ impl AppHandler for App {
                 repeat,
             }) => self.key_pressed(key, repeat),
             PlatformEvent::Input(InputEvent::Scroll { dy, .. }) => {
-                if self.wizard.is_none()
+                if let Some(slots) = &mut self.slots {
+                    slots.wheel(dy);
+                } else if self.wizard.is_none()
                     && matches!(self.state.scene, Scene::Playing)
                     && let Some(Phase::Picking(picker)) = &mut self.phase
                 {

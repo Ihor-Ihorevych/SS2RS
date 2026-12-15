@@ -8,6 +8,7 @@ What the player saves (F6, F9, the menus, the autosave as a level starts; [Playi
 - A load starts the level as usual and lays the state over it (`PlaySession::load_state`). What the level and the game's data give (the scene, the difficulty table, the camera parameters, the class constructors) is not in the file. Every field of `PlaySession` is listed as saved or kept in `play_save.rs`; a new field does not compile until it is in one of the lists. **A new type in the state derives `Serialize` and `Deserialize`.**
 - A field added, renamed or retyped makes older saves refused (there is no migration); an added `Option` field reads as empty.
 - Not kept: what is only drawn or heard at the moment (particles of the fight, debris pieces, sounds in flight, HUD lines, the sniper zoom, a mark where a shot hit).
+- The save and load lists (T10-033) read only the header of each file (`SaveInfo::read`: the first value of the packed stream), so a list of many saves does not unpack their states. A save's date is the file's modification time.
 - The test `save_round_trip_tests` (needs the game data) saves in a fight on `1_1_jungle`, loads into a second app, compares the whole state byte for byte, and again after both have played on and after a return to the chapter's start.
 
 ## The entity format of `ss2_sim::save`
