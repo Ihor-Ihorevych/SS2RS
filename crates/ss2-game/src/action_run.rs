@@ -151,8 +151,9 @@ impl AbilityMask {
 
 /// Members the actions set on a legged puppet (`puppet-legged-classes.md`: `en_ceCharacterEmotion`,
 /// `en_cssShieldStatus` and their reset times, the desired velocity, the moving abilities). The
-/// animation selector reads emotion and shield; no consumer of the others exists yet, so they
-/// are state a test or a later movement step can read.
+/// animation selector reads emotion, shield, the forced pose and the crouch
+/// ([`PuppetStatus::crouching`]); the shield has no other effect in the original (damage is soaked
+/// by the shield *tool*, T09-215).
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct PuppetStatus {
@@ -171,6 +172,21 @@ pub struct PuppetStatus {
     /// The pose a local move forces while it runs (`MovingAnimationPose` value).
     pub forced_pose: Option<u32>,
 }
+
+impl PuppetStatus {
+    /// The puppet is in the crouch pose: its desired velocity points down (what `CBACrouch` sets,
+    /// `behavior-generic-puppet.md` section 6; the movement step reads a downward desired
+    /// velocity as the crouch, `puppet-legged-classes.md` section 3).
+    #[must_use]
+    pub fn crouching(&self) -> bool {
+        self.desired_tempo
+            .is_some_and(|v| v[1] < CROUCH_DOWNWARD_TEMPO)
+    }
+}
+
+/// How far down (vertical component of the unit desired velocity) the desired velocity must point
+/// for the crouch pose. The stored action sets -1, so the exact limit never matters in the data.
+pub const CROUCH_DOWNWARD_TEMPO: f32 = -0.5;
 
 impl Default for PuppetStatus {
     fn default() -> Self {
