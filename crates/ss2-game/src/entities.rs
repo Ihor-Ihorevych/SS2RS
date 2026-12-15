@@ -6413,6 +6413,7 @@ fn moving_selector(puppet: &PuppetRuntime, direction: i32, speed: i32) -> moving
     let status = &puppet.actions.status;
     let pose = status.forced_pose.map_or_else(
         || match puppet.medium() {
+            Medium::Land if status.crouching() => moving_anim::pose::CROUCH,
             Medium::Land => moving_anim::pose::STAND,
             Medium::Air => moving_anim::pose::FLY,
             Medium::Water => moving_anim::pose::SWIM,
@@ -6463,6 +6464,12 @@ fn animate_movement(
         .motion
         .and_then(|m| m.environment(medium).map(|e| e.slow_limit))
         .unwrap_or(moving_anim::DEFAULT_SLOW_LIMIT);
+    // A crouching puppet that walks again leaves the crouch: its next desired velocity replaces
+    // the downward one. (The original halves the animation speed of a crouching walker; here the
+    // crouch is only entered standing still, so there is nothing to halve.)
+    if movement.speed > 0.0 && puppet.actions.status.crouching() {
+        puppet.actions.status.desired_tempo = None;
+    }
     let direction = if movement.speed > 0.0 {
         moving_anim::walking_direction(facing::quadrant(movement.relative, puppet.abilities()))
     } else {
