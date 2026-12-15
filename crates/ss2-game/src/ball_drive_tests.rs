@@ -38,7 +38,59 @@ fn a_wall_turns_it_back() {
     let mesh = TriMesh::new(&vertices, &[0, 1, 2, 0, 2, 3]).unwrap();
     let mut world = QueryWorld::new();
     world.set_static(mesh, vec![PhysMaterialId(0); 2]).unwrap();
-    let (at, velocity) = roll(&world, Vec3::ZERO, Vec3::X * 15.0, 1.5, 0.2);
+    let table = SurfaceTable::default();
+    let (at, velocity) = roll(&world, &table, 30.0, Vec3::ZERO, Vec3::X * 15.0, 1.5, 0.2);
     assert!((at.x - 1.5).abs() < 1e-3, "{at}");
     assert!((velocity.x + 4.5).abs() < 1e-3, "{velocity}");
+    // A springier material gives more back.
+    let springy = SurfaceTable::new(vec![Surface {
+        friction: 0.5,
+        bounce: 1.0,
+    }]);
+    world
+        .set_static(
+            TriMesh::new(&vertices, &[0, 1, 2, 0, 2, 3]).unwrap(),
+            vec![PhysMaterialId(1); 2],
+        )
+        .unwrap();
+    let (_, bounced) = roll(&world, &springy, 30.0, Vec3::ZERO, Vec3::X * 15.0, 1.5, 0.2);
+    let back = -bounced.x / 15.0;
+    assert!((back - Surface::DEFAULT.bounce).abs() < 1e-3, "{bounced}");
+}
+
+#[test]
+fn a_slope_pulls_it_down_hill_and_a_level_floor_does_not() {
+    let slope = Vec3::new(0.5, 0.866_025, 0.0);
+    let pulled_on = pulled(Vec3::ZERO, slope, 30.0, 0.1);
+    assert!(pulled_on.x > 1.2 && pulled_on.x < 1.4, "{pulled_on}");
+    assert_eq!(pulled_on.y, 0.0);
+    assert_eq!(pulled(Vec3::ZERO, Vec3::Y, 30.0, 0.1), Vec3::ZERO);
+    // A wall is not a floor.
+    assert_eq!(pulled(Vec3::ZERO, Vec3::X, 30.0, 0.1), Vec3::ZERO);
+}
+
+#[test]
+fn it_speeds_up_rolling_down_a_slope_found_under_it() {
+    // A floor rising to +x: down hill is -x.
+    let vertices = [
+        Vec3::new(-20.0, -10.0, -20.0),
+        Vec3::new(20.0, 10.0, -20.0),
+        Vec3::new(20.0, 10.0, 20.0),
+        Vec3::new(-20.0, -10.0, 20.0),
+    ];
+    let mesh = TriMesh::new(&vertices, &[0, 2, 1, 0, 3, 2]).unwrap();
+    let mut world = QueryWorld::new();
+    world.set_static(mesh, vec![PhysMaterialId(0); 2]).unwrap();
+    let table = SurfaceTable::default();
+    let (_, velocity) = roll(
+        &world,
+        &table,
+        30.0,
+        Vec3::new(0.0, 0.5, 0.0),
+        Vec3::ZERO,
+        0.5,
+        0.1,
+    );
+    assert!(velocity.x < -0.5, "{velocity}");
+    assert_eq!(velocity.y, 0.0);
 }

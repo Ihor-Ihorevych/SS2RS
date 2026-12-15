@@ -5967,7 +5967,15 @@ impl GameplayWorld {
                     crate::ball_drive::steer(puppet.vigour.velocity(), way, top, accel, dt)
                 };
                 let radius = (-puppet.hull.bottom).max(puppet.hull.radius.min(0.5));
-                let (to, mut velocity) = crate::ball_drive::roll(physics, from, driven, radius, dt);
+                let (to, mut velocity) = crate::ball_drive::roll(
+                    physics,
+                    &self.surfaces,
+                    self.gravity,
+                    from,
+                    driven,
+                    radius,
+                    dt,
+                );
                 let kept = if barrier_set.is_empty() {
                     to
                 } else {
