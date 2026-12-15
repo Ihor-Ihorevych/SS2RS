@@ -14,6 +14,17 @@ pub(crate) struct LevelEnd {
     pub(crate) next: Option<String>,
 }
 
+/// The difficulty's own name, as the original's enumeration names it.
+pub(crate) fn difficulty_name(difficulty: Difficulty) -> &'static str {
+    match difficulty {
+        Difficulty::Tourist => "TOURIST",
+        Difficulty::Easy => "EASY",
+        Difficulty::Normal => "NORMAL",
+        Difficulty::Hard => "HARD",
+        Difficulty::Serious => "SERIOUS",
+    }
+}
+
 impl LevelEnd {
     /// The end of the level `session` plays, whose estimated time is `par_seconds`.
     pub(crate) fn new(session: &PlaySession, par_seconds: u32, next: Option<String>) -> Self {
@@ -22,13 +33,7 @@ impl LevelEnd {
         Self {
             screen: StatisticsScreen::new(Statistics {
                 score: level.score,
-                difficulty: match level.difficulty {
-                    Difficulty::Tourist => "TOURIST",
-                    Difficulty::Easy => "EASY",
-                    Difficulty::Normal => "NORMAL",
-                    Difficulty::Hard => "HARD",
-                    Difficulty::Serious => "SERIOUS",
-                },
+                difficulty: difficulty_name(level.difficulty),
                 kills: level.kills,
                 secrets: level.secrets,
                 secrets_total: level.secrets_total,

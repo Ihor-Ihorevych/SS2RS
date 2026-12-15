@@ -138,6 +138,39 @@ pub enum HudImage {
     NetricsaBoxCorner,
     /// A picture of the menus ([`crate::menu_skin`]).
     Menu(crate::menu_skin::MenuImage),
+    /// The edge of a text box on Netricsa's page, a strip 32 across with the line along its left side
+    /// (`Netricsa/Netricsa_TextBox_Tile`).
+    NetricsaBoxTile,
+    /// The same strip turned a quarter (rows and columns swapped), for the top and bottom edges: the line is along
+    /// its top; the picture mirrored upside down has it along the bottom.
+    NetricsaBoxTileFlat,
+    /// The still ring behind Netricsa's letter (`Netricsa/BackgroundRing_netricsa`).
+    NetricsaRing,
+    /// The ring that turns one way (`Netricsa/LeftRotation_Ring`).
+    NetricsaLeftRing,
+    /// The glow that turns the other way (`Netricsa/RightRotation_Glow`).
+    NetricsaRightGlow,
+    /// The letter N that spins in the ring (`Netricsa/N_netricsa`).
+    NetricsaN,
+    /// The rest of the name (`Netricsa/Etricsa`).
+    NetricsaEtricsa,
+    /// The grid behind the left box (`Netricsa/Net`).
+    NetricsaNet,
+    /// The lines behind the objective box (`Netricsa/Bars`).
+    NetricsaBars,
+    /// The dark band under the page's header (`Netricsa/Shadow`).
+    NetricsaShadow,
+    /// The game's logo on Netricsa's page (`Menu/SeriousSam2Logo`).
+    NetricsaLogo,
+    /// The scroll arrow turned a quarter so that it points up (`Menu/arrow_selected`); mirrored upside down it
+    /// points down.
+    NetricsaArrowUp,
+    /// The Tab key of the button bar (`Menu/PC_Tab`).
+    NetricsaKeyTab,
+    /// The Enter key of the button bar (`Menu/PC_Enter`).
+    NetricsaKeyEnter,
+    /// The strip of the button bar (`Menu/select_button_bar`).
+    NetricsaButtonBar,
 }
 
 /// One drawing command, in window pixels.
@@ -158,6 +191,17 @@ pub enum HudCmd {
         rect: Rect,
         /// `[u0, v0, u1, v1]`, 0 to 1 from the top left; `u0 > u1` or `v0 > v1` mirror the picture.
         uv: [f32; 4],
+        /// Multiplied with every texel.
+        tint: Color,
+    },
+    /// A picture turned about the middle of `rect` (clockwise, radians).
+    RotatedImage {
+        /// Which picture.
+        image: HudImage,
+        /// Where, before the turn.
+        rect: Rect,
+        /// The turn.
+        angle: f32,
         /// Multiplied with every texel.
         tint: Color,
     },
@@ -206,6 +250,16 @@ impl HudFrame {
             image,
             rect,
             uv,
+            tint,
+        });
+    }
+
+    /// A picture turned about the middle of `rect` by `angle` radians, clockwise.
+    pub fn image_rotated(&mut self, image: HudImage, rect: Rect, angle: f32, tint: Color) {
+        self.cmds.push(HudCmd::RotatedImage {
+            image,
+            rect,
+            angle,
             tint,
         });
     }

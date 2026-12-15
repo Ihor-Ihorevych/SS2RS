@@ -152,6 +152,14 @@ impl Levels {
         read().unwrap_or(0)
     }
 
+    /// The description text of the level `id` (its `.dsc` next to its `.nfo`, T10-052), empty without one.
+    pub(crate) fn description_of(&self, id: &str) -> String {
+        self.game
+            .as_ref()
+            .map(|game| game.description_of(id))
+            .unwrap_or_default()
+    }
+
     /// The loading picture the level's `.nfo` names (`LOADING_SCREEN`), empty when it names none; `None` for a
     /// level that is not the install's.
     pub(crate) fn loading_picture(&self, id: &str) -> Option<String> {
