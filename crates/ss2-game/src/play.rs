@@ -2002,6 +2002,7 @@ impl PlaySession {
         };
         if pressed {
             self.throw_wound = Some(0.0);
+            self.player_sound("ObjectThrowPrepare");
             return;
         }
         let Some(held) = self.throw_wound else { return };
@@ -2014,6 +2015,7 @@ impl PlaySession {
         let mass = self.gameplay.prop(id).map_or(1.0, |p| p.mass);
         let velocity = self.camera().forward() * weights::throw_speed(mass, ratio);
         self.gameplay.release_prop(velocity);
+        self.player_sound("ObjectThrow");
         self.throw_wound = None;
         self.fire_taken = fire;
     }
@@ -2048,10 +2050,31 @@ impl PlaySession {
             return self.use_ride();
         }
         match self.used_in_view() {
-            Some(InView::Take(prop)) => self.gameplay.take_prop(prop).then_some(prop),
+            Some(InView::Take(prop)) => {
+                let taken = self.gameplay.take_prop(prop);
+                if taken {
+                    self.player_sound("ObjectGrab");
+                }
+                taken.then_some(prop)
+            }
             Some(InView::Use(entity)) => self.gameplay.use_entity(entity).then_some(entity),
             None => self.use_ride(),
         }
+    }
+
+    /// An event of the player's sound scheme, to be heard.
+    fn player_sound(&mut self, event: &'static str) {
+        self.gameplay
+            .queue_world_sound(crate::world_sounds::WorldSound::Player { event });
+    }
+
+    /// Whether the use key would take a prop now (the prompt "press to take", T09-176).
+    #[must_use]
+    pub fn prop_to_take_in_view(&self) -> bool {
+        self.riding().is_none()
+            && self.vitals.is_alive()
+            && self.gameplay.carried_prop().is_none()
+            && matches!(self.used_in_view(), Some(InView::Take(_)))
     }
 
     /// Whether the player looks, from at most [`USAGE_DISTANCE`], at a door that answers "The
@@ -2089,6 +2112,15 @@ impl PlaySession {
             .min_by(|a, b| a.0.total_cmp(&b.0));
         if let Some((distance, prop)) = self.gameplay.takeable_prop(eye, forward, USAGE_DISTANCE)
             && used.is_none_or(|(d, _)| distance < d)
+            // Not through a wall.
+            && ss2_physics::ballistics::ray_hit(
+                &self.physics,
+                eye,
+                forward,
+                distance,
+                &ss2_physics::query::QueryFilter::default(),
+            )
+            .is_none_or(|hit| hit.distance > distance - 0.05)
         {
             return Some(InView::Take(prop));
         }

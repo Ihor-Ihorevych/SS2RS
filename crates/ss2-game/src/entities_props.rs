@@ -140,6 +140,12 @@ pub struct PropRuntime {
     pub(super) loose: Option<FreeBody>,
     /// The player is carrying it: it collides with nothing and weighs on the player.
     pub(super) carried: bool,
+    /// How it is turned to the view of the player carrying it (T09-176).
+    pub(super) grip: Option<Quat>,
+    /// How it turns, radians per second about this axis, once let go.
+    pub(super) spin: Vec3,
+    /// The player has had it: it turns as it falls, until it lies still.
+    pub(super) tumbling: bool,
     /// Seconds since it last touched water (T07-064: its splash waits for a quarter of a second out of it).
     pub(super) water_idle: f32,
     /// The impulse the hits since the last step have given its body, kilogram metres per second
@@ -174,6 +180,13 @@ impl PropRuntime {
         for hull in self.hulls.iter_mut().chain(&mut self.rest_hulls) {
             hull.position += by;
         }
+    }
+
+    /// Its collision is `hulls` from now on ([`Self::turn_to`]).
+    pub(super) fn set_placed(&mut self, hulls: Vec<PlacedHull>) {
+        self.rest_transform = self.model_transform;
+        self.rest_hulls.clone_from(&hulls);
+        self.hulls = hulls;
     }
 
     /// Whether a hit has broken it and the break has not been made yet.
@@ -320,6 +333,9 @@ impl GameplayWorld {
             loose: None,
             water_idle: crate::fluids::SPLASH_GAP * 4.0,
             carried: false,
+            grip: None,
+            spin: Vec3::ZERO,
+            tumbling: false,
             push: Vec3::ZERO,
             report: false,
             damaged: false,
