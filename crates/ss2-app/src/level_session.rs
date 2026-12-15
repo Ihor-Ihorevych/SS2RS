@@ -78,6 +78,9 @@ impl GameData {
                 .map_err(|e| e.to_string())?;
             vfs.mount(OPTIONS_FILE, loose);
         }
+        if let Some(profiles) = loose_profiles(dir) {
+            vfs.mount(PROFILES_DIR, profiles);
+        }
         Self::from_vfs(Arc::new(vfs))
     }
 
@@ -563,6 +566,34 @@ pub(crate) fn pass_looks(
 
 /// Where the original keeps its options (the install's own `Sam2.ini`).
 const OPTIONS_FILE: &str = "Content/SeriousSam2/Sam2.ini";
+
+/// Where the original keeps the players' profiles (a folder per profile, each with a `Profile.txt` and a `Profile.dat`).
+const PROFILES_DIR: &str = "Content/SeriousSam2/PlayerProfiles";
+
+/// The most profiles the original keeps (`plp_iMaxPlayerProfiles`).
+const MAX_PROFILES: usize = 64;
+
+/// The profile files of the install in `dir` as one memory layer (T10-040): the keys and the crosshair of the active
+/// profile are read from them. They lie loose beside the archives, so without this the profile was never seen.
+/// `None` when the install has no profiles.
+fn loose_profiles(dir: &Path) -> Option<ss2_vfs::MemoryVfs> {
+    let mut layer = ss2_vfs::MemoryVfs::new();
+    let mut any = false;
+    let folders = std::fs::read_dir(dir.join(PROFILES_DIR)).ok()?;
+    for folder in folders.flatten().take(MAX_PROFILES) {
+        let Some(name) = folder.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        for file in ["Profile.txt", "Profile.dat"] {
+            if let Ok(bytes) = std::fs::read(folder.path().join(file)) {
+                any |= layer
+                    .insert(&format!("{PROFILES_DIR}/{name}/{file}"), bytes)
+                    .is_ok();
+            }
+        }
+    }
+    any.then_some(layer)
+}
 
 /// The bloom bias the original runs with: `efx_fBloomBias` in the install's options file (RFC 0013 amendment 18; the
 /// menu writes 0, 0.8, 1, 1.1 or 1.2 there), or the engine's default 1 when it is missing or unreadable.
@@ -1342,10 +1373,13 @@ fn shot_hud(
     level_id: &str,
 ) -> ss2_render::UiFrame {
     use ss2_ui::hud::{
-        AmmoShown, CounterShown, CrosshairShown, DEFAULT_CROSSHAIR_SIZE, HudState, TimerShown,
-        VehicleAmmoShown, VehicleShown,
+        AmmoShown, CounterShown, CrosshairShown, HudState, TimerShown, VehicleAmmoShown,
+        VehicleShown,
     };
     let weapon = shot.weapon.unwrap_or(crate::viewmodel::DEFAULT_WEAPON);
+    let crosshair = crate::crosshair::CrosshairChoice::from_imported(
+        &crate::controls::import_profile(game.vfs()),
+    );
     let kind = ss2_game::weapon_data::WeaponDataCache::new(false)
         .get(game.vfs(), weapon)
         .and_then(|d| d.ammo_kind);
@@ -1366,10 +1400,11 @@ fn shot_hud(
             .counter
             .map(|(count, target)| CounterShown { count, target }),
         score: Some(shot.score.unwrap_or(0)),
-        crosshair: Some(CrosshairShown {
-            index: 0,
-            size: DEFAULT_CROSSHAIR_SIZE,
-            color: ss2_ui::Color([1.0; 4]),
+        // T10-040: the crosshair of the player's own options.
+        crosshair: crosshair.show.then_some(CrosshairShown {
+            index: crosshair.index,
+            size: crosshair.size_share(),
+            color: crosshair.color,
         }),
         // T09-246: `--ride-ammo N` sits the player in the helicopter.
         vehicle: shot.ride_ammo.map(|_| VehicleShown {
