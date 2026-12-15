@@ -74,7 +74,7 @@ impl StaticSetup {
 pub struct StaticBreakable {
     /// The entity.
     pub entity: EntityId,
-    setup: StaticSetup,
+    pub(super) setup: StaticSetup,
     /// How many phases are gone.
     phase: usize,
     accumulator: Accumulator,

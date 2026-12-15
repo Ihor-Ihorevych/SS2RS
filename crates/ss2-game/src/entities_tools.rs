@@ -36,7 +36,7 @@ struct BodyTools {
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct ToolsWorld {
     /// Every tool file read, by its path in lower case.
-    specs: BTreeMap<String, Arc<ToolSpec>>,
+    pub(super) specs: BTreeMap<String, Arc<ToolSpec>>,
     /// What the bodies hold, by the dead character.
     bodies: BTreeMap<EntityId, BodyTools>,
     /// Tools that flew off as debris, for the presentation.

@@ -8,6 +8,7 @@ use ss2_core::math::{Mat4, Vec3};
 use ss2_format_mdl::DestructionDebris;
 use ss2_game::combat_fx::CombatFx;
 use ss2_game::debris::{Debris, PieceBody, destruction_of, piece_body};
+use ss2_game::entities::FlyingModels;
 use ss2_physics::controller::FluidColumn;
 use ss2_physics::query::SpatialQuery;
 use ss2_render::{Renderer, WorldBatch};
@@ -29,6 +30,46 @@ pub(crate) struct DebrisView {
 }
 
 impl DebrisView {
+    /// Read and upload now what `flying` can throw (T09-282), so that the first break of a model
+    /// does not stop the frame for it. Returns how many piece models there are.
+    pub(crate) fn preload(
+        &mut self,
+        renderer: &mut Renderer,
+        vfs: &dyn Vfs,
+        flying: &FlyingModels,
+    ) -> usize {
+        self.keep_up(renderer);
+        let mut pieces = flying.pieces.clone();
+        for model in &flying.breaking {
+            for effect in self.effects_of(vfs, model) {
+                pieces.extend(effect.alternatives.iter().map(|a| a.model.clone()));
+            }
+        }
+        for model in &pieces {
+            self.bodies
+                .entry(model.to_ascii_lowercase())
+                .or_insert_with(|| piece_body(vfs, model).unwrap_or_default());
+            self.models.load(renderer, vfs, model);
+        }
+        pieces.len()
+    }
+
+    /// Forget the uploads of a renderer world that is gone.
+    fn keep_up(&mut self, renderer: &Renderer) {
+        let generation = renderer.world_generation();
+        if self.uploaded_for != Some(generation) {
+            self.models = ItemModelCache::new();
+            self.uploaded_for = Some(generation);
+        }
+    }
+
+    /// The debris effects of the model at `path`, read once.
+    fn effects_of(&mut self, vfs: &dyn Vfs, path: &str) -> &[DestructionDebris] {
+        self.effects
+            .entry(path.to_ascii_lowercase())
+            .or_insert_with(|| destruction_of(vfs, path).map_or_else(Vec::new, |c| c.debris))
+    }
+
     /// Throw the pieces of every model that broke among `events`, and the tools that flew off
     /// the characters (T09-215).
     pub(crate) fn take(&mut self, events: &[CombatFx], vfs: &dyn Vfs) {
@@ -48,12 +89,8 @@ impl DebrisView {
             let CombatFx::Broke(at) = event else {
                 continue;
             };
-            let effects = self
-                .effects
-                .entry(at.model.to_ascii_lowercase())
-                .or_insert_with(|| {
-                    destruction_of(vfs, &at.model).map_or_else(Vec::new, |c| c.debris)
-                });
+            self.effects_of(vfs, &at.model);
+            let effects = &self.effects[&at.model.to_ascii_lowercase()];
             // What the pieces of this model weigh, read once (a model with no mechanism: unknown).
             for model in effects
                 .iter()
@@ -89,11 +126,7 @@ impl DebrisView {
         dt: f32,
     ) -> Vec<WorldBatch> {
         self.debris.step_in_water(world, gravity, dt, water);
-        let generation = renderer.world_generation();
-        if self.uploaded_for != Some(generation) {
-            self.models = ItemModelCache::new();
-            self.uploaded_for = Some(generation);
-        }
+        self.keep_up(renderer);
         let mut placed: BTreeMap<&str, Vec<Mat4>> = BTreeMap::new();
         for piece in self.debris.pieces() {
             placed.entry(piece.model.as_str()).or_default().push(
