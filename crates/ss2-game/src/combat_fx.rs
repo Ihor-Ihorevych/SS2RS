@@ -23,6 +23,7 @@ use ss2_physics::query::{ColliderId, PhysMaterialId, SpatialQuery};
 use ss2_sim::EntityId;
 
 use crate::debris::ModelBreak;
+use crate::enemy_bullets::{BulletKind, RayShot};
 use crate::entities::GameplayWorld;
 use crate::hitscan::HitscanHit;
 use crate::projectile::ProjectileId;
@@ -324,6 +325,50 @@ pub fn hitscan_impacts(
             point: met.point,
             normal: met.normal,
             direction: hit.direction,
+        }));
+    }
+}
+
+/// The trails and the surfaces of an enemy's (or a ride's) ray bullets, queued: a trail of `kind`
+/// ([`BulletKind::RayStaticTrail`] and [`BulletKind::RayMovingTrail`] leave one), and the
+/// `BulletHit` of the level's material or of the puppet met.
+pub fn bullet_effects(
+    kind: BulletKind,
+    rays: &[RayShot],
+    gameplay: &GameplayWorld,
+    queue: &mut FxQueue,
+) {
+    let trail = match kind {
+        BulletKind::RayStaticTrail => Some(false),
+        BulletKind::RayMovingTrail => Some(true),
+        BulletKind::Physical | BulletKind::RayNoTrail => None,
+    };
+    for ray in rays {
+        if let Some(moving) = trail
+            && ray.distance > 0.0
+        {
+            queue.push(CombatFx::Trail(BulletTrail {
+                start: ray.origin,
+                direction: ray.direction,
+                length: ray.distance,
+                moving,
+            }));
+        }
+        let Some(met) = ray.hit else {
+            continue;
+        };
+        let surface = match met.collider {
+            None => Surface::World(met.material),
+            Some(collider) => match gameplay.puppet_params_of_collider(collider) {
+                Some(path) => Surface::Puppet(path.to_string()),
+                None => continue,
+            },
+        };
+        queue.push(CombatFx::Impact(SurfaceImpact {
+            surface,
+            point: met.point,
+            normal: met.normal,
+            direction: ray.direction,
         }));
     }
 }

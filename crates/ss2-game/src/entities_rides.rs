@@ -271,6 +271,17 @@ impl GameplayWorld {
             .collect()
     }
 
+    /// The colliders of `id`'s ride and of those who ride it (T09-116: its bullets pass them).
+    #[must_use]
+    pub fn mount_colliders(&self, id: EntityId) -> Vec<ss2_physics::query::ColliderId> {
+        self.ride_of(id)
+            .map(|(ride, _)| ride)
+            .into_iter()
+            .chain(self.riders_of(id))
+            .filter_map(|e| self.puppets.get(&e).map(|p| p.collider_id))
+            .collect()
+    }
+
     /// Whether a player sits in `ride`.
     #[must_use]
     pub fn ridden_by_player(&self, ride: EntityId) -> bool {
