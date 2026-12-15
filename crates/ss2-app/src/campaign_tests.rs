@@ -13,6 +13,9 @@ use ss2_core::math::Vec3;
 use ss2_game::mechanisms::DoorState;
 use ss2_game::rides::RideKind;
 use ss2_game::weapon_data::{self, AmmoKind};
+use ss2_physics::geometry::Ray;
+use ss2_physics::query::{QueryFilter, SpatialQuery};
+use ss2_physics::spatial::Layers;
 use ss2_platform_api::{ScriptStep, run_script};
 use ss2_sim::EntityId;
 use std::time::Instant;
@@ -105,6 +108,12 @@ impl Driver {
         }
     }
 
+    /// Whether there is a level to move about in: not once its exit is taken (the statistics
+    /// are up) or it is gone. A loop that only walks ends on this: walking then runs no frame.
+    fn on_level(&self) -> bool {
+        self.playing().is_some() && self.a.level_end.is_none()
+    }
+
     fn playing_mut(&mut self) -> &mut Playing {
         match &mut self.a.phase {
             Some(Phase::Playing(p)) => p,
@@ -129,6 +138,11 @@ impl Driver {
 
     /// One frame of play, the player kept alive. `false` once the level is no longer played.
     fn frame(&mut self) -> bool {
+        // T10-020b: a level's statistics are read and left, one frame after they came up: the
+        // frame that takes the exit still has its events to give and its level to be read.
+        if self.a.level_end.is_some() {
+            self.a.dispatch(UiInput::Nav(NavInput::Activate));
+        }
         if self.playing().is_none() {
             return false;
         }
@@ -139,13 +153,7 @@ impl Driver {
             index: self.frames,
             delta: DT,
         });
-        // T10-020b: a level's statistics are read and left.
-        if self.a.level_end.is_some() {
-            self.a.dispatch(UiInput::Nav(NavInput::Activate));
-        }
-        if self.playing().is_none() {
-            return false;
-        }
+
         // A hit can be bigger than the refill (a boss's rock: [`Self::refill_to_the_most`]): the
         // lives it costs are given back through the game-over screen's "Continue". Since T09-209
         // a death also puts the level back to the start of its chapter.
@@ -274,7 +282,8 @@ impl Driver {
     fn walk_to(&mut self, to: Vec3, reach: f32, seconds: f32) -> bool {
         let end = self.time() + seconds;
         let arrived = loop {
-            if self.playing().is_none() {
+            // Gone, or the level's exit was taken on the way: nowhere is left to walk to.
+            if !self.on_level() {
                 break true;
             }
             let feet = self.session().feet();
@@ -342,13 +351,17 @@ impl Driver {
             if self.time() >= place_until {
                 // Another side (and a nearer or higher place) when the shots are not landing.
                 if now >= health || place_until == 0.0 {
-                    let angle = attempt as f32 * 2.4;
-                    let distance = [8.0, 4.0, 14.0, 2.5][(attempt / 3 % 4) as usize];
-                    let up = [0.2, 2.0, 0.2, 5.0][(attempt / 5 % 4) as usize];
-                    self.teleport(
-                        at + Vec3::new(angle.cos() * distance, up, angle.sin() * distance),
-                    );
-                    attempt += 1;
+                    let spot = |attempt: u32| {
+                        let angle = attempt as f32 * 2.4;
+                        let distance = [8.0, 4.0, 14.0, 2.5][(attempt / 3 % 4) as usize];
+                        let up = [0.2, 2.0, 0.2, 5.0][(attempt / 5 % 4) as usize];
+                        at + Vec3::new(angle.cos() * distance, up, angle.sin() * distance)
+                    };
+                    let next = (attempt..attempt + 20)
+                        .find(|&n| self.can_shoot_from(spot(n), at))
+                        .unwrap_or(attempt);
+                    self.teleport(spot(next));
+                    attempt = next + 1;
                 }
                 health = now;
                 place_until = self.time() + 1.5;
@@ -360,6 +373,24 @@ impl Driver {
         }
         self.set_firing(false);
         true
+    }
+
+    /// Whether a player put at `spot` to shoot at a puppet at `at` is in the open, with ground
+    /// somewhere under him: from inside a hill, or over nothing, he drops out of the world, which
+    /// puts the level back to its chapter's start.
+    fn can_shoot_from(&self, spot: Vec3, at: Vec3) -> bool {
+        let world = self.session().collision_world();
+        // The level itself, as the walker collides with it: not the puppet's own body.
+        let level = QueryFilter {
+            mask: Layers::PLATFORM,
+            ..QueryFilter::default()
+        };
+        let met = |from: Vec3, to: Vec3| {
+            Ray::new(from, to - from).and_then(|ray| world.raycast(&ray, from.distance(to), &level))
+        };
+        let chest = Vec3::Y;
+        met(at + chest, spot + chest).is_none()
+            && met(spot + chest, spot - Vec3::Y * 200.0).is_some()
     }
 
     /// Shoot the puppet `id` to death **without teleporting**: from where the player stands, and

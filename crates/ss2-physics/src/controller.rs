@@ -1177,6 +1177,10 @@ fn body(cfg: &WalkConfig, height: f32) -> (Shape, f32) {
 /// its depth plus [`SKIN`] along its normal (moving `feet`), and casts again; at most
 /// [`MAX_SLIDES`] times, which bounds the push-out. An overlap it moves into comes back as a hit
 /// (one shallower than [`TOUCH`] as a plain touch at distance 0).
+///
+/// The same goes for a surface the body only touches: the sweep reports one at distance 0 in
+/// whatever direction the body goes, so that a body left exactly a radius from a wall (the end of
+/// a grazing approach) could neither leave it, walk along it nor jump.
 fn cast_body(
     world: &dyn SpatialQuery,
     cfg: &WalkConfig,
@@ -1193,14 +1197,15 @@ fn cast_body(
             .shapecast(&shape, *feet + Vec3::Y * middle, delta, &filter)
             .ok()
             .flatten()?;
-        if !hit.started_overlapping {
+        let leaving = hit.normal.dot(delta) >= -1e-6;
+        if !hit.started_overlapping && !(leaving && hit.distance <= TOUCH) {
             return Some(hit);
         }
         // `point` is the nearest point of the surface; the nearest point of the axis is
         // straight across from it, so the depth is the radius less the distance between them.
         let axis = *feet + Vec3::Y * (hit.point.y - feet.y).clamp(r, top);
         let depth = (r - (hit.point - axis).length()).max(0.0);
-        if hit.normal.dot(delta) < -1e-6 {
+        if !leaving {
             // Moving into it. Resting exactly on a surface can round to a hair inside it: that
             // is a touch at 0, not something to be pushed out of.
             if depth <= TOUCH {
