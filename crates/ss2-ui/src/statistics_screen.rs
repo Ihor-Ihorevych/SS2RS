@@ -11,9 +11,30 @@ use std::borrow::Cow;
 
 use ss2_core::input::NavInput;
 
-use crate::draw::{Color, DrawList, Quad, TextAlign, TextRun};
+use crate::draw::{Color, DrawList, Picture, TextAlign, TextRun};
 use crate::geometry::{CANVAS_H, CANVAS_W, Rect, Vec2};
 use crate::menu::UiInput;
+use crate::menu_skin::MenuImage;
+
+/// The sounds the screen asks for (`Sounds/Menu`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatisticsSound {
+    /// `Score_Count`: loops while a counter is rising.
+    Count,
+    /// `Score_Count_End`: once when a counter has reached its value.
+    CountEnd,
+    /// `Score_Zero`: once when a bonus is nothing.
+    Zero,
+}
+
+impl StatisticsSound {
+    /// All of them.
+    pub const ALL: [StatisticsSound; 3] = [
+        StatisticsSound::Count,
+        StatisticsSound::CountEnd,
+        StatisticsSound::Zero,
+    ];
+}
 
 /// The counting steps a second.
 const STEPS_PER_SECOND: f32 = 60.0;
@@ -28,11 +49,13 @@ const SCALE: f32 = CANVAS_H / 480.0;
 const LEFT: f32 = (CANVAS_W - 640.0 * SCALE) / 2.0;
 
 const TEXT_SIZE: f32 = 40.0;
-const BONUS_CAPTION_SIZE: f32 = 32.0;
+const BONUS_CAPTION_SIZE: f32 = 24.0;
 const TITLE_SIZE: f32 = 56.0;
 const CAPTION: Color = Color([1.0, 1.0, 1.0, 1.0]);
 const VALUE: Color = Color([0.79, 0.80, 1.0, 1.0]);
-const BACK: Color = Color([0.0, 0.0, 0.0, 1.0]);
+
+/// The game's logo on the page: `SeriousSam2Logo`, its place and size.
+const LOGO: [f32; 4] = [370.0, 15.0, 225.0, 75.0];
 
 /// The button's place on the page.
 const CONTINUE: [f32; 4] = [460.0, 408.0, 132.0, 32.0];
@@ -70,6 +93,10 @@ pub struct StatisticsScreen {
     /// Time not yet made into a step.
     owed: f32,
     pressed: bool,
+    /// Whether a counter is rising.
+    rising: bool,
+    /// The one-shot sounds not yet taken.
+    sounds: Vec<StatisticsSound>,
 }
 
 fn button() -> Rect {
@@ -92,6 +119,8 @@ impl StatisticsScreen {
             at: (0, 0),
             owed: 0.0,
             pressed: false,
+            rising: false,
+            sounds: Vec::new(),
         }
     }
 
@@ -99,6 +128,17 @@ impl StatisticsScreen {
     #[must_use]
     pub fn counted(&self) -> [u32; 5] {
         self.counted
+    }
+
+    /// Whether a counter is rising: the counting loop plays while it is.
+    #[must_use]
+    pub fn counting(&self) -> bool {
+        self.rising
+    }
+
+    /// The one-shot sounds made since the last call, in order.
+    pub fn take_sounds(&mut self) -> Vec<StatisticsSound> {
+        std::mem::take(&mut self.sounds)
     }
 
     /// Count on by `dt` seconds.
@@ -118,14 +158,23 @@ impl StatisticsScreen {
         let steps = steps + 1;
         // The lives' counter is not there in a game without lives.
         let skipped = counter == 3 && self.stats.lives.is_none();
+        self.rising = false;
         let done = if skipped {
             true
         } else if target == 0 {
+            if steps == 1 {
+                self.sounds.push(StatisticsSound::Zero);
+            }
             steps as f32 >= NOTHING_SECONDS * STEPS_PER_SECOND
         } else {
             let by = target.div_ceil(STEPS_PER_COUNTER);
             self.counted[counter] = self.counted[counter].saturating_add(by).min(target);
-            self.counted[counter] == target
+            let reached = self.counted[counter] == target;
+            self.rising = !reached;
+            if reached {
+                self.sounds.push(StatisticsSound::CountEnd);
+            }
+            reached
         };
         if done {
             counter += 1;
@@ -150,17 +199,20 @@ impl StatisticsScreen {
 
     /// Draw over the whole canvas.
     pub fn draw(&self, list: &mut DrawList) {
-        list.quads.push(Quad {
+        let [x, y, w, h] = LOGO;
+        list.pictures.push(Picture {
+            image: MenuImage::Logo,
             rect: Rect {
-                x: 0.0,
-                y: 0.0,
-                w: CANVAS_W,
-                h: CANVAS_H,
+                x: LEFT + x * SCALE,
+                y: y * SCALE,
+                w: w * SCALE,
+                h: h * SCALE,
             },
-            color: BACK,
+            tint: Color([1.0; 4]),
         });
+        // The captions are in the menus' title font, the numbers in the small one.
         let mut text = |x: f32, y: f32, size: f32, color, align, text: Cow<'static, str>| {
-            list.texts.push(TextRun {
+            let run = TextRun {
                 pos: Vec2 {
                     x: LEFT + x * SCALE,
                     y: y * SCALE,
@@ -169,7 +221,12 @@ impl StatisticsScreen {
                 size,
                 color,
                 align,
-            });
+            };
+            if color == CAPTION {
+                list.titles.push(run);
+            } else {
+                list.texts.push(run);
+            }
         };
         let s = &self.stats;
         let bonus: u32 = self.counted.iter().fold(0, |sum, &n| sum.saturating_add(n));
@@ -297,7 +354,8 @@ mod tests {
     fn shown(screen: &StatisticsScreen) -> Vec<String> {
         let mut list = DrawList::default();
         screen.draw(&mut list);
-        list.texts.iter().map(|t| t.text.to_string()).collect()
+        let all = list.texts.iter().chain(&list.titles);
+        all.map(|t| t.text.to_string()).collect()
     }
 
     #[test]
@@ -312,6 +370,32 @@ mod tests {
         for want in ["8410", "8510", "4/5", "01:02:05", "00:15:00", "LIVES:"] {
             assert!(texts.iter().any(|t| t == want), "{want}: {texts:?}");
         }
+    }
+
+    #[test]
+    fn the_counters_make_their_sounds() {
+        let mut screen = StatisticsScreen::new(stats(Some(2)));
+        assert!(!screen.counting());
+        run(&mut screen, 0.1);
+        assert!(screen.counting(), "the loop plays while the first rises");
+        let mut made = screen.take_sounds();
+        run(&mut screen, 10.0);
+        made.extend(screen.take_sounds());
+        assert!(!screen.counting());
+        let count = |what| made.iter().filter(|&&s| s == what).count();
+        assert_eq!(count(StatisticsSound::CountEnd), 4, "one per bonus counted");
+        assert_eq!(count(StatisticsSound::Zero), 1, "the time bonus is nothing");
+        assert!(screen.take_sounds().is_empty());
+    }
+
+    #[test]
+    fn the_logo_and_the_captions_in_the_title_font() {
+        let screen = StatisticsScreen::new(stats(None));
+        let mut list = DrawList::default();
+        screen.draw(&mut list);
+        assert!(list.pictures.iter().any(|p| p.image == MenuImage::Logo));
+        assert!(list.titles.iter().any(|t| t.text == "SCORE:"));
+        assert!(list.texts.iter().any(|t| t.text == "NORMAL"));
     }
 
     #[test]

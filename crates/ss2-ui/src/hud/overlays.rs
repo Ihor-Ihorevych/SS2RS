@@ -206,6 +206,58 @@ pub fn respawn_prompt(m: &HudMetrics, res: &HudResources<'_>, out: &mut HudFrame
     );
 }
 
+/// What a player with no lives left reads (T10-044): "Game over" above the middle of the screen and the
+/// way on below it, over one dark box that holds both.
+pub fn game_over(
+    m: &HudMetrics,
+    res: &HudResources<'_>,
+    out: &mut HudFrame,
+    title: &str,
+    hint: &str,
+) {
+    let centre = m.center();
+    let gap = m.len(3.0);
+    let measure = |text: &str| match res.messages {
+        Some(font) => {
+            let px = m.len(RESPAWN_SCALE);
+            (font.width(text) as f32 * px, font.line_height() as f32 * px)
+        }
+        None => (m.len(200.0), m.len(FALLBACK_PX * 1.3)),
+    };
+    let ((title_w, title_h), (hint_w, hint_h)) = (measure(title), measure(hint));
+    let w = title_w.max(hint_w);
+    let pad = m.len(4.0);
+    out.quad(
+        Rect {
+            x: centre.x - w / 2.0 - pad,
+            y: centre.y - gap - title_h - pad,
+            w: w + 2.0 * pad,
+            h: title_h + hint_h + 2.0 * gap + 2.0 * pad,
+        },
+        RESPAWN_BOX,
+    );
+    let above = Vec2 {
+        x: centre.x,
+        y: centre.y - gap - title_h,
+    };
+    let below = Vec2 {
+        x: centre.x,
+        y: centre.y + gap,
+    };
+    for (text, at) in [(title, above), (hint, below)] {
+        line(
+            m,
+            out,
+            res.messages,
+            text,
+            at,
+            RESPAWN_SCALE,
+            HAlign::Center,
+            WHITE,
+        );
+    }
+}
+
 /// The end of the campaign.
 pub fn the_end(m: &HudMetrics, res: &HudResources<'_>, out: &mut HudFrame, text: &str) {
     let at = Vec2 {

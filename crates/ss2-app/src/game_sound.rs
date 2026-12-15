@@ -983,8 +983,11 @@ impl AppAudio {
             self.music_log = 0.0;
             let stats = audio.music_stats();
             if stats.streams > 0 {
+                let view = session.gameplay().music_view();
+                let heard = view.current.map_or(0.0, |c| view.slots[c.index()].gain);
                 tracing::info!(
-                    "music: {} streams ({} held), {} frames decoded, {} underruns; music bus {:.2}, master {:.2}",
+                    "music: {:?} at gain {heard:.2}; {} streams ({} held), {} frames decoded, {} underruns; music bus {:.2}, master {:.2}",
+                    view.current,
                     stats.streams,
                     stats.held,
                     stats.decoded_frames,
@@ -1135,3 +1138,6 @@ impl AppAudio {
 #[cfg(test)]
 #[path = "game_sound_tests.rs"]
 mod tests;
+
+#[path = "statistics_sound.rs"]
+mod statistics_sound;

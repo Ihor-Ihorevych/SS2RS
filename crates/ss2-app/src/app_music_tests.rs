@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use ss2_audio::{AudioEngine, EngineConfig, NullDevice, OggDecoder};
 use ss2_core::math::Vec3;
 use ss2_game::music::MusicType;
-use ss2_platform_api::{ScriptStep, run_script};
+use ss2_platform_api::{AppHandler, FrameInfo, ScriptStep, run_script};
 use ss2_sim::{Record, RecordValue, Transform};
 use ss2_vfs::Vfs;
 
@@ -88,6 +88,16 @@ impl Rig {
             }
             run_script(&mut self.app, [ScriptStep::Frame]);
             std::thread::sleep(Duration::from_millis(2));
+        }
+        if self.from_menu {
+            // As the real loop does: the frame that enters the level is long (loading, the upload), and the first frame of play carries
+            // that time as its delta, so the music's first step is a long one (the owner's log: both tracks started at gain 0 and the
+            // jungle's track never rose).
+            let stall = FrameInfo {
+                index: 1_000,
+                delta: Duration::from_millis(2_500),
+            };
+            self.app.frame(&stall);
         }
     }
 

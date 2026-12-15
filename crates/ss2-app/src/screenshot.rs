@@ -33,6 +33,10 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
     if let Ok(mode) = std::env::var("SS2_SHOT_SLOTS") {
         return slots_shot(&mode, game, &mut renderer, &mut view, out);
     }
+    // A diagnostic: `SS2_SHOT_STATISTICS=1` draws the level-end statistics, counted through, over made-up numbers.
+    if std::env::var("SS2_SHOT_STATISTICS").is_ok() {
+        return statistics_shot(&mut renderer, &mut view, out);
+    }
     let Some(screen) = screen else {
         let mut list = DrawList::default();
         LevelPicker::new(Levels::new(game).entries()).draw(&mut list);
@@ -97,6 +101,33 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
     let list = menu.draw();
     // A quarter of a second: the focused item at its brightest.
     let image = if view.build_menu(&menu, &list, 0.25) {
+        renderer.render_frame_to_image(view.frame(), theme::BACKGROUND)
+    } else {
+        renderer.render_to_image(&list, theme::BACKGROUND)
+    };
+    save_png(out, &image.map_err(|e| e.to_string())?)
+}
+
+/// The statistics screen after its counters have run, over made-up numbers.
+fn statistics_shot(renderer: &mut Renderer, view: &mut MenuView, out: &Path) -> Result<(), String> {
+    use ss2_ui::statistics_screen::{Statistics, StatisticsScreen};
+    let mut screen = StatisticsScreen::new(Statistics {
+        score: 12_300,
+        difficulty: "NORMAL",
+        kills: 61,
+        secrets: 4,
+        secrets_total: 5,
+        lives: Some(2),
+        playing_seconds: 700,
+        par_seconds: 900,
+        bonuses: [5_000, 610, 800, 2_000, 200],
+    });
+    for _ in 0..600 {
+        screen.update(1.0 / 60.0);
+    }
+    let mut list = DrawList::default();
+    screen.draw(&mut list);
+    let image = if view.build_list(&list) {
         renderer.render_frame_to_image(view.frame(), theme::BACKGROUND)
     } else {
         renderer.render_to_image(&list, theme::BACKGROUND)

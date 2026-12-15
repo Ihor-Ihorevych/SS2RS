@@ -4,10 +4,10 @@
 
 The original differs from the two screens below, and the game follows the original:
 
-- **A death** in single player opens no screen. The world goes on, the view sinks in one second to half a metre over the body and tilts, "Press fire to respawn" stands in the middle of the screen, and only a fire press made after that second respawns at the current chapter (`PlaySession::set_respawn_on_fire`, `play_death.rs`). Out of lives, the game-over menu opens as before.
+- **A death** in single player opens no screen. The world goes on, the view sinks in one second to half a metre over the body and tilts, "Press fire to respawn" stands in the middle of the screen, and only a fire press made after that second respawns at the current chapter (`PlaySession::set_respawn_on_fire`, `play_death.rs`). Out of lives the view sinks the same way, "Game over" stands above the middle of the screen and "Please press 'Esc'" below it, over one dark box (T10-044); no fire press respawns, and Esc opens the game-over menu (Continue Playing, Restart Level, Load Game). The original has no such menu there: its choices are a stand-in.
 - **A level's end** shows `ss2_ui::statistics_screen`, the original's `CMSStatistics`: score, difficulty, kills, secrets, lives, playtime and estimated time (the level's `ETA`), then the difficulty, kills, secrets, lives and time bonuses counting up into the total bonus and total score (`ss2_game::level_statistics`, `docs/re/chapter-restore-players.md` section 5). "Continue" loads the next level.
 
-Not there yet: the outro movies, the medal, the counting sounds, the layout file's font and logo. The text alignment inside the original's columns is chosen.
+T10-044 added the original's logo, the title font for the captions and the counting sounds (`Score_Count` loops while a counter rises, `Score_Count_End` when one has counted up, `Score_Zero` for a bonus of nothing, on the interface bus), over the menu background. Not there yet: the outro movies (no movie player exists), the medal and "YOU CHEATED!" (the medal rule is the profile's, T01-342), the button bar. The text alignment inside the original's columns is chosen, and the numbers use the menus' small font in place of `SeriousVerdanaLarge`. A diagnostic frame: `SS2_SHOT_STATISTICS=1 ss2-app --screenshot main out.png`.
 
 `DeathScreen` and `SummaryScreen` below are not shown by the single-player game; they stay for co-op.
 
