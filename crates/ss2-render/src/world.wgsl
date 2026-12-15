@@ -194,6 +194,10 @@ fn layer_uv(f: VertexOut, bit: u32) -> vec2<f32> {
     return select(f.uv, f.second_uv, second == 1u);
 }
 
+// Set by the pipelines that draw into a multisampled target with alpha-to-coverage on (the opaque ones): an
+// alpha-tested material then writes its edge as coverage instead of discarding texels below the cutoff.
+override A2C: bool = false;
+
 @fragment
 fn fs_main(f: VertexOut) -> @location(0) vec4<f32> {
     let shaded = material.params.w > 0.5;
@@ -212,7 +216,12 @@ fn fs_main(f: VertexOut) -> @location(0) vec4<f32> {
     );
     let cell = vec2<u32>(f.clip.xy) % vec2<u32>(4u);
     let dithered = (thresholds[cell.y * 4u + cell.x] + 0.5) / 16.0;
-    if texel.a < select(material.params.x, dithered, material.params.x < 0.0) {
+    // Alpha-to-coverage: the coverage is the alpha sharpened to about one pixel around the cutoff, so a leaf's or a
+    // blade's edge takes a share of the samples instead of all or none.
+    let edge = fwidth(texel.a);
+    let coverage_test = A2C && material.params.x > 0.0;
+    let coverage = clamp((texel.a - material.params.x) / max(edge, 1e-4) + 0.5, 0.0, 1.0);
+    if !coverage_test && texel.a < select(material.params.x, dithered, material.params.x < 0.0) {
         discard;
     }
     let n = normalize(f.normal);
@@ -287,5 +296,6 @@ fn fs_main(f: VertexOut) -> @location(0) vec4<f32> {
     if shaded && material.look.w >= 0.0 {
         return vec4<f32>(mix(colour, vec3<f32>(material.look.w), amount), texel.a);
     }
-    return vec4<f32>(mix(colour, camera.fog_colour.rgb, amount), select(1.0, texel.a, material.base_u.w > 0.5));
+    let alpha = select(select(1.0, texel.a, material.base_u.w > 0.5), coverage, coverage_test);
+    return vec4<f32>(mix(colour, camera.fog_colour.rgb, amount), alpha);
 }

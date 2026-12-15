@@ -108,6 +108,7 @@ const PASS_FLOATS: usize = 36;
 /// The pipelines and layouts of the passes.
 pub(crate) struct PassesGpu {
     format: wgpu::TextureFormat,
+    samples: u32,
     world_shader: wgpu::ShaderModule,
     pass_shader: wgpu::ShaderModule,
     world_layout: wgpu::PipelineLayout,
@@ -129,6 +130,7 @@ impl PassesGpu {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         format: wgpu::TextureFormat,
+        samples: u32,
         camera_layout: &wgpu::BindGroupLayout,
         world_material_layout: &wgpu::BindGroupLayout,
         palette_layout: &wgpu::BindGroupLayout,
@@ -244,6 +246,7 @@ impl PassesGpu {
         });
         Self {
             format,
+            samples,
             world_shader,
             pass_shader,
             world_layout,
@@ -386,7 +389,7 @@ impl PassesGpu {
                 stencil: wgpu::StencilState::default(),
                 bias: wgpu::DepthBiasState::default(),
             }),
-            multisample: wgpu::MultisampleState::default(),
+            multisample: super::multisample(self.samples, false),
             multiview_mask: None,
             cache: None,
         })

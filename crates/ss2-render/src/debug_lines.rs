@@ -16,7 +16,7 @@ use ss2_render_api::{DebugLine, ScreenLabel};
 use wgpu::util::DeviceExt;
 
 use crate::UiFrame;
-use crate::world::DEPTH_FORMAT;
+use crate::world::{DEPTH_FORMAT, multisample};
 
 /// One debug-line vertex: a world-space position and a straight (non-premultiplied) linear colour.
 #[repr(C)]
@@ -40,7 +40,7 @@ pub(crate) struct DebugLinesGpu {
 }
 
 impl DebugLinesGpu {
-    pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+    pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat, samples: u32) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("debug lines"),
             source: wgpu::ShaderSource::Wgsl(include_str!("debug_lines.wgsl").into()),
@@ -116,7 +116,7 @@ impl DebugLinesGpu {
                     stencil: wgpu::StencilState::default(),
                     bias: wgpu::DepthBiasState::default(),
                 }),
-                multisample: wgpu::MultisampleState::default(),
+                multisample: multisample(samples, false),
                 multiview_mask: None,
                 cache: None,
             })

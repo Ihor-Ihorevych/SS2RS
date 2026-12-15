@@ -12,7 +12,7 @@ use ss2_render_api::material_animation::{WaterAnimation, WaterFrame};
 use ss2_render_api::scene_data::ShadeMaterial;
 use wgpu::util::DeviceExt;
 
-use super::{DEPTH_FORMAT, GpuMesh, MeshHandle, TextureHandle, WorldGpu};
+use super::{DEPTH_FORMAT, GpuMesh, MeshHandle, TextureHandle, WorldGpu, multisample};
 use crate::context::RenderError;
 
 /// A water surface drawn at many places ([`crate::Renderer::set_water`]).
@@ -97,6 +97,7 @@ impl WaterGpu {
     pub(super) fn new(
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
+        samples: u32,
         camera_layout: &wgpu::BindGroupLayout,
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -195,7 +196,7 @@ impl WaterGpu {
                 stencil: wgpu::StencilState::default(),
                 bias: wgpu::DepthBiasState::default(),
             }),
-            multisample: wgpu::MultisampleState::default(),
+            multisample: multisample(samples, false),
             multiview_mask: None,
             cache: None,
         });

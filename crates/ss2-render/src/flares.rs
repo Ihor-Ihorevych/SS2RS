@@ -44,10 +44,20 @@ pub(crate) struct FlaresGpu {
 }
 
 impl FlaresGpu {
-    pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+    /// `samples` is the sample count of the world's targets: the flares are drawn into them (so they resolve with
+    /// the rest) and read the world's depth buffer sample 0, while the screen glare, drawn over the finished frame,
+    /// always has one sample.
+    pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat, samples: u32) -> Self {
+        let multisampled = samples > 1;
+        let source = include_str!("flares.wgsl");
+        let source = if multisampled {
+            source.replace("texture_depth_2d", "texture_depth_multisampled_2d")
+        } else {
+            source.to_string()
+        };
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("flares"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("flares.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
         });
         let screen = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("flares screen"),
@@ -74,7 +84,7 @@ impl FlaresGpu {
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Depth,
                         view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
+                        multisampled,
                     },
                     count: None,
                 },
@@ -119,7 +129,10 @@ impl FlaresGpu {
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: &attributes,
         })];
-        let pipeline = |layout: &wgpu::PipelineLayout, fragment: &str, blend: wgpu::BlendState| {
+        let pipeline = |layout: &wgpu::PipelineLayout,
+                        fragment: &str,
+                        blend: wgpu::BlendState,
+                        samples: u32| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("flares"),
                 layout: Some(layout),
@@ -141,7 +154,7 @@ impl FlaresGpu {
                 }),
                 primitive: wgpu::PrimitiveState::default(),
                 depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
+                multisample: crate::world::multisample(samples, false),
                 multiview_mask: None,
                 cache: None,
             })
@@ -158,8 +171,14 @@ impl FlaresGpu {
                 color: add,
                 alpha: add,
             },
+            samples,
         );
-        let glare_pipeline = pipeline(&glare_layout, "fs_glare", wgpu::BlendState::ALPHA_BLENDING);
+        let glare_pipeline = pipeline(
+            &glare_layout,
+            "fs_glare",
+            wgpu::BlendState::ALPHA_BLENDING,
+            1,
+        );
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("flares sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -308,6 +327,7 @@ impl FlaresGpu {
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
+        resolve: Option<&wgpu::TextureView>,
         depth: &wgpu::TextureView,
     ) {
         let Some(buffer) = &self.instances else {
@@ -317,7 +337,7 @@ impl FlaresGpu {
             return;
         }
         let screen = self.screen_group(device, depth);
-        let mut pass = Self::pass(encoder, target, "flares");
+        let mut pass = Self::pass(encoder, target, resolve, "flares");
         pass.set_pipeline(&self.flare_pipeline);
         pass.set_bind_group(0, &screen, &[]);
         pass.set_vertex_buffer(0, buffer.slice(..));
@@ -342,7 +362,7 @@ impl FlaresGpu {
             return;
         }
         let screen = self.screen_group(device, depth);
-        let mut pass = Self::pass(encoder, target, "flare glare");
+        let mut pass = Self::pass(encoder, target, None, "flare glare");
         pass.set_pipeline(&self.glare_pipeline);
         pass.set_bind_group(0, &screen, &[]);
         pass.set_vertex_buffer(0, buffer.slice(..));
@@ -369,6 +389,7 @@ impl FlaresGpu {
     fn pass<'e>(
         encoder: &'e mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
+        resolve: Option<&wgpu::TextureView>,
         label: &str,
     ) -> wgpu::RenderPass<'e> {
         encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -376,7 +397,7 @@ impl FlaresGpu {
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: target,
                 depth_slice: None,
-                resolve_target: None,
+                resolve_target: resolve,
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Load,
                     store: wgpu::StoreOp::Store,

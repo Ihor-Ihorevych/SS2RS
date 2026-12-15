@@ -473,6 +473,9 @@ impl DeviceReport {
                     .collect(),
             )
         });
+        let adapter_specific = device
+            .features()
+            .contains(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES);
         let msaa = [
             wgpu::TextureFormat::Bgra8Unorm,
             wgpu::TextureFormat::Rgba8Unorm,
@@ -481,8 +484,10 @@ impl DeviceReport {
         .into_iter()
         .map(|format| {
             let flags = adapter.get_texture_format_features(format).flags;
+            // Only 4 (and 1) are guaranteed; the others need the adapter-specific format features on the device.
             let counts = [2u32, 4, 8]
                 .into_iter()
+                .filter(|&n| n == 4 || adapter_specific)
                 .filter(|&n| flags.sample_count_supported(n))
                 .collect();
             (format!("{format:?}"), counts)
@@ -616,7 +621,11 @@ pub(crate) async fn request_gpu(
             let descriptor = wgpu::DeviceDescriptor {
                 label: Some("ss2 device"),
                 // Block-compressed textures (the game's DXT data) when the adapter has them.
-                required_features: adapter.features() & wgpu::Features::TEXTURE_COMPRESSION_BC,
+                // The adapter-specific format features let the multisample counts beyond the guaranteed 1 and 4 (2 and 8)
+                // be used where the adapter has them (the report lists them).
+                required_features: adapter.features()
+                    & (wgpu::Features::TEXTURE_COMPRESSION_BC
+                        | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES),
                 required_limits: tier.limits(&adapter_limits),
                 ..Default::default()
             };
