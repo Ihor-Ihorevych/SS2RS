@@ -713,6 +713,10 @@ struct Projectile {
     /// The age at which that countdown ends, once a touch has started it.
     #[serde(default)]
     explode_at: Option<f32>,
+    /// Told at launch that it hit something already (a muzzle behind a wall): it ends on its first step where it
+    /// stands, whatever its fuse period.
+    #[serde(default)]
+    hit_at_once: bool,
     /// What the session handed to [`ProjectileWorld::set_delivery`]: told back at its end.
     #[serde(default)]
     delivery: Option<u64>,
@@ -914,9 +918,20 @@ impl ProjectileWorld {
             touched_at: None,
             life_after_touch: no_life_after_touch(),
             explode_at: None,
+            hit_at_once: false,
             delivery: None,
         });
         id
+    }
+
+    /// Tell projectile `id` it hit something at the moment it was made (`docs/re/projectile-launch.md` section 2.3,
+    /// a muzzle behind a wall): it explodes on its next step at its start, without moving, even inside its
+    /// `bp_fDontExplodePeriod`. Medium confidence; a piercing class would go on, and none is fired by a player
+    /// weapon.
+    pub fn hit_at_once(&mut self, id: ProjectileId) {
+        if let Some(p) = self.live.iter_mut().find(|p| p.id == id) {
+            p.hit_at_once = true;
+        }
     }
 
     /// `AcquireSeekTarget`: the best candidate of `candidates` for `p`, or `None`.
@@ -1092,6 +1107,9 @@ impl ProjectileWorld {
         surfaces: &SurfaceTable,
     ) -> StepOutcome {
         p.age += dt;
+        if p.hit_at_once {
+            return StepOutcome::Explode(None, None);
+        }
         if p.spin != Vec3::ZERO {
             p.turned = (Quat::from_scaled_axis(p.spin * dt) * p.turned).normalize();
         }

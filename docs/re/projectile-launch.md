@@ -72,7 +72,7 @@ The weapon passes the placement of `GetShootingPlacement` (`hitscan-shot.md` sec
 Before spawning, both functions cast the engine's wall-test ray (the same `samIsShootingFromWall` as the hitscan shot: category `bullet`, radius 0, from the owner's eye to the muzzle position). **When it hits something**:
 
 - the projectile's start position becomes **the hit point moved 0.5 m back along the ray direction** (towards the eye), the orientation is unchanged;
-- the hit entity is passed to `SpawnProjectile` and stored in the projectile as its "immediately hit" entity, which the projectile's explosion uses as the entity that was hit (`projectile-classes.md` section 5.1: `en_henImmediatellyHit`). Whether the projectile explodes at once or only at its first normal collision was **not read** (follow-up T01-222).
+- the hit entity is passed to `SpawnProjectile` and stored in the projectile as its "immediately hit" entity, which the projectile's explosion uses as the entity that was hit (`projectile-classes.md` section 5.1: `en_henImmediatellyHit`). **Answer to T01-222 (read in the projectile's boot, medium):** a projectile that has an immediate-hit entity schedules its end with **no delay** (instead of its life time), unless its file allows piercing hits (`bp_` pierce count above 0) and the entity is a living puppet. So a shot from behind a wall ends where it was created, half a metre in front of the wall; no player weapon's projectile pierces. The rewrite does this (`ProjectileWorld::hit_at_once`), ignoring the fuse period; the wall is only a point, not a hit entity (no direct damage on it).
 
 The hand grenade (section 7) uses the wall test too but puts the start **on the hit point itself** (no 0.5 m shift).
 
