@@ -64,6 +64,7 @@ use std::collections::HashMap;
 use ss2_assets::{AssetLoader, LoadContext};
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_core::{Error, Result};
+pub use ss2_format_fx::lfx::{FlareConfiguration, FlarePart};
 use ss2_format_mdl::Model;
 pub use ss2_format_mtr::Modifier;
 use ss2_format_tex::Texture;
@@ -775,6 +776,38 @@ pub struct World {
     /// Every light source that can be read (T04-073), in object order; one that cannot is left
     /// out.
     pub lights: Vec<Light>,
+    /// Every `SFlareEntity` that can be read (T04-089), in entity-list order; one that cannot is left out.
+    pub flares: Vec<Flare>,
+}
+
+/// A lens flare or lamp glow: its `SFlareEntity` and the `CFlareRenderable` that carries the values.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Flare {
+    /// The entity's serial (`CEntity.1`).
+    pub serial: u32,
+    /// The renderable's place in the world.
+    pub translation: Vec3,
+    /// `.2`: the flare's colour, ARGB.
+    pub color: u32,
+    /// `.4`: distance up to which it is at full strength.
+    pub near: f32,
+    /// `.5`: distance from which it is gone.
+    pub far: f32,
+    /// `.6`: half-size of the source.
+    pub radius: f32,
+    /// `.7`: strength of the screen glare.
+    pub glare: f32,
+    /// `.1`: the parts, stored in the world or in a `.lfx` file.
+    pub configuration: FlareSource,
+}
+
+/// Where a flare's parts are.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FlareSource {
+    /// A `CFlareConfiguration` stored in the world.
+    Embedded(Vec<FlarePart>),
+    /// An external `.lfx` file.
+    File(String),
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -840,6 +873,58 @@ struct Record {
     entity: ObjectRef,
     #[meta(owner = "CEntityProperties", name = "4")]
     name: String,
+}
+
+#[derive(MetaDeserialize)]
+struct FlareEntity {
+    #[meta(owner = "SFlareEntity", name = "1")]
+    renderable: ObjectRef,
+}
+
+#[derive(MetaDeserialize)]
+struct FlareRenderable {
+    #[meta(owner = "CFlareRenderable", name = "1")]
+    configuration: ObjectRef,
+    #[meta(owner = "CFlareRenderable", name = "2")]
+    color: u32,
+    #[meta(owner = "CFlareRenderable", name = "4")]
+    near: f32,
+    #[meta(owner = "CFlareRenderable", name = "5")]
+    far: f32,
+    #[meta(owner = "CFlareRenderable", name = "6")]
+    radius: f32,
+    #[meta(owner = "CFlareRenderable", name = "7")]
+    glare: f32,
+}
+
+#[derive(MetaDeserialize)]
+struct EmbeddedFlare {
+    #[meta(owner = "CFlareConfiguration", name = "1")]
+    parts: Vec<EmbeddedFlarePart>,
+}
+
+#[derive(MetaDeserialize)]
+struct EmbeddedFlarePart {
+    #[meta(owner = "CFlarePart", name = "1")]
+    texture: ObjectRef,
+    #[meta(owner = "CFlarePart", name = "10")]
+    color: u32,
+    #[meta(owner = "CFlarePart", name = "2")]
+    offset: f32,
+    #[meta(owner = "CFlarePart", name = "3")]
+    size: f32,
+    #[meta(owner = "CFlarePart", name = "4")]
+    aspect: f32,
+    #[meta(owner = "CFlarePart", name = "5")]
+    amplification: f32,
+    #[meta(owner = "CFlarePart", name = "6")]
+    desaturation: f32,
+    #[meta(owner = "CFlarePart", name = "7")]
+    falloff: f32,
+    #[meta(owner = "CFlarePart", name = "8")]
+    rotation: f32,
+    #[meta(owner = "CFlarePart", name = "9")]
+    flags: u32,
 }
 
 #[derive(MetaDeserialize)]
@@ -1712,6 +1797,7 @@ impl World {
             nav_mesh,
             crumbs: Vec::new(),
             lights: lights(&g),
+            flares: Vec::new(),
         };
         for o in &decoded.objects {
             if g.class_of(o) != "CModelInstance" {
@@ -1749,6 +1835,7 @@ impl World {
                     | "CHazeEntity"
                     | "CBloomEntity"
                     | "SCrumbsEntity"
+                    | "SFlareEntity"
             ) {
                 continue;
             }
@@ -1772,6 +1859,10 @@ impl World {
                 "CBloomEntity" => {
                     let record = records.get(&o.id).copied();
                     world.blooms.push(bloom(&g, o, record, serial, name)?);
+                }
+                "SFlareEntity" => {
+                    // A flare that cannot be read is left out: it is only for show.
+                    world.flares.extend(flare(&g, o, serial).ok());
                 }
                 "SCrumbsEntity" => {
                     world.crumbs.push(crumbs(&g, o, serial, name)?);
@@ -1941,6 +2032,54 @@ fn sky(
             rotation,
             translation,
         },
+    })
+}
+
+fn flare(g: &Graph<'_>, o: &Object, serial: u32) -> Result<Flare> {
+    let entity: FlareEntity = g.typed(o, "a flare entity")?;
+    let what = format!("the renderable of flare {}", o.id);
+    let renderable = g.object(entity.renderable.0, &what)?;
+    let aspect: Aspect = g.typed(renderable, &what)?;
+    let r: FlareRenderable = g.typed(renderable, &what)?;
+    let what = format!("the configuration of flare {}", o.id);
+    let file = r.configuration.0.and_then(|id| g.external_path(id));
+    let configuration = if let Some(path) = file {
+        FlareSource::File(path.to_string())
+    } else {
+        let embedded: EmbeddedFlare = g.typed(g.object(r.configuration.0, &what)?, &what)?;
+        let parts = embedded
+            .parts
+            .into_iter()
+            .map(|p| {
+                let texture = p.texture.0.and_then(|id| g.external_path(id));
+                Ok(FlarePart {
+                    texture: texture
+                        .ok_or_else(|| bad(format!("{what} has a part without a texture")))?
+                        .to_string(),
+                    color: p.color,
+                    offset: p.offset,
+                    size: p.size,
+                    aspect: p.aspect,
+                    amplification: p.amplification,
+                    desaturation: p.desaturation,
+                    falloff: p.falloff,
+                    rotation: p.rotation,
+                    flags: p.flags,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        FlareSource::Embedded(parts)
+    };
+    let (_, translation) = aspect.world.split();
+    Ok(Flare {
+        serial,
+        translation,
+        color: r.color,
+        near: r.near,
+        far: r.far,
+        radius: r.radius,
+        glare: r.glare,
+        configuration,
     })
 }
 

@@ -1008,6 +1008,7 @@ impl Renderer {
                 self.bloom_bias,
             );
         }
+        self.world.encode_glare(&self.device, encoder, view);
     }
 
     /// Make (or remake, if `size` changed) the offscreen target the world is rendered into at less than full
@@ -1430,6 +1431,16 @@ impl Renderer {
     /// survives [`Renderer::clear_world`] and is reset by a device rebuild.
     pub fn set_sky_fog(&mut self, on: bool) {
         self.world.set_sky_fog(on);
+    }
+
+    /// The level's lens flares and lamp glows (roadmap T04-089, [`ss2_render_api::flares`]), drawn over the world from
+    /// the next frame on wherever their sources are seen; they are dropped with the world. Nothing changes if it
+    /// returns an error (a stale or unknown texture).
+    pub fn set_flares(
+        &mut self,
+        flares: &[ss2_render_api::flares::Flare<TextureHandle>],
+    ) -> Result<(), RenderError> {
+        self.world.set_flares(&self.device, flares)
     }
 
     /// Draw `frame`'s particles from the next frame on (roadmap T04-013, `ss2_render::particles`): after the opaque

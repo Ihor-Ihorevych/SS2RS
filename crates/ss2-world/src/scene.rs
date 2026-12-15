@@ -504,6 +504,8 @@ pub struct LevelScene {
     pub hazes: Vec<HazeVolume>,
     /// The bloom volumes, in the file's list order (RFC 0013 amendment 6); see [`LevelScene::blooms_at`].
     pub blooms: Vec<BloomVolume>,
+    /// The lens flares and lamp glows (T04-089), their textures indices into [`LevelScene::textures`].
+    pub flares: Vec<ss2_render_api::flares::Flare<u32>>,
     /// Animated models the skinned instances refer to (RFC 0013 amendment 8).
     pub skinned_models: Vec<SkinnedModelData>,
     /// Placed animated models: drawn skinned and posed every frame by the app; they are not in `instances`.
@@ -1595,6 +1597,7 @@ impl LevelScene {
             }),
             hazes: vec![TEST_HAZE],
             blooms: vec![TEST_BLOOM],
+            flares: Vec::new(),
             skinned_models: Vec::new(),
             skinned_instances: Vec::new(),
             movable: MovablePlacements::default(),

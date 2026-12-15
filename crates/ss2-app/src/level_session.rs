@@ -891,6 +891,13 @@ pub(crate) fn upload_with(
     });
     report.sky = sky.is_some();
     renderer.set_sky(sky).map_err(|e| e.to_string())?;
+    // T04-089: the lens flares and lamp glows.
+    let flares: Vec<_> = scene
+        .flares
+        .iter()
+        .map(|f| f.map(|&t| textures[t as usize]))
+        .collect();
+    renderer.set_flares(&flares).map_err(|e| e.to_string())?;
     renderer.set_layered(layered).map_err(|e| e.to_string())?;
     renderer.set_water(water).map_err(|e| e.to_string())?;
     renderer

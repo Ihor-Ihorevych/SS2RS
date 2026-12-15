@@ -16,6 +16,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use ss2_core::math::{Mat4, Quat, Vec3};
+use ss2_render_api::flares::Flare;
 use ss2_render_api::material_animation::{ShadeAnimation, ShadeFrame};
 use ss2_render_api::particles::ParticleBlend;
 use ss2_render_api::scene_data::{
@@ -27,6 +28,7 @@ use wgpu::util::DeviceExt;
 
 use crate::context::RenderError;
 use crate::debug_lines::DebugLinesGpu;
+use crate::flares::FlaresGpu;
 use crate::particles::{ParticlesGpu, blend_state};
 use crate::viewmodel::ViewModel;
 use crate::world::layered::LayerTexture;
@@ -493,6 +495,8 @@ pub(crate) struct WorldGpu {
     /// The particle pass (T04-013): drawn in this same render pass after the opaque geometry, depth-tested, no depth
     /// write.
     particles: ParticlesGpu,
+    /// The level's lens flares and lamp glows (T04-089), drawn over the finished world.
+    flares: FlaresGpu,
     /// The ground crumbs (RFC 0013 amendment 14, T04-064), drawn after the static batches.
     crumbs: crumbs::CrumbsGpu,
     /// The layered ground (RFC 0013 amendment 15, T04-065), drawn after the static batches.
@@ -971,6 +975,7 @@ impl WorldGpu {
                 .contains(wgpu::Features::TEXTURE_COMPRESSION_BC),
             debug_lines: DebugLinesGpu::new(device, format),
             particles: ParticlesGpu::new(device, format),
+            flares: FlaresGpu::new(device, format),
             crumbs,
             layered,
             water,
@@ -1012,6 +1017,7 @@ impl WorldGpu {
         self.viewmodel_fov_near = None;
         self.viewmodel_draws.clear();
         self.particles.clear();
+        self.flares.clear();
         self.viewmodel_particles.clear();
         self.crumbs.clear();
         self.layered.clear();
@@ -2111,7 +2117,8 @@ impl WorldGpu {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: DEPTH_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             });
             self.depth = Some((
@@ -2194,6 +2201,7 @@ impl WorldGpu {
                 bytemuck::cast_slice(&around_camera.to_cols_array()),
             );
         }
+        self.flares.prepare(device, queue, camera, size);
         let Some((depth, _)) = &self.depth else {
             return;
         };
@@ -2214,7 +2222,7 @@ impl WorldGpu {
                     // Reverse-Z: far is 0.
                     load: wgpu::LoadOp::Clear(0.0),
                     // Kept for the second part of the pass when something refracts.
-                    store: if self.refraction.is_empty() {
+                    store: if self.refraction.is_empty() && self.flares.is_empty() {
                         wgpu::StoreOp::Discard
                     } else {
                         wgpu::StoreOp::Store
@@ -2349,7 +2357,11 @@ impl WorldGpu {
                     view: depth,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Discard,
+                        store: if self.flares.is_empty() {
+                            wgpu::StoreOp::Discard
+                        } else {
+                            wgpu::StoreOp::Store
+                        },
                     }),
                     stencil_ops: None,
                 }),
@@ -2366,6 +2378,37 @@ impl WorldGpu {
         // After the world's own geometry (static and skinned), so depth-tested debug lines are hidden
         // behind whatever this frame drew (T04-018b).
         self.debug_lines.encode(&mut pass);
+        drop(pass);
+        self.flares.encode(device, encoder, view, depth);
+    }
+
+    /// The screen glare of the flares last encoded (T04-089), over the frame the world, the view model and the bloom
+    /// have finished.
+    pub(crate) fn encode_glare(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+    ) {
+        if let Some((depth, _)) = &self.depth {
+            self.flares.encode_glare(device, encoder, view, depth);
+        }
+    }
+
+    /// Replace the level's flares (T04-089). Nothing changes if a texture handle is stale or unknown.
+    pub(crate) fn set_flares(
+        &mut self,
+        device: &wgpu::Device,
+        flares: &[Flare<TextureHandle>],
+    ) -> Result<(), RenderError> {
+        for part in flares.iter().flat_map(|f| &f.parts) {
+            self.texture(part.texture)?;
+        }
+        let flares = flares.iter().map(|f| f.map(|h| h.index)).collect();
+        let textures = &self.textures;
+        self.flares
+            .set(device, flares, |i| &textures[i as usize].view);
+        Ok(())
     }
 
     /// Draw the viewmodel pass (T04-030, `ss2_render::viewmodel`) into `view`, which already holds whatever the

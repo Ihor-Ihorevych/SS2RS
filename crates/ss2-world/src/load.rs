@@ -1047,6 +1047,9 @@ fn scene_of_world(
         }
     }
 
+    // The flares' images are read with the other textures, too.
+    let flares = flares::flares(&mut loader, &world.flares, world.sky.as_ref());
+
     // The sky's faces are read with the other textures; a face whose image needs turning gets
     // its own turned copy after them.
     let mut sky_faces: Vec<(CubeFace, u32, sky::Turn)> = Vec::new();
@@ -1219,6 +1222,7 @@ fn scene_of_world(
     let scene = LevelScene {
         hazes,
         blooms,
+        flares,
         name,
         gravity: if world.gravity.is_finite() {
             world.gravity
@@ -3709,6 +3713,7 @@ fn halve(rgba: &[u8], w: u32, h: u32) -> (Vec<u8>, u32, u32) {
 }
 
 mod crumbs;
+mod flares;
 mod frame;
 mod lightmap;
 mod skin;
