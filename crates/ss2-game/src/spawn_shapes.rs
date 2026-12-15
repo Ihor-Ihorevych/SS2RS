@@ -48,7 +48,8 @@ impl Placement {
 }
 
 /// The table of random numbers (module docs): 1,024 entries of three fractions in `[0, 1)`.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Default, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct SpawnTable {
     entries: Vec<[f32; 3]>,
 }

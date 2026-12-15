@@ -174,6 +174,7 @@ pub(super) struct MoverPart {
 
 /// What [`GameplayWorld`] keeps for the placements movers carry.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub(super) struct MoverParts {
     /// The configured clip of the static models whose hulls start in one (T09-275,
     /// `anim_hulls`).

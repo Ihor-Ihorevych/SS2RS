@@ -30,6 +30,7 @@ pub const SLIDER_STEP: f32 = 1.0 / 60.0;
 
 /// What a script has set on one axis of a motor.
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct MotorAxis {
     /// The most force the motor pushes with, newtons; 0 or less: the axis is no motor.
     pub force: f32,

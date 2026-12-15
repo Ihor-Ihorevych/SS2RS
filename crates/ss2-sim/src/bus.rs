@@ -28,6 +28,7 @@ pub enum Audience {
 
 /// The limits of a bus.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BusConfig {
     /// The most events waiting (delivered or delayed) at once; more are refused and counted.
     pub max_queued: usize,
@@ -145,13 +146,19 @@ type Handler<W, E> = Box<dyn FnMut(&mut W, &E, &mut Outbox<E>)>;
     deserialize = "E: serde::Deserialize<'de>"
 ))]
 pub struct EventBus<W, E> {
+    #[serde(default)]
     config: BusConfig,
+    #[serde(default)]
     tick: u64,
+    #[serde(default)]
     next_seq: u64,
+    #[serde(default)]
     queue: Vec<Queued<E>>,
     #[serde(skip)]
     subscribers: Vec<(String, Handler<W, E>)>,
+    #[serde(default)]
     replicated: Vec<Replicated<E>>,
+    #[serde(default)]
     dropped: u64,
 }
 

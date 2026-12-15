@@ -13,6 +13,7 @@ use ss2_render_api::{Camera, Projection};
 
 /// How the camera feels.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct FreeFlyConfig {
     /// Cruising speed in units per second.
     pub speed: f32,
@@ -76,6 +77,7 @@ pub struct FreeFlyInput {
 /// assert!(cam.camera().is_valid());
 /// ```
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct FreeFlyCamera {
     position: Vec3,
     velocity: Vec3,
@@ -84,6 +86,12 @@ pub struct FreeFlyCamera {
     speed: f32,
     config: FreeFlyConfig,
     projection: Projection,
+}
+
+impl Default for FreeFlyCamera {
+    fn default() -> Self {
+        Self::new(Vec3::ZERO, FreeFlyConfig::default())
+    }
 }
 
 impl FreeFlyCamera {

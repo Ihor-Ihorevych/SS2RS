@@ -308,6 +308,7 @@ impl AmmoSource for UnlimitedAmmo {
 /// weapon: [`WeaponState::Idle`], never fired, the "fire exactly one next" flag set (matching the
 /// original's constructor, `docs/re/weapon-timing.md` section 5).
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct WeaponMachine {
     state: WeaponState,
     /// Accumulated sim seconds; advances only by [`step`](Self::step)'s own `dt`, never a wall

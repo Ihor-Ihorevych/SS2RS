@@ -52,6 +52,7 @@ struct Burn {
 
 /// Every burning puppet of a level (module docs).
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Flames {
     burning: BTreeMap<TargetId, Burn>,
 }

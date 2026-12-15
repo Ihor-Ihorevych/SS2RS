@@ -96,6 +96,7 @@ pub enum Rank {
 
 /// What a puppet's record says about whom it may fight besides its alignment.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Kind {
     /// `en_idPuppet`: two characters of one id never fight.
     pub id: Option<Arc<str>>,
@@ -210,6 +211,7 @@ pub fn next_candidate<'a>(
 
 /// What the foe manager remembers besides the foe itself.
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct FoeMemory {
     /// The rank of the current foe.
     pub rank: Rank,

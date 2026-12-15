@@ -95,6 +95,7 @@ const PICKED_TOOL_ID: &str = "GenericEntity";
 /// What a puppet remembers between its moments (module docs). Lives in
 /// [`PuppetRuntime::moments`].
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct MomentLog {
     /// The initial state has begun and `Born` was raised.
     booted: bool,

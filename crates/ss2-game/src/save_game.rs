@@ -22,6 +22,7 @@ const MAX_UNPACKED: u64 = 256 * 1024 * 1024;
 
 /// What a save says about itself.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SaveInfo {
     /// The level's id, what `--level` takes.
     pub level_id: String,

@@ -173,6 +173,7 @@ impl Sensitivity {
 
 /// What a puppet's own record says about its senses (`SPuppetEntity`'s members).
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Senses {
     /// The threat sensitivity (member 1300, the default that the brain copies when it is made).
     pub sensitivity: Sensitivity,

@@ -75,6 +75,7 @@ impl GameplayWorld {
 
 /// What this module keeps of the world.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub(super) struct CampaignEnd {
     /// A player was born and the world info has not told it yet.
     born_pending: bool,

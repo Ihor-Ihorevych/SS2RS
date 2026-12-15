@@ -159,6 +159,7 @@ impl PlayerCameras {
 
 /// The view's own state.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ThirdPerson {
     /// The view key's flag (`en_bPrefersThirdPersonView` at the start).
     pub on: bool,

@@ -5,8 +5,11 @@
 //! and lays the saved state over it. The walker, the gameplay world with its entities and scripts,
 //! the chapter save a death goes back to, the projectiles and the player's own counters are saved.
 //!
-//! The encoding is MessagePack with field names, so a build whose types have changed refuses the
-//! save instead of reading it wrongly.
+//! The encoding is MessagePack with field names. A field a later build added is missing from an
+//! older save and takes a default (the session's own value here, the type's `Default` below it: a
+//! saved struct says `#[serde(default)]`, and the test `a_save_without_a_field_still_loads` keeps
+//! that so), so that a rebuild does not throw the player's saves away. A file that is damaged, or
+//! whose entity classes differ ([`StateError::Schema`]), is still refused.
 
 use ss2_physics::controller::{WalkConfig, Walker};
 
@@ -57,10 +60,12 @@ macro_rules! session_state {
             $($field: &'a $ty,)*
         }
 
+        /// A field the file does not have (one a later build added) reads as `None`, and the
+        /// session keeps the value it was made with.
         #[derive(serde::Deserialize)]
         struct State {
             schema: u64,
-            $($field: $ty,)*
+            $($field: Option<$ty>,)*
         }
 
         impl PlaySession {
@@ -73,8 +78,14 @@ macro_rules! session_state {
             }
 
             fn put_state(&mut self, mut state: State) {
-                state.gameplay.adopt_level_data(&self.gameplay);
-                $(self.$field = state.$field;)*
+                if let Some(gameplay) = state.gameplay.as_mut() {
+                    gameplay.adopt_level_data(&self.gameplay);
+                }
+                $(
+                    if let Some(value) = state.$field {
+                        self.$field = value;
+                    }
+                )*
             }
         }
     };

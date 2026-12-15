@@ -280,6 +280,7 @@ pub fn cut(
 /// The view's shake while the saw cuts (`AlterViewOrigin`: the eye moves sideways and up on two
 /// sine waves of different periods).
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct SawShake {
     amplitude: f32,
     left: f32,

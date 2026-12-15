@@ -465,6 +465,7 @@ pub fn effect_for_class(name: &str) -> Option<ItemEffect> {
 /// pickup score. A death takes it back to how it was when the chapter began
 /// ([`crate::play::PlaySession`], T09-209).
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct PlayerPickups {
     keys: u32,
     powerups_owned: [bool; POWERUP_COUNT],

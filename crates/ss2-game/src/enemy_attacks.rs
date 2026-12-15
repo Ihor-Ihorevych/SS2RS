@@ -298,6 +298,7 @@ impl Blow {
 /// What a melee attack plays and which blasts it has (`CMeleeAttack`, beside the first blast's own
 /// numbers in [`MeleeAttack`]).
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct MeleeSwing {
     /// `ma_idAnimation`: a term of the model's animation scheme (empty: none).
     pub animation: String,
@@ -357,6 +358,7 @@ impl ShootBlast {
 /// the pauses, the animations and the blasts (`docs/re/puppet-attacks.md` section 4). Beside the
 /// pacing summary in [`ShootAttack`].
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ShootSeries {
     /// `sp_fStartAttackDistance`: wait until the foe is nearer than this when above 0.
     pub start_distance: f32,
@@ -419,7 +421,8 @@ pub struct KnockOutParams {
 
 /// One puppet's own resolved attack numbers (module docs), covering this task's priority slice:
 /// speed, melee, shoot, knock-out.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Default, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct EnemyAttackProfile {
     /// [`nominal_speed`]'s own draw, metres/second.
     pub chase_speed: f32,
@@ -556,6 +559,7 @@ pub fn band_handler(band: crate::ai::BandId) -> crate::action_select::MomentHand
 /// (`docs/re/enemy-runtime-behavior.md` section 1: the join of the two files). The profile above
 /// keeps only the first of each kind, for the stand-in bands.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct AttackTables {
     /// `CMeleeAttack`'s `ma_idName` and its first blast.
     pub melee: Vec<(String, MeleeAttack)>,
@@ -954,7 +958,8 @@ fn attack_tables(attack: &ParamObject, vfs: &dyn Vfs) -> AttackTables {
 ///   that has a clear line from the puppet to one of three points on its hull, except the puppet
 ///   itself: full damage inside [`Self::hotspot`], falling linearly to nothing at the fall-off
 ///   distance (see [`crate::play::PlaySession`]'s application).
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Default, Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct DeathExplosion {
     /// `pdp_slExplodingDamage`: the accumulated damage a death needs to explode (0: always).
     pub threshold: i32,
@@ -1034,6 +1039,7 @@ pub fn resolve_death(vfs: &dyn Vfs, params_path: &str) -> Option<DeathExplosion>
 /// How a dead puppet's body stays, sinks and shows its disappearing (`CCorpseSinkConfig` and
 /// `pdp_fStretchOverride` of `SPuppetDeathParams`; every puppet has this, exploding or not).
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct CorpseConfig {
     /// `pdp_fStretchOverride`: the size of the disappear effect when it is not -1.
     pub effect_size: Option<f32>,

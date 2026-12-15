@@ -252,6 +252,7 @@ pub struct ScriptMessage {
 
 /// What a `CSecretEntity` tells the player who found it (T09-286).
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 struct SecretNotice {
     text: String,
     stay: f32,
@@ -303,6 +304,7 @@ fn secret_notice(record: &Record) -> SecretNotice {
 /// One of an objective's three announcements (`secrets-objectives-beacons.md` section 3.2): the line
 /// Netricsa says, with the jingle that goes before it.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 struct ObjectiveLine {
     /// The spoken text (`en_strObj*ToSay`); empty means nothing is announced.
     say: String,
@@ -319,6 +321,7 @@ struct ObjectiveLine {
 
 /// What a `CMissionObjectiveEntity` announces when it is activated, accomplished and failed.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 struct ObjectiveNotice {
     activated: ObjectiveLine,
     accomplished: ObjectiveLine,
@@ -389,6 +392,7 @@ fn objective_notice(record: &Record) -> ObjectiveNotice {
 /// the chapter save that a death and a chapter restart give back (`chapter-restore-players.md`
 /// section 3, T09-210).
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub(super) struct ObjectiveSave {
     objectives: BTreeMap<EntityId, Objective>,
     beacons: BTreeMap<EntityId, bool>,
@@ -396,6 +400,7 @@ pub(super) struct ObjectiveSave {
 
 /// The level-flow state of one [`GameplayWorld`] (module docs).
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub(super) struct LevelFlow {
     kinds: BTreeMap<EntityId, Kind>,
     /// The macro runtime's tick at the last [`GameplayWorld::flow_advance`].

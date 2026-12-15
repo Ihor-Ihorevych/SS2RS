@@ -112,16 +112,18 @@ pub struct Environment {
 }
 
 /// The movement model of a puppet's `.ep` class (module docs: "The medium").
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Model {
     /// A walker (`SLeggedPuppetParams`, `SGenericLeggedPuppetParams`): three environment records.
+    #[default]
     Legged,
     /// An aircraft (`SAircraftPuppetParams`): always air.
     Aircraft,
 }
 
 /// What the movement step reads of a puppet's `.ep` (T09-088, T09-097).
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Default, Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Motion {
     /// The movement model.
     pub model: Model,

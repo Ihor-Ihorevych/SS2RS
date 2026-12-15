@@ -247,6 +247,7 @@ impl DamageTarget for StaticBreakable {
 
 /// What the records say about the static models, kept for the scene's registration.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub(super) struct Scenery {
     pub(super) roster: BTreeMap<EntityId, StaticBreakable>,
     /// Records with "Disable destruction".

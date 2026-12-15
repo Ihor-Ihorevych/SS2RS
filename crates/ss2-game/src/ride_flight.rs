@@ -63,6 +63,7 @@ pub mod action {
 
 /// Which axis each of the player's controls drives (`SAircraftPlayerControls`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Controls {
     /// `apc_aaMoveLR`: the side keys.
     pub move_lr: u32,
@@ -175,6 +176,7 @@ pub struct Flight {
 
 /// Where an aircraft the player flies is in its flight.
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct FlightState {
     /// Its velocity, metres per second.
     pub velocity: Vec3,

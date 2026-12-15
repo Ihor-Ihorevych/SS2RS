@@ -140,6 +140,7 @@ pub struct AnimKey<T> {
 /// The keys of one bone of a [`SkeletalAnimation`]: parent-relative translations and rotations (`[x, y, z, w]`), in
 /// ascending time. An empty list leaves that part of the bone at its rest pose.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BoneTrack {
     /// Index into the skeleton's bones ([`SkeletonData::bones`]).
     pub bone: u32,

@@ -191,6 +191,13 @@ fn saturate_i64(v: i128) -> i64 {
 )]
 pub struct Milli(u32);
 
+impl Default for Milli {
+    /// One: what a multiplier left out leaves as it was.
+    fn default() -> Self {
+        Self::ONE
+    }
+}
+
 /// What is wrong with a number that should become a [`Milli`] or a flag.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ValueProblem {
@@ -447,7 +454,8 @@ impl std::error::Error for DifficultyError {}
 ///
 /// **Chosen** limits: health, speed and think frequency are above zero (an enemy that cannot be killed-from-zero, move or think is a
 /// broken table), the others may be zero; all are at most [`Milli::MAX_TABLE`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Modifiers {
     enemy_health: Milli,
     enemy_speed: Milli,
@@ -756,6 +764,7 @@ impl Default for DifficultyTable {
 /// enemies a spawner makes. The level's modifiers ([`Modifiers`]) are *not* changed by the player count: damage taken, speed, think rate,
 /// delay and auto-aim stay as the level says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct CoopScaling {
     health_step: Milli,
     count_step: Milli,
@@ -830,7 +839,8 @@ impl Default for CoopScaling {
 }
 
 /// A level's modifiers combined with the player count: what the game actually applies. Built by [`Effective::new`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Effective {
     modifiers: Modifiers,
     players: u8,

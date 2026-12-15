@@ -92,6 +92,7 @@ impl Wet {
 /// What a surface does to a body that touches it: the two numbers of its physical material that a
 /// contact uses (module docs).
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Surface {
     /// `CMaterialAttributes.2`: 0.173 (ice) to 0.983 (the high-friction materials).
     pub friction: f32,
@@ -154,6 +155,7 @@ impl Default for Surface {
 /// in `ss2_world::collision::physical_materials`, plus 1; 0 and anything beyond the table is the
 /// default).
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct SurfaceTable {
     surfaces: Vec<Surface>,
 }

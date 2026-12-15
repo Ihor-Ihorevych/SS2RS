@@ -252,6 +252,7 @@ impl DamageType {
 /// (`docs/re/projectile-classes.md` section 4: direct damage, area damage, hot spot, fall-off all
 /// come as such a pair).
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Pair {
     /// The value at fire power 0.
     pub at_zero: f32,
@@ -344,6 +345,7 @@ pub struct ProjectileClass {
 /// The members of a homing projectile's file that choose a target (`docs/re/projectile-classes.md`
 /// section 4, positions 30 to 34 and 39). All zero for a file that does not home.
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct SeekParams {
     /// `bp_fSeekFrequency`: seconds between two target searches while there is no live target.
     pub frequency: f32,
@@ -731,6 +733,7 @@ enum StepOutcome {
 /// [`Explosion`]s that happened this step (impact or expiry) — applying them to the game's own
 /// targets is the caller's job, through the free function [`apply_explosion`].
 #[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ProjectileWorld {
     next_id: u64,
     live: Vec<Projectile>,

@@ -187,7 +187,8 @@ const MIN_FOOTSTEP_SPEED: f32 = 0.05;
 const MAX_FOOTSTEPS_PER_STEP: usize = 16;
 
 /// The walker's size and feel. Units: metres, seconds, radians.
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Default, Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct WalkConfig {
     /// Radius of the body's capsule.
     pub radius: f32,
@@ -396,7 +397,8 @@ pub struct FootstepEvent {
 }
 
 /// A walking body.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Default, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Walker {
     /// Feet position.
     pub position: Vec3,

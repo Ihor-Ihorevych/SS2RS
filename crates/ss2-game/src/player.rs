@@ -49,7 +49,8 @@ pub const DEFAULT_START_ARMOR: f32 = 0.0;
 
 /// The player's current health and armour, and whether they are alive. Built only by
 /// [`Self::spawn`], so a `PlayerVitals` is always in range.
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Default, Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct PlayerVitals {
     health: f32,
     armor: f32,
@@ -228,6 +229,7 @@ pub const RECHARGE_PER_SECOND: f32 = 1.0;
 /// difficulty (the damage multiplier applies only to a positive amount) and leaves armour alone.
 /// Off, or dead, it stops at once.
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Recharge {
     healing: bool,
     clock: f32,

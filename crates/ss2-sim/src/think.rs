@@ -33,6 +33,7 @@ pub struct Think {
 
 /// The pending calls, ordered by `(due_tick, sequence)`.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ThinkQueue {
     by_key: BTreeMap<(u64, u64), (EntityId, u32)>,
     by_entity: BTreeMap<EntityId, (u64, u64)>,

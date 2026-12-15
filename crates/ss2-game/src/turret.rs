@@ -113,6 +113,7 @@ pub const PITCH_RANGE: (f32, f32) = (-std::f32::consts::FRAC_PI_6, std::f32::con
 /// way it tilts. The turn is the puppet's own heading ([`yaw_of`]); the tilt is only drawn (the gun
 /// part of the model is turned about its pivot, `ss2-app`) and moves the muzzles of a ridden gun.
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct GunMotion {
     /// The turning speed about the vertical, radians per second, positive towards -X.
     pub yaw_speed: f32,

@@ -55,6 +55,7 @@ const LONG_AGO: f32 = -100.0;
 
 /// A puppet's own stream of uniform numbers in `[0, 1)` for its movers (module docs).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct MoverRng {
     key: u64,
     drawn: u64,
@@ -435,6 +436,7 @@ pub enum PuppetCommand {
 
 /// The puppet's marker members a patrol mover reads and writes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct PuppetMarkers {
     /// `en_henCurrentPathMarker`.
     pub current: Option<EntityId>,

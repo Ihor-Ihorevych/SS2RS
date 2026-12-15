@@ -142,6 +142,7 @@ pub struct CurrentCamera {
 
 /// What [`GameplayWorld::resolve_animation_lengths`] did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct AnimationLengths {
     /// Static models some script starts an animation on.
     pub targeted: usize,
@@ -170,6 +171,7 @@ pub struct AnimationUse {
 
 /// How the animation commands fared so far (a diagnostic for the data-gated campaign count).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct AnimationReport {
     /// Waits and plays whose clip length came from the model.
     pub known: usize,
@@ -205,6 +207,7 @@ struct Camera {
 
 /// The state of the animation commands in one [`GameplayWorld`].
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub(super) struct MacroAnims {
     pub(super) clock: u64,
     thinks: ThinkQueue,

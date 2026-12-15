@@ -94,6 +94,7 @@ pub enum Look {
 /// What survives from one step to the next (the quadrant and its hysteresis angle, the heading a
 /// standing puppet is turning to).
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Turning {
     quadrant: i8,
     relative: f32,

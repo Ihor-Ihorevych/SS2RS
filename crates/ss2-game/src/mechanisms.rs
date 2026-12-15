@@ -272,6 +272,7 @@ pub const DEFAULT_MOVER_ANIM_LEN: f32 = 3.0;
 
 /// One spawned `CAnimatedMoverEntity` (module docs; section 8).
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct MoverRuntime {
     /// `en_amsState`.
     pub state: MoverState,

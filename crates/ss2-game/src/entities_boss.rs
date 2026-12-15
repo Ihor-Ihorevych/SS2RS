@@ -62,6 +62,7 @@ pub const TOOL_SECONDS: f32 = 0.5;
 
 /// What scripts have made of one puppet.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ScriptState {
     /// `macDisableAI`.
     pub ai_disabled: bool,
@@ -201,6 +202,7 @@ pub(crate) struct ScriptBlow {
 
 /// The world's side of the boss scripts.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub(super) struct BossWorld {
     /// Blows of scripted swings for the session to land.
     blows: Vec<ScriptBlow>,

@@ -54,6 +54,7 @@ pub struct PuppetBrain {
     /// The compiled `.cb` (shared by every puppet of the same file).
     pub def: Arc<CompiledBehavior>,
     /// The puppet's own `.ep` attacks by id.
+    #[serde(default)]
     pub attacks: AttackTables,
 }
 

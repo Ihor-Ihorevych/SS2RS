@@ -50,6 +50,7 @@ fn bad(what: impl Into<String>) -> MacroReadError {
 
 /// One program: its functions (`CMacroProgram.2`, layout items dropped).
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct MacroProgram {
     /// The functions, in stored order.
     pub functions: Vec<MacroFunction>,
@@ -65,6 +66,7 @@ impl MacroProgram {
 
 /// `CMacroFunction`: a named body block plus the `On` handlers stored on that body.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct MacroFunction {
     /// `.2`: the function's name (`Main`, `ChapterControl`, …).
     pub name: String,
@@ -79,6 +81,7 @@ pub struct MacroFunction {
 
 /// `CMacroStatementBlock`: a list of statements.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct MacroBlock {
     /// `CMacroCodeSegment.1`, the code segment id (unique inside one program only).
     pub id: i32,

@@ -209,6 +209,7 @@ pub struct ActionList<A> {
 /// A handler: lists for several moments (`CAIMomentHandler`). The data never repeats a moment in
 /// one handler; only the first matching list can matter.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct MomentHandler<A> {
     /// The lists, in stored order.
     pub lists: Vec<ActionList<A>>,
@@ -240,6 +241,7 @@ pub const WAR_RING_LEN: usize = 60;
 /// overwritten. `GetMaxWarMeasureLately(period)` is the maximum of the most recent samples. The
 /// initial contents were not read from the original; zeros here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct WarRing {
     #[serde(with = "crate::serde_array")]
     samples: [u16; WAR_RING_LEN],
@@ -282,6 +284,7 @@ impl WarRing {
 /// The numbers the last hit left on a puppet (`behavior-validity-terms.md` section 2), for the
 /// health term. All integers, like the original's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct HealthRecord {
     /// `GetHealth()`.
     pub health: i32,
@@ -299,6 +302,7 @@ pub struct HealthRecord {
 /// read it. The caller fills what it knows; a field a term needs and the caller lacks makes that
 /// term false, as in the original when there is no foe.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Situation {
     /// The current band's id, `None` with no band.
     pub area: Option<u32>,

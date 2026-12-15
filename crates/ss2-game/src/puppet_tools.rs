@@ -207,6 +207,7 @@ pub struct Shield {
 
 /// What a puppet parameter file says about tools.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Loadout {
     /// The tools it holds from the start (`pp_amtMountedTools`, `docs/re/mounted-tools.md`).
     pub mounted: Vec<Arc<ToolSpec>>,
@@ -409,6 +410,7 @@ impl HeldTool {
 
 /// The tools a character holds and what its parameter file says about them.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct HeldTools {
     /// In the order they were taken.
     pub tools: Vec<HeldTool>,

@@ -368,7 +368,8 @@ pub fn player_slot_of(id: EntityId) -> Option<u32> {
 /// [`crate::play::PlaySession`]'s own walker/vitals ([`GameplayWorld::sync_player`]): position,
 /// whether they are alive and their current health — exactly the three things the roadmap line
 /// asks for, no more (no armour/weapons/name: nothing reads those through a macro call yet).
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Default, Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct PlayerRecord {
     /// Where the player is this tick (`PlaySession::feet`: the walker's own ground position,
     /// the same point [`GameplayWorld::think_triggers`] already tested against trigger areas
@@ -582,9 +583,11 @@ pub struct PuppetRuntime {
     target_id: TargetId,
     collider_id: ColliderId,
     /// Where the puppet is (world placement at spawn; this slice has no AI to move it).
+    #[serde(default)]
     pub position: Vec3,
     /// The same spawn placement as [`Self::position`], as a model-to-world matrix (T09-040): a
     /// model draw needs the rotation too, which a bare point does not carry.
+    #[serde(default)]
     pub model_transform: Mat4,
     /// The puppet's own `.ep` parameters file (`en_pppPuppetParams`/`ep_pppPuppetParams`,
     /// `docs/re/ep.md`, `docs/re/puppet-record-members.md`), read straight off the record
@@ -593,8 +596,10 @@ pub struct PuppetRuntime {
     /// have none). Resolving it to a model and drawing it is `ss2-app`'s job (this crate has no
     /// VFS or GPU): `crate::debug_viz::draw_puppets` keeps the debug box for whatever that fails
     /// to resolve or load.
+    #[serde(default)]
     pub params_path: Option<String>,
     /// Current health.
+    #[serde(default)]
     pub health: f32,
     /// This puppet's own health at spawn (T09-042, `crate::ai::Blackboard::health_ratio` module
     /// docs): a **provisional** stand-in for `php_slMaxHealth`/`GetMaxHealth`, since this crate
@@ -602,34 +607,44 @@ pub struct PuppetRuntime {
     /// member, not resolved by `crate::enemy_attacks`) — justified by that same spec's "at boot
     /// the puppet's maximum health and its health are both set to the nominal health", the
     /// common case for a puppet that has not already taken damage before the world loads it.
+    #[serde(default)]
     pub max_health: f32,
     /// `BeInvulnerable` (T09-076, `queries` module docs): hits other than an instant kill are
     /// ignored while set.
+    #[serde(default)]
     pub invulnerable: bool,
     /// What the scripts have made of it (T09-020a, `boss` module).
+    #[serde(default)]
     pub script: ScriptState,
     /// T09-020b: healing, and the flight and kicks of a flying boss.
+    #[serde(default)]
     pub vigour: Vigour,
     /// `ReportDamage` (T09-076): armed, the next hit that takes health sends a `Damaged` event
     /// (`Self::damaged_pending`) and disarms.
+    #[serde(default)]
     pub report_damage: bool,
     /// A `Damaged` event is waiting to be sent to the scripts
     /// ([`GameplayWorld::think_triggers`] flushes it).
+    #[serde(default)]
     pub damaged_pending: bool,
     /// Current armour.
+    #[serde(default)]
     pub armor: f32,
     /// The Team component.
     pub alignment: Alignment,
     /// Whether the puppet is still alive (false once health has reached zero, until
     /// [`GameplayWorld::sync_deaths`] removes it).
+    #[serde(default)]
     pub alive: bool,
     /// This puppet's own AI state (T09-041: perception, target choice, idle/chase/attack).
+    #[serde(default)]
     pub ai: AiState,
     /// This puppet's own AI blackboard (T09-042, `crate::ai::Blackboard` module docs): the foe
     /// handle, its last-seen position, the current band and the mover bookkeeping — kept
     /// separate from [`Self::ai`] rather than folded into it, since [`AiState`] is T09-041's own
     /// minimal state and this is the later slice's own addition, both read by
     /// [`GameplayWorld::think_ai`] every tick.
+    #[serde(default)]
     pub blackboard: Blackboard,
     /// This puppet's own resolved attack numbers (T09-048, `crate::enemy_attacks` module docs):
     /// speed, melee, shoot. `None` (every puppet, until [`GameplayWorld::resolve_enemy_attacks`]
@@ -639,151 +654,198 @@ pub struct PuppetRuntime {
     /// `resolve_enemy_attacks` — including every test written before this task — sees no
     /// behaviour change at all); `Some` is this puppet's own record, or
     /// [`EnemyAttackProfile::fallback`]'s numbers for one whose file did not resolve.
+    #[serde(default)]
     pub attack: Option<EnemyAttackProfile>,
     /// The placed puppet's `.cb` behaviour file (`en_pcbCharacterBehavior`, T09-063), read off
     /// the record; `None` when the record stores none.
+    #[serde(default)]
     pub behavior_path: Option<String>,
     /// The placed puppet's own start state name (`en_idDefaultState`).
+    #[serde(default)]
     pub default_state: Option<String>,
     /// The puppet's real behaviour (T09-063, `crate::brain`): `None` until
     /// [`GameplayWorld::resolve_enemy_attacks`] loads the file, and for a puppet without a
     /// loadable `.cb`, which keeps the two-band melee/shoot stand-in of `crate::enemy_attacks`.
+    #[serde(default)]
     pub brain: Option<PuppetBrain>,
     /// `CMiscPupeptParams.mpp_fSniperDamageMultiplier` of the puppet's parameter file
     /// ([`kill_score::resolve_sniper_multiplier`]; 1.0 until resolved).
     /// [`DamageReceiver::sniper_multiplier`].
+    #[serde(default)]
     pub sniper_multiplier: f32,
     /// What the puppet does when it dies ([`enemy_attacks::DeathExplosion`], T09-087): `None`
     /// for a puppet that does not explode or whose file was not resolved.
+    #[serde(default)]
     pub death: Option<enemy_attacks::DeathExplosion>,
     /// How its body stays and sinks once dead ([`enemy_attacks::CorpseConfig`], T09-309).
+    #[serde(default)]
     pub corpse: enemy_attacks::CorpseConfig,
     /// `en_slAccuDamage`: the damage the puppet took, by the **original** amounts, which decides
     /// whether its death explodes (`docs/re/puppet-damage.md` section 1; a kill amount counts as
     /// [`KILL_ACCUMULATED_DAMAGE`]).
+    #[serde(default)]
     pub accumulated_damage: i32,
     /// Seconds until [`Self::accumulated_damage`] is forgotten.
+    #[serde(default)]
     damage_memory: f32,
     /// The death was looked at ([`GameplayWorld::take_death_explosions`]).
+    #[serde(default)]
     death_noted: bool,
     /// `GetKillScore` (T09-050, `crate::kill_score` module docs): `0` until
     /// [`GameplayWorld::resolve_kill_scores`] resolves it from this puppet's own `params_path`
     /// (it needs a [`Vfs`] this struct does not carry — the same reason [`Self::attack`] starts
     /// as `None`, module docs there) — a caller that never calls it credits every kill at `0`,
     /// not a guessed number.
+    #[serde(default)]
     pub kill_score: i64,
     /// `en_lpsState`'s knock-out half (roadmap T09-058, module docs on [`KnockOutState`]):
     /// `None`/[`KnockOutState::None`] unless this puppet's own `try_start_knock_out` (called from
     /// [`DamageTarget::receive_damage`]) put it down.
+    #[serde(default)]
     pub ko: KnockOutState,
     /// `en_tmLastKO`'s own 0.25 s restart gate (module docs on [`KO_RESTART_GATE_SECONDS`]),
     /// counted down by [`GameplayWorld::think_ai`]'s own `dt` exactly like [`KnockOutState::Down`]
     /// itself.
+    #[serde(default)]
     pub ko_restart_gate: f32,
     /// This puppet's own live animation intent (roadmap T09-004, `crate::puppet_anim` module
     /// docs): recomputed every [`GameplayWorld::think_ai`] tick by [`puppet_anim::resolve_intent`]
     /// — `ss2-app` (`puppet_render.rs`) is the one that turns it into an actual clip and plays it.
+    #[serde(default)]
     pub anim: AnimIntent,
     /// The animation of its movement from the model's moving-animation scheme (T09-105,
     /// [`crate::moving_anim`]): shown while [`Self::anim`] is one of standing, walking or turning.
+    #[serde(default)]
     pub locomotion: moving_anim::Locomotion,
     /// T09-020g: the mechanism parts its upper-body override clip has moved
     /// ([`crate::model_clips::ModelClips::moved_parts`]): a shot meets their hulls where the clip
     /// put them (the Pyramid's open doors and its crystal). Only for a body with armour of its
     /// own ([`crate::puppet_tools::HeldTools::has_armour`]).
+    #[serde(default)]
     pub moved_parts: Vec<crate::model_clips::MovedPart>,
     /// The upper-body override clip that moved [`Self::moved_parts`], while it has; the app lays
     /// it over the puppet's drawn pose.
+    #[serde(default)]
     pub opening_clip: Option<String>,
     /// The way the killing hit pushed it (T09-190), zero for a death without one.
+    #[serde(default)]
     death_push: Vec3,
     /// A fixed mount (`STurretCharacterEntity`, [`crate::turret`]): the brain turns the gun, but
     /// the puppet never changes place.
+    #[serde(default)]
     pub fixed_mount: bool,
     /// A walker (`SLeggedCharacterEntity`): the only class that stands on the level's floor
     /// (T09-125, [`crate::ground`]); aircraft, hovercraft and rolling balls keep their height (a
     /// hovercraft's own hover height and a ball's rolling are not modelled).
+    #[serde(default)]
     pub legged: bool,
     /// The puppet has no behaviour file (`ep_pcbCharacterBehavior` is empty: `docs/re/
     /// brain-assignment.md` section 4): its brain has no think loop, so it never looks for a foe,
     /// moves or attacks on its own (22 of the 164 placed turrets, 40 of the 52 placed puppets
     /// without a behaviour, are rides that wait for a rider). It still takes damage and can die.
+    #[serde(default)]
     pub passive: bool,
     /// What the record says about whom it may fight (T09-171, [`crate::foe`]).
+    #[serde(default)]
     pub kind: crate::foe::Kind,
     /// What its foe manager remembers.
+    #[serde(default)]
     pub foes: crate::foe::FoeMemory,
     /// Who damaged it since the foe manager last looked.
+    #[serde(default)]
     pub(crate) damaged_by: Option<TargetId>,
     /// A spawner made it and it has not had a think tick yet.
+    #[serde(default)]
     pub(crate) just_spawned: bool,
     /// The characters that are not evil: their hits are not another enemy's.
+    #[serde(default)]
     pub(crate) friends: Arc<BTreeSet<TargetId>>,
     /// How fast a fixed mount's gun turns, radians per second (`tpp_fRotationSpeed`); `None`
     /// until [`GameplayWorld::resolve_enemy_attacks`] reads the parameter file
     /// ([`crate::turret::DEFAULT_TURN_RATE`] is used meanwhile).
+    #[serde(default)]
     pub turn_rate: Option<f32>,
     /// How fast a fixed mount's gun speeds up and slows down, radians per second squared
     /// (`tpp_fGunAcceleration`, `tpp_fGunDecceleration`, T09-225); `None` until the file is read
     /// (the gun then turns at its full speed at once).
+    #[serde(default)]
     pub gun_accel: Option<(f32, f32)>,
     /// What the gun of a fixed mount is doing: its turning and tilting (T09-225).
+    #[serde(default)]
     pub gun: crate::turret::GunMotion,
     /// `Disappear` ran (T09-081, `crate::entities::GameplayWorld::level_flow_action`): not drawn,
     /// not hit, not targeted, not thinking, until `Appear`. The original also clears `en_bAlive`;
     /// here `alive` stays what it was, because `false` means dead (corpse, kill credit).
+    #[serde(default)]
     pub hidden: bool,
     /// What the movement step reads of the puppet's `.ep` (T09-088, [`crate::motion`]): its
     /// environment records, abilities and difficulty switch. `None` until
     /// [`GameplayWorld::resolve_enemy_attacks`] reads the file, and for a class that neither
     /// walks nor flies by its own record (a turret): such a puppet moves at
     /// [`EnemyAttackProfile::chase_speed`] in the land medium, as before.
+    #[serde(default)]
     pub motion: Option<Motion>,
     /// What the body's turning remembers between ticks (T09-097, [`crate::facing`]).
+    #[serde(default)]
     pub turning: facing::Turning,
     /// The `.cb` action classes beyond melee, shoot and change-state: what they changed on the
     /// puppet and the generic behaviour that is running (T09-086, [`crate::action_run`]).
+    #[serde(default)]
     pub actions: ActionRunner,
     /// What the brain's event moments remember (T09-079, [`crate::ai_moments`]): the hits waiting
     /// for their `Damage` moment, the last-damage record the health term reads, the state change a
     /// think point still has to apply.
+    #[serde(default)]
     pub moments: MomentLog,
     /// What the foe manager senses with (T09-109, [`crate::senses`]): the threat sensitivity and
     /// the instance overrides of the placed record; the standard puppet until
     /// [`GameplayWorld::spawn_records`]/a spawner reads them off the record.
+    #[serde(default)]
     pub senses: Senses,
     /// The brain's navigation mover and its failure fallback (T09-045, [`crate::navigation`]).
+    #[serde(default)]
     pub nav: Navigator,
     /// The puppet's tactics, path markers and patrol (T09-046, [`crate::patrol`]).
+    #[serde(default)]
     pub patrol: crate::patrol::PatrolState,
     /// How it stands on the level's floor (T09-125, [`crate::ground`]).
+    #[serde(default)]
     pub ground: crate::ground::Ground,
     /// The mover's part it stands on and where that part was a tick ago (T07-061): the part's
     /// motion since then carries it.
+    #[serde(default)]
     riding: Option<Riding>,
     /// Its hull, the capsule that keeps it out of walls, props, doors and other puppets (T09-130,
     /// [`crate::hull`]): read from its model's default mechanism by
     /// [`GameplayWorld::resolve_enemy_attacks`], [`crate::hull::Hull::STAND_IN`] until then.
+    #[serde(default)]
     pub hull: crate::hull::Hull,
     /// Its feelers and de-blocking (T09-130, [`crate::steer`]).
+    #[serde(default)]
     pub steer: crate::steer::Steering,
     /// The record's two switches of the steering (`en_bDisableFeelers`, `en_bDisableDeblocking`).
+    #[serde(default)]
     pub steer_switches: crate::steer::Switches,
     /// The placed record's `en_fStretch` (1 when it has none): with the parameter file's
     /// `pbp_fStretch` it makes the puppet's size, [`Self::puppet_stretch`].
+    #[serde(default)]
     pub stretch: f32,
     /// The body record of its parameter file ([`crate::puppet_body`], T09-147): the file's
     /// stretch, the eye point and the shoot target. `None` until
     /// [`GameplayWorld::resolve_enemy_attacks`] reads it.
+    #[serde(default)]
     pub body: Option<crate::puppet_body::PuppetBody>,
     /// Every primitive hull of its model's default mechanism, at stretch 1: what a shot meets
     /// ([`PuppetRuntime::hit_volumes`], T09-147). Empty until
     /// [`GameplayWorld::resolve_enemy_attacks`] reads the model.
+    #[serde(default)]
     pub solids: std::sync::Arc<[crate::hull::Primitive]>,
     /// The mass of that mechanism, kilograms ([`crate::hull::mass_from_model`], T09-205): who
     /// gives way when the player walks into it. `None` until the model is read.
+    #[serde(default)]
     pub mass: Option<f32>,
     /// The character tools in its hands (T09-215, [`crate::puppet_tools`]).
+    #[serde(default)]
     pub tools: crate::puppet_tools::HeldTools,
 }
 
@@ -2288,6 +2350,7 @@ impl GameplayWorld {
     /// Take from a freshly loaded copy of the level what a save does not hold.
     pub(crate) fn adopt_level_data(&mut self, fresh: &GameplayWorld) {
         self.model.0.adopt_classes(&fresh.model.0);
+        self.classes = fresh.classes;
         // A copy of the router subscribes its own handler again; a read one has none.
         self.triggers = self.triggers.clone();
     }
@@ -2302,8 +2365,12 @@ impl GameplayWorld {
 /// (module docs' scope), the puppet damage roster ([`PuppetRuntime`]) and the physics colliders
 /// that stand in for them.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct GameplayWorld {
     model: Model,
+    /// The ids of the classes: the level's own, taken again by [`Self::adopt_level_data`] (a state
+    /// is only taken with classes of its own hash), so that a state lacking one need not know them.
+    #[serde(skip_deserializing)]
     classes: GameClasses,
     puppets: BTreeMap<EntityId, PuppetRuntime>,
     /// The damage targets of the puppets that are not evil ([`PuppetRuntime::friends`]).

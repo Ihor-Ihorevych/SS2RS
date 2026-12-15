@@ -120,6 +120,7 @@ const LOCAL_MOVE_MIN_RATIO: f32 = 0.001;
 /// `(abilities OR or) AND and`: the net of every `CBAChangeMovingAbilities` the puppet ran, so
 /// the result applies to whatever its own `.ep` abilities are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct AbilityMask {
     or: u32,
     and: u32,
@@ -153,6 +154,7 @@ impl AbilityMask {
 /// animation selector reads emotion and shield; no consumer of the others exists yet, so they
 /// are state a test or a later movement step can read.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct PuppetStatus {
     /// `CE_FRIGHTENED` 0, `CE_NORMAL` 1, `CE_BRAVE` 2, `CE_ENRAGE` 3, `CE_CHARGE` 4.
     pub emotion: u32,
@@ -186,6 +188,7 @@ impl Default for PuppetStatus {
 
 /// The foe manager's switches (`CBAFoeAssigning`, `CBAForcePlayerFoe`, `CBALoseFoe`).
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct FoePolicy {
     /// `EnablePlayerFoes` / `DisablePlayerFoes`.
     pub allow_player: bool,
@@ -347,6 +350,7 @@ enum Started {
 
 /// How the clip of [`ActionRunner::animation`] is played (T09-276).
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ClipPlay {
     /// Changes each time the clip starts again (the next shot of a series, the same action once
     /// more).
@@ -369,6 +373,7 @@ impl Default for ClipPlay {
 /// One puppet's action execution state (module docs). Lives in
 /// [`crate::entities::PuppetRuntime::actions`].
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ActionRunner {
     /// Members the actions set.
     pub status: PuppetStatus,

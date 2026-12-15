@@ -95,6 +95,7 @@ use crate::foe::Foe;
 /// A puppet's minimal behaviour state (module docs). `Default` is a freshly spawned puppet:
 /// idle, with no attack pacing debt (so its first attack, once in range, fires at once).
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct AiState {
     /// The current phase.
     pub phase: AiPhase,
@@ -267,6 +268,7 @@ pub fn closest_index(from: Vec3, players: &[Vec3]) -> Option<usize> {
 /// clock (accumulated `dt`, `crate::entities::GameplayWorld::think_ai` module docs), never
 /// `Instant`/`SystemTime`, so replay is deterministic.
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Blackboard {
     /// The foe (`en_henFoe`): a player or another character ([`crate::foe`]); `None` when there
     /// is no foe at all (never acquired, or forgotten, [`Self::forget`]).
@@ -516,6 +518,7 @@ impl Blackboard {
 /// The shared, provisional numbers every puppet uses today (module docs: "Provisional
 /// numbers").
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct AiProfile {
     /// How far a puppet sees, metres (`brain-senses.md` section 3's global standard distance).
     pub sight_range: f32,

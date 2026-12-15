@@ -102,6 +102,7 @@ impl ChapterSave {
 
 /// The level's chapter chain and which chapter is current.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub(super) struct Chapters {
     /// Every `CChapterInfoEntity` of the level.
     all: BTreeSet<EntityId>,

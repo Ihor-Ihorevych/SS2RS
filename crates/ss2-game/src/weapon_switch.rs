@@ -240,46 +240,66 @@ pub enum InventoryEvent {
 /// machine itself and the app's own view-model upload).
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct PlayerWeapons {
+    #[serde(default)]
     owned: OwnedWeapons,
+    #[serde(default)]
     auto_change: AutoChangeWeapon,
+    #[serde(default)]
     current: Option<u16>,
+    #[serde(default)]
     machine: Option<WeaponMachine>,
     /// Set once a put-down has actually started, cleared once the new weapon's bring-up has
     /// started (the moment the old machine reports [`WeaponMachine::is_deleted`]).
+    #[serde(default)]
     pending_to: Option<u16>,
     /// A switch asked for but not yet acted on (waiting for `can_be_changed`, e.g. a burning
     /// fuse, T09-035) or not yet even requested (nothing held: the very first [`step`](Self::step)
     /// call performs it).
+    #[serde(default)]
     desired: Option<u16>,
     /// The owner's own clock (`docs/re/weapon-timing.md` section 8's "owner", module docs):
     /// advances only by [`step`](Self::step)'s own `dt`, independent of any one `WeaponMachine`'s
     /// `now` (which restarts at `0.0` every time a fresh machine is created).
+    #[serde(default)]
     clock: f64,
     /// When, on `clock`'s own timeline, any weapon this player has held last fired — the seed
     /// [`WeaponMachine::seed_boring_clock`] gets every time a new machine is created.
+    #[serde(default)]
     last_any_fire: Option<f64>,
+    #[serde(default)]
     ammo: Inventory,
     /// When, on `clock`, the last change of weapon began: what the on-screen list counts from.
+    #[serde(default)]
     list_shown_at: Option<f64>,
     /// The number key last pressed, forgotten once the list is gone.
+    #[serde(default)]
     pressed_slot: Option<u8>,
     /// The weapon chosen before the present one ("toggle last weapon"): taken whenever a request is accepted and
     /// the right hand's choice is about to change (or be asked for again).
+    #[serde(default)]
     last_chosen: Option<u16>,
     /// The weapon in the left hand.
+    #[serde(default)]
     left: Option<LeftHand>,
     /// When, on `clock`, the weapon now in each hand (right, left) last fired.
+    #[serde(default)]
     last_shot: [Option<f64>; 2],
     /// The session's combo weapons option.
+    #[serde(default)]
     combo: bool,
     /// The player's combo wielding switch.
+    #[serde(default)]
     dual_switch: bool,
     /// The weapon wanted in the left hand while combo wielding.
+    #[serde(default)]
     left_chosen: Option<u16>,
     /// The choose-left-weapon key is down, and whether it takes the number keys now.
+    #[serde(default)]
     choose_held: bool,
+    #[serde(default)]
     choosing_left: bool,
     /// The left hand's own fire button (combo wielding only).
+    #[serde(default)]
     alt_trigger: bool,
 }
 

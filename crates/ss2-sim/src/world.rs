@@ -155,7 +155,8 @@ struct Entity {
     values: Vec<PropertyValue>,
 }
 
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 struct Slot {
     generation: u32,
     entity: Option<Entity>,
@@ -165,7 +166,8 @@ struct Slot {
 pub const DEFAULT_MAX_ENTITIES: usize = 1 << 20;
 
 /// The reference [`World`]: a vector of slots. Plain and deterministic, not fast.
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct SimpleWorld {
     registry: ClassRegistry,
     slots: Vec<Slot>,

@@ -169,6 +169,7 @@ pub enum Quantize {
 
 /// The replication attributes of a property.
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ReplicationAttr {
     /// Whether and to whom.
     pub mode: ReplicationMode,
@@ -372,6 +373,7 @@ struct ClassEntry {
 /// assert!(registry.is_a(enemy, base));
 /// ```
 #[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ClassRegistry {
     classes: Vec<ClassEntry>,
     by_name: BTreeMap<String, ClassId>,
