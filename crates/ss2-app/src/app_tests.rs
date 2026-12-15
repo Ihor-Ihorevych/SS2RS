@@ -1436,13 +1436,16 @@ fn walking_onto_a_health_item_in_the_jungle_raises_the_health() {
     );
 }
 
-/// T09-115 in the app's own loop: `7_2_City_Part_II` places a power-up 23 m over the ground (out
-/// of reach before items fell). It falls there by itself after the level starts, and the player
-/// walks onto it on foot; the drawn item went down with it.
+/// T09-115 and T09-277 in the app's own loop: `7_2_City_Part_II` places power-ups 23 m over the
+/// ground, each in the claw of one of its mechanic arms. Since the arms' bone hulls collide (T09-277)
+/// the claw's four jaws close round the power-up and it stays where the level put it, drawn there,
+/// instead of falling through (as it did while the arm was one coarse box). That the items placed in
+/// the air otherwise fall is `ss2_game`'s `items` tests (T09-115). **Unverified against the
+/// original**: that its claws hold the power-ups is read from where the level puts them (the jaws
+/// stand round the item's place), not from a play of the original.
 #[test]
-fn a_power_up_placed_in_the_air_falls_and_is_walked_onto() {
+fn a_power_up_placed_in_an_arms_claw_stays_there() {
     use ss2_core::math::Vec3;
-    use ss2_game::play::Mode;
 
     let dir = ss2_testkit::require_game_data!();
     let game = crate::level_session::GameData::open(&dir).expect("the real install mounts");
@@ -1465,52 +1468,21 @@ fn a_power_up_placed_in_the_air_falls_and_is_walked_onto() {
         })
         .map(|i| i.entity)
         .expect("the level places the power-up");
-    let height = |a: &App| {
-        session(a)
-            .gameplay()
-            .alive_items()
-            .find(|i| i.entity == found)
-            .map(|i| (i.position, i.model_transform.w_axis.truncate()))
-    };
-    let revision = session(&a).gameplay().items_revision();
     run_script(&mut a, std::iter::repeat_n(ScriptStep::Frame, 240));
-    let (item, drawn) = height(&a).expect("still there");
-    assert!(item.y < -43.0, "it fell to the ground: {item}");
+    let item = session(&a)
+        .gameplay()
+        .alive_items()
+        .find(|i| i.entity == found)
+        .map(|i| (i.position, i.model_transform.w_axis.truncate()));
+    let (item, drawn) = item.expect("still there");
+    assert!(
+        (item - placed).length() < 0.2,
+        "the claw holds it: {item} (placed at {placed})"
+    );
     assert!(
         (drawn - item).length() < 1e-3,
         "drawn where it lies: {drawn} {item}"
     );
-    assert!(session(&a).gameplay().items_revision() > revision);
-
-    // Four metres back from it, against the way the camera faces.
-    let Some(Phase::Playing(playing)) = &mut a.phase else {
-        panic!("not playing")
-    };
-    let forward = playing.session.camera().forward();
-    let forward = Vec3::new(forward.x, 0.0, forward.z).normalize();
-    playing
-        .session
-        .teleport(item - forward * 4.0 + Vec3::Y * 0.5);
-    run_script(&mut a, std::iter::repeat_n(ScriptStep::Frame, 30));
-    assert!(height(&a).is_some(), "not taken from four metres away");
-    assert_eq!(session(&a).mode(), Mode::Walk);
-    run_script(&mut a, [key(KeyCode::W, true)]);
-    let mut frames = 0;
-    while height(&a).is_some() && frames < 120 {
-        run_script(&mut a, std::iter::repeat_n(ScriptStep::Frame, 2));
-        frames += 2;
-    }
-    let s = session(&a);
-    println!(
-        "power-up placed at {placed:.1}, lying at {item:.2}, taken with the feet at {:.2} after {frames} frames of walking",
-        s.feet()
-    );
-    assert!(
-        height(&a).is_none(),
-        "the item was taken: feet {}",
-        s.feet()
-    );
-    assert_eq!(s.mode(), Mode::Walk, "on foot");
 }
 
 /// T09-145 in the app's own loop: the weapon `1_1_jungle` places on a hanging platform. A Colt
