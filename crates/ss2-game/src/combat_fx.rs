@@ -83,6 +83,11 @@ pub struct ProjectileView {
     pub age: f32,
     /// Whether it steers itself at a target.
     pub homing: bool,
+    /// How its body has turned since its first touch, by the spin the touches gave it (a ball that
+    /// bounces and rolls; identity for a body that never touched), applied after its own look.
+    pub turned: Quat,
+    /// Its age at the first touch that did not end it; its own spin in the air stops there.
+    pub touched_at: Option<f32>,
 }
 
 /// What a bursting projectile touched.

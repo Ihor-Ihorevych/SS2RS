@@ -37,9 +37,18 @@
 //!   restitution is the product of the bounce numbers of the body's material
 //!   ([`ProjectileClass::body`]) and the touched one ([`ProjectileWorld::set_surfaces`]), friction
 //!   takes the product of their friction numbers times the impulse, and it waits for its life time
-//!   (or a puppet). **Stand-ins:** the body does not spin, so an impact's friction takes at most the
-//!   2/7 of the sliding speed that would set a ball rolling, and a body that no longer bounces rolls
-//!   on with a fifth of the friction. The body's bounce multiplier is taken as 1.
+//!   (or a puppet). The body is a solid ball that spins (T09-310): a contact's friction acts on the
+//!   point of the ball that touches, so it slows the slide and turns the ball, and a ball that grips
+//!   (no slip left at the touching point) rolls on, its turn following its speed
+//!   ([`ProjectileView::turned`]). **Stand-ins:** the ball's radius is [`PROBE_RADIUS`], and a ball
+//!   that rolls loses a fifth of the friction a slide would, as a rolling resistance. The body's bounce
+//!   multiplier is taken as 1.
+//! - **Life after a touch** (`en_fProjectileLifeAfterTouch`, set by a spawn effect's carrying
+//!   projectile, T09-310): with a value of 0 or more, the first touch of any kind starts a countdown of
+//!   that many seconds, the projectile bounces on meanwhile and then explodes, whatever
+//!   `explodes_on_first_touch` says; -1 (every projectile a weapon or an enemy fires) reads nothing.
+//!   [`ProjectileWorld::set_life_after_touch`] sets it; no caller does yet, as a spawner's carrying
+//!   projectile is not flown (`entities_spawners`).
 //! - **Provisional:** [`PROBE_RADIUS`], the sphere this module casts to detect a touch: the
 //!   projectile's own collision radius (its mechanism's hull) is not a value this crate's
 //!   clean-room sources give a number for.
@@ -77,29 +86,48 @@ const ROLL_SLOWING: f32 = 0.2;
 /// The gap a sliding body keeps from its surface, so that its next sweep does not start in it.
 const SLIDE_GAP: f32 = 0.002;
 
-/// The velocity after a contact with a surface of unit `normal` (module docs, "Bounce"), and
-/// whether it bounced: an arrival no faster than `over` leaves the surface alone and only slides.
-fn contact(velocity: Vec3, normal: Vec3, mu: f32, bounce: f32, over: f32) -> (Vec3, bool) {
+/// The velocity and spin after a contact with a surface of unit `normal` (module docs, "Bounce"),
+/// and whether it bounced: an arrival no faster than `over` leaves the surface alone and only
+/// slides. The body is a solid ball of [`PROBE_RADIUS`]: the friction impulse (at most what
+/// stops the touching point from slipping, the 2/7 of the slip) acts on the velocity and, through
+/// the lever of the radius, on the spin.
+fn contact(
+    velocity: Vec3,
+    spin: Vec3,
+    normal: Vec3,
+    mu: f32,
+    bounce: f32,
+    over: f32,
+) -> (Vec3, Vec3, bool) {
     let into = -velocity.dot(normal);
     if into <= 0.0 {
-        return (velocity, false);
+        return (velocity, spin, false);
     }
     let bounced = into > over && bounce > 0.0;
     let back = if bounced { into * bounce } else { 0.0 };
-    let along = velocity + normal * into;
-    let speed = along.length();
+    let mut along = velocity + normal * into;
+    let mut spin = spin;
+    let arm = -normal * PROBE_RADIUS;
+    let slip = along + spin.cross(arm);
+    let slip_speed = slip.length();
     let friction = mu.max(0.0) * (into + back);
-    let lost = if bounced {
-        friction.min(speed * 2.0 / 7.0)
-    } else {
-        friction * ROLL_SLOWING
-    };
-    let along = if speed > 0.0 {
-        along * ((speed - lost).max(0.0) / speed)
-    } else {
-        along
-    };
-    (along + normal * back, bounced)
+    let grip = slip_speed * 2.0 / 7.0;
+    if slip_speed > 1e-6 {
+        let impulse = -slip / slip_speed * friction.min(grip);
+        along += impulse;
+        spin += arm.cross(impulse) * (2.5 / (PROBE_RADIUS * PROBE_RADIUS));
+    }
+    if friction >= grip {
+        // Rolling: the resistance slows the roll and the turn together.
+        let speed = along.length();
+        if speed > 0.0 {
+            let keep = ((speed - friction * ROLL_SLOWING).max(0.0)) / speed;
+            along *= keep;
+            let about = normal * spin.dot(normal);
+            spin = about + (spin - about) * keep;
+        }
+    }
+    (along + normal * back, spin, bounced)
 }
 
 /// Stable identity of a damageable target (`docs/re/puppet-damage.md`'s "health and armour belong
@@ -666,6 +694,27 @@ struct Projectile {
     looking_toward: bool,
     /// The age at which the last target search ran (`en_tmLastSeekTime`).
     last_seek_age: f32,
+    /// The body's angular velocity, radians per second about the world axes (T09-310).
+    #[serde(default)]
+    spin: Vec3,
+    /// How the body has turned by its spin since its first touch.
+    #[serde(default)]
+    turned: Quat,
+    /// The age at its first touch that did not end it.
+    #[serde(default)]
+    touched_at: Option<f32>,
+    /// `en_fProjectileLifeAfterTouch`: seconds it lives after its first touch; negative reads
+    /// nothing.
+    #[serde(default = "no_life_after_touch")]
+    life_after_touch: f32,
+    /// The age at which that countdown ends, once a touch has started it.
+    #[serde(default)]
+    explode_at: Option<f32>,
+}
+
+/// The value of `en_fProjectileLifeAfterTouch` that reads nothing.
+fn no_life_after_touch() -> f32 {
+    -1.0
 }
 
 enum StepOutcome {
@@ -714,6 +763,14 @@ impl ProjectileWorld {
         self.surfaces.len()
     }
 
+    /// Set `en_fProjectileLifeAfterTouch` of projectile `id` (module docs): seconds it lives after
+    /// its first touch, negative for until its life time. Does nothing for a projectile that is gone.
+    pub fn set_life_after_touch(&mut self, id: ProjectileId, seconds: f32) {
+        if let Some(p) = self.live.iter_mut().find(|p| p.id == id) {
+            p.life_after_touch = seconds;
+        }
+    }
+
     /// Every live projectile as the presentation sees it (its trail follows these).
     pub fn views(&self) -> impl Iterator<Item = ProjectileView> + '_ {
         self.live.iter().map(|p| ProjectileView {
@@ -725,6 +782,8 @@ impl ProjectileWorld {
             facing: p.facing,
             age: p.age,
             homing: p.class.homing,
+            turned: p.turned,
+            touched_at: p.touched_at,
         })
     }
 
@@ -823,6 +882,11 @@ impl ProjectileWorld {
             target_missed: false,
             looking_toward: false,
             last_seek_age: 0.0,
+            spin: Vec3::ZERO,
+            turned: Quat::IDENTITY,
+            touched_at: None,
+            life_after_touch: no_life_after_touch(),
+            explode_at: None,
         });
         id
     }
@@ -1000,6 +1064,9 @@ impl ProjectileWorld {
         surfaces: &SurfaceTable,
     ) -> StepOutcome {
         p.age += dt;
+        if p.spin != Vec3::ZERO {
+            p.turned = (Quat::from_scaled_axis(p.spin * dt) * p.turned).normalize();
+        }
         Self::resolve_homing(p, dt, targets, player);
         if p.class.falls_under_gravity {
             p.velocity += gravity * dt;
@@ -1027,10 +1094,15 @@ impl ProjectileWorld {
         {
             p.position = h.point + h.normal * PROBE_RADIUS;
             let touched = targets.iter().find(|t| met(**t, &h)).map(|t| t.target_id());
-            let bursts = p.class.explodes_on_first_touch
-                // Scenery that breaks is part of the static world, not a puppet.
-                || (touched.is_some() && h.collider.is_some() && p.class.explodes_on_puppets)
-                || p.bounces_left == 0;
+            let counts_down = p.life_after_touch >= 0.0;
+            if counts_down && p.explode_at.is_none() {
+                p.explode_at = Some(p.age + p.life_after_touch);
+            }
+            let bursts = !counts_down
+                && (p.class.explodes_on_first_touch
+                    // Scenery that breaks is part of the static world, not a puppet.
+                    || (touched.is_some() && h.collider.is_some() && p.class.explodes_on_puppets)
+                    || p.bounces_left == 0);
             if bursts && !too_young_to_explode {
                 let contact = ProjectileContact {
                     point: h.point,
@@ -1048,8 +1120,10 @@ impl ProjectileWorld {
                 0.0
             };
             let over = bounce_over(pull, bounce) * dt;
-            let (velocity, bounced) = contact(p.velocity, h.normal, mu, bounce, over);
+            let (velocity, spin, bounced) = contact(p.velocity, p.spin, h.normal, mu, bounce, over);
             p.velocity = velocity;
+            p.spin = spin;
+            p.touched_at.get_or_insert(p.age);
             if !bounced {
                 // Sliding: the rest of this step runs along the surface.
                 p.position += h.normal * SLIDE_GAP;
@@ -1067,7 +1141,7 @@ impl ProjectileWorld {
         // Checked whether or not this step bounced: a projectile resting/chattering against the
         // world (a slow grenade settling on a floor, say) would otherwise never reach this check,
         // since every step would take the touch/bounce branch above and `return` before it.
-        if p.age >= p.class.life_time {
+        if p.age >= p.class.life_time || p.explode_at.is_some_and(|at| p.age >= at) {
             return StepOutcome::Explode(None, None);
         }
         StepOutcome::Fly

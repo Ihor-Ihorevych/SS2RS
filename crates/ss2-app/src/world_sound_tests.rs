@@ -71,6 +71,8 @@ fn the_retail_fight_is_heard() {
         facing: Vec3::X,
         age: 0.0,
         homing: false,
+        turned: ss2_core::math::Quat::IDENTITY,
+        touched_at: None,
     };
     fight.fight(&mut audio, &vfs, &[], &[view]);
     assert_eq!(fight.playing(&audio), [0, 0, 1, 0], "the rocket's loop");

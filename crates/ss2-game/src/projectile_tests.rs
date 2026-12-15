@@ -853,3 +853,101 @@ fn a_thrown_grenade_bounces_rolls_on_and_bursts_only_at_its_fuse() {
     assert!(last.0.y < 0.2, "on the ground, at {}", last.0);
     assert!(last.1 > 0.0, "still rolling");
 }
+
+/// T09-310: a thrown grenade is turned by its touches (a ball that rolls), and its own spin in the
+/// air stops at the first one.
+#[test]
+fn a_bouncing_grenade_is_turned_by_its_touches() {
+    let mut world = ProjectileWorld::new();
+    let id = world.spawn(ProjectileSpawn {
+        max_bounces: u32::MAX,
+        launch_velocity: Some(8.0),
+        ..basic_spawn(
+            grenade_class(3.0),
+            Vec3::new(0.0, 2.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+    });
+    let floor = floor_world();
+    let view = |world: &ProjectileWorld| world.views().find(|v| v.id == id).unwrap();
+    assert_eq!(view(&world).turned, Quat::IDENTITY);
+    assert_eq!(view(&world).touched_at, None);
+    for _ in 0..90 {
+        world.step(DT, &floor, GRAVITY, &[]);
+    }
+    let v = view(&world);
+    assert!(v.touched_at.is_some(), "it landed");
+    // A ball rolling a metre or two along a floor has turned several radians (radius 0.1 m).
+    let (_, angle) = v.turned.to_axis_angle();
+    assert!(angle.abs() > 1.0, "turned {angle}");
+}
+
+/// A ball that slides without spin on a floor is set rolling by friction, and a ball that grips
+/// goes on at the speed its turn gives (the turn about the horizontal axis across its way).
+#[test]
+fn a_ball_that_grips_the_floor_rolls() {
+    let (velocity, spin, bounced) = contact(
+        Vec3::new(4.0, -2.0, 0.0),
+        Vec3::ZERO,
+        Vec3::Y,
+        0.7,
+        0.5,
+        5.0,
+    );
+    assert!(!bounced);
+    // The velocity along X, the spin about -Z, and the touching point at rest.
+    let touching = velocity + spin.cross(-Vec3::Y * PROBE_RADIUS);
+    assert!(touching.length() < 0.1 * velocity.length(), "{touching}");
+    assert!(spin.z < 0.0 && velocity.x > 2.0 && velocity.x < 4.0);
+}
+
+/// T09-310: with `en_fProjectileLifeAfterTouch` set, the first touch starts the countdown and the
+/// projectile explodes that long after, bouncing meanwhile, though its class bursts on a touch.
+#[test]
+fn a_projectile_with_a_life_after_touch_explodes_that_long_after_its_touch() {
+    let mut world = ProjectileWorld::new();
+    let id = world.spawn(ProjectileSpawn {
+        launch_velocity: Some(30.0),
+        max_bounces: 0,
+        ..basic_spawn(rocket_class(30.0), Vec3::ZERO, Vec3::new(0.0, 0.0, -1.0))
+    });
+    world.set_life_after_touch(id, 0.5);
+    let wall = wall_at_z(-10.0);
+    let mut touched = None;
+    let mut ended_at = None;
+    for i in 0..120 {
+        let ended = world.step(DT, &wall, Vec3::ZERO, &[]);
+        let t = (i + 1) as f32 * DT;
+        if touched.is_none()
+            && let Some(v) = world.views().find(|v| v.id == id)
+        {
+            touched = v.touched_at.map(|_| t);
+        }
+        if !ended.is_empty() {
+            ended_at = Some(t);
+            break;
+        }
+    }
+    let (touched, ended_at) = (touched.expect("touched"), ended_at.expect("exploded"));
+    assert!(
+        (ended_at - touched - 0.5).abs() < 3.0 * DT,
+        "touched at {touched}, exploded at {ended_at}"
+    );
+}
+
+/// -1 (the value of every weapon's shot) reads nothing: a rocket bursts at once.
+#[test]
+fn a_projectile_without_a_life_after_touch_bursts_on_its_touch() {
+    let mut world = ProjectileWorld::new();
+    world.spawn(ProjectileSpawn {
+        launch_velocity: Some(30.0),
+        ..basic_spawn(rocket_class(30.0), Vec3::ZERO, Vec3::new(0.0, 0.0, -1.0))
+    });
+    let wall = wall_at_z(-10.0);
+    let mut seconds = 0.0;
+    while world.step(DT, &wall, Vec3::ZERO, &[]).is_empty() {
+        seconds += DT;
+        assert!(seconds < 1.0, "never burst");
+    }
+    assert!(seconds < 0.5, "burst at {seconds}");
+}

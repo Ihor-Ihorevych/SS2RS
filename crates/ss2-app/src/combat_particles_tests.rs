@@ -337,6 +337,8 @@ fn a_trail_follows_its_projectile_and_ends_with_it_and_the_burst_explodes_once()
         facing: Vec3::NEG_Z,
         age: 0.0,
         homing: false,
+        turned: ss2_core::math::Quat::IDENTITY,
+        touched_at: None,
     };
     for i in 0..30 {
         b.frame(Vec::new(), vec![view(-5.0 - i as f32 * 0.5)], Vec::new());
@@ -371,6 +373,8 @@ fn a_projectile_that_vanishes_without_a_burst_loses_its_trail_too() {
         facing: Vec3::NEG_Z,
         age: 0.0,
         homing: false,
+        turned: ss2_core::math::Quat::IDENTITY,
+        touched_at: None,
     };
     b.frame(Vec::new(), vec![view], Vec::new());
     b.run(1.0);
