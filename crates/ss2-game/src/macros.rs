@@ -346,8 +346,31 @@ struct HandlerSlot {
     /// The condition with a top-level `every` stripped.
     condition: BoolExpr,
     repeat: bool,
+    /// Whether the function's body waits somewhere, so that its handlers end with its thread
+    /// even without `every` ([`MacroRuntime::finish`]).
+    #[serde(default)]
+    ends_with_thread: bool,
     arm: Arm,
     active: bool,
+}
+
+/// Whether a block waits: a `Wait` or a `Run` that the caller waits for, anywhere in it.
+fn block_waits(block: &MacroBlock) -> bool {
+    block.statements.iter().any(|s| match s {
+        MacroStatement::Wait(_) => true,
+        MacroStatement::Run {
+            is_async: false, ..
+        } => true,
+        MacroStatement::Block(b) => block_waits(b),
+        MacroStatement::If { clauses, otherwise } => {
+            clauses.iter().any(|(_, b)| block_waits(b))
+                || otherwise.as_ref().is_some_and(block_waits)
+        }
+        MacroStatement::Foreach { body, .. } | MacroStatement::For { body, .. } => {
+            block_waits(body)
+        }
+        _ => false,
+    })
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -734,6 +757,7 @@ impl MacroRuntime {
             return None;
         }
         let owner = self.next_thread;
+        let ends_with_thread = block_waits(&program.functions[f].body);
         for (h, handler) in program.functions[f].handlers.iter().enumerate() {
             let (condition, repeat) = match &handler.condition {
                 BoolExpr::Every(inner) => ((**inner).clone(), true),
@@ -748,6 +772,7 @@ impl MacroRuntime {
                 this,
                 condition,
                 repeat,
+                ends_with_thread,
                 arm,
                 active: true,
             });
@@ -1122,8 +1147,15 @@ impl MacroRuntime {
         self.threads.remove(&id);
         self.queue.clear(key(id));
         // A repeating handler lives as long as the run of its function: the flower's
-        // `FlowerHealthControl` of `2_6_bossarena` must not go on ending later recharges.
-        self.handlers.retain(|h| !(h.repeat && h.owner == id));
+        // `FlowerHealthControl` of `2_6_bossarena` must not go on ending later recharges. So does
+        // any handler of a function whose body waits (T09-314): the original polls a function's
+        // handlers only while the function's own thread runs, which is why the level scripts park
+        // a thread on `Wait (False)` to keep theirs, and `1_2`'s Fight_02 handlers must not start
+        // the Simba plane's camera after the chapter ended. **Stand-in:** a function whose body
+        // never waits keeps its handlers (5 such functions in 2_3 and 5_3 lean on a sync action
+        // that may not block here).
+        self.handlers
+            .retain(|h| !(h.owner == id && (h.repeat || h.ends_with_thread)));
         self.latents.retain(|_, w| *w != Waiter::Thread(id));
         let joiners: Vec<u32> = self
             .threads
