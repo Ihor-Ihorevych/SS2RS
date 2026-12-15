@@ -63,6 +63,12 @@ pub enum HudImage {
     Armor,
     /// The air bar's icon (`Hud/Oxygen`).
     Oxygen,
+    /// The frozen bar's icon (`Hud/Frost`).
+    Frost,
+    /// The time bar's icon (`Hud/Clock`).
+    Clock,
+    /// The picture of boss number `n` of the app's list (`Hud/Boss_Kwongo`, ...; `mpp_ptxBossIcon`).
+    BossIcon(u8),
     /// The lives icon (`Hud/Sam_life`).
     Lives,
     /// The hand grenade counter's icon (`Hud/grenade`).

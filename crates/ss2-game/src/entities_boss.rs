@@ -375,6 +375,13 @@ impl GameplayWorld {
             .map(|(id, n)| (*id, n.as_str()))
     }
 
+    /// The parameter file of the registered boss's character, for its HUD picture (`rides::boss_icon`).
+    #[must_use]
+    pub fn boss_params_path(&self) -> Option<&str> {
+        let (id, _) = self.boss()?;
+        self.puppets.get(&id)?.params_path.as_deref()
+    }
+
     /// What a boss health bar shows: the registered boss's name (the one the script gave, else
     /// its parameter file's) and its health from 0 to 1, while it is alive.
     #[must_use]
