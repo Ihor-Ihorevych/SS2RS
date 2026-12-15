@@ -9,7 +9,7 @@ use ss2_physics::query::QueryWorld;
 use ss2_render_api::scene_data::TextureData;
 use ss2_ui::level_select::PickerEntry;
 use ss2_ui::loading::{LoadingTracker, StageId};
-use ss2_ui::{CANVAS_H, CANVAS_W, Color, DrawList, Quad, Rect, TextAlign, TextRun, Vec2, theme};
+use ss2_ui::{CANVAS_H, Color, DrawList, TextAlign, TextRun, Vec2};
 use ss2_vfs::Vfs;
 use ss2_world::collision::build_static;
 use ss2_world::scene::{LevelScene, LoadProgress, LoadStage};
@@ -307,94 +307,25 @@ impl Loading {
 
 const HINT: Color = Color([0.85, 0.85, 0.9, 1.0]);
 
-/// The developer text over the game: the line of help (the level, the mode and the keys), the power-ups line
-/// (T09-049, `ss2_game::play::PlaySession::active_power_ups`: one `NAME Ns` entry per active power-up, nothing
-/// when none are active; T09-060 replaces it with icons) and, while the player lies dead, the original's
-/// "Press fire to respawn" in the middle of the screen on a half-black strip (T10-020b). Health, armour, ammunition, lives and score are the
-/// HUD's own (T10-003, `ss2_ui::hud`), drawn as the original draws them.
-/// What a dead player reads (`ETRSGamePlayerRespawn`'s default text).
-pub(crate) const RESPAWN_PROMPT: &str = "Press fire to respawn";
-
-/// What the HUD shows when the campaign ends (T09-020g).
-pub(crate) const THE_END: &str = "THE END";
-
-pub(crate) fn draw_hud(
-    out: &mut DrawList,
-    level: &str,
-    flying: bool,
-    power_ups: &[(&str, f32)],
-    respawn_prompt: bool,
-    the_end: bool,
-) {
+/// The developer's line of help while flying (the level and the keys). The game's own text over the world,
+/// the respawn line and the power-ups included, is the HUD's (`ss2_ui::hud`, in the game's fonts).
+pub(crate) fn draw_hud(out: &mut DrawList, level: &str, flying: bool) {
     out.clear();
-    let mode = if flying { "FLY" } else { "WALK" };
+    if !flying {
+        return;
+    }
     out.texts.push(TextRun {
         pos: Vec2 {
             x: 24.0,
             y: CANVAS_H - 56.0,
         },
         text: Cow::Owned(format!(
-            "{level}  |  {mode}  |  WASD move, mouse look, Space jump, F fly, Shift fast, Esc pause"
+            "{level}  |  FLY  |  WASD move, mouse look, Space jump, F walk, Shift fast, Esc pause"
         )),
         size: 26.0,
         color: HINT,
         align: TextAlign::Left,
     });
-    // T09-049: one "NAME Ns" entry per active power-up (`docs/re/hud-classes-simple.md`'s own
-    // `CPowerUpHudElement`: "the remaining seconds as text") — nothing drawn while none are
-    // active.
-    if !power_ups.is_empty() {
-        let line = power_ups
-            .iter()
-            .map(|(name, seconds_left)| format!("{name} {seconds_left:.0}s"))
-            .collect::<Vec<_>>()
-            .join("   ");
-        out.texts.push(TextRun {
-            pos: Vec2 {
-                x: 24.0,
-                y: CANVAS_H - 128.0,
-            },
-            text: Cow::Owned(line),
-            size: 26.0,
-            color: theme::FOCUSED,
-            align: TextAlign::Left,
-        });
-    }
-    if respawn_prompt {
-        out.quads.push(Quad {
-            rect: Rect {
-                x: CANVAS_W / 2.0 - 320.0,
-                y: CANVAS_H / 2.0 - 32.0,
-                w: 640.0,
-                h: 64.0,
-            },
-            color: Color([0.0, 0.0, 0.0, 0.5]),
-        });
-        out.texts.push(TextRun {
-            pos: Vec2 {
-                x: CANVAS_W / 2.0,
-                y: CANVAS_H / 2.0 - 24.0,
-            },
-            text: Cow::Borrowed(RESPAWN_PROMPT),
-            size: 40.0,
-            color: Color([1.0, 1.0, 1.0, 1.0]),
-            align: TextAlign::Center,
-        });
-    }
-    // T09-020g: the end of the campaign (`macTheEndSequence`), a stand-in for the outro movie,
-    // the statistics screen and the ending movie with the credits, none of which is played yet.
-    if the_end {
-        out.texts.push(TextRun {
-            pos: Vec2 {
-                x: CANVAS_W / 2.0,
-                y: CANVAS_H * 0.4,
-            },
-            text: Cow::Borrowed(THE_END),
-            size: 64.0,
-            color: Color([0.95, 0.8, 0.3, 1.0]),
-            align: TextAlign::Center,
-        });
-    }
 }
 
 #[cfg(test)]
@@ -481,64 +412,11 @@ mod tests {
     }
 
     #[test]
-    fn the_debug_text_names_the_level_and_the_mode() {
+    fn the_debug_text_is_there_only_while_flying() {
         let mut list = DrawList::default();
-        draw_hud(&mut list, "Jungle", true, &[], false, false);
+        draw_hud(&mut list, "Jungle", true);
         assert!(list.texts[0].text.contains("Jungle") && list.texts[0].text.contains("FLY"));
-        draw_hud(&mut list, "Jungle", false, &[], false, false);
-        assert_eq!(list.texts.len(), 1, "cleared first, the help line only");
-        assert!(list.texts[0].text.contains("WALK"));
-    }
-
-    #[test]
-    fn the_debug_text_has_no_vitals_the_hud_draws_them() {
-        let mut list = DrawList::default();
-        draw_hud(&mut list, "Jungle", false, &[], false, false);
-        assert!(
-            list.texts
-                .iter()
-                .all(|t| !t.text.contains("HEALTH") && !t.text.contains("ARMOR")),
-            "health and armour are drawn by `ss2_ui::hud`"
-        );
-    }
-
-    #[test]
-    fn a_dead_player_is_asked_to_press_fire() {
-        let mut list = DrawList::default();
-        draw_hud(&mut list, "Jungle", false, &[], true, false);
-        assert!(list.texts.iter().any(|t| t.text == RESPAWN_PROMPT));
-        draw_hud(&mut list, "Jungle", false, &[], false, false);
-        assert!(!list.texts.iter().any(|t| t.text == RESPAWN_PROMPT));
-    }
-
-    /// T09-049: the power-up line, from `PlaySession::active_power_ups`.
-    #[test]
-    fn the_debug_text_shows_active_power_ups_with_seconds_left() {
-        let mut list = DrawList::default();
-        draw_hud(
-            &mut list,
-            "Jungle",
-            false,
-            &[("SPEED", 42.4), ("INVULNERABILITY", 7.9)],
-            false,
-            false,
-        );
-        let line = &list.texts[1].text;
-        assert!(
-            line.contains("SPEED") && line.contains("42s") && line.contains("INVULNERABILITY"),
-            "{line}"
-        );
-        draw_hud(&mut list, "Jungle", false, &[], false, false);
-        assert_eq!(list.texts.len(), 1, "no power-up line when none are active");
-    }
-
-    /// T09-020g: "THE END" while the campaign's end sequence shows.
-    #[test]
-    fn the_end_is_drawn_when_the_campaign_ends() {
-        let mut list = DrawList::default();
-        draw_hud(&mut list, "Mental", false, &[], false, true);
-        assert!(list.texts.iter().any(|t| t.text == THE_END));
-        draw_hud(&mut list, "Mental", false, &[], false, false);
-        assert!(!list.texts.iter().any(|t| t.text == THE_END));
+        draw_hud(&mut list, "Jungle", false);
+        assert!(list.texts.is_empty(), "the game's text is the HUD's");
     }
 }

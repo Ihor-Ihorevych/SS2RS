@@ -1,0 +1,277 @@
+//! The HUD's on-screen messages that are not part of [`Hud::draw`](super::Hud::draw)'s state (T10-048): the boss's element, the
+//! use key's prompt, the respawn line, the campaign's "THE END", a way point's distance and the power-ups. All are
+//! drawn in the game's two bitmap fonts, or in the fallback text where a font did not load.
+//!
+//! **From the original** (`docs/re/hud-classes-params.md`): the positions of the boss element, the power-up stack
+//! and the action message, the counters' font at 0.2 and the action message's font (`SeriousVerdana_HD`) at 0.15;
+//! the respawn line is centred on the screen over a half-transparent black box. **Chosen:** the scales of the
+//! respawn line, "THE END" and the way point's distance, the boss bar's fill colour, the shadow's offset.
+
+use std::borrow::Cow;
+
+use crate::draw::Color;
+use crate::geometry::{Rect, Vec2};
+
+use super::{
+    BAR_HEIGHT, BarCfg, COUNT_BUF, HudCmd, HudFrame, HudImage, HudMetrics, HudResources,
+    NUMBER_SCALE, WHITE, argb, draw_bar, format_count,
+};
+use super::{BitmapFont, HAlign};
+
+/// `oahep_fiActionMessage`: its place on the canvas and its scale.
+const PROMPT_AT: (f32, f32) = (50.0, 110.0);
+const PROMPT_SCALE: f32 = 0.15;
+/// The respawn line's scale.
+const RESPAWN_SCALE: f32 = 0.175;
+/// The box behind the respawn line (0x80000000).
+const RESPAWN_BOX: Color = Color([0.0, 0.0, 0.0, 0.5]);
+/// "THE END": its scale, height on the canvas and colour.
+const END_SCALE: f32 = 0.5;
+const END_Y: f32 = 192.0;
+const END_COLOR: Color = Color([0.95, 0.8, 0.3, 1.0]);
+/// The way point distance's scale.
+const DISTANCE_SCALE: f32 = 0.15;
+/// The size of a line in the fallback font, canvas units.
+const FALLBACK_PX: f32 = 14.0;
+
+/// `SBossSimpleHudElementParams`: position, name offset, bar offset, bar length and holder tile.
+const BOSS_POS: (f32, f32) = (210.0, 45.0);
+const BOSS_TEXT: (f32, f32) = (40.0, 10.0);
+const BOSS_BAR: BarCfg = BarCfg {
+    rel: (30.0, 20.0),
+    length: 200.0,
+    tile: 20.0,
+    holder: argb(0xFFDF_DFDF),
+    phase1: argb(0xEFFF_0000),
+    phase2: argb(0xFFFF_FFFF),
+    flip: false,
+};
+
+/// The seven power-up elements, stacked at one position in the order the original creates them.
+const POWER_POS: (f32, f32) = (4.0, 100.0);
+const POWER_ICON: (f32, f32, f32) = (-3.0, 5.0, 0.225);
+const POWER_TEXT: (f32, f32) = (35.0, 12.0);
+/// The stack's order as `PowerUpIndex` numbers: strength, jump, damage, score, speed, invulnerability,
+/// invisibility.
+const POWER_ORDER: [u8; 7] = [0, 2, 3, 4, 1, 5, 6];
+
+const fn power_bar(holder: u32) -> BarCfg {
+    BarCfg {
+        rel: (30.0, 20.0),
+        length: 70.0,
+        tile: 10.0,
+        holder: argb(holder),
+        phase1: argb(0xEFFF_FFFF),
+        phase2: argb(0xFFFF_FFFF),
+        flip: false,
+    }
+}
+
+/// An active power-up as the HUD shows it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PowerUpShown {
+    /// Its `PowerUpIndex`, 0 to 6.
+    pub index: u8,
+    /// Seconds left.
+    pub left: f32,
+    /// Seconds it lasts from a pickup (the bar is full there).
+    pub duration: f32,
+}
+
+/// One line at `at` (window pixels, its top) in `font` at `scale` canvas units per texel, over a shadow.
+#[allow(clippy::too_many_arguments)]
+fn line(
+    m: &HudMetrics,
+    out: &mut HudFrame,
+    font: Option<&BitmapFont>,
+    text: &str,
+    at: Vec2,
+    scale: f32,
+    align: HAlign,
+    color: Color,
+) {
+    let Some(font) = font else {
+        out.cmds.push(HudCmd::Text {
+            pos: at,
+            text: Cow::Owned(text.to_owned()),
+            px: m.len(FALLBACK_PX),
+            color,
+            align,
+        });
+        return;
+    };
+    let px = m.len(scale);
+    let drop = m.len(1.0);
+    let shadow_at = Vec2 {
+        x: at.x + drop,
+        y: at.y + drop,
+    };
+    let shade = Color([0.0, 0.0, 0.0, color.0[3] * 0.75]);
+    font.draw_line(out, text, shadow_at, px, align, shade);
+    font.draw_line(out, text, at, px, align, color);
+}
+
+/// The boss's element at the top of the screen: its health bar and its name over it.
+pub fn boss(m: &HudMetrics, res: &HudResources<'_>, out: &mut HudFrame, name: &str, ratio: f32) {
+    draw_bar(m, res, out, BOSS_POS, &BOSS_BAR, ratio.clamp(0.0, 1.0), 0.0);
+    let at = m.point(BOSS_POS.0 + BOSS_TEXT.0, BOSS_POS.1 + BOSS_TEXT.1);
+    line(
+        m,
+        out,
+        res.numbers,
+        name,
+        at,
+        NUMBER_SCALE,
+        HAlign::Left,
+        WHITE,
+    );
+}
+
+/// The action message of what the use key would use.
+pub fn action_prompt(m: &HudMetrics, res: &HudResources<'_>, out: &mut HudFrame, text: &str) {
+    let at = m.point(PROMPT_AT.0, PROMPT_AT.1);
+    line(
+        m,
+        out,
+        res.messages,
+        text,
+        at,
+        PROMPT_SCALE,
+        HAlign::Left,
+        WHITE,
+    );
+}
+
+/// The line a dead player reads, in the middle of the screen over a dark box.
+pub fn respawn_prompt(m: &HudMetrics, res: &HudResources<'_>, out: &mut HudFrame, text: &str) {
+    let centre = m.center();
+    let (w, h) = match res.messages {
+        Some(font) => {
+            let px = m.len(RESPAWN_SCALE);
+            (font.width(text) as f32 * px, font.line_height() as f32 * px)
+        }
+        None => (m.len(200.0), m.len(FALLBACK_PX * 1.3)),
+    };
+    let pad = m.len(4.0);
+    out.quad(
+        Rect {
+            x: centre.x - w / 2.0 - pad,
+            y: centre.y - h / 2.0 - pad,
+            w: w + 2.0 * pad,
+            h: h + 2.0 * pad,
+        },
+        RESPAWN_BOX,
+    );
+    let at = Vec2 {
+        x: centre.x,
+        y: centre.y - h / 2.0,
+    };
+    line(
+        m,
+        out,
+        res.messages,
+        text,
+        at,
+        RESPAWN_SCALE,
+        HAlign::Center,
+        WHITE,
+    );
+}
+
+/// The end of the campaign.
+pub fn the_end(m: &HudMetrics, res: &HudResources<'_>, out: &mut HudFrame, text: &str) {
+    let at = Vec2 {
+        x: m.center().x,
+        y: m.point(0.0, END_Y).y,
+    };
+    line(
+        m,
+        out,
+        res.numbers,
+        text,
+        at,
+        END_SCALE,
+        HAlign::Center,
+        END_COLOR,
+    );
+}
+
+/// A way point's distance, centred with its top at `at` (window pixels).
+pub fn distance(
+    m: &HudMetrics,
+    res: &HudResources<'_>,
+    out: &mut HudFrame,
+    metres: i64,
+    at: Vec2,
+    color: Color,
+) {
+    let mut buf = [0u8; COUNT_BUF];
+    let text = format_count(metres, &mut buf);
+    line(
+        m,
+        out,
+        res.numbers,
+        text,
+        at,
+        DISTANCE_SCALE,
+        HAlign::Center,
+        color,
+    );
+}
+
+/// The active power-ups, one element under the other: icon, bar of the time left and the seconds.
+pub fn power_ups(
+    m: &HudMetrics,
+    res: &HudResources<'_>,
+    out: &mut HudFrame,
+    active: &[PowerUpShown],
+) {
+    let mut y = POWER_POS.1;
+    for index in POWER_ORDER {
+        let Some(p) = active.iter().find(|p| p.index == index) else {
+            continue;
+        };
+        let image = HudImage::PowerUp(index);
+        let mut height = BAR_HEIGHT + 14.0;
+        if let Some((w, h)) = (res.image_size)(image) {
+            let (ix, iy, stretch) = POWER_ICON;
+            out.image(
+                image,
+                m.rect(
+                    POWER_POS.0 + ix,
+                    y + iy,
+                    w as f32 * stretch,
+                    h as f32 * stretch,
+                ),
+                WHITE,
+            );
+            height = height.max(iy + h as f32 * stretch);
+        }
+        // The two score and speed holders are a shade darker.
+        let holder = if matches!(index, 1 | 4) {
+            0xFFC2_C2C2
+        } else {
+            0xFFDF_DFDF
+        };
+        let fill = if p.duration > 0.0 {
+            (p.left / p.duration).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        draw_bar(m, res, out, (POWER_POS.0, y), &power_bar(holder), fill, 0.0);
+        let mut buf = [0u8; COUNT_BUF];
+        let seconds = format_count(p.left.max(0.0).ceil() as i64, &mut buf);
+        let at = m.point(POWER_POS.0 + POWER_TEXT.0, y + POWER_TEXT.1);
+        line(
+            m,
+            out,
+            res.numbers,
+            seconds,
+            at,
+            NUMBER_SCALE,
+            HAlign::Left,
+            WHITE,
+        );
+        y += height;
+    }
+}
