@@ -857,6 +857,17 @@ fn suspending_fades_to_silence_without_dropping_voices_and_resuming_brings_the_s
 }
 
 #[test]
+fn a_menu_sound_is_heard_while_the_rest_is_suspended() {
+    let mut m = mixer_with(8);
+    m.add_sound(id(1), constant(1.0, 480_000));
+    m.set_suspended(true);
+    render(&mut m, 4_800);
+    m.play(id(1), &PlayParams::ui()).unwrap();
+    let out = render(&mut m, 480);
+    assert!(near(out[2 * 479], CENTRE, 1e-4), "{}", out[2 * 479]);
+}
+
+#[test]
 fn the_fade_back_in_takes_the_declick_time_whatever_the_block_size() {
     let mut m = mixer_with(8);
     m.add_sound(id(1), constant(1.0, 480_000));

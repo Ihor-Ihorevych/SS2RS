@@ -48,6 +48,7 @@ impl AppState {
         let mut fx = Effects::default();
         match cmd {
             MenuCommand::StartGame
+            | MenuCommand::NewCampaign(_)
             | MenuCommand::Resume
             | MenuCommand::ContinueGame
             | MenuCommand::SaveGame

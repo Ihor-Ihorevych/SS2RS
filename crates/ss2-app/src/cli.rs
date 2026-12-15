@@ -67,7 +67,7 @@ fn parse_vec3(name: &str, text: &str) -> Result<[f32; 3], String> {
     <[f32; 3]>::try_from(parts).map_err(|_| bad())
 }
 
-const USAGE: &str = "usage:\n  ss2-app [launch options] [--forget-data]   (see --help)\n  ss2-app --screenshot <main|options|pause|about|game_over> <out.png> [--size WxH]\n  ss2-app --level <name> --screenshot <out.png> [--size WxH] [--data <folder>]\n  ss2-app --smoke-frames <N>
+const USAGE: &str = "usage:\n  ss2-app [launch options] [--forget-data]   (see --help)\n  ss2-app --screenshot <main|single|difficulty|levels|options|pause|about|game_over> <out.png> [--size WxH]\n  ss2-app --level <name> --screenshot <out.png> [--size WxH] [--data <folder>]\n  ss2-app --smoke-frames <N>
   ss2-app --demo-compare <file.dem> [--out <folder>] [--data <folder>]
   ss2-app --demo-view <file.dem> [--at <s>[,<s>...]] [--screenshot <out.png>] [--size WxH] [--chase <units>] [--data <folder>]";
 
@@ -93,7 +93,8 @@ pub enum Mode {
     Version,
     /// Render one menu screen offscreen to a PNG and exit.
     Screenshot {
-        screen: ScreenId,
+        /// `None` is the level list.
+        screen: Option<ScreenId>,
         out: PathBuf,
         size: (u32, u32),
     },
@@ -449,14 +450,17 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Mode, Strin
                 .next()
                 .ok_or_else(|| format!("--screenshot needs a screen and a path\n{USAGE}"))?;
             let screen = match name.as_str() {
-                "main" => ScreenId::Main,
-                "options" => ScreenId::Options,
-                "pause" => ScreenId::Pause,
-                "about" => ScreenId::About,
-                "game_over" => ScreenId::GameOver,
+                "main" => Some(ScreenId::Main),
+                "single" => Some(ScreenId::SingleContinue),
+                "difficulty" => Some(ScreenId::Difficulty),
+                "levels" => None,
+                "options" => Some(ScreenId::Options),
+                "pause" => Some(ScreenId::Pause),
+                "about" => Some(ScreenId::About),
+                "game_over" => Some(ScreenId::GameOver),
                 other => {
                     return Err(format!(
-                        "unknown screen '{other}' (expected main, options, pause, about or game_over)"
+                        "unknown screen '{other}' (expected main, single, difficulty, levels, options, pause, about or game_over)"
                     ));
                 }
             };
@@ -734,7 +738,7 @@ mod tests {
         assert_eq!(
             parse(&["--screenshot", "main", "out.png"]),
             Ok(Mode::Screenshot {
-                screen: ScreenId::Main,
+                screen: Some(ScreenId::Main),
                 out: PathBuf::from("out.png"),
                 size: (1280, 720)
             })
@@ -746,7 +750,7 @@ mod tests {
         assert_eq!(
             parse(&["--screenshot", "about", "a.png"]),
             Ok(Mode::Screenshot {
-                screen: ScreenId::About,
+                screen: Some(ScreenId::About),
                 out: PathBuf::from("a.png"),
                 size: (1280, 720)
             })
@@ -760,7 +764,7 @@ mod tests {
         assert_eq!(
             parse(&["--screenshot", "options", "o.png", "--size", "800x600"]),
             Ok(Mode::Screenshot {
-                screen: ScreenId::Options,
+                screen: Some(ScreenId::Options),
                 out: PathBuf::from("o.png"),
                 size: (800, 600)
             })

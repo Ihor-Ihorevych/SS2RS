@@ -130,6 +130,9 @@ fn golden_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../testdata/golden")
 }
 
+/// Why the original's screens have no golden image.
+const ORIGINAL: &str = "the original's screens are drawn with the game's data";
+
 fn name(shot: Shot, (w, h): (u32, u32)) -> String {
     match shot {
         Shot::Menu(_) => format!("menu_{}_{w}x{h}.png", word(shot)),
@@ -145,6 +148,13 @@ fn word(shot: Shot) -> &'static str {
         Shot::Menu(ScreenId::Pause) => "pause",
         Shot::Menu(ScreenId::About) => "about",
         Shot::Menu(ScreenId::GameOver) => "game_over",
+        Shot::Menu(
+            ScreenId::Title
+            | ScreenId::SingleNew
+            | ScreenId::SingleContinue
+            | ScreenId::Difficulty
+            | ScreenId::PauseOriginal,
+        ) => unreachable!("{ORIGINAL}"),
         Shot::Console => "console",
         Shot::Overlay => "overlay",
         Shot::DeathSolo => "death_solo",
@@ -191,6 +201,11 @@ fn menu_at(screen: ScreenId) -> Menu {
         }
         ScreenId::Pause => menu.open_pause(),
         ScreenId::GameOver => menu.open_game_over(),
+        ScreenId::Title
+        | ScreenId::SingleNew
+        | ScreenId::SingleContinue
+        | ScreenId::Difficulty
+        | ScreenId::PauseOriginal => unreachable!("{ORIGINAL}"),
     }
     assert_eq!(
         menu.screen(),

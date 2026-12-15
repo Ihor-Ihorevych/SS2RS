@@ -9,15 +9,46 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use ss2_core::input::NavInput;
 use ss2_core::settings::Settings;
 use ss2_render::{ImageRgba8, Renderer};
-use ss2_ui::{Menu, ScreenId, UiInput, theme};
+use ss2_ui::level_select::LevelPicker;
+use ss2_ui::{DrawList, Menu, ScreenId, UiInput, theme};
 
-/// Render `screen` at `size` into `out` (PNG, RGBA).
-pub fn take(screen: ScreenId, out: &Path, size: (u32, u32)) -> Result<(), String> {
+use crate::level_session::{GameData, data_dir};
+use crate::menu_view::MenuView;
+use crate::play::Levels;
+
+/// Render `screen` (`None`: the level list) at `size` into `out` (PNG, RGBA). With the game's data
+/// (`SS2_DATA_DIR`, or an install that is found) the menus are the original's, else the placeholder's.
+pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<(), String> {
     let mut renderer = Renderer::new_offscreen(size).map_err(|e| e.to_string())?;
+    let game = data_dir(None).and_then(|dir| GameData::open(&dir)).ok();
+    let mut view = MenuView::default();
+    if let Some(game) = &game {
+        view.load(&mut renderer, game.vfs());
+    }
     let mut menu = Menu::new(Settings::default());
+    menu.set_original(view.ready());
+    let Some(screen) = screen else {
+        let mut list = DrawList::default();
+        LevelPicker::new(Levels::new(game).entries()).draw(&mut list);
+        let image = if view.build_list(&list) {
+            renderer.render_frame_to_image(view.frame(), theme::BACKGROUND)
+        } else {
+            renderer.render_to_image(&list, theme::BACKGROUND)
+        };
+        return save_png(out, &image.map_err(|e| e.to_string())?);
+    };
     match screen {
-        ScreenId::Main => {}
+        ScreenId::Main | ScreenId::Title => {}
         ScreenId::MainContinue => menu.set_can_continue(true),
+        ScreenId::SingleNew | ScreenId::SingleContinue | ScreenId::Difficulty => {
+            menu.set_original(true);
+            menu.set_can_continue(screen == ScreenId::SingleContinue);
+            menu.handle(UiInput::Nav(NavInput::Activate));
+            if screen == ScreenId::Difficulty {
+                // New Game is the first row without a saved game.
+                menu.handle(UiInput::Nav(NavInput::Activate));
+            }
+        }
         ScreenId::Options => {
             menu.handle(UiInput::Nav(NavInput::Down));
             menu.handle(UiInput::Nav(NavInput::Activate));
@@ -29,8 +60,9 @@ pub fn take(screen: ScreenId, out: &Path, size: (u32, u32)) -> Result<(), String
                 menu.set_options_panel(panel);
             }
         }
-        ScreenId::Pause => menu.open_pause(),
+        ScreenId::Pause | ScreenId::PauseOriginal => menu.open_pause(),
         ScreenId::About => {
+            // About is the fourth row of the original's main menu as of the placeholder's.
             menu.handle(UiInput::Nav(NavInput::Down));
             menu.handle(UiInput::Nav(NavInput::Down));
             menu.handle(UiInput::Nav(NavInput::Down));
@@ -38,10 +70,14 @@ pub fn take(screen: ScreenId, out: &Path, size: (u32, u32)) -> Result<(), String
         }
         ScreenId::GameOver => menu.open_game_over(),
     }
-    let image = renderer
-        .render_to_image(&menu.draw(), theme::BACKGROUND)
-        .map_err(|e| e.to_string())?;
-    save_png(out, &image)
+    let list = menu.draw();
+    // A quarter of a second: the focused item at its brightest.
+    let image = if view.build_menu(&menu, &list, 0.25) {
+        renderer.render_frame_to_image(view.frame(), theme::BACKGROUND)
+    } else {
+        renderer.render_to_image(&list, theme::BACKGROUND)
+    };
+    save_png(out, &image.map_err(|e| e.to_string())?)
 }
 
 /// Write `image` to `out` as a PNG, creating the folder; an existing file is replaced.

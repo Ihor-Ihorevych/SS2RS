@@ -9,6 +9,7 @@ use ss2_ui::{CANVAS_H, CANVAS_W, Color, Rect, TextAlign, Vec2};
 use ss2_vfs::Vfs;
 
 use crate::hud_assets::read_texture;
+use crate::menu_view::MenuView;
 use crate::play::{Levels, Loading};
 
 /// The picture of a level whose `.nfo` names none that can be read.
@@ -86,7 +87,8 @@ impl LoadingScreen {
     }
 
     /// Build the frame for `loading` as it stands.
-    pub(crate) fn build(&mut self, loading: &Loading) {
+    /// With the menus' assets (`fonts`) the text is in the game's font.
+    pub(crate) fn build(&mut self, loading: &Loading, fonts: &MenuView) {
         let frame = &mut self.frame;
         frame.clear();
         let mut image = |handle: Option<ImageHandle>, at: Rect| {
@@ -115,6 +117,9 @@ impl LoadingScreen {
                 x: x * SX,
                 y: y * SY,
             };
+            if fonts.centered_line(frame, &text, pos, size * 1.25, color) {
+                return;
+            }
             let shadow = Vec2 {
                 x: pos.x + 3.0,
                 y: pos.y + 3.0,
@@ -150,7 +155,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         let mut screen = LoadingScreen::default();
-        screen.build(&loading);
+        screen.build(&loading, &MenuView::default());
         let commands = screen.frame().commands();
         assert!(
             commands

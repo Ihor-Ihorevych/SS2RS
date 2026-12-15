@@ -1815,3 +1815,22 @@ fn the_statistics_screen_holds_the_game_until_continue() {
     run_script(&mut a, tap(KeyCode::Enter));
     assert!(matches!(a.phase, Some(Phase::Loading(_))), "the next level");
 }
+
+/// T10-047: "Single Player, New Game, Hard" keeps the difficulty and starts loading the campaign's first level.
+#[test]
+fn new_game_with_a_difficulty_sets_it_and_loads() {
+    let mut a = app();
+    a.menu.set_original(true);
+    let activate = UiInput::Nav(NavInput::Activate);
+    a.dispatch(activate);
+    a.dispatch(activate);
+    assert_eq!(a.menu.screen(), ScreenId::Difficulty);
+    a.dispatch(UiInput::Nav(NavInput::Down));
+    a.dispatch(activate);
+    assert_eq!(
+        a.game.gameplay.difficulty,
+        ss2_game::difficulty::Difficulty::Hard
+    );
+    assert_eq!(a.state.settings.difficulty, "hard");
+    assert!(matches!(a.phase, Some(Phase::Loading(_))));
+}
