@@ -42,6 +42,7 @@ mod camera;
 mod culling;
 mod debug_console;
 mod debug_draw;
+pub mod flares;
 pub mod frame_graph;
 pub mod frame_timing;
 pub mod gpu_resources;

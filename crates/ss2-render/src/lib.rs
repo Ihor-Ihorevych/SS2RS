@@ -7,6 +7,9 @@ mod context;
 mod debug_lines;
 #[cfg(test)]
 mod debug_lines_gpu_tests;
+mod flares;
+#[cfg(test)]
+mod flares_gpu_tests;
 pub mod golden;
 pub mod gpu;
 mod hud_frame;

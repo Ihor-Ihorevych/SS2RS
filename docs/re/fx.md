@@ -47,6 +47,30 @@ The same `CFlarePart` list also occurs **embedded** in worlds (`wld-lighting.md`
 
 The help describes the flare as an additive, always-camera-facing quad. Units, the angle convention of `.8` and the falloff formula are not stated anywhere we can read; see open questions.
 
+### How a flare is drawn
+
+Read for T04-089 from the decompiled `Engine.dll` and `Sam2Game.dll` (read-only, nothing copied here), constants from
+the shipped `Engine.dll`, **medium**. It settles most of open question 1.
+
+- **The entity** carries the configuration, a colour (`.2`), a near and a far distance (`.4`, `.5`), a source radius
+  (`.6`) and a glare strength (`.7`).
+- **Occlusion.** A camera-facing square of half-size the radius (at least 4 pixels wide) is tested against the frame's
+  depth; with no pixel visible nothing is drawn, else the visible fraction (with a small allowance for the edge) is the
+  flare's visibility.
+- **Strength of a part.** 1 up to `near x falloff`, then linear to 0 at `far x falloff` (distance to the radius box),
+  times the visibility; flag 4 also multiplies by `1 - d / 2`, `d` the source's distance from the screen centre in half
+  screen widths. Flag 1 scales the part's size by the strength, flag 2 its brightness (not drawn below 0.01).
+- **Place and size.** Centre at `offset` times the source's screen position (from the screen centre). Half-width
+  `size x screen width` pixels, half-height that over `aspect`; under 2 pixels it is not drawn; never smaller than
+  the source's square.
+- **Turn.** The source's horizontal screen position (-1 to 1) times the rotation member, in degrees, counter-clockwise.
+- **Colour.** The flare colour in HSV, value times amplification (clamped), saturation times `1 - desaturation`, times
+  the part's ARGB tint; additive.
+- **Glare** (highest flare quality): with the source within 0.2 half-widths of the centre, the whole screen is blended
+  towards the flare colour by `(1 - 5 d) x glare x visibility`.
+- **Suns** stand next to the world's sky entity, far below the map: they are drawn by the sky's background view, from
+  the sky viewer, and hidden by the main view's depth.
+
 ## `.tfx` text effect configuration
 
 `CTextEffectConfiguration` (`CResource` base with the extra `CResourceCustomData` member `.4`, null everywhere, then):
@@ -114,7 +138,7 @@ Common `CGraph` base (`rsc-ctl.md`), over the 72 graphs of the text effects and 
 
 ## Open questions
 
-1. Units and formulas for the flare (`.2` to `.8` as used in rendering): needed by T04 renderer; best settled with a reference capture (T01-038) or by the shader/material specs (T01-020).
+1. The flare's units and formulas are read ('How a flare is drawn'); not yet compared with a reference capture (T01-038).
 2. The `FlareFlags` bits beyond 0 and 1 and the byte order of `.10` (T01-061).
 3. Evaluation of the graph classes (shared with `rsc-ctl.md`): interpolation, the sine parameters, the role of `CGraph.8` to `.11`, how the x axis maps to time in a text effect.
 4. Whether the (`.1`, `.2`) / (`.3`, `.4`) reading of the text-effect graphs is right, and the roles of the three timing floats `.3` to `.5` of the configuration.

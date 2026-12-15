@@ -3110,6 +3110,7 @@ dependencies = [
  "serde",
  "ss2-assets",
  "ss2-core",
+ "ss2-format-fx",
  "ss2-format-mdl",
  "ss2-format-mtr",
  "ss2-format-tex",

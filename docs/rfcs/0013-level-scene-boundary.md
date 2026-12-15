@@ -1026,6 +1026,15 @@ RFC 0002's diagram), `ss2-world -> ss2-render-api, ss2-physics, ss2-vfs`, and `s
 ss2-physics, ss2-game, ss2-render-api`. New crates `ss2-format-wld` and `ss2-format-mdl` depend only on
 `ss2-core`, `ss2-meta` and other `ss2-format-*` crates.
 
+### Amendment 32: lens flares and lamp glows (T04-089)
+
+`ss2_render_api::flares` adds `Flare<T>` and `FlarePart<T>` (the values of the original's flare entity and its
+configuration, the texture as a generic key) with the CPU part of the drawing (`FlareView`, `part_color`).
+`LevelScene::flares` holds them with scene texture indices; `Renderer::set_flares` takes them with texture handles once
+per level, and they are dropped with the world. The renderer draws them after the world (before the view model) and
+the screen glare after the bloom; nothing per frame is asked of the app. A flare within the sky viewer's reach is
+marked `background`: its position is an offset from the camera and any world geometry hides it.
+
 ## Open questions
 
 - The UV v-direction and front-face winding of meshes are not yet verified (`docs/re/bmf.md`). The first
