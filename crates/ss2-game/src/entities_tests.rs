@@ -6377,6 +6377,41 @@ fn an_exploded_puppet_leaves_no_body_and_a_whole_one_sinks_before_it_is_gone() {
     assert!(world.take_corpse_sinks().is_empty());
 }
 
+/// T09-303: a body that did not burst as it died bursts when a hit takes the damage it has taken
+/// to the threshold; a hit short of it, or a bullet where bullets do not count, leaves it.
+#[test]
+fn a_hit_on_a_corpse_bursts_it_when_the_damage_reaches_the_threshold() {
+    let (mut world, id) = puppet_with_death(200, true);
+    world.puppet_mut(id).unwrap().health = 10.0;
+    hit_of(&mut world, id, 150.0, DamageType::from_raw(11));
+    world.sync_deaths();
+    assert_eq!(world.corpses().count(), 1, "under the threshold: a body");
+    assert!(world.take_death_explosions().is_empty());
+    assert_eq!(world.colliders().len(), 1, "shots can hit it");
+    let hit = |amount: f32, damage_type: DamageType| crate::projectile::DamageHit {
+        amount,
+        damage_type,
+        dealer: crate::projectile::TargetId(0),
+        direction: Vec3::ZERO,
+        point: Vec3::ZERO,
+    };
+    let mut targets = world.damage_targets_mut();
+    assert_eq!(targets.len(), 1);
+    // Bullets do not count for this one; a small blow is under the threshold.
+    assert!(!targets[0].receive_damage(hit(500.0, DamageType::Bullet)));
+    assert!(!targets[0].receive_damage(hit(20.0, DamageType::Impact)));
+    drop(targets);
+    assert_eq!(world.corpses().count(), 1);
+    assert!(world.take_death_explosions().is_empty());
+    world.damage_targets_mut()[0].receive_damage(hit(40.0, DamageType::Impact));
+    let blasts = world.take_death_explosions();
+    assert_eq!(blasts.len(), 1, "the hit that reached 200 bursts it");
+    assert_eq!(blasts[0].entity, id);
+    assert_eq!(world.corpses().count(), 0, "and the body is gone");
+    assert!(world.colliders().is_empty());
+    assert!(world.take_death_explosions().is_empty(), "once");
+}
+
 /// T09-190: only the hits of one burst count towards bursting apart: a puppet worn down by single
 /// shots far enough apart falls whole.
 #[test]

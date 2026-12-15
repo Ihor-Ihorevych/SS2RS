@@ -132,6 +132,8 @@ fn the_retail_fight_is_heard() {
         params_path: "Content/SeriousSam2/Databases/Puppets/Enemies/SciFi_Grunt.ep".to_owned(),
         transform: Mat4::IDENTITY,
         stretch: 1.0,
+        impulse: 0.0,
+        up_ratio: 0.0,
     });
     fight.fight(&mut audio, &vfs, &[death], &[]);
     assert!(fight.playing(&audio)[0] > 1, "the soldier's burst");

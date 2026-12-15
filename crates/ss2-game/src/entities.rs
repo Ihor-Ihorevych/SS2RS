@@ -117,6 +117,9 @@ mod level_flow;
 #[path = "entities_music.rs"]
 mod music_glue;
 
+#[path = "entities_corpse.rs"]
+mod corpse_body;
+
 #[path = "entities_fx.rs"]
 mod fx_glue;
 pub use fx_glue::FlyingModels;
@@ -497,6 +500,10 @@ pub struct Corpse {
     diagonal: f32,
     lifetime: f32,
     remaining: f32,
+    /// What a hit on the body counts towards (T09-303, `entities_corpse.rs`): `None` for a body
+    /// that cannot burst, and for one read back from a save.
+    #[serde(skip)]
+    body: Option<corpse_body::CorpseBody>,
 }
 
 impl Corpse {
@@ -3432,6 +3439,13 @@ impl GameplayWorld {
             .values_mut()
             .filter(|p| p.present() && !ridden.contains(&p.entity))
             .map(|p| p as &mut dyn DamageTarget)
+            // T09-303: a hit on a body that can still burst.
+            .chain(
+                self.corpses
+                    .iter_mut()
+                    .filter(|c| c.can_burst())
+                    .map(|c| c as &mut dyn DamageTarget),
+            )
             // T09-084: the props take damage too.
             .chain(
                 self.props
@@ -3481,6 +3495,12 @@ impl GameplayWorld {
                     .values()
                     .filter(|s| !s.gone() && !self.flow.hidden.contains(&s.entity))
                     .map(|s| s as &dyn DamageTarget),
+            )
+            .chain(
+                self.corpses
+                    .iter()
+                    .filter(|c| c.can_burst())
+                    .map(|c| c as &dyn DamageTarget),
             )
             .chain(self.diamond_targets())
             .collect()
@@ -3549,6 +3569,15 @@ impl GameplayWorld {
                     .length(),
                     lifetime,
                     remaining: lifetime,
+                    body: p.death.map(|death| corpse_body::CorpseBody {
+                        entity: *id,
+                        target_id: p.target_id,
+                        collider_id: p.collider_id,
+                        volumes: p.hit_volumes(),
+                        death,
+                        accumulated: p.accumulated_damage,
+                        burst: false,
+                    }),
                 });
             }
             // T09-215: what it held stays on the body until its death clip throws it off.
@@ -3572,6 +3601,8 @@ impl GameplayWorld {
     /// (`DoDying`'s test, `docs/re/puppet-record-members.md` section 5.1). Each death is looked
     /// at once. [`Self::sync_deaths`] calls this first, so no death is lost.
     fn note_deaths(&mut self) {
+        // T09-303: the corpses a hit burst.
+        self.burst_corpses();
         for puppet in self.puppets.values_mut() {
             if puppet.alive || puppet.death_noted {
                 continue;
@@ -3644,6 +3675,8 @@ impl GameplayWorld {
                         material: PhysMaterialId::default(),
                     })
             })
+            // T09-303: the bodies that can still burst.
+            .chain(self.corpse_colliders())
             // T09-084: the props' own boxes, below.
             .chain(self.prop_colliders())
             // T07-012: a closed (or mid-swing) door's own hulls, module docs on
