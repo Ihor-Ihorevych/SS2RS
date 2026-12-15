@@ -6,13 +6,14 @@
 use std::collections::BTreeMap;
 
 use ss2_core::math::{Mat4, Vec3};
-use ss2_format_mdl::DestructionDebris;
+use ss2_format_mdl::{DestructionDebris, DestructionShaker};
 use ss2_game::combat_fx::CombatFx;
 use ss2_game::debris::{
     BlastPush, Debris, ModelBreak, Piece, PieceBody, destruction_of, piece_body,
 };
 use ss2_game::entities::FlyingModels;
 use ss2_game::model_clips::puppet_model_path;
+use ss2_game::shaker::ShakingParams;
 use ss2_physics::controller::FluidColumn;
 use ss2_physics::query::SpatialQuery;
 use ss2_render::{Renderer, WorldBatch};
@@ -29,6 +30,8 @@ pub(crate) struct DebrisView {
     debris: Debris,
     /// The debris effects of the models that broke, by path.
     effects: BTreeMap<String, Vec<DestructionDebris>>,
+    /// The camera shakers of the models that broke, by path.
+    shakers: BTreeMap<String, Vec<DestructionShaker>>,
     /// What each piece model weighs against water (T07-064), by lower-case path.
     bodies: BTreeMap<String, PieceBody>,
     /// The model of each kind of puppet, by parameter file.
@@ -85,6 +88,36 @@ impl DebrisView {
         self.effects
             .entry(path.to_ascii_lowercase())
             .or_insert_with(|| destruction_of(vfs, path).map_or_else(Vec::new, |c| c.debris))
+    }
+
+    /// The camera shakes the models that broke among `events` start (T09-201, `CDFXShaker`): where, and the numbers. A
+    /// puppet that exploded as it died shakes by its model's destruction configuration too.
+    pub(crate) fn shakes(
+        &mut self,
+        events: &[CombatFx],
+        vfs: &dyn Vfs,
+    ) -> Vec<(Vec3, ShakingParams)> {
+        let mut out = Vec::new();
+        for event in events {
+            let (model, place) = match event {
+                CombatFx::Broke(at) => (at.model.clone(), at.position),
+                CombatFx::Death(death) => {
+                    let Some(model) = self.model_of(vfs, &death.params_path) else {
+                        continue;
+                    };
+                    (model, death.transform.transform_point3(Vec3::ZERO))
+                }
+                _ => continue,
+            };
+            let shakers = self
+                .shakers
+                .entry(model.to_ascii_lowercase())
+                .or_insert_with(|| {
+                    destruction_of(vfs, &model).map_or_else(Vec::new, |c| c.shakers)
+                });
+            out.extend(shakers.iter().map(|s| (place, ShakingParams::from(s))));
+        }
+        out
     }
 
     /// The model of the puppet of the parameter file at `params`, read once.

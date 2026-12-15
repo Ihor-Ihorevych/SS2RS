@@ -44,8 +44,9 @@ use ss2_meta::{Container, Decoded, FromValue, MetaDeserialize, ObjectRef, Value}
 
 mod effects;
 pub use effects::{
-    DestructionConfig, DestructionDebris, DestructionParticles, DestructionSound, Spread,
-    WeightedDebris, WeightedParticles, destruction_particles, mechanism_material,
+    DestructionConfig, DestructionDebris, DestructionParticles, DestructionShaker,
+    DestructionSound, Spread, WeightedDebris, WeightedParticles, destruction_particles,
+    mechanism_material,
 };
 
 const WHAT: &str = ".mdl model";

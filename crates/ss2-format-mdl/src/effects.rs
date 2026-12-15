@@ -134,6 +134,32 @@ pub struct DestructionSound {
     pub fall_off: f32,
 }
 
+/// One `CDFXShaker` of a destruction configuration: the camera shake a break starts (`CShakingParams`, the numbers
+/// of `docs/re/environment.md`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DestructionShaker {
+    /// Metres at full strength (`.1`).
+    pub hot_spot: f32,
+    /// Metres beyond which there is no shake (`.2`).
+    pub fall_off: f32,
+    /// Decay per second (`.3`).
+    pub damping: f32,
+    /// Up shake, metres (`.4`).
+    pub y_intensity: f32,
+    /// Depth shake, metres (`.5`).
+    pub z_intensity: f32,
+    /// Roll, degrees (`.6`).
+    pub b_intensity: f32,
+    /// Up shake, cycles a second (`.7`).
+    pub y_freq: f32,
+    /// Depth shake, cycles a second (`.8`).
+    pub z_freq: f32,
+    /// Roll, cycles a second (`.9`).
+    pub b_freq: f32,
+    /// Seconds the strength is held (`.10`).
+    pub const_period: f32,
+}
+
 /// The particle effects, sounds and debris of one destruction configuration (`CDestructionConfig`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct DestructionConfig {
@@ -145,6 +171,8 @@ pub struct DestructionConfig {
     pub sounds: Vec<DestructionSound>,
     /// Its debris, in file order.
     pub debris: Vec<DestructionDebris>,
+    /// Its camera shakers, in file order.
+    pub shakers: Vec<DestructionShaker>,
 }
 
 impl DestructionConfig {
@@ -409,6 +437,7 @@ pub fn destruction_particles(bytes: &[u8]) -> Result<Vec<DestructionConfig>> {
         let mut particles = Vec::new();
         let mut sounds = Vec::new();
         let mut debris = Vec::new();
+        let mut shakers = Vec::new();
         for effect in config.effects.iter().filter_map(|r| r.0) {
             if let Some(o) = d.object(effect)
                 && d.types.type_name(o.type_id) == Some("CDFXDebris")
@@ -420,6 +449,27 @@ pub fn destruction_particles(bytes: &[u8]) -> Result<Vec<DestructionConfig>> {
                     translation,
                     rotation,
                     spread,
+                });
+            }
+            if let Some(o) = d.object(effect)
+                && d.types.type_name(o.type_id) == Some("CDFXShaker")
+                && let Some(params) = member(&d, &o.value, "CDFXShaker", "dfxs_spShakingParams")
+            {
+                let read = |name: &str| {
+                    let v = number(&d, params, "CShakingParams", name);
+                    if v.is_finite() { v } else { 0.0 }
+                };
+                shakers.push(DestructionShaker {
+                    hot_spot: read("sp_fHotSpot"),
+                    fall_off: read("sp_fFallOff"),
+                    damping: read("sp_fDamping"),
+                    y_intensity: read("sp_fYIntensity"),
+                    z_intensity: read("sp_fZIntensity"),
+                    b_intensity: read("sp_fBIntensity"),
+                    y_freq: read("sp_fYFreq"),
+                    z_freq: read("sp_fZFreq"),
+                    b_freq: read("sp_fBFreq"),
+                    const_period: read("sp_fConstIntensityPeriod"),
                 });
             }
             if d.object(effect)
@@ -466,6 +516,7 @@ pub fn destruction_particles(bytes: &[u8]) -> Result<Vec<DestructionConfig>> {
             particles,
             sounds,
             debris,
+            shakers,
         });
     }
     Ok(out)

@@ -111,3 +111,31 @@ fn a_shaker_marked_to_start_with_the_level_does() {
     world.think_triggers(0.1, Vec3::ZERO);
     assert!(!world.view_shake(Vec3::ZERO).is_still());
 }
+
+#[test]
+fn a_breaking_model_shakes_the_view_near_it_and_the_shake_dies_down() {
+    let mut world = GameplayWorld::new();
+    let params = ShakingParams {
+        hot_spot: 5.0,
+        fall_off: 30.0,
+        damping: 5.0,
+        y_intensity: 0.1,
+        y_freq: 7.0,
+        ..ShakingParams::default()
+    };
+    world.shake_from(Vec3::new(10.0, 0.0, 0.0), params);
+    world.think_triggers(0.04, Vec3::ZERO);
+    assert!(!world.view_shake(Vec3::ZERO).is_still());
+    assert!(
+        world.view_shake(Vec3::new(500.0, 0.0, 0.0)).is_still(),
+        "too far"
+    );
+    assert_eq!(world.burst_shake_count(), 1);
+    world.think_triggers(3.0, Vec3::ZERO);
+    assert_eq!(
+        world.burst_shake_count(),
+        0,
+        "dropped once it has died down"
+    );
+    assert!(world.view_shake(Vec3::ZERO).is_still());
+}

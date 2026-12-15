@@ -316,3 +316,24 @@ fn damaged_files_do_not_panic() {
         let _ = mechanism_material(&bad, &|_| None);
     }
 }
+
+#[test]
+fn a_destruction_shaker_is_read_from_the_bears_model() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let path = ss2_vfs::VfsPath::new("Content/SeriousSam2/Models/Animals/Bear/Bear2.mdl").unwrap();
+    let bytes = ss2_vfs::Vfs::read(&vfs, &path).unwrap();
+    let configs = destruction_particles(&bytes).unwrap();
+    let shakers: Vec<_> = configs.iter().flat_map(|c| &c.shakers).collect();
+    let [shaker] = shakers.as_slice() else {
+        panic!("one shaker: {configs:?}");
+    };
+    assert_eq!(
+        (shaker.hot_spot, shaker.fall_off, shaker.damping),
+        (20.0, 50.0, 5.0)
+    );
+    assert_eq!(
+        (shaker.y_intensity, shaker.z_intensity, shaker.b_intensity),
+        (0.1, 0.1, 1.0)
+    );
+}
