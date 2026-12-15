@@ -138,9 +138,12 @@ pub(super) enum EffectConfig {
 /// or a carrying projectile the spawnee is made `sfx_fSpawnDelay` seconds after it was counted
 /// (the original's `CSpawnDelayerEntity`); with none of them it is made at once. The particle
 /// effect is handed to the presentation layer as an [`EffectEvent`] and its sound as a
-/// [`crate::world_sounds::WorldSound::Spawned`]; a projectile's flight is not modelled, so a
+/// [`crate::world_sounds::WorldSound::Spawned`]. Without a session that flies the carriers a
 /// projectile-carried spawnee also appears after the delay, with the projectile's burst heard
-/// there then ([`crate::world_sounds::WorldSound::Delivered`]).
+/// there then ([`crate::world_sounds::WorldSound::Delivered`]). When a session flies them
+/// ([`GameplayWorld::set_carriers_flown`], T09-311) the projectile is launched at that time instead,
+/// along the launch velocity at its speed and with the configured life after a touch, and the
+/// spawnee appears where it ends ([`GameplayWorld::deliver_carried`]).
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SpawnEffect {
     /// `sfx_fSpawnDelay`, seconds.
@@ -155,7 +158,19 @@ pub struct SpawnEffect {
     pub source_attachment: Option<String>,
     /// `sfxc_pgppProjectileParams`: the file of the projectile that carries the spawnee.
     pub carrier: Option<String>,
+    /// `sfxc_fProjectileLifeAfterTouch`: seconds the carrying projectile lives after its first touch
+    /// (negative: until its own life time).
+    #[serde(default = "no_life_after_touch")]
+    pub life_after_touch: f32,
 }
+
+/// `sfxc_fProjectileLifeAfterTouch` when the configuration does not say.
+fn no_life_after_touch() -> f32 {
+    -1.0
+}
+
+/// How long past its life time a carrying projectile is waited for.
+const CARRIER_GRACE_SECONDS: f64 = 2.0;
 
 /// The attachment of a spawn source when the configuration names none.
 const DEFAULT_SOURCE_ATTACHMENT: &str = "Barrel01";
@@ -185,6 +200,30 @@ pub(super) struct DelayedSpawn {
     launch: Launch,
     /// The projectile that carries it.
     carrier: Option<String>,
+    /// `sfxc_fProjectileLifeAfterTouch` of its configuration.
+    #[serde(default = "no_life_after_touch")]
+    life_after_touch: f32,
+}
+
+/// A carrying projectile for the session to fly ([`GameplayWorld::take_carrier_launches`]): give it
+/// the `token` ([`crate::projectile::ProjectileWorld::set_delivery`]) and, when it ends, hand the
+/// token and the place back to [`GameplayWorld::deliver_carried`].
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct CarrierLaunch {
+    /// Which spawnee it carries.
+    pub token: u64,
+    /// The projectile file's class.
+    pub class: crate::projectile::ProjectileClass,
+    /// Where it starts.
+    pub position: Vec3,
+    /// The way it flies (a unit vector).
+    pub direction: Vec3,
+    /// How fast: the length of the launch velocity.
+    pub speed: f32,
+    /// `en_fProjectileLifeAfterTouch`.
+    pub life_after_touch: f32,
+    /// The spawn source if there is one, else the spawner.
+    pub owner: EntityId,
 }
 
 /// How a new spawnee leaves its spawner (`SpawnOneSpawnee` rule 8).
@@ -1145,6 +1184,7 @@ impl GameplayWorld {
         // has made `MAX_SPAWNS_PER_THINK` spawnees the rest resume on the next one (a due think
         // keeps its due time, so nothing is skipped or double-counted).
         self.finish_delayed_spawns(end, &mut made);
+        self.finish_lost_carriers(end, &mut made);
         let mut i = 0;
         'spawners: while i < self.spawners.len() {
             while let Some((think, due)) = self.spawners[i].think {
@@ -1253,6 +1293,9 @@ impl GameplayWorld {
                 origin,
                 launch,
                 carrier: self.spawn_effect(&extras).and_then(|e| e.carrier.clone()),
+                life_after_touch: self
+                    .spawn_effect(&extras)
+                    .map_or_else(no_life_after_touch, |e| e.life_after_touch),
             });
         } else if let Some(id) = self.make_spawnee(spawner, &template, origin, launch) {
             made.push(id);
@@ -1509,6 +1552,14 @@ fn effect_of(object: &Record) -> SpawnEffect {
             Some(RecordValue::File(path)) => Some(path.clone()),
             _ => None,
         },
+        life_after_touch: match object.find(&MemberKey::named(
+            "CSpawnEffectConfiguration",
+            "sfxc_fProjectileLifeAfterTouch",
+        )) {
+            Some(RecordValue::Float(v)) => *v as f32,
+            Some(RecordValue::Int(v)) => *v as f32,
+            _ => no_life_after_touch(),
+        },
     }
 }
 
@@ -1581,6 +1632,9 @@ fn read_sfc(bytes: &[u8]) -> Option<SpawnEffect> {
             carrier: member("sfxc_pgppProjectileParams")
                 .and_then(ss2_meta::Value::as_ref_id)
                 .and_then(file_of),
+            life_after_touch: member("sfxc_fProjectileLifeAfterTouch")
+                .and_then(ss2_meta::Value::as_f64)
+                .map_or_else(no_life_after_touch, |v| v as f32),
         });
     }
     None
@@ -1704,8 +1758,24 @@ impl GameplayWorld {
                     sound: None,
                     source_attachment: None,
                     carrier: None,
+                    life_after_touch: no_life_after_touch(),
                 }),
             );
+        }
+        // The projectiles that carry spawnees: their classes, for a session that flies them.
+        for file in self.spawn_effect_carrier_files() {
+            if self.carrier_classes.contains_key(&file) {
+                continue;
+            }
+            let class = ss2_vfs::VfsPath::new(&file)
+                .map_err(|e| e.to_string())
+                .and_then(|path| crate::projectile_data::load_projectile_class(vfs, &path));
+            match class {
+                Ok(class) => {
+                    self.carrier_classes.insert(file, class);
+                }
+                Err(why) => tracing::warn!("a spawn projectile does not load: {why}"),
+            }
         }
     }
 
@@ -1955,6 +2025,15 @@ impl GameplayWorld {
         });
         due.sort_by(|a, b| a.due.total_cmp(&b.due));
         for d in due {
+            if let Some(class) = d
+                .carrier
+                .as_ref()
+                .filter(|_| self.carriers_flown)
+                .and_then(|file| self.carrier_classes.get(file).copied())
+            {
+                self.launch_carrier(d, class);
+                continue;
+            }
             if let Some(id) = self.make_spawnee(d.spawner, &d.template, d.origin, d.launch) {
                 if let Some(projectile) = d.carrier {
                     self.sounds
@@ -1963,6 +2042,84 @@ impl GameplayWorld {
                             position: d.origin.position,
                         });
                 }
+                made.push(id);
+            }
+        }
+    }
+
+    /// Say that a session flies the projectiles that carry spawnees (T09-311): it takes
+    /// [`Self::take_carrier_launches`], flies each and hands the end back to
+    /// [`Self::deliver_carried`]. Without it a carried spawnee appears at its spawner when the
+    /// configured delay is over, as before.
+    pub fn set_carriers_flown(&mut self, flown: bool) {
+        self.carriers_flown = flown;
+    }
+
+    /// The carrying projectiles started since the last call.
+    pub fn take_carrier_launches(&mut self) -> Vec<CarrierLaunch> {
+        std::mem::take(&mut self.carrier_launches)
+    }
+
+    /// The spawnee a carrier's token stands for appears at `at`, where the projectile ended
+    /// (`FinishConfigurationSpawning`, spec section 7): upright, turned to the closest player, with
+    /// no launch velocity of its own (**stand-in**: the original hands its launch parameters on, and
+    /// which of them reach the spawnee is not recovered). `None` for a token that is not carried.
+    pub fn deliver_carried(&mut self, token: u64, at: Vec3) -> Option<EntityId> {
+        let d = self.carriers_in_flight.remove(&token)?;
+        let toward = self
+            .closest_player(at, f32::MAX)
+            .and_then(|id| self.players.get(&id))
+            .map(|p| p.position - at)
+            .filter(|d| d.x.abs() + d.z.abs() > 1e-4);
+        let rotation = toward.map_or(d.origin.rotation, |d| {
+            Quat::from_rotation_y((-d.x).atan2(-d.z))
+        });
+        let launch = Launch {
+            velocity: Vec3::ZERO,
+            launched: false,
+            auto_fall: d.launch.auto_fall,
+            dropped: false,
+        };
+        let origin = Placement {
+            rotation,
+            position: at,
+        };
+        self.make_spawnee(d.spawner, &d.template, origin, launch)
+    }
+
+    /// Start the projectile that carries `d`'s spawnee and wait for its end.
+    fn launch_carrier(&mut self, mut d: DelayedSpawn, class: crate::projectile::ProjectileClass) {
+        let token = self.next_carrier;
+        self.next_carrier += 1;
+        let velocity = d.launch.velocity;
+        let owner = self.spawn_source_of(d.spawner).unwrap_or(d.spawner);
+        self.carrier_launches.push(CarrierLaunch {
+            token,
+            class,
+            position: d.origin.position,
+            direction: effect_facing(velocity, d.origin.rotation) * Vec3::NEG_Z,
+            speed: velocity.length(),
+            life_after_touch: d.life_after_touch,
+            owner,
+        });
+        // Should the projectile never report its end, the spawnee is made where it started once its
+        // longest life is over.
+        d.due += f64::from(class.life_time.max(0.0)) + CARRIER_GRACE_SECONDS;
+        self.carriers_in_flight.insert(token, d);
+    }
+
+    /// Make the spawnees whose carrying projectile never reported its end (module docs).
+    fn finish_lost_carriers(&mut self, end: f64, made: &mut Vec<EntityId>) {
+        let lost: Vec<u64> = self
+            .carriers_in_flight
+            .iter()
+            .filter(|(_, d)| d.due <= end)
+            .map(|(&t, _)| t)
+            .collect();
+        for token in lost {
+            if let Some(d) = self.carriers_in_flight.remove(&token)
+                && let Some(id) = self.make_spawnee(d.spawner, &d.template, d.origin, d.launch)
+            {
                 made.push(id);
             }
         }

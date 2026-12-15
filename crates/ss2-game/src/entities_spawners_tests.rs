@@ -630,6 +630,112 @@ fn a_spawn_effect_delays_the_spawnee_but_not_its_counting() {
     );
 }
 
+/// A world whose one spawner has a configuration that names the carrying projectile `Capsule.ep`
+/// (life after a touch 0.5 s), flown by a session.
+fn world_with_carrier() -> (GameplayWorld, EntityId) {
+    use crate::projectile::{DamageType, Pair, ProjectileClass, SeekParams};
+    let mut world = GameplayWorld::new();
+    let mut effect = Record::new(920, "CSpawnEffectConfiguration");
+    effect.members = vec![
+        RecordMember::new(
+            "CSpawnEffectConfiguration",
+            "sfx_fSpawnDelay",
+            RecordValue::Float(0.5),
+        ),
+        RecordMember::new(
+            "CSpawnEffectConfiguration",
+            "sfxc_pgppProjectileParams",
+            RecordValue::File("Capsule.ep".into()),
+        ),
+        RecordMember::new(
+            "CSpawnEffectConfiguration",
+            "sfxc_fProjectileLifeAfterTouch",
+            RecordValue::Float(0.5),
+        ),
+    ];
+    world.set_spawner_objects([(920, effect)].into());
+    let spawner = with_member(
+        spawner(100, 200, &Spec::new(1, 1)),
+        "SSpawnerEntity",
+        "en_sfcSpawnEffectConfig",
+        RecordValue::Ref(Some(920)),
+    );
+    let report = world.spawn_records(&[spawner, puppet(200)]);
+    let id = report.entities[0].1.unwrap();
+    world.carrier_classes.insert(
+        "Capsule.ep".into(),
+        ProjectileClass {
+            body: crate::free_body::Surface::DEFAULT,
+            source: crate::combat_fx::ProjectileSource::NONE,
+            falls_under_gravity: true,
+            homing: false,
+            add_shooter_velocity: false,
+            flying_speed: 10.0,
+            life_time: 4.0,
+            ignore_launcher_period: 0.0,
+            dont_explode_period: 0.0,
+            explodes_on_first_touch: true,
+            explodes_on_puppets: true,
+            direct_damage: Pair::flat(0.0),
+            area_damage: Pair::flat(0.0),
+            damage_hotspot: Pair::flat(0.0),
+            damage_falloff: Pair::flat(0.0),
+            damage_type: DamageType::Impact,
+            range_damage_owner_multiplier: 1.0,
+            direct_damage_owner_multiplier: 1.0,
+            stop_seeking_distance: 0.0,
+            seeking_angular_velocity_deg: 0.0,
+            min_power_seeking_ratio: 1.0,
+            seek: SeekParams::default(),
+        },
+    );
+    world.set_carriers_flown(true);
+    (world, id)
+}
+
+/// T09-311: a flown carrier launches after the effect's delay, the spawnee waits for its end and
+/// then stands where it ended, turned to the closest player.
+#[test]
+fn a_carried_spawnee_appears_where_its_projectile_ends() {
+    let (mut world, id) = world_with_carrier();
+    let player = world.sync_player(0, Vec3::new(10.0, 0.0, 0.0), true, 100.0);
+    let _ = player;
+    assert!(world.trigger_spawner_simple(id, &effective()));
+    let early = run_for(&mut world, 0.4);
+    assert!(early.is_empty() && world.take_carrier_launches().is_empty());
+    let made = run_for(&mut world, 1.0);
+    assert!(made.is_empty(), "nothing is made at the launch");
+    let launches = world.take_carrier_launches();
+    assert_eq!(launches.len(), 1);
+    assert_eq!(launches[0].life_after_touch, 0.5);
+    assert_eq!(launches[0].speed, 0.0, "no launcher, no speed");
+    assert_eq!(world.named_event_counts().get("OneSpawned"), Some(&1));
+    assert_eq!(world.named_event_counts().get("SpawneeAvailable"), None);
+    let at = Vec3::new(2.0, 1.0, 3.0);
+    let spawnee = world.deliver_carried(launches[0].token, at).unwrap();
+    assert_eq!(world.named_event_counts().get("SpawneeAvailable"), Some(&1));
+    assert!((x_of(&world, spawnee) - at.x).abs() < 1e-3);
+    assert!(
+        world.deliver_carried(launches[0].token, at).is_none(),
+        "once"
+    );
+    assert!(
+        world.take_world_sounds().is_empty(),
+        "the projectile's own burst is heard, not a second one"
+    );
+}
+
+/// T09-311: a carrier that never reports its end does not lose the spawnee.
+#[test]
+fn a_carried_spawnee_of_a_lost_projectile_appears_after_its_life_time() {
+    let (mut world, id) = world_with_carrier();
+    assert!(world.trigger_spawner_simple(id, &effective()));
+    let _ = run_for(&mut world, 1.0);
+    assert_eq!(world.take_carrier_launches().len(), 1);
+    assert_eq!(run_for(&mut world, 3.0).len(), 0);
+    assert_eq!(run_for(&mut world, 3.0).len(), 1);
+}
+
 #[test]
 fn a_spawn_effect_faces_the_launch_velocity_or_the_origin() {
     let up = effect_facing(Vec3::Y * 3.0, Quat::IDENTITY);

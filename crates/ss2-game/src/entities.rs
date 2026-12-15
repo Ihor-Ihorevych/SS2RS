@@ -261,7 +261,8 @@ pub(crate) use mover_parts::mover_part_of_collider;
 pub use mover_parts::{Riding, mover_child_serials};
 pub use patrol_glue::PatrolCensus;
 pub use spawners::{
-    EffectEvent, HOP_SECONDS, SLOT_RETRY_SECONDS, SpawnEffect, SpawnFeatureCounts, SpawnerInfo,
+    CarrierLaunch, EffectEvent, HOP_SECONDS, SLOT_RETRY_SECONDS, SpawnEffect, SpawnFeatureCounts,
+    SpawnerInfo,
 };
 use spawners::{SpawnSlots, SpawnerRuntime, SpawnerSetup};
 
@@ -2398,6 +2399,16 @@ pub struct GameplayWorld {
     spawn_effect_files: BTreeMap<String, spawners::SpawnEffect>,
     /// Spawnees whose spawn effect is still playing.
     delayed_spawns: Vec<spawners::DelayedSpawn>,
+    /// Whether a session flies the projectiles that carry spawnees ([`Self::set_carriers_flown`]).
+    carriers_flown: bool,
+    /// The carrying projectiles' classes, read by [`Self::resolve_spawn_effects`], by file.
+    carrier_classes: BTreeMap<String, crate::projectile::ProjectileClass>,
+    /// Carrying projectiles to start, not yet taken ([`Self::take_carrier_launches`]).
+    carrier_launches: Vec<spawners::CarrierLaunch>,
+    /// Spawnees a flying projectile carries, by the token it was launched with.
+    carriers_in_flight: BTreeMap<u64, spawners::DelayedSpawn>,
+    /// The next carrier token.
+    next_carrier: u64,
     /// One-shot particle effects started since the presentation layer last took them
     /// ([`Self::take_effect_events`]).
     effect_events: Vec<spawners::EffectEvent>,
@@ -2634,6 +2645,11 @@ impl GameplayWorld {
             spawn_effect_files: BTreeMap::new(),
             effect_events: Vec::new(),
             delayed_spawns: Vec::new(),
+            carriers_flown: false,
+            carrier_classes: BTreeMap::new(),
+            carrier_launches: Vec::new(),
+            carriers_in_flight: BTreeMap::new(),
+            next_carrier: 0,
             death_spawners: BTreeMap::new(),
             props: BTreeMap::new(),
             prop_models: BTreeMap::new(),

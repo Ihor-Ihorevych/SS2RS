@@ -935,6 +935,33 @@ fn a_projectile_with_a_life_after_touch_explodes_that_long_after_its_touch() {
     );
 }
 
+/// T09-311: a projectile marked as carrying something reports its token and where it ended, once.
+#[test]
+fn a_carrying_projectile_reports_where_it_ended() {
+    let mut world = ProjectileWorld::new();
+    let id = world.spawn(basic_spawn(
+        rocket_class(30.0),
+        Vec3::ZERO,
+        Vec3::new(0.0, 0.0, -1.0),
+    ));
+    world.set_delivery(id, 7);
+    let wall = wall_at_z(-10.0);
+    for _ in 0..120 {
+        if !world.step(DT, &wall, Vec3::ZERO, &[]).is_empty() {
+            break;
+        }
+    }
+    let ended = world.take_deliveries();
+    assert_eq!(ended.len(), 1);
+    assert_eq!(ended[0].0, 7);
+    assert!(
+        (ended[0].1.z + 10.0).abs() < 0.5,
+        "at the wall: {:?}",
+        ended[0].1
+    );
+    assert!(world.take_deliveries().is_empty(), "taken once");
+}
+
 /// -1 (the value of every weapon's shot) reads nothing: a rocket bursts at once.
 #[test]
 fn a_projectile_without_a_life_after_touch_bursts_on_its_touch() {
