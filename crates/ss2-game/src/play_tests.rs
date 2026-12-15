@@ -2271,7 +2271,8 @@ fn a_flame_that_touches_a_puppet_leaves_it_burning_for_five_a_second() {
     for _ in 0..6 {
         s.update(&PlayInput::default(), DT);
     }
-    assert_eq!(s.projectiles().len(), 0, "the flame landed");
+    // T09-328: it flew on through the puppet and burst nowhere.
+    assert_eq!(s.projectiles().len(), 1, "the flame flew on");
     assert_eq!(start - health(&s), 6.0, "the hit itself");
     assert!(
         s.flames

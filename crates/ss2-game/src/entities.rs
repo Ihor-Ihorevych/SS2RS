@@ -1492,6 +1492,15 @@ impl DamageTarget for PuppetRuntime {
         self.alignment == Alignment::Evil
     }
 
+    fn is_puppet(&self) -> bool {
+        true
+    }
+
+    /// `pbp_bForcesPiercingProjectileToExplode` of its parameter file (T09-328).
+    fn forces_piercing_to_explode(&self) -> bool {
+        self.body.is_some_and(|b| b.forces_piercing_to_explode)
+    }
+
     /// Runs `hit` through [`crate::damage::receive_damage`] (module docs on the armour split,
     /// `crate::damage` module docs on the pipeline itself) and applies any resulting knockback to
     /// [`Self::position`] directly, since this engine's puppets have no velocity to apply a real

@@ -754,9 +754,17 @@ impl PlaySession {
             self.impact_marks.record(explosion.position);
         }
         self.last_kills.clear();
-        if !self.last_explosions.is_empty() {
+        // T09-328: a flame that flew on through puppets deals its direct damage and sets them on
+        // fire like a burst would, but leaves no mark and no burst.
+        let touches = self.projectiles.take_touches();
+        let applied: Vec<projectile::Explosion> = touches
+            .iter()
+            .chain(self.last_explosions.iter())
+            .copied()
+            .collect();
+        if !applied.is_empty() {
             let mut targets = self.gameplay.damage_targets_mut();
-            for explosion in &self.last_explosions {
+            for explosion in &applied {
                 self.last_kills.extend(projectile::apply_explosion(
                     explosion,
                     &self.physics,
@@ -778,10 +786,17 @@ impl PlaySession {
             self.hurt_player_with_explosions();
             // T09-015: a flamer projectile that touched a puppet leaves it burning (only the
             // flamer's file deals `DMT_HEAT`, `docs/re/weapon-runtime-behaviour.md` section 3).
-            for explosion in &self.last_explosions {
+            for explosion in &applied {
                 if explosion.damage_type == projectile::DamageType::Heat
                     && let Some(hit) = explosion.direct_hit
                 {
+                    // T09-328: what is not a puppet shows the flame of a model at the touch.
+                    if self.gameplay.puppet_of_target(hit.target).is_none() {
+                        self.fx.push(CombatFx::ModelFlame {
+                            point: explosion.position,
+                        });
+                        continue;
+                    }
                     // T09-015l: only a puppet that takes damage from the shooter burns.
                     let Some((feet, burns)) = self.gameplay.burn_facts(hit.target, PLAYER_TARGET)
                     else {
