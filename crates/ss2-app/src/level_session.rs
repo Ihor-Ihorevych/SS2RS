@@ -962,6 +962,7 @@ fn upload_crumbs(
                         texture: material.base_texture.map(|t| textures[t as usize]),
                         tint: material.base_color,
                         alpha_cutoff: alpha_cutoff(material),
+                        full_bright: material.shade.as_ref().is_some_and(|s| s.full_bright),
                     });
                 }
                 parts[m] = Some(built);
