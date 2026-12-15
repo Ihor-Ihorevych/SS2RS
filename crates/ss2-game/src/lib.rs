@@ -13,6 +13,7 @@ pub mod auto_aim;
 mod ball_drive;
 pub mod beam_gun;
 pub mod behavior;
+pub mod bomb_glare;
 pub mod bouncers;
 pub mod brain;
 pub mod camera_shot;
