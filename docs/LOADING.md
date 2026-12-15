@@ -31,9 +31,13 @@ draw_text(load.status());            // "Building the world: 120 / 200"
 
 Fifteen unit tests and two doctests: the weighted mean in three configurations, unknown and overshot totals, finishing, stage limits and bad weights (and ids from nowhere), the bar's chase, its never going back and its finish, bad time steps, the estimate's silence and its value on a steady 10 %-a-second load, its smoothing against a hand-computed value (8.9 s at 2.1 s in), the late discovery of work, the status line through a whole load, and the tip cycle, interval, seeds and odd inputs. **Twenty-four deliberate breakages: sixteen failed a test at once and eight survived**; two were equivalent and I **removed the code** (an exact-1.0 shortcut and a clamp on the fraction: each term is at most its weight and floating-point addition is monotonic, so the sum cannot exceed the total weight, and with every stage finished the two sums are the same number), and six were real gaps (negative speed, the smoothing factor, seed 0, the shuffle's range, the minimum tip interval, and an infinite time). Three of those only fell once I chose inputs that tell the right code from the mutant: with three tips `usize::MAX` is a multiple of 3 and a saturated time landed on the same tip by chance, so the test uses four; and the first late-discovery test used a drop too small to push the mutated speed below zero for long enough.
 
-## Not covered (follow-up T10-009b)
+## The app's screen (T10-009b)
 
-- **Nothing draws it**: no bar, text or tip is drawn, and nothing in the engine reports progress to a tracker (the loaders, the world, the renderer's warm-up do not exist yet or do not call it).
-- **Tips are caller-supplied text**: the game's own tips and their localization (T10-011) are not here, and the screen's background art and layout are the menu skin's (T10-033).
-- **No cancellation or error display** (a failed load is the caller's to handle: it can finish a stage and show its own message), no per-file names, and no persistence of how long loads took last time to improve the estimate.
+`ss2-app/src/loading_screen.rs` draws it for every load (a new game or picked level, a level change, "Restart Level", quick load and "Continue"): the picture the level's `.nfo` names in `LOADING_SCREEN` (else `LoadingScreens/Default.tex`) over the whole window, `Menu/LevelLoadingOverlay.tex` (blank in the 2.100 patch) and `Menu/SeriousSam2Logo.tex`, the bar, "Loading..." and the level's name, placed by the numbers of `Menus/CMSLoading.rsc` on a 640 by 480 screen stretched to 16:9. The level loads on a worker thread, which reports the world, models, textures and collision stages; the level is entered one frame after the bar is filled. Entering it (spawning, sounds, the texture upload) still runs on the main thread with that last frame on the screen.
+
+## Not covered (follow-up T10-046)
+
+- **Tips** and their localization (T10-011), the original skin's fonts (the built-in text is used), the model preview and the description of the level's `LOADING_MODEL`, and "Please press a key to continue" after the load (the level starts by itself).
+- **The shader and pipeline-cache warm-up** is not a stage.
+- **No cancellation or error display** (a failed load goes back to the level list), no per-file names, and no persistence of how long loads took last time to improve the estimate.
 - **The speed (1.5 a second), the smoothing (0.9) and the two-second wait are my numbers**, not tuned on a screen.

@@ -31,6 +31,7 @@ mod item_particles;
 mod item_render;
 mod level_end;
 mod level_session;
+mod loading_screen;
 mod minigun_sound;
 mod model_sounds;
 mod mover_render;

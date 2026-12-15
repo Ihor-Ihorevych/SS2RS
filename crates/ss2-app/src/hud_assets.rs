@@ -68,7 +68,7 @@ pub(crate) const WEAPON_FILES: [&str; 17] = [
 ];
 
 /// Decode a `.tex` of the install to RGBA8.
-fn read_texture(vfs: &dyn Vfs, path: &str) -> Result<ImageRgba8, String> {
+pub(crate) fn read_texture(vfs: &dyn Vfs, path: &str) -> Result<ImageRgba8, String> {
     let vpath = VfsPath::new(path).map_err(|e| format!("{path}: {e}"))?;
     let bytes = vfs.read(&vpath).map_err(|e| format!("{path}: {e}"))?;
     let tex = Texture::from_bytes(&bytes).map_err(|e| format!("{path}: {e}"))?;
