@@ -297,9 +297,11 @@ impl GameplayWorld {
                 .filter(|p| p.present())
                 .map(|p| Toucher::puppet(p.entity, &p.hull, p.position)),
         );
-        // T09-144: a killer's `DMT_KILLER` goes to any entity, not only the characters: the
-        // props that stand in it are touched at the middle of their bounds. (Items and the
-        // breaking scenery are left alone: the scenery lies under many a killer volume.)
+        // T09-144: a periodic killer's `DMT_KILLER` goes to any entity, not only the characters:
+        // the props that stand in it are touched at the middle of their bounds. T09-316: a
+        // killer that kills (instantly, or with a period of 0) works on puppets only
+        // (`trigger-area-rules.md` section 3 B), so a prop is left alone by it. Items are left
+        // out: they have no health to take it from.
         touchers.extend(
             self.props
                 .values()
@@ -324,6 +326,9 @@ impl GameplayWorld {
                     };
                     (amount, DamageType::Killer)
                 } else {
+                    if !toucher.is_player && !self.puppets.contains_key(&toucher.entity) {
+                        continue;
+                    }
                     (KILL_SENTINEL, killer.lethal_type())
                 };
                 if toucher.is_player {
