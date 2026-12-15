@@ -10,6 +10,7 @@ pub mod air_flight;
 pub mod air_pass;
 pub mod attack_run;
 pub mod auto_aim;
+mod ball_drive;
 pub mod beam_gun;
 pub mod behavior;
 pub mod bouncers;

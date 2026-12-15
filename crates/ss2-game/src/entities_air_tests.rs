@@ -76,7 +76,7 @@ fn a_standing_breakable_stops_a_flier_and_a_kick_throws_off() {
         max_speed_ratio: 0.0,
     };
     let push = launch(Vec3::new(0.0, 3.0, 0.0), Vec3::new(2.0, 0.0, 0.0), &kick);
-    assert!(push.x > 7.0 && push.y > 1.5 && push.z == 0.0, "{push}");
+    assert!(push.x > 35.0 && push.y > 9.0 && push.z == 0.0, "{push}");
 }
 
 /// Under its start health a puppet heals to the end health, unless a script forbids it.
@@ -172,12 +172,12 @@ fn a_kick_needs_its_minimum_speed_and_hurts_more_the_faster() {
 fn a_kick_swings_out_to_the_side_the_victim_is_on_and_rises() {
     let rhino = rhino_kick();
     // It faces -Z. A victim dead ahead goes off to its right, one on its left to its left.
-    let ahead = rhino.push(Vec3::NEG_Z, Vec3::NEG_Z);
+    let ahead = rhino.push(Vec3::NEG_Z, Vec3::NEG_Z, 100.0);
     assert!(ahead.x > 0.0 && ahead.y > 0.0 && ahead.z < 0.0, "{ahead}");
-    let left = rhino.push(Vec3::NEG_X, Vec3::NEG_Z);
+    let left = rhino.push(Vec3::NEG_X, Vec3::NEG_Z, 100.0);
     assert!(left.x < 0.0 && left.z > 0.0, "{left}");
-    // 2500 over the factor of the melee blows, 20 degrees up, 30 degrees out.
-    let speed = 2500.0 * crate::damage::KNOCKBACK_METRES_PER_IMPULSE;
+    // An impulse of 2500 on 100 kg, 20 degrees up, 30 degrees out.
+    let speed = 25.0;
     assert!((ahead.length() - speed).abs() < 1e-3);
     assert!((ahead.y - speed * 20f32.to_radians().sin()).abs() < 1e-3);
     let across = ahead.x.hypot(ahead.z);

@@ -142,10 +142,9 @@ impl Kick {
     /// The speed a kick throws a player off with. `toward` is the horizontal unit vector from
     /// the kicker to him and `forward` the way the kicker faces. The direction swings out to the
     /// side he is on (away from the kicker's axis) by [`Self::launch_heading`] and rises by
-    /// [`Self::launch_pitch`]; the impulse becomes a speed by the factor of the melee blows
-    /// (**stand-in**: not by the player's mass).
+    /// [`Self::launch_pitch`]; the speed is the impulse over the victim's `mass`, kilograms.
     #[must_use]
-    pub fn push(&self, toward: Vec3, forward: Vec3) -> Vec3 {
+    pub fn push(&self, toward: Vec3, forward: Vec3, mass: f32) -> Vec3 {
         let right = Vec3::new(-forward.z, 0.0, forward.x);
         // The original turns by the heading to the right of a thing on its right or ahead (up
         // to a tenth of the way to its left) and to the left of one on its left.
@@ -157,7 +156,7 @@ impl Kick {
             -toward.x * sin + toward.z * cos,
         );
         let (up, along) = self.launch_pitch.to_radians().sin_cos();
-        (swung * along + Vec3::Y * up) * self.impulse * crate::damage::KNOCKBACK_METRES_PER_IMPULSE
+        (swung * along + Vec3::Y * up) * self.impulse / mass
     }
 }
 

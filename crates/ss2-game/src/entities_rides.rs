@@ -68,6 +68,9 @@ pub(super) struct RideState {
     /// The top speed each rolling ball's parameter file declares, by path: a ball nobody can sit
     /// in has no profile, and runs into the player all the same (T09-284).
     ball_speeds: BTreeMap<String, f32>,
+    /// The acceleration each of those files declares (T09-287).
+    #[serde(default)]
+    ball_accels: BTreeMap<String, f32>,
 }
 
 /// The turn of a rolling ball's shell (T09-238): in the original the ball is a free sphere the
@@ -106,6 +109,14 @@ pub(crate) fn rolled(turn: Quat, moved: Vec3, radius: f32) -> Quat {
 }
 
 impl RideState {
+    /// The top speed and acceleration of the rolling ball whose parameter file is at
+    /// `params_path`; `None` for anything else.
+    pub(super) fn ball_motor(&self, params_path: Option<&str>) -> Option<(f32, f32)> {
+        let path = params_path?;
+        let top = *self.ball_speeds.get(path)?;
+        Some((top, self.ball_accels.get(path).copied().unwrap_or(15.0)))
+    }
+
     /// A puppet was made from `record`: remember the riders it is placed with, to be put on it at
     /// the next think.
     pub(super) fn queue_mounts(&mut self, id: EntityId, record: &Record) {
@@ -215,6 +226,9 @@ impl GameplayWorld {
     pub(crate) fn note_ball_params(&mut self, params_path: &str, params: &EntityParams) {
         if let Some(top) = rides::rolling_top_speed(params) {
             self.rides.ball_speeds.insert(params_path.to_string(), top);
+            self.rides
+                .ball_accels
+                .insert(params_path.to_string(), rides::rolling_acceleration(params));
         }
     }
 
@@ -763,9 +777,18 @@ impl GameplayWorld {
             let driven = ridden.contains(&id);
             let mut to = at;
             if !driven && wanted.length() <= ROLL_JUMP {
-                to = self.stopped_at_players(id, wanted, at);
+                let touched;
+                (to, touched) = self.stopped_at_players(id, wanted, at);
                 if to != at {
                     self.place_upright(id, to, None);
+                }
+                // It comes off him again (T09-287).
+                if let Some(out) = touched
+                    && let Some(puppet) = self.puppets.get_mut(&id)
+                {
+                    puppet
+                        .vigour
+                        .rebound(-out, crate::ball_drive::PLAYER_RESTITUTION);
                 }
             }
             let roll = self.rides.rolls.entry(id).or_insert(Roll {
@@ -796,10 +819,11 @@ impl GameplayWorld {
     /// Where the ball `id`, moved by `moved` to `at`, ends: it stops against a player, as the
     /// sphere of the original's physics does, at the distance its kick and his own walk measure
     /// him from it. The AI that moves it does not keep a ball out of anyone.
-    fn stopped_at_players(&self, id: EntityId, moved: Vec3, at: Vec3) -> Vec3 {
+    fn stopped_at_players(&self, id: EntityId, moved: Vec3, at: Vec3) -> (Vec3, Option<Vec3>) {
         let Some(mut solid) = self.puppets.get(&id).and_then(solid_of) else {
-            return at;
+            return (at, None);
         };
+        let mut touched = None;
         let mut step = Vec3::new(moved.x, 0.0, moved.z);
         // As it was before the move.
         solid.shift(-step);
@@ -814,9 +838,11 @@ impl GameplayWorld {
             let over = step.dot(touch.out) - touch.gap.max(0.0);
             if !touch.above && over > 0.0 {
                 step -= touch.out * over;
+                touched = Some(touch.out);
             }
         }
-        Vec3::new(at.x - moved.x + step.x, at.y, at.z - moved.z + step.z)
+        let to = Vec3::new(at.x - moved.x + step.x, at.y, at.z - moved.z + step.z);
+        (to, touched)
     }
 
     fn mount_waiting(&mut self) {

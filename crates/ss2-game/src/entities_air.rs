@@ -35,6 +35,7 @@ use super::{GameplayWorld, PuppetRuntime};
 use crate::hull::Hull;
 use crate::projectile::{DamageHit, DamageTarget, DamageType};
 use crate::puppet_body::Kick;
+use crate::solid_bodies::PLAYER_MASS;
 use crate::triggers::GameEvent;
 
 /// The radius the player is kicked at, metres.
@@ -50,7 +51,7 @@ pub struct Vigour {
     healing: bool,
     /// Seconds not yet turned into health.
     heal_clock: f32,
-    /// The velocity of its flight.
+    /// The velocity of its flight, or of a ball's rolling.
     velocity: Vec3,
     /// Seconds until the next kick of a character, and of anything else.
     kick_wait: f32,
@@ -62,6 +63,20 @@ pub struct Vigour {
 }
 
 impl Vigour {
+    /// The velocity of its flight, or of its rolling.
+    pub(super) fn velocity(&self) -> Vec3 {
+        self.velocity
+    }
+
+    pub(super) fn set_velocity(&mut self, velocity: Vec3) {
+        self.velocity = velocity;
+    }
+
+    /// Bounce off something whose side `normal` faces the ball (`crate::ball_drive`).
+    pub(super) fn rebound(&mut self, normal: Vec3, restitution: f32) {
+        self.velocity = crate::ball_drive::bounce(self.velocity, normal, restitution);
+    }
+
     /// Stand still in the air.
     pub(super) fn stop_flying(&mut self) {
         self.velocity = Vec3::ZERO;
@@ -204,14 +219,14 @@ pub(super) fn fly(
 /// How near a flier's body counts as touching a thing, metres.
 const TOUCH_SLACK: f32 = 0.25;
 
-/// The speed a kick throws the player off with: the kick's impulse, away from the kicker and
-/// raised by its launch angle (the impulse-to-speed factor is the one of the melee blows).
+/// The speed a kick throws the player off with: the kick's impulse over his mass, away from the
+/// kicker and raised by its launch angle.
 pub(super) fn launch(kicker: Vec3, feet: Vec3, kick: &Kick) -> Vec3 {
     let away = Vec3::new(feet.x - kicker.x, 0.0, feet.z - kicker.z)
         .try_normalize()
         .unwrap_or(Vec3::X);
     let (up, along) = kick.launch_pitch.to_radians().sin_cos();
-    (away * along + Vec3::Y * up) * kick.impulse * crate::damage::KNOCKBACK_METRES_PER_IMPULSE
+    (away * along + Vec3::Y * up) * kick.impulse / PLAYER_MASS
 }
 
 impl PuppetRuntime {
@@ -335,7 +350,10 @@ impl GameplayWorld {
                 let amount = kick.damage_at(ratio);
                 if amount > 0.0 {
                     puppet.vigour.kick_wait = kick.period;
-                    hits.push((amount, kick.push(touch.out, super::puppet_forward(puppet))));
+                    hits.push((
+                        amount,
+                        kick.push(touch.out, super::puppet_forward(puppet), PLAYER_MASS),
+                    ));
                     break;
                 }
             }

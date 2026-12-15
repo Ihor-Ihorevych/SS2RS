@@ -119,7 +119,9 @@ impl GameplayWorld {
             && amount > 0.0
             && let Some(puppet) = self.puppets.get_mut(&id)
         {
-            let push = kick.push(way, forward);
+            // Stand-in: a puppet is thrown as a body of the mass the melee blows use.
+            let mass = crate::damage::KNOCKBACK_METRES_PER_IMPULSE.recip();
+            let push = kick.push(way, forward, mass);
             let died = puppet.receive_damage(DamageHit {
                 amount,
                 damage_type: DamageType::Kicking,
