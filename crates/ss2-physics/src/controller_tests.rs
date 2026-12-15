@@ -410,6 +410,33 @@ fn a_thin_ledge_at_chest_height_stops_the_walker() {
 }
 
 #[test]
+fn a_body_left_touching_a_wall_still_moves_away_from_it_along_it_and_up() {
+    // Exactly one radius from the wall: not an overlap, but the cast reports the wall at distance 0
+    // whichever way the body moves. Away, along and up must still be free.
+    let wall = (Vec3::new(-1.0, 0.0, -5.0), Vec3::new(0.0, 3.0, 5.0));
+    let w = world(&[floor(), wall]);
+    let cfg = WalkConfig::PROVISIONAL;
+    let start = Vec3::new(cfg.radius, SKIN, 0.0);
+    let after = |input: &WalkInput| {
+        let mut p = Walker::new(start);
+        p.grounded = true;
+        run(&w, &mut p, input, 0.25)
+    };
+    let away = after(&WalkInput {
+        wish: Vec2::new(1.0, 0.0),
+        ..forward()
+    });
+    assert!(away.last().unwrap().x > start.x + 0.5, "{away:?}");
+    let along = after(&forward());
+    assert!(along.last().unwrap().z < -0.5, "{along:?}");
+    let up = after(&WalkInput {
+        jump: true,
+        ..idle()
+    });
+    assert!(up.last().unwrap().y > 1.0, "{up:?}");
+}
+
+#[test]
 fn a_floor_the_walker_sinks_into_does_not_hide_a_wall() {
     // Standing 5 cm into the floor and walking along it: one capsule cast reports only the floor
     // (at 0, moved along, so ignored); the walker must step out of it and still see the wall.
