@@ -138,6 +138,17 @@ pub(crate) fn load_font(
     Ok((bitmap, handle, size))
 }
 
+/// The power-up elements' pictures, [`HudImage::PowerUp`] by `PowerUpIndex`.
+pub(crate) const POWER_UP_FILES: [&str; 7] = [
+    "seriousstrength",
+    "seriousspeed",
+    "seriousjump",
+    "seriousdamage",
+    "seriousscore",
+    "invulnerability",
+    "invisibility",
+];
+
 /// The vehicle element's pictures (T09-230), [`HudImage::Vehicle`] by position: the element's own (`vehicles_ATV`,
 /// shown for a ride without a picture of its own) and the rides' `mpp_ptxRideIcon` pictures.
 pub(crate) const VEHICLE_FILES: [&str; 11] = [
@@ -244,6 +255,9 @@ impl HudAssets {
         for (index, name) in (0u8..).zip(WEAPON_FILES) {
             let path = format!("{WEAPONS}/{name}.tex");
             assets.add_texture(renderer, vfs, HudImage::WeaponIcon(index), &path);
+        }
+        for (index, name) in (0u8..).zip(POWER_UP_FILES) {
+            assets.add_texture(renderer, vfs, HudImage::PowerUp(index), &hud(name));
         }
         for (index, name) in (0u8..).zip(VEHICLE_FILES) {
             assets.add_texture(renderer, vfs, HudImage::Vehicle(index), &hud(name));

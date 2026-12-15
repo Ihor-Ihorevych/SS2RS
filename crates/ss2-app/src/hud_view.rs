@@ -8,7 +8,8 @@
 //! [`HudView::picked`] and [`HudView::hit`].
 
 use ss2_game::entities::AimedPuppet;
-use ss2_game::items::ItemEffect;
+use ss2_game::items::{ItemEffect, PowerUpIndex};
+use ss2_game::power_ups::duration_seconds;
 use ss2_game::way_markers::{self, WayMarker, WayMarkerKind};
 use ss2_game::weapon_data::AmmoKind;
 use ss2_game::weapon_slots::WeaponSelection;
@@ -17,8 +18,8 @@ use ss2_render::{Renderer, UiFrame};
 use ss2_render_api::{Camera, Projection};
 use ss2_sim::EntityId;
 use ss2_ui::hud::{
-    AmmoIcon, Edge, HAlign, Hud, HudCmd, HudFrame, HudImage, HudMetrics, HudState, ListedWeapon,
-    Talker, VERTICAL_ROWS, WeaponListShown, edge_for,
+    AmmoIcon, Edge, Hud, HudFrame, HudImage, HudMetrics, HudResources, HudState, ListedWeapon,
+    PowerUpShown, Talker, VERTICAL_ROWS, WeaponListShown, edge_for, overlays,
 };
 use ss2_ui::{Canvas, Color, Rect, Vec2};
 use ss2_vfs::Vfs;
@@ -35,6 +36,9 @@ pub(crate) struct HudView {
     boss: Option<(String, f32)>,
     /// The use key's prompt for what the player looks at (T09-169: a ride to get into).
     prompt: Option<String>,
+    respawn: bool,
+    the_end: bool,
+    power_ups: Vec<PowerUpShown>,
     /// The enemy marker of this frame, and the seconds since another one was aimed at (T09-191).
     target: Option<TargetMarker>,
     target_age: f32,
@@ -151,6 +155,9 @@ impl HudView {
             ui: UiFrame::new(),
             boss: None,
             prompt: None,
+            respawn: false,
+            the_end: false,
+            power_ups: Vec::new(),
             target: None,
             target_age: 0.0,
             way_marks: Vec::new(),
@@ -165,6 +172,9 @@ impl HudView {
         self.hud.reset();
         self.boss = None;
         self.prompt = None;
+        self.respawn = false;
+        self.the_end = false;
+        self.power_ups.clear();
         self.target = None;
         self.way_marks.clear();
         self.netricsa = false;
@@ -195,6 +205,17 @@ impl HudView {
     /// The use key's prompt for this frame, if there is one.
     pub(crate) fn set_prompt(&mut self, prompt: Option<String>) {
         self.prompt = prompt;
+    }
+
+    /// Whether the dead player is asked to press fire, and whether the campaign's end is showing.
+    pub(crate) fn set_announcements(&mut self, respawn: bool, the_end: bool) {
+        self.respawn = respawn;
+        self.the_end = the_end;
+    }
+
+    /// The active power-ups of this frame.
+    pub(crate) fn set_power_ups(&mut self, shown: Vec<PowerUpShown>) {
+        self.power_ups = shown;
     }
 
     /// The aimed enemy's marker for this frame, if there is one.
@@ -263,13 +284,14 @@ impl HudView {
             && let Some(m) = &metrics
         {
             if let Some((name, ratio)) = &self.boss {
-                boss_bar(&mut self.frame, m, name, *ratio);
+                overlays::boss(m, &res, &mut self.frame, name, *ratio);
             }
             if let Some(prompt) = &self.prompt {
-                use_prompt(&mut self.frame, m, prompt);
+                overlays::action_prompt(m, &res, &mut self.frame, prompt);
             }
+            overlays::power_ups(m, &res, &mut self.frame, &self.power_ups);
             for mark in &self.way_marks {
-                way_mark(&mut self.frame, m, mark, self.way_pulse);
+                way_mark(&mut self.frame, m, &res, mark, self.way_pulse);
             }
             if (self.netricsa || self.netricsa_left > 0.0)
                 && let Some((w, h)) = assets.image_size(HudImage::NetricsaIcon)
@@ -295,6 +317,15 @@ impl HudView {
             };
             self.frame.image(HudImage::AutoAimTarget, rect, t.color);
         }
+        // Shown whatever the view is: the player is dead, or the campaign over.
+        if let Some(m) = &metrics {
+            if self.respawn {
+                overlays::respawn_prompt(m, &res, &mut self.frame, RESPAWN_PROMPT);
+            }
+            if self.the_end {
+                overlays::the_end(m, &res, &mut self.frame, THE_END);
+            }
+        }
         if let Some(canvas) = Canvas::fit(window.0, window.1) {
             assets.fill_frame(&self.frame, &canvas, &mut self.ui);
         }
@@ -306,6 +337,11 @@ impl HudView {
     }
 }
 
+/// What a dead player waiting to come back reads (`ETRSGamePlayerRespawn`, English only).
+pub(crate) const RESPAWN_PROMPT: &str = "Press fire to respawn";
+/// T09-020g: what shows while the campaign's end sequence runs.
+pub(crate) const THE_END: &str = "THE END";
+
 /// The prompt over a ride the player can get into (`docs/re/puppet-carry-rides.md` 1.2: a ridable
 /// puppet's `Press {plcmdUse} to enter`, the use command being bound to E here). **Stand-in**:
 /// English only, and not the ride that needs fixing first.
@@ -313,39 +349,14 @@ pub(crate) const RIDE_PROMPT: &str = "Press E to enter";
 /// The prompt over a locked door (`ETRSObjectActionMessage.TheDoorIsLocked`, English only).
 pub(crate) const DOOR_LOCKED_PROMPT: &str = "The door is locked";
 
-/// The use key's prompt under the middle of the 640 x 480 HUD canvas. **Placeholder look and
-/// place**: the original's object action element has its own font and position.
-fn use_prompt(frame: &mut HudFrame, m: &HudMetrics, text: &str) {
-    frame.cmds.push(HudCmd::Text {
-        pos: m.point(320.0, 300.0),
-        text: text.to_string().into(),
-        px: m.len(14.0),
-        color: Color([1.0; 4]),
-        align: HAlign::Center,
-    });
-}
-
-/// The boss's health at the top of the 640 x 480 HUD canvas. **Placeholder look**: the
-/// original draws the boss's icon and name from its parameter file.
-fn boss_bar(frame: &mut HudFrame, m: &HudMetrics, name: &str, ratio: f32) {
-    let (x, y, w, h) = (170.0, 28.0, 300.0, 10.0);
-    let ratio = ratio.clamp(0.0, 1.0);
-    let back = m.rect(x - 2.0, y - 2.0, w + 4.0, h + 4.0);
-    frame.quad(back, Color([0.0, 0.0, 0.0, 0.6]));
-    let fill = m.rect(x, y, w * ratio, h);
-    frame.quad(fill, Color([0.85, 0.12, 0.08, 0.9]));
-    frame.cmds.push(HudCmd::Text {
-        pos: m.point(320.0, y - 18.0),
-        text: name.to_string().into(),
-        px: m.len(14.0),
-        color: Color([1.0; 4]),
-        align: HAlign::Center,
-    });
-}
-
 /// A way point marker: the picture grows and comes in once a second, the distance stays written below the point.
-/// The text's size is **this HUD's choice**.
-fn way_mark(frame: &mut HudFrame, m: &HudMetrics, mark: &WayMark, pulse: f32) {
+fn way_mark(
+    frame: &mut HudFrame,
+    m: &HudMetrics,
+    res: &HudResources<'_>,
+    mark: &WayMark,
+    pulse: f32,
+) {
     let centre = Vec2 {
         x: mark.at.0 * m.window.0,
         y: mark.at.1 * m.window.1,
@@ -362,16 +373,11 @@ fn way_mark(frame: &mut HudFrame, m: &HudMetrics, mark: &WayMark, pulse: f32) {
     };
     let tint = Color([towards(r), towards(g), towards(b), a * pulse]);
     frame.image(HudImage::WayPoint, rect, tint);
-    frame.cmds.push(HudCmd::Text {
-        pos: Vec2 {
-            x: centre.x,
-            y: centre.y + m.len(6.0),
-        },
-        text: mark.metres.to_string().into(),
-        px: m.len(14.0),
-        color: mark.color,
-        align: HAlign::Center,
-    });
+    let below = Vec2 {
+        x: centre.x,
+        y: centre.y + m.len(6.0),
+    };
+    overlays::distance(m, res, frame, i64::from(mark.metres), below, mark.color);
 }
 
 /// The game's weapon list as the HUD draws it; `vertical` is the profile option "weapons list" set to `VERTICAL`
@@ -399,6 +405,18 @@ pub(crate) fn weapon_list(selection: &WeaponSelection, vertical: bool) -> Weapon
         pressed: selection.pressed,
         vertical,
     }
+}
+
+/// The active power-ups (`PlaySession::active_power_ups`) as the HUD's elements (single player durations).
+pub(crate) fn power_ups(active: &[(PowerUpIndex, f32)]) -> Vec<PowerUpShown> {
+    active
+        .iter()
+        .map(|&(index, left)| PowerUpShown {
+            index: index as u8,
+            left,
+            duration: duration_seconds(index, false),
+        })
+        .collect()
 }
 
 /// The icon of an ammunition kind.

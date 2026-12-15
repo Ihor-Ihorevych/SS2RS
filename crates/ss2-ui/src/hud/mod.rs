@@ -17,6 +17,7 @@ pub mod damage;
 mod frame;
 pub mod messages;
 mod metrics;
+pub mod overlays;
 #[cfg(test)]
 mod tests;
 pub mod text;
@@ -26,6 +27,7 @@ pub use damage::{DamageFlashes, Edge, edge_for};
 pub use frame::{AmmoIcon, HudCmd, HudFrame, HudImage};
 pub use messages::{MessageLog, PickupLine, Talker};
 pub use metrics::{HUD_H, HUD_W, HudMetrics};
+pub use overlays::PowerUpShown;
 pub use text::{
     BitmapFont, COUNT_BUF, GlyphRect, HAlign, format_count, strip_key, vital_text_value,
 };
@@ -492,7 +494,7 @@ impl Hud {
             self.simple(&m, res, out, &bare, S_VEHICLE, image, 0.0, 0.0, None);
             if let Some(bar) = &VEHICLE.bar {
                 let fill = (v.health / max).clamp(0.0, 1.0);
-                self.bar(&m, res, out, VEHICLE.pos, bar, fill, 0.0);
+                draw_bar(&m, res, out, VEHICLE.pos, bar, fill, 0.0);
             }
             let (sx, sy) = self.shake(S_VEHICLE, VEHICLE.text.2);
             let at = m.point(
@@ -618,7 +620,7 @@ impl Hud {
             let half = (max / 2.0).max(1.0);
             let first = (value / half).clamp(0.0, 1.0);
             let second = ((value - half) / half).clamp(0.0, 1.0);
-            self.bar(m, res, out, cfg.pos, bar, first, second);
+            draw_bar(m, res, out, cfg.pos, bar, first, second);
         }
         if let Some(n) = number {
             let (sx, sy) = self.shake(shake_slot, cfg.text.2);
@@ -635,75 +637,7 @@ impl Hud {
         self.simple(m, res, out, &bare, S_HEALTH, icon, 0.0, 0.0, None);
         if let Some(mut bar) = AIR.bar {
             bar.phase1 = gradient(&AIR_GRADIENT, left);
-            self.bar(m, res, out, AIR.pos, &bar, left, 0.0);
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn bar(
-        &self,
-        m: &HudMetrics,
-        res: &HudResources<'_>,
-        out: &mut HudFrame,
-        pos: (f32, f32),
-        cfg: &BarCfg,
-        first: f32,
-        second: f32,
-    ) {
-        if (res.image_size)(HudImage::BarFillTile).is_none() {
-            return;
-        }
-        // The bar starts at a canvas position; everything along it is a length, scaled like every other size (T10-042:
-        // placing each tile at a canvas position stretched the bar on a wide window, cut gaps between the holder's
-        // tiles and left the holder sticking out past the fill).
-        let start = m.point(pos.0 + cfg.rel.0, pos.1 + cfg.rel.1);
-        // A flipped bar: `at` counts from its right end leftwards, and the pictures are mirrored.
-        let along = |at: f32, w: f32| Rect {
-            x: start.x + m.len(if cfg.flip { cfg.length - at - w } else { at }),
-            y: start.y,
-            w: m.len(w),
-            h: m.len(BAR_HEIGHT),
-        };
-        let uv = |[u0, v0, u1, v1]: [f32; 4]| {
-            if cfg.flip {
-                [u1, v0, u0, v1]
-            } else {
-                [u0, v0, u1, v1]
-            }
-        };
-        // The holder: the outline strip over the whole length, with its rounded end.
-        // The holder's strip is a 4-texel gradient meant to repeat: one copy every `tile` canvas units
-        // (`hbc_fTilingHolderLength`), the last cut off.
-        let mut at = 0.0;
-        while at < cfg.length {
-            let run = cfg.tile.min(cfg.length - at);
-            out.image_uv(
-                HudImage::BarTile,
-                along(at, run),
-                uv([0.0, 0.0, run / cfg.tile, 1.0]),
-                Color(cfg.holder),
-            );
-            at += cfg.tile;
-        }
-        let whole = uv([0.0, 0.0, 1.0, 1.0]);
-        out.image_uv(
-            HudImage::BarCorner,
-            along(cfg.length, BAR_CAP),
-            whole,
-            Color(cfg.holder),
-        );
-        for (fraction, color) in [(first, cfg.phase1), (second, cfg.phase2)] {
-            if fraction <= 0.0 {
-                continue;
-            }
-            let len = cfg.length * fraction;
-            out.image_uv(HudImage::BarFillTile, along(0.0, len), whole, Color(color));
-            out.image_uv(
-                HudImage::BarFillCorner,
-                along(len, BAR_CAP),
-                whole,
-                Color(color),
-            );
+            draw_bar(m, res, out, AIR.pos, &bar, left, 0.0);
         }
     }
 
@@ -802,6 +736,74 @@ impl Hud {
                 Color([0.0, 0.0, 0.0, 1.0]),
             );
         }
+    }
+}
+
+/// A bar of `cfg` at `pos`: its holder over the whole length and the two fills on it.
+#[allow(clippy::too_many_arguments)]
+fn draw_bar(
+    m: &HudMetrics,
+    res: &HudResources<'_>,
+    out: &mut HudFrame,
+    pos: (f32, f32),
+    cfg: &BarCfg,
+    first: f32,
+    second: f32,
+) {
+    if (res.image_size)(HudImage::BarFillTile).is_none() {
+        return;
+    }
+    // The bar starts at a canvas position; everything along it is a length, scaled like every other size (T10-042:
+    // placing each tile at a canvas position stretched the bar on a wide window, cut gaps between the holder's
+    // tiles and left the holder sticking out past the fill).
+    let start = m.point(pos.0 + cfg.rel.0, pos.1 + cfg.rel.1);
+    // A flipped bar: `at` counts from its right end leftwards, and the pictures are mirrored.
+    let along = |at: f32, w: f32| Rect {
+        x: start.x + m.len(if cfg.flip { cfg.length - at - w } else { at }),
+        y: start.y,
+        w: m.len(w),
+        h: m.len(BAR_HEIGHT),
+    };
+    let uv = |[u0, v0, u1, v1]: [f32; 4]| {
+        if cfg.flip {
+            [u1, v0, u0, v1]
+        } else {
+            [u0, v0, u1, v1]
+        }
+    };
+    // The holder: the outline strip over the whole length, with its rounded end.
+    // The holder's strip is a 4-texel gradient meant to repeat: one copy every `tile` canvas units
+    // (`hbc_fTilingHolderLength`), the last cut off.
+    let mut at = 0.0;
+    while at < cfg.length {
+        let run = cfg.tile.min(cfg.length - at);
+        out.image_uv(
+            HudImage::BarTile,
+            along(at, run),
+            uv([0.0, 0.0, run / cfg.tile, 1.0]),
+            Color(cfg.holder),
+        );
+        at += cfg.tile;
+    }
+    let whole = uv([0.0, 0.0, 1.0, 1.0]);
+    out.image_uv(
+        HudImage::BarCorner,
+        along(cfg.length, BAR_CAP),
+        whole,
+        Color(cfg.holder),
+    );
+    for (fraction, color) in [(first, cfg.phase1), (second, cfg.phase2)] {
+        if fraction <= 0.0 {
+            continue;
+        }
+        let len = cfg.length * fraction;
+        out.image_uv(HudImage::BarFillTile, along(0.0, len), whole, Color(color));
+        out.image_uv(
+            HudImage::BarFillCorner,
+            along(len, BAR_CAP),
+            whole,
+            Color(color),
+        );
     }
 }
 

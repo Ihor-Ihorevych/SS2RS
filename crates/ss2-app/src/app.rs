@@ -2465,22 +2465,16 @@ impl App {
                     );
                     playing.muzzle.send(renderer, &flashes);
                 }
-                // T09-049: one (name, seconds-left) pair per active power-up
-                // (`ss2_game::play::PlaySession::active_power_ups`), for the HUD's own line.
-                let power_ups: Vec<(&str, f32)> = playing
-                    .session
-                    .active_power_ups()
-                    .into_iter()
-                    .map(|(index, left)| (index.hud_name(), left))
-                    .collect();
                 draw_hud(
                     &mut self.draw_list,
                     &playing.name,
                     playing.session.mode() == Mode::Fly,
-                    &power_ups,
-                    playing.session.waiting_to_respawn(),
-                    playing.the_end > 0.0,
                 );
+                // T10-048: the game's own text over the world is the HUD's, in the game's fonts.
+                self.hud
+                    .set_announcements(playing.session.waiting_to_respawn(), playing.the_end > 0.0);
+                self.hud
+                    .set_power_ups(hud_view::power_ups(&playing.session.active_power_ups()));
                 // The debug lines, freshly drawn from the session's own state every frame.
                 playing.debug_draw.clear();
                 draw_shot_marks(

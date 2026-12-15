@@ -128,6 +128,8 @@ pub enum HudImage {
     /// The vehicle ammunition element's picture number `n` (`AmmoIcons/Copter_Rockets`, `Crossbow_Arrows`: the app's
     /// list, T09-246).
     RideAmmo(u8),
+    /// The icon of `PowerUpIndex` `n` (`Hud/SeriousStrength`, ..., `Hud/Invisibility`).
+    PowerUp(u8),
     /// A picture of the menus ([`crate::menu_skin`]).
     Menu(crate::menu_skin::MenuImage),
 }

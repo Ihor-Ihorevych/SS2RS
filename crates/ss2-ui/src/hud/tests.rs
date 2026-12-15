@@ -1131,3 +1131,80 @@ fn a_ride_with_shots_shows_its_ammunition_element() {
         0
     );
 }
+
+/// T10-048: the overlays draw the game's fonts where they loaded and the fallback text where not; the boss's
+/// element has its bar, and the power-ups stack in the original's order.
+#[test]
+fn the_overlays_use_the_games_fonts() {
+    let m = HudMetrics::new(640, 480).expect("a window");
+    let none = |_: HudImage| None;
+    let bare = HudResources {
+        numbers: None,
+        messages: None,
+        image_size: &none,
+    };
+    let mut out = HudFrame::default();
+    overlays::action_prompt(&m, &bare, &mut out, "Press E to enter");
+    assert!(matches!(&out.cmds[..], [HudCmd::Text { text, .. }] if text == "Press E to enter"));
+
+    let font = BitmapFont::new(
+        HudImage::MessageFont,
+        (64, 64),
+        vec![GlyphRect {
+            x: 0,
+            y: 0,
+            w: 8,
+            h: 8,
+            x_offset: 0,
+            advance: 8,
+        }],
+        Vec::new(),
+        8,
+    )
+    .expect("a font");
+    let size = |_: HudImage| Some((64, 64));
+    let res = HudResources {
+        numbers: Some(&font),
+        messages: Some(&font),
+        image_size: &size,
+    };
+    out.clear();
+    overlays::respawn_prompt(&m, &res, &mut out, "Fire");
+    assert!(matches!(out.cmds[0], HudCmd::Quad { .. }));
+    assert_eq!(out.cmds.len(), 9, "the box, four glyphs and their shadows");
+    assert!(out.cmds.iter().all(|c| !matches!(c, HudCmd::Text { .. })));
+
+    out.clear();
+    overlays::boss(&m, &res, &mut out, "Kwongo", 0.5);
+    let images = |image| {
+        out.cmds
+            .iter()
+            .filter(|c| matches!(c, HudCmd::Image { image: i, .. } if *i == image))
+            .count()
+    };
+    assert_eq!(images(HudImage::BarFillTile), 1);
+    assert_eq!(images(HudImage::MessageFont), 12, "six letters and shadows");
+
+    out.clear();
+    let power = |index| PowerUpShown {
+        index,
+        left: 30.0,
+        duration: 60.0,
+    };
+    overlays::power_ups(&m, &res, &mut out, &[power(1), power(3)]);
+    let icons: Vec<(HudImage, f32)> = out
+        .cmds
+        .iter()
+        .filter_map(|c| match c {
+            HudCmd::Image {
+                image: image @ HudImage::PowerUp(_),
+                rect,
+                ..
+            } => Some((*image, rect.y)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(icons[0].0, HudImage::PowerUp(3), "damage before speed");
+    assert_eq!(icons[1].0, HudImage::PowerUp(1));
+    assert!(icons[1].1 > icons[0].1);
+}
