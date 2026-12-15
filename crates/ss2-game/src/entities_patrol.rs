@@ -416,7 +416,25 @@ impl PuppetRuntime {
             self.patrol.foe_assigned();
         }
         if self.patrol.is_patrolling() {
+            self.examine = None;
             return self.patrol_state_tick(env, tick);
+        }
+        // `BS_EXAMINE_THREAT_SOUND`: the walk ends at the point or on a foe, and a tactic replaces it.
+        if let Some(examine) = self.examine {
+            if has_foe
+                || self.patrol.desired_tactic.is_some()
+                || self.patrol.run.is_some()
+                || env.now >= examine.until
+                || self.at_goal_point(examine.point)
+            {
+                self.examine = None;
+            } else {
+                tick.uses_navigation = false;
+                tick.suppress_navigation = true;
+                tick.look_at_foe = Some(false);
+                tick.drive = Drive::Goal(examine.point);
+                return tick;
+            }
         }
         tick.speed_factor = self.patrol.speed_multiplier();
         // A pending tactic replaces any mover.
@@ -509,6 +527,15 @@ impl PuppetRuntime {
         tick
     }
 
+    /// The puppet's report that it reached a goal point (`OnGoalPointReached`): horizontal, and
+    /// in height too for a flier the app moves in three dimensions (T09-020b).
+    fn at_goal_point(&self, point: Vec3) -> bool {
+        let (dx, dz) = (self.position.x - point.x, self.position.z - point.z);
+        dx.hypot(dz) <= crate::tactics::GOAL_REACHED_RADIUS
+            && (!self.flies_free()
+                || (self.position.y - point.y).abs() <= crate::tactics::GOAL_REACHED_RADIUS)
+    }
+
     /// The brain's patrol state (`BS_PATROLLING_MARKERS`) this tick.
     fn patrol_state_tick(&mut self, env: &PatrolEnv<'_>, mut tick: PatrolTick) -> PatrolTick {
         tick.uses_navigation = false;
@@ -519,17 +546,7 @@ impl PuppetRuntime {
             tick.drive = Drive::Stand;
             return tick;
         };
-        let reached = {
-            let (dx, dz) = (
-                self.position.x - goal.point.x,
-                self.position.z - goal.point.z,
-            );
-            // T09-020b: a flier is there only at the marker's height too.
-            dx.hypot(dz) <= crate::tactics::GOAL_REACHED_RADIUS
-                && (!self.flies_free()
-                    || (self.position.y - goal.point.y).abs()
-                        <= crate::tactics::GOAL_REACHED_RADIUS)
-        };
+        let reached = self.at_goal_point(goal.point);
         let goal: Option<PatrolGoal> = if reached {
             let out = self.patrol.patrol_goal_reached(env.markers);
             tick.events.extend(out.events);

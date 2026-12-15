@@ -182,7 +182,11 @@ pub(super) fn choose_foe<S: SpatialQuery>(
             return None;
         }
     }
-    let senses = puppet.senses;
+    let mut senses = puppet.senses;
+    if puppet.examine.is_some() {
+        // `GetFoeSeekingFOVDeg` is 360 while it walks to a sound.
+        senses.fov_override = senses::CHARACTER_FOV_DEGREES;
+    }
     let delay = reaction_delay(puppet, reaction_scale);
     // `OnBrainDamaged`.
     if senses.sensitivity.raw() > 1

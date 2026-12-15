@@ -1256,6 +1256,8 @@ impl PlaySession {
             AttackTarget::Puppet { target, aim, .. } => (aim, target),
             AttackTarget::Nobody => return,
         };
+        // T09-118: the shot is a threat sound the puppets around hear.
+        self.gameplay.emit_puppet_shot(attacker);
         // A puppet's own velocity is not tracked: a shot does not lead it.
         let foe_velocity = match (foe, self.mode) {
             (AttackTarget::Player, Mode::Walk) => self.walker.velocity,
@@ -2747,6 +2749,8 @@ impl PlaySession {
     ) -> Result<FireOutcome, String> {
         // T09-222: behind the player, the eye turns to what the crosshair is on.
         let camera = self.aim_camera();
+        // T09-118: the shot is a threat sound the puppets around hear.
+        self.gameplay.emit_player_shot(camera.position);
         let eye = Placement {
             position: camera.position,
             orientation: camera.rotation,
