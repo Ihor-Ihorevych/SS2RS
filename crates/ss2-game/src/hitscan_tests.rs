@@ -32,6 +32,7 @@ const COLT: ScatterClass = ScatterClass {
     pattern: &[],
     stretch: (1.0, 1.0),
     range: 100.0,
+    ray_radius: 0.0,
 };
 
 const AUTO_SHOTGUN: ScatterClass = ScatterClass {
@@ -52,6 +53,7 @@ const AUTO_SHOTGUN: ScatterClass = ScatterClass {
     ],
     stretch: (0.5, 0.5),
     range: 200.0,
+    ray_radius: 0.0,
 };
 
 #[test]
@@ -135,6 +137,7 @@ fn the_auto_shotgun_fires_seven_pellets_spread_within_its_own_cone() {
         1.0,
         &mut rng,
         &world,
+        &world,
         &mut targets,
     );
     assert_eq!(hits.len(), 7, "one per pellet");
@@ -194,6 +197,7 @@ fn the_colt_hits_a_wall_at_the_right_point_and_deals_no_damage_with_no_target() 
         1.0,
         &mut rng,
         &world,
+        &world,
         &mut targets,
     );
     assert_eq!(hits.len(), 1);
@@ -244,6 +248,7 @@ fn a_hitscan_pellet_damages_the_target_it_hits_truncated_toward_zero() {
         2.5,
         &mut rng,
         &world,
+        &world,
         &mut targets,
     );
     assert_eq!(hits[0].target, Some(TargetId(1)));
@@ -289,6 +294,7 @@ fn a_fatal_pellet_sets_the_hitscan_hit_s_own_killed_flag() {
         1.0,
         &mut rng,
         &world,
+        &world,
         &mut targets,
     );
     assert_eq!(hits[0].target, Some(TargetId(1)));
@@ -322,6 +328,7 @@ fn the_excluded_collider_is_never_hit() {
         1.0,
         &mut rng,
         &combined,
+        &combined,
         &mut targets,
     );
     // Excluded: the ray passes through the shooter's own body and still hits the wall behind it.
@@ -342,6 +349,7 @@ fn firing_the_same_shot_twice_with_the_same_seed_gives_the_same_result() {
         1.0,
         &mut rng_a,
         &world,
+        &world,
         &mut targets_a,
     );
     let mut targets_b: [&mut dyn DamageTarget; 0] = [];
@@ -354,6 +362,7 @@ fn firing_the_same_shot_twice_with_the_same_seed_gives_the_same_result() {
         None,
         1.0,
         &mut rng_b,
+        &world,
         &world,
         &mut targets_b,
     );
@@ -374,6 +383,7 @@ fn a_miss_reaches_the_full_range() {
         None,
         1.0,
         &mut rng,
+        &world,
         &world,
         &mut targets,
     );
@@ -412,4 +422,79 @@ fn a_wall_between_eye_and_muzzle_is_every_pellets_hit() {
         assert!((hit.distance - 0.3).abs() < 1e-6);
         assert!(hit.target.is_none() && !hit.killed);
     }
+}
+
+/// One Colt pellet from the origin down `-Z` past a body whose side is 0.3 m off the line, with
+/// the ray radius `ray_radius` and, when `wall` is given, the quad with those corners (both ways
+/// round) as the level.
+fn graze(ray_radius: f32, wall: Option<[Vec3; 4]>) -> HitscanHit {
+    use ss2_physics::query::{DynamicCollider, Shape};
+    use ss2_physics::spatial::Layers;
+
+    let mut world = wall_world();
+    if let Some(v) = wall {
+        let mesh = TriMesh::new(&v, &[0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2]).unwrap();
+        let count = mesh.triangle_count();
+        world
+            .set_static(mesh, vec![PhysMaterialId(0); count])
+            .unwrap();
+    }
+    let body = DynamicCollider {
+        id: ColliderId(5),
+        layers: Layers::ALL,
+        shape: Shape::Sphere { radius: 0.4 },
+        position: Vec3::new(0.7, 0.0, -5.0),
+        material: PhysMaterialId(0),
+    };
+    let mut bodies = QueryWorld::new();
+    bodies.set_dynamic(vec![body]);
+    let mut dummy = Dummy {
+        id: TargetId(1),
+        collider: ColliderId(5),
+        position: body.position,
+        received: Vec::new(),
+        dies: false,
+    };
+    let mut targets: [&mut dyn DamageTarget; 1] = [&mut dummy];
+    let class = ScatterClass { ray_radius, ..COLT };
+    fire_hitscan(
+        &class,
+        Vec3::ZERO,
+        Quat::IDENTITY,
+        TargetId(0),
+        None,
+        1.0,
+        &mut ScatterLcg::new(1),
+        &world,
+        &bodies,
+        &mut targets,
+    )[0]
+}
+
+#[test]
+fn a_thick_ray_meets_a_body_beside_the_line_and_a_thin_one_passes_it() {
+    let thick = graze(0.5, None);
+    assert_eq!(thick.target, Some(TargetId(1)));
+    assert!(thick.thick.is_some() && thick.distance < 5.0, "{thick:?}");
+    assert_eq!(graze(0.0, None).target, None);
+}
+
+#[test]
+fn a_thick_ray_does_not_reach_behind_a_wall() {
+    // A wall beside the line, between it and the body.
+    let beside = [
+        Vec3::new(0.15, -5.0, -3.0),
+        Vec3::new(0.15, -5.0, -7.0),
+        Vec3::new(0.15, 5.0, -7.0),
+        Vec3::new(0.15, 5.0, -3.0),
+    ];
+    assert_eq!(graze(0.5, Some(beside)).target, None);
+    // A wall the line itself runs into, with the body just behind it.
+    let across = [
+        Vec3::new(-5.0, -5.0, -4.6),
+        Vec3::new(5.0, -5.0, -4.6),
+        Vec3::new(5.0, 5.0, -4.6),
+        Vec3::new(-5.0, 5.0, -4.6),
+    ];
+    assert_eq!(graze(0.5, Some(across)).target, None);
 }

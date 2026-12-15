@@ -169,6 +169,7 @@ fn a_loaded_auto_shotgun_fires_its_own_pellet_count() {
         1.0,
         &mut rng,
         &qw,
+        &qw,
         &mut targets,
     );
     assert_eq!(hits.len(), class.pellets as usize);
