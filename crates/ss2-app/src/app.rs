@@ -2308,6 +2308,13 @@ impl App {
                                         resolved = puppet_report.resolved,
                                         "puppet models bound"
                                     );
+                                    // T09-324: a puppet that just died fades into its death clip.
+                                    let mut puppet_draws = puppet_draws;
+                                    puppet_draws.carry_deaths(
+                                        &playing.puppet_draws,
+                                        playing.session.gameplay(),
+                                        playing.animation_time as f32,
+                                    );
                                     playing.puppet_draws = puppet_draws;
                                     tracing::info!(
                                         total = door_report.total,
