@@ -80,9 +80,14 @@ impl EnemyAudio {
             .filter_map(|p| p.params_path.clone())
             .collect();
         for path in paths {
-            for event in SCHEME_EVENTS {
-                self.resolve(audio, vfs, &path, event);
-            }
+            self.prepare_kind(audio, vfs, &path);
+        }
+    }
+
+    /// As [`Self::prepare`] for the one kind of puppet with the parameter file `params`.
+    pub(crate) fn prepare_kind(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs, params: &str) {
+        for event in SCHEME_EVENTS {
+            self.resolve(audio, vfs, params, event);
         }
     }
 

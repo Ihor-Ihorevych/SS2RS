@@ -926,3 +926,30 @@ fn a_spawner_whose_source_died_counts_the_rest_as_killed_and_stops() {
     assert_eq!(world.named_event_counts().get("AllKilled"), Some(&1));
     assert_eq!(world.running_spawner_count(), 0);
 }
+
+/// T03-047: the app reads these weapons as the level starts, so a spawner's must be among them.
+#[test]
+fn the_level_s_weapons_are_those_lying_in_it_and_those_its_spawners_make() {
+    let weapon = |id: u32, class: &str| {
+        Record {
+            placement: Some(Transform::from_translation([0.0, 0.0, 0.0])),
+            ..Record::new(id, class)
+        }
+        .member("CEntity", "1", RecordValue::Int(id.into()))
+    };
+    let mut world = GameplayWorld::new();
+    world.spawn_records(&[
+        raised_spawner(0.0, 201, &[]),
+        weapon(201, "SAutoShotgunItemEntity").member(
+            "SBaseItemEntity",
+            "30",
+            RecordValue::Ref(Some(100)),
+        ),
+        weapon(202, "SRocketLauncherItemEntity"),
+        health_item(203, [1.0, 0.0, 0.0]),
+    ]);
+    let mut found = world.level_weapons();
+    found.sort_unstable();
+    // The shotgun (2) is only a template; the rocket launcher (6) lies there.
+    assert_eq!(found, [2, 6]);
+}

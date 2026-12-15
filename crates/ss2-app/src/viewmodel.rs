@@ -45,6 +45,8 @@
 //! is drawn back, and comes forward again in the recoil (`docs/re/weapon-view.md` section 2,
 //! [`ss2_game::player_view::charge_recoil_offset`], [`WeaponViewModel::set_charge`]).
 
+use std::collections::BTreeMap;
+
 use ss2_core::math::{Mat4, Quat, Vec2, Vec3};
 use ss2_format_ep::{EntityParams, ParamValue};
 use ss2_format_mdl::SlotParent;
@@ -259,6 +261,7 @@ fn read_weapon_view(vfs: &dyn Vfs, index: u16) -> Result<(String, WeaponView), S
 /// One weapon's view-model on the GPU (T04-049): its skinned model (posed every frame from its idle animation
 /// player with [`pose`]), the meshes and textures [`load_weapon_viewmodel`] uploaded for it, and the placement
 /// and field-of-view numbers [`ViewModel`] needs.
+#[derive(Clone)]
 pub(crate) struct WeaponViewModel {
     skinned: SkinnedModelData,
     meshes: Vec<SkinnedMeshHandle>,
@@ -290,7 +293,7 @@ pub(crate) struct WeaponViewModel {
 }
 
 /// The turning parts of a spinning weapon.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Spin {
     /// Each part's bone and how many times as fast as the first it turns.
     bones: Vec<(usize, f32)>,
@@ -495,6 +498,37 @@ pub(crate) fn load_weapon_viewmodel(
     index: u16,
 ) -> Option<WeaponViewModel> {
     load_hand_viewmodel(renderer, vfs, index, false)
+}
+
+/// The view models read and uploaded so far (T03-047): taking one into a hand copies it instead of reading its files
+/// again, which held a frame for tens of milliseconds. Its handles are those of one upload of the level: a new one
+/// needs a new cache.
+#[derive(Default)]
+pub(crate) struct ViewModelCache {
+    /// By weapon and whether it is the left hand's; `None` for one that cannot be drawn.
+    models: BTreeMap<(u16, bool), Option<WeaponViewModel>>,
+}
+
+impl ViewModelCache {
+    /// Weapon `index`'s view model for one hand as [`load_hand_viewmodel`] gives it, read the first time.
+    pub(crate) fn get(
+        &mut self,
+        renderer: &mut Renderer,
+        vfs: &dyn Vfs,
+        index: u16,
+        left: bool,
+    ) -> Option<WeaponViewModel> {
+        self.models
+            .entry((index, left))
+            .or_insert_with(|| load_hand_viewmodel(renderer, vfs, index, left))
+            .clone()
+    }
+
+    /// Whether that view model has been read and can be drawn.
+    #[cfg(test)]
+    pub(crate) fn holds(&self, index: u16, left: bool) -> bool {
+        self.models.get(&(index, left)).is_some_and(Option::is_some)
+    }
 }
 
 /// [`load_weapon_viewmodel`] for one hand: the `left` one is mirrored and shows that hand's muzzle effects.

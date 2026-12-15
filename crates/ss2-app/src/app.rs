@@ -75,7 +75,7 @@ use crate::puppet_render::{self, PuppetDraws, PuppetModelCache};
 use crate::scenery_render;
 use crate::script_anim::ScriptDraw;
 use crate::state::{AppState, Effects, Scene};
-use crate::viewmodel::{self, Posed, WeaponViewModel};
+use crate::viewmodel::{self, Posed, ViewModelCache, WeaponViewModel};
 use crate::weapon_keys::WeaponKeys;
 use crate::wizard_scene::{Outcome, SceneMaker, WizardScene};
 use crate::{profiling, screenshot};
@@ -132,6 +132,8 @@ struct Playing {
     left_viewmodel: Option<WeaponViewModel>,
     left_loaded_for: Option<(u16, u64)>,
     left_muzzle: Muzzle,
+    /// The view models read for this upload of the level.
+    viewmodels: ViewModelCache,
     /// `(weapon, renderer generation)` [`viewmodel`] was loaded for; a mismatch (a switch finished, or a device
     /// rebuild that dropped every GPU handle) means it must be loaded again.
     viewmodel_loaded_for: Option<(u16, u64)>,
@@ -899,6 +901,7 @@ impl App {
             viewmodel_loaded_for: None,
             left_viewmodel: None,
             left_loaded_for: None,
+            viewmodels: ViewModelCache::default(),
             left_muzzle: Muzzle::default(),
             sniper_zoom: None,
             debug_draw,
@@ -1978,6 +1981,7 @@ impl App {
                             playing.door_draws = DoorDraws::default();
                             playing.door_built = false;
                             playing.script_draw.reset();
+                            playing.viewmodels = ViewModelCache::default();
                             // T09-282: what can fly is read now, not in the frame it appears.
                             if let Some(vfs) = self.levels.vfs() {
                                 let start = std::time::Instant::now();
@@ -1993,6 +1997,17 @@ impl App {
                                     items = flying.items.len(),
                                     ms = start.elapsed().as_millis(),
                                     "flying models loaded"
+                                );
+                                // T03-047: and what a spawner or a weapon switch would read in play.
+                                crate::level_preload::preload(
+                                    renderer,
+                                    vfs,
+                                    playing.session.gameplay(),
+                                    &mut playing.puppet_cache,
+                                    &mut playing.weapon_cache,
+                                    &mut playing.viewmodels,
+                                    playing.weapons.as_ref(),
+                                    combo_option(self.combo_weapons, &self.state.settings),
                                 );
                             }
                         }
@@ -2345,7 +2360,7 @@ impl App {
                     if current.is_some() && playing.viewmodel_loaded_for != loaded_for {
                         playing.viewmodel = current.and_then(|weapon| {
                             self.levels.vfs().and_then(|vfs| {
-                                viewmodel::load_weapon_viewmodel(renderer, vfs, weapon)
+                                playing.viewmodels.get(renderer, vfs, weapon, false)
                             })
                         });
                         playing.viewmodel_loaded_for = loaded_for;
@@ -2362,9 +2377,9 @@ impl App {
                     let left_for = left.map(|w| (w, generation));
                     if playing.left_loaded_for != left_for {
                         playing.left_viewmodel = left.and_then(|weapon| {
-                            self.levels.vfs().and_then(|vfs| {
-                                viewmodel::load_hand_viewmodel(renderer, vfs, weapon, true)
-                            })
+                            self.levels
+                                .vfs()
+                                .and_then(|vfs| playing.viewmodels.get(renderer, vfs, weapon, true))
                         });
                         playing.left_loaded_for = left_for;
                         playing.left_muzzle.clear();
