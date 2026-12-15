@@ -2629,6 +2629,9 @@ impl PlaySession {
         for death in self.gameplay.take_death_bursts() {
             self.fx.push(CombatFx::Death(death));
         }
+        for sink in self.gameplay.take_corpse_sinks() {
+            self.fx.push(CombatFx::CorpseSink(sink));
+        }
         for broke in self.gameplay.take_model_breaks() {
             self.fx.push(CombatFx::Broke(broke));
         }

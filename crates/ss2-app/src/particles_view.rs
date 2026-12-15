@@ -192,6 +192,16 @@ impl LevelParticles {
         self.combat.update(fight, &mut play);
     }
 
+    /// The effects behind the flying pieces of debris ([`CombatParticles::debris_trails`]).
+    pub(crate) fn debris_trails(&mut self, pieces: &[ss2_game::debris::Piece], vfs: &dyn Vfs) {
+        let mut play = Play {
+            system: &mut self.system,
+            files: &mut self.files,
+            vfs,
+        };
+        self.combat.debris_trails(pieces, &mut play);
+    }
+
     /// The effects of the fights.
     #[cfg(test)]
     pub(crate) fn combat(&self) -> &CombatParticles {

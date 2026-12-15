@@ -206,6 +206,7 @@ fn bench() -> Bench {
     combat.add_puppet(
         "kleer.ep",
         PuppetEffects {
+            trails: Vec::new(),
             model: "kleer.mdl".into(),
             surface: Some("stone.mat".into()),
             death: vec![BurstEffect {

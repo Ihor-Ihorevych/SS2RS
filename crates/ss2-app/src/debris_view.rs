@@ -1,14 +1,16 @@
 //! Drawing the pieces of broken models (T09-160): [`ss2_game::debris`] fed with the breaks of the
 //! frame and drawn as extra static batches with the projectiles' bodies. The tools that fly off
-//! the characters (T09-215: the neanderthal's shield, a body's club) are such pieces too.
+//! the characters (T09-215: the neanderthal's shield, a body's club) are such pieces too, and the
+//! body parts and flesh of a puppet that burst apart as it died.
 
 use std::collections::BTreeMap;
 
 use ss2_core::math::{Mat4, Vec3};
 use ss2_format_mdl::DestructionDebris;
 use ss2_game::combat_fx::CombatFx;
-use ss2_game::debris::{Debris, PieceBody, destruction_of, piece_body};
+use ss2_game::debris::{Debris, ModelBreak, Piece, PieceBody, destruction_of, piece_body};
 use ss2_game::entities::FlyingModels;
+use ss2_game::model_clips::puppet_model_path;
 use ss2_physics::controller::FluidColumn;
 use ss2_physics::query::SpatialQuery;
 use ss2_render::{Renderer, WorldBatch};
@@ -24,23 +26,33 @@ pub(crate) struct DebrisView {
     effects: BTreeMap<String, Vec<DestructionDebris>>,
     /// What each piece model weighs against water (T07-064), by lower-case path.
     bodies: BTreeMap<String, PieceBody>,
+    /// The model of each kind of puppet, by parameter file.
+    puppets: BTreeMap<String, Option<String>>,
     models: ItemModelCache,
     /// The renderer world the models were uploaded into.
     uploaded_for: Option<u64>,
 }
 
 impl DebrisView {
-    /// Read and upload now what `flying` can throw (T09-282), so that the first break of a model
-    /// does not stop the frame for it. Returns how many piece models there are.
+    /// Read and upload now what `flying` can throw (T09-282) and what the `kinds` of puppet burst
+    /// into (parameter file first), so that the first break or death does not stop the frame for
+    /// it. Returns how many piece models there are.
     pub(crate) fn preload(
         &mut self,
         renderer: &mut Renderer,
         vfs: &dyn Vfs,
         flying: &FlyingModels,
+        kinds: &[(String, Option<String>)],
     ) -> usize {
         self.keep_up(renderer);
         let mut pieces = flying.pieces.clone();
-        for model in &flying.breaking {
+        let mut breaking = flying.breaking.clone();
+        breaking.extend(
+            kinds
+                .iter()
+                .filter_map(|(params, _)| self.model_of(vfs, params)),
+        );
+        for model in &breaking {
             for effect in self.effects_of(vfs, model) {
                 pieces.extend(effect.alternatives.iter().map(|a| a.model.clone()));
             }
@@ -70,7 +82,21 @@ impl DebrisView {
             .or_insert_with(|| destruction_of(vfs, path).map_or_else(Vec::new, |c| c.debris))
     }
 
-    /// Throw the pieces of every model that broke among `events`, and the tools that flew off
+    /// The model of the puppet of the parameter file at `params`, read once.
+    fn model_of(&mut self, vfs: &dyn Vfs, params: &str) -> Option<String> {
+        self.puppets
+            .entry(params.to_string())
+            .or_insert_with(|| puppet_model_path(vfs, params))
+            .clone()
+    }
+
+    /// The pieces there are.
+    pub(crate) fn pieces(&self) -> &[Piece] {
+        self.debris.pieces()
+    }
+
+    /// Throw the pieces of every model that broke among `events` (a puppet that burst apart
+    /// among them), and the tools that flew off
     /// the characters (T09-215).
     pub(crate) fn take(&mut self, events: &[CombatFx], vfs: &dyn Vfs) {
         for event in events {
@@ -86,30 +112,52 @@ impl DebrisView {
                 );
                 continue;
             }
-            let CombatFx::Broke(at) = event else {
-                continue;
-            };
-            self.effects_of(vfs, &at.model);
-            let effects = &self.effects[&at.model.to_ascii_lowercase()];
-            // What the pieces of this model weigh, read once (a model with no mechanism: unknown).
-            for model in effects
-                .iter()
-                .flat_map(|e| e.alternatives.iter().map(|a| a.model.to_ascii_lowercase()))
-            {
-                self.bodies
-                    .entry(model.clone())
-                    .or_insert_with(|| piece_body(vfs, &model).unwrap_or_default());
+            match event {
+                CombatFx::Broke(at) => self.throw(at, vfs),
+                // An exploding death destroys the puppet, which plays its model's destruction
+                // configuration (`DoExplode`): its body parts and flesh fly.
+                CombatFx::Death(death) => {
+                    if let Some(model) = self.model_of(vfs, &death.params_path) {
+                        let (_, rotation, position) =
+                            death.transform.to_scale_rotation_translation();
+                        self.throw(
+                            &ModelBreak {
+                                model,
+                                position,
+                                rotation,
+                                stretch: death.stretch,
+                            },
+                            vfs,
+                        );
+                    }
+                }
+                _ => {}
             }
-            let bodies = &self.bodies;
-            let body = |model: &str| {
-                bodies
-                    .get(&model.to_ascii_lowercase())
-                    .copied()
-                    .unwrap_or_default()
-            };
-            for effect in effects.iter() {
-                self.debris.spawn_weighing(effect, at, &body);
-            }
+        }
+    }
+
+    /// Throw the pieces of the model that broke `at`.
+    fn throw(&mut self, at: &ModelBreak, vfs: &dyn Vfs) {
+        self.effects_of(vfs, &at.model);
+        let effects = &self.effects[&at.model.to_ascii_lowercase()];
+        // What the pieces of this model weigh, read once (a model with no mechanism: unknown).
+        for model in effects
+            .iter()
+            .flat_map(|e| e.alternatives.iter().map(|a| a.model.to_ascii_lowercase()))
+        {
+            self.bodies
+                .entry(model.clone())
+                .or_insert_with(|| piece_body(vfs, &model).unwrap_or_default());
+        }
+        let bodies = &self.bodies;
+        let body = |model: &str| {
+            bodies
+                .get(&model.to_ascii_lowercase())
+                .copied()
+                .unwrap_or_default()
+        };
+        for effect in effects.iter() {
+            self.debris.spawn_weighing(effect, at, &body);
         }
     }
 

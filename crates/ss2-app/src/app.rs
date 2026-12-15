@@ -1987,7 +1987,8 @@ impl App {
                                 let start = std::time::Instant::now();
                                 let flying = playing.session.gameplay().flying_models();
                                 let projectiles = playing.projectile_models.preload(renderer, vfs);
-                                let pieces = playing.debris.preload(renderer, vfs, &flying);
+                                let kinds = playing.session.gameplay().puppet_kinds();
+                                let pieces = playing.debris.preload(renderer, vfs, &flying, &kinds);
                                 for model in &flying.items {
                                     playing.item_cache.load(renderer, vfs, model);
                                 }
@@ -2625,6 +2626,7 @@ impl App {
                             bones: &bones,
                         };
                         particles.fight(fight, vfs);
+                        particles.debris_trails(playing.debris.pieces(), vfs);
                         // T09-014: the flash and smoke at a shooting enemy's barrel.
                         let playing_now =
                             puppet_render::playing(draws, cache, playing.session.gameplay(), time);

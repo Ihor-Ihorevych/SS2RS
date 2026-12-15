@@ -27,7 +27,8 @@ use ss2_game::combat_fx::{
     ProjectileView, Surface, SurfaceImpact,
 };
 use ss2_game::combat_fx_data::{
-    self, BULLET_HIT_EVENT, FlameLook, ProjectileVisual, PuppetEffects, SurfaceEffects, Weighted,
+    self, BULLET_HIT_EVENT, CORPSE_DISAPPEAR, FlameLook, ProjectileVisual, PuppetEffects,
+    SurfaceEffects, Weighted,
 };
 use ss2_game::debris::{ModelBreak, Rolls, destruction_of, spread_places};
 use ss2_game::projectile::ProjectileId;
@@ -39,6 +40,8 @@ use ss2_sim::EntityId;
 use ss2_vfs::{Vfs, VfsPath};
 use ss2_world::scene::LevelScene;
 
+use ss2_game::debris::Piece;
+
 use crate::particles_view::{EffectFiles, load_file};
 use crate::player_sound::PLAYER_MODEL;
 
@@ -46,6 +49,8 @@ use crate::player_sound::PLAYER_MODEL;
 pub(crate) const MAX_ONE_SHOTS: usize = 192;
 /// The most projectile trails at once.
 pub(crate) const MAX_TRAILS: usize = 128;
+/// The most pieces of debris trailing an effect at once.
+const MAX_PIECE_TRAILS: usize = 48;
 /// The most flames drawn at once, over every burning puppet.
 pub(crate) const MAX_FLAME_EFFECTS: usize = 64;
 /// The event of the shallow-water material a wading step plays.
@@ -93,6 +98,8 @@ pub(crate) struct CombatParticles {
     /// The player's bubbles under water (empty: none read).
     bubbles: Vec<Weighted>,
     trails: BTreeMap<ProjectileId, EffectHandle>,
+    /// The trail of each flying piece of debris, by the piece's number.
+    pieces: BTreeMap<u64, EffectHandle>,
     flames: BTreeMap<EntityId, Vec<Flame>>,
     /// Where the latest flame took hold of each puppet.
     ignitions: BTreeMap<EntityId, Vec3>,
@@ -181,6 +188,7 @@ impl CombatParticles {
                 continue;
             };
             let surface = effects.surface.clone();
+            files.extend(effects.trails.iter().cloned());
             files.extend(
                 effects
                     .death
@@ -203,6 +211,7 @@ impl CombatParticles {
             files.extend(water.files().map(str::to_string));
         }
         files.insert(PROP_SPLASH.to_string());
+        files.insert(CORPSE_DISAPPEAR.to_string());
         match player_bubbles(vfs) {
             Ok(bubbles) => {
                 files.extend(bubbles.iter().map(|w| w.effect.clone()));
@@ -273,6 +282,10 @@ impl CombatParticles {
                 ),
                 CombatFx::Death(death) => self.death(&death, play),
                 CombatFx::Broke(broke) => self.broke(&broke, play),
+                CombatFx::CorpseSink(sink) => {
+                    let owner = owner_at(sink.position, Quat::IDENTITY);
+                    self.one_shot(CORPSE_DISAPPEAR, owner, sink.size, play);
+                }
                 CombatFx::Wade { point, stretch } => self.material_effect(
                     SHALLOW_WATER_MATERIAL,
                     WADE_EVENT,
@@ -384,6 +397,47 @@ impl CombatParticles {
             }
         }
         self.one_shots.push_back(handle);
+    }
+
+    /// Keep an effect behind every piece of debris that flies and has one: it goes with the
+    /// piece and dies out once the piece lies still or is gone.
+    pub(crate) fn debris_trails(&mut self, pieces: &[Piece], play: &mut Play<'_>) {
+        let flying: BTreeMap<u64, (&Piece, &str, Vec3)> = pieces
+            .iter()
+            .filter_map(|p| Some((p.id, (p, p.trail.as_deref()?, p.flying()?))))
+            .collect();
+        let done: Vec<u64> = self
+            .pieces
+            .keys()
+            .copied()
+            .filter(|id| !flying.contains_key(id))
+            .collect();
+        for id in done {
+            if let Some(handle) = self.pieces.remove(&id) {
+                self.let_die(handle, play.system);
+            }
+        }
+        for (id, (piece, path, velocity)) in flying {
+            let rotation = velocity.try_normalize().map_or(Quat::IDENTITY, look_along);
+            let owner = Owner {
+                velocity,
+                ..owner_at(piece.position, rotation)
+            };
+            if let Some(&handle) = self.pieces.get(&id) {
+                play.system.set_owner(handle, owner);
+                continue;
+            }
+            if self.pieces.len() >= MAX_PIECE_TRAILS {
+                continue;
+            }
+            let Some(effect) = Self::effect(play, path) else {
+                continue;
+            };
+            let handle = play
+                .system
+                .spawn(effect, owner, piece.stretch, mix(id), true, false);
+            self.pieces.insert(id, handle);
+        }
     }
 
     /// The trail of a burst projectile ends where it burst.

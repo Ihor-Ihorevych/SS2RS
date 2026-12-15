@@ -12,7 +12,8 @@
 //!   physical material of the level's collision surface, or of a puppet's default mechanism.
 //! * **An exploding death** (`CPuppetEntity::DoExplode`) plays the event `Explode` of the puppet model's particle
 //!   scheme (no retail puppet model has it) and destroys the entity, which plays the effects of the model's
-//!   destruction configuration: its particle effects are read here (debris is T09-065's).
+//!   destruction configuration: its particle effects and its pieces' trails are read here, and the pieces themselves are thrown by
+//!   the app's debris view.
 //! * **A burning puppet** carries the global parameters' `ffp_pefPuppetFlame` on its bones (`CFlameEntity::AddFlame`),
 //!   each flame sized `graph(puppet size) x random(min, max)`.
 
@@ -37,6 +38,10 @@ pub const BULLET_HIT_EVENT: &str = "BulletHit";
 
 /// Where the projectile parameter files are.
 const PROJECTILE_ROOT: &str = "Content/SeriousSam2/Databases/GenericProjectiles";
+/// The disappear effect of a sinking corpse (`ggp_pcscCorpseSinkConfig`).
+pub const CORPSE_DISAPPEAR: &str = "Content/SeriousSam2/Effects/Generic/Death/CorpseDisappear.pfx";
+/// Its sound.
+pub const CORPSE_DISAPPEAR_SOUND: &str = "Content/SeriousSam2/Sounds/Enemies/Common/Disappear.wav";
 /// The global game parameters (the flames').
 const GLOBAL_PARAMS: &str = "Content/SeriousSam2/Databases/GlobalGameParameters.rsc";
 /// Deepest chain of base schemes followed.
@@ -522,6 +527,8 @@ pub struct PuppetEffects {
     pub surface: Option<String>,
     /// What plays when it explodes.
     pub death: Vec<BurstEffect>,
+    /// What trails the pieces it bursts into.
+    pub trails: Vec<String>,
     /// Its model's height at stretch 1, metres (the flames' size grows with it).
     pub height: f32,
 }
@@ -551,7 +558,15 @@ pub fn puppet_effects(vfs: &dyn Vfs, params_path: &str) -> Result<PuppetEffects,
     }
     let configs = ss2_format_mdl::destruction_particles(&bytes)
         .map_err(|e| format!("{model}: destruction: {e}"))?;
+    let mut trails = Vec::new();
     if let Some(config) = configs.into_iter().find(|c| c.is_for_pc()) {
+        trails.extend(
+            config
+                .debris
+                .iter()
+                .flat_map(|d| &d.alternatives)
+                .filter_map(|a| a.trail.clone()),
+        );
         // A distribution on a bone is played at its offset from the model: no enemy or animal model has one.
         death.extend(config.particles.into_iter().filter_map(|p| {
             let alternatives: Vec<Weighted> = p
@@ -577,6 +592,7 @@ pub fn puppet_effects(vfs: &dyn Vfs, params_path: &str) -> Result<PuppetEffects,
         model,
         surface,
         death,
+        trails,
         height: if height.is_finite() {
             height.max(0.0)
         } else {
