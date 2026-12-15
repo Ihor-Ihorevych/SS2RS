@@ -27,6 +27,11 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
     }
     let mut menu = Menu::new(Settings::default());
     menu.set_original(view.ready());
+    // A diagnostic: `SS2_SHOT_SLOTS=save` or `load` draws the save list over made-up saves (`SS2_SHOT_SLOTS_ASK=1` with
+    // the overwrite question up), the first one's level picture from the install.
+    if let Ok(mode) = std::env::var("SS2_SHOT_SLOTS") {
+        return slots_shot(&mode, game, &mut renderer, &mut view, out);
+    }
     let Some(screen) = screen else {
         let mut list = DrawList::default();
         LevelPicker::new(Levels::new(game).entries()).draw(&mut list);
@@ -99,6 +104,80 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
 }
 
 /// Write `image` to `out` as a PNG, creating the folder; an existing file is replaced.
+fn slots_shot(
+    mode: &str,
+    game: Option<GameData>,
+    renderer: &mut Renderer,
+    view: &mut MenuView,
+    out: &Path,
+) -> Result<(), String> {
+    use ss2_ui::slot_screen::{SlotEntry, SlotMode, SlotScreen};
+    let mode = if mode == "save" {
+        SlotMode::Save
+    } else {
+        SlotMode::Load
+    };
+    let sample = |file: &str, name: &str, id: &str, level: &str, age: &str| {
+        let mut entry = SlotEntry::new(file, name, id, level);
+        entry.age = age.to_string();
+        entry.date = "2026-12-15 14:03 UTC".to_string();
+        entry
+    };
+    let mut entries = vec![
+        sample(
+            "quicksave.ss2save",
+            "QUICK SAVE",
+            "1_1_jungle",
+            "Jungle",
+            "just now",
+        ),
+        sample(
+            "save_0002.ss2save",
+            "SAVE 0002",
+            "1_2_ApproachingVillage",
+            "Approaching the Village",
+            "5 min ago",
+        ),
+        sample(
+            "autosave.ss2save",
+            "AUTOSAVE",
+            "1_1_jungle",
+            "Jungle",
+            "3 h ago",
+        ),
+    ];
+    for i in 1..8 {
+        entries.push(sample(
+            &format!("save_{i:04}.ss2save"),
+            &format!("SAVE {i:04}"),
+            "1_1_jungle",
+            "Jungle",
+            "2 days ago",
+        ));
+    }
+    let mut screen = SlotScreen::new(mode, entries);
+    if std::env::var("SS2_SHOT_SLOTS_ASK").is_ok() {
+        screen.handle(UiInput::Nav(NavInput::Down));
+        screen.handle(UiInput::Nav(NavInput::Activate));
+    } else if std::env::var("SS2_SHOT_SLOTS_DOWN").is_ok() {
+        screen.handle(UiInput::Nav(NavInput::Down));
+        screen.handle(UiInput::Nav(NavInput::Down));
+    }
+    let levels = Levels::new(game);
+    let picture = screen
+        .focused()
+        .and_then(|e| crate::loading_screen::level_picture(renderer, &levels, &e.level_id));
+    view.set_level_picture(renderer, picture);
+    let mut list = DrawList::default();
+    screen.draw(&mut list);
+    let image = if view.build_slots(&screen.view(), 0.25) {
+        renderer.render_frame_to_image(view.frame(), theme::BACKGROUND)
+    } else {
+        renderer.render_to_image(&list, theme::BACKGROUND)
+    };
+    save_png(out, &image.map_err(|e| e.to_string())?)
+}
+
 pub fn save_png(out: &Path, image: &ImageRgba8) -> Result<(), String> {
     if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)

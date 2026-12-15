@@ -15,6 +15,8 @@ use super::{App, Phase, Playing, Scene};
 
 /// The file F6 writes and F9 reads.
 pub(crate) const QUICK_SAVE: &str = "quicksave.ss2save";
+/// The extension of every save's file.
+pub(crate) const SAVE_EXTENSION: &str = "ss2save";
 /// The file written as a level starts.
 pub(crate) const AUTO_SAVE: &str = "autosave.ss2save";
 
@@ -61,12 +63,15 @@ impl App {
         self.save_dir.as_ref().map(|dir| dir.join(name))
     }
 
-    /// The save written last, what "Continue" loads.
+    /// The save written last (quick, automatic or a slot), what "Continue" loads.
     fn newest_save(&self) -> Option<PathBuf> {
-        [QUICK_SAVE, AUTO_SAVE]
-            .into_iter()
-            .filter_map(|name| {
-                let path = self.save_path(name)?;
+        let dir = self.save_dir.as_ref()?;
+        std::fs::read_dir(dir)
+            .ok()?
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|path| path.extension().is_some_and(|x| x == SAVE_EXTENSION))
+            .filter_map(|path| {
                 let written = std::fs::metadata(&path).ok()?.modified().ok()?;
                 Some((written, path))
             })
@@ -81,12 +86,12 @@ impl App {
     }
 
     /// A short line on the HUD, and in the log.
-    fn note(&mut self, text: &str) {
+    pub(super) fn note(&mut self, text: &str) {
         tracing::info!("{text}");
         self.hud.say(Talker::Netricsa, text, NOTE_SECONDS);
     }
 
-    fn write_save(&mut self, name: &str) -> Result<(), String> {
+    pub(super) fn write_save(&mut self, name: &str) -> Result<(), String> {
         let path = self
             .save_path(name)
             .ok_or_else(|| "there is no save folder".to_string())?;
@@ -125,7 +130,7 @@ impl App {
 
     /// Read the save at `path` and start loading its level. The game being played stays if it
     /// cannot be read.
-    fn load_save(&mut self, path: Option<PathBuf>) -> Result<(), String> {
+    pub(super) fn load_save(&mut self, path: Option<PathBuf>) -> Result<(), String> {
         let path = path
             .filter(|path| path.is_file())
             .ok_or_else(|| "there is no saved game".to_string())?;

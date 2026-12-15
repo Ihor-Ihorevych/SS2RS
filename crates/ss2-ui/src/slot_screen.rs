@@ -1,0 +1,523 @@
+//! The save and load screens (T10-033): a list of saved games with the picture and details of the one
+//! under the focus, as the original's pause menu opens them (`CMSSaveGame`, `CMSLoadGame`).
+//!
+//! The save screen has a "new save" row first and asks "Overwrite?" before it writes over a save; the load
+//! screen loads the row that is chosen. The screen only holds the list and the focus: the host reads the
+//! files, draws [`SlotScreen::view`] with [`crate::menu_skin::MenuSkin::draw_slots`] and acts on the
+//! [`SlotCommand`] that [`SlotScreen::handle`] returns.
+//!
+//! ```
+//! use ss2_core::input::NavInput;
+//! use ss2_ui::UiInput;
+//! use ss2_ui::slot_screen::{SlotCommand, SlotEntry, SlotMode, SlotScreen};
+//!
+//! let entry = SlotEntry::new("quicksave.ss2save", "QUICK SAVE", "1_1_jungle", "Jungle");
+//! let mut screen = SlotScreen::new(SlotMode::Load, vec![entry]);
+//! assert_eq!(
+//!     screen.handle(UiInput::Nav(NavInput::Activate)),
+//!     Some(SlotCommand::Load("quicksave.ss2save".to_string()))
+//! );
+//! ```
+
+use std::borrow::Cow;
+
+use ss2_core::input::NavInput;
+
+use crate::draw::{DrawList, Quad, TextAlign, TextRun};
+use crate::geometry::{CANVAS_H, CANVAS_W, Rect, Vec2};
+use crate::menu::UiInput;
+use crate::theme;
+
+/// Canvas units per unit of the original's 640 by 480 screen, across and down.
+const SX: f32 = CANVAS_W / 640.0;
+const SY: f32 = CANVAS_H / 480.0;
+
+/// Rows in view.
+pub const VISIBLE_ROWS: usize = 9;
+/// Rows the list moves per wheel notch.
+const ROWS_PER_NOTCH: f32 = 2.0;
+
+/// A rectangle of the original's screen, stretched to the canvas.
+fn stretched(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect {
+        x: x * SX,
+        y: y * SY,
+        w: w * SX,
+        h: h * SY,
+    }
+}
+
+/// Where visible row `slot` is.
+fn row_rect(slot: usize) -> Rect {
+    stretched(54.5, 112.0 + 24.0 * slot as f32, 310.0, 23.0)
+}
+
+/// The "yes" and "no" of the overwrite question.
+fn confirm_rects() -> (Rect, Rect) {
+    (
+        stretched(190.0, 250.0, 110.0, 26.0),
+        stretched(340.0, 250.0, 110.0, 26.0),
+    )
+}
+
+/// The picture of the focused save: the original's loading picture is 4 by 3.
+pub fn picture_rect() -> Rect {
+    stretched(385.0, 112.0, 200.0, 150.0)
+}
+
+/// Which of the two screens it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SlotMode {
+    /// Choose where to write the game being played.
+    Save,
+    /// Choose the game to load.
+    Load,
+}
+
+/// One saved game in the list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SlotEntry {
+    /// What the commands carry: the save's file name.
+    pub file: String,
+    /// The slot's name, "QUICK SAVE" or "SAVE 0003".
+    pub name: String,
+    /// The id of the level it was made in (for its picture).
+    pub level_id: String,
+    /// The level's name for the player.
+    pub level: String,
+    /// When it was written, in full.
+    pub date: String,
+    /// How long ago, short, shown in the row.
+    pub age: String,
+}
+
+impl SlotEntry {
+    /// An entry without a date.
+    pub fn new(file: &str, name: &str, level_id: &str, level: &str) -> Self {
+        Self {
+            file: file.to_string(),
+            name: name.to_string(),
+            level_id: level_id.to_string(),
+            level: level.to_string(),
+            date: String::new(),
+            age: String::new(),
+        }
+    }
+}
+
+/// What the host must do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SlotCommand {
+    /// Load this save.
+    Load(String),
+    /// Write the game into a slot that is new.
+    SaveNew,
+    /// Write the game over this save (the player said yes).
+    Overwrite(String),
+    /// Close the screen.
+    Back,
+}
+
+/// Where the pointer was pressed, until it is released.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pressed {
+    Back,
+    Row(usize),
+    Yes,
+    No,
+}
+
+/// The question "Overwrite?" over one entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Confirm {
+    entry: usize,
+    yes: bool,
+}
+
+/// The state of the save or load screen.
+#[derive(Clone, Debug)]
+pub struct SlotScreen {
+    mode: SlotMode,
+    entries: Vec<SlotEntry>,
+    /// The focused row (in save mode row 0 is the new slot).
+    focus: usize,
+    scroll: usize,
+    confirm: Option<Confirm>,
+    pressed: Option<Pressed>,
+    wheel_rest: f32,
+    message: Option<String>,
+}
+
+/// One row to draw.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RowView {
+    /// Where it is, in canvas units.
+    pub rect: Rect,
+    /// The slot's name.
+    pub label: String,
+    /// The small text at the right (how long ago).
+    pub right: String,
+    /// Whether it has the focus.
+    pub focused: bool,
+}
+
+/// The overwrite question to draw.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConfirmView {
+    /// The "yes" button.
+    pub yes: Rect,
+    /// The "no" button.
+    pub no: Rect,
+    /// Whether "yes" has the focus (else "no").
+    pub yes_focused: bool,
+    /// The save that would be written over.
+    pub name: String,
+}
+
+/// Everything a skin needs to draw the screen.
+#[derive(Clone, Debug)]
+pub struct SlotView<'a> {
+    /// Which screen.
+    pub mode: SlotMode,
+    /// The rows in view.
+    pub rows: Vec<RowView>,
+    /// Rows above and below the ones in view.
+    pub more_above: bool,
+    /// See `more_above`.
+    pub more_below: bool,
+    /// The save under the focus, for the picture and the details; `None` on the new slot.
+    pub detail: Option<&'a SlotEntry>,
+    /// The overwrite question, if it is asked.
+    pub confirm: Option<ConfirmView>,
+    /// Why the last choice did not work, until the next input.
+    pub message: Option<&'a str>,
+}
+
+impl SlotScreen {
+    /// A screen over `entries` (newest first, as they are to be listed). The save screen starts on the new
+    /// slot, the load screen on the first save.
+    pub fn new(mode: SlotMode, entries: Vec<SlotEntry>) -> Self {
+        Self {
+            mode,
+            entries,
+            focus: 0,
+            scroll: 0,
+            confirm: None,
+            pressed: None,
+            wheel_rest: 0.0,
+            message: None,
+        }
+    }
+
+    /// Say why the last choice did not work (shown until the next key or click).
+    pub fn set_message(&mut self, text: &str) {
+        self.message = Some(text.to_string());
+    }
+
+    /// The focused row, for the sound of moving it.
+    pub fn focus(&self) -> usize {
+        self.focus
+    }
+
+    /// Which screen it is.
+    pub fn mode(&self) -> SlotMode {
+        self.mode
+    }
+
+    fn offset(&self) -> usize {
+        usize::from(self.mode == SlotMode::Save)
+    }
+
+    fn rows(&self) -> usize {
+        self.entries.len() + self.offset()
+    }
+
+    /// The entry of the focused row.
+    pub fn focused(&self) -> Option<&SlotEntry> {
+        self.entries.get(self.focus.checked_sub(self.offset())?)
+    }
+
+    /// Whether the overwrite question is up.
+    pub fn asking(&self) -> bool {
+        self.confirm.is_some()
+    }
+
+    fn max_scroll(&self) -> usize {
+        self.rows().saturating_sub(VISIBLE_ROWS)
+    }
+
+    fn set_focus(&mut self, row: usize) {
+        self.focus = row.min(self.rows().saturating_sub(1));
+        if self.focus < self.scroll {
+            self.scroll = self.focus;
+        } else if self.focus >= self.scroll + VISIBLE_ROWS {
+            self.scroll = self.focus + 1 - VISIBLE_ROWS;
+        }
+    }
+
+    fn step(&mut self, dir: isize) {
+        let n = self.rows() as isize;
+        if n > 0 {
+            self.set_focus((self.focus as isize + dir).rem_euclid(n) as usize);
+        }
+    }
+
+    /// Scroll by a mouse wheel or trackpad: `lines` notches, positive up the list.
+    pub fn wheel(&mut self, lines: f32) {
+        if !lines.is_finite() || self.confirm.is_some() {
+            return;
+        }
+        self.wheel_rest -= lines * ROWS_PER_NOTCH;
+        let rows = self.wheel_rest.trunc();
+        self.wheel_rest -= rows;
+        self.scroll =
+            (self.scroll as isize + rows as isize).clamp(0, self.max_scroll() as isize) as usize;
+    }
+
+    fn row_at(&self, p: Vec2) -> Option<usize> {
+        (self.scroll..self.rows().min(self.scroll + VISIBLE_ROWS))
+            .find(|&r| row_rect(r - self.scroll).contains(p))
+    }
+
+    fn activate(&mut self, row: usize) -> Option<SlotCommand> {
+        match (self.mode, row.checked_sub(self.offset())) {
+            (SlotMode::Save, None) => Some(SlotCommand::SaveNew),
+            (SlotMode::Save, Some(entry)) if entry < self.entries.len() => {
+                self.confirm = Some(Confirm { entry, yes: false });
+                None
+            }
+            (SlotMode::Load, Some(entry)) => self
+                .entries
+                .get(entry)
+                .map(|e| SlotCommand::Load(e.file.clone())),
+            _ => None,
+        }
+    }
+
+    fn answer(&mut self, yes: bool) -> Option<SlotCommand> {
+        let confirm = self.confirm.take()?;
+        yes.then(|| SlotCommand::Overwrite(self.entries[confirm.entry].file.clone()))
+    }
+
+    /// React to one input.
+    pub fn handle(&mut self, input: UiInput) -> Option<SlotCommand> {
+        if matches!(input, UiInput::Nav(_) | UiInput::PointerPressed(_)) {
+            self.message = None;
+        }
+        if let Some(confirm) = self.confirm {
+            return self.handle_question(confirm, input);
+        }
+        match input {
+            UiInput::Nav(NavInput::Back) => return Some(SlotCommand::Back),
+            UiInput::Nav(NavInput::Activate) => return self.activate(self.focus),
+            UiInput::Nav(NavInput::Down) => self.step(1),
+            UiInput::Nav(NavInput::Up) => self.step(-1),
+            UiInput::Nav(NavInput::Right) => self.step(VISIBLE_ROWS as isize - 1),
+            UiInput::Nav(NavInput::Left) => self.step(1 - VISIBLE_ROWS as isize),
+            UiInput::PointerMoved(p) => {
+                if let Some(row) = self.row_at(p) {
+                    self.focus = row;
+                }
+            }
+            UiInput::PointerPressed(p) => {
+                self.pressed = if Self::back_rect().contains(p) {
+                    Some(Pressed::Back)
+                } else {
+                    self.row_at(p).map(Pressed::Row)
+                };
+                if let Some(Pressed::Row(row)) = self.pressed {
+                    self.focus = row;
+                }
+            }
+            UiInput::PointerReleased(p) => match self.pressed.take() {
+                Some(Pressed::Row(row)) if self.row_at(p) == Some(row) => {
+                    return self.activate(row);
+                }
+                Some(Pressed::Back) if Self::back_rect().contains(p) => {
+                    return Some(SlotCommand::Back);
+                }
+                _ => {}
+            },
+        }
+        None
+    }
+
+    fn handle_question(&mut self, confirm: Confirm, input: UiInput) -> Option<SlotCommand> {
+        let (yes, no) = confirm_rects();
+        let target = |p: Vec2| {
+            if yes.contains(p) {
+                Some(Pressed::Yes)
+            } else if no.contains(p) {
+                Some(Pressed::No)
+            } else {
+                None
+            }
+        };
+        match input {
+            UiInput::Nav(NavInput::Back) => self.confirm = None,
+            UiInput::Nav(NavInput::Activate) => return self.answer(confirm.yes),
+            UiInput::Nav(_) => {
+                self.confirm = Some(Confirm {
+                    yes: !confirm.yes,
+                    ..confirm
+                })
+            }
+            UiInput::PointerMoved(p) => {
+                if let Some(hit) = target(p) {
+                    self.confirm = Some(Confirm {
+                        yes: hit == Pressed::Yes,
+                        ..confirm
+                    });
+                }
+            }
+            UiInput::PointerPressed(p) => self.pressed = target(p),
+            UiInput::PointerReleased(p) => {
+                let pressed = self.pressed.take();
+                if pressed.is_some() && pressed == target(p) {
+                    return self.answer(pressed == Some(Pressed::Yes));
+                }
+            }
+        }
+        None
+    }
+
+    /// What to draw.
+    pub fn view(&self) -> SlotView<'_> {
+        let new_slot = self.mode == SlotMode::Save;
+        let rows = (self.scroll..self.rows().min(self.scroll + VISIBLE_ROWS))
+            .map(|row| {
+                let (label, right) = match row.checked_sub(self.offset()) {
+                    None => ("NEW SAVE".to_string(), String::new()),
+                    Some(i) => (self.entries[i].name.clone(), self.entries[i].age.clone()),
+                };
+                RowView {
+                    rect: row_rect(row - self.scroll),
+                    label,
+                    right,
+                    focused: row == self.focus,
+                }
+            })
+            .collect();
+        let (yes, no) = confirm_rects();
+        SlotView {
+            mode: self.mode,
+            rows,
+            more_above: self.scroll > 0,
+            more_below: self.scroll + VISIBLE_ROWS < self.rows(),
+            detail: self
+                .focused()
+                .filter(|_| self.rows() > usize::from(new_slot)),
+            message: self.message.as_deref(),
+            confirm: self.confirm.map(|c| ConfirmView {
+                yes,
+                no,
+                yes_focused: c.yes,
+                name: self.entries[c.entry].name.clone(),
+            }),
+        }
+    }
+
+    /// The screen on the placeholder skin (a game without data): a caption, the rows and the question.
+    pub fn draw(&self, out: &mut DrawList) {
+        let view = self.view();
+        let caption = match self.mode {
+            SlotMode::Save => "Save game",
+            SlotMode::Load => "Load game",
+        };
+        let text = |out: &mut DrawList, pos: Vec2, text: String, size: f32, align| {
+            out.texts.push(TextRun {
+                pos,
+                text: Cow::Owned(text),
+                size,
+                color: theme::TEXT,
+                align,
+            });
+        };
+        let top = Vec2 {
+            x: CANVAS_W / 2.0,
+            y: 40.0,
+        };
+        text(out, top, caption.to_string(), 56.0, TextAlign::Center);
+        if view.rows.is_empty() {
+            let at = Vec2 { x: 200.0, y: 140.0 };
+            text(
+                out,
+                at,
+                "No saved games.".to_string(),
+                32.0,
+                TextAlign::Left,
+            );
+        }
+        for row in &view.rows {
+            let color = if row.focused {
+                theme::FOCUSED
+            } else {
+                theme::IDLE
+            };
+            out.quads.push(Quad {
+                rect: row.rect,
+                color,
+            });
+            let at = Vec2 {
+                x: row.rect.x + 12.0,
+                y: row.rect.y + 6.0,
+            };
+            text(out, at, row.label.clone(), 28.0, TextAlign::Left);
+            let at = Vec2 {
+                x: row.rect.x + row.rect.w - 12.0,
+                ..at
+            };
+            text(out, at, row.right.clone(), 22.0, TextAlign::Right);
+        }
+        if let Some(entry) = view.detail {
+            let at = Vec2 {
+                x: 1400.0,
+                y: 300.0,
+            };
+            text(out, at, entry.level.clone(), 32.0, TextAlign::Center);
+            let at = Vec2 { y: 350.0, ..at };
+            text(out, at, entry.date.clone(), 24.0, TextAlign::Center);
+        }
+        if let Some(message) = view.message {
+            let at = Vec2 {
+                x: CANVAS_W / 2.0,
+                y: 900.0,
+            };
+            text(out, at, message.to_string(), 28.0, TextAlign::Center);
+        }
+        if let Some(ask) = view.confirm {
+            let at = Vec2 {
+                x: CANVAS_W / 2.0,
+                y: 640.0,
+            };
+            text(
+                out,
+                at,
+                format!("Overwrite {}?", ask.name),
+                40.0,
+                TextAlign::Center,
+            );
+            for (rect, label, focused) in [
+                (ask.yes, "Yes", ask.yes_focused),
+                (ask.no, "No", !ask.yes_focused),
+            ] {
+                let color = if focused { theme::FOCUSED } else { theme::IDLE };
+                out.quads.push(Quad { rect, color });
+                let at = Vec2 {
+                    x: rect.x + rect.w / 2.0,
+                    y: rect.y + 6.0,
+                };
+                text(out, at, label.to_string(), 28.0, TextAlign::Center);
+            }
+        }
+    }
+
+    /// The "back" entry of the button bar, for the pointer.
+    pub fn back_rect() -> Rect {
+        stretched(48.5, 408.5, 90.0, 32.0)
+    }
+}
+
+#[cfg(test)]
+#[path = "slot_screen_tests.rs"]
+mod tests;

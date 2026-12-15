@@ -1,0 +1,208 @@
+//! The save and load screens in the original's look (T10-033): the list screens' background and caption, the
+//! rows on the focus strip, the focused save's picture and details on the right, the button bar and the
+//! "Overwrite?" question. The positions are those of [`SlotView`], which the pointer uses too.
+
+use super::*;
+use crate::slot_screen::{SlotMode, SlotView, picture_rect};
+
+impl MenuSkin {
+    /// Draw the save or load screen `view` into `out` (canvas units, appended).
+    pub fn draw_slots(&self, view: &SlotView<'_>, time: f32, out: &mut HudFrame) {
+        let (zurich, verdana) = (&self.zurich, &self.verdana);
+        background(out, UNDERLAY_TINT);
+        image(
+            out,
+            MenuImage::Logo,
+            shaped(370.0, 15.0, 225.0, 75.0),
+            WHITE,
+        );
+        let caption = match view.mode {
+            SlotMode::Save => "SAVE GAME",
+            SlotMode::Load => "LOAD GAME",
+        };
+        let left = HAlign::Left;
+        Self::text(out, zurich, ZURICH_SCALE, caption, 54.5, 70.5, left, WHITE);
+
+        let pulse = focus_color(time);
+        let text_height = 15.0 * SY;
+        let small = DESCRIPTION_SCALE * 0.8;
+        for row in &view.rows {
+            let r = row.rect;
+            if row.focused {
+                Self::highlight(out, r);
+            }
+            let color = if row.focused { pulse } else { IDLE_TEXT };
+            let at = Vec2 {
+                x: r.x + 8.0 * SX,
+                y: r.y + (r.h - text_height) / 2.0,
+            };
+            Self::line(
+                out,
+                zurich,
+                &row.label,
+                at,
+                text_height,
+                HAlign::Left,
+                color,
+                r.w * 0.6,
+            );
+            if !row.right.is_empty() {
+                let x = (r.x + r.w - 8.0 * SX) / SX;
+                let y = (at.y + 2.0 * SY) / SY;
+                let end = HAlign::Right;
+                Self::text(out, verdana, small, &row.right, x, y, end, PALE_BLUE);
+            }
+        }
+        if view.rows.is_empty() {
+            let (middle, y) = (HAlign::Left, 118.0);
+            Self::text(
+                out,
+                verdana,
+                DESCRIPTION_SCALE,
+                "No saved games.",
+                62.0,
+                y,
+                middle,
+                PALE_BLUE,
+            );
+        }
+        let (arrow_x, last) = (370.0, 112.0 + 24.0 * (view.rows.len().max(1) - 1) as f32);
+        if view.more_above {
+            let up = HAlign::Left;
+            Self::text(out, verdana, small, "^", arrow_x, 112.0, up, PALE_BLUE);
+        }
+        if view.more_below {
+            let down = HAlign::Left;
+            Self::text(out, verdana, small, "v", arrow_x, last, down, PALE_BLUE);
+        }
+
+        // The save under the focus: its level's picture, name and date.
+        if let Some(entry) = view.detail {
+            let frame = picture_rect();
+            let border = 2.0 * SY;
+            let outer = Rect {
+                x: frame.x - border,
+                y: frame.y - border,
+                w: frame.w + 2.0 * border,
+                h: frame.h + 2.0 * border,
+            };
+            out.quad(outer, Color([0.0, 0.0, 0.0, 0.8]));
+            image(out, MenuImage::Level, frame, WHITE);
+            let middle = HAlign::Center;
+            let x = 485.0;
+            Self::text(
+                out,
+                zurich,
+                ZURICH_SCALE * 0.85,
+                &entry.level,
+                x,
+                274.0,
+                middle,
+                WHITE,
+            );
+            Self::text(
+                out,
+                verdana,
+                small,
+                &entry.name,
+                x,
+                298.0,
+                middle,
+                PALE_BLUE,
+            );
+            Self::text(
+                out,
+                verdana,
+                small,
+                &entry.date,
+                x,
+                316.0,
+                middle,
+                PALE_BLUE,
+            );
+        }
+
+        if let Some(message) = view.message {
+            let middle = HAlign::Center;
+            Self::text(
+                out,
+                verdana,
+                small,
+                message,
+                320.0,
+                372.0,
+                middle,
+                PENDING_TEXT,
+            );
+        }
+
+        // The button bar.
+        let (bar_y, key, right) = (414.0, 20.0, 591.5);
+        let (end, start) = (HAlign::Right, HAlign::Left);
+        image(
+            out,
+            MenuImage::Enter,
+            shaped(right - key, bar_y, key, key),
+            WHITE,
+        );
+        let select = match view.mode {
+            SlotMode::Save => "save",
+            SlotMode::Load => "load",
+        };
+        let at = right - key - 4.0;
+        Self::text(out, verdana, small, select, at, bar_y + 2.0, end, PALE_BLUE);
+        image(out, MenuImage::Esc, shaped(54.5, bar_y, key, key), WHITE);
+        let at = 54.5 + key + 4.0;
+        Self::text(
+            out,
+            verdana,
+            small,
+            "back",
+            at,
+            bar_y + 2.0,
+            start,
+            PALE_BLUE,
+        );
+
+        if let Some(ask) = &view.confirm {
+            out.quad(
+                stretched(0.0, 0.0, 640.0, 480.0),
+                Color([0.0, 0.0, 0.0, 0.6]),
+            );
+            out.quad(
+                stretched(150.0, 190.0, 340.0, 110.0),
+                Color([0.0, 0.0, 0.0, 0.85]),
+            );
+            let middle = HAlign::Center;
+            let scale = ZURICH_SCALE * 0.8;
+            Self::text(
+                out,
+                zurich,
+                scale,
+                "OVERWRITE?",
+                320.0,
+                202.0,
+                middle,
+                WHITE,
+            );
+            Self::text(
+                out, verdana, small, &ask.name, 320.0, 228.0, middle, PALE_BLUE,
+            );
+            for (rect, label, focused) in [
+                (ask.yes, "YES", ask.yes_focused),
+                (ask.no, "NO", !ask.yes_focused),
+            ] {
+                if focused {
+                    Self::highlight(out, rect);
+                }
+                let color = if focused { pulse } else { IDLE_TEXT };
+                let at = Vec2 {
+                    x: rect.x + rect.w / 2.0,
+                    y: rect.y + (rect.h - text_height) / 2.0,
+                };
+                let room = rect.w;
+                Self::line(out, zurich, label, at, text_height, middle, color, room);
+            }
+        }
+    }
+}

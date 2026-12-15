@@ -40,6 +40,8 @@ pub enum MenuImage {
     Enter,
     /// The Escape key of the button bar (`Menu/PC_Esc`).
     Esc,
+    /// The picture of the level of the save under the focus, set by the host (T10-033).
+    Level,
     /// The atlas of `SeriousZurich_HD`, the menus' item and title font.
     ZurichFont,
     /// The atlas of `SeriousVerdana_MENU`, the menus' small font.
@@ -709,6 +711,9 @@ impl MenuSkin {
         Self::line(out, font, text, at, height, align, color, CANVAS_W);
     }
 }
+
+#[path = "menu_skin_slots.rs"]
+mod slots;
 
 #[cfg(test)]
 #[path = "menu_skin_tests.rs"]

@@ -29,6 +29,24 @@ pub struct SaveInfo {
     pub level_name: String,
 }
 
+impl SaveInfo {
+    /// What the file at `path` says of itself, without reading the state after it (for a list of saves).
+    ///
+    /// # Errors
+    /// When the file cannot be read or is not a save.
+    pub fn read(path: &Path) -> Result<Self, SaveGameError> {
+        let mut file = std::fs::File::open(path)?;
+        let mut magic = [0u8; MAGIC.len()];
+        file.read_exact(&mut magic)?;
+        if &magic != MAGIC {
+            return Err(SaveGameError::NotASave);
+        }
+        let info =
+            rmp_serde::decode::from_read(GzDecoder::new(file)).map_err(StateError::Decode)?;
+        Ok(info)
+    }
+}
+
 /// Why a save could not be written or read.
 #[derive(Debug, thiserror::Error)]
 pub enum SaveGameError {

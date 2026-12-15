@@ -1,0 +1,276 @@
+//! The save and load lists (T10-033): "Save Game" and "Load Game" of the pause, game-over and single player
+//! menus open them over the menu; the files are those of [`super::saves`] in the save folder.
+//!
+//! The screen is `ss2_ui::slot_screen`; this is the part that reads the folder, writes and loads the choice,
+//! and keeps the picture of the focused save's level on the GPU.
+
+use std::path::Path;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use ss2_game::save_game::SaveInfo;
+use ss2_ui::slot_screen::{SlotCommand, SlotEntry, SlotMode, SlotScreen};
+use ss2_ui::{DrawList, UiInput};
+
+use super::saves::SAVE_EXTENSION;
+use super::{App, Phase, Scene};
+use crate::loading_screen::level_picture;
+
+/// The name a save's file has for the player: "QUICK SAVE", "AUTOSAVE", "SAVE 0003".
+fn slot_name(file: &str) -> String {
+    let stem = Path::new(file)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(file);
+    match stem {
+        "quicksave" => "QUICK SAVE".to_string(),
+        "autosave" => "AUTOSAVE".to_string(),
+        other => other.replace('_', " ").to_uppercase(),
+    }
+}
+
+/// The number `save_<number>` names, if it does.
+fn slot_number(file: &str) -> Option<u32> {
+    Path::new(file)
+        .file_stem()?
+        .to_str()?
+        .strip_prefix("save_")?
+        .parse()
+        .ok()
+}
+
+/// "just now", "5 min ago", "3 h ago", "2 days ago".
+fn age(elapsed: Duration) -> String {
+    let secs = elapsed.as_secs();
+    match secs {
+        0..60 => "just now".to_string(),
+        60..3600 => format!("{} min ago", secs / 60),
+        3600..86_400 => format!("{} h ago", secs / 3600),
+        _ => format!("{} days ago", secs / 86_400),
+    }
+}
+
+/// "2026-12-15 14:03 UTC" (the platform's time zone is not read).
+fn date(written: SystemTime) -> String {
+    let secs = written
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let (days, rest) = ((secs / 86_400) as i64, secs % 86_400);
+    // Days since 1970-01-01 to a civil date (proleptic Gregorian).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
+        rest / 3600,
+        rest % 3600 / 60
+    )
+}
+
+/// The saves in `dir`, newest first, with what each file says of itself. Files that are not saves are left out.
+pub(super) fn list_saves(dir: &Path, now: SystemTime) -> Vec<(SlotEntry, SystemTime)> {
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut saves: Vec<(SlotEntry, SystemTime)> = read
+        .filter_map(Result::ok)
+        .filter(|e| e.path().extension().is_some_and(|x| x == SAVE_EXTENSION))
+        .filter_map(|e| {
+            let path = e.path();
+            let file = path.file_name()?.to_str()?.to_string();
+            let info = SaveInfo::read(&path).ok()?;
+            let written = e.metadata().ok()?.modified().ok()?;
+            let mut entry =
+                SlotEntry::new(&file, &slot_name(&file), &info.level_id, &info.level_name);
+            entry.date = date(written);
+            entry.age = age(now.duration_since(written).unwrap_or_default());
+            Some((entry, written))
+        })
+        .collect();
+    saves.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.file.cmp(&b.0.file)));
+    saves
+}
+
+/// The file name of a new slot: one number past the highest `save_<number>` there is.
+pub(super) fn next_slot_file<'a>(files: impl Iterator<Item = &'a str>) -> String {
+    let next = files.filter_map(slot_number).max().map_or(1, |n| n + 1);
+    format!("save_{next:04}.{SAVE_EXTENSION}")
+}
+
+impl App {
+    /// Show the save or load list over the menu.
+    pub(super) fn open_slots(&mut self, mode: SlotMode) {
+        let entries: Vec<SlotEntry> = self
+            .save_dir
+            .as_deref()
+            .map(|dir| list_saves(dir, SystemTime::now()))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(entry, _)| entry)
+            .collect();
+        let mut screen = SlotScreen::new(mode, entries);
+        if mode == SlotMode::Save && !self.can_save_now() {
+            screen.set_message("The game cannot be saved now.");
+        }
+        self.slots = Some(screen);
+    }
+
+    /// Whether a game is being played that a save can be made of (the pause menu is over it).
+    fn can_save_now(&self) -> bool {
+        matches!(self.phase, Some(Phase::Playing(_))) && self.level_end.is_none()
+    }
+
+    /// Close the list and let go of the picture.
+    pub(super) fn close_slots(&mut self) {
+        self.slots = None;
+        if self.slots_picture.take().is_some()
+            && let Some(renderer) = self.renderer.as_mut()
+        {
+            self.menu_view.set_level_picture(renderer, None);
+        }
+    }
+
+    /// An input while the list is up.
+    pub(super) fn slots_input(&mut self, input: UiInput) {
+        let Some(command) = self.slots.as_mut().and_then(|s| s.handle(input)) else {
+            return;
+        };
+        match command {
+            SlotCommand::Back => self.close_slots(),
+            SlotCommand::Load(file) => {
+                let path = self.save_dir.as_ref().map(|dir| dir.join(&file));
+                if let Err(e) = self.load_save(path) {
+                    tracing::warn!("cannot load {file}: {e}");
+                    if let Some(screen) = &mut self.slots {
+                        screen.set_message(&format!("Cannot load: {e}"));
+                    }
+                }
+            }
+            SlotCommand::SaveNew => {
+                let existing: Vec<String> = self
+                    .save_dir
+                    .as_deref()
+                    .map(|dir| list_saves(dir, SystemTime::now()))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(e, _)| e.file)
+                    .collect();
+                let file = next_slot_file(existing.iter().map(String::as_str));
+                self.save_into_slot(&file);
+            }
+            SlotCommand::Overwrite(file) => self.save_into_slot(&file),
+        }
+    }
+
+    /// Write the game into `file` and go back to playing.
+    fn save_into_slot(&mut self, file: &str) {
+        match self.write_save(file) {
+            Ok(()) => {
+                self.close_slots();
+                self.state.scene = Scene::Playing;
+                if self.is_playing() {
+                    self.capture_cursor(true);
+                }
+                self.note("Game saved");
+            }
+            Err(e) => {
+                tracing::warn!("cannot save {file}: {e}");
+                if let Some(screen) = &mut self.slots {
+                    screen.set_message(&format!("Cannot save: {e}"));
+                }
+            }
+        }
+    }
+
+    /// The list on screen: the picture of the focused save's level is made ready first.
+    pub(super) fn draw_slots(&mut self, list: &mut DrawList, time: f32) -> bool {
+        let Some(screen) = &self.slots else {
+            return false;
+        };
+        let wanted = screen.focused().map(|e| e.level_id.clone());
+        if wanted != self.slots_picture
+            && let Some(renderer) = self.renderer.as_mut()
+        {
+            let picture = wanted
+                .as_deref()
+                .and_then(|id| level_picture(renderer, &self.levels, id));
+            self.menu_view.set_level_picture(renderer, picture);
+            self.slots_picture = wanted;
+        }
+        list.clear();
+        screen.draw(list);
+        self.menu_view.build_slots(&screen.view(), time)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slots_are_named_for_the_player() {
+        assert_eq!(slot_name("quicksave.ss2save"), "QUICK SAVE");
+        assert_eq!(slot_name("autosave.ss2save"), "AUTOSAVE");
+        assert_eq!(slot_name("save_0012.ss2save"), "SAVE 0012");
+    }
+
+    #[test]
+    fn a_new_slot_is_one_past_the_highest() {
+        let none: [&str; 0] = [];
+        assert_eq!(next_slot_file(none.into_iter()), "save_0001.ss2save");
+        let files = [
+            "quicksave.ss2save",
+            "save_0003.ss2save",
+            "save_0010.ss2save",
+            "save_x.ss2save",
+        ];
+        assert_eq!(next_slot_file(files.into_iter()), "save_0011.ss2save");
+    }
+
+    #[test]
+    fn dates_and_ages_read_well() {
+        let at = |secs| UNIX_EPOCH + Duration::from_secs(secs);
+        assert_eq!(date(at(0)), "1970-01-01 00:00 UTC");
+        // 2026-12-15 14:03:20 UTC.
+        assert_eq!(date(at(1_797_343_400)), "2026-12-15 14:03 UTC");
+        // A leap day.
+        assert_eq!(date(at(1_709_208_000)), "2024-02-29 12:00 UTC");
+        assert_eq!(age(Duration::from_secs(5)), "just now");
+        assert_eq!(age(Duration::from_secs(300)), "5 min ago");
+        assert_eq!(age(Duration::from_secs(7300)), "2 h ago");
+        assert_eq!(age(Duration::from_secs(200_000)), "2 days ago");
+    }
+
+    #[test]
+    fn the_list_has_the_saves_newest_first_and_skips_other_files() {
+        let folder = std::env::temp_dir().join(format!("ss2rs-slots-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("folder");
+        let info = ss2_game::save_game::SaveInfo {
+            level_id: "1_1_jungle".to_string(),
+            level_name: "Jungle".to_string(),
+        };
+        let save = ss2_game::save_game::SaveGame {
+            info,
+            weapons: None,
+            state: vec![1, 2, 3],
+        };
+        save.write(&folder.join("save_0001.ss2save"))
+            .expect("writes");
+        std::thread::sleep(Duration::from_millis(30));
+        save.write(&folder.join("quicksave.ss2save"))
+            .expect("writes");
+        std::fs::write(folder.join("notes.txt"), b"x").expect("writes");
+        std::fs::write(folder.join("broken.ss2save"), b"junk").expect("writes");
+        let listed = list_saves(&folder, SystemTime::now());
+        std::fs::remove_dir_all(&folder).expect("cleans up");
+        let files: Vec<&str> = listed.iter().map(|(e, _)| e.file.as_str()).collect();
+        assert_eq!(files, ["quicksave.ss2save", "save_0001.ss2save"]);
+        assert_eq!(listed[0].0.level, "Jungle");
+        assert_eq!(listed[0].0.level_id, "1_1_jungle");
+    }
+}

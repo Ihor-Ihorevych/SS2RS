@@ -181,3 +181,43 @@ fn without_the_original_the_options_keep_the_placeholder_layout() {
     assert!(placeholder_row.h > original_row.h);
     assert_ne!(placeholder_row.y, original_row.y);
 }
+
+#[test]
+fn a_saved_game_adds_load_game_on_the_single_player_screen() {
+    let mut menu = original();
+    menu.set_can_continue(true);
+    nav(&mut menu, NavInput::Activate);
+    nav(&mut menu, NavInput::Down);
+    nav(&mut menu, NavInput::Down);
+    assert_eq!(
+        nav(&mut menu, NavInput::Activate),
+        vec![MenuCommand::LoadGame]
+    );
+}
+
+#[test]
+fn the_save_and_load_screens_draw_the_list_the_picture_and_the_question() {
+    use crate::slot_screen::{SlotEntry, SlotMode, SlotScreen};
+    let entry = SlotEntry::new("a.ss2save", "SAVE 0001", "1_1_jungle", "Jungle");
+    let mut screen = SlotScreen::new(SlotMode::Save, vec![entry]);
+    let mut frame = HudFrame::default();
+    skin().draw_slots(&screen.view(), 0.25, &mut frame);
+    assert!(draws(&frame, MenuImage::Background));
+    assert!(draws(&frame, MenuImage::ActiveTile), "the focused row");
+    assert!(
+        !draws(&frame, MenuImage::Level),
+        "the new slot has no picture"
+    );
+    screen.handle(UiInput::Nav(NavInput::Down));
+    let mut frame = HudFrame::default();
+    skin().draw_slots(&screen.view(), 0.25, &mut frame);
+    assert!(draws(&frame, MenuImage::Level));
+    screen.handle(UiInput::Nav(NavInput::Activate));
+    assert!(screen.asking());
+    let mut asking = HudFrame::default();
+    skin().draw_slots(&screen.view(), 0.25, &mut asking);
+    assert!(
+        asking.cmds.len() > frame.cmds.len(),
+        "the question adds to the frame"
+    );
+}
