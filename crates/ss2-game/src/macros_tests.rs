@@ -309,6 +309,44 @@ fn a_handler_without_every_fires_once_and_a_condition_wait_wakes_on_its_event() 
     assert_eq!(rt.thread_count(), 0);
 }
 
+/// T09-315, `1_2`'s Fight_02: a handler of any kind is polled only while the thread of its
+/// function lives. The function waits for the chapter's end; the `On (all killed)` handler that
+/// would start the Simba plane's camera must not fire after it, `every` or not.
+#[test]
+fn a_function_s_handlers_end_with_its_thread_whether_or_not_they_repeat() {
+    let program = main_fn(
+        vec![MacroStatement::Wait(event_on("Chapter", "Ended"))],
+        vec![
+            MacroHandler {
+                id: 1,
+                condition: event_on("Group", "AllKilled"),
+                body: block(vec![send("Once")]),
+            },
+            MacroHandler {
+                id: 2,
+                condition: BoolExpr::Every(Box::new(event_on("Group", "AllKilled"))),
+                body: block(vec![send("Every")]),
+            },
+        ],
+    );
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance(
+        eid(1),
+        program,
+        "Main",
+        vars(&[
+            ("Chapter", MacroValue::Entity(eid(5))),
+            ("Group", MacroValue::Entity(eid(6))),
+        ]),
+    );
+    let mut log = Log::default();
+    rt.boot(&mut log);
+    rt.deliver_event("Ended", Some(eid(5)), &mut log);
+    assert_eq!(rt.thread_count(), 0, "the function ended");
+    rt.deliver_event("AllKilled", Some(eid(6)), &mut log);
+    assert!(log.lines.is_empty(), "late handlers fired: {:?}", log.lines);
+}
+
 #[test]
 fn foreach_if_for_and_variables_run() {
     let program = main_fn(
