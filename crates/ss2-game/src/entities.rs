@@ -1425,6 +1425,14 @@ impl DamageTarget for PuppetRuntime {
         // imperceptibly; the position offset here would bury it.
         if let Some(knockback) = outcome.knockback
             && !self.script.boss
+            && self.vigour.is_ball()
+        {
+            // T09-297: a rolling ball is a body of the physics: the hit's impulse sets it going if
+            // the burst it belongs to is hard enough, and it is not moved by hand.
+            let impulse = knockback / damage::KNOCKBACK_METRES_PER_IMPULSE;
+            self.vigour.push(impulse, self.accumulated_damage);
+        } else if let Some(knockback) = outcome.knockback
+            && !self.script.boss
         {
             self.position += knockback;
             // `CheckImpulseForKnockOut` (module docs on `KnockOutState`): `receive_damage` only
@@ -5896,8 +5904,15 @@ impl GameplayWorld {
                     * adjust.map_or(1.0, |v| v.speed)
                     * patrol.speed_factor;
                 let accel = accel * adjust.map_or(1.0, |v| v.acceleration);
-                let driven =
-                    crate::ball_drive::steer(puppet.vigour.velocity(), way, top, accel, dt);
+                let (push_damage, push_rest) =
+                    self.rides.ball_push_rule(puppet.params_path.as_deref());
+                puppet.vigour.note_ball(push_damage, push_rest);
+                // T09-297: after a push the motor rests, and the ball rolls on as it was set going.
+                let driven = if puppet.vigour.motor_resting(dt) {
+                    puppet.vigour.velocity()
+                } else {
+                    crate::ball_drive::steer(puppet.vigour.velocity(), way, top, accel, dt)
+                };
                 let radius = (-puppet.hull.bottom).max(puppet.hull.radius.min(0.5));
                 let (to, mut velocity) = crate::ball_drive::roll(physics, from, driven, radius, dt);
                 let kept = if barrier_set.is_empty() {
