@@ -9,7 +9,7 @@ impl MenuSkin {
     /// Draw the save or load screen `view` into `out` (canvas units, appended).
     pub fn draw_slots(&self, view: &SlotView<'_>, time: f32, out: &mut HudFrame) {
         let (zurich, verdana) = (&self.zurich, &self.verdana);
-        background(out, UNDERLAY_TINT);
+        background(out, self.area.get(), UNDERLAY_TINT);
         image(
             out,
             MenuImage::Logo,

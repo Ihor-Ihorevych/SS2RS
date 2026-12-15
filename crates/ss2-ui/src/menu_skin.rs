@@ -176,14 +176,25 @@ fn image(out: &mut HudFrame, image: MenuImage, rect: Rect, tint: Color) {
     out.image(HudImage::Menu(image), rect, tint);
 }
 
-/// The black, the tinted picture and the two bands behind a screen.
-fn background(out: &mut HudFrame, tint: Color) {
-    out.quad(stretched(0.0, 0.0, 640.0, 480.0), rgb(0, 0, 0));
-    let picture = stretched(0.0, 97.0, 640.0, 305.0);
+/// `rect` (given on the 640 by 480 screen) with its left and right edges moved out to those of `area`.
+fn across(rect: Rect, area: Rect) -> Rect {
+    Rect {
+        x: area.x,
+        w: area.w,
+        ..rect
+    }
+}
+
+/// The black, the tinted picture and the two bands behind a screen. `area` is what the window shows
+/// (`ScreenMetrics::visible_area`): on a wide window the black, the picture and the bands run out to the
+/// window's edges instead of leaving bars.
+fn background(out: &mut HudFrame, area: Rect, tint: Color) {
+    out.quad(area, rgb(0, 0, 0));
+    let picture = across(stretched(0.0, 97.0, 640.0, 305.0), area);
     image(out, MenuImage::Background, picture, tint);
-    let upper = stretched(0.0, 0.0, 640.0, 150.0);
+    let upper = across(stretched(0.0, 0.0, 640.0, 150.0), area);
     image(out, MenuImage::UpperBar, upper, WHITE);
-    let lower = stretched(0.0, 352.0, 640.0, 128.0);
+    let lower = across(stretched(0.0, 352.0, 640.0, 128.0), area);
     image(out, MenuImage::LowerBar, lower, WHITE);
 }
 
@@ -191,13 +202,43 @@ fn background(out: &mut HudFrame, tint: Color) {
 pub struct MenuSkin {
     zurich: BitmapFont,
     verdana: BitmapFont,
+    /// What the window shows, in canvas units (the 1920 by 1080 reference area until the host says).
+    area: std::cell::Cell<Rect>,
 }
 
 impl MenuSkin {
     /// A skin with `SeriousZurich_HD` and `SeriousVerdana_MENU`, drawn from [`MenuImage::ZurichFont`] and
     /// [`MenuImage::VerdanaFont`].
     pub fn new(zurich: BitmapFont, verdana: BitmapFont) -> MenuSkin {
-        MenuSkin { zurich, verdana }
+        MenuSkin {
+            zurich,
+            verdana,
+            area: std::cell::Cell::new(Rect {
+                x: 0.0,
+                y: 0.0,
+                w: CANVAS_W,
+                h: CANVAS_H,
+            }),
+        }
+    }
+
+    /// Tell the skin what the window shows (`ScreenMetrics::visible_area`), so the backgrounds fill it. A window
+    /// that shows less than the reference area is read as showing the reference area.
+    pub fn set_visible_area(&self, area: Rect) {
+        let ok = area.x <= 0.0
+            && area.y <= 0.0
+            && area.x + area.w >= CANVAS_W
+            && area.y + area.h >= CANVAS_H;
+        self.area.set(if ok {
+            area
+        } else {
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                w: CANVAS_W,
+                h: CANVAS_H,
+            }
+        });
     }
 
     /// One line with the originals' black drop shadow. `at` is the top, `height` the line's height, both in
@@ -288,14 +329,14 @@ impl MenuSkin {
         let verdana = &self.verdana;
         match screen {
             ScreenId::Title => {
-                background(out, MAIN_TINT);
+                background(out, self.area.get(), MAIN_TINT);
                 let logo = shaped(40.0, 20.0, 300.0, 100.0);
                 image(out, MenuImage::Logo, logo, WHITE);
                 let sam = shaped(50.0, 70.0, 250.0, 332.0);
                 image(out, MenuImage::Sam, sam, WHITE);
             }
             ScreenId::PauseOriginal => {
-                background(out, UNDERLAY_TINT);
+                background(out, self.area.get(), UNDERLAY_TINT);
                 // The box, 338 by 256 around the middle: two rounded sides (a quarter as wide as high) and
                 // the tile between.
                 let (top, height) = (112.0 * SY, 256.0 * SY);
@@ -318,7 +359,7 @@ impl MenuSkin {
                 );
             }
             _ => {
-                background(out, UNDERLAY_TINT);
+                background(out, self.area.get(), UNDERLAY_TINT);
                 let logo = shaped(370.0, 15.0, 225.0, 75.0);
                 image(out, MenuImage::Logo, logo, WHITE);
                 let caption = if screen == ScreenId::Difficulty {
@@ -411,7 +452,7 @@ impl MenuSkin {
     /// strip, the buttons and the button bar. The positions are those of `view` (`OptionsPanel::set_original`), which the pointer uses too.
     pub fn draw_options(&self, view: &OptionsView, time: f32, out: &mut HudFrame) {
         let (zurich, verdana) = (&self.zurich, &self.verdana);
-        background(out, UNDERLAY_TINT);
+        background(out, self.area.get(), UNDERLAY_TINT);
         image(
             out,
             MenuImage::Logo,
@@ -665,7 +706,7 @@ impl MenuSkin {
     /// Draw any other screen's `list` in the menus' look (canvas units, appended): the background, the list's
     /// rows with the focus strip, and its text in the game's fonts where the list has it.
     pub fn draw_list(&self, list: &DrawList, out: &mut HudFrame) {
-        background(out, UNDERLAY_TINT);
+        background(out, self.area.get(), UNDERLAY_TINT);
         for quad in &list.quads {
             if quad.color == theme::FOCUSED {
                 Self::highlight(out, quad.rect);

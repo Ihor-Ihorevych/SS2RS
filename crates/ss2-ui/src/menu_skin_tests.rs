@@ -221,3 +221,65 @@ fn the_save_and_load_screens_draw_the_list_the_picture_and_the_question() {
         "the question adds to the frame"
     );
 }
+
+/// The extent of the picture of `wanted` in `frame`.
+fn image_span(frame: &HudFrame, wanted: MenuImage) -> Option<(f32, f32)> {
+    frame.cmds.iter().find_map(|c| match c {
+        HudCmd::Image { image, rect, .. } if *image == HudImage::Menu(wanted) => {
+            Some((rect.x, rect.x + rect.w))
+        }
+        _ => None,
+    })
+}
+
+#[test]
+fn on_a_wide_window_the_backgrounds_run_out_to_its_edges_and_the_logo_keeps_its_place() {
+    let skin = skin();
+    let menu = original();
+    let mut narrow = HudFrame::default();
+    skin.draw(&menu, 0.0, &mut narrow);
+    assert_eq!(
+        image_span(&narrow, MenuImage::Background),
+        Some((0.0, CANVAS_W))
+    );
+
+    skin.set_visible_area(Rect {
+        x: -330.0,
+        y: 0.0,
+        w: 2580.0,
+        h: CANVAS_H,
+    });
+    let mut wide = HudFrame::default();
+    skin.draw(&menu, 0.0, &mut wide);
+    for band in [
+        MenuImage::Background,
+        MenuImage::UpperBar,
+        MenuImage::LowerBar,
+    ] {
+        assert_eq!(image_span(&wide, band), Some((-330.0, 2250.0)), "{band:?}");
+    }
+    let black = wide.cmds.iter().find_map(|c| match c {
+        HudCmd::Quad { rect, .. } => Some(*rect),
+        _ => None,
+    });
+    assert_eq!(black.map(|r| (r.x, r.w)), Some((-330.0, 2580.0)));
+    assert_eq!(
+        image_span(&wide, MenuImage::Logo),
+        image_span(&narrow, MenuImage::Logo),
+        "what is placed on the screen does not move"
+    );
+
+    // A window that shows less than the reference area is read as showing exactly it.
+    skin.set_visible_area(Rect {
+        x: 10.0,
+        y: 0.0,
+        w: 100.0,
+        h: 100.0,
+    });
+    let mut small = HudFrame::default();
+    skin.draw(&menu, 0.0, &mut small);
+    assert_eq!(
+        image_span(&small, MenuImage::Background),
+        Some((0.0, CANVAS_W))
+    );
+}

@@ -65,6 +65,13 @@ mod world_sound;
 
 use std::process::ExitCode;
 
+/// The canvas the screens and the pointer use in a window of `width` by `height` pixels (T10-017b): the
+/// 1920 by 1080 reference area centred, `ScreenMetrics::screen_canvas` (what the window shows beyond it is
+/// `ScreenMetrics::visible_area`). The renderer's own `Canvas::fit` is the same map.
+pub(crate) fn window_canvas(width: u32, height: u32) -> Option<ss2_ui::Canvas> {
+    ss2_ui::scale::ScreenMetrics::for_window(width, height).map(|m| m.screen_canvas())
+}
+
 fn main() -> ExitCode {
     let mode = match cli::parse_args(std::env::args().skip(1)) {
         Ok(mode) => mode,

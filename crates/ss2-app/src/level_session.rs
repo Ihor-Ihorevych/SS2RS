@@ -1668,7 +1668,7 @@ pub(crate) fn take_level_screenshot(
             near,
         ) {
             camera = shot.camera;
-            if let Some(canvas) = ss2_ui::Canvas::fit(size.0, size.1) {
+            if let Some(canvas) = crate::window_canvas(size.0, size.1) {
                 let mut list = ss2_ui::DrawList::default();
                 shot.draw_into(&canvas, &mut list);
                 overlay = Some(list);

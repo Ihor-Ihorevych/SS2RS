@@ -44,9 +44,20 @@ the edge; the pointer mapping back to units. Eleven deliberate breakages each fa
 zero, no safe-area limit, a bad DPI accepted, the DPI ignored in the text floor, an oversized box not pinned, a wrong anchor, an uncentred reference area, an offset in `Expand`);
 three of my mutation scripts matched nothing the first time because rustfmt had reflowed the code, and I re-ran them against the formatted text.
 
-## Not covered (follow-up T10-017b)
+## In the app (T10-017b)
 
-- **Nothing uses it yet.** The menu screens and the app still call `Canvas::fit`; moving them onto `ScreenMetrics` (and drawing a full-window background in `Expand` mode) is the follow-up. I have not looked at an ultrawide screenshot.
+- `ScreenMetrics::for_window` gives the default metrics (`Expand`, the UI at its design size, an operating-system scale of 100 %); `screen_canvas()` is the canvas of the screens
+  and the pointer (its origin is the top left of the reference area, so a layout written in 0..1920 by 0..1080 stays centred on any window; in `Letterbox` it is `Canvas::fit`), and
+  `visible_area()` is what the window shows in those units. The app's `window_canvas` uses it for the pointer, the cutscene bars, the HUD's conversion and the shots.
+- The menu screens (`MenuSkin`, told by `set_visible_area`) and the loading screen draw their black, picture and bands out to the window's edges, so a 21:9 or 4:3 window shows no bars;
+  what is placed on the screen (logo, items, text) keeps its place in the reference area. The screens' pictures are stretched, as on the original's 4:3 screen.
+- The HUD already laid itself out in window pixels over the 21:9-capped, centred region (`HudMetrics`), the same region as `safe_area`, so it needed no change.
+- The renderer still builds its canvas with `Canvas::fit`, which is the same map (a test pins `screen_canvas` to it for five window shapes in both modes).
+
+## Not covered (follow-up on the roadmap)
+
+- Golden screenshots at 21:9, 4:3 and portrait, and the aspect and UI-scale rows of the settings screen (T10-012b); **the user's UI scale and the operating-system scale factor are not yet passed to the app's metrics.**
+- Elements that draw straight into 0..1920 (the developer console, the co-op overlays, the data wizard) keep their layout in the reference area; the wizard's and the console's backgrounds are not widened.
 - **Integer scale snapping** for the placeholder skin's pixel-exact art (an open design question for the original-data skin, T10-004), **safe areas for consoles and TVs**, and **a "bigger UI"** (needs reflowing layouts, see above).
 - **Android** insets and notches (Phase 2, T03-021).
-- The **settings screen** with the aspect mode and the UI scale (T10-012) and the text size of accessibility (T10-010).
+- The text size of accessibility (T10-010).

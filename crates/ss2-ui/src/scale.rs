@@ -149,6 +149,13 @@ impl ScreenMetrics {
         })
     }
 
+    /// The metrics of a window with the default settings ([`AspectMode::Expand`], the UI at its design size)
+    /// and an operating-system scale of 100 %: what the app uses until the settings screen (T10-012b) offers the
+    /// choices.
+    pub fn for_window(width_px: u32, height_px: u32) -> Option<Self> {
+        Self::new(width_px, height_px, 1.0, &ScaleSettings::default())
+    }
+
     /// The 1920 by 1080 area that is always fully visible, centred in the canvas.
     pub fn reference_area(&self) -> Rect {
         Rect {
@@ -156,6 +163,34 @@ impl ScreenMetrics {
             y: (self.size.y - CANVAS_H) / 2.0,
             w: CANVAS_W,
             h: CANVAS_H,
+        }
+    }
+
+    /// The canvas the **screens** (menus, loading, level end) are laid out in: its origin is the top
+    /// left corner of the 1920 by 1080 reference area, so a layout written in 0..1920 by 0..1080 stays
+    /// centred whatever the window's shape. In [`AspectMode::Letterbox`] this is exactly [`Canvas::fit`].
+    /// The part of the window beyond the reference area is [`ScreenMetrics::visible_area`].
+    pub fn screen_canvas(&self) -> Canvas {
+        let r = self.reference_area();
+        Canvas {
+            scale: self.canvas.scale,
+            offset: Vec2 {
+                x: self.canvas.offset.x + r.x * self.canvas.scale,
+                y: self.canvas.offset.y + r.y * self.canvas.scale,
+            },
+        }
+    }
+
+    /// What the window shows, in the units of [`ScreenMetrics::screen_canvas`]: the reference area
+    /// when letterboxed, and when expanded the whole window (negative `x` or `y` on a wide or tall
+    /// window), so a background can fill the screen with no bars.
+    pub fn visible_area(&self) -> Rect {
+        let r = self.reference_area();
+        Rect {
+            x: -r.x,
+            y: -r.y,
+            w: self.size.x,
+            h: self.size.y,
         }
     }
 
@@ -657,5 +692,53 @@ mod tests {
                 assert!(approx(back.x, p.x) && approx(back.y, p.y), "{mode:?} {p:?}");
             }
         }
+    }
+    // ---- the canvas of the screens ----------------------------------------------------------
+
+    #[test]
+    fn the_screen_canvas_is_the_old_fit_whatever_the_mode_and_keeps_the_reference_area_centred() {
+        for mode in [AspectMode::Letterbox, AspectMode::Expand] {
+            for (w, h) in [
+                (1280, 720),
+                (1920, 1080),
+                (3440, 1440),
+                (1024, 768),
+                (1080, 1920),
+            ] {
+                let c = metrics(w, h, mode).screen_canvas();
+                let fit = Canvas::fit(w, h).unwrap();
+                assert!(approx(c.scale, fit.scale), "{mode:?} {w}x{h} scale");
+                assert!(approx(c.offset.x, fit.offset.x), "{mode:?} {w}x{h} x");
+                assert!(approx(c.offset.y, fit.offset.y), "{mode:?} {w}x{h} y");
+            }
+        }
+    }
+
+    #[test]
+    fn the_visible_area_is_the_reference_area_letterboxed_and_the_whole_window_expanded() {
+        let l = metrics(3440, 1440, AspectMode::Letterbox);
+        let v = l.visible_area();
+        assert!(approx(v.x, 0.0) && approx(v.w, CANVAS_W) && approx(v.h, CANVAS_H));
+
+        let e = metrics(3440, 1440, AspectMode::Expand);
+        let (v, c) = (e.visible_area(), e.screen_canvas());
+        assert!(v.x < -300.0 && approx(v.y, 0.0), "{v:?}");
+        // Its corners are the corners of the window.
+        let top_left = c.to_screen(Vec2 { x: v.x, y: v.y });
+        let bottom_right = c.to_screen(Vec2 {
+            x: v.x + v.w,
+            y: v.y + v.h,
+        });
+        assert!(
+            approx(top_left.x, 0.0) && approx(top_left.y, 0.0),
+            "{top_left:?}"
+        );
+        assert!(
+            approx(bottom_right.x, 3440.0) && approx(bottom_right.y, 1440.0),
+            "{bottom_right:?}"
+        );
+        // A tall window grows downwards and upwards instead.
+        let t = metrics(1024, 768, AspectMode::Expand).visible_area();
+        assert!(t.y < -50.0 && approx(t.x, 0.0), "{t:?}");
     }
 }

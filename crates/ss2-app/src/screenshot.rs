@@ -25,6 +25,7 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
     if let Some(game) = &game {
         view.load(&mut renderer, game.vfs());
     }
+    view.set_window(size);
     let mut menu = Menu::new(Settings::default());
     menu.set_original(view.ready());
     // A diagnostic: `SS2_SHOT_SLOTS=save` or `load` draws the save list over made-up saves (`SS2_SHOT_SLOTS_ASK=1` with

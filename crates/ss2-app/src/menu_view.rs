@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use ss2_render::{ImageHandle, Renderer, UiFrame, push_hud_frame};
 use ss2_ui::hud::{HudFrame, HudImage};
 use ss2_ui::menu_skin::{MenuImage, MenuSkin};
+use ss2_ui::scale::ScreenMetrics;
 use ss2_ui::slot_screen::SlotView;
 use ss2_ui::{CANVAS_H, CANVAS_W, Canvas, Color, DrawList, Menu, ScreenId, UiInput, Vec2};
 use ss2_vfs::Vfs;
@@ -111,6 +112,15 @@ impl MenuView {
         }
         self.assets = None;
         self.tried = false;
+    }
+
+    /// Tell the menus how big the window is: their backgrounds fill what it shows (T10-017b).
+    pub(crate) fn set_window(&self, window: (u32, u32)) {
+        let (Some(assets), Some(m)) = (&self.assets, ScreenMetrics::for_window(window.0, window.1))
+        else {
+            return;
+        };
+        assets.skin.set_visible_area(m.visible_area());
     }
 
     /// Whether the original's look can be drawn.
