@@ -4,8 +4,13 @@
 //! cannot turn or stop at once, and comes again after a bounce.
 //!
 //! **Stand-ins.** The level velocity alone is kept (no spin, no slip, no speed from a slope), the
-//! bounces have one restitution each for the level and for a player, shots and blasts do not push
-//! it, and it passes through other puppets.
+//! bounces have one restitution each for the level and for a player, its mass is the same 100 kg as
+//! every puppet's here, and it passes through other puppets.
+//!
+//! A shot or a blast pushes it (T09-297, `ReceiveForceImpulse`): only when the hits of one burst
+//! add up to `rbpp_slAccumulatedImpulseNonBraking` (70 for an enemy's), and then its motor rests
+//! for `rbpp_fNonBrakingPeriodAfterImpulse` (0.25 s) so that it is not braked or turned back at
+//! once.
 
 use ss2_core::math::Vec3;
 use ss2_physics::geometry::Ray;
@@ -17,6 +22,9 @@ const WALL_RESTITUTION: f32 = 0.3;
 /// How much of its speed into a player a ball gets back.
 pub(crate) const PLAYER_RESTITUTION: f32 = 0.5;
 
+/// A ball's mass, kilograms (**stand-in**: the body's mass is not read).
+const BALL_MASS: f32 = 100.0;
+
 /// A surface whose normal rises more than this is a floor to roll over, not a wall.
 const FLOOR_NORMAL: f32 = 0.7;
 
@@ -25,6 +33,11 @@ const FLOOR_NORMAL: f32 = 0.7;
 pub(crate) fn steer(velocity: Vec3, way: Vec3, top: f32, accel: f32, dt: f32) -> Vec3 {
     let level = Vec3::new(velocity.x, 0.0, velocity.z);
     level + (way * top - level).clamp_length_max(accel * dt)
+}
+
+/// `velocity` after an `impulse` (in newton seconds) hit the ball; the level part only.
+pub(crate) fn pushed(velocity: Vec3, impulse: Vec3) -> Vec3 {
+    velocity + Vec3::new(impulse.x, 0.0, impulse.z) / BALL_MASS
 }
 
 /// `velocity` after meeting something whose side `normal` (a unit vector) faces the ball.
