@@ -58,6 +58,8 @@ pub struct HudShot {
     pub air: Option<f32>,
     /// The script timer: seconds left and seconds it started with (`--timer LEFT,TOTAL`, T10-039).
     pub timer: Option<(f32, f32)>,
+    /// The script counter: its count and the number it counts to (`--counter COUNT,TARGET`, T10-055).
+    pub counter: Option<(i32, i32)>,
     /// A boss fight's health from 0 to 1 (`--boss F`, T10-039): Kwongo's element with his own picture.
     pub boss: Option<f32>,
     /// Seconds the HUD has been running before the shot (default 0.6): how far a line has faded in and a flash
@@ -402,6 +404,17 @@ fn parse_level_screenshot(args: Vec<String>) -> Result<Mode, String> {
                     .ok_or_else(bad)?;
                 let [left, total] = <[f32; 2]>::try_from(parts).map_err(|_| bad())?;
                 view.hud.get_or_insert_with(HudShot::default).timer = Some((left, total));
+            }
+            "--counter" => {
+                let text = value("--counter")?;
+                let bad = || format!("invalid counter '{text}': expected COUNT,TARGET, e.g. 3,12");
+                let parts: Vec<i32> = text
+                    .split(',')
+                    .map(|p| p.trim().parse::<i32>().ok())
+                    .collect::<Option<_>>()
+                    .ok_or_else(bad)?;
+                let [count, target] = <[i32; 2]>::try_from(parts).map_err(|_| bad())?;
+                view.hud.get_or_insert_with(HudShot::default).counter = Some((count, target));
             }
             "--hit" => {
                 let text = value("--hit")?;

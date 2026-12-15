@@ -247,6 +247,7 @@ impl HudAssets {
             (HudImage::Lives, hud("sam_life")),
             (HudImage::Frost, hud("frost")),
             (HudImage::Clock, hud("clock")),
+            (HudImage::Counter, hud("counter")),
             (HudImage::Grenade, hud("grenade")),
             (HudImage::NetricsaIcon, hud("netricsa")),
             (HudImage::BarFillTile, hud("barfilltile")),

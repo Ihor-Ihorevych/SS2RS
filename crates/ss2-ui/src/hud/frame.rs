@@ -67,6 +67,8 @@ pub enum HudImage {
     Frost,
     /// The time bar's icon (`Hud/Clock`).
     Clock,
+    /// The counter element's icon (`Hud/Counter`).
+    Counter,
     /// The picture of boss number `n` of the app's list (`Hud/Boss_Kwongo`, ...; `mpp_ptxBossIcon`).
     BossIcon(u8),
     /// The lives icon (`Hud/Sam_life`).
