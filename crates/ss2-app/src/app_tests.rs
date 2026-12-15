@@ -474,24 +474,24 @@ fn force_game_over(a: &mut App) -> u32 {
     max_lives
 }
 
-/// T09-054: once `PlaySession::game_over()` is true, the next frame shows the game-over screen
-/// instead of auto-continuing (the old stopgap), and the scene stops advancing the session.
+/// T09-054, T10-044: once `PlaySession::game_over()` is true the world goes on under "Game over";
+/// Esc then shows the game-over screen instead of auto-continuing (the old stopgap), and the scene
+/// stops advancing the session.
 #[test]
-fn game_over_shows_its_screen_instead_of_auto_continuing() {
+fn game_over_shows_its_screen_on_esc_instead_of_auto_continuing() {
     let mut a = app();
     a.start_level = Some(TEST_ROOM_ID.to_string());
     until_playing(&mut a);
     force_game_over(&mut a);
 
     run_script(&mut a, [ScriptStep::Frame]);
-    assert_eq!(
-        a.state.scene,
-        Scene::Menu,
-        "the game-over screen takes over the scene"
-    );
+    assert_eq!(a.state.scene, Scene::Playing, "the message is the world's");
+    assert!(session(&a).game_over(), "still over: not auto-continued");
+
+    run_script(&mut a, tap(KeyCode::Escape));
+    assert_eq!(a.state.scene, Scene::Menu);
     assert_eq!(a.menu.screen(), ScreenId::GameOver);
     assert!(!a.is_playing());
-    assert!(session(&a).game_over(), "still over: not auto-continued");
 
     // Frames no longer advance the session (same as while paused): it stays over.
     run_script(&mut a, std::iter::repeat_n(ScriptStep::Frame, 5));
@@ -507,6 +507,7 @@ fn continue_playing_resets_lives_and_resumes_the_same_session() {
     until_playing(&mut a);
     let max_lives = force_game_over(&mut a);
     run_script(&mut a, [ScriptStep::Frame]);
+    run_script(&mut a, tap(KeyCode::Escape));
     assert_eq!(a.menu.screen(), ScreenId::GameOver);
 
     run_script(&mut a, tap(KeyCode::Enter)); // "Continue Playing"
@@ -531,6 +532,7 @@ fn restart_level_builds_a_fresh_session() {
     };
     let max_lives = force_game_over(&mut a);
     run_script(&mut a, [ScriptStep::Frame]);
+    run_script(&mut a, tap(KeyCode::Escape));
     assert_eq!(a.menu.screen(), ScreenId::GameOver);
 
     run_script(

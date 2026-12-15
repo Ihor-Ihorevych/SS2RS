@@ -117,7 +117,7 @@ impl UiScene for DrawList {
         for quad in &self.quads {
             f(CommandRef::Quad(quad));
         }
-        for text in &self.texts {
+        for text in self.texts.iter().chain(&self.titles) {
             f(CommandRef::Text(text));
         }
     }
@@ -290,8 +290,12 @@ impl UiFrame {
     pub fn push_draw_list(&mut self, list: &DrawList) -> &mut Self {
         self.commands
             .extend(list.quads.iter().map(|q| UiCommand::Quad(*q)));
-        self.commands
-            .extend(list.texts.iter().map(|t| UiCommand::Text(t.clone())));
+        self.commands.extend(
+            list.texts
+                .iter()
+                .chain(&list.titles)
+                .map(|t| UiCommand::Text(t.clone())),
+        );
         self
     }
 

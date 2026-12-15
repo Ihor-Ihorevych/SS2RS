@@ -84,6 +84,7 @@ use crate::wizard_scene::{Outcome, SceneMaker, WizardScene};
 use crate::{profiling, screenshot};
 use ss2_game::save_game::SaveGame;
 use ss2_ui::hud::messages::Talker;
+use ss2_ui::statistics_screen::StatisticsSound;
 
 #[path = "app_netricsa.rs"]
 pub(crate) mod netricsa;
@@ -786,6 +787,7 @@ impl App {
 
     fn start_loading(&mut self, id: &str) {
         self.sound.end_level();
+        self.stop_statistics_loop();
         self.level_end = None;
         self.pending_load = None;
         self.close_slots();
@@ -996,22 +998,40 @@ impl App {
         };
         let par = self.levels.par_seconds(&playing.level_id);
         self.level_end = Some(LevelEnd::new(&playing.session, par, next));
+        self.sound.load_statistics_sounds();
         self.controls.release_all();
         self.capture_cursor(false);
     }
 
     /// "Continue" on the statistics: the next level loads, or the game goes on where there is none.
     fn leave_statistics(&mut self) {
+        self.stop_statistics_loop();
         match self.level_end.take().and_then(|end| end.next) {
             Some(id) => self.start_loading(&id),
             None => self.capture_cursor(true),
         }
     }
 
+    /// Stop the statistics' counting loop, if it plays.
+    fn stop_statistics_loop(&mut self) {
+        if let Some(voice) = self
+            .level_end
+            .as_mut()
+            .and_then(|end| end.loop_voice.take())
+        {
+            self.sound.stop_statistics_sound(voice);
+        }
+    }
+
     fn pause(&mut self) {
         self.hud.close_netricsa();
         self.state.scene = Scene::Menu;
-        self.menu.open_pause();
+        // T10-044: with no lives left the way on is the game-over screen's, not the pause menu's.
+        if matches!(&self.phase, Some(Phase::Playing(p)) if p.session.game_over()) {
+            self.menu.open_game_over();
+        } else {
+            self.menu.open_pause();
+        }
         self.controls.release_all();
         self.capture_cursor(false);
     }
@@ -1019,6 +1039,7 @@ impl App {
     fn leave_game(&mut self) {
         self.hud.close_netricsa();
         self.sound.end_level();
+        self.stop_statistics_loop();
         self.level_end = None;
         self.pending_load = None;
         self.close_slots();
@@ -1626,6 +1647,20 @@ impl App {
         // T10-020b: the world stands while its statistics are read.
         if let Some(end) = &mut self.level_end {
             end.screen.update(dt);
+            // T10-044: the counting loop plays while a counter rises; the one-shots as they come.
+            match (end.screen.counting(), end.loop_voice) {
+                (true, None) => {
+                    end.loop_voice = self.sound.statistics_sound(StatisticsSound::Count, true);
+                }
+                (false, Some(voice)) => {
+                    self.sound.stop_statistics_sound(voice);
+                    end.loop_voice = None;
+                }
+                _ => {}
+            }
+            for sound in end.screen.take_sounds() {
+                self.sound.statistics_sound(sound, false);
+            }
             return;
         }
         let standing = self.state.scene == Scene::Playing && self.netricsa_open();
@@ -1701,11 +1736,12 @@ impl App {
                         self.hud.hit(hit.amount, local);
                     }
                 }
-                // T09-054: with lives on by default, a game over leaves the player dead with no
-                // way to act until one of the game-over screen's own choices is picked
-                // (`App::continue_after_game_over`/`App::restart_level`, `MenuCommand`
-                // dispatch below) — the session itself is left exactly as `update` left it.
-                if playing.session.game_over() {
+                // T09-054, T10-044: with lives on by default, a game over leaves the player dead with no
+                // way to act. As in the original, the world goes on under "Game over / Please press
+                // 'Esc'"; Esc opens the game-over screen's own choices (`App::pause`,
+                // `App::continue_after_game_over`/`App::restart_level`) and the session itself is
+                // left exactly as `update` left it.
+                if playing.session.game_over() && !self.hud.shows_game_over() {
                     // T09-050: the running stats (kills, play time, score) at the moment the
                     // game ended — reachable today only through this log line, the stats
                     // record's own documented purpose (`PlaySession::stats` module docs).
@@ -1714,13 +1750,8 @@ impl App {
                         kills = stats.kills,
                         score = stats.score,
                         time = stats.time,
-                        "game over: no lives left; showing the game-over screen"
+                        "game over: no lives left; showing the game-over message"
                     );
-                    self.controls.release_all();
-                    self.capture_cursor(false);
-                    self.state.scene = Scene::Menu;
-                    self.menu.open_game_over();
-                    return;
                 }
                 playing.animation_time += f64::from(dt);
 
@@ -2655,6 +2686,7 @@ impl App {
                     .controls
                     .keys()
                     .first_name(controls::FIRE, "Mouse Button 1");
+                self.hud.set_game_over(playing.session.game_over());
                 self.hud.set_announcements(
                     playing.session.waiting_to_respawn(),
                     playing.the_end > 0.0,

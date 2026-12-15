@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 
 use crate::geometry::{Rect, Vec2};
+use crate::menu_skin::MenuImage;
 
 /// Linear RGBA color, each channel 0.0..=1.0.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -15,6 +16,18 @@ pub struct Quad {
     pub rect: Rect,
     /// Fill color.
     pub color: Color,
+}
+
+/// A picture of the menus' own set (T10-044), drawn over the quads and under the text. Only the menus'
+/// skin has the pictures: the placeholder look leaves them out.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Picture {
+    /// Which picture.
+    pub image: MenuImage,
+    /// Where to draw, in canvas units.
+    pub rect: Rect,
+    /// What the picture is multiplied with.
+    pub tint: Color,
 }
 
 /// Horizontal anchoring of a [`TextRun`].
@@ -48,15 +61,22 @@ pub struct TextRun {
 pub struct DrawList {
     /// Filled rectangles.
     pub quads: Vec<Quad>,
-    /// Text runs (drawn after all quads).
+    /// Pictures of the menus' set (drawn after the quads).
+    pub pictures: Vec<Picture>,
+    /// Text runs (drawn after all quads and pictures).
     pub texts: Vec<TextRun>,
+    /// Text runs in the menus' title font whatever their size (drawn with `texts`; the placeholder look
+    /// has one font and draws them like the rest).
+    pub titles: Vec<TextRun>,
 }
 
 impl DrawList {
     /// Empty the list **keeping its capacity**, so that filling it again each frame does not allocate (`docs/UI_BUDGET.md`).
     pub fn clear(&mut self) {
         self.quads.clear();
+        self.pictures.clear();
         self.texts.clear();
+        self.titles.clear();
     }
 }
 

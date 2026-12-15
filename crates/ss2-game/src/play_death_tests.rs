@@ -81,3 +81,36 @@ fn without_a_fire_key_to_wait_for_the_respawn_is_at_once() {
     held(&mut s, false, DT);
     assert!(!s.waiting_to_respawn() && s.vitals().is_alive());
 }
+
+#[test]
+fn with_no_lives_left_the_view_sinks_and_no_fire_press_respawns() {
+    use crate::rules::{GameRuleToggles, GameRules, SinglePlayerCampaign};
+    let mut s = session();
+    s.set_respawn_on_fire(true);
+    *s.game_mode_mut() = SinglePlayerCampaign::new(GameRules::new(
+        crate::difficulty::Difficulty::Normal,
+        &crate::difficulty::DifficultyTable::PC,
+        GameRuleToggles {
+            max_lives: 1,
+            ..GameRuleToggles::SINGLE_PLAYER
+        },
+    ));
+    let eye = s.camera().position;
+    kill_player(&mut s);
+    assert!(
+        s.game_over() && !s.waiting_to_respawn(),
+        "no respawn prompt"
+    );
+    held(&mut s, false, 1.5);
+    held(&mut s, true, DT);
+    held(&mut s, false, DT);
+    held(&mut s, true, DT);
+    assert!(
+        s.game_over() && !s.vitals().is_alive(),
+        "fire does not respawn"
+    );
+    assert!(
+        s.rendered_camera(1.5).position.y < eye.y - 0.5,
+        "the view sank"
+    );
+}

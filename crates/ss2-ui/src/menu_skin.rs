@@ -716,11 +716,15 @@ impl MenuSkin {
                 out.quad(quad.rect, quad.color);
             }
         }
-        for run in &list.texts {
+        for picture in &list.pictures {
+            image(out, picture.image, picture.rect, picture.tint);
+        }
+        let titles = list.titles.iter().map(|run| (run, true));
+        for (run, title) in list.texts.iter().map(|run| (run, false)).chain(titles) {
             const MARGIN: f32 = 24.0;
             // The list's size is that of the fallback font, whose line is a quarter higher.
             let height = run.size * 1.25;
-            let font = if run.size >= 48.0 {
+            let font = if title || run.size >= 48.0 {
                 &self.zurich
             } else {
                 &self.verdana
