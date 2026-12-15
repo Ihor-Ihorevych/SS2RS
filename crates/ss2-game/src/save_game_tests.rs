@@ -136,7 +136,10 @@ fn describe(value: &rmpv::Value, at: &[usize]) -> String {
     for index in at {
         match here {
             rmpv::Value::Map(pairs) => {
-                text.push_str(&format!(".{}", pairs[*index].0.to_string().trim_matches('"')));
+                text.push_str(&format!(
+                    ".{}",
+                    pairs[*index].0.to_string().trim_matches('"')
+                ));
                 here = &pairs[*index].1;
             }
             rmpv::Value::Array(items) => {

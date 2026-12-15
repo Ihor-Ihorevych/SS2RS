@@ -454,7 +454,9 @@ impl std::error::Error for DifficultyError {}
 ///
 /// **Chosen** limits: health, speed and think frequency are above zero (an enemy that cannot be killed-from-zero, move or think is a
 /// broken table), the others may be zero; all are at most [`Milli::MAX_TABLE`].
-#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Default, Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
 #[serde(default)]
 pub struct Modifiers {
     enemy_health: Milli,
@@ -839,7 +841,9 @@ impl Default for CoopScaling {
 }
 
 /// A level's modifiers combined with the player count: what the game actually applies. Built by [`Effective::new`].
-#[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Default, Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
 #[serde(default)]
 pub struct Effective {
     modifiers: Modifiers,
