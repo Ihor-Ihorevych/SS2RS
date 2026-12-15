@@ -17,14 +17,10 @@
 //!   model; the task's own brief allows "the player's eye or muzzle placement"). The muzzle-behind-a-wall
 //!   test of `docs/re/hitscan-shot.md` section 5.1 point 2 is the caller's ([`wall_hits`], T09-212, used by
 //!   [`crate::weapon_fire::fire_weapon_from`]); [`fire_hitscan`] casts from the origin it is given.
-//! - **The ray is a thin centre line only.** The original casts two categories at once — a thin
-//!   ray that collides with solids and a thick one (radius `en_fRayRadius`) that only collides
-//!   with entities, so a 0.5 m-wide shotgun blast still never clips a wall corner
-//!   (`docs/re/hitscan-shot.md` section 5.1, "The thick ray"). `ss2_physics::query::QueryWorld`
-//!   has no "ray with a radius that only hits some things" primitive, and the spec's own section 7
-//!   leaves the engine's geometric test for it as **still open**, so this module casts a single
-//!   zero-radius [`ss2_physics::geometry::Ray`] (hits the static world and any moving collider
-//!   alike) and does not model `en_fRayRadius` at all.
+//! - **The ray is thin for solids and thick for bodies** (T09-295), as the original's: the centre
+//!   line stops at anything, and a sphere of [`ScatterClass::ray_radius`] sweeps the `bodies` of the
+//!   targets only. A stand-in: the original's geometric test is not specified, so a thick hit is
+//!   also dropped when level geometry lies between the line and the point of the body it met.
 //! - **No impulse, no trail, no bullet-type-0 flying bullet.** The impulse vector and its up
 //!   ratio (section 5.1 step 5) need a `ReceiveForceImpulse` hook no [`crate::projectile::DamageTarget`]
 //!   has yet; the trail (section 6) is a cosmetic entity, out of scope for a sim-safe module; and
@@ -39,7 +35,7 @@ use std::f32::consts::TAU;
 
 use ss2_core::math::{Quat, Vec3};
 use ss2_physics::ballistics::{ignore_collider, ray_hit};
-use ss2_physics::query::{ColliderId, SpatialQuery};
+use ss2_physics::query::{ColliderId, Hit, QueryFilter, Shape, SpatialQuery};
 
 use crate::projectile::{DamageHit, DamageTarget, DamageType, TargetId};
 
@@ -74,6 +70,8 @@ pub struct ScatterClass {
     /// `bswp_fBulletRange` (`en_fBulletShootDistance`): how far the ray reaches when nothing is
     /// hit.
     pub range: f32,
+    /// `en_fRayRadius`: how far beside the line a pellet still meets a body (0 for the sniper).
+    pub ray_radius: f32,
 }
 
 /// A source of uniform random pairs in `[0, 1)` (`docs/re/hitscan-shot.md` section 4's own
@@ -175,6 +173,9 @@ pub struct HitscanHit {
     /// `crate::damage::KillCredit` from this plus [`Self::target`] and its own knowledge of the
     /// weapon's damage type and the shooter's own [`TargetId`].
     pub killed: bool,
+    /// What the thick part of the ray met, when that is what stopped the pellet: the thin line
+    /// does not pass through it, so an effect cannot find it by casting again.
+    pub thick: Option<Hit>,
 }
 
 /// The pellets of one shot whose muzzle is behind a wall (T09-212; `docs/re/hitscan-shot.md` section 5.1 point 2):
@@ -192,11 +193,52 @@ pub fn wall_hits(class: &ScatterClass, eye: Vec3, along: Vec3, distance: f32) ->
             distance,
             target: None,
             killed: false,
+            thick: None,
         })
         .collect()
 }
 
-/// Fire one shot of `class`: every pellet (module docs: a single centre-line ray each), scattered
+/// The body the thick part of a pellet's ray meets: a sphere of `radius` swept along the line
+/// through `bodies` alone. `None` when `world`'s level geometry stands between the line and the
+/// point met, so the thickness never reaches behind a wall.
+fn thick_hit(
+    world: &dyn SpatialQuery,
+    bodies: &dyn SpatialQuery,
+    radius: f32,
+    origin: Vec3,
+    direction: Vec3,
+    range: f32,
+    exclude: Option<ColliderId>,
+) -> Option<Hit> {
+    if radius <= 0.0 {
+        return None;
+    }
+    let filter = QueryFilter {
+        exclude,
+        statics: false,
+        ..QueryFilter::default()
+    };
+    let hit = bodies
+        .shapecast(
+            &Shape::Sphere { radius },
+            origin,
+            direction * range,
+            &filter,
+        )
+        .ok()
+        .flatten()?;
+    let centre = origin + direction * hit.distance;
+    let to_body = hit.point - centre;
+    let geometry = QueryFilter {
+        dynamics: false,
+        ..QueryFilter::default()
+    };
+    let blocked = ray_hit(world, centre, to_body, to_body.length() - 0.01, &geometry);
+    blocked.is_none().then_some(hit)
+}
+
+/// Fire one shot of `class`: every pellet (module docs: a thin line through `world` and a thick
+/// one through `bodies`, the colliders of the `targets`; the nearer of the two stops it), scattered
 /// per `docs/re/hitscan-shot.md` section 4, damaging whichever [`DamageTarget`] in `targets` its
 /// ray's collider resolves to (section 5.1 step 5's damage record, `amount = trunc(class.damage *
 /// damage_multiplier)` — truncated toward zero, matching section 5.3's own rounding rule exactly;
@@ -216,6 +258,7 @@ pub fn fire_hitscan(
     damage_multiplier: f32,
     rng: &mut dyn ScatterRng,
     world: &dyn SpatialQuery,
+    bodies: &dyn SpatialQuery,
     targets: &mut [&mut dyn DamageTarget],
 ) -> Vec<HitscanHit> {
     let filter = ignore_collider(owner_exclude);
@@ -234,7 +277,19 @@ pub fn fire_hitscan(
         );
         let direction = (orientation * local).try_normalize().unwrap_or(Vec3::NEG_Z);
         let range = class.range.max(0.0);
-        let hit = ray_hit(world, origin, direction, range, &filter);
+        let thin = ray_hit(world, origin, direction, range, &filter);
+        let thick = thick_hit(
+            world,
+            bodies,
+            class.ray_radius,
+            origin,
+            direction,
+            range,
+            owner_exclude,
+        )
+        // A body the line itself runs into is met where the line enters it.
+        .filter(|t| thin.is_none_or(|h| h.collider != t.collider && t.distance < h.distance));
+        let hit = thick.or(thin);
         let (point, distance) = match hit {
             Some(h) => (h.point, h.distance),
             None => (origin + direction * range, range),
@@ -269,6 +324,7 @@ pub fn fire_hitscan(
             distance,
             target,
             killed,
+            thick,
         });
     }
     hits

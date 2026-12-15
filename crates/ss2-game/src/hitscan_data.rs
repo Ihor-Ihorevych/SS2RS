@@ -151,6 +151,17 @@ fn stretch_member(value: Option<&ParamValue>) -> (f32, f32) {
     }
 }
 
+/// The ray radius a weapon gives its shooter (`docs/re/hitscan-shot.md`, summary point 5): the
+/// sniper's ray is thin, deathmatch narrows the Colt's and the shotguns'.
+fn ray_radius(weapon_index: u16, deathmatch: bool) -> f32 {
+    match (weapon_index, deathmatch) {
+        (13, _) => 0.0,
+        (12, true) => 0.1,
+        (2 | 3, true) => 0.3,
+        _ => 0.5,
+    }
+}
+
 /// Read one [`ScatterClass`] from `weapon_index`'s own parameters file (single player, or
 /// `deathmatch` deathmatch).
 ///
@@ -210,6 +221,7 @@ pub fn load_hitscan_for_weapon(
         pattern: fixed.pattern,
         stretch,
         range,
+        ray_radius: ray_radius(weapon_index, deathmatch),
     })
 }
 

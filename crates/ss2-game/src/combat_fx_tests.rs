@@ -27,6 +27,7 @@ fn pellet(direction: Vec3, distance: f32) -> HitscanHit {
         distance,
         target: None,
         killed: false,
+        thick: None,
     }
 }
 
@@ -85,6 +86,7 @@ fn each_pellet_of_a_hitscan_weapon_leaves_its_weapon_s_trail() {
         distance: 15.0,
         target: None,
         killed: false,
+        thick: None,
     };
     let mut queue = FxQueue::default();
     hitscan_trails(12, &[hit], &mut queue);
