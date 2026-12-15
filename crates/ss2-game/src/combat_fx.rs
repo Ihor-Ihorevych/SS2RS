@@ -176,6 +176,12 @@ pub struct DeathBurst {
     pub impulse: f32,
     /// `pdp_fExplosionForceImpulseUpRatio`.
     pub up_ratio: f32,
+    /// `pdp_fExplosionHotSpot`: the push is at full strength up to here, metres (T09-319).
+    #[serde(default)]
+    pub hotspot: f32,
+    /// `pdp_fExplosionFallOff`: the push is 0 from here, metres (T09-319).
+    #[serde(default)]
+    pub falloff: f32,
 }
 
 /// A corpse that starts to sink into the floor (`StartCorpseSinkingEffect`).

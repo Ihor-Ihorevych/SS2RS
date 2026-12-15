@@ -8,7 +8,9 @@ use std::collections::BTreeMap;
 use ss2_core::math::{Mat4, Vec3};
 use ss2_format_mdl::DestructionDebris;
 use ss2_game::combat_fx::CombatFx;
-use ss2_game::debris::{Debris, ModelBreak, Piece, PieceBody, destruction_of, piece_body};
+use ss2_game::debris::{
+    BlastPush, Debris, ModelBreak, Piece, PieceBody, destruction_of, piece_body,
+};
 use ss2_game::entities::FlyingModels;
 use ss2_game::model_clips::puppet_model_path;
 use ss2_physics::controller::FluidColumn;
@@ -137,8 +139,12 @@ impl DebrisView {
                         self.debris.blast(
                             mark,
                             position + Vec3::Y * BLAST_LIFT,
-                            death.impulse,
-                            death.up_ratio,
+                            BlastPush {
+                                impulse: death.impulse,
+                                up_ratio: death.up_ratio,
+                                hotspot: death.hotspot,
+                                falloff: death.falloff,
+                            },
                         );
                     }
                 }

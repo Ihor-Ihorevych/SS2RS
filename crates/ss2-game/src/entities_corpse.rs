@@ -184,6 +184,8 @@ impl GameplayWorld {
                     stretch: corpse.stretch,
                     impulse: body.death.impulse,
                     up_ratio: body.death.up_ratio,
+                    hotspot: body.death.hotspot,
+                    falloff: body.death.falloff,
                 });
             }
             // The tools it still holds fly off, as from a body that bursts as it dies.

@@ -136,6 +136,8 @@ fn the_retail_fight_is_heard() {
         stretch: 1.0,
         impulse: 0.0,
         up_ratio: 0.0,
+        hotspot: 0.0,
+        falloff: 0.0,
     });
     fight.fight(&mut audio, &vfs, &[death], &[]);
     assert!(fight.playing(&audio)[0] > 1, "the soldier's burst");
