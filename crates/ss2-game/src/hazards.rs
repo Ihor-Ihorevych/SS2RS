@@ -166,6 +166,7 @@ pub fn is_freezing(zones: &[Zone], centre: Vec3) -> bool {
 
 /// How frozen the player is (`en_fFreezingRatio`) and its damage schedule.
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Freezing {
     ratio: f32,
     now: f64,

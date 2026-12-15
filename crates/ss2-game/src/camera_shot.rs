@@ -47,6 +47,7 @@ pub const FOV_RANGE_DEGREES: (f32, f32) = (1.0, 179.0);
 
 /// A camera's data that does not change while it plays.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct CameraDefaults {
     /// The camera's own placement in the world (`en_qvDefault` with its parents).
     pub placement: Transform,

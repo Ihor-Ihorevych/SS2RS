@@ -374,6 +374,7 @@ pub struct Step {
 
 /// What one puppet's movement animation keeps between steps.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Locomotion {
     class: Option<i32>,
     /// The speed the class and the rate were last set at.

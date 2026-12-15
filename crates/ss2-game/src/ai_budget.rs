@@ -238,6 +238,7 @@ pub struct PathRequest {
 
 /// The limits on path finding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct PathConfig {
     /// At most this many requests are answered per tick.
     pub max_per_tick: usize,
@@ -285,7 +286,8 @@ impl std::error::Error for QueueFull {}
 /// assert_eq!(paths.take(0).len(), 2);   // two answered now, three still waiting
 /// assert_eq!(paths.pending(), 3);
 /// ```
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Default, Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct PathBudget {
     cfg: PathConfig,
     /// Waiting requests by agent, with the tick each first waited from.

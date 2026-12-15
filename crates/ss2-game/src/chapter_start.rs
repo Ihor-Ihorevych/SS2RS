@@ -53,6 +53,7 @@ pub enum PlayerBoot {
 
 /// What one chapter gives.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ChapterStart {
     /// `en_slHealth`.
     pub health: u32,

@@ -436,6 +436,7 @@ impl<S: SpatialQuery + ?Sized> GroundEnv<'_, S> {
 
 /// A puppet's footing and what it remembers of it (T09-125, module docs).
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Ground {
     footing: Footing,
     /// Where the last resolve left the puppet: a puppet found anywhere else was put there by

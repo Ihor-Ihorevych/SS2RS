@@ -68,7 +68,8 @@ pub struct PatrolOutput {
 }
 
 /// The tactic and patrol members of one puppet.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Default, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct PatrolState {
     /// `en_henDefaultTacticEntity` (from the placed record's `ep_henTacticEntity`).
     pub default_tactic: Option<EntityId>,

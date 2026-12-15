@@ -390,6 +390,7 @@ pub fn breaks_every_phase(damage_type: DamageType) -> bool {
 
 /// A prop's running damage sum (`en_slAccuDamage`, `en_tmLastDamage`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Accumulator {
     /// The damage summed so far.
     pub sum: i32,

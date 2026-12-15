@@ -54,6 +54,7 @@ pub struct PickedThrow {
 
 /// What the characters hold.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub(super) struct Picks {
     /// Every held item and its holder.
     held: BTreeMap<EntityId, EntityId>,

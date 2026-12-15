@@ -39,6 +39,7 @@ pub struct PathMarker {
 
 /// Every path marker of a level, by entity.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Markers {
     markers: BTreeMap<EntityId, PathMarker>,
 }

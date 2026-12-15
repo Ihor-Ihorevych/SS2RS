@@ -106,6 +106,7 @@ pub(super) struct SpawnerSetup {
 /// formation (`en_hfFormation`, `.54`) and launcher (`en_hlcLauncher`, `.32`) it names, the
 /// templates of a multi-spawner, its random base (`.100`) and the group-spawner flag.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub(super) struct SpawnExtras {
     /// The spawner's own placement, when its record stores one.
     pub(super) origin: Option<Placement>,
@@ -530,6 +531,7 @@ impl SpawnerRuntime {
 /// `mechanism-classes-world-info.md` section 3): the waiting containers, the enemy lag factor and
 /// the numbers `IsSpawningAllowed` compares.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub(super) struct SpawnSlots {
     /// The waiting container of each limit type, evil, good, misc ([`container_of`]): every active
     /// spawner of that type in order of arrival.

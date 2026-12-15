@@ -53,6 +53,7 @@ pub struct HandPart {
 
 /// The parts of every hand, by entity.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub(super) struct DiamondWorld {
     pub(super) chain: DiamondChain,
     /// The hands' parts the shots meet (hands and crystal), by hand.

@@ -320,6 +320,7 @@ pub fn way_out(
 /// after a longer one. An open body stays so while he walks on in it; once he is clear of it,
 /// or stops, it is solid again (and, deep in it, pushes him out).
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Grip {
     held: f32,
     /// The open bodies and how long each stays open at least.

@@ -61,6 +61,7 @@ pub enum DeathOutcome {
 /// [`GameRules`] gives its member name and provenance; [`Self::SINGLE_PLAYER`] is the exact
 /// default of a freshly constructed `CSamProjectParams` (`docs/re/helper-classes-params.md` §4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct GameRuleToggles {
     /// `sgp_bEnableSprinting`.
     pub sprint_enabled: bool,
@@ -103,6 +104,7 @@ impl Default for GameRuleToggles {
 /// this slice reads (module docs). Built only by [`Self::new`]/[`Self::single_player_default`], so
 /// `max_lives` is never 0 (a 0-life game could never respawn once, which no reading supports).
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct GameRules {
     difficulty: Difficulty,
     modifiers: Modifiers,
@@ -276,6 +278,7 @@ pub const EXTRA_LIFE_SCORE: i64 = 10_000;
 /// the original's boot-type table needs that are not rules — the lives actually left (T09-002)
 /// and the running score (T09-050, `CGameStats.gs_slScore`).
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct SinglePlayerCampaign {
     rules: GameRules,
     lives_left: u32,

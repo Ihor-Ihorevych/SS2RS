@@ -165,6 +165,7 @@ impl Clip {
 
 /// One clip a term may resolve to.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ClipAlternative {
     /// Relative probability (1 in every retail alternative).
     pub weight: u32,
@@ -201,6 +202,7 @@ pub struct PickedClip {
 
 /// A model's clips and animation scheme, read once.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ModelClips {
     /// Every clip of the animation host in the host's order (the first of a name wins).
     clips: Vec<Clip>,
@@ -716,6 +718,7 @@ pub fn pick(
 
 /// A behaviour's animation ids resolved for one model: what the simulation keeps (module docs).
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ClipTable {
     entries: BTreeMap<String, Vec<ClipAlternative>>,
     /// Clips named by their own name, not as scheme terms ([`ModelClips::resolve_plain`]).

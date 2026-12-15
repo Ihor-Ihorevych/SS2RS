@@ -128,6 +128,7 @@ impl Default for StepLimits {
 
 /// What the puppet's placed record says of navigation (`SPuppetEntity`'s members).
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct NavSettings {
     /// `en_bDisableNavigation`.
     pub disabled: bool,
@@ -339,6 +340,7 @@ enum Phase {
 
 /// A puppet's navigation: the brain's navigation mover and its failure fallback (module docs).
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Navigator {
     phase: Phase,
     /// What the placed record says (the caller fills it at spawn).

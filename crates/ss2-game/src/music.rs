@@ -148,7 +148,8 @@ pub struct MusicView {
     pub slots: [MusicSlotView; 6],
 }
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Default, Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 struct Slot {
     /// `dm_pbsMusic`: what starts the next time the slot is started.
     sound: Option<String>,
@@ -204,6 +205,7 @@ pub enum ForceSound {
 
 /// How many script calls reached the music, by command (for tests and the census).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct MusicCalls {
     /// `SetMusic` calls.
     pub set_music: u32,
@@ -217,6 +219,7 @@ pub struct MusicCalls {
 
 /// The dynamic music of a world. See the module documentation.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct WorldMusic {
     calls: MusicCalls,
     slots: [Slot; 6],

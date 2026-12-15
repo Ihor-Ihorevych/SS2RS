@@ -86,3 +86,210 @@ fn the_header_of_something_that_is_not_a_save_is_refused() {
     std::fs::remove_dir_all(&folder).expect("cleans up");
     assert!(matches!(result, Err(SaveGameError::NotASave)));
 }
+
+/// Every place in a state where a struct's field names are listed, as the way to it through the
+/// tree (an index into the arrays, or into the pairs of a map).
+fn struct_maps(value: &rmpv::Value, at: &mut Vec<usize>, found: &mut Vec<Vec<usize>>) {
+    match value {
+        rmpv::Value::Map(pairs) => {
+            // A map of one entry with a capitalised key is an enum's variant: it cannot lose it.
+            let variant = pairs.len() == 1
+                && pairs[0]
+                    .0
+                    .as_str()
+                    .is_some_and(|key| key.starts_with(|c: char| c.is_ascii_uppercase()));
+            if !variant {
+                found.push(at.clone());
+            }
+            for (index, (_, inner)) in pairs.iter().enumerate() {
+                at.push(index);
+                struct_maps(inner, at, found);
+                at.pop();
+            }
+        }
+        rmpv::Value::Array(items) => {
+            for (index, inner) in items.iter().enumerate() {
+                at.push(index);
+                struct_maps(inner, at, found);
+                at.pop();
+            }
+        }
+        _ => {}
+    }
+}
+
+fn value_at<'a>(value: &'a mut rmpv::Value, at: &[usize]) -> &'a mut rmpv::Value {
+    let Some((first, rest)) = at.split_first() else {
+        return value;
+    };
+    match value {
+        rmpv::Value::Map(pairs) => value_at(&mut pairs[*first].1, rest),
+        rmpv::Value::Array(items) => value_at(&mut items[*first], rest),
+        _ => unreachable!("the way comes from the same tree"),
+    }
+}
+
+/// The way `at` leads, as the names of the fields and the places in the arrays.
+fn describe(value: &rmpv::Value, at: &[usize]) -> String {
+    let mut text = String::new();
+    let mut here = value;
+    for index in at {
+        match here {
+            rmpv::Value::Map(pairs) => {
+                text.push_str(&format!(
+                    ".{}",
+                    pairs[*index].0.to_string().trim_matches('"')
+                ));
+                here = &pairs[*index].1;
+            }
+            rmpv::Value::Array(items) => {
+                text.push_str(&format!("[{index}]"));
+                here = &items[*index];
+            }
+            _ => break,
+        }
+    }
+    text
+}
+
+/// The fields that have no value to fall back on, as the way to the struct and the field's name.
+/// A save without one of these is refused; a field of a new type is not to be added here but to
+/// get a default.
+const NOT_GUESSED: &[(&str, &str)] = &[
+    // What a world is made of: its entities, their slots and the tick rate.
+    (".gameplay.model", "world"),
+    (".gameplay.model", "placeholder"),
+    (".gameplay.model", "runtime"),
+    (".gameplay.model", "tick_hz"),
+    // Set again every tick from the player.
+    (".projectiles.player", "id"),
+    (".projectiles.player", "position"),
+    (".projectiles.player", "velocity"),
+    // A shape of the view, not a struct of the game's.
+    (".camera.projection.Perspective", "fov_y"),
+    (".camera.projection.Perspective", "near"),
+];
+
+/// The table of entity classes: it is code, a state with a table that differs is refused whatever
+/// is missing from it (`StateError::Schema`).
+const CLASS_TABLE: &str = ".gameplay.model.world.registry";
+
+/// Take each field of each struct in `bytes` away, one at a time, and `load` what is left. Returns
+/// how many loads were tried and what each refused one said, with the way to the field.
+fn refused_without_each_field(
+    bytes: &[u8],
+    load: &dyn Fn(&[u8]) -> Result<(), String>,
+) -> (usize, Vec<String>) {
+    let whole: rmpv::Value = rmpv::decode::read_value(&mut &*bytes).expect("reads back");
+    let mut maps = Vec::new();
+    struct_maps(&whole, &mut Vec::new(), &mut maps);
+    let mut tried = 0;
+    let mut refused = Vec::new();
+    for at in &maps {
+        let count = match value_at(&mut whole.clone(), at) {
+            rmpv::Value::Map(pairs) => pairs.len(),
+            _ => unreachable!("a map was found there"),
+        };
+        for field in 0..count {
+            let mut cut = whole.clone();
+            let name = match value_at(&mut cut, at) {
+                rmpv::Value::Map(pairs) => pairs.remove(field).0.to_string(),
+                _ => unreachable!("a map was found there"),
+            };
+            let place = describe(&whole, at);
+            let name = name.trim_matches('"').to_string();
+            if (at.is_empty() && name == "schema")
+                || place.starts_with(CLASS_TABLE)
+                || NOT_GUESSED.contains(&(place.as_str(), name.as_str()))
+            {
+                continue;
+            }
+            let mut packed = Vec::new();
+            rmpv::encode::write_value(&mut packed, &cut).expect("encodes");
+            tried += 1;
+            if let Err(error) = load(&packed) {
+                refused.push(format!("{place} without {name}: {error}"));
+            }
+        }
+    }
+    (tried, refused)
+}
+
+/// Fields are added to the saved types all the time, and a save written before must still load:
+/// take each field of each struct in a state away, one at a time, and load what is left.
+///
+/// This is the guard for a new field: it fails, naming the way to the field, when a saved type
+/// has one that is not tolerated (a `#[serde(default)]` on the struct, which needs a `Default`; on
+/// the field when the struct has a field that cannot have one). The session is a test room's, so
+/// it holds the types of a session and a world, not those of a level's entities (the saves of
+/// `ss2-app` round trip a real level).
+#[test]
+fn a_save_without_a_field_still_loads() {
+    let walk = PlayInput {
+        movement: Vec3::new(0.0, 0.0, 1.0),
+        ..PlayInput::default()
+    };
+    let mut played = session();
+    play(&mut played, &walk, 30);
+    let bytes = played.save_state().expect("encodes");
+    let (tried, refused) = refused_without_each_field(&bytes, &|packed| {
+        session().load_state(packed).map_err(|e| e.to_string())
+    });
+    assert!(tried > 100, "the walk found {tried} fields");
+    assert!(
+        refused.is_empty(),
+        "{} of {tried} loads refused:\n{}",
+        refused.len(),
+        refused.join("\n")
+    );
+}
+
+/// The same for what a save holds besides the state: the weapons and the header.
+#[test]
+fn a_save_without_a_field_of_its_weapons_or_header_still_loads() {
+    use crate::weapon_switch::{AutoChangeWeapon, OwnedWeapons, PlayerWeapons};
+    let vfs = ss2_vfs::MemoryVfs::from_files([]).expect("an empty vfs");
+    let mut cache = crate::weapon_data::WeaponDataCache::new(false);
+    let weapons = PlayerWeapons::new(
+        OwnedWeapons::EMPTY,
+        AutoChangeWeapon::Off,
+        999,
+        &mut cache,
+        &vfs,
+    );
+    let bytes = rmp_serde::to_vec_named(&weapons).expect("encodes");
+    let (tried, refused) = refused_without_each_field(&bytes, &|packed| {
+        rmp_serde::from_slice::<PlayerWeapons>(packed)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    });
+    assert!(tried > 5, "the walk found {tried} fields");
+    assert!(refused.is_empty(), "refused:\n{}", refused.join("\n"));
+
+    let bytes = rmp_serde::to_vec_named(&info()).expect("encodes");
+    let (tried, refused) = refused_without_each_field(&bytes, &|packed| {
+        rmp_serde::from_slice::<SaveInfo>(packed)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    });
+    assert_eq!(tried, 2);
+    assert!(refused.is_empty(), "refused:\n{}", refused.join("\n"));
+}
+
+#[test]
+fn a_state_that_is_not_one_is_still_refused() {
+    let state = session().save_state().expect("encodes");
+    let mut cut: rmpv::Value = rmpv::decode::read_value(&mut state.as_slice()).expect("reads");
+    // A number where the walker's struct is.
+    if let rmpv::Value::Map(pairs) = &mut cut {
+        let walker = pairs
+            .iter_mut()
+            .find(|(key, _)| key.as_str() == Some("walker"))
+            .expect("a walker");
+        walker.1 = rmpv::Value::from(7);
+    }
+    let mut packed = Vec::new();
+    rmpv::encode::write_value(&mut packed, &cut).expect("encodes");
+    assert!(session().load_state(&packed).is_err());
+    assert!(PlaySession::check_state(&packed).is_err());
+}

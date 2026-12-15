@@ -91,7 +91,8 @@ const VERTICAL_NORMAL: f32 = 0.9;
 pub const RIDE: f32 = 0.2;
 
 /// A puppet's hull: an upright capsule round the vertical axis through its feet.
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Default, Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Hull {
     /// The capsule's radius, metres.
     pub radius: f32,

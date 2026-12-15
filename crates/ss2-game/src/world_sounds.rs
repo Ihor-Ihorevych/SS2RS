@@ -128,6 +128,7 @@ const LAND_GAP: f32 = 0.5;
 /// if any. The death cry (`Death`, `DeathWater` under water) has no condition. The water's own
 /// events (diving, surfacing, bubbles, the breath warning) come from `crate::fluids::Breath`.
 #[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct PlayerVoice {
     wound_wait: f32,
     land_wait: f32,
@@ -173,6 +174,7 @@ impl PlayerVoice {
 
 /// The events waiting for the presentation.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct WorldSounds {
     #[serde(skip)]
     events: VecDeque<WorldSound>,

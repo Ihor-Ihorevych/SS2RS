@@ -53,6 +53,7 @@ pub const PLACEHOLDER_CLASS: &str = "engine.Placeholder";
 
 /// A rotation and a translation: `p' = rotation(p) + translation`.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Transform {
     /// A unit quaternion `(x, y, z, w)`, the file convention.
     pub rotation: [f32; 4],
@@ -356,10 +357,15 @@ pub struct EntityModel<W: World = SimpleWorld> {
     placeholder: ClassId,
     runtime: Vec<Option<Runtime<W>>>,
     /// Creation order; dead entries are pruned when entities are destroyed.
+    #[serde(default)]
     order: Vec<EntityId>,
+    #[serde(default)]
     pending_init: VecDeque<EntityId>,
+    #[serde(default)]
     doomed: Vec<EntityId>,
+    #[serde(default)]
     thinks: ThinkQueue,
+    #[serde(default)]
     tick: u64,
     tick_hz: u32,
 }

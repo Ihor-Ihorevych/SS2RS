@@ -133,6 +133,7 @@ pub struct SliderTemplate {
 
 /// A mechanism template's hulls (module docs).
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct PropMechanism {
     /// Every primitive hull of every part.
     pub hulls: Vec<TemplateHull>,

@@ -274,6 +274,7 @@ pub struct BreathEvents {
 
 /// The dive clock of one body (module docs).
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Breath {
     /// The fraction of the body in the water at the last step.
     last_ratio: f32,

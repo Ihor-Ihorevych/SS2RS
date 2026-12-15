@@ -441,6 +441,7 @@ struct Field {
 
 /// What [`GameplayWorld`] keeps for barrier and force fields.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub(super) struct Barriers {
     fields: BTreeMap<EntityId, Field>,
     /// `en_bEnabled` of each force field.

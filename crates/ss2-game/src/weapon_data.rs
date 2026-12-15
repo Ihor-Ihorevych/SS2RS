@@ -213,6 +213,7 @@ impl AmmoKind {
 /// run-time enemy-multiplier scale, `docs/re/weapon-pickups.md` section 3). No `HashMap`: a fixed
 /// array indexed by `AmmoKind`'s own position in its enumeration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Inventory {
     counts: [u32; AMMO_KIND_COUNT],
     caps: [u32; AMMO_KIND_COUNT],

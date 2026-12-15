@@ -63,6 +63,7 @@ pub const SEAT_REACH: f32 = 8.0;
 
 /// One step of a seat's entering or exiting sequence (`SRideAndRiderAnim`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct RideAnim {
     /// `rra_idRiderAnim`: the clip the rider plays (empty: none).
     pub rider: String,
@@ -77,6 +78,7 @@ pub struct RideAnim {
 
 /// One seat of a ride (`SPuppetSeatData`).
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Seat {
     /// `psd_idSeatName`.
     pub name: String,
@@ -423,6 +425,7 @@ impl RideGun {
 /// the blasts of the shot under way as their time comes. A shot once started plays out when the
 /// button is let go (a stand-in: whether the original cuts the clip short was not read).
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct GunClock {
     /// Seconds until the next shot may start (at most one step below 0).
     cooldown: f32,

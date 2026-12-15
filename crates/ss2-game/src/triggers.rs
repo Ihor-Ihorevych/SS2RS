@@ -158,6 +158,7 @@ pub enum GameEvent {
 /// Where delivered events land: a plain recorder (module docs on why classification happens one
 /// level up, in `GameplayWorld`, not here).
 #[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct TriggerSink {
     log: Vec<GameEvent>,
 }
@@ -552,6 +553,7 @@ impl TickRemainder {
 /// `main-loop.md` section 7's think queue would (`ss2_sim::due_tick_after`), so the same sequence
 /// of calls always gives the same delivery order.
 #[derive(serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct TriggerRouter {
     areas: BTreeMap<EntityId, TriggerArea>,
     bus: EventBus<TriggerSink, GameEvent>,

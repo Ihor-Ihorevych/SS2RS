@@ -404,6 +404,7 @@ struct LoopClip {
 /// The shots a series spent of its puppet's shot counts since they were last taken (T09-246,
 /// `macSetPrimaryAmmo`), and whether it ended on an empty one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct AmmoUse {
     /// The shots started with the primary (`sp_pfPlayerFire` 1) and the secondary (2) count.
     pub spent: [i64; 2],

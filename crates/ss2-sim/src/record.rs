@@ -61,6 +61,7 @@ impl RecordMember {
 
 /// The design data of one entity.
 #[derive(Clone, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Record {
     /// An id unique in the set of records spawned together; [`RecordValue::Ref`] points at it.
     pub id: u32,

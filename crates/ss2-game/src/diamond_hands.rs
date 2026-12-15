@@ -289,6 +289,7 @@ impl DamageTarget for DiamondHand {
 
 /// The hands of a level and the beam they share.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct DiamondChain {
     /// Every hand, by entity.
     pub hands: BTreeMap<EntityId, DiamondHand>,

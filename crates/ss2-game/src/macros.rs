@@ -288,6 +288,7 @@ struct Scope {
 
 /// The state of one condition node (mirrors the [`BoolExpr`] tree).
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 struct Arm {
     start: u64,
     count: i64,
@@ -389,7 +390,8 @@ struct Instance {
 }
 
 /// The macro interpreter of one level (module docs).
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Default, Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct MacroRuntime {
     tick_hz: u32,
     tick: u64,
@@ -1528,6 +1530,7 @@ fn arith(op: ArithOp, l: &MacroValue, r: &MacroValue) -> MacroValue {
 
 /// What loading one level's macro entities found (`crate::entities::GameplayWorld::load_macros`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct MacroLoadReport {
     /// `CMacroEntity` placements read.
     pub entities: usize,

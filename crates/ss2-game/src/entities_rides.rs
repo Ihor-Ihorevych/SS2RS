@@ -45,6 +45,7 @@ struct Seated {
 
 /// The rides of a level.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub(super) struct RideState {
     /// What each parameter file with seats says, by path.
     profiles: BTreeMap<String, Arc<RideProfile>>,

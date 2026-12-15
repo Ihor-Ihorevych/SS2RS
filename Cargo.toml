@@ -22,6 +22,7 @@ anyhow = "1"
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 rmp-serde = "1"
+rmpv = "1"
 toml = "1"
 directories = "6"
 winit = "0.30"
