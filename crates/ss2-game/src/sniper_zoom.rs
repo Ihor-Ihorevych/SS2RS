@@ -13,8 +13,10 @@
 //! `swp_fFullZoomingTime`, `swp_slBulletDamage` and `swp_slBulletDamageInZoomMode`
 //! ([`load_zoom_params`]).
 //!
-//! **Not modelled here**: the scope overlay (mask, wheel, readouts, `weapon-view.md` section 6),
-//! and the zoom sound. The first-person view is forced while zoomed by
+//! **Presentation** (T09-015m): [`SniperZoom::zoom_factor`] is the number the scope writes,
+//! [`SniperZoom::progress`] the share of the ramp, and [`SniperZoom::at_full_zoom`] the moment the
+//! original starts the zoom sound (the ramp within 0.01 of its end); `ss2-ui`'s `hud::scope`
+//! draws the overlay and `ss2-app` plays the sound. The first-person view is forced while zoomed by
 //! [`crate::play::PlaySession::renders_in_third_person`] (T09-222). The caller hides the weapon
 //! model and the crosshair while [`SniperZoom::is_zoomed`].
 //!
@@ -137,6 +139,35 @@ impl SniperZoom {
         };
         let (near, far) = (1.0 / p.min_factor, 1.0 / p.max_factor);
         near + (far - near) * r
+    }
+
+    /// The share of the ramp done, 0 to 1 (0 when zoomed out).
+    #[must_use]
+    pub fn progress(&self) -> f32 {
+        if !self.zoomed {
+            return 0.0;
+        }
+        let time = self.params.full_zooming_time;
+        if time > 0.0 {
+            (self.elapsed / time).clamp(0.0, 1.0)
+        } else {
+            1.0
+        }
+    }
+
+    /// The magnification the scope's readout shows: 1 over the field-of-view multiplier (2 at the
+    /// press, 4 fully zoomed in single player, 6 in deathmatch).
+    #[must_use]
+    pub fn zoom_factor(&self) -> f32 {
+        1.0 / self.fov_multiplier().max(f32::EPSILON)
+    }
+
+    /// The zoom is on and has run to its end (within 0.01 of it, as the original tests): the
+    /// original starts the zoom sound on the step this turns true and stops it when it turns
+    /// false.
+    #[must_use]
+    pub fn at_full_zoom(&self) -> bool {
+        self.zoomed && (self.progress() - 1.0).abs() < 0.01
     }
 
     /// What to multiply the sniper's bullet damage by right now: the zoomed damage over the plain

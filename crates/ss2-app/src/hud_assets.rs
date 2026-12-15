@@ -28,6 +28,15 @@ const NUMBER_FONT: &str = "content/serioussam2/fonts/seriouszurich_hd.fnt";
 const MESSAGE_FONT: &str = "content/serioussam2/fonts/seriousverdana_hd.fnt";
 const AUTO_AIM_TARGET: &str = "content/serioussam2/textures/interface/crosshairs/autoaimtarget.tex";
 const WAY_POINT: &str = "content/serioussam2/textures/menu/sniper.tex";
+/// The sniper scope's pictures (T09-015m), by role; they live with the weapon's model.
+const SNIPER_SCOPE: [(HudImage, &str); 5] = [
+    (HudImage::SniperMask, "snipermask"),
+    (HudImage::SniperWheel, "sniperwheel"),
+    (HudImage::SniperEye, "snipereye"),
+    (HudImage::SniperArrow, "sniperarrow"),
+    (HudImage::SniperLed, "sniperled"),
+];
+const SNIPER_TEXTURES: &str = "content/serioussam2/models/weapons/sniper/textures";
 const CROSSHAIRS: &str = "content/serioussam2/databases/playercrosshairs.rsc";
 
 /// The texture file of an ammunition icon (`AmmoIndex` caption, blanks as underscores).
@@ -322,6 +331,14 @@ impl HudAssets {
         }
         assets.add_texture(renderer, vfs, HudImage::AutoAimTarget, AUTO_AIM_TARGET);
         assets.add_texture(renderer, vfs, HudImage::WayPoint, WAY_POINT);
+        for (role, name) in SNIPER_SCOPE {
+            assets.add_texture(
+                renderer,
+                vfs,
+                role,
+                &format!("{SNIPER_TEXTURES}/{name}.tex"),
+            );
+        }
         for icon in AmmoIcon::ALL {
             let path = format!("{AMMO}/{}.tex", ammo_file(icon));
             assets.add_texture(renderer, vfs, HudImage::Ammo(icon), &path);

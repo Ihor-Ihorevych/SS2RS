@@ -390,6 +390,18 @@ pub(crate) struct WeaponAudio {
     next_source: [usize; 2],
     delayed: Vec<Delayed>,
     rng: SoundRng,
+    /// The sniper's zoom sound (T09-015m).
+    zoom: ZoomSound,
+}
+
+/// The sniper's "Zoom" sound: started once when the zoom has run to its end and cut when the zoom goes
+/// (`CSniperWeaponEntity::OnStep`); the sounds are the "Zoom" event of the rifle's model scheme, read the first time.
+#[derive(Default)]
+struct ZoomSound {
+    /// The alternatives of the event, once read (an empty list when the scheme has none).
+    sounds: Option<Vec<(SoundId, Alternative)>>,
+    full: bool,
+    voice: Option<VoiceId>,
 }
 
 impl WeaponAudio {
@@ -400,6 +412,49 @@ impl WeaponAudio {
             next_source: [0; 2],
             delayed: Vec::new(),
             rng: SoundRng::new(0xA11CE_u32),
+            zoom: ZoomSound::default(),
+        }
+    }
+
+    /// The sniper's zoom is at its end (`full`) or is not: the rising edge starts the zoom sound, the falling one cuts it.
+    pub(crate) fn sniper_zoom(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs, full: bool) {
+        if full == self.zoom.full {
+            return;
+        }
+        self.zoom.full = full;
+        if !full {
+            if let Some(voice) = self.zoom.voice.take() {
+                audio.stop(voice, CUT);
+            }
+            return;
+        }
+        let sounds = self.zoom.sounds.get_or_insert_with(|| {
+            crate::model_sounds::weapon_scheme_sound(vfs, ss2_game::sniper_zoom::SNIPER, "Zoom")
+                .into_iter()
+                .map(|alt| (audio.resources().sound(&alt.path), alt))
+                .collect()
+        });
+        let total: u32 = sounds.iter().map(|(_, a)| a.weight).sum();
+        let mut roll = self.rng.next_f32() * total as f32;
+        let Some(mut chosen) = sounds.first() else {
+            return;
+        };
+        for alt in sounds.iter() {
+            chosen = alt;
+            if roll < alt.1.weight as f32 {
+                break;
+            }
+            roll -= alt.1.weight as f32;
+        }
+        let (sound, alt) = chosen;
+        let u = self.rng.next_f32();
+        let params = PlayParams::sfx()
+            .with_volume(alt.volume)
+            .with_pitch(vary_pitch(alt.pitch, alt.variation, u).clamp(0.1, 4.0))
+            .with_priority(Priority::HIGH);
+        match audio.play(*sound, &params) {
+            Ok(voice) => self.zoom.voice = Some(voice),
+            Err(why) => tracing::warn!("sniper zoom sound not played: {why}"),
         }
     }
 
@@ -1117,6 +1172,13 @@ impl AppAudio {
                     .left
                     .observe(audio, vfs, &InventoryEvent::Weapon { weapon, event });
             }
+        }
+    }
+
+    /// The sniper's zoom has run to its end (T09-015m): its sound plays once and stops with the zoom.
+    pub(crate) fn sniper_zoom(&mut self, sounds: &mut LevelAudio, vfs: &dyn Vfs, full: bool) {
+        if let Some(audio) = &mut self.audio {
+            sounds.weapons.sniper_zoom(audio, vfs, full);
         }
     }
 

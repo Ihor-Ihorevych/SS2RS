@@ -19,6 +19,7 @@ pub mod messages;
 mod metrics;
 pub mod netricsa;
 pub mod overlays;
+pub mod scope;
 #[cfg(test)]
 mod tests;
 pub mod text;
@@ -30,6 +31,7 @@ pub use messages::{MessageLog, PickupLine, Talker};
 pub use metrics::{HUD_H, HUD_W, HudMetrics};
 pub use netricsa::{NetricsaLevel, NetricsaPage, ObjectiveLine};
 pub use overlays::PowerUpShown;
+pub use scope::ScopeShown;
 pub use text::{
     BitmapFont, COUNT_BUF, GlyphRect, HAlign, format_count, strip_key, vital_text_value,
 };

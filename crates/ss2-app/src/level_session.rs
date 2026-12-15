@@ -1428,6 +1428,16 @@ fn shot_hud(
             line.stay,
         );
     }
+    if let Some(zoom) = shot.sniper_scope {
+        // T09-015m: sample readouts, to see the scope's layout.
+        hud.set_scope(Some(ss2_ui::hud::ScopeShown {
+            zoom,
+            distance: Some(87.5),
+            ready: true,
+            aimed_color: None,
+            wheel_angle: 0.6,
+        }));
+    }
     if let Some([x, y, z, amount]) = shot.hit {
         hud.hit(amount, Some([x, y, z]));
     }
