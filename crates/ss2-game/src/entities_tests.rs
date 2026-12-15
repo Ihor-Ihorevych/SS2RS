@@ -6444,6 +6444,7 @@ fn a_bigger_puppet_plays_its_run_slower() {
         stretch: 2.0,
         view_origin: Vec3::Y,
         shoot_target: Vec3::Y,
+        forces_piercing_to_explode: false,
         max_health: None,
         healing: None,
         kick: None,

@@ -70,6 +70,10 @@ pub struct PuppetBody {
     pub healing: Option<Healing>,
     /// The kicking record of a kicker (T09-020b).
     pub kick: Option<Kick>,
+    /// `pbp_bForcesPiercingProjectileToExplode`: a shot that would fly through the puppet (the
+    /// flamer's flame) bursts on it instead (T09-328).
+    #[serde(default)]
+    pub forces_piercing_to_explode: bool,
 }
 
 /// `php_slHealingStart`/`End`/`PerSec`: healing starts while the health is under `start` and
@@ -209,7 +213,15 @@ impl PuppetBody {
                     max_speed_ratio: number(k, "ka_fMaxKickVelocityRatio")?,
                 })
             });
+        let forces_piercing_to_explode = body
+            .get(
+                "SPuppetBodyParams",
+                "pbp_bForcesPiercingProjectileToExplode",
+            )
+            .and_then(ParamValue::as_i64)
+            .is_some_and(|v| v != 0);
         Some(Self {
+            forces_piercing_to_explode,
             healing,
             kick,
             stretch,

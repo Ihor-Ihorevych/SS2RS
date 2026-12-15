@@ -203,6 +203,7 @@ impl CombatParticles {
         match combat_fx_data::flame_look(vfs) {
             Ok(look) => {
                 files.insert(look.effect.clone());
+                files.extend(look.model_effect.clone());
                 self.flame = Some(look);
             }
             Err(e) => tracing::warn!(error = %e, "flames not drawn"),
@@ -307,6 +308,13 @@ impl CombatParticles {
                 }
                 CombatFx::Ignite { entity, point } => {
                     self.ignitions.insert(entity, point);
+                }
+                // T09-328: the flame of a model, at the touch, as the original places it.
+                CombatFx::ModelFlame { point } => {
+                    let path = self.flame.as_ref().and_then(|f| f.model_effect.clone());
+                    if let Some(path) = path {
+                        self.one_shot(&path, owner_at(point, Quat::IDENTITY), 1.0, play);
+                    }
                 }
                 // A flung tool is a piece of debris (`crate::debris_view`).
                 CombatFx::ToolFlew(_) | CombatFx::Trail(_) => {}

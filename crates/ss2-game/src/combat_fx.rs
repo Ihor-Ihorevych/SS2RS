@@ -259,6 +259,12 @@ pub enum CombatFx {
     /// A character's tool flew off as a piece of debris (T09-215: the neanderthal's shield when
     /// it broke, what a dead character held).
     ToolFlew(crate::puppet_tools::FlungTool),
+    /// A flame touched something that is not a puppet (T09-328): `ffp_pefModelFlame` plays at
+    /// `point`.
+    ModelFlame {
+        /// Where it touched.
+        point: Vec3,
+    },
     /// A flame took hold of a puppet at `point`.
     Ignite {
         /// The puppet.

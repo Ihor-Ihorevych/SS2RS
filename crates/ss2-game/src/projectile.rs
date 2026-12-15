@@ -523,6 +523,16 @@ pub trait DamageTarget {
     fn stops_beam(&self) -> bool {
         false
     }
+    /// Whether this is a puppet (`CPuppetEntity`): the flamer's flame flies on through one and
+    /// bursts on any other body it touches (T09-328). `false` by default.
+    fn is_puppet(&self) -> bool {
+        false
+    }
+    /// `ForcesPiercingProjectileToExplode`: a shot that would fly through this puppet bursts on
+    /// it (T09-328). `false` by default.
+    fn forces_piercing_to_explode(&self) -> bool {
+        false
+    }
     /// Apply `hit`. Returns whether this hit was fatal, for a caller that wants kill credit
     /// (e.g. [`apply_explosion`]'s own [`KillCredit`]s).
     fn receive_damage(&mut self, hit: DamageHit) -> bool;
@@ -675,7 +685,7 @@ pub struct SeekPoint {
 
 /// One live projectile's mutable state. Not public: callers only ever see a [`ProjectileId`] plus
 /// [`ProjectileWorld`]'s own read accessors.
-#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Projectile {
     id: ProjectileId,
     class: ProjectileClass,
@@ -720,6 +730,9 @@ struct Projectile {
     /// What the session handed to [`ProjectileWorld::set_delivery`]: told back at its end.
     #[serde(default)]
     delivery: Option<u64>,
+    /// The puppets a flame has flown through, none of them hit twice (T09-328).
+    #[serde(default)]
+    pierced: Vec<TargetId>,
 }
 
 /// The value of `en_fProjectileLifeAfterTouch` that reads nothing.
@@ -729,6 +742,8 @@ fn no_life_after_touch() -> f32 {
 
 enum StepOutcome {
     Fly,
+    /// Flew on through the puppet it touched, at the point (T09-328).
+    Through(TargetId, Vec3),
     Explode(Option<TargetId>, Option<ProjectileContact>),
 }
 
@@ -752,6 +767,9 @@ pub struct ProjectileWorld {
     /// The ends of the projectiles that carry something ([`Self::set_delivery`]), not yet taken.
     #[serde(default)]
     deliveries: Vec<(u64, Vec3)>,
+    /// What flames flew through a puppet this step ([`Self::take_touches`]); not saved.
+    #[serde(skip)]
+    touches: Vec<Explosion>,
 }
 
 impl ProjectileWorld {
@@ -764,6 +782,7 @@ impl ProjectileWorld {
             bursts: std::collections::VecDeque::new(),
             surfaces: SurfaceTable::default(),
             deliveries: Vec::new(),
+            touches: Vec::new(),
         }
     }
 
@@ -920,6 +939,7 @@ impl ProjectileWorld {
             explode_at: None,
             hit_at_once: false,
             delivery: None,
+            pierced: Vec::new(),
         });
         id
     }
@@ -1097,6 +1117,40 @@ impl ProjectileWorld {
         };
     }
 
+    /// The first thing the projectile meets on its way of `delta`, looking through the puppets a
+    /// flame has already flown through (T09-328: none is hit twice).
+    fn sweep_past_pierced(
+        p: &Projectile,
+        world: &dyn SpatialQuery,
+        delta: Vec3,
+        mut exclude: Option<ColliderId>,
+        targets: &[&dyn DamageTarget],
+    ) -> Option<ss2_physics::query::Hit> {
+        let skipped: Vec<ColliderId> = targets
+            .iter()
+            .filter(|t| p.pierced.contains(&t.target_id()))
+            .map(|t| t.collider_id())
+            .collect();
+        let mut passed: Vec<ColliderId> = Vec::new();
+        for _ in 0..=skipped.len() {
+            let filter = ignore_collider(exclude);
+            let found = sweep_hit(world, PROBE_RADIUS, p.position, p.position + delta, &filter)
+                .unwrap_or(None);
+            match found {
+                Some(h) if h.collider.is_some_and(|c| skipped.contains(&c)) => {
+                    let c = h.collider?;
+                    if passed.contains(&c) {
+                        return None;
+                    }
+                    passed.push(c);
+                    exclude = Some(c);
+                }
+                other => return other,
+            }
+        }
+        None
+    }
+
     fn step_one(
         p: &mut Projectile,
         dt: f32,
@@ -1132,14 +1186,27 @@ impl ProjectileWorld {
             } else {
                 None
             };
-            let filter = ignore_collider(exclude);
-            sweep_hit(world, PROBE_RADIUS, p.position, p.position + delta, &filter).unwrap_or(None)
+            Self::sweep_past_pierced(p, world, delta, exclude, targets)
         };
         if let Some(h) = hit
             && h.distance <= delta.length()
         {
+            let touched_target = targets.iter().find(|t| met(**t, &h));
+            let touched = touched_target.map(|t| t.target_id());
+            // T09-328: a flame flies on through a puppet it touches (once each), unless the
+            // puppet's model makes piercing shots burst on it.
+            if p.class.damage_type == DamageType::Heat
+                && h.collider.is_some()
+                && let Some(target) = touched_target
+                && target.is_puppet()
+                && !target.forces_piercing_to_explode()
+            {
+                let id = target.target_id();
+                p.pierced.push(id);
+                p.position += delta;
+                return StepOutcome::Through(id, h.point);
+            }
             p.position = h.point + h.normal * PROBE_RADIUS;
-            let touched = targets.iter().find(|t| met(**t, &h)).map(|t| t.target_id());
             let counts_down = p.life_after_touch >= 0.0;
             if counts_down && p.explode_at.is_none() {
                 p.explode_at = Some(p.age + p.life_after_touch);
@@ -1226,6 +1293,24 @@ impl ProjectileWorld {
             );
             match outcome {
                 StepOutcome::Fly => i += 1,
+                StepOutcome::Through(target, at) => {
+                    let p = &self.live[i];
+                    // The direct damage alone: the flame goes on, and bursts only at its end.
+                    self.touches.push(Explosion {
+                        position: at,
+                        owner: p.owner,
+                        direct_hit: Some(DirectHit { target }),
+                        direct_damage: p.class.direct_damage.lerp(p.fire_power)
+                            * p.damage_multiplier,
+                        area_damage: 0.0,
+                        damage_hotspot: 0.0,
+                        damage_falloff: 0.0,
+                        damage_type: p.class.damage_type,
+                        range_damage_owner_multiplier: p.class.range_damage_owner_multiplier,
+                        direct_damage_owner_multiplier: p.class.direct_damage_owner_multiplier,
+                    });
+                    i += 1;
+                }
                 StepOutcome::Explode(direct_hit, contact) => {
                     let p = self.live.swap_remove(i);
                     self.note_burst(&p, p.position, contact);
@@ -1249,6 +1334,12 @@ impl ProjectileWorld {
             }
         }
         explosions
+    }
+
+    /// The touches of puppets a flame flew on through since the last call (T09-328), each as the
+    /// [`Explosion`] that applies its direct damage alone: no burst, no mark, no area damage.
+    pub fn take_touches(&mut self) -> Vec<Explosion> {
+        std::mem::take(&mut self.touches)
     }
 
     /// Take away every live projectile for which `doomed(class, position)` holds, without an

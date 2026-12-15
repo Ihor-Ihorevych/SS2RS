@@ -301,6 +301,8 @@ struct TestTarget {
     pos: Vec3,
     received: Option<(f32, DamageType)>,
     enemy: bool,
+    puppet: bool,
+    forces_piercing: bool,
 }
 
 impl TestTarget {
@@ -311,7 +313,19 @@ impl TestTarget {
             pos,
             received: None,
             enemy: true,
+            puppet: false,
+            forces_piercing: false,
         }
+    }
+
+    fn puppet(mut self) -> Self {
+        self.puppet = true;
+        self
+    }
+
+    fn forcing_piercing_to_explode(mut self) -> Self {
+        self.forces_piercing = true;
+        self
     }
 
     fn friendly(mut self) -> Self {
@@ -332,6 +346,12 @@ impl DamageTarget for TestTarget {
     }
     fn is_enemy_of_player(&self) -> bool {
         self.enemy
+    }
+    fn is_puppet(&self) -> bool {
+        self.puppet
+    }
+    fn forces_piercing_to_explode(&self) -> bool {
+        self.forces_piercing
     }
     fn receive_damage(&mut self, hit: DamageHit) -> bool {
         self.received = Some((hit.amount, hit.damage_type));
@@ -1003,4 +1023,108 @@ fn a_projectile_without_a_life_after_touch_bursts_on_its_touch() {
         assert!(seconds < 1.0, "never burst");
     }
     assert!(seconds < 0.5, "burst at {seconds}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// T09-328: the flamer's flame flies on through puppets.
+// ---------------------------------------------------------------------------------------------
+
+/// The flamer's own numbers: 30 m/s, a life time of 1 second, 6 heat damage, bursting on a touch.
+fn flame_class() -> ProjectileClass {
+    ProjectileClass {
+        life_time: 1.0,
+        damage_type: DamageType::Heat,
+        direct_damage: Pair::flat(6.0),
+        area_damage: Pair::flat(0.0),
+        ..rocket_class(30.0)
+    }
+}
+
+/// A sphere of 0.5 m for each target, so that a flame sent down -Z meets them.
+fn world_of(targets: &[TestTarget], wall: Option<f32>) -> QueryWorld {
+    let mut world = wall.map_or_else(QueryWorld::new, wall_at_z);
+    world.set_dynamic(
+        targets
+            .iter()
+            .map(|t| ss2_physics::query::DynamicCollider {
+                id: t.collider,
+                layers: ss2_physics::spatial::Layers::ALL,
+                shape: ss2_physics::query::Shape::Sphere { radius: 0.5 },
+                position: t.pos,
+                material: PhysMaterialId(0),
+            })
+            .collect(),
+    );
+    world
+}
+
+/// Fly a flame from the origin down -Z until it bursts: what touched on the way and the burst.
+fn fly_flame(targets: &[TestTarget], wall: Option<f32>) -> (Vec<Explosion>, Vec<Explosion>) {
+    let world = world_of(targets, wall);
+    let mut flames = ProjectileWorld::new();
+    flames.spawn(basic_spawn(
+        flame_class(),
+        Vec3::ZERO,
+        Vec3::new(0.0, 0.0, -1.0),
+    ));
+    let refs: Vec<&dyn DamageTarget> = targets.iter().map(|t| t as &dyn DamageTarget).collect();
+    let (mut touches, mut bursts) = (Vec::new(), Vec::new());
+    for _ in 0..120 {
+        bursts.extend(flames.step(DT, &world, GRAVITY, &refs));
+        touches.extend(flames.take_touches());
+    }
+    (touches, bursts)
+}
+
+#[test]
+fn a_flame_flies_on_through_each_puppet_and_hits_it_once() {
+    let targets = [
+        TestTarget::new(1, Vec3::new(0.0, 0.0, -3.0)).puppet(),
+        TestTarget::new(2, Vec3::new(0.0, 0.0, -6.0)).puppet(),
+    ];
+    let (touches, bursts) = fly_flame(&targets, Some(-12.0));
+    let hit: Vec<_> = touches
+        .iter()
+        .map(|t| t.direct_hit.unwrap().target)
+        .collect();
+    assert_eq!(hit, [TargetId(1), TargetId(2)], "each once, in order");
+    assert!(
+        touches
+            .iter()
+            .all(|t| t.direct_damage == 6.0 && t.area_damage == 0.0)
+    );
+    assert_eq!(bursts.len(), 1, "it ends at the wall");
+    assert!(bursts[0].direct_hit.is_none());
+    assert!(bursts[0].position.z < -11.0, "{:?}", bursts[0].position);
+}
+
+#[test]
+fn a_flame_bursts_on_a_puppet_that_forces_piercing_shots_to_explode() {
+    let targets = [
+        TestTarget::new(1, Vec3::new(0.0, 0.0, -3.0))
+            .puppet()
+            .forcing_piercing_to_explode(),
+        TestTarget::new(2, Vec3::new(0.0, 0.0, -6.0)).puppet(),
+    ];
+    let (touches, bursts) = fly_flame(&targets, Some(-12.0));
+    assert!(touches.is_empty());
+    assert_eq!(bursts.len(), 1);
+    assert_eq!(bursts[0].direct_hit.unwrap().target, TargetId(1));
+}
+
+#[test]
+fn a_flame_bursts_on_a_body_that_is_not_a_puppet() {
+    let targets = [TestTarget::new(1, Vec3::new(0.0, 0.0, -3.0))];
+    let (touches, bursts) = fly_flame(&targets, None);
+    assert!(touches.is_empty());
+    assert_eq!(bursts.len(), 1);
+    assert_eq!(bursts[0].direct_hit.unwrap().target, TargetId(1));
+}
+
+#[test]
+fn a_flame_that_ran_out_of_life_inside_puppets_bursts_once() {
+    let targets = [TestTarget::new(1, Vec3::new(0.0, 0.0, -40.0)).puppet()];
+    let (touches, bursts) = fly_flame(&targets, None);
+    assert!(touches.is_empty(), "never reached it");
+    assert_eq!(bursts.len(), 1, "its life time ends it");
 }

@@ -193,6 +193,7 @@ fn bench() -> Bench {
     let stone = SurfaceEffects::from_events([("BulletHit", one("puff.pfx"))]);
     let flame = FlameLook {
         effect: "flame.pfx".into(),
+        model_effect: None,
         min_size: 1.0,
         max_size: 1.0,
         multiplier: 1.0,
