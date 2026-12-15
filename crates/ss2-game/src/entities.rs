@@ -1676,8 +1676,10 @@ const PUPPET_LEAVES: &[&str] = &[
 /// the generic story item, the seven power-ups (all under their exported `C` name, like armour
 /// `XXL` — `item-classes.md`'s own "21 under the exported C name" list), and the ammunition and
 /// weapon pickups. **Not exhaustive**: the obsolete and never-placed classes (blades, circular
-/// saw, Colt/flamer/zap-gun/napalm/strength pickups) are left unregistered on purpose — they
-/// become placeholders, counted in [`SpawnReport::unknown`], not an error.
+/// saw, Colt/zap-gun/strength pickups) are left unregistered on purpose — they become
+/// placeholders, counted in [`SpawnReport::unknown`], not an error. The flamer and napalm
+/// pickups (T09-302) are no world's, but a character's tool makes them when it is thrown
+/// ([`ThrownTool::Item`]), so they are registered under their exported `C` names.
 const ITEM_LEAVES: &[&str] = &[
     "SHealthItemXSEntity",
     "SHealthItemSEntity",
@@ -1725,6 +1727,8 @@ const ITEM_LEAVES: &[&str] = &[
     "SRocketLauncherItemEntity",
     "SSniperItemEntity",
     "SUziItemEntity",
+    "CFlamerItemEntity",
+    "CNapalmItemEntity",
 ];
 
 /// Register every class this module knows (module docs' own scope) on a fresh [`Classes`]
