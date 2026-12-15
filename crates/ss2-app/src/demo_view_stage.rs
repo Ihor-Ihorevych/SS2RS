@@ -15,7 +15,7 @@ use ss2_game::puppet_anim::AnimIntent;
 use ss2_physics::controller::WalkConfig;
 use ss2_render::{Renderer, WorldBatch};
 use ss2_render_api::{Aabb, Camera, DebugCategory, DebugColor, DebugDraw};
-use ss2_ui::{CANVAS_H, CANVAS_W, Canvas, Color, DrawList, Quad, Rect, TextAlign, TextRun, theme};
+use ss2_ui::{CANVAS_H, CANVAS_W, Color, DrawList, Quad, Rect, TextAlign, TextRun, theme};
 use ss2_vfs::Vfs;
 use ss2_world::scene::LevelScene;
 
@@ -281,7 +281,7 @@ impl Stage {
             });
         };
         // Labels: projected to the window, then onto the canvas the text is laid out in.
-        if let Some(canvas) = Canvas::fit(size.0, size.1) {
+        if let Some(canvas) = crate::window_canvas(size.0, size.1) {
             let aspect = size.0 as f32 / size.1.max(1) as f32;
             let vp = camera.view_projection(aspect);
             for label in self

@@ -48,6 +48,7 @@ use ss2_ui::hud::{
     VehicleAmmoShown, VehicleShown,
 };
 use ss2_ui::level_select::{LevelPicker, PickerCommand};
+use ss2_ui::scale::ScreenMetrics;
 use ss2_ui::slot_screen::{SlotMode, SlotScreen};
 use ss2_ui::{Canvas, Color, DrawList, Menu, MenuCommand, UiInput, Vec2, theme};
 #[cfg(doc)]
@@ -752,7 +753,7 @@ impl App {
 
     fn canvas(&self) -> Option<Canvas> {
         let (w, h) = self.window.as_ref()?.size();
-        Canvas::fit(w, h)
+        crate::window_canvas(w, h)
     }
 
     fn pointer(&mut self, make: fn(Vec2) -> UiInput) {
@@ -2008,6 +2009,8 @@ impl App {
             self.menu_view.load(renderer, vfs);
             self.menu.set_original(self.menu_view.ready());
         }
+        let window_now = self.window.as_ref().map_or((1280, 720), |w| w.size());
+        self.menu_view.set_window(window_now);
         // Whether the frame of `menu_view` is this frame's picture.
         let mut skinned = false;
         let menu_time = self.clock.as_secs_f32();
@@ -2051,7 +2054,9 @@ impl App {
                     self.loading_screen
                         .prepare(renderer, &self.levels, &loading.id);
                 }
-                self.loading_screen.build(loading, &self.menu_view);
+                let visible =
+                    ScreenMetrics::for_window(window_now.0, window_now.1).map(|m| m.visible_area());
+                self.loading_screen.build(loading, &self.menu_view, visible);
                 loading_shown = true;
                 Color([0.0, 0.0, 0.0, 1.0])
             }
@@ -2733,7 +2738,7 @@ impl App {
                     near,
                 ) {
                     camera = shot.camera;
-                    if let Some(canvas) = ss2_ui::Canvas::fit(window.0 as u32, window.1 as u32) {
+                    if let Some(canvas) = crate::window_canvas(window.0 as u32, window.1 as u32) {
                         shot.draw_into(&canvas, &mut self.draw_list);
                     }
                     if let Some(renderer) = self.renderer.as_mut()

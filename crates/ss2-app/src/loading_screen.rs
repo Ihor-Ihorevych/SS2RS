@@ -99,7 +99,15 @@ impl LoadingScreen {
 
     /// Build the frame for `loading` as it stands.
     /// With the menus' assets (`fonts`) the text is in the game's font.
-    pub(crate) fn build(&mut self, loading: &Loading, fonts: &MenuView) {
+    /// `visible` is what the window shows in canvas units (`ScreenMetrics::visible_area`): the picture and the
+    /// overlay fill it on a wide window; `None` reads as the 16:9 reference area.
+    pub(crate) fn build(&mut self, loading: &Loading, fonts: &MenuView, visible: Option<Rect>) {
+        let area = visible.unwrap_or(Rect {
+            x: 0.0,
+            y: 0.0,
+            w: CANVAS_W,
+            h: CANVAS_H,
+        });
         let frame = &mut self.frame;
         frame.clear();
         let mut image = |handle: Option<ImageHandle>, at: Rect| {
@@ -107,8 +115,23 @@ impl LoadingScreen {
                 frame.image_ex(handle, at, UvRect::FULL, WHITE, Filter::Linear);
             }
         };
-        image(self.picture, rect(0.0, 0.0, 640.0, 480.0));
-        image(self.overlay, rect(-5.0, 72.0, 645.0, 310.0));
+        image(
+            self.picture,
+            Rect {
+                x: area.x,
+                w: area.w,
+                ..rect(0.0, 0.0, 640.0, 480.0)
+            },
+        );
+        // The overlay starts a little left of the screen in the layout.
+        image(
+            self.overlay,
+            Rect {
+                x: area.x - 5.0 * SX,
+                w: area.w + 5.0 * SX,
+                ..rect(-5.0, 72.0, 645.0, 310.0)
+            },
+        );
         // The logo keeps its shape on the wide screen, centred where the layout has it.
         let (w, h) = (335.0 * SY, 91.0 * SY);
         image(
@@ -166,7 +189,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         let mut screen = LoadingScreen::default();
-        screen.build(&loading, &MenuView::default());
+        screen.build(&loading, &MenuView::default(), None);
         let commands = screen.frame().commands();
         assert!(
             commands

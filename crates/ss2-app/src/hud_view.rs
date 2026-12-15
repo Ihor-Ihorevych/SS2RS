@@ -22,7 +22,7 @@ use ss2_ui::hud::{
     NetricsaLevel, NetricsaPage, ObjectiveLine, PowerUpShown, Talker, VERTICAL_ROWS,
     WeaponListShown, edge_for, overlays,
 };
-use ss2_ui::{Canvas, Color, Rect, Vec2};
+use ss2_ui::{Color, Rect, Vec2};
 use ss2_vfs::Vfs;
 
 use crate::hud_assets::HudAssets;
@@ -405,7 +405,7 @@ impl HudView {
                 overlays::the_end(m, &res, &mut self.frame, THE_END);
             }
         }
-        if let Some(canvas) = Canvas::fit(window.0, window.1) {
+        if let Some(canvas) = crate::window_canvas(window.0, window.1) {
             assets.fill_frame(&self.frame, &canvas, &mut self.ui);
         }
     }
@@ -780,7 +780,7 @@ mod tests {
         view.update(0.5, &state);
         view.build(Some(&mut renderer), Some(game.vfs()), (1280, 720), &state);
         let commands = view.frame().commands().len();
-        let canvas = Canvas::fit(1280, 720).unwrap();
+        let canvas = ss2_ui::Canvas::fit(1280, 720).unwrap();
         let calls = view
             .frame()
             .draw_call_count(&canvas, (1280, 720), &|h| renderer.image_size(h));
