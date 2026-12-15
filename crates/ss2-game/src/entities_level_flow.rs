@@ -300,6 +300,91 @@ fn secret_notice(record: &Record) -> SecretNotice {
     }
 }
 
+/// One of an objective's three announcements (`secrets-objectives-beacons.md` section 3.2): the line
+/// Netricsa says, with the jingle that goes before it.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+struct ObjectiveLine {
+    /// The spoken text (`en_strObj*ToSay`); empty means nothing is announced.
+    say: String,
+    /// Whether the change is announced at all (the notify flag; always on for the activation).
+    notify: bool,
+    /// How long the line stays.
+    stay: f32,
+    /// The speech sound added to the line.
+    speech: Option<String>,
+    /// The jingle played first, and the seconds before the line follows it.
+    jingle: Option<String>,
+    jingle_period: f32,
+}
+
+/// What a `CMissionObjectiveEntity` announces when it is activated, accomplished and failed.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+struct ObjectiveNotice {
+    activated: ObjectiveLine,
+    accomplished: ObjectiveLine,
+    failed: ObjectiveLine,
+    /// `en_fNetricsaIconAppearingPeriod`: seconds between the icon and the line.
+    icon_period: f32,
+}
+
+/// The announcements an objective record carries.
+fn objective_notice(record: &Record) -> ObjectiveNotice {
+    let member = |name: &str| record.find(&MemberKey::named("SMissionObjectiveEntity", name));
+    let float = |name: &str| match member(name) {
+        Some(RecordValue::Float(v)) => *v as f32,
+        _ => 0.0,
+    };
+    let flag = |name: &str| !matches!(member(name), None | Some(RecordValue::Int(0)));
+    let file = |name: &str| match member(name) {
+        Some(RecordValue::File(path) | RecordValue::Text(path)) if !path.is_empty() => {
+            Some(path.clone())
+        }
+        _ => None,
+    };
+    let line = |say: &str,
+                notify: Option<&str>,
+                stay: &str,
+                speech: &str,
+                jingle: Option<(&str, &str, &str)>| {
+        ObjectiveLine {
+            say: translated_text(member(say)),
+            notify: notify.is_none_or(flag),
+            stay: float(stay),
+            speech: file(speech),
+            jingle: jingle.and_then(|(on, sound, _)| flag(on).then(|| file(sound)).flatten()),
+            jingle_period: jingle.map_or(0.0, |(_, _, period)| float(period)),
+        }
+    };
+    ObjectiveNotice {
+        activated: line(
+            "en_strObjAddedToSay",
+            None,
+            "en_fObjAddedStay",
+            "en_pbsObjAdded",
+            None,
+        ),
+        accomplished: line(
+            "en_strObjAccomplishedToSay",
+            Some("en_bNotifyObjAccomplished"),
+            "en_fObjAccomplishedStay",
+            "en_pbsObjAccomplished",
+            Some((
+                "en_bPlayHappyMusic",
+                "en_pbsHappyMusic",
+                "en_fHappyMusicPeriod",
+            )),
+        ),
+        failed: line(
+            "en_strObjFailedToSay",
+            Some("en_bNotifyObjFailed"),
+            "en_fObjFailedStay",
+            "en_pbsObjFailed",
+            Some(("en_bPlaySadMusic", "en_pbsSadMusic", "en_fSadMusicPeriod")),
+        ),
+        icon_period: float("en_fNetricsaIconAppearingPeriod"),
+    }
+}
+
 /// The mission objectives' and navigation beacons' states as a chapter began: the two lists of
 /// the chapter save that a death and a chapter restart give back (`chapter-restore-players.md`
 /// section 3, T09-210).
@@ -325,6 +410,12 @@ pub(super) struct LevelFlow {
     /// The text each objective lists on Netricsa's mission page (`en_strObjAdded`).
     #[serde(default)]
     objective_texts: BTreeMap<EntityId, String>,
+    /// What each objective announces.
+    #[serde(default)]
+    objective_notices: BTreeMap<EntityId, ObjectiveNotice>,
+    /// Lines due later (tick, line): a jingle's or the icon's wait before Netricsa speaks.
+    #[serde(default)]
+    delayed_lines: Vec<(u64, ScriptMessage)>,
     beacons: BTreeMap<EntityId, bool>,
     secrets: BTreeMap<EntityId, bool>,
     secrets_found: u32,
@@ -443,6 +534,7 @@ impl GameplayWorld {
                     if !text.is_empty() {
                         flow.objective_texts.insert(id, text);
                     }
+                    flow.objective_notices.insert(id, objective_notice(record));
                     if matches!(
                         record.find(&MemberKey::named(
                             "SMissionObjectiveEntity",
@@ -580,6 +672,16 @@ impl GameplayWorld {
                     self.flow.ended.push(think.entity);
                 }
                 _ => {}
+            }
+        }
+        // T09-082: objective lines whose jingle and icon wait are over.
+        if !self.flow.delayed_lines.is_empty() {
+            let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut self.flow.delayed_lines)
+                .into_iter()
+                .partition(|(at, _)| *at <= tick);
+            self.flow.delayed_lines = later;
+            for (_, message) in due {
+                self.flow_push_message(message);
             }
         }
         let mut ended = std::mem::take(&mut self.flow.ended);
@@ -765,8 +867,55 @@ impl GameplayWorld {
                 }
                 _ => unreachable!("checked above"),
             }
+            self.flow_announce_objective(t, name);
         }
         Some(ActionOutcome::Done)
+    }
+
+    /// The state functions `StateActivate`/`StateAccomplished`/`StateFailed` (section 3.2; the
+    /// original runs them 0.00001 s after the command, the same tick here): when the spoken text is
+    /// set (and, for the two endings, the notify flag), Netricsa says it to the player after the
+    /// jingle and the icon's wait. A silent change announces nothing: that is every retail objective
+    /// whose record leaves these empty.
+    fn flow_announce_objective(&mut self, id: EntityId, command: &str) {
+        let Some(notice) = self.flow.objective_notices.get(&id) else {
+            return;
+        };
+        let (line, jingle_wait) = match command {
+            "Activate" => (&notice.activated, 0.0),
+            "MarkDone" => (&notice.accomplished, notice.accomplished.jingle_period),
+            _ => (&notice.failed, notice.failed.jingle_period),
+        };
+        if line.say.is_empty() || !line.notify {
+            return;
+        }
+        let wait = if line.jingle.is_some() {
+            jingle_wait
+        } else {
+            0.0
+        } + notice.icon_period;
+        let message = ScriptMessage {
+            player: super::player_entity_id(0),
+            speaker: Speaker::Netricsa,
+            sound: line.speech.clone(),
+            text: line.say.clone(),
+            stay: line.stay,
+            jingle: line.jingle.clone(),
+        };
+        if wait <= 0.0 {
+            self.flow_push_message(message);
+        } else {
+            let due = due_tick_after(self.flow.clock, wait, TRIGGER_TICK_HZ);
+            self.flow.delayed_lines.push((due, message));
+        }
+    }
+
+    /// Queue a line for the HUD, dropping the oldest when too many are pending.
+    fn flow_push_message(&mut self, message: ScriptMessage) {
+        if self.flow.messages.len() >= MAX_PENDING_MESSAGES {
+            self.flow.messages.remove(0);
+        }
+        self.flow.messages.push(message);
     }
 
     /// `AddBeacon`/`SetCurrentBeacon` of `CNavigationalBeaconEntity` (section 4).

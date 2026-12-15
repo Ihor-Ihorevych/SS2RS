@@ -269,6 +269,79 @@ fn objectives_carry_their_listed_text() {
     assert_eq!(world.objective_text(ids[2]), "");
 }
 
+/// T09-082: an objective with spoken text announces its activation, one without stays silent; an ending
+/// announces only with its notify flag, after the jingle's wait.
+#[test]
+fn objectives_announce_what_their_records_say() {
+    let text = |t: &str| RecordValue::Text(t.to_string());
+    let loud = plain(1, "SMissionObjectiveEntity")
+        .member(
+            "SMissionObjectiveEntity",
+            "en_strObjAddedToSay",
+            text("New objective"),
+        )
+        .member(
+            "SMissionObjectiveEntity",
+            "en_fObjAddedStay",
+            RecordValue::Float(2.0),
+        )
+        .member(
+            "SMissionObjectiveEntity",
+            "en_strObjAccomplishedToSay",
+            text("Done"),
+        )
+        .member(
+            "SMissionObjectiveEntity",
+            "en_bNotifyObjAccomplished",
+            RecordValue::Int(1),
+        )
+        .member(
+            "SMissionObjectiveEntity",
+            "en_strObjFailedToSay",
+            text("Lost"),
+        );
+    let (mut world, ids) = spawn(&[loud, plain(2, "SMissionObjectiveEntity")]);
+    act(&mut world, ids[1], "Activate", &[]);
+    act(&mut world, ids[1], "MarkDone", &[]);
+    assert!(world.take_script_messages().is_empty(), "silent objective");
+    act(&mut world, ids[0], "Activate", &[]);
+    let lines = world.take_script_messages();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(
+        (lines[0].text.as_str(), lines[0].stay),
+        ("New objective", 2.0)
+    );
+    assert_eq!(lines[0].speaker, Speaker::Netricsa);
+    // The notify flag is on for the accomplished text only.
+    act(&mut world, ids[0], "MarkFailed", &[]);
+    assert!(world.take_script_messages().is_empty());
+    act(&mut world, ids[0], "MarkDone", &[]);
+    assert_eq!(world.take_script_messages()[0].text, "Done");
+}
+
+/// T09-082 (data-gated): no objective of the first two campaign levels announces anything: the activation's spoken
+/// text is empty and both notify flags are off, as `secrets-objectives-beacons.md` says of the whole retail data.
+#[test]
+fn the_retail_objectives_are_silent() {
+    use ss2_vfs::Vfs;
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let levels = ss2_vfs::levels::discover_levels(&vfs).unwrap();
+    for id in ["1_1_jungle", "1_2_approachingvillage"] {
+        let level = levels.iter().find(|l| l.id == id).expect(id);
+        let mut world = GameplayWorld::new();
+        world.spawn_level(&vfs.read(&level.wld).unwrap()).unwrap();
+        assert!(!world.flow.objective_notices.is_empty(), "{id}");
+        for notice in world.flow.objective_notices.values() {
+            assert!(notice.activated.say.is_empty(), "{id}: {notice:?}");
+            assert!(
+                !notice.accomplished.notify && !notice.failed.notify,
+                "{id}: {notice:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn beacons_add_and_set_current() {
     let (mut world, ids) = spawn(&[
