@@ -28,7 +28,34 @@ use ss2_render_api::particles::ParticleVertex;
 use super::*;
 use crate::muzzle::{Flare, flare_of};
 use crate::projectile_render::GlowRun;
-use crate::script_anim::lay_over;
+use crate::script_anim::{lay_over, mix_pose};
+
+/// `pose` cross-faded from the pose shown before it: a fade starts from `shown` when `changed`, and runs `lerp`
+/// seconds, `dt` more each call.
+fn cross_fade(
+    fading: &mut Option<(Vec<BoneTransform>, f32)>,
+    shown: &[BoneTransform],
+    mut pose: Vec<BoneTransform>,
+    changed: bool,
+    dt: f32,
+    lerp: f32,
+) -> Vec<BoneTransform> {
+    if changed && !shown.is_empty() && shown.len() == pose.len() && lerp > 0.0 {
+        *fading = Some((shown.to_vec(), 0.0));
+    }
+    if let Some((from, elapsed)) = fading {
+        *elapsed += dt;
+        let factor = *elapsed / lerp.max(f32::EPSILON);
+        if factor >= 1.0 {
+            *fading = None;
+        } else {
+            let mut mixed = from.clone();
+            mix_pose(&mut mixed, &pose, factor);
+            pose = mixed;
+        }
+    }
+    pose
+}
 
 /// Where a hidden draw sits: far below any level, outside every view.
 fn hidden() -> Mat4 {
@@ -71,6 +98,11 @@ pub(crate) struct PlayerBody {
     /// Where he stands and his pose this frame, for his tools.
     transform: Mat4,
     palette: Vec<Mat4>,
+    /// The pose shown at the last update, the clips (legs, override) it was made of, and the pose being faded out
+    /// of since the clips last changed with the seconds it has been fading (T09-226).
+    shown_pose: Vec<BoneTransform>,
+    shown_clips: (Option<u32>, Option<u32>),
+    fading: Option<(Vec<BoneTransform>, f32)>,
     /// The animation clock at the last update.
     clock: Option<f64>,
     /// The flashing slots of each weapon model, by the tool's path (`None`: the model has none).
@@ -253,6 +285,8 @@ impl PlayerBody {
         self.follow_hands(renderer, vfs, cache, hands, session.hands_busy(), behind);
         if !behind {
             self.pending.clear();
+            self.shown_pose.clear();
+            self.fading = None;
             if self.shown {
                 for i in 0..parts {
                     renderer
@@ -282,14 +316,22 @@ impl PlayerBody {
                 .iter()
                 .position(|a| a.name.eq_ignore_ascii_case(name))
         };
+        let (shown_pose, shown_clips, fading) =
+            (&self.shown_pose, self.shown_clips, &mut self.fading);
+        let mut clips = (None, None);
+        let mut lerp = 0.0;
         let pose = self.animation.as_mut().and_then(|a| {
             a.update(&session.body_motion(held), dt);
+            lerp = a.lerp();
             let (name, at) = a.clip()?;
-            let player = AnimationPlayer::once(index(name)? as u32, 0.0);
+            let legs = index(name)?;
+            clips.0 = Some(legs as u32);
+            let player = AnimationPlayer::once(legs as u32, 0.0);
             let mut pose = base_pose(skinned, &player, at);
             if let Some((name, at)) = a.body_clip()
                 && let Some(i) = index(name)
             {
+                clips.1 = Some(i as u32);
                 lay_over(&mut pose, skinned, i, at, true, 1.0);
             }
             for (name, at, weight) in a.actions() {
@@ -299,6 +341,11 @@ impl PlayerBody {
             }
             Some(pose)
         });
+        // T09-226: a change of the legs' or the override's clip is cross-faded from the pose shown just before.
+        let changed = clips != shown_clips;
+        let pose = pose.map(|pose| cross_fade(fading, shown_pose, pose, changed, dt, lerp));
+        self.shown_clips = clips;
+        self.shown_pose = pose.clone().unwrap_or_default();
         self.palette = match pose {
             Some(pose) => skinned.skeleton.model_transforms(&pose).unwrap_or_default(),
             None => skinned.palette_of(&skinned.default_player(), time as f32),
@@ -479,3 +526,40 @@ impl PlayerBody {
 
 #[path = "puppet_player_ride.rs"]
 mod ride;
+
+#[cfg(test)]
+mod fade_tests {
+    use super::*;
+
+    fn at(x: f32) -> Vec<BoneTransform> {
+        vec![BoneTransform {
+            rotation: Quat::IDENTITY,
+            translation: Vec3::new(x, 0.0, 0.0),
+        }]
+    }
+
+    #[test]
+    fn a_clip_change_fades_from_the_pose_shown_over_the_lerp_time() {
+        let mut fading = None;
+        // No change: the pose is shown as it is.
+        let same = cross_fade(&mut fading, &at(0.0), at(4.0), false, 0.1, 0.2);
+        assert_eq!(same[0].translation.x, 4.0);
+        // A change starts from the old pose, and half of the lerp time later it is half way.
+        let first = cross_fade(&mut fading, &at(0.0), at(4.0), true, 0.0, 0.2);
+        assert_eq!(first[0].translation.x, 0.0);
+        let half = cross_fade(&mut fading, &at(0.0), at(4.0), false, 0.1, 0.2);
+        assert!((half[0].translation.x - 2.0).abs() < 1e-4);
+        let done = cross_fade(&mut fading, &at(0.0), at(4.0), false, 0.15, 0.2);
+        assert_eq!(done[0].translation.x, 4.0);
+        assert!(fading.is_none());
+    }
+
+    #[test]
+    fn nothing_fades_without_a_lerp_time_or_a_pose_before() {
+        let mut fading = None;
+        let cut = cross_fade(&mut fading, &at(0.0), at(4.0), true, 0.0, 0.0);
+        assert_eq!(cut[0].translation.x, 4.0);
+        let first = cross_fade(&mut fading, &[], at(4.0), true, 0.0, 0.2);
+        assert_eq!(first[0].translation.x, 4.0);
+    }
+}
