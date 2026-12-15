@@ -961,6 +961,7 @@ use crate::projectile::{Pair, ProjectileClass};
 /// fixture).
 fn test_projectile(direct_damage: f32, flying_speed: f32) -> ProjectileClass {
     ProjectileClass {
+        body: crate::free_body::Surface::DEFAULT,
         source: crate::combat_fx::ProjectileSource::NONE,
         falls_under_gravity: false,
         homing: false,
@@ -2192,7 +2193,6 @@ fn launch_from_player(s: &mut PlaySession, class: ProjectileClass, ahead: f32) {
         owner: PLAYER_TARGET,
         damage_multiplier: 1.0,
         homing_target: None,
-        bounce_factor: 0.5,
         max_bounces: 0,
     });
 }
@@ -2402,7 +2402,6 @@ fn shot_past(s: &mut PlaySession, height: f32) {
         owner: TargetId(777),
         damage_multiplier: 1.0,
         homing_target: None,
-        bounce_factor: 0.0,
         max_bounces: 0,
     });
     for _ in 0..30 {
@@ -2496,7 +2495,6 @@ fn an_enemy_projectile_bursting_on_the_level_hurts_a_player_beside_it() {
         owner: TargetId(777),
         damage_multiplier: 1.0,
         homing_target: None,
-        bounce_factor: 0.0,
         max_bounces: 0,
     });
     run(&mut s, &PlayInput::default(), 0.5);

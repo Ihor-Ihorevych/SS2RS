@@ -78,6 +78,13 @@ fn the_cannon_s_own_projectile_matches_the_spec() {
     assert!((class.damage_hotspot.at_zero - 2.0).abs() < 1e-3);
     assert!((class.damage_falloff.at_zero - 8.0).abs() < 1e-3);
     assert_eq!(class.damage_type, DamageType::Impact);
+    // The ball bounces, with its model's own material.
+    assert!(!class.explodes_on_first_touch);
+    assert!(
+        (class.body.friction - 0.648).abs() < 1e-3,
+        "{:?}",
+        class.body
+    );
 }
 
 /// `docs/re/projectile-launch.md` section 5: the plasma rifle's file carries direct 35, area 0,
@@ -128,7 +135,6 @@ fn a_loaded_rocket_flies_and_explodes_in_a_real_world() {
         owner: TargetId(0),
         damage_multiplier: 1.0,
         homing_target: None,
-        bounce_factor: 0.0,
         max_bounces: 0,
     });
 

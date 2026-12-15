@@ -52,6 +52,8 @@ fn world(placed: f32, file: PuppetBody) -> (GameplayWorld, EntityId) {
     let report = world.spawn_records(&[puppet(1, placed)]);
     let id = report.entities[0].1.unwrap();
     let resolved = ResolvedPuppet {
+        kill_score: 0,
+        sniper_multiplier: 1.0,
         attack: EnemyAttackProfile::fallback(&AiProfile::default()),
         speed_range: None,
         brain: None,
@@ -286,7 +288,11 @@ fn a_blast_at_a_big_puppets_head_reaches_it() {
         range_damage_owner_multiplier: 1.0,
     };
     let mut targets = world.damage_targets_mut();
-    crate::projectile::apply_explosion(&explosion, &mut targets);
+    crate::projectile::apply_explosion(
+        &explosion,
+        &ss2_physics::query::QueryWorld::new(),
+        &mut targets,
+    );
     drop(targets);
     assert!(
         world.puppet(id).is_none_or(|p| p.health < before),

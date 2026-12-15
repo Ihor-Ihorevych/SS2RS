@@ -598,10 +598,9 @@ pub struct PuppetRuntime {
     /// [`GameplayWorld::resolve_enemy_attacks`] loads the file, and for a puppet without a
     /// loadable `.cb`, which keeps the two-band melee/shoot stand-in of `crate::enemy_attacks`.
     pub brain: Option<PuppetBrain>,
-    /// `CMiscPupeptParams.mpp_fSniperDamageMultiplier` (`docs/re/puppet-record-members.md`
-    /// section 7): default 1.0; **not yet read from the puppet's own `.ep` params file**
-    /// ([`PuppetRuntime::params_path`] is a raw string this crate has no `.ep`/`CMiscPupeptParams`
-    /// reader for yet) — a follow-up, not a guess. [`DamageReceiver::sniper_multiplier`].
+    /// `CMiscPupeptParams.mpp_fSniperDamageMultiplier` of the puppet's parameter file
+    /// ([`kill_score::resolve_sniper_multiplier`]; 1.0 until resolved).
+    /// [`DamageReceiver::sniper_multiplier`].
     pub sniper_multiplier: f32,
     /// What the puppet does when it dies ([`enemy_attacks::DeathExplosion`], T09-087): `None`
     /// for a puppet that does not explode or whose file was not resolved.
@@ -891,12 +890,12 @@ impl DamageReceiver for PuppetRuntime {
 }
 
 /// **Chosen**: how far beyond a melee attack's own radius (`mb_fDamageRadius`, the band distance)
-/// the real 3-D distance from a puppet's eye to the player's eye may be for the blow to land. The
-/// original tests a sphere around the blast's attachment against the player's hull
-/// (`docs/re/puppet-attacks.md` section 7); this engine has neither the attachment nor a player
-/// hull, so the slack stands for the player's own radius plus the attachment's reach in front of
-/// the puppet. Large enough that a same-floor hit at the band's edge always lands (the two eyes
-/// differ by under a metre), small enough that a puppet one storey below does not.
+/// the real 3-D distance from a puppet's eye to the player's eye may be, **only where the
+/// original's own test cannot be made**: a blow with no resolved attachment (or a puppet with no
+/// clips), and the start of a swing of a puppet with no behaviour. A blow with its attachment
+/// tests the blast's sphere against the foe's body (`docs/re/puppet-attacks.md` section 7) and
+/// takes no slack. Large enough that a same-floor hit at the band's edge always lands (the two
+/// eyes differ by under a metre), small enough that a puppet one storey below does not.
 pub const MELEE_REACH_SLACK: f32 = 1.0;
 
 /// Which attack [`GameplayWorld::think_ai`] is about to fire, worked out *before* calling
@@ -930,6 +929,12 @@ struct ResolvedPuppet {
     mass: Option<f32>,
     /// What its parameter file says about tools (T09-215).
     loadout: Option<Arc<crate::puppet_tools::Loadout>>,
+    /// Its parameter file's kill score ([`kill_score::resolve_one`]).
+    #[serde(default)]
+    kill_score: i64,
+    /// Its parameter file's sniper multiplier ([`kill_score::resolve_sniper_multiplier`]).
+    #[serde(default = "whole")]
+    sniper_multiplier: f32,
 }
 
 /// An enemy's nominal health on this difficulty (T09-031b): the parameter file's health times
@@ -946,6 +951,11 @@ pub fn enemy_nominal_health(nominal: f32, enemy_health: Milli) -> f32 {
     enemy_health.apply_u32(base, Rounding::Down) as f32
 }
 
+/// A multiplier that changes nothing (what a save made before the member was read gets).
+fn whole() -> f32 {
+    1.0
+}
+
 impl ResolvedPuppet {
     /// Equip `puppet`: the profile with the nominal speed drawn for **this** puppet from the
     /// range, the brain, and its start state ([`PuppetRuntime::default_state`], else `Default`)
@@ -958,6 +968,8 @@ impl ResolvedPuppet {
         }
         puppet.motion = self.motion;
         puppet.death = self.death;
+        puppet.kill_score = self.kill_score;
+        puppet.sniper_multiplier = self.sniper_multiplier;
         // `OnBoot`: health and its maximum are the parameter file's nominal health, whatever the
         // placement stored (T09-062). A puppet already hurt keeps what it has.
         if let Some(nominal) = self.body.and_then(|b| b.max_health)
@@ -1030,6 +1042,8 @@ struct ResolveFiles {
     sets: crate::model_clips::SetCache,
     /// The animation ids of a behaviour resolved for a parameter file's model.
     clip_tables: BTreeMap<(String, String), Option<crate::model_clips::SharedClips>>,
+    /// Each parameter file's kill score and sniper multiplier.
+    misc: BTreeMap<String, (i64, f32)>,
     /// The death records (T09-087).
     deaths: BTreeMap<String, Option<enemy_attacks::DeathExplosion>>,
     /// The hull of each parameter file's model (T09-130) and every primitive hull of it (T09-147).
@@ -1134,9 +1148,19 @@ impl ResolveFiles {
             }
             self.loadouts.get(path).cloned().flatten()
         });
+        let (kill_score, sniper_multiplier) = params.map_or((0, 1.0), |path| {
+            *self.misc.entry(path.to_string()).or_insert_with(|| {
+                (
+                    kill_score::resolve_one(vfs, Some(path)),
+                    kill_score::resolve_sniper_multiplier(vfs, Some(path)),
+                )
+            })
+        });
         ResolvedPuppet {
             attack,
             speed_range,
+            kill_score,
+            sniper_multiplier,
             brain,
             behavior_failed,
             motion,

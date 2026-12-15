@@ -49,6 +49,7 @@ fn floor_world() -> QueryWorld {
 /// rocket launcher).
 fn rocket_class(speed: f32) -> ProjectileClass {
     ProjectileClass {
+        body: crate::free_body::Surface::DEFAULT,
         source: crate::combat_fx::ProjectileSource::NONE,
         falls_under_gravity: false,
         homing: false,
@@ -78,6 +79,7 @@ fn rocket_class(speed: f32) -> ProjectileClass {
 /// 0).
 fn grenade_class(life_time: f32) -> ProjectileClass {
     ProjectileClass {
+        body: crate::free_body::Surface::DEFAULT,
         source: crate::combat_fx::ProjectileSource::NONE,
         falls_under_gravity: true,
         homing: false,
@@ -113,7 +115,6 @@ fn basic_spawn(class: ProjectileClass, position: Vec3, direction: Vec3) -> Proje
         owner: TargetId(0),
         damage_multiplier: 1.0,
         homing_target: None,
-        bounce_factor: 0.0,
         max_bounces: 0,
     }
 }
@@ -193,7 +194,6 @@ fn a_grenade_bounces_on_the_floor_and_eventually_explodes_at_its_life_time() {
     let spawn = ProjectileSpawn {
         launch_velocity: Some(0.0), // dropped, not thrown: gravity alone builds up speed.
         max_bounces: u32::MAX, // this test is about bouncing, not about running out of bounces.
-        bounce_factor: 0.5,
         ..basic_spawn(class, Vec3::new(0.0, 5.0, 0.0), Vec3::new(0.0, -1.0, 0.0))
     };
     let id = world.spawn(spawn);
@@ -247,7 +247,6 @@ fn a_projectile_that_explodes_on_first_touch_never_bounces() {
     let spawn = ProjectileSpawn {
         launch_velocity: Some(0.0),
         max_bounces: u32::MAX,
-        bounce_factor: 0.5,
         ..basic_spawn(class, Vec3::new(0.0, 5.0, 0.0), Vec3::new(0.0, -1.0, 0.0))
     };
     world.spawn(spawn);
@@ -362,7 +361,7 @@ fn an_explosion_applies_direct_and_falling_off_area_damage_by_distance() {
         &mut at_falloff_edge,
         &mut well_beyond,
     ];
-    apply_explosion(&explosion, &mut targets);
+    apply_explosion(&explosion, &QueryWorld::new(), &mut targets);
 
     assert_eq!(
         at_centre.received,
@@ -379,6 +378,28 @@ fn an_explosion_applies_direct_and_falling_off_area_damage_by_distance() {
         "exactly at the edge: none left"
     );
     assert_eq!(well_beyond.received, None);
+}
+
+#[test]
+fn splash_does_not_go_through_a_floor() {
+    let explosion = Explosion {
+        position: Vec3::new(0.0, 0.1, 0.0),
+        owner: TargetId(1),
+        direct_hit: None,
+        direct_damage: 0.0,
+        area_damage: 80.0,
+        damage_hotspot: 4.0,
+        damage_falloff: 10.0,
+        damage_type: DamageType::Impact,
+        range_damage_owner_multiplier: 1.0,
+        direct_damage_owner_multiplier: 1.0,
+    };
+    let mut above = TestTarget::new(2, Vec3::new(1.0, 1.0, 0.0));
+    let mut below = TestTarget::new(3, Vec3::new(1.0, -1.0, 0.0));
+    let mut targets: Vec<&mut dyn DamageTarget> = vec![&mut above, &mut below];
+    apply_explosion(&explosion, &floor_world(), &mut targets);
+    assert_eq!(above.received, Some((80.0, DamageType::Impact)));
+    assert_eq!(below.received, None, "behind the floor");
 }
 
 #[test]
@@ -400,7 +421,7 @@ fn the_owner_s_own_multipliers_apply_only_to_the_owner() {
     let mut owner = TestTarget::new(1, Vec3::ZERO);
     let mut bystander = TestTarget::new(2, Vec3::ZERO);
     let mut targets: Vec<&mut dyn DamageTarget> = vec![&mut owner, &mut bystander];
-    apply_explosion(&explosion, &mut targets);
+    apply_explosion(&explosion, &QueryWorld::new(), &mut targets);
     // Owner, touched: direct (100 * 0.1) = 10, and none of the area damage.
     assert_eq!(owner.received, Some((10.0, DamageType::Impact)));
     // Bystander, same position, no owner scaling and no direct hit: area damage alone, 100.
@@ -445,7 +466,6 @@ fn the_same_spawn_events_against_the_same_world_give_identical_flights() {
         ProjectileSpawn {
             launch_velocity: Some(0.0),
             max_bounces: 5,
-            bounce_factor: 0.6,
             ..basic_spawn(
                 grenade_class(4.0),
                 Vec3::new(10.0, 5.0, 0.0),
@@ -771,7 +791,6 @@ fn a_young_projectile_bounces_off_a_wall_instead_of_passing_through() {
     let mut world = ProjectileWorld::new();
     let id = world.spawn(ProjectileSpawn {
         launch_velocity: Some(30.0),
-        bounce_factor: 0.5,
         max_bounces: 8,
         ..basic_spawn(class, Vec3::ZERO, Vec3::new(0.0, 0.0, -1.0))
     });
@@ -796,7 +815,6 @@ fn a_bouncing_projectile_bounces_off_a_bare_wall_until_its_life_time() {
     let mut world = ProjectileWorld::new();
     world.spawn(ProjectileSpawn {
         launch_velocity: Some(30.0),
-        bounce_factor: 0.5,
         max_bounces: 8,
         ..basic_spawn(class, Vec3::ZERO, Vec3::new(0.0, 0.0, -1.0))
     });
@@ -806,4 +824,32 @@ fn a_bouncing_projectile_bounces_off_a_bare_wall_until_its_life_time() {
         ended.extend(world.step(DT, &wall, Vec3::ZERO, &[]));
     }
     assert!(ended.is_empty(), "bounced, did not burst");
+}
+
+#[test]
+fn a_thrown_grenade_bounces_rolls_on_and_bursts_only_at_its_fuse() {
+    let life_time = 3.0;
+    let mut world = ProjectileWorld::new();
+    let id = world.spawn(ProjectileSpawn {
+        max_bounces: u32::MAX,
+        launch_velocity: Some(15.0),
+        ..basic_spawn(
+            grenade_class(life_time),
+            Vec3::new(0.0, 2.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+    });
+    let floor = floor_world();
+    let mut last = (Vec3::ZERO, 0.0);
+    let mut seconds = 0.0;
+    while world.step(DT, &floor, GRAVITY, &[]).is_empty() {
+        seconds += DT;
+        let at = world.position(id).unwrap();
+        last = (at, at.x - last.0.x);
+        assert!(at.y > 0.0, "through the floor: {at}");
+        assert!(seconds < life_time + 1.0, "never burst");
+    }
+    assert!(seconds > life_time - 2.0 * DT, "burst early, at {seconds}");
+    assert!(last.0.y < 0.2, "on the ground, at {}", last.0);
+    assert!(last.1 > 0.0, "still rolling");
 }

@@ -69,6 +69,15 @@ fn real_puppet_files_resolve_their_own_documented_score() {
 
     let albino_path = find_ep_by_stem(&vfs, "albino");
     assert_eq!(resolve_one(&vfs, Some(albino_path.as_str())), 500);
+    // His own head takes three quarters of a sniper bullet; the Kleer takes it whole.
+    assert_eq!(
+        resolve_sniper_multiplier(&vfs, Some(albino_path.as_str())),
+        0.75
+    );
+    assert_eq!(
+        resolve_sniper_multiplier(&vfs, Some(kleer_path.as_str())),
+        1.0
+    );
 
     let grunt_path = find_ep_by_stem(&vfs, "scifi_grunt");
     assert_eq!(resolve_one(&vfs, Some(grunt_path.as_str())), 10);

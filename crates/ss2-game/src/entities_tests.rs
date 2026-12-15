@@ -1632,6 +1632,7 @@ use ss2_physics::query::QueryWorld;
 
 fn no_gravity_projectile(direct_damage: f32) -> ProjectileClass {
     ProjectileClass {
+        body: crate::free_body::Surface::DEFAULT,
         source: crate::combat_fx::ProjectileSource::NONE,
         falls_under_gravity: false,
         homing: false,
@@ -5813,6 +5814,8 @@ fn a_puppet_made_later_is_equipped_from_the_resolution_cache() {
             Some("content/test/kleer.cb".to_string()),
         ),
         ResolvedPuppet {
+            kill_score: 0,
+            sniper_multiplier: 1.0,
             attack: EnemyAttackProfile {
                 chase_speed: 0.0,
                 melee: Some(MeleeAttack {

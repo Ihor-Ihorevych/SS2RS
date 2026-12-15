@@ -201,14 +201,6 @@ fn resolve_launch_velocity(min: f32, max: f32, charge: f32) -> Option<f32> {
     }
 }
 
-/// A charging weapon's provisional bounce numbers for a projectile that does not explode on
-/// first touch (module docs of [`crate::projectile::ProjectileSpawn::bounce_factor`]/
-/// [`max_bounces`](crate::projectile::ProjectileSpawn::max_bounces): neither is in the data, so
-/// this task — the one actually launching the projectile — picks a provisional default, same as
-/// any other launcher would have to).
-const PROVISIONAL_BOUNCE_FACTOR: f32 = 0.5;
-const PROVISIONAL_MAX_BOUNCES: u32 = 8;
-
 /// What one [`fire_weapon`] call did.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FireOutcome {
@@ -432,8 +424,7 @@ pub fn fire_weapon_aimed(
                     // A homing class (plasma rifle, Klodovik gun, zap gun) finds its own target
                     // once in flight (`crate::projectile` module docs).
                     homing_target: None,
-                    bounce_factor: PROVISIONAL_BOUNCE_FACTOR,
-                    max_bounces: PROVISIONAL_MAX_BOUNCES,
+                    max_bounces: u32::MAX,
                 });
                 spawned.push(id);
             }

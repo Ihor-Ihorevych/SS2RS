@@ -10,11 +10,6 @@ use crate::power_ups;
 use crate::projectile::{ProjectileId, ProjectileSpawn};
 use crate::weapon_data::{AmmoKind, Inventory};
 
-/// The speed a bounce keeps and the bounces allowed. **Stand-ins**, those of the grenade launcher
-/// ([`crate::weapon_fire`]): the original leaves it to the physics of the grenade's body.
-const BOUNCE_FACTOR: f32 = 0.5;
-const MAX_BOUNCES: u32 = 8;
-
 /// What the session keeps between two throws.
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Throwing {
@@ -77,8 +72,7 @@ impl PlaySession {
             owner: PLAYER_TARGET,
             damage_multiplier,
             homing_target: None,
-            bounce_factor: BOUNCE_FACTOR,
-            max_bounces: MAX_BOUNCES,
+            max_bounces: u32::MAX,
         })))
     }
 }
