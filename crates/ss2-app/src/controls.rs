@@ -57,9 +57,10 @@ pub(crate) const CHOOSE_LEFT: &str = "choose_left";
 pub(crate) const QUICK_SAVE: &str = "quick_save";
 pub(crate) const QUICK_LOAD: &str = "quick_load";
 pub(crate) const FLY: &str = "fly";
+pub(crate) const DISPLAY_NETRICSA: &str = "display_netricsa";
 
 /// Every action of the Controls tab, in the order of its rows.
-pub(crate) const ACTIONS: [ActionInfo; 29] = [
+pub(crate) const ACTIONS: [ActionInfo; 30] = [
     action(MOVE_FORWARD, "Move forward", Some("MoveForward")),
     action(MOVE_BACKWARD, "Move backward", Some("MoveBackward")),
     action(MOVE_LEFT, "Strafe left", Some("StrafeLeft")),
@@ -105,6 +106,11 @@ pub(crate) const ACTIONS: [ActionInfo; 29] = [
     action(QUICK_SAVE, "Quick save", Some("QuickSave")),
     action(QUICK_LOAD, "Quick load", Some("QuickLoad")),
     action(FLY, "Fly (developer)", Some("CheatFly")),
+    action(
+        DISPLAY_NETRICSA,
+        "Display Netricsa",
+        Some("DisplayNetricsa"),
+    ),
 ];
 
 /// The id of the options row of `action`.
@@ -318,6 +324,7 @@ impl KeyMap {
             (QUICK_SAVE, vec![key(KeyCode::F6)]),
             (QUICK_LOAD, vec![key(KeyCode::F9)]),
             (FLY, vec![key(KeyCode::L), pad(GamepadButton::North)]),
+            (DISPLAY_NETRICSA, vec![key(KeyCode::Tab)]),
         ] {
             for b in bindings {
                 map.bind(action, b);

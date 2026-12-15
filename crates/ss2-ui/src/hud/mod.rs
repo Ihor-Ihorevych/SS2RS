@@ -17,6 +17,7 @@ pub mod damage;
 mod frame;
 pub mod messages;
 mod metrics;
+pub mod netricsa;
 pub mod overlays;
 #[cfg(test)]
 mod tests;
@@ -27,6 +28,7 @@ pub use damage::{DamageFlashes, Edge, edge_for};
 pub use frame::{AmmoIcon, HudCmd, HudFrame, HudImage};
 pub use messages::{MessageLog, PickupLine, Talker};
 pub use metrics::{HUD_H, HUD_W, HudMetrics};
+pub use netricsa::{NetricsaPage, ObjectiveLine};
 pub use overlays::PowerUpShown;
 pub use text::{
     BitmapFont, COUNT_BUF, GlyphRect, HAlign, format_count, strip_key, vital_text_value,

@@ -238,6 +238,37 @@ fn objective_slots_follow_the_spec_vector() {
     assert_eq!(order, vec![3, 2, 1], "newest slot first");
 }
 
+/// T10-008: the text an objective lists on Netricsa's page is the added text of its record, whether it is a plain
+/// text or a translated string.
+#[test]
+fn objectives_carry_their_listed_text() {
+    let translated = plain(1, "SMissionObjectiveEntity").member(
+        "SMissionObjectiveEntity",
+        "en_strObjAdded",
+        RecordValue::Struct(vec![
+            RecordMember {
+                owner: "CTransString".to_string(),
+                name: "1".to_string(),
+                value: RecordValue::Text("TTRS:key".to_string()),
+            },
+            RecordMember {
+                owner: "CTransString".to_string(),
+                name: "2".to_string(),
+                value: RecordValue::Text("Find the village".to_string()),
+            },
+        ]),
+    );
+    let plain_text = plain(2, "SMissionObjectiveEntity").member(
+        "SMissionObjectiveEntity",
+        "en_strObjAdded",
+        RecordValue::Text("Open the gate".to_string()),
+    );
+    let (world, ids) = spawn(&[translated, plain_text, plain(3, "SMissionObjectiveEntity")]);
+    assert_eq!(world.objective_text(ids[0]), "Find the village");
+    assert_eq!(world.objective_text(ids[1]), "Open the gate");
+    assert_eq!(world.objective_text(ids[2]), "");
+}
+
 #[test]
 fn beacons_add_and_set_current() {
     let (mut world, ids) = spawn(&[
@@ -942,4 +973,29 @@ fn an_event_on_the_last_frame_fires_at_the_end_and_a_stopped_mover_raises_nothin
         1,
         "resumed past its end: the event it passed fires"
     );
+}
+
+/// T10-008 (data-gated): every objective of the first two campaign levels carries the text its page lists, as plain
+/// text with no lookup key left on it.
+#[test]
+fn the_retail_objectives_carry_their_text() {
+    use ss2_vfs::Vfs;
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let levels = ss2_vfs::levels::discover_levels(&vfs).unwrap();
+    for id in ["1_1_jungle", "1_2_approachingvillage"] {
+        let level = levels.iter().find(|l| l.id == id).expect(id);
+        let mut world = GameplayWorld::new();
+        world.spawn_level(&vfs.read(&level.wld).unwrap()).unwrap();
+        let objectives = world.flow.objectives.len();
+        assert!(objectives > 0, "{id} has objectives");
+        assert_eq!(world.flow.objective_texts.len(), objectives, "{id}");
+        for text in world.flow.objective_texts.values() {
+            assert!(!text.starts_with("TTRS:") || text.contains('='), "{text}");
+        }
+        eprintln!(
+            "{id}: {:?}",
+            world.flow.objective_texts.values().collect::<Vec<_>>()
+        );
+    }
 }
