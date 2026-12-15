@@ -424,6 +424,8 @@ fn impacts_death_bursts_and_unknown_things() {
         stretch: 1.0,
         impulse: 0.0,
         up_ratio: 0.0,
+        hotspot: 0.0,
+        falloff: 0.0,
     });
     b.frame(vec![death], Vec::new(), Vec::new());
     b.run(0.1);

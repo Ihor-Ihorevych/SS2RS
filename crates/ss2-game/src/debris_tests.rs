@@ -194,7 +194,13 @@ fn a_blast_pushes_the_pieces_thrown_after_the_mark_away_from_its_centre() {
         mass: 100.0,
     });
     let centre = Vec3::new(0.0, 4.0, 1.0);
-    debris.blast(mark, centre, 2000.0, 0.0);
+    let push = BlastPush {
+        impulse: 2000.0,
+        up_ratio: 0.0,
+        hotspot: 5.0,
+        falloff: 10.0,
+    };
+    debris.blast(mark, centre, push);
     let old = debris.pieces()[0].flying().unwrap();
     assert_eq!(
         old,
@@ -205,7 +211,15 @@ fn a_blast_pushes_the_pieces_thrown_after_the_mark_away_from_its_centre() {
     // Mass 100 x stretch 2 = 200 kg: 2000 / 200 = 10 m/s, away from the centre (+x here).
     assert!((new - Vec3::new(10.0, 0.0, 0.0)).length() < 1e-3, "{new}");
     // A piece with no known mass, or a blast with no impulse, changes nothing.
-    debris.blast(0, centre, 0.0, 0.5);
+    debris.blast(
+        0,
+        centre,
+        BlastPush {
+            impulse: 0.0,
+            up_ratio: 0.5,
+            ..push
+        },
+    );
     assert!((debris.pieces()[1].flying().unwrap() - new).length() < 1e-6);
 }
 
@@ -222,4 +236,43 @@ fn each_piece_has_its_own_number_and_the_trail_of_its_model() {
     assert_ne!(a.id, b.id);
     assert_eq!(a.trail.as_deref(), Some("blood.pfx"));
     assert!(a.flying().is_some());
+}
+
+#[test]
+fn a_blast_pushes_less_with_distance_and_not_beyond_its_fall_off() {
+    let push = BlastPush {
+        impulse: 1000.0,
+        up_ratio: 0.0,
+        hotspot: 2.0,
+        falloff: 6.0,
+    };
+    assert_eq!(push.share_at(0.0), 1.0);
+    assert_eq!(push.share_at(2.0), 1.0);
+    assert!((push.share_at(4.0) - 0.5).abs() < 1e-6);
+    assert_eq!(push.share_at(6.0), 0.0);
+    assert_eq!(push.share_at(9.0), 0.0);
+    // A blast with no fall-off distance reaches nothing.
+    assert_eq!(BlastPush::default().share_at(0.0), 0.0);
+
+    let mut debris = Debris::default();
+    let mut effect = plank(Spread::Point);
+    effect.alternatives[0].speed = [0.0, 0.0];
+    let mark = debris.thrown();
+    // Mass 100 (stretch 1 here is not assumed: read what the piece got).
+    debris.spawn_weighing(&effect, &broke(), &|_| PieceBody {
+        density: 0.0,
+        size: 0.0,
+        mass: 100.0,
+    });
+    let at = debris.pieces()[0].position;
+    let mass = debris.pieces()[0].body.mass;
+    // Four metres from the centre: half the impulse over the mass.
+    debris.blast(mark, at - Vec3::new(4.0, 0.0, 0.0), push);
+    let v = debris.pieces()[0].flying().unwrap();
+    assert!((v.x - 500.0 / mass).abs() < 1e-3, "{v}");
+    // Far away: untouched.
+    let mut debris2 = debris.clone();
+    let before = debris2.pieces()[0].flying().unwrap();
+    debris2.blast(mark, at - Vec3::new(40.0, 0.0, 0.0), push);
+    assert_eq!(debris2.pieces()[0].flying().unwrap(), before);
 }

@@ -90,9 +90,11 @@ pub fn piece_body(vfs: &dyn Vfs, path: &str) -> Option<PieceBody> {
 
 /// The most pieces at once; the oldest goes first.
 pub const MAX_PIECES: usize = 256;
-/// The most speed a blast's impulse adds to a piece, metres a second (T09-303, a stand-in: the
-/// masses of the pieces' files are small beside the impulses of 1,000 to 2,000).
-pub const MAX_BLAST_SPEED: f32 = 12.0;
+/// The most speed a blast's impulse adds to a piece, metres a second. A safety bound for the
+/// stepping (a piece must not cross a thin wall in one tick), not a rule of the original: the
+/// push is the impulse over the piece's mass, and the masses of the pieces' models (5 to 300 kg)
+/// against the death records' impulses (1,000 to 2,000) make the heavy ones fly at 10 to 70 m/s.
+pub const MAX_BLAST_SPEED: f32 = 100.0;
 /// The share of its speed a piece keeps when it meets something.
 const BOUNCE: f32 = 0.35;
 /// A piece slower than this on a floor lies still, metres a second.
@@ -227,6 +229,37 @@ fn disturbed(way: Vec3, heading: f32, pitch: f32, bank: f32) -> Vec3 {
     along * off * Vec3::NEG_Z
 }
 
+/// The force impulse of a blast (a death record's `pdp_fExplosionForceImpulse` and the radii of
+/// its explosion).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BlastPush {
+    /// The impulse at full strength.
+    pub impulse: f32,
+    /// How much of the way it pushes is up: the push is along away-from-the-centre plus up times this.
+    pub up_ratio: f32,
+    /// Metres from the centre up to which the push is at full strength.
+    pub hotspot: f32,
+    /// Metres from the centre where the push falls to 0.
+    pub falloff: f32,
+}
+
+impl BlastPush {
+    /// The share of the impulse a body `distance` metres from the centre gets: all of it up to the
+    /// hot spot, then falling linearly to nothing at the fall-off.
+    #[must_use]
+    pub fn share_at(&self, distance: f32) -> f32 {
+        if self.falloff.is_nan() || self.falloff <= 0.0 {
+            0.0
+        } else if distance <= self.hotspot {
+            1.0
+        } else if distance < self.falloff {
+            (self.falloff - distance) / (self.falloff - self.hotspot)
+        } else {
+            0.0
+        }
+    }
+}
+
 impl Debris {
     /// The pieces there are, oldest first.
     #[must_use]
@@ -301,22 +334,34 @@ impl Debris {
         self.made
     }
 
-    /// An explosion at `centre` pushes the pieces thrown since `since` ([`Self::thrown`], T09-303): each gets
-    /// `normalize(away from the centre + up x up_ratio) x impulse` over its mass added to its
-    /// speed, as a body hit by the blast would. **Stand-ins:** the push acts at the piece's middle
-    /// and without a fall-off (the pieces are thrown from the blast itself), a piece whose
-    /// model has no mass is not pushed, and the speed it gains is at most [`MAX_BLAST_SPEED`].
-    pub fn blast(&mut self, since: u64, centre: Vec3, impulse: f32, up_ratio: f32) {
-        if !(impulse > 0.0 && impulse.is_finite()) {
+    /// An explosion at `centre` pushes the pieces thrown since `since` ([`Self::thrown`], T09-303,
+    /// T09-319). The force the radius-damage service gives a body it reaches is
+    /// `normalize(away from the centre + up x up_ratio) x impulse x share`, where the share is 1
+    /// up to `hotspot` metres from the centre, then falls linearly to 0 at `falloff` metres, and
+    /// the body is not reached at all when its nearest point is beyond `falloff` (a blast with a
+    /// `falloff` of 0 reaches nothing). The body gains that impulse over its mass as speed.
+    ///
+    /// **Stand-ins:** the distance is from the centre to the piece's middle less half its height
+    /// (the original measures to the nearest point of the hull, found with rays, and that no
+    /// wall stands between); the push acts at the middle, so it gives no spin; the speed gained
+    /// is at most [`MAX_BLAST_SPEED`]; a piece whose model has no mass is not pushed.
+    pub fn blast(&mut self, since: u64, centre: Vec3, push: BlastPush) {
+        if !(push.impulse > 0.0 && push.impulse.is_finite()) {
             return;
         }
         for p in self.pieces.iter_mut().filter(|p| p.id > since) {
             if p.body.mass <= 0.0 || p.body.mass.is_nan() {
                 continue;
             }
-            let away = (p.position - centre).normalize_or(Vec3::Y);
-            let way = (away + Vec3::Y * up_ratio).normalize_or(Vec3::Y);
-            let speed = (impulse / p.body.mass).min(MAX_BLAST_SPEED);
+            let to = p.position - centre;
+            let reach = (to.length() - p.body.size.max(0.0) * 0.5).max(0.0);
+            let share = push.share_at(reach);
+            if share <= 0.0 {
+                continue;
+            }
+            let away = to.normalize_or(Vec3::Y);
+            let way = (away + Vec3::Y * push.up_ratio).normalize_or(Vec3::Y);
+            let speed = (push.impulse * share / p.body.mass).min(MAX_BLAST_SPEED);
             p.velocity += way * speed;
             p.resting = false;
         }
