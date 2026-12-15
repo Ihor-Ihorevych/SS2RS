@@ -280,6 +280,23 @@ impl GameplayWorld {
         }
     }
 
+    /// The body of character `id` burst apart by a hit (T09-309): the tools it still holds, those
+    /// whose file says so, fly off as they do from a character that bursts as it dies.
+    pub(super) fn tools_on_corpse_burst(
+        &mut self,
+        id: EntityId,
+        owner: (Mat4, Option<String>, f32),
+    ) {
+        let Some(body) = self.tools.bodies.remove(&id) else {
+            return;
+        };
+        for tool in body.tools {
+            if tool.spec.thrown_when_owner_dies {
+                self.launch_tool(id, owner.clone(), &tool.spec, None, None, None);
+            }
+        }
+    }
+
     /// Move the tools of character `id` on (module docs of [`crate::puppet_tools`]).
     fn step_tools(&mut self, id: EntityId) {
         let now = self.anims.clock;
