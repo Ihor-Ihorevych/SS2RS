@@ -75,7 +75,7 @@ fn the_screen_has_six_tabs_and_a_row_for_every_option_the_game_has() {
             "Accessibility"
         ]
     );
-    assert_eq!(screen.rows_in(0).len(), 6);
+    assert_eq!(screen.rows_in(0).len(), 7);
     assert_eq!(screen.rows_in(1).len(), QualitySettings::options().len());
     assert_eq!(screen.rows_in(1).len(), 11);
     assert_eq!(screen.rows_in(2).len(), 5);
@@ -978,7 +978,7 @@ fn rows_can_be_left_out_and_keep_the_value_they_had() {
     };
     let screen =
         build_screen_without(&base, &SIZES, 15.0, &["aspect", "ui_scale", "nope"]).unwrap();
-    assert_eq!(screen.rows_in(0).len(), 4);
+    assert_eq!(screen.rows_in(0).len(), 5);
     assert!(screen.row("aspect").is_none() && screen.row("ui_scale").is_none());
     assert_eq!(applied_settings_over(&screen, &base).unwrap(), base);
     // without a base the left-out rows are the defaults
@@ -1089,4 +1089,25 @@ fn a_saved_graphics_choice_is_told_from_a_file_without_one() {
         &GameSettings::default().options_text()
     ));
     assert!(options_text_has_quality("bloom = \"on\""));
+}
+
+#[test]
+fn the_anti_aliasing_row_offers_the_original_levels_and_is_saved_once_chosen() {
+    let screen = default_screen();
+    let row = screen.row("msaa").unwrap();
+    assert_eq!(row.label, "Anti-aliasing (MSAA)");
+    assert_eq!(screen.display_value("msaa").unwrap(), "4x");
+    // Not chosen yet: the options text leaves the line out, so the install's Sam2.ini still decides.
+    assert!(!options_text_has_row(
+        &GameSettings::default().options_text(),
+        "msaa"
+    ));
+    // Chosen: it is saved and comes back as the same level.
+    let mut s = GameSettings::default();
+    s.video.anti_aliasing = Some(4);
+    let text = s.options_text();
+    assert!(text.contains("msaa = \"16x\""));
+    let back = GameSettings::default().with_options_text(&text);
+    assert_eq!(back.video.anti_aliasing, Some(4));
+    assert_eq!(back, s);
 }
