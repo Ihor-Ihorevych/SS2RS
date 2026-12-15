@@ -237,6 +237,39 @@ fn a_puppet_that_overlaps_a_wall_may_leave_it_but_not_go_deeper() {
     assert!(out.delta.x < 0.05, "not deeper: {out:?}");
 }
 
+#[test]
+fn a_puppet_left_touching_a_wall_still_moves_away_from_it_and_along_it() {
+    // The wall's face is at x = 0; each band's capsule stands exactly its own radius from it, so it
+    // only touches: the sweep reports that at distance 0 whichever way the move goes.
+    let mut level = Boxes::default();
+    level.block(Vec3::new(-1.0, -1.0, -20.0), Vec3::new(0.0, 4.0, 20.0));
+    // A second wall across the way along the first.
+    level.block(Vec3::new(0.0, -1.0, 3.0), Vec3::new(5.0, 4.0, 4.0));
+    let world = level.world();
+    let radii = [
+        HULL.probe(Vec3::ZERO, STEP, f32::MAX).2,
+        HULL.probe_low(Vec3::ZERO, STEP).unwrap().2,
+    ];
+    type Sweep = fn(&QueryWorld, &Hull, f32, Vec3, Vec3, bool) -> Slide;
+    let bands: [Sweep; 2] = [slide, slide_low];
+    for (sweep, radius) in bands.into_iter().zip(radii) {
+        let at = Vec3::new(radius, 0.0, 0.0);
+        for (step, want) in [
+            (Vec3::new(0.1, 0.0, 0.0), Vec3::new(0.1, 0.0, 0.0)),
+            (Vec3::new(0.0, 0.0, 0.1), Vec3::new(0.0, 0.0, 0.1)),
+            (Vec3::new(0.1, 0.0, 0.1), Vec3::new(0.1, 0.0, 0.1)),
+            (Vec3::new(-0.1, 0.0, 0.1), Vec3::new(0.0, 0.0, 0.1)),
+        ] {
+            let out = sweep(&world, &HULL, STEP, at, step, true);
+            assert!((out.delta - want).length() < 0.02, "{step:?}: {out:?}");
+        }
+        // Along the first wall into the second: it stops there, not beyond.
+        let out = sweep(&world, &HULL, STEP, at, Vec3::new(0.0, 0.0, 6.0), true);
+        assert!(out.blocked && out.delta.z > 2.0, "{out:?}");
+        assert!(out.delta.z < 3.0 - radius + 0.01, "{out:?}");
+    }
+}
+
 fn body(at: Vec3) -> Body {
     Body {
         feet: at,
