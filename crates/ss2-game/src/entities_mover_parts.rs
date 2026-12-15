@@ -31,7 +31,8 @@
 //!   box for a floor and remembers which part ([`Riding`]); an item's body that comes to rest on
 //!   one does too. Every tick the part's motion since ([`GameplayWorld::mover_part_matrix`] now
 //!   against then) carries them: the place a puppet is drawn and hit at, and the place an item is
-//!   drawn and picked up at. The level data parents no door, puppet, item or spawner to a mover
+//!   drawn and picked up at. The player's walker rides one too (T07-056: `PlaySession` carries it
+//!   by `ss2_physics::controller::Walker::ride`, a slide that cannot go through a wall). The level data parents no door, puppet, item or spawner to a mover
 //!   (none in any campaign or multiplayer level), so standing on a part is the only way anything
 //!   rides one.
 
@@ -370,7 +371,7 @@ impl GameplayWorld {
     /// Where a body that stood at `p` on a part ([`Riding`]) is now that the part has moved, and the
     /// riding to keep for the next tick (T07-061). `None` when the part is gone (it no longer carries
     /// anything).
-    pub(super) fn carry_rider(&self, riding: Riding, p: Vec3) -> Option<(Vec3, Riding)> {
+    pub(crate) fn carry_rider(&self, riding: Riding, p: Vec3) -> Option<(Vec3, Riding)> {
         let part = self.mover_parts.parts.get(riding.part)?;
         if self.mover_part_gone(part) {
             return None;
@@ -384,6 +385,13 @@ impl GameplayWorld {
                 at: now,
             },
         ))
+    }
+
+    /// The riding of a body that stands on the moving collider `ground` (T07-056): `Some` when it is
+    /// one of a mover's parts, `None` for a door, a prop or any other collider (and for no collider).
+    #[must_use]
+    pub(crate) fn rider_on(&self, ground: Option<ColliderId>) -> Option<Riding> {
+        self.ride(mover_part_of_collider(ground?)?)
     }
 
     /// A body now stands on part `part` (T07-061): remember where the part is.

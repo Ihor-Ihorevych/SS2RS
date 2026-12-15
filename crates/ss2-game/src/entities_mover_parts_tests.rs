@@ -236,6 +236,55 @@ fn the_walker_stands_on_the_platform_wherever_it_is() {
 }
 
 #[test]
+fn the_walker_standing_on_the_lift_is_carried_up_with_it() {
+    let mut rig = rig(true);
+    let cfg = WalkConfig::PROVISIONAL;
+    let gravity = rig.scene.gravity;
+    let mut walker = Walker::new(Vec3::new(0.0, 1.5, 0.0));
+    for _ in 0..90 {
+        walker.step(
+            &rig.physics,
+            &cfg,
+            gravity,
+            &WalkInput::default(),
+            1.0 / 60.0,
+        );
+    }
+    assert!(walker.grounded && (walker.position.y - 0.4).abs() < 0.02);
+    // The part the feet are on.
+    let mut riding = rig
+        .world
+        .rider_on(walker.ground_collider())
+        .expect("the platform is a mover's part");
+    // The lift goes up; every tick the walker is carried the way the play session does it, and
+    // after the lift has reached its top the walker is on top of it, not left at the bottom.
+    rig.world.mover_play(rig.mover, 1.0);
+    for _ in 0..180 {
+        rig.world.think_mechanisms(1.0 / 60.0);
+        rig.physics.set_dynamic(rig.world.colliders());
+        let (to, now) = rig
+            .world
+            .carry_rider(riding, walker.position)
+            .expect("the part is still there");
+        walker.ride(&rig.physics, &cfg, to - walker.position);
+        riding = now;
+        walker.step(
+            &rig.physics,
+            &cfg,
+            gravity,
+            &WalkInput::default(),
+            1.0 / 60.0,
+        );
+        assert!(walker.grounded, "left the lift at {}", walker.position);
+    }
+    assert!(
+        (walker.position.y - 4.4).abs() < 0.05,
+        "{}",
+        walker.position
+    );
+}
+
+#[test]
 fn the_platform_is_on_the_platform_layer_only() {
     let rig = rig(true);
     let colliders = rig.world.colliders();

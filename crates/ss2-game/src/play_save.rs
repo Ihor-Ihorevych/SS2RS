@@ -95,6 +95,7 @@ session_state! {
     saved: {
         walk: WalkConfig,
         walker: Walker,
+        rider: Option<crate::entities::Riding>,
         grip: crate::solid_bodies::Grip,
         camera: FreeFlyCamera,
         mode: Mode,
