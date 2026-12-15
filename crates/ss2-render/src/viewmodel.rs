@@ -58,7 +58,8 @@ pub struct ViewModel {
 /// to the identity there, and the formula collapses to very nearly a **plain multiplication by `aspect x
 /// 0.75`** (to a precision of 1e-4 at a weapon's own FOV range) rather than genuinely preserving the implied
 /// vertical FOV. `None` for a non-finite input or a non-finite result.
-pub(crate) fn widen_fov_x(fov_x_at_4_3: f32, aspect: f32) -> Option<f32> {
+#[must_use]
+pub fn widen_fov_x(fov_x_at_4_3: f32, aspect: f32) -> Option<f32> {
     if !(fov_x_at_4_3.is_finite() && aspect.is_finite() && aspect > 0.0) {
         return None;
     }

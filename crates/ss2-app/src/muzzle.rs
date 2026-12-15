@@ -1,5 +1,6 @@
 //! What a shot shows at the weapon's muzzle (roadmap T04-050): the flare of the view model's `Muzzle` slot and the
-//! particle effects its `Fire` animation asks for, both in the viewmodel pass's own camera space.
+//! particle effects its `Fire` animation asks for, both in the viewmodel pass's own camera space; and the spent
+//! casings it throws (T04-051), which leave that space for the world.
 //!
 //! **The original's rule** (read in the decompiled game module and the data). The shot starts the weapon model's
 //! `Fire` animation, whose events do the rest:
@@ -10,7 +11,14 @@
 //!   frame (`main-loop.md`), so a flash is seen for **one frame**.
 //! * `CSamEffectAnimEvent` plays an event of the model's own particle scheme at a slot, attached to it
 //!   (`CPlayerWeaponEffectForOneHandAnimEvent` the same for one hand only, T09-037).
-//!   The scheme event `Bullets` (the minigun's thrown casings) is left to T04-051.
+//!
+//! **Casings** are particle effects of the same events: an emitter drawing from the game's casing pictures
+//! (`Textures/Effects/Bullets/`), one sprite a shot, falling and turning as its own data says. The minigun has a
+//! file of its own for them (the scheme event `Bullets`, at its `Bullets` slot); the Uzi's are an emitter of its
+//! fire effects, beside the smoke. Those emitters are taken out of the view's effect and run in **world space**:
+//! they fall by the world's gravity and stay behind a player who runs on. They are **drawn in the viewmodel pass**,
+//! mapped to the pixel they have in the world ([`Sight`]): they leave the gun on its own side, where the pass would
+//! otherwise paint the gun over them (the price: no wall hides a casing).
 //!
 //! The flare's mesh, texture, colour and blend (additive for both retail flares) are read from its model. It is
 //! drawn as triangles of the viewmodel pass's particle layer
@@ -19,7 +27,9 @@
 //!
 //! **Chosen here**: the random angle (a counter); gravity and rising act along the view's own up axis (the effects
 //! live in the view, they do not stay behind in the world when the player turns); a flare's colour is doubled like
-//! every particle's.
+//! every particle's; a casing starts where its slot is *seen* (the pass has its own field of view); no casings are
+//! thrown or drawn while no weapon is drawn (zoomed, behind the player, in a cutscene), and a change of weapon takes
+//! the last one's away.
 //!
 //! **A slot's bone is found by its name** (`AttachmentChild::parent_among`, as for every slot of every model): the
 //! weapon models' skeletons are external files, whose bone ids are not the numbers the model stores (by id, the
@@ -39,8 +49,8 @@ use ss2_format_mtr::Param;
 use ss2_game::combat_fx_data;
 use ss2_particles::{EffectHandle, Owner, ParticleSystem, Placement, SystemConfig};
 use ss2_render::{Renderer, TextureHandle};
-use ss2_render_api::Camera;
 use ss2_render_api::particles::{ParticleBatch, ParticleBlend, ParticleFrame, ParticleVertex};
+use ss2_render_api::{Camera, Projection};
 use ss2_vfs::{Vfs, VfsPath};
 
 use crate::particles_view::{EffectFiles, load_file, read_texture};
@@ -57,8 +67,12 @@ const RIGHT_HAND: i64 = 1;
 const LEFT_HAND: i64 = 0;
 /// The slot of the model a shot leaves from (`docs/re/projectile-launch.md` section 2.2).
 const BARREL: &str = "Barrel01";
-/// The scheme event of thrown casings (T04-051's).
-const CASINGS: &str = "Bullets";
+/// Where the casings' pictures are: an emitter that draws from one of them is a casing.
+const CASING_TEXTURES: &str = "textures/effects/bullets/";
+/// The picture of every retail casing, read with the level so that no shot has to.
+const CASING_TEXTURE: &str = "Content/SeriousSam2/Textures/Effects/Bullets/UziBullets.tex";
+/// The most casing effects at once (the oldest is dropped): a hand's fire for a casing's whole life.
+const MAX_CASINGS: usize = 64;
 /// The most particles of the muzzle's effects at once.
 const BUDGET: usize = 2_000;
 /// The most effects of the muzzle at once (the oldest is dropped).
@@ -105,6 +119,8 @@ pub(crate) enum ShotAction {
         /// Whether it follows the slot.
         attached: bool,
     },
+    /// Throw these casings from the slot into the world.
+    Casing(Arc<Effect>),
 }
 
 /// One event of a shot.
@@ -267,6 +283,8 @@ pub(crate) fn weapon_shots(
             }),
         ..WeaponShots::default()
     };
+    // The effect files whole, as read; `shots.effects` gets what of each stays in the view.
+    let mut files = EffectFiles::new();
     let Some(animation) = animation(vfs, &model, fire)? else {
         return Ok(shots);
     };
@@ -287,9 +305,6 @@ pub(crate) fn weapon_shots(
             }
             _ => continue,
         };
-        if effect_name == Some(CASINGS) {
-            continue;
-        }
         let Some(slot_name) = slot_name else { continue };
         let slot = match shots.slots.iter().position(|s| s.child.name == slot_name) {
             Some(i) => i,
@@ -315,8 +330,17 @@ pub(crate) fn weapon_shots(
                 shots.slots.len() - 1
             }
         };
-        let action = match effect_name {
-            None => ShotAction::Flash,
+        let frames = event.frame - animation.first_frame as f32;
+        let delay = (frames * animation.seconds_per_frame).max(0.0);
+        let mut push = |action| {
+            shots.events.push(ShotEvent {
+                delay,
+                slot,
+                action,
+            });
+        };
+        match effect_name {
+            None => push(ShotAction::Flash),
             Some(name) => {
                 let alternatives = combat_fx_data::model_effects(vfs, &bytes, name)?;
                 let Some(chosen) = alternatives.first() else {
@@ -324,24 +348,82 @@ pub(crate) fn weapon_shots(
                     continue;
                 };
                 let path = chosen.effect.clone();
-                if load_file(&mut shots.effects, vfs, &path).is_none() {
+                let Some(effect) = load_file(&mut files, vfs, &path) else {
                     shots.missing.push(path);
                     continue;
+                };
+                let (casings, rest) = split_casings(&effect);
+                if let Some(casings) = casings {
+                    push(ShotAction::Casing(Arc::new(casings)));
                 }
-                ShotAction::Effect {
-                    path,
-                    attached: number(event, "seae_bAttachedToParent") != Some(0),
+                if let Some(rest) = rest {
+                    shots
+                        .effects
+                        .insert(path.to_ascii_lowercase(), Some(Arc::new(rest)));
+                    push(ShotAction::Effect {
+                        path,
+                        attached: number(event, "seae_bAttachedToParent") != Some(0),
+                    });
                 }
             }
-        };
-        let frames = event.frame - animation.first_frame as f32;
-        shots.events.push(ShotEvent {
-            delay: (frames * animation.seconds_per_frame).max(0.0),
-            slot,
-            action,
-        });
+        }
     }
     Ok(shots)
+}
+
+/// `effect` as its casing emitters and the rest; `None` for a part with no emitter.
+pub(crate) fn split_casings(effect: &Effect) -> (Option<Effect>, Option<Effect>) {
+    let part = |casing: bool| {
+        let mut out = effect.clone();
+        out.particle_effects.retain(|p| {
+            let texture = p.texture.texture.as_deref().unwrap_or_default();
+            texture.to_ascii_lowercase().contains(CASING_TEXTURES) == casing
+        });
+        (!out.particle_effects.is_empty()).then_some(out)
+    };
+    (part(true), part(false))
+}
+
+/// The two views a casing lives between: the world's, and the viewmodel pass it is drawn in.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Sight {
+    /// The player's view of the world.
+    pub(crate) camera: Camera,
+    /// The window's width over its height.
+    pub(crate) aspect: f32,
+    /// The horizontal field of view (radians) the weapon is drawn with.
+    pub(crate) pass_fov_x: f32,
+}
+
+impl Sight {
+    /// How much wider the world's view is than the pass's: a point keeps its pixel and depth between the two when
+    /// its sideways and up are scaled by this. `None` for a camera that is not a perspective.
+    fn widening(&self) -> Option<f32> {
+        let Projection::Perspective { fov_y, .. } = self.camera.projection else {
+            return None;
+        };
+        let k = (fov_y * 0.5).tan() * self.aspect / (self.pass_fov_x * 0.5).tan();
+        (k.is_finite() && k > 0.0).then_some(k)
+    }
+
+    /// Where in the world a place of the pass is seen.
+    pub(crate) fn to_world(self, place: Placement) -> Option<Placement> {
+        let k = self.widening()?;
+        let p = place.position;
+        let position =
+            self.camera.position + self.camera.rotation * Vec3::new(p.x * k, p.y * k, p.z);
+        position.is_finite().then(|| Placement {
+            position,
+            rotation: (self.camera.rotation * place.rotation).normalize(),
+        })
+    }
+
+    /// Where in the pass a point of the world is drawn.
+    pub(crate) fn to_pass(self, world: Vec3) -> Option<Vec3> {
+        let k = self.widening()?;
+        let local = self.camera.rotation.inverse() * (world - self.camera.position);
+        Some(Vec3::new(local.x / k, local.y / k, local.z))
+    }
 }
 
 /// What the muzzle's effects read of the view model as it is posed now.
@@ -374,6 +456,12 @@ pub(crate) struct Muzzle {
     effects: Vec<(EffectHandle, Option<usize>)>,
     /// This frame's flashes: the slot and its angle.
     flashes: Vec<(usize, f32)>,
+    /// The casings, in world space.
+    casings: ParticleSystem,
+    /// Their effects, oldest first.
+    thrown: Vec<EffectHandle>,
+    /// The views of the last update.
+    sight: Option<Sight>,
     /// The time of the last update.
     last: Option<f32>,
     rolls: u64,
@@ -393,6 +481,12 @@ impl Default for Muzzle {
             pending: Vec::new(),
             effects: Vec::new(),
             flashes: Vec::new(),
+            casings: ParticleSystem::new(SystemConfig {
+                budget: BUDGET,
+                per_emitter_cap: BUDGET / 2,
+            }),
+            thrown: Vec::new(),
+            sight: None,
             last: None,
             rolls: 0,
             textures: BTreeMap::new(),
@@ -426,6 +520,8 @@ impl Muzzle {
         self.pending.clear();
         self.effects.clear();
         self.flashes.clear();
+        self.casings.clear();
+        self.thrown.clear();
     }
 
     /// The weapon of `model` fired at `time`.
@@ -439,8 +535,9 @@ impl Muzzle {
     }
 
     /// Move to `time`: start what is due, move the effects with their slots, step them. The flashes are those due
-    /// since the last call, and last only until the next.
-    pub(crate) fn update(&mut self, model: &dyn ViewModelSlots, time: f32) {
+    /// since the last call, and last only until the next. `sight` places the casings; with none, none is thrown.
+    pub(crate) fn update(&mut self, model: &dyn ViewModelSlots, time: f32, sight: Option<Sight>) {
+        self.sight = sight;
         let dt = self.last.map_or(0.0, |last| (time - last).clamp(0.0, 0.25));
         self.last = Some(time);
         self.flashes.clear();
@@ -462,6 +559,28 @@ impl Muzzle {
                     if !self.flashes.iter().any(|(s, _)| *s == event.slot) {
                         self.flashes.push((event.slot, angle(self.rolls)));
                     }
+                }
+                ShotAction::Casing(effect) => {
+                    let Some(owner) = model
+                        .slot_matrix(slot, time)
+                        .and_then(owner_of)
+                        .and_then(|owner| sight?.to_world(owner.placement))
+                        .map(|placement| Owner {
+                            placement,
+                            ..Owner::default()
+                        })
+                    else {
+                        continue;
+                    };
+                    self.thrown.retain(|h| self.casings.instance(*h).is_some());
+                    while self.thrown.len() >= MAX_CASINGS {
+                        let oldest = self.thrown.remove(0);
+                        self.casings.remove(oldest);
+                    }
+                    let handle =
+                        self.casings
+                            .spawn(effect.clone(), owner, 1.0, self.rolls, true, true);
+                    self.thrown.push(handle);
                 }
                 ShotAction::Effect { path, attached } => {
                     let Some(owner) = model.slot_matrix(slot, time).and_then(owner_of) else {
@@ -493,6 +612,8 @@ impl Muzzle {
             }
         }
         self.system.update(dt, Vec3::ZERO);
+        let eye = sight.map_or(Vec3::ZERO, |s| s.camera.position);
+        self.casings.update(dt, eye);
     }
 
     /// The flashes of this frame, as slots and angles.
@@ -505,6 +626,12 @@ impl Muzzle {
     #[cfg(test)]
     pub(crate) fn live_particles(&self) -> usize {
         self.system.live_particles()
+    }
+
+    /// How many casings are alive.
+    #[cfg(test)]
+    pub(crate) fn live_casings(&self) -> usize {
+        self.casings.live_particles()
     }
 
     /// The effects running.
@@ -589,7 +716,10 @@ impl Muzzle {
             self.textures.clear();
             self.textures_for = Some(generation);
         }
+        // Read on the level's first frame, not at the first shot.
+        self.texture(renderer, vfs, CASING_TEXTURE);
         if let Some(model) = model {
+            self.append_casings(renderer, vfs, out);
             // The pass's own camera space: an eye at the origin looking down -Z.
             self.system.build_frame(&Camera::default(), &mut self.quads);
             let base = out.vertices.len() as u32;
@@ -617,6 +747,42 @@ impl Muzzle {
                     vertices: start..out.vertices.len() as u32,
                 });
             }
+        }
+    }
+
+    /// Add the casings to `out`: built as the world's camera sees them, then moved to the same pixels of the pass.
+    fn append_casings(
+        &mut self,
+        renderer: &mut Renderer,
+        vfs: Option<&dyn Vfs>,
+        out: &mut ParticleFrame<TextureHandle>,
+    ) {
+        let Some(sight) = self.sight else { return };
+        if sight.widening().is_none() {
+            return;
+        }
+        self.casings.build_frame(&sight.camera, &mut self.quads);
+        let base = out.vertices.len() as u32;
+        out.vertices.extend(self.quads.vertices.iter().map(|v| {
+            ParticleVertex {
+                position: sight
+                    .to_pass(Vec3::from(v.position))
+                    .unwrap_or_default()
+                    .to_array(),
+                ..*v
+            }
+        }));
+        for b in self.quads.batches.clone() {
+            let path = b
+                .texture
+                .and_then(|k| self.casings.textures().get(k as usize))
+                .cloned();
+            let texture = path.and_then(|p| self.texture(renderer, vfs, &p));
+            out.batches.push(ParticleBatch {
+                texture,
+                blend: b.blend,
+                vertices: base + b.vertices.start..base + b.vertices.end,
+            });
         }
     }
 

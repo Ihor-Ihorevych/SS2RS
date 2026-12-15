@@ -65,7 +65,7 @@ use crate::level_session::{
 use crate::loading_screen::LoadingScreen;
 use crate::menu_view::{self, MenuView, Place};
 use crate::mover_render;
-use crate::muzzle::{Muzzle, ViewModelSlots};
+use crate::muzzle::{Muzzle, Sight, ViewModelSlots};
 use crate::options;
 use crate::particles_view::LevelParticles;
 use crate::play::{Levels, LoadedLevel, Loading, draw_hud};
@@ -2457,8 +2457,28 @@ impl App {
                         .as_ref()
                         .filter(|_| !zoomed)
                         .map(|model| Posed { model, view });
+                    // T04-051: what the casings are thrown into; not in a cutscene's shot.
+                    let aspect = self.window.as_ref().map_or(4.0 / 3.0, |w| {
+                        let (w, h) = w.size();
+                        w as f32 / (h.max(1) as f32)
+                    });
+                    let sight = playing
+                        .viewmodel
+                        .as_ref()
+                        .or(playing.left_viewmodel.as_ref())
+                        .filter(|_| playing.session.gameplay().current_camera().is_none())
+                        .and_then(|vm| ss2_render::widen_fov_x(vm.fov(), aspect))
+                        .map(|pass_fov_x| Sight {
+                            camera: options::with_fov(
+                                playing.session.rendered_camera(aspect),
+                                aspect,
+                                self.game.video.fov,
+                            ),
+                            aspect,
+                            pass_fov_x,
+                        });
                     match &posed {
-                        Some(posed) => playing.muzzle.update(posed, time),
+                        Some(posed) => playing.muzzle.update(posed, time, sight),
                         None => playing.muzzle.clear(),
                     }
                     let left_posed = playing
@@ -2467,7 +2487,7 @@ impl App {
                         .filter(|_| !zoomed)
                         .map(|model| Posed { model, view });
                     match &left_posed {
-                        Some(posed) => playing.left_muzzle.update(posed, time),
+                        Some(posed) => playing.left_muzzle.update(posed, time, sight),
                         None => playing.left_muzzle.clear(),
                     }
                     // The pass takes one set of particles: both muzzles go into it.
