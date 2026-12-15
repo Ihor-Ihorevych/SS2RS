@@ -49,6 +49,8 @@ pub enum Section {
     Audio,
     /// The campaign difficulty (T09-002, [`GameplaySettings`]).
     Gameplay,
+    /// The mouse and the keys (T10-049): the look speed and the rebindable actions.
+    Controls,
     /// `AccessibilitySettings`: the HUD, subtitles, effects and input.
     Accessibility,
 }
@@ -61,6 +63,7 @@ impl Section {
             Self::Graphics => "Graphics",
             Self::Audio => "Audio",
             Self::Gameplay => "Gameplay",
+            Self::Controls => "Controls",
             Self::Accessibility => "Accessibility",
         }
     }
@@ -285,13 +288,11 @@ pub const AUDIO_ROWS: [&str; 5] = [
 ];
 
 /// The names of the rows of the Gameplay tab (T09-002, T09-192, T09-186, T04-052), in screen order.
-pub const GAMEPLAY_ROWS: [&str; 5] = [
-    "difficulty",
-    "combo_weapons",
-    "vertical_weapons_list",
-    "mouse_sensitivity",
-    "invert_mouse",
-];
+pub const GAMEPLAY_ROWS: [&str; 3] = ["difficulty", "combo_weapons", "vertical_weapons_list"];
+/// The rows of the Controls tab that are plain settings, before the key rows.
+pub const CONTROLS_ROWS: [&str; 2] = ["mouse_sensitivity", "invert_mouse"];
+/// What the id of a key row starts with (`RowKind::Key`, added by the host).
+pub const KEY_ROW_PREFIX: &str = "key_";
 
 fn on_off(b: bool) -> &'static str {
     if b { "on" } else { "off" }
@@ -318,6 +319,8 @@ pub fn section_of(id: &str) -> Option<Section> {
         Some(Section::Audio)
     } else if GAMEPLAY_ROWS.contains(&id) {
         Some(Section::Gameplay)
+    } else if CONTROLS_ROWS.contains(&id) || id.starts_with(KEY_ROW_PREFIX) {
+        Some(Section::Controls)
     } else if OPTION_NAMES.contains(&id) {
         Some(Section::Accessibility)
     } else if QualitySettings::options().iter().any(|o| o.name == id) {
@@ -584,6 +587,12 @@ fn gameplay_rows() -> Vec<RowSpec> {
             RowKind::Toggle,
             on_off(defaults.vertical_weapons_list),
         ),
+    ]
+}
+
+fn controls_rows() -> Vec<RowSpec> {
+    let defaults = GameplaySettings::default();
+    vec![
         RowSpec::new(
             "mouse_sensitivity",
             "Mouse sensitivity",
@@ -683,6 +692,27 @@ pub fn build_screen_without(
     confirm_secs: f32,
     hidden: &[&str],
 ) -> Result<SettingsScreen, SettingsError> {
+    build_screen_with_keys(current, resolutions, confirm_secs, hidden, Vec::new())
+}
+
+/// [`build_screen_without`] with the key rows of the host (`RowKind::Key`, ids starting with [`KEY_ROW_PREFIX`]) after the mouse rows of the Controls
+/// tab. Their current values are the host's to [`SettingsScreen::load`]; [`applied_settings_over`] does not read them.
+///
+/// # Errors
+/// As [`build_screen_without`]; also if a key row's id does not start with [`KEY_ROW_PREFIX`].
+pub fn build_screen_with_keys(
+    current: &GameSettings,
+    resolutions: &[(u32, u32)],
+    confirm_secs: f32,
+    hidden: &[&str],
+    key_rows: Vec<RowSpec>,
+) -> Result<SettingsScreen, SettingsError> {
+    if let Some(bad) = key_rows.iter().find(|r| !r.id.starts_with(KEY_ROW_PREFIX)) {
+        return Err(SettingsError::Build(format!(
+            "key row {:?} must start with {KEY_ROW_PREFIX:?}",
+            bad.id
+        )));
+    }
     let visible = |rows: Vec<RowSpec>| -> Vec<RowSpec> {
         rows.into_iter()
             .filter(|r| !hidden.contains(&r.id.as_str()))
@@ -699,6 +729,11 @@ pub fn build_screen_without(
         ),
         TabSpec::new(Section::Audio.title(), visible(audio_rows())),
         TabSpec::new(Section::Gameplay.title(), visible(gameplay_rows())),
+        TabSpec::new(Section::Controls.title(), {
+            let mut rows = visible(controls_rows());
+            rows.extend(key_rows);
+            rows
+        }),
         TabSpec::new(
             Section::Accessibility.title(),
             visible(

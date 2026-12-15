@@ -1,80 +1,123 @@
 //! Play controls (T03-037): platform input events in, one [`PlayInput`] per frame out.
 //!
-//! Keyboard and mouse: W/A/S/D move, the mouse looks, Space jumps (rises while flying), Ctrl or C crouches while
-//! walking and sinks while flying, Shift sprints while walking and flies faster while flying (T09-007: both are
-//! context-sensitive on the same keys, since the walker only does one or the other depending on mode), F switches
-//! between walking and flying, E uses what is looked at, H turns the view behind the player on and off (T09-222:
-//! the original's default key of "3rd person view"), the middle mouse button (D-pad up on a gamepad) throws a
-//! hand grenade, as the original binds it. Gamepad: the left stick moves, the right stick looks, South (A/Cross) jumps or
-//! rises, East (B/Circle) crouches or sinks, a click of the left stick sprints or flies faster, North (Y/Triangle)
-//! switches flying, West (X/Square) uses, the shoulder buttons choose the next and previous weapon. The weapon
-//! keys are [`crate::weapon_keys`]'s and rebindable.
+//! Which key does what is the [`KeyMap`] of [`crate::controls`] (the standard keys, then the player's profile, then their own `bindings.toml`): W/A/S/D move,
+//! Space jumps (rises while flying), Ctrl or C crouches while walking and sinks while flying, Shift sprints while walking and flies faster while flying
+//! (T09-007: both are context-sensitive on the same keys, since the walker only does one or the other depending on mode), L switches between walking and flying,
+//! E or F uses what is looked at, H turns the view behind the player on and off (T09-222), the middle mouse button (D-pad up on a gamepad) throws a hand
+//! grenade, the left button fires and the right one fires the left hand. The mouse looks. Gamepad: the left stick moves, the right stick looks and the buttons
+//! are bound like keys. The weapon keys are [`crate::weapon_keys`]'s.
 
 use std::collections::BTreeSet;
 
 use ss2_core::math::{Vec2, Vec3};
 use ss2_game::play::PlayInput;
 use ss2_game::weapon_switch::SwitchRequest;
-use ss2_platform_api::{Binding, GamepadAxis, GamepadButton, InputEvent, KeyCode, MouseButton};
+use ss2_platform_api::{Binding, GamepadAxis, InputEvent};
 
+use crate::controls::{
+    ALT_FIRE, CHOOSE_LEFT, CROUCH, FIRE, FLY, GRENADE, JUMP, KeyMap, MOVE_BACKWARD, MOVE_FORWARD,
+    MOVE_LEFT, MOVE_RIGHT, SPRINT, THIRD_PERSON, USE,
+};
 use crate::weapon_keys::{WeaponInput, WeaponKeys};
 
 /// How fast a fully pushed right stick turns, in look units (mouse pixels) per second.
 pub(crate) const STICK_LOOK_SPEED: f32 = 1400.0;
 
+/// The key, mouse button or gamepad button an event is about, whether it went down and whether it is a repeat of a held key.
+pub(crate) fn binding_of(event: &InputEvent) -> Option<(Binding, bool, bool)> {
+    match *event {
+        InputEvent::Key {
+            key,
+            pressed,
+            repeat,
+        } => Some((Binding::Key(key), pressed, repeat)),
+        InputEvent::MouseButton { button, pressed } => {
+            Some((Binding::Mouse(button), pressed, false))
+        }
+        InputEvent::GamepadButton {
+            button, pressed, ..
+        } => Some((Binding::GamepadButton(button), pressed, false)),
+        _ => None,
+    }
+}
+
 /// What is held and what happened since the last frame.
 #[derive(Debug, Default)]
 pub(crate) struct PlayControls {
-    keys: BTreeSet<KeyCode>,
+    keys: KeyMap,
+    /// The keys and buttons that are down.
+    held: BTreeSet<Binding>,
     look: Vec2,
     left_stick: Vec2,
     right_stick: Vec2,
-    pad_south: bool,
-    /// East (B/Circle): crouch while walking, sink while flying (T09-007).
-    pad_east: bool,
-    /// A click of the left stick: sprint while walking, faster flying (T09-007).
-    pad_sprint: bool,
     toggle_fly: bool,
-    /// E or West (X/Square) was pressed since the last frame.
+    /// The use key was pressed since the last frame.
     use_object: bool,
-    /// The left mouse button, held (T09-036: the weapon's own fire key; `crate::app::App::play_input`
-    /// also recaptures the cursor on the same press, independently of this).
-    fire_held: bool,
-    /// The right mouse button, held: the left hand's fire with combo weapons (T09-037).
-    alt_fire_held: bool,
     /// The hand grenade button was pressed since it was last taken (T09-206).
     throw_grenade: bool,
-    /// The "3rd person view" key (`H`, the original's default) was pressed since the last frame
-    /// (T09-222).
+    /// The "3rd person view" key was pressed since the last frame (T09-222).
     toggle_view: bool,
     /// The weapon keys (T09-186), which survive [`Self::release_all`].
     weapons: WeaponInput,
 }
 
 impl PlayControls {
+    /// Controls with these bindings.
+    pub(crate) fn with_keys(keys: KeyMap) -> Self {
+        Self {
+            weapons: WeaponInput::new(WeaponKeys::from_map(keys.action_map().clone())),
+            keys,
+            ..Self::default()
+        }
+    }
+
+    /// The bindings in force.
+    pub(crate) fn keys(&self) -> &KeyMap {
+        &self.keys
+    }
+
+    /// Use other bindings from now on (the player rebound a key); what is held is forgotten.
+    pub(crate) fn set_keys(&mut self, keys: KeyMap) {
+        *self = Self::with_keys(keys);
+    }
+
+    /// Whether `binding` is bound to `action`.
+    pub(crate) fn is_bound(&self, action: &str, binding: Binding) -> bool {
+        self.keys.has(action, binding)
+    }
+
+    fn action_held(&self, action: &str) -> bool {
+        self.keys
+            .bindings(action)
+            .iter()
+            .any(|b| self.held.contains(b))
+    }
+
     /// Take one input event.
     pub(crate) fn on_event(&mut self, event: &InputEvent) {
-        match *event {
-            InputEvent::Key {
-                key,
-                pressed,
-                repeat,
-            } => {
-                if pressed {
-                    if !repeat && key == KeyCode::F {
+        if let Some((binding, pressed, repeat)) = binding_of(event) {
+            if pressed {
+                if !repeat && !self.held.contains(&binding) {
+                    if self.keys.has(FLY, binding) {
                         self.toggle_fly = true;
                     }
-                    if !repeat && key == KeyCode::E {
+                    if self.keys.has(USE, binding) {
                         self.use_object = true;
                     }
-                    if !repeat && key == KeyCode::H {
+                    if self.keys.has(THIRD_PERSON, binding) {
                         self.toggle_view = true;
                     }
-                    self.keys.insert(key);
-                } else {
-                    self.keys.remove(&key);
+                    if self.keys.has(GRENADE, binding) {
+                        self.throw_grenade = true;
+                    }
                 }
+                self.held.insert(binding);
+            } else {
+                self.held.remove(&binding);
             }
+            return;
+        }
+        match *event {
             InputEvent::MouseMotion { dx, dy } => {
                 if dx.is_finite() && dy.is_finite() {
                     self.look += Vec2::new(dx, dy);
@@ -94,41 +137,11 @@ impl PlayControls {
                     _ => {}
                 }
             }
-            InputEvent::GamepadButton {
-                button, pressed, ..
-            } => match button {
-                GamepadButton::South => self.pad_south = pressed,
-                GamepadButton::East => self.pad_east = pressed,
-                GamepadButton::LeftStick => self.pad_sprint = pressed,
-                GamepadButton::North if pressed => self.toggle_fly = true,
-                GamepadButton::West if pressed => self.use_object = true,
-                GamepadButton::DPadUp if pressed => self.throw_grenade = true,
-                _ => {}
-            },
             InputEvent::GamepadDisconnected(_) => {
                 self.left_stick = Vec2::ZERO;
                 self.right_stick = Vec2::ZERO;
-                self.pad_south = false;
-                self.pad_east = false;
-                self.pad_sprint = false;
-            }
-            InputEvent::MouseButton {
-                button: MouseButton::Left,
-                pressed,
-            } => {
-                self.fire_held = pressed;
-            }
-            InputEvent::MouseButton {
-                button: MouseButton::Right,
-                pressed,
-            } => {
-                self.alt_fire_held = pressed;
-            }
-            InputEvent::MouseButton {
-                button: MouseButton::Middle,
-                pressed: true,
-            } => {
-                self.throw_grenade = true;
+                self.held
+                    .retain(|b| !matches!(b, Binding::GamepadButton(_)));
             }
             _ => {}
         }
@@ -136,12 +149,12 @@ impl PlayControls {
 
     /// The fire key, held (T09-036).
     pub(crate) fn fire_held(&self) -> bool {
-        self.fire_held
+        self.action_held(FIRE)
     }
 
     /// The alternative fire key, held.
     pub(crate) fn alt_fire_held(&self) -> bool {
-        self.alt_fire_held
+        self.action_held(ALT_FIRE)
     }
 
     /// Whether the hand grenade button was pressed since the last call. One press, one throw:
@@ -150,17 +163,9 @@ impl PlayControls {
         std::mem::take(&mut self.throw_grenade)
     }
 
-    /// The choose-left-weapon key (Left Alt), held.
+    /// The choose-left-weapon key, held.
     pub(crate) fn choose_left_held(&self) -> bool {
-        self.keys.contains(&KeyCode::AltLeft)
-    }
-
-    /// Controls with these weapon keys.
-    pub(crate) fn with_weapon_keys(keys: WeaponKeys) -> Self {
-        Self {
-            weapons: WeaponInput::new(keys),
-            ..Self::default()
-        }
+        self.action_held(CHOOSE_LEFT)
     }
 
     /// Whether `binding` is one of the weapon keys.
@@ -183,29 +188,26 @@ impl PlayControls {
     pub(crate) fn release_all(&mut self) {
         let mut weapons = std::mem::take(&mut self.weapons);
         weapons.release_all();
+        let keys = std::mem::take(&mut self.keys);
         *self = Self {
             weapons,
+            keys,
             ..Self::default()
         };
     }
 
-    fn held(&self, key: KeyCode) -> f32 {
-        if self.keys.contains(&key) { 1.0 } else { 0.0 }
+    fn held_axis(&self, action: &str) -> f32 {
+        if self.action_held(action) { 1.0 } else { 0.0 }
     }
 
     /// This frame's input after `dt` seconds; the look and the fly switch are used up.
     pub(crate) fn frame(&mut self, dt: f32) -> PlayInput {
         let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
-        let keys_x = self.held(KeyCode::D) - self.held(KeyCode::A);
-        let keys_z = self.held(KeyCode::W) - self.held(KeyCode::S);
-        let up = self
-            .held(KeyCode::Space)
-            .max(f32::from(u8::from(self.pad_south)));
+        let keys_x = self.held_axis(MOVE_RIGHT) - self.held_axis(MOVE_LEFT);
+        let keys_z = self.held_axis(MOVE_FORWARD) - self.held_axis(MOVE_BACKWARD);
+        let up = self.held_axis(JUMP);
         // The same "crouch or sink" key(s) serve both roles, walking or flying (T09-007 module docs).
-        let down = self
-            .held(KeyCode::ControlLeft)
-            .max(self.held(KeyCode::C))
-            .max(f32::from(u8::from(self.pad_east)));
+        let down = self.held_axis(CROUCH);
         let mut movement = Vec3::new(
             keys_x + self.left_stick.x,
             up - down,
@@ -214,22 +216,20 @@ impl PlayControls {
         movement.x = movement.x.clamp(-1.0, 1.0);
         movement.z = movement.z.clamp(-1.0, 1.0);
         // The same "sprint or fly faster" key(s) serve both roles (T09-007 module docs).
-        let faster = self.keys.contains(&KeyCode::ShiftLeft)
-            || self.keys.contains(&KeyCode::ShiftRight)
-            || self.pad_sprint;
+        let faster = self.action_held(SPRINT);
         // Stick up (positive) looks up, which is a negative look.y.
         let stick = Vec2::new(self.right_stick.x, -self.right_stick.y) * STICK_LOOK_SPEED * dt;
         PlayInput {
             movement,
             look: std::mem::take(&mut self.look) + stick,
-            jump: self.held(KeyCode::Space) > 0.0 || self.pad_south,
+            jump: up > 0.0,
             crouch: down > 0.0,
             sprint: faster,
             boost: faster,
             toggle_fly: std::mem::take(&mut self.toggle_fly),
             use_object: std::mem::take(&mut self.use_object),
-            fire: self.fire_held,
-            alt_fire: self.alt_fire_held,
+            fire: self.action_held(FIRE),
+            alt_fire: self.action_held(ALT_FIRE),
             toggle_view: std::mem::take(&mut self.toggle_view),
         }
     }
@@ -238,7 +238,7 @@ impl PlayControls {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ss2_platform_api::GamepadId;
+    use ss2_platform_api::{GamepadButton, GamepadId, KeyCode, MouseButton};
 
     fn key(key: KeyCode, pressed: bool) -> InputEvent {
         InputEvent::Key {
@@ -294,11 +294,11 @@ mod tests {
     }
 
     #[test]
-    fn f_switches_flying_once_per_press_and_space_jumps_or_rises() {
+    fn l_switches_flying_once_per_press_and_space_jumps_or_rises() {
         let mut c = PlayControls::default();
-        c.on_event(&key(KeyCode::F, true));
+        c.on_event(&key(KeyCode::L, true));
         c.on_event(&InputEvent::Key {
-            key: KeyCode::F,
+            key: KeyCode::L,
             pressed: true,
             repeat: true,
         });
@@ -471,8 +471,8 @@ next_weapon = [{ Key = \"N\" }]
 ",
         )
         .unwrap();
-        let keys = WeaponKeys::with_file(&file);
-        let mut c = PlayControls::with_weapon_keys(keys);
+        let keys = KeyMap::standard().with_file(&file);
+        let mut c = PlayControls::with_keys(keys);
         let n = Binding::Key(KeyCode::N);
         c.weapon_event(n, true, false);
         c.release_all();

@@ -46,6 +46,9 @@ pub enum RowKind {
     },
     /// `on` or `off`; stepping either way flips it.
     Toggle,
+    /// The keys and buttons bound to an action, as their names joined by ` / ` (empty: none). Stepping does nothing: the owner of the screen asks the
+    /// player for a key (`OptionsPanel::capturing`) and sets the text.
+    Key,
 }
 
 impl RowKind {
@@ -57,6 +60,7 @@ impl RowKind {
             Self::Range { min, max, .. } => format!("a number from {min} to {max}"),
             Self::Count { min, max, .. } => format!("a whole number from {min} to {max}"),
             Self::Toggle => "on or off".to_owned(),
+            Self::Key => "key names".to_owned(),
         }
     }
 
@@ -82,6 +86,7 @@ impl RowKind {
                 "off" | "false" | "no" | "0" => Some("off".to_owned()),
                 _ => None,
             },
+            Self::Key => Some(t.to_owned()),
         }
     }
 
@@ -117,7 +122,7 @@ impl RowKind {
                 ok(min < max, "a count must have min below max")?;
                 ok(*step >= 1, "a count step must be at least 1")
             }
-            Self::Toggle => Ok(()),
+            Self::Toggle | Self::Key => Ok(()),
         }
     }
 }
@@ -532,6 +537,7 @@ impl SettingsScreen {
         let text = &self.pending[i];
         match &self.rows[i].kind {
             RowKind::Choice(_) | RowKind::Toggle => (true, true),
+            RowKind::Key => (false, false),
             RowKind::Range { min, max, .. } => {
                 let v: f32 = text.parse().unwrap_or(*min);
                 (v > *min, v < *max)
@@ -806,12 +812,15 @@ fn format_value(row: &RowSpec, text: &str) -> String {
             _ => format!("{text}{suffix}"),
         },
         RowKind::Count { .. } => format!("{text}{suffix}"),
+        RowKind::Key if text.is_empty() => "Not set".to_owned(),
+        RowKind::Key => text.to_owned(),
     }
 }
 
 fn step_value(kind: &RowKind, current: &str, step: Step) -> String {
     let up = step == Step::Increase;
     match kind {
+        RowKind::Key => current.to_owned(),
         RowKind::Toggle => if current == "on" { "off" } else { "on" }.to_owned(),
         RowKind::Choice(words) => {
             let at = words.iter().position(|w| w == current).unwrap_or(0);

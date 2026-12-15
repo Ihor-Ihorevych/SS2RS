@@ -53,11 +53,29 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
             menu.handle(UiInput::Nav(NavInput::Down));
             menu.handle(UiInput::Nav(NavInput::Activate));
             // The screen the player gets (T04-052): the tabbed one, built from the defaults.
+            let keys = crate::controls::KeyMap::standard();
             if let Some(panel) = crate::options::panel(
                 &ss2_game::settings::GameSettings::default(),
                 &crate::options::resolutions(&[]),
+                &keys,
+                &keys,
             ) {
                 menu.set_options_panel(panel);
+                // A diagnostic: `SS2_SHOT_OPTIONS_TAB` is how many tabs to the right of the first, `SS2_SHOT_OPTIONS_DOWN` how many rows
+                // down the focus goes after that.
+                let count = |name: &str| {
+                    std::env::var(name)
+                        .ok()
+                        .and_then(|v| v.parse::<usize>().ok())
+                        .unwrap_or(0)
+                };
+                for _ in 0..count("SS2_SHOT_OPTIONS_TAB") {
+                    menu.handle(UiInput::Nav(NavInput::Right));
+                }
+                let down = count("SS2_SHOT_OPTIONS_DOWN");
+                for _ in 0..down {
+                    menu.handle(UiInput::Nav(NavInput::Down));
+                }
             }
         }
         ScreenId::Pause | ScreenId::PauseOriginal => menu.open_pause(),

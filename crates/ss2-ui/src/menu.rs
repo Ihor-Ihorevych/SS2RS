@@ -567,6 +567,33 @@ impl Menu {
         self.options.as_ref().map(OptionsPanel::screen)
     }
 
+    /// Whether the options screen waits for a key or mouse button to rebind (`OptionsPanel::capturing`): the host then gives every key to
+    /// [`Menu::options_capture`] instead of [`Menu::handle`].
+    pub fn options_capturing(&self) -> bool {
+        self.shows_options_panel()
+            && self
+                .options
+                .as_ref()
+                .is_some_and(|p| p.capturing().is_some())
+    }
+
+    /// The key or button `name` was pressed while [`Menu::options_capturing`] (`None`: Esc, nothing changes; `clear`: Delete, the row loses its keys).
+    pub fn options_capture(&mut self, name: Option<&str>, clear: bool) -> Vec<MenuCommand> {
+        let Some(panel) = self.options.as_mut() else {
+            return Vec::new();
+        };
+        let outcome = if clear {
+            panel.capture_clear()
+        } else {
+            panel.capture(name)
+        };
+        if outcome.applied {
+            vec![MenuCommand::OptionsApplied]
+        } else {
+            Vec::new()
+        }
+    }
+
     /// Whether the options screen shows the attached panel (so it is the panel that takes input and draws).
     pub fn shows_options_panel(&self) -> bool {
         self.screen() == ScreenId::Options && self.options.is_some()

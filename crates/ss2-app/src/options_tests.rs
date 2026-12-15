@@ -116,11 +116,24 @@ fn the_screen_offers_the_monitors_resolutions_or_common_ones() {
 fn the_panel_hides_what_the_app_cannot_use_and_reads_back_with_it_intact() {
     let mut game = GameSettings::default();
     game.video.ui.user_scale = 0.75;
-    let panel = panel(&game, &[(1920, 1080), (1280, 720)]).unwrap();
+    let panel = panel(
+        &game,
+        &[(1920, 1080), (1280, 720)],
+        &KeyMap::standard(),
+        &KeyMap::standard(),
+    )
+    .unwrap();
     let screen = panel.screen();
     assert_eq!(
         screen.tab_names(),
-        ["Video", "Graphics", "Audio", "Gameplay", "Accessibility"]
+        [
+            "Video",
+            "Graphics",
+            "Audio",
+            "Gameplay",
+            "Controls",
+            "Accessibility"
+        ]
     );
     for hidden in HIDDEN_ROWS {
         assert!(screen.row(hidden).is_none(), "{hidden}");
