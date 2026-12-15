@@ -295,6 +295,56 @@ fn the_retail_barrier_models_are_read_and_block() {
     assert!(proved, "some real field stopped a walker head on");
 }
 
+/// Data-gated (T09-093): the barrier fields whose model is an external `.mdl` get their collision
+/// through the file system (`House_01_StairsBarrier.mdl` and two more), and block a walker.
+#[test]
+fn the_external_barrier_models_are_read_through_the_file_system() {
+    use ss2_vfs::Vfs;
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let levels = ss2_vfs::levels::discover_levels(&vfs).unwrap();
+    let (mut external, mut resolved) = (0, 0);
+    for level in &levels {
+        let Ok(bytes) = vfs.read(&level.wld) else {
+            continue;
+        };
+        // Only the worlds whose file table names the model (a header scan, not 58 spawns).
+        let names_it = ss2_meta::Container::parse(&bytes).is_ok_and(|c| {
+            c.files
+                .iter()
+                .any(|f| f.path.to_string().to_lowercase().contains("stairsbarrier"))
+        });
+        if !names_it {
+            continue;
+        }
+        let mut world = GameplayWorld::new();
+        if world.spawn_level(&bytes).is_err() {
+            continue;
+        }
+        external += world
+            .barriers
+            .fields
+            .values()
+            .filter(|f| f.external.is_some())
+            .count();
+        let got = world.resolve_barrier_models(&vfs);
+        resolved += got;
+        if got > 0 {
+            let with = world
+                .barriers
+                .fields
+                .values()
+                .filter(|f| !f.triangles.is_empty())
+                .count();
+            assert!(with >= got);
+            assert!(!world.barrier_set().is_empty(), "an enabled field blocks");
+        }
+    }
+    eprintln!("T09-093: {external} external barrier models, {resolved} read");
+    assert!(external >= 1, "a world places the stairs barrier");
+    assert_eq!(resolved, external, "each one has collision");
+}
+
 fn chaser(id: u32, mode: Option<i64>) -> Record {
     let record = Record {
         placement: Some(Transform::from_translation([0.0, 0.0, 6.0])),

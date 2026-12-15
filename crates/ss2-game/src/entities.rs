@@ -782,6 +782,10 @@ pub struct PuppetRuntime {
     /// here `alive` stays what it was, because `false` means dead (corpse, kill credit).
     #[serde(default)]
     pub hidden: bool,
+    /// T09-093: `Disappear` played the puppet's disappear animation and it vanishes at this AI
+    /// time (the animation's end), unless `Appear` comes first.
+    #[serde(default)]
+    pub vanish_at: Option<f32>,
     /// What the movement step reads of the puppet's `.ep` (T09-088, [`crate::motion`]): its
     /// environment records, abilities and difficulty switch. `None` until
     /// [`GameplayWorld::resolve_enemy_attacks`] reads the file, and for a class that neither
@@ -3006,6 +3010,7 @@ impl GameplayWorld {
             gun_accel: None,
             gun: crate::turret::GunMotion::default(),
             hidden: false,
+            vanish_at: None,
             motion: None,
             turning: facing::Turning::default(),
             actions: ActionRunner::for_key(id.to_u64()),
@@ -4928,6 +4933,7 @@ impl GameplayWorld {
         // T09-084: what the models of the props (and of their substitutes) say about breaking.
         self.resolve_props(vfs);
         self.resolve_doors(vfs);
+        self.resolve_barrier_models(vfs);
         self.resolve_item_hulls(vfs);
         self.resolve_diamond_hulls(vfs);
         self.resolve_model_surfaces(vfs);
@@ -5122,6 +5128,7 @@ impl GameplayWorld {
         }
         self.ai_time += dt;
         let now = self.ai_time;
+        self.vanish_due(now);
         // T07-061: a mover's part carries whoever stands on it, before they move on their own.
         self.carry_puppet_riders();
         self.step_vigour(dt);
