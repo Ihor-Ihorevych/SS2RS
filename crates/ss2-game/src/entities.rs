@@ -1446,7 +1446,7 @@ impl PuppetRuntime {
 
 impl PuppetRuntime {
     /// Whether `dealer`'s ordinary damage counts on this puppet (`ReceivesDamageFrom`, the side
-    /// rule of [`Self::receives_damage_from`]), for the things that ask before they act, such as
+    /// rule of `receives_damage_from`), for the things that ask before they act, such as
     /// the flamer's fire (T09-015l).
     #[must_use]
     pub fn takes_damage_from(&self, dealer: TargetId) -> bool {
