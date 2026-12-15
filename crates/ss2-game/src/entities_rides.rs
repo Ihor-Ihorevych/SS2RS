@@ -804,7 +804,7 @@ impl GameplayWorld {
                 {
                     puppet
                         .vigour
-                        .rebound(-out, crate::ball_drive::PLAYER_RESTITUTION);
+                        .rebound(-out, crate::ball_drive::player_restitution());
                 }
             }
             let roll = self.rides.rolls.entry(id).or_insert(Roll {
