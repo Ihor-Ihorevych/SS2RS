@@ -343,6 +343,8 @@ fn hud_state_of(
         max_armor: ss2_game::player::MAX_ARMOR,
         // T10-043: while diving, once half the breath is used.
         air: playing.session.air_bar(),
+        // T09-144: and the frost of the cold.
+        freezing: playing.session.freezing_ratio(),
         ammo,
         left_ammo,
         grenades: playing

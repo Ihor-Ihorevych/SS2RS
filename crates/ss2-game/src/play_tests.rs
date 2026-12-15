@@ -3354,3 +3354,24 @@ fn a_character_throws_the_item_it_picked_up_at_its_target() {
         flying.body.velocity()
     );
 }
+
+/// T09-144: an invulnerable player still dies to a killer's or an abyss's lethal hit, not to the
+/// kill-all cheat's or the Serious Bomb's.
+#[test]
+fn invulnerability_blocks_every_hit_but_a_killer_and_an_abyss() {
+    let mut s = session();
+    s.power_ups
+        .receive(PowerUpIndex::Invulnerability, s.stats().time, false);
+    let lethal = |damage_type| Damage {
+        amount: crate::entities::KILL_SENTINEL,
+        damage_type,
+        dealer: Dealer::World,
+        direction: Vec3::ZERO,
+        point: Vec3::ZERO,
+    };
+    s.apply_damage_to_player(lethal(DamageType::SeriousBomb));
+    s.apply_damage_to_player(lethal(DamageType::KillAllCheat));
+    assert!(s.vitals.is_alive(), "the bomb and the cheat respect it");
+    s.apply_damage_to_player(lethal(DamageType::Abyss));
+    assert!(!s.vitals.is_alive() || s.deaths() > 0, "the abyss does not");
+}

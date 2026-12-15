@@ -306,6 +306,8 @@ pub struct HudState {
     pub max_armor: f32,
     /// How full the air bar is, 0 to 1; `None` when there is none (not diving, or air enough).
     pub air: Option<f32>,
+    /// How frozen the player is, 0 to 1 (T09-144); 0 draws nothing.
+    pub freezing: f32,
     /// The weapon in hand's ammunition, when it has any.
     pub ammo: Option<AmmoShown>,
     /// The left hand's ammunition, when it holds a weapon with another kind than the right's.
@@ -335,6 +337,7 @@ impl Default for HudState {
             armor: 0.0,
             max_armor: 200.0,
             air: None,
+            freezing: 0.0,
             ammo: None,
             left_ammo: None,
             grenades: None,
@@ -471,6 +474,7 @@ impl Hud {
             self.crosshair(&m, c, res, out);
         }
         let arrow = (res.image_size)(HudImage::ArrowSide).map(|(w, h)| (w as f32, h as f32));
+        damage::draw_frost(&m, out, state.freezing);
         self.damage.draw(&m, out, arrow);
         if let Some(lives) = state.lives {
             self.simple(

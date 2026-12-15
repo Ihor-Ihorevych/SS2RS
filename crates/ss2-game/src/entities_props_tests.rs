@@ -405,6 +405,26 @@ fn a_prop_that_reports_damage_tells_its_first_hit_once() {
     );
 }
 
+#[test]
+fn a_killer_breaks_the_prop_that_stands_in_it() {
+    // T09-144: `DMT_KILLER` goes to any entity.
+    let models = [(CRATE, data(500, 0, Substitute::None))];
+    let carrier = Record {
+        placement: Some(Transform::from_translation([0.0; 3])),
+        ..Record::new(9, "SKillerEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(9));
+    let (mut world, ids) = world_with(&[prop(1, [0.0; 3]), carrier], &models);
+    world.insert_killer(
+        ids[1],
+        crate::hazards::Killer::new(0, [40.0, 0.0, 0.0], ss2_core::math::Mat4::IDENTITY),
+    );
+    assert_eq!(world.prop_count(), 1);
+    world.step_killers(None, 0.02);
+    world.sync_deaths();
+    assert_eq!(world.prop_count(), 0);
+}
+
 const PLATFORM: &str = "Models/Platform.mdl";
 const STICK: &str = "Models/Stick.mdl";
 
