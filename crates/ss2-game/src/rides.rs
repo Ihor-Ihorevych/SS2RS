@@ -553,6 +553,22 @@ pub(crate) fn rolling_acceleration(params: &EntityParams) -> f32 {
     number(&params.root, "rbpp_fLinearAccel").unwrap_or(15.0)
 }
 
+/// How a rolling ball takes a push (T09-297): the damage a burst of hits must add up to
+/// (`rbpp_slAccumulatedImpulseNonBraking`) for the push to move it, and the seconds its motor then
+/// rests (`rbpp_fNonBrakingPeriodAfterImpulse`).
+#[must_use]
+pub(crate) fn rolling_push_rule(params: &EntityParams) -> (i32, f32) {
+    (
+        number(&params.root, "rbpp_slAccumulatedImpulseNonBraking")
+            .map_or(DEFAULT_PUSH_DAMAGE, |v| v as i32),
+        number(&params.root, "rbpp_fNonBrakingPeriodAfterImpulse").unwrap_or(DEFAULT_PUSH_REST),
+    )
+}
+
+/// The enemy ball's rule, for a file that does not say.
+const DEFAULT_PUSH_DAMAGE: i32 = 70;
+const DEFAULT_PUSH_REST: f32 = 0.25;
+
 fn mobility(params: &EntityParams) -> Option<Mobility> {
     let root = &params.root;
     if let Some(forward) = number(root, "hpp_fMaxVelForward") {

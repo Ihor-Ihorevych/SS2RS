@@ -71,6 +71,10 @@ pub(super) struct RideState {
     /// The acceleration each of those files declares (T09-287).
     #[serde(default)]
     ball_accels: BTreeMap<String, f32>,
+    /// What damage at once moves each of those balls, and for how long its motor then rests
+    /// (T09-297).
+    #[serde(default)]
+    ball_pushes: BTreeMap<String, (i32, f32)>,
 }
 
 /// The turn of a rolling ball's shell (T09-238): in the original the ball is a free sphere the
@@ -115,6 +119,15 @@ impl RideState {
         let path = params_path?;
         let top = *self.ball_speeds.get(path)?;
         Some((top, self.ball_accels.get(path).copied().unwrap_or(15.0)))
+    }
+
+    /// The damage a burst of hits must add up to for a push to move the ball whose parameter file
+    /// is at `params_path`, and the seconds its motor then rests (T09-297).
+    pub(super) fn ball_push_rule(&self, params_path: Option<&str>) -> (i32, f32) {
+        params_path
+            .and_then(|path| self.ball_pushes.get(path))
+            .copied()
+            .unwrap_or((70, 0.25))
     }
 
     /// A puppet was made from `record`: remember the riders it is placed with, to be put on it at
@@ -229,6 +242,9 @@ impl GameplayWorld {
             self.rides
                 .ball_accels
                 .insert(params_path.to_string(), rides::rolling_acceleration(params));
+            self.rides
+                .ball_pushes
+                .insert(params_path.to_string(), rides::rolling_push_rule(params));
         }
     }
 

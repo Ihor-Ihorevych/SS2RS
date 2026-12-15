@@ -269,3 +269,28 @@ fn a_rhino_that_stands_or_runs_away_or_is_on_his_side_hurts_nobody() {
     far.step_vigour(1.0 / 60.0);
     assert!(far.take_script_player_damage().is_empty());
 }
+
+#[test]
+fn a_ball_is_pushed_only_by_a_burst_of_enough_damage_and_its_motor_then_rests() {
+    let impulse = Vec3::new(200.0, 0.0, 0.0);
+    let mut plain = Vigour::default();
+    assert!(!plain.is_ball());
+    assert!(!plain.push(impulse, 1000));
+
+    let mut ball = Vigour::default();
+    ball.note_ball(70, 0.25);
+    assert!(!ball.push(impulse, 69));
+    assert_eq!(ball.velocity(), Vec3::ZERO);
+    assert!(!ball.motor_resting(0.0));
+
+    assert!(ball.push(impulse, 70));
+    assert!(
+        (ball.velocity().x - 2.0).abs() < 1e-4,
+        "{}",
+        ball.velocity()
+    );
+    assert!(ball.motor_resting(0.1));
+    assert!(ball.motor_resting(0.1));
+    assert!(ball.motor_resting(0.1));
+    assert!(!ball.motor_resting(0.1), "rested for 0.25 s");
+}
