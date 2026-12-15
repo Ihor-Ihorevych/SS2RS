@@ -55,6 +55,9 @@ pub struct HudShot {
     /// Seconds the HUD has been running before the shot (default 0.6): how far a line has faded in and a flash
     /// has faded out.
     pub age: Option<f32>,
+    /// Open Netricsa's mission page over the shot (`--netricsa`, T10-008): the objectives the level's scripts have
+    /// listed by then (`--script`); none gives a sample list, to see the layout.
+    pub netricsa: bool,
 }
 
 fn parse_vec3(name: &str, text: &str) -> Result<[f32; 3], String> {
@@ -330,6 +333,7 @@ fn parse_level_screenshot(args: Vec<String>) -> Result<Mode, String> {
                 h.armor = Some(v)
             })?,
             "--age" => hud_float(&mut view, "--age", &value("--age")?, |h, v| h.age = Some(v))?,
+            "--netricsa" => view.hud.get_or_insert_with(HudShot::default).netricsa = true,
             "--weapon" => {
                 let text = value("--weapon")?;
                 let index = text.parse::<u16>().map_err(|_| {

@@ -82,6 +82,8 @@ use crate::{profiling, screenshot};
 use ss2_game::save_game::SaveGame;
 use ss2_ui::hud::messages::Talker;
 
+#[path = "app_netricsa.rs"]
+pub(crate) mod netricsa;
 #[path = "app_saves.rs"]
 mod saves;
 
@@ -978,6 +980,7 @@ impl App {
     }
 
     fn pause(&mut self) {
+        self.hud.close_netricsa();
         self.state.scene = Scene::Menu;
         self.menu.open_pause();
         self.controls.release_all();
@@ -985,6 +988,7 @@ impl App {
     }
 
     fn leave_game(&mut self) {
+        self.hud.close_netricsa();
         self.sound.end_level();
         self.level_end = None;
         self.pending_load = None;
@@ -1362,6 +1366,11 @@ impl App {
         if crate::cutscene_view::is_skip_input(&input) {
             self.skip_cutscene();
         }
+        // T10-008: while Netricsa's page is open the keys are its own.
+        if self.netricsa_open() {
+            self.netricsa_input(&input);
+            return;
+        }
         match input {
             InputEvent::Key {
                 key: KeyCode::Escape,
@@ -1410,6 +1419,9 @@ impl App {
             }
             if self.controls.is_bound(QUICK_LOAD, binding) {
                 self.quick_load();
+            }
+            if self.controls.is_bound(controls::DISPLAY_NETRICSA, binding) {
+                self.toggle_netricsa();
             }
             if self.controls.is_bound(ALT_FIRE, binding) {
                 self.toggle_sniper_zoom();
@@ -1583,6 +1595,7 @@ impl App {
             end.screen.update(dt);
             return;
         }
+        let standing = self.state.scene == Scene::Playing && self.netricsa_open();
         match &mut self.phase {
             Some(Phase::Loading(loading)) => {
                 if let Some(result) = loading.poll(dt) {
@@ -1597,6 +1610,8 @@ impl App {
                     }
                 }
             }
+            // T10-008: the world stands while Netricsa's page is open.
+            Some(Phase::Playing(_)) if standing => {}
             Some(Phase::Playing(playing)) if self.state.scene == Scene::Playing => {
                 let mut input = self.controls.frame(dt);
                 // T04-052: the options screen's mouse sensitivity and invert.

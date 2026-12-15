@@ -19,7 +19,8 @@ use ss2_render_api::{Camera, Projection};
 use ss2_sim::EntityId;
 use ss2_ui::hud::{
     AmmoIcon, Edge, Hud, HudFrame, HudImage, HudMetrics, HudResources, HudState, ListedWeapon,
-    PowerUpShown, Talker, VERTICAL_ROWS, WeaponListShown, edge_for, overlays,
+    NetricsaPage, ObjectiveLine, PowerUpShown, Talker, VERTICAL_ROWS, WeaponListShown, edge_for,
+    overlays,
 };
 use ss2_ui::{Canvas, Color, Rect, Vec2};
 use ss2_vfs::Vfs;
@@ -51,6 +52,8 @@ pub(crate) struct HudView {
     netricsa: bool,
     /// Seconds the icon stays up for a found secret.
     netricsa_left: f32,
+    /// Netricsa's mission page while the player has it open (T10-008).
+    page: Option<NetricsaPage>,
 }
 
 /// The marker on the aimed enemy (T09-191), placed by its share of the window.
@@ -167,6 +170,7 @@ impl HudView {
             way_pulse: 0.0,
             netricsa: false,
             netricsa_left: 0.0,
+            page: None,
         }
     }
 
@@ -182,6 +186,29 @@ impl HudView {
         self.way_marks.clear();
         self.netricsa = false;
         self.netricsa_left = 0.0;
+        self.page = None;
+    }
+
+    /// Open Netricsa's mission page over the game with these objectives, newest first (T10-008).
+    pub(crate) fn open_netricsa(&mut self, objectives: Vec<ObjectiveLine>) {
+        self.page = Some(NetricsaPage::new(objectives));
+    }
+
+    /// Close Netricsa's page.
+    pub(crate) fn close_netricsa(&mut self) {
+        self.page = None;
+    }
+
+    /// Whether Netricsa's page is open.
+    pub(crate) fn netricsa_open(&self) -> bool {
+        self.page.is_some()
+    }
+
+    /// Scroll the open page by `lines` (negative: up).
+    pub(crate) fn scroll_netricsa(&mut self, lines: i32) {
+        if let Some(page) = &mut self.page {
+            page.scroll(lines);
+        }
     }
 
     /// The way point markers of this frame.
@@ -322,6 +349,9 @@ impl HudView {
                 h: side,
             };
             self.frame.image(HudImage::AutoAimTarget, rect, t.color);
+        }
+        if let (Some(page), Some(m)) = (&mut self.page, &metrics) {
+            page.draw(m, &res, &mut self.frame);
         }
         // Shown whatever the view is: the player is dead, or the campaign over.
         if let Some(m) = &metrics {
