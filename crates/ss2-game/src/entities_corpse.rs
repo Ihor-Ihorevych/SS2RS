@@ -12,12 +12,18 @@
 //! The tools it still holds that its files say are thrown when the owner dies fly off with the
 //! burst (T09-309).
 //!
-//! **Stand-in:** the volumes are those of the puppet's standing pose, not of the pose it lies in.
+//! **Pose:** the body lies where its death clip put it, so the volumes are one flat box along the
+//! ground, from the feet the way the killing hit pushed it (the way it falls; its facing without a
+//! push), as long as the puppet stood tall and as thick as its hull is wide. A shot at head or
+//! chest height of a standing figure passes over the body and reaches what stands behind it.
+//! **Stand-in:** the box is the axis-aligned box round that segment, not the clip's own bones.
 
 use super::queries;
 use super::{Corpse, GameplayWorld, KILL_ACCUMULATED_DAMAGE, PuppetExplosion};
+use super::{PuppetRuntime, puppet_forward};
 use crate::combat_fx::{DeathBurst, MAX_QUEUED};
 use crate::enemy_attacks::DeathExplosion;
+use crate::hull::Hull;
 use crate::projectile::{DamageHit, DamageTarget, TargetId};
 use ss2_core::math::Vec3;
 use ss2_physics::query::{ColliderId, DynamicCollider, PhysMaterialId, Shape};
@@ -94,6 +100,37 @@ impl DamageTarget for Corpse {
     }
 }
 
+/// The hit volume of a body lying on the ground: `hull` is its standing hull at its stretch,
+/// `feet` where it stood and `fall` the way it falls (horizontal; need not be a unit vector).
+pub(super) fn lying_volumes(feet: Vec3, hull: &Hull, fall: Vec3) -> Vec<(Vec3, Shape)> {
+    let tall = (hull.top - hull.bottom).max(0.0);
+    let length = tall.max(hull.radius * 2.0);
+    // As thick as the body is wide, but never more than it was tall.
+    let half_thick = hull.radius.min(tall * 0.5).max(0.05);
+    let along = Vec3::new(fall.x, 0.0, fall.z)
+        .try_normalize()
+        .unwrap_or(Vec3::NEG_Z);
+    let centre = feet + along * (length * 0.5) + Vec3::Y * (hull.bottom.max(0.0) + half_thick);
+    let reach = |axis: f32| axis.abs() * length * 0.5 + hull.radius;
+    vec![(
+        centre,
+        Shape::Box {
+            half_extents: Vec3::new(reach(along.x), half_thick, reach(along.z)),
+        },
+    )]
+}
+
+/// The volumes of the corpse the dying puppet `p` leaves ([`lying_volumes`]).
+pub(super) fn corpse_volumes(p: &PuppetRuntime) -> Vec<(Vec3, Shape)> {
+    let push = Vec3::new(p.death_push.x, 0.0, p.death_push.z);
+    let fall = if push.length() > 1e-3 {
+        push
+    } else {
+        puppet_forward(p)
+    };
+    lying_volumes(p.position, &p.hull, fall)
+}
+
 impl Corpse {
     /// Whether a hit can still burst it.
     pub(super) fn can_burst(&self) -> bool {
@@ -166,5 +203,43 @@ impl GameplayWorld {
                 explosion: body.death,
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hull() -> Hull {
+        Hull {
+            radius: 0.4,
+            bottom: 0.0,
+            top: 1.8,
+            reach: 0.4,
+        }
+    }
+
+    #[test]
+    fn a_lying_body_is_flat_and_reaches_the_way_it_fell() {
+        let feet = Vec3::new(10.0, 2.0, -5.0);
+        let [(centre, Shape::Box { half_extents })] = lying_volumes(feet, &hull(), Vec3::X)[..]
+        else {
+            panic!("one box");
+        };
+        // Low: nothing of it above the thickness of the body, so a shot at head height passes.
+        assert!(centre.y + half_extents.y <= feet.y + 0.81);
+        // Along +x, from the feet to the height it stood.
+        assert!((centre.x - half_extents.x - (feet.x - 0.4)).abs() < 1e-4);
+        assert!((centre.x + half_extents.x - (feet.x + 1.8 + 0.4)).abs() < 1e-4);
+        assert!((half_extents.z - 0.4).abs() < 1e-4);
+    }
+
+    #[test]
+    fn without_a_fall_direction_it_still_lies_down() {
+        let [(_, Shape::Box { half_extents })] = lying_volumes(Vec3::ZERO, &hull(), Vec3::ZERO)[..]
+        else {
+            panic!("one box");
+        };
+        assert!(half_extents.y < 0.5);
     }
 }

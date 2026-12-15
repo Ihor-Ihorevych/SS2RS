@@ -3659,7 +3659,7 @@ impl GameplayWorld {
                         entity: *id,
                         target_id: p.target_id,
                         collider_id: p.collider_id,
-                        volumes: p.hit_volumes(),
+                        volumes: corpse_body::corpse_volumes(p),
                         death,
                         accumulated: p.accumulated_damage,
                         burst: false,
