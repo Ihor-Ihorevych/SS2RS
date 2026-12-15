@@ -76,6 +76,8 @@ pub const MIN_BAND: f32 = 0.3;
 pub const MAX_SLIDES: usize = 4;
 /// A move shorter than this, metres, is not swept.
 const MIN_MOVE: f32 = 1e-5;
+/// A contact no farther than this, metres, is one the hull already touches.
+const TOUCH: f32 = 1e-4;
 /// A hit whose normal is more vertical than this does not stop a move (a floor or a ceiling).
 const VERTICAL_NORMAL: f32 = 0.9;
 
@@ -622,7 +624,8 @@ fn filter(statics: bool) -> QueryFilter {
 /// Where a horizontal move `flat` of the puppet at `feet` ends against what the physics world
 /// holds, with `hull`'s capsule above its climb height `climb` (module docs): the move itself
 /// when nothing is in the way, else the move up to the first contact and the rest slid along it,
-/// up to [`MAX_SLIDES`] contacts. A puppet that starts inside something may move away from it.
+/// up to [`MAX_SLIDES`] contacts. A puppet that starts inside something may move away from it,
+/// and one that only touches something is stepped [`SKIN`] off it unless it moves into it.
 /// `statics` false leaves the level's static collision out (module docs).
 pub fn slide<S: SpatialQuery + ?Sized>(
     physics: &S,
@@ -767,6 +770,12 @@ fn sweep<S: SpatialQuery + ?Sized>(
             // Already inside, and leaving: let it.
             at += rest;
             break;
+        }
+        if !hit.started_overlapping && into >= -1e-6 && hit.distance <= TOUCH {
+            // Only touched and not moved into: the sweep reports it at distance 0 whichever way
+            // the move goes, and it hides what lies beyond. Step off it and sweep again.
+            at += normal * SKIN;
+            continue;
         }
         first = first.or(Some((normal, hit.point, hit.collider.is_none())));
         let travel = if hit.started_overlapping {
