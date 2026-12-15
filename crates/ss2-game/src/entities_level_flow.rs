@@ -259,17 +259,10 @@ struct SecretNotice {
     jingle: Option<String>,
 }
 
-/// The notice the record of a secret carries: its translated message and stay, the line Netricsa
-/// speaks and, where the record says so, the happy jingle.
-fn secret_notice(record: &Record) -> SecretNotice {
-    let member = |name: &str| record.find(&MemberKey::named("CSecretEntity", name));
-    let file = |name: &str| match member(name) {
-        Some(RecordValue::File(path) | RecordValue::Text(path)) if !path.is_empty() => {
-            Some(path.clone())
-        }
-        _ => None,
-    };
-    let text = match member("en_strMessage") {
+/// The text of a translated-string member (`CTransString`): the text itself, or a struct of the lookup key and
+/// the text; empty when there is none.
+fn translated_text(value: Option<&RecordValue>) -> String {
+    match value {
         Some(RecordValue::Text(text)) => text.clone(),
         // A translated string: the lookup key, then the text.
         Some(RecordValue::Struct(parts)) => parts
@@ -280,7 +273,20 @@ fn secret_notice(record: &Record) -> SecretNotice {
             })
             .unwrap_or_default(),
         _ => String::new(),
+    }
+}
+
+/// The notice the record of a secret carries: its translated message and stay, the line Netricsa
+/// speaks and, where the record says so, the happy jingle.
+fn secret_notice(record: &Record) -> SecretNotice {
+    let member = |name: &str| record.find(&MemberKey::named("CSecretEntity", name));
+    let file = |name: &str| match member(name) {
+        Some(RecordValue::File(path) | RecordValue::Text(path)) if !path.is_empty() => {
+            Some(path.clone())
+        }
+        _ => None,
     };
+    let text = translated_text(member("en_strMessage"));
     let stay = match member("en_fMessageStay") {
         Some(RecordValue::Float(v)) => *v as f32,
         _ => 0.0,
@@ -316,6 +322,9 @@ pub(super) struct LevelFlow {
     /// `en_fPlayedAnimationLength` of each mover that has one set.
     mover_wait: BTreeMap<EntityId, f32>,
     objectives: BTreeMap<EntityId, Objective>,
+    /// The text each objective lists on Netricsa's mission page (`en_strObjAdded`).
+    #[serde(default)]
+    objective_texts: BTreeMap<EntityId, String>,
     beacons: BTreeMap<EntityId, bool>,
     secrets: BTreeMap<EntityId, bool>,
     secrets_found: u32,
@@ -427,6 +436,13 @@ impl GameplayWorld {
                             slot: -1,
                         },
                     );
+                    let text = translated_text(record.find(&MemberKey::named(
+                        "SMissionObjectiveEntity",
+                        "en_strObjAdded",
+                    )));
+                    if !text.is_empty() {
+                        flow.objective_texts.insert(id, text);
+                    }
                     if matches!(
                         record.find(&MemberKey::named(
                             "SMissionObjectiveEntity",
@@ -1037,6 +1053,16 @@ impl GameplayWorld {
             .collect();
         v.sort_by_key(|a| std::cmp::Reverse(a.1.slot));
         v
+    }
+
+    /// The text an objective lists on Netricsa's mission page (`en_strObjAdded`, `secrets-objectives-beacons.md`
+    /// section 3.3); empty for an objective that has none and for any other entity.
+    #[must_use]
+    pub fn objective_text(&self, id: EntityId) -> &str {
+        self.flow
+            .objective_texts
+            .get(&id)
+            .map_or("", String::as_str)
     }
 
     /// Whether a navigation beacon is active.

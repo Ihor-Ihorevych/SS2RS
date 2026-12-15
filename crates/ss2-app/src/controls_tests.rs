@@ -30,6 +30,8 @@ fn the_standard_keys_are_the_ones_the_game_always_had() {
     assert!(map.has(CROUCH, key(KeyCode::ControlLeft)) && map.has(CROUCH, key(KeyCode::C)));
     assert!(map.has(USE, key(KeyCode::E)) && map.has(USE, key(KeyCode::F)));
     assert!(map.has(FLY, key(KeyCode::L)));
+    // T10-008: the profile's "display Netricsa" key.
+    assert!(map.has(DISPLAY_NETRICSA, key(KeyCode::Tab)));
     assert!(map.has(FIRE, Binding::Mouse(MouseButton::Left)));
     assert!(map.has("weapon_slot_3", key(KeyCode::Digit3)));
     assert!(map.has(JUMP, Binding::GamepadButton(GamepadButton::South)));

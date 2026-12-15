@@ -130,6 +130,12 @@ pub enum HudImage {
     RideAmmo(u8),
     /// The icon of `PowerUpIndex` `n` (`Hud/SeriousStrength`, ..., `Hud/Invisibility`).
     PowerUp(u8),
+    /// The rounded left side of Netricsa's panel, mirrored for the right one (`Netricsa/Netricsa_Menu_corner`).
+    NetricsaPanelCorner,
+    /// The middle of Netricsa's panel (`Netricsa/Netricsa_Menu_tile`).
+    NetricsaPanelTile,
+    /// The rounded corner of a text box, for its top left (`Netricsa/Netricsa_TextBox_corner`).
+    NetricsaBoxCorner,
     /// A picture of the menus ([`crate::menu_skin`]).
     Menu(crate::menu_skin::MenuImage),
 }

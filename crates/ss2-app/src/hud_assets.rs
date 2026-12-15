@@ -20,6 +20,8 @@ use ss2_ui::hud::{AmmoIcon, BitmapFont, GlyphRect, HudFrame, HudImage, HudResour
 use ss2_vfs::{Vfs, VfsPath};
 
 const HUD: &str = "content/serioussam2/textures/interface/hud";
+/// Netricsa's own pictures (T10-008).
+const NETRICSA: &str = "content/serioussam2/textures/interface/netricsa";
 const AMMO: &str = "content/serioussam2/textures/interface/ammoicons";
 const WEAPONS: &str = "content/serioussam2/textures/interface/weaponicons";
 const NUMBER_FONT: &str = "content/serioussam2/fonts/seriouszurich_hd.fnt";
@@ -245,6 +247,13 @@ impl HudAssets {
         ];
         for (role, path) in simple {
             assets.add_texture(renderer, vfs, role, &path);
+        }
+        for (role, name) in [
+            (HudImage::NetricsaPanelCorner, "netricsa_menu_corner"),
+            (HudImage::NetricsaPanelTile, "netricsa_menu_tile"),
+            (HudImage::NetricsaBoxCorner, "netricsa_textbox_corner"),
+        ] {
+            assets.add_texture(renderer, vfs, role, &format!("{NETRICSA}/{name}.tex"));
         }
         assets.add_texture(renderer, vfs, HudImage::AutoAimTarget, AUTO_AIM_TARGET);
         assets.add_texture(renderer, vfs, HudImage::WayPoint, WAY_POINT);

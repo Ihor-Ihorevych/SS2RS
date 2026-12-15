@@ -1339,6 +1339,17 @@ fn shot_hud(
     if let Some([x, y, z, amount]) = shot.hit {
         hud.hit(amount, Some([x, y, z]));
     }
+    if shot.netricsa {
+        let mut lines = crate::app::netricsa::objective_lines(gameplay);
+        eprintln!(
+            "--netricsa: the level has listed {} objectives",
+            lines.len()
+        );
+        if lines.is_empty() {
+            lines = crate::app::netricsa::sample_lines();
+        }
+        hud.open_netricsa(lines);
+    }
     // The first frame starts the first line; then the HUD runs for `age` seconds.
     hud.update(0.0, &state);
     hud.update(shot.age.unwrap_or(0.6), &state);
