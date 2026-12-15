@@ -29,6 +29,28 @@ fn the_multiplier_ramps_from_half_to_a_quarter_over_eight_tenths_of_a_second() {
     assert!(close(zoom.fov_multiplier(), 0.25), "stays there");
 }
 
+/// T09-015m: the readout runs 2.0 to 4.0, and the zoom sound's moment is the end of the ramp.
+#[test]
+fn the_readout_and_the_full_zoom_moment_follow_the_ramp() {
+    let mut zoom = SniperZoom::new(SINGLE_PLAYER);
+    assert!(!zoom.at_full_zoom(), "zoomed out");
+    zoom.toggle();
+    assert!(close(zoom.zoom_factor(), 2.0));
+    assert!(close(zoom.progress(), 0.0));
+    assert!(!zoom.at_full_zoom());
+    zoom.step(0.79);
+    assert!(
+        !zoom.at_full_zoom(),
+        "not yet, 0.01 s short of 1 is not within 0.01 of the end"
+    );
+    zoom.step(0.01);
+    assert!(zoom.at_full_zoom());
+    assert!(close(zoom.zoom_factor(), 4.0));
+    zoom.deactivate();
+    assert!(!zoom.at_full_zoom());
+    assert!(close(zoom.zoom_factor(), 1.0));
+}
+
 #[test]
 fn the_second_press_and_a_put_down_zoom_out_and_the_next_zoom_starts_over() {
     let mut zoom = SniperZoom::new(SINGLE_PLAYER);

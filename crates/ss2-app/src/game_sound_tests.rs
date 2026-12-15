@@ -386,6 +386,52 @@ fn the_real_weapons_name_their_reload_sounds() {
     );
 }
 
+/// T09-015m: the zoom sound starts once when the zoom is at its end, plays no second time while it stays there, and is
+/// cut when the zoom goes.
+#[test]
+fn the_zoom_sound_starts_at_the_end_of_the_ramp_and_stops_with_the_zoom() {
+    let mut audio = NullAudio::new();
+    let sound = audio.resources().sound("Sounds/Weapons/Sniper/Zoom.wav");
+    let mut weapons = WeaponAudio::new();
+    weapons.zoom.sounds = Some(vec![(
+        sound,
+        Alternative {
+            path: "x".into(),
+            weight: 1,
+            volume: 1.0,
+            pitch: 1.0,
+            variation: 0.0,
+            looped: false,
+        },
+    )]);
+    let vfs = ss2_vfs::MemoryVfs::new();
+    weapons.sniper_zoom(&mut audio, &vfs, false);
+    assert_eq!(weapons.zoom.voice, None, "still ramping: no sound");
+    weapons.sniper_zoom(&mut audio, &vfs, true);
+    assert!(weapons.zoom.voice.is_some(), "the end of the ramp");
+    let plays = audio.calls().len();
+    weapons.sniper_zoom(&mut audio, &vfs, true);
+    assert_eq!(audio.calls().len(), plays, "once, not every step");
+    weapons.sniper_zoom(&mut audio, &vfs, false);
+    assert_eq!(weapons.zoom.voice, None, "cut with the zoom");
+    weapons.sniper_zoom(&mut audio, &vfs, true);
+    assert!(weapons.zoom.voice.is_some(), "and again at the next zoom");
+}
+
+/// T09-015m (data-gated): the sniper's "Zoom" event of its model scheme is the zoom sound the original starts at the end of the ramp.
+#[test]
+fn the_sniper_rifle_has_a_zoom_sound() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let zoom = crate::model_sounds::weapon_scheme_sound(&vfs, 13, "Zoom");
+    assert!(
+        zoom.iter()
+            .any(|a| a.path.to_ascii_lowercase().ends_with("sniper_zoom01.wav")),
+        "{zoom:?}"
+    );
+    assert!(crate::model_sounds::weapon_scheme_sound(&vfs, 13, "NoSuchEvent").is_empty());
+}
+
 /// The cues of the real weapons (data-gated): the sound is the one the model's Fire animation names in the model's scheme.
 #[test]
 fn the_real_weapons_name_their_fire_sounds() {

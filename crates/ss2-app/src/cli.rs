@@ -62,6 +62,8 @@ pub struct HudShot {
     pub counter: Option<(i32, i32)>,
     /// A boss fight's health from 0 to 1 (`--boss F`, T10-039): Kwongo's element with his own picture.
     pub boss: Option<f32>,
+    /// The sniper's scope over the shot at this zoom factor (`--sniper-scope F`, T09-015m), with a sample distance.
+    pub sniper_scope: Option<f32>,
     /// Seconds the HUD has been running before the shot (default 0.6): how far a line has faded in and a flash
     /// has faded out.
     pub age: Option<f32>,
@@ -391,6 +393,12 @@ fn parse_level_screenshot(args: Vec<String>) -> Result<Mode, String> {
                 h.freezing = Some(v)
             })?,
             "--air" => hud_float(&mut view, "--air", &value("--air")?, |h, v| h.air = Some(v))?,
+            "--sniper-scope" => hud_float(
+                &mut view,
+                "--sniper-scope",
+                &value("--sniper-scope")?,
+                |h, v| h.sniper_scope = Some(v),
+            )?,
             "--boss" => hud_float(&mut view, "--boss", &value("--boss")?, |h, v| {
                 h.boss = Some(v)
             })?,

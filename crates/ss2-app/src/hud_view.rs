@@ -19,8 +19,8 @@ use ss2_render_api::{Camera, Projection};
 use ss2_sim::EntityId;
 use ss2_ui::hud::{
     AmmoIcon, Edge, Hud, HudFrame, HudImage, HudMetrics, HudResources, HudState, ListedWeapon,
-    NetricsaLevel, NetricsaPage, ObjectiveLine, PowerUpShown, Talker, VERTICAL_ROWS,
-    WeaponListShown, edge_for, overlays,
+    NetricsaLevel, NetricsaPage, ObjectiveLine, PowerUpShown, ScopeShown, Talker, VERTICAL_ROWS,
+    WeaponListShown, edge_for, overlays, scope,
 };
 use ss2_ui::{Color, Rect, Vec2};
 use ss2_vfs::Vfs;
@@ -58,6 +58,9 @@ pub(crate) struct HudView {
     netricsa_left: f32,
     /// Netricsa's mission page while the player has it open (T10-008).
     page: Option<NetricsaPage>,
+    /// The sniper's scope while the rifle is zoomed (T09-015m), drawn under the HUD.
+    scope: Option<ScopeShown>,
+    scope_frame: HudFrame,
 }
 
 /// The marker on the aimed enemy (T09-191), placed by its share of the window.
@@ -177,6 +180,8 @@ impl HudView {
             netricsa: false,
             netricsa_left: 0.0,
             page: None,
+            scope: None,
+            scope_frame: HudFrame::default(),
         }
     }
 
@@ -194,6 +199,12 @@ impl HudView {
         self.netricsa = false;
         self.netricsa_left = 0.0;
         self.page = None;
+        self.scope = None;
+    }
+
+    /// The sniper's scope for this frame, if the rifle is zoomed (T09-015m).
+    pub(crate) fn set_scope(&mut self, scope: Option<ScopeShown>) {
+        self.scope = scope;
     }
 
     /// Open Netricsa's page over the game with these objectives, newest first (T10-008), and what is known of the
@@ -421,6 +432,16 @@ impl HudView {
             if self.the_end {
                 overlays::the_end(m, &res, &mut self.frame, THE_END);
             }
+        }
+        // T09-015m: the scope is part of the weapon's drawing, so it lies under the HUD's elements.
+        self.scope_frame.clear();
+        if state.visible
+            && let (Some(scope), Some(m)) = (&self.scope, &metrics)
+        {
+            scope::sniper_scope(m, &res, &mut self.scope_frame, scope);
+            self.frame
+                .cmds
+                .splice(0..0, self.scope_frame.cmds.drain(..));
         }
         if let Some(canvas) = crate::window_canvas(window.0, window.1) {
             assets.fill_frame(&self.frame, &canvas, &mut self.ui);

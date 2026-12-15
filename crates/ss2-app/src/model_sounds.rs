@@ -425,6 +425,32 @@ fn weapon_animation(set: &AnimSet, which: WeaponClip) -> Option<&Animation> {
         .or_else(|| named().next())
 }
 
+/// What `event` of weapon `index`'s own model scheme plays, for a sound the weapon's code asks for by name and no animation carries (the sniper's
+/// "Zoom", T09-015m): empty when the weapon has no files, no model or the scheme has no such event.
+pub(crate) fn weapon_scheme_sound(vfs: &dyn Vfs, index: u16, event: &str) -> Vec<Alternative> {
+    let read = || -> std::result::Result<Vec<Alternative>, String> {
+        let (params_path, _) = weapon_paths(index).ok_or("no parameter files")?;
+        let params = EntityParams::from_bytes(
+            &vfs.read(&params_path)
+                .map_err(|e| format!("{params_path}: {e}"))?,
+        )
+        .map_err(|e| format!("{params_path}: {e}"))?;
+        let model_path = nth_member(&params.root, "SBaseWeaponParams", 0)
+            .and_then(ParamValue::as_file)
+            .ok_or("no first-person model")?;
+        let model_path = VfsPath::new(model_path).map_err(|e| e.to_string())?;
+        let bytes = vfs
+            .read(&model_path)
+            .map_err(|e| format!("{model_path}: {e}"))?;
+        let scheme = model_scheme(&bytes).map_err(|e| format!("{model_path}: {e}"))?;
+        Ok(event_alternatives(vfs, &scheme, event))
+    };
+    read().unwrap_or_else(|why| {
+        tracing::warn!(weapon = index, event, "no weapon scheme sound: {why}");
+        Vec::new()
+    })
+}
+
 fn try_weapon_cues(
     vfs: &dyn Vfs,
     index: u16,

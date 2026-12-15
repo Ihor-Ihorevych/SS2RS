@@ -44,7 +44,8 @@ use ss2_render_api::scene_data::TextureData;
 use ss2_render_api::{DebugCategory, DebugColor, DebugDraw, Projection};
 use ss2_ui::data_wizard::WizardInput;
 use ss2_ui::hud::{
-    AmmoShown, CounterShown, CrosshairShown, HudState, TimerShown, VehicleAmmoShown, VehicleShown,
+    AmmoShown, CounterShown, CrosshairShown, HudState, ScopeShown, TimerShown, VehicleAmmoShown,
+    VehicleShown,
 };
 use ss2_ui::level_select::{LevelPicker, PickerCommand};
 use ss2_ui::scale::ScreenMetrics;
@@ -384,6 +385,32 @@ fn hud_state_of(
         vehicle,
         vehicle_ammo,
     }
+}
+
+/// The sniper's scope while the rifle is zoomed (T09-015m): the zoom factor, the distance to the puppet under the
+/// crosshair, the weapon's readiness and the wheel's turn (`ss2_ui::hud::scope`).
+fn scope_of(
+    playing: &Playing,
+    aimed: Option<&ss2_game::entities::AimedPuppet>,
+    camera: &ss2_render_api::Camera,
+) -> Option<ScopeShown> {
+    use ss2_game::weapon_state::WeaponState;
+    let zoom = playing.sniper_zoom.as_ref().filter(|z| z.is_zoomed())?;
+    let ready = playing
+        .weapons
+        .as_ref()
+        .and_then(PlayerWeapons::machine)
+        .is_some_and(|m| matches!(m.state(), WeaponState::Idle | WeaponState::Boring));
+    Some(ScopeShown {
+        zoom: zoom.zoom_factor(),
+        distance: aimed.map(|a| (a.centre - camera.position).length()),
+        ready,
+        // **Stand-in:** the original tints the wheel with the aimed entity's own colour.
+        aimed_color: aimed
+            .filter(|a| a.marked)
+            .map(|_| ss2_ui::Color([1.0, 0.3, 0.3, 1.0])),
+        wheel_angle: zoom.progress() * std::f32::consts::TAU,
+    })
 }
 
 /// `playing`'s own state as a [`PlayerCarry`], for the level it is leaving to (T09-025b).
@@ -1835,6 +1862,14 @@ impl App {
                         .session
                         .set_sniper_zoom(zoom.fov_multiplier(), zoom.damage_scale());
                 }
+                // T09-015m: the zoom sound starts once the zoom has run to its end and stops with the zoom.
+                let zoom_full = playing
+                    .sniper_zoom
+                    .as_ref()
+                    .is_some_and(SniperZoom::at_full_zoom);
+                if let Some(vfs) = self.levels.vfs() {
+                    self.sound.sniper_zoom(&mut playing.sounds, vfs, zoom_full);
+                }
                 // T09-236: the shot and the marker bend by what the two hands hold.
                 playing
                     .session
@@ -1983,6 +2018,8 @@ impl App {
                     .auto_aimed()
                     .and_then(|a| hud_view::target_marker(&camera, aspect, &a));
                 self.hud.set_target(marker);
+                self.hud
+                    .set_scope(scope_of(playing, aimed.as_ref(), &camera));
                 // T09-092: the beacon's and the objectives' markers after the Use key, and Netricsa's icon.
                 let since_use = playing.session.since_use();
                 let way_markers = playing.session.gameplay().way_markers();

@@ -179,6 +179,16 @@ pub enum HudImage {
     NetricsaKeyEnter,
     /// The strip of the button bar (`Menu/select_button_bar`).
     NetricsaButtonBar,
+    /// The sniper scope's mask, a quarter of the dark rim (`Sniper/Textures/SniperMask`, T09-015m).
+    SniperMask,
+    /// The scope's wheel at the centre (`SniperWheel`).
+    SniperWheel,
+    /// The scope's eye piece (`SniperEye`).
+    SniperEye,
+    /// The scope's arrow (`SniperArrow`).
+    SniperArrow,
+    /// The scope's ready light (`SniperLed`).
+    SniperLed,
 }
 
 /// One drawing command, in window pixels.
