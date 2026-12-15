@@ -582,6 +582,22 @@ impl ContactAudio {
         );
     }
 
+    /// Play what `surface` has for `event` at `point`, `gain` times as loud (T09-299: a prop's
+    /// landing).
+    pub(crate) fn play_at_volume(
+        &mut self,
+        audio: &mut dyn Audio,
+        vfs: &dyn Vfs,
+        surface: &Surface,
+        event: &'static str,
+        point: Vec3,
+        gain: f32,
+    ) {
+        if let Some(material) = self.material_of(vfs, surface) {
+            self.play_gained(audio, vfs, &material, event, point, self.range, gain);
+        }
+    }
+
     /// Play what the material file `material` has for `event` at `point`, heard within `range`
     /// (T07-018: a wading step plays the world's shallow water).
     pub(crate) fn play_material(
@@ -593,6 +609,20 @@ impl ContactAudio {
         point: Vec3,
         range: (f32, f32),
     ) {
+        self.play_gained(audio, vfs, material, event, point, range, 1.0);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn play_gained(
+        &mut self,
+        audio: &mut dyn Audio,
+        vfs: &dyn Vfs,
+        material: &str,
+        event: &'static str,
+        point: Vec3,
+        range: (f32, f32),
+        gain: f32,
+    ) {
         let roll = self.rng.next_f32();
         let u = self.rng.next_f32();
         let choices = self.choices(audio, vfs, material, event);
@@ -601,7 +631,8 @@ impl ContactAudio {
         };
         let sound = *sound;
         let chosen = chosen.clone();
-        let params = contact_params(&chosen, point, range, u);
+        let mut params = contact_params(&chosen, point, range, u);
+        params.volume *= gain;
         let slot = self.next;
         self.next = (slot + 1) % CONTACT_VOICES;
         if let Some(old) = self.voices[slot].take() {

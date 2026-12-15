@@ -20,7 +20,7 @@ use ss2_audio_api::{Audio, PlayParams, Priority, SoundId, Spatial, VoiceId, Voic
 use ss2_core::math::Vec3;
 use ss2_format_mat::{SchemeRef, SoundScheme};
 use ss2_format_mdl::DestructionSound;
-use ss2_game::combat_fx::{CombatFx, ProjectileSource, ProjectileView};
+use ss2_game::combat_fx::{CombatFx, PROP_LAND_EVENT, ProjectileSource, ProjectileView};
 use ss2_game::combat_fx_data::{
     self, BULLET_HIT_EVENT, EXPLOSION_EVENT, ProjectileSounds, SoundRange, TRAIL_EVENT,
 };
@@ -269,6 +269,7 @@ impl FightAudio {
         }
         self.projectiles = Some(table);
         self.impacts.prepare(audio, vfs, BULLET_HIT_EVENT);
+        self.impacts.prepare(audio, vfs, PROP_LAND_EVENT);
     }
 
     /// Ask the bank for what the models `models` play when they break, so it is there by then.
@@ -310,6 +311,16 @@ impl FightAudio {
                             event: BULLET_HIT_EVENT,
                             impact: impact.clone(),
                         },
+                    );
+                }
+                CombatFx::PropLand(land) => {
+                    self.impacts.play_at_volume(
+                        audio,
+                        vfs,
+                        &land.surface,
+                        PROP_LAND_EVENT,
+                        land.point,
+                        land.strength,
                     );
                 }
                 CombatFx::Death(death) => {

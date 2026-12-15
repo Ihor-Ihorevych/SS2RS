@@ -137,6 +137,25 @@ pub struct SurfaceImpact {
     pub direction: Vec3,
 }
 
+/// The material event of a prop's hard touch.
+pub const PROP_LAND_EVENT: &str = "Dust";
+
+/// A prop that met something hard enough to raise dust and be heard (T09-299): the `Dust` event
+/// of the material met.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PropLanding {
+    /// What it met.
+    pub surface: Surface,
+    /// Where.
+    pub point: Vec3,
+    /// The surface's normal there.
+    pub normal: Vec3,
+    /// How much bigger than the effect's own size.
+    pub stretch: f32,
+    /// How hard, 0 to 1: the volume of the sound.
+    pub strength: f32,
+}
+
 /// A puppet that exploded as it died.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DeathBurst {
@@ -201,6 +220,8 @@ pub enum CombatFx {
         /// How much bigger than the effect's own size: grown with the prop's size.
         stretch: f32,
     },
+    /// A prop landed, or hit a puppet, hard (T09-299).
+    PropLand(PropLanding),
     /// The diving player breathes out (T07-063): the `UnderWaterBubbles` effect of the player model's particle
     /// scheme at the eye.
     Bubbles {

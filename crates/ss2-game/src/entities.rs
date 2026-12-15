@@ -2252,6 +2252,9 @@ pub struct GameplayWorld {
     corpses: Vec<Corpse>,
     /// What is waiting to be heard (T06-030, `crate::world_sounds`).
     sounds: crate::world_sounds::WorldSounds,
+    /// The hard touches of props waiting to be shown (T09-299).
+    #[serde(skip)]
+    prop_landings: Vec<crate::combat_fx::PropLanding>,
     /// The level's own trigger areas and the event bus they (and any future sender) use
     /// (T09-021, `crate::triggers` module docs).
     triggers: TriggerRouter,
@@ -2537,6 +2540,7 @@ impl GameplayWorld {
             patrol_commands: BTreeMap::new(),
             corpses: Vec::new(),
             sounds: Default::default(),
+            prop_landings: Vec::new(),
             triggers: TriggerRouter::new(),
             trigger_unsupported_targets: BTreeMap::new(),
             named_event_counts: BTreeMap::new(),

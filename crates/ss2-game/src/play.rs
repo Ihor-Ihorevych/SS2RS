@@ -659,6 +659,9 @@ impl PlaySession {
                 stretch: splash.stretch,
             });
         }
+        for landing in self.gameplay.take_prop_landings() {
+            self.fx.push(CombatFx::PropLand(landing));
+        }
         self.hold_carried(dt);
         // T09-039: age last frame's marks by this frame's own sim `dt` *before* this frame's own
         // explosions (below) add fresh ones at age 0 — otherwise a mark recorded this frame would

@@ -12,10 +12,14 @@
 use std::f32::consts::{PI, TAU};
 
 use ss2_core::math::{Mat4, Quat, Vec3};
+use ss2_physics::geometry::Ray;
+use ss2_physics::query::{QueryFilter, Shape, SpatialQuery};
 use ss2_sim::EntityId;
 
 use super::GameplayWorld;
-use crate::free_body::Motion;
+use crate::combat_fx::{PropLanding, Surface};
+use crate::free_body::{Motion, solid_filter};
+use crate::hull::{PUPPET_LAYER, SKIN};
 use crate::prop_hulls::bounds_of;
 use crate::weights::ObjectManipulation;
 
@@ -141,6 +145,143 @@ impl GameplayWorld {
     }
 }
 
+/// The speed above which a touch raises dust, and at which the dust is biggest, m/s
+/// (`en_fMinCollisionSpeedFX` and the maximum: 3 and 8 in every retail prop).
+const FX_SPEEDS: (f32, f32) = (3.0, 8.0);
+/// The least seconds between two dusts of one prop.
+const FX_GAP: f32 = 0.1;
+/// A man-sized puppet's mass, kilograms (**stand-in**: a puppet's body mass is not read).
+const PUPPET_MASS: f32 = 100.0;
+/// The bounce of a prop off a puppet: the product of two default surfaces'.
+const FOE_BOUNCE: f32 = 0.3;
+/// A shove slower than this leaves the puppet where it is, and the fastest one, m/s
+/// (**stand-ins**).
+const SHOVE: (f32, f32) = (1.5, 10.0);
+
+/// The velocity changes of a prop of `mass` kilograms and a puppet of `other` when they close
+/// along `normal` (from the puppet to the prop) at `velocity`; `None` when they part.
+fn collide(velocity: Vec3, normal: Vec3, mass: f32, other: f32) -> Option<(Vec3, Vec3)> {
+    let closing = -velocity.dot(normal);
+    if closing <= 0.0 || mass <= 0.0 || other <= 0.0 {
+        return None;
+    }
+    let impulse = (1.0 + FOE_BOUNCE) * closing * mass * other / (mass + other);
+    Some((normal * (impulse / mass), -normal * (impulse / other)))
+}
+
+impl GameplayWorld {
+    /// Take the hard touches of props since the last call.
+    pub fn take_prop_landings(&mut self) -> Vec<PropLanding> {
+        std::mem::take(&mut self.prop_landings)
+    }
+
+    /// The props that flew this step (each with where its middle was before it and how fast it
+    /// went) meet the puppets and raise dust where they struck (T09-299).
+    ///
+    /// **What the original does.** A prop and a puppet are solid bodies of the physics: a thrown
+    /// one bounces off and shoves by momentum. No damage was found for it, so there is none. A
+    /// prop touching anything above 3 m/s spawns the `Dust` effect of the material, at most
+    /// every 0.1 s, scaled up to 8 m/s. **Stand-ins**: the puppet's mass, its shove (a short
+    /// arc), and a ball of the prop's least half extent against the hit volumes.
+    pub(super) fn meet_with_props<S: SpatialQuery + ?Sized>(
+        &mut self,
+        physics: &S,
+        flew: &[(EntityId, Vec3, Vec3)],
+        dt: f32,
+    ) {
+        let gravity = self.gravity;
+        for &(id, from, before) in flew {
+            let Some(prop) = self.props.get_mut(&id) else {
+                continue;
+            };
+            prop.touch_wait = (prop.touch_wait - dt).max(0.0);
+            let (Some(bounds), Some(mut body)) = (bounds_of(prop.hulls()), prop.loose) else {
+                continue;
+            };
+            let radius = bounds.half_extents().min_element().max(0.05);
+            let size = bounds.half_extents().length() * 2.0;
+            let delta = bounds.center() - from;
+            let foes = QueryFilter {
+                mask: PUPPET_LAYER,
+                statics: false,
+                ..QueryFilter::default()
+            };
+            let foe = prop
+                .tumbling
+                .then(|| physics.shapecast(&Shape::Sphere { radius }, from, delta, &foes))
+                .and_then(|cast| cast.ok().flatten())
+                .and_then(|hit| {
+                    let (own, their) = {
+                        let puppet = self
+                            .puppets
+                            .values()
+                            .find(|p| hit.collider == Some(p.collider_id))?;
+                        let size = puppet.hull.top / crate::hull::Hull::STAND_IN.top;
+                        let other = (PUPPET_MASS * size.powi(3)).clamp(20.0, 5000.0);
+                        collide(body.velocity(), hit.normal, prop.mass, other)?
+                    };
+                    Some((hit, own, their))
+                });
+            let (surface, point, normal) = if let Some((hit, own, their)) = foe {
+                // Stop where it met the puppet and come off it.
+                let at = from + delta.normalize_or_zero() * hit.distance + hit.normal * SKIN;
+                body.kick(own);
+                prop.loose = Some(body);
+                prop.shift(at - bounds.center());
+                self.items_revision += 1;
+                let Some(puppet) = self
+                    .puppets
+                    .values()
+                    .find(|p| hit.collider == Some(p.collider_id))
+                else {
+                    continue;
+                };
+                let (entity, params) = (puppet.entity, puppet.params_path.clone());
+                let shove = Vec3::new(their.x, 0.0, their.z).clamp_length_max(SHOVE.1);
+                if shove.length() >= SHOVE.0 && !self.is_in_flight(entity) {
+                    let up = Vec3::Y * (shove.length() * 0.3);
+                    self.launch_puppet(entity, shove + up, false);
+                }
+                let Some(params) = params else { continue };
+                (Surface::Puppet(params), hit.point, hit.normal)
+            } else {
+                let push = body.velocity() - (before + Vec3::NEG_Y * gravity * dt);
+                if push.length() <= TOUCH || before.length() <= FX_SPEEDS.0 {
+                    continue;
+                }
+                let Some(ray) = Ray::new(bounds.center(), -push) else {
+                    continue;
+                };
+                let filter = solid_filter();
+                let reach = bounds.half_extents().max_element() + 0.5;
+                let Some(hit) = physics
+                    .raycast(&ray, reach, &filter)
+                    .filter(|h| h.collider.is_none())
+                else {
+                    continue;
+                };
+                (Surface::World(hit.material), hit.point, hit.normal)
+            };
+            let speed = before.length();
+            let Some(prop) = self.props.get_mut(&id) else {
+                continue;
+            };
+            if speed <= FX_SPEEDS.0 || prop.touch_wait > 0.0 {
+                continue;
+            }
+            prop.touch_wait = FX_GAP;
+            let strength = ((speed - FX_SPEEDS.0) / (FX_SPEEDS.1 - FX_SPEEDS.0)).min(1.0);
+            self.prop_landings.push(PropLanding {
+                surface,
+                point,
+                normal,
+                stretch: (size * 0.05 + 1.0) * strength,
+                strength,
+            });
+        }
+    }
+}
+
 impl super::props_glue::PropRuntime {
     /// Stand the prop at `position` turned by `rotation`, its collision being `hulls`.
     pub(super) fn turn_to(
@@ -169,6 +310,16 @@ mod tests {
         assert!(flat.angle_between(tilted) < 0.31);
         let turned = turned_towards(Quat::IDENTITY, Quat::from_rotation_y(2.0), 0.5);
         assert!((turned.angle_between(Quat::IDENTITY) - 0.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_stone_bounces_off_a_puppet_and_shoves_it_by_momentum() {
+        let velocity = Vec3::new(0.0, 0.0, -20.0);
+        let (own, their) = collide(velocity, Vec3::Z, 50.0, 100.0).expect("closing");
+        assert!((velocity + own).z > 0.0 || (velocity + own).length() < 20.0);
+        assert!(their.z < 0.0);
+        assert!((own * 50.0 + their * 100.0).length() < 1e-3);
+        assert!(collide(velocity, Vec3::NEG_Z, 50.0, 100.0).is_none());
     }
 
     #[test]

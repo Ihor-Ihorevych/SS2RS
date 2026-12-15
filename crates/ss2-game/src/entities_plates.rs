@@ -435,6 +435,8 @@ impl GameplayWorld {
             .collect();
         let mut splashes = Vec::new();
         let mut moved = false;
+        // T09-299: what flew in this step: where its middle was and how fast it went.
+        let mut flew = Vec::new();
         // T09-176: what the player let go, with the velocity it had before this step.
         let mut tumbling = Vec::new();
         for prop in self.props.values_mut() {
@@ -451,6 +453,7 @@ impl GameplayWorld {
                 continue;
             };
             let radius = bounds.half_extents().min_element();
+            flew.push((prop.entity, bounds.center(), body.velocity()));
             let middle = bounds.center() - prop.position;
             let hull = Hull {
                 radius,
@@ -543,6 +546,7 @@ impl GameplayWorld {
         if moved {
             self.items_revision += 1;
         }
+        self.meet_with_props(physics, &flew, dt);
         for (id, before) in tumbling {
             self.tumble_prop(id, before, dt);
         }
