@@ -28,6 +28,8 @@ pub(super) fn note_death_burst(bursts: &mut Vec<DeathBurst>, puppet: &PuppetRunt
         stretch: puppet.puppet_stretch(),
         impulse: puppet.death.map_or(0.0, |d| d.impulse),
         up_ratio: puppet.death.map_or(0.0, |d| d.up_ratio),
+        hotspot: puppet.death.map_or(0.0, |d| d.hotspot),
+        falloff: puppet.death.map_or(0.0, |d| d.falloff),
     });
 }
 
