@@ -949,3 +949,30 @@ fn projectiles_fly_with_their_bodies() {
         assert!(pixels > 60, "{name} is in the picture");
     }
 }
+
+/// T09-020: Kwongo, the first world's boss, is on the stage of his arena and drawn (data and GPU gated;
+/// `SS2_FRAMES_OUT` keeps the picture).
+#[test]
+fn kwongo_is_drawn_in_his_arena() {
+    use ss2_game::projectile::DamageTarget as _;
+    let _gpu = crate::test_frames::gpu_guard();
+    let _dir = ss2_testkit::require_game_data!();
+    let Some(mut stage) = Stage::new("1_8_bossarena") else {
+        return;
+    };
+    let eye = stage.session.camera().position;
+    stage.run(2.0, eye);
+    let (boss, _) = stage.session.gameplay().boss().expect("the arena's boss");
+    let puppet = stage.session.gameplay().puppet(boss).expect("the boss");
+    let (at, aim) = (puppet.position, puppet.aim_point());
+    eprintln!("boss at {at}, aim point {aim}");
+    assert!(stage.draws.has_model(boss), "the boss has no model drawn");
+    let from = stage.session.camera().position;
+    let camera = looking(from, aim);
+    let with = stage.picture(&camera, "kwongo", true);
+    let away = looking(from, from + (from - aim));
+    let without = stage.picture(&away, "kwongo_away", true);
+    let seen = differing_pixels(&with, &without);
+    eprintln!("{seen} pixels differ between the boss view and the view away");
+    assert!(seen > 2_000, "the boss is not drawn");
+}

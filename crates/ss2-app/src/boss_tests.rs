@@ -219,6 +219,26 @@ fn the_catapult_crews_are_attacked_and_replaced() {
     assert_eq!(d.session().deaths(), 0, "the chapter was started again");
 }
 
+/// T09-306: Kwongo's first rock (a touch with direct damage 0 and range damage 300) hurts the player it
+/// strikes: the player stands where the arena begins and the rock arrives about 11.7 s in.
+#[test]
+fn kwongo_s_rock_hurts_the_player_it_strikes() {
+    let Some(mut d) = Driver::start("1_8_bossarena") else {
+        return;
+    };
+    d.refill_to_the_most();
+    let (health, armor) = d.refill;
+    let mut worst = 0.0_f32;
+    while d.time() < 15.0 && d.frame() {
+        let lost = (health - d.session().health()) + (armor - d.session().armor());
+        worst = worst.max(lost);
+    }
+    assert!(
+        worst >= 250.0,
+        "the rock did {worst} of its 300 points to the player it struck"
+    );
+}
+
 /// The breakable static models of the entity name, with the middle of their box.
 fn statics_named(d: &Driver, name: &str) -> Vec<(EntityId, Vec3)> {
     let g = d.session().gameplay();

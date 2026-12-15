@@ -546,17 +546,18 @@ pub fn blast_reaches(
         .is_none_or(|hit| victim.is_some_and(|v| met(v, &hit)))
 }
 
-/// Apply one [`Explosion`] to `targets`: the direct damage to what the projectile touched (if
-/// anything), and area damage by distance ([`area_damage_at`]) to every **other** target in range,
-/// measured to the nearest of its [`DamageTarget::blast_points_at`] that the blast reaches through
-/// `world` ([`blast_reaches`]),
+/// Apply one [`Explosion`] to `targets`: to what the projectile touched (if anything) its direct
+/// damage **and** the whole range damage (no fall-off, no ray), and area damage by distance
+/// ([`area_damage_at`]) to every **other** target in range, measured to the nearest of its
+/// [`DamageTarget::blast_points_at`] that the blast reaches through `world` ([`blast_reaches`]),
 /// each scaled by the owner multiplier when that target *is* the explosion's own owner
 /// (`docs/re/projectile-classes.md` section 5.1: "when that entity is the owner the amount ... is
 /// scaled by `bp_fDirectDamageOwnerMultiplier`" / `bp_fRangeDamageOwnerMultiplier`). The original
-/// passes the touched entity to its range damage as the one to skip, so a rocket in the face does
-/// its direct damage alone. A target that ends up owed nothing is not called at all. The knockback
-/// direction (`crate::damage` module docs) is outward from the blast centre, falling back to no
-/// knockback at all for a target standing exactly at the centre (a zero direction).
+/// passes the touched entity to its range damage as the one to skip, but first hits it with a
+/// record of the whole range damage of its own (T09-306), so a rocket in the face does its direct
+/// and its range damage, as Kwongo's rock (direct 0, range 300) must. A target that ends up
+/// owed nothing is not called at all. The knockback direction (`crate::damage` module docs) is
+/// outward from the blast centre, falling back to no knockback at all for a target standing exactly at the centre (a zero direction).
 ///
 /// Returns a [`KillCredit`] for every target this explosion actually killed (T09-003, for the
 /// score work, T09-050).
@@ -572,12 +573,13 @@ pub fn apply_explosion(
             == Some(DirectHit {
                 target: t.target_id(),
             });
-        // What the projectile touched takes the direct damage and is left out of the area damage.
-        let (base, owner_multiplier) = if touched {
-            (
-                explosion.direct_damage,
-                explosion.direct_damage_owner_multiplier,
-            )
+        // What the projectile touched takes two hits (the original's `OnExplode`): its direct
+        // damage, and the **whole** range damage with no fall-off or ray, each with its own
+        // owner multiplier. It is then left out of the area damage everyone else gets.
+        let amount = if touched {
+            let own = |multiplier: f32| if is_owner { multiplier } else { 1.0 };
+            explosion.direct_damage * own(explosion.direct_damage_owner_multiplier)
+                + explosion.area_damage * own(explosion.range_damage_owner_multiplier)
         } else {
             let centre = explosion.position;
             let reached = t
@@ -599,9 +601,12 @@ pub fn apply_explosion(
                     explosion.area_damage,
                 )
             });
-            (area, explosion.range_damage_owner_multiplier)
+            area * if is_owner {
+                explosion.range_damage_owner_multiplier
+            } else {
+                1.0
+            }
         };
-        let amount = base * if is_owner { owner_multiplier } else { 1.0 };
         if amount != 0.0 {
             let direction = (t.position() - explosion.position)
                 .try_normalize()

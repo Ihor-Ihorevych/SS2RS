@@ -766,9 +766,9 @@ impl PlaySession {
             (hull.axis_distance(at) <= ENEMY_SHOT_HIT_RADIUS).then_some(at)
         }) {
             self.impact_marks.record(explosion.position);
-            // A touch, so the direct damage alone: what a projectile touched is left out of
-            // its area damage ([`projectile::apply_explosion`]).
-            let amount = explosion.direct_damage;
+            // A touch: the direct damage and the whole range damage, as what a projectile
+            // touched takes in [`projectile::apply_explosion`] (T09-306).
+            let amount = explosion.direct_damage + explosion.area_damage;
             if amount > 0.0 {
                 // Not modelled: the projectile's own travel direction at impact (module docs on
                 // `detonate_near`: it does not hand that back) — so, unlike a melee hit, this
