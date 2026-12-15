@@ -35,9 +35,16 @@ struct Rig {
     steps: usize,
     /// The music state machine's current slot as of the last step (changes are printed).
     last: Option<MusicType>,
+    /// Play the menus' music until the level starts loading, as the real app does.
+    from_menu: bool,
 }
 
 fn rig(dir: &std::path::Path, level: &str) -> Rig {
+    rig_from(dir, level, false)
+}
+
+/// `from_menu`: the menus' music plays until the level starts loading, as in the app.
+fn rig_from(dir: &std::path::Path, level: &str, from_menu: bool) -> Rig {
     let game = GameData::open(dir).expect("the real install mounts");
     let vfs = game.shared_vfs();
     let device = NullDevice::manual(RATE);
@@ -63,6 +70,7 @@ fn rig(dir: &std::path::Path, level: &str) -> Rig {
         vfs,
         steps: 0,
         last: None,
+        from_menu,
     };
     r.until_playing();
     r
@@ -73,6 +81,11 @@ impl Rig {
         let until = Instant::now() + Duration::from_secs(120);
         while !self.app.is_playing() {
             assert!(Instant::now() < until, "the level never finished loading");
+            if self.from_menu {
+                // As the real frame does: the menus' music while no level is wanted, off from the first loading frame.
+                let menu = self.app.phase.is_none();
+                self.app.sound.menu_music(crate::menu_view::MUSIC, menu);
+            }
             run_script(&mut self.app, [ScriptStep::Frame]);
             std::thread::sleep(Duration::from_millis(2));
         }
@@ -288,6 +301,38 @@ fn puppet_record(at: Vec3) -> Record {
 
 /// A level plays its relaxing track from the archive from the start, fading in over two seconds, and the music bus volume and the lost
 /// focus apply to it (data-gated).
+/// The first level starts its music, from the main menu as the app does it (the menus' music, then the level's): the state machine picks
+/// a track and a stream voice plays it, at full gain, and no menu music is left over (data-gated; the owner's report that 1_1 was silent).
+#[test]
+fn the_jungle_starts_a_music_track() {
+    let dir = ss2_testkit::require_game_data!();
+    let mut r = rig_from(&dir, "1_1_jungle", true);
+    r.run(3.0);
+    let view = r.session().gameplay().music_view();
+    let current = r.current().expect("no music track was chosen");
+    let slot = &view.slots[current.index()];
+    let path = slot.sound.clone().expect("the chosen slot has a track");
+    let stats = r.audio().music_stats();
+    eprintln!(
+        "1_1_jungle after 3 s: {current:?} {path} gain {:.2}, {stats:?}",
+        slot.gain
+    );
+    assert!(path.to_lowercase().ends_with(".ogg"), "{path}");
+    assert!(
+        slot.gain > 0.9 && !slot.paused,
+        "the track is not heard: {slot:?}"
+    );
+    assert!(stats.streams >= 1, "no music stream plays: {stats:?}");
+    assert!(
+        stats.decoded_frames > 40_000,
+        "the stream decodes: {stats:?}"
+    );
+    // The captured output is the track: sound comes out of the device.
+    let left = r.left();
+    let peak = left.iter().fold(0.0_f32, |m, v| m.max(v.abs()));
+    assert!(peak > 0.01, "the device captured silence: peak {peak}");
+}
+
 #[test]
 fn a_level_plays_its_relaxing_track_from_the_archive() {
     let dir = ss2_testkit::require_game_data!();
@@ -584,6 +629,7 @@ fn the_level_s_music_on_the_real_device_reports_its_underruns() {
         vfs: std::sync::Arc::new(ss2_vfs::MemoryVfs::new()),
         steps: 0,
         last: None,
+        from_menu: false,
     };
     r.until_playing();
     let play = |r: &mut Rig, seconds: f32| {

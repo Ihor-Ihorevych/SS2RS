@@ -178,6 +178,11 @@ impl MusicPlayer {
                 if want.paused {
                     engine.set_voice_paused(voice, true);
                 }
+                tracing::info!(
+                    "music: playing {path} (gain {gain:.2}, looped {}, paused {})",
+                    want.looped,
+                    want.paused
+                );
                 Some(Playing {
                     voice,
                     handle,
