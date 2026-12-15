@@ -119,6 +119,7 @@ mod music_glue;
 
 #[path = "entities_fx.rs"]
 mod fx_glue;
+pub use fx_glue::FlyingModels;
 
 #[path = "entities_mover_parts.rs"]
 mod mover_parts;

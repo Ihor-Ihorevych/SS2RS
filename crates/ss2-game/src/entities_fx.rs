@@ -8,8 +8,10 @@ use crate::debris::ModelBreak;
 use crate::enemy_attacks::DeathExplosion;
 use crate::projectile::{DamageTarget, TargetId};
 use crate::props::RangeDamage;
+use crate::puppet_tools::ToolCreator;
 use ss2_physics::query::ColliderId;
 use ss2_sim::EntityId;
+use std::collections::BTreeSet;
 
 /// Note that `puppet` exploded as it died ([`GameplayWorld::take_death_bursts`]).
 pub(super) fn note_death_burst(bursts: &mut Vec<DeathBurst>, puppet: &PuppetRuntime) {
@@ -27,7 +29,48 @@ pub(super) fn note_death_burst(bursts: &mut Vec<DeathBurst>, puppet: &PuppetRunt
     });
 }
 
+/// The models this level can put in the air besides the projectiles' bodies (T09-282), for the
+/// presentation to load before the first of each is seen.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FlyingModels {
+    /// Models that can break: their destruction configurations name the pieces.
+    pub breaking: BTreeSet<String>,
+    /// The tools that fly off the characters as pieces.
+    pub pieces: BTreeSet<String>,
+    /// The items that tools drop.
+    pub items: BTreeSet<String>,
+}
+
 impl GameplayWorld {
+    /// What can fly in this level, from the props, the breakable scenery and the characters' tools
+    /// read so far (all of them once the session has resolved the level's data).
+    #[must_use]
+    pub fn flying_models(&self) -> FlyingModels {
+        let mut out = FlyingModels::default();
+        out.breaking.extend(
+            self.prop_models
+                .iter()
+                .filter(|(_, d)| d.as_ref().is_some_and(|d| d.breakable))
+                .map(|(path, _)| path.clone()),
+        );
+        out.breaking.extend(
+            self.scenery
+                .roster
+                .values()
+                .flat_map(|s| &s.setup.phases)
+                .filter(|p| p.breaks)
+                .map(|p| p.model.clone()),
+        );
+        for spec in self.tools.specs.values() {
+            match &spec.creator {
+                ToolCreator::Debris { .. } => out.pieces.extend(spec.model.clone()),
+                ToolCreator::Item { model, .. } => out.items.extend(model.clone()),
+                ToolCreator::Projectile | ToolCreator::None => {}
+            }
+        }
+        out
+    }
+
     /// A model of the entity `entity` broke: note it for the presentation ([`Self::take_model_breaks`]) and, when
     /// its data has range damage, leave an explosion for the session ([`Self::take_death_explosions`]).
     pub(super) fn note_model_break(

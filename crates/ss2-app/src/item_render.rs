@@ -382,6 +382,11 @@ impl ItemModelCache {
         }
     }
 
+    /// Load and upload the model at `model_path` now, if it is not yet (T09-282).
+    pub(crate) fn load(&mut self, renderer: &mut Renderer, vfs: &dyn Vfs, model_path: &str) {
+        self.get_or_load(renderer, vfs, model_path);
+    }
+
     /// The batches of the items of `draws` that turn, as they stand `time` seconds into the level
     /// ([`rebuild`] leaves them out of its own). Made anew every frame.
     pub(crate) fn turning(&mut self, draws: &ItemDraws, time: f64) -> Vec<WorldBatch> {

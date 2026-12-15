@@ -20,7 +20,7 @@ use ss2_game::entities::GameplayWorld;
 use ss2_vfs::{Vfs, VfsPath};
 
 use crate::game_sound::{SoundRng, vary_pitch};
-use crate::model_sounds::{Alternative, event_alternatives, model_scheme};
+use crate::model_sounds::{Alternative, event_alternatives, event_silence, model_scheme};
 use crate::puppet_render::resolve_model_path;
 
 /// The scheme events a `.cb` behaviour plays (`bacs_idSoundInScheme`), the death cry and the panic a level script asks of
@@ -127,7 +127,16 @@ impl EnemyAudio {
         }
         let alternatives = self.resolve(audio, vfs, params, &request.scheme_id).clone();
         let total: u32 = alternatives.iter().map(|(_, a)| a.weight).sum();
-        let mut roll = self.rng.next_f32() * total as f32;
+        // The empty slots of the event say how often it is silent (a tank taunts 3 times in 10).
+        let silent = self
+            .schemes
+            .get(&params.to_ascii_lowercase())
+            .and_then(Option::as_ref)
+            .map_or(0, |scheme| event_silence(vfs, scheme, &request.scheme_id));
+        let mut roll = self.rng.next_f32() * (total + silent) as f32;
+        if roll >= total as f32 {
+            return false;
+        }
         let mut chosen = None;
         for (sound, alt) in &alternatives {
             chosen = Some((*sound, alt));

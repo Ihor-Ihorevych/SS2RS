@@ -359,6 +359,7 @@ impl GameplayWorld {
         next.props_revision = self.props_revision + 1;
         next.scenery.set_revision(self.scenery_revision() + 1);
         next.keep_secrets_of(self);
+        next.keep_music_channels(self);
         next.restore_objectives(&save.objectives);
         // A placed treasure or extra life taken since the chapter began; what a spawner made is not
         // in the level file.

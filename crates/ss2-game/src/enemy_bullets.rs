@@ -21,34 +21,37 @@
 //! * every bullet is deflected by the **scatter ring** of `docs/re/projectile-classes.md` section
 //!   6.3 (the existing [`crate::hitscan::pellet_local_direction`], one pair of draws per bullet);
 //! * a **ray bullet** (types 1, 2, 3: static trail, moving trail, no trail; 21 of the 22 blasts)
-//!   hits at once: the ray goes `reach` metres from the origin, never hits its owner, and the
-//!   first thing it meets takes the damage: level geometry stops it, another puppet takes the hit
-//!   as an enemy-dealt one, the player takes it as a player hit ([`fire_rays`]);
+//!   hits at once: the ray goes `reach` metres from the origin, never hits its owner, its ride or
+//!   its riders, and the first thing it meets takes the damage: level geometry stops it, another
+//!   puppet takes the hit as an enemy-dealt one, the player takes it as a player hit
+//!   ([`fire_rays`]). The ray is *thick* for bodies (`en_fRayRadius`, 0.5 m) and thin for solids;
+//! * **the wall test** (`hitscan-shot.md` section 5.1 step 2): a thin ray from the owner's eye to
+//!   the muzzle; what it meets is every bullet's hit ([`muzzle_wall`]), so nobody shoots through
+//!   the thing his barrel is stuck in;
+//! * a ray bullet leaves its trail (types 1 and 2) and the surface's `BulletHit` effect, and
+//!   pushes the player it hits ([`player_push`]; a prop is pushed by its own damage path);
 //! * a **physical bullet** (type 0, only the helicopter's, 2 bullets a shot) is a small flying
 //!   entity in the original; here it is a projectile ([`physical_bullet_class`]) flying at the
 //!   bullet velocity for `reach / velocity` seconds that does its damage on the first touch.
 //!
 //! ## What is not exact
 //!
-//! * The original's ray is *thick* for entities (radius `en_fRayRadius`, 0.5 in the data: an entity
-//!   within 0.5 m of the line is hit) and *thin* for solids. The player is hit with that radius
-//!   ([`RAY_RADIUS`], added to the player's capsule); another puppet is hit by the thin centre ray
-//!   only, since [`ss2_physics::query::QueryWorld`] has no radius-for-entities-only cast
-//!   (`hitscan.rs` makes the same simplification for the player's own shots).
-//! * The wall test of `hitscan-shot.md` section 5.1 step 2 (a muzzle behind geometry hits that
-//!   geometry) is not made: the origin is the one [`crate::play`] hands over.
-//! * No impulse is applied to what is hit and no trail or impact effect is made (the damage
-//!   record's own knockback of [`crate::damage`] stands in for the player's push).
+//! * A hit on a rider of the owner ends the pellet with nothing in the original; here the ray
+//!   passes him, like the ride.
+//! * A puppet hit is pushed by the damage record's own knockback ([`crate::damage`]), not by the
+//!   bullet's impulse on a body.
 
 use ss2_core::math::{Quat, Vec3};
 use ss2_format_ep::{ParamObject, ParamValue};
 use ss2_physics::ballistics::ray_hit;
 use ss2_physics::geometry::{Capsule, Ray};
-use ss2_physics::query::{ColliderId, QueryFilter, SpatialQuery};
+use ss2_physics::query::{ColliderId, Hit, QueryFilter, Shape, SpatialQuery};
 
 use crate::hitscan::{ScatterRng, pellet_local_direction};
 use crate::player_hull::{PLAYER_HULL_RADIUS, PlayerHull};
 use crate::projectile::{DamageHit, DamageTarget, DamageType, Pair, ProjectileClass, TargetId};
+use crate::prop_push::{BULLET_IMPULSE, BULLET_UP_RATIO};
+use crate::solid_bodies::PLAYER_MASS;
 
 /// `bp_fDefaultBulletVelocity` of `CBulletParameters` (`GlobalGameParameters.rsc`, 80; the spec
 /// `docs/re/projectile-classes.md` section 6.6 lists it, it is not read from the file here).
@@ -60,6 +63,18 @@ pub const DEFAULT_BULLET_REACH: f32 = 160.0;
 /// `en_fRayRadius` of a shooter (0.5 in every stored shooter; the global ray diameter 1.0 times
 /// one half, `docs/re/hitscan-shot.md` section 2): how far from the line an entity is still hit.
 pub const RAY_RADIUS: f32 = 0.5;
+
+/// How far before what stands between the eye and the muzzle a projectile is made (**chosen**).
+pub const WALL_BACK_OFF: f32 = 0.1;
+
+/// The speed a bullet's hit gives the player's body: the impulse `bp_fDefaultBulletForceImpulse`
+/// (250) along the bullet's way with `bp_fBulletUpImpulseRatio` (0.5) of up added, over the
+/// player's mass.
+#[must_use]
+pub fn player_push(direction: Vec3) -> Vec3 {
+    (direction.normalize_or_zero() + Vec3::Y * BULLET_UP_RATIO).normalize_or_zero()
+        * (BULLET_IMPULSE / PLAYER_MASS)
+}
 
 /// `EBulletType`: how a bullet flies and which trail it leaves (`docs/re/hitscan-shot.md` section
 /// 6).
@@ -339,9 +354,9 @@ impl PlayerBody {
         c.signed_distance(point)
     }
 
-    /// The capsule a ray of [`RAY_RADIUS`] hits.
-    fn hit_capsule(&self) -> Capsule {
-        let radius = self.radius + RAY_RADIUS;
+    /// The capsule a ray of radius `ray_radius` hits.
+    fn hit_capsule(&self, ray_radius: f32) -> Capsule {
+        let radius = self.radius + ray_radius;
         let low = self.feet + Vec3::Y * self.radius.min(self.height * 0.5);
         let high = self.feet + Vec3::Y * (self.height - self.radius).max(self.radius);
         Capsule::new(low, high.max(low), radius)
@@ -379,6 +394,8 @@ pub struct RayShot {
     pub distance: f32,
     /// What it met.
     pub end: RayEnd,
+    /// The surface met, for its effect: `None` for nothing and for the player.
+    pub hit: Option<Hit>,
 }
 
 /// The inputs of [`fire_rays`] that do not change from bullet to bullet.
@@ -391,6 +408,106 @@ pub struct RayContext<'a> {
     pub owner_collider: Option<ColliderId>,
     /// The player's body, `None` when there is no player to hit.
     pub player: Option<PlayerBody>,
+    /// The bodies the thick part of the ray looks at: the puppets' colliders, without `skip`.
+    pub bodies: &'a dyn SpatialQuery,
+    /// Colliders the bullets pass: the owner's ride and riders.
+    pub skip: &'a [ColliderId],
+}
+
+/// What a cast met first.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Struck {
+    /// The player, `.0` metres along, at `.1`.
+    Player(f32, Vec3),
+    /// Level geometry or a collider.
+    Thing(Hit),
+}
+
+impl Struck {
+    /// How far along the cast.
+    #[must_use]
+    pub fn distance(&self) -> f32 {
+        match self {
+            Self::Player(t, _) => *t,
+            Self::Thing(h) => h.distance,
+        }
+    }
+
+    /// Where.
+    #[must_use]
+    pub fn point(&self) -> Vec3 {
+        match self {
+            Self::Player(_, p) => *p,
+            Self::Thing(h) => h.point,
+        }
+    }
+}
+
+/// The first thing on a thin line from `origin` that the owner's bullets do not pass.
+fn thin_hit(ctx: &RayContext<'_>, origin: Vec3, direction: Vec3, reach: f32) -> Option<Hit> {
+    let filter = QueryFilter {
+        exclude: ctx.owner_collider,
+        ..QueryFilter::default()
+    };
+    if ctx.skip.is_empty() {
+        return ray_hit(ctx.world, origin, direction, reach, &filter);
+    }
+    let mut all = Vec::new();
+    ctx.world
+        .raycast_all(&Ray::new(origin, direction)?, reach, &filter, &mut all);
+    all.into_iter()
+        .find(|h| h.collider.is_none_or(|c| !ctx.skip.contains(&c)))
+}
+
+/// The wall test of the muzzle (`samIsShootingFromWall`): what stands between the owner's `eye`
+/// and the `muzzle`, on a thin line. A body the line only starts inside is not between them.
+#[must_use]
+pub fn muzzle_wall(ctx: &RayContext<'_>, eye: Vec3, muzzle: Vec3) -> Option<Struck> {
+    let delta = muzzle - eye;
+    let length = delta.length();
+    let direction = delta.try_normalize().filter(|_| length > 1e-3)?;
+    let thing = thin_hit(ctx, eye, direction, length).filter(|h| !h.started_overlapping);
+    let player = ctx
+        .player
+        .zip(Ray::new(eye, direction))
+        .and_then(|(p, ray)| p.hit_capsule(0.0).raycast(&ray, length));
+    match (player, thing) {
+        (Some(p), t) if t.is_none_or(|t| p.t <= t.distance) => Some(Struck::Player(p.t, p.point)),
+        (_, t) => t.map(Struck::Thing),
+    }
+}
+
+/// The first thing a bullet meets: the thin line against everything, the thick one against the
+/// player and the puppets.
+fn bullet_hit(ctx: &RayContext<'_>, origin: Vec3, direction: Vec3, reach: f32) -> Option<Struck> {
+    let thin = thin_hit(ctx, origin, direction, reach);
+    let filter = QueryFilter {
+        exclude: ctx.owner_collider,
+        statics: false,
+        ..QueryFilter::default()
+    };
+    let thick = ctx
+        .bodies
+        .shapecast(
+            &Shape::Sphere { radius: RAY_RADIUS },
+            origin,
+            direction * reach,
+            &filter,
+        )
+        .ok()
+        .flatten();
+    let thing = match (thin, thick) {
+        (Some(a), Some(b)) => Some(if b.distance <= a.distance { b } else { a }),
+        (a, b) => a.or(b),
+    };
+    let player = ctx
+        .player
+        .zip(Ray::new(origin, direction))
+        .and_then(|(p, ray)| p.hit_capsule(RAY_RADIUS).raycast(&ray, reach));
+    match (player, thing) {
+        (Some(p), t) if t.is_none_or(|t| p.t <= t.distance) => Some(Struck::Player(p.t, p.point)),
+        (_, t) => t.map(Struck::Thing),
+    }
 }
 
 /// Fire every ray bullet of `shot` from `origin` along `aim` (already clamped, unit): each is
@@ -399,22 +516,20 @@ pub struct RayContext<'a> {
 /// through [`DamageTarget::receive_damage`] as the shot's owner's hit, the player as a
 /// [`RayEnd::Player`] for the caller to put through the player's own damage pipeline. A bullet
 /// that meets nothing a damage target owns ends [`RayEnd::World`] or [`RayEnd::Nothing`].
+/// `wall` ([`muzzle_wall`]) is the hit of every bullet when the muzzle is behind something.
+#[allow(clippy::too_many_arguments)]
 pub fn fire_rays(
     shot: &BulletShot,
     ring: ScatterRing,
     origin: Vec3,
     aim: Vec3,
+    wall: Option<Struck>,
     ctx: &RayContext<'_>,
     rng: &mut dyn ScatterRng,
     puppets: &mut [&mut dyn DamageTarget],
 ) -> Vec<RayShot> {
     let aim = aim.try_normalize().unwrap_or(Vec3::NEG_Z);
     let orientation = Quat::from_rotation_arc(Vec3::NEG_Z, aim);
-    let filter = QueryFilter {
-        exclude: ctx.owner_collider,
-        ..QueryFilter::default()
-    };
-    let capsule = ctx.player.map(|p| p.hit_capsule());
     let amount = shot.damage_dealt();
     let mut out = Vec::with_capacity(shot.count as usize);
     for index in 0..shot.count {
@@ -430,46 +545,37 @@ pub fn fire_rays(
             index,
         );
         let direction = (orientation * local).try_normalize().unwrap_or(aim);
-        let world_hit = ray_hit(ctx.world, origin, direction, shot.reach, &filter);
-        let player_hit = Ray::new(origin, direction)
-            .zip(capsule)
-            .and_then(|(ray, capsule)| capsule.raycast(&ray, shot.reach))
-            .map(|h| (h.t, h.point));
-        let world_distance = world_hit.map_or(f32::INFINITY, |h| h.distance);
-        let (point, distance, end) = match player_hit {
-            Some((t, point)) if t <= world_distance => {
-                let hit = DamageHit {
-                    amount,
-                    damage_type: shot.damage_type,
-                    dealer: ctx.owner,
-                    direction,
-                    point,
+        let struck = wall.or_else(|| bullet_hit(ctx, origin, direction, shot.reach));
+        let hit_of = |point| DamageHit {
+            amount,
+            damage_type: shot.damage_type,
+            dealer: ctx.owner,
+            direction,
+            point,
+        };
+        let (end, hit) = match struck {
+            None => (RayEnd::Nothing, None),
+            Some(Struck::Player(_, point)) => (RayEnd::Player(hit_of(point)), None),
+            Some(Struck::Thing(h)) => {
+                let target = puppets
+                    .iter()
+                    .position(|t| crate::projectile::met(&**t, &h) && t.target_id() != ctx.owner);
+                let end = match target {
+                    Some(i) if amount != 0.0 => {
+                        let id = puppets[i].target_id();
+                        let killed = puppets[i].receive_damage(hit_of(h.point));
+                        RayEnd::Puppet { target: id, killed }
+                    }
+                    _ => RayEnd::World,
                 };
-                (point, t, RayEnd::Player(hit))
+                (end, Some(h))
             }
-            _ => match world_hit {
-                None => (origin + direction * shot.reach, shot.reach, RayEnd::Nothing),
-                Some(h) => {
-                    let target = puppets.iter().position(|t| {
-                        crate::projectile::met(&**t, &h) && t.target_id() != ctx.owner
-                    });
-                    let end = match target {
-                        Some(i) if amount != 0.0 => {
-                            let id = puppets[i].target_id();
-                            let killed = puppets[i].receive_damage(DamageHit {
-                                amount,
-                                damage_type: shot.damage_type,
-                                dealer: ctx.owner,
-                                direction,
-                                point: h.point,
-                            });
-                            RayEnd::Puppet { target: id, killed }
-                        }
-                        _ => RayEnd::World,
-                    };
-                    (h.point, h.distance, end)
-                }
-            },
+        };
+        // Behind the muzzle there is no way flown.
+        let (point, distance) = match struck {
+            Some(s) if wall.is_some() => (s.point(), 0.0),
+            Some(s) => (s.point(), s.distance()),
+            None => (origin + direction * shot.reach, shot.reach),
         };
         out.push(RayShot {
             origin,
@@ -477,6 +583,7 @@ pub fn fire_rays(
             point,
             distance,
             end,
+            hit,
         });
     }
     out

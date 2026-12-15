@@ -273,6 +273,15 @@ impl WorldMusic {
         self.crossfade(MusicType::Relaxing, false);
     }
 
+    /// A chapter restore replaces the world's state by the level's fresh one (T06-032): keep
+    /// counting where the channels of `before` were, so what [`boot`](Self::boot) starts is told
+    /// apart from what still plays, and the rest is stopped.
+    pub fn continue_from(&mut self, before: &Self) {
+        for (slot, old) in self.slots.iter_mut().zip(&before.slots) {
+            slot.generation = old.generation.wrapping_add(u32::from(old.played.is_some()));
+        }
+    }
+
     fn stop_all(&mut self) {
         for slot in &mut self.slots {
             if slot.played.take().is_some() {

@@ -186,10 +186,13 @@ impl AnimAudio {
                 }
                 match cue {
                     AnimCue::Scheme(event) => {
-                        let choices = self.book.choices(audio, vfs, &table.model, event);
-                        let Some((sound, params)) = choose(choices, &mut self.rng) else {
+                        let drawn = self
+                            .book
+                            .draw(audio, vfs, &table.model, event, &mut self.rng);
+                        let Some((sound, params)) = drawn else {
                             continue;
                         };
+                        let choices = self.book.choices(audio, vfs, &table.model, event);
                         let looped = choices.iter().any(|(id, alt)| *id == sound && alt.looped);
                         let params = placed(params, now.position, ranges.puppet);
                         if !looped {

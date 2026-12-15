@@ -53,6 +53,8 @@ fn ctx<'a>(world: &'a QueryWorld, player: Option<PlayerBody>) -> RayContext<'a> 
         owner: OWNER,
         owner_collider: Some(OWNER_COLLIDER),
         player,
+        bodies: world,
+        skip: &[],
     }
 }
 
@@ -273,6 +275,7 @@ fn a_ray_bullet_with_no_scatter_flies_straight_for_its_reach_and_meets_nothing()
         NO_SCATTER,
         Vec3::ZERO,
         Vec3::NEG_Z,
+        None,
         &ctx(&world, None),
         &mut rng,
         &mut no_targets(),
@@ -295,6 +298,7 @@ fn level_geometry_stops_a_ray_before_the_player_behind_it() {
         NO_SCATTER,
         Vec3::ZERO,
         Vec3::NEG_Z,
+        None,
         &ctx(&world, Some(player_at(-20.0))),
         &mut rng,
         &mut no_targets(),
@@ -314,6 +318,7 @@ fn a_ray_that_reaches_the_player_deals_the_damage_of_one_bullet_each() {
         NO_SCATTER,
         Vec3::ZERO,
         Vec3::NEG_Z,
+        None,
         &ctx(&world, Some(player_at(-20.0))),
         &mut rng,
         &mut no_targets(),
@@ -344,6 +349,7 @@ fn a_ray_shorter_than_the_distance_to_the_player_misses() {
         NO_SCATTER,
         Vec3::ZERO,
         Vec3::NEG_Z,
+        None,
         &ctx(&world, Some(player_at(-20.0))),
         &mut rng,
         &mut no_targets(),
@@ -362,6 +368,7 @@ fn the_ray_is_thick_for_the_player_by_half_a_metre() {
             NO_SCATTER,
             Vec3::new(offset, -0.5, 0.0),
             Vec3::NEG_Z,
+            None,
             &ctx(&world, Some(player_at(-20.0))),
             &mut rng,
             &mut no_targets(),
@@ -395,6 +402,7 @@ fn another_puppet_in_the_way_takes_the_hit_as_the_owners() {
         NO_SCATTER,
         Vec3::ZERO,
         Vec3::NEG_Z,
+        None,
         &ctx(&world, Some(player_at(-20.0))),
         &mut rng,
         &mut [&mut other as &mut dyn DamageTarget],
@@ -436,6 +444,7 @@ fn a_shooter_never_hits_itself() {
         NO_SCATTER,
         Vec3::ZERO,
         Vec3::NEG_Z,
+        None,
         &ctx(&world, None),
         &mut rng,
         &mut [&mut me as &mut dyn DamageTarget],
@@ -461,6 +470,7 @@ fn the_scatter_stays_inside_the_ring_and_is_the_same_for_the_same_seed() {
             ring,
             Vec3::ZERO,
             Vec3::NEG_Z,
+            None,
             &ctx(&world, None),
             &mut rng,
             &mut no_targets(),
@@ -490,6 +500,7 @@ fn a_ray_follows_the_aim_it_is_given() {
         NO_SCATTER,
         Vec3::ZERO,
         aim,
+        None,
         &ctx(&world, None),
         &mut rng,
         &mut no_targets(),
@@ -510,4 +521,96 @@ fn drawn_pairs_come_out_in_order_and_repeat_the_last() {
     assert_eq!(pairs.next_pair(), want[0]);
     assert_eq!(pairs.next_pair(), want[1]);
     assert_eq!(pairs.next_pair(), want[1]);
+}
+
+/// A sphere of one metre at `position` as collider and target 9.
+fn neighbour(position: Vec3) -> (QueryWorld, Dummy) {
+    let mut world = QueryWorld::new();
+    world.set_dynamic(vec![DynamicCollider {
+        id: ColliderId(9),
+        layers: Layers::ALL,
+        shape: Shape::Sphere { radius: 1.0 },
+        position,
+        material: PhysMaterialId(0),
+    }]);
+    let other = Dummy {
+        id: TargetId(9),
+        collider: ColliderId(9),
+        received: Vec::new(),
+    };
+    (world, other)
+}
+
+fn one_ray(context: &RayContext<'_>, wall: Option<Struck>, other: &mut Dummy) -> RayShot {
+    let mut rng = ScatterLcg::new(1);
+    fire_rays(
+        &BulletShot { count: 1, ..FIRE },
+        NO_SCATTER,
+        Vec3::ZERO,
+        Vec3::NEG_Z,
+        wall,
+        context,
+        &mut rng,
+        &mut [other as &mut dyn DamageTarget],
+    )[0]
+}
+
+#[test]
+fn the_ray_is_thick_for_another_puppet_and_passes_the_owners_mount() {
+    // The centre line passes 0.2 m outside the sphere: the thick part still meets it.
+    let (world, mut other) = neighbour(Vec3::new(1.2, 0.0, -8.0));
+    let ray = one_ray(&ctx(&world, None), None, &mut other);
+    assert!(matches!(ray.end, RayEnd::Puppet { .. }), "{ray:?}");
+    assert!(ray.hit.is_some());
+
+    // The same body in the line, as the shooter's ride: passed.
+    let (world, mut other) = neighbour(Vec3::new(0.0, 0.0, -8.0));
+    let skip = [ColliderId(9)];
+    let empty = QueryWorld::new();
+    let context = RayContext {
+        bodies: &empty,
+        skip: &skip,
+        ..ctx(&world, None)
+    };
+    assert_eq!(one_ray(&context, None, &mut other).end, RayEnd::Nothing);
+    assert!(other.received.is_empty());
+}
+
+#[test]
+fn a_muzzle_behind_a_wall_hits_the_wall() {
+    let world = wall_world(1.0);
+    let context = ctx(&world, Some(player_at(-20.0)));
+    let eye = Vec3::ZERO;
+    assert_eq!(muzzle_wall(&context, eye, Vec3::new(0.0, 0.0, -0.5)), None);
+    let muzzle = Vec3::new(0.0, 0.0, -1.5);
+    let wall = muzzle_wall(&context, eye, muzzle).expect("the wall is between");
+    assert!((wall.point().z + 1.0).abs() < 1e-3);
+
+    let (_, mut other) = neighbour(Vec3::ZERO);
+    let mut rng = ScatterLcg::new(1);
+    let rays = fire_rays(
+        &FIRE,
+        NO_SCATTER,
+        muzzle,
+        Vec3::NEG_Z,
+        Some(wall),
+        &context,
+        &mut rng,
+        &mut [&mut other as &mut dyn DamageTarget],
+    );
+    for r in &rays {
+        assert_eq!(r.end, RayEnd::World, "not the player past the muzzle");
+        assert_eq!(r.point, wall.point());
+        assert_eq!(r.distance, 0.0, "no trail");
+    }
+}
+
+#[test]
+fn a_bullet_pushes_the_player_along_its_way_and_up() {
+    let push = player_push(Vec3::NEG_Z);
+    assert!(
+        (push.length() - 2.5).abs() < 1e-4,
+        "250 over 100 kg: {push}"
+    );
+    assert!((push.y / -push.z - 0.5).abs() < 1e-4, "{push}");
 }

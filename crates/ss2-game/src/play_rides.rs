@@ -796,11 +796,22 @@ impl PlaySession {
             }
             return;
         }
+        // The ride itself is not among the colliders while a player sits in it.
+        let mut bodies = ss2_physics::query::QueryWorld::new();
+        bodies.set_dynamic(
+            self.gameplay
+                .colliders()
+                .into_iter()
+                .filter(|c| c.layers == crate::hull::PUPPET_LAYER)
+                .collect(),
+        );
         let context = RayContext {
             world: &self.physics,
             owner: PLAYER_TARGET,
             owner_collider: None,
             player: None,
+            bodies: &bodies,
+            skip: &[],
         };
         let mut targets = self.gameplay.damage_targets_mut();
         let rays = enemy_bullets::fire_rays(
@@ -808,6 +819,7 @@ impl PlaySession {
             ring,
             origin,
             direction,
+            None,
             &context,
             &mut drawn,
             &mut targets,
@@ -831,23 +843,8 @@ impl PlaySession {
         for ray in &rays {
             self.impact_marks.record(ray.point);
         }
-        // Where the bullets met the level or a character: the same sparks, dust and blood as the
-        // player's own bullets make.
-        let hits: Vec<crate::hitscan::HitscanHit> = rays
-            .iter()
-            .zip(0u32..)
-            .filter(|(r, _)| !matches!(r.end, RayEnd::Nothing))
-            .map(|(r, pellet)| crate::hitscan::HitscanHit {
-                pellet,
-                origin: r.origin,
-                direction: r.direction,
-                point: r.point,
-                distance: r.distance,
-                target: None,
-                killed: false,
-            })
-            .collect();
-        crate::combat_fx::hitscan_impacts(&hits, &self.physics, &self.gameplay, &mut self.fx);
+        // Their trails, and the same sparks, dust and blood as the player's own bullets make.
+        crate::combat_fx::bullet_effects(bullets.kind, &rays, &self.gameplay, &mut self.fx);
         if self.gameplay.sync_deaths() > 0 {
             self.physics.set_dynamic(self.gameplay.colliders());
         }

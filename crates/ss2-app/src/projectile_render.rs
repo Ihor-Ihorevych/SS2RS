@@ -21,7 +21,8 @@
 //! **Chosen here** (not the original's): the random numbers of the spin (a function of the projectile's number, so
 //! nothing in the game is drawn from); a bouncing grenade does not tumble from its bounces (no rigid body).
 //!
-//! A model is read and uploaded the first time a projectile of its file is seen.
+//! Every file's model is read and uploaded with the level (T09-282): reading one in the frame its first
+//! projectile appears held that frame up by about 10 ms.
 
 use std::collections::BTreeMap;
 
@@ -490,6 +491,54 @@ pub(crate) struct ProjectileModels {
 }
 
 impl ProjectileModels {
+    /// Read and upload every projectile file's body now. Returns how many there are.
+    pub(crate) fn preload(&mut self, renderer: &mut Renderer, vfs: &dyn Vfs) -> usize {
+        self.keep_up(renderer);
+        let sources: Vec<ProjectileSource> = self.files(vfs).keys().copied().collect();
+        for source in &sources {
+            self.body(renderer, vfs, *source);
+        }
+        sources.len()
+    }
+
+    /// Forget the uploads of a renderer world that is gone.
+    fn keep_up(&mut self, renderer: &Renderer) {
+        let generation = renderer.world_generation();
+        if self.generation != Some(generation) {
+            self.bodies.clear();
+            self.generation = Some(generation);
+        }
+    }
+
+    /// The parameter files by source, listed once.
+    fn files(&mut self, vfs: &dyn Vfs) -> &BTreeMap<ProjectileSource, String> {
+        self.files.get_or_insert_with(|| {
+            combat_fx_data::projectile_files(vfs)
+                .into_iter()
+                .map(|p| (ProjectileSource::of(&p), p))
+                .collect()
+        })
+    }
+
+    /// The body of the file of `source`, read and uploaded if it is not yet.
+    fn body(
+        &mut self,
+        renderer: &mut Renderer,
+        vfs: &dyn Vfs,
+        source: ProjectileSource,
+    ) -> Option<&Body> {
+        if !self.bodies.contains_key(&source) {
+            let body = self.files(vfs).get(&source).and_then(|path| {
+                look_of(vfs, path)
+                    .inspect_err(|e| tracing::warn!(error = %e, "projectile not drawn"))
+                    .ok()
+                    .map(|look| upload(renderer, look))
+            });
+            self.bodies.insert(source, body);
+        }
+        self.bodies.get(&source).and_then(Option::as_ref)
+    }
+
     /// The bodies of the projectiles `views` names, as they are now.
     pub(crate) fn draw(
         &mut self,
@@ -497,29 +546,14 @@ impl ProjectileModels {
         vfs: &dyn Vfs,
         views: impl IntoIterator<Item = ProjectileView>,
     ) -> Bodies {
-        let generation = renderer.world_generation();
-        if self.generation != Some(generation) {
-            self.bodies.clear();
-            self.generation = Some(generation);
-        }
+        self.keep_up(renderer);
         // The places of each pose of each file.
         let mut places: BTreeMap<(ProjectileSource, usize), Vec<Mat4>> = BTreeMap::new();
         let mut out = Bodies::default();
         for view in views.into_iter().take(MAX_BODIES) {
-            let files = self.files.get_or_insert_with(|| {
-                combat_fx_data::projectile_files(vfs)
-                    .into_iter()
-                    .map(|p| (ProjectileSource::of(&p), p))
-                    .collect()
-            });
-            let body = self.bodies.entry(view.source).or_insert_with(|| {
-                let path = files.get(&view.source)?;
-                look_of(vfs, path)
-                    .inspect_err(|e| tracing::warn!(error = %e, "projectile not drawn"))
-                    .ok()
-                    .map(|look| upload(renderer, look))
-            });
-            let Some(body) = body else { continue };
+            let Some(body) = self.body(renderer, vfs, view.source) else {
+                continue;
+            };
             if body.poses.is_empty() {
                 continue;
             }

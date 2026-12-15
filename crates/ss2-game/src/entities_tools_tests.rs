@@ -491,3 +491,30 @@ fn the_chooser_is_told_the_held_tools() {
     );
     assert_eq!(wanted.tools, ["NeanderthalShield", "NeanderthalClub"]);
 }
+
+/// T09-282: what is loaded ahead includes the tools that fly off as pieces or drop as items.
+#[test]
+fn the_tools_that_fly_off_are_named_for_loading_ahead() {
+    let mut world = GameplayWorld::new();
+    for (path, creator) in [
+        ("shield.ctl", ToolCreator::Debris { life: 5.0 }),
+        (
+            "gun.ctl",
+            ToolCreator::Item {
+                class: "Item".into(),
+                model: Some("gun_item.mdl".into()),
+            },
+        ),
+        ("bolt.ctl", ToolCreator::Projectile),
+    ] {
+        world.set_tool_spec(ToolSpec {
+            creator,
+            model: Some(format!("{path}.mdl")),
+            ..test_spec(path, "RightHand")
+        });
+    }
+    let flying = world.flying_models();
+    assert_eq!(flying.pieces, ["shield.ctl.mdl".to_string()].into());
+    assert_eq!(flying.items, ["gun_item.mdl".to_string()].into());
+    assert!(flying.breaking.is_empty());
+}
