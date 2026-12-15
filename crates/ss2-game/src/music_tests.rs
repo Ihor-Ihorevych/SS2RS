@@ -307,3 +307,20 @@ fn a_restored_chapter_starts_its_music_over() {
     assert_ne!(new.slots[fight].generation, old.slots[fight].generation);
     assert_eq!(new.slots[fight].sound, None);
 }
+
+/// A step longer than the whole fade (the first frame of a level after a long load) ends the fade: the track is at full volume at once, and
+/// the one it replaced is held, silent (the owner's report: no music after the spawn until the first fight).
+#[test]
+fn one_long_step_finishes_the_fade_in() {
+    let mut m = booted();
+    m.step(3.0, false);
+    assert!((gain(&m, MusicType::Relaxing) - 1.0).abs() < 1e-6);
+    let mut m = booted();
+    m.force_music("Continuous", &ForceSound::Given(Some("cont.ogg".into())));
+    m.step(5.0, false);
+    assert!((gain(&m, MusicType::Continuous) - 1.0).abs() < 1e-6);
+    let v = m.view();
+    assert!(v.slots[MusicType::Relaxing.index()].paused);
+    assert_eq!(v.slots[MusicType::Relaxing.index()].gain, 0.0);
+    assert!(!v.slots[MusicType::Continuous.index()].paused);
+}
