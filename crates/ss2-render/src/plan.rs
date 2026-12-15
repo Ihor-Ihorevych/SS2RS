@@ -19,7 +19,7 @@ use std::ops::Range;
 
 use ss2_ui::{Canvas, TextRun};
 
-use crate::batch::{Vertex, push_quad};
+use crate::batch::{Vertex, push_quad, push_quad_rotated};
 use crate::nine_slice::{UvRect, nine_slice};
 use crate::scissor::{ClipPixels, PixelRect, ScissorStack};
 use crate::ui_frame::{CommandRef, Filter, ImageHandle, UiScene};
@@ -114,7 +114,7 @@ impl<'a> Builder<'a, '_> {
             CommandRef::Image(i) => {
                 if self.known(i.image).is_some() {
                     self.geometry(Some(i.image), i.filter, |v, canvas| {
-                        push_quad(v, canvas, i.rect, i.uv, i.tint.0);
+                        push_quad_rotated(v, canvas, i.rect, i.uv, i.tint.0, i.rotation);
                     });
                 }
             }

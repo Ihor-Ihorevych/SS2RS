@@ -1625,8 +1625,9 @@ impl App {
                     }
                 }
             }
-            // T10-008: the world stands while Netricsa's page is open.
-            Some(Phase::Playing(_)) if standing => {}
+            // T10-008: the world stands while Netricsa's page is open (as in the original, which pauses the
+            // simulation then); T10-052: the page's own clock goes on, for its ring.
+            Some(Phase::Playing(_)) if standing => self.hud.tick_netricsa(dt),
             Some(Phase::Playing(playing)) if self.state.scene == Scene::Playing => {
                 let mut input = self.controls.frame(dt);
                 // T04-052: the options screen's mouse sensitivity and invert.

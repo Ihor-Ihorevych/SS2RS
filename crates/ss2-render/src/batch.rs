@@ -49,6 +49,41 @@ pub(crate) fn push_quad(
     ]);
 }
 
+/// Like [`push_quad`], with the rectangle turned about its middle by `angle` radians (clockwise on the screen).
+pub(crate) fn push_quad_rotated(
+    out: &mut Vec<Vertex>,
+    canvas: &Canvas,
+    rect: Rect,
+    uv: UvRect,
+    color: [f32; 4],
+    angle: f32,
+) {
+    if angle == 0.0 {
+        push_quad(out, canvas, rect, uv, color);
+        return;
+    }
+    let (sin, cos) = angle.sin_cos();
+    let (cx, cy) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+    let corner = |dx: f32, dy: f32, u: f32, v: f32| {
+        // y runs down, so this turn is clockwise on the screen.
+        let p = canvas.to_screen(Vec2 {
+            x: cx + dx * cos - dy * sin,
+            y: cy + dx * sin + dy * cos,
+        });
+        Vertex {
+            pos: [p.x, p.y],
+            uv: [u, v],
+            color,
+        }
+    };
+    let (hw, hh) = (rect.w / 2.0, rect.h / 2.0);
+    let tl = corner(-hw, -hh, uv.u0, uv.v0);
+    let tr = corner(hw, -hh, uv.u1, uv.v0);
+    let bl = corner(-hw, hh, uv.u0, uv.v1);
+    let br = corner(hw, hh, uv.u1, uv.v1);
+    out.extend([tl, tr, bl, tr, br, bl]);
+}
+
 /// Six vertices (two triangles) per quad, with canvas units converted to window pixels.
 pub fn quads_to_vertices(list: &DrawList, canvas: &Canvas) -> Vec<Vertex> {
     let mut out = Vec::with_capacity(list.quads.len() * 6);
@@ -74,6 +109,45 @@ mod tests {
                 .collect(),
             texts: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_quarter_turn_swaps_the_quad_s_width_and_height_about_its_middle() {
+        let c = Canvas::fit(2560, 1080).unwrap(); // scale 1.0, offset.x 320
+        let rect = Rect {
+            x: 100.0,
+            y: 100.0,
+            w: 40.0,
+            h: 10.0,
+        };
+        let mut v = Vec::new();
+        push_quad_rotated(
+            &mut v,
+            &c,
+            rect,
+            UvRect::FULL,
+            [1.0; 4],
+            std::f32::consts::FRAC_PI_2,
+        );
+        assert_eq!(v.len(), 6);
+        let span = |axis: usize| {
+            let lo = v.iter().map(|v| v.pos[axis]).fold(f32::MAX, f32::min);
+            let hi = v.iter().map(|v| v.pos[axis]).fold(f32::MIN, f32::max);
+            (lo, hi)
+        };
+        let (x0, x1) = span(0);
+        let (y0, y1) = span(1);
+        assert!(((x1 - x0) - 10.0).abs() < 1e-3 && ((y1 - y0) - 40.0).abs() < 1e-3);
+        // The middle stays where it was: (120, 105) on the canvas, 320 across on the window.
+        assert!(((x0 + x1) / 2.0 - 440.0).abs() < 1e-3 && ((y0 + y1) / 2.0 - 105.0).abs() < 1e-3);
+        // Clockwise: the picture's top left corner (u0, v0) is now at the top right.
+        let corner = v.iter().find(|v| v.uv == [0.0, 0.0]).unwrap();
+        assert!(corner.pos[0] > 440.0 && corner.pos[1] < 105.0, "{corner:?}");
+        // No turn: the same six vertices as a plain quad.
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        push_quad_rotated(&mut a, &c, rect, UvRect::FULL, [1.0; 4], 0.0);
+        push_quad(&mut b, &c, rect, UvRect::FULL, [1.0; 4]);
+        assert_eq!(a, b);
     }
 
     #[test]

@@ -59,6 +59,24 @@ pub fn push_hud_frame(
                     Filter::Linear,
                 );
             }
+            HudCmd::RotatedImage {
+                image,
+                rect,
+                angle,
+                tint,
+            } => {
+                let Some(handle) = image_of(*image) else {
+                    continue;
+                };
+                out.image_rotated(
+                    handle,
+                    to_rect(rect),
+                    UvRect::FULL,
+                    *tint,
+                    Filter::Linear,
+                    *angle,
+                );
+            }
             HudCmd::Text {
                 pos,
                 text,

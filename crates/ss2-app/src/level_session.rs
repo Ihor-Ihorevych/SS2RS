@@ -88,6 +88,19 @@ impl GameData {
         Ok(Self { vfs, levels })
     }
 
+    /// The description text of the level `id` (its `.dsc` next to its `.nfo`, T10-052), empty without one.
+    pub(crate) fn description_of(&self, id: &str) -> String {
+        let read = || {
+            let level = self.levels.iter().find(|l| l.id == id)?;
+            let (stem, _) = level.nfo.as_str().rsplit_once('.')?;
+            let path = ss2_vfs::VfsPath::new(&format!("{stem}.dsc")).ok()?;
+            let bytes = self.vfs.read(&path).ok()?;
+            let text = String::from_utf8_lossy(&bytes);
+            Some(text.trim_start_matches('\u{feff}').replace('\r', ""))
+        };
+        read().unwrap_or_default()
+    }
+
     /// Every level of the install, sorted by group, then id.
     pub(crate) fn levels(&self) -> &[LevelInfo] {
         &self.levels
@@ -1292,6 +1305,7 @@ fn shot_hud(
     gameplay: &mut ss2_game::entities::GameplayWorld,
     size: (u32, u32),
     shot: crate::cli::HudShot,
+    level_id: &str,
 ) -> ss2_render::UiFrame {
     use ss2_ui::hud::{
         AmmoShown, CrosshairShown, DEFAULT_CROSSHAIR_SIZE, HudState, VehicleAmmoShown, VehicleShown,
@@ -1348,7 +1362,18 @@ fn shot_hud(
         if lines.is_empty() {
             lines = crate::app::netricsa::sample_lines();
         }
-        hud.open_netricsa(lines);
+        hud.open_netricsa(
+            lines,
+            crate::app::netricsa::sample_level(
+                game.find(level_id).map_or(level_id, |l| l.name.as_str()),
+                game.description_of(level_id),
+            ),
+        );
+        // A moment into the page, so the ring is not at its start.
+        hud.tick_netricsa(shot.age.unwrap_or(0.6));
+        if shot.netricsa_description {
+            hud.toggle_netricsa_left();
+        }
     }
     // The first frame starts the first line; then the HUD runs for `age` seconds.
     hud.update(0.0, &state);
@@ -1692,9 +1717,14 @@ pub(crate) fn take_level_screenshot(
     // T10-003: `--hud` draws the HUD over the shot, with the values the flags give and the level's own script
     // lines queued on it (none while a cutscene camera is the view).
     let hud_frame = match view.hud {
-        Some(shot) if overlay.is_none() => {
-            Some(shot_hud(&mut renderer, &game, &mut gameplay, size, shot))
-        }
+        Some(shot) if overlay.is_none() => Some(shot_hud(
+            &mut renderer,
+            &game,
+            &mut gameplay,
+            size,
+            shot,
+            &info.id,
+        )),
         _ => None,
     };
     let image = match &hud_frame {

@@ -54,6 +54,8 @@ pub struct ImageDraw {
     pub tint: Color,
     /// Sampling.
     pub filter: Filter,
+    /// Turned about the middle of `rect`, in radians, clockwise on the screen (0: upright).
+    pub rotation: f32,
 }
 
 /// Draw a bordered image into a rectangle (see [`nine_slice`](crate::nine_slice)).
@@ -231,6 +233,27 @@ impl UiFrame {
             uv,
             tint,
             filter,
+            rotation: 0.0,
+        }))
+    }
+
+    /// Part of an image turned about the middle of `rect` by `rotation` radians (clockwise on the screen).
+    pub fn image_rotated(
+        &mut self,
+        image: ImageHandle,
+        rect: Rect,
+        uv: UvRect,
+        tint: Color,
+        filter: Filter,
+        rotation: f32,
+    ) -> &mut Self {
+        self.push(UiCommand::Image(ImageDraw {
+            image,
+            rect,
+            uv,
+            tint,
+            filter,
+            rotation,
         }))
     }
 

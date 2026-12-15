@@ -252,8 +252,46 @@ impl HudAssets {
             (HudImage::NetricsaPanelCorner, "netricsa_menu_corner"),
             (HudImage::NetricsaPanelTile, "netricsa_menu_tile"),
             (HudImage::NetricsaBoxCorner, "netricsa_textbox_corner"),
+            (HudImage::NetricsaBoxTile, "netricsa_textbox_tile"),
+            (HudImage::NetricsaRing, "backgroundring_netricsa"),
+            (HudImage::NetricsaLeftRing, "leftrotation_ring"),
+            (HudImage::NetricsaRightGlow, "rightrotation_glow"),
+            (HudImage::NetricsaN, "n_netricsa"),
+            (HudImage::NetricsaEtricsa, "etricsa"),
+            (HudImage::NetricsaNet, "net"),
+            (HudImage::NetricsaBars, "bars"),
+            (HudImage::NetricsaShadow, "shadow"),
         ] {
             assets.add_texture(renderer, vfs, role, &format!("{NETRICSA}/{name}.tex"));
+        }
+        // T10-052: the pictures of Netricsa's page that come from the menus' folder.
+        for (role, name) in [
+            (HudImage::NetricsaLogo, "serioussam2logo"),
+            (HudImage::NetricsaKeyTab, "pc_tab"),
+            (HudImage::NetricsaKeyEnter, "pc_enter"),
+            (HudImage::NetricsaButtonBar, "select_button_bar"),
+        ] {
+            let path = format!("content/serioussam2/textures/menu/{name}.tex");
+            assets.add_texture(renderer, vfs, role, &path);
+        }
+        // The strip of the text boxes and the scroll arrow also turned a quarter, because the renderer's turn would
+        // not follow the HUD's stretch to the window (as the damage band below).
+        for (flat, name, path) in [
+            (
+                HudImage::NetricsaBoxTileFlat,
+                "box tile",
+                format!("{NETRICSA}/netricsa_textbox_tile.tex"),
+            ),
+            (
+                HudImage::NetricsaArrowUp,
+                "arrow",
+                "content/serioussam2/textures/menu/arrow_selected.tex".to_string(),
+            ),
+        ] {
+            match read_texture(vfs, &path) {
+                Ok(image) => assets.add_image(renderer, flat, &transpose(&image)),
+                Err(e) => tracing::warn!("HUD picture {name} not loaded: {e}"),
+            }
         }
         assets.add_texture(renderer, vfs, HudImage::AutoAimTarget, AUTO_AIM_TARGET);
         assets.add_texture(renderer, vfs, HudImage::WayPoint, WAY_POINT);

@@ -1,16 +1,23 @@
-//! Netricsa's mission page (T10-008): the screen the player opens with the "display Netricsa" key, a panel over the
-//! stopped world with the title `MISSION OBJECTIVES` and the objectives the level has listed so far.
+//! Netricsa's page (T10-008, T10-052): the screen the player opens with the "display Netricsa" key, a panel over the
+//! stopped world with the Netricsa sign, the level's statistics or its description on the left and the mission
+//! objectives on the right.
 //!
-//! **From the original** (`docs/re/secrets-objectives-beacons.md` section 3.3, `hud-classes.md` section 9): the
-//! page lists every objective whose state is not "not started", newest slot first, with its added text wrapped to
-//! the box; an open objective is drawn in full, an accomplished or failed one at half strength; the list scrolls.
-//! The pictures are the game's own (`Textures/Interface/Netricsa`): the panel's rounded side (the right side is
-//! the left one mirrored), its tile, and the outline of the text box.
+//! **From the original** (`docs/re/secrets-objectives-beacons.md` section 3.3, `hud-classes.md` section 9,
+//! `hud-classes-special.md` section 2, `hud-classes-params.md` section 7 and the values of `HudParams.rsc`): the
+//! panel's place (48, 59.2) and size (548 x 364) on the 640 x 480 canvas; the inner area (4.5 from the left, 8 from
+//! the right, from 0.185 to 0.86 of the height); the left box (to the middle of the panel, from 0.35 to 0.83 of the
+//! height) that shows **seven statistic rows** (score, difficulty, kills, lives when the game has them, secrets
+//! found of all, playing time, estimated time; each a label and a value, 20 apart, the first 35 under the box's top)
+//! or **the level's description** (16 inside the box), switched by the Use key; the objective box on the right with
+//! the title `MISSION OBJECTIVES` and every started objective, newest first (an accomplished or failed one at half
+//! strength); the sign (the ring, the letter N that spins in it, `Etricsa` and `v2.0 LITE`); the scroll arrows that
+//! show only where the text goes on; the drop shadow under the header; and the button bar with its keys. The
+//! pictures are the game's own (`Textures/Interface/Netricsa` and `Textures/Menu`).
 //!
-//! **Chosen** (the drawing functions of the original were not read as wholes, `hud-classes-special.md` section 5):
-//! the panel's and the box's places on the 640 x 480 canvas, the fonts' scales and the colours, scrolling by whole
-//! lines, the hint line at the bottom. The statistics, the level description, the animated rings and the Netricsa
-//! sign of the original's page are not drawn.
+//! **Chosen** (the drawing functions of the original were not read as wholes and their texture boxes were lost with
+//! the compiler's constants): where the right box starts, the places of the statistic columns, of the level name and
+//! of the button bar's pictures, the width of the bar, the tints of the pictures, scrolling by whole lines, no
+//! additive blending of the glow, and no level picture beside the level name.
 
 use std::borrow::Cow;
 
@@ -19,38 +26,101 @@ use crate::geometry::{Rect, Vec2};
 
 use super::{BitmapFont, HAlign, HudCmd, HudFrame, HudImage, HudMetrics, HudResources};
 
-/// The panel, in canvas units: it is as wide as its two rounded sides and the tile between them need.
-const PANEL: (f32, f32, f32, f32) = (24.0, 24.0, 592.0, 432.0);
-/// The part of the panel's height the picture's side takes across (the picture is a quarter as wide as high).
+/// The panel (`CNetricsaHudElementParams`: position and `nhep_vSize`), in canvas units.
+const PANEL: (f32, f32, f32, f32) = (48.0, 59.2, 548.0, 364.0);
+/// The picture of the panel's side is a quarter as wide as high.
 const SIDE_RATIO: f32 = 0.25;
-/// Where the title's line sits (its top) and its centre.
-const TITLE_AT: (f32, f32) = (320.0, 50.0);
-/// The text box inside the panel: left, top, width, height.
-const BOX: (f32, f32, f32, f32) = (64.0, 112.0, 512.0, 268.0);
-/// Between the box's edge and its text.
-const BOX_PAD: f32 = 12.0;
-/// The hint line under the box (its top).
-const HINT_Y: f32 = 410.0;
-/// The scales of the title's font (`SeriousZurich_HD`) and of the list's and the hint's (`SeriousVerdana_HD`), in
-/// canvas units per texel.
-const TITLE_SCALE: f32 = 0.24;
+/// The inner area: from the left edge, from the right edge, from the top and to the bottom (shares of the height).
+const INNER_LEFT: f32 = 4.5;
+const INNER_RIGHT: f32 = 8.0;
+const INNER_TOP: f32 = 0.185;
+const INNER_BOTTOM: f32 = 0.86;
+/// The left box: to the middle of the width, from and to these shares of the height.
+const LEFT_TOP: f32 = 0.35;
+const LEFT_BOTTOM: f32 = 0.83;
+/// The objective box starts here, from the panel's left edge (**chosen**: the title sits at 327 and its text margin
+/// is 20).
+const OBJ_LEFT: f32 = 307.0;
+/// The objective box's text margins: top, bottom, left, right (`nhep_mObjMargins`).
+const OBJ_MARGINS: (f32, f32, f32, f32) = (53.0, 16.0, 20.0, 15.0);
+/// The description's margin on every side (`nhep_mLevelDescMargins`).
+const DESC_MARGIN: f32 = 16.0;
+/// The title's place from the panel's corner (`nhep_vObjTitleRelPos`).
+const TITLE_REL: (f32, f32) = (327.0, 80.1);
+/// The statistic rows: spacing, the first row under the box's top (`nhep_fStatLineSpacing`, `nhep_fStatTopMargin`),
+/// and the gap between a label and its value.
+const STAT_SPACING: f32 = 20.0;
+const STAT_TOP: f32 = 35.0;
+const STAT_GAP: f32 = 8.0;
+/// The logo's place and size from the panel's corner (`nhep_vLogoRelPos`, `nhep_vLogoSize`).
+const LOGO_REL: (f32, f32, f32, f32) = (340.0, 12.0, 150.0, 50.0);
+/// The ring: its corner from the panel's, its stretch and its speed in degrees a second (`nhep_vRingRelPos`,
+/// `nhep_fRingStretch`, `nhep_fRingRotSpeed`), and the stretch of the letter N (`nhep_fNStretch`).
+const RING_REL: (f32, f32) = (10.82, 18.0);
+const RING_STRETCH: f32 = 0.25;
+const RING_DEGREES_PER_SECOND: f32 = 180.0;
+const N_STRETCH: f32 = 0.2;
+/// `Etricsa` and the `v2.0 LITE` text from the panel's corner (`nhep_vEtricsaRelPos`, `nhep_fEtricsaStretch`,
+/// `nhep_vVerRelPos`), the sign's text size.
+const ETRICSA_REL: (f32, f32) = (45.2, 46.2);
+const ETRICSA_STRETCH: f32 = 0.157;
+const VERSION_REL: (f32, f32) = (125.0, 50.5);
+const VERSION_SIZE: f32 = 12.0;
+/// The level's name: where `LEVEL` stands from the panel's corner (`nhep_vLevelRelPos`) and how far its name is
+/// from it.
+const LEVEL_REL: (f32, f32) = (20.2, 85.0);
+const LEVEL_GAP: f32 = 8.0;
+/// The grid and the bars behind the boxes (`nhep_vNetRelPos`, `nhep_vBarsRelPos`, `nhep_fBarsStretch`), and the
+/// sniper picture's place and stretch (`nhep_vSniperRelPos`, `nhep_fSniperStretch`).
+const NET_REL: (f32, f32) = (12.0, 135.0);
+const BARS_REL: (f32, f32) = (294.43, 78.74);
+const BARS_STRETCH: f32 = 1.642;
+const SNIPER_REL: (f32, f32) = (311.25, 70.2);
+const SNIPER_STRETCH: f32 = 0.3;
+/// The drop shadow under the header: its height (`nhep_fShadowH`).
+const SHADOW_HEIGHT: f32 = 10.0;
+/// The button bar: its corner from the panel's, its picture stretch (`nhep_vButtonsBarRelPos`,
+/// `nhep_fButtonStretch`), the places of the two labels (`nhep_vTextRelPosForExit`, `...ForUse`) and its width.
+const BAR_REL: (f32, f32) = (23.0, 322.0);
+const BAR_STRETCH: f32 = 0.185;
+const BAR_WIDTH: f32 = 502.0;
+const EXIT_TEXT_REL: (f32, f32) = (48.0, 326.0);
+const USE_TEXT_REL: (f32, f32) = (118.0, 326.0);
+/// The scroll arrow's size and its distance from the text (`nhep_fScrollButtonSize`, `nhep_fScrollButtonOffsetY`).
+const ARROW_SIZE: f32 = 15.0;
+const ARROW_OFFSET: f32 = 5.0;
+/// How long an arrow stays bright after the text moved.
+const ARROW_FLASH: f32 = 0.25;
+/// The size of the text box's corner picture (it is 32 by 32 texels).
+const CORNER: f32 = 32.0;
+/// The scales of the fonts (`SeriousVerdana_HD`), in canvas units per texel.
 const LIST_SCALE: f32 = 0.2;
 const HINT_SCALE: f32 = 0.15;
 /// The size of a line in the fallback font, canvas units, and how many characters of it fit a line.
 const FALLBACK_PX: f32 = 14.0;
-const FALLBACK_COLUMNS: usize = 58;
-/// The width of the outline's pictures in canvas units.
-const OUTLINE: f32 = 8.0;
+const FALLBACK_COLUMNS: usize = 36;
 /// The dark layer over the world behind the panel.
 const DIM: Color = Color([0.0, 0.0, 0.0, 0.6]);
-/// The panel's and outline's tint (white shows the pictures as they are), the title's and the text's colours.
+/// Colours of the data: the text (`nhep_colFont`), the box lines (`nhep_colDescLine`), the shadow
+/// (`nhep_colShadow`), the bars (`nhep_colBars`) and the button bar (`nhep_colButtonBar`).
 const WHITE: Color = Color([1.0, 1.0, 1.0, 1.0]);
-const OUTLINE_TINT: Color = Color([0.45, 0.8, 1.0, 0.9]);
-const TITLE: Color = Color([0.55, 0.9, 1.0, 1.0]);
-const HINT: Color = Color([0.7, 0.85, 0.95, 0.8]);
-/// The scroll bar's track and thumb.
+const PALE_BLUE: Color = rgba(0xCA, 0xCD, 0xFF, 0xFF);
+const LINE: Color = rgba(0x04, 0x7B, 0xAF, 0xFF);
+const SHADOW: Color = rgba(0xFF, 0xFF, 0xFF, 0x80);
+const BARS: Color = rgba(0xBF, 0xBF, 0xBF, 0x80);
+const BUTTON_BAR: Color = rgba(0x00, 0x84, 0x92, 0xFF);
+/// The thumb of the objective list's scroll bar (not in the original: the arrows are its only sign).
 const TRACK: Color = Color([0.45, 0.8, 1.0, 0.2]);
 const THUMB: Color = Color([0.45, 0.8, 1.0, 0.7]);
+
+const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color {
+    Color([
+        r as f32 / 255.0,
+        g as f32 / 255.0,
+        b as f32 / 255.0,
+        a as f32 / 255.0,
+    ])
+}
 
 /// One objective as the page lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,14 +131,56 @@ pub struct ObjectiveLine {
     pub dimmed: bool,
 }
 
+/// What the page tells of the level (T10-052): its name and description, and the numbers of the statistics.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NetricsaLevel {
+    /// The level's name (`LEVEL` and then this, in the header).
+    pub name: String,
+    /// The level's description text (`<level>.dsc`).
+    pub description: String,
+    /// The score.
+    pub score: i64,
+    /// The difficulty's name.
+    pub difficulty: String,
+    /// Enemies killed.
+    pub kills: u32,
+    /// Lives left; `None` when the game has none (the row is left out).
+    pub lives: Option<u32>,
+    /// Secrets found.
+    pub secrets: u32,
+    /// Secrets the level has.
+    pub secrets_total: u32,
+    /// Seconds played.
+    pub playing_seconds: u32,
+    /// The level's estimated time in seconds, 0 without one.
+    pub par_seconds: u32,
+}
+
+/// Which of the two text areas moved lately.
+#[derive(Clone, Copy)]
+enum Area {
+    Objectives,
+    Description,
+}
+
 /// What the page shows and where it is scrolled to.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct NetricsaPage {
     objectives: Vec<ObjectiveLine>,
+    level: NetricsaLevel,
+    /// Whether the left box shows the description (`nhe_bShowLevelDesc`) and not the statistics.
+    description: bool,
     /// The first line shown, counted over every wrapped line of the list.
     first: usize,
     /// How far [`Self::first`] may go, as the last drawing found.
     max_first: usize,
+    /// The same for the description.
+    desc_first: usize,
+    desc_max: usize,
+    /// Seconds the page has been open (the ring's turn, the arrows' flash).
+    clock: f32,
+    /// The clock at the last scroll of each area.
+    moved: [f32; 2],
 }
 
 /// One wrapped line of the list; `None` text is the space between two objectives.
@@ -77,15 +189,57 @@ struct Row {
     dimmed: bool,
 }
 
+/// The seconds as `HH:MM:SS`.
+fn clock_text(seconds: u32) -> String {
+    format!(
+        "{:02}:{:02}:{:02}",
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60
+    )
+}
+
+/// The statistic rows of `level`, label and value, in the order of the original's page.
+fn statistic_rows(level: &NetricsaLevel) -> Vec<(&'static str, String)> {
+    let mut rows = vec![
+        ("SCORE:", level.score.to_string()),
+        ("DIFFICULTY:", level.difficulty.clone()),
+        ("KILLS:", level.kills.to_string()),
+    ];
+    if let Some(lives) = level.lives {
+        rows.push(("LIVES:", lives.to_string()));
+    }
+    rows.push((
+        "SECRETS:",
+        format!("{}/{}", level.secrets, level.secrets_total),
+    ));
+    rows.push(("PLAYTIME:", clock_text(level.playing_seconds)));
+    rows.push(("EST. TIME:", clock_text(level.par_seconds)));
+    rows
+}
+
 impl NetricsaPage {
-    /// The page of `objectives`, newest first, scrolled to the top.
+    /// The page of `objectives`, newest first, scrolled to the top, with the statistics on the left.
     #[must_use]
     pub fn new(objectives: Vec<ObjectiveLine>) -> Self {
         Self {
             objectives,
+            level: NetricsaLevel::default(),
+            description: false,
             first: 0,
             max_first: 0,
+            desc_first: 0,
+            desc_max: 0,
+            clock: 0.0,
+            moved: [f32::MIN; 2],
         }
+    }
+
+    /// The same page with what it tells of the level.
+    #[must_use]
+    pub fn with_level(mut self, level: NetricsaLevel) -> Self {
+        self.level = level;
+        self
     }
 
     /// The objectives listed.
@@ -100,10 +254,44 @@ impl NetricsaPage {
         self.first
     }
 
-    /// Scroll by `lines` (negative: up), as far as the list goes.
+    /// The first line of the description shown.
+    #[must_use]
+    pub fn description_line(&self) -> usize {
+        self.desc_first
+    }
+
+    /// Whether the left box shows the level's description and not its statistics.
+    #[must_use]
+    pub fn shows_description(&self) -> bool {
+        self.description
+    }
+
+    /// Let `dt` seconds pass: the ring turns and the arrows flash by this clock.
+    pub fn tick(&mut self, dt: f32) {
+        self.clock += dt.max(0.0);
+    }
+
+    /// Switch the left box between the statistics and the description (`HC_NETRICSA_USE`).
+    pub fn toggle_left(&mut self) {
+        self.description = !self.description;
+    }
+
+    /// Scroll the objectives by `lines` (negative: up), as far as the list goes.
     pub fn scroll(&mut self, lines: i32) {
         let to = (self.first as i64 + i64::from(lines)).clamp(0, self.max_first as i64);
+        if to as usize != self.first {
+            self.moved[Area::Objectives as usize] = self.clock;
+        }
         self.first = to as usize;
+    }
+
+    /// Scroll the description by `lines` (negative: up), as far as the text goes.
+    pub fn scroll_description(&mut self, lines: i32) {
+        let to = (self.desc_first as i64 + i64::from(lines)).clamp(0, self.desc_max as i64);
+        if to as usize != self.desc_first {
+            self.moved[Area::Description as usize] = self.clock;
+        }
+        self.desc_first = to as usize;
     }
 
     fn rows(&self, font: Option<&BitmapFont>, room: f32) -> Vec<Row> {
@@ -116,32 +304,19 @@ impl NetricsaPage {
                     dimmed: false,
                 });
             }
-            let mut push = |line: &str| {
+            wrap(font, room, &objective.text, |line| {
                 rows.push(Row {
                     text: Some(line.to_owned()),
                     dimmed: objective.dimmed,
                 });
-            };
-            match font {
-                Some(font) => font.wrap(&objective.text, room as i32, &mut push),
-                None => wrap_columns(&objective.text, FALLBACK_COLUMNS, &mut push),
-            }
+            });
         }
         rows
     }
 
     /// Draw the page over the whole window.
     pub fn draw(&mut self, m: &HudMetrics, res: &HudResources<'_>, out: &mut HudFrame) {
-        let at = |x: f32, y: f32, w: f32, h: f32| {
-            let a = m.point(x, y);
-            let b = m.point(x + w, y + h);
-            Rect {
-                x: a.x,
-                y: a.y,
-                w: b.x - a.x,
-                h: b.y - a.y,
-            }
-        };
+        let at = |x: f32, y: f32, w: f32, h: f32| rect_of(m, x, y, w, h);
         let window = Rect {
             x: 0.0,
             y: 0.0,
@@ -150,10 +325,13 @@ impl NetricsaPage {
         };
         out.quad(window, DIM);
 
-        // The panel: the rounded side, the tile, the side mirrored.
         let (px, py, pw, ph) = PANEL;
+        let size_of = |image| (res.image_size)(image).map(|(w, h)| (w as f32, h as f32));
+        let have = |image| size_of(image).is_some();
+        let font = res.messages;
+
+        // The panel: the rounded side, the tile, the side mirrored.
         let side = ph * SIDE_RATIO;
-        let have = |image| (res.image_size)(image).is_some();
         if have(HudImage::NetricsaPanelCorner) && have(HudImage::NetricsaPanelTile) {
             out.image(HudImage::NetricsaPanelCorner, at(px, py, side, ph), WHITE);
             out.image(
@@ -171,99 +349,470 @@ impl NetricsaPage {
             out.quad(at(px, py, pw, ph), Color([0.05, 0.13, 0.22, 0.95]));
         }
 
+        let inner_left = px + INNER_LEFT;
+        let inner_right = px + pw - INNER_RIGHT;
+        let inner_top = py + ph * INNER_TOP;
+        let inner_bottom = py + ph * INNER_BOTTOM;
+        let left_box = (
+            inner_left,
+            py + ph * LEFT_TOP,
+            px + pw * 0.5 - inner_left,
+            ph * (LEFT_BOTTOM - LEFT_TOP),
+        );
+        let right_box = (
+            px + OBJ_LEFT,
+            inner_top,
+            inner_right - (px + OBJ_LEFT),
+            inner_bottom - inner_top,
+        );
+
+        // Behind the boxes: the grid on the left, the lines and the sniper's picture on the right.
+        if let Some((w, h)) = size_of(HudImage::NetricsaNet) {
+            let w = w.min(left_box.2 - 8.0);
+            out.image(
+                HudImage::NetricsaNet,
+                at(px + NET_REL.0, py + NET_REL.1, w, h),
+                Color([1.0, 1.0, 1.0, 0.6]),
+            );
+        }
+        if let Some((w, h)) = size_of(HudImage::NetricsaBars) {
+            out.image(
+                HudImage::NetricsaBars,
+                at(
+                    px + BARS_REL.0,
+                    py + BARS_REL.1,
+                    w * BARS_STRETCH,
+                    h * BARS_STRETCH,
+                ),
+                BARS,
+            );
+        }
+        if let Some((w, h)) = size_of(HudImage::WayPoint) {
+            out.image(
+                HudImage::WayPoint,
+                at(
+                    px + SNIPER_REL.0,
+                    py + SNIPER_REL.1,
+                    w * SNIPER_STRETCH,
+                    h * SNIPER_STRETCH,
+                ),
+                Color([1.0, 1.0, 1.0, 0.5]),
+            );
+        }
+
+        self.sign(m, res, out, (px, py));
+        if have(HudImage::NetricsaShadow) {
+            out.image(
+                HudImage::NetricsaShadow,
+                at(
+                    inner_left,
+                    inner_top,
+                    inner_right - inner_left,
+                    SHADOW_HEIGHT,
+                ),
+                SHADOW,
+            );
+        }
+        if have(HudImage::NetricsaLogo) {
+            let (x, y, w, h) = LOGO_REL;
+            out.image(HudImage::NetricsaLogo, at(px + x, py + y, w, h), WHITE);
+        }
+
+        // The level's name.
+        let pitch = line_pitch(font);
+        let label_width = text_width(font, "LEVEL", LIST_SCALE);
         text(
             m,
             out,
-            res.numbers,
-            "MISSION OBJECTIVES",
-            Vec2 {
-                x: m.point(TITLE_AT.0, TITLE_AT.1).x,
-                y: m.point(TITLE_AT.0, TITLE_AT.1).y,
-            },
-            TITLE_SCALE,
-            HAlign::Center,
-            TITLE,
+            font,
+            "LEVEL",
+            m.point(px + LEVEL_REL.0, py + LEVEL_REL.1),
+            LIST_SCALE,
+            HAlign::Left,
+            PALE_BLUE,
+        );
+        text(
+            m,
+            out,
+            font,
+            &self.level.name,
+            m.point(px + LEVEL_REL.0 + label_width + LEVEL_GAP, py + LEVEL_REL.1),
+            LIST_SCALE,
+            HAlign::Left,
+            WHITE,
         );
 
-        let (bx, by, bw, bh) = BOX;
-        outline(out, res, &at, (bx, by, bw, bh));
+        box_frame(out, res, &at, left_box);
+        box_frame(out, res, &at, right_box);
 
-        // The list.
+        self.left(m, res, out, left_box, pitch);
+        self.right(m, res, out, right_box, pitch);
+        self.button_bar(m, res, out, (px, py));
+    }
+
+    /// The sign: the still ring, the two that turn, the letter N that spins, `Etricsa` and `v2.0 LITE`.
+    fn sign(
+        &self,
+        m: &HudMetrics,
+        res: &HudResources<'_>,
+        out: &mut HudFrame,
+        (px, py): (f32, f32),
+    ) {
+        let size_of = |image| (res.image_size)(image).map(|(w, h)| (w as f32, h as f32));
+        let angle = self.clock * RING_DEGREES_PER_SECOND.to_radians();
+        if let Some((w, h)) = size_of(HudImage::NetricsaRing) {
+            let (w, h) = (w * RING_STRETCH, h * RING_STRETCH);
+            let (cx, cy) = (px + RING_REL.0 + w / 2.0, py + RING_REL.1 + h / 2.0);
+            let ring = rect_of(m, cx - w / 2.0, cy - h / 2.0, w, h);
+            out.image(HudImage::NetricsaRing, ring, WHITE);
+            out.image_rotated(HudImage::NetricsaLeftRing, ring, angle, WHITE);
+            out.image_rotated(HudImage::NetricsaRightGlow, ring, -angle, WHITE);
+            if let Some((nw, nh)) = size_of(HudImage::NetricsaN) {
+                // The letter turns about its upright axis: its width follows the cosine, a negative one shows it
+                // from behind.
+                let nw = nw * N_STRETCH * angle.cos();
+                let nh = nh * N_STRETCH;
+                let uv = if nw < 0.0 {
+                    [1.0, 0.0, 0.0, 1.0]
+                } else {
+                    [0.0, 0.0, 1.0, 1.0]
+                };
+                out.image_uv(
+                    HudImage::NetricsaN,
+                    rect_of(m, cx - nw.abs() / 2.0, cy - nh / 2.0, nw.abs(), nh),
+                    uv,
+                    WHITE,
+                );
+            }
+        }
+        if let Some((w, h)) = size_of(HudImage::NetricsaEtricsa) {
+            out.image(
+                HudImage::NetricsaEtricsa,
+                rect_of(
+                    m,
+                    px + ETRICSA_REL.0,
+                    py + ETRICSA_REL.1,
+                    w * ETRICSA_STRETCH,
+                    h * ETRICSA_STRETCH,
+                ),
+                WHITE,
+            );
+        }
+        text(
+            m,
+            out,
+            res.messages,
+            "v2.0 LITE",
+            m.point(px + VERSION_REL.0, py + VERSION_REL.1),
+            LIST_SCALE * VERSION_SIZE / 14.0,
+            HAlign::Left,
+            PALE_BLUE,
+        );
+    }
+
+    /// The left box: the statistics, or the description.
+    fn left(
+        &mut self,
+        m: &HudMetrics,
+        res: &HudResources<'_>,
+        out: &mut HudFrame,
+        (bx, by, bw, bh): (f32, f32, f32, f32),
+        pitch: f32,
+    ) {
         let font = res.messages;
-        let (pitch, lines) = match font {
-            Some(font) => (
-                font.line_height() as f32 * LIST_SCALE,
-                ((bh - 2.0 * BOX_PAD) / (font.line_height() as f32 * LIST_SCALE)) as usize,
-            ),
-            None => (
-                FALLBACK_PX * 1.3,
-                ((bh - 2.0 * BOX_PAD) / (FALLBACK_PX * 1.3)) as usize,
-            ),
-        };
-        let lines = lines.max(1);
-        // The box is as wide on the screen as the window's canvas says, but text is sized by the uniform scale: the
-        // room is counted in pixels and turned into texels.
-        let room_px = at(0.0, 0.0, bw - 2.0 * BOX_PAD - OUTLINE, 0.0).w;
-        let rows = self.rows(font, room_px / m.len(LIST_SCALE));
-        self.max_first = rows.len().saturating_sub(lines);
-        self.first = self.first.min(self.max_first);
-        for (n, row) in rows.iter().skip(self.first).take(lines).enumerate() {
-            let Some(line) = &row.text else { continue };
-            let alpha = if row.dimmed { 0.5 } else { 1.0 };
-            let origin = m.point(bx + BOX_PAD, by + BOX_PAD + n as f32 * pitch);
+        if !self.description {
+            let middle = bx + bw * 0.5;
+            let mut y = by + STAT_TOP;
+            for (label, value) in statistic_rows(&self.level) {
+                let at = |x: f32| m.point(x, y - pitch / 2.0);
+                text(
+                    m,
+                    out,
+                    font,
+                    label,
+                    at(middle),
+                    LIST_SCALE,
+                    HAlign::Right,
+                    PALE_BLUE,
+                );
+                text(
+                    m,
+                    out,
+                    font,
+                    &value,
+                    at(middle + STAT_GAP),
+                    LIST_SCALE,
+                    HAlign::Left,
+                    WHITE,
+                );
+                y += STAT_SPACING;
+            }
+            return;
+        }
+        let (x, y) = (bx + DESC_MARGIN, by + DESC_MARGIN);
+        let (w, h) = (bw - 2.0 * DESC_MARGIN, bh - 2.0 * DESC_MARGIN);
+        let room = rect_of(m, 0.0, 0.0, w, 0.0).w / m.len(LIST_SCALE);
+        let mut rows = Vec::new();
+        wrap(font, room, &self.level.description, |line| {
+            rows.push(line.trim_end().to_owned());
+        });
+        let lines = ((h / pitch) as usize).max(1);
+        self.desc_max = rows.len().saturating_sub(lines);
+        self.desc_first = self.desc_first.min(self.desc_max);
+        for (n, line) in rows.iter().skip(self.desc_first).take(lines).enumerate() {
             text(
                 m,
                 out,
                 font,
                 line,
-                origin,
+                m.point(x, y + n as f32 * pitch),
+                LIST_SCALE,
+                HAlign::Left,
+                PALE_BLUE,
+            );
+        }
+        self.arrows(
+            m,
+            res,
+            out,
+            (x + w / 2.0, y, y + h),
+            (self.desc_first > 0, self.desc_first < self.desc_max),
+            Area::Description,
+        );
+    }
+
+    /// The right box: the title and the objectives.
+    fn right(
+        &mut self,
+        m: &HudMetrics,
+        res: &HudResources<'_>,
+        out: &mut HudFrame,
+        (bx, by, bw, bh): (f32, f32, f32, f32),
+        pitch: f32,
+    ) {
+        let font = res.messages;
+        let (px, py, _, _) = PANEL;
+        text(
+            m,
+            out,
+            font,
+            "MISSION OBJECTIVES",
+            m.point(px + TITLE_REL.0, py + TITLE_REL.1),
+            LIST_SCALE,
+            HAlign::Left,
+            PALE_BLUE,
+        );
+        let (top, bottom, left, right) = OBJ_MARGINS;
+        let (x, y) = (bx + left, by + top);
+        let (w, h) = (bw - left - right, bh - top - bottom);
+        let lines = ((h / pitch) as usize).max(1);
+        let room = rect_of(m, 0.0, 0.0, w, 0.0).w / m.len(LIST_SCALE);
+        let rows = self.rows(font, room);
+        self.max_first = rows.len().saturating_sub(lines);
+        self.first = self.first.min(self.max_first);
+        for (n, row) in rows.iter().skip(self.first).take(lines).enumerate() {
+            let Some(line) = &row.text else { continue };
+            let alpha = if row.dimmed { 0.5 } else { 1.0 };
+            text(
+                m,
+                out,
+                font,
+                line,
+                m.point(x, y + n as f32 * pitch),
                 LIST_SCALE,
                 HAlign::Left,
                 Color([1.0, 1.0, 1.0, alpha]),
             );
         }
-        // The scroll bar, where the list is longer than the box.
+        self.arrows(
+            m,
+            res,
+            out,
+            (x + w / 2.0, y, y + h),
+            (self.first > 0, self.first < self.max_first),
+            Area::Objectives,
+        );
+        // A thin bar at the box's edge for where the list is, kept from T10-008.
         if self.max_first > 0 {
-            let (tx, ty, th) = (bx + bw - OUTLINE - 2.0, by + BOX_PAD, bh - 2.0 * BOX_PAD);
-            out.quad(at(tx, ty, 3.0, th), TRACK);
-            let share = lines as f32 / rows.len() as f32;
-            let thumb = (th * share).max(10.0);
-            let offset = (th - thumb) * self.first as f32 / self.max_first as f32;
-            out.quad(at(tx, ty + offset, 3.0, thumb), THUMB);
+            let (tx, ty) = (bx + bw - 10.0, y);
+            out.quad(rect_of(m, tx, ty, 3.0, h), TRACK);
+            let thumb = (h * lines as f32 / rows.len() as f32).max(10.0);
+            let offset = (h - thumb) * self.first as f32 / self.max_first as f32;
+            out.quad(rect_of(m, tx, ty + offset, 3.0, thumb), THUMB);
         }
+    }
 
+    /// The scroll arrows of one text area: up where it was scrolled down, down where it goes on. `(x, top, bottom)`
+    /// are the text area's middle and its two ends; `(up, down)` say which arrows show.
+    fn arrows(
+        &self,
+        m: &HudMetrics,
+        res: &HudResources<'_>,
+        out: &mut HudFrame,
+        (x, top, bottom): (f32, f32, f32),
+        (up, down): (bool, bool),
+        area: Area,
+    ) {
+        if (res.image_size)(HudImage::NetricsaArrowUp).is_none() {
+            return;
+        }
+        let bright = self.clock - self.moved[area as usize] < ARROW_FLASH;
+        let tint = if bright {
+            WHITE
+        } else {
+            Color([1.0, 1.0, 1.0, 0.5])
+        };
+        let mut put = |y: f32, uv: [f32; 4]| {
+            let rect = rect_of(
+                m,
+                x - ARROW_SIZE / 2.0,
+                y - ARROW_SIZE / 2.0,
+                ARROW_SIZE,
+                ARROW_SIZE,
+            );
+            out.image_uv(HudImage::NetricsaArrowUp, rect, uv, tint);
+        };
+        if up {
+            put(top - ARROW_OFFSET - ARROW_SIZE / 2.0, [0.0, 0.0, 1.0, 1.0]);
+        }
+        if down {
+            put(
+                bottom + ARROW_OFFSET + ARROW_SIZE / 2.0,
+                [0.0, 1.0, 1.0, 0.0],
+            );
+        }
+    }
+
+    /// The button bar under the boxes: the key that closes the page and the one that switches the left box.
+    fn button_bar(
+        &self,
+        m: &HudMetrics,
+        res: &HudResources<'_>,
+        out: &mut HudFrame,
+        (px, py): (f32, f32),
+    ) {
+        let size_of = |image| (res.image_size)(image).map(|(w, h)| (w as f32, h as f32));
+        let (bx, by) = (px + BAR_REL.0, py + BAR_REL.1);
+        let bar_h = size_of(HudImage::NetricsaButtonBar).map_or(0.0, |(_, h)| h * BAR_STRETCH);
+        if bar_h > 0.0 {
+            out.image(
+                HudImage::NetricsaButtonBar,
+                rect_of(m, bx, by, BAR_WIDTH, bar_h),
+                BUTTON_BAR,
+            );
+        }
+        for (image, text_rel) in [
+            (HudImage::NetricsaKeyTab, EXIT_TEXT_REL),
+            (HudImage::NetricsaKeyEnter, USE_TEXT_REL),
+        ] {
+            let Some((w, h)) = size_of(image) else {
+                continue;
+            };
+            let (w, h) = (w * BAR_STRETCH, h * BAR_STRETCH);
+            out.image(
+                image,
+                rect_of(m, px + text_rel.0 - w - 4.0, by + (bar_h - h) / 2.0, w, h),
+                WHITE,
+            );
+        }
         text(
             m,
             out,
             res.messages,
-            "TAB / ESC: close      UP / DOWN: scroll",
-            m.point(TITLE_AT.0, HINT_Y),
+            "exit",
+            m.point(px + EXIT_TEXT_REL.0, py + EXIT_TEXT_REL.1),
+            LIST_SCALE,
+            HAlign::Left,
+            PALE_BLUE,
+        );
+        let toggle = if self.description {
+            "statistic"
+        } else {
+            "description"
+        };
+        text(
+            m,
+            out,
+            res.messages,
+            toggle,
+            m.point(px + USE_TEXT_REL.0, py + USE_TEXT_REL.1),
+            LIST_SCALE,
+            HAlign::Left,
+            PALE_BLUE,
+        );
+        let [r, g, b, _] = PALE_BLUE.0;
+        text(
+            m,
+            out,
+            res.messages,
+            "UP / DOWN: objectives    PAGE UP / PAGE DOWN: description",
+            m.point(px + PANEL.2 / 2.0, py + PANEL.3 + 6.0),
             HINT_SCALE,
             HAlign::Center,
-            HINT,
+            Color([r, g, b, 0.7]),
         );
     }
 }
 
-/// The text box: a dark fill, a thin line round it and the game's rounded corner picture at its four corners (the
-/// picture is left out without it).
-fn outline(
+/// `x, y, w, h` in canvas units as a window rectangle.
+fn rect_of(m: &HudMetrics, x: f32, y: f32, w: f32, h: f32) -> Rect {
+    let a = m.point(x, y);
+    let b = m.point(x + w, y + h);
+    Rect {
+        x: a.x,
+        y: a.y,
+        w: b.x - a.x,
+        h: b.y - a.y,
+    }
+}
+
+/// The distance between two lines of the list, canvas units.
+fn line_pitch(font: Option<&BitmapFont>) -> f32 {
+    match font {
+        Some(font) => font.line_height() as f32 * LIST_SCALE,
+        None => FALLBACK_PX * 1.3,
+    }
+}
+
+/// The width of `line` in canvas units.
+fn text_width(font: Option<&BitmapFont>, line: &str, scale: f32) -> f32 {
+    match font {
+        Some(font) => font.width(line) as f32 * scale,
+        None => line.chars().count() as f32 * FALLBACK_PX * 0.55,
+    }
+}
+
+/// Break `text` into lines `room` texels wide (the fallback font counts columns).
+fn wrap(font: Option<&BitmapFont>, room: f32, text: &str, mut push: impl FnMut(&str)) {
+    let text = text.replace('\r', "");
+    match font {
+        Some(font) => font.wrap(&text, room as i32, &mut push),
+        None => wrap_columns(&text, FALLBACK_COLUMNS, &mut push),
+    }
+}
+
+/// A text box: a dark fill and, where the pictures are there, its four rounded corners and the lines between them
+/// (`RenderLeftSide`: the corner picture at its native size, the strip turned a quarter for the top and bottom
+/// edges), in the box line colour; a thin line without them.
+fn box_frame(
     out: &mut HudFrame,
     res: &HudResources<'_>,
     at: &dyn Fn(f32, f32, f32, f32) -> Rect,
     (x, y, w, h): (f32, f32, f32, f32),
 ) {
-    let c = OUTLINE;
     out.quad(at(x, y, w, h), Color([0.0, 0.0, 0.0, 0.35]));
-    let line = Color([0.45, 0.8, 1.0, 0.35]);
-    let t = 0.75;
-    out.quad(at(x, y, w, t), line);
-    out.quad(at(x, y + h - t, w, t), line);
-    out.quad(at(x, y, t, h), line);
-    out.quad(at(x + w - t, y, t, h), line);
-    if (res.image_size)(HudImage::NetricsaBoxCorner).is_none() {
+    let have_corner = (res.image_size)(HudImage::NetricsaBoxCorner).is_some();
+    let have_tile = (res.image_size)(HudImage::NetricsaBoxTile).is_some()
+        && (res.image_size)(HudImage::NetricsaBoxTileFlat).is_some();
+    if !have_corner || !have_tile {
+        let t = 0.75;
+        out.quad(at(x, y, w, t), LINE);
+        out.quad(at(x, y + h - t, w, t), LINE);
+        out.quad(at(x, y, t, h), LINE);
+        out.quad(at(x + w - t, y, t, h), LINE);
         return;
     }
+    let c = CORNER;
     // The picture is the top left corner; mirrored for the others.
     for (cx, cy, uv) in [
         (x, y, [0.0, 0.0, 1.0, 1.0]),
@@ -271,13 +820,35 @@ fn outline(
         (x, y + h - c, [0.0, 1.0, 1.0, 0.0]),
         (x + w - c, y + h - c, [1.0, 1.0, 0.0, 0.0]),
     ] {
-        out.image_uv(
-            HudImage::NetricsaBoxCorner,
-            at(cx, cy, c, c),
-            uv,
-            OUTLINE_TINT,
-        );
+        out.image_uv(HudImage::NetricsaBoxCorner, at(cx, cy, c, c), uv, LINE);
     }
+    // The strip is 32 across with its line on the left side: as it is for the left edge, mirrored for the right.
+    let (long_v, long_h) = (h - 2.0 * c, w - 2.0 * c);
+    out.image_uv(
+        HudImage::NetricsaBoxTile,
+        at(x, y + c, c, long_v),
+        [0.0, 0.0, 1.0, 1.0],
+        LINE,
+    );
+    out.image_uv(
+        HudImage::NetricsaBoxTile,
+        at(x + w - c, y + c, c, long_v),
+        [1.0, 0.0, 0.0, 1.0],
+        LINE,
+    );
+    // The strip turned a quarter has its line along the top; upside down along the bottom.
+    out.image_uv(
+        HudImage::NetricsaBoxTileFlat,
+        at(x + c, y, long_h, c),
+        [0.0, 0.0, 1.0, 1.0],
+        LINE,
+    );
+    out.image_uv(
+        HudImage::NetricsaBoxTileFlat,
+        at(x + c, y + h - c, long_h, c),
+        [0.0, 1.0, 1.0, 0.0],
+        LINE,
+    );
 }
 
 /// One line in `font` at `scale` canvas units per texel over a shadow, or in the fallback text.
@@ -367,14 +938,36 @@ mod tests {
             .collect()
     }
 
+    fn level() -> NetricsaLevel {
+        NetricsaLevel {
+            name: "JUNGLE".to_owned(),
+            description: "Welcome to M'Digbo, Sam!\r\nFind the village. ".repeat(30),
+            score: 12_345,
+            difficulty: "NORMAL".to_owned(),
+            kills: 42,
+            lives: Some(3),
+            secrets: 1,
+            secrets_total: 4,
+            playing_seconds: 3725,
+            par_seconds: 600,
+        }
+    }
+
     fn draw(page: &mut NetricsaPage, with_font: bool) -> HudFrame {
+        draw_with(page, with_font, &|_| None)
+    }
+
+    fn draw_with(
+        page: &mut NetricsaPage,
+        with_font: bool,
+        size: &dyn Fn(HudImage) -> Option<(u32, u32)>,
+    ) -> HudFrame {
         let m = HudMetrics::new(1280, 720).unwrap();
         let f = font();
-        let size = |_: HudImage| None;
         let res = HudResources {
             numbers: with_font.then_some(&f),
             messages: with_font.then_some(&f),
-            image_size: &size,
+            image_size: size,
         };
         let mut out = HudFrame::default();
         page.draw(&m, &res, &mut out);
@@ -392,6 +985,10 @@ mod tests {
             .collect()
     }
 
+    fn all_pictures(_: HudImage) -> Option<(u32, u32)> {
+        Some((64, 64))
+    }
+
     #[test]
     fn the_title_and_the_objectives_are_drawn_without_fonts_too() {
         let mut page = NetricsaPage::new(objectives(2));
@@ -402,10 +999,11 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_list_draws_the_title_only() {
+    fn an_empty_list_draws_the_title_and_no_objective() {
         let mut page = NetricsaPage::new(Vec::new());
         let shown = texts(&draw(&mut page, false));
-        assert_eq!(shown.len(), 2, "the title and the hint: {shown:?}");
+        assert!(shown.iter().any(|t| t == "MISSION OBJECTIVES"));
+        assert!(!shown.iter().any(|t| t.contains("Objective")));
     }
 
     #[test]
@@ -466,5 +1064,176 @@ mod tests {
             })
             .collect();
         assert!(rows.len() >= 2, "{rows:?}");
+    }
+
+    #[test]
+    fn the_statistics_show_the_seven_rows_in_the_original_s_order() {
+        let mut page = NetricsaPage::new(Vec::new()).with_level(level());
+        let shown = texts(&draw(&mut page, false));
+        let labels = [
+            "SCORE:",
+            "DIFFICULTY:",
+            "KILLS:",
+            "LIVES:",
+            "SECRETS:",
+            "PLAYTIME:",
+            "EST. TIME:",
+        ];
+        let places: Vec<_> = labels
+            .iter()
+            .map(|l| shown.iter().position(|s| s == l))
+            .collect();
+        assert!(places.iter().all(Option::is_some), "{shown:?}");
+        assert!(places.windows(2).all(|w| w[0] < w[1]), "{places:?}");
+        for value in ["12345", "NORMAL", "42", "3", "1/4", "01:02:05", "00:10:00"] {
+            assert!(shown.iter().any(|s| s == value), "{value} in {shown:?}");
+        }
+    }
+
+    #[test]
+    fn a_game_without_lives_has_no_lives_row() {
+        let mut level = level();
+        level.lives = None;
+        let mut page = NetricsaPage::new(Vec::new()).with_level(level);
+        let shown = texts(&draw(&mut page, false));
+        assert!(!shown.iter().any(|s| s == "LIVES:"));
+        assert!(shown.iter().any(|s| s == "SECRETS:"));
+    }
+
+    #[test]
+    fn the_clock_text_is_hours_minutes_seconds() {
+        assert_eq!(clock_text(0), "00:00:00");
+        assert_eq!(clock_text(3599), "00:59:59");
+        assert_eq!(clock_text(36_000), "10:00:00");
+    }
+
+    #[test]
+    fn the_use_key_swaps_the_statistics_for_the_description_and_back() {
+        let mut page = NetricsaPage::new(Vec::new()).with_level(level());
+        assert!(!page.shows_description());
+        page.toggle_left();
+        assert!(page.shows_description());
+        let shown = texts(&draw(&mut page, false));
+        assert!(!shown.iter().any(|s| s == "SCORE:"), "{shown:?}");
+        assert!(shown.iter().any(|s| s.starts_with("Welcome to M'Digbo")));
+        assert!(shown.iter().any(|s| s == "statistic"));
+        page.toggle_left();
+        let shown = texts(&draw(&mut page, false));
+        assert!(shown.iter().any(|s| s == "SCORE:"));
+        assert!(shown.iter().any(|s| s == "description"));
+    }
+
+    #[test]
+    fn the_description_scrolls_by_itself_and_stops_at_its_ends() {
+        let mut page = NetricsaPage::new(objectives(12)).with_level(level());
+        page.toggle_left();
+        draw(&mut page, false);
+        page.scroll_description(2);
+        assert_eq!(page.description_line(), 2);
+        assert_eq!(page.first_line(), 0, "the objectives stay");
+        page.scroll_description(-10);
+        assert_eq!(page.description_line(), 0);
+        page.scroll_description(10_000);
+        draw(&mut page, false);
+        let end = page.description_line();
+        assert!(end > 2);
+        page.scroll_description(1);
+        assert_eq!(page.description_line(), end);
+    }
+
+    fn arrow_count(frame: &HudFrame) -> usize {
+        frame
+            .cmds
+            .iter()
+            .filter(
+                |c| matches!(c, HudCmd::Image { image, .. } if *image == HudImage::NetricsaArrowUp),
+            )
+            .count()
+    }
+
+    #[test]
+    fn the_arrows_show_only_where_the_text_goes_on() {
+        let mut page = NetricsaPage::new(objectives(40));
+        assert_eq!(arrow_count(&draw_with(&mut page, true, &all_pictures)), 1);
+        page.scroll(1);
+        assert_eq!(arrow_count(&draw_with(&mut page, true, &all_pictures)), 2);
+        page.scroll(10_000);
+        draw_with(&mut page, true, &all_pictures);
+        assert_eq!(arrow_count(&draw_with(&mut page, true, &all_pictures)), 1);
+        let mut short = NetricsaPage::new(objectives(1));
+        assert_eq!(arrow_count(&draw_with(&mut short, true, &all_pictures)), 0);
+    }
+
+    fn turn_of(page: &mut NetricsaPage, image: HudImage) -> Option<f32> {
+        draw_with(page, true, &all_pictures)
+            .cmds
+            .iter()
+            .find_map(|c| match c {
+                HudCmd::RotatedImage {
+                    image: i, angle, ..
+                } if *i == image => Some(*angle),
+                _ => None,
+            })
+    }
+
+    #[test]
+    fn the_ring_turns_with_the_clock_and_the_glow_turns_the_other_way() {
+        let mut page = NetricsaPage::new(Vec::new());
+        assert_eq!(turn_of(&mut page, HudImage::NetricsaLeftRing), Some(0.0));
+        page.tick(0.25);
+        let left = turn_of(&mut page, HudImage::NetricsaLeftRing).unwrap();
+        let right = turn_of(&mut page, HudImage::NetricsaRightGlow).unwrap();
+        assert!((left - 0.25 * RING_DEGREES_PER_SECOND.to_radians()).abs() < 1e-5);
+        assert!((left + right).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_letter_is_seen_from_behind_after_half_a_turn() {
+        let mirrored = |page: &mut NetricsaPage| {
+            draw_with(page, true, &all_pictures).cmds.iter().any(|c| {
+                matches!(c, HudCmd::Image { image: HudImage::NetricsaN, uv, .. } if uv[0] > uv[2])
+            })
+        };
+        let mut page = NetricsaPage::new(Vec::new());
+        assert!(!mirrored(&mut page));
+        // A turn of 180 degrees a second: a second is half a turn of the letter's width.
+        page.tick(1.0);
+        assert!(mirrored(&mut page));
+    }
+
+    #[test]
+    fn the_sign_says_lite() {
+        let mut page = NetricsaPage::new(Vec::new());
+        let shown = texts(&draw(&mut page, false));
+        assert!(shown.iter().any(|t| t == "v2.0 LITE"), "{shown:?}");
+        assert!(shown.iter().any(|t| t == "LEVEL"));
+    }
+
+    #[test]
+    fn the_pictures_stay_inside_the_original_s_panel() {
+        let mut page = NetricsaPage::new(objectives(3)).with_level(level());
+        let m = HudMetrics::new(1280, 720).unwrap();
+        let frame = draw_with(&mut page, true, &all_pictures);
+        let (px, py, pw, ph) = PANEL;
+        let (left, top) = (m.point(px, py), m.point(px, py));
+        let right = m.point(px + pw, py + ph);
+        let slack = m.len(40.0);
+        for cmd in &frame.cmds {
+            let rect = match cmd {
+                HudCmd::Image { rect, .. } | HudCmd::RotatedImage { rect, .. } => rect,
+                _ => continue,
+            };
+            if rect.w >= m.window.0 {
+                continue;
+            }
+            assert!(
+                rect.x >= left.x - slack && rect.x + rect.w <= right.x + slack,
+                "{cmd:?}"
+            );
+            assert!(
+                rect.y >= top.y - slack && rect.y <= right.y + slack,
+                "{cmd:?}"
+            );
+        }
     }
 }

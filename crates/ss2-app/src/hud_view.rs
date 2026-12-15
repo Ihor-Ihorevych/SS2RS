@@ -19,8 +19,8 @@ use ss2_render_api::{Camera, Projection};
 use ss2_sim::EntityId;
 use ss2_ui::hud::{
     AmmoIcon, Edge, Hud, HudFrame, HudImage, HudMetrics, HudResources, HudState, ListedWeapon,
-    NetricsaPage, ObjectiveLine, PowerUpShown, Talker, VERTICAL_ROWS, WeaponListShown, edge_for,
-    overlays,
+    NetricsaLevel, NetricsaPage, ObjectiveLine, PowerUpShown, Talker, VERTICAL_ROWS,
+    WeaponListShown, edge_for, overlays,
 };
 use ss2_ui::{Canvas, Color, Rect, Vec2};
 use ss2_vfs::Vfs;
@@ -189,9 +189,31 @@ impl HudView {
         self.page = None;
     }
 
-    /// Open Netricsa's mission page over the game with these objectives, newest first (T10-008).
-    pub(crate) fn open_netricsa(&mut self, objectives: Vec<ObjectiveLine>) {
-        self.page = Some(NetricsaPage::new(objectives));
+    /// Open Netricsa's page over the game with these objectives, newest first (T10-008), and what is known of the
+    /// level (T10-052).
+    pub(crate) fn open_netricsa(&mut self, objectives: Vec<ObjectiveLine>, level: NetricsaLevel) {
+        self.page = Some(NetricsaPage::new(objectives).with_level(level));
+    }
+
+    /// Let `dt` seconds pass on the open page (its ring turns while the world stands).
+    pub(crate) fn tick_netricsa(&mut self, dt: f32) {
+        if let Some(page) = &mut self.page {
+            page.tick(dt);
+        }
+    }
+
+    /// Switch the open page's left box between the statistics and the description.
+    pub(crate) fn toggle_netricsa_left(&mut self) {
+        if let Some(page) = &mut self.page {
+            page.toggle_left();
+        }
+    }
+
+    /// Scroll the open page's description by `lines` (negative: up).
+    pub(crate) fn scroll_netricsa_description(&mut self, lines: i32) {
+        if let Some(page) = &mut self.page {
+            page.scroll_description(lines);
+        }
     }
 
     /// Close Netricsa's page.
