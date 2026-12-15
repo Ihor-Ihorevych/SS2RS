@@ -463,12 +463,30 @@ pub const KNOCK_OUT_GET_UP_SECONDS: f32 = 1.0;
 /// How long a dead puppet's corpse stays after its fall before its draw is removed (roadmap
 /// T09-004, T09-190; `docs/re/puppet-entity-classes.md` section 8; `docs/re/effects-pipeline.md`
 /// "Corpse sink"): the default `CCorpseSinkConfig`, a 1.0 s "steady" period, a 0.1 s sink delay
-/// and [`CORPSE_SINK_SECONDS`] of sinking into the floor. The configurations single puppets name
-/// are not read.
+/// and [`CORPSE_SINK_SECONDS`] of sinking into the floor. A puppet whose file names a
+/// configuration of its own ([`enemy_attacks::CorpseConfig`], T09-309) has its own periods.
 pub const CORPSE_CLEANUP_SECONDS: f32 = 1.55;
 
 /// The last part of [`CORPSE_CLEANUP_SECONDS`], in which the corpse sinks into the floor.
 pub const CORPSE_SINK_SECONDS: f32 = 0.45;
+
+/// The pause between a corpse's disappear effect and its sinking (`csc_fCorpseSinkDelay`).
+pub const CORPSE_SINK_DELAY_SECONDS: f32 = 0.1;
+
+/// The time a body lies before it goes (`csc_fCorpseSteadyPeriod`).
+pub const CORPSE_STEADY_SECONDS: f32 = 1.0;
+
+fn default_sink_seconds() -> f32 {
+    CORPSE_SINK_SECONDS
+}
+
+fn default_sink_delay() -> f32 {
+    CORPSE_SINK_DELAY_SECONDS
+}
+
+fn yes() -> bool {
+    true
+}
 
 /// One dead puppet's corpse (roadmap T09-004, module docs on [`CORPSE_CLEANUP_SECONDS`]): just
 /// enough of its own [`PuppetRuntime`] to keep drawing it — position, model transform and `.ep`
@@ -499,6 +517,19 @@ pub struct Corpse {
     sink_depth: f32,
     /// The diagonal of the box round its body, metres.
     diagonal: f32,
+    /// How long the sinking takes (T09-309: the puppet's own configuration, else the global one).
+    #[serde(default = "default_sink_seconds")]
+    sink_seconds: f32,
+    /// How long before the sinking its disappear effect starts.
+    #[serde(default = "default_sink_delay")]
+    sink_delay: f32,
+    /// The size of the disappear effect when the puppet's file sets it (`pdp_fStretchOverride`);
+    /// else it follows the body's diagonal.
+    #[serde(default)]
+    effect_size: Option<f32>,
+    /// Whether the disappear effect plays at all (a configuration of the puppet's own has its own).
+    #[serde(default = "yes")]
+    effect: bool,
     lifetime: f32,
     remaining: f32,
     /// What a hit on the body counts towards (T09-303, `entities_corpse.rs`): `None` for a body
@@ -525,7 +556,7 @@ impl Corpse {
     /// ([`PuppetRuntime::world_from_model`]).
     #[must_use]
     pub fn world_from_model(&self) -> Mat4 {
-        let sunk = (1.0 - self.remaining / CORPSE_SINK_SECONDS).clamp(0.0, 1.0);
+        let sunk = (1.0 - self.remaining / self.sink_seconds.max(f32::EPSILON)).clamp(0.0, 1.0);
         Mat4::from_translation(Vec3::NEG_Y * (sunk * self.sink_depth))
             * crate::puppet_body::world_from_model(self.model_transform, self.stretch)
     }
@@ -615,6 +646,8 @@ pub struct PuppetRuntime {
     /// What the puppet does when it dies ([`enemy_attacks::DeathExplosion`], T09-087): `None`
     /// for a puppet that does not explode or whose file was not resolved.
     pub death: Option<enemy_attacks::DeathExplosion>,
+    /// How its body stays and sinks once dead ([`enemy_attacks::CorpseConfig`], T09-309).
+    pub corpse: enemy_attacks::CorpseConfig,
     /// `en_slAccuDamage`: the damage the puppet took, by the **original** amounts, which decides
     /// whether its death explodes (`docs/re/puppet-damage.md` section 1; a kill amount counts as
     /// [`KILL_ACCUMULATED_DAMAGE`]).
@@ -929,6 +962,9 @@ struct ResolvedPuppet {
     clips: Option<crate::model_clips::SharedClips>,
     /// What its death does ([`enemy_attacks::resolve_death`], T09-087).
     death: Option<enemy_attacks::DeathExplosion>,
+    /// How its body stays and sinks (T09-309).
+    #[serde(default)]
+    corpse: enemy_attacks::CorpseConfig,
     /// The hull of its model's default mechanism (T09-130, [`crate::hull`]).
     hull: Option<crate::hull::Hull>,
     /// The body record of its parameter file (T09-147, [`crate::puppet_body`]).
@@ -978,6 +1014,7 @@ impl ResolvedPuppet {
         }
         puppet.motion = self.motion;
         puppet.death = self.death;
+        puppet.corpse = self.corpse;
         puppet.kill_score = self.kill_score;
         puppet.sniper_multiplier = self.sniper_multiplier;
         // `OnBoot`: health and its maximum are the parameter file's nominal health, whatever the
@@ -1056,6 +1093,8 @@ struct ResolveFiles {
     misc: BTreeMap<String, (i64, f32)>,
     /// The death records (T09-087).
     deaths: BTreeMap<String, Option<enemy_attacks::DeathExplosion>>,
+    /// The corpse records (T09-309).
+    corpses: BTreeMap<String, enemy_attacks::CorpseConfig>,
     /// The hull of each parameter file's model (T09-130) and every primitive hull of it (T09-147).
     hulls: BTreeMap<String, ModelHulls>,
     /// The body record of each parameter file (T09-147).
@@ -1130,6 +1169,12 @@ impl ResolveFiles {
                 .entry(path.to_string())
                 .or_insert_with(|| enemy_attacks::resolve_death(vfs, path))
         });
+        let corpse = params.map_or_else(Default::default, |path| {
+            *self
+                .corpses
+                .entry(path.to_string())
+                .or_insert_with(|| enemy_attacks::resolve_corpse_config(vfs, path))
+        });
         let (hull, solids, mass) = params.map_or_else(ModelHulls::default, |path| {
             self.hulls
                 .entry(path.to_string())
@@ -1176,6 +1221,7 @@ impl ResolveFiles {
             motion,
             clips,
             death,
+            corpse,
             hull,
             body,
             solids,
@@ -2813,6 +2859,7 @@ impl GameplayWorld {
             brain: None,
             sniper_multiplier: 1.0,
             death: None,
+            corpse: enemy_attacks::CorpseConfig::default(),
             accumulated_damage: 0,
             damage_memory: 0.0,
             death_noted: false,
@@ -3567,8 +3614,14 @@ impl GameplayWorld {
             {
                 let clip = death_clip_of(p, &self.anims.puppet_clips);
                 body_clip = Some(clip.as_ref().map(|(name, _)| name.clone()));
-                let lifetime =
-                    clip.as_ref().map_or(0.0, |(_, seconds)| *seconds) + CORPSE_CLEANUP_SECONDS;
+                let config = p.corpse;
+                let steady = config.steady.unwrap_or(CORPSE_STEADY_SECONDS);
+                let sink_delay = config.delay.unwrap_or(CORPSE_SINK_DELAY_SECONDS);
+                let sink_seconds = config.period.unwrap_or(CORPSE_SINK_SECONDS);
+                let lifetime = clip.as_ref().map_or(0.0, |(_, seconds)| *seconds)
+                    + steady
+                    + sink_delay
+                    + sink_seconds;
                 self.corpses.push(Corpse {
                     entity: *id,
                     position: p.position,
@@ -3583,6 +3636,12 @@ impl GameplayWorld {
                         p.hull.radius * 2.0,
                     )
                     .length(),
+                    sink_seconds,
+                    sink_delay,
+                    effect_size: config.effect_size,
+                    // A configuration of its own brings its own effect, and the one file that has
+                    // one names none.
+                    effect: !config.own_config,
                     lifetime,
                     remaining: lifetime,
                     body: p.death.map(|death| corpse_body::CorpseBody {

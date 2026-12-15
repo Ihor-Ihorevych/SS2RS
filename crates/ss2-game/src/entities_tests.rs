@@ -5831,6 +5831,7 @@ fn a_puppet_made_later_is_equipped_from_the_resolution_cache() {
             motion: None,
             clips: None,
             death: None,
+            corpse: Default::default(),
             hull: None,
             body: None,
             solids: Default::default(),
@@ -6508,4 +6509,51 @@ fn nobody_is_pushed_out_of_a_bosss_model_wide_hull() {
         (at.x - 10.0).abs() < 1e-3 && at.z.abs() < 1e-3,
         "pushed to {at}"
     );
+}
+
+/// T09-309: a corpse sinks with the timing of its puppet's own configuration, and its disappear
+/// effect has the size the file sets.
+#[test]
+fn a_corpse_keeps_the_timing_and_effect_size_of_its_puppets_file() {
+    let (mut world, id) = puppet_with_death(100_000, false);
+    world.puppet_mut(id).unwrap().corpse = crate::enemy_attacks::CorpseConfig {
+        effect_size: Some(3.5),
+        own_config: false,
+        steady: Some(2.0),
+        delay: Some(0.5),
+        period: Some(1.0),
+    };
+    hit_of(&mut world, id, 5000.0, DamageType::from_raw(11));
+    world.sync_deaths();
+    let total = world.corpses().next().expect("a body").remaining();
+    // The fall's clip, then 2.0 steady, 0.5 delay and 1.0 of sinking.
+    assert!((3.5..8.5).contains(&total));
+    let fall = total - 3.5;
+    // Just before the disappear effect: nothing; then it plays once with the file's size.
+    world.tick_corpses(fall + 1.9);
+    assert!(world.take_corpse_sinks().is_empty());
+    world.tick_corpses(0.2);
+    let sinks = world.take_corpse_sinks();
+    assert_eq!(sinks.len(), 1);
+    assert_eq!(sinks[0].size, 3.5);
+    // The body is gone only after the whole period.
+    world.tick_corpses(1.3);
+    assert_eq!(world.corpses().count(), 1);
+    world.tick_corpses(0.5);
+    assert_eq!(world.corpses().count(), 0);
+}
+
+/// T09-309: a puppet with a configuration of its own, as the one data file has, plays no disappear
+/// effect.
+#[test]
+fn a_corpse_with_a_configuration_of_its_own_plays_no_disappear_effect() {
+    let (mut world, id) = puppet_with_death(100_000, false);
+    world.puppet_mut(id).unwrap().corpse = crate::enemy_attacks::CorpseConfig {
+        own_config: true,
+        ..Default::default()
+    };
+    hit_of(&mut world, id, 5000.0, DamageType::from_raw(11));
+    world.sync_deaths();
+    world.tick_corpses(CORPSE_CLEANUP_SECONDS - 0.1);
+    assert!(world.take_corpse_sinks().is_empty());
 }
