@@ -1031,6 +1031,61 @@ pub fn resolve_death(vfs: &dyn Vfs, params_path: &str) -> Option<DeathExplosion>
     })
 }
 
+/// How a dead puppet's body stays, sinks and shows its disappearing (`CCorpseSinkConfig` and
+/// `pdp_fStretchOverride` of `SPuppetDeathParams`; every puppet has this, exploding or not).
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct CorpseConfig {
+    /// `pdp_fStretchOverride`: the size of the disappear effect when it is not -1.
+    pub effect_size: Option<f32>,
+    /// The puppet names a configuration of its own (`pdp_pcscCorpseSinkConfig`): its disappear
+    /// effect (none in the one file that has it) replaces the global one.
+    pub own_config: bool,
+    /// `csc_fCorpseSteadyPeriod` of the own configuration, when it is not -1: seconds the body lies
+    /// before it starts to go.
+    pub steady: Option<f32>,
+    /// `csc_fCorpseSinkDelay` of the own configuration: seconds from the effect to the sinking.
+    pub delay: Option<f32>,
+    /// `csc_fCorpseSinkPeriod` of the own configuration: seconds the body sinks.
+    pub period: Option<f32>,
+}
+
+/// The corpse record of the parameter file at `params_path`; the default (all of the global
+/// configuration's timing, the effect at its usual size) when the file cannot be read.
+#[must_use]
+pub fn resolve_corpse_config(vfs: &dyn Vfs, params_path: &str) -> CorpseConfig {
+    /// Position of `SPuppetDeathParams` among `SPuppetParams`'s own members (`ep-schema.md`).
+    const DEATH_POS: usize = 9;
+    let read = || -> Option<CorpseConfig> {
+        let bytes = vfs.read(&VfsPath::new(params_path).ok()?).ok()?;
+        let ep = EntityParams::from_bytes(&bytes).ok()?;
+        let death = nth_member(&ep.root, "SPuppetParams", DEATH_POS)?.as_object()?;
+        Some(corpse_config_of(death))
+    };
+    read().unwrap_or_default()
+}
+
+/// The corpse members of one `SPuppetDeathParams`.
+fn corpse_config_of(death: &ParamObject) -> CorpseConfig {
+    // -1 means "not set" in both members.
+    let set = |v: f32| (v != -1.0 && v.is_finite()).then_some(v);
+    let own = death
+        .find("pdp_pcscCorpseSinkConfig")
+        .and_then(ParamValue::as_object);
+    CorpseConfig {
+        effect_size: as_f32(death, "pdp_fStretchOverride").and_then(set),
+        own_config: own.is_some(),
+        steady: own
+            .and_then(|c| as_f32(c, "csc_fCorpseSteadyPeriod"))
+            .and_then(set),
+        delay: own
+            .and_then(|c| as_f32(c, "csc_fCorpseSinkDelay"))
+            .and_then(|v| (v >= 0.0 && v.is_finite()).then_some(v)),
+        period: own
+            .and_then(|c| as_f32(c, "csc_fCorpseSinkPeriod"))
+            .and_then(|v| (v >= 0.0 && v.is_finite()).then_some(v)),
+    }
+}
+
 /// `SLeggedPuppetParams.lpp_kopKnockOutParams` (`ep-schema.md`, a direct, uniquely-named member —
 /// unlike [`land_speed_range`]'s positional environment record, [`ParamObject::find`] alone
 /// reaches it). `None` when the member is missing (not a legged puppet, already excluded by

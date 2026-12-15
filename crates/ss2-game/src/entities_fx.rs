@@ -31,22 +31,22 @@ pub(super) fn note_death_burst(bursts: &mut Vec<DeathBurst>, puppet: &PuppetRunt
     });
 }
 
-/// How long before its sinking a corpse's disappear effect starts (`csc_fCorpseSinkDelay`).
-const SINK_DELAY_SECONDS: f32 = 0.1;
 /// The disappear effect's size over the diagonal of the body's box (`StartCorpseSinkingEffect`).
 const SINK_EFFECT_PER_DIAGONAL: f32 = 4.0 / 13.0;
 
 /// Note the corpses whose sinking starts within the `dt` seconds about to pass.
 pub(super) fn note_corpse_sinks(sinks: &mut Vec<CorpseSink>, corpses: &[super::Corpse], dt: f32) {
-    let start = super::CORPSE_SINK_SECONDS + SINK_DELAY_SECONDS;
     for c in corpses {
-        if c.remaining > start && c.remaining - dt <= start {
+        let start = c.sink_seconds + c.sink_delay;
+        if c.effect && c.remaining > start && c.remaining - dt <= start {
             if sinks.len() >= MAX_QUEUED {
                 sinks.remove(0);
             }
             sinks.push(CorpseSink {
                 position: c.position,
-                size: c.diagonal * SINK_EFFECT_PER_DIAGONAL,
+                size: c
+                    .effect_size
+                    .unwrap_or(c.diagonal * SINK_EFFECT_PER_DIAGONAL),
             });
         }
     }

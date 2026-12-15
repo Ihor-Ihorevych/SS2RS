@@ -9,8 +9,10 @@
 //! damage so far. A hit that completes the threshold marks it; [`GameplayWorld::burst_corpses`]
 //! then removes the body and leaves the same burst and blast an exploding death does.
 //!
-//! **Stand-ins:** the volumes are those of the puppet's standing pose, not of the pose it lies in;
-//! the tools it still holds are not thrown by the burst (they fall with the death clip as before).
+//! The tools it still holds that its files say are thrown when the owner dies fly off with the
+//! burst (T09-309).
+//!
+//! **Stand-in:** the volumes are those of the puppet's standing pose, not of the pose it lies in.
 
 use super::queries;
 use super::{Corpse, GameplayWorld, KILL_ACCUMULATED_DAMAGE, PuppetExplosion};
@@ -147,6 +149,15 @@ impl GameplayWorld {
                     up_ratio: body.death.up_ratio,
                 });
             }
+            // The tools it still holds fly off, as from a body that bursts as it dies.
+            self.tools_on_corpse_burst(
+                body.entity,
+                (
+                    corpse.world_from_model(),
+                    corpse.params_path.clone(),
+                    corpse.stretch,
+                ),
+            );
             self.pending_explosions.push(PuppetExplosion {
                 entity: body.entity,
                 dealer: body.target_id,

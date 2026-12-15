@@ -335,3 +335,44 @@ fn bullet_kinds_do_not_count_towards_the_threshold_when_the_record_says_so() {
     };
     assert!(all.counts(DamageType::Bullet));
 }
+
+/// T09-309: a puppet's corpse members: the effect size unless it is -1, and the timing of a
+/// configuration of its own (a steady period of -1 stays the global one).
+#[test]
+fn the_corpse_record_reads_the_effect_size_and_the_own_sink_configuration() {
+    use ss2_format_ep::{ParamMember, ParamObject, ParamValue};
+    let member = |name: &str, value| ParamMember {
+        owner: "X".into(),
+        name: name.into(),
+        value,
+    };
+    let object = |members| ParamObject {
+        class: "X".into(),
+        members,
+    };
+    let plain = object(vec![
+        member("pdp_fStretchOverride", ParamValue::Float(-1.0)),
+        member("pdp_pcscCorpseSinkConfig", ParamValue::Null),
+    ]);
+    assert_eq!(corpse_config_of(&plain), CorpseConfig::default());
+
+    let config = object(vec![
+        member("csc_fCorpseSteadyPeriod", ParamValue::Float(100_000.0)),
+        member("csc_fCorpseSinkDelay", ParamValue::Float(0.5)),
+        member("csc_fCorpseSinkPeriod", ParamValue::Float(1.0)),
+    ]);
+    let own = object(vec![
+        member("pdp_fStretchOverride", ParamValue::Float(3.5)),
+        member(
+            "pdp_pcscCorpseSinkConfig",
+            ParamValue::Object(Box::new(config)),
+        ),
+    ]);
+    let read = corpse_config_of(&own);
+    assert_eq!(read.effect_size, Some(3.5));
+    assert!(read.own_config);
+    assert_eq!(
+        (read.steady, read.delay, read.period),
+        (Some(100_000.0), Some(0.5), Some(1.0))
+    );
+}

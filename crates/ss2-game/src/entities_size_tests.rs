@@ -61,6 +61,7 @@ fn world(placed: f32, file: PuppetBody) -> (GameplayWorld, EntityId) {
         motion: None,
         clips: None,
         death: None,
+        corpse: Default::default(),
         hull: Some(Hull::STAND_IN),
         body: Some(file),
         solids: Default::default(),
