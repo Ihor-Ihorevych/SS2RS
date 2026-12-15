@@ -130,6 +130,12 @@ impl AnimAudio {
         }
     }
 
+    /// Ask the bank for what the animations of the puppets with the parameter file `params` play, so that the
+    /// first of them to appear does not (T03-047).
+    pub(crate) fn prepare_kind(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs, params: &str) {
+        self.table(audio, vfs, params);
+    }
+
     fn table(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs, params: &str) {
         if self.tables.contains_key(params) {
             return;

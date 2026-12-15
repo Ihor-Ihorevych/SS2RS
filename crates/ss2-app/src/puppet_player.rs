@@ -184,14 +184,29 @@ impl PlayerBody {
         busy: bool,
         behind: bool,
     ) {
-        if self.tools_for == Some((right, left, busy)) {
-            return;
+        if self.tools_for != Some((right, left, busy)) {
+            self.take_in_hands(vfs, (right, left), busy, behind);
         }
+        // Their models are read only once he is drawn (T03-047): in first person nothing shows them, and reading
+        // them held the frame of a switch.
+        if behind {
+            let paths: Vec<String> = self.hands.iter().flatten().cloned().collect();
+            cache.load_tools(renderer, vfs, &paths);
+        }
+    }
+
+    /// The weapons in his hands have changed: find their tools and give them to his animation.
+    fn take_in_hands(
+        &mut self,
+        vfs: &dyn Vfs,
+        (right, left): (Option<u16>, Option<u16>),
+        busy: bool,
+        behind: bool,
+    ) {
         let first = self.tools_for.is_none();
         self.tools_for = Some((right, left, busy));
         self.hands = [hand_tool(vfs, right, false), hand_tool(vfs, left, true)];
         let paths: Vec<String> = self.hands.iter().flatten().cloned().collect();
-        cache.load_tools(renderer, vfs, &paths);
         // The weapons are put away while the hands carry a prop.
         let held: Vec<DrawnTool> = if busy {
             Vec::new()

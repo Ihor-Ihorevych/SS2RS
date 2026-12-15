@@ -517,6 +517,21 @@ impl PuppetModelCache {
         self.models.get(ep_path).and_then(Option::as_ref)
     }
 
+    /// Read the model of the parameter file `ep_path` as [`rebuild`] will want it, so that the frame in which its
+    /// puppet first appears does not (T03-047).
+    pub(crate) fn preload(&mut self, renderer: &mut Renderer, vfs: &dyn Vfs, ep_path: &str) {
+        if self.get_or_load(renderer, vfs, ep_path).is_none() {
+            self.load_static(renderer, vfs, ep_path);
+        }
+    }
+
+    /// Whether the model of the parameter file `ep_path` has been read and can be drawn.
+    #[cfg(test)]
+    pub(crate) fn holds(&self, ep_path: &str) -> bool {
+        self.models.get(ep_path).is_some_and(Option::is_some)
+            || self.statics.get(ep_path).is_some_and(|p| !p.is_empty())
+    }
+
     /// Read and upload every tool of `paths` not read yet (module docs, "Character tools in
     /// hand"): the tools the level's characters may hold are loaded with its puppets.
     pub(crate) fn load_tools(&mut self, renderer: &mut Renderer, vfs: &dyn Vfs, paths: &[String]) {

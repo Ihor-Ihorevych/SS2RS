@@ -856,8 +856,11 @@ impl AppAudio {
             Some(audio) => {
                 audio.end_level(Duration::ZERO);
                 let level = LevelSounds::register(audio, session.gameplay().static_sounds());
-                if let (Some(vfs), Some(weapon)) = (vfs, weapon) {
-                    weapons.prepare(audio, vfs, weapon);
+                if let Some(vfs) = vfs {
+                    // T03-047: all of them, so that taking one up does not read its files in play.
+                    for &(index, _) in ss2_game::weapon_data::WEAPON_STEMS {
+                        weapons.prepare(audio, vfs, index);
+                    }
                 }
                 if let Some(vfs) = vfs {
                     saw.prepare(audio, vfs);
@@ -880,11 +883,8 @@ impl AppAudio {
                         vfs,
                         session.gameplay().spawn_effect_carrier_files(),
                     );
-                    for params in session
-                        .gameplay()
-                        .alive_puppets()
-                        .filter_map(|p| p.params_path.as_deref())
-                    {
+                    let kinds = session.gameplay().puppet_kinds();
+                    for (params, _) in &kinds {
                         puppets.prepare(audio, vfs, params);
                     }
                     for sound in session.gameplay().spawn_effect_sound_files() {
@@ -898,6 +898,11 @@ impl AppAudio {
                     doors.prepare(audio, vfs, session.gameplay());
                     anims.prepare(audio, vfs, session.gameplay());
                     anims.sync(audio, vfs, session.gameplay());
+                    // T03-047: and what the spawners' kinds say and move with, not read when the first appears.
+                    for (params, _) in &kinds {
+                        enemies.prepare_kind(audio, vfs, params);
+                        anims.prepare_kind(audio, vfs, params);
+                    }
                 }
                 let loaded = audio.wait_loaded(LEVEL_LOAD_WAIT);
                 let stats = audio.bank().stats();

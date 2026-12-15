@@ -4533,6 +4533,25 @@ impl GameplayWorld {
         self.items.values().map(|i| i.effect)
     }
 
+    /// The `WeaponIndex` of every weapon the level can put before the player: those lying in it and those a spawner
+    /// makes copies of. One may be named more than once.
+    #[must_use]
+    pub fn level_weapons(&self) -> Vec<u16> {
+        let made = self.spawner_setups.values().flat_map(|setup| {
+            let multi = setup.extras.multi.iter().flat_map(|m| &m.templates);
+            std::iter::once(&setup.template)
+                .chain(multi.map(|(template, _)| template))
+                .filter_map(|template| items::effect_for_class(&template.class))
+        });
+        self.item_effects()
+            .chain(made)
+            .filter_map(|effect| match effect {
+                ItemEffect::Weapon { index, .. } => Some(index),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// How many item pickups are still in the world (T09-016).
     #[must_use]
     pub fn item_count(&self) -> usize {
