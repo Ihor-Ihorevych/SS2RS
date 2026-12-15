@@ -1748,7 +1748,7 @@ impl PlaySession {
     /// hit by a [`projectile::DamageType::SeriousBomb`] hit of the largest amount there is, which
     /// only a puppet told to be invulnerable shrugs off. Kills are scored like any other
     /// (`GetKillScore` per victim) and the dead leave the roster at once. Returns how many puppets
-    /// died. The white-out glare (`ggp_fSeriousBombGlarePeriod`, 1 s) is the HUD's and is not
+    /// died. The white-out glare (`ggp_fSeriousBombGlarePeriod`, 1 s) is the app's ([`crate::bomb_glare`]) and is not
     /// modelled here.
     pub fn explode_serious_bomb(&mut self) -> usize {
         let centre = self.camera.position();

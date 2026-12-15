@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use ss2_audio::GameAudio;
 use ss2_core::input::NavInput;
 use ss2_core::settings::Settings;
+use ss2_game::bomb_glare::SeriousBombGlare;
 use ss2_game::campaign::PlayerCarry;
 use ss2_game::chapter_start;
 use ss2_game::debug_viz::{self, ImpactMarks};
@@ -149,6 +150,8 @@ struct Playing {
     /// The sniper rifle's zoom (T09-015): loaded from the sniper's file the first time the right
     /// mouse button asks for it while the sniper is held; `None` until then.
     sniper_zoom: Option<SniperZoom>,
+    /// The Serious Bomb's white-out in progress (T09-015k): how it looks and the seconds since the bomb went off.
+    bomb_glare: Option<(ss2_game::bomb_glare::SeriousBombGlare, f32)>,
     /// Debug visuals for live shots (T09-039): a cross per live projectile and a fading mark per
     /// hitscan/explosion impact, redrawn fresh from `session`'s own state every frame in
     /// `App::redraw`. Kept here, not on `App`, so leaving the level drops it along with
@@ -984,6 +987,7 @@ impl App {
             viewmodels: ViewModelCache::default(),
             left_muzzle: Muzzle::default(),
             sniper_zoom: None,
+            bomb_glare: None,
             debug_draw,
             puppet_cache: PuppetModelCache::new(),
             puppet_draws: PuppetDraws::default(),
@@ -1899,6 +1903,8 @@ impl App {
                         {
                             let killed = playing.session.explode_serious_bomb();
                             tracing::info!(killed, "the Serious Bomb went off");
+                            // T09-015k: the view whites out (`ggp_fSeriousBombGlarePeriod`).
+                            playing.bomb_glare = Some((SeriousBombGlare::read_or_retail(vfs), 0.0));
                             continue;
                         }
                         let shot = match event {
@@ -2020,6 +2026,18 @@ impl App {
                 self.hud.set_target(marker);
                 self.hud
                     .set_scope(scope_of(playing, aimed.as_ref(), &camera));
+                // T09-015k: the Serious Bomb's white-out ages with play time and ends with its period.
+                if let Some((_, age)) = playing.bomb_glare.as_mut() {
+                    *age += dt;
+                }
+                let glare = playing
+                    .bomb_glare
+                    .as_ref()
+                    .and_then(|(glare, age)| glare.color_at(*age));
+                if glare.is_none() {
+                    playing.bomb_glare = None;
+                }
+                self.hud.set_glare(glare);
                 // T09-092: the beacon's and the objectives' markers after the Use key, and Netricsa's icon.
                 let since_use = playing.session.since_use();
                 let way_markers = playing.session.gameplay().way_markers();

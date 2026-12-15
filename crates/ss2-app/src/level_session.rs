@@ -1438,6 +1438,11 @@ fn shot_hud(
             wheel_angle: 0.6,
         }));
     }
+    if let Some(age) = shot.glare {
+        hud.set_glare(
+            ss2_game::bomb_glare::SeriousBombGlare::read_or_retail(game.vfs()).color_at(age),
+        );
+    }
     if let Some([x, y, z, amount]) = shot.hit {
         hud.hit(amount, Some([x, y, z]));
     }

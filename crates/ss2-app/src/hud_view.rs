@@ -18,9 +18,9 @@ use ss2_render::{Renderer, UiFrame};
 use ss2_render_api::{Camera, Projection};
 use ss2_sim::EntityId;
 use ss2_ui::hud::{
-    AmmoIcon, Edge, Hud, HudFrame, HudImage, HudMetrics, HudResources, HudState, ListedWeapon,
-    NetricsaLevel, NetricsaPage, ObjectiveLine, PowerUpShown, ScopeShown, Talker, VERTICAL_ROWS,
-    WeaponListShown, edge_for, overlays, scope,
+    AmmoIcon, Edge, Hud, HudCmd, HudFrame, HudImage, HudMetrics, HudResources, HudState,
+    ListedWeapon, NetricsaLevel, NetricsaPage, ObjectiveLine, PowerUpShown, ScopeShown, Talker,
+    VERTICAL_ROWS, WeaponListShown, edge_for, overlays, scope,
 };
 use ss2_ui::{Color, Rect, Vec2};
 use ss2_vfs::Vfs;
@@ -61,6 +61,8 @@ pub(crate) struct HudView {
     /// The sniper's scope while the rifle is zoomed (T09-015m), drawn under the HUD.
     scope: Option<ScopeShown>,
     scope_frame: HudFrame,
+    /// The Serious Bomb's white-out this frame (T09-015k): its colour, covering the whole window.
+    glare: Option<[f32; 4]>,
 }
 
 /// The marker on the aimed enemy (T09-191), placed by its share of the window.
@@ -182,6 +184,7 @@ impl HudView {
             page: None,
             scope: None,
             scope_frame: HudFrame::default(),
+            glare: None,
         }
     }
 
@@ -200,6 +203,12 @@ impl HudView {
         self.netricsa_left = 0.0;
         self.page = None;
         self.scope = None;
+        self.glare = None;
+    }
+
+    /// The colour that covers the window this frame, if the Serious Bomb has just gone off (T09-015k).
+    pub(crate) fn set_glare(&mut self, glare: Option<[f32; 4]>) {
+        self.glare = glare;
     }
 
     /// The sniper's scope for this frame, if the rifle is zoomed (T09-015m).
@@ -442,6 +451,19 @@ impl HudView {
             self.frame
                 .cmds
                 .splice(0..0, self.scope_frame.cmds.drain(..));
+        }
+        // T09-015k: the Serious Bomb's white-out is a fading of the view, so the HUD is drawn over it.
+        if let Some(rgba) = self.glare {
+            let cover = HudCmd::Quad {
+                rect: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: window.0 as f32,
+                    h: window.1 as f32,
+                },
+                color: Color(rgba),
+            };
+            self.frame.cmds.insert(0, cover);
         }
         if let Some(canvas) = crate::window_canvas(window.0, window.1) {
             assets.fill_frame(&self.frame, &canvas, &mut self.ui);
