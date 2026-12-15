@@ -6,7 +6,7 @@
 //! `QualitySettings`) depends on `ss2-ui`, so `ss2-ui` cannot name it; `ss2-game` already depends on the render API and sits at the top of the dependency graph with the audio,
 //! platform and UI contracts below it. (`ss2-app` is a binary crate: it has no library target to test, and an unused public API in a binary is dead code.)
 //!
-//! Five tabs: **Video** (window mode, resolution, vsync, field of view, UI aspect and scale), **Graphics** (every `QualitySettings` option), **Audio** (one volume per
+//! Five tabs: **Video** (window mode, resolution, vsync, anti-aliasing, field of view, UI aspect and scale), **Graphics** (every `QualitySettings` option), **Audio** (one volume per
 //! `ss2_audio_api::Bus`), **Gameplay** (the campaign difficulty, T09-002) and **Accessibility** (every `AccessibilitySettings` option). Row names are the option names
 //! the console and files already use ("difficulty" is `sgp_gdGameDifficulty`'s own name, `docs/re/helper-classes-params.md` §4).
 //!
@@ -82,6 +82,9 @@ pub struct VideoSettings {
     pub fov: f32,
     /// How the UI meets the window (aspect mode and the player's smaller-UI scale).
     pub ui: ScaleSettings,
+    /// The multisampling level of the original's `gfx_iAntiAliasing` (0 to 4, `1 << level` samples), or `None` when the player has not chosen one: the level
+    /// then comes from the install's `Sam2.ini`, as the original reads it. Applied when the next level loads.
+    pub anti_aliasing: Option<u8>,
 }
 
 impl Default for VideoSettings {
@@ -92,9 +95,15 @@ impl Default for VideoSettings {
             vsync: true,
             fov: DEFAULT_FOV,
             ui: ScaleSettings::default(),
+            anti_aliasing: None,
         }
     }
 }
+
+/// The words of the anti-aliasing row, by level: level `n` is `1 << n` samples, the original's own levels (the device may still lower them).
+pub const AA_LEVEL_WORDS: [&str; 5] = ["off", "2x", "4x", "8x", "16x"];
+/// The level the row shows before the player has chosen one: the one the install's `Sam2.ini` ships with (`4x`).
+pub const DEFAULT_AA_LEVEL: u8 = 2;
 
 impl VideoSettings {
     /// What to ask the window layer for (`ss2_platform_api::plan_display` turns it into a plan): the mode and the resolution, on the primary monitor.
@@ -269,10 +278,11 @@ const ASPECTS: [(&str, AspectMode); 2] = [
 const UI_SCALE_RANGE: (f32, f32) = (0.5, 1.0);
 
 /// The names of the rows of the Video tab, in screen order.
-pub const VIDEO_ROWS: [&str; 6] = [
+pub const VIDEO_ROWS: [&str; 7] = [
     "window_mode",
     "resolution",
     "vsync",
+    "msaa",
     "fov",
     "aspect",
     "ui_scale",
@@ -502,6 +512,12 @@ fn video_rows(resolutions: &[(u32, u32)], current: (u32, u32)) -> Vec<RowSpec> {
             on_off(defaults.vsync),
         ),
         RowSpec::new(
+            "msaa",
+            "Anti-aliasing (MSAA)",
+            RowKind::Choice(AA_LEVEL_WORDS.iter().map(|w| (*w).to_owned()).collect()),
+            AA_LEVEL_WORDS[usize::from(DEFAULT_AA_LEVEL)],
+        ),
+        RowSpec::new(
             "fov",
             "Field of view",
             RowKind::Range {
@@ -623,6 +639,10 @@ fn values_of(settings: &GameSettings) -> Vec<(String, String)> {
         ),
         ("resolution".to_owned(), size_text(v.resolution)),
         ("vsync".to_owned(), on_off(v.vsync).to_owned()),
+        (
+            "msaa".to_owned(),
+            AA_LEVEL_WORDS[usize::from(v.anti_aliasing.unwrap_or(DEFAULT_AA_LEVEL))].to_owned(),
+        ),
         ("fov".to_owned(), v.fov.to_string()),
         (
             "aspect".to_owned(),
@@ -789,6 +809,19 @@ fn read_back(
         parse_size(&size).ok_or_else(|| format!("resolution {size:?} is not WIDTHxHEIGHT"))?;
     s.video.vsync = get("vsync")? == "on";
     s.video.fov = number("fov")?;
+    let msaa = get("msaa")?;
+    let level = AA_LEVEL_WORDS
+        .iter()
+        .position(|w| *w == msaa)
+        .and_then(|level| u8::try_from(level).ok())
+        .ok_or_else(|| format!("msaa {msaa:?} is not an anti-aliasing level"))?;
+    // The level the row shows before any choice is no choice: it stays unchosen (the install's own level applies).
+    let shown_default = AA_LEVEL_WORDS[usize::from(DEFAULT_AA_LEVEL)];
+    s.video.anti_aliasing = if msaa == shown_default && base.video.anti_aliasing.is_none() {
+        None
+    } else {
+        Some(level)
+    };
     let aspect = get("aspect")?;
     s.video.ui.aspect = ASPECTS
         .iter()
@@ -885,6 +918,10 @@ impl GameSettings {
 ",
         );
         for (id, text) in values_of(self) {
+            // An anti-aliasing level the player has not chosen stays out, so the install's `Sam2.ini` still decides.
+            if id == "msaa" && self.video.anti_aliasing.is_none() {
+                continue;
+            }
             if !CORE_ROWS.contains(&id.as_str()) {
                 out.push_str(&format!(
                     "{id} = \"{text}\"

@@ -598,10 +598,12 @@ pub(crate) fn anti_aliasing_level(vfs: &dyn Vfs) -> u32 {
         .clamp(0, 4) as u32
 }
 
-/// Make the renderer draw with the original's anti-aliasing option: its level `n` means `1 << n` samples, which the
-/// renderer lowers to what the device supports. Call before the level is uploaded (a change drops the world).
-pub(crate) fn apply_anti_aliasing(renderer: &mut Renderer, vfs: &dyn Vfs) {
-    let wanted = 1u32 << anti_aliasing_level(vfs);
+/// Make the renderer draw with the anti-aliasing level: the player's choice on the options screen when they have made
+/// one (`chosen`), else the original's option (see [`anti_aliasing_level`]). A level `n` means `1 << n` samples, which
+/// the renderer lowers to what the device supports. Call before the level is uploaded (a change drops the world).
+pub(crate) fn apply_anti_aliasing(renderer: &mut Renderer, vfs: &dyn Vfs, chosen: Option<u8>) {
+    let level = chosen.map_or_else(|| anti_aliasing_level(vfs), u32::from);
+    let wanted = 1u32 << level;
     let used = renderer.set_msaa(wanted);
     if used != renderer.msaa() || used != wanted {
         tracing::info!(wanted, used, "anti-aliasing samples");
@@ -1497,7 +1499,7 @@ pub(crate) fn take_level_screenshot(
     let loaded = started.elapsed();
     tracing::info!(level = %info.id, ?stages, "load stages began at (ms)");
     let mut renderer = Renderer::new_offscreen(size).map_err(|e| e.to_string())?;
-    apply_anti_aliasing(&mut renderer, game.vfs());
+    apply_anti_aliasing(&mut renderer, game.vfs(), None);
     let upload_started = std::time::Instant::now();
     // As the app does (T02-021): the texels go to the GPU and are dropped there.
     let textures = scene.take_textures();

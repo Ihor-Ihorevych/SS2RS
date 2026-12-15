@@ -2073,7 +2073,11 @@ impl App {
                     };
                     // The original's anti-aliasing option, before the level (a change of the count drops the world).
                     if let Some(vfs) = self.levels.vfs() {
-                        crate::level_session::apply_anti_aliasing(renderer, vfs);
+                        crate::level_session::apply_anti_aliasing(
+                            renderer,
+                            vfs,
+                            self.game.video.anti_aliasing,
+                        );
                     }
                     let result = upload_with(renderer, playing.session.scene(), &textures);
                     drop(textures);
