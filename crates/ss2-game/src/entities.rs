@@ -493,6 +493,8 @@ pub struct Corpse {
     pub clip: Option<String>,
     /// How deep it sinks before it is gone, metres.
     sink_depth: f32,
+    /// The diagonal of the box round its body, metres.
+    diagonal: f32,
     lifetime: f32,
     remaining: f32,
 }
@@ -2299,6 +2301,8 @@ pub struct GameplayWorld {
     pending_explosions: Vec<PuppetExplosion>,
     /// The exploding deaths not yet taken by the presentation ([`Self::take_death_bursts`]).
     death_bursts: Vec<crate::combat_fx::DeathBurst>,
+    /// The sinking corpses not yet taken by the presentation ([`Self::take_corpse_sinks`]).
+    corpse_sinks: Vec<crate::combat_fx::CorpseSink>,
     /// The models broken and not yet taken by the presentation ([`Self::take_model_breaks`]).
     model_breaks: Vec<crate::debris::ModelBreak>,
     /// The level's macro interpreter (T09-070, `crate::macros` module docs).
@@ -2572,6 +2576,7 @@ impl GameplayWorld {
             no_auto_aim: std::collections::BTreeSet::new(),
             pending_explosions: Vec::new(),
             death_bursts: Vec::new(),
+            corpse_sinks: Vec::new(),
             model_breaks: Vec::new(),
             macros: MacroRuntime::new(TRIGGER_TICK_HZ),
             held_script_events: None,
@@ -3524,6 +3529,12 @@ impl GameplayWorld {
                     params_path: p.params_path.clone(),
                     clip: clip.map(|(name, _)| name),
                     sink_depth: (p.hull.top - p.hull.bottom) * 0.5,
+                    diagonal: Vec3::new(
+                        p.hull.radius * 2.0,
+                        p.hull.top - p.hull.bottom,
+                        p.hull.radius * 2.0,
+                    )
+                    .length(),
                     lifetime,
                     remaining: lifetime,
                 });
@@ -3531,6 +3542,8 @@ impl GameplayWorld {
             // T09-215: what it held stays on the body until its death clip throws it off.
             if let Some(clip) = body_clip {
                 self.tools_on_death(*id, clip.as_deref());
+            } else {
+                self.tools_on_explode(*id);
             }
             let _ = self.model.destroy(*id);
         }
@@ -3591,6 +3604,7 @@ impl GameplayWorld {
             return 0;
         }
         let before = self.corpses.len();
+        fx_glue::note_corpse_sinks(&mut self.corpse_sinks, &self.corpses, dt);
         for corpse in &mut self.corpses {
             corpse.remaining -= dt;
         }

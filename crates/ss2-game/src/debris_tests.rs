@@ -31,6 +31,7 @@ fn plank(spread: Spread) -> DestructionDebris {
             disturbance: [[0.0; 2]; 3],
             spin: [90.0, 90.0],
             life: [4.0, 4.0],
+            trail: None,
         }],
         translation: Vec3::new(0.0, 2.0, 0.0),
         rotation: Quat::IDENTITY,
@@ -166,4 +167,19 @@ fn a_piece_of_no_known_weight_falls_through_water_as_it_always_did() {
         debris.step_in_water(&world, Vec3::new(0.0, -30.0, 0.0), 1.0 / 60.0, &pool);
     }
     assert!(debris.pieces()[0].position.y < 0.3);
+}
+
+#[test]
+fn each_piece_has_its_own_number_and_the_trail_of_its_model() {
+    let mut effect = plank(Spread::Point);
+    effect.alternatives[0].trail = Some("blood.pfx".into());
+    let mut debris = Debris::default();
+    debris.spawn(&effect, &broke());
+    debris.spawn(&effect, &broke());
+    let [a, b] = debris.pieces() else {
+        panic!("two pieces")
+    };
+    assert_ne!(a.id, b.id);
+    assert_eq!(a.trail.as_deref(), Some("blood.pfx"));
+    assert!(a.flying().is_some());
 }

@@ -262,6 +262,24 @@ impl GameplayWorld {
         );
     }
 
+    /// Character `id` burst apart (`DoExplode`): every tool whose file says so flies off.
+    pub(super) fn tools_on_explode(&mut self, id: EntityId) {
+        let Some(p) = self.puppets.get_mut(&id) else {
+            return;
+        };
+        let tools = std::mem::take(&mut p.tools.tools);
+        let owner = (
+            p.world_from_model(),
+            p.params_path.clone(),
+            p.puppet_stretch(),
+        );
+        for tool in tools {
+            if tool.spec.thrown_when_owner_dies {
+                self.launch_tool(id, owner.clone(), &tool.spec, None, None, None);
+            }
+        }
+    }
+
     /// Move the tools of character `id` on (module docs of [`crate::puppet_tools`]).
     fn step_tools(&mut self, id: EntityId) {
         let now = self.anims.clock;

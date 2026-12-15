@@ -84,6 +84,8 @@ pub struct WeightedDebris {
     pub spin: [f32; 2],
     /// The range of the seconds it stays (`.13`, `.14`).
     pub life: [f32; 2],
+    /// The `.pfx` it trails as it flies (blood behind a flesh chunk, smoke behind metal), if any.
+    pub trail: Option<String>,
 }
 
 /// One `CDFXDebris` of a destruction configuration.
@@ -365,6 +367,11 @@ fn weighted_debris(c: &Container<'_>, d: &Decoded, effect: &Value) -> Vec<Weight
                 disturbance: [turn("2", "3"), turn("4", "5"), turn("6", "7")],
                 spin: [read("10"), read("11")],
                 life: [read("13"), read("14")],
+                trail: (1..=64)
+                    .filter_map(|n| member(d, item, "CWeightedModel", &n.to_string()))
+                    .filter_map(Value::as_ref_id)
+                    .filter_map(|id| external(c, id))
+                    .find(|path| path.to_ascii_lowercase().ends_with(".pfx")),
             })
         })
         .collect()

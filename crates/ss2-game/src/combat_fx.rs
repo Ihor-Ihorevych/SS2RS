@@ -169,6 +169,15 @@ pub struct DeathBurst {
     pub stretch: f32,
 }
 
+/// A corpse that starts to sink into the floor (`StartCorpseSinkingEffect`).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct CorpseSink {
+    /// Where the body lies.
+    pub position: Vec3,
+    /// The size of its disappear effect.
+    pub size: f32,
+}
+
 /// A puppet that burns.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BurningPuppet {
@@ -197,6 +206,8 @@ pub enum CombatFx {
     Trail(BulletTrail),
     /// A puppet exploded as it died.
     Death(DeathBurst),
+    /// A corpse started to sink.
+    CorpseSink(CorpseSink),
     /// A weapon touched a surface and plays that material's `event` (the circular saw's
     /// `ChainSaw`, [`crate::weapon_contact`]).
     Touch {

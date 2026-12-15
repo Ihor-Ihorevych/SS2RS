@@ -384,6 +384,7 @@ impl GameplayWorld {
         next.sounds = Default::default();
         next.effect_events.clear();
         next.death_bursts.clear();
+        next.corpse_sinks.clear();
         next.model_breaks.clear();
         next.take_script_messages();
         next.take_static_sound_commands();

@@ -6371,6 +6371,10 @@ fn an_exploded_puppet_leaves_no_body_and_a_whole_one_sinks_before_it_is_gone() {
     world.tick_corpses(CORPSE_CLEANUP_SECONDS - 0.1);
     let corpse = world.corpses().next().expect("still there");
     assert!(corpse.world_from_model().w_axis.y < lying);
+    // The disappear effect starts once, as the sinking does.
+    assert_eq!(world.take_corpse_sinks().len(), 1);
+    world.tick_corpses(0.05);
+    assert!(world.take_corpse_sinks().is_empty());
 }
 
 /// T09-190: only the hits of one burst count towards bursting apart: a puppet worn down by single

@@ -168,6 +168,10 @@ pub fn spread_places(spread: Spread, rolls: &mut Rolls) -> Vec<Vec3> {
 /// One piece in the air or lying.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Piece {
+    /// Which piece this is, for what follows it.
+    pub id: u64,
+    /// The `.pfx` that trails it while it flies.
+    pub trail: Option<String>,
     /// Its `.mdl`.
     pub model: String,
     /// Where it is.
@@ -191,6 +195,7 @@ pub struct Piece {
 pub struct Debris {
     pieces: Vec<Piece>,
     rolls: Rolls,
+    made: u64,
 }
 
 /// One of `alternatives`, by their weights.
@@ -262,7 +267,10 @@ impl Debris {
                 self.pieces.remove(0);
             }
             let own = body(&what.model);
+            self.made += 1;
             self.pieces.push(Piece {
+                id: self.made,
+                trail: what.trail.clone(),
                 model: what.model.clone(),
                 position,
                 rotation: (at.rotation * effect.rotation).normalize(),
@@ -302,7 +310,10 @@ impl Debris {
         if self.pieces.len() >= MAX_PIECES {
             self.pieces.remove(0);
         }
+        self.made += 1;
         self.pieces.push(Piece {
+            id: self.made,
+            trail: None,
             model: model.to_string(),
             position,
             rotation: rotation.normalize(),
@@ -381,6 +392,12 @@ impl Debris {
 }
 
 impl Piece {
+    /// How it flies, metres a second; `None` once it lies still.
+    #[must_use]
+    pub fn flying(&self) -> Option<Vec3> {
+        (!self.resting).then_some(self.velocity)
+    }
+
     /// The fluid the piece's box is in and the fraction of it under (`None` out of water or with
     /// no known size).
     fn wet(&self, water: &dyn Fn(Vec3, f32) -> Option<FluidColumn>) -> Option<(FluidColumn, f32)> {

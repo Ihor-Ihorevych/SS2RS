@@ -341,6 +341,13 @@ impl FightAudio {
                     }
                     self.broke(audio, vfs, &model, position);
                 }
+                CombatFx::CorpseSink(sink) => {
+                    let sound = audio
+                        .resources()
+                        .sound(ss2_game::combat_fx_data::CORPSE_DISAPPEAR_SOUND);
+                    let params = placed(PlayParams::sfx(), sink.position, PUPPET_RANGE);
+                    self.spawns.play(audio, sound, &params);
+                }
                 // A model's break sounds come as `WorldSound::Broke`.
                 CombatFx::Impact(_)
                 | CombatFx::Touch { .. }
