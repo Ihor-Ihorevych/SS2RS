@@ -12,6 +12,8 @@ pub(crate) struct LevelEnd {
     pub(crate) screen: StatisticsScreen,
     /// The level to load on "Continue"; `None` to go on in the level as it is.
     pub(crate) next: Option<String>,
+    /// The voice of the counting loop while it plays (T10-044).
+    pub(crate) loop_voice: Option<ss2_audio_api::VoiceId>,
 }
 
 /// The difficulty's own name, as the original's enumeration names it.
@@ -49,6 +51,7 @@ impl LevelEnd {
                 ],
             }),
             next,
+            loop_voice: None,
         }
     }
 }

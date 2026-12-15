@@ -40,6 +40,8 @@ pub(crate) struct HudView {
     /// The use key's prompt for what the player looks at (T09-169: a ride to get into).
     prompt: Option<String>,
     respawn: bool,
+    /// Whether the player with no lives left reads "Game over" (T10-044).
+    game_over: bool,
     /// What the respawn prompt says (it names the fire key).
     respawn_text: String,
     the_end: bool,
@@ -164,6 +166,7 @@ impl HudView {
             boss_icon: None,
             prompt: None,
             respawn: false,
+            game_over: false,
             respawn_text: respawn_prompt("Mouse Button 1"),
             the_end: false,
             power_ups: Vec::new(),
@@ -183,6 +186,7 @@ impl HudView {
         self.boss = None;
         self.prompt = None;
         self.respawn = false;
+        self.game_over = false;
         self.the_end = false;
         self.power_ups.clear();
         self.target = None;
@@ -286,6 +290,16 @@ impl HudView {
             self.respawn_text = respawn_prompt(fire_key);
         }
         self.the_end = the_end;
+    }
+
+    /// Whether the "Game over" message was up last frame.
+    pub(crate) fn shows_game_over(&self) -> bool {
+        self.game_over
+    }
+
+    /// Whether the player who has no lives left reads "Game over" (T10-044).
+    pub(crate) fn set_game_over(&mut self, on: bool) {
+        self.game_over = on;
     }
 
     /// The active power-ups of this frame.
@@ -401,6 +415,9 @@ impl HudView {
             if self.respawn {
                 overlays::respawn_prompt(m, &res, &mut self.frame, &self.respawn_text);
             }
+            if self.game_over {
+                overlays::game_over(m, &res, &mut self.frame, GAME_OVER, GAME_OVER_HINT);
+            }
             if self.the_end {
                 overlays::the_end(m, &res, &mut self.frame, THE_END);
             }
@@ -420,6 +437,10 @@ impl HudView {
 pub(crate) fn respawn_prompt(fire: &str) -> String {
     format!("Press {fire} to respawn")
 }
+/// What the player with no lives left reads (`ETRSGameGameOver`, `ETRSGameOver.PressEsc`; English only).
+pub(crate) const GAME_OVER: &str = "Game over";
+/// The line under it.
+pub(crate) const GAME_OVER_HINT: &str = "Please press 'Esc'";
 /// T09-020g: what shows while the campaign's end sequence runs.
 pub(crate) const THE_END: &str = "THE END";
 

@@ -1135,3 +1135,6 @@ impl AppAudio {
 #[cfg(test)]
 #[path = "game_sound_tests.rs"]
 mod tests;
+
+#[path = "statistics_sound.rs"]
+mod statistics_sound;

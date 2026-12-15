@@ -22,19 +22,27 @@ impl PlaySession {
         self.respawn_on_fire = on;
     }
 
-    /// Whether the player lies dead and fire brings him back: the prompt's condition.
+    /// Whether the player lies dead and fire brings him back: the prompt's condition. With no
+    /// lives left nothing does ([`PlaySession::game_over`]).
     #[must_use]
     pub fn waiting_to_respawn(&self) -> bool {
-        self.dying.is_some()
+        self.dying.is_some() && !self.game_over()
     }
 
     /// The player has just died and a respawn is due.
     pub(super) fn die_and_wait(&mut self) {
         if self.respawn_on_fire {
-            self.dying = Some(0.0);
-            self.gameplay.release_prop(Vec3::ZERO);
+            self.lie_dead();
         } else {
             self.ask_respawn();
+        }
+    }
+
+    /// The player lies dead: the view sinks over the body and his input is cut.
+    pub(super) fn lie_dead(&mut self) {
+        if self.respawn_on_fire {
+            self.dying = Some(0.0);
+            self.gameplay.release_prop(Vec3::ZERO);
         }
     }
 
@@ -51,7 +59,7 @@ impl PlaySession {
         };
         let seconds = seconds + dt;
         self.dying = Some(seconds);
-        if seconds >= DEATH_VIEW_SECONDS && input.fire && !self.fire_before {
+        if seconds >= DEATH_VIEW_SECONDS && input.fire && !self.fire_before && !self.game_over() {
             // The press is spent on the respawn: the new player's weapon waits for the next.
             self.fire_taken = true;
             self.ask_respawn();

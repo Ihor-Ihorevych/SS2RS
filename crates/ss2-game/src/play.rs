@@ -1886,6 +1886,8 @@ impl PlaySession {
                 }
                 DeathOutcome::GameOver => {
                     tracing::info!(dealer = ?damage.dealer, "T09-002: the player died with no lives left; game over");
+                    // T10-044: the view sinks over the body as in any death; no fire press respawns.
+                    self.lie_dead();
                 }
             }
         }

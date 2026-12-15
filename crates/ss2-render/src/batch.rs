@@ -107,7 +107,7 @@ mod tests {
                     color: Color([0.1, 0.2, 0.3, 1.0]),
                 })
                 .collect(),
-            texts: Vec::new(),
+            ..DrawList::default()
         }
     }
 

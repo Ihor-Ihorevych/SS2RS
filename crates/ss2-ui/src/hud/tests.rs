@@ -1273,6 +1273,16 @@ fn the_overlays_use_the_games_fonts() {
     assert_eq!(out.cmds.len(), 9, "the box, four glyphs and their shadows");
     assert!(out.cmds.iter().all(|c| !matches!(c, HudCmd::Text { .. })));
 
+    // T10-044: the game-over text is one box and two lines.
+    out.clear();
+    overlays::game_over(&m, &res, &mut out, "Go", "Esc");
+    assert!(matches!(out.cmds[0], HudCmd::Quad { .. }));
+    assert_eq!(
+        out.cmds.len(),
+        1 + 2 * 5,
+        "the box, five glyphs and their shadows"
+    );
+
     out.clear();
     overlays::boss(&m, &res, &mut out, "Kwongo", 0.5, Some(3));
     let images = |image| {
