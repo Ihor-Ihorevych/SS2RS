@@ -23,8 +23,8 @@ use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_format_fx::pfx::Effect;
 use ss2_format_mdl::DestructionParticles;
 use ss2_game::combat_fx::{
-    BurningPuppet, CombatFx, DeathBurst, ProjectileBurst, ProjectileSource, ProjectileView,
-    Surface, SurfaceImpact,
+    BurningPuppet, CombatFx, DeathBurst, PROP_LAND_EVENT, ProjectileBurst, ProjectileSource,
+    ProjectileView, Surface, SurfaceImpact,
 };
 use ss2_game::combat_fx_data::{
     self, BULLET_HIT_EVENT, FlameLook, ProjectileVisual, PuppetEffects, SurfaceEffects, Weighted,
@@ -259,6 +259,16 @@ impl CombatParticles {
                     impact.point,
                     impact.normal,
                     impact.direction,
+                    1.0,
+                    play,
+                ),
+                CombatFx::PropLand(land) => self.surface_effect(
+                    &land.surface,
+                    PROP_LAND_EVENT,
+                    land.point,
+                    land.normal,
+                    -land.normal,
+                    land.stretch,
                     play,
                 ),
                 CombatFx::Death(death) => self.death(&death, play),
@@ -452,6 +462,7 @@ impl CombatParticles {
                 contact.point,
                 contact.normal,
                 burst.direction,
+                1.0,
                 play,
             );
         }
@@ -464,6 +475,7 @@ impl CombatParticles {
             impact.point,
             impact.normal,
             impact.direction,
+            1.0,
             play,
         );
     }
@@ -483,6 +495,7 @@ impl CombatParticles {
     }
 
     /// Play what the surface's material has for `event` (`samSpawnEffectForMaterial`: nothing when it has nothing).
+    #[allow(clippy::too_many_arguments)]
     fn surface_effect(
         &mut self,
         surface: &Surface,
@@ -490,6 +503,7 @@ impl CombatParticles {
         point: Vec3,
         normal: Vec3,
         direction: Vec3,
+        stretch: f32,
         play: &mut Play<'_>,
     ) {
         let material = match surface {
@@ -502,7 +516,7 @@ impl CombatParticles {
                 .and_then(|p| p.surface.clone()),
         };
         if let Some(material) = material {
-            self.material_effect(&material, event, point, normal, direction, 1.0, play);
+            self.material_effect(&material, event, point, normal, direction, stretch, play);
         }
     }
 

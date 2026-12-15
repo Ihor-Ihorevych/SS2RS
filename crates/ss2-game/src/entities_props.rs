@@ -148,6 +148,9 @@ pub struct PropRuntime {
     pub(super) tumbling: bool,
     /// Seconds since it last touched water (T07-064: its splash waits for a quarter of a second out of it).
     pub(super) water_idle: f32,
+    /// Seconds until a hard touch of it raises dust again (T09-299).
+    #[serde(skip)]
+    pub(super) touch_wait: f32,
     /// The impulse the hits since the last step have given its body, kilogram metres per second
     /// (T07-068, [`crate::prop_push::hit_impulse`]).
     pub(super) push: Vec3,
@@ -332,6 +335,7 @@ impl GameplayWorld {
             slider: None,
             loose: None,
             water_idle: crate::fluids::SPLASH_GAP * 4.0,
+            touch_wait: 0.0,
             carried: false,
             grip: None,
             spin: Vec3::ZERO,

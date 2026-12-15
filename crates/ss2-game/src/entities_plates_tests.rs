@@ -463,3 +463,44 @@ fn a_carried_thing_turns_with_the_view_and_lies_flat_after_a_throw() {
     let above = world.prop(ids[3]).unwrap().position.y;
     assert!(above < 0.05, "what lay on it fell: {above}");
 }
+
+#[test]
+fn a_thrown_stone_stops_at_a_puppet_shoves_it_and_raises_dust() {
+    let (mut world, ids) = world();
+    let foe = Record::new(9, "SPuppetEntity")
+        .member("SPuppetEntity", "en_slHealth", RecordValue::Int(100))
+        .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(100));
+    let mut foe = foe;
+    foe.placement = Some(Transform::from_translation([22.0, 0.0, -6.0]));
+    let report = world.spawn_records(&[foe]);
+    let foe = report.entities[0].1.unwrap();
+    world.puppet_mut(foe).unwrap().legged = true;
+    let stands = world.puppet_mut(foe).unwrap().position;
+    let health = world.puppet_mut(foe).unwrap().health;
+    let mut physics = QueryWorld::default();
+    assert!(world.take_prop(ids[3]));
+    let start = world.prop(ids[3]).unwrap().position;
+    world
+        .props
+        .get_mut(&ids[3])
+        .unwrap()
+        .shift(Vec3::new(22.0, 1.0, -2.0) - start);
+    assert!(world.release_prop(Vec3::new(0.0, 3.0, -20.0)));
+    let mut landings = Vec::new();
+    for _ in 0..30 {
+        physics.set_dynamic(world.colliders());
+        world.step_props(&physics, 1.0 / 60.0);
+        world.step_flights(&physics, 1.0 / 60.0);
+        landings.extend(world.take_prop_landings());
+    }
+    let stone = world.prop(ids[3]).unwrap().position;
+    assert!(stone.z > -6.0, "it did not pass through: {stone}");
+    let puppet = world.puppet_mut(foe).unwrap();
+    assert!(
+        puppet.position.z < stands.z - 0.1,
+        "shoved: {}",
+        puppet.position
+    );
+    assert_eq!(puppet.health, health, "no damage");
+    assert!(landings.iter().all(|l| l.strength > 0.0));
+}
