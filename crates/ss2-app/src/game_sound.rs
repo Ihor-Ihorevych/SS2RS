@@ -603,6 +603,8 @@ fn finish_silent_tracks(session: &mut PlaySession) {
 
 /// How long a level's sounds fade out when it ends.
 const LEVEL_END_FADE: Duration = Duration::from_millis(100);
+/// How often the music's state is logged while it plays, in seconds.
+const MUSIC_LOG_EVERY: f32 = 10.0;
 /// How long a level waits at its start for its sounds to load, at most (they are small: normally a few milliseconds).
 const LEVEL_LOAD_WAIT: Duration = Duration::from_secs(5);
 
@@ -703,6 +705,8 @@ pub(crate) struct AppAudio {
     /// The voice and interface volumes of the options screen (the settings file has no room for them), and whether the mixer has them yet.
     extra: [f32; 2],
     extra_sent: bool,
+    /// Seconds since the music's state was last logged.
+    music_log: f32,
 }
 
 impl AppAudio {
@@ -715,6 +719,7 @@ impl AppAudio {
             menu_music: false,
             extra: [1.0, 1.0],
             extra_sent: false,
+            music_log: 0.0,
         }
     }
 
@@ -973,6 +978,22 @@ impl AppAudio {
             return;
         };
         update_music(audio, session);
+        self.music_log += dt;
+        if self.music_log >= MUSIC_LOG_EVERY {
+            self.music_log = 0.0;
+            let stats = audio.music_stats();
+            if stats.streams > 0 {
+                tracing::info!(
+                    "music: {} streams ({} held), {} frames decoded, {} underruns; music bus {:.2}, master {:.2}",
+                    stats.streams,
+                    stats.held,
+                    stats.decoded_frames,
+                    stats.underruns,
+                    audio.bus_volume(Bus::Music),
+                    audio.bus_volume(Bus::Master),
+                );
+            }
+        }
         if let Err(why) = audio.set_listener(&listener_from(&session.camera())) {
             tracing::debug!("listener not set: {why}");
         }
