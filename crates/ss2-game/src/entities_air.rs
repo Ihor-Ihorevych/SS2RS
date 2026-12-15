@@ -60,6 +60,13 @@ pub struct Vigour {
     /// the level cut it, and its nominal speed then: the speed it runs into things with.
     charge: Vec3,
     charge_nominal: f32,
+    /// A rolling ball's push rule: the damage of a burst that moves it, and the seconds its motor
+    /// then rests (T09-297). `None` for anything else.
+    #[serde(default)]
+    ball_rule: Option<(i32, f32)>,
+    /// Seconds its motor still rests after a push.
+    #[serde(default)]
+    motor_rest: f32,
 }
 
 impl Vigour {
@@ -75,6 +82,37 @@ impl Vigour {
     /// Bounce off something whose side `normal` faces the ball (`crate::ball_drive`).
     pub(super) fn rebound(&mut self, normal: Vec3, restitution: f32) {
         self.velocity = crate::ball_drive::bounce(self.velocity, normal, restitution);
+    }
+
+    /// It is a rolling ball with this push rule (T09-297).
+    pub(super) fn note_ball(&mut self, damage: i32, rest: f32) {
+        self.ball_rule = Some((damage, rest));
+    }
+
+    /// Whether it is a rolling ball.
+    pub(super) fn is_ball(&self) -> bool {
+        self.ball_rule.is_some()
+    }
+
+    /// A hit's `impulse` reaches the ball when the burst it belongs to has added up to the rule's
+    /// damage (`accumulated`): the ball is set going and its motor rests. Whether it moved.
+    pub(super) fn push(&mut self, impulse: Vec3, accumulated: i32) -> bool {
+        let Some((damage, rest)) = self.ball_rule else {
+            return false;
+        };
+        if accumulated < damage {
+            return false;
+        }
+        self.velocity = crate::ball_drive::pushed(self.velocity, impulse);
+        self.motor_rest = rest;
+        true
+    }
+
+    /// Whether the motor rests, `dt` seconds on (T09-297).
+    pub(super) fn motor_resting(&mut self, dt: f32) -> bool {
+        let resting = self.motor_rest > 0.0;
+        self.motor_rest = (self.motor_rest - dt).max(0.0);
+        resting
     }
 
     /// Stand still in the air.
