@@ -478,6 +478,20 @@ fn a_hidden_hud_draws_nothing() {
 }
 
 #[test]
+fn the_cold_whitens_the_four_edges_by_the_freezing_ratio() {
+    let hud = Hud::new();
+    let warm = draw(&hud, (1280, 720), &full_state());
+    assert_eq!(count_of(&warm, HudImage::DamageSide), 0);
+    let state = HudState {
+        freezing: 0.5,
+        ..full_state()
+    };
+    let frame = draw(&hud, (1280, 720), &state);
+    assert_eq!(count_of(&frame, HudImage::DamageSide), 2);
+    assert_eq!(count_of(&frame, HudImage::DamageFlat), 2);
+}
+
+#[test]
 fn health_armor_ammunition_lives_score_and_crosshair_are_drawn() {
     let hud = Hud::new();
     let frame = draw(&hud, (1280, 720), &full_state());

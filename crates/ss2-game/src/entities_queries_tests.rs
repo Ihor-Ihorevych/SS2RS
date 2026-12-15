@@ -4,7 +4,7 @@ use ss2_sim::{EntityId, Record, RecordMember, RecordValue, Transform};
 use super::INSTAKILL_DAMAGE;
 use crate::entities::{GameplayWorld, player_entity_id};
 use crate::macros::{ActionOutcome, MacroValue};
-use crate::projectile::{DamageHit, DamageType, TargetId};
+use crate::projectile::{DamageHit, DamageTarget, DamageType, TargetId};
 
 fn puppet_at(id: u32, position: [f32; 3], health: i64) -> Record {
     aligned_puppet_at(id, position, health, 1)
@@ -712,6 +712,25 @@ fn an_invulnerable_puppet_ignores_hits_except_an_instant_kill() {
     assert_eq!(world.script_health(p), Some(40));
     damage(&mut world, INSTAKILL_DAMAGE);
     assert!(world.script_health(p).unwrap() <= 0);
+}
+
+/// T09-144: the kill-all cheat's and the Serious Bomb's instant kill respects invulnerability.
+#[test]
+fn an_invulnerable_puppet_shrugs_off_a_serious_bomb() {
+    let mut world = GameplayWorld::new();
+    let p = spawn(&mut world, &[puppet_at(1, [0.0; 3], 100)])[0];
+    world.action_for_test(e(p), "BeInvulnerable", &[]);
+    for damage_type in [DamageType::SeriousBomb, DamageType::KillAllCheat] {
+        let hit = DamageHit {
+            amount: INSTAKILL_DAMAGE,
+            damage_type,
+            dealer: TargetId(0),
+            direction: Vec3::ZERO,
+            point: Vec3::ZERO,
+        };
+        assert!(!world.puppets.get_mut(&p).unwrap().receive_damage(hit));
+    }
+    assert_eq!(world.script_health(p), Some(100));
 }
 
 // ---- The side rule (T09-227) --------------------------------------------------------------------

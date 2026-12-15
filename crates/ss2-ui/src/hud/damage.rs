@@ -216,6 +216,45 @@ impl DamageFlashes {
 }
 
 /// `rect` stretched to the window's own side on the edge it hugs.
+/// The frost colour (**chosen**: the original scatters up to 300 white frost sprites over the screen, scaled by
+/// the freezing ratio; its sprite picture is not read).
+const FROST_COLOR: [f32; 3] = [0.78, 0.92, 1.0];
+
+/// T09-144: the freezing element (`CFreezingHudElement`), a stand-in: the screen's four edges whiten by the player's
+/// freezing ratio (0 draws nothing), with the damage bands' own picture.
+pub fn draw_frost(m: &HudMetrics, out: &mut HudFrame, ratio: f32) {
+    let ratio = ratio.clamp(0.0, 1.0);
+    if ratio <= 0.0 {
+        return;
+    }
+    let band = Color([FROST_COLOR[0], FROST_COLOR[1], FROST_COLOR[2], 0.85 * ratio]);
+    for edge in Edge::ALL {
+        let (image, rect, uv) = match edge {
+            Edge::Top => (
+                HudImage::DamageFlat,
+                m.rect(0.0, 0.0, HUD_W, BAND_WIDTH),
+                [0.0, 0.0, 1.0, 1.0],
+            ),
+            Edge::Bottom => (
+                HudImage::DamageFlat,
+                m.rect(0.0, HUD_H - BAND_WIDTH, HUD_W, BAND_WIDTH),
+                [0.0, 1.0, 1.0, 0.0],
+            ),
+            Edge::Left => (
+                HudImage::DamageSide,
+                m.rect(0.0, 0.0, BAND_WIDTH, HUD_H),
+                [0.0, 0.0, 1.0, 1.0],
+            ),
+            Edge::Right => (
+                HudImage::DamageSide,
+                m.rect(HUD_W - BAND_WIDTH, 0.0, BAND_WIDTH, HUD_H),
+                [1.0, 0.0, 0.0, 1.0],
+            ),
+        };
+        out.image_uv(image, widen(m, edge, rect), uv, band);
+    }
+}
+
 fn widen(m: &HudMetrics, edge: Edge, mut rect: Rect) -> Rect {
     match edge {
         Edge::Left => {

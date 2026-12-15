@@ -1830,9 +1830,11 @@ impl PlaySession {
     fn apply_damage_to_player(&mut self, damage: Damage) {
         // `IsInvulnerable` and `DisablesForceImpulses` of the player brain are both true while the
         // world has a current camera (T09-107): nothing hurts or pushes a player during a cutscene.
-        if self.is_power_up_active(PowerUpIndex::Invulnerability)
-            || self.gameplay.current_camera().is_some()
-        {
+        // T09-144: a blocked hit is cancelled unless it is the kill sentinel of a type other than
+        // the kill-all cheat and the Serious Bomb: a killer and an abyss kill an invulnerable player.
+        let blocked = self.is_power_up_active(PowerUpIndex::Invulnerability)
+            || self.gameplay.current_camera().is_some();
+        if blocked && !crate::entities::pierces_invulnerability(damage.amount, damage.damage_type) {
             return;
         }
         // T09-162: in a seat that shields the player, the ride takes the hit.
