@@ -381,31 +381,26 @@ mod tests {
     }
 
     #[test]
-    fn the_quality_presets_plan_sensibly_on_a_full_and_an_empty_device() {
-        use crate::quality::{QualitySettings, QualityTier};
+    fn the_quality_levels_plan_sensibly_on_a_full_and_an_empty_device() {
+        // The levels a quality preset used to ask for (FXAA, 2x, 4x), planned on a full and an empty device.
         let full = MsaaSupport::from_counts(&[2, 4, 8, 16]);
         let expect_full = [
-            (QualityTier::Low, 1, false),
-            (QualityTier::Medium, 1, true),
-            (QualityTier::High, 2, false),
-            (QualityTier::Ultra, 4, false),
+            (AntiAliasing::Fxaa, 1, true),
+            (AntiAliasing::Msaa2, 2, false),
+            (AntiAliasing::Msaa4, 4, false),
         ];
-        for (tier, samples, fxaa) in expect_full {
-            let p = plan_anti_aliasing(QualitySettings::preset(tier).anti_aliasing, false, full);
+        for (mode, samples, fxaa) in expect_full {
+            let p = plan_anti_aliasing(mode, false, full);
             assert_eq!(
                 (p.msaa_samples, p.fxaa, p.degraded),
                 (samples, fxaa, false),
-                "{tier:?}"
+                "{mode:?}"
             );
         }
-        // On a device with no MSAA the high presets still get something smoothing.
-        for tier in [QualityTier::High, QualityTier::Ultra] {
-            let p = plan_anti_aliasing(
-                QualitySettings::preset(tier).anti_aliasing,
-                false,
-                MsaaSupport::NONE,
-            );
-            assert!(p.fxaa && p.degraded && p.msaa_samples == 1, "{tier:?}");
+        // On a device with no MSAA the MSAA levels still get something smoothing.
+        for mode in [AntiAliasing::Msaa2, AntiAliasing::Msaa4] {
+            let p = plan_anti_aliasing(mode, false, MsaaSupport::NONE);
+            assert!(p.fxaa && p.degraded && p.msaa_samples == 1, "{mode:?}");
         }
     }
 

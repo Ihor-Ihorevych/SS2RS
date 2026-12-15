@@ -364,7 +364,6 @@ fn quality_label(id: &str) -> String {
         "shadows" => "Shadows".to_owned(),
         "texture_detail" => "Texture detail".to_owned(),
         "anisotropy" => "Anisotropic filtering".to_owned(),
-        "anti_aliasing" => "Anti-aliasing".to_owned(),
         "lod_bias" => "Model detail bias".to_owned(),
         "view_distance" => "View distance".to_owned(),
         "particle_density" => "Particle density".to_owned(),

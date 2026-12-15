@@ -1,6 +1,6 @@
 # Anti-aliasing planning
 
-`ss2_render_api::anti_aliasing` (T04-029) decides **which anti-aliasing method to use**, given what the player asked for (`QualitySettings::anti_aliasing`) and what the device can do, and sizes the render targets it needs. It is device-free: it draws nothing, runs no shader and creates no GPU object. The MSAA resolve, the FXAA shader and the TAA history blend belong to the renderer (T04-029b).
+`ss2_render_api::anti_aliasing` (T04-029) decides **which anti-aliasing method to use**, given what the player asked for (a level passed in by the caller; the Graphics tab has no row for it any more, T04-095) and what the device can do, and sizes the render targets it needs. It is device-free: it draws nothing, runs no shader and creates no GPU object. The MSAA resolve, the FXAA shader and the TAA history blend belong to the renderer (T04-029b).
 
 ## The plan
 
@@ -15,9 +15,9 @@
 
 `degraded` is true whenever the player got less than they asked for, so a settings screen can say so. It never rounds **up**: a device with only 4x does not give 2x (it falls back to FXAA instead; 4x costs more than the player chose). `MsaaSupport::from_counts` takes the counts the device reports for the formats in use (only 2, 4, 8, 16 mean anything; one sample is always supported); `best_at_most(n)` finds the largest supported count not above `n`.
 
-With the quality presets on a device that has everything: Low draws no anti-aliasing, Medium FXAA, High 2x MSAA, Ultra 4x. On a device with no MSAA, High and Ultra fall back to FXAA and are marked degraded (tested).
+On a device that has everything, FXAA draws one pass and 2x or 4x MSAA use that many samples. On a device with no MSAA, the MSAA levels fall back to FXAA and are marked degraded (tested).
 
-**TAA** has no setting in `QualitySettings` yet (the enum has Off, FXAA, MSAA 2x and 4x); `temporal` is a separate switch the caller passes. `taa_jitter(plan, frame, w, h)` is the projection jitter for the frame (the Halton sequence from `jitter_for_frame`) when the plan uses TAA and **zero otherwise**, so a camera can always add it without checking.
+**TAA** has no setting yet (the enum has Off, FXAA, MSAA 2x and 4x); `temporal` is a separate switch the caller passes. `taa_jitter(plan, frame, w, h)` is the projection jitter for the frame (the Halton sequence from `jitter_for_frame`) when the plan uses TAA and **zero otherwise**, so a camera can always add it without checking.
 
 ## FXAA settings
 

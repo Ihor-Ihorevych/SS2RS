@@ -96,8 +96,6 @@ pub struct QualitySettings {
     pub texture_detail: TextureDetail,
     /// Anisotropic filtering: 1, 2, 4, 8 or 16.
     pub anisotropy: u8,
-    /// Anti-aliasing.
-    pub anti_aliasing: AntiAliasing,
     /// Model level-of-detail bias, -1.0 (sharper, further) to 3.0 (coarser, sooner): added to the LOD level.
     pub lod_bias: f32,
     /// Multiplier on how far things are drawn, 0.5 to 2.0.
@@ -148,7 +146,6 @@ pub struct OptionDesc {
 
 const SHADOW_WORDS: &[&str] = &["off", "low", "medium", "high"];
 const TEXTURE_WORDS: &[&str] = &["quarter", "half", "full"];
-const AA_WORDS: &[&str] = &["off", "fxaa", "msaa2", "msaa4"];
 
 /// Why a setting could not be set.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -211,7 +208,6 @@ impl QualitySettings {
                 shadows: ShadowQuality::Off,
                 texture_detail: TextureDetail::Quarter,
                 anisotropy: 1,
-                anti_aliasing: AntiAliasing::Off,
                 lod_bias: 2.0,
                 view_distance: 0.6,
                 particle_density: 0.3,
@@ -224,7 +220,6 @@ impl QualitySettings {
                 shadows: ShadowQuality::Low,
                 texture_detail: TextureDetail::Half,
                 anisotropy: 4,
-                anti_aliasing: AntiAliasing::Fxaa,
                 lod_bias: 1.0,
                 view_distance: 0.8,
                 particle_density: 0.6,
@@ -237,7 +232,6 @@ impl QualitySettings {
                 shadows: ShadowQuality::Medium,
                 texture_detail: TextureDetail::Full,
                 anisotropy: 8,
-                anti_aliasing: AntiAliasing::Msaa2,
                 lod_bias: 0.0,
                 view_distance: 1.0,
                 particle_density: 0.85,
@@ -250,7 +244,6 @@ impl QualitySettings {
                 shadows: ShadowQuality::High,
                 texture_detail: TextureDetail::Full,
                 anisotropy: 16,
-                anti_aliasing: AntiAliasing::Msaa4,
                 lod_bias: -0.5,
                 view_distance: 1.5,
                 particle_density: 1.0,
@@ -316,10 +309,6 @@ impl QualitySettings {
                 kind: OptionKind::Choice(&["1", "2", "4", "8", "16"]),
             },
             OptionDesc {
-                name: "anti_aliasing",
-                kind: OptionKind::Choice(AA_WORDS),
-            },
-            OptionDesc {
                 name: "lod_bias",
                 kind: OptionKind::Range {
                     min: -1.0,
@@ -359,7 +348,6 @@ impl QualitySettings {
             "shadows" => SHADOW_WORDS[self.shadows as usize].to_owned(),
             "texture_detail" => TEXTURE_WORDS[self.texture_detail as usize].to_owned(),
             "anisotropy" => self.anisotropy.to_string(),
-            "anti_aliasing" => AA_WORDS[self.anti_aliasing as usize].to_owned(),
             "lod_bias" => self.lod_bias.to_string(),
             "view_distance" => self.view_distance.to_string(),
             "particle_density" => self.particle_density.to_string(),
@@ -406,14 +394,6 @@ impl QualitySettings {
                     "16" => 16,
                     _ => return Err(bad()),
                 };
-            }
-            "anti_aliasing" => {
-                self.anti_aliasing = [
-                    AntiAliasing::Off,
-                    AntiAliasing::Fxaa,
-                    AntiAliasing::Msaa2,
-                    AntiAliasing::Msaa4,
-                ][index_of(AA_WORDS, value).ok_or_else(bad)?];
             }
             "lod_bias" => self.lod_bias = parse_range(value, -1.0, 3.0).ok_or_else(bad)?,
             "view_distance" => self.view_distance = parse_range(value, 0.5, 2.0).ok_or_else(bad)?,
@@ -727,11 +707,7 @@ mod tests {
                     && lo.texture_detail <= hi.texture_detail
                     && lo.anisotropy <= hi.anisotropy
             );
-            assert!(
-                lo.anti_aliasing <= hi.anti_aliasing
-                    && lo.bloom <= hi.bloom
-                    && lo.max_decals <= hi.max_decals
-            );
+            assert!(lo.bloom <= hi.bloom && lo.max_decals <= hi.max_decals);
             assert!(
                 lo.lod_bias >= hi.lod_bias,
                 "a higher LOD bias is coarser: {} vs {}",
@@ -780,7 +756,7 @@ mod tests {
     #[test]
     fn the_option_list_covers_every_field_and_describes_how_to_set_each() {
         let options = QualitySettings::options();
-        assert_eq!(options.len(), 11);
+        assert_eq!(options.len(), 10);
         let names: Vec<&str> = options.iter().map(|o| o.name).collect();
         let mut unique = names.clone();
         unique.sort_unstable();
@@ -824,7 +800,6 @@ mod tests {
             ("anisotropy", "3"),
             ("anisotropy", "32"),
             ("anisotropy", "x"),
-            ("anti_aliasing", "taa"),
             ("lod_bias", "3.1"),
             ("lod_bias", "-1.1"),
             ("lod_bias", "NaN"),
@@ -917,9 +892,9 @@ mod tests {
     fn the_report_lists_only_what_actually_changed_in_option_order() {
         let mut s = QualitySettings::default(); // high
         let report =
-            s.apply_text("max_decals = 400\nbloom = off\nshadows = medium\nanti_aliasing = msaa4");
+            s.apply_text("max_decals = 400\nbloom = off\nshadows = medium\nanisotropy = 16");
         // High already has 400 decals and medium shadows, so only the anti-aliasing and the bloom change.
-        assert_eq!(report.changed, ["anti_aliasing", "bloom"], "{report:?}");
+        assert_eq!(report.changed, ["anisotropy", "bloom"], "{report:?}");
     }
 
     #[test]
