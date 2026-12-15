@@ -464,6 +464,16 @@ fn a_muzzle_behind_a_wall_starts_in_front_of_it() {
     assert_eq!(at_eye.position, eye().position);
 }
 
+/// Whether the muzzle is behind a wall is told with the placement.
+#[test]
+fn the_wall_flag_follows_the_muzzle() {
+    let world = flat_wall(2.0);
+    let (_, walled) = muzzle_placement_walled(eye(), Vec3::new(0.0, 0.0, -3.0), &world);
+    assert!(walled);
+    let (_, open) = muzzle_placement_walled(eye(), Vec3::new(0.0, 0.0, -0.5), &world);
+    assert!(!open);
+}
+
 /// T09-212: the Colt's ray starts at the barrel and keeps the view's direction (parallel to the line of sight, no
 /// convergence on the crosshair); a barrel behind a wall makes the wall the pellet's hit.
 #[test]

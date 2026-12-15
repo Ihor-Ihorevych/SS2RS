@@ -186,6 +186,32 @@ fn with_no_wall_the_rocket_flies_until_its_life_time() {
 // 2. Grenade bounces instead of exploding on first touch.
 // ---------------------------------------------------------------------------------------------
 
+/// A grenade told it hit something at its launch (muzzle behind a wall) ends where it was made on its first step,
+/// inside its fuse period and without bouncing.
+#[test]
+fn a_projectile_told_it_hit_at_once_ends_where_it_stands() {
+    let mut class = grenade_class(3.0);
+    class.dont_explode_period = 1.5;
+    let mut world = ProjectileWorld::new();
+    let start = Vec3::new(0.0, 5.0, 0.0);
+    let id = world.spawn(basic_spawn(class, start, Vec3::new(0.0, 0.0, -1.0)));
+    let other = world.spawn(basic_spawn(
+        class,
+        start + Vec3::X,
+        Vec3::new(0.0, 0.0, -1.0),
+    ));
+    world.hit_at_once(id);
+    let e = world.step(DT, &floor_world(), GRAVITY, &[]);
+    assert_eq!(e.len(), 1, "only the told one ends");
+    assert!(
+        (e[0].position - start).length() < 1.0e-4,
+        "{:?}",
+        e[0].position
+    );
+    assert!(!world.is_alive(id));
+    assert!(world.is_alive(other));
+}
+
 #[test]
 fn a_grenade_bounces_on_the_floor_and_eventually_explodes_at_its_life_time() {
     let life_time = 3.0;
