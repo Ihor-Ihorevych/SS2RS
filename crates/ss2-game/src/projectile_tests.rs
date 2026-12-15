@@ -366,8 +366,8 @@ fn an_explosion_applies_direct_and_falling_off_area_damage_by_distance() {
 
     assert_eq!(
         at_centre.received,
-        Some((130.0, DamageType::Impact)),
-        "direct + area"
+        Some((50.0, DamageType::Impact)),
+        "what was touched takes the direct damage alone"
     );
     assert_eq!(at_hotspot_edge.received, Some((80.0, DamageType::Impact)));
     let (mid_amount, _) = mid_falloff.received.expect("in the fall-off band");
@@ -401,8 +401,8 @@ fn the_owner_s_own_multipliers_apply_only_to_the_owner() {
     let mut bystander = TestTarget::new(2, Vec3::ZERO);
     let mut targets: Vec<&mut dyn DamageTarget> = vec![&mut owner, &mut bystander];
     apply_explosion(&explosion, &mut targets);
-    // Owner: direct (100 * 0.1) + area (100 * 0.2) = 10 + 20 = 30.
-    assert_eq!(owner.received, Some((30.0, DamageType::Impact)));
+    // Owner, touched: direct (100 * 0.1) = 10, and none of the area damage.
+    assert_eq!(owner.received, Some((10.0, DamageType::Impact)));
     // Bystander, same position, no owner scaling and no direct hit: area damage alone, 100.
     assert_eq!(bystander.received, Some((100.0, DamageType::Impact)));
 }
