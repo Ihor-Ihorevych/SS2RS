@@ -642,7 +642,27 @@ impl PlaySession {
         // both read `self.physics`'s dynamic colliders, rebuilt from the whole roster here).
         // Always rebuilt now (not only on a new spawn): a door's own box collider
         // (`GameplayWorld::colliders`) moves between blocking and clear every tick it is active.
+        // T09-311: a spawner's carrying projectile (capsule, comet, sphere) flies in the world; the
+        // spawnee appears where it ends (below, after every way a projectile can end).
+        self.gameplay.set_carriers_flown(true);
         let _ = self.gameplay.think_spawners(dt);
+        for launch in self.gameplay.take_carrier_launches() {
+            let id = self.projectiles.spawn(ProjectileSpawn {
+                class: launch.class,
+                position: launch.position,
+                direction: launch.direction,
+                launch_velocity: Some(launch.speed),
+                shooter_velocity: Vec3::ZERO,
+                fire_power: 1.0,
+                owner: TargetId(launch.owner.to_u64() + 1),
+                damage_multiplier: 1.0,
+                homing_target: None,
+                max_bounces: ENEMY_SHOT_MAX_BOUNCES,
+            });
+            self.projectiles
+                .set_life_after_touch(id, launch.life_after_touch);
+            self.projectiles.set_delivery(id, launch.token);
+        }
         // T09-163: what has broken leaves the static world, and its next phase comes.
         self.settle_scenery();
         self.physics.set_dynamic(self.gameplay.colliders());
@@ -781,6 +801,14 @@ impl PlaySession {
                     point: explosion.position,
                 });
             }
+        }
+        // T09-311: the spawnees that carrying projectiles brought appear where those ended.
+        let mut delivered = false;
+        for (token, at) in self.projectiles.take_deliveries() {
+            delivered |= self.gameplay.deliver_carried(token, at).is_some();
+        }
+        if delivered {
+            self.physics.set_dynamic(self.gameplay.colliders());
         }
         // T09-041/T09-048: a minimal AI tick — perceive the player, chase, and attack at range
         // (T09-041), each puppet's own melee/shoot record (T09-048, `crate::enemy_attacks`

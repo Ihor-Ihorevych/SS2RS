@@ -47,8 +47,9 @@
 //!   projectile, T09-310): with a value of 0 or more, the first touch of any kind starts a countdown of
 //!   that many seconds, the projectile bounces on meanwhile and then explodes, whatever
 //!   `explodes_on_first_touch` says; -1 (every projectile a weapon or an enemy fires) reads nothing.
-//!   [`ProjectileWorld::set_life_after_touch`] sets it; no caller does yet, as a spawner's carrying
-//!   projectile is not flown (`entities_spawners`).
+//!   [`ProjectileWorld::set_life_after_touch`] sets it; the session sets it on a spawner's carrying
+//!   projectile (T09-311, `entities_spawners`), and [`ProjectileWorld::set_delivery`] makes the world
+//!   report where that projectile ended ([`ProjectileWorld::take_deliveries`]).
 //! - **Provisional:** [`PROBE_RADIUS`], the sphere this module casts to detect a touch: the
 //!   projectile's own collision radius (its mechanism's hull) is not a value this crate's
 //!   clean-room sources give a number for.
@@ -710,6 +711,9 @@ struct Projectile {
     /// The age at which that countdown ends, once a touch has started it.
     #[serde(default)]
     explode_at: Option<f32>,
+    /// What the session handed to [`ProjectileWorld::set_delivery`]: told back at its end.
+    #[serde(default)]
+    delivery: Option<u64>,
 }
 
 /// The value of `en_fProjectileLifeAfterTouch` that reads nothing.
@@ -738,6 +742,9 @@ pub struct ProjectileWorld {
     /// The materials of the level's triangles ([`Self::set_surfaces`]).
     #[serde(default)]
     surfaces: SurfaceTable,
+    /// The ends of the projectiles that carry something ([`Self::set_delivery`]), not yet taken.
+    #[serde(default)]
+    deliveries: Vec<(u64, Vec3)>,
 }
 
 impl ProjectileWorld {
@@ -749,6 +756,7 @@ impl ProjectileWorld {
             player: None,
             bursts: std::collections::VecDeque::new(),
             surfaces: SurfaceTable::default(),
+            deliveries: Vec::new(),
         }
     }
 
@@ -769,6 +777,19 @@ impl ProjectileWorld {
         if let Some(p) = self.live.iter_mut().find(|p| p.id == id) {
             p.life_after_touch = seconds;
         }
+    }
+
+    /// Mark projectile `id` as carrying something (a spawner's spawnee): when it ends, in whatever
+    /// way, [`Self::take_deliveries`] gives `token` back with the place it ended at.
+    pub fn set_delivery(&mut self, id: ProjectileId, token: u64) {
+        if let Some(p) = self.live.iter_mut().find(|p| p.id == id) {
+            p.delivery = Some(token);
+        }
+    }
+
+    /// The tokens of the carrying projectiles that ended since the last call, with where each ended.
+    pub fn take_deliveries(&mut self) -> Vec<(u64, Vec3)> {
+        std::mem::take(&mut self.deliveries)
     }
 
     /// Every live projectile as the presentation sees it (its trail follows these).
@@ -794,6 +815,9 @@ impl ProjectileWorld {
 
     /// Note that `p` ended against `contact` (`None`: in the open).
     fn note_burst(&mut self, p: &Projectile, position: Vec3, contact: Option<ProjectileContact>) {
+        if let Some(token) = p.delivery {
+            self.deliveries.push((token, position));
+        }
         if self.bursts.len() >= crate::combat_fx::MAX_QUEUED {
             self.bursts.pop_front();
         }
@@ -887,6 +911,7 @@ impl ProjectileWorld {
             touched_at: None,
             life_after_touch: no_life_after_touch(),
             explode_at: None,
+            delivery: None,
         });
         id
     }
