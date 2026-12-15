@@ -62,7 +62,7 @@ impl City {
     /// whether the player came within `reach` of it in the level plane.
     fn travel(&mut self, to: Vec3, reach: f32, seconds: f32) -> bool {
         let end = self.d.time() + seconds;
-        while self.d.playing().is_some() {
+        while self.d.on_level() {
             let feet = self.d.session().feet();
             if flat(feet, to) <= reach {
                 return true;
