@@ -56,6 +56,8 @@ pub struct HudShot {
     pub freezing: Option<f32>,
     /// How full the air bar is, 0 to 1 (`--air F`, T10-039).
     pub air: Option<f32>,
+    /// Seconds since a Serious Bomb went off (`--glare SECONDS`, T09-015k): the white-out of that moment.
+    pub glare: Option<f32>,
     /// The script timer: seconds left and seconds it started with (`--timer LEFT,TOTAL`, T10-039).
     pub timer: Option<(f32, f32)>,
     /// The script counter: its count and the number it counts to (`--counter COUNT,TARGET`, T10-055).
@@ -393,6 +395,9 @@ fn parse_level_screenshot(args: Vec<String>) -> Result<Mode, String> {
                 h.freezing = Some(v)
             })?,
             "--air" => hud_float(&mut view, "--air", &value("--air")?, |h, v| h.air = Some(v))?,
+            "--glare" => hud_float(&mut view, "--glare", &value("--glare")?, |h, v| {
+                h.glare = Some(v)
+            })?,
             "--sniper-scope" => hud_float(
                 &mut view,
                 "--sniper-scope",
