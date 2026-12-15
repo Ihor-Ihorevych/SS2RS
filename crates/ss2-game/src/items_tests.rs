@@ -318,6 +318,22 @@ fn the_cannon_the_bomb_and_their_ammunition_are_pickups() {
     assert_eq!(weapons.ammo().count(AmmoKind::SeriousBombs), 1);
 }
 
+/// T09-302: the flamer pickup (a thrown tool makes it) gives the flamer and its napalm, the napalm
+/// pickup its 50.
+#[test]
+fn the_flamer_and_the_napalm_are_pickups() {
+    let mut v = vitals(100.0, 0.0);
+    let mut pickups = PlayerPickups::new();
+    let mut weapons = empty_weapons();
+    let flamer = effect_for_class("CFlamerItemEntity").unwrap();
+    assert!(try_apply(flamer, &mut v, &mut pickups, Some(&mut weapons)).is_some());
+    assert!(weapons.owned().contains(16));
+    assert_eq!(weapons.ammo().count(AmmoKind::Napalm), 200);
+    let napalm = effect_for_class("CNapalmItemEntity").unwrap();
+    assert!(try_apply(napalm, &mut v, &mut pickups, Some(&mut weapons)).is_some());
+    assert_eq!(weapons.ammo().count(AmmoKind::Napalm), 250);
+}
+
 #[test]
 fn a_serious_bomb_is_not_needed_at_the_cap_even_by_a_player_without_the_weapon() {
     let bomb = effect_for_class("SSeriousBombItemEntity").unwrap();

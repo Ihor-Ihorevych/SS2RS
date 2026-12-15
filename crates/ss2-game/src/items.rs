@@ -272,8 +272,8 @@ pub fn ammo_of_index(index: usize) -> Option<AmmoKind> {
 #[must_use]
 pub fn effect_for_class(name: &str) -> Option<ItemEffect> {
     use AmmoKind::{
-        Bullets, CannonBalls, Grenades, HandGrenades, Klodovik, Plasma, Rockets, SeriousBombs,
-        Shells, SniperBullets,
+        Bullets, CannonBalls, Grenades, HandGrenades, Klodovik, Napalm, Plasma, Rockets,
+        SeriousBombs, Shells, SniperBullets,
     };
     use ItemEffect::{Ammo, Armor, Health, Key, Life, PowerUp, Treasure, Weapon};
     use PowerUpIndex::{Damage, Invisibility, Invulnerability, Jump, Score, Speed, Strength};
@@ -438,6 +438,17 @@ pub fn effect_for_class(name: &str) -> Option<ItemEffect> {
             index: 15,
             ammo_kind: Some(Plasma),
             ammo_amount: 50,
+        },
+        // The flamer pickup and the napalm ammunition (`item-classes-ammo-weapons.md` sections 2
+        // and 4): no world places them, a thrown tool makes them (T09-302).
+        "CFlamerItemEntity" => Weapon {
+            index: 16,
+            ammo_kind: Some(Napalm),
+            ammo_amount: 200,
+        },
+        "CNapalmItemEntity" => Ammo {
+            kind: Napalm,
+            amount: 50,
         },
         // The pack's contents are its record's (`crate::entities` fills them in).
         "SAmmoPackItemEntity" => ItemEffect::AmmoPack {
