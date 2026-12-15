@@ -12,6 +12,7 @@ use crate::draw::{Color, DrawList, TextAlign};
 use crate::geometry::{CANVAS_H, CANVAS_W, Rect, Vec2};
 use crate::hud::{BitmapFont, HAlign, HudFrame, HudImage};
 use crate::menu::{Item, Menu, ScreenId, items};
+use crate::options_panel::OptionsView;
 use crate::theme;
 
 /// A picture of the menus, by its role.
@@ -63,6 +64,8 @@ const PALE_BLUE: Color = rgb(0xCA, 0xCD, 0xFF);
 /// A menu item without the focus.
 const IDLE_TEXT: Color = rgb(0x7F, 0x7F, 0x7F);
 const WHITE: Color = rgb(0xFF, 0xFF, 0xFF);
+/// The value of an options row that waits for Apply.
+const PENDING_TEXT: Color = rgb(0xFF, 0xD0, 0x60);
 
 const fn rgb(r: u8, g: u8, b: u8) -> Color {
     Color([r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0])
@@ -269,6 +272,12 @@ impl MenuSkin {
     /// Draw `menu`'s screen into `out` (canvas units, appended) with the original's layout. `false`, and
     /// nothing drawn, for a screen without one: give its [`DrawList`] to [`MenuSkin::draw_list`].
     pub fn draw(&self, menu: &Menu, time: f32, out: &mut HudFrame) -> bool {
+        if menu.is_original()
+            && let Some(panel) = menu.options_panel()
+        {
+            self.draw_options(&panel.view(), time, out);
+            return true;
+        }
         let screen = menu.screen();
         if spot(screen, 0).is_none() {
             return false;
@@ -394,6 +403,261 @@ impl MenuSkin {
             );
         }
         true
+    }
+
+    /// The options screen in the original's look (T10-050): the background and caption of its list screens, the tabs and the rows as list items with the focus
+    /// strip, the buttons and the button bar. The positions are those of `view` (`OptionsPanel::set_original`), which the pointer uses too.
+    pub fn draw_options(&self, view: &OptionsView, time: f32, out: &mut HudFrame) {
+        let (zurich, verdana) = (&self.zurich, &self.verdana);
+        background(out, UNDERLAY_TINT);
+        image(
+            out,
+            MenuImage::Logo,
+            shaped(370.0, 15.0, 225.0, 75.0),
+            WHITE,
+        );
+        let left = HAlign::Left;
+        Self::text(
+            out,
+            zurich,
+            ZURICH_SCALE,
+            "OPTIONS",
+            54.5,
+            70.5,
+            left,
+            WHITE,
+        );
+
+        let pulse = focus_color(time);
+        let text_height = 15.0 * SY;
+        let top = |r: Rect| Vec2 {
+            x: 0.0,
+            y: r.y + (r.h - text_height) / 2.0,
+        };
+        let put = |out: &mut HudFrame,
+                   s: &str,
+                   r: Rect,
+                   x: f32,
+                   align: HAlign,
+                   color: Color,
+                   room: f32| {
+            let at = Vec2 { x, y: top(r).y };
+            Self::line(out, zurich, s, at, text_height, align, color, room);
+        };
+
+        for tab in &view.tabs {
+            let r = tab.rect;
+            if tab.focused {
+                Self::highlight(out, r);
+            }
+            let color = match (tab.current, tab.focused) {
+                (true, true) => pulse,
+                (true, false) => WHITE,
+                _ => IDLE_TEXT,
+            };
+            put(
+                out,
+                &tab.name,
+                r,
+                r.x + r.w / 2.0,
+                HAlign::Center,
+                color,
+                r.w - 8.0 * SX,
+            );
+            if tab.current {
+                let bar = Rect {
+                    x: r.x + 6.0 * SX,
+                    y: r.y + r.h - 1.5 * SY,
+                    w: r.w - 12.0 * SX,
+                    h: 1.5 * SY,
+                };
+                out.quad(bar, Color([1.0, 1.0, 1.0, 0.6]));
+            }
+        }
+
+        for row in &view.rows {
+            let r = row.rect;
+            if row.focused {
+                Self::highlight(out, r);
+            }
+            let label_color = if row.focused { pulse } else { IDLE_TEXT };
+            put(
+                out,
+                &row.label,
+                r,
+                r.x + 8.0 * SX,
+                HAlign::Left,
+                label_color,
+                r.w * 0.45,
+            );
+            if let Some(fraction) = row.fraction {
+                let track = Rect {
+                    x: r.x + r.w * 0.42,
+                    y: r.y + r.h / 2.0 - 1.5 * SY,
+                    w: r.w * 0.2,
+                    h: 3.0 * SY,
+                };
+                out.quad(track, Color([1.0, 1.0, 1.0, 0.18]));
+                let fill = Rect {
+                    w: track.w * fraction,
+                    ..track
+                };
+                out.quad(fill, PALE_BLUE);
+            }
+            let value_color = if row.waiting {
+                WHITE
+            } else if row.changed {
+                PENDING_TEXT
+            } else {
+                PALE_BLUE
+            };
+            let centre = r.x + r.w * 0.80;
+            put(
+                out,
+                &row.value,
+                r,
+                centre,
+                HAlign::Center,
+                value_color,
+                r.w * 0.24,
+            );
+            if row.can_decrease {
+                put(
+                    out,
+                    "<",
+                    r,
+                    r.x + r.w * 0.67,
+                    HAlign::Center,
+                    label_color,
+                    r.w,
+                );
+            }
+            if row.can_increase {
+                put(
+                    out,
+                    ">",
+                    r,
+                    r.x + r.w * 0.93,
+                    HAlign::Center,
+                    label_color,
+                    r.w,
+                );
+            }
+        }
+        // Rows above or below the ones shown.
+        let (arrow_x, small) = (587.0, DESCRIPTION_SCALE * 0.8);
+        if view.more_above {
+            Self::text(
+                out,
+                verdana,
+                small,
+                "^",
+                arrow_x,
+                124.0,
+                HAlign::Left,
+                PALE_BLUE,
+            );
+        }
+        if view.more_below {
+            let y = 124.0 + 22.0 * (view.rows.len().max(1) - 1) as f32;
+            Self::text(
+                out,
+                verdana,
+                small,
+                "v",
+                arrow_x,
+                y,
+                HAlign::Left,
+                PALE_BLUE,
+            );
+        }
+
+        for button in &view.buttons {
+            let r = button.rect;
+            if button.focused {
+                Self::highlight(out, r);
+            }
+            let color = if button.focused { pulse } else { IDLE_TEXT };
+            put(
+                out,
+                &button.label,
+                r,
+                r.x + r.w / 2.0,
+                HAlign::Center,
+                color,
+                r.w,
+            );
+        }
+        let at = Vec2 {
+            x: CANVAS_W / 2.0,
+            y: 390.0 * SY,
+        };
+        let height = verdana.line_height() as f32 * DESCRIPTION_SCALE * 0.8 * SY;
+        let center = HAlign::Center;
+        Self::line(
+            out,
+            verdana,
+            view.hint,
+            at,
+            height,
+            center,
+            PALE_BLUE,
+            CANVAS_W * 0.92,
+        );
+
+        // The button bar.
+        let (bar_y, key) = (414.0, 20.0);
+        let right = 591.5;
+        image(
+            out,
+            MenuImage::Enter,
+            shaped(right - key, bar_y, key, key),
+            WHITE,
+        );
+        let (end, start) = (HAlign::Right, HAlign::Left);
+        Self::text(
+            out,
+            verdana,
+            small,
+            "select",
+            right - key - 4.0,
+            bar_y + 2.0,
+            end,
+            PALE_BLUE,
+        );
+        image(out, MenuImage::Esc, shaped(54.5, bar_y, key, key), WHITE);
+        Self::text(
+            out,
+            verdana,
+            small,
+            "back",
+            54.5 + key + 4.0,
+            bar_y + 2.0,
+            start,
+            PALE_BLUE,
+        );
+
+        if let Some(prompt) = &view.confirm {
+            out.quad(
+                stretched(0.0, 0.0, 640.0, 480.0),
+                Color([0.0, 0.0, 0.0, 0.6]),
+            );
+            let panel = stretched(120.0, 170.0, 400.0, 130.0);
+            out.quad(panel, Color([0.0, 0.0, 0.0, 0.85]));
+            let middle = HAlign::Center;
+            Self::text(
+                out,
+                zurich,
+                ZURICH_SCALE * 0.8,
+                prompt,
+                320.0,
+                200.0,
+                middle,
+                WHITE,
+            );
+            let help = "Enter keeps them, Esc goes back to the old ones.";
+            Self::text(out, verdana, small, help, 320.0, 260.0, middle, PALE_BLUE);
+        }
     }
 
     /// Draw any other screen's `list` in the menus' look (canvas units, appended): the background, the list's

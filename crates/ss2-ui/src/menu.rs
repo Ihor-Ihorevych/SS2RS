@@ -508,6 +508,9 @@ impl Menu {
             return;
         }
         self.original = original;
+        if let Some(panel) = self.options.as_mut() {
+            panel.set_original(original);
+        }
         match self.stack.first() {
             Some(ScreenId::Pause | ScreenId::PauseOriginal) => self.open_pause(),
             Some(ScreenId::Main | ScreenId::MainContinue | ScreenId::Title) => self.open_main(),
@@ -558,8 +561,14 @@ impl Menu {
 
     /// Attach the tabbed options screen (see [`MenuCommand::OpenOptions`]): the options screen shows and handles it until the menu leaves the options screen
     /// and opens it again.
-    pub fn set_options_panel(&mut self, panel: OptionsPanel) {
+    pub fn set_options_panel(&mut self, mut panel: OptionsPanel) {
+        panel.set_original(self.original);
         self.options = Some(panel);
+    }
+
+    /// The attached options panel while the options screen shows it (for the skin that draws it, `crate::menu_skin::MenuSkin`).
+    pub fn options_panel(&self) -> Option<&OptionsPanel> {
+        self.options.as_ref().filter(|_| self.shows_options_panel())
     }
 
     /// The settings screen of the attached options panel, if there is one: its applied values are what the game uses.

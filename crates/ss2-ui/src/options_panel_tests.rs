@@ -256,7 +256,7 @@ fn a_click_focuses_and_edits_what_it_hits() {
         PanelOutcome::NONE
     );
     // the buttons
-    let back = footer_rect(2);
+    let back = p.footer_rect(2);
     let out = p.handle(UiInput::PointerPressed(Vec2 {
         x: back.x + 5.0,
         y: back.y + 5.0,
