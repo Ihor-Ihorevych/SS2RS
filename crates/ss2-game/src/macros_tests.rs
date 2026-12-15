@@ -309,7 +309,7 @@ fn a_handler_without_every_fires_once_and_a_condition_wait_wakes_on_its_event() 
     assert_eq!(rt.thread_count(), 0);
 }
 
-/// T09-314, `1_2`'s Fight_02: a handler of any kind is polled only while the thread of its
+/// T09-315, `1_2`'s Fight_02: a handler of any kind is polled only while the thread of its
 /// function lives. The function waits for the chapter's end; the `On (all killed)` handler that
 /// would start the Simba plane's camera must not fire after it, `every` or not.
 #[test]

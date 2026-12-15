@@ -1148,7 +1148,7 @@ impl MacroRuntime {
         self.queue.clear(key(id));
         // A repeating handler lives as long as the run of its function: the flower's
         // `FlowerHealthControl` of `2_6_bossarena` must not go on ending later recharges. So does
-        // any handler of a function whose body waits (T09-314): the original polls a function's
+        // any handler of a function whose body waits (T09-315): the original polls a function's
         // handlers only while the function's own thread runs, which is why the level scripts park
         // a thread on `Wait (False)` to keep theirs, and `1_2`'s Fight_02 handlers must not start
         // the Simba plane's camera after the chapter ended. **Stand-in:** a function whose body
