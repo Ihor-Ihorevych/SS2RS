@@ -2422,6 +2422,7 @@ impl GameplayWorld {
     pub(crate) fn adopt_level_data(&mut self, fresh: &GameplayWorld) {
         self.model.0.adopt_classes(&fresh.model.0);
         self.classes = fresh.classes;
+        self.music.air_control = fresh.music.air_control;
         // A copy of the router subscribes its own handler again; a read one has none.
         self.triggers = self.triggers.clone();
     }

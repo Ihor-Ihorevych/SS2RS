@@ -261,6 +261,32 @@ impl AirControl {
     }
 }
 
+/// A level's own numbers for the ordinary air-control window (T07-090): the world-info record's
+/// "air control time" and "air control factor" overrides. The original's player getters read them
+/// before their defaults (after the "serious jump" power-up, which keeps its own numbers): a
+/// number that is not negative replaces the ordinary 0.5 s period or 0.5 factor of a jump and of
+/// a fall off a ledge. A launch pad's throw and the power-up's window do not read it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AirControlOverride {
+    /// Replaces [`WalkConfig::air_control_period`], seconds; `None`: the level does not set it.
+    pub period: Option<f32>,
+    /// Replaces [`AIR_CONTROL_FACTOR`]; `None`: the level does not set it.
+    pub factor: Option<f32>,
+}
+
+impl AirControlOverride {
+    /// The override a record's two numbers give: a number that is not finite or is negative
+    /// (the data's "-1", not set) is no override.
+    #[must_use]
+    pub fn from_record(period: f32, factor: f32) -> Self {
+        let set = |v: f32| (v.is_finite() && v >= 0.0).then_some(v);
+        Self {
+            period: set(period),
+            factor: set(factor),
+        }
+    }
+}
+
 /// Length of one internal step, seconds.
 pub const SUBSTEP: f32 = 1.0 / 120.0;
 /// A contact normal this level is the ground's own: it is not looked at again.
@@ -491,6 +517,10 @@ pub struct WalkInput {
     /// ordinary one (period and factor, kept until the landing), and while it is on the wished
     /// speed in the air window is multiplied by its velocity multiplier.
     pub air_power_up: Option<AirControl>,
+    /// The level's override of the ordinary air-control window (T07-090); nothing by default. Only
+    /// a walker with an air-control period of its own ([`WalkConfig::air_control_period`] over
+    /// zero) reads it, and only for the ordinary window, not for one a pad or the power-up gave.
+    pub air_level: AirControlOverride,
     /// The look's pitch in radians, positive up (T07-018): in the water the body swims along it
     /// (module docs "Water"); on land it is not read.
     pub pitch: f32,
@@ -514,6 +544,7 @@ impl Default for WalkInput {
             speed_multiplier: 1.0,
             jump_multiplier: 1.0,
             air_power_up: None,
+            air_level: AirControlOverride::default(),
             pitch: 0.0,
             rise: 0.0,
             fluid: None,
@@ -1017,8 +1048,8 @@ impl Walker {
             // AIR_PUSH_LEAST after the floor. The period and factor are the ordinary ones unless a
             // jump with the power-up or a pad's throw handed the body its own (T07-089).
             let window = self.air_control.unwrap_or(AirControl {
-                period: cfg.air_control_period,
-                factor: AIR_CONTROL_FACTOR,
+                period: input.air_level.period.unwrap_or(cfg.air_control_period),
+                factor: input.air_level.factor.unwrap_or(AIR_CONTROL_FACTOR),
                 velocity_multiplier: 1.0,
             });
             let open = self.air_time <= window.period || self.since_jump <= window.period;

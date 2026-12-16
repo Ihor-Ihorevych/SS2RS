@@ -1900,3 +1900,173 @@ fn stray_pad_numbers_are_made_harmless_and_an_old_save_has_no_window() {
     assert_eq!(ok, pad_throw(10_000.0, 10.0, 0.0));
     assert_eq!(Walker::default().air_control, None);
 }
+
+// ---- The level's own override of the ordinary window (T07-090) ----
+
+fn level(period: Option<f32>, factor: Option<f32>) -> AirControlOverride {
+    AirControlOverride { period, factor }
+}
+
+/// A high jump of `input` (3.8 times the jump, so the flight outlasts the windows tried here).
+fn high_jump(input: WalkInput) -> WalkInput {
+    WalkInput {
+        jump_multiplier: 3.8,
+        ..input
+    }
+}
+
+#[test]
+fn a_record_s_negative_numbers_are_no_override() {
+    assert_eq!(
+        AirControlOverride::from_record(-1.0, -1.0),
+        level(None, None)
+    );
+    assert_eq!(
+        AirControlOverride::from_record(1000.0, 2.0),
+        level(Some(1000.0), Some(2.0))
+    );
+    assert_eq!(
+        AirControlOverride::from_record(0.0, f32::NAN),
+        level(Some(0.0), None)
+    );
+    assert_eq!(AirControlOverride::default(), level(None, None));
+    assert_eq!(WalkInput::default().air_level, level(None, None));
+}
+
+#[test]
+fn a_level_period_keeps_the_ordinary_jump_steering_after_half_a_second() {
+    let w = world(&[floor()]);
+    let long = WalkInput {
+        air_level: level(Some(5.0), None),
+        ..high_jump(forward())
+    };
+    let mut p = jumped_with(&w, &long);
+    run(&w, &mut p, &long, 0.6);
+    // Half a second on, the other way round still turns the body round.
+    let back = WalkInput {
+        wish: Vec2::new(0.0, -1.0),
+        ..long
+    };
+    run(&w, &mut p, &back, 0.5);
+    assert!(!p.grounded);
+    assert!(p.velocity.z > 0.0, "{}", p.velocity);
+    // The same jump with no override has no force by then (the ordinary window).
+    let plain = high_jump(forward());
+    let mut q = jumped_with(&w, &plain);
+    run(&w, &mut q, &plain, 0.6);
+    run(&w, &mut q, &backward(), 0.1);
+    assert!(!q.grounded);
+    assert!(q.velocity.z < -7.0, "{}", q.velocity);
+}
+
+#[test]
+fn a_short_level_period_shuts_the_window_before_the_keys_have_pushed_long_enough() {
+    let w = world(&[floor()]);
+    let short = WalkInput {
+        air_level: level(Some(0.1), None),
+        ..high_jump(forward())
+    };
+    let mut p = jumped_with(&w, &short);
+    run(&w, &mut p, &short, 0.8);
+    assert!(!p.grounded);
+    // Only what the take-off's own ground step gave (47 / 120 of a second's worth), nothing more.
+    assert!(horizontal_speed(&p) < 0.5, "{}", horizontal_speed(&p));
+}
+
+#[test]
+fn a_level_period_holds_for_a_walk_off_a_ledge_too() {
+    let w = world(&[
+        (Vec3::new(-10.0, -1.0, -2.0), Vec3::new(10.0, 0.0, 10.0)),
+        (
+            Vec3::new(-100.0, -201.0, -100.0),
+            Vec3::new(100.0, -200.0, 100.0),
+        ),
+    ]);
+    let long = WalkInput {
+        air_level: level(Some(1000.0), None),
+        ..forward()
+    };
+    let mut p = Walker::new(Vec3::ZERO);
+    run(&w, &mut p, &long, 1.0);
+    assert!(!p.grounded && p.position.z < -2.0);
+    // Well past the ordinary half second of the fall, the other way round still turns the body.
+    run(&w, &mut p, &long, 0.6);
+    let back = WalkInput {
+        wish: Vec2::new(0.0, -1.0),
+        ..long
+    };
+    run(&w, &mut p, &back, 0.4);
+    assert!(!p.grounded);
+    assert!(p.velocity.z > 0.0, "{}", p.velocity);
+}
+
+#[test]
+fn a_level_factor_scales_the_steering_force() {
+    let w = world(&[floor()]);
+    // A third of a second after the take-off the keys have pushed for 0.15 s past the 0.2 s mark.
+    let after = |factor: Option<f32>| {
+        let input = WalkInput {
+            air_level: level(None, factor),
+            ..high_jump(forward())
+        };
+        let mut p = jumped_with(&w, &input);
+        run(&w, &mut p, &input, 0.33);
+        assert!(!p.grounded);
+        horizontal_speed(&p)
+    };
+    let ordinary = after(None);
+    assert!(ordinary > 3.0 && ordinary < 7.0, "{ordinary}");
+    assert!((after(Some(0.5)) - ordinary).abs() < 1e-3);
+    assert!(after(Some(2.0)) > ordinary + 1.0);
+    assert!(after(Some(0.0)) < 0.5);
+}
+
+#[test]
+fn the_level_does_not_change_a_pad_s_or_the_power_up_s_window() {
+    let w = world(&[floor()]);
+    // A pad's own half second stays half a second under a level period of five.
+    let level_five = WalkInput {
+        air_level: level(Some(5.0), None),
+        ..forward()
+    };
+    let (_, mut q) = thrown_up(40.0, pad_throw(0.5, 0.5, 1.0), &level_five, 2.0);
+    let before = q.velocity;
+    run(&w, &mut q, &backward(), 0.1);
+    assert!(
+        (q.velocity.z - before.z).abs() < 1e-3,
+        "{before} -> {}",
+        q.velocity
+    );
+    // The power-up's five seconds stay five under a level period of 0.1.
+    let on = WalkInput {
+        air_level: level(Some(0.1), None),
+        air_power_up: Some(SERIOUS_JUMP),
+        ..high_jump(forward())
+    };
+    let mut p = jumped_with(&w, &on);
+    run(&w, &mut p, &on, 1.5);
+    assert!(
+        (horizontal_speed(&p) - 16.5).abs() < 0.1,
+        "{}",
+        horizontal_speed(&p)
+    );
+}
+
+#[test]
+fn a_ride_without_a_window_ignores_the_level() {
+    let w = world(&[floor()]);
+    let cfg = WalkConfig {
+        air_control_period: 0.0,
+        air_accel: 40.0,
+        ..WalkConfig::PROVISIONAL
+    };
+    let input = WalkInput {
+        air_level: level(Some(0.0), Some(0.0)),
+        ..forward()
+    };
+    let mut p = Walker::new(Vec3::new(0.0, 10.0, 0.0));
+    for _ in 0..30 {
+        p.step(&w, &cfg, GRAVITY, &input, DT);
+    }
+    assert!(horizontal_speed(&p) > 7.0, "{}", horizontal_speed(&p));
+}

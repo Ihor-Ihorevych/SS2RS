@@ -6215,6 +6215,57 @@ fn world_info_record(id: u32) -> Record {
         )
 }
 
+/// The world-info record's air-control numbers reach the walker's input (T07-090): negative or
+/// absent is no override; and the level's numbers are taken again after a state is loaded over it.
+#[test]
+fn the_world_info_s_air_control_override_is_read() {
+    use ss2_physics::controller::AirControlOverride;
+
+    let read = |record: Record| {
+        let mut world = GameplayWorld::new();
+        let records = [record];
+        let report = world.spawn_records(&records);
+        world.collect_music(&records, &report);
+        world
+    };
+    let set = |time: f32, factor: f32| {
+        world_info_record(1)
+            .member(
+                "CWorldInfoProperties",
+                "ep_fAirControlTimeOverride",
+                RecordValue::Float(f64::from(time)),
+            )
+            .member(
+                "CWorldInfoProperties",
+                "ep_fAirControlFactorOverride",
+                RecordValue::Float(f64::from(factor)),
+            )
+    };
+    // The campaign's own: both -1, and a record without the members at all.
+    assert_eq!(
+        read(set(-1.0, -1.0)).air_control_override(),
+        AirControlOverride::default()
+    );
+    assert_eq!(
+        read(world_info_record(1)).air_control_override(),
+        AirControlOverride::default()
+    );
+    // A deathmatch map's: a period of 1000 s and a factor of 2.
+    let towers = read(set(1000.0, 2.0));
+    assert_eq!(
+        towers.air_control_override(),
+        AirControlOverride {
+            period: Some(1000.0),
+            factor: Some(2.0)
+        }
+    );
+    // A copy that took its state from a save (which does not hold it) takes the level's again.
+    let mut loaded = GameplayWorld::new();
+    assert_eq!(loaded.air_control_override(), AirControlOverride::default());
+    loaded.adopt_level_data(&towers);
+    assert_eq!(loaded.air_control_override(), towers.air_control_override());
+}
+
 /// An evil puppet that has a foe turns the music into a fight, and it relaxes three seconds after the foe is gone (the foe is forgotten
 /// after 60 s unseen): the music state machine through the real AI step.
 #[test]
