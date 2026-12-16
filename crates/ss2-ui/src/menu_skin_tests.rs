@@ -314,3 +314,75 @@ fn the_statistics_have_their_logo_medal_and_button_bar() {
         MenuImage::Medal(Medal::Silver)
     ));
 }
+
+/// Focus the last row of the main menu (Quit) and press it.
+fn press_quit(menu: &mut Menu) {
+    nav(menu, NavInput::Up);
+    assert!(nav(menu, NavInput::Activate).is_empty(), "asks first");
+}
+
+#[test]
+fn the_main_menu_asks_before_it_quits() {
+    let mut menu = original();
+    press_quit(&mut menu);
+    let question = menu.question().expect("a question");
+    assert_eq!(question.lines, ["Are you serious?"]);
+    assert!(!question.yes_focused, "No has the focus");
+    // Back is swallowed; Enter on No closes the question without quitting.
+    assert!(nav(&mut menu, NavInput::Back).is_empty());
+    assert!(menu.question().is_some());
+    assert!(nav(&mut menu, NavInput::Activate).is_empty());
+    assert!(menu.question().is_none());
+    assert_eq!(menu.screen(), ScreenId::Title);
+    // Yes quits (the focus is still on Quit).
+    assert!(nav(&mut menu, NavInput::Activate).is_empty());
+    nav(&mut menu, NavInput::Left);
+    assert_eq!(nav(&mut menu, NavInput::Activate), vec![MenuCommand::Quit]);
+    assert!(menu.question().is_none());
+}
+
+#[test]
+fn the_pause_menu_asks_before_it_leaves_the_game() {
+    let mut menu = original();
+    menu.open_pause();
+    nav(&mut menu, NavInput::Up);
+    assert!(nav(&mut menu, NavInput::Activate).is_empty());
+    let question = menu.question().expect("a question");
+    assert_eq!(question.lines[0], "Do you want to leave the game?");
+    // No stays in the pause menu.
+    nav(&mut menu, NavInput::Activate);
+    assert_eq!(menu.screen(), ScreenId::PauseOriginal);
+    // Yes leaves for the main menu.
+    nav(&mut menu, NavInput::Activate);
+    nav(&mut menu, NavInput::Right);
+    assert_eq!(
+        nav(&mut menu, NavInput::Activate),
+        vec![MenuCommand::QuitToMenu]
+    );
+    assert_eq!(menu.screen(), ScreenId::Title);
+}
+
+#[test]
+fn the_question_is_drawn_over_the_screen_and_the_pointer_answers_it() {
+    let skin = skin();
+    let mut menu = original();
+    let mut plain = HudFrame::default();
+    skin.draw(&menu, 0.0, &mut plain);
+    press_quit(&mut menu);
+    let mut asked = HudFrame::default();
+    assert!(skin.draw(&menu, 0.0, &mut asked));
+    assert!(draws(&asked, MenuImage::Logo), "the screen stays under it");
+    assert!(draws(&asked, MenuImage::ActiveTile), "the focused button");
+    assert!(!draws(&plain, MenuImage::ActiveTile));
+    assert!(asked.cmds.len() > plain.cmds.len());
+    let view = menu.question().unwrap();
+    let at = Vec2 {
+        x: view.yes.x + 2.0,
+        y: view.yes.y + 2.0,
+    };
+    menu.handle(UiInput::PointerPressed(at));
+    assert_eq!(
+        menu.handle(UiInput::PointerReleased(at)),
+        vec![MenuCommand::Quit]
+    );
+}

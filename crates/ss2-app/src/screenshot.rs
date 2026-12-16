@@ -98,6 +98,12 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
         }
         ScreenId::GameOver => menu.open_game_over(),
     }
+    // A diagnostic: `SS2_SHOT_QUESTION=1` presses Quit on the main or pause menu (Title and Pause of the original) so the shot
+    // shows the question over it.
+    if std::env::var("SS2_SHOT_QUESTION").is_ok() && menu.is_original() {
+        menu.handle(UiInput::Nav(NavInput::Up));
+        menu.handle(UiInput::Nav(NavInput::Activate));
+    }
     let list = menu.draw();
     // A quarter of a second: the focused item at its brightest.
     let image = if view.build_menu(&menu, &list, 0.25) {
