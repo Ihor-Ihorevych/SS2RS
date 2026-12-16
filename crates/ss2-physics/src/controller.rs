@@ -24,6 +24,18 @@
 //! riser is walked up ([`WalkConfig::step_height`]) and a shallow drop followed down
 //! ([`WalkConfig::step_down`]), with the eye trailing the body ([`EYE_STEP_TIME`]).
 //!
+//! **Slopes** (T07-085). Ground is any surface up to 60 degrees ([`WalkConfig::max_slope_cos`], the
+//! stored jump slope: the original's contact handler gives a face to the auto-jump only when it is
+//! steeper than that, so a shallower one is ground its rigid body climbs by itself). The walker's
+//! move follows the ground it stands on, so that it keeps its ground speed up and down a hill
+//! (horizontally, as a velocity motor holds the wished velocity); the climb costs the slope's share
+//! of gravity out of the acceleration (`g tan(slope)` against the measured 47, so a slope past 57
+//! degrees is climbed only slowly). Before T07-085 the move was horizontal and was clipped against
+//! the slope every substep: past 15 degrees the walker crept (1 m/s on 30 degrees), and the face
+//! between 45 and 60 degrees was a wall that was neither climbed nor jumped. **Stand-in**: the
+//! solver's friction and force limit are not modelled; the 60 degrees and the cost are derived from
+//! the numbers, not measured on the running original.
+//!
 //! **T09-007** adds four things on top of T07-030's walk/jump: **crouch** (the capsule shrinks to
 //! [`WalkConfig::crouch_height`] while [`WalkInput::crouch`] is held and the eyes drop to
 //! [`WalkConfig::crouch_eye_height`], `docs/re/player-movement-constants.md`'s stored 0.7, data,
@@ -181,6 +193,17 @@ const EYE_STEP_MOST: f32 = 0.7;
 
 /// Length of one internal step, seconds.
 pub const SUBSTEP: f32 = 1.0 / 120.0;
+/// A contact normal this level is the ground's own: it is not looked at again.
+const LEVEL_GROUND_CONTACT: f32 = 0.9999;
+/// A contact normal leaning less than this (cosine, 45 degrees) is ground without a look at the
+/// surface under it (T07-085: the rim of a ledge leans more).
+const RIM_COS: f32 = 0.707;
+/// A ground whose normal is steeper than this is tilted (cosine; under a tenth of a degree
+/// off the level), and the walker's move follows it ([`Walker::tilted_ground`]).
+const LEVEL_GROUND: f32 = 0.999_998;
+/// The least share of the ground acceleration left on a steep climb, so that a slope the body can
+/// stand on (60 degrees) is still climbed, slowly.
+const CLIMB_LEAST: f32 = 0.1;
 /// The longest frame [`Walker::step`] simulates; longer frames are cut to this.
 pub const MAX_FRAME: f32 = 0.1;
 /// The radius of [`floor_beside`]'s sphere, as a share of the body's.
@@ -231,7 +254,7 @@ pub struct WalkConfig {
     /// Cosine of the steepest surface the auto-jump lands on, and of the flattest face it jumps at
     /// (`lpbp_fMaxValidSlopeForJump`, 60 degrees).
     pub jump_slope_cos: f32,
-    /// Cosine of the steepest slope that counts as ground.
+    /// Cosine of the steepest slope that counts as ground (60 degrees, the jump's: T07-085).
     pub max_slope_cos: f32,
     /// Running speed on the ground.
     pub speed: f32,
@@ -294,8 +317,14 @@ impl WalkConfig {
         auto_jump: true,
         // The stored jump slope of 60 degrees (data, high).
         jump_slope_cos: 0.5,
-        // Guess: no general walkable-slope limit was found (the stored 60 degrees is only for starting a jump).
-        max_slope_cos: 0.707,
+        // The same 60 degrees as the jump's (T07-085). No separate walkable-slope constant is stored
+        // anywhere, and the original's contact handler hands a face to the auto-jump only when it is
+        // steeper than the jump slope: a face shallower than that is ground the rigid body is left to
+        // climb, and a walker that called 45 to 60 degrees a wall (the old guess, 45) could neither
+        // climb nor jump it, the "invisible wall" on a grassy hillside. A velocity motor of the
+        // measured strength (47 against a gravity of 30) still climbs up to atan(47 / 30) = 57
+        // degrees and one of the stored 75 up to 68, so 60 sits in the middle of what the body can do.
+        max_slope_cos: 0.5,
         // Stored nominal ground speed, one for all directions (high).
         speed: 7.5,
         // Measured on the running original (T01-432, medium): a linear ramp of about 47 units/s^2, full speed in
@@ -443,6 +472,9 @@ pub struct Walker {
     /// The moving collider stood on, as of the last substep (T07-056); `None` on the static
     /// world or in the air.
     ground_collider: Option<ColliderId>,
+    /// The normal of the ground under the feet as of the last substep (T07-085), unit; zero when
+    /// in the air or in the water and in a saved walker of before it (it then counts as flat).
+    ground_normal: Vec3,
     /// Distance accumulated towards the next footstep while grounded and moving, metres
     /// (T09-007).
     footstep_phase: f32,
@@ -491,6 +523,7 @@ impl Walker {
             crouched: false,
             ground_material: PhysMaterialId::default(),
             ground_collider: None,
+            ground_normal: Vec3::ZERO,
             footstep_phase: 0.0,
             footsteps: Vec::new(),
             air_peak_y: None,
@@ -558,6 +591,29 @@ impl Walker {
     /// The share of the full jump (0 to 1) of an auto-jump during the last [`Walker::step`].
     pub fn auto_jumped(&self) -> Option<f32> {
         self.auto_jumped
+    }
+
+    /// The normal of the tilted ground the walker stands on (T07-085); `None` on level ground, in
+    /// the air and after a save of before the normal was kept.
+    fn tilted_ground(&self) -> Option<Vec3> {
+        let n = self.ground_normal;
+        (self.grounded && n.y > 0.0 && n.y < LEVEL_GROUND).then_some(n)
+    }
+
+    /// How much of the ground acceleration the climb costs, metres per second squared: the
+    /// slope's share of gravity along the way up, seen on the horizontal speed, `g tan(slope)`
+    /// times how much of the wish points uphill (T07-085). Past 57 degrees with the measured
+    /// acceleration (47) it eats it all, which is where the original's velocity motor stops
+    /// winning against gravity too.
+    fn climb_drag(&self, target: Vec3, gravity: Vec3) -> f32 {
+        let (Some(n), Some(wish)) = (self.tilted_ground(), target.try_normalize()) else {
+            return 0.0;
+        };
+        let Some(uphill) = Vec3::new(-n.x, 0.0, -n.z).try_normalize() else {
+            return 0.0;
+        };
+        let tan = (1.0 - n.y * n.y).max(0.0).sqrt() / n.y;
+        gravity.length() * tan * wish.dot(uphill).max(0.0)
     }
 
     /// The feet rose by `rise` at once (a step): the eye stays where it was and follows.
@@ -794,6 +850,9 @@ impl Walker {
                 cfg.friction
             } else {
                 cfg.accel
+                    - self
+                        .climb_drag(target, gravity)
+                        .min(cfg.accel * (1.0 - CLIMB_LEAST))
             };
             move_towards(horizontal, target, rate * h)
         } else if wish != Vec2::ZERO {
@@ -829,7 +888,17 @@ impl Walker {
         // Move, sliding along what is hit.
         let start = self.position;
         let wished = self.velocity;
-        let delta = self.velocity * h;
+        let mut delta = self.velocity * h;
+        // On a tilted ground the move follows it: the same ground speed as on the level, up or down
+        // (T07-085). The move was horizontal and the slide clipped it against the slope every
+        // substep, so the walker kept only the cosine squared of its speed on that substep, and
+        // the speed it regained was a substep's acceleration: past 15 degrees a walker crept
+        // up a hill (1 m/s on 30 degrees), the stop-and-go the player felt as an invisible wall.
+        if self.grounded
+            && let Some(n) = self.tilted_ground()
+        {
+            delta.y = -(n.x * delta.x + n.z * delta.z) / n.y;
+        }
         let blocked = self.slide(world, cfg, delta, height, was_grounded && !jumped);
 
         // A wall met while walking may be a low step: try again from higher up. What is not, the
@@ -871,18 +940,19 @@ impl Walker {
             } else {
                 2.0 * SKIN
             };
-            if let Some(hit) = cast_sphere(
+            if let Some((hit, surface)) = cast_sphere(
                 world,
                 self.position + Vec3::Y * cfg.radius,
                 cfg.radius,
                 Vec3::NEG_Y * probe,
             )
-            .filter(|hit| walkable(world, cfg, hit))
+            .and_then(|hit| walkable(world, cfg, &hit).map(|n| (hit, n)))
             // Not while the move lifted the body: riding up an edge, it would be pulled back.
             .or_else(|| {
                 (self.position.y <= start.y + TOUCH)
                     .then(|| floor_beside(world, cfg, self.position))
                     .flatten()
+                    .map(|hit| (hit, hit.normal))
             }) {
                 if !hit.started_overlapping {
                     let drop = (hit.distance - SKIN).max(0.0);
@@ -895,10 +965,14 @@ impl Walker {
                 ground = hit.collider;
                 self.velocity.y = 0.0;
                 self.ground_material = hit.material;
+                self.ground_normal = surface;
             }
         }
         self.grounded = grounded_now;
         self.ground_collider = ground;
+        if !grounded_now {
+            self.ground_normal = Vec3::ZERO;
+        }
 
         // Fall-height measurement and footstep events (T09-007), from this substep's final
         // grounded state.
@@ -1097,7 +1171,7 @@ impl Walker {
                 cfg.radius,
                 Vec3::NEG_Y * (2.0 * SKIN),
             )
-            && walkable(world, cfg, &hit)
+            && walkable(world, cfg, &hit).is_some()
         {
             if !hit.started_overlapping {
                 self.position.y -= (hit.distance - SKIN).max(0.0);
@@ -1109,6 +1183,7 @@ impl Walker {
         }
         self.grounded = grounded_now;
         self.ground_collider = ground;
+        self.ground_normal = Vec3::ZERO;
         self.footstep_phase = 0.0;
     }
 
@@ -1262,7 +1337,7 @@ impl Walker {
         trial.slide(world, cfg, flat, height, true);
         let feet = trial.position + Vec3::Y * cfg.radius;
         match cast_sphere(world, feet, cfg.radius, Vec3::NEG_Y * (rise + SKIN * 2.0)) {
-            Some(hit) if !hit.started_overlapping && walkable(world, cfg, &hit) => {
+            Some(hit) if !hit.started_overlapping && walkable(world, cfg, &hit).is_some() => {
                 trial.position.y -= (hit.distance - SKIN).max(0.0);
             }
             _ => return false,
@@ -1448,24 +1523,28 @@ fn floor_beside(world: &dyn SpatialQuery, cfg: &WalkConfig, feet: Vec3) -> Optio
     Some(hit)
 }
 
-/// Whether a hit below the body is ground. A sphere resting on the rim of a ledge touches the
-/// rounded edge, whose contact normal leans; then the surface itself decides, found by a short
-/// ray down just past the contact point, onto the ledge.
-fn walkable(world: &dyn SpatialQuery, cfg: &WalkConfig, hit: &Hit) -> bool {
-    if hit.normal.y >= cfg.max_slope_cos {
-        return true;
-    }
+/// The normal of the ground a hit below the body is, or `None` when it is not ground. The
+/// contact normal of a sphere resting on the rim of a ledge leans, so it only counts as ground
+/// when it leans less than [`RIM_COS`] (45 degrees) or when the surface itself is ground (T07-085:
+/// up to [`WalkConfig::max_slope_cos`]); the surface is found by a short ray down just past the
+/// contact point, onto the ledge, and its normal is the ground's (not the rim's).
+fn walkable(world: &dyn SpatialQuery, cfg: &WalkConfig, hit: &Hit) -> Option<Vec3> {
     if hit.normal.y <= 0.0 {
-        return false;
+        return None;
+    }
+    if hit.normal.y >= LEVEL_GROUND_CONTACT {
+        return Some(hit.normal);
     }
     let inward = -Vec3::new(hit.normal.x, 0.0, hit.normal.z).normalize_or_zero();
-    let Some(ray) = Ray::new(hit.point + inward * 0.02 + Vec3::Y * 0.05, Vec3::NEG_Y) else {
-        return false;
-    };
-    let filter = walk_filter();
-    world
-        .raycast(&ray, 0.1, &filter)
-        .is_some_and(|h| h.normal.y >= cfg.max_slope_cos)
+    let surface = Ray::new(hit.point + inward * 0.02 + Vec3::Y * 0.05, Vec3::NEG_Y)
+        .and_then(|ray| world.raycast(&ray, 0.1, &walk_filter()))
+        .map(|h| h.normal)
+        .filter(|n| n.y >= cfg.max_slope_cos);
+    if hit.normal.y >= RIM_COS {
+        Some(surface.unwrap_or(hit.normal))
+    } else {
+        surface
+    }
 }
 
 /// Remove the part of `v` that goes into a surface with normal `n`.

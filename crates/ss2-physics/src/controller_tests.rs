@@ -329,10 +329,109 @@ fn a_gentle_ramp_is_walked_up_and_a_steep_one_is_slid_down() {
     assert!(p.position.y > 1.0, "climbed: {}", p.position);
     assert!(p.grounded);
 
-    let w = ramp(60.0);
-    let mut p = Walker::new(Vec3::new(0.0, 5.2, -4.0));
+    // Past the jump's 60 degrees a face is a wall (T07-085): the walker put on it slides off.
+    let w = ramp(65.0);
+    let mut p = Walker::new(Vec3::new(
+        0.0,
+        5.2,
+        -1.0 - 5.2 / 65.0_f32.to_radians().tan(),
+    ));
     run(&w, &mut p, &idle(), 1.0);
     assert!(p.position.y < 4.0, "slid down: {}", p.position);
+    p.position = Vec3::new(0.0, 0.0, 0.0);
+    p.velocity = Vec3::ZERO;
+    run(&w, &mut p, &forward(), 1.5);
+    assert!(
+        p.position.y < 1.0,
+        "a 65 degree face is a wall: {}",
+        p.position
+    );
+}
+
+/// A plane rising towards -Z at `angle` degrees from z = -1 on a floor, the same as the ramps above.
+fn slope(angle: f32) -> QueryWorld {
+    let (s, c) = (angle.to_radians().sin(), angle.to_radians().cos());
+    let len = 30.0;
+    let verts = [
+        Vec3::new(-30.0, 0.0, -1.0),
+        Vec3::new(30.0, 0.0, -1.0),
+        Vec3::new(30.0, s * len, -1.0 - c * len),
+        Vec3::new(-30.0, s * len, -1.0 - c * len),
+        Vec3::new(-30.0, 0.0, 30.0),
+        Vec3::new(30.0, 0.0, 30.0),
+    ];
+    let idx = [0, 1, 2, 0, 2, 3, 4, 5, 1, 4, 1, 0];
+    let mesh = TriMesh::new(&verts, &idx).unwrap();
+    let mut w = QueryWorld::new();
+    let n = mesh.triangle_count();
+    w.set_static(mesh, vec![crate::query::PhysMaterialId(0); n])
+        .unwrap();
+    w
+}
+
+#[test]
+fn a_slope_is_climbed_and_descended_at_the_ground_speed() {
+    // T07-085: the move was clipped against the slope every substep and the walker regained only a
+    // substep's acceleration, so it crept up anything past 15 degrees (1 m/s on 30).
+    let cfg = WalkConfig::PROVISIONAL;
+    for angle in [20.0_f32, 30.0, 40.0] {
+        let w = slope(angle);
+        let mut p = Walker::new(Vec3::new(0.0, 0.0, 3.0));
+        run(&w, &mut p, &forward(), 1.5);
+        let from = p.position;
+        run(&w, &mut p, &forward(), 1.0);
+        let along = Vec3::new(p.position.x - from.x, 0.0, p.position.z - from.z).length();
+        assert!(
+            p.grounded && along > cfg.speed * 0.9,
+            "{angle} degrees: {along} m in 1 s of a ground speed of {}",
+            cfg.speed
+        );
+        assert!(p.position.y > from.y + 1.0, "{angle}: it climbs");
+        // And down again with the keys the other way round: on the ground at every frame.
+        let back = WalkInput {
+            yaw: std::f32::consts::PI,
+            ..forward()
+        };
+        run(&w, &mut p, &back, 0.5); // the turn round
+        let from = p.position;
+        for frame in 0..60 {
+            p.step(&w, &cfg, GRAVITY, &back, DT);
+            assert!(
+                p.grounded,
+                "{angle} degrees, frame {frame}: in the air at {}",
+                p.position
+            );
+        }
+        let down = Vec3::new(p.position.x - from.x, 0.0, p.position.z - from.z).length();
+        assert!(down > cfg.speed * 0.7, "{angle} degrees down: {down} m");
+    }
+}
+
+#[test]
+fn a_hillside_of_50_to_58_degrees_is_walked_up_not_stopped_at() {
+    // T07-085: 45 to 60 degrees was a dead band: too steep to stand on, too shallow for the
+    // auto-jump, so a grassy hillside stopped the player like an invisible wall.
+    for angle in [46.0_f32, 50.0, 55.0, 58.0] {
+        let w = slope(angle);
+        let mut p = Walker::new(Vec3::new(0.0, 0.0, 3.0));
+        run(&w, &mut p, &forward(), 3.0);
+        let climbed = p.position.y;
+        assert!(
+            climbed > 3.0 && p.grounded,
+            "{angle} degrees: stopped at {} (grounded {})",
+            p.position,
+            p.grounded
+        );
+        // And it stands on it afterwards, without sliding back (it brakes first).
+        run(&w, &mut p, &idle(), 0.6);
+        let at = p.position;
+        run(&w, &mut p, &idle(), 2.0);
+        assert!(
+            (p.position - at).length() < 0.2 && p.grounded,
+            "{angle} degrees: slid from {at} to {}",
+            p.position
+        );
+    }
 }
 
 #[test]
