@@ -74,12 +74,20 @@ pub struct Vigour {
     /// A rolling ball's own top speed, before the difficulty's and the brain's shares.
     #[serde(default)]
     ball_top: f32,
+    /// An aircraft's pitch and bank as it flies (T09-513).
+    #[serde(default)]
+    lean: crate::air_lean::Lean,
 }
 
 impl Vigour {
     /// The velocity of its flight, or of its rolling.
     pub(super) fn velocity(&self) -> Vec3 {
         self.velocity
+    }
+
+    /// The lean of an aircraft in flight.
+    pub(super) fn lean_mut(&mut self) -> &mut crate::air_lean::Lean {
+        &mut self.lean
     }
 
     pub(super) fn set_velocity(&mut self, velocity: Vec3) {

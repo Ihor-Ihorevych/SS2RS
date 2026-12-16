@@ -7,6 +7,7 @@ pub mod ai_budget;
 pub mod ai_moments;
 pub mod aim;
 pub mod air_flight;
+pub mod air_lean;
 pub mod air_pass;
 pub mod attack_run;
 pub mod auto_aim;

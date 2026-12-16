@@ -76,6 +76,9 @@ pub(super) struct RideState {
     /// (T09-297).
     #[serde(default)]
     ball_pushes: BTreeMap<String, (i32, f32)>,
+    /// How each aircraft's parameter file has it lean as it flies, by path (T09-513).
+    #[serde(default)]
+    air_leans: BTreeMap<String, crate::air_lean::AirLean>,
 }
 
 /// The turn of a rolling ball's shell (T09-238): in the original the ball is a free sphere the
@@ -120,6 +123,12 @@ impl RideState {
         let path = params_path?;
         let top = *self.ball_speeds.get(path)?;
         Some((top, self.ball_accels.get(path).copied().unwrap_or(15.0)))
+    }
+
+    /// How the aircraft whose parameter file is at `params_path` leans as it flies; `None` for
+    /// anything else (T09-513).
+    pub(super) fn air_lean(&self, params_path: Option<&str>) -> Option<crate::air_lean::AirLean> {
+        self.air_leans.get(params_path?).copied()
     }
 
     /// The damage a burst of hits must add up to for a push to move the ball whose parameter file
@@ -224,6 +233,7 @@ impl GameplayWorld {
                 .and_then(|bytes| EntityParams::from_bytes(&bytes).ok())
             {
                 self.note_ball_params(&path, &params);
+                self.note_air_params(&path, &params);
             }
             if let Some(profile) = rides::read_ride(vfs, &path) {
                 self.rides.profiles.insert(path, Arc::new(profile));
@@ -246,6 +256,14 @@ impl GameplayWorld {
             self.rides
                 .ball_pushes
                 .insert(params_path.to_string(), rides::rolling_push_rule(params));
+        }
+    }
+
+    /// Keep how the parameter file at `params_path` has an aircraft lean, if it is one's
+    /// (T09-513).
+    pub(crate) fn note_air_params(&mut self, params_path: &str, params: &EntityParams) {
+        if let Some(lean) = crate::air_lean::AirLean::read(&params.root) {
+            self.rides.air_leans.insert(params_path.to_string(), lean);
         }
     }
 
