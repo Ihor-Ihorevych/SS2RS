@@ -67,6 +67,58 @@ fn a_disappeared_puppet_is_not_drawn_hit_or_targeted_until_it_appears() {
     );
 }
 
+fn puppet_with_params(id: u32) -> Record {
+    puppet(id).member(
+        "SPuppetEntity",
+        "en_pppPuppetParams",
+        RecordValue::File("content/test/puppet.ep".into()),
+    )
+}
+
+fn clips(list: &[(&str, f32)]) -> std::sync::Arc<crate::model_clips::ModelClips> {
+    std::sync::Arc::new(crate::model_clips::ModelClips::with_clips(
+        list.iter().map(|(n, s)| ((*n).to_string(), *s)),
+    ))
+}
+
+/// T09-093: a puppet whose model has a disappear animation plays it and vanishes when it ends;
+/// a nonzero argument, or a model without the clip, vanishes at once; `Appear` cancels the wait.
+#[test]
+fn a_puppet_plays_its_disappear_animation_before_it_vanishes() {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet_with_params(1), puppet_with_params(2), puppet(3)]);
+    let ids: Vec<EntityId> = report.entities.iter().map(|&(_, e)| e.unwrap()).collect();
+    world.set_puppet_model_clips("content/test/puppet.ep", clips(&[("Disappear", 1.5)]), 0.2);
+    // No argument: the animation plays first.
+    act(&mut world, ids[0], "Disappear");
+    assert!(!world.is_hidden(ids[0]), "still there while the clip plays");
+    assert_eq!(
+        world.macro_animations(ids[0]).len(),
+        1,
+        "the clip is playing"
+    );
+    world.vanish_due(1.0);
+    assert!(!world.is_hidden(ids[0]));
+    world.vanish_due(1.6);
+    assert!(world.is_hidden(ids[0]), "gone when the clip is over");
+    // A nonzero argument vanishes at once.
+    world.action_for_test(
+        MacroValue::Entity(ids[1]),
+        "Disappear",
+        &[MacroValue::Int(3)],
+    );
+    assert!(world.is_hidden(ids[1]));
+    // A model without a clip vanishes at once.
+    act(&mut world, ids[2], "Disappear");
+    assert!(world.is_hidden(ids[2]));
+    // Appear in the middle of the clip keeps the puppet.
+    act(&mut world, ids[0], "Appear");
+    act(&mut world, ids[0], "Disappear");
+    act(&mut world, ids[0], "Appear");
+    world.vanish_due(100.0);
+    assert!(!world.is_hidden(ids[0]));
+}
+
 /// A hidden puppet takes no part in the step loop: it does not move or attack.
 #[test]
 fn a_disappeared_puppet_does_not_think() {

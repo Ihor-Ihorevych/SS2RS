@@ -44,8 +44,8 @@
 //! (a capsule sweep against the hull's triangles, then a slide along the wall) and stand on a
 //! sloped field by [`BarrierSet::floor_under`], both from `GameplayWorld::think_ai`. A disabled
 //! field is simply not in the set.
-//! The three barrier models stored in an external `.mdl` are not read yet (no file system at
-//! spawn time) and block nothing.
+//! The three barrier models stored in an external `.mdl` are read through the file system by
+//! [`GameplayWorld::resolve_barrier_models`] (T09-093) and block like the embedded ones.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -55,6 +55,7 @@ use ss2_physics::geometry::{Ray, SweepHit};
 use ss2_physics::query::{Hit, Overlap, QueryError, QueryFilter, Shape, SpatialQuery};
 use ss2_physics::spatial::Triangle;
 use ss2_sim::{EntityId, Record, RecordValue, SpawnReport};
+use ss2_vfs::Vfs;
 
 use super::GameplayWorld;
 use super::mover_parts::matrix_of;
@@ -423,6 +424,7 @@ impl BarrierSet {
 
 /// One placed barrier field.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 struct Field {
     /// `en_bEnabled`.
     enabled: bool,
@@ -437,6 +439,24 @@ struct Field {
     /// The object id of the field's model in the world file (`ep_pmcModel`).
     model: Option<u32>,
     stretch: Vec3,
+    /// The path of the field's model when it is an external `.mdl` (3 placed fields), until
+    /// [`GameplayWorld::resolve_barrier_models`] has read it.
+    external: Option<String>,
+}
+
+impl Default for Field {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            custom: false,
+            triangles: Arc::from(Vec::new()),
+            lo: Vec3::ZERO,
+            hi: Vec3::ZERO,
+            model: None,
+            stretch: Vec3::ONE,
+            external: None,
+        }
+    }
 }
 
 /// What [`GameplayWorld`] keeps for barrier and force fields.
@@ -485,11 +505,41 @@ fn stretch_of(record: &Record) -> Vec3 {
     )
 }
 
+/// The path of an external `.mdl` model (`ep_pmcModel` stored as a file name: 3 placed fields).
+fn external_of(record: &Record) -> Option<String> {
+    record.members.iter().find_map(|m| match &m.value {
+        RecordValue::File(path) if m.name == "ep_pmcModel" => Some(path.clone()),
+        _ => None,
+    })
+}
+
 fn model_of(record: &Record) -> Option<u32> {
     record.members.iter().find_map(|m| match m.value {
         RecordValue::Ref(Some(id)) if m.name == "ep_pmcModel" => Some(id),
         _ => None,
     })
+}
+
+/// The triangles of a collision mesh, both windings for a double-sided surface.
+fn collision_triangles(collision: &ss2_format_bmf::CollisionMesh) -> Vec<[Vec3; 3]> {
+    let point = |i: u32| {
+        collision
+            .positions
+            .get(i as usize)
+            .map(|p| Vec3::new(p[0], p[1], p[2]))
+    };
+    let mut triangles: Vec<[Vec3; 3]> = Vec::with_capacity(collision.triangles.len());
+    for (index, t) in collision.triangles.iter().enumerate() {
+        let (Some(a), Some(b), Some(c)) = (point(t[0]), point(t[1]), point(t[2])) else {
+            continue;
+        };
+        triangles.push([a, b, c]);
+        // A double-sided surface turns towards whoever meets it: both windings.
+        if collision.surface_of(index).is_some_and(|s| s.double_sided) {
+            triangles.push([a, c, b]);
+        }
+    }
+    triangles
 }
 
 /// The collision triangles of the embedded models `wanted` names (object ids of the world file),
@@ -516,28 +566,44 @@ fn read_models(wld_bytes: &[u8], wanted: &BTreeSet<u32>) -> BTreeMap<u32, Vec<[V
         let Some(collision) = mesh.collision.as_deref() else {
             continue;
         };
-        let point = |i: u32| {
-            collision
-                .positions
-                .get(i as usize)
-                .map(|p| Vec3::new(p[0], p[1], p[2]))
-        };
-        let mut triangles: Vec<[Vec3; 3]> = Vec::with_capacity(collision.triangles.len());
-        for (index, t) in collision.triangles.iter().enumerate() {
-            let (Some(a), Some(b), Some(c)) = (point(t[0]), point(t[1]), point(t[2])) else {
-                continue;
-            };
-            triangles.push([a, b, c]);
-            // A double-sided surface turns towards whoever meets it: both windings.
-            if collision.surface_of(index).is_some_and(|s| s.double_sided) {
-                triangles.push([a, c, b]);
-            }
-        }
+        let triangles = collision_triangles(collision);
         if !triangles.is_empty() {
             out.insert(id, triangles);
         }
     }
     out
+}
+
+/// The collision triangles of the external `.mdl` at `path` (its mesh is inside it or is an
+/// external `.bmf`), in the model's own space.
+fn read_external_model(vfs: &dyn Vfs, path: &str) -> Vec<[Vec3; 3]> {
+    let read = |file: &str| vfs.read(&ss2_vfs::VfsPath::new(file).ok()?).ok();
+    let Some(model) = read(path).and_then(|b| ss2_format_mdl::Model::from_bytes(&b).ok()) else {
+        return Vec::new();
+    };
+    match model.mesh() {
+        ss2_format_mdl::MeshSource::Embedded(mesh) => mesh
+            .collision
+            .as_deref()
+            .map(collision_triangles)
+            .unwrap_or_default(),
+        ss2_format_mdl::MeshSource::External(bmf) => read(bmf)
+            .and_then(|b| ss2_format_bmf::Mesh::from_bytes(&b).ok())
+            .and_then(|m| m.collision.as_deref().map(collision_triangles))
+            .unwrap_or_default(),
+        ss2_format_mdl::MeshSource::None => Vec::new(),
+    }
+}
+
+/// `local` scaled by `stretch`; a mirroring stretch turns the winding over, the front must stay
+/// the front.
+fn stretched(local: &[[Vec3; 3]], stretch: Vec3) -> Vec<[Vec3; 3]> {
+    let mirrored = stretch.x * stretch.y * stretch.z < 0.0;
+    local
+        .iter()
+        .map(|t| t.map(|p| p * stretch))
+        .map(|[a, b, c]| if mirrored { [a, c, b] } else { [a, b, c] })
+        .collect()
 }
 
 fn bounds_of(triangles: &[[Vec3; 3]]) -> (Vec3, Vec3) {
@@ -569,6 +635,7 @@ impl GameplayWorld {
                             hi: Vec3::ZERO,
                             model: model_of(record),
                             stretch: stretch_of(record),
+                            external: external_of(record),
                         },
                     );
                 }
@@ -612,16 +679,35 @@ impl GameplayWorld {
             let Some(local) = field.model.and_then(|m| models.get(&m)) else {
                 continue;
             };
-            // A mirroring stretch turns the winding over; the front must stay the front.
-            let mirrored = field.stretch.x * field.stretch.y * field.stretch.z < 0.0;
-            let scaled: Vec<[Vec3; 3]> = local
-                .iter()
-                .map(|t| t.map(|p| p * field.stretch))
-                .map(|[a, b, c]| if mirrored { [a, c, b] } else { [a, b, c] })
-                .collect();
+            let scaled = stretched(local, field.stretch);
             (field.lo, field.hi) = bounds_of(&scaled);
             field.triangles = scaled.into();
         }
+    }
+
+    /// Read the collision of the barrier fields whose model is an external `.mdl` (3 placed
+    /// fields, among them `House_01_StairsBarrier.mdl`) through `vfs`, scaled by the field's
+    /// stretch, as the embedded ones are. Each file is read once. Returns how many fields got
+    /// triangles. `ss2-app` calls it with the other resolvers ([`Self::resolve_enemy_attacks`]).
+    pub fn resolve_barrier_models(&mut self, vfs: &dyn Vfs) -> usize {
+        let mut cache: BTreeMap<String, Vec<[Vec3; 3]>> = BTreeMap::new();
+        let mut resolved = 0;
+        for field in self.barriers.fields.values_mut() {
+            let Some(path) = field.external.take() else {
+                continue;
+            };
+            let local = cache
+                .entry(path.clone())
+                .or_insert_with(|| read_external_model(vfs, &path));
+            if local.is_empty() {
+                continue;
+            }
+            let scaled = stretched(local, field.stretch);
+            (field.lo, field.hi) = bounds_of(&scaled);
+            field.triangles = scaled.into();
+            resolved += 1;
+        }
+        resolved
     }
 
     /// Give barrier field `id` its collision triangles (model space, already stretched), instead

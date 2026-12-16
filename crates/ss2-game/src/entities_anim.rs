@@ -783,6 +783,11 @@ impl GameplayWorld {
         clips.clip(clip).map(|(_, seconds, _)| seconds)
     }
 
+    /// Play `clip` once on character `id`'s macro layer, as a script's `PlayAnim` does.
+    pub(super) fn start_script_clip(&mut self, id: EntityId, clip: &str) {
+        self.puppet_command(id, "PlayAnim", &[MacroValue::Str(clip.to_string())]);
+    }
+
     /// One character's command; whether it began a wait.
     fn puppet_command(&mut self, id: EntityId, name: &str, args: &[MacroValue]) -> bool {
         // `PlayAnimNet`/`StopAnimNet` play and stop the same layer on every machine; on the host

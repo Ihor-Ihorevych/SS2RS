@@ -751,7 +751,7 @@ impl GameplayWorld {
             return self.flow_player_action(targets, name, args);
         }
         if matches!(name, "Disappear" | "Appear") {
-            return self.appear_action(targets, name);
+            return self.appear_action(targets, name, args);
         }
         if name == "EnableUsage" || name == "DisableUsage" {
             // Door, static model and puppet each set or clear one flag bit.

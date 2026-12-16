@@ -11,17 +11,22 @@
 //!   hides are set apart by the app like a mover's children ([`macro_hidden_serials`]), so
 //!   [`GameplayWorld::mover_part_matrix`] collapses a hidden one and
 //!   [`GameplayWorld::colliders`] leaves its boxes out.
-//! * **Puppet.** `Disappear(scheme_animation)`: with the argument absent or 0, or when the
-//!   puppet has no such animation, it runs `DoDisappear` at once: the children are destroyed,
-//!   the puppet is set to **not alive** (`en_bAlive` 0), its hidden flag is set, its look
-//!   target is cleared, its effects and sounds are stopped, and it leaves the step loop. A
-//!   puppet that is already hidden only logs. `Appear` needs the hidden flag, no mechanism and
+//! * **Puppet.** `Disappear(scheme_animation)`: with the argument **absent or 0** the puppet looks
+//!   up its model's disappear animation (a fixed animation-scheme term); when the model has one it
+//!   plays it once and vanishes at the animation's own disappear event (state 13), otherwise (and
+//!   for any other argument) it runs `DoDisappear` at once: the children are destroyed, the puppet
+//!   is set to **not alive** (`en_bAlive` 0), its hidden flag is set, its look target is cleared,
+//!   its effects and sounds are stopped, and it leaves the step loop. A puppet that is already
+//!   hidden only logs. (T09-093 corrected the earlier reading, which had the argument cases the
+//!   other way round.) `Appear` needs the hidden flag, no mechanism and
 //!   `en_bAlive` 0; it clears the flag, sets alive, puts the puppet back in the step loop and
 //!   spawns its alive effects. **Here** a hidden puppet keeps its own `alive` (`false` means
 //!   dead here: corpse, kill credit) and carries [`PuppetRuntime::hidden`] instead: it is not
 //!   drawn ([`GameplayWorld::alive_puppets`]), not hit ([`GameplayWorld::damage_targets_mut`]),
-//!   not a physics collider, not targeted and does not think. A scheme animation that plays
-//!   before the puppet vanishes is not modelled (the argument is read as 0).
+//!   not a physics collider, not targeted and does not think. **Stand-ins:** the term of the
+//!   disappear animation is assumed to be `Disappear` (the data has one disappear event in all of
+//!   it), and the puppet vanishes when the clip's length is over ([`PuppetRuntime::vanish_at`])
+//!   instead of at the event's moment in the clip; it keeps thinking meanwhile.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -34,9 +39,13 @@ use ss2_vfs::Vfs;
 
 use super::GameplayWorld;
 use super::mover_parts::serial_of;
-use crate::macros::ActionOutcome;
+use crate::macros::{ActionOutcome, MacroValue};
 
 const STATIC_MODEL_CLASS: &str = "CStaticModelEntity";
+/// The animation-scheme term of a puppet's disappear animation (**assumed**: the original looks it
+/// up by a fixed term whose text is not in the decompiled tree; a model without it vanishes at
+/// once, which is also what the original does).
+const DISAPPEAR_CLIP: &str = "Disappear";
 
 impl GameplayWorld {
     /// The class name of entity `id`.
@@ -51,21 +60,42 @@ impl GameplayWorld {
         &mut self,
         targets: &[EntityId],
         name: &str,
+        args: &[MacroValue],
     ) -> Option<ActionOutcome> {
         let disappear = name == "Disappear";
         if targets.iter().all(|t| self.puppets.contains_key(t)) {
-            for t in targets {
-                let Some(puppet) = self.puppets.get_mut(t) else {
+            // `Disappear(scheme_animation)`: with the argument absent or 0 the puppet first plays
+            // its disappear animation when its model has one; any other argument vanishes at once.
+            let with_animation = args
+                .first()
+                .is_none_or(|a| a.number().is_some_and(|n| n == 0.0));
+            for &t in targets {
+                let Some(puppet) = self.puppets.get(&t) else {
                     continue;
                 };
                 if disappear {
                     // `DoDisappear`: a dead or already hidden puppet is left alone.
-                    if puppet.alive && !puppet.hidden {
-                        puppet.hidden = true;
-                        puppet.blackboard.forget();
+                    if !puppet.alive || puppet.hidden || puppet.vanish_at.is_some() {
+                        continue;
                     }
-                } else if puppet.hidden {
-                    puppet.hidden = false;
+                    let seconds = with_animation
+                        .then(|| self.puppet_clip_seconds(t, DISAPPEAR_CLIP))
+                        .flatten()
+                        .filter(|s| *s > 0.0);
+                    if let Some(seconds) = seconds {
+                        self.start_script_clip(t, DISAPPEAR_CLIP);
+                        let at = self.ai_time + seconds;
+                        if let Some(puppet) = self.puppets.get_mut(&t) {
+                            puppet.vanish_at = Some(at);
+                        }
+                    } else {
+                        self.hide_puppet(t);
+                    }
+                } else if let Some(puppet) = self.puppets.get_mut(&t) {
+                    puppet.vanish_at = None;
+                    if puppet.hidden {
+                        puppet.hidden = false;
+                    }
                 }
             }
             return Some(ActionOutcome::Done);
@@ -84,6 +114,28 @@ impl GameplayWorld {
             return Some(ActionOutcome::Done);
         }
         None
+    }
+
+    /// `DoDisappear` of puppet `id`: hidden, with nothing to look at.
+    fn hide_puppet(&mut self, id: EntityId) {
+        if let Some(puppet) = self.puppets.get_mut(&id) {
+            puppet.vanish_at = None;
+            puppet.hidden = true;
+            puppet.blackboard.forget();
+        }
+    }
+
+    /// The puppets whose disappear animation has ended by AI time `now` vanish (`think_ai`).
+    pub(super) fn vanish_due(&mut self, now: f32) {
+        let due: Vec<EntityId> = self
+            .puppets
+            .iter()
+            .filter(|(_, p)| p.vanish_at.is_some_and(|at| at <= now))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in due {
+            self.hide_puppet(id);
+        }
     }
 
     /// Whether static model or puppet `id` is not there: a script has made it disappear (and not
