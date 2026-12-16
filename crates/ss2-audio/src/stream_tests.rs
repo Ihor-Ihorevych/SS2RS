@@ -21,8 +21,8 @@ fn source(bytes: &[u8]) -> Box<dyn ReadSeek> {
     Box::new(Cursor::new(bytes.to_vec()))
 }
 
-/// The centre gain of a 2D voice: equal power, `cos(pi/4)`.
-const CENTRE: f32 = std::f32::consts::FRAC_1_SQRT_2;
+/// The centre gain of a 2D music voice: the music bus is not panned, so the track is played as it is.
+const CENTRE: f32 = 1.0;
 
 fn wait_until(what: &str, mut ready: impl FnMut() -> bool) {
     let end = Instant::now() + Duration::from_secs(10);

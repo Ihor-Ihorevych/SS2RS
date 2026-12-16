@@ -470,7 +470,8 @@ fn the_handle_checks_what_it_is_given_and_mirrors_the_buses() {
     let out = dev.captured();
     let last = &out[out.len() - 4..];
     // Quiet sfx voices (id 1, 0.1 s) are over by now.
-    let want = 0.8 * 0.25 * CENTRE;
+    // (the music bus is not panned: no centre loss)
+    let want = 0.8 * 0.25;
     assert!((last[0] - want).abs() < 1e-3, "{last:?} against {want}");
     engine.shutdown();
 }

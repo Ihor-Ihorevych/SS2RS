@@ -343,6 +343,85 @@ fn the_jungle_starts_a_music_track() {
     assert!(peak > 0.01, "the device captured silence: peak {peak}");
 }
 
+/// The RMS of a stretch of samples.
+fn rms(part: &[f32]) -> f64 {
+    let sq: f64 = part.iter().map(|v| f64::from(*v) * f64::from(*v)).sum();
+    (sq / part.len().max(1) as f64).sqrt()
+}
+
+/// The level's first ten seconds from the main menu as the app does, at the default volumes with the level's sound entities `on` or off:
+/// the RMS of the captured output per second (the music bus alone when `sfx` is off). Returns them.
+fn first_seconds(dir: &std::path::Path, sfx: bool) -> (Vec<f64>, Rig) {
+    let mut r = rig_from(dir, "1_1_jungle", true);
+    // The settings a player starts with: the rig turned the buses to full for the other tests.
+    let d = Settings::default();
+    r.app.state.settings.master_volume = d.master_volume;
+    r.app.state.settings.music_volume = d.music_volume;
+    r.app.state.settings.sfx_volume = if sfx { d.sfx_volume } else { 0.0 };
+    let mut levels = Vec::new();
+    for second in 0..10 {
+        let from = r.left().len();
+        r.run(1.0);
+        let left = r.left();
+        let level = rms(&left[from..]);
+        let view = r.session().gameplay().music_view();
+        let current = r.current();
+        let gain = current.map_or(0.0, |c| view.slots[c.index()].gain);
+        eprintln!(
+            "sfx {sfx} second {second}: rms {level:.5} ({:.1} dB) {current:?} gain {gain:.2} {:?} mixer {:?}",
+            20.0 * level.max(1e-9).log10(),
+            r.audio().music_stats(),
+            r.audio().engine().status().mixer
+        );
+        levels.push(level);
+    }
+    (levels, r)
+}
+
+/// The level's music is audible each second from the start at the settings a player has, not merely chosen (owner: no music at the start,
+/// only after combat): the music bus alone, and with the level's sounds (data-gated).
+#[test]
+fn the_jungle_is_audible_each_second_from_the_start() {
+    let dir = ss2_testkit::require_game_data!();
+    let (music, r) = first_seconds(&dir, false);
+    let current = r.current().expect("a track");
+    let path = r.slot_path(current);
+    let track = r.track(&path);
+    let d = Settings::default();
+    // What the file itself holds over the same ten seconds, and what the bus settings should leave of it.
+    let file = rms(&track[..(10 * RATE as usize).min(track.len())]);
+    eprintln!(
+        "{path}: file rms {file:.5} ({:.1} dB); at the default music {} and master {} it should be {:.5}",
+        20.0 * file.log10(),
+        d.music_volume,
+        d.master_volume,
+        file * f64::from(d.music_volume * d.master_volume)
+    );
+    for kind in MusicType::ALL {
+        let slot = &r.session().gameplay().music_view().slots[kind.index()];
+        if let Some(path) = slot.sound.clone().or_else(|| {
+            r.session()
+                .gameplay()
+                .music()
+                .slot_sound(kind)
+                .map(str::to_owned)
+        }) {
+            let t = r.track(&path);
+            eprintln!(
+                "{kind:?}: {path} file rms {:.5} ({:.1} dB)",
+                rms(&t),
+                20.0 * rms(&t).log10()
+            );
+        }
+    }
+    for (i, level) in music.iter().enumerate().skip(1) {
+        assert!(
+            *level > 0.005,
+            "second {i} of the music is near silent: rms {level}"
+        );
+    }
+}
+
 #[test]
 fn a_level_plays_its_relaxing_track_from_the_archive() {
     let dir = ss2_testkit::require_game_data!();

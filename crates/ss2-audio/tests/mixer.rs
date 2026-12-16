@@ -11,6 +11,8 @@ use ss2_core::math::Vec3;
 const RATE: u32 = 48_000;
 /// Equal-power centre: cos(45 degrees) on each side.
 const CENTRE: f32 = std::f32::consts::FRAC_1_SQRT_2;
+/// A 2D voice on the music bus is not panned: the track is played as it is.
+const MUSIC_CENTRE: f32 = 1.0;
 
 fn id(n: u32) -> SoundId {
     SoundId::from_raw(n).unwrap()
@@ -489,7 +491,7 @@ fn the_music_bus_ducks_under_a_voice_and_comes_back() {
     m.play(id(1), &PlayParams::sfx().on_bus(Bus::Music).looped())
         .unwrap();
     render(&mut m, 4_800);
-    let before = render(&mut m, 480)[0] / CENTRE;
+    let before = render(&mut m, 480)[0] / MUSIC_CENTRE;
     assert!(near(before, 1.0, 1e-4), "{before}");
     let line = m
         .play(id(2), &PlayParams::sfx().on_bus(Bus::Voice))
@@ -498,7 +500,7 @@ fn the_music_bus_ducks_under_a_voice_and_comes_back() {
     for _ in 0..60 {
         render(&mut m, 480);
     }
-    let ducked = render(&mut m, 480)[0] / CENTRE;
+    let ducked = render(&mut m, 480)[0] / MUSIC_CENTRE;
     assert!(near(ducked, 0.25, 0.01), "{ducked}");
     // It is going down smoothly, not in one step: halfway through the attack it is between.
     let mut m2 = Mixer::new(MixerConfig {
@@ -520,14 +522,14 @@ fn the_music_bus_ducks_under_a_voice_and_comes_back() {
     for _ in 0..10 {
         render(&mut m2, 480); // 100 ms
     }
-    let middle = render(&mut m2, 480)[0] / CENTRE;
+    let middle = render(&mut m2, 480)[0] / MUSIC_CENTRE;
     assert!(middle > 0.3 && middle < 0.9, "{middle}");
     // When the voice stops, the music returns.
     m.stop(line, 0.0);
     for _ in 0..300 {
         render(&mut m, 480);
     }
-    let back = render(&mut m, 480)[0] / CENTRE;
+    let back = render(&mut m, 480)[0] / MUSIC_CENTRE;
     assert!(near(back, 1.0, 0.01), "{back}");
 }
 
@@ -567,7 +569,7 @@ fn a_critical_voice_over_that_is_muted_does_not_duck_the_music() {
     for _ in 0..60 {
         render(&mut m, 480);
     }
-    assert!(near(render(&mut m, 480)[0] / CENTRE, 1.0, 1e-3));
+    assert!(near(render(&mut m, 480)[0] / MUSIC_CENTRE, 1.0, 1e-3));
 }
 
 #[test]
@@ -592,7 +594,7 @@ fn a_voice_that_is_silent_does_not_duck_the_music_and_ducking_of_one_turns_off()
         render(&mut m, 480);
     }
     assert!(
-        near(render(&mut m, 480)[0] / CENTRE, 1.0, 1e-3),
+        near(render(&mut m, 480)[0] / MUSIC_CENTRE, 1.0, 1e-3),
         "a muted voice-over does not duck"
     );
     let mut off = Mixer::new(MixerConfig {
@@ -613,7 +615,7 @@ fn a_voice_that_is_silent_does_not_duck_the_music_and_ducking_of_one_turns_off()
         render(&mut off, 480);
     }
     assert!(
-        near(render(&mut off, 480)[0] / CENTRE, 1.0, 1e-4),
+        near(render(&mut off, 480)[0] / MUSIC_CENTRE, 1.0, 1e-4),
         "a music gain of 1 is no ducking"
     );
 }
