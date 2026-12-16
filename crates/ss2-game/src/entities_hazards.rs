@@ -264,6 +264,38 @@ impl GameplayWorld {
         })
     }
 
+    /// Measure how deep in water each living puppet that may swim (`MA_SWIM`) stands and keep it
+    /// as its [`crate::entities::PuppetRuntime::fluid`] (T09-098): the swim and dive poses, the
+    /// water medium and its records follow from it. No other puppet's medium can change with the
+    /// water, so no other puppet is measured; a level with no water measures nothing.
+    pub fn step_fluid_contacts(&mut self) {
+        let wet = !self.fluids.is_empty();
+        let contacts: Vec<(EntityId, crate::motion::FluidContact)> = self
+            .puppets
+            .values()
+            .filter(|p| p.motion.is_some() && p.abilities() & crate::motion::MA_SWIM != 0)
+            .map(|p| {
+                let contact = if wet && p.present() {
+                    let feet = p.position + Vec3::Y * p.hull.bottom;
+                    let height = (p.hull.top - p.hull.bottom).max(0.0);
+                    self.fluid_at(feet, height)
+                        .map_or_else(Default::default, |c| crate::motion::FluidContact {
+                            ratio: c.ratio(feet.y, p.hull.radius, height),
+                            density: c.density,
+                        })
+                } else {
+                    crate::motion::FluidContact::default()
+                };
+                (p.entity, contact)
+            })
+            .collect();
+        for (id, contact) in contacts {
+            if let Some(puppet) = self.puppets.get_mut(&id) {
+                puppet.fluid = contact;
+            }
+        }
+    }
+
     /// The level's freezing and healing boxes.
     #[must_use]
     pub fn freezing_zones(&self) -> &[Zone] {

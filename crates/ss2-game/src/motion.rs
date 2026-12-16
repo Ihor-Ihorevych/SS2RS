@@ -13,8 +13,14 @@
 //! The band lookup asks the puppet for its medium. A legged puppet answers from its pose and the
 //! pose from its moving abilities: **`MA_FLY` set means the fly pose** (the movement step makes it
 //! so unconditionally), and the fly pose is the air medium **and** the air environment record
-//! (speed and turn rates); the swim and dive poses are water and need a fluid contact this engine
-//! does not model (**labelled stand-in**: never; none of the 381 bands is a water band); every
+//! (speed and turn rates); the swim and dive poses are water (T09-098): a puppet whose abilities
+//! include `MA_SWIM` and that is more than half under a fluid of density 1000 or more swims, and
+//! more than 0.99 under dives ([`FluidContact`]; the numbers are the original's, the fluid
+//! contact is the engine's own measure of the hull in the level's water, T07-065). The water
+//! medium looks its bands up in the water list and moves by the water record. **Stand-in:** it
+//! still walks the ground of the water (no buoyancy, no 3D swimming), so a dive is a swim
+//! pose that stays on the river bed; none of the 381 shipped bands is a water band, so a
+//! swimmer in water has no band to engage by (as the data says it has in the original). Every
 //! other pose is land. An aircraft is always air. Everything else is land. The abilities are the
 //! `.ep`'s own, changed by whatever `CBAChangeMovingAbilities` did ([`crate::action_run::AbilityMask`]).
 //! In the retail data this agrees with the earlier stand-in ("a state with only air bands is air")
@@ -172,13 +178,80 @@ fn slot(medium: Medium) -> usize {
     }
 }
 
+/// The fraction of a puppet's body under water above which it is in the dive pose
+/// (`PP_DIVE`; also the line the breath and the dive's sounds use).
+pub const DIVE_FROM: f32 = 0.99;
+/// The fraction under water above which a puppet that may swim is in the swim pose (`PP_SWIM`).
+pub const SWIM_FROM: f32 = 0.5;
+/// The least density a fluid has to have to carry a swimming puppet, kilograms per cubic metre
+/// (the campaign's water is 1000; a puppet in thinner stuff walks on).
+pub const SWIM_MIN_DENSITY: f32 = 1000.0;
+
+/// Which pose a legged puppet is in while it is in water.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaterPose {
+    /// Over half under: the swim pose.
+    Swim,
+    /// Under all but a hundredth: the dive pose.
+    Dive,
+}
+
+/// How a legged puppet's body touches a fluid (`en_fFluidRatio` and `en_fFluidDensity`, written
+/// by the physics each step; here by `GameplayWorld::step_fluid_contacts`).
+#[derive(Default, Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct FluidContact {
+    /// The fraction of the body under the fluid, 0 to 1.
+    pub ratio: f32,
+    /// The fluid's density; 0 with no fluid.
+    pub density: f32,
+}
+
+impl FluidContact {
+    /// The pose this contact puts a puppet that **may swim** (`MA_SWIM`) in, if any: more than
+    /// [`DIVE_FROM`] under dives, more than [`SWIM_FROM`] swims, and the fluid must be at least
+    /// [`SWIM_MIN_DENSITY`] thick (`CLeggedPuppetEntity`'s movement step).
+    #[must_use]
+    pub fn pose(self) -> Option<WaterPose> {
+        if self.density < SWIM_MIN_DENSITY {
+            None
+        } else if self.ratio > DIVE_FROM {
+            Some(WaterPose::Dive)
+        } else if self.ratio > SWIM_FROM {
+            Some(WaterPose::Swim)
+        } else {
+            None
+        }
+    }
+}
+
 impl Motion {
-    /// The medium a puppet with the moving abilities `abilities` is in (module docs).
+    /// The medium a puppet with the moving abilities `abilities` is in while out of the water
+    /// (module docs).
     #[must_use]
     pub fn medium(&self, abilities: u32) -> Medium {
+        self.medium_in(abilities, FluidContact::default())
+    }
+
+    /// The water pose of a legged puppet with `abilities` touching a fluid as `contact` does:
+    /// none for one that flies (the fly pose wins) or may not swim, none for an aircraft.
+    #[must_use]
+    pub fn water_pose(&self, abilities: u32, contact: FluidContact) -> Option<WaterPose> {
+        if self.model == Model::Legged && abilities & MA_FLY == 0 && abilities & MA_SWIM != 0 {
+            contact.pose()
+        } else {
+            None
+        }
+    }
+
+    /// The medium the puppet is in touching a fluid as `contact` does: the water for the swim and
+    /// dive poses ([`Self::water_pose`]), else as [`Self::medium`] says.
+    #[must_use]
+    pub fn medium_in(&self, abilities: u32, contact: FluidContact) -> Medium {
         match self.model {
             Model::Aircraft => Medium::Air,
             Model::Legged if abilities & MA_FLY != 0 => Medium::Air,
+            Model::Legged if self.water_pose(abilities, contact).is_some() => Medium::Water,
             Model::Legged => Medium::Land,
         }
     }
