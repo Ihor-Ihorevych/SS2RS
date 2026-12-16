@@ -55,6 +55,14 @@
 //!   would leave the hull inside a wall goes straight up or down instead. A puppet that is not
 //!   given a hull ([`Ground::resolve_with`] with `None`) walks through walls; the floor rules
 //!   above still hold.
+//! - **Never in a wall** (T09-149). The sweep covers the move at the height the puppet had; the
+//!   floor then puts it on a step, a slope or a lip at another height, and a puppet may also be
+//!   placed or put somewhere with its hull in the level. A puppet whose hull (the upper band, 2 cm
+//!   shrunk, [`hull::overlaps`]) stands in the static level, a prop or a door is moved out to the
+//!   nearest clear place round it before its move (a **stand-in** for the solver's push out: rings
+//!   of 5 cm, 16 directions, at most a metre); a floor step that would leave the hull in a wall
+//!   is not taken (the puppet stays where it was, a refused move; a step in the air that ends in one is pushed
+//!   out of it the same way). One that stands where it was left is not looked at.
 //! - **A ledge.** A drop deeper than the stairs' allowance is a fall: the puppet goes on with its
 //!   move, gravity ([`crate::entities::GameplayWorld::set_gravity`], the level's own) pulls it and it
 //!   lands on the floor it reaches ([`Ground::last_fall`] keeps the height it fell). A puppet
@@ -117,6 +125,14 @@ const FALL_LIFT: f32 = 0.05;
 pub const FALL_GIVE_UP: f32 = 1_000.0;
 /// How many steep surfaces in a column a floor probe sees through.
 const MAX_SEE_THROUGH: usize = 4;
+/// The hull is inside a wall when its capsule, shrunk by this much, overlaps one, metres (T09-149).
+const INSIDE_SHRINK: f32 = 0.02;
+/// The push out of a wall tries places on rings this far apart, metres (T09-149).
+const PUSH_STEP: f32 = 0.05;
+/// ... as far as this from where the puppet is, at least its radius, metres.
+const PUSH_REACH: f32 = 1.0;
+/// ... and this many directions on each ring.
+const PUSH_DIRECTIONS: u32 = 16;
 /// A puppet that moves less than this, metres, stands.
 const MOVE_EPSILON: f32 = 1e-5;
 /// Ticks a puppet with no floor found waits before it looks again while it does not move.
@@ -595,9 +611,98 @@ impl Ground {
             self.footing = Footing::Unknown;
             self.wait = 0;
         }
-        let result = self.step(env, limits, walls, from, to, dt);
+        // T09-149: a hull that stands inside the level's walls (placed there, teleported, or put
+        // there by a step) is pushed out first, as the original's solver does; the move then goes
+        // on from there. A puppet that stands where it was left is not looked at.
+        let watched = match walls {
+            Some(w) if w.statics => {
+                let at_rest = matches!(self.footing, Footing::Standing(_))
+                    && (to.x - from.x).hypot(to.z - from.z) <= MOVE_EPSILON;
+                (!at_rest).then_some(w.hull)
+            }
+            _ => None,
+        };
+        let mut from = from;
+        let mut to = to;
+        let mut inside_before = false;
+        if let Some(hull) = watched
+            && Self::inside(env, limits, hull, from)
+        {
+            let free = Self::pushed_out(env, limits, hull, from);
+            inside_before = free == from;
+            to += free - from;
+            if free != from && !matches!(self.footing, Footing::Falling { .. }) {
+                // The floor is not the one remembered where it was put.
+                self.footing = Footing::Unknown;
+                self.wait = 0;
+            }
+            from = free;
+        }
+        let before = *self;
+        let mut result = self.step(env, limits, walls, from, to, dt);
+        if let Some(hull) = watched
+            && !inside_before
+            && result != from
+            && Self::inside(env, limits, hull, result)
+        {
+            if matches!(before.footing, Footing::Falling { .. }) {
+                // A fall along a face that leans out, or onto a lip, brings the hull into it: the
+                // body is slid off it at its new height (the solver's push out).
+                result = Self::pushed_out(env, limits, hull, result);
+            } else {
+                // The walk's own floor (a step up, a slope, a lip) put the hull into a wall that
+                // the swept move did not meet at the old height: the puppet stays where it was.
+                *self = before;
+                self.block = None;
+                self.refused += 1;
+                self.cause = Some(Refusal::Wall);
+                result = from;
+            }
+        }
         self.at = Some(result);
         result
+    }
+
+    /// Whether the hull's upper part at `at` stands in the level's static collision or in a prop
+    /// or a door more than 2 cm ([`hull::overlaps`]).
+    fn inside<S: SpatialQuery + ?Sized>(
+        env: &GroundEnv<'_, S>,
+        limits: &Limits,
+        hull: &Hull,
+        at: Vec3,
+    ) -> bool {
+        hull::overlaps(
+            env.physics,
+            hull,
+            limits.climb(env.gravity),
+            hull::MIN_BAND,
+            at,
+            INSIDE_SHRINK,
+        ) == Some(true)
+    }
+
+    /// The nearest place round `at`, where the hull stands inside the walls, where it does not
+    /// (**stand-in** for the solver's push out of a wall: the original's body is moved out
+    /// along the contact normals; here rings of growing radius, 16 directions each, are tried, and
+    /// the puppet is left where it is when nothing within [`PUSH_REACH`] is clear).
+    fn pushed_out<S: SpatialQuery + ?Sized>(
+        env: &GroundEnv<'_, S>,
+        limits: &Limits,
+        hull: &Hull,
+        at: Vec3,
+    ) -> Vec3 {
+        let rings = (PUSH_REACH.max(hull.radius) / PUSH_STEP).ceil() as u32;
+        for ring in 1..=rings {
+            let distance = ring as f32 * PUSH_STEP;
+            for direction in 0..PUSH_DIRECTIONS {
+                let angle = direction as f32 * std::f32::consts::TAU / PUSH_DIRECTIONS as f32;
+                let candidate = at + Vec3::new(angle.cos(), 0.0, angle.sin()) * distance;
+                if !Self::inside(env, limits, hull, candidate) {
+                    return candidate;
+                }
+            }
+        }
+        at
     }
 
     fn step<S: SpatialQuery + ?Sized>(

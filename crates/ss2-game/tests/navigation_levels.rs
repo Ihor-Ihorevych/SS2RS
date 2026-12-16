@@ -414,7 +414,13 @@ fn puppets_walk_round_the_geometry_on_the_retail_nav_meshes() {
         "worst dy",
         "off 5cm%"
     );
+    // A level id in `SS2_NAV_LEVEL` walks that level only (a quick look at one level; the
+    // census asserts below are then left out).
+    let only = std::env::var("SS2_NAV_LEVEL").ok();
     for level in &levels {
+        if only.as_deref().is_some_and(|id| id != level.id.as_str()) {
+            continue;
+        }
         let Ok(bytes) = vfs.read(&level.wld) else {
             continue;
         };
@@ -545,6 +551,9 @@ the straight-line controls (every wall stops them): {}",
     // The mesh is the authored approximation of the floor, not the floor itself: a puppet may cut
     // a corner the mesh does not cover (the original's own look-ahead does too), but on the whole
     // it walks over the mesh and the straight-line control does not.
+    if only.is_some() {
+        return;
+    }
     let (off_mean, control_mean) = (
         off_sum / arrived_pairs.max(1) as f32,
         control_sum / arrived_pairs.max(1) as f32,
