@@ -256,6 +256,7 @@ pub use barriers::{
     BarrierCollision, BarrierSet, Body as BarrierBody, FieldCategory, HullCategory,
     Mover as BarrierMover, PAIRS as BARRIER_PAIRS,
 };
+pub(crate) use doors_glue::DoorRiding;
 pub use level_flow::{
     EffectState, Objective, ObjectiveState, ParticleEffectSetup, ScriptMessage, Speaker,
     StaticSoundCommand, StaticSoundMode, StaticSoundSetup,

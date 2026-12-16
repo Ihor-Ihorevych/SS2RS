@@ -13,6 +13,12 @@
 //! on a moving bone) blocks at its closed placement until fully open. **Stand-in**: a leaf does
 //! not push a body; the walker steps out of one that moved into it.
 //!
+//! **Standing on a door** (T07-069). A walker whose ground is one of a door's hulls goes with that
+//! hull as it moves ([`DoorRiding`]): the hull's own move since the last tick, the same carry a
+//! lift's platform gives ([`GameplayWorld::door_rider_on`]). Stand-in: the door's hulls share one
+//! collider id, so the hull nearest the feet is taken as the one stood on, and only its
+//! translation carries the walker (a swinging leaf does not turn it).
+//!
 //! **"The door is locked"** (`door-mover-rules.md` section 4): the use prompt of a closed door
 //! that is locked or has no detection hull, unless a script switched usage on for it.
 
@@ -36,6 +42,18 @@ use crate::prop_hulls::{DEFAULT_MECHANISM, PlacedHull, PropMechanism, TemplateHu
 /// (`ss2_physics::controller`), as a fixed prop's (`crate::entities_props`). On `BODY` alone the
 /// player walked through a closed door that is drawn shut.
 const DOOR_LAYERS: Layers = Layers(Layers::BODY.0 | Layers::PLATFORM.0);
+
+/// A body standing on one hull of a door (T07-069): which hull, and where it was when the body
+/// last stood on it. Saved with the session (a save without it loads with none).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct DoorRiding {
+    door: EntityId,
+    /// The index among the door's colliders ([`GameplayWorld::door_hull_positions`]).
+    hull: usize,
+    /// How many there were: another count means another set of hulls, and nothing carries.
+    count: usize,
+    at: Vec3,
+}
 
 /// A door's stretch, its hulls and what moves them.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -155,6 +173,58 @@ impl GameplayWorld {
             }));
             body.pose();
         }
+    }
+
+    /// Where each collider of door `id` is now, in the order [`Self::door_colliders`] gives them.
+    fn door_hull_positions(&self, id: EntityId) -> Vec<Vec3> {
+        self.door_colliders()
+            .filter(|c| c.id == ColliderId(id.to_u64()))
+            .map(|c| c.position)
+            .collect()
+    }
+
+    /// The riding of a body whose feet are at `feet` on the moving collider `ground`, when that is
+    /// a door's (T07-069); `None` for any other collider and for no collider.
+    #[must_use]
+    pub(crate) fn door_rider_on(
+        &self,
+        ground: Option<ColliderId>,
+        feet: Vec3,
+    ) -> Option<DoorRiding> {
+        let door = EntityId::from_u64(ground?.0);
+        if !self.doors.contains_key(&door) {
+            return None;
+        }
+        let positions = self.door_hull_positions(door);
+        let (hull, at) = positions.iter().copied().enumerate().min_by(|a, b| {
+            a.1.distance_squared(feet)
+                .total_cmp(&b.1.distance_squared(feet))
+        })?;
+        Some(DoorRiding {
+            door,
+            hull,
+            count: positions.len(),
+            at,
+        })
+    }
+
+    /// Where a body that stood at `feet` on a door's hull ([`DoorRiding`]) is now that the hull
+    /// has moved, and the riding to keep. `None` when the door's hulls are not the same set
+    /// any more, or the move is not finite.
+    #[must_use]
+    pub(crate) fn carry_door_rider(
+        &self,
+        riding: DoorRiding,
+        feet: Vec3,
+    ) -> Option<(Vec3, DoorRiding)> {
+        let positions = self.door_hull_positions(riding.door);
+        if positions.len() != riding.count {
+            return None;
+        }
+        let now = *positions.get(riding.hull)?;
+        let to = feet + (now - riding.at);
+        to.is_finite()
+            .then_some((to, DoorRiding { at: now, ..riding }))
     }
 
     /// Whether the view ray that hit `collider` rests on a door that answers the use key with

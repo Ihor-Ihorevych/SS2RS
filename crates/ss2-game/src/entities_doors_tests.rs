@@ -102,3 +102,28 @@ fn only_a_shut_door_no_touch_opens_says_it_is_locked() {
         assert!(!world.locked_door(hit), "not while it moves or is open");
     }
 }
+
+/// T07-069: a body on the leaf of a sliding door goes with it; one on any other collider is not a
+/// door's rider.
+#[test]
+fn a_walker_on_a_sliding_leaf_is_carried_by_it() {
+    let mut world = GameplayWorld::new();
+    let id = sliding_door(&mut world, false, true);
+    let feet = Vec3::new(0.5, 2.0, 0.0);
+    let riding = world
+        .door_rider_on(Some(ColliderId(id.to_u64())), feet)
+        .expect("the leaf is a door's hull");
+    assert_eq!(world.door_rider_on(Some(ColliderId(99)), feet), None);
+    assert_eq!(world.door_rider_on(None, feet), None);
+    // Shut, nothing moves.
+    let (to, riding) = world.carry_door_rider(riding, feet).unwrap();
+    assert_eq!(to, feet);
+    // A quarter of the way open: the leaf slid 1 m (4 m in a second), and so did the feet.
+    world.door_open(id);
+    world.think_mechanisms(0.25);
+    let (to, riding) = world.carry_door_rider(riding, feet).unwrap();
+    assert!((to.x - 1.5).abs() < 0.01 && to.y == 2.0, "{to}");
+    // The same call again from the new place carries nothing more.
+    let (again, _) = world.carry_door_rider(riding, to).unwrap();
+    assert!((again - to).length() < 1e-4, "{again}");
+}

@@ -189,26 +189,32 @@ const VIEW_RAY_DISTANCE: f32 = 1000.0;
 
 /// T07-056: the mover's part the walker stood on last tick has moved since; the walker goes with
 /// it (a rise or fall at once, a sideways move as a slide that a wall stops), if it still stands
-/// on that part.
+/// on that part. T07-069: the same for a door's hull it stood on.
 fn carry_walker(
     walker: &mut Walker,
     rider: &mut Option<crate::entities::Riding>,
+    door_rider: &mut Option<crate::entities::DoorRiding>,
     gameplay: &GameplayWorld,
     walk: &WalkConfig,
     world: &dyn SpatialQuery,
 ) {
-    let Some(riding) = rider.take() else {
-        return;
-    };
-    let stands = walker.grounded
-        && gameplay
-            .rider_on(walker.ground_collider())
-            .is_some_and(|now| now.part == riding.part);
-    if !stands {
-        return;
+    if let Some(riding) = rider.take() {
+        let stands = walker.grounded
+            && gameplay
+                .rider_on(walker.ground_collider())
+                .is_some_and(|now| now.part == riding.part);
+        if stands && let Some((to, _)) = gameplay.carry_rider(riding, walker.position) {
+            walker.ride(world, walk, to - walker.position);
+        }
     }
-    if let Some((to, _)) = gameplay.carry_rider(riding, walker.position) {
-        walker.ride(world, walk, to - walker.position);
+    if let Some(riding) = door_rider.take() {
+        let stands = walker.grounded
+            && gameplay
+                .door_rider_on(walker.ground_collider(), walker.position)
+                .is_some();
+        if stands && let Some((to, _)) = gameplay.carry_door_rider(riding, walker.position) {
+            walker.ride(world, walk, to - walker.position);
+        }
     }
 }
 
@@ -221,6 +227,8 @@ pub struct PlaySession {
     /// The mover's part the walker stood on at the end of the last tick (T07-056): the part's
     /// motion since then carries the walker.
     rider: Option<crate::entities::Riding>,
+    /// The door hull the walker stood on at the end of the last tick (T07-069).
+    door_rider: Option<crate::entities::DoorRiding>,
     /// What holds the walker among the characters (module `bodies`).
     grip: crate::solid_bodies::Grip,
     camera: FreeFlyCamera,
@@ -381,6 +389,7 @@ impl PlaySession {
             walk,
             walker: Walker::new(start),
             rider: None,
+            door_rider: None,
             grip: crate::solid_bodies::Grip::default(),
             camera: FreeFlyCamera::new(start, FreeFlyConfig::default()),
             mode: Mode::Walk,
@@ -1088,6 +1097,7 @@ impl PlaySession {
                 carry_walker(
                     &mut self.walker,
                     &mut self.rider,
+                    &mut self.door_rider,
                     &self.gameplay,
                     &self.walk,
                     &world,
@@ -1105,6 +1115,9 @@ impl PlaySession {
                     dt,
                 );
                 self.rider = self.gameplay.rider_on(self.walker.ground_collider());
+                self.door_rider = self
+                    .gameplay
+                    .door_rider_on(self.walker.ground_collider(), self.walker.position);
                 self.hear_walk(stood && walk.jump, walk.rise, dt);
                 self.step_water(dt);
                 // The fall-damage hook (T09-007): `ss2_game::fall_damage` always returns `None`
