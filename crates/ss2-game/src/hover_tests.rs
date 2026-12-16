@@ -327,3 +327,104 @@ fn the_jets_push_along_the_crafts_own_heading() {
     );
     assert!(v.x < -1.0 && v.z.abs() < 1e-3, "{v}");
 }
+
+/// Settle a craft on the rays for `seconds` over ground at the given heights under its rays.
+fn float(s: &mut Suspension, hover: &Hover, ground: [Option<f32>; 2], seconds: f32) {
+    let joint = hover.joint.expect("a joint");
+    for _ in 0..(seconds / DT) as usize {
+        s.float_on_rays(hover, &joint, ground, (0.0, 0.0), -9.8, DT);
+    }
+}
+
+fn on_rays() -> Hover {
+    Hover {
+        joint: Some(fighter_joint()),
+        ..fighter()
+    }
+}
+
+#[test]
+fn the_damper_is_the_damping_coefficient_times_the_spring() {
+    assert!((fighter().damper() - 5.0).abs() < 1e-6);
+}
+
+#[test]
+fn rays_on_flat_ground_hold_the_craft_at_its_rest_height_and_level() {
+    let hover = on_rays();
+    let mut s = Suspension::fresh(&hover, 0.0, -9.8);
+    float(&mut s, &hover, [Some(0.0), Some(0.0)], 6.0);
+    assert!((s.offset - s.range.rest).abs() < 0.01, "{s:?}");
+    assert!(s.pitch.abs() < 1e-3 && s.speed.abs() < 0.02, "{s:?}");
+    assert!(s.floats_on_rays());
+}
+
+#[test]
+fn a_ray_that_meets_nothing_lets_its_end_fall() {
+    let hover = on_rays();
+    let mut s = Suspension::fresh(&hover, 0.0, -9.8);
+    float(&mut s, &hover, [Some(0.0), Some(0.0)], 4.0);
+    // The ray at the negative offset loses the ground (a ledge): that end drops, the other holds.
+    float(&mut s, &hover, [None, Some(0.0)], 0.3);
+    assert!(s.pitch > 0.05, "the other end rises, this one falls: {s:?}");
+    // With no ground under either ray the craft falls and nothing holds it up.
+    let mut s = Suspension::fresh(&hover, 0.0, -9.8);
+    float(&mut s, &hover, [Some(0.0), Some(0.0)], 4.0);
+    let before = s.origin_y.unwrap();
+    float(&mut s, &hover, [None, None], 0.1);
+    assert!(s.speed < -0.5 && s.origin_y.unwrap() < before, "{s:?}");
+}
+
+#[test]
+fn the_spring_does_not_push_a_craft_that_is_in_the_air() {
+    let hover = on_rays();
+    let mut s = Suspension::fresh(&hover, 0.0, -9.8);
+    float(&mut s, &hover, [Some(0.0), Some(0.0)], 4.0);
+    // Thrown up 5 m/s with its body (10 m up), no ray reaching ground: gravity alone acts.
+    s.origin_y = Some(10.2);
+    s.speed = 5.0;
+    let joint = hover.joint.unwrap();
+    for _ in 0..6 {
+        s.float_on_rays(&hover, &joint, [None, None], (10.0, 0.2), -9.8, DT);
+    }
+    assert!((s.speed - (5.0 - 9.8 * 0.1)).abs() < 0.05, "{s:?}");
+    // It comes down onto the spring, bobs and settles at the rest height again.
+    s.origin_y = Some(1.5);
+    s.speed = 0.0;
+    float(&mut s, &hover, [Some(0.0), Some(0.0)], 8.0);
+    assert!((s.offset - s.range.rest).abs() < 0.02, "{s:?}");
+}
+
+#[test]
+fn a_slope_pitches_the_craft_and_the_pitch_is_held_to_the_joints_limit() {
+    let hover = on_rays();
+    let mut s = Suspension::fresh(&hover, 0.0, -9.8);
+    // Ground 0.3 m higher under the ray at the negative offset.
+    float(&mut s, &hover, [Some(0.3), Some(0.0)], 6.0);
+    assert!(s.pitch < -0.05 && s.pitch > -0.3, "{s:?}");
+    s.follow_pitch(&hover.joint.unwrap(), 0.0);
+    assert!(s.normal.z > 0.05, "leans like the ground: {}", s.normal);
+    // A craft shoved over is held at the steepest tilt.
+    s.pitch = 5.0;
+    s.pitch_speed = 3.0;
+    float(&mut s, &hover, [Some(0.0), Some(0.0)], 0.05);
+    assert!(s.pitch <= 60f32.to_radians() + 1e-4, "{s:?}");
+}
+
+#[test]
+fn an_older_save_floats_from_where_it_was() {
+    let hover = on_rays();
+    let mut s = Suspension {
+        offset: 0.3,
+        ..Suspension::fresh(&hover, 0.0, -9.8)
+    };
+    assert!(!s.floats_on_rays() && (s.origin_height(1.0, 0.2) - 1.5).abs() < 1e-6);
+    s.float_on_rays(
+        &hover,
+        &hover.joint.unwrap(),
+        [Some(0.0); 2],
+        (1.0, 0.2),
+        -9.8,
+        DT,
+    );
+    assert!(s.floats_on_rays());
+}

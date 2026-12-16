@@ -20,9 +20,20 @@
 //! where a ray is fully squeezed or no longer reaches the ground. The tilt follows the ground
 //! under the two rays (pitch along the craft's heading; the original has no ray to the sides),
 //! and the jets push along the craft's own heading, which trails the view at the turning speed.
-//! **Stand-ins**: the solver's own damping is a fixed step; the tilt follows a smoothed
-//! target instead of the rigid body's angular response; a craft whose model has no readable
-//! joint rests at the walker's own height with the old bump stops and one smoothed ground normal.
+//!
+//! **The rays carry the craft** (T09-436): a craft with a readable joint is a small rigid body
+//! of its own above the walker. Each ray pushes it up with the spring and the damper only while
+//! it meets ground within its length (one that meets nothing pushes nothing, so that end falls
+//! with gravity, and a craft with no ray on the ground falls altogether); the two pushes at their
+//! offsets from the joint raise it and pitch it ([`Suspension::float_on_rays`]), so the tilt is
+//! the body's own response, held to the joint's steepest angle, not a smoothed target. The
+//! original's damper is `hpp_fDampingCoef` times the spring (it is a time, not a rate), and its
+//! solver, which takes a spring and a damper as one soft row per ray, comes to the implicit step
+//! used here, so there is no extra damping step to guess.
+//! **Stand-ins**: the pitch's moment of inertia (a solid rod as long as the rays reach; the
+//! original's comes from the body's shapes), the model turns about its origin and not about the
+//! joint, no roll; a craft whose model has no readable joint rests at the walker's own height
+//! with the old bump stops and one smoothed ground normal.
 
 use ss2_core::math::{Quat, Vec3};
 
@@ -34,7 +45,8 @@ use crate::hover_joint::Joint;
 pub struct Hover {
     /// The spring, per unit of mass (`hpp_fSpringCoef`), 1/s^2.
     pub spring: f32,
-    /// The damping (`hpp_fDampingCoef`), 1/s.
+    /// The damping (`hpp_fDampingCoef`), seconds: the original's damper is this times the
+    /// spring ([`Hover::damper`]).
     pub damping: f32,
     /// The least time between two jumps, seconds (`hpp_fMinJumpingPeriod`).
     pub min_jump_period: f32,
@@ -88,6 +100,12 @@ impl Default for Range {
 }
 
 impl Hover {
+    /// The damper per unit of mass, 1/s: the damping coefficient times the spring.
+    #[must_use]
+    pub fn damper(&self) -> f32 {
+        (self.damping * self.spring).max(0.0)
+    }
+
     /// The range of the spring of a craft whose model origin is `lift` above its body, under
     /// gravity `gravity` (m/s^2, either sign).
     #[must_use]
@@ -106,16 +124,14 @@ impl Hover {
     }
 }
 
-/// How the solver of the original damps a spring on top of its own damping coefficient: an
-/// implicit step of this many seconds (a stand-in: the step it ran at was not read) adds the
-/// spring times the step to the damping.
-const SOLVER_STEP: f32 = 0.05;
 /// How far the body may be squeezed below, or stretched above, its place, metres (a bump stop
 /// for a craft without a readable joint).
 const MAX_SQUEEZE: f32 = 0.2;
 const MAX_STRETCH: f32 = 0.35;
 /// The longest slice the spring is stepped in, seconds.
 const SLICE: f32 = 1.0 / 120.0;
+/// The longest slice the rays' spring and pitch are stepped in, seconds.
+const RAY_SLICE: f32 = 1.0 / 480.0;
 /// How fast the drawn tilt follows the ground's normal, seconds (the time it takes to cover
 /// about two thirds of the way).
 const TILT_TIME: f32 = 0.15;
@@ -147,6 +163,13 @@ pub struct Suspension {
     pub normal: Vec3,
     /// Where the spring rests and its stops.
     pub range: Range,
+    /// The model's origin height in the world while the rays carry it (T09-436); `None` until
+    /// the first step with a readable joint.
+    pub origin_y: Option<f32>,
+    /// How far the end of the rays' positive offsets is up (+) from level, radians, and how fast
+    /// it changes (T09-436).
+    pub pitch: f32,
+    pub pitch_speed: f32,
 }
 
 impl Default for Suspension {
@@ -158,6 +181,9 @@ impl Default for Suspension {
             ground: Vec3::ZERO,
             normal: Vec3::ZERO,
             range: Range::default(),
+            origin_y: None,
+            pitch: 0.0,
+            pitch_speed: 0.0,
         }
     }
 }
@@ -193,7 +219,7 @@ impl Suspension {
             self.offset += y0 + v0 * dt + g1 - y1;
             self.speed += v0 + g0 - v1;
         }
-        let damping = hover.damping + hover.spring * SOLVER_STEP;
+        let damping = hover.damper();
         let rest = self.range.rest;
         let mut left = dt;
         while left > 1e-6 {
@@ -216,6 +242,115 @@ impl Suspension {
             self.offset = 0.0;
             self.speed = 0.0;
         }
+    }
+
+    /// Whether the rays carry the model (a readable joint, T09-436), not the walker's bump stops.
+    #[must_use]
+    pub fn floats_on_rays(&self) -> bool {
+        self.origin_y.is_some()
+    }
+
+    /// The model origin's height in the world, for a body standing at height `body_y` with the
+    /// model origin `lift` above it.
+    #[must_use]
+    pub fn origin_height(&self, body_y: f32, lift: f32) -> f32 {
+        self.origin_y.unwrap_or(body_y + lift + self.offset)
+    }
+
+    /// Let the joint's rays carry the model for `dt` seconds (T09-436). `ground` is the height of
+    /// the ground under each ray's start (`None`: it met none), `body_y` the walker's height and
+    /// `lift` the model origin's height above it, `gravity` in m/s^2 (either sign).
+    ///
+    /// A ray whose ground is nearer than its length pushes along the body's up axis with the
+    /// spring times its squeeze and the damper times how fast it closes in, never pulling; a ray
+    /// that reaches no ground pushes nothing. The pushes act on the joint's height and, at their
+    /// offsets from it, on the pitch (with gravity pulling on the whole); the pitch stops at the
+    /// joint's steepest tilt. Afterwards [`Self::offset`] and [`Self::speed`] are the model's
+    /// height above the walker's body and how fast it rises, which the walker's own motion (a
+    /// step up a ledge, a jump's kick given to [`Self::speed`]) does not disturb.
+    pub fn float_on_rays(
+        &mut self,
+        hover: &Hover,
+        joint: &Joint,
+        ground: [Option<f32>; 2],
+        (body_y, lift): (f32, f32),
+        gravity: f32,
+        dt: f32,
+    ) {
+        if !dt.is_finite() || dt <= 0.0 {
+            return;
+        }
+        let mut origin = self.origin_height(body_y, lift);
+        let reach = joint
+            .rays
+            .iter()
+            .fold(0.5f32, |reach, ray| reach.max(ray.offset.abs()));
+        // A solid rod as long as the rays reach (a stand-in for the body's own inertia).
+        let inertia = reach * reach / 3.0;
+        let g = -gravity.abs();
+        let spring = hover.spring.max(0.0);
+        let damper = hover.damper().min(0.25 / RAY_SLICE);
+        let limit = joint.max_tilt.clamp(0.0, 1.5);
+        let mut left = dt;
+        while left > 1e-7 {
+            let h = left.min(RAY_SLICE);
+            left -= h;
+            let (sin, cos) = self.pitch.sin_cos();
+            let (mut push, mut torque) = (0.0, 0.0);
+            for (ray, ground) in joint.rays.iter().zip(ground) {
+                let Some(ground) = ground else { continue };
+                let start = origin + joint.at.y + ray.offset * sin;
+                let dist = (start - ground).max(0.0) * cos;
+                if dist >= ray.length {
+                    continue;
+                }
+                let closing = -(self.speed + ray.offset * cos * self.pitch_speed) * cos;
+                let force = (spring * (ray.length - dist) + damper * closing).max(0.0);
+                push += force * cos;
+                torque += force * ray.offset * cos;
+            }
+            self.speed += h * (g + push);
+            self.pitch_speed += h * torque / inertia;
+            self.pitch += h * self.pitch_speed;
+            origin += h * self.speed;
+            if self.pitch.abs() > limit {
+                self.pitch = limit.copysign(self.pitch);
+                if self.pitch_speed * self.pitch > 0.0 {
+                    self.pitch_speed = 0.0;
+                }
+            }
+        }
+        // Never below the body's feet, nor above where the rays no longer reach.
+        let (low, high) = (body_y - joint.at.y, body_y + self.range.high + lift);
+        if origin < low {
+            origin = low;
+            self.speed = self.speed.max(0.0);
+        } else if origin > high {
+            origin = high;
+            self.speed = self.speed.min(0.0);
+        }
+        if origin.is_finite() && self.speed.is_finite() && self.pitch.is_finite() {
+            self.origin_y = Some(origin);
+            self.offset = origin - body_y - lift;
+        } else {
+            *self = Self {
+                since_jump: self.since_jump,
+                range: self.range,
+                ..Self::default()
+            };
+        }
+    }
+
+    /// Tilt the drawn model to the pitch of the rays' body, for a craft turned by `yaw` (the
+    /// model turned about the vertical axis, as it is drawn).
+    pub fn follow_pitch(&mut self, joint: &Joint, yaw: f32) {
+        let front = Quat::from_rotation_y(yaw) * joint.front;
+        let front = Vec3::new(front.x, 0.0, front.z).normalize_or_zero();
+        if self.pitch.abs() < 1e-4 || front == Vec3::ZERO {
+            self.normal = Vec3::ZERO;
+            return;
+        }
+        self.normal = (Vec3::Y * self.pitch.cos() - front * self.pitch.sin()).normalize_or_zero();
     }
 
     /// The jump kick `jump` held asks for at `dt` seconds on: a velocity to add, along the ground's
