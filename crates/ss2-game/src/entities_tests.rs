@@ -1637,6 +1637,7 @@ fn no_gravity_projectile(direct_damage: f32) -> ProjectileClass {
         falls_under_gravity: false,
         homing: false,
         add_shooter_velocity: false,
+        horizontal_launch: false,
         flying_speed: 50.0,
         life_time: 5.0,
         ignore_launcher_period: 0.0,

@@ -966,6 +966,7 @@ fn test_projectile(direct_damage: f32, flying_speed: f32) -> ProjectileClass {
         falls_under_gravity: false,
         homing: false,
         add_shooter_velocity: false,
+        horizontal_launch: false,
         flying_speed,
         life_time: 5.0,
         // Long enough to cover this test's own short flight: otherwise the sweep test would

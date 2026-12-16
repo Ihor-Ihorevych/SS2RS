@@ -237,3 +237,22 @@ fn the_plasma_rifle_s_ray_homes_in_a_narrow_cone() {
     assert_eq!(class.seeking_angular_velocity_deg, 40.0);
     assert_eq!(class.seek.frequency, 0.2);
 }
+
+/// T09-157: the bombs of the fighters and the helicopter are the only horizontal launches; a rocket
+/// is not.
+#[test]
+fn only_the_bombs_launch_horizontally() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).expect("the real install mounts");
+    let bomb = VfsPath::new(
+        "Content/SeriousSam2/Databases/GenericProjectiles/Common_Projetctiles/Bomb_Helicopter.ep",
+    )
+    .unwrap();
+    assert!(
+        load_projectile_class(&vfs, &bomb)
+            .unwrap()
+            .horizontal_launch
+    );
+    let rocket = load_projectile_for_weapon(&vfs, ROCKET_LAUNCHER, false).unwrap();
+    assert!(!rocket.horizontal_launch);
+}

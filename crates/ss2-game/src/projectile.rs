@@ -293,6 +293,11 @@ pub struct ProjectileClass {
     pub homing: bool,
     /// `bp_bAddShooterVelocity`: the launcher's own velocity is added to the launch speed.
     pub add_shooter_velocity: bool,
+    /// `bp_bHorizontalProjectile` (the fighters' and the helicopter's bombs): the launch is levelled
+    /// before the velocity is taken from it, so a bomb thrown at a foe below leaves level and falls
+    /// from there (T09-157). Read as a medium-confidence rule of `docs/re/projectile-classes.md`.
+    #[serde(default)]
+    pub horizontal_launch: bool,
     /// `bp_fFlyingSpeed`: used when the spawn gives no launch velocity of its own
     /// (`docs/re/projectile-launch.md`: "a launch velocity of -1 means use this").
     pub flying_speed: f32,
@@ -736,6 +741,15 @@ struct Projectile {
 }
 
 /// The value of `en_fProjectileLifeAfterTouch` that reads nothing.
+/// The launch direction with its pitch dropped (`bp_bHorizontalProjectile`): the heading alone, level. A
+/// launch straight up or down has no heading and goes along the default one.
+fn level_direction(direction: Vec3) -> Vec3 {
+    Vec3::new(direction.x, 0.0, direction.z)
+        .try_normalize()
+        .filter(|d| d.x.hypot(d.z) > 1.0e-4)
+        .unwrap_or(Vec3::NEG_Z)
+}
+
 fn no_life_after_touch() -> f32 {
     -1.0
 }
@@ -926,6 +940,11 @@ impl ProjectileWorld {
         self.next_id += 1;
         let speed = event.launch_velocity.unwrap_or(event.class.flying_speed);
         let direction = event.direction.try_normalize().unwrap_or(Vec3::ZERO);
+        let direction = if event.class.horizontal_launch {
+            level_direction(direction)
+        } else {
+            direction
+        };
         let mut velocity = direction * speed;
         if event.class.add_shooter_velocity {
             velocity += event.shooter_velocity;
@@ -935,7 +954,7 @@ impl ProjectileWorld {
             class: event.class,
             position: event.position,
             velocity,
-            facing: event.direction.try_normalize().unwrap_or(Vec3::NEG_Z),
+            facing: direction.try_normalize().unwrap_or(Vec3::NEG_Z),
             owner: event.owner,
             fire_power: event.fire_power.clamp(0.0, 1.0),
             damage_multiplier: event.damage_multiplier,

@@ -262,6 +262,7 @@ mod tests {
             falls_under_gravity: false,
             homing: false,
             add_shooter_velocity: false,
+            horizontal_launch: false,
             flying_speed: 10.0,
             life_time: 100.0,
             ignore_launcher_period: 0.0,

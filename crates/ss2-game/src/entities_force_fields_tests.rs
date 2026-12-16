@@ -381,6 +381,7 @@ fn a_grenade_in_a_field_is_carried_and_one_out_of_it_is_not() {
         falls_under_gravity: true,
         homing: false,
         add_shooter_velocity: false,
+        horizontal_launch: false,
         flying_speed: 0.0,
         life_time: 5.0,
         ignore_launcher_period: 0.0,

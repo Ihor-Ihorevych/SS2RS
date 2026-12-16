@@ -79,6 +79,7 @@ pub fn load_projectile_class(vfs: &dyn Vfs, path: &VfsPath) -> Result<Projectile
         falls_under_gravity: flags == 1,
         homing: flags == 2,
         add_shooter_velocity: int(3).unwrap_or(0) != 0,
+        horizontal_launch: int(4).unwrap_or(0) != 0,
         flying_speed: num(2).unwrap_or(0.0) as f32,
         life_time,
         ignore_launcher_period: num(25).unwrap_or(0.0) as f32,

@@ -54,6 +54,7 @@ fn rocket_class(speed: f32) -> ProjectileClass {
         falls_under_gravity: false,
         homing: false,
         add_shooter_velocity: false,
+        horizontal_launch: false,
         flying_speed: speed,
         life_time: 10.0,
         ignore_launcher_period: 0.0,
@@ -84,6 +85,7 @@ fn grenade_class(life_time: f32) -> ProjectileClass {
         falls_under_gravity: true,
         homing: false,
         add_shooter_velocity: false,
+        horizontal_launch: false,
         flying_speed: 0.0,
         life_time,
         ignore_launcher_period: 0.0,
@@ -1138,4 +1140,34 @@ fn push_falling_changes_a_grenade_and_leaves_a_rocket_alone() {
     world.push_falling(|_, v| Some(v + Vec3::new(7.0, 0.0, 0.0)));
     assert!((world.velocity(grenade).unwrap().x - 7.0).abs() < 1e-4);
     assert_eq!(world.velocity(rocket).unwrap(), before_rocket);
+}
+
+// ---------------------------------------------------------------------------------------------
+// A horizontal launch (`bp_bHorizontalProjectile`, the fighters' and the helicopter's bombs).
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn a_horizontal_launch_drops_the_pitch_of_the_direction() {
+    let class = ProjectileClass {
+        horizontal_launch: true,
+        ..rocket_class(10.0)
+    };
+    let mut world = ProjectileWorld::new();
+    // Aimed steeply down and to the side (a bomber over its foe).
+    let id = world.spawn(basic_spawn(class, Vec3::ZERO, Vec3::new(3.0, -4.0, 0.0)));
+    let v = world.velocity(id).unwrap();
+    assert!(v.y.abs() < 1e-5, "level: {v}");
+    assert!(
+        (v.x - 10.0).abs() < 1e-4,
+        "at the full speed along the heading: {v}"
+    );
+
+    // Straight down has no heading: it goes along the default one, still level.
+    let id = world.spawn(basic_spawn(class, Vec3::ZERO, Vec3::NEG_Y));
+    let v = world.velocity(id).unwrap();
+    assert!(v.y.abs() < 1e-5 && (v.length() - 10.0).abs() < 1e-4, "{v}");
+
+    // A class that is not horizontal keeps its pitch.
+    let id = world.spawn(basic_spawn(rocket_class(10.0), Vec3::ZERO, Vec3::NEG_Y));
+    assert!(world.velocity(id).unwrap().y < -9.9);
 }
