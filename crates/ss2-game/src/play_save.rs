@@ -153,6 +153,7 @@ session_state! {
         auto_aim_angle,
         fx,
         weapon_contacts,
+        body_terms,
         last_explosions,
         last_kills,
         impact_marks,
@@ -197,6 +198,7 @@ impl PlaySession {
         self.zoom_damage_scale = 1.0;
         self.fx = FxQueue::default();
         self.weapon_contacts.clear();
+        self.body_terms.clear();
         self.last_explosions.clear();
         self.last_kills.clear();
         self.impact_marks = ImpactMarks::new();

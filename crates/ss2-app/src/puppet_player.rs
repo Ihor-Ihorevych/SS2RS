@@ -422,6 +422,14 @@ impl PlayerBody {
         batches
     }
 
+    /// An animation term of his own body asked for (T09-317: the grab and the throw of a prop): its clip
+    /// plays once over everything, if the model has it.
+    pub(crate) fn play_term(&mut self, term: &str) {
+        if let Some(a) = self.animation.as_mut() {
+            a.play_term(term);
+        }
+    }
+
     /// The weapon in the left hand (`left`) or the right fired at `time`: `flashes` are its view model's flash
     /// events (seconds after the shot, slot name; `crate::muzzle::WeaponShots::flash_slots`). Ignored while he is
     /// not drawn.

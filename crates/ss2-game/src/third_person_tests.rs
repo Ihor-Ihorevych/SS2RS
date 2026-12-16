@@ -337,6 +337,22 @@ fn a_drawn_colt_plays_its_draw_and_grows_from_its_event() {
 }
 
 #[test]
+fn a_grab_term_plays_its_clip_once_and_a_missing_one_plays_nothing() {
+    let mut b = body();
+    b.play_term("Body_ColtActivate_R");
+    let actions = b.actions();
+    assert_eq!(actions.len(), 1);
+    assert_eq!((actions[0].0, actions[0].1), ("Body_ColtActivate_R", 0.0));
+    // The same clip again restarts it rather than stacking.
+    b.play_term("Body_ColtActivate_R");
+    assert_eq!(b.actions().len(), 1);
+    // A term the model has no clip for plays nothing (the original checks the animation exists).
+    let mut b = body();
+    b.play_term("ObjectGrab");
+    assert!(b.actions().is_empty());
+}
+
+#[test]
 fn tools_there_at_the_start_or_without_a_clip_show_at_once() {
     let mut b = body();
     b.hold(&[colt(false)], true);

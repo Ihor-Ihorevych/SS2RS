@@ -2451,6 +2451,10 @@ impl App {
                 {
                     tracing::warn!(error = %e, "script clips not posed");
                 }
+                // T09-317: the grab and the throw of a carried prop play on his body too.
+                for term in playing.session.take_body_terms() {
+                    playing.player_body.play_term(term);
+                }
                 // T09-222: Sam's body behind the view, and the weapons in his hands.
                 if let Some(renderer) = self.renderer.as_mut()
                     && let Some(vfs) = self.levels.vfs()
