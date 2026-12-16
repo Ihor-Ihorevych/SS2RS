@@ -1,5 +1,6 @@
 //! Data-gated (skips without `SS2_DATA_DIR`): roadmap T09-030, the balance table. For every player
-//! weapon and for the enemies of `1_1_jungle`, `1_2_ApproachingVillage` and `1_4_approachingcity`, the numbers OUR data
+//! weapon and for the enemies of `1_1_jungle`, `1_2_ApproachingVillage`, `1_3_village` and
+//! `1_4_approachingcity`, the numbers OUR data
 //! and code give (damage per shot, rate of fire, projectile speed, enemy health, walk and run
 //! speed, time to kill) are set against the numbers the original's own files hold.
 //!
@@ -417,9 +418,10 @@ const SNIPER_MULTIPLIER: &[(&str, f32)] = &[
 ];
 
 /// The levels whose cast this is.
-const LEVELS: [&str; 3] = [
+const LEVELS: [&str; 4] = [
     "1_1_jungle",
     "1_2_approachingvillage",
+    "1_3_village",
     "1_4_approachingcity",
 ];
 
@@ -468,8 +470,24 @@ fn puppet_of(
     stem: &str,
     serial: u32,
 ) -> PuppetRuntime {
-    let params = format!("{DB}/Puppets/Enemies/{stem}.ep");
-    let behavior = format!("{DB}/Behaviors/Enemies/{behavior}.cb");
+    puppet_in(world, vfs, "Enemies", "Enemies", behavior, stem, serial, 1)
+}
+
+/// Our puppet of a kind of `Puppets/<group>` with the behavior `Behaviors/<behavior_group>/<behavior>.cb`,
+/// of the alignment `alignment` (0 good, 1 evil).
+#[allow(clippy::too_many_arguments)]
+fn puppet_in(
+    world: &mut GameplayWorld,
+    vfs: &dyn Vfs,
+    group: &str,
+    behavior_group: &str,
+    behavior: &str,
+    stem: &str,
+    serial: u32,
+    alignment: i64,
+) -> PuppetRuntime {
+    let params = format!("{DB}/Puppets/{group}/{stem}.ep");
+    let behavior = format!("{DB}/Behaviors/{behavior_group}/{behavior}.cb");
     let id = 910_000 + serial;
     let record = Record {
         placement: Some(Transform::from_translation([0.0, 0.0, 0.0])),
@@ -483,7 +501,11 @@ fn puppet_of(
     )
     .member("SPuppetEntity", "en_slHealth", RecordValue::Int(1))
     .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(1))
-    .member("SPuppetEntity", "en_baAlignment", RecordValue::Int(1))
+    .member(
+        "SPuppetEntity",
+        "en_baAlignment",
+        RecordValue::Int(alignment),
+    )
     .member(
         "SPuppetEntity",
         "en_pcbCharacterBehavior",
@@ -630,7 +652,7 @@ fn the_weapons_match_the_originals_numbers() {
 }
 
 #[test]
-fn the_enemies_of_the_three_levels_match_the_originals_numbers() {
+fn the_enemies_of_the_four_levels_match_the_originals_numbers() {
     let dir = ss2_testkit::require_game_data!();
     let vfs = ss2_vfs::mount_install(&dir).unwrap();
 
@@ -827,6 +849,139 @@ fn the_enemies_of_the_three_levels_match_the_originals_numbers() {
             );
         }
         println!("{line}");
+    }
+    diffs.finish();
+}
+
+/// One character of the village that is no enemy (`1_3_village`): a civilian or a warrior of the
+/// Simba. Read from the retail files like the table above: health and the land speed of the
+/// parameter file, and the speed factor and reach of each band of the behavior's `Default` state
+/// that moves (towards the foe, away from it or around it; a band whose mover keeps still has no
+/// speed to set against).
+struct NpcOracle {
+    stem: &'static str,
+    behavior: &'static str,
+    health: f32,
+    speed: (f32, f32),
+    /// The bands of the `Default` state: where each ends, and the factor of the velocity adjuster
+    /// of its mover (`None` where the mover keeps still).
+    bands: &'static [(f32, Option<f32>)],
+}
+
+const VILLAGERS: &[NpcOracle] = &[
+    NpcOracle {
+        stem: "Simba_Chief",
+        behavior: "Simba_Chief",
+        health: 500.0,
+        speed: (6.0, 6.0),
+        bands: &[
+            (2.0, Some(1.0)),
+            (30.0, Some(1.0)),
+            (50.0, Some(0.5)),
+            (100.0, Some(1.0)),
+            (300.0, Some(1.2)),
+        ],
+    },
+    NpcOracle {
+        stem: "Simba_Warrior",
+        behavior: "NPC_Warrior",
+        health: 35.0,
+        speed: (6.0, 6.0),
+        bands: &[
+            (2.0, None),
+            (16.0, Some(1.0)),
+            (30.0, Some(0.5)),
+            (60.0, Some(1.0)),
+            (200.0, Some(1.0)),
+        ],
+    },
+    NpcOracle {
+        stem: "Simba_Female",
+        behavior: "NPC_Civilian",
+        health: 60.0,
+        speed: (6.0, 6.0),
+        bands: &[(1000.0, None)],
+    },
+    NpcOracle {
+        stem: "Simba_Child",
+        behavior: "NPC_Civilian",
+        health: 50.0,
+        speed: (6.0, 6.0),
+        bands: &[(1000.0, None)],
+    },
+];
+
+/// The villagers of `1_3_village` (the Simba and their chief, women and children) have the health,
+/// the speed and the bands of their files, whichever spawner makes them, and the level places
+/// each kind of the table.
+#[test]
+fn the_villagers_of_the_village_match_the_originals_numbers() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let levels = discover_levels(&vfs).unwrap();
+    let info = levels
+        .iter()
+        .find(|l| l.id.eq_ignore_ascii_case("1_3_village"))
+        .expect("the level");
+    let mut placed = GameplayWorld::new();
+    placed.spawn_level(&vfs.read(&info.wld).unwrap()).unwrap();
+    let kinds = placed.puppet_kinds();
+    let mut diffs = Diffs::default();
+    let mut world = GameplayWorld::new();
+    for (serial, n) in VILLAGERS.iter().enumerate() {
+        let stem = n.stem;
+        let params = format!("{DB}/Puppets/NPCs/{stem}.ep");
+        let behavior = format!("{DB}/Behaviors/NPCs/{}.cb", n.behavior);
+        if !kinds
+            .iter()
+            .any(|(p, b)| *p == params && b.as_deref() == Some(behavior.as_str()))
+        {
+            diffs
+                .0
+                .push(format!("{stem} with {} is not in the village", n.behavior));
+        }
+        let puppet = puppet_in(
+            &mut world,
+            &vfs,
+            "NPCs",
+            "NPCs",
+            n.behavior,
+            stem,
+            serial as u32,
+            0,
+        );
+        diffs.check(format!("{stem} health"), puppet.health, n.health);
+        diffs.check(format!("{stem} max health"), puppet.max_health, n.health);
+        let rnd = 0.25;
+        let nominal = puppet.nominal_speed(rnd, f32::NAN);
+        diffs.check(
+            format!("{stem} nominal speed"),
+            nominal,
+            n.speed.0 + rnd * (n.speed.1 - n.speed.0),
+        );
+        let brain = puppet
+            .brain
+            .as_ref()
+            .unwrap_or_else(|| panic!("{stem} has a brain"));
+        let state = brain.def.initial_state(None) as u16;
+        let mut start = 0.0;
+        for &(end, factor) in n.bands {
+            let at = (start + end) / 2.0;
+            let plan = brain::plan(brain, state, Some(at), nominal, 1.0, rnd, Medium::Land);
+            println!(
+                "{stem} at {at} m: chase {} matched {:?}",
+                plan.engagement.chase_speed,
+                plan.matched.is_some()
+            );
+            if let Some(factor) = factor {
+                diffs.check(
+                    format!("{stem} speed at {at} m"),
+                    plan.engagement.chase_speed,
+                    nominal * factor,
+                );
+            }
+            start = end;
+        }
     }
     diffs.finish();
 }
