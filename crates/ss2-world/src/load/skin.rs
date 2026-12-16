@@ -257,11 +257,7 @@ pub(super) fn append_skinned_surface(
                 .unwrap_or([0.0, 0.0])
         }));
     }
-    let stream = uv_map
-        .and_then(|id| surface.uv_map_ids.iter().position(|m| *m == id))
-        .filter(|i| *i < surface.uv_sets.len())
-        .unwrap_or(0);
-    let uvs = surface.uv_sets.get(stream);
+    let uvs = surface.uv_sets.get(super::base_uv_stream(surface, uv_map));
     let mut dropped = 0;
     for (i, position) in surface.positions.iter().enumerate() {
         let normal = surface
@@ -615,6 +611,32 @@ mod tests {
             Some(vec![[0.1, 0.2], [0.3, 0.4], [0.5, 0.6]])
         );
         assert_eq!(parts[0].mesh.vertices[0].uv, [0.0, 0.0], "slot 0, as named");
+    }
+
+    /// T09-441: a base texture asking for a map id the surface does not declare is read on the first stream that
+    /// holds coordinates, not on an all-zero first one (the big spider's body).
+    #[test]
+    fn a_missing_uv_map_id_takes_the_first_stream_with_coordinates() {
+        let s = skeleton();
+        let real = vec![[0.1, 0.2], [0.3, 0.4], [0.5, 0.6]];
+        let mut body = surface(vec![2]);
+        body.uv_sets = vec![vec![[0.0; 2]; 3], real.clone()];
+        body.uv_map_ids = vec![3, 4];
+        let mut legs = body.clone();
+        legs.uv_sets = vec![real.clone(), vec![[0.0; 2]; 3]];
+        for (surf, id, want) in [
+            (&body, Some(1), 1),
+            (&legs, Some(1), 0),
+            (&body, Some(3), 0),
+            (&body, Some(4), 1),
+        ] {
+            let (parts, _, _) = skinned_parts(std::slice::from_ref(surf), &s, &[], None, |_| {
+                (0, id, None, None)
+            });
+            let expect: Vec<[f32; 2]> = surf.uv_sets[want].clone();
+            let got: Vec<[f32; 2]> = parts[0].mesh.vertices.iter().map(|v| v.uv).collect();
+            assert_eq!(got, expect, "map {id:?}");
+        }
     }
 
     /// T04-072: a part whose shade texture is on a second UV map carries that map's coordinates, one per vertex.
