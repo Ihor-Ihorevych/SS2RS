@@ -360,3 +360,19 @@ fn a_debris_pieces_toughness_and_timer_are_read_from_retail_models() {
     );
     assert!(!computer.is_empty() && computer.iter().all(|a| a.explode_on_timer));
 }
+
+#[test]
+fn an_enemys_debris_names_its_bone() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let path =
+        ss2_vfs::VfsPath::new("Content/SeriousSam2/Models/Enemies/Albino/Albino.mdl").unwrap();
+    let bytes = ss2_vfs::Vfs::read(&vfs, &path).unwrap();
+    let configs = destruction_particles(&bytes).unwrap();
+    let bones: Vec<_> = configs
+        .iter()
+        .flat_map(|c| &c.debris)
+        .map(|d| d.bone.as_str())
+        .collect();
+    assert!(bones.iter().any(|b| !b.is_empty()), "{bones:?}");
+}

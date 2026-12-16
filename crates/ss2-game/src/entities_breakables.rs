@@ -470,12 +470,12 @@ impl GameplayWorld {
                 };
                 let model = phase.model.clone();
                 let range = phase.custom.as_ref().and_then(|c| c.range);
-                let broke = crate::debris::ModelBreak {
-                    model: model.clone(),
-                    position: placement.position,
-                    rotation: placement.rotation,
-                    stretch: s.setup.stretch,
-                };
+                let broke = crate::debris::ModelBreak::new(
+                    model.clone(),
+                    placement.position,
+                    placement.rotation,
+                    s.setup.stretch,
+                );
                 let collider = s.collider();
                 let from = s.phase;
                 s.phase += 1;

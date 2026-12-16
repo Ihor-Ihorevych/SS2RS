@@ -2913,7 +2913,19 @@ impl App {
                 if let Some(vfs) = self.levels.vfs() {
                     let live: Vec<_> = playing.session.projectiles().views().collect();
                     self.sound.fight(&mut playing.sounds, vfs, &events, &live);
-                    playing.debris.take(&events, vfs);
+                    let (draws, cache) = (&playing.puppet_draws, &playing.puppet_cache);
+                    let at = playing.animation_time as f32;
+                    let poses = |death: &ss2_game::combat_fx::DeathBurst, names: &[String]| {
+                        puppet_render::bone_poses(
+                            draws,
+                            cache,
+                            death.entity,
+                            &death.params_path,
+                            names,
+                            at,
+                        )
+                    };
+                    playing.debris.take(&events, vfs, &poses);
                     // T09-201: a breaking model's camera shake.
                     for (place, params) in playing.debris.shakes(&events, vfs) {
                         playing.session.gameplay_mut().shake_from(place, params);

@@ -1198,6 +1198,56 @@ pub(crate) fn bone_positions(
     crate::combat_particles::bone_points(slot.transform, palette)
 }
 
+/// Where the bones `names` of the puppet `id` (the one with the parameter file `ep_path`) were as it burst apart:
+/// each bone's matrix to the model's space, as it was drawn at `time` seconds (T09-390: the debris its model places
+/// on a bone starts there). A puppet no longer drawn is posed at rest. A name the skeleton does not have is left out.
+pub(crate) fn bone_poses(
+    draws: &PuppetDraws,
+    cache: &PuppetModelCache,
+    id: EntityId,
+    ep_path: &str,
+    names: &[String],
+    time: f32,
+) -> Vec<(String, Mat4)> {
+    let slot = draws.slots.get(&id).filter(|s| s.ep_path == ep_path);
+    let Some(Some(model)) = cache
+        .models
+        .get(slot.map_or(ep_path, |s| s.ep_path.as_str()))
+    else {
+        return Vec::new();
+    };
+    let own;
+    let palette: &[Mat4] = match slot {
+        Some(Slot {
+            blended: Some(p), ..
+        }) => p,
+        Some(slot) => {
+            own = model.skinned.palette_of(&slot.player, time);
+            &own
+        }
+        None => {
+            own = model
+                .skinned
+                .skeleton
+                .model_transforms(&model.skinned.skeleton.rest_pose())
+                .unwrap_or_default();
+            &own
+        }
+    };
+    let skeleton = &model.skinned.skeleton;
+    names
+        .iter()
+        .filter_map(|name| {
+            let bone = (0..skeleton.bones().len()).find(|&i| {
+                skeleton
+                    .bone_name(i)
+                    .is_some_and(|n| n.eq_ignore_ascii_case(name))
+            })?;
+            Some((name.clone(), *palette.get(bone)?))
+        })
+        .collect()
+}
+
 /// Where the slot `name` of the model of the puppet `id` (`None`: the model itself) is in the world as it is drawn
 /// at `time` seconds (T09-014: the effects its animations play there), the stretches included; `None` when it is not
 /// drawn with a model that has the slot.

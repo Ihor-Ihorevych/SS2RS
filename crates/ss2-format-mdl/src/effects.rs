@@ -101,6 +101,9 @@ pub struct DestructionDebris {
     pub translation: Vec3,
     /// Its rotation.
     pub rotation: Quat,
+    /// The bone the distribution is placed on (`CDFXDistribution.3`); empty for none. The placement is then
+    /// relative to the bone, as it is now posed.
+    pub bone: String,
     /// How it is spread.
     pub spread: Spread,
 }
@@ -453,11 +456,12 @@ pub fn destruction_particles(bytes: &[u8]) -> Result<Vec<DestructionConfig>> {
                 && d.types.type_name(o.type_id) == Some("CDFXDebris")
             {
                 let at = member(&d, &o.value, "CBaseDFX", "2").and_then(Value::as_ref_id);
-                let (translation, rotation, _, spread) = distribution(&c, &d, at);
+                let (translation, rotation, bone, spread) = distribution(&c, &d, at);
                 debris.push(DestructionDebris {
                     alternatives: weighted_debris(&c, &d, &o.value),
                     translation,
                     rotation,
+                    bone,
                     spread,
                 });
             }
