@@ -521,11 +521,10 @@ fn a_puppet_with_a_foe_raises_no_idle() {
 }
 
 #[test]
-fn the_idle_period_is_one_to_two_seconds_shortened_by_the_difficulty() {
-    assert_eq!(super::idle_period(0.0, 1.0), 1.0);
-    assert_eq!(super::idle_period(1.0, 1.0), 2.0);
-    assert_eq!(super::idle_period(0.5, 1.5), 1.0);
-    assert_eq!(super::idle_period(0.5, 0.0), 1.5);
+fn the_idle_period_is_one_to_two_seconds_whatever_the_difficulty() {
+    assert_eq!(super::idle_period(0.0), 1.0);
+    assert_eq!(super::idle_period(1.0), 2.0);
+    assert_eq!(super::idle_period(0.5), 1.5);
 }
 
 #[test]
