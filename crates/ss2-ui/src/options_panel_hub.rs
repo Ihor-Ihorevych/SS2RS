@@ -21,6 +21,17 @@ pub(super) enum Then {
     Open(usize),
 }
 
+/// The question that is open over the options screen, and what its answer does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Asking {
+    /// A page left (or another opened from it) with edits waiting for Apply: Yes applies them, No drops them, and the page is left either way.
+    Leave(Then),
+    /// The Apply button: Yes applies what waits, No drops it; the page stays.
+    Apply,
+    /// The Defaults button: Yes puts the rows at their defaults and applies them, No does nothing.
+    Defaults,
+}
+
 /// What a button under the rows of a page does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
@@ -189,27 +200,27 @@ impl OptionsPanel {
         match self.actions().get(i).copied() {
             Some(Action::Link(page)) => {
                 if self.page_waits() {
-                    self.ask(Then::Open(page));
+                    self.ask(Asking::Leave(Then::Open(page)));
                 } else {
                     self.open_page(page);
                 }
                 PanelOutcome::NONE
             }
-            Some(Action::Defaults) => self.defaults_of_page(),
-            Some(Action::Apply) => PanelOutcome {
-                applied: self
-                    .screen
-                    .apply(self.now)
-                    .is_ok_and(|o| !o.changes.is_empty()),
-                close: false,
-            },
+            Some(Action::Defaults) => {
+                self.ask(Asking::Defaults);
+                PanelOutcome::NONE
+            }
+            Some(Action::Apply) => {
+                self.ask(Asking::Apply);
+                PanelOutcome::NONE
+            }
             Some(Action::Back) => self.hub_back(),
             None => PanelOutcome::NONE,
         }
     }
 
     /// Every row of this page at its default, applied the way Apply does (a display change then asks before it stays).
-    fn defaults_of_page(&mut self) -> PanelOutcome {
+    pub(super) fn defaults_of_page(&mut self) -> PanelOutcome {
         let ids: Vec<String> = self
             .screen
             .rows_in(self.screen.tab())
@@ -221,13 +232,7 @@ impl OptionsPanel {
                 return PanelOutcome::NONE;
             }
         }
-        PanelOutcome {
-            applied: self
-                .screen
-                .apply(self.now)
-                .is_ok_and(|o| !o.changes.is_empty()),
-            close: false,
-        }
+        self.apply_pending()
     }
 
     // ------------------------------------------------------------------ pages
@@ -267,7 +272,7 @@ impl OptionsPanel {
             return PanelOutcome::CLOSE;
         }
         if self.page_waits() {
-            self.ask(Then::Leave);
+            self.ask(Asking::Leave(Then::Leave));
         } else {
             self.go_on(Then::Leave);
         }
@@ -318,9 +323,14 @@ impl OptionsPanel {
 
     // ------------------------------------------------------------------ the question
 
-    /// Open the question over the page: "A change has been detected. Do you want to apply these settings now?", the focus on "No".
-    fn ask(&mut self, then: Then) {
-        self.asking = Some((Asked::new(Question::ApplyChanges), then));
+    /// Open a question with the focus on "No", as the original's popups open.
+    pub(super) fn ask(&mut self, what: Asking) {
+        let question = match what {
+            Asking::Leave(_) => Question::ApplyChanges,
+            Asking::Apply => Question::ApplySettings,
+            Asking::Defaults => Question::RestoreDefaults,
+        };
+        self.asking = Some((Asked::new(question), what));
     }
 
     /// The open question, for the skin that draws it.
@@ -333,37 +343,54 @@ impl OptionsPanel {
         self.asking.as_ref().map(|(asked, _)| asked.yes_focused())
     }
 
-    /// One input while the question is open. Yes applies what waits (a display change then asks whether to keep it, and the page is left after that is
-    /// answered), No drops it; either way the page is left, or the page that was asked for opens.
+    /// One input while the question is open, and what its answer does (see [`Asking`]). A display change that Yes applies then asks whether to keep it;
+    /// a page left waits for that answer before it goes on.
     pub(super) fn answer_question(&mut self, input: UiInput) -> PanelOutcome {
-        let Some((mut asked, then)) = self.asking else {
+        let Some((mut asked, what)) = self.asking else {
             return PanelOutcome::NONE;
         };
         match asked.handle(input) {
             Answer::Open => {
-                self.asking = Some((asked, then));
+                self.asking = Some((asked, what));
                 PanelOutcome::NONE
             }
-            Answer::No => {
+            answer => {
                 self.asking = None;
-                self.screen.revert();
-                self.go_on(then);
-                PanelOutcome::NONE
-            }
-            Answer::Yes => {
-                self.asking = None;
-                let applied = self
-                    .screen
-                    .apply(self.now)
-                    .is_ok_and(|o| !o.changes.is_empty());
-                if self.screen.is_confirming() {
-                    self.after_confirm = Some(then);
-                } else {
-                    self.go_on(then);
-                }
-                PanelOutcome {
-                    applied,
-                    close: false,
+                let yes = answer == Answer::Yes;
+                match what {
+                    Asking::Leave(then) => {
+                        if !yes {
+                            self.screen.revert();
+                            self.go_on(then);
+                            return PanelOutcome::NONE;
+                        }
+                        let outcome = self.apply_pending();
+                        if self.screen.is_confirming() {
+                            self.after_confirm = Some(then);
+                        } else {
+                            self.go_on(then);
+                        }
+                        outcome
+                    }
+                    Asking::Apply => {
+                        if yes {
+                            self.apply_pending()
+                        } else {
+                            self.screen.revert();
+                            PanelOutcome::NONE
+                        }
+                    }
+                    Asking::Defaults => {
+                        if yes {
+                            if self.hub.is_some() {
+                                self.defaults_of_page()
+                            } else {
+                                self.defaults_all()
+                            }
+                        } else {
+                            PanelOutcome::NONE
+                        }
+                    }
                 }
             }
         }
