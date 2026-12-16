@@ -2,6 +2,8 @@
 //!
 //! **Where the choice comes from:** `hud_bShowCrosshair` of the install's `Sam2.ini`, and the picture, colour and size rows of the active profile's options
 //! (`controls::Imported`). Without a profile the options screen's own defaults apply: picture 0, white, size 0.75 (its slider starts at 75).
+//! What the player chose on our own settings screen (`CrosshairSettings`, kept in `options.toml`) goes over the profile, one value at a time
+//! ([`CrosshairChoice::chosen`]); a value never chosen there stays the profile's.
 //!
 //! **How the original draws it** (`CPlayerPuppetEntity::RenderView`): a square picture at the centre of the view, tinted with the chosen colour, or with
 //! the health colour of the living puppet under it; the square's half side is the size times 30 pixels, at least 10, in the pixels of the view (so it is
@@ -9,6 +11,7 @@
 //! `hud_bShowCrosshair` is off. **Chosen:** the pixels are those of a 768 pixel high view, scaled to the window's height, so a large window does not get
 //! a crosshair a few pixels wide.
 
+use ss2_game::settings::{CROSSHAIR_PICTURES, CROSSHAIR_SIZE_RANGE, CrosshairSettings};
 use ss2_ui::Color;
 
 use crate::controls::Imported;
@@ -22,7 +25,7 @@ const MIN_HALF_SIDE: i32 = 10;
 /// The view height the original's pixel sizes are read at (**chosen**).
 const REFERENCE_HEIGHT: f32 = 768.0;
 /// How many pictures `PlayerCrosshairs.rsc` holds.
-const PICTURES: u8 = 20;
+const PICTURES: u8 = CROSSHAIR_PICTURES;
 
 /// The colours of the options screen's colour box, in its order.
 const COLORS: [[f32; 3]; 8] = [
@@ -47,6 +50,8 @@ pub(crate) struct CrosshairChoice {
     size: f32,
     /// The tint when nothing is under the crosshair.
     pub(crate) color: Color,
+    /// Which entry of the colour box the tint is.
+    color_index: u8,
 }
 
 impl Default for CrosshairChoice {
@@ -56,6 +61,7 @@ impl Default for CrosshairChoice {
             index: 0,
             size: DEFAULT_SIZE,
             color: color_of(0),
+            color_index: 0,
         }
     }
 }
@@ -78,9 +84,37 @@ impl CrosshairChoice {
                 choice.index = c.texture;
             }
             choice.color = color_of(c.color);
+            choice.color_index = c.color;
             choice.size = c.size.max(0.0);
         }
         choice
+    }
+
+    /// This choice with the values the player chose on the settings screen over it (a value not chosen stays as it is).
+    pub(crate) fn chosen(mut self, settings: &CrosshairSettings) -> Self {
+        if let Some(picture) = settings.picture.filter(|p| *p < PICTURES) {
+            self.index = picture;
+        }
+        if let Some(color) = settings.color {
+            self.color = color_of(color);
+            self.color_index = color;
+        }
+        if let Some(size) = settings.size {
+            self.size = size.max(0.0);
+        }
+        self
+    }
+
+    /// What the settings screen's rows show for this choice: every value filled in (a size the screen cannot offer is brought into its range).
+    pub(crate) fn shown(&self) -> CrosshairSettings {
+        CrosshairSettings {
+            picture: Some(self.index),
+            color: Some(self.color_index),
+            size: Some(
+                self.size
+                    .clamp(CROSSHAIR_SIZE_RANGE.0, CROSSHAIR_SIZE_RANGE.1),
+            ),
+        }
     }
 
     /// The picture's side as a share of the window's height.
@@ -90,10 +124,117 @@ impl CrosshairChoice {
     }
 }
 
+/// The settings the screen read back (`read`, built over [`CrosshairChoice::shown`]) with every value still equal to what the profile's choice showed
+/// put back to not chosen, unless it was chosen before (`before`): only a real pick overrides the profile.
+pub(crate) fn keep_unchosen(
+    before: &CrosshairSettings,
+    read: &CrosshairSettings,
+    profile: &CrosshairChoice,
+) -> CrosshairSettings {
+    let shown = profile.shown();
+    CrosshairSettings {
+        picture: if before.picture.is_none() && read.picture == shown.picture {
+            None
+        } else {
+            read.picture
+        },
+        color: if before.color.is_none() && read.color == shown.color {
+            None
+        } else {
+            read.color
+        },
+        size: if before.size.is_none()
+            && read
+                .size
+                .zip(shown.size)
+                .is_some_and(|(a, b)| (a - b).abs() < 1e-4)
+        {
+            None
+        } else {
+            read.size
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::controls::ProfileCrosshair;
+
+    fn profile_choice() -> CrosshairChoice {
+        CrosshairChoice::from_imported(&Imported {
+            crosshair: Some(ProfileCrosshair {
+                texture: 7,
+                color: 2,
+                size: 1.0,
+            }),
+            ..Imported::default()
+        })
+    }
+
+    #[test]
+    fn a_chosen_value_overrides_the_profile_one_at_a_time() {
+        let c = profile_choice().chosen(&CrosshairSettings {
+            picture: Some(3),
+            color: None,
+            size: Some(0.5),
+        });
+        assert_eq!(c.index, 3);
+        assert_eq!(
+            c.color,
+            Color([0.0, 1.0, 0.0, 1.0]),
+            "the colour stays the profile's"
+        );
+        assert!((c.size_share() - 30.0 / 768.0).abs() < 1e-6);
+        assert_eq!(
+            profile_choice().chosen(&CrosshairSettings::default()),
+            profile_choice()
+        );
+    }
+
+    #[test]
+    fn the_rows_show_the_profile_and_only_a_real_pick_is_kept() {
+        let profile = profile_choice();
+        let shown = profile.shown();
+        assert_eq!(
+            (shown.picture, shown.color, shown.size),
+            (Some(7), Some(2), Some(1.0))
+        );
+        // Nothing touched: everything goes back to not chosen.
+        let none = CrosshairSettings::default();
+        assert_eq!(keep_unchosen(&none, &shown, &profile), none);
+        // The colour is picked (even the default white, which differs from the profile's green); the rest is not.
+        let picked = CrosshairSettings {
+            color: Some(0),
+            ..shown
+        };
+        assert_eq!(
+            keep_unchosen(&none, &picked, &profile),
+            CrosshairSettings {
+                color: Some(0),
+                ..none
+            }
+        );
+        // A value chosen before stays chosen, even when it now spells the profile's.
+        let before = CrosshairSettings {
+            picture: Some(7),
+            ..none
+        };
+        assert_eq!(keep_unchosen(&before, &shown, &profile).picture, Some(7));
+    }
+
+    #[test]
+    fn a_profile_size_the_screen_cannot_offer_is_shown_inside_its_range() {
+        let wild = CrosshairChoice::from_imported(&Imported {
+            crosshair: Some(ProfileCrosshair {
+                texture: 0,
+                color: 0,
+                size: 9.0,
+            }),
+            ..Imported::default()
+        });
+        assert_eq!(wild.shown().size, Some(CROSSHAIR_SIZE_RANGE.1));
+    }
 
     #[test]
     fn without_a_profile_the_screens_defaults_are_used() {

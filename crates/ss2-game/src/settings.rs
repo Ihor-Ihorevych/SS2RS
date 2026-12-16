@@ -213,9 +213,34 @@ impl Default for GameplaySettings {
     }
 }
 
+/// How many crosshair pictures the options screen offers (`PlayerCrosshairs.rsc` holds twenty).
+pub const CROSSHAIR_PICTURES: u8 = 20;
+/// The words of the crosshair colour row, in the order of the original's colour box.
+pub const CROSSHAIR_COLOR_WORDS: [&str; 8] = [
+    "white", "red", "green", "blue", "yellow", "cyan", "magenta", "black",
+];
+/// The smallest and largest crosshair size the screen offers (the size the original's options store; its slider starts at 0.75).
+pub const CROSSHAIR_SIZE_RANGE: (f32, f32) = (0.25, 2.0);
+/// The crosshair size the row shows when nothing else decides (the original's slider default).
+pub const DEFAULT_CROSSHAIR_SIZE: f32 = 0.75;
+
+/// The crosshair choices the player made on the settings screen. A `None` is **not chosen**: the active profile of the player's own install decides it (the app
+/// shows that value on the row and keeps the field `None` until the player picks something else), so it is not written to the options file either.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CrosshairSettings {
+    /// The picture, 0 to [`CROSSHAIR_PICTURES`] minus one (the row shows it from 1).
+    pub picture: Option<u8>,
+    /// The colour, an index into [`CROSSHAIR_COLOR_WORDS`].
+    pub color: Option<u8>,
+    /// The size, within [`CROSSHAIR_SIZE_RANGE`].
+    pub size: Option<f32>,
+}
+
 /// Everything the settings screen edits.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GameSettings {
+    /// The crosshair picture, colour and size the player chose.
+    pub crosshair: CrosshairSettings,
     /// Window, resolution, camera.
     pub video: VideoSettings,
     /// Graphics quality.
@@ -298,7 +323,14 @@ pub const AUDIO_ROWS: [&str; 5] = [
 ];
 
 /// The names of the rows of the Gameplay tab (T09-002, T09-192, T09-186, T04-052), in screen order.
-pub const GAMEPLAY_ROWS: [&str; 3] = ["difficulty", "combo_weapons", "vertical_weapons_list"];
+pub const GAMEPLAY_ROWS: [&str; 6] = [
+    "difficulty",
+    "combo_weapons",
+    "vertical_weapons_list",
+    "crosshair_picture",
+    "crosshair_color",
+    "crosshair_size",
+];
 /// The rows of the Controls tab that are plain settings, before the key rows.
 pub const CONTROLS_ROWS: [&str; 2] = ["mouse_sensitivity", "invert_mouse"];
 /// What the id of a key row starts with (`RowKind::Key`, added by the host).
@@ -602,7 +634,57 @@ fn gameplay_rows() -> Vec<RowSpec> {
             RowKind::Toggle,
             on_off(defaults.vertical_weapons_list),
         ),
+        RowSpec::new(
+            "crosshair_picture",
+            "Crosshair picture",
+            RowKind::Choice((1..=CROSSHAIR_PICTURES).map(|n| n.to_string()).collect()),
+            "1",
+        ),
+        RowSpec::new(
+            "crosshair_color",
+            "Crosshair colour",
+            RowKind::Choice(
+                CROSSHAIR_COLOR_WORDS
+                    .iter()
+                    .map(|w| (*w).to_owned())
+                    .collect(),
+            ),
+            CROSSHAIR_COLOR_WORDS[0],
+        ),
+        RowSpec::new(
+            "crosshair_size",
+            "Crosshair size",
+            RowKind::Range {
+                min: CROSSHAIR_SIZE_RANGE.0,
+                max: CROSSHAIR_SIZE_RANGE.1,
+                step: 0.05,
+            },
+            &DEFAULT_CROSSHAIR_SIZE.to_string(),
+        )
+        .format(ValueFormat::Percent),
     ]
+}
+
+/// The row text of a crosshair picture (counted from 1), or `None` for one the screen does not have.
+fn picture_text(picture: u8) -> Option<String> {
+    (picture < CROSSHAIR_PICTURES).then(|| (u16::from(picture) + 1).to_string())
+}
+
+fn picture_of(text: &str) -> Option<u8> {
+    let n: u8 = text.trim().parse().ok()?;
+    (1..=CROSSHAIR_PICTURES).contains(&n).then(|| n - 1)
+}
+
+fn color_of_word(text: &str) -> Option<u8> {
+    let at = CROSSHAIR_COLOR_WORDS
+        .iter()
+        .position(|w| w.eq_ignore_ascii_case(text.trim()))?;
+    u8::try_from(at).ok()
+}
+
+fn size_text_of(size: f32) -> String {
+    size.clamp(CROSSHAIR_SIZE_RANGE.0, CROSSHAIR_SIZE_RANGE.1)
+        .to_string()
 }
 
 fn controls_rows() -> Vec<RowSpec> {
@@ -676,6 +758,25 @@ fn values_of(settings: &GameSettings) -> Vec<(String, String)> {
         g.mouse_sensitivity.to_string(),
     ));
     out.push(("invert_mouse".to_owned(), on_off(g.invert_mouse).to_owned()));
+    let c = &settings.crosshair;
+    out.push((
+        "crosshair_picture".to_owned(),
+        c.picture
+            .and_then(picture_text)
+            .unwrap_or_else(|| "1".to_owned()),
+    ));
+    out.push((
+        "crosshair_color".to_owned(),
+        CROSSHAIR_COLOR_WORDS[c
+            .color
+            .map_or(0, usize::from)
+            .min(CROSSHAIR_COLOR_WORDS.len() - 1)]
+        .to_owned(),
+    ));
+    out.push((
+        "crosshair_size".to_owned(),
+        size_text_of(c.size.unwrap_or(DEFAULT_CROSSHAIR_SIZE)),
+    ));
     for id in OPTION_NAMES {
         out.push((
             id.to_owned(),
@@ -845,6 +946,19 @@ fn read_back(
     s.gameplay.vertical_weapons_list = get("vertical_weapons_list")? == "on";
     s.gameplay.mouse_sensitivity = number("mouse_sensitivity")?;
     s.gameplay.invert_mouse = get("invert_mouse")? == "on";
+    // A crosshair value nobody has chosen (the base has none and the row still shows its default) stays unchosen, so the profile keeps deciding.
+    let picture = get("crosshair_picture")?;
+    let picture = picture_of(&picture)
+        .ok_or_else(|| format!("crosshair_picture {picture:?} is not a picture"))?;
+    let color = get("crosshair_color")?;
+    let color = color_of_word(&color)
+        .ok_or_else(|| format!("crosshair_color {color:?} is not a colour"))?;
+    let size = number("crosshair_size")?;
+    s.crosshair = CrosshairSettings {
+        picture: (base.crosshair.picture.is_some() || picture != 0).then_some(picture),
+        color: (base.crosshair.color.is_some() || color != 0).then_some(color),
+        size: (base.crosshair.size.is_some() || size != DEFAULT_CROSSHAIR_SIZE).then_some(size),
+    };
     for id in OPTION_NAMES {
         s.accessibility
             .set(id, &get(id)?)
@@ -921,6 +1035,14 @@ impl GameSettings {
             if id == "msaa" && self.video.anti_aliasing.is_none() {
                 continue;
             }
+            // Likewise a crosshair value not chosen stays out, so the profile still decides.
+            let c = &self.crosshair;
+            if (id == "crosshair_picture" && c.picture.is_none())
+                || (id == "crosshair_color" && c.color.is_none())
+                || (id == "crosshair_size" && c.size.is_none())
+            {
+                continue;
+            }
             if !CORE_ROWS.contains(&id.as_str()) {
                 out.push_str(&format!(
                     "{id} = \"{text}\"
@@ -942,6 +1064,7 @@ impl GameSettings {
         };
         let mut mode = None;
         let mut size = None;
+        let mut crosshair = CrosshairSettings::default();
         for line in text.lines() {
             let line = line.trim();
             if line.starts_with('#') {
@@ -961,9 +1084,15 @@ impl GameSettings {
                         })
                     });
                 }
-                _ if screen.row(id).is_some() => {
-                    // A refused value leaves the row as it was.
-                    let _ = screen.load(id, value);
+                // A refused value leaves the row as it was.
+                _ if screen.row(id).is_some() && screen.load(id, value).is_ok() => {
+                    // A crosshair line is a choice even when it spells the row's default.
+                    match id {
+                        "crosshair_picture" => crosshair.picture = picture_of(value),
+                        "crosshair_color" => crosshair.color = color_of_word(value),
+                        "crosshair_size" => crosshair.size = value.parse().ok(),
+                        _ => {}
+                    }
                 }
                 _ => {}
             }
@@ -972,6 +1101,11 @@ impl GameSettings {
             return self;
         };
         out.video.resolution = size.unwrap_or(self.video.resolution);
+        out.crosshair = CrosshairSettings {
+            picture: crosshair.picture.or(self.crosshair.picture),
+            color: crosshair.color.or(self.crosshair.color),
+            size: crosshair.size.or(self.crosshair.size),
+        };
         if let Some((_, m)) = mode
             && (*m == WindowMode::Windowed) == (self.video.window_mode == WindowMode::Windowed)
         {

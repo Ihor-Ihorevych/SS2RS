@@ -73,6 +73,31 @@ fn the_main_menus_options_opens_the_tabbed_screen() {
 }
 
 #[test]
+fn a_crosshair_pick_overrides_the_profile_and_is_kept_over_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = app_in(dir.path());
+    assert_eq!(a.crosshair.index, 0);
+    // Options, the Gameplay tab, down past the difficulty and the two weapon rows to the crosshair picture, one step on.
+    taps(
+        &mut a,
+        &[
+            Down, Enter, Right, Right, Right, Down, Down, Down, Down, Right,
+        ],
+    );
+    assert_eq!(a.game.crosshair.picture, Some(1));
+    assert_eq!(a.crosshair.index, 1, "the crosshair drawn follows the pick");
+    // Only the picked value is chosen: the colour and the size still belong to the profile.
+    assert_eq!(
+        (a.game.crosshair.color, a.game.crosshair.size),
+        (None, None)
+    );
+    let options = std::fs::read_to_string(dir.path().join("options.toml")).unwrap();
+    assert!(options.contains("crosshair_picture = \"2\""), "{options}");
+    assert!(!options.contains("crosshair_color"), "{options}");
+    assert_eq!(app_in(dir.path()).crosshair.index, 1);
+}
+
+#[test]
 fn an_edit_reaches_the_settings_the_game_reads_and_both_files() {
     let dir = tempfile::tempdir().unwrap();
     let mut a = app_in(dir.path());
