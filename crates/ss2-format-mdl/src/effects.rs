@@ -559,8 +559,57 @@ fn template_material(c: &Container<'_>, d: &Decoded) -> Option<String> {
     let chosen = templates()
         .find(|t| named_default(&t.value))
         .or_else(|| templates().next())?;
-    let material = member(d, &chosen.value, "CMechanismTemplate", "4")?.as_ref_id()?;
-    external(c, material).filter(|p| p.to_ascii_lowercase().ends_with(".mat"))
+    let mat =
+        |id: Option<u32>| external(c, id?).filter(|p| p.to_ascii_lowercase().ends_with(".mat"));
+    mat(member(d, &chosen.value, "CMechanismTemplate", "4").and_then(Value::as_ref_id)).or_else(
+        || {
+            let root = member(d, &chosen.value, "CMechanismTemplate", "3")?;
+            part_material(c, d, root, 0)
+        },
+    )
+}
+
+/// The value `v` itself, or the object it points to.
+fn resolved<'v>(d: &'v Decoded, v: &'v Value) -> Option<&'v Value> {
+    match v {
+        Value::Ref(id) => d.object(id.as_ref().copied()?).map(|o| &o.value),
+        other => Some(other),
+    }
+}
+
+/// How deep the parts of a template are followed (the bone trees have at most a handful of levels).
+const MAX_PART_DEPTH: usize = 16;
+
+/// The first physical material of a mechanism part, its shapes or its child parts (depth first): the part's own
+/// first, then each shape's, then those of the children.
+fn part_material(c: &Container<'_>, d: &Decoded, part: &Value, depth: usize) -> Option<String> {
+    if depth > MAX_PART_DEPTH {
+        return None;
+    }
+    let part = resolved(d, part)?;
+    let mat =
+        |id: Option<u32>| external(c, id?).filter(|p| p.to_ascii_lowercase().ends_with(".mat"));
+    if let Some(m) = mat(member(d, part, "CMechanismPartTemplate", "10").and_then(Value::as_ref_id))
+    {
+        return Some(m);
+    }
+    if let Some(Value::List(shapes)) = member(d, part, "CMechanismPartTemplate", "5") {
+        for shape in shapes {
+            let Some(shape) = resolved(d, shape) else {
+                continue;
+            };
+            let id = member(d, shape, "CMechanismShapeTemplate", "6").and_then(Value::as_ref_id);
+            if let Some(m) = mat(id) {
+                return Some(m);
+            }
+        }
+    }
+    let Some(Value::List(children)) = member(d, part, "CMechanismPartTemplate", "6") else {
+        return None;
+    };
+    children
+        .iter()
+        .find_map(|child| part_material(c, d, child, depth + 1))
 }
 
 /// The material of the default mechanism template of the external template holder (`.mch`) the file names.
@@ -580,8 +629,9 @@ fn external_template_material(
 
 /// The physical material (`.mat` path) a hit on a model's hull meets: that of the default mechanism template
 /// (`.mdl` bytes; of the model's own template holder, else of the external one it names, read through `read`), and
-/// when that has none (**chosen**: the material of a single part or shape is not looked for) the first physical
-/// material the model file refers to. `None` when there is none at all.
+/// when that has none the first material of a part, a shape or a child part of that template (the original gives a
+/// hull the material of its shape, else its part's; **chosen**: which hull was hit is not known, so the first one
+/// found stands for the model) and last the first physical material the model file refers to. `None` when there is none at all.
 #[must_use]
 pub fn mechanism_material(bytes: &[u8], read: &dyn Fn(&str) -> Option<Vec<u8>>) -> Option<String> {
     let (c, d) = decode(bytes).ok()?;

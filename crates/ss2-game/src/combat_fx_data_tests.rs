@@ -212,6 +212,12 @@ fn every_combat_effect_of_the_real_install() {
         puppets.len()
     );
     println!("  no surface material: {no_surface:?}");
+    // T04-057: a hull whose shape or part (not the template) names the material has it (the big spider); the rest
+    // name none anywhere, so the original spawns nothing for a hit on them either.
+    assert!(
+        no_surface.len() <= 24 && !no_surface.iter().any(|n| n == "spider_big.ep"),
+        "{no_surface:?}"
+    );
     println!("  exploding without particle effect: {no_burst:?}");
     println!("  unresolved: {failed:?}");
 
