@@ -1225,3 +1225,34 @@ fn the_ground_does_not_carry_a_walker_through_a_wall_or_one_in_the_air() {
     p.ride(&w, &cfg, Vec3::new(0.0, MAX_CARRY + 1.0, 0.0));
     assert_eq!(p.position, at);
 }
+
+#[test]
+fn a_rising_ground_does_not_lift_a_walker_through_a_ceiling() {
+    // A ceiling slab whose underside is at 3.0 m, over a platform that rises from 0.5 to 1.5.
+    let mut w = world(&[
+        floor(),
+        (Vec3::new(-6.0, 3.0, -6.0), Vec3::new(6.0, 4.0, 6.0)),
+    ]);
+    w.set_dynamic(vec![slab(0.5)]);
+    let cfg = WalkConfig::PROVISIONAL;
+    let mut p = Walker::new(Vec3::new(0.0, 0.6, 0.0));
+    run(&w, &mut p, &WalkInput::default(), 1.0);
+    assert!(p.grounded && p.ground_collider().is_some());
+    let head = |p: &Walker| p.position.y + cfg.height;
+    w.set_dynamic(vec![slab(1.5)]);
+    p.ride(&w, &cfg, Vec3::new(0.0, 1.0, 0.0));
+    // Lifted only as far as the head can go: the top of the body stays under the ceiling.
+    assert!(head(&p) <= 3.0, "head at {}", head(&p));
+    assert!(
+        p.position.y > 0.5 + 0.3,
+        "not lifted at all: {}",
+        p.position
+    );
+    // With room it is carried the whole way, as before.
+    let mut open = world(&[floor()]);
+    open.set_dynamic(vec![slab(0.5)]);
+    let mut q = Walker::new(Vec3::new(0.0, 0.6, 0.0));
+    run(&open, &mut q, &WalkInput::default(), 1.0);
+    q.ride(&open, &cfg, Vec3::new(0.0, 1.0, 0.0));
+    assert!((q.position.y - 1.5).abs() < 0.02, "{}", q.position);
+}

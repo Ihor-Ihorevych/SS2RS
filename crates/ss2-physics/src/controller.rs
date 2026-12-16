@@ -584,7 +584,25 @@ impl Walker {
         } else {
             cfg.height
         };
-        self.position.y += delta.y;
+        // A rising ground lifts the body only as far as there is room over its head (T07-069):
+        // a lift that meets a ceiling does not carry the walker through it. The ground has come
+        // up into the feet by then, so the walker is squeezed, and the walk's own push-out
+        // settles that; the original has no crush damage of its own in the game code (what
+        // hurts is a killer volume the level parents to the mover).
+        let rise = if delta.y > 0.0 {
+            // The ground is already up in the feet: look for the ceiling with a ray up the
+            // body's axis from just over the risen ground, and let the feet go no higher than
+            // the body fits under it.
+            let from = self.position + Vec3::Y * (delta.y + SKIN);
+            Ray::new(from, Vec3::Y)
+                .and_then(|ray| world.raycast(&ray, height + delta.y, &walk_filter()))
+                .map_or(delta.y, |hit| {
+                    (from.y + hit.distance - height - self.position.y).clamp(0.0, delta.y)
+                })
+        } else {
+            delta.y
+        };
+        self.position.y += rise;
         let sideways = Vec3::new(delta.x, 0.0, delta.z);
         if sideways != Vec3::ZERO {
             self.slide(world, cfg, sideways, height, true);
