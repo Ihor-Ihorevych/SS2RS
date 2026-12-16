@@ -26,6 +26,7 @@ fn session() -> (PlaySession, ss2_sim::EntityId) {
             jump: 5.0,
             turn: crate::rides::VEHICLE_TURN,
             lean: None,
+            hover: None,
             turns_to_walk: false,
         }),
         camera: RideCamera::named("HoverFighterCamera"),
@@ -201,6 +202,7 @@ fn a_driven_walker_goes_at_its_speed_and_stops() {
             jump: 10.0,
             turn: 360f32.to_radians(),
             lean: None,
+            hover: None,
             turns_to_walk: true,
         }),
         camera: RideCamera::named("Dino_S_Camera"),
@@ -438,6 +440,7 @@ fn getting_on_and_off_plays_the_seat_s_sequences() {
             jump: 5.0,
             turn: crate::rides::VEHICLE_TURN,
             lean: None,
+            hover: None,
             turns_to_walk: false,
         }),
         camera: RideCamera::named("Dino_S_Camera"),
@@ -635,6 +638,7 @@ fn a_hovercraft_banks_into_its_turns_and_rights_itself() {
             jump: 10.0,
             turn: crate::rides::VEHICLE_TURN,
             lean: Some(lean),
+            hover: None,
             turns_to_walk: false,
         }),
         camera: RideCamera::named("HoverFighterCamera"),
@@ -933,10 +937,79 @@ fn only_a_legged_mount_jumps_by_itself() {
         jump: 20.0,
         turn: crate::rides::VEHICLE_TURN,
         lean: None,
+        hover: None,
         turns_to_walk: false,
     };
     let ball = super::ground_config(&walk, mobility, 1.44, false);
     assert!(!ball.auto_jump);
     assert!((ball.step_height - 1.44).abs() < 1e-6 && (ball.jump_speed - 20.0).abs() < 1e-6);
     assert!(super::ground_config(&walk, mobility, 1.44, true).auto_jump);
+}
+
+/// T09-243: a hovercraft jumps off the ground at its own speed, and on landing its model dips
+/// and bobs on the spring about the body instead of stopping dead.
+#[test]
+fn a_hovercraft_jumps_and_bobs_on_its_spring() {
+    let hover = crate::hover::Hover {
+        spring: 50.0,
+        damping: 0.1,
+        min_jump_period: 0.5,
+        jump_slope_cos: 70f32.to_radians().cos(),
+        jump: (5.0, 10.0),
+        side: (50.0, 50.0),
+    };
+    let (mut s, ride) = session_with(RideProfile {
+        seats: vec![seat()],
+        kind: RideKind::Ground(Mobility {
+            forward: 20.0,
+            backward: 12.0,
+            side: 12.0,
+            accel: 30.0,
+            decel: 15.0,
+            jump: 10.0,
+            turn: crate::rides::VEHICLE_TURN,
+            lean: None,
+            hover: Some(hover),
+            turns_to_walk: false,
+        }),
+        camera: RideCamera::named("HoverFighterCamera"),
+        camera_origin: 1.2,
+        gun: None,
+        secondary: None,
+        icon: None,
+        ammo_icon: None,
+        gun_pivot: None,
+    });
+    press_use(&mut s);
+    for _ in 0..30 {
+        s.update(&PlayInput::default(), DT);
+    }
+    let rest = s.gameplay.puppet(ride).unwrap().position.y;
+    let jump = PlayInput {
+        jump: true,
+        ..PlayInput::default()
+    };
+    s.update(&jump, DT);
+    let (mut top, mut dip, mut lift) = (rest, 0.0f32, 0.0f32);
+    for _ in 0..90 {
+        s.update(&PlayInput::default(), DT);
+        let y = s.gameplay.puppet(ride).unwrap().position.y;
+        top = top.max(y);
+        let drive = s.drive.as_ref().unwrap();
+        dip = dip.min(drive.hover.offset);
+        lift = lift.max(drive.hover.offset);
+    }
+    assert!(top > rest + 0.25, "it left the ground: {rest} {top}");
+    assert!(
+        dip < -0.05 && lift > 0.01,
+        "it dipped and bobbed: {dip} {lift}"
+    );
+    // It comes to rest on its spring, and getting off puts it back on the floor, level.
+    for _ in 0..240 {
+        s.update(&PlayInput::default(), DT);
+    }
+    let drive = s.drive.as_ref().unwrap();
+    assert!(drive.hover.offset.abs() < 0.03, "{}", drive.hover.offset);
+    s.dismount();
+    assert!(bank_of(&s, ride).abs() < 1e-4);
 }

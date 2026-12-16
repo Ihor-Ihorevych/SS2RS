@@ -132,6 +132,9 @@ pub struct Mobility {
     pub turn: f32,
     /// How it leans into a turn: a hovercraft only (T09-225).
     pub lean: Option<Lean>,
+    /// A hovercraft's suspension, jets and jump (T09-243).
+    #[serde(default)]
+    pub hover: Option<crate::hover::Hover>,
     /// A walker without the strafe ability (the dinosaurs): it turns its body to where the keys
     /// send it and walks there, instead of side-stepping (T09-285).
     pub turns_to_walk: bool,
@@ -584,6 +587,7 @@ fn mobility(params: &EntityParams) -> Option<Mobility> {
             jump: number(root, "hpp_fMaxJumpVelocity").unwrap_or(0.0),
             turn: VEHICLE_TURN,
             lean: lean_of(root),
+            hover: hover_of(root),
             turns_to_walk: false,
         });
     }
@@ -601,7 +605,35 @@ fn mobility(params: &EntityParams) -> Option<Mobility> {
         jump: number(root, "rbpp_fMaxJumpVelocity").unwrap_or(0.0),
         turn: VEHICLE_TURN,
         lean: None,
+        hover: None,
         turns_to_walk: false,
+    })
+}
+
+/// The suspension, jets and jump of a hovercraft's parameter file; `None` when it names no spring.
+fn hover_of(root: &ParamObject) -> Option<crate::hover::Hover> {
+    let spring = number(root, "hpp_fSpringCoef").filter(|v| *v > 0.0)?;
+    let jump_max = number(root, "hpp_fMaxJumpVelocity").unwrap_or(0.0);
+    Some(crate::hover::Hover {
+        spring,
+        damping: number(root, "hpp_fDampingCoef").unwrap_or(0.0).max(0.0),
+        min_jump_period: number(root, "hpp_fMinJumpingPeriod").unwrap_or(0.5),
+        jump_slope_cos: number(root, "hpp_fMaxValidSlopeForJump")
+            .unwrap_or(70.0)
+            .to_radians()
+            .cos(),
+        jump: (
+            number(root, "hpp_fMinJumpVelocity")
+                .unwrap_or(jump_max)
+                .min(jump_max),
+            jump_max,
+        ),
+        side: (
+            number(root, "hpp_fSideAcceleration")
+                .unwrap_or_else(|| number(root, "hpp_fFrontAcceleration").unwrap_or(30.0)),
+            number(root, "hpp_fSideDecceleration")
+                .unwrap_or_else(|| number(root, "hpp_fFrontDecceleration").unwrap_or(15.0)),
+        ),
     })
 }
 
@@ -644,6 +676,7 @@ fn walker_mobility(params: &EntityParams) -> Option<Mobility> {
         jump: motion.jump_speed,
         turn: land.moving_rotation.max.to_radians(),
         lean: None,
+        hover: None,
         turns_to_walk: motion.abilities & crate::motion::MA_CAN_STRAFE_H == 0,
     })
 }

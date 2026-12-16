@@ -93,6 +93,9 @@ pub(super) struct RideDrive {
     bank_speed: f32,
     /// The tilt of a turret's gun (T09-225).
     tilt: crate::turret::GunMotion,
+    /// A hovercraft's spring, jump timer and tilt (T09-243).
+    #[serde(default)]
+    hover: crate::hover::Suspension,
     /// The primary and the secondary fire buttons on the ride's guns (T09-168: the second).
     guns: [GunClock; 2],
     /// Each gun's looping shooting clip while it plays (T09-233).
@@ -311,6 +314,12 @@ impl PlaySession {
             bank: 0.0,
             bank_speed: 0.0,
             tilt: crate::turret::GunMotion::default(),
+            hover: match self.gameplay.ride_profile(ride).map(|p| p.kind) {
+                Some(RideKind::Ground(Mobility {
+                    hover: Some(hover), ..
+                })) => crate::hover::Suspension::fresh(&hover),
+                _ => crate::hover::Suspension::default(),
+            },
             guns: [GunClock::default(); 2],
             gun_loops: [None, None],
             clicked: [false; 2],
@@ -340,6 +349,14 @@ impl PlaySession {
             && let Some(at) = self.gameplay.puppet(drive.ride).map(|p| p.position)
         {
             self.gameplay.place_banked(drive.ride, at, drive.yaw, 0.0);
+        }
+        // T09-243: a hovercraft off its spring and level.
+        if let Some(drive) = &drive
+            && !drive.hover.is_idle()
+            && let Some(at) = self.gameplay.puppet(drive.ride).map(|p| p.position)
+        {
+            let at = at - Vec3::Y * drive.hover.offset;
+            self.gameplay.place_upright(drive.ride, at, Some(drive.yaw));
         }
         // T09-168: an aircraft left in the air levels out where it is.
         if let Some(drive) = &drive
@@ -484,31 +501,41 @@ impl PlaySession {
         } else if profile.kind != RideKind::Other {
             let at = drive.body.position + Vec3::Y * lift;
             match profile.kind {
-                // T09-225: a hovercraft banks into its turn and its side step.
+                // T09-225: a hovercraft banks into its turn and its side step; T09-243: it
+                // floats on its spring and tilts to the ground.
                 RideKind::Ground(Mobility {
-                    lean: Some(lean),
-                    side,
-                    ..
-                }) => {
+                    lean, side, hover, ..
+                }) if lean.is_some() || hover.is_some() => {
                     let step = if busy {
                         0.0
                     } else {
                         input.movement.x.clamp(-1.0, 1.0)
                     };
                     let side = if side > 0.0 { step } else { 0.0 };
-                    let wanted = lean.wanted(if busy { 0.0 } else { turning }, side);
-                    let (change, speed) = crate::turret::spin_step(
-                        drive.bank,
-                        wanted,
-                        drive.bank_speed,
-                        lean.speed,
-                        (lean.accel, lean.accel),
-                        dt,
-                    );
-                    drive.bank += change;
-                    drive.bank_speed = speed;
-                    self.gameplay
-                        .place_banked(drive.ride, at, drive.yaw, drive.bank);
+                    if let Some(lean) = lean {
+                        let wanted = lean.wanted(if busy { 0.0 } else { turning }, side);
+                        let (change, speed) = crate::turret::spin_step(
+                            drive.bank,
+                            wanted,
+                            drive.bank_speed,
+                            lean.speed,
+                            (lean.accel, lean.accel),
+                            dt,
+                        );
+                        drive.bank += change;
+                        drive.bank_speed = speed;
+                    }
+                    if hover.is_some() {
+                        drive.hover.tilt(!drive.body.grounded, dt);
+                        let rotation = drive.hover.level()
+                            * ss2_core::math::Quat::from_rotation_y(drive.yaw)
+                            * ss2_core::math::Quat::from_rotation_z(drive.bank);
+                        let at = at + Vec3::Y * drive.hover.offset;
+                        self.gameplay.place_turned(drive.ride, at, rotation);
+                    } else {
+                        self.gameplay
+                            .place_banked(drive.ride, at, drive.yaw, drive.bank);
+                    }
                 }
                 _ => self.gameplay.place_upright(drive.ride, at, Some(drive.yaw)),
             }
@@ -704,6 +731,57 @@ impl PlaySession {
             },
         );
         let fields = self.gameplay.barrier_set();
+        let mut config = config;
+        let mut wish = wish;
+        let mut jump = input.jump && mobility.jump > 0.0;
+        let before = (
+            drive.body.position.y,
+            drive.body.velocity.y,
+            drive.body.grounded,
+        );
+        if let Some(hover) = mobility.hover {
+            // T09-243: the jets and the jump are the craft's own, and work on the ground only.
+            let world = fields.around(&self.physics, BarrierMover::Player);
+            let level = QueryFilter {
+                dynamics: false,
+                ..QueryFilter::default()
+            };
+            let ground = Ray::new(drive.body.position + Vec3::Y * 0.5, Vec3::NEG_Y)
+                .and_then(|ray| world.raycast(&ray, 3.0, &level))
+                .map(|hit| hit.normal);
+            drive.hover.ground = ground.unwrap_or(Vec3::ZERO);
+            if drive.body.grounded {
+                drive.body.velocity = crate::hover::jets(
+                    &hover,
+                    drive.body.velocity,
+                    self.camera.yaw(),
+                    (along, input.movement.x.clamp(-1.0, 1.0)),
+                    (mobility.forward, mobility.backward, mobility.side),
+                    (mobility.accel, mobility.decel),
+                    dt,
+                );
+            }
+            let flat = Vec2::new(drive.body.velocity.x, drive.body.velocity.z).length();
+            let kick = drive.hover.jump(
+                &hover,
+                jump,
+                drive.body.grounded,
+                ground.unwrap_or(Vec3::Y),
+                flat / top,
+                dt,
+            );
+            if let Some(kick) = kick {
+                drive.body.velocity += kick;
+                drive.body.grounded = false;
+            }
+            // The walker only carries the body on: nothing of the jets or the jump is its own.
+            config.accel = 0.0;
+            config.friction = 0.0;
+            config.air_accel = 0.0;
+            wish = Vec2::ZERO;
+            jump = false;
+        }
+        let from = (before.0, drive.body.velocity.y, before.2);
         drive.body.step(
             &fields.around(&self.physics, BarrierMover::Player),
             &config,
@@ -711,11 +789,19 @@ impl PlaySession {
             &WalkInput {
                 wish,
                 yaw: self.camera.yaw(),
-                jump: input.jump && mobility.jump > 0.0,
+                jump,
                 ..WalkInput::default()
             },
             dt,
         );
+        if let Some(hover) = mobility.hover {
+            let step = crate::hover::BodyStep {
+                before: (from.0, from.1),
+                after: (drive.body.position.y, drive.body.velocity.y),
+                grounded: (from.2, drive.body.grounded),
+            };
+            drive.hover.settle(&hover, &step, self.scene.gravity.y, dt);
+        }
     }
 
     /// One blast of the ride's guns, aimed at what the ride camera's middle looks at.
