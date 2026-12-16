@@ -337,3 +337,26 @@ fn a_destruction_shaker_is_read_from_the_bears_model() {
         (0.1, 0.1, 1.0)
     );
 }
+
+#[test]
+fn a_debris_pieces_toughness_and_timer_are_read_from_retail_models() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let alternatives = |path: &str| {
+        let path = ss2_vfs::VfsPath::new(path).unwrap();
+        let bytes = ss2_vfs::Vfs::read(&vfs, &path).unwrap();
+        let configs = destruction_particles(&bytes).unwrap();
+        configs
+            .iter()
+            .flat_map(|c| &c.debris)
+            .flat_map(|d| d.alternatives.clone())
+            .collect::<Vec<_>>()
+    };
+    // A palm's leaves never break by a touch and just go; a computer's pieces break with their time.
+    let palm = alternatives("Content/SeriousSam2/Models/Levels/01_Mdigbo/Plants/Palm_01/Palm.mdl");
+    assert!(!palm.is_empty() && palm.iter().all(|a| a.toughness == 4 && !a.explode_on_timer));
+    let computer = alternatives(
+        "Content/SeriousSam2/Models/Levels/06_Kronor/Architecture/Computer_04/Computer.mdl",
+    );
+    assert!(!computer.is_empty() && computer.iter().all(|a| a.explode_on_timer));
+}

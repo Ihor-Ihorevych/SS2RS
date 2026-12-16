@@ -2528,6 +2528,11 @@ impl App {
                             .debris
                             .draw(renderer, vfs, world, &water, gravity, dt.min(0.1));
                     bodies.batches.extend(pieces);
+                    // T09-201: a piece that broke (hit hard, or its time was up) plays its
+                    // model's destruction effects where it lay: this frame's events carry them.
+                    for broke in playing.debris.take_broken() {
+                        playing.session.gameplay_mut().note_debris_break(broke);
+                    }
                 }
                 let bodies_gone = playing.bodies_sent && bodies.batches.is_empty();
                 playing.bodies_sent = !bodies.batches.is_empty();
