@@ -1338,3 +1338,133 @@ fn the_overlays_use_the_games_fonts() {
     assert_eq!(icons[1].0, HudImage::PowerUp(1));
     assert!(icons[1].1 > icons[0].1);
 }
+
+#[test]
+fn the_damage_arrow_sits_in_the_middle_of_the_band() {
+    let mut hud = Hud::new();
+    let state = HudState::default();
+    hud.damage.hit(Edge::Left, 40.0);
+    let frame = draw(&hud, (1280, 720), &state);
+    let m = HudMetrics::new(1280, 720).unwrap();
+    let arrow = images(&frame, HudImage::ArrowSide)[0];
+    // Centred 100 canvas units in from the edge (the middle of the 200 unit band), not at the edge.
+    let centre = arrow.x + arrow.w / 2.0;
+    let middle = m.point(BAND_WIDTH / 2.0, 0.0).x;
+    assert!(
+        (centre - middle).abs() < 0.1 * middle,
+        "{centre} against {middle}"
+    );
+}
+
+#[test]
+fn the_same_item_again_restarts_the_effect_from_its_appearing_time_at_most() {
+    let mut line = PickupLine::default();
+    line.set_timing(2.9, 1.2);
+    line.picked("Shells", 10);
+    line.update(2.0);
+    // Two seconds after the last pickup, the effect restarts 1.2 seconds in (not from its beginning).
+    line.picked("Shells", 5);
+    assert!((line.shown_age().unwrap().1 - 1.2).abs() < 1e-5);
+    line.update(0.5);
+    // Half a second after the last pickup: 0.5 seconds in.
+    line.picked("Shells", 5);
+    assert!((line.shown_age().unwrap().1 - 0.5).abs() < 1e-5);
+    // Another item starts from the beginning.
+    line.picked("Health", 25);
+    assert_eq!(line.shown_age().unwrap().1, 0.0);
+    // The line lasts the effect's own time.
+    line.update(2.8);
+    assert!(line.shown().is_some());
+    line.update(0.2);
+    assert!(line.shown().is_none());
+}
+
+fn fade_out_effect() -> TextFx {
+    use super::textfx::{Curve, CurveKind, FxFont, Part, PartKind};
+    let down = Curve {
+        kind: CurveKind::Step,
+        points: vec![(0.0, 1.0), (1.0, 0.0)],
+        x_stretch: 1.0,
+        y_stretch: 1.0,
+    };
+    TextFx {
+        timing: [0.0, 1.0, 1.0],
+        position: (320.0, 300.0),
+        box_width: 400.0,
+        font: FxFont::Messages,
+        scale: 0.2,
+        color: [1.0; 4],
+        shadow: [0.0, 0.0, 0.0, 1.0],
+        background: [0.0; 4],
+        parts: vec![Part {
+            kind: PartKind::Blend {
+                from: [1.0, 1.0, 1.0, 0.0],
+                to: [1.0; 4],
+            },
+            curves: [
+                Curve::constant(1.0),
+                Curve::constant(1.0),
+                down,
+                Curve::constant(1.0),
+            ],
+        }],
+    }
+}
+
+#[test]
+fn the_pickup_line_follows_its_text_effect_and_is_gone_at_its_end() {
+    let mut hud = Hud::new();
+    let state = HudState::default();
+    hud.set_effects(TextEffects {
+        pickup: Some(fade_out_effect()),
+        ..TextEffects::default()
+    });
+    hud.pickup.picked("Shells", 10);
+    hud.update(1.0, &state);
+    let tint_of = |h: &Hud| {
+        draw(h, (1280, 720), &state)
+            .cmds
+            .iter()
+            .rev()
+            .find_map(|c| match c {
+                HudCmd::Image {
+                    image: HudImage::MessageFont,
+                    tint,
+                    ..
+                } => Some(tint.0[3]),
+                _ => None,
+            })
+    };
+    // Held: fully opaque, in the messages' font (the effect file's).
+    assert_eq!(tint_of(&hud), Some(1.0));
+    hud.update(0.5, &state);
+    let half = tint_of(&hud).unwrap();
+    assert!((half - 0.5).abs() < 1e-4, "{half}");
+    hud.update(0.6, &state);
+    assert_eq!(tint_of(&hud), None, "after the effect's 2 seconds");
+}
+
+#[test]
+fn a_conversation_line_without_effects_neither_fades_nor_moves() {
+    let mut fx = fade_out_effect();
+    fx.parts.clear();
+    let mut hud = Hud::new();
+    let state = HudState::default();
+    hud.set_effects(TextEffects {
+        player: Some(fx),
+        ..TextEffects::default()
+    });
+    hud.messages.say(Talker::Player, "hello", 5.0);
+    hud.update(0.0, &state);
+    hud.update(0.01, &state);
+    let early = draw(&hud, (1280, 720), &state);
+    hud.update(4.0, &state);
+    let late = draw(&hud, (1280, 720), &state);
+    // Fully opaque from the first moment to the last, as the stand-in fade would not be.
+    for frame in [&early, &late] {
+        assert!(frame.cmds.iter().any(|c| matches!(
+            c,
+            HudCmd::Image { image: HudImage::MessageFont, tint, .. } if tint.0[3] == 1.0
+        )));
+    }
+}

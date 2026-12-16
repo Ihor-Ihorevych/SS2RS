@@ -9,10 +9,14 @@
 //! `CItemPickedHudElement` keeps one line: picking up the **same item again within its effect's duration adds to
 //! the amount** shown, anything else replaces the line.
 //!
-//! **Chosen, not read** (the text effects' graphs were not decoded): a fade in of [`FADE_IN`] seconds and a fade out
-//! of [`FADE_OUT`] seconds, the stay of a line whose script gave none ([`DEFAULT_STAY`]), the stay of the pickup
-//! line ([`PICKUP_STAY`], the "full" suffix is not drawn) and its place (centred at (320, 280), the effect's move
-//! target).
+//! With the text effect files read (T10-058, `textfx`) the lines are drawn as the original does: the pickup line by
+//! `ItemPicked.tfx` (its place, size and colour change over its 2.9 seconds; picking up the same item again starts the
+//! effect again, but not from its beginning), the conversation lines by their files, which have no effects and so no
+//! fade at all.
+//!
+//! **Chosen, not read**: when the files are not read, a fade in of [`FADE_IN`] seconds and a fade out of
+//! [`FADE_OUT`] seconds, the stay of a line whose script gave none ([`DEFAULT_STAY`]) and the stay of the pickup
+//! line ([`PICKUP_STAY`]); the pickup line's "full" suffix (an item the player could not take) is not drawn.
 
 use std::collections::VecDeque;
 
@@ -130,27 +134,57 @@ impl MessageLog {
 }
 
 /// The "picked up" line.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PickupLine {
     name: String,
     amount: i64,
     /// `name` and `amount` as shown, rebuilt when an item is picked up (not every frame).
     label: String,
+    /// Seconds since the line's effect started.
     age: f32,
+    /// Seconds since the last pickup.
+    since_last: f32,
     active: bool,
+    /// Seconds the line lasts and seconds of its appearing state (the effect file's, or the stand-ins).
+    stay: f32,
+    intro: f32,
+}
+
+impl Default for PickupLine {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            amount: 0,
+            label: String::new(),
+            age: 0.0,
+            since_last: 0.0,
+            active: false,
+            stay: PICKUP_STAY,
+            intro: FADE_IN,
+        }
+    }
 }
 
 impl PickupLine {
-    /// An item was picked up: `amount` of `name` (an amount of 0 shows the name alone). The same name within
-    /// [`PICKUP_STAY`] seconds of the last pickup adds to the amount; another name (or a line that ended)
-    /// replaces it.
+    /// Use the effect file's times: the line lasts `stay` seconds and its appearing state `intro` seconds.
+    pub fn set_timing(&mut self, stay: f32, intro: f32) {
+        self.stay = stay.max(0.0);
+        self.intro = intro.max(0.0);
+    }
+
+    /// An item was picked up: `amount` of `name` (an amount of 0 shows the name alone). The same name within the
+    /// line's duration of the last pickup adds to the amount and starts the effect again, but not from its
+    /// beginning: from the shorter of its appearing state and the time since the last pickup (as the original does);
+    /// another name (or a line that ended) replaces it and starts the effect from the beginning.
     pub fn picked(&mut self, name: &str, amount: i64) {
-        if self.active && self.age <= PICKUP_STAY && self.name == name {
+        if self.active && self.since_last <= self.stay && self.name == name {
             self.amount = self.amount.saturating_add(amount);
+            self.age = self.intro.min(self.since_last);
         } else {
             self.name.clear();
             self.name.push_str(name);
             self.amount = amount;
+            self.age = 0.0;
         }
         self.label.clear();
         self.label.push_str(&self.name);
@@ -158,24 +192,31 @@ impl PickupLine {
             self.label.push(' ');
             self.label.push_str(&self.amount.to_string());
         }
-        self.age = 0.0;
+        self.since_last = 0.0;
         self.active = true;
     }
 
     /// Advance `dt` seconds.
     pub fn update(&mut self, dt: f32) {
         if self.active {
-            self.age += dt.max(0.0);
-            if self.age >= PICKUP_STAY {
+            let dt = dt.max(0.0);
+            self.age += dt;
+            self.since_last += dt;
+            if self.age >= self.stay {
                 self.active = false;
             }
         }
     }
 
-    /// The line's text (`name amount`) and its opacity, while it is up.
+    /// The line's text (`name amount`) and its opacity (the stand-in fade), while it is up.
     pub fn shown(&self) -> Option<(&str, f32)> {
         self.active
-            .then(|| (self.label.as_str(), fade(self.age, PICKUP_STAY)))
+            .then(|| (self.label.as_str(), fade(self.age, self.stay)))
+    }
+
+    /// The line's text and the seconds since its effect started, while it is up.
+    pub fn shown_age(&self) -> Option<(&str, f32)> {
+        self.active.then_some((self.label.as_str(), self.age))
     }
 
     /// The name and the summed amount of the line, while it is up.
