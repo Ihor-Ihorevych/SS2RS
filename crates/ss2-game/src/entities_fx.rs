@@ -3,14 +3,14 @@
 //! (T09-160): the note of it for the presentation and the damage around it.
 
 use super::{EffectEvent, GameplayWorld, PuppetExplosion, PuppetRuntime};
-use crate::combat_fx::{BurningPuppet, CorpseSink, DeathBurst, MAX_QUEUED};
+use crate::combat_fx::{BurningPuppet, CorpseSink, DeathBurst, MAX_QUEUED, Surface};
 use crate::debris::ModelBreak;
 use crate::enemy_attacks::DeathExplosion;
 use crate::projectile::{DamageTarget, TargetId};
 use crate::props::RangeDamage;
 use crate::puppet_tools::ToolCreator;
 use ss2_core::math::Vec3;
-use ss2_physics::query::ColliderId;
+use ss2_physics::query::{ColliderId, PhysMaterialId};
 use ss2_sim::EntityId;
 use std::collections::BTreeSet;
 
@@ -174,6 +174,46 @@ impl GameplayWorld {
             .values()
             .find(|p| DamageTarget::collider_id(*p) == collider)
             .and_then(|p| p.params_path.as_deref())
+    }
+
+    /// The model file of the prop, door or mover part whose collider is `collider`; `None` for
+    /// any other collider.
+    #[must_use]
+    pub fn model_of_collider(&self, collider: ColliderId) -> Option<&str> {
+        if let Some(prop) = self
+            .props
+            .values()
+            .find(|p| DamageTarget::collider_id(*p) == collider)
+        {
+            return prop.model_path.as_deref();
+        }
+        if let Some((_, placement)) = self
+            .door_placements
+            .iter()
+            .find(|(id, _)| id.to_u64() == collider.0)
+        {
+            return placement.model_path.as_deref();
+        }
+        self.mover_part_model(collider)
+    }
+
+    /// What a hit on `collider` (`None`: the static level, whose triangle has the physical material
+    /// `material`) meets: the level's material, a puppet's, or the model of a prop, a door or a
+    /// mover's part. `None` for a collider with no surface known (T07-009).
+    #[must_use]
+    pub fn surface_of_collider(
+        &self,
+        collider: Option<ColliderId>,
+        material: PhysMaterialId,
+    ) -> Option<Surface> {
+        let Some(collider) = collider else {
+            return Some(Surface::World(material));
+        };
+        if let Some(path) = self.puppet_params_of_collider(collider) {
+            return Some(Surface::Puppet(path.to_string()));
+        }
+        self.model_of_collider(collider)
+            .map(|model| Surface::Model(model.to_string()))
     }
 
     /// The entity of the puppet `target`.

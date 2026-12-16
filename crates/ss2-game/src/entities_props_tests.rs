@@ -128,6 +128,32 @@ fn a_placed_prop_is_a_live_hit_target_with_a_collider() {
 }
 
 #[test]
+fn a_shot_at_a_prop_meets_its_model_s_surface() {
+    // T07-009: a pellet on a prop plays the material of the prop's model, a pellet on the level its
+    // triangle's, and a collider nobody knows nothing.
+    use crate::combat_fx::Surface;
+    use ss2_physics::query::{ColliderId, PhysMaterialId};
+    let (world, ids) = world_with(
+        &[prop(1, [5.0, 0.0, 0.0])],
+        &[(CRATE, data(100, 0, Substitute::None))],
+    );
+    let collider = world.prop(ids[0]).unwrap().collider_id;
+    assert_eq!(world.model_of_collider(collider), Some(CRATE));
+    assert_eq!(
+        world.surface_of_collider(Some(collider), PhysMaterialId(0)),
+        Some(Surface::Model(CRATE.into()))
+    );
+    assert_eq!(
+        world.surface_of_collider(None, PhysMaterialId(3)),
+        Some(Surface::World(PhysMaterialId(3)))
+    );
+    assert_eq!(
+        world.surface_of_collider(Some(ColliderId(u64::MAX - 7)), PhysMaterialId(0)),
+        None
+    );
+}
+
+#[test]
 fn a_spawner_s_template_prop_is_not_live() {
     let mut record = prop(2, [0.0, 0.0, 0.0]);
     record

@@ -476,6 +476,8 @@ pub(crate) struct ContactAudio {
     choices: BTreeMap<(String, &'static str), Choices>,
     /// Each puppet kind's own material.
     puppets: BTreeMap<String, Option<String>>,
+    /// The material of each prop, door or mover-part model, by lower-case path (T07-009).
+    models: BTreeMap<String, Option<String>>,
     /// Hot spot and fall-off of what is played, metres.
     range: (f32, f32),
     voices: [Option<VoiceId>; CONTACT_VOICES],
@@ -496,6 +498,7 @@ impl ContactAudio {
             materials,
             choices: BTreeMap::new(),
             puppets: BTreeMap::new(),
+            models: BTreeMap::new(),
             voices: [None; CONTACT_VOICES],
             next: 0,
             rng: SoundRng::new(0x5A11_5A11),
@@ -517,6 +520,11 @@ impl ContactAudio {
                         .ok()
                         .and_then(|p| p.surface)
                 })
+                .clone(),
+            Surface::Model(model) => self
+                .models
+                .entry(model.to_ascii_lowercase())
+                .or_insert_with(|| combat_fx_data::model_surface(vfs, model))
                 .clone(),
         }
     }

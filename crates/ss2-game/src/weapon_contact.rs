@@ -30,9 +30,8 @@ pub struct WeaponContact {
     pub impact: SurfaceImpact,
 }
 
-/// The surface a weapon's ray met: the static level's material, or a puppet's. `None` for any
-/// other collider (a door, a mover, a prop: no material is known for them), the same rule as a
-/// pellet's ([`crate::combat_fx::hitscan_impacts`]). Call it while the colliders are still those
+/// The surface a weapon's ray met: the static level's material, or what a puppet, a prop, a door or a
+/// mover's part is made of. `None` for any other collider, the same rule as a pellet's ([`crate::combat_fx::hitscan_impacts`]). Call it while the colliders are still those
 /// the weapon saw.
 #[must_use]
 pub fn surface_of(
@@ -40,12 +39,7 @@ pub fn surface_of(
     collider: Option<ColliderId>,
     material: PhysMaterialId,
 ) -> Option<Surface> {
-    match collider {
-        None => Some(Surface::World(material)),
-        Some(collider) => gameplay
-            .puppet_params_of_collider(collider)
-            .map(|path| Surface::Puppet(path.to_string())),
-    }
+    gameplay.surface_of_collider(collider, material)
 }
 
 /// What a ray met, as the weapons report it.
