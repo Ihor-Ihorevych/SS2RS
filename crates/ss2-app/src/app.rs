@@ -699,6 +699,9 @@ impl App {
         let key_defaults = KeyMap::standard().with_profile(&imported.keys);
         let keys = key_defaults.clone().load_over(bindings_path.as_deref());
         let profile_crosshair = CrosshairChoice::from_imported(&imported);
+        // T10-011: the install's language for the HUD's own texts.
+        let mut hud = HudView::new();
+        hud.set_strings(levels.vfs().map(crate::strings::load).unwrap_or_default());
         Self {
             state: AppState::new(settings.clone()),
             menu: Menu::new(settings),
@@ -706,7 +709,7 @@ impl App {
             loading_screen: LoadingScreen::default(),
             menu_view: MenuView::default(),
             level_end: None,
-            hud: HudView::new(),
+            hud,
             settings_path,
             screenshot_dir,
             capture_pending: false,
@@ -1681,6 +1684,12 @@ impl App {
                     .map(controls::import_profile)
                     .unwrap_or_default();
                 self.profile_crosshair = CrosshairChoice::from_imported(&imported);
+                self.hud.set_strings(
+                    self.levels
+                        .vfs()
+                        .map(crate::strings::load)
+                        .unwrap_or_default(),
+                );
                 self.crosshair = self.profile_crosshair.chosen(&self.game.crosshair);
                 self.key_defaults = KeyMap::standard().with_profile(&imported.keys);
                 let keys = self
@@ -2100,19 +2109,19 @@ impl App {
                 let ride = playing
                     .session
                     .ride_to_enter()
-                    .map(|_| hud_view::ride_prompt(&use_key));
+                    .map(|_| hud_view::ride_prompt(self.hud.strings(), &use_key));
                 let locked = || {
                     playing
                         .session
                         .locked_door_in_view()
-                        .then(|| hud_view::DOOR_LOCKED_PROMPT.to_string())
+                        .then(|| hud_view::door_locked_prompt(self.hud.strings()))
                 };
                 // T09-176: "press to take" over a prop.
                 let take = || {
                     playing
                         .session
                         .prop_to_take_in_view()
-                        .then(|| hud_view::take_prompt(&use_key))
+                        .then(|| hud_view::take_prompt(self.hud.strings(), &use_key))
                 };
                 self.hud.set_prompt(ride.or_else(take).or_else(locked));
                 playing.hud_state = state;
