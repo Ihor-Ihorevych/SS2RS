@@ -1109,3 +1109,58 @@ fn a_voice_can_be_started_under_an_id_the_caller_chose() {
     );
     assert_eq!(m.voice_count(), 2);
 }
+
+// ---- environment reverb (T09-426) -----------------------------------------------------------
+
+#[test]
+fn an_environment_leaves_a_tail_after_a_sound_and_none_leaves_none() {
+    let beep = || constant(0.5, 480);
+    let tail_after_the_beep = |preset: u8| {
+        let mut m = mixer_with(8);
+        m.add_sound(id(1), beep());
+        m.set_environment(preset);
+        m.play(id(1), &PlayParams::sfx()).unwrap();
+        // Let the beep and the send level come up, then listen to what follows it.
+        let _ = render(&mut m, 4800);
+        let after = render(&mut m, 4800);
+        after.iter().map(|s| s * s).sum::<f32>()
+    };
+    assert_eq!(tail_after_the_beep(0), 0.0, "no environment, no tail");
+    assert_eq!(tail_after_the_beep(200), 0.0, "an undefined value is none");
+    assert!(tail_after_the_beep(13) > 0.0, "a hangar rings on");
+}
+
+#[test]
+fn the_music_and_the_interface_are_not_reverberated() {
+    for bus in [Bus::Music, Bus::Ui] {
+        let mut m = mixer_with(8);
+        m.add_sound(id(1), constant(0.5, 480));
+        m.set_environment(13);
+        m.play(
+            id(1),
+            &PlayParams {
+                bus,
+                ..PlayParams::sfx()
+            },
+        )
+        .unwrap();
+        let _ = render(&mut m, 4800);
+        let after = render(&mut m, 4800);
+        assert!(after.iter().all(|s| *s == 0.0), "{bus:?}");
+    }
+}
+
+#[test]
+fn the_tail_dies_away_after_the_listener_leaves_the_environment() {
+    let mut m = mixer_with(8);
+    m.add_sound(id(1), constant(0.5, 4800));
+    m.set_environment(6);
+    m.play(id(1), &PlayParams::sfx()).unwrap();
+    let _ = render(&mut m, 9600);
+    m.set_environment(0);
+    // Half a second to fade the send out, then the tail of what was sent.
+    let _ = render(&mut m, 48_000);
+    let _ = render(&mut m, 48_000 * 11);
+    let quiet = render(&mut m, 4800);
+    assert!(quiet.iter().all(|s| *s == 0.0));
+}

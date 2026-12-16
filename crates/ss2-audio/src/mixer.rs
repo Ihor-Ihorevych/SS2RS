@@ -12,6 +12,8 @@
 //!   then the louder, then the older. **`Priority::CRITICAL` voices are never virtualized by pressure**, and do not count against the limit.
 //!   A voice beyond its `max_distance` is silent and so virtualized too.
 //! * **Suspend** (`set_suspended`) fades the output (all but [`Bus::Ui`]) to silence and back without dropping voices.
+//! * **Environment reverb** (`set_environment`, T09-426): while the listener is in one of a level's environment boxes the effects and speech buses
+//!   (not the music or the interface) are also summed apart and fed to a small reverb (`crate::reverb`); the send level fades over half a second.
 //! * **Smooth**: gains change by a ramp across each block (and stops fade out), so nothing clicks.
 //!
 //! **Deterministic**: voices are visited in id order, all arithmetic is `f32` (the playback cursor is `f64`), nothing reads a clock: the same calls give the
@@ -22,7 +24,7 @@
 //!   and plays silence, not moving the voice on, when the queue is dry (counted in [`MixerStats::stream_underruns`]). A voice can be held
 //!   (`Mixer::set_paused`: it fades out over one block, then takes nothing and does not move) and let go again.
 //!
-//! Not here: decoding (`decode`), the output device and its thread (`engine`, T06-001), reverb (T06-007), the Doppler effect,
+//! Not here: decoding (`decode`), the output device and its thread (`engine`, T06-001), the full reverb track (T06-007: per-source sends, the preset parameters beyond a decay, level and darkness), the Doppler effect,
 //! occlusion, the original game's attenuation curves (T06-003: the default is linear) and `impl Audio` for the mixer (it needs sound resolution by path).
 //! The music's rules are the game's (`ss2_game::music`); `crate::music` plays them.
 
@@ -32,6 +34,7 @@ use std::sync::Arc;
 use ss2_audio_api::{Bus, Listener, PlayParams, Priority, SoundId, VoiceId, VoiceUpdate};
 use ss2_core::{Error, Result};
 
+use crate::reverb::{Reverb, ReverbParams, reverb_for_environment};
 use crate::stream::StreamReader;
 
 /// Decoded audio: interleaved `f32` frames of 1 (mono) or 2 (stereo) channels.
@@ -213,7 +216,19 @@ pub struct Mixer {
     suspend: f32,
     suspended: bool,
     stats: MixerStats,
+    /// The environment the listener is in (T09-426) and the reverb it asks for.
+    environment: Option<ReverbParams>,
+    reverb: Reverb,
+    /// The send level now: it moves towards the environment's over about half a second.
+    reverb_level: f32,
+    /// The settings the tail runs with: the environment's, kept while the tail of one that was left rings out.
+    reverb_params: Option<ReverbParams>,
+    /// The effects and speech of the block, summed apart for the reverb.
+    send: Vec<f32>,
 }
+
+/// How long the reverb's send level takes to follow a change of environment, in milliseconds.
+const REVERB_FADE_MS: f32 = 500.0;
 
 fn bus_index(bus: Bus) -> usize {
     match bus {
@@ -254,6 +269,11 @@ impl Mixer {
             suspend: 1.0,
             suspended: false,
             stats: MixerStats::default(),
+            environment: None,
+            reverb: Reverb::new(cfg.sample_rate),
+            reverb_level: 0.0,
+            reverb_params: None,
+            send: Vec::new(),
         })
     }
 
@@ -424,6 +444,15 @@ impl Mixer {
         self.suspended = suspended;
     }
 
+    /// The listener is in the environment `preset` (`SfxEnvironment`, 0 for none): the effects and speech take its reverb, fading in or out
+    /// over about half a second. A value the game does not define is no environment.
+    pub fn set_environment(&mut self, preset: u8) {
+        self.environment = reverb_for_environment(preset);
+        if self.environment.is_some() {
+            self.reverb_params = self.environment;
+        }
+    }
+
     /// What the mixer has done so far.
     pub fn stats(&self) -> MixerStats {
         self.stats
@@ -567,6 +596,16 @@ impl Mixer {
             self.duck += (target - self.duck) * alpha;
         }
 
+        // The reverb: while there is an environment or a tail left, the effects and speech are summed apart as well and the tail is added.
+        let reverb_target = self.environment.map_or(0.0, |p| p.send);
+        let use_send = self.reverb_params.is_some()
+            && (reverb_target > 0.0 || self.reverb_level > 0.0 || self.reverb.ringing());
+        let mut send = std::mem::take(&mut self.send);
+        if use_send {
+            send.clear();
+            send.resize(out.len(), 0.0);
+        }
+
         // Pass 3: mix the audible voices, advance the others.
         let mut finished: Vec<VoiceId> = Vec::new();
         let (mut audible_count, mut virtual_count) = (0usize, 0usize);
@@ -612,13 +651,18 @@ impl Mixer {
                 suspend_to,
             };
             let mut waiting = false;
+            let sink: &mut [f32] = if use_send && matches!(v.params.bus, Bus::Sfx | Bus::Voice) {
+                &mut send
+            } else {
+                &mut *out
+            };
             let done = match &mut v.source {
                 Source::Buffer(buffer) => {
-                    mix_buffer(buffer, &v.params, &mut v.cursor, &mut v.stop, &ctx, out)
+                    mix_buffer(buffer, &v.params, &mut v.cursor, &mut v.stop, &ctx, sink)
                 }
                 Source::Stream(stream) => {
                     let block =
-                        mix_stream(stream, &v.params, &mut v.cursor, &mut v.stop, &ctx, out);
+                        mix_stream(stream, &v.params, &mut v.cursor, &mut v.stop, &ctx, sink);
                     waiting = block.waiting;
                     self.stats.stream_underruns += u64::from(block.starved);
                     block.ended
@@ -640,6 +684,22 @@ impl Mixer {
         for id in finished {
             self.voices.remove(&id);
         }
+        if use_send {
+            for (o, s) in out.iter_mut().zip(&send) {
+                *o += *s;
+            }
+            let from = self.reverb_level;
+            let alpha = (dt_ms / REVERB_FADE_MS).min(1.0);
+            self.reverb_level += (reverb_target - from) * alpha;
+            if self.reverb_level < 1e-4 && reverb_target == 0.0 {
+                self.reverb_level = 0.0;
+            }
+            if let Some(params) = self.environment.or(self.reverb_params) {
+                self.reverb
+                    .process(&send, out, &params, from, self.reverb_level);
+            }
+        }
+        self.send = send;
         for s in out.iter_mut() {
             if s.abs() > 1.0 {
                 *s = s.clamp(-1.0, 1.0);
