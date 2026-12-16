@@ -3001,6 +3001,10 @@ impl App {
         {
             tracing::warn!(error = %e, "fog refused");
         }
+        // The graphics settings' bloom switch is the original's "Bloom" video option: off, no bloom volume is drawn.
+        if !self.quality.bloom {
+            blooms.clear();
+        }
         if let Some(renderer) = self.renderer.as_mut()
             && let Err(e) = renderer.set_blooms(&blooms)
         {
