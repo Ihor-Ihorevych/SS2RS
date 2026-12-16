@@ -3544,8 +3544,26 @@ fn append_uv_stream(uvs: &mut Vec<[f32; 2]>, surface: &Surface, uv_map: Option<u
     }));
 }
 
+/// The UV stream a surface's base texture is read on: the one whose map id is `uv_map`. When the surface declares no
+/// such id (the big spider's body asks for map 1 of surfaces that declare 3 and 4, T09-441), the first stream that
+/// holds coordinates at all, since a surface may declare a second stream and leave it all zero (the spider's body has
+/// its unwrap in the second slot, its legs in the first); the first stream when none does.
+pub(super) fn base_uv_stream(surface: &Surface, uv_map: Option<u32>) -> usize {
+    let usable = |i: &usize| *i < surface.uv_sets.len();
+    uv_map
+        .and_then(|id| surface.uv_map_ids.iter().position(|m| *m == id))
+        .filter(usable)
+        .or_else(|| {
+            surface
+                .uv_sets
+                .iter()
+                .position(|set| set.iter().any(|uv| uv.iter().any(|c| *c != 0.0)))
+        })
+        .unwrap_or(0)
+}
+
 /// Append one surface's triangles to `mesh`, taking the UV stream with map id `uv_map` (else the
-/// first) and, with `lightmap_stream`, the lightmap UVs from the stream at that position.
+/// first, see [`base_uv_stream`]) and, with `lightmap_stream`, the lightmap UVs from the stream at that position.
 /// Non-finite normals and UVs are replaced (up, zero); positions are left for validation.
 fn append_surface(
     mesh: &mut MeshData,
@@ -3567,11 +3585,7 @@ fn append_surface(
                 .unwrap_or([0.0, 0.0])
         }));
     }
-    let stream = uv_map
-        .and_then(|id| surface.uv_map_ids.iter().position(|m| *m == id))
-        .filter(|i| *i < surface.uv_sets.len())
-        .unwrap_or(0);
-    let uvs = surface.uv_sets.get(stream);
+    let uvs = surface.uv_sets.get(base_uv_stream(surface, uv_map));
     for (i, position) in surface.positions.iter().enumerate() {
         let normal = surface
             .normals
