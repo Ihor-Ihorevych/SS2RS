@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use ss2_core::math::{Mat4, Vec3};
 use ss2_format_mdl::{DestructionDebris, DestructionShaker};
-use ss2_game::combat_fx::CombatFx;
+use ss2_game::combat_fx::{CombatFx, DeathBurst};
 use ss2_game::debris::{
     BlastPush, Debris, ModelBreak, Piece, PieceBody, destruction_of, piece_body,
 };
@@ -20,6 +20,9 @@ use ss2_render::{Renderer, WorldBatch};
 use ss2_vfs::Vfs;
 
 use crate::item_render::ItemModelCache;
+
+/// Where the named bones of a puppet that burst were: bone-to-model matrices by lower-case name.
+pub(crate) type BonePoses<'a> = dyn Fn(&DeathBurst, &[String]) -> Vec<(String, Mat4)> + 'a;
 
 /// Where an exploding body's blast acts above its feet, metres (T09-303).
 const BLAST_LIFT: f32 = 0.2;
@@ -140,8 +143,9 @@ impl DebrisView {
 
     /// Throw the pieces of every model that broke among `events` (a puppet that burst apart
     /// among them), and the tools that flew off
-    /// the characters (T09-215).
-    pub(crate) fn take(&mut self, events: &[CombatFx], vfs: &dyn Vfs) {
+    /// the characters (T09-215). `poses(death, bones)` gives where the named bones of the puppet that burst were as
+    /// it did (bone-to-model matrices, lower-case names): the debris its model places on a bone starts there.
+    pub(crate) fn take(&mut self, events: &[CombatFx], vfs: &dyn Vfs, poses: &BonePoses) {
         for event in events {
             if let CombatFx::ToolFlew(tool) = event {
                 self.debris.fling(
@@ -164,15 +168,19 @@ impl DebrisView {
                         let (_, rotation, position) =
                             death.transform.to_scale_rotation_translation();
                         let mark = self.debris.thrown();
-                        self.throw(
-                            &ModelBreak {
-                                model,
-                                position,
-                                rotation,
-                                stretch: death.stretch,
-                            },
-                            vfs,
-                        );
+                        let mut broke = ModelBreak::new(model, position, rotation, death.stretch);
+                        let mut on_bones: Vec<String> = self
+                            .effects_of(vfs, &broke.model)
+                            .iter()
+                            .map(|e| e.bone.to_ascii_lowercase())
+                            .filter(|b| !b.is_empty())
+                            .collect();
+                        on_bones.sort();
+                        on_bones.dedup();
+                        if !on_bones.is_empty() {
+                            broke.bones = poses(death, &on_bones);
+                        }
+                        self.throw(&broke, vfs);
                         // T09-303: the blast's force impulse pushes what it threw.
                         self.debris.blast(
                             mark,

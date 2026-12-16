@@ -19,7 +19,7 @@
 //! entity has no splash of its own (only props do). The lift and the drag are the stand-ins of
 //! [`crate::fluids`].
 
-use ss2_core::math::{Quat, Vec3};
+use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_format_mdl::{DestructionConfig, DestructionDebris, Spread, WeightedDebris};
 use ss2_physics::controller::FluidColumn;
 use ss2_physics::geometry::Ray;
@@ -40,13 +40,53 @@ pub struct ModelBreak {
     pub rotation: Quat,
     /// Its size factor.
     pub stretch: f32,
+    /// Where the bones named by its effects were as it broke, lower-case name and bone-to-model matrix. Only a
+    /// model that was animated (a puppet) has any; an effect on a bone not listed sits at the model's origin.
+    #[serde(default)]
+    pub bones: Vec<(String, Mat4)>,
 }
 
 impl ModelBreak {
+    /// A model that broke with no bone poses known.
+    #[must_use]
+    pub fn new(model: String, position: Vec3, rotation: Quat, stretch: f32) -> Self {
+        Self {
+            model,
+            position,
+            rotation,
+            stretch,
+            bones: Vec::new(),
+        }
+    }
+
     /// The world position of `point` of the model.
     #[must_use]
     pub fn place(&self, point: Vec3) -> Vec3 {
         self.position + self.rotation * (point * self.stretch)
+    }
+
+    /// The placement (translation, rotation) of a distribution placed at `translation` and `rotation` on `bone`,
+    /// in the model's own space: the bone's pose as it broke, then the distribution's own placement relative to
+    /// the bone. A distribution with no bone, or on one whose pose is not known, is placed as stored.
+    #[must_use]
+    pub fn on_bone(&self, bone: &str, translation: Vec3, rotation: Quat) -> (Vec3, Quat) {
+        let pose = (!bone.is_empty())
+            .then(|| {
+                self.bones
+                    .iter()
+                    .find(|(name, _)| name.eq_ignore_ascii_case(bone))
+            })
+            .flatten();
+        let Some((_, pose)) = pose else {
+            return (translation, rotation);
+        };
+        let (_, turn, origin) = pose.to_scale_rotation_translation();
+        let (place, turned) = (origin + turn * translation, (turn * rotation).normalize());
+        if place.is_finite() && turned.is_finite() {
+            (place, turned)
+        } else {
+            (translation, rotation)
+        }
     }
 }
 
@@ -309,18 +349,20 @@ impl Debris {
         at: &ModelBreak,
         body: &dyn Fn(&str) -> PieceBody,
     ) {
+        // On a bone the distribution turns with the bone as it was posed.
+        let (translation, turned) = at.on_bone(&effect.bone, effect.translation, effect.rotation);
         for off in spread_places(effect.spread, &mut self.rolls) {
             let Some(what) = choose(&effect.alternatives, self.rolls.roll()) else {
                 return;
             };
-            let position = at.place(effect.translation + effect.rotation * off);
+            let position = at.place(translation + turned * off);
             // Several places throw away from their middle unless the file fixes the way.
             let own = if what.fixed_direction || off.length_squared() < 1e-6 {
                 what.direction
             } else {
                 off
             };
-            let way = at.rotation * effect.rotation * own.normalize_or(Vec3::NEG_Z);
+            let way = at.rotation * turned * own.normalize_or(Vec3::NEG_Z);
             let [heading, pitch, bank] = what.disturbance.map(|range| self.rolls.within(range));
             let velocity = disturbed(way, heading, pitch, bank) * self.rolls.within(what.speed);
             let mut turn = || self.rolls.within(what.spin).to_radians();
@@ -342,7 +384,7 @@ impl Debris {
                 trail: what.trail.clone(),
                 model: what.model.clone(),
                 position,
-                rotation: (at.rotation * effect.rotation).normalize(),
+                rotation: (at.rotation * turned).normalize(),
                 stretch,
                 velocity,
                 spin,
@@ -516,12 +558,12 @@ impl Debris {
                 return true;
             }
             if p.explode_on_timer {
-                broken.push(ModelBreak {
-                    model: p.model.clone(),
-                    position: p.position,
-                    rotation: p.rotation,
-                    stretch: p.stretch,
-                });
+                broken.push(ModelBreak::new(
+                    p.model.clone(),
+                    p.position,
+                    p.rotation,
+                    p.stretch,
+                ));
             }
             false
         });

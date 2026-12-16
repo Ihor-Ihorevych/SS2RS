@@ -37,17 +37,18 @@ fn plank(spread: Spread) -> DestructionDebris {
         }],
         translation: Vec3::new(0.0, 2.0, 0.0),
         rotation: Quat::IDENTITY,
+        bone: String::new(),
         spread,
     }
 }
 
 fn broke() -> ModelBreak {
-    ModelBreak {
-        model: "house.mdl".into(),
-        position: Vec3::new(1.0, 0.0, 1.0),
-        rotation: Quat::IDENTITY,
-        stretch: 2.0,
-    }
+    ModelBreak::new(
+        "house.mdl".into(),
+        Vec3::new(1.0, 0.0, 1.0),
+        Quat::IDENTITY,
+        2.0,
+    )
 }
 
 #[test]
@@ -358,4 +359,35 @@ fn a_broken_piece_is_handed_to_the_presentation_with_its_sound() {
             position: Vec3::new(1.0, 0.0, 1.0),
         }]
     );
+}
+
+#[test]
+fn debris_on_a_bone_starts_where_the_bone_was_posed() {
+    let mut on_arm = plank(Spread::Point);
+    on_arm.bone = "R_Arm".into();
+    // The arm hangs one metre up and is turned a quarter about the vertical axis of the model.
+    let pose = Mat4::from_rotation_translation(
+        Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+        Vec3::new(0.0, 1.0, 0.0),
+    );
+    let mut at = broke();
+    at.bones = vec![("r_arm".into(), pose)];
+    let mut debris = Debris::default();
+    debris.spawn(&on_arm, &at);
+    let piece = &debris.pieces()[0];
+    // The distribution's own two metres up are added to the bone's place, then the model's stretch of 2.
+    assert!(
+        (piece.position - Vec3::new(1.0, 6.0, 1.0)).length() < 1e-4,
+        "{piece:?}"
+    );
+    assert!(
+        piece
+            .rotation
+            .angle_between(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2))
+            < 1e-4
+    );
+    // A bone the pose of which is not known leaves the debris where the file places it.
+    let mut unknown = Debris::default();
+    unknown.spawn(&on_arm, &broke());
+    assert!((unknown.pieces()[0].position - Vec3::new(1.0, 4.0, 1.0)).length() < 1e-4);
 }
