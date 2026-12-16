@@ -22,9 +22,8 @@ is **audible** (a muted one, or one beyond its range, does not duck); a music ga
 
 ## Voice management (T06-006)
 
-At most `max_voices` voices are mixed (32 by default: **a mobile tier sets fewer**; the configuration is the tier). The others are **virtualized**: they keep advancing as if playing (so they are in the right place when they return) but cost no mixing, and a virtualized one-shot still ends on time.
-Who stays audible: **higher priority first, then the louder (volume x distance x bus), then the older voice**. `Priority::CRITICAL` voices are **never virtualized by pressure and do not count against the limit** (the contract says "must never be culled"); a voice that is silent (beyond its range, or volume 0 and not critical)
-is virtualized whatever the limit. At most 1,024 voices may be alive; `play` refuses the next.
+At most `max_voices` voices are mixed (the engine's default is the original's 25: **a mobile tier sets fewer**; the configuration is the tier). The voice policy follows the original's (T06-022). Voices are ranked **higher priority first, then the louder (volume x distance gain, with the bus volumes left out), then the older**, and each is mixed only while (1) fewer than `max_voices` are mixed, (2) its loudness is at least 0.001, and (3) the sum of the loudness of the voices already mixed from the same sound plus its own stays within `max_same_sound` (5, at least 2). A voice that fails is **stopped** when it is a non-looped decoded sound (it fades out over the declick time and does not return, as in the original); a **looped or streamed** voice is virtualized instead: it keeps advancing as if playing, so it is in step when it can be heard again. `Priority::CRITICAL` voices are never limited or capped and do not count (the contract says "must never be culled"). While a speech voice (voice bus, volume above 0.1, audible) plays, the effects bus is lowered by `voice_attenuation` (0.9); the music keeps the mixer's own ducking to 30 %.
+At most 1,024 voices may be alive; `play` refuses the next.
 
 ## The offline renderer and golden audio (T06-013)
 

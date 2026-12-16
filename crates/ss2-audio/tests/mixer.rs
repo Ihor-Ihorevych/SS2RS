@@ -286,7 +286,9 @@ fn distance_attenuates_linearly_and_silence_beyond_the_range_virtualizes_the_voi
     let level_at = |distance: f32| {
         let mut m = mixer_with(8);
         m.add_sound(id(1), constant(1.0, 48_000));
-        let v = m.play(id(1), &at(Vec3::new(0.0, 0.0, -distance))).unwrap();
+        let v = m
+            .play(id(1), &at(Vec3::new(0.0, 0.0, -distance)).looped())
+            .unwrap();
         render(&mut m, 480);
         let out = render(&mut m, 480);
         (out[0] / CENTRE, m.voice_state(v).unwrap())
@@ -541,8 +543,8 @@ fn ducking_lowers_only_the_music_bus() {
         render(&mut m, 480);
     }
     assert!(
-        near(render(&mut m, 480)[0] / CENTRE, 1.0, 1e-4),
-        "effects are not ducked"
+        near(render(&mut m, 480)[0] / CENTRE, 0.9, 1e-4),
+        "effects are not ducked, only lowered to the original's 0.9 by speech"
     );
 }
 
@@ -709,8 +711,12 @@ fn a_virtualized_voice_keeps_its_place_and_is_in_sync_when_it_returns() {
     let mut m = mixer_with(1);
     let ramp: Vec<f32> = (0..48_000).map(|i| i as f32 / 48_000.0).collect();
     m.add_sound(id(1), SampleBuffer::new(RATE, 1, ramp).unwrap());
-    let loud = m.play(id(1), &PlayParams::sfx().with_volume(1.0)).unwrap();
-    let quiet = m.play(id(1), &PlayParams::sfx().with_volume(0.5)).unwrap();
+    let loud = m
+        .play(id(1), &PlayParams::sfx().with_volume(1.0).looped())
+        .unwrap();
+    let quiet = m
+        .play(id(1), &PlayParams::sfx().with_volume(0.5).looped())
+        .unwrap();
     render(&mut m, 4_800);
     assert!(m.voice_state(quiet).unwrap().virtualized);
     assert!(
@@ -1163,4 +1169,198 @@ fn the_tail_dies_away_after_the_listener_leaves_the_environment() {
     let _ = render(&mut m, 48_000 * 11);
     let quiet = render(&mut m, 4800);
     assert!(quiet.iter().all(|s| *s == 0.0));
+}
+
+// ---- the original's voice policy (T06-022) ----------------------------------------------------------
+
+fn one_shots(m: &mut Mixer, sound: u32, n: usize, volume: f32, priority: Priority) -> Vec<VoiceId> {
+    (0..n)
+        .map(|_| {
+            m.play(
+                id(sound),
+                &PlayParams::sfx()
+                    .with_volume(volume)
+                    .with_priority(priority),
+            )
+            .unwrap()
+        })
+        .collect()
+}
+
+#[test]
+fn past_the_limit_one_shots_are_stopped_not_virtualized_and_do_not_return() {
+    let mut m = mixer_with(2);
+    for n in 1..=3 {
+        m.add_sound(id(n), constant(0.01, 48_000));
+    }
+    let loud = m.play(id(1), &PlayParams::sfx().with_volume(0.9)).unwrap();
+    let mid = m.play(id(2), &PlayParams::sfx().with_volume(0.5)).unwrap();
+    let quiet = m.play(id(3), &PlayParams::sfx().with_volume(0.2)).unwrap();
+    render(&mut m, 100);
+    assert!(
+        m.voice_state(quiet).unwrap().stopping,
+        "the quietest is stopped"
+    );
+    render(&mut m, 480);
+    assert!(!m.is_playing(quiet), "and gone after its short fade");
+    m.stop(loud, 0.0);
+    render(&mut m, 960);
+    assert!(!m.is_playing(loud));
+    render(&mut m, 480);
+    assert!(m.is_playing(mid));
+    assert!(
+        !m.is_playing(quiet),
+        "it does not come back when there is room"
+    );
+}
+
+#[test]
+fn a_looped_voice_past_the_limit_is_still_virtualized() {
+    let mut m = mixer_with(1);
+    m.add_sound(id(1), constant(0.01, 48_000));
+    m.play(id(1), &PlayParams::sfx().with_volume(1.0)).unwrap();
+    let looped = m
+        .play(id(1), &PlayParams::sfx().with_volume(0.2).looped())
+        .unwrap();
+    render(&mut m, 480);
+    let state = m.voice_state(looped).unwrap();
+    assert!(state.virtualized && !state.stopping);
+}
+
+#[test]
+fn a_cut_voice_fades_out_instead_of_clicking() {
+    let mut m = mixer_with(1);
+    m.add_sound(id(1), constant(1.0, 48_000));
+    let old = m.play(id(1), &PlayParams::sfx().with_volume(0.5)).unwrap();
+    render(&mut m, 480);
+    m.play(id(1), &PlayParams::sfx().with_volume(0.9)).unwrap();
+    let out = render(&mut m, 100);
+    assert!(m.voice_state(old).unwrap().stopping);
+    // 0.5 held while fading to 0 over 10 ms, plus the new voice: no sample jumps by the old voice's whole level.
+    let step = out
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0f32, f32::max);
+    assert!(step < 0.05, "largest step {step}");
+}
+
+#[test]
+fn a_voice_below_the_audibility_threshold_is_stopped() {
+    let mut m = mixer_with(8);
+    m.add_sound(id(1), constant(0.5, 48_000));
+    let faint = m
+        .play(id(1), &PlayParams::sfx().with_volume(0.0005))
+        .unwrap();
+    let fine = m.play(id(1), &PlayParams::sfx().with_volume(0.01)).unwrap();
+    render(&mut m, 480);
+    render(&mut m, 480);
+    assert!(!m.is_playing(faint));
+    assert!(m.is_playing(fine));
+}
+
+#[test]
+fn the_same_sound_is_capped_by_the_sum_of_its_loudness() {
+    let mut m = mixer_with(25);
+    m.add_sound(id(1), constant(0.01, 48_000));
+    m.add_sound(id(2), constant(0.01, 48_000));
+    let same = one_shots(&mut m, 1, 8, 1.0, Priority::NORMAL);
+    let other = one_shots(&mut m, 2, 1, 1.0, Priority::NORMAL);
+    render(&mut m, 480);
+    render(&mut m, 480);
+    let alive = same.iter().filter(|v| m.is_playing(**v)).count();
+    assert_eq!(
+        alive, 5,
+        "five at full volume (the default sum), the oldest kept"
+    );
+    assert!(same[..5].iter().all(|v| m.is_playing(*v)));
+    assert!(m.is_playing(other[0]), "another sound is not counted");
+
+    // Quieter copies add up more slowly: ten at 0.5 make five.
+    let mut m = mixer_with(25);
+    m.add_sound(id(1), constant(0.01, 48_000));
+    let quiet = one_shots(&mut m, 1, 12, 0.5, Priority::NORMAL);
+    render(&mut m, 480);
+    render(&mut m, 480);
+    assert_eq!(quiet.iter().filter(|v| m.is_playing(**v)).count(), 10);
+}
+
+#[test]
+fn higher_priority_copies_of_a_sound_are_kept_when_it_is_capped() {
+    let mut m = mixer_with(25);
+    m.add_sound(id(1), constant(0.01, 48_000));
+    let low = one_shots(&mut m, 1, 6, 1.0, Priority::LOW);
+    let high = one_shots(&mut m, 1, 5, 1.0, Priority::HIGH);
+    render(&mut m, 480);
+    render(&mut m, 480);
+    assert!(high.iter().all(|v| m.is_playing(*v)));
+    assert!(low.iter().all(|v| !m.is_playing(*v)));
+}
+
+#[test]
+fn critical_voices_are_not_capped_or_stopped() {
+    let mut m = mixer_with(10);
+    m.add_sound(id(1), constant(0.01, 48_000));
+    let crit = one_shots(&mut m, 1, 8, 1.0, Priority::CRITICAL);
+    render(&mut m, 480);
+    render(&mut m, 480);
+    assert!(crit.iter().all(|v| m.is_playing(*v)));
+}
+
+#[test]
+fn speech_lowers_the_effects_but_not_itself() {
+    let mut m = mixer_with(8);
+    m.add_sound(id(1), constant(0.5, 480_000));
+    m.add_sound(id(2), constant(0.5, 480_000));
+    m.play(id(1), &PlayParams::sfx()).unwrap();
+    render(&mut m, 480);
+    let before = render(&mut m, 480)[0];
+    assert!(near(before, 0.5 * CENTRE, 1e-4));
+    m.play(
+        id(2),
+        &PlayParams::sfx()
+            .on_bus(Bus::Voice)
+            .with_priority(Priority::CRITICAL),
+    )
+    .unwrap();
+    render(&mut m, 480);
+    let during = render(&mut m, 480)[0];
+    // The effect at 0.9 and the speech at 1: 0.5 * 0.9 + 0.5.
+    assert!(near(during, (0.45 + 0.5) * CENTRE, 1e-3), "{during}");
+}
+
+#[test]
+fn a_quiet_voice_does_not_lower_the_effects() {
+    let mut m = mixer_with(8);
+    m.add_sound(id(1), constant(0.5, 480_000));
+    m.play(id(1), &PlayParams::sfx()).unwrap();
+    m.play(
+        id(1),
+        &PlayParams::sfx().on_bus(Bus::Voice).with_volume(0.05),
+    )
+    .unwrap();
+    render(&mut m, 480);
+    let out = render(&mut m, 480)[0];
+    assert!(near(out, (0.5 + 0.025) * CENTRE, 1e-3), "{out}");
+}
+
+#[test]
+fn the_policy_settings_are_validated() {
+    for bad in [
+        MixerConfig {
+            max_same_sound: 1.0,
+            ..MixerConfig::default()
+        },
+        MixerConfig {
+            voice_attenuation: 0.05,
+            ..MixerConfig::default()
+        },
+        MixerConfig {
+            voice_attenuation: 1.5,
+            ..MixerConfig::default()
+        },
+    ] {
+        assert!(Mixer::new(bad).is_err());
+    }
+    let d = MixerConfig::default();
+    assert_eq!((d.max_same_sound, d.voice_attenuation), (5.0, 0.9));
 }
