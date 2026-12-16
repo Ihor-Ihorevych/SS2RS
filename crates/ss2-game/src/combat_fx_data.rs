@@ -480,6 +480,15 @@ pub fn surface_effects(vfs: &dyn Vfs, path: &str) -> Result<SurfaceEffects, Stri
     Ok(SurfaceEffects { events })
 }
 
+/// The physical material (`.mat` path) that a hit on the model file `model_path` meets (a prop, a door or a
+/// mover's part): that of its default mechanism template ([`ss2_format_mdl::mechanism_material`]). `None` when the
+/// model names none or cannot be read.
+#[must_use]
+pub fn model_surface(vfs: &dyn Vfs, model_path: &str) -> Option<String> {
+    let bytes = read(vfs, model_path).ok()?;
+    ss2_format_mdl::mechanism_material(&bytes, &|path| read(vfs, path).ok())
+}
+
 /// The event names of `scheme` and its embedded bases.
 fn collect_events(
     vfs: &dyn Vfs,

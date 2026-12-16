@@ -387,6 +387,12 @@ impl GameplayWorld {
         ))
     }
 
+    /// The model file of the mover part whose box `collider` is.
+    pub(super) fn mover_part_model(&self, collider: ColliderId) -> Option<&str> {
+        let part = mover_part_of_collider(collider)?;
+        self.mover_parts.parts.get(part).map(|p| p.model.as_str())
+    }
+
     /// The riding of a body that stands on the moving collider `ground` (T07-056): `Some` when it is
     /// one of a mover's parts, `None` for a door, a prop or any other collider (and for no collider).
     #[must_use]

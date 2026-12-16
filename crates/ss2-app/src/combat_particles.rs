@@ -90,6 +90,8 @@ pub(crate) struct CombatParticles {
     surfaces: BTreeMap<String, Option<SurfaceEffects>>,
     /// Each puppet kind by parameter file (`None`: unreadable).
     puppets: BTreeMap<String, Option<PuppetEffects>>,
+    /// The material of each prop, door or mover-part model, by lower-case path (T07-009).
+    model_materials: BTreeMap<String, Option<String>>,
     /// The particle effects of the models that broke (T09-160), by path.
     broken: BTreeMap<String, Vec<DestructionParticles>>,
     /// Where the effects of a spread break are placed.
@@ -576,6 +578,11 @@ impl CombatParticles {
             Surface::Puppet(params) => self
                 .puppet(params, play.vfs)
                 .and_then(|p| p.surface.clone()),
+            Surface::Model(model) => self
+                .model_materials
+                .entry(model.to_ascii_lowercase())
+                .or_insert_with(|| combat_fx_data::model_surface(play.vfs, model))
+                .clone(),
         };
         if let Some(material) = material {
             self.material_effect(&material, event, point, normal, direction, stretch, play);

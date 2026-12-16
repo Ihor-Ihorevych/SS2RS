@@ -127,6 +127,9 @@ pub enum Surface {
     World(PhysMaterialId),
     /// A puppet: its parameter file, whose model says what it is made of.
     Puppet(String),
+    /// A prop, a door or a part of a mover: its model file, whose default mechanism template names
+    /// the material ([`crate::combat_fx_data::model_surface`]).
+    Model(String),
 }
 
 /// A hitscan pellet that met a surface.
@@ -348,8 +351,8 @@ const SLACK: f32 = 0.05;
 
 /// The surfaces the pellets `hits` of one shot met, queued: for each pellet the ray is cast once more (a pure query)
 /// to learn the surface's normal and material. Call it while the colliders are still those the shot saw (before the
-/// dead are taken out). A pellet that met nothing, or a collider that is neither the level nor a puppet (a door, a
-/// mover or a prop: no material is known for them), queues nothing.
+/// dead are taken out). A pellet that met nothing, or a collider with no surface known (a barrier, a pickup), queues
+/// nothing.
 pub fn hitscan_impacts(
     hits: &[HitscanHit],
     world: &dyn SpatialQuery,
@@ -368,12 +371,8 @@ pub fn hitscan_impacts(
         }) else {
             continue;
         };
-        let surface = match met.collider {
-            None => Surface::World(met.material),
-            Some(collider) => match gameplay.puppet_params_of_collider(collider) {
-                Some(path) => Surface::Puppet(path.to_string()),
-                None => continue,
-            },
+        let Some(surface) = gameplay.surface_of_collider(met.collider, met.material) else {
+            continue;
         };
         queue.push(CombatFx::Impact(SurfaceImpact {
             surface,
@@ -412,12 +411,8 @@ pub fn bullet_effects(
         let Some(met) = ray.hit else {
             continue;
         };
-        let surface = match met.collider {
-            None => Surface::World(met.material),
-            Some(collider) => match gameplay.puppet_params_of_collider(collider) {
-                Some(path) => Surface::Puppet(path.to_string()),
-                None => continue,
-            },
+        let Some(surface) = gameplay.surface_of_collider(met.collider, met.material) else {
+            continue;
         };
         queue.push(CombatFx::Impact(SurfaceImpact {
             surface,
