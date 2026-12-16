@@ -1,7 +1,8 @@
 //! Data-gated (skips without `SS2_DATA_DIR`): roadmap T09-030, the balance table. For every player
 //! weapon and for the enemies of `1_1_jungle`, `1_2_ApproachingVillage`, `1_3_village`,
 //! `1_4_approachingcity`, `5_2_seasidetownapproaching`, `2_1_swamp`, `2_2_deserted_base`,
-//! `2_3_branchester`, `1_5_city_suburbs`, `1_6_inside_temple` and `1_7_city_metropolis`, the numbers OUR data
+//! `2_3_branchester`, `1_5_city_suburbs`, `1_6_inside_temple`, `1_7_city_metropolis` and the five levels of
+//! chapter 3 (`3_1_chifang_suburbs` to `3_5_bossarena`), the numbers OUR data
 //! and code give (damage per shot, rate of fire, projectile speed, enemy health, walk and run
 //! speed, time to kill) are set against the numbers the original's own files hold.
 //!
@@ -655,6 +656,71 @@ const ENEMIES: &[EnemyOracle] = &[
         run_overs: &[],
         bullets: &[("Shotgun", 0.0001, 1.0, 0.3, 6, 4.0)],
     },
+    // Chapter 3: the kung fu zombie, the spider, the scorpion and the tank general.
+    EnemyOracle {
+        stem: "KungFuZombie",
+        behavior: "KungFuZombie",
+        health: 70.0,
+        speed: (8.5, 9.5),
+        bands: &[
+            (3.0, 1.0),
+            (6.0, 1.0),
+            (22.0, 1.0),
+            (70.0, 1.0),
+            (500.0, 1.0),
+        ],
+        melee: &[("Melee", 15.0, 3.0)],
+        // StarBlades: speed 50, direct damage 10.
+        shoot: &[("Shoot", 0.0, 0.0, 0.0, 50.0, 10.0)],
+        leaps: &[("Jump", 20.0), ("JumpMaiGeri", 20.0)],
+        run_overs: &[],
+        bullets: &[],
+    },
+    EnemyOracle {
+        stem: "Spider",
+        behavior: "Spider",
+        health: 70.0,
+        speed: (8.0, 8.0),
+        bands: &[(3.0, 1.0), (25.0, 1.0), (70.0, 1.0), (600.0, 1.0)],
+        melee: &[("Melee", 15.0, 3.0)],
+        // AcidNet: speed 50, direct damage 10.
+        shoot: &[("Shoot", 0.0, 0.0, 0.0, 50.0, 10.0)],
+        leaps: &[("Leap", 15.0)],
+        run_overs: &[],
+        bullets: &[],
+    },
+    EnemyOracle {
+        stem: "Scorp",
+        behavior: "Scorp",
+        health: 125.0,
+        speed: (8.0, 8.0),
+        bands: &[
+            (4.25, 1.0),
+            (10.0, 1.4),
+            (30.0, 0.5),
+            (80.0, 1.0),
+            (500.0, 1.2),
+        ],
+        melee: &[("Melee", 20.0, 4.0)],
+        // AcidSmallBall: speed 100, direct damage 5.
+        shoot: &[("Shoot", 0.5, 0.0, 0.5, 100.0, 5.0)],
+        leaps: &[],
+        run_overs: &[],
+        bullets: &[],
+    },
+    EnemyOracle {
+        stem: "Tank_General",
+        behavior: "Tank_General",
+        health: 2000.0,
+        speed: (5.0, 5.0),
+        bands: &[(8.0, 1.0), (30.0, 1.0), (500.0, 1.0), (1000.0, 1.0)],
+        melee: &[("HandKick", 25.0, 4.0)],
+        // TankRocket_Big: speed 45, direct damage 50.
+        shoot: &[("TankRocket", 0.0, 1.0, 0.5, 45.0, 50.0)],
+        leaps: &[],
+        run_overs: &[],
+        bullets: &[],
+    },
 ];
 
 /// The speed a character of `e` takes for a random number `r` of its spawn.
@@ -670,11 +736,12 @@ const SNIPER_MULTIPLIER: &[(&str, f32)] = &[
     ("Tank", 0.5),
     ("Spider_Big", 0.25),
     ("Tank_Monster", 0.5),
+    ("Tank_General", 0.5),
     ("Tmech", 0.5),
 ];
 
 /// The levels whose cast this is.
-const LEVELS: [&str; 11] = [
+const LEVELS: [&str; 16] = [
     "1_1_jungle",
     "1_2_approachingvillage",
     "1_3_village",
@@ -686,6 +753,11 @@ const LEVELS: [&str; 11] = [
     "1_5_city_suburbs",
     "1_6_inside_temple",
     "1_7_city_metropolis",
+    "3_1_chifang_suburbs",
+    "3_2_chifang_city",
+    "3_3_chaolin_chambers",
+    "3_4_chans_palace",
+    "3_5_bossarena",
 ];
 
 fn near(a: f32, b: f32) -> bool {
@@ -1282,6 +1354,56 @@ const VILLAGERS: &[NpcOracle] = &[
             (200.0, Some(1.0)),
         ],
     },
+    // The people of Chi Fang: civilians of `3_1_chifang_suburbs` and `3_4_chans_palace`, and the
+    // still ones of `3_2_chifang_city`.
+    NpcOracle {
+        level: "3_1_chifang_suburbs",
+        stem: "ChiChe_Female",
+        behavior: "NPC_Civilian",
+        health: 30.0,
+        speed: (6.0, 6.0),
+        bands: &[(1000.0, None)],
+    },
+    NpcOracle {
+        level: "3_1_chifang_suburbs",
+        stem: "ChiChe_Male",
+        behavior: "NPC_Civilian",
+        health: 30.0,
+        speed: (6.0, 6.0),
+        bands: &[(1000.0, None)],
+    },
+    NpcOracle {
+        level: "3_2_chifang_city",
+        stem: "ChiChe_Female",
+        behavior: "NPC_Civilian_Static",
+        health: 30.0,
+        speed: (6.0, 6.0),
+        bands: &[(1000.0, None)],
+    },
+    NpcOracle {
+        level: "3_2_chifang_city",
+        stem: "ChiChe_Male",
+        behavior: "NPC_Civilian_Static",
+        health: 30.0,
+        speed: (6.0, 6.0),
+        bands: &[(1000.0, None)],
+    },
+    NpcOracle {
+        level: "3_4_chans_palace",
+        stem: "ChiChe_Female",
+        behavior: "NPC_Civilian",
+        health: 30.0,
+        speed: (6.0, 6.0),
+        bands: &[(1000.0, None)],
+    },
+    NpcOracle {
+        level: "3_4_chans_palace",
+        stem: "ChiChe_Male",
+        behavior: "NPC_Civilian",
+        health: 30.0,
+        speed: (6.0, 6.0),
+        bands: &[(1000.0, None)],
+    },
 ];
 
 /// The villagers of `1_3_village` (the Simba and their chief, women and children) and of
@@ -1817,6 +1939,140 @@ fn the_machines_of_the_last_city_levels_match_the_originals_numbers() {
         ],
         LATE,
     );
+}
+
+/// The machines of chapter 3 that are in no table above: the flying kung fu master, the ninja
+/// chicken and Prince Chan (the boss of `3_5_bossarena`). The hover saucer, the rolling ball and the
+/// rocket turret of the chapter are the files of [`LATE`] (the same parameter and behavior files).
+const CHIFANG: &[CityOracle] = &[
+    CityOracle {
+        group: "Enemies",
+        stem: "KungFuMaster",
+        class: "SAircraftCharacterEntity",
+        behavior: ("Enemies", "KungFuMaster"),
+        alignment: 1,
+        health: 100.0,
+        speed: 0.0,
+        bands: None,
+        // DragonHead: speed 13, direct damage 10.
+        shoot: &[("Shoot", 0.0, 0.0, 0.0, 13.0, 10.0)],
+        bullets: &[],
+        kick: None,
+        ride: None,
+    },
+    CityOracle {
+        group: "Animals",
+        stem: "Chicken_Ninja",
+        class: "SLeggedCharacterEntity",
+        behavior: ("Objects", "Ameba"),
+        alignment: 2,
+        health: 50.0,
+        speed: 6.0,
+        bands: None,
+        shoot: &[],
+        bullets: &[],
+        kick: None,
+        ride: None,
+    },
+    CityOracle {
+        group: "Bosses",
+        stem: "PrincChan",
+        class: "SLeggedCharacterEntity",
+        behavior: ("Bosses", "PrincChan"),
+        alignment: 1,
+        health: 50_000.0,
+        speed: 8.0,
+        bands: None,
+        // The breath: 0.5 s before and after, no aim; PrincChan_Breath, speed 120, direct damage 50.
+        shoot: &[("Breath", 0.5, 0.0, 0.5, 120.0, 50.0)],
+        bullets: &[],
+        kick: Some((10.0, 10.0, 1.0, 3000.0)),
+        ride: None,
+    },
+];
+
+/// The flying kung fu master, the ninja chicken and Prince Chan of chapter 3 against the retail
+/// files (the rest of the chapter's machines are `LATE`'s, placed again by these levels).
+#[test]
+fn the_machines_and_the_boss_of_chapter_3_match_the_originals_numbers() {
+    check_machines(
+        &[
+            "3_1_chifang_suburbs",
+            "3_2_chifang_city",
+            "3_3_chaolin_chambers",
+            "3_4_chans_palace",
+            "3_5_bossarena",
+        ],
+        CHIFANG,
+    );
+}
+
+/// The boss of `3_5_bossarena` in the state he fights in (`Agressive`, which a script turns him to
+/// when half his health is gone): both hand sweeps, the breath of fire he starts from 300 m, and the
+/// walk the far band asks of him. Read from the retail files like the tables above.
+#[test]
+fn prince_chan_fights_by_the_numbers_of_his_files() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let mut world = GameplayWorld::new();
+    let boss = puppet_in(
+        &mut world,
+        &vfs,
+        "Bosses",
+        "Bosses",
+        "PrincChan",
+        "PrincChan",
+        0,
+        1,
+    );
+    let mut diffs = Diffs::default();
+    diffs.check("Prince Chan's health", boss.health, 50_000.0);
+    let rnd = 0.25;
+    let nominal = boss.nominal_speed(rnd, f32::NAN);
+    diffs.check("Prince Chan's speed", nominal, 8.0);
+    let brain = boss.brain.as_ref().expect("the boss has a brain");
+    for id in ["MeleeLeft", "MeleeRight"] {
+        match brain.attacks.melee_named(id) {
+            Some(m) => {
+                diffs.check(format!("{id} damage"), m.damage, 40.0);
+                diffs.check(format!("{id} radius"), m.range, 30.0);
+            }
+            None => diffs.0.push(format!("no melee attack {id}")),
+        }
+    }
+    match brain.attacks.shoot_named("Breath") {
+        Some(b) => {
+            diffs.check("Breath start distance", b.start_distance, 300.0);
+            diffs.check("Breath wait before", b.wait_before, 0.5);
+            diffs.check("Breath wait after", b.wait_after, 0.5);
+        }
+        None => diffs.0.push("no breath".into()),
+    }
+    // He starts still (`Default`: one band whose mover keeps still); `Agressive` has a close band of 35 m
+    // that stays in its area and a far one that walks at his speed.
+    let initial = brain.def.initial_state(None) as u16;
+    let calm = brain::plan(brain, initial, Some(100.0), nominal, 1.0, rnd, Medium::Land);
+    if calm.mover != ss2_game::movers::MoverKind::DontMove {
+        diffs.0.push(format!(
+            "Prince Chan moves in his first state: {:?}",
+            calm.mover
+        ));
+    }
+    let angry = brain
+        .def
+        .state_index("Agressive")
+        .expect("the Agressive state") as u16;
+    let far = brain::plan(brain, angry, Some(100.0), nominal, 1.0, rnd, Medium::Land);
+    diffs.check(
+        "Prince Chan's far walk",
+        far.engagement.chase_speed,
+        nominal,
+    );
+    let beyond = brain::plan(brain, angry, Some(501.0), nominal, 1.0, rnd, Medium::Land);
+    if beyond.matched.is_some() {
+        diffs.0.push("a band beyond 500 m".into());
+    }
+    diffs.finish();
 }
 
 /// Spawns each machine of `table` as the levels' spawners make it and sets its numbers against the

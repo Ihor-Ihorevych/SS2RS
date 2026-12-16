@@ -249,6 +249,12 @@ pub struct ScriptMessage {
     pub stay: f32,
     /// A sound played once beside the line, not by its speaker (a found secret's jingle).
     pub jingle: Option<String>,
+    /// `ClearConversation`: not a line but the order to stop what the player's two voices are
+    /// saying and drop the line on show and every line waiting (the other fields are then empty).
+    /// It stays in order with the lines around it, so a script that clears and then speaks in one
+    /// breath is heard speaking.
+    #[serde(default)]
+    pub clear: bool,
 }
 
 /// What a `CSecretEntity` tells the player who found it (T09-286).
@@ -916,6 +922,7 @@ impl GameplayWorld {
             text: line.say.clone(),
             stay: line.stay,
             jingle: line.jingle.clone(),
+            clear: false,
         };
         if wait <= 0.0 {
             self.flow_push_message(message);
@@ -995,6 +1002,7 @@ impl GameplayWorld {
                 text: notice.text,
                 stay: notice.stay,
                 jingle: notice.jingle,
+                clear: false,
             });
         }
         Some(ActionOutcome::Done)
@@ -1125,7 +1133,7 @@ impl GameplayWorld {
         self.flow.emitting.get(&id).copied()
     }
 
-    /// `SayNetricsa`/`SayPlayer`/`SayPuppet`/`ShowNetricsaIcon`/`HideNetricsaIcon` on a player.
+    /// `SayNetricsa`/`SayPlayer`/`SayPuppet`/`ShowNetricsaIcon`/`HideNetricsaIcon`/`ClearConversation` on a player.
     fn flow_player_action(
         &mut self,
         targets: &[EntityId],
@@ -1137,6 +1145,22 @@ impl GameplayWorld {
             "SayPlayer" => Some(Speaker::Player),
             "SayPuppet" => Some(Speaker::Puppet),
             "ShowNetricsaIcon" | "HideNetricsaIcon" => None,
+            // T09-538 (`CPlayerPuppetEntity::ClearConversation`): the player's two voices are
+            // stopped and the line on show goes; lines said after it are heard.
+            "ClearConversation" => {
+                for &t in targets {
+                    self.flow_push_message(ScriptMessage {
+                        player: t,
+                        speaker: Speaker::Netricsa,
+                        sound: None,
+                        text: String::new(),
+                        stay: 0.0,
+                        jingle: None,
+                        clear: true,
+                    });
+                }
+                return Some(ActionOutcome::Done);
+            }
             _ => return None,
         };
         for &t in targets {
@@ -1165,6 +1189,7 @@ impl GameplayWorld {
                     text,
                     stay,
                     jingle: None,
+                    clear: false,
                 });
             } else if name == "ShowNetricsaIcon" {
                 self.flow.icon_shown.insert(t);

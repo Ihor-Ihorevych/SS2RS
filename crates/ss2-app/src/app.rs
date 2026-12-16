@@ -1815,6 +1815,12 @@ impl App {
                 // T09-073: lines a level script made the player say (`SayNetricsa`/`SayPlayer`):
                 // queued on the HUD (T10-003), which shows each for its stay.
                 for line in playing.session.gameplay_mut().take_script_messages() {
+                    // T09-538: `ClearConversation`.
+                    if line.clear {
+                        self.hud.clear_conversation();
+                        self.sound.clear_speech(&mut playing.sounds);
+                        continue;
+                    }
                     tracing::info!(
                         speaker = ?line.speaker,
                         text = %line.text,

@@ -15,6 +15,20 @@ fn a_speaker_s_next_line_cuts_the_one_before_and_others_talk_on() {
     assert_eq!(audio.playing_count(), 2);
 }
 
+/// T09-538: a cleared conversation silences Netricsa and the player, and a puppet goes on.
+#[test]
+fn clearing_the_conversation_silences_netricsa_and_the_player_only() {
+    let mut audio = NullAudio::new();
+    let mut speech = SpeechAudio::default();
+    speech.say(&mut audio, Speaker::Netricsa, "Sounds/one.ogg");
+    speech.say(&mut audio, Speaker::Player, "Sounds/two.ogg");
+    speech.say(&mut audio, Speaker::Puppet, "Sounds/three.ogg");
+    assert_eq!(speech.talking(&audio), 3);
+    speech.clear(&mut audio);
+    speech.frame(&mut audio, 0.1);
+    assert_eq!(speech.talking(&audio), 1);
+}
+
 /// The retail files (data-gated): a line of the first level's Netricsa is read, decoded and
 /// talking, though nothing had asked for the file before.
 #[test]

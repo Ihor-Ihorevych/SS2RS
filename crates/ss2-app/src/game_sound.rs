@@ -1152,6 +1152,13 @@ impl AppAudio {
         }
     }
 
+    /// A level script cleared the conversation: nobody says the rest of their lines.
+    pub(crate) fn clear_speech(&mut self, sounds: &mut LevelAudio) {
+        if let Some(audio) = &mut self.audio {
+            sounds.speech.clear(audio);
+        }
+    }
+
     /// A sound played once beside a line (a found secret's jingle).
     pub(crate) fn jingle(&mut self, sounds: &mut LevelAudio, sound: &str) {
         if let Some(audio) = &mut self.audio {
