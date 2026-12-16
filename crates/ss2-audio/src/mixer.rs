@@ -89,10 +89,12 @@ pub struct Ducking {
 }
 
 impl Default for Ducking {
-    /// Music down to 30 % in 50 ms, back in 400 ms.
+    /// Music down to 90 % in 50 ms, back in 400 ms: the original lowers every other sound, the music included, to the start-up
+    /// script's 0.9 while a voice sound plays (an earlier version of this mixer ducked the music to 30 %, which made the level's
+    /// first seconds nearly inaudible under the speech and the ambience).
     fn default() -> Self {
         Self {
-            music_gain: 0.3,
+            music_gain: 0.9,
             attack_ms: 50.0,
             release_ms: 400.0,
         }
@@ -612,7 +614,15 @@ impl Mixer {
             };
             let loudness = v.params.volume * distance_gain * lowered;
             let level = loudness * self.bus_gain(v.params.bus);
+            // The music bus is not panned: a 2D track plays as it is (the original does not pan its stereo music; the equal-power
+            // law would take 3 dB off the centre).
+            let unpanned = v.params.bus == Bus::Music && v.params.spatial.is_none();
             let angle = (pan + 1.0) * std::f32::consts::FRAC_PI_4;
+            let sides = if unpanned {
+                [1.0, 1.0]
+            } else {
+                [angle.cos(), angle.sin()]
+            };
             // A voice that is being paused ramps to silence over this block, and is held after it.
             let held = if v.pause_asked { 0.0 } else { 1.0 };
             candidates.push(Candidate {
@@ -620,7 +630,7 @@ impl Mixer {
                 priority: v.params.priority,
                 loudness,
                 audibility: level,
-                gains: [level * angle.cos() * held, level * angle.sin() * held],
+                gains: [level * sides[0] * held, level * sides[1] * held],
                 stoppable: !v.params.looped && matches!(v.source, Source::Buffer(_)),
                 sound: v.sound,
             });

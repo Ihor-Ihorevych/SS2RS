@@ -9,7 +9,7 @@ use crate::device::NullDevice;
 use crate::engine::EngineConfig;
 use crate::stream::OggDecoder;
 
-const CENTRE: f32 = std::f32::consts::FRAC_1_SQRT_2;
+const CENTRE: f32 = 1.0;
 
 fn fixture(name: &str) -> Vec<u8> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

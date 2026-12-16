@@ -14,8 +14,8 @@ use ss2_audio::{Mixer, MixerConfig, OggDecoder, StreamConfig, StreamHub};
 use ss2_audio_api::{Bus, PlayParams, VoiceId};
 use ss2_vfs::{EntryKind, Vfs, VfsPath};
 
-/// The centre gain of a 2D voice: equal power, `cos(pi/4)`.
-const CENTRE: f32 = std::f32::consts::FRAC_1_SQRT_2;
+/// The centre gain of a 2D music voice: the music bus is not panned, so the track is played as it is.
+const CENTRE: f32 = 1.0;
 
 fn music_files(vfs: &dyn Vfs) -> Vec<VfsPath> {
     let mut files = Vec::new();
