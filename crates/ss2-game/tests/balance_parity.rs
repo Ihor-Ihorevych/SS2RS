@@ -1,7 +1,7 @@
 //! Data-gated (skips without `SS2_DATA_DIR`): roadmap T09-030, the balance table. For every player
 //! weapon and for the enemies of `1_1_jungle`, `1_2_ApproachingVillage`, `1_3_village`,
-//! `1_4_approachingcity`, `5_2_seasidetownapproaching`, `2_1_swamp`, `2_2_deserted_base` and
-//! `2_3_branchester`, the numbers OUR data
+//! `1_4_approachingcity`, `5_2_seasidetownapproaching`, `2_1_swamp`, `2_2_deserted_base`,
+//! `2_3_branchester`, `1_5_city_suburbs`, `1_6_inside_temple` and `1_7_city_metropolis`, the numbers OUR data
 //! and code give (damage per shot, rate of fire, projectile speed, enemy health, walk and run
 //! speed, time to kill) are set against the numbers the original's own files hold.
 //!
@@ -586,6 +586,75 @@ const ENEMIES: &[EnemyOracle] = &[
         run_overs: &[],
         bullets: &[],
     },
+    EnemyOracle {
+        stem: "Fido",
+        behavior: "Fido",
+        health: 20.0,
+        speed: (10.0, 10.0),
+        bands: &[(2.0, STILL), (12.0, STILL), (40.0, 1.0), (300.0, 1.0)],
+        melee: &[("Melee", 15.0, 2.0)],
+        shoot: &[],
+        leaps: &[("JumpAttack", 15.0)],
+        run_overs: &[("JumpAttack", 1.25)],
+        bullets: &[],
+    },
+    EnemyOracle {
+        stem: "HellChick",
+        behavior: "HellChick",
+        health: 60.0,
+        speed: (5.0, 5.0),
+        bands: &[
+            (4.0, 1.0),
+            (10.0, 1.0),
+            (18.0, 0.5),
+            (80.0, 1.0),
+            (300.0, 1.2),
+        ],
+        melee: &[("Melee", 10.0, 4.0)],
+        shoot: &[
+            ("Shoot", -1.0, 4.7, 0.0, 25.0, 10.0),
+            ("Shoot_Riding", 0.5, 0.0, 0.5, 25.0, 10.0),
+        ],
+        leaps: &[],
+        run_overs: &[],
+        bullets: &[],
+    },
+    EnemyOracle {
+        stem: "Neanderthal_Gigant",
+        behavior: "Neanderthal_Gigant",
+        health: 630.0,
+        speed: (7.0, 7.0),
+        bands: &[(8.0, STILL), (700.0, 1.0)],
+        melee: &[("Kick", 40.0, 6.0)],
+        shoot: &[],
+        leaps: &[],
+        run_overs: &[],
+        bullets: &[],
+    },
+    EnemyOracle {
+        stem: "ZombieAgent",
+        behavior: "ZombieAgent",
+        health: 55.0,
+        speed: (2.5, 2.5),
+        bands: &[(2.0, STILL), (10.0, 1.0), (40.0, 1.0), (120.0, 1.0)],
+        melee: &[("Kick", 20.0, 3.0)],
+        shoot: &[],
+        leaps: &[],
+        run_overs: &[],
+        bullets: &[("Shotgun", 0.0001, 1.0, 0.3, 6, 4.0)],
+    },
+    EnemyOracle {
+        stem: "ZombieAgent_Big",
+        behavior: "ZombieAgent",
+        health: 200.0,
+        speed: (3.5, 3.5),
+        bands: &[(2.0, STILL), (10.0, 1.0), (40.0, 1.0), (120.0, 1.0)],
+        melee: &[("Kick", 20.0, 3.0)],
+        shoot: &[],
+        leaps: &[],
+        run_overs: &[],
+        bullets: &[("Shotgun", 0.0001, 1.0, 0.3, 6, 4.0)],
+    },
 ];
 
 /// The speed a character of `e` takes for a random number `r` of its spawn.
@@ -596,6 +665,7 @@ fn speed_at(e: &EnemyOracle, r: f32) -> f32 {
 /// `mpp_fSniperDamageMultiplier` of the parameter files that differ from 1 (the other cast is 1).
 const SNIPER_MULTIPLIER: &[(&str, f32)] = &[
     ("Albino", 0.75),
+    ("Neanderthal_Gigant", 0.5),
     ("BullSoldier", 0.5),
     ("Tank", 0.5),
     ("Spider_Big", 0.25),
@@ -604,7 +674,7 @@ const SNIPER_MULTIPLIER: &[(&str, f32)] = &[
 ];
 
 /// The levels whose cast this is.
-const LEVELS: [&str; 8] = [
+const LEVELS: [&str; 11] = [
     "1_1_jungle",
     "1_2_approachingvillage",
     "1_3_village",
@@ -613,6 +683,9 @@ const LEVELS: [&str; 8] = [
     "2_1_swamp",
     "2_2_deserted_base",
     "2_3_branchester",
+    "1_5_city_suburbs",
+    "1_6_inside_temple",
+    "1_7_city_metropolis",
 ];
 
 fn near(a: f32, b: f32) -> bool {
@@ -1428,6 +1501,16 @@ struct CityOracle {
     /// `ka_slMinKickDamage`, `ka_slMaxKickDamage`, `ka_fMinKickPeriod` and `ka_fKickImpulse` of a
     /// kicker.
     kick: Option<(f32, f32, f32, f32)>,
+    /// What the player shoots with when he rides it (`sp_pfPlayerFire` 1): the number of blasts,
+    /// the bullets of each (count, damage) or the speed and direct damage of its projectile.
+    ride: Option<RideOracle>,
+}
+
+/// The primary gun of a ridden machine.
+struct RideOracle {
+    blasts: usize,
+    bullets: Option<(u32, f32)>,
+    projectile: Option<(f32, f32)>,
 }
 
 const CITY: &[CityOracle] = &[
@@ -1446,6 +1529,7 @@ const CITY: &[CityOracle] = &[
         ],
         bullets: &[("ShootBullets", 2, 2.0)],
         kick: Some((500.0, 500.0, 1.0, 2000.0)),
+        ride: None,
     },
     CityOracle {
         group: "Vehicles",
@@ -1459,6 +1543,7 @@ const CITY: &[CityOracle] = &[
         shoot: &[("Bombs", 0.0, 0.0, 3.0, 30.0, 0.0)],
         bullets: &[("Bullets", 1, 5.0)],
         kick: Some((1000.0, 1000.0, 0.0, 3000.0)),
+        ride: None,
     },
     CityOracle {
         group: "Vehicles",
@@ -1472,6 +1557,7 @@ const CITY: &[CityOracle] = &[
         shoot: &[],
         bullets: &[],
         kick: None,
+        ride: None,
     },
     CityOracle {
         group: "Vehicles",
@@ -1485,6 +1571,7 @@ const CITY: &[CityOracle] = &[
         shoot: &[],
         bullets: &[],
         kick: None,
+        ride: None,
     },
     CityOracle {
         group: "Turrets",
@@ -1498,6 +1585,7 @@ const CITY: &[CityOracle] = &[
         shoot: &[("Shoot", 0.0, 0.0, 0.0, 35.0, 5.0)],
         bullets: &[],
         kick: None,
+        ride: None,
     },
     CityOracle {
         group: "NPCs",
@@ -1517,6 +1605,192 @@ const CITY: &[CityOracle] = &[
         shoot: &[("Shoot", 0.0, 0.5, 0.1, 25.0, 20.0)],
         bullets: &[],
         kick: None,
+        ride: None,
+    },
+];
+
+/// The machines and cast of `1_5_city_suburbs` to `1_7_city_metropolis` that no other table holds.
+const LATE: &[CityOracle] = &[
+    CityOracle {
+        group: "Vehicles",
+        stem: "Helicopter",
+        class: "SAircraftCharacterEntity",
+        behavior: ("Vehicles", "Helicopter"),
+        alignment: 1,
+        health: 380.0,
+        speed: 30.0,
+        bands: Some(&[(30.0, 1.0), (64.0, 1.0), (200.0, 1.0), (2500.0, 1.0)]),
+        shoot: &[
+            ("ShootRockets", 0.5, 0.0, 0.5, 25.0, 15.0),
+            ("DropBombs", 0.5, 0.0, 0.5, 0.0, 0.0),
+        ],
+        bullets: &[("ShootBullets", 2, 2.0)],
+        kick: Some((500.0, 500.0, 1.0, 2000.0)),
+        ride: None,
+    },
+    CityOracle {
+        group: "Turrets",
+        stem: "AutoTurret_Rocket",
+        class: "STurretCharacterEntity",
+        behavior: ("Turrets", "AutoTurret_Rocket"),
+        alignment: 1,
+        health: 255.0,
+        speed: 0.0,
+        bands: None,
+        shoot: &[("Shoot", 0.0, 0.0, 0.0, 35.0, 5.0)],
+        bullets: &[],
+        kick: None,
+        ride: None,
+    },
+    CityOracle {
+        group: "Turrets",
+        stem: "Shooter_Mask",
+        class: "STurretCharacterEntity",
+        behavior: ("Objects", "Mask_Watcher"),
+        alignment: 1,
+        health: 140.0,
+        speed: 0.0,
+        bands: None,
+        shoot: &[("Shoot", 0.0, 0.0, 0.0, 100.0, 20.0)],
+        bullets: &[],
+        kick: None,
+        ride: None,
+    },
+    CityOracle {
+        group: "Turrets",
+        stem: "SpawnerMask",
+        class: "STurretCharacterEntity",
+        behavior: ("Objects", "Ameba"),
+        alignment: 1,
+        health: 140.0,
+        speed: 0.0,
+        bands: None,
+        shoot: &[],
+        bullets: &[],
+        kick: None,
+        ride: None,
+    },
+    CityOracle {
+        group: "Turrets",
+        stem: "Turret_MachineGun",
+        class: "STurretCharacterEntity",
+        behavior: ("", ""),
+        alignment: 0,
+        health: 500.0,
+        speed: 0.0,
+        bands: None,
+        shoot: &[],
+        bullets: &[],
+        kick: None,
+        ride: Some(RideOracle {
+            blasts: 2,
+            bullets: Some((1, 25.0)),
+            projectile: None,
+        }),
+    },
+    CityOracle {
+        group: "Turrets",
+        stem: "Turret_Plasma",
+        class: "STurretCharacterEntity",
+        behavior: ("", ""),
+        alignment: 0,
+        health: 500.0,
+        speed: 0.0,
+        bands: None,
+        shoot: &[],
+        bullets: &[],
+        kick: None,
+        ride: Some(RideOracle {
+            blasts: 1,
+            bullets: None,
+            projectile: Some((200.0, 500.0)),
+        }),
+    },
+    CityOracle {
+        group: "Vehicles",
+        stem: "HoverSaucer",
+        class: "SHovercraftCharacterEntity",
+        behavior: ("", ""),
+        alignment: 0,
+        health: 500.0,
+        speed: 0.0,
+        bands: None,
+        shoot: &[],
+        bullets: &[],
+        kick: Some((150.0, 200.0, 0.01, 2000.0)),
+        ride: Some(RideOracle {
+            blasts: 2,
+            bullets: None,
+            projectile: Some((125.0, 35.0)),
+        }),
+    },
+    CityOracle {
+        group: "Vehicles",
+        stem: "RollingBall",
+        class: "SRollingBallCharacterEntity",
+        behavior: ("Vehicles", "VehicleAttack_Simple"),
+        alignment: 1,
+        health: 325.0,
+        speed: 0.0,
+        bands: None,
+        shoot: &[],
+        bullets: &[],
+        kick: Some((15.0, 15.0, 0.5, 2000.0)),
+        ride: None,
+    },
+    CityOracle {
+        group: "NPCs",
+        stem: "Simba_Gunner",
+        class: "SLeggedCharacterEntity",
+        behavior: ("NPCs", "NPC_Gunner"),
+        alignment: 0,
+        health: 35.0,
+        speed: 6.0,
+        bands: Some(&[
+            (2.0, 1.0),
+            (25.0, 1.0),
+            (40.0, 0.5),
+            (100.0, 1.0),
+            (300.0, 1.2),
+        ]),
+        shoot: &[("Shoot", 0.0, 0.5, 0.1, 25.0, 20.0)],
+        bullets: &[],
+        kick: None,
+        ride: None,
+    },
+    CityOracle {
+        group: "NPCs",
+        stem: "Simba_Shaman",
+        class: "SLeggedCharacterEntity",
+        behavior: ("NPCs", "Simba_Shaman"),
+        alignment: 0,
+        health: 500.0,
+        speed: 6.0,
+        bands: Some(&[
+            (2.0, 1.0),
+            (30.0, 1.0),
+            (50.0, 0.5),
+            (100.0, 1.0),
+            (300.0, 1.2),
+        ]),
+        shoot: &[("Shoot", 0.1, 0.0, 0.1, 15.0, 25.0)],
+        bullets: &[],
+        kick: None,
+        ride: None,
+    },
+    CityOracle {
+        group: "NPCs",
+        stem: "Simba_Male",
+        class: "SLeggedCharacterEntity",
+        behavior: ("NPCs", "NPC_Civilian"),
+        alignment: 3,
+        health: 60.0,
+        speed: 6.0,
+        bands: Some(&[(1000.0, 1.0)]),
+        shoot: &[],
+        bullets: &[],
+        kick: None,
+        ride: None,
     },
 ];
 
@@ -1526,29 +1800,55 @@ const CITY: &[CityOracle] = &[
 /// retail files, and the shots that bring each down.
 #[test]
 fn the_aircraft_turrets_and_gunners_of_the_city_match_the_originals_numbers() {
+    check_machines(&["1_4_approachingcity"], CITY);
+}
+
+/// The machines and cast of `1_5_city_suburbs`, `1_6_inside_temple` and `1_7_city_metropolis` that
+/// are no walking enemy: the mask turrets, the ridden turrets, the hover saucer, the rolling ball,
+/// the helicopter and the Simba gunner, shaman and civilians. Read from the retail files like the
+/// city's table.
+#[test]
+fn the_machines_of_the_last_city_levels_match_the_originals_numbers() {
+    check_machines(
+        &[
+            "1_5_city_suburbs",
+            "1_6_inside_temple",
+            "1_7_city_metropolis",
+        ],
+        LATE,
+    );
+}
+
+/// Spawns each machine of `table` as the levels' spawners make it and sets its numbers against the
+/// originals; every kind must be among what `levels` place.
+fn check_machines(level_ids: &[&str], table: &[CityOracle]) {
     let dir = ss2_testkit::require_game_data!();
     let vfs = ss2_vfs::mount_install(&dir).unwrap();
     let levels = discover_levels(&vfs).unwrap();
-    let info = levels
-        .iter()
-        .find(|l| l.id.eq_ignore_ascii_case("1_4_approachingcity"))
-        .expect("the level");
-    let mut placed = GameplayWorld::new();
-    placed.spawn_level(&vfs.read(&info.wld).unwrap()).unwrap();
-    let kinds = placed.puppet_kinds();
+    let mut kinds = Vec::new();
+    for id in level_ids {
+        let info = levels
+            .iter()
+            .find(|l| l.id.eq_ignore_ascii_case(id))
+            .expect("the level");
+        let mut placed = GameplayWorld::new();
+        placed.spawn_level(&vfs.read(&info.wld).unwrap()).unwrap();
+        kinds.extend(placed.puppet_kinds());
+    }
     let mut diffs = Diffs::default();
     let mut world = GameplayWorld::new();
-    for (serial, o) in CITY.iter().enumerate() {
+    for (serial, o) in table.iter().enumerate() {
         let stem = o.stem;
         let params = format!("{DB}/Puppets/{}/{stem}.ep", o.group);
         let behavior = format!("{DB}/Behaviors/{}/{}.cb", o.behavior.0, o.behavior.1);
+        let wanted = (!o.behavior.0.is_empty()).then_some(behavior.as_str());
         if !kinds
             .iter()
-            .any(|(p, b)| *p == params && b.as_deref() == Some(behavior.as_str()))
+            .any(|(p, b)| *p == params && b.as_deref() == wanted)
         {
             diffs
                 .0
-                .push(format!("{stem} with {behavior} is not in the city"));
+                .push(format!("{stem} with {behavior} is not in the levels"));
         }
         let puppet = {
             let id = 920_000 + serial as u32;
@@ -1568,12 +1868,16 @@ fn the_aircraft_turrets_and_gunners_of_the_city_match_the_originals_numbers() {
                 "SPuppetEntity",
                 "en_baAlignment",
                 RecordValue::Int(o.alignment),
-            )
-            .member(
-                "SPuppetEntity",
-                "en_pcbCharacterBehavior",
-                RecordValue::File(behavior),
             );
+            let record = if o.behavior.0.is_empty() {
+                record
+            } else {
+                record.member(
+                    "SPuppetEntity",
+                    "en_pcbCharacterBehavior",
+                    RecordValue::File(behavior),
+                )
+            };
             let report = world.spawn_records(&[record]);
             let entity = report.entities[0].1.expect("the puppet spawned");
             world.resolve_enemy_attacks(&vfs, &AiProfile::default());
@@ -1586,61 +1890,64 @@ fn the_aircraft_turrets_and_gunners_of_the_city_match_the_originals_numbers() {
         if o.speed > 0.0 {
             diffs.check(format!("{stem} nominal speed"), nominal, o.speed);
         }
-        let brain = puppet
-            .brain
-            .as_ref()
-            .unwrap_or_else(|| panic!("{stem} has a brain"));
-        if let Some(bands) = o.bands {
-            let medium = puppet.medium();
-            let state = brain.def.initial_state(None) as u16;
-            let mut start = 0.0;
-            for &(end, factor) in bands {
-                let at = (start + end) / 2.0;
-                let plan = brain::plan(brain, state, Some(at), nominal, 1.0, rnd, medium);
-                diffs.check(
-                    format!("{stem} speed at {at} m"),
-                    plan.engagement.chase_speed,
-                    nominal * factor,
-                );
-                start = end;
-            }
+        if puppet.brain.is_none()
+            && (o.bands.is_some() || !o.shoot.is_empty() || !o.bullets.is_empty())
+        {
+            diffs.0.push(format!("{stem} has no brain"));
         }
-        for &(id, before, aim, after, speed, direct) in o.shoot {
-            match brain.attacks.shoot_named(id) {
-                Some(s) => {
-                    diffs.check(format!("{stem} {id} wait before"), s.wait_before, before);
-                    diffs.check(format!("{stem} {id} aim time"), s.aim_time, aim);
-                    diffs.check(format!("{stem} {id} wait after"), s.wait_after, after);
-                    match &s.projectile {
-                        Some(p) => {
-                            diffs.check(
-                                format!("{stem} {id} projectile speed"),
-                                p.flying_speed,
-                                speed,
-                            );
-                            diffs.check(
-                                format!("{stem} {id} projectile damage"),
-                                p.direct_damage.at_zero,
-                                direct,
-                            );
+        if let Some(brain) = puppet.brain.as_ref() {
+            if let Some(bands) = o.bands {
+                let medium = puppet.medium();
+                let state = brain.def.initial_state(None) as u16;
+                let mut start = 0.0;
+                for &(end, factor) in bands {
+                    let at = (start + end) / 2.0;
+                    let plan = brain::plan(brain, state, Some(at), nominal, 1.0, rnd, medium);
+                    diffs.check(
+                        format!("{stem} speed at {at} m"),
+                        plan.engagement.chase_speed,
+                        nominal * factor,
+                    );
+                    start = end;
+                }
+            }
+            for &(id, before, aim, after, speed, direct) in o.shoot {
+                match brain.attacks.shoot_named(id) {
+                    Some(s) => {
+                        diffs.check(format!("{stem} {id} wait before"), s.wait_before, before);
+                        diffs.check(format!("{stem} {id} aim time"), s.aim_time, aim);
+                        diffs.check(format!("{stem} {id} wait after"), s.wait_after, after);
+                        match &s.projectile {
+                            Some(p) => {
+                                diffs.check(
+                                    format!("{stem} {id} projectile speed"),
+                                    p.flying_speed,
+                                    speed,
+                                );
+                                diffs.check(
+                                    format!("{stem} {id} projectile damage"),
+                                    p.direct_damage.at_zero,
+                                    direct,
+                                );
+                            }
+                            None => diffs.0.push(format!("{stem}: {id} launches nothing")),
                         }
-                        None => diffs.0.push(format!("{stem}: {id} launches nothing")),
                     }
+                    None => diffs.0.push(format!("{stem}: no shooting process {id}")),
                 }
-                None => diffs.0.push(format!("{stem}: no shooting process {id}")),
             }
-        }
-        for &(id, count, damage) in o.bullets {
-            match brain
-                .attacks
-                .shoot_named(id)
-                .and_then(|s| s.bullets.as_ref())
-            {
-                Some(b) => {
-                    diffs.check(format!("{stem} {id} bullets"), b.count as f32, count as f32);
-                    diffs.check(format!("{stem} {id} bullet damage"), b.damage, damage);
+            for &(id, count, damage) in o.bullets {
+                match brain
+                    .attacks
+                    .shoot_named(id)
+                    .and_then(|s| s.bullets.as_ref())
+                {
+                    Some(b) => {
+                        diffs.check(format!("{stem} {id} bullets"), b.count as f32, count as f32);
+                        diffs.check(format!("{stem} {id} bullet damage"), b.damage, damage);
+                    }
+                    None => diffs.0.push(format!("{stem}: {id} fires no bullets")),
                 }
-                None => diffs.0.push(format!("{stem}: {id} fires no bullets")),
             }
         }
         match (o.kick, puppet.body.and_then(|b| b.kick)) {
@@ -1652,6 +1959,61 @@ fn the_aircraft_turrets_and_gunners_of_the_city_match_the_originals_numbers() {
             }
             (Some(_), None) => diffs.0.push(format!("{stem} has no kick")),
             (None, _) => {}
+        }
+        if let Some(r) = &o.ride {
+            match ss2_game::rides::read_ride(&vfs, &params) {
+                Some(profile) => match profile.gun.as_ref() {
+                    Some(gun) => {
+                        diffs.check(
+                            format!("{stem} gun blasts"),
+                            gun.blasts.len() as f32,
+                            r.blasts as f32,
+                        );
+                        for (n, b) in gun.blasts.iter().enumerate() {
+                            if let Some((count, damage)) = r.bullets {
+                                match b.bullets.as_ref() {
+                                    Some(bullets) => {
+                                        diffs.check(
+                                            format!("{stem} gun blast {n} bullets"),
+                                            bullets.count as f32,
+                                            count as f32,
+                                        );
+                                        diffs.check(
+                                            format!("{stem} gun blast {n} damage"),
+                                            bullets.damage,
+                                            damage,
+                                        );
+                                    }
+                                    None => diffs
+                                        .0
+                                        .push(format!("{stem}: gun blast {n} fires no bullets")),
+                                }
+                            }
+                            if let Some((speed, direct)) = r.projectile {
+                                match b.projectile.as_ref() {
+                                    Some(p) => {
+                                        diffs.check(
+                                            format!("{stem} gun blast {n} projectile speed"),
+                                            p.flying_speed,
+                                            speed,
+                                        );
+                                        diffs.check(
+                                            format!("{stem} gun blast {n} projectile damage"),
+                                            p.direct_damage.at_zero,
+                                            direct,
+                                        );
+                                    }
+                                    None => diffs
+                                        .0
+                                        .push(format!("{stem}: gun blast {n} launches nothing")),
+                                }
+                            }
+                        }
+                    }
+                    None => diffs.0.push(format!("{stem}: the ride has no primary gun")),
+                },
+                None => diffs.0.push(format!("{stem} is no ride")),
+            }
         }
         // The shots that bring it down, one hit after the other at point-blank (the player's
         // shots do not hurt the good side, the Simba plane and gunner, in either game).

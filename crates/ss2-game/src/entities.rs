@@ -5311,6 +5311,8 @@ impl GameplayWorld {
         // T09-220: the rides a player sits in, and how fast he drives them.
         let ridden = self.player_ridden();
         let ride_motion = self.ride_motions();
+        // T09-523: who sits on a ride (the brain hears `StartRiding` and `StopRiding`).
+        let seated = self.seated_riders();
         // T09-235: the puppets on a launch arc, which the arc moves, not their legs.
         let in_flight = &self.flights;
         let path_budget = &mut self.path_budget;
@@ -5358,6 +5360,7 @@ impl GameplayWorld {
             .filter(|p| p.present() && p.vanish_at.is_none())
         {
             puppet.forget_damage(dt);
+            puppet.moments.note_riding(seated.contains(&puppet.entity));
             if puppet.ko_restart_gate > 0.0 {
                 puppet.ko_restart_gate = (puppet.ko_restart_gate - dt).max(0.0);
             }
