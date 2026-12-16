@@ -739,13 +739,16 @@ pub struct PuppetRuntime {
     /// it over the puppet's drawn pose.
     #[serde(default)]
     pub opening_clip: Option<String>,
-    /// T09-440: the mechanism parts the clip now drawn has moved from their rest pose, for a puppet
-    /// whose hulls follow its bones (`pbp_bBonesMoveHulls`,
-    /// [`crate::puppet_body::drawn_parts`]): a shot meets their hulls where they are drawn. The
-    /// app sets it from the pose it shows ([`GameplayWorld::set_drawn_parts`]); empty (the bind
-    /// pose) without a drawn model.
+    /// T09-440: the mechanism parts the clips it shows now have moved from their rest pose, for a
+    /// puppet whose hulls follow its bones (`pbp_bBonesMoveHulls`): a shot meets their hulls where
+    /// they are drawn. T09-450: the simulation works it out from the puppet's own clips
+    /// ([`crate::bone_pose`]) once a tick, so it needs no drawn model; empty (the bind pose)
+    /// without the model's skeleton.
     #[serde(default)]
     pub drawn_parts: Vec<crate::model_clips::MovedPart>,
+    /// How long the clip of its attack or action has played ([`crate::bone_pose`]).
+    #[serde(default)]
+    pub(crate) action_clock: crate::bone_pose::ActionClock,
     /// The way the killing hit pushed it (T09-190), zero for a death without one.
     #[serde(default)]
     death_push: Vec3,
@@ -3034,6 +3037,7 @@ impl GameplayWorld {
             locomotion: moving_anim::Locomotion::default(),
             moved_parts: Vec::new(),
             drawn_parts: Vec::new(),
+            action_clock: crate::bone_pose::ActionClock::default(),
             opening_clip: None,
             death_push: Vec3::ZERO,
             fixed_mount: self.is_fixed_mount(id),
@@ -3992,17 +3996,6 @@ impl GameplayWorld {
     #[must_use]
     pub fn puppet_mut(&mut self, id: EntityId) -> Option<&mut PuppetRuntime> {
         self.puppets.get_mut(&id).filter(|p| p.present())
-    }
-
-    /// Set the parts of puppet `id` that the clip now drawn has moved ([`PuppetRuntime::drawn_parts`],
-    /// T09-440); nothing happens for a puppet that is gone or whose hulls do not follow its bones.
-    pub fn set_drawn_parts(&mut self, id: EntityId, parts: Vec<crate::model_clips::MovedPart>) {
-        if let Some(puppet) = self.puppet_mut(id)
-            && puppet.body.is_some_and(|b| b.bones_move_hulls)
-            && puppet.drawn_parts != parts
-        {
-            puppet.drawn_parts = parts;
-        }
     }
 
     /// Every `CChapterInfoEntity` spawned so far (T09-006), in spawn order.
@@ -6530,6 +6523,8 @@ impl GameplayWorld {
             }
             place_puppet(&mut self.model, puppet, new_position, turned);
         }
+        // T09-450: the pose the puppets' own clips give their bones, for what a shot meets.
+        self.follow_bones(dt);
         for (entity, animation) in moment_swings {
             self.land_moment_swing(entity, &animation);
         }

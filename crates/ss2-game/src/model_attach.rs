@@ -161,10 +161,14 @@ pub fn slot_at_rest(vfs: &dyn Vfs, model: &Model, child: &AttachmentChild) -> Op
     Some(*rest.get(bone)? * child.local_matrix())
 }
 
-/// The model-space matrices of `skeleton`'s bones in `pose` of `animation`.
-fn posed_palette(skeleton: &SkeletonData, animation: &Animation, pose: &Pose) -> Option<Vec<Mat4>> {
+/// The parent-relative pose of `skeleton` in `pose` of `animation`: the rest pose with the keyed bones set.
+pub(crate) fn posed_local(
+    skeleton: &SkeletonData,
+    animation: &Animation,
+    pose: &Pose,
+) -> Vec<BoneTransform> {
     // T09-228: a translation is scaled to this skeleton's bone, as the drawn pose is.
-    let local = skeleton.pose_from_named_tracks(
+    skeleton.pose_from_named_tracks(
         animation
             .translations
             .iter()
@@ -180,8 +184,14 @@ fn posed_palette(skeleton: &SkeletonData, animation: &Animation, pose: &Pose) ->
             .iter()
             .map(|t| t.target.as_str())
             .zip(pose.rotations.iter().copied()),
-    );
-    skeleton.model_transforms(&local).ok()
+    )
+}
+
+/// The model-space matrices of `skeleton`'s bones in `pose` of `animation`.
+fn posed_palette(skeleton: &SkeletonData, animation: &Animation, pose: &Pose) -> Option<Vec<Mat4>> {
+    skeleton
+        .model_transforms(&posed_local(skeleton, animation, pose))
+        .ok()
 }
 
 /// A slot carried round by a looping clip of its model's own skeleton (T09-273: an item's prop on the
@@ -377,6 +387,12 @@ impl AttachmentRig {
     pub fn bone_point(&self, name: &str) -> Option<Vec3> {
         let index = self.skeleton.as_ref()?.index_of_name(name)?;
         self.rest.get(index).map(|m| m.transform_point3(Vec3::ZERO))
+    }
+
+    /// The model's skeleton, `None` for a rig without one.
+    #[must_use]
+    pub fn skeleton(&self) -> Option<&SkeletonData> {
+        self.skeleton.as_ref()
     }
 
     /// The names of the skeleton's bones, in bone order (none without a skeleton; a bone with no

@@ -30,8 +30,8 @@
 //! spheres along its length, a box is the axis-aligned box round it, and the parts stand at their
 //! rest placement, except where a clip moves them: a puppet whose hulls follow its bones
 //! (`pbp_bBonesMoveHulls`, T09-440) is met where the clip it now shows puts each part
-//! ([`PuppetRuntime::drawn_parts`], fed by the app from the pose it draws; the shots stay at
-//! the bind pose without the app), and the upper-body override of the Pyramid moves its doors
+//! ([`PuppetRuntime::drawn_parts`], which the simulation works out from the puppet's own clips,
+//! T09-450, [`crate::bone_pose`]), and the upper-body override of the Pyramid moves its doors
 //! (T09-020g). The movement hull stays as it was. A puppet
 //! whose model gives no hulls is met by the capsule of its [`PuppetRuntime::hull`].
 //!
