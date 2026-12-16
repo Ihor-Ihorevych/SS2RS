@@ -3528,6 +3528,7 @@ impl GameplayWorld {
                     limit_type: self.property_i32(id, "limit_type"),
                     template: std::sync::Arc::new(template.clone()),
                     extras: std::sync::Arc::new(self.build_spawn_extras(record, template, records)),
+                    tweaks: crate::spawner_tweaks::SpawnerTweakEffects::default(),
                 },
             );
         }

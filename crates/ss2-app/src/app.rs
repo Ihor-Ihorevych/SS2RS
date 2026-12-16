@@ -881,6 +881,9 @@ impl App {
                 tracing::info!(scored, "kill scores resolved");
                 // T09-222: the player's third-person camera.
                 session.resolve_player_cameras(vfs);
+                // T09-345: the level's spawner tweaks (`spawnertweaks.rsc`).
+                let tweaked = session.load_spawner_tweaks(vfs, &level_id);
+                tracing::info!(tweaked, "spawner tweaks applied");
                 // T09-070: the external `.mac` programs some macro entities run; the scripts boot
                 // on the session's first update.
                 let macros = session.resolve_macro_files(vfs);
