@@ -184,6 +184,15 @@ puppet's data; it may be an engine-global physics parameter (`CWorld`'s physics 
 `wld-root.md`, not yet matched to a meaning) or simply not represented as a single constant. This
 stays open for T01-024 or further code reading.
 
+*T07-085 (code, medium):* the contact handler that feeds `AutoJump` hands it a face only when the
+face's normal is no more than the jump slope steep from the level (`GetMaxJumpSlopeAngle`, 60 degrees),
+so a face shallower than the jump slope is one the rigid body is left to climb by itself: the walker's
+ground limit is taken as the same 60 degrees (`WalkConfig::max_slope_cos` 0.5; it was a 45 degree
+guess, which left the 45 to 60 degree faces as walls that were neither climbed nor jumped). A velocity
+motor of the measured strength (47) holds the wished speed up to a slope of atan(47 / 30), 57 degrees,
+and one of the stored 75 up to 68, so the limit is consistent with the numbers; it is not measured on the
+running original.
+
 ### Collision shape
 
 Not resolved with confidence, despite finding the real source. The player's actual collision/physics
