@@ -70,7 +70,7 @@ use ss2_world::load::{
 use ss2_world::scene::ModelData;
 
 use crate::level_session::{
-    alpha_cutoff, create_part_mesh, pass_looks, reads_second_uvs, shade_look,
+    alpha_cutoff, create_part_mesh, model_part_uvs, pass_looks, shade_look,
 };
 
 /// One model of an item, uploaded once and shared by every item whose record names it (module
@@ -333,16 +333,12 @@ fn push_placed(batches: &mut Vec<WorldBatch>, model: &ItemModel, placed: &[Mat4]
             instances: placed.to_vec(),
             lightmap: None,
             // T04-084: the mesh carries its second coordinates exactly when the material reads them.
-            shade: shade_look(
-                material,
-                reads_second_uvs(material, part.mask_uvs.is_some()),
-                |t| model.textures.get(t as usize).copied(),
-            ),
-            passes: pass_looks(
-                material,
-                reads_second_uvs(material, part.mask_uvs.is_some()),
-                |t| model.textures.get(t as usize).copied(),
-            ),
+            shade: shade_look(material, model_part_uvs(material, part), |t| {
+                model.textures.get(t as usize).copied()
+            }),
+            passes: pass_looks(material, model_part_uvs(material, part), |t| {
+                model.textures.get(t as usize).copied()
+            }),
         });
     }
 }

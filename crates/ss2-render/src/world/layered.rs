@@ -337,6 +337,37 @@ impl WorldGpu {
         Ok(handle)
     }
 
+    /// Upload a mesh for shade textures on other UV maps than the base texture's (RFC 0013 amendments 29 and 35):
+    /// `second` are the coordinates of the part's second UV map, `third` those of its third when a texture is on it, one
+    /// per vertex each.
+    pub(crate) fn create_shade_mesh(
+        &mut self,
+        device: &wgpu::Device,
+        mesh: &ss2_render_api::scene_data::MeshData,
+        second: &[[f32; 2]],
+        third: Option<&[[f32; 2]]>,
+    ) -> Result<MeshHandle, RenderError> {
+        for (name, uvs) in [("second", Some(second)), ("third", third)] {
+            let Some(uvs) = uvs else { continue };
+            if uvs.len() != mesh.vertices.len() {
+                return Err(RenderError::World(format!(
+                    "{} {name} coordinates for {} vertices",
+                    uvs.len(),
+                    mesh.vertices.len()
+                )));
+            }
+            if !uvs.iter().flatten().all(|c| c.is_finite()) {
+                return Err(RenderError::World(format!(
+                    "a {name} coordinate is not finite"
+                )));
+            }
+        }
+        let handle = self.create_mesh(device, mesh)?;
+        self.meshes[handle.index as usize].wide_uvs =
+            Some(super::wide_uv_buffer(device, second, third));
+        Ok(handle)
+    }
+
     /// Replace the layered batches drawn. Nothing changes if it returns an error.
     pub(crate) fn set_layered(
         &mut self,

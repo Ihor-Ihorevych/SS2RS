@@ -160,10 +160,14 @@ pub struct ShadeLook {
     /// The texture added on top, its colour the RGB added for a white texel.
     pub add: Option<LayerTexture>,
     /// Which of the shade textures and the add texture (in that order) are laid on the mesh's second coordinates, those
-    /// of a mesh made with [`crate::Renderer::create_layered_mesh`] or
+    /// of a mesh made with [`crate::Renderer::create_shade_mesh`] or
     /// [`crate::Renderer::create_skinned_mesh_with_second_uvs`] (RFC 0013 amendment 29, T04-072); a draw that flags
     /// one on a mesh without them is an error.
     pub second_uv: [bool; 4],
+    /// Which of them are laid on the mesh's third coordinates instead, those of a mesh made with
+    /// [`crate::Renderer::create_shade_mesh`] given third ones (RFC 0013 amendment 35, T04-086); a draw that flags one
+    /// on a mesh without them is an error. A layer is flagged in one of the two at most.
+    pub third_uv: [bool; 4],
     /// What the material's modifiers change every frame, at the clock of [`crate::Renderer::set_animation_time`]
     /// (RFC 0013 amendment 22); `None` for a still look.
     pub animation: Option<Arc<ShadeAnimation>>,
@@ -293,8 +297,18 @@ struct GpuMesh {
     index_count: u32,
     /// The blend mask's texture coordinates of a layered mesh (RFC 0013 amendment 15); `None` for the others.
     mask_uvs: Option<wgpu::Buffer>,
+    /// The second and third texture coordinates of a mesh made for shade textures on other UV maps, four floats per
+    /// vertex (RFC 0013 amendments 29 and 35); `None` for the others (the world pipeline binds [`WorldGpu::blank_uvs`]).
+    wide_uvs: Option<WideUvs>,
     /// The box around the vertices, in the mesh's own space (what a model is lit for, RFC 0013 amendment 19).
     bounds: Aabb,
+}
+
+/// A mesh's second and third coordinates in the one buffer the world pipelines read them from.
+struct WideUvs {
+    buffer: wgpu::Buffer,
+    /// Whether the third coordinates were given (else they are zeros).
+    third: bool,
 }
 
 struct GpuSkinnedMesh {
@@ -303,6 +317,8 @@ struct GpuSkinnedMesh {
     lightmap_uvs: wgpu::Buffer,
     /// The second texture coordinates of a mesh made with them (RFC 0013 amendment 29); `None` for the others.
     second_uvs: Option<wgpu::Buffer>,
+    /// The second and third ones together, as the world pipelines read them (amendments 29 and 35).
+    wide_uvs: Option<WideUvs>,
     indices: wgpu::Buffer,
     index_count: u32,
     inverse_bind: Vec<Mat4>,
@@ -382,10 +398,15 @@ fn material_uniform(
     u[13] = count as f32;
     u[15] = fog_neutral(look.blend);
     u[19] = flag(look.blend != ParticleBlend::Opaque);
-    // Which of the layers drawn are read with the second coordinates, one bit each (shades 1 to 3, then the add one).
+    // Which of the layers drawn are read with the second coordinates, one bit each (shades 1 to 3, then the add one),
+    // and with the third ones (the same bits, four higher).
     u[23] = (0..4)
-        .filter(|&i| look.second_uv[i] && views[i].is_some())
-        .map(|i| (1 << i) as f32)
+        .filter(|&i| views[i].is_some())
+        .map(|i| {
+            let second = if look.second_uv[i] { 1 << i } else { 0 };
+            let third = if look.third_uv[i] { 1 << (i + 4) } else { 0 };
+            (second | third) as f32
+        })
         .sum();
     write_frame(
         &mut u,
@@ -463,15 +484,25 @@ fn far_first<T>(mut items: Vec<(f32, T)>) -> impl Iterator<Item = T> {
     items.into_iter().map(|(_, t)| t)
 }
 
-impl GpuMesh {
-    /// What the world shader's second coordinates are read from: the mesh's own, else its lightmap UVs (never read).
-    fn second_uvs(&self) -> &wgpu::Buffer {
-        self.mask_uvs.as_ref().unwrap_or(&self.lightmap_uvs)
+impl WorldGpu {
+    /// What the world pipelines' second and third coordinates are read from: the mesh's own, else zeros (never read).
+    fn wide_uvs_of<'a>(&'a self, mesh: &'a GpuMesh) -> &'a wgpu::Buffer {
+        self.wide_or_blank(mesh.wide_uvs.as_ref())
+    }
+
+    /// [`WorldGpu::wide_uvs_of`] for a skinned mesh.
+    fn skinned_wide_uvs_of<'a>(&'a self, mesh: &'a GpuSkinnedMesh) -> &'a wgpu::Buffer {
+        self.wide_or_blank(mesh.wide_uvs.as_ref())
+    }
+
+    fn wide_or_blank<'a>(&'a self, wide: Option<&'a WideUvs>) -> &'a wgpu::Buffer {
+        wide.map_or(&self.blank_uvs, |w| &w.buffer)
     }
 }
 
 impl GpuSkinnedMesh {
-    /// As [`GpuMesh::second_uvs`].
+    /// What the refraction pipeline's mask coordinates are read from: the mesh's own second ones, else its lightmap UVs
+    /// (never read then).
     fn second_uvs(&self) -> &wgpu::Buffer {
         self.second_uvs.as_ref().unwrap_or(&self.lightmap_uvs)
     }
@@ -511,6 +542,10 @@ pub(crate) struct WorldGpu {
     sky_mesh: GpuMesh,
     /// The sky cube's matrix, written every frame (it follows the camera).
     sky_instance: wgpu::Buffer,
+    /// Zeros for the second and third coordinates of a static mesh that has none, as many as the largest mesh has
+    /// vertices ([`WorldGpu::wide_uvs_of`]); never read then.
+    blank_uvs: wgpu::Buffer,
+    blank_uv_vertices: usize,
     sky: Option<GpuSky>,
     /// The fog of the next frames ([`WorldGpu::set_fog`]).
     fog: Option<Fog>,
@@ -774,7 +809,7 @@ impl WorldGpu {
             wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2];
         let lightmap_attributes = wgpu::vertex_attr_array![7 => Float32x2];
         // A mesh's second coordinates (RFC 0013 amendment 29), or its lightmap UVs again for a mesh without them.
-        let second_uv_attributes = wgpu::vertex_attr_array![15 => Float32x2];
+        let second_uv_attributes = wgpu::vertex_attr_array![15 => Float32x4];
         let static_buffers = [
             Some(wgpu::VertexBufferLayout {
                 array_stride: std::mem::size_of::<MeshVertex>() as u64,
@@ -792,7 +827,7 @@ impl WorldGpu {
                 attributes: &lightmap_attributes,
             }),
             Some(wgpu::VertexBufferLayout {
-                array_stride: 8,
+                array_stride: WIDE_UV_STRIDE,
                 step_mode: wgpu::VertexStepMode::Vertex,
                 attributes: &second_uv_attributes,
             }),
@@ -801,7 +836,7 @@ impl WorldGpu {
             0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 8 => Uint16x4, 9 => Float32x4
         ];
         let skinned_lightmap_attributes = wgpu::vertex_attr_array![10 => Float32x2];
-        let skinned_second_uv_attributes = wgpu::vertex_attr_array![11 => Float32x2];
+        let skinned_second_uv_attributes = wgpu::vertex_attr_array![11 => Float32x4];
         let skinned_buffers = [
             Some(wgpu::VertexBufferLayout {
                 array_stride: std::mem::size_of::<SkinnedVertex>() as u64,
@@ -815,7 +850,7 @@ impl WorldGpu {
                 attributes: &skinned_lightmap_attributes,
             }),
             Some(wgpu::VertexBufferLayout {
-                array_stride: 8,
+                array_stride: WIDE_UV_STRIDE,
                 step_mode: wgpu::VertexStepMode::Vertex,
                 attributes: &skinned_second_uv_attributes,
             }),
@@ -1021,6 +1056,8 @@ impl WorldGpu {
             msaa_colour: None,
             sky_mesh,
             sky_instance,
+            blank_uvs: blank_uv_buffer(device, BLANK_UV_VERTICES),
+            blank_uv_vertices: BLANK_UV_VERTICES,
             sky: None,
             fog: None,
             sky_fog: false,
@@ -1121,6 +1158,10 @@ impl WorldGpu {
         });
         let lightmap_uvs =
             lightmap_uv_buffer(device, mesh.lightmap_uvs.as_deref(), mesh.vertices.len());
+        if mesh.vertices.len() > self.blank_uv_vertices {
+            self.blank_uv_vertices = mesh.vertices.len().next_power_of_two();
+            self.blank_uvs = blank_uv_buffer(device, self.blank_uv_vertices);
+        }
         let index = u32::try_from(self.meshes.len())
             .map_err(|_| RenderError::World("too many meshes".into()))?;
         self.meshes.push(GpuMesh {
@@ -1129,6 +1170,7 @@ impl WorldGpu {
             indices,
             index_count,
             mask_uvs: None,
+            wide_uvs: None,
             bounds: mesh
                 .bounds()
                 .unwrap_or_else(|| Aabb::new(Vec3::ZERO, Vec3::ZERO)),
@@ -1318,14 +1360,18 @@ impl WorldGpu {
             if first == last {
                 continue;
             }
-            if b.shade
-                .as_ref()
-                .is_some_and(|s| s.second_uv.contains(&true))
-                && self.meshes[mesh as usize].mask_uvs.is_none()
-            {
-                return Err(RenderError::World(format!(
-                    "batch {i} reads second coordinates its mesh does not have"
-                )));
+            let wide = self.meshes[mesh as usize].wide_uvs.as_ref();
+            if let Some(shade) = &b.shade {
+                if shade.second_uv.contains(&true) && wide.is_none() {
+                    return Err(RenderError::World(format!(
+                        "batch {i} reads second coordinates its mesh does not have"
+                    )));
+                }
+                if shade.third_uv.contains(&true) && !wide.is_some_and(|w| w.third) {
+                    return Err(RenderError::World(format!(
+                        "batch {i} reads third coordinates its mesh does not have"
+                    )));
+                }
             }
             let look = match looks.find(b) {
                 Some(look) => look,
@@ -1658,6 +1704,10 @@ impl WorldGpu {
             .map_err(|_| RenderError::World("too many skinned meshes".into()))?;
         let lightmap_uvs =
             lightmap_uv_buffer(device, mesh.lightmap_uvs.as_deref(), mesh.vertices.len());
+        if mesh.vertices.len() > self.blank_uv_vertices {
+            self.blank_uv_vertices = mesh.vertices.len().next_power_of_two();
+            self.blank_uvs = blank_uv_buffer(device, self.blank_uv_vertices);
+        }
         self.skinned_meshes.push(GpuSkinnedMesh {
             vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("skinned mesh vertices"),
@@ -1666,6 +1716,7 @@ impl WorldGpu {
             }),
             lightmap_uvs,
             second_uvs: None,
+            wide_uvs: None,
             indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("skinned mesh indices"),
                 contents: bytemuck::cast_slice(&mesh.indices),
@@ -1683,24 +1734,28 @@ impl WorldGpu {
     }
 
     /// [`WorldGpu::create_skinned_mesh`] with a second set of texture coordinates, one per vertex (RFC 0013
-    /// amendment 29).
+    /// amendment 29), and a third when `third` is given (amendment 35).
     pub(crate) fn create_skinned_mesh_with_second_uvs(
         &mut self,
         device: &wgpu::Device,
         mesh: &SkinnedMeshData,
         second_uvs: &[[f32; 2]],
+        third_uvs: Option<&[[f32; 2]]>,
     ) -> Result<SkinnedMeshHandle, RenderError> {
-        if second_uvs.len() != mesh.vertices.len() {
-            return Err(RenderError::World(format!(
-                "{} second coordinates for {} vertices",
-                second_uvs.len(),
-                mesh.vertices.len()
-            )));
-        }
-        if !second_uvs.iter().flatten().all(|c| c.is_finite()) {
-            return Err(RenderError::World(
-                "a second coordinate is not finite".into(),
-            ));
+        for (name, uvs) in [("second", Some(second_uvs)), ("third", third_uvs)] {
+            let Some(uvs) = uvs else { continue };
+            if uvs.len() != mesh.vertices.len() {
+                return Err(RenderError::World(format!(
+                    "{} {name} coordinates for {} vertices",
+                    uvs.len(),
+                    mesh.vertices.len()
+                )));
+            }
+            if !uvs.iter().flatten().all(|c| c.is_finite()) {
+                return Err(RenderError::World(format!(
+                    "a {name} coordinate is not finite"
+                )));
+            }
         }
         let handle = self.create_skinned_mesh(device, mesh)?;
         let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -1708,7 +1763,9 @@ impl WorldGpu {
             contents: bytemuck::cast_slice(second_uvs),
             usage: wgpu::BufferUsages::VERTEX,
         });
-        self.skinned_meshes[handle.index as usize].second_uvs = Some(buffer);
+        let mesh = &mut self.skinned_meshes[handle.index as usize];
+        mesh.second_uvs = Some(buffer);
+        mesh.wide_uvs = Some(wide_uv_buffer(device, second_uvs, third_uvs));
         Ok(handle)
     }
 
@@ -1798,13 +1855,21 @@ impl WorldGpu {
             None => (&self.white, &self.samplers[3]),
         };
         let shade = d.shade.as_ref().map(|s| self.shade_look(s)).transpose()?;
+        let wide = self.skinned_meshes[mesh as usize].wide_uvs.as_ref();
         if d.shade
             .as_ref()
             .is_some_and(|s| s.second_uv.contains(&true))
-            && self.skinned_meshes[mesh as usize].second_uvs.is_none()
+            && wide.is_none()
         {
             return Err(RenderError::World(
                 "a skinned draw reads second coordinates its mesh does not have".into(),
+            ));
+        }
+        if d.shade.as_ref().is_some_and(|s| s.third_uv.contains(&true))
+            && !wide.is_some_and(|w| w.third)
+        {
+            return Err(RenderError::World(
+                "a skinned draw reads third coordinates its mesh does not have".into(),
             ));
         }
         let (material, animated) = self.material_with(
@@ -2303,7 +2368,7 @@ impl WorldGpu {
             pass.set_vertex_buffer(0, self.sky_mesh.vertices.slice(..));
             pass.set_vertex_buffer(1, self.sky_instance.slice(..));
             pass.set_vertex_buffer(2, self.sky_mesh.lightmap_uvs.slice(..));
-            pass.set_vertex_buffer(3, self.sky_mesh.second_uvs().slice(..));
+            pass.set_vertex_buffer(3, self.wide_uvs_of(&self.sky_mesh).slice(..));
             pass.set_index_buffer(self.sky_mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
             for (i, material) in (0u32..).zip(&sky.faces) {
                 let Some(material) = material else {
@@ -2322,7 +2387,7 @@ impl WorldGpu {
                 pass.set_bind_group(1, &b.look.material, &[]);
                 pass.set_vertex_buffer(0, mesh.vertices.slice(..));
                 pass.set_vertex_buffer(2, mesh.lightmap_uvs.slice(..));
-                pass.set_vertex_buffer(3, mesh.second_uvs().slice(..));
+                pass.set_vertex_buffer(3, self.wide_uvs_of(mesh).slice(..));
                 pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                 if !b.look.replaced {
                     pass.draw_indexed(0..mesh.index_count, 0, b.instances.clone());
@@ -2356,7 +2421,7 @@ impl WorldGpu {
                 pass.set_vertex_buffer(0, mesh.vertices.slice(..));
                 pass.set_vertex_buffer(1, d.instance.slice(..));
                 pass.set_vertex_buffer(2, mesh.lightmap_uvs.slice(..));
-                pass.set_vertex_buffer(3, mesh.second_uvs().slice(..));
+                pass.set_vertex_buffer(3, self.skinned_wide_uvs_of(mesh).slice(..));
                 pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                 if !d.replaced {
                     pass.draw_indexed(0..mesh.index_count, 0, 0..1);
@@ -2693,7 +2758,7 @@ impl WorldGpu {
         pass.set_vertex_buffer(0, mesh.vertices.slice(..));
         pass.set_vertex_buffer(1, d.instance.slice(..));
         pass.set_vertex_buffer(2, mesh.lightmap_uvs.slice(..));
-        pass.set_vertex_buffer(3, mesh.second_uvs().slice(..));
+        pass.set_vertex_buffer(3, self.skinned_wide_uvs_of(mesh).slice(..));
         pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
         if !d.replaced {
             pass.draw_indexed(0..mesh.index_count, 0, 0..1);
@@ -2769,7 +2834,7 @@ impl WorldGpu {
         pass.set_bind_group(1, &b.look.material, &[]);
         pass.set_vertex_buffer(0, mesh.vertices.slice(..));
         pass.set_vertex_buffer(2, mesh.lightmap_uvs.slice(..));
-        pass.set_vertex_buffer(3, mesh.second_uvs().slice(..));
+        pass.set_vertex_buffer(3, self.wide_uvs_of(mesh).slice(..));
         pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
         if !b.look.replaced {
             pass.draw_indexed(0..mesh.index_count, 0, instances.clone());
@@ -2972,7 +3037,51 @@ fn sky_cube(device: &wgpu::Device) -> GpuMesh {
         }),
         index_count: 36,
         mask_uvs: None,
+        wide_uvs: None,
     }
+}
+
+/// How many vertices [`WorldGpu::blank_uvs`] holds to begin with (the sky cube's 24 and the smaller meshes).
+const BLANK_UV_VERTICES: usize = 4096;
+
+/// The bytes of one vertex's second and third coordinates in [`WideUvs`].
+const WIDE_UV_STRIDE: u64 = 16;
+
+/// The second and third coordinates of a mesh as the world pipelines read them: four floats per vertex, zeros for a
+/// third set not given.
+fn wide_uv_buffer(
+    device: &wgpu::Device,
+    second: &[[f32; 2]],
+    third: Option<&[[f32; 2]]>,
+) -> WideUvs {
+    let wide: Vec<[f32; 4]> = second
+        .iter()
+        .zip(
+            third
+                .unwrap_or(&[])
+                .iter()
+                .chain(std::iter::repeat(&[0.0; 2])),
+        )
+        .map(|(a, b)| [a[0], a[1], b[0], b[1]])
+        .collect();
+    WideUvs {
+        buffer: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("mesh second and third UVs"),
+            contents: bytemuck::cast_slice(&wide),
+            usage: wgpu::BufferUsages::VERTEX,
+        }),
+        third: third.is_some(),
+    }
+}
+
+/// A zeroed buffer of `vertices` entries of second and third coordinates.
+fn blank_uv_buffer(device: &wgpu::Device, vertices: usize) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("world blank second UVs"),
+        size: vertices as u64 * WIDE_UV_STRIDE,
+        usage: wgpu::BufferUsages::VERTEX,
+        mapped_at_creation: false,
+    })
 }
 
 /// The lightmap UV stream of a mesh: `uvs`, or zeros for `vertex_count` vertices when it has none.
@@ -3069,6 +3178,7 @@ mod skinned_culling_tests {
             shades: [None; 3],
             add: None,
             second_uv: [false; 4],
+            third_uv: [false; 4],
             animation: None,
         };
         let plain = material_uniform([1.0; 4], 0.5, false, false, true, None);

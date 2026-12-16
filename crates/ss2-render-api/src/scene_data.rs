@@ -372,6 +372,9 @@ pub struct ShadeMaterial {
     /// T04-072): the game names a UV map per texture, and many shade textures (the palms' gradients, the branches'
     /// stains) are on another one than the base texture's.
     pub second_uv: [bool; 4],
+    /// As [`ShadeMaterial::second_uv`], for the textures on a third UV map: the part's third coordinates (the part's
+    /// `third_uvs` in `ss2-world`; RFC 0013 amendment 35, T04-086: `Stain06`). A texture is on one set at most.
+    pub third_uv: [bool; 4],
     /// What the material's modifiers change over time (RFC 0013 amendment 22); `None` for a still material. The
     /// numbers above are its look before any modifier runs.
     pub animation: Option<Arc<ShadeAnimation>>,

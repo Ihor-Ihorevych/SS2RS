@@ -1368,6 +1368,19 @@ impl Renderer {
         self.world.create_layered_mesh(&self.device, mesh, mask_uvs)
     }
 
+    /// Upload a mesh for shade textures on other UV maps than the base texture's (RFC 0013 amendments 29 and 35, T04-072,
+    /// T04-086): `second` are the coordinates of the part's second UV map, `third` those of its third when a texture is
+    /// on it, one per vertex each. A [`crate::ShadeLook`] flags the layers read there in `second_uv` and `third_uv`.
+    pub fn create_shade_mesh(
+        &mut self,
+        mesh: &MeshData,
+        second: &[[f32; 2]],
+        third: Option<&[[f32; 2]]>,
+    ) -> Result<MeshHandle, RenderError> {
+        self.world
+            .create_shade_mesh(&self.device, mesh, second, third)
+    }
+
     /// Replace the layered ground the world draws (RFC 0013 amendment 15, T04-065). Nothing changes if it returns an
     /// error (a stale or unknown handle, a mesh without mask coordinates, a batch without a first layer, a non-finite
     /// number).
@@ -1413,7 +1426,23 @@ impl Renderer {
         second_uvs: &[[f32; 2]],
     ) -> Result<SkinnedMeshHandle, RenderError> {
         self.world
-            .create_skinned_mesh_with_second_uvs(&self.device, mesh, second_uvs)
+            .create_skinned_mesh_with_second_uvs(&self.device, mesh, second_uvs, None)
+    }
+
+    /// [`Renderer::create_skinned_mesh_with_second_uvs`] with a third set of texture coordinates too, for the shade
+    /// textures a [`crate::ShadeLook`] lays there in `third_uv` (RFC 0013 amendment 35, T04-086: the bush's stain).
+    pub fn create_skinned_mesh_with_third_uvs(
+        &mut self,
+        mesh: &SkinnedMeshData,
+        second_uvs: &[[f32; 2]],
+        third_uvs: &[[f32; 2]],
+    ) -> Result<SkinnedMeshHandle, RenderError> {
+        self.world.create_skinned_mesh_with_second_uvs(
+            &self.device,
+            mesh,
+            second_uvs,
+            Some(third_uvs),
+        )
     }
 
     /// Replace the skinned meshes the world draws: `draws[i]` becomes skinned instance `i`, posed by its own palette

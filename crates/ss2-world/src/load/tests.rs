@@ -2377,6 +2377,7 @@ fn an_animated_glass_surface_gets_the_refraction_material() {
         materials: Vec::new(),
         material_ids: BTreeMap::new(),
         material_presets: BTreeMap::new(),
+        third_maps: BTreeMap::new(),
         texture_paths: Vec::new(),
         texture_ids: BTreeMap::new(),
         mtr_cache: BTreeMap::new(),
@@ -2402,7 +2403,7 @@ fn an_animated_glass_surface_gets_the_refraction_material() {
         }],
         physical: ss2_format_mtr::PhysicalMaterial::None,
     };
-    let (id, uv_map, mask_map) = loader.skinned_material(Some(&material));
+    let (id, uv_map, mask_map, _) = loader.skinned_material(Some(&material));
     assert_eq!((uv_map, mask_map), (Some(2), Some(3)));
     assert!(loader.materials[id as usize].refraction.is_some());
 }
@@ -2416,6 +2417,7 @@ fn a_terrain_material_becomes_layered() {
         materials: Vec::new(),
         material_ids: BTreeMap::new(),
         material_presets: BTreeMap::new(),
+        third_maps: BTreeMap::new(),
         texture_paths: Vec::new(),
         texture_ids: BTreeMap::new(),
         mtr_cache: BTreeMap::new(),
@@ -2510,6 +2512,7 @@ fn a_water_material_becomes_water() {
         materials: Vec::new(),
         material_ids: BTreeMap::new(),
         material_presets: BTreeMap::new(),
+        third_maps: BTreeMap::new(),
         texture_paths: Vec::new(),
         texture_ids: BTreeMap::new(),
         mtr_cache: BTreeMap::new(),
@@ -2703,6 +2706,7 @@ fn a_shade_material_carries_its_own_look() {
         materials: Vec::new(),
         material_ids: BTreeMap::new(),
         material_presets: BTreeMap::new(),
+        third_maps: BTreeMap::new(),
         texture_paths: Vec::new(),
         texture_ids: BTreeMap::new(),
         mtr_cache: BTreeMap::new(),
@@ -2789,10 +2793,11 @@ fn a_shade_material_carries_its_own_look() {
         .flatten()
         .map(|l| names[l.texture as usize])
         .collect();
-    // The group on UV map 5 is read on the second coordinates, the one on map 7 is left out; no add colour, so no add
-    // texture.
-    assert_eq!(shades, ["noise20.tex", "noise30.tex"]);
+    // The group on UV map 5 is read on the second coordinates, the one on map 7 (T04-086) on the third ones; no add
+    // colour, so no add texture.
+    assert_eq!(shades, ["noise20.tex", "noise30.tex", "noise40.tex"]);
     assert_eq!(look.second_uv, [false, true, false, false]);
+    assert_eq!(look.third_uv, [false, false, true, false]);
     assert_eq!(look.shades[0].unwrap().uv, [0.5, 0.5, 0.1, 0.0]);
     assert!(look.add.is_none());
     // The gradient pulses the colour, the graphs move the textures their names say (`.20` the first shade texture,
@@ -2830,6 +2835,7 @@ fn a_part_carries_its_shade_texture_s_own_coordinates() {
         materials: Vec::new(),
         material_ids: BTreeMap::new(),
         material_presets: BTreeMap::new(),
+        third_maps: BTreeMap::new(),
         texture_paths: Vec::new(),
         texture_ids: BTreeMap::new(),
         mtr_cache: BTreeMap::new(),
@@ -2905,6 +2911,87 @@ fn a_part_carries_its_shade_texture_s_own_coordinates() {
     assert!(look.shades[0].is_some());
 }
 
+/// T04-086: a shade texture on a third UV map (the stain `Stain06`) is read on the part's third coordinates, next to
+/// one on a second map on its second ones.
+#[test]
+fn a_part_carries_a_third_set_of_coordinates_for_a_third_uv_map() {
+    use ss2_format_bmf::MaterialRef;
+    use ss2_format_mtr::{ShaderClass, ShaderConfig};
+    let vfs = MemoryVfs::new();
+    let mut loader = Loader {
+        vfs: &vfs,
+        skipped: Vec::new(),
+        materials: Vec::new(),
+        material_ids: BTreeMap::new(),
+        material_presets: BTreeMap::new(),
+        third_maps: BTreeMap::new(),
+        texture_paths: Vec::new(),
+        texture_ids: BTreeMap::new(),
+        mtr_cache: BTreeMap::new(),
+        skeleton_cache: BTreeMap::new(),
+        anim_cache: BTreeMap::new(),
+        report: LightmapReport::default(),
+    };
+    let tex = |path: &str| Param::Texture(TextureRef::External(path.into()));
+    let material = Material {
+        id: 4,
+        configs: vec![ShaderConfig {
+            shader: ShaderClass::Shade,
+            platform_mask: 3,
+            args_class: "CShadeShaderArgs".into(),
+            common: vec![(1, Param::BlendType(500))],
+            params: vec![
+                (10, tex("Wall.tex")),
+                (11, Param::UvMap(8)),
+                (20, tex("Gradient.tex")),
+                (21, Param::UvMap(6)),
+                (30, tex("Stain.tex")),
+                (31, Param::UvMap(7)),
+            ],
+            modifiers: Vec::new(),
+        }],
+        physical: ss2_format_mtr::PhysicalMaterial::None,
+    };
+    let surface = Surface {
+        indices: vec![0, 1, 2],
+        positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        normals: vec![[0.0, 1.0, 0.0]; 3],
+        tangents: None,
+        uv_sets: vec![
+            vec![[0.1, 0.1], [0.2, 0.2], [0.3, 0.3]],
+            vec![[0.0, 0.0], [0.0, 0.5], [0.0, 1.0]],
+            vec![[5.0, 5.0], [6.0, 6.0], [7.0, 7.0]],
+        ],
+        uv_map_ids: vec![8, 6, 7],
+        bone_weights: None,
+        bone_indices: None,
+        bone_palette: Vec::new(),
+        material: MaterialRef::None,
+        name: String::new(),
+        master: None,
+    };
+    let (parts, left_out) = loader.parts(std::slice::from_ref(&surface), &[Some(material)], None);
+    assert!(left_out.is_empty(), "{left_out:?}");
+    let part = &parts[0];
+    assert_eq!(
+        part.mask_uvs.as_deref(),
+        Some(&[[0.0, 0.0], [0.0, 0.5], [0.0, 1.0]][..]),
+        "the gradient's"
+    );
+    assert_eq!(
+        part.third_uvs.as_deref(),
+        Some(&[[5.0, 5.0], [6.0, 6.0], [7.0, 7.0]][..]),
+        "the stain's"
+    );
+    let look = loader.materials[part.material as usize]
+        .shade
+        .as_ref()
+        .unwrap();
+    assert_eq!(look.second_uv, [true, false, false, false]);
+    assert_eq!(look.third_uv, [false, true, false, false]);
+    assert!(look.shades[0].is_some() && look.shades[1].is_some());
+}
+
 /// T04-084: a later shade config drawn as a pass reads its shade texture on another UV map on the part's second
 /// coordinates, naming that map when the config drawn first needs none.
 #[test]
@@ -2919,6 +3006,7 @@ fn a_shade_pass_reads_its_texture_on_the_second_coordinates() {
         materials: Vec::new(),
         material_ids: BTreeMap::new(),
         material_presets: BTreeMap::new(),
+        third_maps: BTreeMap::new(),
         texture_paths: Vec::new(),
         texture_ids: BTreeMap::new(),
         mtr_cache: BTreeMap::new(),
@@ -3024,6 +3112,7 @@ fn a_first_specular_or_reflection_config_is_drawn_by_its_own_program() {
         materials: Vec::new(),
         material_ids: BTreeMap::new(),
         material_presets: BTreeMap::new(),
+        third_maps: BTreeMap::new(),
         texture_paths: Vec::new(),
         texture_ids: BTreeMap::new(),
         mtr_cache: BTreeMap::new(),

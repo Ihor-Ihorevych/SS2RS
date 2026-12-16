@@ -1059,6 +1059,26 @@ original clamps it; 2 when the file or the line is missing, the value the instal
 samples before a level is uploaded; `SS2_ANTI_ALIASING` (a level) overrides it as a diagnostic. The device is asked for
 the adapter-specific format features, where it has them, so counts of 2 and 8 can be used besides the guaranteed 4.
 
+### Amendment 35: shade textures on a third UV map (T04-086)
+
+Amendments 29 and 30 read a shade or add texture on the part's second UV map; a texture on a third one (the stain
+`Stain06` over the `1_2_ApproachingVillage` bushes' gradient) was left out, because the static world pipeline already
+used all 16 vertex attributes wgpu guarantees.
+
+- The world pipelines' second-coordinates buffer is widened from two floats to four per vertex: the second map's
+  coordinates in `xy` and the third map's in `zw`, in the same attribute slot, so the pipelines use no more
+  attributes. A mesh without such a buffer is given a shared zeroed one (never read).
+- `ShadeMaterial::third_uv` and `ShadeLook::third_uv` flag, as `second_uv` does, the layers read on the third
+  coordinates (a layer is on one set at most). The loader names the third map as the first shade or add texture map that
+  is neither the base texture's nor the second one; `ModelPart::third_uvs` and `SkinnedPart::third_uvs` carry its
+  coordinates (only with `mask_uvs`), and the validation checks them like `mask_uvs`.
+- `ss2_render::Renderer::create_shade_mesh(mesh, second, third)` replaces `create_layered_mesh` for static meshes
+  read for shade textures on other UV maps (`create_layered_mesh` stays for the layered ground, water and
+  refraction masks); `create_skinned_mesh_with_third_uvs(mesh, second, third)` is `create_skinned_mesh_with_second_uvs`
+  with the third set. A draw that flags a layer on coordinates its mesh does not have is an error, as before.
+- The app (`level_session::MeshUvs`, `model_part_uvs`, `skinned_part_uvs`) tells `shade_look` and `pass_looks` which
+  sets a mesh was made with, and a layer on a set it lacks is left out.
+
 ## Open questions
 
 - The UV v-direction and front-face winding of meshes are not yet verified (`docs/re/bmf.md`). The first
