@@ -634,6 +634,8 @@ fn hover_of(root: &ParamObject) -> Option<crate::hover::Hover> {
             number(root, "hpp_fSideDecceleration")
                 .unwrap_or_else(|| number(root, "hpp_fFrontDecceleration").unwrap_or(15.0)),
         ),
+        // Read from the model in `read_ride`.
+        joint: None,
     })
 }
 
@@ -844,6 +846,20 @@ pub fn read_ride(vfs: &dyn Vfs, path: &str) -> Option<RideProfile> {
         }
     } else {
         mobility(&params).map_or(RideKind::Other, RideKind::Ground)
+    };
+    // T09-435: a hovercraft's spring is the model's hover joint (its rays' lengths and offsets).
+    let kind = match kind {
+        RideKind::Ground(mut mobility) if mobility.hover.is_some() => {
+            let read = |file: &str| vfs.read(&VfsPath::new(file).ok()?).ok();
+            let joint = crate::model_clips::puppet_model_path(vfs, path)
+                .and_then(|model| read(&model))
+                .and_then(|bytes| crate::hover_joint::Joint::from_model(&bytes, &read));
+            if let Some(hover) = mobility.hover.as_mut() {
+                hover.joint = joint;
+            }
+            RideKind::Ground(mobility)
+        }
+        other => other,
     };
     let operating = object(root, "pp_opOperatingParams");
     Some(RideProfile {
