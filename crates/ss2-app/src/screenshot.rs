@@ -110,7 +110,7 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
 
 /// The statistics screen after its counters have run, over made-up numbers.
 fn statistics_shot(renderer: &mut Renderer, view: &mut MenuView, out: &Path) -> Result<(), String> {
-    use ss2_ui::statistics_screen::{Statistics, StatisticsScreen};
+    use ss2_ui::statistics_screen::{Medal, Statistics, StatisticsScreen};
     let mut screen = StatisticsScreen::new(Statistics {
         score: 12_300,
         difficulty: "NORMAL",
@@ -121,13 +121,22 @@ fn statistics_shot(renderer: &mut Renderer, view: &mut MenuView, out: &Path) -> 
         playing_seconds: 700,
         par_seconds: 900,
         bonuses: [5_000, 610, 800, 2_000, 200],
+        // `SS2_SHOT_MEDAL=gold` and `SS2_SHOT_CHEATED=1` show the two things the game does not give yet.
+        medal: match std::env::var("SS2_SHOT_MEDAL").as_deref() {
+            Ok("serious") => Some(Medal::Serious),
+            Ok("gold") => Some(Medal::Gold),
+            Ok("silver") => Some(Medal::Silver),
+            Ok("bronze") => Some(Medal::Bronze),
+            _ => None,
+        },
+        cheated: std::env::var("SS2_SHOT_CHEATED").is_ok(),
     });
     for _ in 0..600 {
         screen.update(1.0 / 60.0);
     }
     let mut list = DrawList::default();
     screen.draw(&mut list);
-    let image = if view.build_list(&list) {
+    let image = if view.build_statistics(&screen) {
         renderer.render_frame_to_image(view.frame(), theme::BACKGROUND)
     } else {
         renderer.render_to_image(&list, theme::BACKGROUND)
