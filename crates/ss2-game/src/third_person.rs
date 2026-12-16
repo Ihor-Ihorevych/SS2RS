@@ -48,10 +48,11 @@
 //! enemies' behaviours name. No wound clip: the enemies' wounds are their behaviours' `Damage`
 //! reactions, and the player has a player brain. No death clip seen: a dead player's view is not
 //! behind him (the original's third-person rule asks for a living puppet), so the first-person
-//! death view shows as before. No grab or throw clip of a carried prop: the puppet asks for
-//! `ObjectGrab`, `ObjectThrowPrepare` and `ObjectThrow`, which Sam's model does not have; the
-//! prop is held two metres in front of the eye, where the world draws it, and the weapons are
-//! put away while it is carried. The shots leave the barrel of the weapon's view model (its
+//! death view shows as before. The grab and throw of a carried prop (`ObjectGrab`,
+//! `ObjectThrowPrepare`, `ObjectThrow`) are played as actions ([`BodyAnimation::play_term`]) when
+//! the model has their clips (a term without a clip plays nothing, as the original's
+//! `mdlAnimationExists` check does); the prop is held two metres in front of the eye, where the
+//! world draws it, and the weapons are put away while it is carried. The shots leave the barrel of the weapon's view model (its
 //! `Barrel01` slot, from the eye) in the third person too: the original takes the shooting
 //! placement from the weapon's own (view) model whatever the view.
 //!
@@ -397,6 +398,27 @@ impl BodyAnimation {
                 elapsed: 0.0,
                 appear,
                 period,
+            });
+        }
+    }
+
+    /// Play the clip of an animation term once over everything (the grab and the throw of a
+    /// carried prop, T09-317): resolved like a tool's draw term, through the model's sound and
+    /// animation scheme. Nothing plays when the model has no clip for it.
+    pub fn play_term(&mut self, term: &str) {
+        let found = self
+            .clips
+            .resolve(term)
+            .alternatives
+            .into_iter()
+            .find_map(|a| Some((a.clip, a.seconds.filter(|s| *s > 0.0)?)));
+        if let Some((clip, seconds)) = found {
+            self.actions.retain(|a| a.clip != clip);
+            self.actions.push(Action {
+                clip,
+                seconds,
+                elapsed: 0.0,
+                fade_in: self.lerp,
             });
         }
     }

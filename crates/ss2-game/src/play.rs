@@ -273,6 +273,9 @@ pub struct PlaySession {
     saw_shake: SawShake,
     /// What the saw's middle ray met and nobody has taken yet ([`Self::take_weapon_contacts`]).
     weapon_contacts: Vec<WeaponContact>,
+    /// The animation terms of the player's own body waiting for the presentation (T09-317: the
+    /// grab and throw clips), taken by [`Self::take_body_terms`].
+    body_terms: Vec<&'static str>,
     /// This frame's own scatter sequence (`crate::hitscan` module docs); kept across shots so a
     /// held trigger's own pellets do not all land in the same spot.
     scatter_rng: ScatterLcg,
@@ -402,6 +405,7 @@ impl PlaySession {
             flames: Flames::new(),
             saw_shake: SawShake::default(),
             weapon_contacts: Vec::new(),
+            body_terms: Vec::new(),
             zoom_fov_multiplier: 1.0,
             zoom_damage_scale: 1.0,
             fire_before: false,
@@ -2191,6 +2195,11 @@ impl PlaySession {
     fn player_sound(&mut self, event: &'static str) {
         self.gameplay
             .queue_world_sound(crate::world_sounds::WorldSound::Player { event });
+        // The grab and the throw are also played by his body (the original's `ObjectGrab`,
+        // `ObjectThrowPrepare` and `ObjectThrow` handlers play the scheme's animation too).
+        if matches!(event, "ObjectGrab" | "ObjectThrowPrepare" | "ObjectThrow") {
+            self.body_terms.push(event);
+        }
     }
 
     /// Whether the use key would take a prop now (the prompt "press to take", T09-176).
@@ -2402,6 +2411,12 @@ impl PlaySession {
     /// [`crate::weapon_contact`]): for the sound; nothing in the game changes.
     pub fn take_weapon_contacts(&mut self) -> Vec<WeaponContact> {
         std::mem::take(&mut self.weapon_contacts)
+    }
+
+    /// Take the animation terms of the player's body asked for since the last call (T09-317): the
+    /// grab and the throw, which the body plays once over everything (nothing in the game changes).
+    pub fn take_body_terms(&mut self) -> Vec<&'static str> {
+        std::mem::take(&mut self.body_terms)
     }
 
     /// This frame's camera sway/damping and weapon walk-bob state (T09-008), for the app to apply
