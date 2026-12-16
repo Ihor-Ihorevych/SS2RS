@@ -1097,6 +1097,8 @@ impl PlaySession {
                     air_power_up: self
                         .is_power_up_active(PowerUpIndex::Jump)
                         .then_some(power_ups::JUMP_AIR_CONTROL),
+                    // T07-090: the level's own numbers for the ordinary window.
+                    air_level: self.gameplay.air_control_override(),
                 };
                 let gravity = self.scene.gravity;
                 // T09-081: the enabled barrier fields that stop a player are part of the world

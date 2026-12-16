@@ -11,6 +11,7 @@
 //!   one particular string" test could not be read (the string is not in the decompiled code) and is not applied.
 //! * **Time.** [`GameplayWorld::step_music`] is called once per update with the elapsed time; the sim never touches a device.
 
+use ss2_physics::controller::AirControlOverride;
 use ss2_sim::{EntityId, Record, RecordValue, SpawnReport};
 
 use super::{Alignment, GameplayWorld, MemberKey};
@@ -28,6 +29,10 @@ pub(super) struct MusicState {
     music: WorldMusic,
     /// The world-info entity the music commands go to.
     pub(super) world_info: Option<EntityId>,
+    /// The record's override of the player's ordinary air-control window (T07-090). Level data:
+    /// not saved, taken again from the freshly spawned level ([`GameplayWorld::adopt_level_data`]).
+    #[serde(skip)]
+    pub(super) air_control: AirControlOverride,
 }
 
 fn text_of(record: &Record, name: &str) -> Option<String> {
@@ -82,10 +87,22 @@ impl GameplayWorld {
                 self.music = MusicState {
                     music: WorldMusic::new(&level_data(record)),
                     world_info: id,
+                    air_control: AirControlOverride::from_record(
+                        float_of(record, "ep_fAirControlTimeOverride", -1.0),
+                        float_of(record, "ep_fAirControlFactorOverride", -1.0),
+                    ),
                 };
                 return;
             }
         }
+    }
+
+    /// The level's override of the player's ordinary air-control window (T07-090): the world-info
+    /// record's "air control time" and "air control factor", each unset when negative or absent.
+    /// The original's player reads them for every jump and every fall off a ledge.
+    #[must_use]
+    pub fn air_control_override(&self) -> AirControlOverride {
+        self.music.air_control
     }
 
     /// The music of a chapter restore goes on from the channels of the world `before` it.

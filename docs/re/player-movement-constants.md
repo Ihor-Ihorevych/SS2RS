@@ -158,7 +158,13 @@ applies for as long as the player is airborne):
   read in full for this page (medium: a shared global float constant, confirmed by reading its raw
   value in the shipped binary; not a value `player-rules.md` or any `.ep` file states). This default
   is overridden, per `player-rules.md` 7.2, by the world info entity's own two members when they are
-  not negative — a per-level, not per-player, override this page did not read.
+  not negative — a per-level, not per-player, override.
+  *T07-090 (code, medium; read in the player's getters and its reset):* the player class reads the
+  record's two members (`ep_fAirControlFactorOverride`, `ep_fAirControlTimeOverride`, -1 when unset)
+  for every jump and for the reset on landing, after the "serious jump" power-up and before the
+  defaults; a launch pad's throw passes its own numbers and does not read them. In the shipped
+  levels no campaign level sets them (all -1 or absent); only five deathmatch maps do (time 10,
+  1000, 1000, 1000 and 5000 s; factor 2 once).
 - Its **velocity multiplier** (`en_fAirControlVelocityMultiplier`) defaults to **1.0** (read in full:
   four reset sites in `OnCreate`/`ResetDynamicMembers`-style functions all write the bit pattern of
   `1.0f`).
