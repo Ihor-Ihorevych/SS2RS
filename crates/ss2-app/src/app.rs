@@ -1102,7 +1102,13 @@ impl App {
             return Some(Place::Slots(slots.focus()));
         }
         match (self.state.scene, &self.phase) {
-            (Scene::Menu, _) => Some(Place::Menu(self.menu.screen(), self.menu.focused())),
+            (Scene::Menu, _) => {
+                // The buttons of an open question count as rows past the screen's own.
+                let focus = (self.menu.question_focus())
+                    .map(|yes| 100 + usize::from(yes))
+                    .or(self.menu.focused());
+                Some(Place::Menu(self.menu.screen(), focus))
+            }
             (Scene::Playing, Some(Phase::Picking(picker))) => {
                 Some(Place::Levels(picker.focused().map(str::to_string)))
             }
