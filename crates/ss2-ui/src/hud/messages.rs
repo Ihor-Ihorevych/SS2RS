@@ -16,7 +16,7 @@
 //!
 //! **Chosen, not read**: when the files are not read, a fade in of [`FADE_IN`] seconds and a fade out of
 //! [`FADE_OUT`] seconds, the stay of a line whose script gave none ([`DEFAULT_STAY`]) and the stay of the pickup
-//! line ([`PICKUP_STAY`]); the pickup line's "full" suffix (an item the player could not take) is not drawn.
+//! line ([`PICKUP_STAY`]); the pickup line's "full" form is [`PickupLine::full`].
 
 use std::collections::VecDeque;
 
@@ -193,6 +193,18 @@ impl PickupLine {
             self.label.push_str(&self.amount.to_string());
         }
         self.since_last = 0.0;
+        self.active = true;
+    }
+
+    /// An item was picked up and the player cannot take more of it (T09-491): the line reads `name full` (`full` being
+    /// the translated word) and starts its effect from the beginning. As in the original it does not touch what the
+    /// next pickup adds up to: the item, the amount and the time of the last pickup stay as they were.
+    pub fn full(&mut self, name: &str, full: &str) {
+        self.label.clear();
+        self.label.push_str(name);
+        self.label.push(' ');
+        self.label.push_str(full);
+        self.age = 0.0;
         self.active = true;
     }
 
