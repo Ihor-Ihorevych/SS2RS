@@ -1027,6 +1027,54 @@ fn a_swimmer_climbs_out_onto_a_low_bank_and_jumps_out_of_the_water() {
 }
 
 #[test]
+fn a_swimmer_keeps_a_body_length_off_a_wall_it_cannot_climb_and_a_wader_does_not() {
+    // T07-066: the swimmer's second capsule lies along its heading, half the body length long.
+    let cfg = WalkConfig::PROVISIONAL;
+    let (w, water) = pool(8.0);
+    let mut p = Walker::new(Vec3::new(0.0, -1.1, 0.0));
+    run(&w, &mut p, &swim(forward(), water), 4.0);
+    assert_eq!(p.pose(), WaterPose::Swim);
+    let off = p.position.z + 10.0;
+    assert!(
+        off > cfg.height * 0.5 - 0.05 && off < cfg.height * 0.5 + 0.2,
+        "the lying capsule's end meets the wall: {off}"
+    );
+    // Walking in shallow water, only the upright capsule is there: it comes up to the wall.
+    let shallow = FluidColumn {
+        surface: 0.4,
+        bottom: -1.0,
+        density: 1000.0,
+    };
+    let mut q = Walker::new(Vec3::new(0.0, -2.9, 0.0));
+    let wall = world(&[
+        (Vec3::new(-20.0, -4.0, -20.0), Vec3::new(20.0, -3.0, 20.0)),
+        (Vec3::new(-20.0, -3.0, -20.0), Vec3::new(20.0, 8.0, -10.0)),
+    ]);
+    run(&wall, &mut q, &swim(forward(), shallow), 4.0);
+    assert_eq!(q.pose(), WaterPose::Land);
+    assert!(q.position.z + 10.0 < cfg.radius + 0.1, "{}", q.position.z);
+}
+
+#[test]
+fn a_swimmer_gets_out_onto_banks_of_every_height_it_can_reach_without_a_snag() {
+    // T07-066: forward keys alone, no jump key, at a bank 0.1 to 1.0 m over the surface.
+    for bank in [0.1, 0.3, 0.5, 0.8, 1.0] {
+        let (w, water) = pool(bank);
+        let mut p = Walker::new(Vec3::new(0.0, -1.1, 0.0));
+        run(&w, &mut p, &swim(forward(), water), 3.0);
+        assert_eq!(p.pose(), WaterPose::Land, "bank {bank}: {:?}", p.position);
+        assert!(
+            p.grounded && (p.position.y - bank).abs() < 0.05,
+            "bank {bank}: {:?}",
+            p.position
+        );
+        // And on along the bank, not stuck at its edge.
+        run(&w, &mut p, &swim(forward(), water), 1.0);
+        assert!(p.position.z < -11.0, "bank {bank}: {:?}", p.position);
+    }
+}
+
+#[test]
 fn water_too_thin_to_swim_in_is_walked_through() {
     let thin = FluidColumn {
         surface: 3.0,
