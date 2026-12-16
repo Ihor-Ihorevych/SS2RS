@@ -4,12 +4,12 @@
 //! lines through the middle (a vertical one at x 320, a horizontal one at y 240), the wheel picture at the centre (tinted by the aimed entity's colour at
 //! half opacity, white when nothing is aimed at), the mask picture as four mirrored quarters of 240 by 240 centred at (200, 120), (440, 120), (200, 360)
 //! and (440, 360), black bars over x 0 to 80 and 560 to 640, the eye picture at (480, 230) and the arrow at (160, 230), the LED at (285, 275) (green when the
-//! weapon is ready, red otherwise) and two lines of text at y 245 in a light blue: the zoom factor right aligned at x 488 and the distance to the aimed point at
-//! x 152 (`---.-` when nothing is aimed at). A picture is drawn at its own size in texels, the positions are its centre.
+//! weapon is ready, red otherwise) and two lines of text at y 245 in a light blue: the zoom factor right aligned at x 488 and the distance to the first surface the view ray meets at
+//! x 152 (`---.-` when it meets none). A picture is drawn at its own size in texels, the positions are its centre.
 //!
 //! **Stand-ins:** the wheel's turn is not recoverable from the original (its angle is not visible in the decompiled code), so the wheel here turns once
 //! over the zoom ramp; the zoom factor's text format (one decimal) is a guess; the original's own font for the two numbers is not known, so the
-//! counters' font is used; the aimed entity's colour is red for an enemy the original may aim at and white otherwise.
+//! counters' font is used.
 
 use crate::draw::Color;
 use crate::geometry::Rect;
