@@ -28,6 +28,8 @@ pub enum Question {
     ApplySettings,
     /// The Defaults button of an options page: asked by the options panel, never by the menu.
     RestoreDefaults,
+    /// Delete a player profile (T10-094): asked by the profile screen, never by the menu.
+    DeleteProfile,
 }
 
 impl Question {
@@ -48,6 +50,10 @@ impl Question {
             Question::ApplySettings => &["Apply these settings", "(this might take a while)?"],
             // `ETRSVideoOptionsMenu.ResetToDefaults`.
             Question::RestoreDefaults => &["Restore default settings?"],
+            Question::DeleteProfile => &[
+                "Are you sure you want to delete this player?",
+                "Game progress and settings will be lost.",
+            ],
         }
     }
 }

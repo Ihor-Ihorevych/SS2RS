@@ -49,7 +49,13 @@ fn draws(frame: &HudFrame, wanted: MenuImage) -> bool {
 fn a_new_game_asks_for_the_difficulty_first() {
     let mut menu = original();
     assert_eq!(menu.screen(), ScreenId::Title);
-    assert!(nav(&mut menu, NavInput::Activate).is_empty());
+    // "Single Player" asks the host for the profile list; the choice there opens the screen.
+    assert_eq!(
+        nav(&mut menu, NavInput::Activate),
+        vec![MenuCommand::OpenProfiles]
+    );
+    assert_eq!(menu.screen(), ScreenId::Title);
+    menu.open_single();
     assert_eq!(menu.screen(), ScreenId::SingleNew);
     assert!(nav(&mut menu, NavInput::Activate).is_empty());
     assert_eq!(menu.screen(), ScreenId::Difficulty);
@@ -70,6 +76,7 @@ fn a_saved_game_adds_continue_playing() {
     menu.set_can_continue(true);
     assert_eq!(menu.screen(), ScreenId::Title);
     nav(&mut menu, NavInput::Activate);
+    menu.open_single();
     assert_eq!(menu.screen(), ScreenId::SingleContinue);
     assert_eq!(
         nav(&mut menu, NavInput::Activate),
@@ -99,7 +106,11 @@ fn the_pointer_hits_the_original_places_and_the_back_entry() {
         x: r.x + r.w / 2.0,
         y: r.y + r.h / 2.0,
     };
-    click(&mut menu, middle(first));
+    assert_eq!(
+        click(&mut menu, middle(first)),
+        vec![MenuCommand::OpenProfiles]
+    );
+    menu.open_single();
     assert_eq!(menu.screen(), ScreenId::SingleNew);
     click(&mut menu, middle(back_rect(ScreenId::SingleNew).unwrap()));
     assert_eq!(menu.screen(), ScreenId::Title);
@@ -265,7 +276,7 @@ fn without_the_original_the_options_keep_the_placeholder_layout() {
 fn a_saved_game_adds_load_game_on_the_single_player_screen() {
     let mut menu = original();
     menu.set_can_continue(true);
-    nav(&mut menu, NavInput::Activate);
+    menu.open_single();
     nav(&mut menu, NavInput::Down);
     nav(&mut menu, NavInput::Down);
     assert_eq!(
@@ -323,6 +334,38 @@ fn the_name_popup_draws_over_the_save_list_and_shows_the_typed_text() {
     let mut typed = HudFrame::default();
     skin().draw_slots(&screen.view(), 0.25, &mut typed);
     assert!(typed.cmds.len() > before, "one more character is drawn");
+}
+
+#[test]
+fn the_profile_list_draws_its_rows_and_each_popup_adds_to_the_frame() {
+    use crate::data_wizard::WizardInput;
+    use crate::profile_screen::ProfileScreen;
+    let names = vec!["Serious Sam".to_string(), "Mia".to_string()];
+    let mut screen = ProfileScreen::new(names, 0);
+    screen.set_kept(Some(0));
+    let draw = |screen: &ProfileScreen| {
+        let mut frame = HudFrame::default();
+        skin().draw_profiles(&screen.view(), 0.25, &mut frame);
+        frame
+    };
+    let plain = draw(&screen);
+    assert!(draws(&plain, MenuImage::Background));
+    assert!(draws(&plain, MenuImage::ActiveTile), "the focused row");
+    screen.begin_new();
+    let naming = draw(&screen);
+    assert!(naming.cmds.len() > plain.cmds.len(), "the name popup");
+    for _ in 0..40 {
+        screen.handle_typing(WizardInput::Backspace);
+    }
+    screen.handle_typing(WizardInput::Ui(UiInput::Nav(NavInput::Activate)));
+    assert!(screen.view().notice.is_some());
+    let message = draw(&screen);
+    assert!(message.cmds.len() > plain.cmds.len(), "the OK message");
+    screen.set_profiles(vec!["Serious Sam".to_string(), "Mia".to_string()], 0, 1);
+    screen.begin_delete();
+    assert!(screen.view().question.is_some());
+    let asked = draw(&screen);
+    assert!(asked.cmds.len() > plain.cmds.len(), "the question");
 }
 
 /// The extent of the picture of `wanted` in `frame`.

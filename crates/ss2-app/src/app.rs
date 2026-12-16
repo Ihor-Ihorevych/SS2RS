@@ -49,6 +49,7 @@ use ss2_ui::hud::{
     VehicleShown,
 };
 use ss2_ui::level_select::{LevelPicker, PickerCommand};
+use ss2_ui::profile_screen::ProfileScreen;
 use ss2_ui::scale::ScreenMetrics;
 use ss2_ui::slot_screen::{SlotMode, SlotScreen};
 use ss2_ui::{Canvas, Color, DrawList, Menu, MenuCommand, UiInput, Vec2, theme};
@@ -90,6 +91,8 @@ use ss2_ui::statistics_screen::StatisticsSound;
 
 #[path = "app_netricsa.rs"]
 pub(crate) mod netricsa;
+#[path = "app_profiles.rs"]
+mod profile_flow;
 #[path = "app_saves.rs"]
 mod saves;
 #[path = "app_slots.rs"]
@@ -540,6 +543,10 @@ struct App {
     pending_carry: Option<PlayerCarry>,
     /// T10-045: the saved game to lay over the level being loaded (module `saves`).
     pending_load: Option<SaveGame>,
+    /// T10-094: the player profiles; `None` in a run that has no configuration folder to keep them in.
+    profiles: Option<crate::profiles::ProfileStore>,
+    /// The profile list, while it is up over the main menu.
+    profile_screen: Option<ProfileScreen>,
     /// T10-033: the save or load list, while it is up over a menu.
     slots: Option<SlotScreen>,
     /// The level whose picture the list shows now.
@@ -616,9 +623,14 @@ pub(crate) struct RunOptions<'a> {
 
 /// Run the interactive app.
 pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
-    let settings_path = options
+    // T10-094: the player's files are those of the profile that was in use last (the first one's are where they always were).
+    let profiles = options
         .paths
-        .map(PlatformPaths::settings_file)
+        .map(|paths| crate::profiles::ProfileStore::open(&paths.config_dir, &paths.save_dir));
+    let in_use = profiles.as_ref().map(|store| store.paths(store.active()));
+    let settings_path = in_use
+        .as_ref()
+        .map(|p| p.settings.clone())
         .or_else(Settings::default_path);
     let settings = effective_settings(settings_path.as_deref(), options.overrides)?;
     let mut config = WindowConfig {
@@ -642,7 +654,8 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
     app.start_level = options.start_level;
     app.start_chapter = options.start_chapter;
     app.debug_shots = options.debug_shots;
-    app.save_dir = options.paths.map(|paths| paths.save_dir.clone());
+    app.save_dir = in_use.map(|p| p.saves);
+    app.profiles = profiles;
     app.refresh_continue();
     app.combo_weapons = options.combo_weapons;
     app.stats = FrameStats::from_env();
@@ -688,17 +701,8 @@ impl App {
             .vfs()
             .map(controls::import_profile)
             .unwrap_or_default();
-        if !loaded.mouse_chosen {
-            // Not chosen yet: start from the mouse of the original's own options.
-            let (low, high) = ss2_game::settings::SENSITIVITY_RANGE;
-            let gameplay = &mut loaded.game.gameplay;
-            if let Some(s) = imported.sensitivity {
-                gameplay.mouse_sensitivity = s.clamp(low, high);
-            }
-            if let Some(invert) = imported.invert {
-                gameplay.invert_mouse = invert;
-            }
-        }
+        // Not chosen yet: start from the mouse of the original's own options.
+        profile_flow::apply_original_mouse(&mut loaded, &imported);
         let install_ramp = levels
             .vfs()
             .map(crate::display_ramp::from_install)
@@ -757,6 +761,8 @@ impl App {
                 .expect("the default dynamic-resolution config and ceiling are valid"),
             pending_carry: None,
             pending_load: None,
+            profiles: None,
+            profile_screen: None,
             slots: None,
             slots_picture: None,
             save_dir: None,
@@ -1110,6 +1116,9 @@ impl App {
         if self.wizard.is_some() || self.level_end.is_some() {
             return None;
         }
+        if let Some(profiles) = &self.profile_screen {
+            return Some(Place::Profiles(profiles.focus()));
+        }
         if let Some(slots) = &self.slots {
             return Some(Place::Slots(slots.focus()));
         }
@@ -1177,6 +1186,10 @@ impl App {
             }
             return;
         }
+        if self.profile_screen.is_some() {
+            self.profiles_input(input);
+            return;
+        }
         if self.slots.is_some() {
             self.slots_input(input);
             return;
@@ -1230,6 +1243,7 @@ impl App {
                 MenuCommand::ContinuePlaying => self.continue_after_game_over(),
                 MenuCommand::RestartLevel => self.restart_level(),
                 MenuCommand::OpenOptions => self.open_options(),
+                MenuCommand::OpenProfiles => self.open_profiles(),
                 MenuCommand::OptionsApplied => {
                     self.options_applied();
                     continue;
@@ -1489,11 +1503,16 @@ impl App {
                 self.state.scene = Scene::Playing;
                 self.quick_load();
             }
+        } else if self.profile_key(key) {
+            // The list's own keys (new, change name, delete) were taken.
         } else if let Some(nav) = nav_for_key(key) {
-            let naming = self.slots.as_ref().is_some_and(SlotScreen::naming);
+            let naming =
+                self.slots.as_ref().is_some_and(SlotScreen::naming) || self.profile_naming();
             self.dispatch(UiInput::Nav(nav));
             // Space opened the "Enter name" popup: its text must not be typed into it.
-            if !naming && self.slots.as_ref().is_some_and(SlotScreen::naming) {
+            let named =
+                self.slots.as_ref().is_some_and(SlotScreen::naming) || self.profile_naming();
+            if !naming && named {
                 self.wizard_keys.swallow_text_of(key);
             }
         }
@@ -2178,6 +2197,14 @@ impl App {
             _ if self.wizard.is_some() => {
                 if let Some(wizard) = &self.wizard {
                     wizard.draw_into(&mut self.draw_list);
+                }
+                theme::BACKGROUND
+            }
+            (Scene::Menu, _) if self.profile_screen.is_some() => {
+                self.draw_list.clear();
+                if let Some(screen) = &self.profile_screen {
+                    screen.draw(&mut self.draw_list);
+                    skinned = self.menu_view.build_profiles(&screen.view(), menu_time);
                 }
                 theme::BACKGROUND
             }
@@ -3116,6 +3143,12 @@ impl AppHandler for App {
             self.naming_input(input);
             return self.control();
         }
+        if let PlatformEvent::Input(input @ (InputEvent::Key { .. } | InputEvent::Text(_))) = &event
+            && self.profile_naming()
+        {
+            self.profile_naming_input(input);
+            return self.control();
+        }
         if self.menu_capture(&event) {
             return self.control();
         }
@@ -3150,7 +3183,9 @@ impl AppHandler for App {
                 repeat,
             }) => self.key_pressed(key, repeat),
             PlatformEvent::Input(InputEvent::Scroll { dy, .. }) => {
-                if let Some(slots) = &mut self.slots {
+                if let Some(profiles) = &mut self.profile_screen {
+                    profiles.wheel(dy);
+                } else if let Some(slots) = &mut self.slots {
                     slots.wheel(dy);
                 } else if self.wizard.is_none()
                     && matches!(self.state.scene, Scene::Playing)

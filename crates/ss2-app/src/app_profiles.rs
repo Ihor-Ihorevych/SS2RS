@@ -1,0 +1,222 @@
+//! The profile list (T10-094): "Single Player" of the original's main menu opens it, the way the original's menu
+//! does, and choosing a profile there opens the single player screen. The screen is `ss2_ui::profile_screen`; the
+//! profiles themselves are [`crate::profiles::ProfileStore`]. This is the part that makes, renames and deletes the
+//! profiles on disk and that puts the chosen profile's settings, key bindings and saves in force.
+//!
+//! A profile carries the player's own choices: the key bindings, the gameplay and crosshair options and the
+//! difficulty, and the saves. The window, display (gamma), graphics and sound options stay as they are when another profile is
+//! chosen (the original keeps those in its own options file, not in the profile).
+
+use ss2_core::settings::Settings;
+use ss2_platform_api::{InputEvent, KeyCode};
+use ss2_ui::UiInput;
+use ss2_ui::profile_screen::{ProfileCommand, ProfileScreen};
+
+use super::{App, MenuCommand, controls, options};
+
+impl App {
+    /// "Single Player": show the profile list, or go straight on when there is nowhere to keep profiles.
+    pub(super) fn open_profiles(&mut self) {
+        let Some(store) = &self.profiles else {
+            self.menu.open_single();
+            return;
+        };
+        let mut screen = ProfileScreen::new(store.names(), store.active());
+        screen.set_kept(Some(0));
+        self.profile_screen = Some(screen);
+    }
+
+    /// An input while the list is up.
+    pub(super) fn profiles_input(&mut self, input: UiInput) {
+        let Some(command) = self.profile_screen.as_mut().and_then(|s| s.handle(input)) else {
+            return;
+        };
+        self.profile_command(command);
+    }
+
+    /// Keys and typed text while the name popup is up: they type, they do not navigate. F12 still takes a screenshot.
+    pub(super) fn profile_naming_input(&mut self, input: &InputEvent) {
+        if let InputEvent::Key {
+            key: KeyCode::F12,
+            pressed: true,
+            repeat,
+        } = input
+        {
+            self.key_pressed(KeyCode::F12, *repeat);
+            return;
+        }
+        let Some(input) = self.wizard_keys.map(input, true) else {
+            return;
+        };
+        let Some(command) = self
+            .profile_screen
+            .as_mut()
+            .and_then(|screen| screen.handle_typing(input))
+        else {
+            return;
+        };
+        self.profile_command(command);
+    }
+
+    /// The keys of the list that are not navigation: Insert makes a profile, F2 changes the name of the focused one and
+    /// Delete deletes it. `true` when the key was one of them.
+    pub(super) fn profile_key(&mut self, key: KeyCode) -> bool {
+        let Some(screen) = self.profile_screen.as_mut() else {
+            return false;
+        };
+        match key {
+            KeyCode::Insert => screen.begin_new(),
+            KeyCode::F2 => screen.begin_rename(),
+            KeyCode::Delete => screen.begin_delete(),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Whether the name popup of the list is up (the keyboard then types).
+    pub(super) fn profile_naming(&self) -> bool {
+        self.profile_screen
+            .as_ref()
+            .is_some_and(ProfileScreen::naming)
+    }
+
+    /// What the list asked for.
+    fn profile_command(&mut self, command: ProfileCommand) {
+        match command {
+            ProfileCommand::Back => self.profile_screen = None,
+            ProfileCommand::Choose(index) => {
+                self.profile_screen = None;
+                self.use_profile(index);
+                self.menu.open_single();
+            }
+            ProfileCommand::Create(name) => {
+                let made = self.profiles.as_mut().map(|s| s.create(&name));
+                match made {
+                    Some(Ok(index)) => self.profiles_changed(index),
+                    Some(Err(problem)) => self.profile_problem(problem),
+                    None => {}
+                }
+            }
+            ProfileCommand::Rename(index, name) => {
+                let renamed = self.profiles.as_mut().map(|s| s.rename(index, &name));
+                match renamed {
+                    Some(Ok(())) => self.profiles_changed(index),
+                    Some(Err(problem)) => self.profile_problem(problem),
+                    None => {}
+                }
+            }
+            ProfileCommand::Delete(index) => {
+                let was_in_use = self.profiles.as_ref().is_some_and(|s| s.active() == index);
+                let deleted = self.profiles.as_mut().map(|s| s.delete(index));
+                match deleted {
+                    Some(Ok(())) => {
+                        if was_in_use {
+                            // The store went back to the first profile: its files are the ones in force now.
+                            self.load_profile(0);
+                        }
+                        self.profiles_changed(index);
+                    }
+                    Some(Err(problem)) => self.profile_problem(problem),
+                    None => {}
+                }
+            }
+        }
+    }
+
+    fn profile_problem(&mut self, problem: ss2_ui::profile_screen::ProfileProblem) {
+        if let Some(screen) = &mut self.profile_screen {
+            screen.show_problem(problem);
+        }
+    }
+
+    /// The store changed: show its names, the focus on row `focus`.
+    fn profiles_changed(&mut self, focus: usize) {
+        let Some(store) = &self.profiles else {
+            return;
+        };
+        let (names, active) = (store.names(), store.active());
+        if let Some(screen) = &mut self.profile_screen {
+            screen.set_profiles(names, active, focus);
+        }
+    }
+
+    /// Play as profile `index`: its settings, key bindings and saves are in force from now on, and it is the profile
+    /// the next start opens with.
+    fn use_profile(&mut self, index: usize) {
+        let Some(store) = self.profiles.as_mut() else {
+            return;
+        };
+        if store.active() == index {
+            return;
+        }
+        store.set_active(index);
+        self.load_profile(index);
+    }
+
+    /// Put the files of profile `index` in force. What the player changes from now on is saved there.
+    fn load_profile(&mut self, index: usize) {
+        let Some(store) = &self.profiles else {
+            return;
+        };
+        let paths = store.paths(index);
+        let dir = paths.settings.parent().map(std::path::Path::to_path_buf);
+        self.bindings_path = dir.as_ref().map(|d| d.join("bindings.toml"));
+        let options_path = options::options_file(&paths.settings);
+        self.options_path = Some(options_path.clone());
+        self.save_dir = Some(paths.saves);
+
+        let core = Settings::load_from(&paths.settings);
+        let mut loaded = options::load(&core, Some(&options_path));
+        let imported = self
+            .levels
+            .vfs()
+            .map(controls::import_profile)
+            .unwrap_or_default();
+        apply_original_mouse(&mut loaded, &imported);
+        let from_file = loaded.game.clone();
+        // The window, the screen's gamma ramp, the graphics and the sound stay as they are in the window now.
+        let mut game = loaded.game;
+        game.video = self.game.video.clone();
+        game.display = self.game.display;
+        game.quality = self.game.quality.clone();
+        game.audio = self.game.audio;
+
+        let keys = self
+            .key_defaults
+            .clone()
+            .load_over(self.bindings_path.as_deref());
+        self.controls.set_keys(keys);
+        let mut shown = self.state.settings.clone();
+        game.write_core(&mut shown);
+        let mut effects = self.state.apply(MenuCommand::SettingsChanged(shown));
+        effects.set_fullscreen = None;
+        // The files are written only where this changes what they hold.
+        effects.save_settings = self.state.settings != core;
+        if game != from_file
+            && let Err(e) = options::save(&options_path, &game)
+        {
+            tracing::warn!("could not save the options: {e}");
+        }
+        self.game = game;
+        self.settings_path = Some(paths.settings);
+        self.crosshair = self.profile_crosshair.chosen(&self.game.crosshair);
+        self.settings_in_force();
+        self.run_effects(effects);
+        self.refresh_continue();
+    }
+}
+
+/// The original's own mouse (`Sam2.ini`) for a profile that has chosen none yet.
+pub(super) fn apply_original_mouse(loaded: &mut options::Loaded, imported: &controls::Imported) {
+    if loaded.mouse_chosen {
+        return;
+    }
+    let (low, high) = ss2_game::settings::SENSITIVITY_RANGE;
+    let gameplay = &mut loaded.game.gameplay;
+    if let Some(s) = imported.sensitivity {
+        gameplay.mouse_sensitivity = s.clamp(low, high);
+    }
+    if let Some(invert) = imported.invert {
+        gameplay.invert_mouse = invert;
+    }
+}

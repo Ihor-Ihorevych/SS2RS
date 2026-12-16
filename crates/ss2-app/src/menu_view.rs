@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use ss2_render::{ImageHandle, Renderer, UiFrame, push_hud_frame};
 use ss2_ui::hud::{HudFrame, HudImage};
 use ss2_ui::menu_skin::{MenuImage, MenuSkin};
+use ss2_ui::profile_screen::ProfileView;
 use ss2_ui::scale::ScreenMetrics;
 use ss2_ui::slot_screen::SlotView;
 use ss2_ui::statistics_screen::{Medal, StatisticsScreen};
@@ -172,6 +173,16 @@ impl MenuView {
         self.convert()
     }
 
+    /// Build the frame of the profile list. `false` without assets.
+    pub(crate) fn build_profiles(&mut self, view: &ProfileView, time: f32) -> bool {
+        let Some(assets) = &self.assets else {
+            return false;
+        };
+        self.hud.clear();
+        assets.skin.draw_profiles(view, time, &mut self.hud);
+        self.convert()
+    }
+
     /// Show `picture` as the level picture of the save screens (the old one is destroyed).
     pub(crate) fn set_level_picture(
         &mut self,
@@ -249,6 +260,8 @@ pub(crate) enum Place {
     Levels(Option<String>),
     /// The save or load list, with the focused row.
     Slots(usize),
+    /// The profile list, with the focused row.
+    Profiles(usize),
 }
 
 /// The original's menu sounds.
@@ -268,9 +281,9 @@ pub(crate) fn click(
     let before = before?;
     let screen_changed = match (before, after) {
         (Place::Menu(a, _), Some(Place::Menu(b, _))) => a != b,
-        (Place::Levels(_), Some(Place::Levels(_))) | (Place::Slots(_), Some(Place::Slots(_))) => {
-            false
-        }
+        (Place::Levels(_), Some(Place::Levels(_)))
+        | (Place::Slots(_), Some(Place::Slots(_)))
+        | (Place::Profiles(_), Some(Place::Profiles(_))) => false,
         _ => true,
     };
     match input {

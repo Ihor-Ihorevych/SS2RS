@@ -137,7 +137,7 @@ fn pointer_and_nav_fuzz_never_panics_and_keeps_focus_valid() {
             ScreenId::SingleNew | ScreenId::SingleContinue | ScreenId::Difficulty => {
                 m.set_original(true);
                 m.set_can_continue(screen == ScreenId::SingleContinue);
-                m.handle(UiInput::Nav(NavInput::Activate));
+                m.open_single();
                 if screen == ScreenId::Difficulty {
                     m.handle(UiInput::Nav(NavInput::Activate));
                 }
