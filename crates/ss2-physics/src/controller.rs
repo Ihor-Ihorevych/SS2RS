@@ -66,10 +66,21 @@
 //! original's mechanism swap does. **Stand-ins**: the original drives a physical body with a
 //! motion joint and lets the physics float it; here the water record's acceleration (50) and
 //! deceleration (10) are rates of change of velocity, and the float is damped by a drag of
-//! [`WATER_DRAG`] per second that is not in the data. The swimming mechanism's second, lying
-//! capsule is not modelled (the body stays the upright one). A blocked swimmer steps up onto a
+//! [`WATER_DRAG`] per second that is not in the data. A blocked swimmer steps up onto a
 //! ledge, so a bank up to [`WalkConfig::swim_step_height`] over the swimmer's feet is climbed
 //! (**stand-in**).
+//!
+//! **The swimmer's hull (T07-066).** In the water poses the original swaps the player's
+//! mechanism for its `Swimming` template (data, high): the upright capsule and a second one
+//! turned to lie along the heading, as long and as wide as the upright one, its middle at half
+//! the height over the feet. The body therefore stops a half body length (about 1 m) off a wall
+//! or bank it meets, not a radius; the body's cast sweeps the lying part as a row of spheres. The
+//! bank climb then carries the body that far on in one go (**stand-in**), and the original's
+//! **auto-jump**, which the code does not bar in the water poses, jumps a swimmer out at a ledge
+//! the climb cannot take (move keys held, the jump key not, once a second). Not modelled: the
+//! lying capsule following the look's pitch, and the joint forces behind the 50 and 10 (the land
+//! record's 75 and 45 measured as about 47 and 57 per second squared, so the water's are
+//! probably not the same numbers either).
 //!
 //! The eye follows the pose: [`WalkConfig::swim_eye_height`] and
 //! [`WalkConfig::dive_eye_height`] in the water, and every change of the eye's height, crouching
@@ -178,6 +189,12 @@ const SKIN: f32 = 0.01;
 const TOUCH: f32 = 1e-4;
 /// Slide iterations per move.
 const MAX_SLIDES: usize = 4;
+/// How deep into a surface the swimmer's lying capsule may be pressed and still be stopped by it
+/// rather than left to find its own way out, metres (T07-066).
+const LYING_TOUCH: f32 = 0.05;
+/// How far past its lying capsule's reach a swimmer's climb onto a bank carries the body,
+/// metres (stand-in, T07-066).
+const LYING_CLIMB_EXTRA: f32 = 0.1;
 /// Horizontal speed below which no footstep distance accumulates (standing still, not a real
 /// step), metres per second.
 const MIN_FOOTSTEP_SPEED: f32 = 0.05;
@@ -451,6 +468,10 @@ pub struct Walker {
     auto_jumped: Option<f32>,
     /// How far above (+) or below (-) its place the eye still is after a step, metres.
     eye_step: f32,
+    /// While a swimmer or diver is moved: the horizontal direction its lying capsule points in
+    /// (T07-066). Transient, set and cleared inside one substep: never saved.
+    #[serde(skip)]
+    lying: Option<Vec3>,
 }
 
 impl Walker {
@@ -479,6 +500,7 @@ impl Walker {
             jumped_from_water: false,
             auto_jumped: None,
             eye_step: 0.0,
+            lying: None,
         }
     }
 
@@ -707,7 +729,14 @@ impl Walker {
         self.eye_step -= self.eye_step * (h / EYE_STEP_TIME).min(1.0);
         self.take_pose(cfg, input);
         if self.pose != WaterPose::Land {
+            let (sy, cy) = if input.yaw.is_finite() {
+                input.yaw.sin_cos()
+            } else {
+                (0.0, 1.0)
+            };
+            self.lying = Some(Vec3::new(-sy, 0.0, -cy));
             self.swim_substep(world, cfg, gravity, input);
+            self.lying = None;
             return;
         }
         let was_grounded = self.grounded;
@@ -1024,9 +1053,36 @@ impl Walker {
         let blocked = self.slide(world, cfg, delta, height, false);
         if !jumped
             && wish != Vec2::ZERO
-            && blocked.is_some_and(|(n, _)| n.y.abs() < cfg.max_slope_cos)
+            && let Some((normal, contact)) = blocked
+            && normal.y.abs() < cfg.max_slope_cos
+            && !self.try_step_up(world, cfg, start, wished, h, (cfg.swim_step_height, height))
+            && !dive
+            && cfg.auto_jump
+            && normal.y < cfg.jump_slope_cos
+            && !input.jump
+            && self.since_jump > SWIM_JUMP_GAP
         {
-            self.try_step_up(world, cfg, start, wished, h, (cfg.swim_step_height, height));
+            // A bank the swimmer cannot step onto: the original's auto-jump is not barred in the
+            // water poses, so the move keys held at a ledge a jump clears jump out of the water.
+            // The jump is the full one, not the share that reaches the top: the water's drag eats
+            // part of it on the way up.
+            let multiplier = if input.jump_multiplier.is_finite() && input.jump_multiplier > 0.0 {
+                input.jump_multiplier
+            } else {
+                1.0
+            };
+            let full = cfg.jump_speed * multiplier;
+            let towards = Vec3::new(dir.x, 0.0, dir.z);
+            if self
+                .auto_jump(world, cfg, gravity, towards, contact, full)
+                .is_some()
+            {
+                self.velocity = Vec3::new(wished.x, full, wished.z);
+                self.grounded = false;
+                self.since_jump = 0.0;
+                self.auto_jumped = Some(1.0);
+                self.jumped_from_water = true;
+            }
         }
 
         // On the bottom, or on a bank, unless rising.
@@ -1078,7 +1134,8 @@ impl Walker {
             if len < 1e-6 {
                 break;
             }
-            let Some(hit) = cast_body(world, cfg, &mut self.position, delta, height) else {
+            let Some(hit) = cast_body(world, cfg, &mut self.position, delta, height, self.lying)
+            else {
                 self.position += delta;
                 break;
             };
@@ -1181,12 +1238,20 @@ impl Walker {
         let flat = Vec3::new(wished.x, 0.0, wished.z) * h;
         // Metres along the move, so that a slow body's steps count too.
         let along = flat.normalize_or_zero();
+        // A swimmer's lying capsule keeps its upright one a body's half length (less the radius)
+        // off the bank; the climb carries it that far, onto the bank, in one go (**stand-in**,
+        // like the climb itself).
+        let flat = if self.lying.is_some() {
+            along * (flat.length() + (cfg.height * 0.5 - cfg.radius).max(0.0) + LYING_CLIMB_EXTRA)
+        } else {
+            flat
+        };
         let progress = |p: Vec3| (p - start).dot(along);
         let blocked_at_position = self.position;
         let mut trial = self.clone();
         trial.position = start;
         let up = Vec3::Y * step_height;
-        let rise = match cast_body(world, cfg, &mut trial.position, up, height) {
+        let rise = match cast_body(world, cfg, &mut trial.position, up, height, trial.lying) {
             Some(hit) if !hit.started_overlapping => (hit.distance - SKIN).max(0.0),
             Some(_) => return false,
             None => step_height,
@@ -1248,6 +1313,70 @@ fn body(cfg: &WalkConfig, height: f32) -> (Shape, f32) {
 /// whatever direction the body goes, so that a body left exactly a radius from a wall (the end of
 /// a grazing approach) could neither leave it, walk along it nor jump.
 fn cast_body(
+    world: &dyn SpatialQuery,
+    cfg: &WalkConfig,
+    feet: &mut Vec3,
+    delta: Vec3,
+    height: f32,
+    lying: Option<Vec3>,
+) -> Option<Hit> {
+    let upright = cast_upright(world, cfg, feet, delta, height);
+    let Some(axis) = lying else {
+        return upright;
+    };
+    match (upright, cast_lying(world, cfg, *feet, delta, axis)) {
+        (Some(a), Some(b)) if b.distance < a.distance => Some(b),
+        (a, b) => a.or(b),
+    }
+}
+
+/// The swimmer's second capsule (T07-066): the player mechanism's `Swimming` template has the
+/// upright capsule and one turned to lie along the body's heading, as long as the standing one
+/// ([`WalkConfig::height`]) and as wide, its middle at half that height above the feet (data,
+/// high, stretched). The query shapes have no turned capsule, so it is swept as a row of
+/// spheres of the body's radius along its axis, closer than a radius apart (a dent under 2 cm).
+/// Only what lies ahead counts: a surface it touches while moving along or away from it, or is
+/// deep in, is left to the body (a swimmer wading in along a wall must not be pushed out of it,
+/// nor stopped by it).
+fn cast_lying(
+    world: &dyn SpatialQuery,
+    cfg: &WalkConfig,
+    feet: Vec3,
+    delta: Vec3,
+    axis: Vec3,
+) -> Option<Hit> {
+    let filter = walk_filter();
+    let middle = feet + Vec3::Y * (cfg.height * 0.5);
+    let reach = (cfg.height * 0.5 - cfg.radius).max(0.0);
+    let shape = Shape::Sphere { radius: cfg.radius };
+    let mut nearest: Option<Hit> = None;
+    for k in [-2.0, -1.0, 1.0, 2.0] {
+        let at = middle + axis * (reach * 0.5 * k);
+        let Some(mut hit) = world.shapecast(&shape, at, delta, &filter).ok().flatten() else {
+            continue;
+        };
+        if hit.normal.dot(delta) >= -1e-6 {
+            continue;
+        }
+        if hit.started_overlapping {
+            // Pressed into a surface the sphere is moving further into: a shallow overlap is a
+            // touch, a block; a deep one (a body that took this pose against a wall) is left to
+            // the body's own way out.
+            let depth = cfg.radius - (hit.point - at).length();
+            if depth > LYING_TOUCH {
+                continue;
+            }
+            hit.started_overlapping = false;
+            hit.distance = 0.0;
+        }
+        if nearest.as_ref().is_none_or(|n| hit.distance < n.distance) {
+            nearest = Some(hit);
+        }
+    }
+    nearest
+}
+
+fn cast_upright(
     world: &dyn SpatialQuery,
     cfg: &WalkConfig,
     feet: &mut Vec3,
