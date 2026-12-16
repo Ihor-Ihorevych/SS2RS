@@ -11,6 +11,7 @@ use ss2_ui::hud::{HudFrame, HudImage};
 use ss2_ui::menu_skin::{MenuImage, MenuSkin};
 use ss2_ui::scale::ScreenMetrics;
 use ss2_ui::slot_screen::SlotView;
+use ss2_ui::statistics_screen::{Medal, StatisticsScreen};
 use ss2_ui::{CANVAS_H, CANVAS_W, Canvas, Color, DrawList, Menu, ScreenId, UiInput, Vec2};
 use ss2_vfs::Vfs;
 
@@ -38,6 +39,7 @@ fn pictures() -> impl Iterator<Item = (MenuImage, String)> {
     ]
     .into_iter()
     .map(|(image, name)| (image, name.to_string()))
+    .chain(Medal::ALL.map(|medal| (MenuImage::Medal(medal), medal.texture().to_string())))
     .chain(
         (0u8..)
             .zip(DIFFICULTIES)
@@ -147,6 +149,16 @@ impl MenuView {
         };
         self.hud.clear();
         assets.skin.draw_list(list, &mut self.hud);
+        self.convert()
+    }
+
+    /// Build the frame of the statistics screen in the original's look. `false` without assets.
+    pub(crate) fn build_statistics(&mut self, screen: &StatisticsScreen) -> bool {
+        let Some(assets) = &self.assets else {
+            return false;
+        };
+        self.hud.clear();
+        assets.skin.draw_statistics(screen, &mut self.hud);
         self.convert()
     }
 

@@ -49,6 +49,9 @@ impl LevelEnd {
                     bonuses.lives,
                     bonuses.time,
                 ],
+                // The medal's rule is the profile's (T01-342) and nothing tracks cheats yet.
+                medal: None,
+                cheated: false,
             }),
             next,
             loop_voice: None,
