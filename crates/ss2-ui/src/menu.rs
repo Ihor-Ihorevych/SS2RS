@@ -78,6 +78,9 @@ pub enum MenuCommand {
     ContinuePlaying,
     /// "Restart Level" on the game-over screen: boot type 5, a fresh session of the same level.
     RestartLevel,
+    /// "Single Player" of the original's main menu: the host shows the profile list first and, when the player has chosen
+    /// a profile, calls [`Menu::open_single`] (T10-094).
+    OpenProfiles,
     /// A setting changed; carries the full new settings. Only the built-in options screen (no panel attached, see [`Menu::set_options_panel`]) sends this.
     SettingsChanged(Settings),
     /// The player opened the options screen: build the settings screen from the settings in force now and attach it with [`Menu::set_options_panel`]
@@ -117,6 +120,8 @@ pub(crate) enum Action {
     RestartLevel,
     NewCampaign(u8),
     Open(ScreenId),
+    /// The profile list before the single player screen (T10-094).
+    Profiles,
     /// Ask the question first (the original's screens): "yes" does what the plain quit would.
     Ask(Question),
     Back,
@@ -296,7 +301,7 @@ pub(crate) fn items(screen: ScreenId) -> &'static [Item] {
         ScreenId::Title => &[
             Item::Button {
                 label: "SINGLE PLAYER",
-                action: Open(ScreenId::SingleNew),
+                action: Profiles,
             },
             Item::Button {
                 label: "OPTIONS",
@@ -480,6 +485,14 @@ impl Menu {
         self.reset_focus();
     }
 
+    /// Show the single player screen (what "Single Player" opens once a profile is chosen, T10-094).
+    pub fn open_single(&mut self) {
+        self.pressed = None;
+        let screen = self.single_screen();
+        self.stack.push(screen);
+        self.reset_focus();
+    }
+
     /// Show the main screen.
     pub fn open_main(&mut self) {
         self.stack = vec![self.main_screen()];
@@ -652,6 +665,8 @@ impl Menu {
                     match question {
                         Question::QuitProgram => self.perform(Action::Quit),
                         Question::LeaveGame => self.perform(Action::QuitToMenu),
+                        // Asked by the profile screen, which answers it itself.
+                        Question::DeleteProfile => Vec::new(),
                     }
                 }
             };
@@ -785,6 +800,7 @@ impl Menu {
                 }
                 Vec::new()
             }
+            Action::Profiles => vec![MenuCommand::OpenProfiles],
             Action::Ask(question) => {
                 self.pressed = None;
                 self.question = Some(Asked::new(question));

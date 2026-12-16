@@ -84,9 +84,11 @@ pub struct NameView {
 /// An open "Enter name" popup.
 #[derive(Clone, Debug)]
 pub struct NameEntry {
+    /// The caption.
+    title: &'static str,
     field: TextField,
-    /// What an empty field stands for.
-    fallback: String,
+    /// What an empty field stands for; `None`: an empty field is an answer of its own (the caller says what is wrong with it).
+    fallback: Option<String>,
     hover: Option<Button>,
     pressed: Option<Button>,
 }
@@ -97,11 +99,21 @@ impl NameEntry {
         let mut field = TextField::new(NAME_MAX_CHARS);
         field.set(preset);
         Self {
+            title: TITLE,
             field,
-            fallback: fallback.to_string(),
+            fallback: Some(fallback.to_string()),
             hover: None,
             pressed: None,
         }
+    }
+
+    /// A popup under its own caption with `preset` typed in, for a name the caller checks itself (a player's name,
+    /// T10-094): accepting an empty field answers with the empty name instead of taking another.
+    pub fn titled(title: &'static str, preset: &str) -> Self {
+        let mut entry = Self::new(preset, "");
+        entry.title = title;
+        entry.fallback = None;
+        entry
     }
 
     /// The text typed so far.
@@ -113,7 +125,7 @@ impl NameEntry {
     pub fn view(&self) -> NameView {
         let (panel, field, ok, cancel) = places();
         NameView {
-            title: TITLE,
+            title: self.title,
             panel,
             field,
             ok,
@@ -126,12 +138,11 @@ impl NameEntry {
 
     fn accept(&self) -> NameAnswer {
         let typed = self.field.text().trim();
-        let name = if typed.is_empty() {
-            self.fallback.trim()
-        } else {
-            typed
+        let name = match (&self.fallback, typed.is_empty()) {
+            (Some(fallback), true) => fallback.trim(),
+            _ => typed,
         };
-        if name.is_empty() {
+        if name.is_empty() && self.fallback.is_some() {
             // Nothing on offer either: keep the popup open rather than make a nameless save.
             NameAnswer::Open
         } else {
@@ -229,6 +240,15 @@ mod tests {
         assert_eq!(enter(&mut entry), NameAnswer::Accepted("Old name".into()));
         let back = WizardInput::Ui(UiInput::Nav(NavInput::Back));
         assert_eq!(entry.handle(back), NameAnswer::Cancelled);
+    }
+
+    #[test]
+    fn a_titled_popup_answers_an_empty_name_as_it_is() {
+        let mut entry = NameEntry::titled("NEW PROFILE", "");
+        assert_eq!(entry.view().title, "NEW PROFILE");
+        assert_eq!(enter(&mut entry), NameAnswer::Accepted(String::new()));
+        typed(&mut entry, " Sam ");
+        assert_eq!(enter(&mut entry), NameAnswer::Accepted("Sam".into()));
     }
 
     #[test]

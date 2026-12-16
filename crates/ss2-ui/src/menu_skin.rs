@@ -777,6 +777,8 @@ impl MenuSkin {
     }
 }
 
+#[path = "menu_skin_profiles.rs"]
+mod profiles;
 #[path = "menu_skin_question.rs"]
 mod question;
 #[path = "menu_skin_slots.rs"]

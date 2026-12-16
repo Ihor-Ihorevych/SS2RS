@@ -33,6 +33,11 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
     if let Ok(mode) = std::env::var("SS2_SHOT_SLOTS") {
         return slots_shot(&mode, game, &mut renderer, &mut view, out);
     }
+    // A diagnostic: `SS2_SHOT_PROFILES=list` draws the profile list over made-up profiles; `new`, `rename`, `delete`, `short` (an
+    // empty name), `taken` (a name in use) and `full` (no room for another) show the popups over it.
+    if let Ok(what) = std::env::var("SS2_SHOT_PROFILES") {
+        return profiles_shot(&what, &mut renderer, &mut view, out);
+    }
     // A diagnostic: `SS2_SHOT_STATISTICS=1` draws the level-end statistics, counted through, over made-up numbers.
     if std::env::var("SS2_SHOT_STATISTICS").is_ok() {
         return statistics_shot(&mut renderer, &mut view, out);
@@ -53,7 +58,7 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
         ScreenId::SingleNew | ScreenId::SingleContinue | ScreenId::Difficulty => {
             menu.set_original(true);
             menu.set_can_continue(screen == ScreenId::SingleContinue);
-            menu.handle(UiInput::Nav(NavInput::Activate));
+            menu.open_single();
             if screen == ScreenId::Difficulty {
                 // New Game is the first row without a saved game.
                 menu.handle(UiInput::Nav(NavInput::Activate));
@@ -120,6 +125,65 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
     let list = menu.draw();
     // A quarter of a second: the focused item at its brightest.
     let image = if view.build_menu(&menu, &list, 0.25) {
+        renderer.render_frame_to_image(view.frame(), theme::BACKGROUND)
+    } else {
+        renderer.render_to_image(&list, theme::BACKGROUND)
+    };
+    save_png(out, &image.map_err(|e| e.to_string())?)
+}
+
+/// The profile list over made-up profiles, with the popup `what` names over it.
+fn profiles_shot(
+    what: &str,
+    renderer: &mut Renderer,
+    view: &mut MenuView,
+    out: &Path,
+) -> Result<(), String> {
+    use ss2_ui::data_wizard::WizardInput;
+    use ss2_ui::profile_screen::{MAX_PROFILES, ProfileScreen};
+    let mut names: Vec<String> = ["Serious Sam", "Groovy Gregory", "Mia"]
+        .iter()
+        .map(|n| (*n).to_string())
+        .collect();
+    if what == "full" {
+        names = (0..MAX_PROFILES)
+            .map(|i| format!("Player {}", i + 1))
+            .collect();
+    }
+    let mut screen = ProfileScreen::new(names, 0);
+    screen.set_kept(Some(0));
+    let enter = UiInput::Nav(NavInput::Activate);
+    match what {
+        "new" => screen.begin_new(),
+        "rename" => {
+            screen.handle(UiInput::Nav(NavInput::Down));
+            screen.begin_rename();
+        }
+        "delete" => {
+            screen.handle(UiInput::Nav(NavInput::Down));
+            screen.begin_delete();
+        }
+        "short" => {
+            screen.begin_new();
+            for _ in 0..40 {
+                screen.handle_typing(WizardInput::Backspace);
+            }
+            screen.handle(enter);
+        }
+        "taken" => {
+            screen.begin_new();
+            for _ in 0..40 {
+                screen.handle_typing(WizardInput::Backspace);
+            }
+            screen.handle_typing(WizardInput::Text("mia".to_string()));
+            screen.handle(enter);
+        }
+        "full" => screen.begin_new(),
+        _ => {}
+    }
+    let mut list = DrawList::default();
+    screen.draw(&mut list);
+    let image = if view.build_profiles(&screen.view(), 0.25) {
         renderer.render_frame_to_image(view.frame(), theme::BACKGROUND)
     } else {
         renderer.render_to_image(&list, theme::BACKGROUND)

@@ -1,0 +1,200 @@
+use ss2_core::input::NavInput;
+
+use super::*;
+
+fn names(list: &[&str]) -> Vec<String> {
+    list.iter().map(|n| (*n).to_string()).collect()
+}
+
+fn nav(screen: &mut ProfileScreen, input: NavInput) -> Option<ProfileCommand> {
+    screen.handle(UiInput::Nav(input))
+}
+
+fn typed(screen: &mut ProfileScreen, text: &str) -> Option<ProfileCommand> {
+    screen.handle_typing(WizardInput::Text(text.to_string()))
+}
+
+fn clear(screen: &mut ProfileScreen) {
+    for _ in 0..40 {
+        screen.handle_typing(WizardInput::Backspace);
+    }
+}
+
+fn centre(r: Rect) -> Vec2 {
+    Vec2 {
+        x: r.x + r.w / 2.0,
+        y: r.y + r.h / 2.0,
+    }
+}
+
+#[test]
+fn a_name_is_trimmed_not_empty_and_not_taken() {
+    let taken = names(&["Serious Sam", "Mia"]);
+    assert_eq!(check_name("  Pete ", &taken, None), Ok("Pete".to_string()));
+    assert_eq!(
+        check_name("   ", &taken, None),
+        Err(ProfileProblem::TooShort)
+    );
+    assert_eq!(
+        check_name("mia", &taken, None),
+        Err(ProfileProblem::Duplicate)
+    );
+    // A profile may keep its own name, or change its capitals.
+    assert_eq!(check_name("MIA", &taken, Some(1)), Ok("MIA".to_string()));
+    assert_eq!(
+        check_name("Mia", &taken, Some(0)),
+        Err(ProfileProblem::Duplicate)
+    );
+}
+
+#[test]
+fn the_offered_name_is_the_first_free_of_the_originals_then_a_count() {
+    assert_eq!(next_name(&[]), "Serious Sam");
+    assert_eq!(next_name(&names(&["Serious Sam"])), "Serious Sammy");
+    let all: Vec<String> = PROPOSALS.iter().map(|n| (*n).to_string()).collect();
+    assert_eq!(next_name(&all), "Serious Sam 1");
+    let mut more = all;
+    more.push("serious sam 1".to_string());
+    assert_eq!(next_name(&more), "Serious Sam 2");
+}
+
+#[test]
+fn enter_chooses_the_focused_profile_and_the_list_starts_on_the_one_in_use() {
+    let mut screen = ProfileScreen::new(names(&["Sam", "Mia", "Pete"]), 1);
+    assert_eq!(screen.focus(), 1);
+    assert!(screen.view().rows[1].right.contains("IN USE"));
+    nav(&mut screen, NavInput::Down);
+    assert_eq!(
+        nav(&mut screen, NavInput::Activate),
+        Some(ProfileCommand::Choose(2))
+    );
+    assert_eq!(nav(&mut screen, NavInput::Back), Some(ProfileCommand::Back));
+}
+
+#[test]
+fn the_last_row_makes_a_new_profile_under_the_name_on_offer() {
+    let mut screen = ProfileScreen::new(names(&["Serious Sam"]), 0);
+    nav(&mut screen, NavInput::Down);
+    assert_eq!(screen.view().rows[1].label, "NEW PROFILE");
+    assert_eq!(nav(&mut screen, NavInput::Activate), None);
+    assert!(screen.naming());
+    let popup = screen.view().naming.expect("popup");
+    assert_eq!(
+        (popup.title, popup.text.as_str()),
+        (NEW_TITLE, "Serious Sammy")
+    );
+    assert_eq!(
+        nav(&mut screen, NavInput::Activate),
+        Some(ProfileCommand::Create("Serious Sammy".to_string()))
+    );
+    assert!(!screen.popup_open());
+}
+
+#[test]
+fn a_bad_name_is_told_in_a_message_and_asked_for_again_as_typed() {
+    let mut screen = ProfileScreen::new(names(&["Sam", "Mia"]), 0);
+    screen.begin_new();
+    clear(&mut screen);
+    assert_eq!(nav(&mut screen, NavInput::Activate), None);
+    let notice = screen.view().notice.expect("message");
+    assert_eq!(notice.lines.join(" "), ProfileProblem::TooShort.message());
+    // Back is swallowed; Enter answers and the name is asked for again.
+    nav(&mut screen, NavInput::Back);
+    assert!(screen.view().notice.is_some());
+    nav(&mut screen, NavInput::Activate);
+    assert!(screen.naming());
+    typed(&mut screen, "mia");
+    assert_eq!(nav(&mut screen, NavInput::Activate), None);
+    let notice = screen.view().notice.expect("message");
+    assert_eq!(notice.lines.join(" "), ProfileProblem::Duplicate.message());
+    nav(&mut screen, NavInput::Activate);
+    assert_eq!(screen.view().naming.expect("popup").text, "mia");
+    // Cancelling the name closes it all.
+    assert_eq!(nav(&mut screen, NavInput::Back), None);
+    assert!(!screen.popup_open());
+}
+
+#[test]
+fn a_profile_is_renamed_from_its_own_name_and_a_same_name_changes_nothing() {
+    let mut screen = ProfileScreen::new(names(&["Sam", "Mia"]), 0);
+    nav(&mut screen, NavInput::Down);
+    screen.begin_rename();
+    let popup = screen.view().naming.expect("popup");
+    assert_eq!((popup.title, popup.text.as_str()), (RENAME_TITLE, "Mia"));
+    assert_eq!(nav(&mut screen, NavInput::Activate), None);
+    assert!(!screen.popup_open());
+    screen.begin_rename();
+    clear(&mut screen);
+    typed(&mut screen, "Maya");
+    assert_eq!(
+        nav(&mut screen, NavInput::Activate),
+        Some(ProfileCommand::Rename(1, "Maya".to_string()))
+    );
+}
+
+#[test]
+fn deleting_asks_first_and_only_yes_deletes() {
+    let mut screen = ProfileScreen::new(names(&["Sam", "Mia"]), 0);
+    screen.set_kept(Some(0));
+    // The first profile is kept: a message, no question.
+    screen.begin_delete();
+    assert!(screen.view().notice.is_some());
+    nav(&mut screen, NavInput::Activate);
+    nav(&mut screen, NavInput::Down);
+    screen.begin_delete();
+    let ask = screen.view().question.expect("question");
+    assert!(ask.lines[0].contains("delete this player"));
+    assert!(!ask.yes_focused, "no is focused first");
+    assert_eq!(nav(&mut screen, NavInput::Activate), None);
+    assert!(!screen.popup_open());
+    screen.begin_delete();
+    nav(&mut screen, NavInput::Left);
+    assert_eq!(
+        nav(&mut screen, NavInput::Activate),
+        Some(ProfileCommand::Delete(1))
+    );
+}
+
+#[test]
+fn the_full_list_refuses_a_new_profile_with_a_message() {
+    let many: Vec<String> = (0..MAX_PROFILES).map(|i| format!("P{i}")).collect();
+    let mut screen = ProfileScreen::new(many, 0);
+    screen.begin_new();
+    assert!(!screen.naming());
+    assert!(screen.view().notice.is_some());
+}
+
+#[test]
+fn the_list_scrolls_with_the_focus_and_the_pointer_chooses() {
+    let many: Vec<String> = (0..14).map(|i| format!("P{i}")).collect();
+    let mut screen = ProfileScreen::new(many, 0);
+    assert!(screen.view().more_below && !screen.view().more_above);
+    nav(&mut screen, NavInput::Up);
+    assert_eq!(screen.focus(), 14, "up from the first wraps to NEW PROFILE");
+    let view = screen.view();
+    assert!(view.more_above && !view.more_below);
+    assert_eq!(view.rows.len(), VISIBLE_ROWS);
+    assert!(view.rows.last().is_some_and(|r| r.focused));
+    // Press and release on the second visible row (profile 5, the list being scrolled by 4).
+    let row = view.rows[1].rect;
+    screen.handle(UiInput::PointerPressed(centre(row)));
+    assert_eq!(
+        screen.handle(UiInput::PointerReleased(centre(row))),
+        Some(ProfileCommand::Choose(5))
+    );
+    screen.handle(UiInput::PointerPressed(centre(back_rect())));
+    assert_eq!(
+        screen.handle(UiInput::PointerReleased(centre(back_rect()))),
+        Some(ProfileCommand::Back)
+    );
+}
+
+#[test]
+fn new_names_replace_the_list_and_close_what_is_open() {
+    let mut screen = ProfileScreen::new(names(&["Sam"]), 0);
+    screen.begin_new();
+    screen.set_profiles(names(&["Sam", "Mia"]), 1, 1);
+    assert!(!screen.popup_open());
+    assert_eq!(screen.focus(), 1);
+    assert_eq!(screen.names().len(), 2);
+}

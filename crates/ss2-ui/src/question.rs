@@ -20,6 +20,8 @@ pub enum Question {
     QuitProgram,
     /// The pause menu's Quit: leave the level for the main menu.
     LeaveGame,
+    /// Delete a player profile (T10-094).
+    DeleteProfile,
 }
 
 impl Question {
@@ -30,6 +32,10 @@ impl Question {
             Question::LeaveGame => &[
                 "Do you want to leave the game?",
                 "All progress in this chapter will be lost.",
+            ],
+            Question::DeleteProfile => &[
+                "Are you sure you want to delete this player?",
+                "Game progress and settings will be lost.",
             ],
         }
     }

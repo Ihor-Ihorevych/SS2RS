@@ -213,7 +213,7 @@ impl MenuSkin {
 
     /// The "Enter name" popup over the dimmed screen: the caption, the text field with its cursor blinking,
     /// and the OK and CANCEL buttons (the focus strip follows the pointer).
-    fn draw_name_entry(&self, name: &NameView, time: f32, out: &mut HudFrame) {
+    pub(super) fn draw_name_entry(&self, name: &NameView, time: f32, out: &mut HudFrame) {
         let (zurich, verdana) = (&self.zurich, &self.verdana);
         out.quad(self.area.get(), Color([0.0, 0.0, 0.0, 0.6]));
         out.quad(name.panel, Color([0.0, 0.0, 0.0, 0.85]));
