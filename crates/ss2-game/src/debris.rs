@@ -4,7 +4,14 @@
 //!
 //! Presentation only: nothing in the game depends on where a piece is. **Stand-ins:** a piece is a
 //! point that falls, bounces off the static level losing most of its speed and then lies; it does
-//! not hurt, has no trail and no sound of its own, and just goes when its time is up.
+//! not hurt and has no sound of its own.
+//!
+//! **A piece breaks** (T09-201, the original's `ExplodeAndDie`): when it touches the level harder
+//! than its toughness takes ([`breaks_on_touch`]) and, if its file says so, when its time is up.
+//! The break is the piece's own model breaking: [`Debris::take_broken`] gives it as a
+//! [`ModelBreak`] for the presentation to play the model's destruction configuration (a puff and
+//! a sound for flesh and gibs, a piece's own pieces). A piece that does not break just goes when
+//! its time is up. Stand-in: only the static level is touched (no puppet, prop or player).
 //!
 //! **In water** (T07-064): a piece falls into a fluid box and is lifted by it by the density of its model's
 //! mechanism (its mass over the volume of its hulls, [`piece_body`]), so a light plank floats and a
@@ -103,6 +110,23 @@ const REST_SPEED: f32 = 1.5;
 const WET_STEPS: u32 = 4;
 /// How far off a surface a piece stays, metres.
 const SKIN: f32 = 0.05;
+/// The touch speed a normally tough piece breaks above, metres a second
+/// (`ggp_fNormalDebrisBreakVelocity`).
+pub const BREAK_VELOCITY: f32 = 4.0;
+
+/// Whether a piece of `toughness` (`DebrisToughness`: 0 always breaks, 1 easy, 2 normal, 3 tough,
+/// 4 never) breaks as it touches the level at `speed` metres a second: easy above half
+/// [`BREAK_VELOCITY`], normal above it, tough above twice it.
+#[must_use]
+pub fn breaks_on_touch(toughness: u32, speed: f32) -> bool {
+    match toughness {
+        0 => true,
+        1 => speed > BREAK_VELOCITY * 0.5,
+        2 => speed > BREAK_VELOCITY,
+        3 => speed > BREAK_VELOCITY * 2.0,
+        _ => false,
+    }
+}
 
 /// A repeatable stream of numbers in `0..1` (SplitMix64).
 #[derive(Clone, Copy, Debug, Default)]
@@ -193,6 +217,10 @@ pub struct Piece {
     spin: Vec3,
     /// Seconds it has left.
     left: f32,
+    /// `DebrisToughness` ([`breaks_on_touch`]).
+    toughness: u32,
+    /// It breaks when its time is up (`en_bExplodeOnTimer`) instead of just going.
+    explode_on_timer: bool,
     resting: bool,
     /// What it weighs against water, at its own size.
     body: PieceBody,
@@ -204,6 +232,8 @@ pub struct Debris {
     pieces: Vec<Piece>,
     rolls: Rolls,
     made: u64,
+    /// The pieces that broke and are not yet taken ([`Self::take_broken`]).
+    broken: Vec<ModelBreak>,
 }
 
 /// One of `alternatives`, by their weights.
@@ -317,6 +347,8 @@ impl Debris {
                 velocity,
                 spin,
                 left,
+                toughness: what.toughness,
+                explode_on_timer: what.explode_on_timer,
                 resting: false,
                 // Mass grows with the size, the volume with its cube.
                 body: PieceBody {
@@ -400,6 +432,8 @@ impl Debris {
             velocity,
             spin,
             left: life,
+            toughness: 4,
+            explode_on_timer: false,
             resting: false,
             body: PieceBody::default(),
         });
@@ -431,6 +465,9 @@ impl Debris {
             if p.resting {
                 continue;
             }
+            if p.left <= 0.0 {
+                continue;
+            }
             // A piece in water moves in finer steps: its lift is a stiff spring at the surface.
             let wet = p.wet(water).is_some();
             let steps = if wet { WET_STEPS } else { 1 };
@@ -453,6 +490,12 @@ impl Debris {
                 match hit {
                     Some(hit) => {
                         p.position = hit.point + hit.normal * SKIN;
+                        // A touch hard enough breaks it (T09-201): it ends here.
+                        if breaks_on_touch(p.toughness, p.velocity.length()) {
+                            p.left = 0.0;
+                            p.explode_on_timer = true;
+                            break;
+                        }
                         let into = p.velocity.dot(hit.normal);
                         p.velocity = (p.velocity - hit.normal * (2.0 * into)) * BOUNCE;
                         p.spin *= BOUNCE;
@@ -466,7 +509,28 @@ impl Debris {
                 }
             }
         }
-        self.pieces.retain(|p| p.left > 0.0);
+        // A piece whose time is up breaks if it is made to (a touch that broke it set both).
+        let broken = &mut self.broken;
+        self.pieces.retain(|p| {
+            if p.left > 0.0 {
+                return true;
+            }
+            if p.explode_on_timer {
+                broken.push(ModelBreak {
+                    model: p.model.clone(),
+                    position: p.position,
+                    rotation: p.rotation,
+                    stretch: p.stretch,
+                });
+            }
+            false
+        });
+    }
+
+    /// The pieces that broke since the last call, oldest first (T09-201): each is its model
+    /// breaking where it lay, to play the model's destruction configuration.
+    pub fn take_broken(&mut self) -> Vec<ModelBreak> {
+        std::mem::take(&mut self.broken)
     }
 }
 
