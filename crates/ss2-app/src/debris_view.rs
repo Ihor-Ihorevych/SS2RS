@@ -128,6 +128,11 @@ impl DebrisView {
             .clone()
     }
 
+    /// The pieces that broke as they were moved (T09-201), for the game to play their models' destruction effects.
+    pub(crate) fn take_broken(&mut self) -> Vec<ModelBreak> {
+        self.debris.take_broken()
+    }
+
     /// The pieces there are.
     pub(crate) fn pieces(&self) -> &[Piece] {
         self.debris.pieces()

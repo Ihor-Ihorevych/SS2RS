@@ -130,6 +130,17 @@ impl GameplayWorld {
         self.model_breaks.push(broke);
     }
 
+    /// A piece of debris broke (T09-201, `ExplodeAndDie`): its model's destruction configuration plays where it
+    /// lay, its particles and debris through [`Self::take_model_breaks`] and its sounds as a
+    /// [`crate::world_sounds::WorldSound::Broke`]. Presentation only.
+    pub fn note_debris_break(&mut self, broke: ModelBreak) {
+        self.sounds.push(crate::world_sounds::WorldSound::Broke {
+            model: broke.model.clone(),
+            position: broke.position,
+        });
+        self.model_breaks.push(broke);
+    }
+
     /// The models that broke since the last call, oldest first (presentation only).
     pub fn take_model_breaks(&mut self) -> Vec<ModelBreak> {
         std::mem::take(&mut self.model_breaks)

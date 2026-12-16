@@ -32,6 +32,8 @@ fn plank(spread: Spread) -> DestructionDebris {
             spin: [90.0, 90.0],
             life: [4.0, 4.0],
             trail: None,
+            toughness: 4,
+            explode_on_timer: false,
         }],
         translation: Vec3::new(0.0, 2.0, 0.0),
         rotation: Quat::IDENTITY,
@@ -67,6 +69,72 @@ fn a_piece_flies_falls_lies_and_goes() {
         debris.step(&world, gravity, 0.05);
     }
     assert!(debris.pieces().is_empty());
+}
+
+/// The plank's piece with its toughness and whether it breaks with its time.
+fn tough(toughness: u32, explode_on_timer: bool) -> DestructionDebris {
+    let mut effect = plank(Spread::Point);
+    effect.alternatives[0].toughness = toughness;
+    effect.alternatives[0].explode_on_timer = explode_on_timer;
+    effect
+}
+
+#[test]
+fn a_piece_breaks_by_its_toughness() {
+    // 0 always breaks; the others above 2, 4 and 8 metres a second; 4 never.
+    for (toughness, speed, breaks) in [
+        (0, 0.0, true),
+        (1, 1.9, false),
+        (1, 2.1, true),
+        (2, 4.0, false),
+        (2, 4.1, true),
+        (3, 8.0, false),
+        (3, 8.5, true),
+        (4, 1000.0, false),
+    ] {
+        assert_eq!(
+            breaks_on_touch(toughness, speed),
+            breaks,
+            "{toughness} {speed}"
+        );
+    }
+}
+
+#[test]
+fn a_piece_that_lands_hard_breaks_where_it_lands() {
+    let (world, gravity) = (floor(), Vec3::new(0.0, -20.0, 0.0));
+    let mut debris = Debris::default();
+    // Toughness 0 breaks on the first touch whatever its time says.
+    debris.spawn(&tough(0, false), &broke());
+    for _ in 0..80 {
+        debris.step(&world, gravity, 0.05);
+    }
+    assert!(debris.pieces().is_empty());
+    let broken = debris.take_broken();
+    assert_eq!(broken.len(), 1);
+    assert_eq!(broken[0].model, "plank.mdl");
+    assert!(broken[0].position.y < 0.2, "{:?}", broken[0].position);
+    assert_eq!(broken[0].stretch, 2.0);
+    assert!(debris.take_broken().is_empty(), "taken once");
+}
+
+#[test]
+fn a_piece_breaks_with_its_time_only_if_it_is_made_to() {
+    let (world, gravity) = (floor(), Vec3::new(0.0, -20.0, 0.0));
+    for (explode, broken) in [(true, 1), (false, 0)] {
+        let mut debris = Debris::default();
+        // Never breaks by a touch: it lies, and goes when its time is up.
+        debris.spawn(&tough(4, explode), &broke());
+        for _ in 0..120 {
+            debris.step(&world, gravity, 0.05);
+        }
+        assert!(debris.pieces().is_empty());
+        assert_eq!(
+            debris.take_broken().len(),
+            broken,
+            "explode on timer: {explode}"
+        );
+    }
 }
 
 #[test]
@@ -275,4 +343,19 @@ fn a_blast_pushes_less_with_distance_and_not_beyond_its_fall_off() {
     let before = debris2.pieces()[0].flying().unwrap();
     debris2.blast(mark, at - Vec3::new(40.0, 0.0, 0.0), push);
     assert_eq!(debris2.pieces()[0].flying().unwrap(), before);
+}
+
+#[test]
+fn a_broken_piece_is_handed_to_the_presentation_with_its_sound() {
+    let mut world = crate::entities::GameplayWorld::new();
+    world.note_debris_break(broke());
+    let breaks = world.take_model_breaks();
+    assert_eq!(breaks, [broke()]);
+    assert_eq!(
+        world.take_world_sounds(),
+        [crate::world_sounds::WorldSound::Broke {
+            model: "house.mdl".into(),
+            position: Vec3::new(1.0, 0.0, 1.0),
+        }]
+    );
 }

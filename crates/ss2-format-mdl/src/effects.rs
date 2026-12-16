@@ -86,6 +86,10 @@ pub struct WeightedDebris {
     pub life: [f32; 2],
     /// The `.pfx` it trails as it flies (blood behind a flesh chunk, smoke behind metal), if any.
     pub trail: Option<String>,
+    /// `DebrisToughness` (`.21`): 0 breaks on any touch, 1 to 3 on a harder and harder one, 4 never breaks by a touch.
+    pub toughness: u32,
+    /// Whether the piece breaks when its time is up (`.40`).
+    pub explode_on_timer: bool,
 }
 
 /// One `CDFXDebris` of a destruction configuration.
@@ -400,6 +404,12 @@ fn weighted_debris(c: &Container<'_>, d: &Decoded, effect: &Value) -> Vec<Weight
                     .filter_map(Value::as_ref_id)
                     .filter_map(|id| external(c, id))
                     .find(|path| path.to_ascii_lowercase().ends_with(".pfx")),
+                toughness: member(d, item, "CWeightedModel", "21")
+                    .and_then(Value::as_i64)
+                    .map_or(4, |v| u32::try_from(v).unwrap_or(4)),
+                explode_on_timer: member(d, item, "CWeightedModel", "40")
+                    .and_then(Value::as_i64)
+                    .is_some_and(|v| v != 0),
             })
         })
         .collect()
