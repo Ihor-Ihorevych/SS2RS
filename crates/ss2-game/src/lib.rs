@@ -86,6 +86,7 @@ pub mod shaker;
 pub mod sniper_zoom;
 pub mod solid_bodies;
 pub mod spawn_shapes;
+pub mod spawner_tweaks;
 pub mod spectate;
 pub mod steer;
 pub mod tactics;

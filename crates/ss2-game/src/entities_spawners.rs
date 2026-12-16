@@ -52,6 +52,7 @@ use crate::difficulty::Effective;
 use crate::spawn_shapes::{
     Formation, Launcher, MarkerList, Placement, Shape, SpawnCtx, choose_template, upright,
 };
+use crate::spawner_tweaks::{LevelTweaks, SpawnerTweakEffects, TweakOwner};
 
 /// What one `SetState` hop costs, in simulation seconds: the original runs each state function on
 /// a step of its own (module docs), and its demos were recorded at about 51 steps per second.
@@ -99,6 +100,10 @@ pub(super) struct SpawnerSetup {
     pub(super) template: Arc<Record>,
     /// Where and how the copies are placed (T09-075).
     pub(super) extras: Arc<SpawnExtras>,
+    /// What `spawnertweaks.rsc` says about this spawner (T09-345,
+    /// [`GameplayWorld::apply_spawner_tweaks`]); acts only under an enemy multiplier of 2 or more.
+    #[serde(default)]
+    pub(super) tweaks: SpawnerTweakEffects,
 }
 
 /// What decides where a spawner's copies appear and what they are (T09-075; spec
@@ -121,6 +126,11 @@ pub(super) struct SpawnExtras {
     pub(super) auto_fall: bool,
     /// `en_sfcSpawnEffectConfig`.
     pub(super) effect: EffectConfig,
+    /// The random launch cone a tweak switched on (`en_bUseRandomCone`): it overwrites the launcher's
+    /// velocity (`spawner-spawn-side.md` section 5).
+    pub(super) random_cone: Option<Launcher>,
+    /// `en_iAddToY`: metres added to the spawn position of a single-template spawner.
+    pub(super) add_to_y: f32,
 }
 
 /// A spawner's spawn effect configuration (`CSpawnEffectConfiguration`, spec section 6).
@@ -416,6 +426,58 @@ pub(super) struct SpawnerRuntime {
     groups_to_spawn: u32,
     /// `SpawnerKind::RespawnByGroup` only: `en_bRBGSpawnerIsSpawningGroup`.
     rbg_flag: bool,
+    /// `en_bIgnoreMax` (the "ignore max" tweak): the lag-factor gate does not refuse this spawner.
+    #[serde(default)]
+    ignore_max: bool,
+}
+
+/// What the tweaks of a spawner change when it starts under a multiplier (T09-345).
+struct TweakedStart {
+    no_multiplier: bool,
+    multiplier_factor: Option<f32>,
+    delay_initial: f32,
+    delay_group: f32,
+    ignore_max: bool,
+    extras: Arc<SpawnExtras>,
+}
+
+impl TweakedStart {
+    fn of(setup: &SpawnerSetup) -> Self {
+        let t = &setup.tweaks;
+        let mut extras = (*setup.extras).clone();
+        if let Some([min_pitch, max_pitch, angle_h, min_velocity, max_velocity]) = t.cone {
+            extras.random_cone = Some(Launcher::Cone {
+                min_pitch,
+                max_pitch,
+                angle_h,
+                min_velocity,
+                max_velocity,
+            });
+        }
+        if let Some((r, p)) = t.placement {
+            extras.origin = Some(Placement {
+                rotation: Quat::from_xyzw(r[0], r[1], r[2], r[3]).normalize(),
+                position: Vec3::new(p[0], p[1], p[2]),
+            });
+        }
+        if t.null_launcher {
+            extras.launcher = None;
+        }
+        if let Some(y) = t.add_to_y {
+            extras.add_to_y = y;
+        }
+        let (initial, group) = t
+            .delays
+            .map_or((setup.delay_initial, setup.delay_group), |d| (d[2], d[1]));
+        Self {
+            no_multiplier: t.no_multiplier,
+            multiplier_factor: t.multiplier_factor,
+            delay_initial: initial.max(0.0),
+            delay_group: group.max(0.0),
+            ignore_max: t.ignore_max,
+            extras: Arc::new(extras),
+        }
+    }
 }
 
 impl SpawnerRuntime {
@@ -669,11 +731,24 @@ impl GameplayWorld {
             return false;
         };
         let base_total = setup.ct_total.max(0) as u32;
-        let total = if setup.limit_type == 4 {
+        // T09-345: the tweaks of `spawnertweaks.rsc` are applied by the code that sets a spawner up for a
+        // multiplier, which the original skips when the multiplier is below 2 (module docs of
+        // `crate::spawner_tweaks`): in a single-player game they change nothing.
+        let tweaked = (self.slots.multiplier >= 2 && !setup.tweaks.is_empty())
+            .then(|| TweakedStart::of(setup));
+        let no_multiplier =
+            setup.limit_type == 4 || tweaked.as_ref().is_some_and(|t| t.no_multiplier);
+        let mut total = if no_multiplier {
             base_total
         } else {
             effective.spawn_count(base_total)
         };
+        if let Some(factor) = tweaked.as_ref().and_then(|t| t.multiplier_factor)
+            && !no_multiplier
+        {
+            // **Chosen**: "reduce" and "increase multiplier" scale the multiplied count (never below 1).
+            total = ((total as f32 * factor).round().max(1.0)) as u32;
+        }
         if total == 0 {
             return false;
         }
@@ -708,7 +783,14 @@ impl GameplayWorld {
             killed: 0,
             groups_to_spawn: u32::from(kind == SpawnerKind::Group),
             rbg_flag: false,
+            ignore_max: false,
         };
+        if let Some(tweaked) = tweaked {
+            runtime.delay_initial = tweaked.delay_initial;
+            runtime.delay_group = tweaked.delay_group;
+            runtime.extras = tweaked.extras;
+            runtime.ignore_max = tweaked.ignore_max;
+        }
         if let Some(c) = container_of(setup.limit_type)
             && !self.slots.waiting[c].contains(&spawner)
         {
@@ -1000,7 +1082,7 @@ impl GameplayWorld {
             return true;
         };
         let (limit_type, lag_factor) = (rt.limit_type, rt.lag_factor);
-        if limit_type == 1 || container_of(limit_type).is_none() {
+        if limit_type == 1 || container_of(limit_type).is_none() || rt.ignore_max {
             return true;
         }
         if self.slots.multiplier > 1 {
@@ -1656,6 +1738,54 @@ impl GameplayWorld {
         self.spawner_objects = objects;
     }
 
+    /// Fold the tweaks of the level's `spawnertweaks.rsc` table (T09-345,
+    /// [`crate::spawner_tweaks::SpawnerTweakTable::for_level`]) into each spawner's setup. Call once after
+    /// [`Self::spawn_records`]; returns how many spawners a condition matched.
+    ///
+    /// A condition names its spawners by the entity id of the spawnee, the spawnee's class name or a box the
+    /// spawnee's placement is inside (strictly); the tweaks of every matching condition fold in file order, a
+    /// later one of the same member winning. What they then do is decided when the spawner starts
+    /// (`crate::spawner_tweaks` module docs: only under an enemy multiplier of 2 or more).
+    pub fn apply_spawner_tweaks(&mut self, tweaks: &LevelTweaks) -> usize {
+        let mut matched = 0;
+        for setup in self.spawner_setups.values_mut() {
+            let id = match setup.template.find(&MemberKey::named("CEntity", "1")) {
+                Some(RecordValue::Int(v)) => Some(*v),
+                _ => None,
+            };
+            let mut effects = SpawnerTweakEffects::default();
+            for condition in &tweaks.conditions {
+                let hit = match &condition.owner {
+                    TweakOwner::Ids(ids) => id.is_some_and(|id| ids.contains(&id)),
+                    TweakOwner::Name(name) => setup.template.class.eq_ignore_ascii_case(name),
+                    TweakOwner::Location { min, max } => {
+                        let p = setup.position;
+                        min[0] < p.x
+                            && p.x < max[0]
+                            && min[1] < p.y
+                            && p.y < max[1]
+                            && min[2] < p.z
+                            && p.z < max[2]
+                    }
+                };
+                if hit {
+                    effects.fold(&condition.tweaks);
+                }
+            }
+            if !effects.is_empty() {
+                matched += 1;
+            }
+            setup.tweaks = effects;
+        }
+        matched
+    }
+
+    /// What the spawner `spawner` was given by the tweak table, for tests and diagnostics.
+    #[must_use]
+    pub fn spawner_tweak_effects(&self, spawner: EntityId) -> Option<&SpawnerTweakEffects> {
+        self.spawner_setups.get(&spawner).map(|s| &s.tweaks)
+    }
+
     /// The placement extras of one spawner `record` whose template is `template` (module docs on
     /// [`SpawnExtras`]), resolved against this level's `records`.
     pub(super) fn build_spawn_extras(
@@ -1728,6 +1858,8 @@ impl GameplayWorld {
                     .map_or(EffectConfig::None, |o| EffectConfig::Inline(effect_of(o))),
                 _ => EffectConfig::None,
             },
+            random_cone: None,
+            add_to_y: 0.0,
         }
     }
 
@@ -1855,6 +1987,15 @@ impl GameplayWorld {
                 origin.rotation.w,
             ],
         )?;
+        // T09-345: the barrier mode a tweak gives the spawnee (under a multiplier of 2 or more only).
+        if self.slots.multiplier >= 2
+            && let Some(mode) = self
+                .spawner_setups
+                .get(&spawner)
+                .and_then(|s| s.tweaks.barrier_collision)
+        {
+            self.set_barrier_mode(id, mode);
+        }
         if launch.dropped {
             self.drop_prop(id, launch.velocity);
         }
@@ -2155,6 +2296,9 @@ impl GameplayWorld {
             let count = if extras.group_spawner { group } else { total };
             origin = formation.placement(&ctx, &mut self.spawn_fresh, base, k, count);
         }
+        if extras.add_to_y != 0.0 && extras.multi.is_none() {
+            origin.position.y += extras.add_to_y;
+        }
         let mut velocity = Vec3::ZERO;
         if let Some(launcher) = &extras.launcher {
             velocity = launcher.velocity(&ctx, origin, std::f32::consts::FRAC_PI_4, k, total);
@@ -2164,6 +2308,10 @@ impl GameplayWorld {
             {
                 origin.rotation = marker.rotation;
             }
+        }
+        // A random cone a tweak switched on overwrites the launcher's velocity.
+        if let Some(cone) = &extras.random_cone {
+            velocity = cone.velocity(&ctx, origin, std::f32::consts::FRAC_PI_4, k, total);
         }
         let chosen = extras
             .multi

@@ -594,6 +594,20 @@ impl PlaySession {
         self.gameplay.resolve_kill_scores(vfs)
     }
 
+    /// Give the level's spawners the tweaks of the game's `spawnertweaks.rsc` (T09-345,
+    /// [`crate::spawner_tweaks`]); `level` is the level's id (its world name, the case does not matter). Call
+    /// once after [`Self::spawn_gameplay_entities`]. A file that is missing or does not read leaves the
+    /// spawners as the level stores them, with a warning. Returns how many spawners a condition matched.
+    pub fn load_spawner_tweaks(&mut self, vfs: &dyn Vfs, level: &str) -> usize {
+        match crate::spawner_tweaks::SpawnerTweakTable::read(vfs) {
+            Ok(table) => self.gameplay.apply_spawner_tweaks(&table.for_level(level)),
+            Err(e) => {
+                tracing::warn!("spawner tweaks: {e}; the spawners keep the level's values");
+                0
+            }
+        }
+    }
+
     /// Load the external `.mac` programs the level's macro entities run (T09-070,
     /// [`crate::entities::GameplayWorld::resolve_macro_files`]); the embedded ones were already
     /// read by [`Self::spawn_gameplay_entities`]. Call once after it, before the first
