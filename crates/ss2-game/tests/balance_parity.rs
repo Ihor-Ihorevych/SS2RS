@@ -1,0 +1,791 @@
+//! Data-gated (skips without `SS2_DATA_DIR`): roadmap T09-030, the balance table. For every player
+//! weapon and for the enemies of `1_1_jungle` and `1_2_ApproachingVillage`, the numbers OUR data
+//! and code give (damage per shot, rate of fire, projectile speed, enemy health, walk and run
+//! speed, time to kill) are set against the numbers the original's own files hold.
+//!
+//! The expected side is not read through this crate's loaders: it is the table of constants below,
+//! read from the retail files with the independent Python readers of `tools/re/` (the same reading
+//! that `docs/re/weapon-runtime-behaviour.md`, `docs/re/enemies-tables.md` and
+//! `docs/re/enemy-runtime-tables.md` print), so a loader that reads the wrong member, or code that
+//! applies a value wrongly, shows up as a difference. The time to kill is computed from the
+//! expected numbers by plain arithmetic and from ours by the real damage pipeline (a puppet's
+//! `receive_damage`, `apply_explosion`).
+//!
+//! `cargo test -p ss2-game --test balance_parity -- --nocapture` prints the tables.
+
+use ss2_core::math::{Quat, Vec3};
+use ss2_format_cb::Medium;
+use ss2_game::ai::AiProfile;
+use ss2_game::brain;
+use ss2_game::difficulty::{CoopScaling, Difficulty, DifficultyTable, Effective};
+use ss2_game::entities::{GameplayWorld, PuppetRuntime};
+use ss2_game::hitscan::ScatterLcg;
+use ss2_game::hitscan_data::load_hitscan_for_weapon;
+use ss2_game::play::PLAYER_TARGET;
+use ss2_game::projectile::{
+    DamageHit, DamageTarget, DirectHit, Explosion, ProjectileWorld, apply_explosion,
+};
+use ss2_game::weapon_data::load_weapon;
+use ss2_game::weapon_fire::{Placement, fire_weapon};
+use ss2_game::weapon_state::recoil_duration;
+use ss2_physics::query::QueryWorld;
+use ss2_sim::{Record, RecordValue, Transform};
+use ss2_vfs::Vfs;
+use ss2_vfs::levels::discover_levels;
+
+const DB: &str = "Content/SeriousSam2/Databases";
+
+/// One player weapon as the original's files give it (single player, power 0 unless said).
+struct WeaponOracle {
+    index: u16,
+    name: &'static str,
+    /// Seconds between two shots (the recoil duration); `None` where the file's own number is 0,
+    /// that is, the length of the recoil animation (the sniper).
+    period: Option<f32>,
+    /// Pellets of a hitscan shot; 0 for a projectile weapon.
+    pellets: u32,
+    /// A hitscan pellet's damage, or a projectile's direct damage at fire power 0.
+    damage: f32,
+    /// A projectile's range damage at fire power 0.
+    area: f32,
+    /// The launch speed at charge 0 (`None` for hitscan).
+    speed: Option<f32>,
+    /// The launch speed at full charge, for the weapons that charge or have two powers.
+    speed_full: Option<f32>,
+    /// Ammunition spent per shot.
+    cost: u32,
+}
+
+#[allow(clippy::too_many_arguments)]
+const fn weapon(
+    index: u16,
+    name: &'static str,
+    period: Option<f32>,
+    pellets: u32,
+    damage: f32,
+    area: f32,
+    speed: Option<f32>,
+    speed_full: Option<f32>,
+    cost: u32,
+) -> WeaponOracle {
+    WeaponOracle {
+        index,
+        name,
+        period,
+        pellets,
+        damage,
+        area,
+        speed,
+        speed_full,
+        cost,
+    }
+}
+
+const WEAPONS: &[WeaponOracle] = &[
+    // The zap gun: power 0 or 1 by the charge, recoil 0.25 / 0.5 s, launch speed 40 / 25.
+    weapon(
+        1,
+        "zap gun",
+        Some(0.25),
+        0,
+        14.0,
+        0.0,
+        Some(40.0),
+        Some(25.0),
+        0,
+    ),
+    weapon(2, "auto shotgun", Some(1.0), 7, 12.0, 0.0, None, None, 1),
+    weapon(3, "double shotgun", Some(1.3), 14, 12.0, 0.0, None, None, 2),
+    weapon(4, "Uzi", Some(0.12), 1, 10.0, 0.0, None, None, 1),
+    weapon(5, "minigun", Some(0.035), 1, 10.0, 0.0, None, None, 1),
+    weapon(
+        6,
+        "rocket launcher",
+        Some(0.6),
+        0,
+        50.0,
+        80.0,
+        Some(60.0),
+        None,
+        1,
+    ),
+    // Charges 0.5 s; the launch speed runs from 10 (a tap) to 130 (full charge).
+    weapon(
+        7,
+        "grenade launcher",
+        Some(0.2),
+        0,
+        35.0,
+        100.0,
+        Some(10.0),
+        Some(130.0),
+        1,
+    ),
+    weapon(
+        8,
+        "plasma rifle",
+        Some(0.15),
+        0,
+        35.0,
+        0.0,
+        Some(100.0),
+        None,
+        1,
+    ),
+    weapon(
+        9,
+        "Klodovik gun",
+        Some(1.0),
+        0,
+        600.0,
+        100.0,
+        Some(25.0),
+        None,
+        1,
+    ),
+    // Charges 1.25 s; recoil 0.5 / 0.75 s; launch speed 40 to 140; direct 600 / 700.
+    weapon(
+        10,
+        "cannon",
+        Some(0.5),
+        0,
+        600.0,
+        100.0,
+        Some(40.0),
+        Some(140.0),
+        1,
+    ),
+    weapon(12, "Colt", Some(0.5), 1, 10.0, 0.0, None, None, 0),
+    weapon(13, "sniper", None, 1, 75.0, 0.0, None, None, 1),
+    weapon(16, "flamer", Some(0.1), 0, 6.0, 0.0, Some(30.0), None, 1),
+];
+
+/// One band of a character's `Default` state: where it ends, and the speed factor of its velocity
+/// adjuster (every mover of these characters has a factor of 1; a band with no mover is walked
+/// towards the foe).
+type Band = (f32, f32);
+
+/// One melee attack by its id: damage and radius.
+type Melee = (&'static str, f32, f32);
+
+/// One shooting process by its id: the waits before, for the aim and after, then the speed and the
+/// direct damage (power 0) of the projectile its blast launches.
+type Shoot = (&'static str, f32, f32, f32, f32, f32);
+
+struct EnemyOracle {
+    stem: &'static str,
+    health: f32,
+    speed: f32,
+    bands: &'static [Band],
+    melee: &'static [Melee],
+    shoot: &'static [Shoot],
+    /// `la_slInflictedDamage` of the leaps by id.
+    leaps: &'static [(&'static str, f32)],
+    /// `rof_fSpeedMultiplier` of the run-overs by id.
+    run_overs: &'static [(&'static str, f32)],
+}
+
+const ENEMIES: &[EnemyOracle] = &[
+    EnemyOracle {
+        stem: "Barbarian",
+        health: 380.0,
+        speed: 3.0,
+        bands: &[
+            (6.0, 1.0),
+            (10.0, 1.25),
+            (40.0, 1.0),
+            (100.0, 1.0),
+            (600.0, 1.25),
+        ],
+        melee: &[("AxeKick", 20.0, 6.0)],
+        shoot: &[("ThrowAxe", 0.0, 0.0, 0.25, 75.0, 20.0)],
+        leaps: &[],
+        run_overs: &[],
+    },
+    EnemyOracle {
+        stem: "Lizard",
+        health: 60.0,
+        speed: 7.25,
+        bands: &[(3.0, 1.0), (8.0, 1.0), (40.0, 1.0), (200.0, 1.0)],
+        melee: &[("Melee", 15.0, 2.0)],
+        shoot: &[],
+        leaps: &[("JumpAttack", 15.0)],
+        run_overs: &[],
+    },
+    EnemyOracle {
+        stem: "Neanderthal",
+        health: 96.0,
+        speed: 5.0,
+        bands: &[(3.0, 1.0), (20.0, 1.0), (500.0, 1.25)],
+        melee: &[("Melee", 20.0, 3.0)],
+        shoot: &[],
+        leaps: &[("RunningKick", 30.0)],
+        run_overs: &[("RunOverFoe", 1.3)],
+    },
+    EnemyOracle {
+        stem: "Neanderthal_NoShield",
+        health: 96.0,
+        speed: 5.0,
+        bands: &[(3.0, 1.0), (14.0, 1.0), (500.0, 1.25)],
+        melee: &[("Melee", 20.0, 3.0)],
+        shoot: &[],
+        leaps: &[("Leap", 30.0)],
+        run_overs: &[("RunOverFoe", 2.0)],
+    },
+    EnemyOracle {
+        stem: "SciFi_Commander",
+        health: 70.0,
+        speed: 6.5,
+        bands: &[
+            (2.0, 1.0),
+            (8.0, 1.0),
+            (20.0, 0.7),
+            (65.0, 1.0),
+            (300.0, 1.25),
+        ],
+        melee: &[("Kick", 20.0, 3.0)],
+        shoot: &[
+            ("Shoot", 0.0001, 0.3, 0.0, 25.0, 10.0),
+            ("Bomb", 0.5, 0.0, 0.5, 30.0, 10.0),
+        ],
+        leaps: &[],
+        run_overs: &[],
+    },
+    EnemyOracle {
+        stem: "SciFi_Destroyer",
+        health: 35.0,
+        speed: 6.0,
+        bands: &[
+            (2.0, 1.0),
+            (15.0, 1.0),
+            (22.0, 0.5),
+            (70.0, 1.0),
+            (500.0, 1.2),
+        ],
+        melee: &[("Kick", 20.0, 3.0)],
+        shoot: &[("Shoot", 0.0, 0.8, 0.2, 20.0, 10.0)],
+        leaps: &[],
+        run_overs: &[],
+    },
+    EnemyOracle {
+        stem: "SciFi_Grunt",
+        health: 19.0,
+        speed: 6.0,
+        bands: &[
+            (2.0, 1.0),
+            (10.0, 1.0),
+            (18.0, 0.5),
+            (80.0, 1.0),
+            (500.0, 1.2),
+        ],
+        melee: &[("Kick", 20.0, 3.0)],
+        shoot: &[("Shoot", 0.0, 0.5, 0.1, 30.0, 10.0)],
+        leaps: &[],
+        run_overs: &[],
+    },
+];
+
+/// The levels whose cast this is.
+const LEVELS: [&str; 2] = ["1_1_jungle", "1_2_approachingvillage"];
+
+fn near(a: f32, b: f32) -> bool {
+    (a - b).abs() <= 1.0e-3 * b.abs().max(1.0)
+}
+
+/// Collects the differences instead of stopping at the first.
+#[derive(Default)]
+struct Diffs(Vec<String>);
+
+impl Diffs {
+    fn check(&mut self, what: impl std::fmt::Display, ours: f32, original: f32) {
+        if !near(ours, original) {
+            self.0
+                .push(format!("{what}: ours {ours}, original {original}"));
+        }
+    }
+
+    fn finish(self) {
+        assert!(
+            self.0.is_empty(),
+            "ours differs from the original in {} places:\n{}",
+            self.0.len(),
+            self.0.join("\n")
+        );
+    }
+}
+
+/// The damage one shot of weapon `w` does to a target at point-blank, by plain arithmetic from the
+/// original's numbers: every pellet, or the direct hit plus the whole range damage (a projectile's
+/// own explosion hits what it touched with both, `docs/re/weapon-runtime-behaviour.md` section 4).
+fn expected_shot(w: &WeaponOracle) -> f32 {
+    if w.pellets > 0 {
+        w.pellets as f32 * w.damage
+    } else {
+        w.damage + w.area
+    }
+}
+
+/// Our puppet of a kind, made as a spawner would make it.
+fn puppet_of(world: &mut GameplayWorld, vfs: &dyn Vfs, stem: &str, serial: u32) -> PuppetRuntime {
+    let params = format!("{DB}/Puppets/Enemies/{stem}.ep");
+    let behavior = format!("{DB}/Behaviors/Enemies/{stem}.cb");
+    let id = 910_000 + serial;
+    let record = Record {
+        placement: Some(Transform::from_translation([0.0, 0.0, 0.0])),
+        ..Record::new(id, "SLeggedCharacterEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(i64::from(id)))
+    .member(
+        "SPuppetEntity",
+        "en_pppPuppetParams",
+        RecordValue::File(params),
+    )
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(1))
+    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(1))
+    .member("SPuppetEntity", "en_baAlignment", RecordValue::Int(1))
+    .member(
+        "SPuppetEntity",
+        "en_pcbCharacterBehavior",
+        RecordValue::File(behavior),
+    );
+    let report = world.spawn_records(&[record]);
+    let entity = report.entities[0].1.expect("the puppet spawned");
+    world.resolve_enemy_attacks(vfs, &AiProfile::default());
+    world.puppet(entity).expect("the puppet").clone()
+}
+
+/// How many shots of `weapon` kill `target`, by the real damage pipeline.
+fn shots_to_kill(vfs: &dyn Vfs, weapon: u16, target: &PuppetRuntime) -> u32 {
+    let mut puppet = target.clone();
+    let mut shots = 0;
+    let hitscan = load_hitscan_for_weapon(vfs, weapon, false).ok();
+    let projectile = ss2_game::projectile_data::load_projectile_for_weapon(vfs, weapon, false).ok();
+    while puppet.alive && shots < 1000 {
+        shots += 1;
+        if let Some(class) = &hitscan {
+            for _ in 0..class.pellets {
+                puppet.receive_damage(DamageHit {
+                    amount: class.damage,
+                    damage_type: class.damage_type,
+                    dealer: PLAYER_TARGET,
+                    direction: Vec3::ZERO,
+                    point: puppet.position,
+                });
+            }
+        } else if let Some(class) = &projectile {
+            let explosion = Explosion {
+                position: puppet.position + Vec3::new(0.0, 1.0, 0.0),
+                owner: PLAYER_TARGET,
+                direct_hit: Some(DirectHit {
+                    target: puppet.target_id(),
+                }),
+                direct_damage: class.direct_damage.lerp(0.0),
+                area_damage: class.area_damage.lerp(0.0),
+                damage_hotspot: class.damage_hotspot.lerp(0.0),
+                damage_falloff: class.damage_falloff.lerp(0.0),
+                damage_type: class.damage_type,
+                range_damage_owner_multiplier: class.range_damage_owner_multiplier,
+                direct_damage_owner_multiplier: class.direct_damage_owner_multiplier,
+            };
+            apply_explosion(&explosion, &QueryWorld::new(), &mut [&mut puppet]);
+        } else {
+            return 0;
+        }
+    }
+    shots
+}
+
+#[test]
+fn the_weapons_match_the_originals_numbers() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let mut diffs = Diffs::default();
+    println!(
+        "{:<17} {:>7} {:>7} {:>9} {:>6} {:>7} {:>7} {:>5}",
+        "weapon", "period", "shots/s", "damage", "area", "speed", "full", "cost"
+    );
+    for w in WEAPONS {
+        let name = w.name;
+        let data = load_weapon(&vfs, w.index, false).unwrap();
+        let period = recoil_duration(&data.timing, 0.0);
+        match w.period {
+            Some(p) => diffs.check(format!("{name} period"), period, p),
+            None => assert!(period > 0.0, "{name}: the recoil animation has a length"),
+        }
+        diffs.check(
+            format!("{name} ammo per shot"),
+            data.ammo_cost as f32,
+            w.cost as f32,
+        );
+
+        // Damage per shot, from our loaders.
+        let (damage, area, pellets) = if w.pellets > 0 {
+            let class = load_hitscan_for_weapon(&vfs, w.index, false).unwrap();
+            (class.damage, 0.0, class.pellets)
+        } else {
+            let class = ss2_game::projectile_data::load_projectile_for_weapon(&vfs, w.index, false)
+                .unwrap();
+            (class.direct_damage.at_zero, class.area_damage.at_zero, 0)
+        };
+        diffs.check(format!("{name} damage"), damage, w.damage);
+        diffs.check(format!("{name} range damage"), area, w.area);
+        diffs.check(format!("{name} pellets"), pellets as f32, w.pellets as f32);
+
+        // Speed, from the projectile a shot really launches.
+        let (mut speed, mut full) = (f32::NAN, f32::NAN);
+        if let Some(expected) = w.speed {
+            let launch = |power: f32| -> f32 {
+                let mut world = ProjectileWorld::new();
+                let outcome = fire_weapon(
+                    w.index,
+                    power,
+                    1,
+                    Placement {
+                        position: Vec3::ZERO,
+                        orientation: Quat::IDENTITY,
+                        velocity: Vec3::ZERO,
+                    },
+                    PLAYER_TARGET,
+                    None,
+                    1.0,
+                    false,
+                    &mut ScatterLcg::new(1),
+                    &vfs,
+                    &QueryWorld::new(),
+                    &mut world,
+                    &mut [],
+                )
+                .unwrap();
+                world.velocity(outcome.spawned[0]).unwrap().length()
+            };
+            speed = launch(0.0);
+            diffs.check(format!("{name} projectile speed"), speed, expected);
+            if let Some(expected) = w.speed_full {
+                full = launch(1.0);
+                diffs.check(
+                    format!("{name} projectile speed at full charge"),
+                    full,
+                    expected,
+                );
+            }
+        }
+        println!(
+            "{:<17} {:>6.3}s {:>7.2} {:>9} {:>6} {:>7.1} {:>7.1} {:>5}",
+            name,
+            period,
+            1.0 / period,
+            if pellets > 0 {
+                format!("{pellets}x{damage}")
+            } else {
+                format!("{damage}")
+            },
+            area,
+            speed,
+            full,
+            data.ammo_cost
+        );
+    }
+    diffs.finish();
+}
+
+#[test]
+fn the_enemies_of_the_first_two_levels_match_the_originals_numbers() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+
+    // The cast is what the two levels place and spawn: every kind below must really be there.
+    let levels = discover_levels(&vfs).unwrap();
+    let mut placed = std::collections::BTreeSet::new();
+    for id in LEVELS {
+        let info = levels
+            .iter()
+            .find(|l| l.id.eq_ignore_ascii_case(id))
+            .expect("the level");
+        let mut world = GameplayWorld::new();
+        world.spawn_level(&vfs.read(&info.wld).unwrap()).unwrap();
+        placed.extend(world.puppet_kinds().into_iter().map(|(p, _)| p));
+    }
+    let mut diffs = Diffs::default();
+    // What the spawners of both levels really make, on Normal: every enemy of the cast has the
+    // health and the speed of its file, whichever spawner made it.
+    let mut made = 0;
+    for id in LEVELS {
+        let info = levels
+            .iter()
+            .find(|l| l.id.eq_ignore_ascii_case(id))
+            .expect("the level");
+        let mut world = GameplayWorld::new();
+        world.spawn_level(&vfs.read(&info.wld).unwrap()).unwrap();
+        let effective = Effective::new(
+            DifficultyTable::PC.get(Difficulty::Normal),
+            &CoopScaling::NONE,
+            1,
+        )
+        .unwrap();
+        world.set_spawn_effective(effective);
+        let spawners: Vec<_> = world.spawner_ids().collect();
+        for spawner in spawners {
+            world.trigger_spawner_simple(spawner, &effective);
+        }
+        for _ in 0..100 {
+            world.think_spawners(0.1);
+        }
+        world.resolve_enemy_attacks(&vfs, &AiProfile::default());
+        for puppet in world.alive_puppets() {
+            let Some(path) = puppet.params_path.as_deref() else {
+                continue;
+            };
+            let Some(e) = ENEMIES
+                .iter()
+                .find(|e| path == format!("{DB}/Puppets/Enemies/{}.ep", e.stem))
+            else {
+                continue;
+            };
+            made += 1;
+            let stem = e.stem;
+            diffs.check(format!("{id}: a {stem}'s health"), puppet.health, e.health);
+            diffs.check(
+                format!("{id}: a {stem}'s max health"),
+                puppet.max_health,
+                e.health,
+            );
+            let speed = puppet.nominal_speed(0.5, f32::NAN);
+            diffs.check(format!("{id}: a {stem}'s speed"), speed, e.speed);
+        }
+    }
+    assert!(made > 20, "the levels make their enemies ({made} checked)");
+    for e in ENEMIES {
+        let path = format!("{DB}/Puppets/Enemies/{}.ep", e.stem);
+        if !placed.contains(&path) {
+            diffs
+                .0
+                .push(format!("{} is not in the two levels any more", e.stem));
+        }
+    }
+
+    let mut world = GameplayWorld::new();
+    println!(
+        "{:<21} {:>6} {:>6}  shots to kill (ours/original) and seconds, per weapon",
+        "enemy", "health", "speed"
+    );
+    for (serial, e) in ENEMIES.iter().enumerate() {
+        let puppet = puppet_of(&mut world, &vfs, e.stem, serial as u32);
+        let stem = e.stem;
+        diffs.check(format!("{stem} health"), puppet.health, e.health);
+        diffs.check(format!("{stem} max health"), puppet.max_health, e.health);
+        let rnd = 0.25;
+        let nominal = puppet.nominal_speed(rnd, f32::NAN);
+        diffs.check(format!("{stem} nominal speed"), nominal, e.speed);
+
+        // Walk and run: the speed each band of the `Default` state asks for.
+        let brain = puppet
+            .brain
+            .as_ref()
+            .unwrap_or_else(|| panic!("{stem} has a brain"));
+        let state = brain.def.initial_state(None) as u16;
+        let mut start = 0.0;
+        for &(end, factor) in e.bands {
+            let at = (start + end) / 2.0;
+            let plan = brain::plan(brain, state, Some(at), nominal, 1.0, rnd, Medium::Land);
+            diffs.check(
+                format!("{stem} speed at {at} m"),
+                plan.engagement.chase_speed,
+                e.speed * factor,
+            );
+            start = end;
+        }
+        let beyond = brain::plan(
+            brain,
+            state,
+            Some(start + 1.0),
+            nominal,
+            1.0,
+            rnd,
+            Medium::Land,
+        );
+        if beyond.matched.is_some() {
+            diffs.0.push(format!("{stem}: a band beyond {start} m"));
+        }
+
+        // Attacks.
+        for &(id, damage, radius) in e.melee {
+            match brain.attacks.melee_named(id) {
+                Some(m) => {
+                    diffs.check(format!("{stem} {id} damage"), m.damage, damage);
+                    diffs.check(format!("{stem} {id} radius"), m.range, radius);
+                }
+                None => diffs.0.push(format!("{stem}: no melee attack {id}")),
+            }
+        }
+        for &(id, before, aim, after, speed, direct) in e.shoot {
+            match brain.attacks.shoot_named(id) {
+                Some(s) => {
+                    diffs.check(format!("{stem} {id} wait before"), s.wait_before, before);
+                    diffs.check(format!("{stem} {id} aim time"), s.aim_time, aim);
+                    diffs.check(format!("{stem} {id} wait after"), s.wait_after, after);
+                    match &s.projectile {
+                        Some(p) => {
+                            diffs.check(
+                                format!("{stem} {id} projectile speed"),
+                                p.flying_speed,
+                                speed,
+                            );
+                            diffs.check(
+                                format!("{stem} {id} projectile damage"),
+                                p.direct_damage.at_zero,
+                                direct,
+                            );
+                        }
+                        None => diffs.0.push(format!("{stem}: {id} launches nothing")),
+                    }
+                }
+                None => diffs.0.push(format!("{stem}: no shooting process {id}")),
+            }
+        }
+        for &(id, damage) in e.leaps {
+            match brain.attacks.leap_named(id) {
+                Some(l) => diffs.check(format!("{stem} {id} damage"), l.damage, damage),
+                None => diffs.0.push(format!("{stem}: no leap {id}")),
+            }
+        }
+        for &(id, factor) in e.run_overs {
+            match brain.attacks.run_over_named(id) {
+                Some(r) => diffs.check(format!("{stem} {id} speed factor"), r.speed, factor),
+                None => diffs.0.push(format!("{stem}: no run-over {id}")),
+            }
+        }
+
+        // Time to kill with each weapon, one hit after the other at point-blank.
+        let mut line = format!("{:<21} {:>6} {:>6} ", e.stem, e.health, e.speed);
+        for w in WEAPONS.iter().filter(|w| w.index != 1) {
+            let shots = shots_to_kill(&vfs, w.index, &puppet);
+            let expected = (e.health / expected_shot(w)).ceil() as u32;
+            let period = w.period.unwrap_or(0.0);
+            if shots != expected {
+                diffs.0.push(format!(
+                    "{stem} with the {}: ours {shots} shots, original {expected}",
+                    w.name
+                ));
+            }
+            line += &format!(
+                " {}:{}/{}={:.2}s",
+                w.name.split(' ').next().unwrap(),
+                shots,
+                expected,
+                shots.saturating_sub(1) as f32 * period
+            );
+        }
+        println!("{line}");
+    }
+    diffs.finish();
+}
+
+/// The shots a held trigger fires in `held` seconds at ticks of `dt`, by the original's rule
+/// (`docs/re/weapon-timing.md` section 5): at each tick that finds a whole period gone since the
+/// last shot, `trunc(elapsed / period)` shots go off at once and the last-shot time becomes that
+/// tick, so a period that is not a whole number of ticks costs the rest of the tick. The first
+/// shot is at `lead`.
+fn shots_at_ticks(period: f32, lead: f32, held: f32, dt: f32) -> u32 {
+    let (period, lead, held, dt) = (
+        f64::from(period),
+        f64::from(lead),
+        f64::from(held),
+        f64::from(dt),
+    );
+    let mut shots = 0;
+    let mut last: Option<f64> = None;
+    let mut t = 0.0;
+    while t < held {
+        if t >= lead {
+            match last {
+                None => {
+                    shots += 1;
+                    last = Some(t);
+                }
+                Some(at) if t - at >= period - 1.0e-9 => {
+                    shots += ((t - at) / period + 1.0e-9) as u32;
+                    last = Some(t);
+                }
+                Some(_) => {}
+            }
+        }
+        t += dt;
+    }
+    shots
+}
+
+/// The rate of fire as the player feels it: the trigger held for a while on each weapon, through
+/// the same inventory the app steps, counting the shots. The expected counts follow from the
+/// original's fire periods alone.
+#[test]
+fn a_held_trigger_fires_at_the_originals_rate() {
+    use ss2_game::weapon_data::WeaponDataCache;
+    use ss2_game::weapon_state::WeaponEvent;
+    use ss2_game::weapon_switch::{AutoChangeWeapon, InventoryEvent, OwnedWeapons, PlayerWeapons};
+
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    const HELD: f32 = 12.0;
+    const DT: f32 = 1.0 / 60.0;
+    let mut diffs = Diffs::default();
+    println!(
+        "{:<17} {:>6} {:>9} {:>9}",
+        "weapon", "shots", "per s", "nominal"
+    );
+    for w in WEAPONS {
+        let mut cache = WeaponDataCache::new(false);
+        let mut weapons = PlayerWeapons::new(
+            OwnedWeapons::EMPTY,
+            AutoChangeWeapon::Off,
+            w.index,
+            &mut cache,
+            &vfs,
+        );
+        let data = *cache.get(&vfs, w.index).unwrap();
+        data.configure_inventory(weapons.ammo_mut());
+        if let Some(kind) = data.ammo_kind {
+            weapons.ammo_mut().add(kind, data.ammo_cap);
+        }
+        let mut shots = 0u32;
+        for _ in 0..((HELD / DT) as u32) {
+            for event in weapons.step(DT, true, &mut cache, &vfs) {
+                if let InventoryEvent::Weapon {
+                    event: WeaponEvent::Fired { count, .. },
+                    ..
+                } = event
+                {
+                    shots += count;
+                }
+            }
+        }
+        // Weapons that charge or reload do not fire at their recoil period alone.
+        let period = recoil_duration(&data.timing, 0.0);
+        let charging = data.timing.charging_flag || data.timing.fires_to_reload > 0;
+        // The minigun fires only once its barrel has spun up.
+        let lead = if w.index == 5 {
+            data.timing.spin_up_time
+        } else {
+            0.0
+        };
+        let expected = shots_at_ticks(period, lead, HELD, DT);
+        println!(
+            "{:<17} {:>6} {:>9.2} {:>9.2}{}",
+            w.name,
+            shots,
+            shots as f32 / HELD,
+            1.0 / period,
+            if charging {
+                "  (charges or reloads)"
+            } else {
+                ""
+            }
+        );
+        if !charging && (shots as i64 - expected as i64).abs() > 1 {
+            diffs.0.push(format!(
+                "{}: {} shots in {HELD} s, the original's period gives {expected}",
+                w.name, shots
+            ));
+        }
+    }
+    diffs.finish();
+}
