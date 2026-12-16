@@ -375,6 +375,8 @@ impl MenuSkin {
             }
         }
 
+        // Under a question nothing but its buttons has the focus.
+        let focused = menu.focused().filter(|_| menu.question().is_none());
         let scale = if screen == ScreenId::Title {
             MAIN_MENU_SCALE
         } else {
@@ -389,7 +391,7 @@ impl MenuSkin {
                 HAlign::Center => s.x,
                 HAlign::Right => s.x + s.w / 2.0,
             };
-            let color = if menu.focused() == Some(i) {
+            let color = if focused == Some(i) {
                 focus_color(time)
             } else {
                 IDLE_TEXT
@@ -398,7 +400,7 @@ impl MenuSkin {
         }
 
         if screen == ScreenId::Difficulty
-            && let Some(focus) = menu.focused().filter(|&f| f < DIFFICULTY_TEXT.len())
+            && let Some(focus) = focused.filter(|&f| f < DIFFICULTY_TEXT.len())
         {
             let head = shaped(343.0, 164.1, 130.0, 180.0);
             image(out, MenuImage::Difficulty(focus as u8), head, WHITE);
@@ -447,6 +449,9 @@ impl MenuSkin {
                 start,
                 PALE_BLUE,
             );
+        }
+        if let Some(question) = menu.question() {
+            self.draw_question(&question, time, out);
         }
         true
     }
@@ -760,6 +765,8 @@ impl MenuSkin {
     }
 }
 
+#[path = "menu_skin_question.rs"]
+mod question;
 #[path = "menu_skin_slots.rs"]
 mod slots;
 

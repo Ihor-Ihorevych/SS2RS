@@ -1,0 +1,208 @@
+//! The yes/no question the original's menus ask before they end something (T10-090): "Are you serious?"
+//! over the main menu's Quit and "Do you want to leave the game?" over the pause menu's Quit.
+//!
+//! As in the original, the question opens with the focus on "No", the Back key is swallowed (only a
+//! button answers) and the screen below stays as it was until the answer.
+
+use ss2_core::input::NavInput;
+
+use crate::geometry::{CANVAS_H, CANVAS_W, Rect, Vec2};
+use crate::menu::UiInput;
+
+/// Canvas units per unit of the original's 640 by 480 screen, across and down.
+const SX: f32 = CANVAS_W / 640.0;
+const SY: f32 = CANVAS_H / 480.0;
+
+/// What is being asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Question {
+    /// The main menu's Quit: end the program.
+    QuitProgram,
+    /// The pause menu's Quit: leave the level for the main menu.
+    LeaveGame,
+}
+
+impl Question {
+    /// The lines of the question, as the original words them (`ETRSMainMenu`, `ETRSInGameMenu`).
+    pub fn lines(self) -> &'static [&'static str] {
+        match self {
+            Question::QuitProgram => &["Are you serious?"],
+            Question::LeaveGame => &[
+                "Do you want to leave the game?",
+                "All progress in this chapter will be lost.",
+            ],
+        }
+    }
+}
+
+/// The question as the skin draws it; the pointer uses the same rectangles.
+#[derive(Clone, Debug, PartialEq)]
+pub struct QuestionView {
+    /// The lines of the question.
+    pub lines: &'static [&'static str],
+    /// The box around everything.
+    pub panel: Rect,
+    /// The "yes" button.
+    pub yes: Rect,
+    /// The "no" button.
+    pub no: Rect,
+    /// Whether "yes" has the focus (else "no").
+    pub yes_focused: bool,
+}
+
+/// A rectangle of the original's screen, stretched to the canvas.
+fn stretched(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect {
+        x: x * SX,
+        y: y * SY,
+        w: w * SX,
+        h: h * SY,
+    }
+}
+
+/// The box and the two buttons.
+fn places() -> (Rect, Rect, Rect) {
+    (
+        stretched(130.0, 180.0, 380.0, 130.0),
+        stretched(170.0, 262.0, 130.0, 26.0),
+        stretched(340.0, 262.0, 130.0, 26.0),
+    )
+}
+
+/// What the question's input led to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Answer {
+    /// Still open.
+    Open,
+    /// Answered, yes.
+    Yes,
+    /// Answered, no.
+    No,
+}
+
+/// An open question and its focus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Asked {
+    pub(crate) question: Question,
+    yes: bool,
+    /// The button the pointer went down on: `Some(true)` is "yes".
+    pressed: Option<bool>,
+}
+
+impl Asked {
+    /// A new question, "no" focused.
+    pub(crate) fn new(question: Question) -> Asked {
+        Asked {
+            question,
+            yes: false,
+            pressed: None,
+        }
+    }
+
+    /// Whether "yes" has the focus.
+    pub(crate) fn yes_focused(&self) -> bool {
+        self.yes
+    }
+
+    pub(crate) fn view(&self) -> QuestionView {
+        let (panel, yes, no) = places();
+        QuestionView {
+            lines: self.question.lines(),
+            panel,
+            yes,
+            no,
+            yes_focused: self.yes,
+        }
+    }
+
+    /// Take one input.
+    pub(crate) fn handle(&mut self, input: UiInput) -> Answer {
+        let (_, yes, no) = places();
+        let target = |p: Vec2| {
+            if yes.contains(p) {
+                Some(true)
+            } else if no.contains(p) {
+                Some(false)
+            } else {
+                None
+            }
+        };
+        match input {
+            // The original's popups swallow "back": only a button answers.
+            UiInput::Nav(NavInput::Back) => {}
+            UiInput::Nav(NavInput::Activate) => return answer(self.yes),
+            UiInput::Nav(_) => self.yes = !self.yes,
+            UiInput::PointerMoved(p) => {
+                if let Some(hit) = target(p) {
+                    self.yes = hit;
+                }
+            }
+            UiInput::PointerPressed(p) => {
+                self.pressed = target(p);
+                if let Some(hit) = self.pressed {
+                    self.yes = hit;
+                }
+            }
+            UiInput::PointerReleased(p) => {
+                let pressed = self.pressed.take();
+                if pressed.is_some() && pressed == target(p) {
+                    return answer(pressed == Some(true));
+                }
+            }
+        }
+        Answer::Open
+    }
+}
+
+fn answer(yes: bool) -> Answer {
+    if yes { Answer::Yes } else { Answer::No }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn centre(r: Rect) -> Vec2 {
+        Vec2 {
+            x: r.x + r.w / 2.0,
+            y: r.y + r.h / 2.0,
+        }
+    }
+
+    #[test]
+    fn the_question_opens_on_no_and_back_is_swallowed() {
+        let mut asked = Asked::new(Question::QuitProgram);
+        assert!(!asked.yes_focused());
+        assert_eq!(asked.handle(UiInput::Nav(NavInput::Back)), Answer::Open);
+        assert_eq!(asked.handle(UiInput::Nav(NavInput::Activate)), Answer::No);
+    }
+
+    #[test]
+    fn a_direction_moves_between_the_buttons_and_enter_answers() {
+        let mut asked = Asked::new(Question::LeaveGame);
+        assert_eq!(asked.handle(UiInput::Nav(NavInput::Left)), Answer::Open);
+        assert!(asked.yes_focused());
+        assert_eq!(asked.handle(UiInput::Nav(NavInput::Activate)), Answer::Yes);
+        asked.handle(UiInput::Nav(NavInput::Down));
+        assert!(!asked.yes_focused());
+    }
+
+    #[test]
+    fn the_pointer_answers_on_release_over_the_button_it_went_down_on() {
+        let view = Asked::new(Question::QuitProgram).view();
+        let mut asked = Asked::new(Question::QuitProgram);
+        let (yes, no) = (centre(view.yes), centre(view.no));
+        asked.handle(UiInput::PointerMoved(yes));
+        assert!(asked.yes_focused());
+        asked.handle(UiInput::PointerPressed(yes));
+        assert_eq!(asked.handle(UiInput::PointerReleased(no)), Answer::Open);
+        asked.handle(UiInput::PointerPressed(yes));
+        assert_eq!(asked.handle(UiInput::PointerReleased(yes)), Answer::Yes);
+        asked.handle(UiInput::PointerPressed(no));
+        assert_eq!(asked.handle(UiInput::PointerReleased(no)), Answer::No);
+        // Outside both buttons nothing happens.
+        let away = Vec2 { x: 5.0, y: 5.0 };
+        asked.handle(UiInput::PointerPressed(away));
+        assert_eq!(asked.handle(UiInput::PointerReleased(away)), Answer::Open);
+    }
+}

@@ -2,6 +2,7 @@
 
 use crate::geometry::Vec2;
 use crate::options_panel::OptionsPanel;
+use crate::question::{Answer, Asked, Question, QuestionView};
 use ss2_core::input::NavInput;
 use ss2_core::settings::Settings;
 
@@ -116,6 +117,8 @@ pub(crate) enum Action {
     RestartLevel,
     NewCampaign(u8),
     Open(ScreenId),
+    /// Ask the question first (the original's screens): "yes" does what the plain quit would.
+    Ask(Question),
     Back,
 }
 
@@ -309,7 +312,7 @@ pub(crate) fn items(screen: ScreenId) -> &'static [Item] {
             },
             Item::Button {
                 label: "QUIT",
-                action: Quit,
+                action: Ask(Question::QuitProgram),
             },
         ],
         ScreenId::SingleNew => &[
@@ -381,7 +384,7 @@ pub(crate) fn items(screen: ScreenId) -> &'static [Item] {
             },
             Item::Button {
                 label: "QUIT",
-                action: QuitToMenu,
+                action: Ask(Question::LeaveGame),
             },
         ],
         ScreenId::GameOver => &[
@@ -438,6 +441,8 @@ pub struct Menu {
     original: bool,
     /// The tabbed options screen the host attached (T04-052); the options screen shows it instead of the built-in rows while there is one.
     pub(crate) options: Option<OptionsPanel>,
+    /// The yes/no question over the screen, if one is open (T10-090).
+    question: Option<Asked>,
 }
 
 impl Menu {
@@ -451,6 +456,7 @@ impl Menu {
             can_continue: false,
             original: false,
             options: None,
+            question: None,
         };
         m.reset_focus();
         m
@@ -621,8 +627,35 @@ impl Menu {
         }
     }
 
+    /// The yes/no question over the screen, for the skin that draws it (T10-090).
+    pub fn question(&self) -> Option<QuestionView> {
+        self.question.as_ref().map(Asked::view)
+    }
+
+    /// Which button of an open question has the focus: `Some(true)` is "yes". For the sound of moving between them.
+    pub fn question_focus(&self) -> Option<bool> {
+        self.question.as_ref().map(Asked::yes_focused)
+    }
+
     /// Feed one input event; returns what the app must do.
     pub fn handle(&mut self, input: UiInput) -> Vec<MenuCommand> {
+        if let Some(asked) = self.question.as_mut() {
+            let question = asked.question;
+            return match asked.handle(input) {
+                Answer::Open => Vec::new(),
+                Answer::No => {
+                    self.question = None;
+                    Vec::new()
+                }
+                Answer::Yes => {
+                    self.question = None;
+                    match question {
+                        Question::QuitProgram => self.perform(Action::Quit),
+                        Question::LeaveGame => self.perform(Action::QuitToMenu),
+                    }
+                }
+            };
+        }
         if self.shows_options_panel() {
             return self.handle_options_panel(input);
         }
@@ -651,6 +684,7 @@ impl Menu {
 
     fn reset_focus(&mut self) {
         self.pressed = None;
+        self.question = None;
         self.focus = if self.screen() == ScreenId::Difficulty {
             // Normal.
             2
@@ -749,6 +783,11 @@ impl Menu {
                     self.options = None;
                     return vec![MenuCommand::OpenOptions];
                 }
+                Vec::new()
+            }
+            Action::Ask(question) => {
+                self.pressed = None;
+                self.question = Some(Asked::new(question));
                 Vec::new()
             }
             Action::Back => self.go_back(),
