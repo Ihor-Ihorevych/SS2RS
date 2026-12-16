@@ -280,7 +280,7 @@ fn a_ball_is_pushed_only_by_a_burst_of_enough_damage_and_its_motor_then_rests() 
     assert!(!plain.push(impulse, 1000));
 
     let mut ball = Vigour::default();
-    ball.note_ball(70, 0.25);
+    ball.note_ball(70, 0.25, 6.0);
     assert!(!ball.push(impulse, 69));
     assert_eq!(ball.velocity(), Vec3::ZERO);
     assert!(!ball.motor_resting(0.0));
@@ -295,4 +295,40 @@ fn a_ball_is_pushed_only_by_a_burst_of_enough_damage_and_its_motor_then_rests() 
     assert!(ball.motor_resting(0.1));
     assert!(ball.motor_resting(0.1));
     assert!(!ball.motor_resting(0.1), "rested for 0.25 s");
+}
+
+/// T06-037: the share of its own speed a puppet moves at: none at rest, all from the nominal
+/// speed up, a ball as loud as it gets at half its top speed.
+#[test]
+fn the_moving_sound_ratio_follows_the_speed_asked() {
+    assert_eq!(moving_ratio(0.0, 5.0), 0.0);
+    assert_eq!(moving_ratio(-1.0, 5.0), 0.0);
+    assert_eq!(moving_ratio(f32::NAN, 5.0), 0.0);
+    assert!((moving_ratio(2.0, 8.0) - 0.25).abs() < 1e-6);
+    assert_eq!(moving_ratio(8.0, 8.0), 1.0);
+    assert_eq!(moving_ratio(20.0, 8.0), 1.0);
+    // No nominal speed to go by: any motion is the whole of it.
+    assert_eq!(moving_ratio(1.0, 0.0), 1.0);
+    assert!((ball_moving_ratio(2.0, 8.0) - 0.5).abs() < 1e-6);
+    assert_eq!(ball_moving_ratio(4.0, 8.0), 1.0);
+    assert_eq!(ball_moving_ratio(0.0, 8.0), 0.0);
+}
+
+/// The speed a mover asked counts, not the ground gained; a ball and a flier go by their own
+/// velocity.
+#[test]
+fn the_sound_speed_is_the_movers_not_the_places() {
+    let mut vigour = Vigour::default();
+    vigour.note_wish(3.0);
+    assert_eq!(vigour.sound_speed(false), 3.0);
+    vigour.set_velocity(Vec3::new(0.0, 0.0, 7.0));
+    assert_eq!(
+        vigour.sound_speed(false),
+        3.0,
+        "a walker's velocity is not used"
+    );
+    assert_eq!(vigour.sound_speed(true), 7.0, "a flier's is");
+    vigour.note_ball(70, 0.25, 10.0);
+    assert_eq!(vigour.sound_speed(false), 7.0, "a ball's is");
+    assert_eq!(vigour.ball_top(), 10.0);
 }
