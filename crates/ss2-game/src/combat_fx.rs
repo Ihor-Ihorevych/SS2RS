@@ -242,6 +242,15 @@ pub enum CombatFx {
         /// How much the effect is stretched: 1 for the player, the puppet's `pfx_fStepEffectStretch`.
         stretch: f32,
     },
+    /// The player or a puppet put a foot down on the ground (T04-110): the `Step` effect of the material under the
+    /// foot, a puff of dust or grass (`OnAnimEventStep`'s `samSpawnEffectForMaterial`, the same call as the step's
+    /// sound).
+    Step {
+        /// The ground under the foot, `normal` up and `direction` down.
+        impact: SurfaceImpact,
+        /// How much the effect is stretched: 1 for the player, the puppet's `pfx_fStepEffectStretch`.
+        stretch: f32,
+    },
     /// A prop touched water (T07-064): its splash effect (`en_pfxSplash`, `propsplash.pfx`) at the surface.
     PropSplash {
         /// Where: over the prop, at the height of the surface.

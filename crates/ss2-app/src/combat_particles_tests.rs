@@ -555,3 +555,37 @@ fn a_prop_splash_plays_the_props_splash_file_at_the_surface() {
     let centre = b.centre().expect("the splash");
     assert!(centre.distance(at) < 0.5, "{centre}");
 }
+
+#[test]
+fn a_foot_on_the_ground_raises_the_step_effect_of_the_material_under_it() {
+    let mut b = bench();
+    let step = |material: u16, point: Vec3| CombatFx::Step {
+        impact: SurfaceImpact {
+            surface: Surface::World(PhysMaterialId(material)),
+            point,
+            normal: Vec3::Y,
+            direction: Vec3::NEG_Y,
+        },
+        stretch: 1.5,
+    };
+    // The stone of the bench has no `Step` event: a step on it raises nothing, and nor does one on no material.
+    b.frame(
+        vec![step(1, Vec3::ZERO), step(0, Vec3::ZERO)],
+        Vec::new(),
+        Vec::new(),
+    );
+    assert_eq!(b.combat.one_shot_count(), 0);
+
+    let stone = SurfaceEffects::from_events([("Step", one("puff.pfx"))]);
+    b.combat.surfaces.insert("stone.mat".into(), Some(stone));
+    let at = Vec3::new(-6.0, 2.0, 4.0);
+    b.frame(
+        vec![step(1, at), step(0, at), step(9, at)],
+        Vec::new(),
+        Vec::new(),
+    );
+    b.run(0.05);
+    assert_eq!(b.combat.one_shot_count(), 1, "only the known material");
+    let centre = b.centre().expect("the puff of dust");
+    assert!(centre.distance(at) < 0.5, "{centre}");
+}

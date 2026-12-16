@@ -53,8 +53,9 @@ pub(crate) const MAX_TRAILS: usize = 128;
 const MAX_PIECE_TRAILS: usize = 48;
 /// The most flames drawn at once, over every burning puppet.
 pub(crate) const MAX_FLAME_EFFECTS: usize = 64;
-/// The event of the shallow-water material a wading step plays.
-const WADE_EVENT: &str = "Step";
+/// The `Step` event of a material's scheme: what a foot on the ground plays (T04-110), and what a wading step plays of
+/// the shallow-water material.
+const STEP_EVENT: &str = "Step";
 /// The splash a prop throws up as it goes into water (T07-064): `en_pfxSplash`, the same file in all 1,726 placed props
 /// of the 59 worlds.
 const PROP_SPLASH: &str = "Content/SeriousSam2/Effects/Props/PropSplash.pfx";
@@ -289,9 +290,18 @@ impl CombatParticles {
                     let owner = owner_at(sink.position, Quat::IDENTITY);
                     self.one_shot(CORPSE_DISAPPEAR, owner, sink.size, play);
                 }
+                CombatFx::Step { impact, stretch } => self.surface_effect(
+                    &impact.surface,
+                    STEP_EVENT,
+                    impact.point,
+                    impact.normal,
+                    impact.direction,
+                    stretch,
+                    play,
+                ),
                 CombatFx::Wade { point, stretch } => self.material_effect(
                     SHALLOW_WATER_MATERIAL,
-                    WADE_EVENT,
+                    STEP_EVENT,
                     point,
                     Vec3::Y,
                     Vec3::NEG_Y,
