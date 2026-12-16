@@ -46,6 +46,11 @@ fn everything_different() -> GameSettings {
         mouse_sensitivity: 2.5,
         invert_mouse: true,
     };
+    s.crosshair = CrosshairSettings {
+        picture: Some(11),
+        color: Some(4),
+        size: Some(1.25),
+    };
     s.accessibility.set("text_scale", "1.5").unwrap();
     s.accessibility.set("colorblind", "tritanopia").unwrap();
     s.accessibility.set("subtitle_size", "extra_large").unwrap();
@@ -929,10 +934,7 @@ fn the_steps_of_the_graphics_rows_are_the_ones_documented() {
 fn the_gameplay_tab_has_the_weapon_options_and_the_mouse() {
     let screen = default_screen();
     let ids: Vec<&str> = screen.rows_in(3).iter().map(|r| r.id.as_str()).collect();
-    assert_eq!(
-        ids,
-        ["difficulty", "combo_weapons", "vertical_weapons_list"]
-    );
+    assert_eq!(ids, GAMEPLAY_ROWS);
     let ids: Vec<&str> = screen.rows_in(4).iter().map(|r| r.id.as_str()).collect();
     assert_eq!(ids, ["mouse_sensitivity", "invert_mouse"]);
     assert_eq!(screen.row("combo_weapons").unwrap().label, "Combo weapons");
@@ -1124,4 +1126,52 @@ fn an_options_file_from_before_the_graphics_anti_aliasing_row_still_loads() {
         "bloom is still a graphics setting"
     );
     assert!(!options_text_has_quality("anti_aliasing = \"fxaa\"\n"));
+}
+
+#[test]
+fn the_crosshair_rows_are_on_the_gameplay_tab_and_read_back() {
+    let mut screen = build_screen(&everything_different(), &[], 15.0).unwrap();
+    assert_eq!(
+        screen.row("crosshair_picture").unwrap().label,
+        "Crosshair picture"
+    );
+    assert_eq!(screen.applied("crosshair_picture"), Some("12"));
+    assert_eq!(screen.applied("crosshair_color"), Some("yellow"));
+    assert_eq!(screen.applied("crosshair_size"), Some("1.25"));
+    assert_eq!(
+        applied_settings(&screen).unwrap().crosshair,
+        everything_different().crosshair
+    );
+    // A pick on the screen reaches the settings once applied.
+    screen.set_text("crosshair_color", "red").unwrap();
+    screen.apply(0.0).unwrap();
+    assert_eq!(applied_settings(&screen).unwrap().crosshair.color, Some(1));
+}
+
+#[test]
+fn an_unchosen_crosshair_stays_out_of_the_options_text_and_a_chosen_default_stays_in() {
+    let none = GameSettings::default();
+    assert_eq!(none.crosshair, CrosshairSettings::default());
+    assert!(!none.options_text().contains("crosshair"));
+    assert_eq!(
+        GameSettings::default().with_options_text(&none.options_text()),
+        none
+    );
+    // The first picture, white, the slider's default: chosen all the same, and kept over a restart.
+    let mine = GameSettings {
+        crosshair: CrosshairSettings {
+            picture: Some(0),
+            color: Some(0),
+            size: Some(DEFAULT_CROSSHAIR_SIZE),
+        },
+        ..GameSettings::default()
+    };
+    let text = mine.options_text();
+    assert!(text.contains("crosshair_picture = \"1\""), "{text}");
+    assert_eq!(GameSettings::default().with_options_text(&text), mine);
+    // A hand-edited line the row refuses is ignored.
+    let got = GameSettings::default().with_options_text(
+        "crosshair_picture = \"99\"\ncrosshair_color = \"plaid\"\ncrosshair_size = \"9\"\n",
+    );
+    assert_eq!(got.crosshair, CrosshairSettings::default());
 }

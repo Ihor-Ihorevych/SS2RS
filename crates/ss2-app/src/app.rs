@@ -56,7 +56,7 @@ use ss2_ui::{Canvas, Color, DrawList, Menu, MenuCommand, UiInput, Vec2, theme};
 use ss2_world::scene::LevelScene;
 
 use crate::controls::{self, KeyMap};
-use crate::crosshair::CrosshairChoice;
+use crate::crosshair::{CrosshairChoice, keep_unchosen};
 use crate::cutscene_view::CutsceneView;
 use crate::door_render::{self, DoorDraws, DoorModelCache};
 use crate::frame_stats::{self, FrameStats, Stage};
@@ -498,8 +498,10 @@ struct App {
     key_defaults: KeyMap,
     /// Where the player's rebound keys are saved (`bindings.toml`).
     bindings_path: Option<PathBuf>,
-    /// The crosshair the player's own options ask for (T10-040).
+    /// The crosshair in force (T10-040): the profile's choice with what the player chose on the settings screen over it.
     crosshair: CrosshairChoice,
+    /// The crosshair of the active profile alone (T10-070): what the settings screen's rows show until the player picks something.
+    profile_crosshair: CrosshairChoice,
     /// `--level NAME`: load this level at the first frame (after the wizard, when it shows).
     start_level: Option<String>,
     /// `--chapter NAME` (T09-020g): the first level loaded starts at its chapter of this name
@@ -696,6 +698,7 @@ impl App {
         }
         let key_defaults = KeyMap::standard().with_profile(&imported.keys);
         let keys = key_defaults.clone().load_over(bindings_path.as_deref());
+        let profile_crosshair = CrosshairChoice::from_imported(&imported);
         Self {
             state: AppState::new(settings.clone()),
             menu: Menu::new(settings),
@@ -722,7 +725,8 @@ impl App {
             controls: PlayControls::with_keys(keys),
             key_defaults,
             bindings_path,
-            crosshair: CrosshairChoice::from_imported(&imported),
+            crosshair: profile_crosshair.chosen(&loaded.game.crosshair),
+            profile_crosshair,
             start_level: None,
             start_chapter: None,
             wizard: None,
@@ -1230,14 +1234,29 @@ impl App {
             .as_ref()
             .map(PlatformWindow::monitors)
             .unwrap_or_default();
+        // The crosshair rows show the profile's values until the player picks something.
+        let shown = self.shown_settings();
         if let Some(panel) = options::panel(
-            &self.game,
+            &shown,
             &options::resolutions(&monitors),
             self.controls.keys(),
             &self.key_defaults,
         ) {
             self.menu.set_options_panel(panel);
         }
+    }
+
+    /// The settings in force with the crosshair rows filled in from the profile where the player has chosen nothing (what the screen shows).
+    fn shown_settings(&self) -> GameSettings {
+        let profile = self.profile_crosshair.shown();
+        let mine = self.game.crosshair;
+        let mut shown = self.game.clone();
+        shown.crosshair = ss2_game::settings::CrosshairSettings {
+            picture: mine.picture.or(profile.picture),
+            color: mine.color.or(profile.color),
+            size: mine.size.or(profile.size),
+        };
+        shown
     }
 
     /// The applied values of the options screen changed (an edit, Apply, Defaults, a countdown kept or put back): put every difference to work and save.
@@ -1250,8 +1269,16 @@ impl App {
             .keys()
             .clone()
             .with_rows(|id| screen.applied(id).map(str::to_owned));
-        let new = match applied_settings_over(screen, &self.game) {
-            Ok(new) => new,
+        let shown = self.shown_settings();
+        let new = match applied_settings_over(screen, &shown) {
+            Ok(mut new) => {
+                new.crosshair = keep_unchosen(
+                    &self.game.crosshair,
+                    &new.crosshair,
+                    &self.profile_crosshair,
+                );
+                new
+            }
             Err(e) => {
                 tracing::warn!("cannot read the options screen: {e}");
                 return;
@@ -1269,6 +1296,7 @@ impl App {
             return;
         }
         let old = std::mem::replace(&mut self.game, new);
+        self.crosshair = self.profile_crosshair.chosen(&self.game.crosshair);
         // The settings file's share goes through the same state change the built-in rows use.
         let mut core = self.state.settings.clone();
         self.game.write_core(&mut core);
@@ -1652,7 +1680,8 @@ impl App {
                     .vfs()
                     .map(controls::import_profile)
                     .unwrap_or_default();
-                self.crosshair = CrosshairChoice::from_imported(&imported);
+                self.profile_crosshair = CrosshairChoice::from_imported(&imported);
+                self.crosshair = self.profile_crosshair.chosen(&self.game.crosshair);
                 self.key_defaults = KeyMap::standard().with_profile(&imported.keys);
                 let keys = self
                     .key_defaults
