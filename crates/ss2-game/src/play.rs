@@ -2287,6 +2287,21 @@ impl PlaySession {
         self.gameplay.aimed_puppet(hit.collider?)
     }
 
+    /// How far the straight view ray of `camera` goes before it meets anything, the static world
+    /// included (T09-323: the sniper scope's distance readout; `None` when it meets nothing within
+    /// the view ray's reach).
+    #[must_use]
+    pub fn view_ray_distance(&self, camera: &Camera) -> Option<f32> {
+        ss2_physics::ballistics::ray_hit(
+            &self.physics,
+            camera.position,
+            camera.rotation * Vec3::NEG_Z,
+            VIEW_RAY_DISTANCE,
+            &ss2_physics::ballistics::ignore_collider(None),
+        )
+        .map(|hit| hit.distance)
+    }
+
     /// The camera to actually render from: [`PlaySession::camera`], with the main view's field of
     /// view at `aspect` (width / height, `docs/re/weapon-view.md` section summary point 5,
     /// [`main_view_fov_y`]) and this frame's view-damping offset and strafe-lean roll
