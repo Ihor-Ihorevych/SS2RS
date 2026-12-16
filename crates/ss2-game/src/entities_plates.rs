@@ -99,6 +99,46 @@ pub(super) struct MotorState {
     world_held: bool,
 }
 
+/// What scripts have set on the pitch axis (`SetTorqueP`, `SetAngVelocityP`, `SetPositionP`) of
+/// the generic motor that drives a hinge platform (`docs/re/bouncer-motor-joint-rules.md` section
+/// 4): the three numbers of the axis, in degrees, and whether any setter has come (each wakes the
+/// bodies, the motor's own or not).
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(super) struct HingeDrive {
+    /// The torque limit; the axis is a motor only while it is above 0.
+    force: f32,
+    /// The target angular velocity, degrees per second; with a position, the fastest approach.
+    velocity: f32,
+    /// The target angle, degrees, if the script set one.
+    position: Option<f32>,
+    /// A setter has come.
+    touched: bool,
+}
+
+impl HingeDrive {
+    /// Where the motor takes a slab now at `angle` radians and how fast, radians and radians per
+    /// second; `None` while it does not hold it (no torque, or a target with no speed to reach it,
+    /// which the joint drops). **Stand-in:** a motor with torque and no target position holds the
+    /// slab where it is, where the original's turns it at the velocity it was given.
+    pub(super) fn hold(&self, angle: f32) -> Option<(f32, f32)> {
+        if self.force <= 0.0 {
+            return None;
+        }
+        match self.position {
+            Some(p) if self.velocity > 0.0 => Some((p.to_radians(), self.velocity.to_radians())),
+            Some(_) => None,
+            None => Some((angle, 0.0)),
+        }
+    }
+
+    /// Whether the motor has been given any number: it then woke the platform, so one it does not
+    /// hold falls.
+    pub(super) const fn touched(&self) -> bool {
+        self.touched
+    }
+}
+
 /// How far a motor holding a prop to the world lets it go either way, metres (the joint has no
 /// limits).
 const UNLIMITED: f32 = 1.0e6;
@@ -135,6 +175,46 @@ impl GameplayWorld {
         );
     }
 
+    /// `SetTorqueP`, `SetAngVelocityP`, `SetPositionP` and `SetNoDesiredPosP` of motors that
+    /// drive a hinge platform ([`crate::hanging`], T09-529); `None` for anything else.
+    fn hinge_motor_action(
+        &mut self,
+        targets: &[EntityId],
+        name: &str,
+        args: &[MacroValue],
+    ) -> Option<ActionOutcome> {
+        if !matches!(
+            name,
+            "SetTorqueP" | "SetAngVelocityP" | "SetPositionP" | "SetNoDesiredPosP"
+        ) {
+            return None;
+        }
+        let platforms: Vec<EntityId> = targets
+            .iter()
+            .map(|t| {
+                let source = self.motors.get(t)?.source;
+                self.props.get(&source)?.swing().is_some().then_some(source)
+            })
+            .collect::<Option<_>>()?;
+        let value = match args.first() {
+            Some(MacroValue::Int(v)) => *v as f32,
+            Some(MacroValue::Float(v)) => *v as f32,
+            _ => 0.0,
+        };
+        for platform in platforms {
+            let drive = self.hinge_drives.entry(platform).or_default();
+            match name {
+                "SetTorqueP" => drive.force = value,
+                "SetAngVelocityP" => drive.velocity = value,
+                "SetPositionP" => drive.position = Some(value),
+                _ => drive.position = None,
+            }
+            // Every setter but the one that clears the target wakes the bodies.
+            drive.touched |= name != "SetNoDesiredPosP";
+        }
+        Some(ActionOutcome::Done)
+    }
+
     /// `SetForce`, `SetVelocity`, `SetPosition` and `SetNoDesiredPos` of the X, Y and Z axes of
     /// motors that drive a prop on a slider; `None` for anything else, which stays unsupported.
     pub(super) fn motor_action(
@@ -143,6 +223,9 @@ impl GameplayWorld {
         name: &str,
         args: &[MacroValue],
     ) -> Option<ActionOutcome> {
+        if let Some(outcome) = self.hinge_motor_action(targets, name, args) {
+            return Some(outcome);
+        }
         let axis = match name.chars().last()? {
             'X' => 0,
             'Y' => 1,

@@ -673,13 +673,85 @@ fn a_platform_the_level_ties_to_the_world_or_drives_is_held() {
         "3",
         RecordValue::Ref(Some(1)),
     );
+    // A platform a motor drives hangs like any other until a script's torque holds or frees it
+    // (T09-529).
     let (world, platform, _) = hanging_world(&[motor]);
-    assert!(world.prop(platform).unwrap().swing().is_none());
+    assert!(world.prop(platform).unwrap().swing().is_some());
     let (world, platform, _) = hanging_world(&[]);
     assert!(
         world.prop(platform).unwrap().swing().is_some(),
         "with no tie at all it hangs"
     );
+}
+
+/// T09-529, the ledge trap of `2_3_branchester`: the pitch axis of the motor that drives a hinge
+/// platform holds the slab level while it has torque, brings it back at its velocity, and lets
+/// gravity have it when the torque is 0.
+#[test]
+fn a_motor_holds_a_hinge_platform_level_and_lets_it_fall() {
+    use crate::macros::MacroValue::Int;
+    let motor = Record::new(60, "CGenericMotorEntity").member(
+        "CGenericMotorEntity",
+        "3",
+        RecordValue::Ref(Some(1)),
+    );
+    let (mut world, platform, _) = hanging_world(&[motor]);
+    let motor = *world.motors.keys().next().expect("the motor");
+    let angle = |world: &GameplayWorld| world.prop(platform).unwrap().swing().unwrap().angle();
+    let run = |world: &mut GameplayWorld, seconds: f32| {
+        for _ in 0..(seconds * 60.0) as u32 {
+            world.think_mechanisms(1.0 / 60.0);
+        }
+    };
+    let set = |world: &mut GameplayWorld, torque: i64, velocity: i64, position: i64| {
+        for (name, value) in [
+            ("SetTorqueP", torque),
+            ("SetAngVelocityP", velocity),
+            ("SetPositionP", position),
+        ] {
+            assert!(
+                world.motor_action(&[motor], name, &[Int(value)]).is_some(),
+                "{name} is carried out"
+            );
+        }
+    };
+
+    // Held level with torque, a hit on the slab does not let it go.
+    set(&mut world, 40000, 720, 0);
+    shot_at(&mut world, platform, 40.0, Vec3::new(-2.0, 9.85, 0.0));
+    run(&mut world, 2.0);
+    assert_eq!(angle(&world), 0.0, "the motor holds it");
+
+    // Torque 0 and a target of 180 degrees: the motor lets go and the slab falls to its limit.
+    set(&mut world, 0, 0, 180);
+    run(&mut world, 0.25);
+    let falling = angle(&world);
+    assert!(
+        falling > 0.0 && falling < std::f32::consts::FRAC_PI_2,
+        "{falling}"
+    );
+    run(&mut world, 4.0);
+    assert_eq!(angle(&world), std::f32::consts::FRAC_PI_2);
+
+    // Torque again with the target 0: back up at no more than 720 degrees per second.
+    set(&mut world, 40000, 720, 0);
+    run(&mut world, 0.05);
+    let rising = angle(&world);
+    assert!(
+        rising > 0.0 && rising < std::f32::consts::FRAC_PI_2,
+        "{rising}"
+    );
+    assert!(
+        (std::f32::consts::FRAC_PI_2 - rising) <= 720f32.to_radians() * 0.05 + 1e-3,
+        "{rising}"
+    );
+    run(&mut world, 0.5);
+    assert_eq!(angle(&world), 0.0);
+
+    // A motor given a number but no torque has woken the platform: it falls.
+    set(&mut world, 0, 0, 0);
+    run(&mut world, 4.0);
+    assert_eq!(angle(&world), std::f32::consts::FRAC_PI_2);
 }
 
 /// An item lying on the slab falls to the floor when the platform is hit, where a player standing

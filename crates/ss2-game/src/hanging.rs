@@ -136,6 +136,25 @@ impl Swing {
         self.angle != before
     }
 
+    /// Turn towards `target` radians (taken to lie between level and the limit) at no more than
+    /// `speed` radians per second: a motor of the level holding the slab or bringing it back. The
+    /// slab keeps no speed of its own, so it falls from rest when the motor lets go (a later
+    /// [`Self::release`] and [`Self::tick`]). Returns whether it moved.
+    pub fn tick_toward(&mut self, dt: f32, target: f32, speed: f32) -> bool {
+        self.rate = 0.0;
+        if dt.is_nan() || dt <= 0.0 {
+            return false;
+        }
+        let target = target.clamp(0.0, self.limit);
+        let step = speed.max(0.0) * dt;
+        let to = if (target - self.angle).abs() <= step {
+            target
+        } else {
+            self.angle + step.copysign(target - self.angle)
+        };
+        std::mem::replace(&mut self.angle, to) != to
+    }
+
     /// The turn about [`Self::pivot`] so far.
     #[must_use]
     pub fn turn(&self) -> Quat {

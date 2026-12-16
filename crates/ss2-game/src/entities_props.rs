@@ -477,8 +477,9 @@ impl GameplayWorld {
             let Some(hinge) = &mechanism.hinge else {
                 continue;
             };
+            // A motor does not hold it: a script's torque does, while it lasts (T09-529).
             let held = self.prop_joints.iter().any(|j| {
-                (j.a == Some(id) || j.b == Some(id)) && (j.motor || j.a.is_none() || j.b.is_none())
+                (j.a == Some(id) || j.b == Some(id)) && !j.motor && (j.a.is_none() || j.b.is_none())
             });
             // The slab: the largest hull on the hinge.
             let size = |h: &PlacedHull| {
@@ -652,7 +653,22 @@ impl GameplayWorld {
             let Some(h) = &mut prop.hanging else {
                 continue;
             };
-            if prop.destroyed || !h.swing.tick(dt, gravity) {
+            if prop.destroyed {
+                continue;
+            }
+            // T09-529: a motor of the level that holds the slab takes it where the script says; one
+            // that was given numbers and does not hold it has woken it, and it falls.
+            let drive = self.hinge_drives.get(&id);
+            let turned = match drive.and_then(|d| d.hold(h.swing.angle())) {
+                Some((target, speed)) => h.swing.tick_toward(dt, target, speed),
+                None => {
+                    if drive.is_some_and(|d| d.touched()) {
+                        h.swing.release();
+                    }
+                    h.swing.tick(dt, gravity)
+                }
+            };
+            if !turned {
                 continue;
             }
             prop.hulls = prop
