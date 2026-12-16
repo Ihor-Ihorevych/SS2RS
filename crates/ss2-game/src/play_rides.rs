@@ -124,6 +124,8 @@ fn ground_config(walk: &WalkConfig, mobility: Mobility, radius: f32, legged: boo
         accel: mobility.accel,
         friction: mobility.decel,
         air_accel: mobility.accel,
+        // A ride has no air-control window (T07-086): it steers in the air as before.
+        air_control_period: 0.0,
         jump_speed: mobility.jump,
         // A big mount's round bottom rides over more.
         step_height: radius.max(walk.step_height),

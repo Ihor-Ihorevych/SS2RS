@@ -3,8 +3,8 @@
 //! The numbers in [`WalkConfig::PROVISIONAL`] are the original's stored single-player movement
 //! constants where `docs/re/player-movement-constants.md` (T01-410) has them, and guesses where it does not
 //! (each field says which). They are not measurements of the running game: those come from T01-024, and this
-//! controller is then replaced or retuned. The original also has a short air-control window after leaving the
-//! ground and a separate movement formula; neither is modelled here.
+//! controller is then replaced or retuned. The original's air control is modelled as its code reads (T07-086, "Air
+//! control" below); its separate movement formula is not.
 //!
 //! The body is one capsule standing along +Y from `radius` to `height - radius` above the feet (T07-047;
 //! it was three stacked spheres, which left gaps a thin ledge could slip into), swept against the static
@@ -35,6 +35,19 @@
 //! between 45 and 60 degrees was a wall that was neither climbed nor jumped. **Stand-in**: the
 //! solver's friction and force limit are not modelled; the 60 degrees and the cost are derived from
 //! the numbers, not measured on the running original.
+//!
+//! **Air control** (T07-086). The original's motion joint has **no force in the air** (a body that is
+//! not touching the floor neither steers nor brakes) except while a window is open: the feet left the
+//! floor, or the body jumped, less than [`WalkConfig::air_control_period`] (0.5 s) ago, **and** it
+//! pushed (a move key down) in the air more than [`AIR_PUSH_LEAST`] (0.2 s) after it left the floor.
+//! A jump counts as a push at the take-off, so a jump steers from 0.2 s on at the earliest, and a
+//! body that walks off a ledge or falls for longer than the window cannot be steered at all. Inside
+//! the window the force limits are the stored land numbers times the factor 0.5
+//! ([`WalkConfig::air_accel`], [`WalkConfig::air_brake`]), through the same motion-joint model as the
+//! water's (`motor_towards`). A body that has no floor to count from (in the water, or before its first
+//! landing) has the window only after a jump. **Stand-ins**: the rates (the stored numbers one for
+//! one, not measured), and the window of the "serious jump" power-up and of the launch pads (T07-089).
+//! A config with `air_control_period` zero (a driven ride's) steers in the air the whole time.
 //!
 //! **T09-007** adds four things on top of T07-030's walk/jump: **crouch** (the capsule shrinks to
 //! [`WalkConfig::crouch_height`] while [`WalkInput::crouch`] is held and the eyes drop to
@@ -191,6 +204,13 @@ const EYE_STEP_LEAST: f32 = 0.07;
 /// The furthest the eye trails the body, metres.
 const EYE_STEP_MOST: f32 = 0.7;
 
+/// The air control's window opens only when the body has pushed in the air more than this long
+/// after it left the floor, seconds (T07-086; so a jump steers from 0.2 s on, at the earliest).
+pub const AIR_PUSH_LEAST: f32 = 0.2;
+/// An air time that counts from no landing at all (in the water, or a body that has not yet
+/// stood), seconds (T07-086).
+const AIR_STALE: f32 = 1.0e3;
+
 /// Length of one internal step, seconds.
 pub const SUBSTEP: f32 = 1.0 / 120.0;
 /// A contact normal this level is the ground's own: it is not looked at again.
@@ -262,8 +282,18 @@ pub struct WalkConfig {
     pub accel: f32,
     /// How fast the ground speed drops with no input.
     pub friction: f32,
-    /// How fast the speed approaches the wished velocity in the air.
+    /// How fast the speed approaches the wished velocity in the air. With
+    /// [`Self::air_control_period`] over zero it applies only inside the air-control window
+    /// (T07-086); with none it applies the whole time the body is airborne.
     pub air_accel: f32,
+    /// How fast the speed drops in the air with no wish, inside the air-control window (T07-086;
+    /// not read while [`Self::air_control_period`] is zero: that walker does not brake in the air).
+    pub air_brake: f32,
+    /// How long after leaving the floor, or after a jump, the body may steer and brake in the
+    /// air, seconds (T07-086: the legged puppet's air-control time, 0.5). Outside that window the
+    /// original's motion joint has no force at all. Zero or less turns the window off: the body
+    /// steers in the air the whole time ([`Self::air_accel`]), as a driven ride does.
+    pub air_control_period: f32,
     /// Upward speed at the start of a jump.
     pub jump_speed: f32,
     /// Height from feet to the top of the head while crouched (T09-007).
@@ -333,8 +363,15 @@ impl WalkConfig {
         // Measured (T01-432, medium): about 55 to 60 units/s^2, a stop in about 0.14 s (stored
         // `pep_fDecceleration` 45 is again a joint force).
         friction: 57.0,
-        // The original keeps the ground acceleration in the air (high); its short air-control window is not modelled.
-        air_accel: 47.0,
+        // T07-086: in the air the motion joint has no force except inside the air-control window,
+        // where its two limits are the stored land numbers (75 and 45) times the air-control
+        // factor 0.5 (code, medium; `docs/re/bouncer-motor-joint-rules.md` section 2). The ground's
+        // measured 47 and 57 (T01-432) include the ground's own friction, which a body in the air
+        // does not meet, so the stored numbers are taken one for one (a **stand-in**: not
+        // measured in the air).
+        air_accel: 37.5,
+        air_brake: 22.5,
+        air_control_period: 0.5,
         // Stored jump speed (high).
         jump_speed: 10.0,
         // The `Crouch` template of the same file (1.5, data, high), stretched.
@@ -395,9 +432,8 @@ pub struct WalkInput {
     pub speed_multiplier: f32,
     /// Extra multiplier on [`WalkConfig::jump_speed`] (T09-049, `ss2_game::power_ups`'s own
     /// "serious jump" `JUMP_SPEED_MULTIPLIER`), 1.0 doing nothing. The original's own "serious
-    /// jump" power-up also substitutes the short air-control window's three numbers
-    /// (module docs, "Air control"), which this controller does not model at all, power-up or
-    /// not — only the jump speed itself is applied here.
+    /// jump" power-up also substitutes the air-control window's three numbers (module docs, "Air
+    /// control"); only the jump speed itself is applied here (T07-089 is the rest).
     pub jump_multiplier: f32,
     /// The look's pitch in radians, positive up (T07-018): in the water the body swims along it
     /// (module docs "Water"); on land it is not read.
@@ -495,6 +531,13 @@ pub struct Walker {
     water_hold: f32,
     /// Seconds since the last jump, on land or out of the water (T07-018, [`SWIM_JUMP_GAP`]).
     since_jump: f32,
+    /// Seconds since the feet last touched the floor (T07-086); 0 while grounded, and a large
+    /// number in the water or before the first landing (nothing to count the window from).
+    air_time: f32,
+    /// How long after leaving the floor the body last pushed in the air, seconds (T07-086); 0
+    /// when it has not (a jump counts as a push at the take-off). The air control needs it over
+    /// [`AIR_PUSH_LEAST`].
+    air_push: f32,
     /// The eye's blend between the heights of two poses (T07-018, [`EYE_BLEND`]): the height
     /// it comes from, the one it goes to (none before the first step) and how long it has gone.
     eye_from: f32,
@@ -533,6 +576,8 @@ impl Walker {
             fluid_density: 0.0,
             water_hold: POSE_HOLD,
             since_jump: SWIM_JUMP_GAP,
+            air_time: AIR_STALE,
+            air_push: 0.0,
             eye_from: 0.0,
             eye_to: None,
             eye_blend: EYE_BLEND,
@@ -797,6 +842,9 @@ impl Walker {
                 (0.0, 1.0)
             };
             self.lying = Some(Vec3::new(-sy, 0.0, -cy));
+            // A jump out of the water has no floor to count the air control from (T07-086).
+            self.air_time = AIR_STALE;
+            self.air_push = AIR_STALE;
             self.swim_substep(world, cfg, gravity, input);
             self.lying = None;
             return;
@@ -845,6 +893,16 @@ impl Walker {
         let target =
             (right * wish.x + forward * wish.y) * cfg.speed * sprint_factor * power_up_speed;
         let horizontal = Vec3::new(self.velocity.x, 0.0, self.velocity.z);
+        // The air control's clocks (T07-086): time since the floor, and the last push in the air.
+        if self.grounded {
+            self.air_time = 0.0;
+            self.air_push = 0.0;
+        } else {
+            self.air_time += h;
+            if wish != Vec2::ZERO {
+                self.air_push = self.air_time;
+            }
+        }
         let horizontal = if self.grounded {
             let rate = if wish == Vec2::ZERO {
                 cfg.friction
@@ -855,6 +913,17 @@ impl Walker {
                         .min(cfg.accel * (1.0 - CLIMB_LEAST))
             };
             move_towards(horizontal, target, rate * h)
+        } else if cfg.air_control_period > 0.0 {
+            // The original's motion joint has no force in the air outside its window (T07-086):
+            // left the floor, or jumped, less than the period ago, and pushed in the air more than
+            // AIR_PUSH_LEAST after the floor.
+            let open = self.air_time <= cfg.air_control_period
+                || self.since_jump <= cfg.air_control_period;
+            if open && self.air_push > AIR_PUSH_LEAST {
+                motor_towards(horizontal, target, cfg.air_accel * h, cfg.air_brake * h)
+            } else {
+                horizontal
+            }
         } else if wish != Vec2::ZERO {
             move_towards(horizontal, target, cfg.air_accel * h)
         } else {

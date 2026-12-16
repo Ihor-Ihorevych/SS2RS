@@ -170,7 +170,16 @@ applies for as long as the player is airborne):
   step is in the unread `LerpToDesiredVelocityAndLook` (T01-141); this page only has the three
   default numbers above (0.5, 0.5 s, 1.0), not the formula.
 
-**For T07-037:** the real game's air behaviour is "ground accel/decel, unchanged, the whole time
+*T07-086 (code, medium; read again in the legged movement step):* the joint's two force limits are
+**zero while the body is off the floor** except inside the window of
+`docs/re/bouncer-motor-joint-rules.md` section 2: left the floor or jumped less than 0.5 s ago, and
+pushed in the air more than 0.2 s after leaving the floor (a jump counts as a push at the take-off).
+Inside it both limits are the stored land numbers times the factor 0.5. So the walker has no
+steering in the air outside 0.2 to 0.5 s after take-off (`WalkConfig::air_control_period`,
+`air_accel` 37.5, `air_brake` 22.5); the rates are the stored numbers one for one, not measured in the air.
+This replaces the next paragraph's reading of "ground accel/decel, unchanged, the whole time".
+
+**For T07-037 (superseded by the paragraph above):** the real game's air behaviour is "ground accel/decel, unchanged, the whole time
 you're airborne, plus up to ~0.5 s of extra steering right after a jump" — not "ground accel/decel
 while grounded, a separate `air_accel` the rest of the time" as `WalkConfig` currently models it.
 

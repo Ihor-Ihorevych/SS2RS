@@ -1436,3 +1436,137 @@ fn a_swimmer_that_turns_keeps_drifting_on_its_old_heading() {
     let along_old = -p.velocity.z;
     assert!(along_old > 3.0, "{along_old} {:?}", p.velocity);
 }
+
+// ---- Air control (T07-086) ----
+
+fn horizontal_speed(p: &Walker) -> f32 {
+    Vec2::new(p.velocity.x, p.velocity.z).length()
+}
+
+/// A walker that stood for a moment and jumped with `input` held, one frame in.
+fn jumped_with(w: &QueryWorld, input: &WalkInput) -> Walker {
+    let mut p = Walker::new(Vec3::ZERO);
+    run(w, &mut p, &idle(), 0.2);
+    let jump = WalkInput {
+        jump: true,
+        ..*input
+    };
+    p.step(w, &WalkConfig::PROVISIONAL, GRAVITY, &jump, DT);
+    assert!(!p.grounded && p.velocity.y > 0.0);
+    p
+}
+
+fn backward() -> WalkInput {
+    WalkInput {
+        wish: Vec2::new(0.0, -1.0),
+        ..forward()
+    }
+}
+
+#[test]
+fn a_jump_steers_only_from_a_fifth_of_a_second_and_not_after_the_window() {
+    let w = world(&[floor()]);
+    let mut p = jumped_with(&w, &forward());
+    // The first 0.2 s after the take-off: the joint has no force, the ground's speed is all it has.
+    run(&w, &mut p, &forward(), 0.15);
+    assert!(horizontal_speed(&p) < 1.0, "{}", horizontal_speed(&p));
+    // Then the window (to 0.5 s) at 37.5 per second: about 0.2 s later most of the way up.
+    run(&w, &mut p, &forward(), 0.25);
+    assert!(horizontal_speed(&p) > 3.0, "{}", horizontal_speed(&p));
+    // After the window the keys do nothing, however hard they are held the other way.
+    run(&w, &mut p, &forward(), 0.12);
+    let before = p.velocity;
+    run(&w, &mut p, &backward(), 0.06);
+    assert!(!p.grounded);
+    assert!(
+        (p.velocity.x - before.x).abs() < 1e-4 && (p.velocity.z - before.z).abs() < 1e-4,
+        "{before} -> {}",
+        p.velocity
+    );
+}
+
+#[test]
+fn a_jump_without_a_push_does_not_brake_or_steer_before_the_fifth_of_a_second() {
+    let w = world(&[floor()]);
+    let mut p = Walker::new(Vec3::ZERO);
+    run(&w, &mut p, &forward(), 1.0);
+    let speed = horizontal_speed(&p);
+    assert!(speed > 7.0, "{speed}");
+    // Jump while running, then let go of every key: nothing slows the body in the air.
+    let jump = WalkInput {
+        jump: true,
+        ..forward()
+    };
+    p.step(&w, &WalkConfig::PROVISIONAL, GRAVITY, &jump, DT);
+    run(&w, &mut p, &idle(), 0.5);
+    assert!(
+        (horizontal_speed(&p) - speed).abs() < 0.05,
+        "{} vs {speed}",
+        horizontal_speed(&p)
+    );
+}
+
+#[test]
+fn a_push_after_a_fifth_of_a_second_opens_the_window_and_the_body_then_brakes() {
+    let w = world(&[floor()]);
+    let mut p = Walker::new(Vec3::ZERO);
+    run(&w, &mut p, &forward(), 1.0);
+    let jump = WalkInput {
+        jump: true,
+        ..forward()
+    };
+    p.step(&w, &WalkConfig::PROVISIONAL, GRAVITY, &jump, DT);
+    // Pushing on for 0.3 s: no force yet, the speed is kept.
+    run(&w, &mut p, &forward(), 0.3);
+    assert!(horizontal_speed(&p) > 7.3, "{}", horizontal_speed(&p));
+    // Let go: inside the window the joint brakes at 45 times the factor 0.5, for the 0.2 s left.
+    run(&w, &mut p, &idle(), 0.2);
+    let speed = horizontal_speed(&p);
+    assert!(speed > 2.0 && speed < 4.0, "{speed}");
+}
+
+#[test]
+fn a_body_that_never_touched_the_floor_cannot_steer() {
+    let w = world(&[floor()]);
+    let mut p = Walker::new(Vec3::new(0.0, 10.0, 0.0));
+    run(&w, &mut p, &forward(), 0.6);
+    assert!(!p.grounded);
+    assert!(horizontal_speed(&p) < 1e-4, "{}", horizontal_speed(&p));
+}
+
+#[test]
+fn a_walk_off_a_ledge_steers_only_inside_the_window() {
+    // A platform whose edge is at z = -2, a floor far below.
+    let w = world(&[
+        (Vec3::new(-10.0, -1.0, -2.0), Vec3::new(10.0, 0.0, 10.0)),
+        (Vec3::new(-50.0, -41.0, -50.0), Vec3::new(50.0, -40.0, 50.0)),
+    ]);
+    let mut p = Walker::new(Vec3::ZERO);
+    run(&w, &mut p, &forward(), 1.0);
+    assert!(!p.grounded && p.position.z < -2.0);
+    // Falling on, a push the other way does nothing once the window has passed.
+    run(&w, &mut p, &forward(), 0.6);
+    let before = p.velocity;
+    run(&w, &mut p, &backward(), 0.2);
+    assert!(
+        (p.velocity.x - before.x).abs() < 1e-4 && (p.velocity.z - before.z).abs() < 1e-4,
+        "{before} -> {}",
+        p.velocity
+    );
+}
+
+#[test]
+fn a_config_without_the_window_steers_in_the_air_the_whole_time() {
+    let w = world(&[floor()]);
+    let cfg = WalkConfig {
+        air_control_period: 0.0,
+        air_accel: 40.0,
+        ..WalkConfig::PROVISIONAL
+    };
+    let mut p = Walker::new(Vec3::new(0.0, 10.0, 0.0));
+    for _ in 0..30 {
+        p.step(&w, &cfg, GRAVITY, &forward(), DT);
+    }
+    assert!(!p.grounded);
+    assert!(horizontal_speed(&p) > 7.0, "{}", horizontal_speed(&p));
+}
