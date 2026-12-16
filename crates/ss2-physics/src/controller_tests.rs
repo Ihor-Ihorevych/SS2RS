@@ -1304,3 +1304,36 @@ fn a_rising_ground_does_not_lift_a_walker_through_a_ceiling() {
     q.ride(&open, &cfg, Vec3::new(0.0, 1.0, 0.0));
     assert!((q.position.y - 1.5).abs() < 0.02, "{}", q.position);
 }
+
+#[test]
+fn the_water_motor_pushes_at_the_acceleration_and_sheds_at_the_deceleration() {
+    // Along the wish: the acceleration, and no further than the speed.
+    let v = motor_towards(Vec3::ZERO, Vec3::new(0.0, 0.0, 6.0), 1.0, 0.2);
+    assert!((v - Vec3::new(0.0, 0.0, 1.0)).length() < 1e-5, "{v:?}");
+    let v = motor_towards(Vec3::new(0.0, 0.0, 5.5), Vec3::new(0.0, 0.0, 6.0), 1.0, 0.2);
+    assert!((v.z - 6.0).abs() < 1e-5);
+    // Over the speed: the deceleration brings it down.
+    let v = motor_towards(Vec3::new(0.0, 0.0, 7.0), Vec3::new(0.0, 0.0, 6.0), 1.0, 0.2);
+    assert!((v.z - 6.8).abs() < 1e-5, "{v:?}");
+    // A drift across the wish is shed at the deceleration, not the acceleration.
+    let v = motor_towards(Vec3::new(3.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 6.0), 1.0, 0.2);
+    assert!((v - Vec3::new(2.8, 0.0, 1.0)).length() < 1e-5, "{v:?}");
+    // No wish: all of it goes at the deceleration.
+    let v = motor_towards(Vec3::new(3.0, 0.0, 4.0), Vec3::ZERO, 1.0, 0.5);
+    assert!((v.length() - 4.5).abs() < 1e-5, "{v:?}");
+}
+
+#[test]
+fn a_swimmer_that_turns_keeps_drifting_on_its_old_heading() {
+    let (w, water) = pool(0.8);
+    let mut p = Walker::new(Vec3::new(0.0, -0.5, 10.0));
+    run(&w, &mut p, &swim(forward(), water), 2.0);
+    let before = Vec2::new(p.velocity.x, p.velocity.z).length();
+    assert!(before > 5.5, "{before}");
+    // Wish straight to the right: half a second on, the old heading is still more than half there.
+    let mut turn = swim(forward(), water);
+    turn.wish = Vec2::new(1.0, 0.0);
+    run(&w, &mut p, &turn, 0.2);
+    let along_old = -p.velocity.z;
+    assert!(along_old > 3.0, "{along_old} {:?}", p.velocity);
+}
