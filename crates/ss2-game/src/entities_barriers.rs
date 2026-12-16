@@ -665,6 +665,14 @@ impl GameplayWorld {
         }
     }
 
+    /// Set a spawned character's barrier mode by its stored number (the spawner tweak
+    /// `CSpawnerTweakBarrierCollision`, T09-345).
+    pub(super) fn set_barrier_mode(&mut self, id: EntityId, raw: i64) {
+        self.barriers
+            .modes
+            .insert(id, BarrierCollision::from_raw(raw));
+    }
+
     /// Read each barrier field's collision mesh from the world file it was placed from (the
     /// bytes [`Self::spawn_level`] got), scaled by its stretch.
     pub(super) fn attach_barrier_geometry(&mut self, wld_bytes: &[u8]) {
