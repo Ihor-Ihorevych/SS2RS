@@ -1,5 +1,6 @@
 //! The yes/no question the original's menus ask before they end something (T10-090): "Are you serious?"
-//! over the main menu's Quit and "Do you want to leave the game?" over the pause menu's Quit.
+//! over the main menu's Quit and "Do you want to leave the game?" over the pause menu's Quit, and (T10-092) "A
+//! change has been detected..." over an options page left with edits still waiting for Apply.
 //!
 //! As in the original, the question opens with the focus on "No", the Back key is swallowed (only a
 //! button answers) and the screen below stays as it was until the answer.
@@ -20,6 +21,9 @@ pub enum Question {
     QuitProgram,
     /// The pause menu's Quit: leave the level for the main menu.
     LeaveGame,
+    /// An options page left (or another opened from it) with edits waiting for Apply: asked by the options panel,
+    /// never by the menu.
+    ApplyChanges,
 }
 
 impl Question {
@@ -30,6 +34,11 @@ impl Question {
             Question::LeaveGame => &[
                 "Do you want to leave the game?",
                 "All progress in this chapter will be lost.",
+            ],
+            // `ETRSVideoOptionsMenu.Changed`, in the box's width on two lines.
+            Question::ApplyChanges => &[
+                "A change has been detected.",
+                "Do you want to apply these settings now?",
             ],
         }
     }

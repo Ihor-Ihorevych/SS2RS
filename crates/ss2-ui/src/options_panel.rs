@@ -8,7 +8,7 @@
 //! **What applies when.** An edit of an ordinary row is applied at once (a volume is heard, the quality is seen), together with every other ordinary row still
 //! pending. A *risky* row (the window mode and the resolution: [`RowSpec::risky`](crate::settings_model::RowSpec::risky)) stays pending, marked with a star, until the player chooses **Apply**; applying it
 //! opens the countdown: the new values are in force, **Enter** keeps them, **Esc** or the end of the time puts the old ones back. **Defaults** puts every row at its
-//! default and applies it the same way. **Back** leaves; edits still pending are dropped.
+//! default and applies it the same way. **Back** leaves; with the pages of a hub, edits still pending first ask "A change has been detected. Do you want to apply these settings now?" (Yes applies them, No drops them, and either way the page is left), as the original's video page does.
 //!
 //! **Focus.** One focus walks the tab strip, the rows of the tab and the buttons below them (up and down); left and right change a tab, a row's value or the button.
 //! Everything is reachable with the six [`NavInput`]s, so a keyboard, a gamepad and the stick all work, and the pointer can click any of it.
@@ -21,6 +21,7 @@ use crate::draw::{DrawList, Quad, TextAlign, TextRun};
 use crate::geometry::{CANVAS_H, CANVAS_W, Rect, Vec2};
 use crate::menu::UiInput;
 use crate::options_hub::OptionsHub;
+use crate::question::{Answer, Asked, QuestionView};
 use crate::settings_model::{Nav, RowKind, RowView, SettingsScreen};
 use crate::theme;
 
@@ -123,6 +124,10 @@ pub struct OptionsPanel {
     hub: Option<OptionsHub>,
     /// With a hub: the page that shows (while the focus is not on the hub's own links).
     page: usize,
+    /// The question over a page left with edits waiting for Apply, and what the answer goes on to do (T10-092).
+    asking: Option<(Asked, hub::Then)>,
+    /// After a "yes" that opened the keep-these-settings countdown: what to do once it is answered.
+    after_confirm: Option<hub::Then>,
 }
 
 impl OptionsPanel {
@@ -137,6 +142,8 @@ impl OptionsPanel {
             now: 0.0,
             hub: None,
             page: 0,
+            asking: None,
+            after_confirm: None,
         }
     }
 
@@ -242,7 +249,11 @@ impl OptionsPanel {
         if now.is_finite() {
             self.now = now;
         }
-        self.screen.tick(self.now).is_some()
+        let reverted = self.screen.tick(self.now).is_some();
+        if reverted {
+            self.go_on_after_confirm();
+        }
+        reverted
     }
 
     /// Whether the "keep these settings?" question is open.
@@ -260,6 +271,9 @@ impl OptionsPanel {
     }
 
     fn handle_input(&mut self, input: UiInput) -> PanelOutcome {
+        if self.asking.is_some() {
+            return self.answer_question(input);
+        }
         if self.capturing.is_some() {
             // A click or a direction while waiting for a key: the host's keys come through `capture`; this stops the wait.
             if matches!(
@@ -288,10 +302,12 @@ impl OptionsPanel {
             return match n {
                 NavInput::Activate => {
                     self.screen.confirm();
+                    self.go_on_after_confirm();
                     PanelOutcome::APPLIED
                 }
                 NavInput::Back => {
                     self.screen.revert_applied();
+                    self.go_on_after_confirm();
                     PanelOutcome::APPLIED
                 }
                 _ => PanelOutcome::NONE,
@@ -617,6 +633,9 @@ impl OptionsPanel {
         if self.screen.is_confirming() {
             self.draw_confirm(list);
         }
+        if let Some(question) = self.question() {
+            Self::draw_question(&question, list);
+        }
     }
 
     fn label(
@@ -893,6 +912,7 @@ impl OptionsPanel {
             hint: self.hint(),
             more_above: first > 0,
             more_below: first + self.visible() < total,
+            question: self.question(),
             confirm: self.screen.is_confirming().then(|| {
                 self.screen
                     .confirm_prompt(self.now)
@@ -1018,6 +1038,8 @@ pub struct OptionsView {
     pub more_below: bool,
     /// The question of the open "keep these settings?" countdown.
     pub confirm: Option<String>,
+    /// The yes/no question over a page left with edits that wait for Apply (T10-092).
+    pub question: Option<QuestionView>,
 }
 
 /// The key names of a row's value (`RowKind::Key`), in order.
