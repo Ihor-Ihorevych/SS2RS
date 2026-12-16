@@ -1589,6 +1589,15 @@ impl PlaySession {
             self.walker.velocity = velocity;
             self.walker.grounded = false;
         }
+        // T09-346: a force field (a river's current, an updraught) pushes the player along it.
+        let on_foot = player.map(|hull| (hull, self.walker.velocity));
+        if let Some(velocity) = self.gameplay.step_force_fields(on_foot, dt) {
+            // A push that lifts him off the ground, or the ground's friction would eat it.
+            if velocity.y > self.walker.velocity.y + 1.0e-3 {
+                self.walker.grounded = false;
+            }
+            self.walker.velocity = velocity;
+        }
         for amount in self.gameplay.take_script_player_damage() {
             hits.player.push((amount, DamageType::Unset));
         }

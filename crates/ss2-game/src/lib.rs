@@ -37,6 +37,7 @@ pub mod fall_damage;
 pub mod flames;
 pub mod fluids;
 pub mod foe;
+pub mod force_fields;
 pub mod free_body;
 pub mod freefly;
 pub mod ground;

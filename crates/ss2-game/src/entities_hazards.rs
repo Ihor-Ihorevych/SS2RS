@@ -74,7 +74,7 @@ pub(super) fn primitive_hull(decoded: &Decoded, id: u32) -> Option<(i64, [f32; 3
 }
 
 /// The numbers of a value, in order, however deep its structures go (a `Box3f` of two vectors).
-fn numbers(value: &Value, out: &mut Vec<f32>) {
+pub(super) fn numbers(value: &Value, out: &mut Vec<f32>) {
     match value {
         Value::Struct(s) => s.values.iter().for_each(|v| numbers(v, out)),
         other => {

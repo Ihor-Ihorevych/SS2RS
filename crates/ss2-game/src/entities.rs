@@ -225,6 +225,10 @@ pub use hazard_glue::KillerHits;
 #[path = "entities_bouncers.rs"]
 mod bounce_glue;
 
+// T09-346: force fields.
+#[path = "entities_force_fields.rs"]
+mod force_field_glue;
+
 // T09-020d: the diamond hands of the Kleerofski arena.
 #[path = "entities_diamonds.rs"]
 mod diamonds_glue;
@@ -248,7 +252,10 @@ mod spawners;
 mod patrol_glue;
 pub use anim_hulls::{animated_hull_serials, posed_hull_candidates};
 pub use appear::{macro_animated_serials, macro_hidden_serials};
-pub use barriers::{BarrierCollision, BarrierSet, Body as BarrierBody, Mover as BarrierMover};
+pub use barriers::{
+    BarrierCollision, BarrierSet, Body as BarrierBody, FieldCategory, HullCategory,
+    Mover as BarrierMover, PAIRS as BARRIER_PAIRS,
+};
 pub use level_flow::{
     EffectState, Objective, ObjectiveState, ParticleEffectSetup, ScriptMessage, Speaker,
     StaticSoundCommand, StaticSoundMode, StaticSoundSetup,
@@ -3578,6 +3585,8 @@ impl GameplayWorld {
         self.collect_hazards(wld_bytes, &records, &report);
         // T09-166: the bouncers' volumes and directions.
         self.collect_bouncers(wld_bytes, &records, &report);
+        // T09-346: the force fields' volumes and pushes.
+        self.collect_force_fields(wld_bytes, &records, &report);
         // T09-020d: the diamond hands, their chain and where their parts stand.
         self.collect_diamonds(wld_bytes, &records, &report);
         // T09-255: the camera shakers.
