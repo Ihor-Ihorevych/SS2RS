@@ -16,6 +16,7 @@ pub(crate) fn retail() -> HandGrenade {
             falls_under_gravity: true,
             homing: false,
             add_shooter_velocity: false,
+            horizontal_launch: false,
             flying_speed: 30.0,
             life_time: 5.0,
             ignore_launcher_period: 0.5,

@@ -402,3 +402,42 @@ fn a_ball_that_can_be_sat_in_lies_on_the_floor_until_the_player_drives_it() {
     world.think_rides(&physics, 0.05);
     assert!((at(&world).y - 6.0).abs() < 1e-4, "driven: {}", at(&world));
 }
+
+/// The ball above the foe, its underside a hand sunk into the foe's head (T09-244).
+fn ball_over_foe(health: i64, trampling: bool) -> (GameplayWorld, EntityId, EntityId) {
+    let (mut world, ball, foe) = ball_and_foe(health);
+    let top = world.puppets[&foe].position.y + world.puppets[&foe].hull.top;
+    world.puppets.get_mut(&foe).unwrap().position = Vec3::ZERO;
+    let kicker = world.puppets.get_mut(&ball).unwrap();
+    kicker.position = Vec3::new(0.0, top + 1.44 - 0.1, 0.0);
+    if let Some(body) = kicker.body.as_mut()
+        && let Some(kick) = body.kick.as_mut()
+    {
+        kick.trampling = trampling;
+    }
+    (world, ball, foe)
+}
+
+fn fall_on(world: &mut GameplayWorld, ball: EntityId, speed: f32) -> RideKicks {
+    let v = Vec3::new(0.0, -speed, 0.0);
+    world.kick_from_ride(ball, [v, v], TOP, crate::play::PLAYER_TARGET)
+}
+
+#[test]
+fn a_ball_that_lands_on_a_foe_tramples_it() {
+    let (mut world, ball, foe) = ball_over_foe(100, true);
+    let target = world.puppet(foe).unwrap().target_id();
+    let kicks = fall_on(&mut world, ball, 8.0);
+    assert_eq!(kicks.kicked, 1);
+    assert_eq!(kicks.killed, vec![target]);
+}
+
+#[test]
+fn a_ball_that_may_not_trample_or_that_does_not_fall_spares_the_foe_under_it() {
+    let (mut world, ball, foe) = ball_over_foe(100, false);
+    assert_eq!(fall_on(&mut world, ball, 8.0).kicked, 0);
+    assert!(world.puppet(foe).unwrap().alive);
+    let (mut world, ball, _) = ball_over_foe(100, true);
+    assert_eq!(fall_on(&mut world, ball, 0.0).kicked, 0, "at rest on it");
+    assert_eq!(fall_on(&mut world, ball, -8.0).kicked, 0, "rising off it");
+}

@@ -255,6 +255,7 @@ pub fn physical_bullet_class(shot: &BulletShot) -> ProjectileClass {
         falls_under_gravity: false,
         homing: false,
         add_shooter_velocity: false,
+        horizontal_launch: false,
         flying_speed: shot.velocity,
         life_time: shot.reach / shot.velocity.max(1e-3),
         ignore_launcher_period: 0.1,

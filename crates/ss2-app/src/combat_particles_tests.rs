@@ -288,6 +288,7 @@ fn bursts_of_a_real_flight() -> Vec<ProjectileBurst> {
         falls_under_gravity: false,
         homing: false,
         add_shooter_velocity: false,
+        horizontal_launch: false,
         flying_speed: 30.0,
         life_time: 0.5,
         ignore_launcher_period: 0.0,

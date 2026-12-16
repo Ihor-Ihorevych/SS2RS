@@ -670,6 +670,7 @@ fn world_with_carrier() -> (GameplayWorld, EntityId) {
             falls_under_gravity: true,
             homing: false,
             add_shooter_velocity: false,
+            horizontal_launch: false,
             flying_speed: 10.0,
             life_time: 4.0,
             ignore_launcher_period: 0.0,
