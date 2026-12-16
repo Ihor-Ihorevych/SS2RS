@@ -7,14 +7,17 @@
 
 use ss2_core::math::{Mat4, Vec3};
 use ss2_meta::{Container, Decoded};
-use ss2_sim::{MemberKey, Record, RecordValue, SpawnReport};
+use ss2_sim::{EntityId, MemberKey, Record, RecordValue, SpawnReport};
 
 use super::hazard_glue::numbers;
 use super::{GameplayWorld, player_entity_id, transform_matrix};
 use crate::force_fields::ForceField;
+use crate::free_body::FRICTION;
 use crate::player_hull::PlayerHull;
+use crate::prop_hulls::bounds_of;
 use crate::solid_bodies::PLAYER_MASS;
 use crate::triggers::Toucher;
+use crate::triggers::TriggerArea;
 
 /// The field a `CForceFieldHull` object describes.
 fn hull_field(decoded: &Decoded, id: u32) -> Option<ForceField> {
@@ -112,9 +115,28 @@ impl GameplayWorld {
         })
     }
 
+    /// The fields that push now: switched on, not hidden by a script, with a volume and a
+    /// direction.
+    fn live_force_fields(&self) -> Vec<LiveField> {
+        self.force_fields()
+            .filter(|(id, _, on, _)| *on && !self.flow.hidden.contains(id))
+            .filter_map(|(_, field, _, placement)| {
+                Some(LiveField {
+                    area: field.area(placement)?,
+                    direction: field.world_direction(placement)?,
+                    field: field.clone(),
+                })
+            })
+            .collect()
+    }
+
     /// Run the force fields for `dt` seconds against the player (its hull and its velocity, when
     /// he is on foot): the velocity he leaves the step with, or `None` when no field touches
     /// him. A field a script switched off, one a script hid and one with no volume push nothing.
+    ///
+    /// His ground friction beats the push: the river's 2,000 N on his 100 kg is 20 m/s^2 against
+    /// the walker's 57 m/s^2 of friction and 47 of acceleration, so on the ground he stands and
+    /// walks where he wants; in the air or swimming the push carries him.
     pub fn step_force_fields(&self, player: Option<(PlayerHull, Vec3)>, dt: f32) -> Option<Vec3> {
         if self.barriers.volumes.is_empty() || !(dt.is_finite() && dt > 0.0) {
             return None;
@@ -122,20 +144,111 @@ impl GameplayWorld {
         let (hull, mut velocity) = player?;
         let toucher = Toucher::player(player_entity_id(0), &hull);
         let mut touched = false;
-        for (id, field, on, placement) in self.force_fields() {
-            if !on || self.flow.hidden.contains(&id) {
-                continue;
-            }
-            let Some(area) = field.area(placement) else {
-                continue;
-            };
-            let Some(direction) = field.world_direction(placement) else {
-                continue;
-            };
-            if area.touches(&toucher) {
-                velocity = field.step_velocity(direction, velocity, PLAYER_MASS, dt);
+        for live in self.live_force_fields() {
+            if live.area.touches(&toucher) {
+                velocity = live
+                    .field
+                    .step_velocity(live.direction, velocity, PLAYER_MASS, dt);
                 touched = true;
             }
+        }
+        (touched && velocity.is_finite()).then_some(velocity)
+    }
+
+    /// Run the force fields for `dt` seconds against the free props (T09-380): a prop whose hulls'
+    /// box meets a field's box is pushed by it and dragged, as its own body, over its mass.
+    /// Part of [`Self::step_props`]. A prop at rest whose friction the push does not beat stays
+    /// asleep; one that moves already, or that the push beats, keeps the velocity the field gives.
+    pub(super) fn apply_force_fields_to_props(&mut self, dt: f32) {
+        if self.barriers.volumes.is_empty()
+            || self.props.is_empty()
+            || !(dt.is_finite() && dt > 0.0)
+        {
+            return;
+        }
+        let fields = self.live_force_fields();
+        if fields.is_empty() {
+            return;
+        }
+        let mut pushed: Vec<(EntityId, f32, Vec<usize>)> = Vec::new();
+        for prop in self.props.values() {
+            if self.flow.hidden.contains(&prop.entity) || !self.prop_is_free(prop) {
+                continue;
+            }
+            let Some(bounds) = bounds_of(prop.hulls()) else {
+                continue;
+            };
+            let touching: Vec<usize> = fields
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| f.area.touches_box(bounds.min, bounds.max))
+                .map(|(i, _)| i)
+                .collect();
+            if !touching.is_empty() {
+                pushed.push((prop.entity, prop.mass, touching));
+            }
+        }
+        for (id, mass, touching) in pushed {
+            let weight = mass
+                * self.gravity
+                * (1.0 - self.props.get(&id).map_or(0.0, |p| self.prop_lift(p))).max(0.0);
+            let asleep = self
+                .props
+                .get(&id)
+                .is_none_or(|p| p.loose.is_none_or(|b| !b.is_awake()));
+            let Some(body) = self.wake_prop(id) else {
+                continue;
+            };
+            let before = body.velocity();
+            let mut velocity = before;
+            let mut strongest = 0.0_f32;
+            for &i in &touching {
+                let live = &fields[i];
+                strongest = strongest.max(live.field.push(live.direction, before).length());
+                velocity = live.field.step_velocity(live.direction, velocity, mass, dt);
+            }
+            if asleep && strongest <= FRICTION * weight {
+                // Held by its friction: it does not start to slide.
+                continue;
+            }
+            body.set_velocity(velocity);
+        }
+    }
+
+    /// The fields that push now, for a body to be run through [`LiveField::velocity_of`].
+    pub(super) fn force_fields_now(&self) -> Vec<LiveField> {
+        if self.barriers.volumes.is_empty() {
+            return Vec::new();
+        }
+        self.live_force_fields()
+    }
+}
+
+/// A field that pushes now, in the world.
+pub(super) struct LiveField {
+    area: TriggerArea,
+    direction: Vec3,
+    field: ForceField,
+}
+
+impl LiveField {
+    /// What the fields among `fields` that touch `toucher` leave a body of `mass` kilograms that
+    /// moves at `velocity` with after `dt` seconds (T09-380: a thrown puppet in the air); `None`
+    /// when none touches it. A puppet that walks is not swept along (its legs hold it against a
+    /// push the player's own walk beats, [`GameplayWorld::step_force_fields`]); one that has
+    /// left the floor flies, and the field acts on it as on any body.
+    pub(super) fn velocity_of(
+        fields: &[Self],
+        toucher: &Toucher,
+        mass: f32,
+        velocity: Vec3,
+        dt: f32,
+    ) -> Option<Vec3> {
+        let mut touched = false;
+        let mut velocity = velocity;
+        for live in fields.iter().filter(|f| f.area.touches(toucher)) {
+            velocity = live.field.step_velocity(live.direction, velocity, mass, dt);
+            touched = true;
         }
         (touched && velocity.is_finite()).then_some(velocity)
     }

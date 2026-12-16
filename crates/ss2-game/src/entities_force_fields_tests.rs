@@ -1,9 +1,13 @@
 //! The force fields of a level (T09-346): switch them, run them against the player.
 
+use ss2_core::math::Quat;
+use ss2_physics::query::QueryWorld;
+use ss2_physics::spatial::TriMesh;
 use ss2_sim::{EntityId, Record, RecordValue, Transform};
 
 use super::*;
 use crate::macros::{ActionOutcome, MacroValue};
+use crate::prop_hulls::{DEFAULT_MECHANISM, HullKind, PropMechanism, TemplateHull};
 
 fn field_entity(id: u32, at: [f32; 3]) -> Record {
     Record {
@@ -112,4 +116,186 @@ fn the_retail_force_fields_are_read() {
             "every field has its volume"
         );
     }
+}
+
+const DT: f32 = 1.0 / 60.0;
+
+fn crate_record(id: u32, at: [f32; 3], model: &str) -> Record {
+    Record {
+        placement: Some(Transform::from_translation(at)),
+        ..Record::new(id, "SPropEntity")
+    }
+    .member("SPropEntity", "200", RecordValue::File(model.into()))
+}
+
+fn cube(mass: f32) -> PropMechanism {
+    PropMechanism {
+        hulls: vec![TemplateHull {
+            kind: HullKind::Box {
+                half: Vec3::splat(0.5),
+            },
+            position: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            part: String::new(),
+            body: true,
+            hinged: false,
+        }],
+        hinge: None,
+        slider: None,
+        mass,
+    }
+}
+
+fn floor() -> QueryWorld {
+    let mesh = TriMesh::new(
+        &[
+            Vec3::new(-200.0, 0.0, -200.0),
+            Vec3::new(200.0, 0.0, -200.0),
+            Vec3::new(200.0, 0.0, 200.0),
+            Vec3::new(-200.0, 0.0, 200.0),
+        ],
+        &[0, 2, 1, 0, 3, 2],
+    )
+    .unwrap();
+    let mut physics = QueryWorld::new();
+    physics
+        .set_static(mesh, vec![Default::default(); 2])
+        .unwrap();
+    physics
+}
+
+/// A world with a field along +x over the box from x = -20 to 20, and one prop of `mass` kilograms
+/// at `at` over a floor at y = 0.
+fn river_with_prop(mass: f32, at: [f32; 3]) -> (GameplayWorld, QueryWorld, EntityId) {
+    let mut world = GameplayWorld::new();
+    world.set_gravity(Vec3::new(0.0, -30.0, 0.0));
+    let report = world.spawn_records(&[
+        field_entity(1, [0.0, 0.0, 0.0]),
+        crate_record(2, at, "Models/Box.mdl"),
+    ]);
+    let (field, prop) = (report.entities[0].1.unwrap(), report.entities[1].1.unwrap());
+    world.barriers.volumes.insert(
+        field,
+        ForceField {
+            lo: Vec3::new(-20.0, 0.0, -20.0),
+            hi: Vec3::new(20.0, 5.0, 20.0),
+            force: 4_000.0,
+            speed: 20.0,
+            direction: Vec3::X,
+            drag: 0.5,
+        },
+    );
+    world.prop_mechanisms.insert(
+        ("Models/Box.mdl".into(), DEFAULT_MECHANISM.into()),
+        Ok(cube(mass)),
+    );
+    let mut p = world.props.remove(&prop).unwrap();
+    world.fit_prop(&mut p);
+    world.props.insert(prop, p);
+    (world, floor(), prop)
+}
+
+fn run_props(world: &mut GameplayWorld, physics: &mut QueryWorld, seconds: f32) {
+    for _ in 0..(seconds / DT) as u32 {
+        physics.set_dynamic(world.colliders());
+        world.step_props(physics, DT);
+    }
+}
+
+#[test]
+fn a_free_prop_in_a_field_is_carried_along_it() {
+    let (mut world, mut physics, id) = river_with_prop(100.0, [0.0, 0.5, 0.0]);
+    run_props(&mut world, &mut physics, 1.0);
+    let x = world.props[&id].position.x;
+    assert!(x > 1.0, "the current moved the crate: x = {x}");
+    assert!(
+        world.props[&id].position.z.abs() < 0.5,
+        "along the field only"
+    );
+}
+
+#[test]
+fn a_prop_outside_the_field_stays_put() {
+    let (mut world, mut physics, id) = river_with_prop(100.0, [60.0, 0.5, 0.0]);
+    run_props(&mut world, &mut physics, 1.0);
+    assert!((world.props[&id].position.x - 60.0).abs() < 0.05);
+}
+
+#[test]
+fn a_prop_its_friction_holds_is_not_pushed() {
+    // 4,000 N against 3,000 kg on a floor: the weight's friction is far more.
+    let (mut world, mut physics, id) = river_with_prop(3_000.0, [0.0, 0.5, 0.0]);
+    run_props(&mut world, &mut physics, 1.0);
+    assert!(world.props[&id].position.x.abs() < 0.05);
+}
+
+#[test]
+fn a_disabled_field_does_not_move_a_prop() {
+    let (mut world, mut physics, id) = river_with_prop(100.0, [0.0, 0.5, 0.0]);
+    let field = world.force_fields().next().unwrap().0;
+    world.action_for_test(MacroValue::Entity(field), "Disable", &[]);
+    run_props(&mut world, &mut physics, 1.0);
+    assert!(world.props[&id].position.x.abs() < 0.05);
+}
+
+fn grunt(id: u32, at: [f32; 3]) -> Record {
+    Record {
+        placement: Some(Transform::from_translation(at)),
+        ..Record::new(id, "SLeggedCharacterEntity")
+    }
+    .member("CEntityProperties", "4", RecordValue::Text("Grunt".into()))
+    .member("CEntity", "1", RecordValue::Int(id.into()))
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(100))
+    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(100))
+    .member("SPuppetEntity", "en_slArmor", RecordValue::Int(0))
+    .member("SPuppetEntity", "en_slArmorMax", RecordValue::Int(0))
+    .member("SPuppetEntity", "en_baAlignment", RecordValue::Int(1))
+}
+
+#[test]
+fn a_puppet_thrown_through_a_field_is_pushed_along_it() {
+    let mut world = GameplayWorld::new();
+    world.set_gravity(Vec3::new(0.0, -30.0, 0.0));
+    let report =
+        world.spawn_records(&[field_entity(1, [0.0, 0.0, 0.0]), grunt(2, [0.0, 3.0, 0.0])]);
+    let (field, puppet) = (report.entities[0].1.unwrap(), report.entities[1].1.unwrap());
+    world.barriers.volumes.insert(
+        field,
+        ForceField {
+            lo: Vec3::new(-20.0, 0.0, -20.0),
+            hi: Vec3::new(20.0, 40.0, 20.0),
+            force: 10_000.0,
+            speed: 20.0,
+            direction: Vec3::X,
+            drag: 0.0,
+        },
+    );
+    world.puppet_mut(puppet).unwrap().hull = crate::hull::Hull {
+        radius: 0.5,
+        bottom: 0.0,
+        top: 2.0,
+        reach: 0.5,
+    };
+    world.launch_puppet(puppet, Vec3::new(0.0, 12.0, 0.0), false);
+    let physics = floor();
+    for _ in 0..30 {
+        world.step_flights(&physics, DT);
+    }
+    let at = world.puppet(puppet).unwrap().position;
+    assert!(at.x > 0.5, "the field carried the flying puppet: {at:?}");
+}
+
+#[test]
+fn the_river_pushes_less_than_the_walker_s_ground_friction_holds() {
+    // The river of 1_2_ApproachingVillage: 2,000 N on the player's mass, at rest.
+    let river = ForceField {
+        force: 2_000.0,
+        speed: 20.0,
+        drag: 0.5,
+        ..ForceField::default()
+    };
+    let push = river.push(Vec3::Z, Vec3::ZERO).length() / PLAYER_MASS;
+    let cfg = ss2_physics::controller::WalkConfig::PROVISIONAL;
+    assert!(push < cfg.friction, "{push} against {}", cfg.friction);
+    assert!(push < cfg.accel);
 }

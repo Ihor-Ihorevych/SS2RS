@@ -412,6 +412,15 @@ impl FreeBody {
         }
     }
 
+    /// Give the body exactly `velocity` (T09-380: what a force field's push and drag leave it
+    /// with): it wakes and moves, whatever it was doing.
+    pub fn set_velocity(&mut self, velocity: Vec3) {
+        if velocity.is_finite() {
+            self.velocity = velocity;
+            self.motion = Motion::Moving;
+        }
+    }
+
     /// What the body is doing.
     #[must_use]
     pub fn motion(&self) -> Motion {

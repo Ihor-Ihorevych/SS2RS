@@ -528,6 +528,8 @@ impl GameplayWorld {
     ) -> Vec<PropSplash> {
         // T07-068: the hits of the last tick push the props they met.
         self.apply_prop_pushes();
+        // T09-380: a force field's push and drag on the free props.
+        self.apply_force_fields_to_props(dt);
         let gravity = self.gravity;
         // The water of the level (a few boxes at most; none in most levels).
         let water: Vec<(Fluid, Mat4)> = self
