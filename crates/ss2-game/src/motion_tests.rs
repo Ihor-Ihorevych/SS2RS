@@ -63,7 +63,7 @@ fn the_medium_is_the_pose_s_answer_not_the_state_s_band_lists() {
     assert_eq!(m.medium(MA_WALK | MA_CAN_STRAFE_H), Medium::Land);
     assert_eq!(m.medium(MA_WALK | MA_FLY), Medium::Air, "the fly pose");
     assert_eq!(m.medium(MA_FLY), Medium::Air);
-    // Swimming needs a fluid contact: never here (labelled stand-in).
+    // Swimming needs a fluid contact (`FluidContact`): none here.
     assert_eq!(m.medium(MA_SWIM), Medium::Land);
     // An aircraft is always in the air, whatever its abilities.
     let aircraft = Motion {
@@ -73,6 +73,86 @@ fn the_medium_is_the_pose_s_answer_not_the_state_s_band_lists() {
     };
     assert_eq!(aircraft.medium(0), Medium::Air);
     assert_eq!(aircraft.medium(MA_WALK), Medium::Air);
+}
+
+fn wet(ratio: f32, density: f32) -> FluidContact {
+    FluidContact { ratio, density }
+}
+
+#[test]
+fn a_puppet_that_may_swim_is_in_the_water_medium_by_how_deep_it_is_in_thick_enough_water() {
+    let m = walker();
+    let swimmer = MA_WALK | MA_SWIM;
+    assert_eq!(m.medium_in(swimmer, wet(0.4, 1000.0)), Medium::Land);
+    assert_eq!(
+        m.medium_in(swimmer, wet(0.5, 1000.0)),
+        Medium::Land,
+        "more than half"
+    );
+    assert_eq!(m.medium_in(swimmer, wet(0.51, 1000.0)), Medium::Water);
+    assert_eq!(
+        m.water_pose(swimmer, wet(0.51, 1000.0)),
+        Some(WaterPose::Swim)
+    );
+    assert_eq!(
+        m.water_pose(swimmer, wet(0.99, 1000.0)),
+        Some(WaterPose::Swim)
+    );
+    assert_eq!(
+        m.water_pose(swimmer, wet(0.995, 1000.0)),
+        Some(WaterPose::Dive)
+    );
+    // Thin fluid carries nobody.
+    assert_eq!(m.medium_in(swimmer, wet(1.0, 500.0)), Medium::Land);
+    // Without the ability a puppet wades on, and a flier keeps the air.
+    assert_eq!(m.medium_in(MA_WALK, wet(1.0, 1000.0)), Medium::Land);
+    assert_eq!(m.medium_in(swimmer | MA_FLY, wet(1.0, 1000.0)), Medium::Air);
+    // Its water record is the third one.
+    assert_eq!(m.nominal_speed(Medium::Water, 0.0), Some(3.0));
+}
+
+#[test]
+fn a_swimmer_standing_in_the_river_swims_and_one_on_the_bank_does_not() {
+    let swimmer = Motion {
+        abilities: MA_WALK | MA_SWIM,
+        ..walker()
+    };
+    let (mut w, id) = world_with(vec![], vec![], 1, Some(swimmer));
+    w.insert_fluid(
+        ss2_sim::EntityId::new(9_000, 0),
+        crate::fluids::Fluid {
+            min: Vec3::new(-100.0, -5.0, -100.0),
+            max: Vec3::new(100.0, 4.0, 100.0),
+            density: 1000.0,
+        },
+    );
+    assert_eq!(
+        w.puppet(id).unwrap().medium(),
+        Medium::Land,
+        "not measured yet"
+    );
+    w.step_fluid_contacts();
+    let p = w.puppet(id).unwrap();
+    assert_eq!(p.medium(), Medium::Water);
+    assert!(p.fluid.ratio > 0.99, "{}", p.fluid.ratio);
+    assert_eq!(p.water_pose(), Some(WaterPose::Dive));
+    // Out of the water again (lifted onto the bank).
+    w.puppet_mut(id).unwrap().position.y = 20.0;
+    w.step_fluid_contacts();
+    assert_eq!(w.puppet(id).unwrap().medium(), Medium::Land);
+    // One that may not swim is never measured.
+    let (mut w, id) = world_with(vec![], vec![], 1, Some(walker()));
+    w.insert_fluid(
+        ss2_sim::EntityId::new(9_000, 0),
+        crate::fluids::Fluid {
+            min: Vec3::new(-100.0, -5.0, -100.0),
+            max: Vec3::new(100.0, 4.0, 100.0),
+            density: 1000.0,
+        },
+    );
+    w.step_fluid_contacts();
+    assert_eq!(w.puppet(id).unwrap().medium(), Medium::Land);
+    assert_eq!(w.puppet(id).unwrap().fluid, FluidContact::default());
 }
 
 #[test]
@@ -482,6 +562,15 @@ fn every_placed_puppet_s_medium_has_bands_and_its_speeds_resolve() {
         }
         let state = def.initial_state(if st.is_empty() { None } else { Some(st) });
         let s = &def.states[state];
+        // T09-098: the puppets that may swim, and what their start state has for the water.
+        if m.model == Model::Legged && m.abilities & MA_SWIM != 0 {
+            eprintln!(
+                "swimmer {name} ({n} placed): state {} has {} water bands, {} land bands",
+                s.name,
+                s.bands(Medium::Water).len(),
+                s.bands(Medium::Land).len()
+            );
+        }
         let any = Medium::ALL.iter().any(|&md| !s.bands(md).is_empty());
         if any && s.bands(medium).is_empty() {
             without_bands.push(format!("{name} {}", s.name));

@@ -92,7 +92,7 @@ use crate::macros::{MacroLoadReport, MacroRuntime};
 use crate::mechanisms::{DoorRuntime, MoverRuntime};
 #[cfg(test)]
 use crate::mechanisms::{DoorState, MoverState};
-use crate::motion::{self, Motion};
+use crate::motion::{self, FluidContact, Motion, WaterPose};
 use crate::moving_anim;
 use crate::navigation::{NavCommand, NavInput, NavMode, NavSettings, Navigator};
 use crate::player::PlayerVitals;
@@ -801,6 +801,10 @@ pub struct PuppetRuntime {
     /// [`EnemyAttackProfile::chase_speed`] in the land medium, as before.
     #[serde(default)]
     pub motion: Option<Motion>,
+    /// How the body touches the level's water (T09-098): only kept for a puppet that may swim
+    /// ([`GameplayWorld::step_fluid_contacts`]); the swim and dive poses come from it.
+    #[serde(default)]
+    pub fluid: FluidContact,
     /// What the body's turning remembers between ticks (T09-097, [`crate::facing`]).
     #[serde(default)]
     pub turning: facing::Turning,
@@ -955,7 +959,14 @@ impl PuppetRuntime {
     #[must_use]
     pub fn medium(&self) -> Medium {
         self.motion
-            .map_or(Medium::Land, |m| m.medium(self.abilities()))
+            .map_or(Medium::Land, |m| m.medium_in(self.abilities(), self.fluid))
+    }
+
+    /// The swim or dive pose a legged puppet is in while in the water medium (T09-098).
+    #[must_use]
+    pub fn water_pose(&self) -> Option<WaterPose> {
+        self.motion
+            .and_then(|m| m.water_pose(self.abilities(), self.fluid))
     }
 
     /// `GetDeclaredNominalVelocity` in the puppet's current medium: its environment record's
@@ -3029,6 +3040,7 @@ impl GameplayWorld {
             hidden: false,
             vanish_at: None,
             motion: None,
+            fluid: FluidContact::default(),
             turning: facing::Turning::default(),
             actions: ActionRunner::for_key(id.to_u64()),
             moments: MomentLog::default(),
@@ -5164,6 +5176,8 @@ impl GameplayWorld {
         // T07-061: a mover's part carries whoever stands on it, before they move on their own.
         self.carry_puppet_riders();
         self.step_vigour(dt);
+        // T09-098: which puppets that may swim stand in water now, before they look up bands.
+        self.step_fluid_contacts();
         // T09-079: the world-info entity counts the puppets that have a foe once per second
         // (`UpdateHostilityGraph`; players never count, a puppet without a behaviour has no foe
         // manager).
@@ -6527,6 +6541,9 @@ fn moving_selector(puppet: &PuppetRuntime, direction: i32, speed: i32) -> moving
             Medium::Land if status.crouching() => moving_anim::pose::CROUCH,
             Medium::Land => moving_anim::pose::STAND,
             Medium::Air => moving_anim::pose::FLY,
+            Medium::Water if puppet.water_pose() == Some(WaterPose::Dive) => {
+                moving_anim::pose::DIVE
+            }
             Medium::Water => moving_anim::pose::SWIM,
         },
         |p| p as i32,

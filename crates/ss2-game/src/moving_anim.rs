@@ -29,6 +29,8 @@ pub mod pose {
     pub const STAND: i32 = 0;
     /// Crouching (`CBACrouch`: a downward desired velocity).
     pub const CROUCH: i32 = 1;
+    /// Diving (all but a hundredth under water).
+    pub const DIVE: i32 = 2;
     /// Swimming.
     pub const SWIM: i32 = 3;
     /// Flying.
