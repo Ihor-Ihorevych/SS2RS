@@ -97,6 +97,7 @@ fn a_puppet_heals_to_its_end_health_while_allowed() {
         view_origin: Vec3::ZERO,
         shoot_target: Vec3::ZERO,
         forces_piercing_to_explode: false,
+        bones_move_hulls: false,
         max_health: None,
         healing: Some(Healing {
             start: 60.0,
@@ -207,6 +208,7 @@ fn rhino_at_the_player(alignment: Alignment) -> (GameplayWorld, EntityId) {
         view_origin: Vec3::ZERO,
         shoot_target: Vec3::ZERO,
         forces_piercing_to_explode: false,
+        bones_move_hulls: false,
         max_health: None,
         healing: None,
         kick: Some(rhino_kick()),

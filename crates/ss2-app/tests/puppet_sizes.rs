@@ -10,8 +10,8 @@
 //! Reported, with `--nocapture`: the distribution of stretches, and how the drawn height of each
 //! kind compares with the height of what a shot meets and of the collision hull; the kinds that
 //! differ by more than the tolerance are listed, with the levels they stand in and whether the
-//! bones drive their hulls (`BONES`: shots meet those hulls at rest, so the dragon, the pyramid,
-//! the catapult, harpies and floaters disagree by design of this port, T09-440).
+//! bones drive their hulls (`BONES`, T09-440: shots meet those hulls where the idle clip puts
+//! their bones, the way the app feeds them from the pose it draws).
 
 use std::collections::BTreeMap;
 
@@ -35,8 +35,10 @@ struct Kind {
     hull_read: bool,
     /// The lowest and highest point of the model's primitive hulls, unscaled; zeros without.
     met: (f32, f32),
-    /// `pbp_bBonesMoveHulls`: the bones drive the hulls (they are not followed here).
+    /// `pbp_bBonesMoveHulls`: the bones drive the hulls (`met` is measured with the idle pose).
     bones_move_hulls: bool,
+    /// The parts of its hulls the idle pose moves (T09-440), for a kind whose bones drive them.
+    idle_parts: Vec<ss2_game::model_clips::MovedPart>,
 }
 
 /// Whether the parameter file at `params` has `pbp_bBonesMoveHulls` set.
@@ -70,13 +72,27 @@ fn kind(vfs: &dyn Vfs, params: &str) -> Option<Kind> {
     let read = |f: &str| vfs.read(&VfsPath::new(f).ok()?).ok();
     let bytes = vfs.read(&path).ok()?;
     let hull = Hull::from_model(&bytes, &read);
-    let met = met_extent(&ss2_game::hull::primitives_from_model(&bytes, &read));
+    let mut solids = ss2_game::hull::primitives_from_model(&bytes, &read);
+    let bones_move_hulls = bones_move_hulls(vfs, params);
+    let mut idle_parts = Vec::new();
+    if bones_move_hulls {
+        // T09-440: a shot meets these hulls where the idle clip puts their bones.
+        let mut parts: Vec<u64> = solids.iter().map(|p| p.part).filter(|&p| p != 0).collect();
+        parts.sort_unstable();
+        parts.dedup();
+        idle_parts = ss2_game::puppet_body::drawn_parts(&skinned.skeleton, &palette, &parts);
+        for solid in &mut solids {
+            *solid = ss2_game::puppet_body::posed_primitive(solid, &idle_parts);
+        }
+    }
+    let met = met_extent(&solids);
     (!vertices.is_empty()).then(|| Kind {
         vertices,
         hull: hull.unwrap_or(Hull::STAND_IN),
         hull_read: hull.is_some(),
         met,
-        bones_move_hulls: bones_move_hulls(vfs, params),
+        bones_move_hulls,
+        idle_parts,
     })
 }
 
@@ -220,6 +236,16 @@ fn every_placed_puppet_is_drawn_at_the_size_of_its_hull() {
                 continue;
             };
             drawn += 1;
+            // A kind whose bones drive its hulls is met where its idle clip draws it.
+            let posed;
+            let puppet = if kind.idle_parts.is_empty() {
+                puppet
+            } else {
+                let mut copy = puppet.clone();
+                copy.drawn_parts = kind.idle_parts.clone();
+                posed = copy;
+                &posed
+            };
             let (low, high) = drawn_extent(puppet, kind);
             // The hull the puppet collides with is the file's hull at the very stretch the model
             // is drawn at.
@@ -353,7 +379,7 @@ fn every_placed_puppet_is_drawn_at_the_size_of_its_hull() {
     assert!(puppets > 2000, "{puppets}");
     eprintln!(
         "of those, {bone_driven} are kinds whose bones drive their hulls (`pbp_bBonesMoveHulls`, \
-         not followed: T09-440), {bone_driven_agree} of them agree"
+         measured in the idle pose: T09-440), {bone_driven_agree} of them agree"
     );
     let (fixed, fixed_agree) = (listed - bone_driven, agree - bone_driven_agree);
     assert!(
