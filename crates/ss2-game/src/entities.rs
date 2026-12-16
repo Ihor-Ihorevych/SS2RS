@@ -6544,7 +6544,17 @@ impl GameplayWorld {
                     .note_wish(if dt > 0.0 { asked.length() / dt } else { 0.0 });
                 animate_movement(puppet, &self.anims.puppet_clips, step, dt);
             }
+            let before = puppet.position;
             place_puppet(&mut self.model, puppet, new_position, turned);
+            // T09-513: an aircraft leans into what it flies.
+            if let Some(lean) = self.rides.air_lean(puppet.params_path.as_deref()) {
+                let velocity = if dt > 0.0 {
+                    (puppet.position - before) / dt
+                } else {
+                    Vec3::ZERO
+                };
+                lean_puppet(&mut self.model, puppet, &lean, velocity, self.gravity, dt);
+            }
         }
         // T09-450: the pose the puppets' own clips give their bones, for what a shot meets.
         self.follow_bones(dt);
@@ -6697,6 +6707,32 @@ fn place_puppet(
     if model.set_world_transform(puppet.entity, transform).is_ok() {
         puppet.position = new_position;
         puppet.model_transform = Mat4::from_rotation_translation(rotation, new_position);
+    }
+}
+
+/// An aircraft that flew at `velocity` this tick leans as its file says and is drawn so (T09-513,
+/// [`crate::air_lean`]).
+fn lean_puppet(
+    model: &mut EntityModel<SimpleWorld>,
+    puppet: &mut PuppetRuntime,
+    lean: &crate::air_lean::AirLean,
+    velocity: Vec3,
+    gravity: f32,
+    dt: f32,
+) {
+    if !puppet.alive {
+        return;
+    }
+    let yaw = facing::heading_of(puppet_forward(puppet));
+    lean.step(puppet.vigour.lean_mut(), velocity, yaw, gravity, dt);
+    let rotation = puppet.vigour.lean_mut().rotation(yaw).normalize();
+    let (_, current, _) = puppet.model_transform.to_scale_rotation_translation();
+    if current.angle_between(rotation) < 1e-5 {
+        return;
+    }
+    let transform = Transform::new(rotation.to_array(), puppet.position.to_array());
+    if model.set_world_transform(puppet.entity, transform).is_ok() {
+        puppet.model_transform = Mat4::from_rotation_translation(rotation, puppet.position);
     }
 }
 
