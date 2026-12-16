@@ -14,13 +14,18 @@
 //!   `Disable` runs the same function for the other state: the category becomes `ignoreall` and
 //!   `en_bEnabled` is 0. Both are plain function calls: no effect, no waiting, no event. A field
 //!   starts enabled (`OnCreate` sets up the collision; all 825 records store 1).
-//! * Which character a field stops follows the character's own barrier mode
-//!   (`en_bcBarrierCollision`: 0 blocked by barrier, 1 pass through, 2 blocked by custom barrier;
-//!   the puppet picks its own hull category from it). **Inferred, not read**: the categories are
-//!   only names in the decompiled code (the strings are not in the tree, and the engine has no
-//!   category table, `wld-physics.md`), so the pairing is a reading of the names: the player is
-//!   blocked by `barrier` fields only; a puppet in mode 0 likewise; mode 1 by none; mode 2 by
-//!   both kinds.
+//! * Which character a field stops is the original's own **category table** (T09-346; read from
+//!   the game module's start-up routine, `docs/re/wld-physics.md`): a field is a hull of
+//!   category `barrier`, or `custom_barrier`, whose default is "not tested", and only the pairs
+//!   set for it are: `barrier` with `character` (and with `player` and
+//!   `character_blocked_by_custom_barrier`, which started as copies of `character` after that
+//!   pair was set), `custom_barrier` with `character_blocked_by_custom_barrier` only.
+//!   `character_through_barrier` was copied before the `barrier` pair was set and so has none.
+//!   A puppet's category follows its `en_bcBarrierCollision` (0 `character`, 1
+//!   `character_through_barrier`, 2 `character_blocked_by_custom_barrier`), whatever the field's
+//!   state; the player's is `player`. [`PAIRS`] is that table; a disabled field's category
+//!   (`ignoreall`) pairs with nothing. Corpses (`corpse`, set up with `barrier` both ways) and
+//!   the other categories are not characters of this engine's barrier set.
 //! * A face of the hull touches a body only while the **middle of the body is in front** of the
 //!   face's plane (the side its winding faces), whichever way the body moves; a face whose
 //!   collision surface is double-sided turns towards the body. This is how the engine collides
@@ -33,8 +38,9 @@
 //!   weapons cast against.
 //! * `CForceFieldEntity` has no code in the shipped game module (its class is engine-side; only
 //!   the force-field hull is exported), so `Enable`/`Disable` of a force field is the state flag
-//!   `en_bEnabled` only (38 placed, 9 script uses): nothing in this engine applies a field force
-//!   yet.
+//!   `en_bEnabled` only (38 placed, 9 script uses). What a field does to what is inside it is
+//!   [`crate::force_fields`] (T09-346), run against the player by
+//!   [`GameplayWorld::step_force_fields`].
 //!
 //! ## What this engine does with a barrier
 //!
@@ -89,31 +95,90 @@ impl BarrierCollision {
         }
     }
 
-    /// Whether a character in this mode is stopped by a field that is `custom` or not.
-    fn blocked_by(self, custom: bool) -> bool {
+    /// The collision category a character in this mode puts its hull in
+    /// (`CPuppetEntity::GetCollisionCategory`).
+    #[must_use]
+    pub fn category(self) -> HullCategory {
         match self {
-            Self::BlockedByBarrier => !custom,
-            Self::PassThroughBarrier => false,
-            Self::BlockedByCustomBarrier => true,
+            Self::BlockedByBarrier => HullCategory::Character,
+            Self::PassThroughBarrier => HullCategory::CharacterThroughBarrier,
+            Self::BlockedByCustomBarrier => HullCategory::CharacterBlockedByCustomBarrier,
         }
+    }
+}
+
+/// The collision categories of the game's characters that matter to the barrier fields.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HullCategory {
+    /// `character`: every legged puppet in mode 0.
+    Character,
+    /// `character_through_barrier`: a puppet in mode 1.
+    CharacterThroughBarrier,
+    /// `character_blocked_by_custom_barrier`: a puppet in mode 2.
+    CharacterBlockedByCustomBarrier,
+    /// `player`: the player's hull.
+    Player,
+}
+
+/// The category of a barrier field's hull, switched on (a switched-off field is `ignoreall`:
+/// it pairs with nothing).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldCategory {
+    /// `barrier`.
+    Barrier,
+    /// `custom_barrier` (`en_bCustom`).
+    CustomBarrier,
+}
+
+/// The pairs the game's category table sets for a barrier field's category against a character's
+/// (module docs): the field's default is "not tested", so a pair that is not here does not collide.
+pub const PAIRS: [(FieldCategory, HullCategory); 4] = [
+    (FieldCategory::Barrier, HullCategory::Character),
+    (FieldCategory::Barrier, HullCategory::Player),
+    (
+        FieldCategory::Barrier,
+        HullCategory::CharacterBlockedByCustomBarrier,
+    ),
+    (
+        FieldCategory::CustomBarrier,
+        HullCategory::CharacterBlockedByCustomBarrier,
+    ),
+];
+
+impl HullCategory {
+    /// Whether a field of category `field` is tested against a hull of this category.
+    #[must_use]
+    pub fn meets(self, field: FieldCategory) -> bool {
+        PAIRS.contains(&(field, self))
     }
 }
 
 /// Who is being moved: the barrier mode decides which fields stop it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mover {
-    /// A player: blocked by plain barriers.
+    /// A player: category `player`.
     Player,
     /// A puppet with its own mode.
     Puppet(BarrierCollision),
 }
 
 impl Mover {
-    fn blocked_by(self, custom: bool) -> bool {
+    /// The category of its hull.
+    #[must_use]
+    pub fn category(self) -> HullCategory {
         match self {
-            Self::Player => !custom,
-            Self::Puppet(mode) => mode.blocked_by(custom),
+            Self::Player => HullCategory::Player,
+            Self::Puppet(mode) => mode.category(),
         }
+    }
+
+    fn blocked_by(self, custom: bool) -> bool {
+        let field = if custom {
+            FieldCategory::CustomBarrier
+        } else {
+            FieldCategory::Barrier
+        };
+        self.category().meets(field)
     }
 }
 
@@ -465,7 +530,9 @@ impl Default for Field {
 pub(super) struct Barriers {
     fields: BTreeMap<EntityId, Field>,
     /// `en_bEnabled` of each force field.
-    force_fields: BTreeMap<EntityId, bool>,
+    pub(super) force_fields: BTreeMap<EntityId, bool>,
+    /// The volume and push of each force field that has them (T09-346).
+    pub(super) volumes: BTreeMap<EntityId, crate::force_fields::ForceField>,
     /// Each placed character's `en_bcBarrierCollision`; one that is not here is mode 0.
     modes: BTreeMap<EntityId, BarrierCollision>,
 }

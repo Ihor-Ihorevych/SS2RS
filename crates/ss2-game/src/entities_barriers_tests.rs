@@ -488,3 +488,40 @@ fn a_sloped_field_is_a_floor_to_those_it_stops() {
     let passes = Body::puppet(BarrierCollision::PassThroughBarrier);
     assert_eq!(set.floor_under(at, 1.5, &passes), None);
 }
+
+/// T09-346: the original's category table. A plain barrier is met by `character`, `player` and
+/// `character_blocked_by_custom_barrier` (which were copies of `character` after that pair was
+/// set) and not by `character_through_barrier` (copied before it); a custom barrier only by
+/// `character_blocked_by_custom_barrier`.
+#[test]
+fn the_category_table_pairs_the_fields_with_the_characters() {
+    use FieldCategory::{Barrier, CustomBarrier};
+    use HullCategory::*;
+    for (hull, plain, custom) in [
+        (Character, true, false),
+        (Player, true, false),
+        (CharacterThroughBarrier, false, false),
+        (CharacterBlockedByCustomBarrier, true, true),
+    ] {
+        assert_eq!(hull.meets(Barrier), plain, "{hull:?} against a barrier");
+        assert_eq!(
+            hull.meets(CustomBarrier),
+            custom,
+            "{hull:?} against a custom barrier"
+        );
+    }
+    // The movers' categories follow the puppets' modes and the player's own.
+    assert_eq!(Mover::Player.category(), Player);
+    assert_eq!(
+        Mover::Puppet(BarrierCollision::PassThroughBarrier).category(),
+        CharacterThroughBarrier
+    );
+    assert_eq!(
+        Mover::Puppet(BarrierCollision::BlockedByCustomBarrier).category(),
+        CharacterBlockedByCustomBarrier
+    );
+    assert_eq!(
+        Mover::Puppet(BarrierCollision::default()).category(),
+        Character
+    );
+}
