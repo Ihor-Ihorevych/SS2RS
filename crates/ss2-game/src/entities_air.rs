@@ -68,6 +68,12 @@ pub struct Vigour {
     /// Seconds its motor still rests after a push.
     #[serde(default)]
     motor_rest: f32,
+    /// The speed its mover asked of it in its last step, metres a second (T06-037).
+    #[serde(default)]
+    wish: f32,
+    /// A rolling ball's own top speed, before the difficulty's and the brain's shares.
+    #[serde(default)]
+    ball_top: f32,
 }
 
 impl Vigour {
@@ -86,8 +92,29 @@ impl Vigour {
     }
 
     /// It is a rolling ball with this push rule (T09-297).
-    pub(super) fn note_ball(&mut self, damage: i32, rest: f32) {
+    pub(super) fn note_ball(&mut self, damage: i32, rest: f32, top: f32) {
         self.ball_rule = Some((damage, rest));
+        self.ball_top = top;
+    }
+
+    /// Note the speed its mover asked of the puppet in this step (T06-037).
+    pub(super) fn note_wish(&mut self, speed: f32) {
+        self.wish = speed;
+    }
+
+    /// The speed its mover asked of it, a flier's own velocity, or a ball's rolling: what the
+    /// moving sound is measured by ([`PuppetRuntime::moving_sound_ratio`]).
+    pub(super) fn sound_speed(&self, flies: bool) -> f32 {
+        if flies || self.is_ball() {
+            self.velocity.length()
+        } else {
+            self.wish
+        }
+    }
+
+    /// A rolling ball's own top speed (zero for anything else).
+    pub(super) fn ball_top(&self) -> f32 {
+        self.ball_top
     }
 
     /// Whether it is a rolling ball.
@@ -268,7 +295,46 @@ pub(super) fn launch(kicker: Vec3, feet: Vec3, kick: &Kick) -> Vec3 {
     (away * along + Vec3::Y * up) * kick.impulse / PLAYER_MASS
 }
 
+/// A rolling ball sounds at full volume from this fraction of its top speed up.
+const BALL_SOUND_FULL: f32 = 0.5;
+
+/// What fraction of its `nominal` speed a puppet going `speed` moves at, for the volume of its
+/// moving sound: nothing at rest, all of it from the nominal speed up (T06-037).
+#[must_use]
+pub fn moving_ratio(speed: f32, nominal: f32) -> f32 {
+    if speed.is_nan() || speed <= 0.0 {
+        0.0
+    } else if nominal <= speed {
+        1.0
+    } else {
+        speed / nominal
+    }
+}
+
+/// The same for a rolling ball, which has its own rule: it is as loud as it can be at half its
+/// top speed. It is taken to be on the ground the whole time (**stand-in**: the port's ball keeps
+/// its height; the original also fades it out over 0.2 s after it leaves the ground).
+#[must_use]
+pub fn ball_moving_ratio(speed: f32, top: f32) -> f32 {
+    moving_ratio(speed, top * BALL_SOUND_FULL)
+}
+
 impl PuppetRuntime {
+    /// The fraction of its own speed the puppet moves at, 0 to 1: what its moving sound goes by
+    /// (T06-037, `GetPuppetMovingSoundRatio`). The speed is the one its **mover** asks, not the
+    /// ground it gained: a puppet held up by a wall or a crowd still sounds as if it ran. A flying
+    /// boss and a rolling ball have a velocity of their own. `fallback` is the nominal speed of a
+    /// puppet whose files name none.
+    #[must_use]
+    pub fn moving_sound_ratio(&self, fallback: f32) -> f32 {
+        let speed = self.vigour.sound_speed(self.flies_free());
+        if self.vigour.is_ball() {
+            return ball_moving_ratio(speed, self.vigour.ball_top());
+        }
+        let rnd = crate::enemy_attacks::deterministic_unit(self.entity);
+        moving_ratio(speed, self.nominal_speed(rnd, fallback))
+    }
+
     /// A flier the app moves in three dimensions (module docs).
     pub(super) fn flies_free(&self) -> bool {
         self.script.boss && !self.fixed_mount && self.medium() == ss2_format_cb::Medium::Air

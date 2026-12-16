@@ -432,8 +432,16 @@ impl FightAudio {
                 .map_err(|why| tracing::warn!("no spawn projectile sounds: {why}"))
                 .ok();
             if let Some(sounds) = &sounds {
-                self.book
-                    .choices(audio, vfs, &sounds.model, EXPLOSION_EVENT);
+                for event in [TRAIL_EVENT, EXPLOSION_EVENT] {
+                    self.book.choices(audio, vfs, &sounds.model, event);
+                }
+                // T06-037: a comet or capsule in flight loops its `Flying` sound like any
+                // projectile, wherever its file lies (`Self::follow` looks it up by source).
+                if let Some(table) = &mut self.projectiles {
+                    table
+                        .entry(ProjectileSource::of(file))
+                        .or_insert_with(|| sounds.clone());
+                }
             }
             self.carriers.insert(file.to_owned(), sounds);
         }

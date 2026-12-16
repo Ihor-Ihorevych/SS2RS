@@ -6232,6 +6232,7 @@ impl GameplayWorld {
                 }
             } else if let Some((top, accel)) = self.rides.ball_motor(puppet.params_path.as_deref())
             {
+                let own_top = top;
                 // T09-287: a rolling ball drives at its foe, on through him, or else the way its
                 // mover or its patrol asks, at its own speed (`crate::ball_drive`).
                 let from = puppet.position;
@@ -6248,7 +6249,7 @@ impl GameplayWorld {
                 let accel = accel * adjust.map_or(1.0, |v| v.acceleration);
                 let (push_damage, push_rest) =
                     self.rides.ball_push_rule(puppet.params_path.as_deref());
-                puppet.vigour.note_ball(push_damage, push_rest);
+                puppet.vigour.note_ball(push_damage, push_rest, own_top);
                 // T09-297: after a push the motor rests, and the ball rolls on as it was set going.
                 let driven = if puppet.vigour.motor_resting(dt) {
                     puppet.vigour.velocity()
@@ -6502,6 +6503,10 @@ impl GameplayWorld {
                     ),
                     turn_rate: turned / dt,
                 };
+                // T06-037: the moving sounds go by what the mover asked, not by the place gained.
+                puppet
+                    .vigour
+                    .note_wish(if dt > 0.0 { asked.length() / dt } else { 0.0 });
                 animate_movement(puppet, &self.anims.puppet_clips, step, dt);
             }
             place_puppet(&mut self.model, puppet, new_position, turned);

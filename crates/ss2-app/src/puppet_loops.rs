@@ -8,8 +8,9 @@
 //!   as that fraction, and each change of the two draws a sound again (an empty slot of the scheme
 //!   is silence: most charges of a Neanderthal are quiet).
 //!
-//! The speed is measured from where the puppet is, over [`SPEED_WINDOW`]; the original asks its
-//! mechanism, and a roller ball has its own rule. A loop out of earshot is not given a voice.
+//! The fraction is the puppet's own (T06-037, `ss2_game::entities::PuppetRuntime::moving_sound_ratio`):
+//! the speed its mover asks of it, and a roller ball's own rule. A loop out of earshot is not
+//! given a voice.
 //!
 //! Presentation only.
 
@@ -33,8 +34,6 @@ const MOVING: &str = "Moving";
 const NOT_MOVING: &str = "NotMoving";
 /// The fraction of its own speed above which a puppet is moving.
 const MOVING_RATIO: f32 = 0.01;
-/// Seconds over which a speed is measured: longer than a frame and a simulation tick.
-const SPEED_WINDOW: f32 = 0.2;
 /// The most puppet loops with a voice at once. **Chosen.**
 const MAX_LOOPS: usize = 24;
 /// The speed of a puppet whose files name none, metres a second. **Chosen.**
@@ -48,8 +47,8 @@ pub(crate) struct Body<'a> {
     pub params: &'a str,
     pub position: Vec3,
     pub evil: bool,
-    /// The speed it moves at when it moves, metres a second.
-    pub speed: f32,
+    /// The fraction of its own speed it moves at, 0 to 1.
+    pub ratio: f32,
 }
 
 /// What the puppets of one parameter file sound like.
@@ -127,11 +126,6 @@ struct Source {
     alive: Channel,
     motion: Channel,
     moving: bool,
-    /// Where the puppet was `since`, to measure its speed.
-    last: Vec3,
-    since: f32,
-    /// The fraction of its own speed it last moved at.
-    ratio: f32,
 }
 
 /// The sources of the puppets of the level being played.
@@ -174,12 +168,11 @@ impl PuppetLoops {
         self.kinds.insert(params.to_owned(), kind);
     }
 
-    /// One frame at `time` seconds, heard from `ears`, with the puppets of `gameplay`.
+    /// One frame, heard from `ears`, with the puppets of `gameplay`.
     pub(crate) fn world(
         &mut self,
         audio: &mut dyn Audio,
         vfs: &dyn Vfs,
-        time: f32,
         ears: Vec3,
         gameplay: &GameplayWorld,
     ) {
@@ -189,19 +182,17 @@ impl PuppetLoops {
                 params: p.params_path.as_deref()?,
                 position: p.position,
                 evil: p.alignment == Alignment::Evil,
-                // The middle of its speed range.
-                speed: p.nominal_speed(0.5, SOME_SPEED),
+                ratio: p.moving_sound_ratio(SOME_SPEED),
             })
         });
-        self.frame(audio, vfs, time, ears, bodies);
+        self.frame(audio, vfs, ears, bodies);
     }
 
-    /// One frame at `time` seconds, heard from `ears`: the puppets that are there.
+    /// One frame, heard from `ears`: the puppets that are there.
     pub(crate) fn frame<'a>(
         &mut self,
         audio: &mut dyn Audio,
         vfs: &dyn Vfs,
-        time: f32,
         ears: Vec3,
         bodies: impl Iterator<Item = Body<'a>>,
     ) {
@@ -242,39 +233,25 @@ impl PuppetLoops {
                         alive,
                         motion,
                         moving: false,
-                        last: body.position,
-                        since: time,
-                        ratio: 0.0,
                     }
                 }
             };
-            let passed = time - source.since;
-            if passed >= SPEED_WINDOW {
-                let speed = body.position.distance(source.last) / passed;
-                source.ratio = if body.speed > 0.0 {
-                    (speed / body.speed).min(1.0)
-                } else {
-                    f32::from(u8::from(speed > 0.0))
-                };
-                (source.last, source.since) = (body.position, time);
-                let moving = source.ratio > MOVING_RATIO;
-                if kind.moves && moving != source.moving {
-                    source.moving = moving;
-                    source.motion.stop(audio);
-                    let event = if moving { MOVING } else { NOT_MOVING };
-                    source.motion.sound = draw(
-                        &mut self.book,
-                        audio,
-                        vfs,
-                        &kind.model,
-                        event,
-                        &mut self.rng,
-                    );
-                }
-            } else if passed < 0.0 {
-                (source.last, source.since) = (body.position, time);
+            let ratio = body.ratio.clamp(0.0, 1.0);
+            let moving = ratio > MOVING_RATIO;
+            if kind.moves && moving != source.moving {
+                source.moving = moving;
+                source.motion.stop(audio);
+                let event = if moving { MOVING } else { NOT_MOVING };
+                source.motion.sound = draw(
+                    &mut self.book,
+                    audio,
+                    vfs,
+                    &kind.model,
+                    event,
+                    &mut self.rng,
+                );
             }
-            let gain = if source.moving { source.ratio } else { 1.0 };
+            let gain = if source.moving { ratio } else { 1.0 };
             source
                 .alive
                 .run(audio, body.position, ears, ranges.puppet, 1.0, &mut loops);
