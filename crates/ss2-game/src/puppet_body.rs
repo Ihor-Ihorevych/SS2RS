@@ -28,7 +28,11 @@
 //! axis-aligned boxes only (turned shapes exist since T09-145; using them here is T09-151): an
 //! upright capsule is exact, a tilted or lying one is a row of
 //! spheres along its length, a box is the axis-aligned box round it, and the parts stand at their
-//! rest placement (the bones that move hulls, `pbp_bBonesMoveHulls`, are not followed). A puppet
+//! rest placement, except where a clip moves them: a puppet whose hulls follow its bones
+//! (`pbp_bBonesMoveHulls`, T09-440) is met where the clip it now shows puts each part
+//! ([`PuppetRuntime::drawn_parts`], fed by the app from the pose it draws; the shots stay at
+//! the bind pose without the app), and the upper-body override of the Pyramid moves its doors
+//! (T09-020g). The movement hull stays as it was. A puppet
 //! whose model gives no hulls is met by the capsule of its [`PuppetRuntime::hull`].
 //!
 //! [`PuppetRuntime::model_transform`] itself stays the **placement** (rotation and position, no
@@ -46,6 +50,7 @@ use ss2_vfs::{Vfs, VfsPath};
 
 use crate::entities::PuppetRuntime;
 use crate::hull::Primitive;
+use crate::model_clips::MovedPart;
 use crate::weapon_data::nth_member;
 
 /// Position of `SPuppetBodyParams` among `SPuppetParams`'s own members (`ep-schema.md`).
@@ -74,6 +79,10 @@ pub struct PuppetBody {
     /// flamer's flame) bursts on it instead (T09-328).
     #[serde(default)]
     pub forces_piercing_to_explode: bool,
+    /// `pbp_bBonesMoveHulls`: the hulls of its mechanism follow the bones of their parts, so a
+    /// shot meets them where the clip now shown puts them (T09-440, [`drawn_parts`]).
+    #[serde(default)]
+    pub bones_move_hulls: bool,
 }
 
 /// `php_slHealingStart`/`End`/`PerSec`: healing starts while the health is under `start` and
@@ -220,7 +229,12 @@ impl PuppetBody {
             )
             .and_then(ParamValue::as_i64)
             .is_some_and(|v| v != 0);
+        let bones_move_hulls = body
+            .get("SPuppetBodyParams", "pbp_bBonesMoveHulls")
+            .and_then(ParamValue::as_i64)
+            .is_some_and(|v| v != 0);
         Some(Self {
+            bones_move_hulls,
             forces_piercing_to_explode,
             healing,
             kick,
@@ -307,17 +321,31 @@ impl PuppetRuntime {
         })
     }
 
-    /// `solid` where the puppet's upper-body override has moved its part (T09-020g,
-    /// [`PuppetRuntime::moved_parts`]: the Pyramid's doors swing open), else as it rests.
+    /// `solid` where the clip now shown has moved its part: the bones of a puppet whose hulls
+    /// follow them ([`Self::drawn_parts`], T09-440), else the upper-body override that moved it
+    /// (T09-020g, [`PuppetRuntime::moved_parts`]: the Pyramid's doors swing open), else as it
+    /// rests.
     fn posed(&self, solid: &Primitive) -> Primitive {
-        let Some(moved) = self.moved_parts.iter().find(|m| m.part == solid.part) else {
-            return *solid;
-        };
-        Primitive {
-            centre: moved.moved.transform_point3(solid.centre),
-            axes: solid.axes.map(|a| moved.moved.transform_vector3(a)),
-            ..*solid
+        let moved = self.drawn_parts.iter().chain(&self.moved_parts);
+        posed_primitive(solid, moved)
+    }
+
+    /// The mechanism parts that have hulls, as [`crate::hull::part_id`]s, each once, when this
+    /// puppet's hulls follow its bones (T09-440); empty for any other.
+    #[must_use]
+    pub fn bone_driven_parts(&self) -> Vec<u64> {
+        if !self.body.is_some_and(|b| b.bones_move_hulls) {
+            return Vec::new();
         }
+        let mut parts: Vec<u64> = self
+            .solids
+            .iter()
+            .map(|s| s.part)
+            .filter(|&p| p != 0)
+            .collect();
+        parts.sort_unstable();
+        parts.dedup();
+        parts
     }
 
     /// What a shot, a projectile or another puppet's blast line meets (module docs, "What a
@@ -438,6 +466,53 @@ impl PuppetRuntime {
         let (low, high) = self.hit_extent();
         [low, (low + high) * 0.5, high].map(|height| self.position + Vec3::Y * height)
     }
+}
+
+/// `solid` moved by the first of `parts` that is its own part; as it rests without one.
+#[must_use]
+pub fn posed_primitive<'a>(
+    solid: &Primitive,
+    parts: impl IntoIterator<Item = &'a MovedPart>,
+) -> Primitive {
+    let Some(moved) = parts.into_iter().find(|m| m.part == solid.part) else {
+        return *solid;
+    };
+    Primitive {
+        centre: moved.moved.transform_point3(solid.centre),
+        axes: solid.axes.map(|a| moved.moved.transform_vector3(a)),
+        ..*solid
+    }
+}
+
+/// How far a bone has to move from its rest placement, in any matrix element, for its part to
+/// count as moved by the clip shown ([`drawn_parts`]).
+const DRAWN_EPSILON: f32 = 1e-3;
+
+/// The parts of `hulled` (as [`crate::hull::part_id`] of their bone's name) that the pose
+/// `posed` (the model-space matrix of every bone, as drawn) has moved from the rest pose of
+/// `skeleton`, with how: what a puppet whose hulls follow its bones is met by (T09-440). Parts
+/// that sit where they rest are left out; so is every bone no hull hangs on.
+#[must_use]
+pub fn drawn_parts(
+    skeleton: &ss2_render_api::skinning::SkeletonData,
+    posed: &[Mat4],
+    hulled: &[u64],
+) -> Vec<MovedPart> {
+    let Ok(rest) = skeleton.model_transforms(&skeleton.rest_pose()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (index, (now, was)) in posed.iter().zip(&rest).enumerate() {
+        let part = skeleton.bone_name(index).map_or(0, crate::hull::part_id);
+        if part == 0 || !hulled.contains(&part) || out.iter().any(|m: &MovedPart| m.part == part) {
+            continue;
+        }
+        let moved = *now * was.inverse();
+        if moved.is_finite() && !moved.abs_diff_eq(Mat4::IDENTITY, DRAWN_EPSILON) {
+            out.push(MovedPart { part, moved });
+        }
+    }
+    out
 }
 
 /// The most spheres a tilted capsule is made of, less one.

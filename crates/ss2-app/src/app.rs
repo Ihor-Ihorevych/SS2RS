@@ -2606,6 +2606,17 @@ impl App {
                         tracing::warn!(error = %e, "puppet models not posed");
                     }
                 }
+                // T09-440: what a shot meets of a puppet whose hulls follow its bones is where
+                // the pose just drawn puts them.
+                let parts = puppet_render::hull_parts(
+                    &playing.puppet_draws,
+                    &playing.puppet_cache,
+                    playing.session.gameplay(),
+                    playing.animation_time as f32,
+                );
+                for (id, parts) in parts {
+                    playing.session.gameplay_mut().set_drawn_parts(id, parts);
+                }
                 frame_stats::lap(&mut self.stats, Stage::Pose, posing);
                 // T06-030: the sound events of the animations just posed.
                 if let Some(vfs) = self.levels.vfs() {

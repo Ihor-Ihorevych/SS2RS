@@ -100,7 +100,9 @@ use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_format_ep::{EntityParams, ParamValue};
 use ss2_game::action_run::ClipPlay;
 use ss2_game::entities::{Alignment, GameplayWorld, MacroAnimMode, PuppetRuntime};
+use ss2_game::model_clips::MovedPart;
 use ss2_game::puppet_anim::AnimIntent;
+use ss2_game::puppet_body::drawn_parts;
 use ss2_game::weapon_data::nth_member;
 use ss2_render::{
     MeshHandle, PassLook, Renderer, ShadeLook, SkinnedDraw, SkinnedMeshHandle, TextureHandle,
@@ -1081,6 +1083,44 @@ pub(crate) fn pose(
         }
     }
     rider::place_riders(renderer, draws, cache, world, time)
+}
+
+/// T09-440: for every living puppet whose hulls follow its bones (`pbp_bBonesMoveHulls`), the
+/// parts of its hulls that the pose drawn at `time` has moved, for
+/// `GameplayWorld::set_drawn_parts`: a shot meets a leaping lizard or a swinging club where
+/// they are drawn. Only the puppets whose parts differ from what the world holds are listed.
+pub(crate) fn hull_parts(
+    draws: &PuppetDraws,
+    cache: &PuppetModelCache,
+    world: &GameplayWorld,
+    time: f32,
+) -> Vec<(EntityId, Vec<MovedPart>)> {
+    let mut out = Vec::new();
+    for (&id, slot) in &draws.slots {
+        let Some(puppet) = world.puppet(id).filter(|_| slot.living_intent.is_some()) else {
+            continue;
+        };
+        let hulled = puppet.bone_driven_parts();
+        if hulled.is_empty() {
+            continue;
+        }
+        let Some(Some(model)) = cache.models.get(&slot.ep_path) else {
+            continue;
+        };
+        let own;
+        let palette: &[Mat4] = match &slot.blended {
+            Some(p) => p,
+            None => {
+                own = model.skinned.palette_of(&slot.player, time);
+                &own
+            }
+        };
+        let parts = drawn_parts(&model.skinned.skeleton, palette, &hulled);
+        if parts != puppet.drawn_parts {
+            out.push((id, parts));
+        }
+    }
+    out
 }
 
 /// What a puppet or a corpse drawn with a model plays at one time (T06-030: its animation's

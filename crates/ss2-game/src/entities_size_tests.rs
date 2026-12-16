@@ -40,6 +40,7 @@ fn body() -> PuppetBody {
         view_origin: Vec3::new(0.0, 1.5, 0.0),
         shoot_target: Vec3::new(0.0, 1.2, 0.0),
         forces_piercing_to_explode: false,
+        bones_move_hulls: false,
         max_health: None,
         healing: None,
         kick: None,
@@ -328,4 +329,89 @@ fn an_enemy_gets_its_nominal_health_times_the_difficulty_cut_to_a_whole_number()
         89.0
     );
     assert_eq!(enemy_nominal_health(0.0, tourist), 0.0);
+}
+
+/// A two-bone skeleton: a root at the origin and `Head` one metre above it.
+fn two_bones() -> ss2_render_api::skinning::SkeletonData {
+    use ss2_render_api::skinning::{BoneTransform, SkeletonBone, SkeletonData};
+    SkeletonData::new(vec![
+        SkeletonBone::at_rest(0, None, BoneTransform::IDENTITY, Mat4::IDENTITY),
+        SkeletonBone::at_rest(
+            1,
+            Some(0),
+            BoneTransform::new(Quat::IDENTITY, Vec3::Y),
+            Mat4::from_translation(-Vec3::Y),
+        ),
+    ])
+    .unwrap()
+    .with_bone_names(["Root", "Head"])
+    .unwrap()
+}
+
+#[test]
+fn a_part_the_drawn_pose_has_moved_is_found_by_its_bone() {
+    use crate::puppet_body::drawn_parts;
+    use ss2_render_api::skinning::BoneTransform;
+    let skeleton = two_bones();
+    let head = crate::hull::part_id("head");
+    let rest = skeleton.model_transforms(&skeleton.rest_pose()).unwrap();
+    // At rest nothing is moved.
+    assert!(drawn_parts(&skeleton, &rest, &[head]).is_empty());
+    // The head lifted by 3 m moves its part by 3 m; the root has no hull and is left out.
+    let mut pose = skeleton.rest_pose();
+    pose[1] = BoneTransform::new(Quat::IDENTITY, Vec3::Y * 4.0);
+    let posed = skeleton.model_transforms(&pose).unwrap();
+    let moved = drawn_parts(&skeleton, &posed, &[head, crate::hull::part_id("root")]);
+    let [head_part] = moved[..] else {
+        panic!("only the head moved: {moved:?}");
+    };
+    assert_eq!(head_part.part, head);
+    assert!(close(
+        head_part.moved.transform_point3(Vec3::new(0.0, 1.0, 0.0)),
+        Vec3::new(0.0, 4.0, 0.0)
+    ));
+    // A bone no hull hangs on is not listed.
+    assert!(drawn_parts(&skeleton, &posed, &[]).is_empty());
+}
+
+#[test]
+fn a_shot_meets_a_bone_driven_part_where_the_clip_drew_it() {
+    let head = crate::hull::part_id("Head");
+    let sphere = Primitive {
+        kind: 0,
+        centre: Vec3::new(0.0, 1.0, 0.0),
+        axes: [Vec3::X, Vec3::Y, Vec3::Z],
+        size: [0.5, 0.0, 0.0],
+        part: head,
+    };
+    let lifted = crate::model_clips::MovedPart {
+        part: head,
+        moved: Mat4::from_translation(Vec3::Y * 3.0),
+    };
+    let s = FILE_STRETCH * PLACED_STRETCH;
+    for (follows, expected) in [(true, 4.0), (false, 1.0)] {
+        let (mut world, id) = world(
+            PLACED_STRETCH,
+            PuppetBody {
+                bones_move_hulls: follows,
+                ..body()
+            },
+        );
+        world.puppet_mut(id).unwrap().solids = vec![sphere].into();
+        assert_eq!(
+            world.puppet(id).unwrap().bone_driven_parts().len(),
+            usize::from(follows)
+        );
+        world.set_drawn_parts(id, vec![lifted]);
+        let p = world.puppet(id).unwrap();
+        let [(centre, _)] = p.hit_volumes()[..] else {
+            panic!("one volume");
+        };
+        assert!(
+            close(centre, AT + Vec3::Y * expected * s),
+            "{follows}: {centre}"
+        );
+        // The drawn pose changes what is hit: the head stands 4 m up now.
+        assert_eq!(shot_hits(&world, id, 4.0 * s), follows);
+    }
 }
