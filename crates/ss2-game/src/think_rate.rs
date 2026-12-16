@@ -49,6 +49,7 @@ pub fn is_quiet(puppet: &PuppetRuntime) -> bool {
         && puppet.accumulated_damage == 0
         && puppet.moments.is_booted()
         && puppet.moments.pending_hits() == 0
+        && !puppet.moments.hears_ride_change()
         && !puppet.actions.is_busy()
         && !puppet.nav.is_navigating()
         && !puppet.nav.is_failed()

@@ -630,9 +630,12 @@ fn raised_now(moment: Moment, level: crate::action_select::HandlerLevel) -> bool
     use crate::action_select::HandlerLevel::{Band, Behaviour, State};
     match moment {
         Moment::Action => matches!(level, Band | State | Behaviour),
-        Moment::BeginState | Moment::EndState | Moment::Born | Moment::AllFoesDied => {
-            matches!(level, State | Behaviour)
-        }
+        Moment::BeginState
+        | Moment::EndState
+        | Moment::Born
+        | Moment::AllFoesDied
+        | Moment::StartRiding
+        | Moment::StopRiding => matches!(level, State | Behaviour),
         Moment::FoeAssigned | Moment::Damage => matches!(level, State | Behaviour),
         _ => false,
     }
@@ -720,9 +723,10 @@ fn every_real_moment_list_is_counted_as_reachable_or_not() {
     );
     // `behavior-action-choice.md` section 3: 171 behaviour-wide, 61 state and 321 band lists; of
     // the event ones, `Idle` (T09-078), `ToolPicked` (raised by a character that picks an entity up,
-    // T09-175, not by this census) and the two riding moments stay unreached.
+    // T09-175, not by this census) stays unreached; the two riding moments are raised when a
+    // puppet gets on or off a ride (T09-523).
     assert_eq!(before.0, 384);
-    assert_eq!(now.0, 384 + 51 + 53 + 14 + 11 + 3 + 3 + 5 + 3);
+    assert_eq!(now.0, 384 + 51 + 53 + 14 + 11 + 3 + 3 + 5 + 3 + 2 + 2);
     assert_eq!(counts[&("Damage".to_string(), "behaviour")].0, 51);
     assert_eq!(counts[&("FoeAssigned".to_string(), "behaviour")].0, 53);
 }
@@ -872,4 +876,71 @@ fn the_world_counts_the_puppets_with_a_foe_once_per_second() {
         ["Roar"],
         "one puppet had a foe at t = 1 s"
     );
+}
+
+/// T09-523: a puppet that gets on a ride hears `StartRiding` and one that gets off hears
+/// `StopRiding` (the HellChick and the sci-fi commander change their state on them).
+#[test]
+fn getting_on_and_off_a_ride_raises_start_riding_and_stop_riding() {
+    const RIDE: &str = "Content/Test/Ride.ep";
+    let change = |state: &str| {
+        vec![action(
+            CbAction::ChangeState {
+                state: state.into(),
+            },
+            1.0,
+        )]
+    };
+    let cb = behavior_with(vec![
+        list(CbMoment::StartRiding, change("Shooter")),
+        list(CbMoment::StopRiding, change("Default")),
+    ]);
+    let (mut world, rider) = world_running(&cb);
+    world.set_ride_profile(
+        RIDE,
+        crate::rides::RideProfile {
+            seats: vec![crate::rides::Seat {
+                name: "Seat".into(),
+                ..crate::rides::Seat::default()
+            }],
+            kind: crate::rides::RideKind::Other,
+            camera: crate::rides::RideCamera::named(""),
+            camera_origin: 0.0,
+            gun: None,
+            secondary: None,
+            icon: None,
+            ammo_icon: None,
+            gun_pivot: None,
+        },
+    );
+    let report = world.spawn_records(&[puppet_record(8).member(
+        "SPuppetEntity",
+        "en_pppPuppetParams",
+        RecordValue::File(RIDE.into()),
+    )]);
+    let ride = report.entities[0].1.unwrap();
+    // Walking: nothing is raised.
+    tick(&mut world, &[FOE], 3.0);
+    assert_eq!(world.puppet(rider).unwrap().blackboard.state, 0);
+    assert_eq!(world.puppet(rider).unwrap().moments.desired_state(), None);
+    // Getting on starts the state the behaviour names.
+    assert!(world.board(rider, ride, 0));
+    // (A puppet with no foe applies a state it asked for at its next think point.)
+    tick(&mut world, &[FOE], 6.0);
+    assert_eq!(world.puppet(rider).unwrap().blackboard.state, 1);
+    // Getting off ends it; the moment is raised once, not on every tick.
+    assert!(world.leave_ride(rider).is_some());
+    tick(&mut world, &[FOE], 6.0);
+    assert_eq!(world.puppet(rider).unwrap().blackboard.state, 0);
+}
+
+/// T09-523: a change that is undone before the brain heard it raises nothing.
+#[test]
+fn a_ride_change_undone_before_it_is_heard_raises_nothing() {
+    let mut moments = MomentLog::default();
+    moments.note_riding(true);
+    moments.note_riding(false);
+    assert_eq!(moments.ride_change, None);
+    moments.note_riding(true);
+    assert_eq!(moments.ride_change, Some(true));
 }

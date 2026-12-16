@@ -281,6 +281,11 @@ impl GameplayWorld {
         self.rides.profiles.get(path).cloned()
     }
 
+    /// Everyone who sits on a ride (T09-523).
+    pub(crate) fn seated_riders(&self) -> BTreeSet<EntityId> {
+        self.rides.riders.keys().copied().collect()
+    }
+
     /// The ride `rider` sits in, and the index of its seat.
     #[must_use]
     pub fn ride_of(&self, rider: EntityId) -> Option<(EntityId, usize)> {

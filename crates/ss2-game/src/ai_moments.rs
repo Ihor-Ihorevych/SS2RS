@@ -25,7 +25,7 @@
 //! `Idle` is raised by every puppet with a behaviour and no foe, each 1 to 2 seconds (T09-078).
 //!
 //! A puppet with a foe but no band raises `Action` at the state and behaviour levels every `1 + u`
-//! seconds (the original raises `Idle` only while the brain has no foe). Left out: `StartRiding`/`StopRiding` need rides; the three band lists with an empty moment id
+//! seconds (the original raises `Idle` only while the brain has no foe). `StartRiding` and `StopRiding` are raised when the puppet gets on or off a ride (T09-523); left out: the three band lists with an empty moment id
 //! are never reached by any stored file.
 //!
 //! ## Rules read from the original
@@ -121,6 +121,11 @@ pub struct MomentLog {
     tool_picked: bool,
     /// Seconds until the next `Idle` of a puppet that has no foe.
     idle_in: f32,
+    /// The puppet sat on a ride the last time it looked (T09-523).
+    riding: bool,
+    /// It got on (`true`) or off (`false`) and the brain has yet to hear (`StartRiding`,
+    /// `StopRiding`).
+    ride_change: Option<bool>,
 }
 
 /// Seconds between two `Idle` moments: the think period of a brain with no foe, `1 + u` for a
@@ -160,6 +165,26 @@ impl MomentLog {
     pub fn note_picked_tool_gone(&mut self) {
         self.holds_picked = false;
         self.tool_picked = false;
+    }
+
+    /// Whether the puppet sits on a ride now (T09-523): a change from what it was raises
+    /// `StartRiding` or `StopRiding` the next time the brain can hear it. A change back before it
+    /// was heard cancels it.
+    pub fn note_riding(&mut self, riding: bool) {
+        if riding == self.riding {
+            return;
+        }
+        self.riding = riding;
+        self.ride_change = match self.ride_change {
+            Some(_) => None,
+            None => Some(riding),
+        };
+    }
+
+    /// Getting on or off a ride waits for the brain to hear it (T09-523).
+    #[must_use]
+    pub fn hears_ride_change(&self) -> bool {
+        self.ride_change.is_some()
     }
 
     /// `SetDesiredState`: the state the next think point switches to.
@@ -504,6 +529,22 @@ pub fn raise_events(puppet: &mut PuppetRuntime, env: &MomentEnv<'_>) {
         raise(puppet, Moment::ToolPicked, None, env);
         // The think timer only runs for a puppet with a foe; the state this asked for is to be
         // applied at the next tick, as the first foe's think point is.
+        if puppet.moments.desired_state.is_some() {
+            puppet.ai.attack_cooldown = 0.0;
+        }
+    }
+    // T09-523: the puppet got on a ride or off it (`OnStartRiding`, `OnStopRiding` of the brain).
+    // **Stand-in**: like `ToolPicked`, it waits for the puppet to be free (the original queues a
+    // moment it cannot handle).
+    if !puppet.actions.is_busy()
+        && let Some(started) = puppet.moments.ride_change.take()
+    {
+        let moment = if started {
+            Moment::StartRiding
+        } else {
+            Moment::StopRiding
+        };
+        raise(puppet, moment, None, env);
         if puppet.moments.desired_state.is_some() {
             puppet.ai.attack_cooldown = 0.0;
         }
