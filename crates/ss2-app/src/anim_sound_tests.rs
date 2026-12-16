@@ -188,3 +188,74 @@ fn a_retail_turret_s_fire_loop_goes_on_until_its_clip_ends() {
     assert!(audio.voice(started[0]).is_none(), "the loop stopped");
     assert_eq!(audio.playing_count(), 1, "the tail");
 }
+
+/// A puppet's footstep on dry ground (T04-110) hands back the step effect of the material under it, by its own
+/// stretch, once a pass of the clip; with no known ground it hands back none.
+#[test]
+fn a_puppet_s_step_on_the_ground_raises_the_materials_step_effect() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let vfs = ss2_vfs::DirectoryVfs::new(dir.path()).expect("it mounts");
+    let mut audio = NullAudio::new();
+    let mut anims = AnimAudio::new(Vec::new());
+    anims.tables.insert(
+        "walker.ep".into(),
+        Some(Table {
+            model: "walker.mdl".into(),
+            clips: BTreeMap::from([("walk".to_string(), vec![(0.1, AnimCue::Step)])]),
+            ranges: PuppetSoundOverrides::default(),
+            step_stretch: 2.5,
+        }),
+    );
+    let at = Vec3::new(4.0, 1.0, -2.0);
+    let step =
+        |anims: &mut AnimAudio, audio: &mut NullAudio, ears: Vec3, ground: Option<u16>, phase| {
+            let now = Playing {
+                id: EntityId::new(1, 0),
+                ep_path: "walker.ep",
+                clip: "walk",
+                phase,
+                looped: true,
+                position: at,
+                evil: true,
+                wading: None,
+            };
+            anims.hear(
+                audio,
+                &vfs,
+                ears,
+                &|_| ground.map(PhysMaterialId),
+                std::iter::once(now),
+            )
+        };
+    assert!(step(&mut anims, &mut audio, Vec3::ZERO, Some(3), 0.0).is_empty());
+    let raised = step(&mut anims, &mut audio, Vec3::ZERO, Some(3), 0.2);
+    let [CombatFx::Step { impact, stretch }] = raised.as_slice() else {
+        panic!("one step effect: {raised:?}");
+    };
+    assert_eq!(impact.surface, Surface::World(PhysMaterialId(3)));
+    assert_eq!((impact.point, impact.normal), (at, Vec3::Y));
+    assert_eq!(*stretch, 2.5);
+    // No ground known: nothing; out of earshot, where the step is not played at all: nothing.
+    assert!(step(&mut anims, &mut audio, Vec3::ZERO, None, 0.0).is_empty());
+    assert!(step(&mut anims, &mut audio, Vec3::ZERO, None, 0.2).is_empty());
+    assert!(
+        step(
+            &mut anims,
+            &mut audio,
+            Vec3::new(900.0, 0.0, 0.0),
+            Some(3),
+            0.0
+        )
+        .is_empty()
+    );
+    assert!(
+        step(
+            &mut anims,
+            &mut audio,
+            Vec3::new(900.0, 0.0, 0.0),
+            Some(3),
+            0.2
+        )
+        .is_empty()
+    );
+}

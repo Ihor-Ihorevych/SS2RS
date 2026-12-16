@@ -4,7 +4,8 @@
 //!   an event of its model's sound scheme. It plays as the drawn animation passes the event, from
 //!   where the puppet is, as far as the puppet's parameters say.
 //! * Its **footstep events** (`SAnimEventStep`) play `Step` of the sound scheme of the ground's
-//!   material under it. The foot's own place is not used (**stand-in**: the puppet's feet). In shallow
+//!   material under it, and the same material's `Step` effect (T04-110, [`CombatFx::Step`], handed back to be
+//!   drawn like the splash below). The foot's own place is not used (**stand-in**: the puppet's feet). In shallow
 //!   water (T07-065) it is the water's own step instead, as for the player: `Step` of the shallow-water
 //!   material at the surface, with its splash grown by the puppet's `pfx_fStepEffectStretch`
 //!   ([`CombatFx::Wade`], handed back to be drawn); deeper than 0.6 of the body there is none.
@@ -256,20 +257,26 @@ impl AnimAudio {
                         let Some(material) = ground(now.position) else {
                             continue;
                         };
+                        let impact = SurfaceImpact {
+                            surface: Surface::World(material),
+                            point: now.position,
+                            normal: Vec3::Y,
+                            direction: Vec3::NEG_Y,
+                        };
                         self.steps.play_within(
                             audio,
                             vfs,
                             &WeaponContact {
                                 event: STEP_EVENT,
-                                impact: SurfaceImpact {
-                                    surface: Surface::World(material),
-                                    point: now.position,
-                                    normal: Vec3::Y,
-                                    direction: Vec3::NEG_Y,
-                                },
+                                impact: impact.clone(),
                             },
                             range,
                         );
+                        // T04-110: and the dust the material raises, by the puppet's own stretch.
+                        splashes.push(CombatFx::Step {
+                            impact,
+                            stretch: table.step_stretch,
+                        });
                     }
                 }
             }

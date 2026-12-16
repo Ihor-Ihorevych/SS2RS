@@ -169,6 +169,43 @@ fn jumping_leaves_the_ground_and_lands() {
     assert!(heard.iter().any(|e| matches!(e, WorldSound::Step { .. })));
 }
 
+/// T04-110: a footstep on the ground raises the step effect of the ground's material as well as its sound, once
+/// for each sound, at the feet.
+#[test]
+fn a_footstep_on_the_ground_queues_the_step_effect_with_its_sound() {
+    use crate::combat_fx::{CombatFx, Surface};
+
+    let mut s = session();
+    run(&mut s, &PlayInput::default(), 0.5);
+    let _ = s.take_combat_fx();
+    let _ = s.gameplay_mut().take_world_sounds();
+    run(&mut s, &forward(), 1.0);
+    let steps = s
+        .gameplay_mut()
+        .take_world_sounds()
+        .into_iter()
+        .filter_map(|e| match e {
+            WorldSound::Step { material, position } => Some((material, position)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let dust: Vec<_> = s
+        .take_combat_fx()
+        .into_iter()
+        .filter_map(|e| match e {
+            CombatFx::Step { impact, stretch } => Some((impact, stretch)),
+            _ => None,
+        })
+        .collect();
+    assert!(!steps.is_empty(), "the player walked");
+    assert_eq!(dust.len(), steps.len(), "one effect for each step sound");
+    for ((material, position), (impact, stretch)) in steps.iter().zip(&dust) {
+        assert_eq!(impact.surface, Surface::World(*material));
+        assert_eq!(impact.point, *position);
+        assert_eq!(*stretch, 1.0);
+    }
+}
+
 #[test]
 fn falling_out_of_the_level_respawns_at_the_start() {
     let mut s = session();

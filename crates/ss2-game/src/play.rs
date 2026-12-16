@@ -36,7 +36,7 @@ use crate::ai::{AttackGeometry, AttackKind};
 use crate::aim::{self, AimInput, Foe, Payload, ShotAim, Solution};
 use crate::auto_aim::AutoAimAngle;
 use crate::circular_saw::{SawCut, SawShake};
-use crate::combat_fx::{self, BurningPuppet, CombatFx, FxQueue};
+use crate::combat_fx::{self, BurningPuppet, CombatFx, FxQueue, Surface, SurfaceImpact};
 use crate::damage::{Damage, Dealer, KillCredit};
 use crate::debug_viz::ImpactMarks;
 use crate::difficulty::{CoopScaling, Difficulty, DifficultyTable, Effective, Modifiers};
@@ -1878,10 +1878,22 @@ impl PlaySession {
                     });
                     WorldSound::WaterStep { position }
                 }
-                _ => WorldSound::Step {
-                    material: step.material,
-                    position: step.position,
-                },
+                _ => {
+                    // T04-110: the ground's own step effect, a puff of dust or grass under the foot.
+                    self.fx.push(CombatFx::Step {
+                        impact: SurfaceImpact {
+                            surface: Surface::World(step.material),
+                            point: step.position,
+                            normal: Vec3::Y,
+                            direction: Vec3::NEG_Y,
+                        },
+                        stretch: 1.0,
+                    });
+                    WorldSound::Step {
+                        material: step.material,
+                        position: step.position,
+                    }
+                }
             };
             self.gameplay.queue_world_sound(sound);
         }
