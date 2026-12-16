@@ -138,6 +138,25 @@ pub struct Mobility {
     /// A walker without the strafe ability (the dinosaurs): it turns its body to where the keys
     /// send it and walks there, instead of side-stepping (T09-285).
     pub turns_to_walk: bool,
+    /// How a walking ride's body turns (T09-495); `None` for a ride that is not a walker.
+    #[serde(default)]
+    pub footing: Option<Footing>,
+}
+
+/// What a ridden walker's body turn needs of its record (T09-495, [`crate::facing`]): the turn
+/// rate while it stands (`pep_fStandingRotationMax`), how far the look may stray before the
+/// standing body follows it (`lpbp_fMaxLookAroundAngleH`), the angle inside which it may thrust
+/// (`ma_fAllowedHorAngleForMovingForward`) and its moving abilities.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Footing {
+    /// The turn rate while it stands, radians per second.
+    pub standing_turn: f32,
+    /// The look cone, radians.
+    pub look_cone: f32,
+    /// `ma_fAllowedHorAngleForMovingForward`, degrees.
+    pub allowed_angle: f32,
+    /// `ma_maMovingAbilities`.
+    pub abilities: u32,
 }
 
 /// How a hovercraft banks (`hpp_fMaxLeanBanking`, `hpp_fAngAccelB`, `hpp_fMaxBVelocity`): the
@@ -589,6 +608,7 @@ fn mobility(params: &EntityParams) -> Option<Mobility> {
             lean: lean_of(root),
             hover: hover_of(root),
             turns_to_walk: false,
+            footing: None,
         });
     }
     if let Some(walker) = walker_mobility(params) {
@@ -607,6 +627,7 @@ fn mobility(params: &EntityParams) -> Option<Mobility> {
         lean: None,
         hover: None,
         turns_to_walk: false,
+        footing: None,
     })
 }
 
@@ -680,6 +701,12 @@ fn walker_mobility(params: &EntityParams) -> Option<Mobility> {
         lean: None,
         hover: None,
         turns_to_walk: motion.abilities & crate::motion::MA_CAN_STRAFE_H == 0,
+        footing: Some(Footing {
+            standing_turn: land.standing_rotation.max.to_radians(),
+            look_cone: motion.look_cone.to_radians(),
+            allowed_angle: motion.allowed_angle,
+            abilities: motion.abilities,
+        }),
     })
 }
 

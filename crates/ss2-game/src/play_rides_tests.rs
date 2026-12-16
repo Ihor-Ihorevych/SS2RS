@@ -28,6 +28,7 @@ fn session() -> (PlaySession, ss2_sim::EntityId) {
             lean: None,
             hover: None,
             turns_to_walk: false,
+            footing: None,
         }),
         camera: RideCamera::named("HoverFighterCamera"),
         camera_origin: 1.2,
@@ -204,6 +205,7 @@ fn a_driven_walker_goes_at_its_speed_and_stops() {
             lean: None,
             hover: None,
             turns_to_walk: true,
+            footing: None,
         }),
         camera: RideCamera::named("Dino_S_Camera"),
         camera_origin: 0.0,
@@ -442,6 +444,7 @@ fn getting_on_and_off_plays_the_seat_s_sequences() {
             lean: None,
             hover: None,
             turns_to_walk: false,
+            footing: None,
         }),
         camera: RideCamera::named("Dino_S_Camera"),
         camera_origin: 0.0,
@@ -640,6 +643,7 @@ fn a_hovercraft_banks_into_its_turns_and_rights_itself() {
             lean: Some(lean),
             hover: None,
             turns_to_walk: false,
+            footing: None,
         }),
         camera: RideCamera::named("HoverFighterCamera"),
         camera_origin: 1.2,
@@ -939,6 +943,7 @@ fn only_a_legged_mount_jumps_by_itself() {
         lean: None,
         hover: None,
         turns_to_walk: false,
+        footing: None,
     };
     let ball = super::ground_config(&walk, mobility, 1.44, false);
     assert!(!ball.auto_jump);
@@ -972,6 +977,7 @@ fn a_hovercraft_jumps_and_bobs_on_its_spring() {
             lean: None,
             hover: Some(hover),
             turns_to_walk: false,
+            footing: None,
         }),
         camera: RideCamera::named("HoverFighterCamera"),
         camera_origin: 1.2,
@@ -1013,4 +1019,179 @@ fn a_hovercraft_jumps_and_bobs_on_its_spring() {
     assert!(drive.hover.offset.abs() < 0.03, "{}", drive.hover.offset);
     s.dismount();
     assert!(bank_of(&s, ride).abs() < 1e-4);
+}
+
+/// A ridden walker with the numbers of the small dinosaur (T09-495): 12 m/s, 360 degrees a second
+/// walking, `standing` degrees a second standing, a 90 degree look cone, free to walk at any
+/// angle; it may back up and may not strafe.
+fn dino_like(
+    standing: f32,
+    allowed_angle: f32,
+    abilities: u32,
+) -> (PlaySession, ss2_sim::EntityId) {
+    let (mut s, ride) = session_with(RideProfile {
+        seats: vec![seat()],
+        kind: RideKind::Ground(Mobility {
+            forward: 12.0,
+            backward: 12.0,
+            side: 0.0,
+            accel: 200.0,
+            decel: 200.0,
+            jump: 10.0,
+            turn: 360f32.to_radians(),
+            lean: None,
+            hover: None,
+            turns_to_walk: true,
+            footing: Some(crate::rides::Footing {
+                standing_turn: standing.to_radians(),
+                look_cone: 90f32.to_radians(),
+                allowed_angle,
+                abilities,
+            }),
+        }),
+        camera: RideCamera::named("Dino_S_Camera"),
+        camera_origin: 0.0,
+        gun: None,
+        secondary: None,
+        icon: None,
+        ammo_icon: None,
+        gun_pivot: None,
+    });
+    s.gameplay.puppet_mut(ride).unwrap().passive = false;
+    press_use(&mut s);
+    assert_eq!(s.riding(), Some(ride));
+    (s, ride)
+}
+
+/// The heading of the ride's body.
+fn body_yaw(s: &PlaySession, ride: ss2_sim::EntityId) -> f32 {
+    crate::turret::yaw_of(
+        s.gameplay
+            .puppet(ride)
+            .unwrap()
+            .model_transform
+            .to_scale_rotation_translation()
+            .1,
+    )
+}
+
+/// The angle from the body to the view, radians, positive to the left.
+fn view_from_body(s: &PlaySession, ride: ss2_sim::EntityId) -> f32 {
+    crate::facing::wrap(s.camera.yaw() - body_yaw(s, ride))
+}
+
+/// T09-495: a walker standing still keeps its body while the look stays inside its cone, and
+/// turns it at its standing rate (half the walking one) once the look leaves the cone.
+#[test]
+fn a_standing_walker_follows_the_look_only_outside_its_cone_at_its_standing_rate() {
+    let (mut s, ride) = dino_like(180.0, 180.0, 37);
+    let start = body_yaw(&s, ride);
+    // The look strays a little: the body stays.
+    let aside = PlayInput {
+        look: ss2_core::math::Vec2::new(-300.0, 0.0),
+        ..PlayInput::default()
+    };
+    s.update(&aside, DT);
+    let strayed = view_from_body(&s, ride);
+    assert!(
+        strayed.abs() > 20f32.to_radians() && strayed.abs() < 85f32.to_radians(),
+        "inside the cone: {strayed}"
+    );
+    for _ in 0..60 {
+        s.update(&PlayInput::default(), DT);
+    }
+    assert!(
+        crate::facing::wrap(body_yaw(&s, ride) - start).abs() < 1e-3,
+        "the body stood"
+    );
+    // The look leaves the cone: the body turns after it, at 180 degrees a second at the most.
+    let beyond = PlayInput {
+        look: ss2_core::math::Vec2::new(-400.0, 0.0),
+        ..PlayInput::default()
+    };
+    s.update(&beyond, DT);
+    assert!(view_from_body(&s, ride).abs() > 95f32.to_radians());
+    let mut fastest: f32 = 0.0;
+    let mut last = body_yaw(&s, ride);
+    for _ in 0..120 {
+        s.update(&PlayInput::default(), DT);
+        let now = body_yaw(&s, ride);
+        fastest = fastest.max(crate::facing::wrap(now - last).abs());
+        last = now;
+    }
+    assert!(
+        fastest <= 180f32.to_radians() * DT + 1e-3 && fastest > 100f32.to_radians() * DT,
+        "{} degrees a second",
+        fastest.to_degrees() / DT
+    );
+    assert!(view_from_body(&s, ride).abs() < 1e-2, "it ends on the look");
+}
+
+/// T09-495: walking, the body turns at the walking rate to the keys' way, and backing up keeps the
+/// body on the look.
+#[test]
+fn a_walking_walker_turns_at_its_walking_rate_and_backs_up_on_the_look() {
+    let (mut s, ride) = dino_like(180.0, 180.0, 37);
+    let start = body_yaw(&s, ride);
+    // Backing up: the body stays where it faces and the ride goes the other way.
+    let back = PlayInput {
+        movement: -Vec3::Z,
+        ..PlayInput::default()
+    };
+    let from = s.gameplay.puppet(ride).unwrap().position;
+    for _ in 0..30 {
+        s.update(&back, DT);
+    }
+    let to = s.gameplay.puppet(ride).unwrap().position;
+    assert!(to.z - from.z > 2.0, "it backed up: {from} {to}");
+    assert!(crate::facing::wrap(body_yaw(&s, ride) - start).abs() < 1e-3);
+    // A sideways key: it turns to that way at 360 degrees a second at most, and walks at once.
+    let left = PlayInput {
+        movement: -Vec3::X,
+        ..PlayInput::default()
+    };
+    let mut fastest: f32 = 0.0;
+    let mut last = body_yaw(&s, ride);
+    let before = s.gameplay.puppet(ride).unwrap().position;
+    for _ in 0..30 {
+        s.update(&left, DT);
+        let now = body_yaw(&s, ride);
+        fastest = fastest.max(crate::facing::wrap(now - last).abs());
+        last = now;
+    }
+    assert!(
+        fastest <= 360f32.to_radians() * DT + 1e-3 && fastest > 200f32.to_radians() * DT,
+        "{} degrees a second",
+        fastest.to_degrees() / DT
+    );
+    let went = s.gameplay.puppet(ride).unwrap().position - before;
+    assert!(went.x < -2.0, "it walks to the left: {went}");
+    let faces = crate::facing::direction_of(body_yaw(&s, ride));
+    assert!(faces.x < -0.99, "and faces the way it goes: {faces}");
+}
+
+/// T09-495: a walker that may thrust only inside a narrow angle stands and turns first (the rule
+/// of every walking puppet), and walks once its body is inside the angle.
+#[test]
+fn a_walker_with_a_narrow_angle_turns_before_it_walks() {
+    // Walks only (no strafing, no backing up), 30 degrees allowed, turning 90 degrees a second.
+    let (mut s, ride) = dino_like(90.0, 30.0, 1);
+    let left = PlayInput {
+        movement: -Vec3::X,
+        ..PlayInput::default()
+    };
+    let from = s.gameplay.puppet(ride).unwrap().position;
+    for _ in 0..30 {
+        s.update(&left, DT);
+    }
+    let early = s.gameplay.puppet(ride).unwrap().position;
+    assert!(
+        Vec3::new(early.x - from.x, 0.0, early.z - from.z).length() < 0.2,
+        "it stood and turned: {from} {early}"
+    );
+    for _ in 0..90 {
+        s.update(&left, DT);
+    }
+    let late = s.gameplay.puppet(ride).unwrap().position;
+    assert!(late.x < early.x - 2.0, "then it walked: {early} {late}");
 }

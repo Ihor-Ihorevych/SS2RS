@@ -172,8 +172,15 @@ pub fn quadrant(relative: f32, abilities: u32) -> i8 {
 }
 
 impl Turning {
-    /// Turn the body one step.
+    /// Turn the body one step of a goal-point walk.
     pub fn step(&mut self, input: &TurnInput) -> TurnOutput {
+        self.step_with(input, true)
+    }
+
+    /// Turn the body one step; `goal_point` says the puppet walks to a goal point (the snap window
+    /// of rule 5 applies) and not on a move command with a wanted velocity (a ridden walker,
+    /// T09-495: the window is the step).
+    pub fn step_with(&mut self, input: &TurnInput, goal_point: bool) -> TurnOutput {
         let TurnInput {
             yaw,
             dt,
@@ -217,7 +224,11 @@ impl Turning {
                 }
             }
         };
-        let window = if want.is_some() { SNAP_WINDOW } else { dt };
+        let window = if want.is_some() && goal_point {
+            SNAP_WINDOW
+        } else {
+            dt
+        };
         let delta = wrap(target - yaw);
         let limit = window * rate;
         let speed = if delta < -limit {
