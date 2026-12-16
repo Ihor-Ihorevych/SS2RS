@@ -89,6 +89,8 @@ impl GameplayWorld {
     /// [`crate::play::PlaySession::update`], after [`Self::think_ai`] (whose moves of a puppet in
     /// flight this overrules).
     pub fn step_flights<S: SpatialQuery + ?Sized>(&mut self, physics: &S, dt: f32) {
+        // T09-395: a field's updraught that beats gravity lifts a walker off the floor.
+        self.lift_puppets_off();
         if self.flights.is_empty() {
             return;
         }

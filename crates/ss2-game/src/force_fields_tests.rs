@@ -104,3 +104,27 @@ fn a_field_with_no_direction_pushes_nowhere() {
     };
     assert!(field.world_direction(Mat4::IDENTITY).is_none());
 }
+
+#[test]
+fn a_body_on_the_floor_slides_only_when_the_push_beats_its_weights_friction() {
+    // The river: 2,000 N on 100 kg under the pull of 30 does not move a body on the floor.
+    assert!(!beats_floor_friction(2_000.0, 100.0, 30.0, 0.0));
+    // A light item does.
+    assert!(beats_floor_friction(2_000.0, ITEM_MASS, 30.0, 0.0));
+    // Water that carries the weight leaves it free.
+    assert!(beats_floor_friction(2_000.0, 100.0, 30.0, 0.9));
+}
+
+#[test]
+fn an_updraught_lifts_a_body_only_when_its_push_up_beats_gravity() {
+    let push = Vec3::new(0.0, 3_000.0, 0.0);
+    assert!(
+        !lifts_off(push, 100.0, 30.0),
+        "30 m/s^2 up is not more than the pull"
+    );
+    assert!(lifts_off(push, 80.0, 30.0));
+    assert!(
+        !lifts_off(Vec3::new(3_000.0, 0.0, 0.0), 10.0, 30.0),
+        "sideways lifts nothing"
+    );
+}
