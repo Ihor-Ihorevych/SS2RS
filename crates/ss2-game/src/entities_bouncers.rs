@@ -14,6 +14,7 @@ use super::{GameplayWorld, player_entity_id, transform_matrix};
 use crate::bouncers::Bouncer;
 use crate::player_hull::PlayerHull;
 use crate::triggers::Toucher;
+use ss2_physics::controller::AirControl;
 
 /// The three numbers of a vector member of a record.
 fn vector(record: &Record, owner: &str, name: &str) -> Option<Vec3> {
@@ -108,6 +109,23 @@ impl GameplayWorld {
             bouncer.parallel = entity("en_fParallelComponentMultiplier");
             bouncer.max_exit = entity("en_fMaxExitSpeed");
             bouncer.ignore_period = entity("en_fIgnoreSameEntityPeriod");
+            // The air window the pad hands over (T07-089); a record without a number keeps the
+            // ordinary one.
+            let air = |name: &str, or: f32| match record
+                .find(&MemberKey::named("CBouncerEntity", name))
+            {
+                Some(RecordValue::Float(v)) => *v as f32,
+                Some(RecordValue::Int(v)) => *v as f32,
+                _ => or,
+            };
+            bouncer.air_control = AirControl {
+                period: air("en_fAirControlTime", bouncer.air_control.period),
+                factor: air("en_fAirControlFactor", bouncer.air_control.factor),
+                velocity_multiplier: air(
+                    "en_fAirControlVelocityMultiplier",
+                    bouncer.air_control.velocity_multiplier,
+                ),
+            };
             // A pad that is not auto-activated has no hull until a script activates it.
             bouncer.active = entity("en_bAutoActivated") != 0.0 && entity("en_bActive") != 0.0;
             if bouncer.local_direction.is_finite()
@@ -155,8 +173,13 @@ impl GameplayWorld {
 
     /// Run the bouncers for `dt` seconds against every puppet's hull and, when given, the player's
     /// (its hull and its velocity). A puppet that walks the level is thrown on its arc; the
-    /// player's new velocity, if a pad threw it, is returned for the play session to set.
-    pub fn step_bouncers(&mut self, player: Option<(PlayerHull, Vec3)>, dt: f32) -> Option<Vec3> {
+    /// player's new velocity and the air window of the pad that threw it, if one did, are returned
+    /// for the play session to set (T07-089).
+    pub fn step_bouncers(
+        &mut self,
+        player: Option<(PlayerHull, Vec3)>,
+        dt: f32,
+    ) -> Option<(Vec3, AirControl)> {
         if self.bouncers.is_empty() || !(dt.is_finite() && dt > 0.0) {
             return None;
         }
@@ -198,7 +221,10 @@ impl GameplayWorld {
                 }
                 if toucher.is_player {
                     let v = player.map_or(Vec3::ZERO, |(_, v)| v);
-                    thrown_player = Some(bouncer.exit_velocity(direction, v));
+                    thrown_player = Some((
+                        bouncer.exit_velocity(direction, v),
+                        bouncer.thrown_air_control(),
+                    ));
                 } else {
                     // A puppet's own velocity is not tracked (module docs of `bouncers`).
                     thrown_puppets
@@ -209,7 +235,7 @@ impl GameplayWorld {
         for (id, velocity) in thrown_puppets {
             self.launch_puppet(id, velocity, false);
         }
-        thrown_player.filter(|v| v.is_finite())
+        thrown_player.filter(|(v, _)| v.is_finite())
     }
 
     /// `Activate` and `Deactivate` of a bouncer: the pad gets its hull, or loses it.

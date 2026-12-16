@@ -45,11 +45,13 @@ fn the_player_who_steps_on_a_pad_leaves_it_at_the_pad_s_speed() {
     world.insert_bouncer(report.entities[0].1.unwrap(), pad());
     let on = PlayerHull::standing(Vec3::ZERO);
     let v = world.step_bouncers(Some((on, Vec3::new(3.0, -9.0, 0.0))), 0.05);
-    assert_eq!(v, Some(Vec3::new(0.0, 37.0, 0.0)));
+    assert_eq!(v.map(|(v, _)| v), Some(Vec3::new(0.0, 37.0, 0.0)));
     // Still on it a moment later: the same entity is let be for a tenth of a second.
     assert_eq!(world.step_bouncers(Some((on, Vec3::ZERO)), 0.05), None);
     assert_eq!(
-        world.step_bouncers(Some((on, Vec3::ZERO)), 0.05),
+        world
+            .step_bouncers(Some((on, Vec3::ZERO)), 0.05)
+            .map(|(v, _)| v),
         Some(Vec3::new(0.0, 37.0, 0.0))
     );
     // Far from it, nothing happens.
@@ -72,7 +74,8 @@ fn a_pad_turns_with_what_carries_it() {
     world.insert_bouncer(report.entities[0].1.unwrap(), pad());
     let v = world
         .step_bouncers(Some((PlayerHull::standing(Vec3::ZERO), Vec3::ZERO)), 0.05)
-        .expect("thrown");
+        .expect("thrown")
+        .0;
     assert!((v - Vec3::new(-37.0, 0.0, 0.0)).length() < 1e-3, "{v}");
 }
 
@@ -111,4 +114,30 @@ fn deactivate_takes_the_hull_away_and_activate_gives_it_back() {
     ));
     assert!(world.step_bouncers(on, 0.2).is_some());
     assert!(world.bouncer_action(&[id], "Open").is_none());
+}
+
+#[test]
+fn the_pad_hands_its_air_control_window_to_the_player_it_throws() {
+    // T07-089: a pad of the whole flight, no steering, wished speed doubled.
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[carrier(1, [0.0, 0.0, 0.0])]);
+    let mut b = pad();
+    b.air_control = AirControl {
+        period: 10_000.0,
+        factor: 0.0,
+        velocity_multiplier: 2.0,
+    };
+    world.insert_bouncer(report.entities[0].1.unwrap(), b);
+    let on = PlayerHull::standing(Vec3::ZERO);
+    let (_, air) = world
+        .step_bouncers(Some((on, Vec3::ZERO)), 0.05)
+        .expect("thrown");
+    assert_eq!(
+        air,
+        AirControl {
+            period: 10_000.0,
+            factor: 0.0,
+            velocity_multiplier: 2.0
+        }
+    );
 }

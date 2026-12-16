@@ -2,6 +2,7 @@ use ss2_core::math::{Mat4, Vec3};
 use ss2_sim::EntityId;
 
 use super::*;
+use ss2_physics::controller::AirControl;
 
 fn pad(direction: Vec3, speed: f32) -> Bouncer {
     Bouncer::new(1, [2.0, 0.5, 2.0], Mat4::IDENTITY, direction, speed)
@@ -71,4 +72,38 @@ fn a_pad_without_a_hull_touches_nothing() {
     assert!(b.touches(Mat4::IDENTITY, &toucher));
     b.active = false;
     assert!(!b.touches(Mat4::IDENTITY, &toucher));
+}
+
+#[test]
+fn a_pad_with_nothing_said_hands_over_the_ordinary_window() {
+    let air = pad(Vec3::Y, 30.0).thrown_air_control();
+    assert_eq!(
+        air,
+        AirControl {
+            period: 0.5,
+            factor: 0.5,
+            velocity_multiplier: 1.0
+        }
+    );
+}
+
+#[test]
+fn a_stray_velocity_multiplier_of_a_pad_counts_as_one() {
+    for stray in [f32::NAN, f32::INFINITY, 1.28e32, -3.0] {
+        let mut b = pad(Vec3::Y, 30.0);
+        b.air_control = AirControl {
+            period: 10_000.0,
+            factor: 1.0,
+            velocity_multiplier: stray,
+        };
+        let air = b.thrown_air_control();
+        assert_eq!(air.velocity_multiplier, 1.0, "{stray}");
+        assert_eq!((air.period, air.factor), (10_000.0, 1.0));
+    }
+    // A real one is kept, a tiny one too (the data's denormal means "nothing").
+    let mut b = pad(Vec3::Y, 30.0);
+    b.air_control.velocity_multiplier = 1.5;
+    assert_eq!(b.thrown_air_control().velocity_multiplier, 1.5);
+    b.air_control.velocity_multiplier = 0.0;
+    assert_eq!(b.thrown_air_control().velocity_multiplier, 0.0);
 }

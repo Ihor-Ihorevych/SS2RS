@@ -1093,6 +1093,10 @@ impl PlaySession {
                     } else {
                         1.0
                     },
+                    // T07-089: and its own air-control window (5 s, factor 0.5, speed times 2.2).
+                    air_power_up: self
+                        .is_power_up_active(PowerUpIndex::Jump)
+                        .then_some(power_ups::JUMP_AIR_CONTROL),
                 };
                 let gravity = self.scene.gravity;
                 // T09-081: the enabled barrier fields that stop a player are part of the world
@@ -1605,9 +1609,9 @@ impl PlaySession {
         }
         // T09-166: a launch pad throws the player (and the puppets that walk onto it).
         let on_foot = player.map(|hull| (hull, self.walker.velocity));
-        if let Some(velocity) = self.gameplay.step_bouncers(on_foot, dt) {
-            self.walker.velocity = velocity;
-            self.walker.grounded = false;
+        // T07-089: the pad's own air-control window goes with the throw.
+        if let Some((velocity, air_control)) = self.gameplay.step_bouncers(on_foot, dt) {
+            self.walker.launch(velocity, air_control);
         }
         // T09-346: a force field (a river's current, an updraught) pushes the player along it.
         let on_foot = player.map(|hull| (hull, self.walker.velocity));

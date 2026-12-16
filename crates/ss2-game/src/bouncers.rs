@@ -8,15 +8,21 @@
 //! 71 pads have both multipliers 0, so they set the velocity to `speed * d` whatever came in.
 //! The same entity touching again inside `ignore_period` seconds (0.1 in all 71) is let be.
 //!
-//! **Stand-ins, labelled.** The air control the pad hands over (`ep_fAirControlTime`, `Factor`
-//! and the velocity multiplier) is not modelled: the player steers in the air as the walker
-//! always does, and a thrown puppet flies its arc as any thrown puppet does
-//! ([`crate::entities`]'s flights). A puppet's own velocity is not tracked, so a pad with a normal
-//! multiplier (one pad of `7_1_city_part_i`) sees it as 0.
+//! **Air control** (T07-089). The pad hands the player three numbers with the throw
+//! (`en_fAirControlTime`, `Factor` and `VelocityMultiplier`, [`Bouncer::air_control`]) that the
+//! walker's air window then uses until it lands ([`ss2_physics::controller::Walker::launch`]):
+//! 10000 s is the whole flight, 0 s no window, a factor of 0 no steering at all.
+//!
+//! **Stand-ins, labelled.** A thrown puppet flies its arc as any thrown puppet does
+//! ([`crate::entities`]'s flights) and has no air control. A puppet's own velocity is not
+//! tracked, so a pad with a normal multiplier (one pad of `7_1_city_part_i`) sees it as 0. The
+//! data has stray velocity multipliers (a NaN, a denormal and one of 1e32); a number that is not
+//! finite or is over [`MAX_AIR_VELOCITY_MULTIPLIER`] counts as 1.
 //!
 //! Sim-safe: deterministic, no clock of its own, no hash maps.
 
 use ss2_core::math::{Mat4, Vec3};
+use ss2_physics::controller::{AIR_CONTROL_FACTOR, AirControl};
 use ss2_sim::EntityId;
 
 use crate::hazards::volume_touches;
@@ -24,6 +30,10 @@ use crate::triggers::Toucher;
 
 /// Below this a direction counts as none (the original's own tiny constant, `1e-6`-ish).
 const TINY: f32 = 1.0e-6;
+
+/// The largest air-control velocity multiplier taken as written (T07-089): the data has one far
+/// stray number (1e32), which no pad can mean, and a value over this counts as 1.
+pub const MAX_AIR_VELOCITY_MULTIPLIER: f32 = 100.0;
 
 /// One bouncer: its volume and what it does to what touches it.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -47,6 +57,9 @@ pub struct Bouncer {
     pub max_exit: f32,
     /// `en_fIgnoreSameEntityPeriod`, seconds.
     pub ignore_period: f32,
+    /// `en_fAirControlTime`, `Factor` and `VelocityMultiplier`: the air window the pad hands the
+    /// player it throws (T07-089).
+    pub air_control: AirControl,
     /// Whether the volume exists: the pads that are not `ep_bAutoActivated` have no hull until a
     /// script's `Activate`, and `Deactivate` takes it away.
     pub active: bool,
@@ -69,6 +82,12 @@ impl Bouncer {
             parallel: 0.0,
             max_exit: f32::INFINITY,
             ignore_period: 0.1,
+            // A pad that says nothing hands over the ordinary window (0.5 s, 0.5, 1).
+            air_control: AirControl {
+                period: 0.5,
+                factor: AIR_CONTROL_FACTOR,
+                velocity_multiplier: 1.0,
+            },
             active: true,
             last: None,
         }
@@ -98,6 +117,21 @@ impl Bouncer {
         } else {
             out
         }
+    }
+
+    /// The air window of this pad as the walker takes it: a stray velocity multiplier is 1.
+    #[must_use]
+    pub fn thrown_air_control(&self) -> AirControl {
+        let m = self.air_control.velocity_multiplier;
+        AirControl {
+            velocity_multiplier: if m.is_finite() && m <= MAX_AIR_VELOCITY_MULTIPLIER {
+                m
+            } else {
+                1.0
+            },
+            ..self.air_control
+        }
+        .sanitised()
     }
 
     /// `entity` touches it at `now`: whether it is thrown (the same entity is not thrown twice

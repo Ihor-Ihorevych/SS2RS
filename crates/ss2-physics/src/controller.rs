@@ -45,9 +45,20 @@
 //! the window the force limits are the stored land numbers times the factor 0.5
 //! ([`WalkConfig::air_accel`], [`WalkConfig::air_brake`]), through the same motion-joint model as the
 //! water's (`motor_towards`). A body that has no floor to count from (in the water, or before its first
-//! landing) has the window only after a jump. **Stand-ins**: the rates (the stored numbers one for
-//! one, not measured), and the window of the "serious jump" power-up and of the launch pads (T07-089).
+//! landing) has the window only after a jump. **Stand-in**: the rates (the stored numbers one for
+//! one, not measured).
 //! A config with `air_control_period` zero (a driven ride's) steers in the air the whole time.
+//!
+//! **The window's own numbers** (T07-089). The window has three numbers: period, factor (times the
+//! land force limits) and a multiplier of the wished speed while the body steers
+//! ([`AirControl`]). An ordinary body has 0.5 s, 0.5 and 1. A jump from the ground while the
+//! "serious jump" power-up is on ([`WalkInput::air_power_up`]: 5 s, 0.5, 2.2) takes its period and
+//! factor for that flight, and while the power-up is on the wished speed in the open window is
+//! multiplied by its 2.2 (read every step). A launch pad's throw ([`Walker::launch`]) hands the
+//! body the pad's three (`10000` s is the whole flight, a factor of 0 is no steering at all, 0 s no
+//! window). The jump's and the pad's numbers last until the body lands (or enters water), and a
+//! walk off a ledge uses the ordinary ones. **Not modelled**: the world info's per-level
+//! override of the ordinary period and factor.
 //!
 //! **A jump needs a fresh key press** (T07-088): the original arms the next jump only once the jump wish
 //! has been let go since the last one, so holding the key gives one jump, not a hop on every landing.
@@ -215,8 +226,40 @@ pub const AIR_PUSH_LEAST: f32 = 0.2;
 /// An air time that counts from no landing at all (in the water, or a body that has not yet
 /// stood), seconds (T07-086).
 const AIR_STALE: f32 = 1.0e3;
+/// The air-control factor that [`WalkConfig::air_accel`] and [`WalkConfig::air_brake`] already
+/// contain (T07-089): the stored land numbers (75 and 45) times this default 0.5. A window with
+/// another factor scales both limits by `factor / AIR_CONTROL_FACTOR`.
+pub const AIR_CONTROL_FACTOR: f32 = 0.5;
 /// The crouch pose scales the wished speed by this (T07-087; the original's own half).
 pub const CROUCH_SPEED_FACTOR: f32 = 0.5;
+
+/// The three numbers of an air-control window (T07-089): how long it stays open, how strong the
+/// steering force is inside it, and by how much the wished speed is multiplied while it steers.
+/// The "serious jump" power-up carries its own (5 s, 0.5, 2.2) and a launch pad hands its own to
+/// whatever it throws (`10000` seconds is "the whole flight", a factor of 0 means no steering).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AirControl {
+    /// Seconds after the take-off, or after the feet left the floor, that the window is open.
+    pub period: f32,
+    /// Times the land force limits ([`AIR_CONTROL_FACTOR`] is the ordinary body's).
+    pub factor: f32,
+    /// Times the wished speed while the body steers in the air.
+    pub velocity_multiplier: f32,
+}
+
+impl AirControl {
+    /// The same numbers with anything that is not a number or is negative made harmless: a stray
+    /// multiplier counts as 1, a stray period or factor as 0 (no window, no force).
+    #[must_use]
+    pub fn sanitised(self) -> Self {
+        let non_negative = |v: f32, stray: f32| if v.is_finite() && v >= 0.0 { v } else { stray };
+        Self {
+            period: non_negative(self.period, 0.0),
+            factor: non_negative(self.factor, 0.0),
+            velocity_multiplier: non_negative(self.velocity_multiplier, 1.0),
+        }
+    }
+}
 
 /// Length of one internal step, seconds.
 pub const SUBSTEP: f32 = 1.0 / 120.0;
@@ -440,9 +483,14 @@ pub struct WalkInput {
     pub speed_multiplier: f32,
     /// Extra multiplier on [`WalkConfig::jump_speed`] (T09-049, `ss2_game::power_ups`'s own
     /// "serious jump" `JUMP_SPEED_MULTIPLIER`), 1.0 doing nothing. The original's own "serious
-    /// jump" power-up also substitutes the air-control window's three numbers (module docs, "Air
-    /// control"); only the jump speed itself is applied here (T07-089 is the rest).
+    /// jump" power-up also substitutes the air-control window's three numbers
+    /// ([`Self::air_power_up`]); this one is the jump speed alone.
     pub jump_multiplier: f32,
+    /// The "serious jump" power-up's air-control numbers while it is active, `None` when it is
+    /// not (T07-089). A jump from the ground while it is on opens its window instead of the
+    /// ordinary one (period and factor, kept until the landing), and while it is on the wished
+    /// speed in the air window is multiplied by its velocity multiplier.
+    pub air_power_up: Option<AirControl>,
     /// The look's pitch in radians, positive up (T07-018): in the water the body swims along it
     /// (module docs "Water"); on land it is not read.
     pub pitch: f32,
@@ -465,6 +513,7 @@ impl Default for WalkInput {
             sprint: false,
             speed_multiplier: 1.0,
             jump_multiplier: 1.0,
+            air_power_up: None,
             pitch: 0.0,
             rise: 0.0,
             fluid: None,
@@ -546,6 +595,10 @@ pub struct Walker {
     /// when it has not (a jump counts as a push at the take-off). The air control needs it over
     /// [`AIR_PUSH_LEAST`].
     air_push: f32,
+    /// The air-control window a jump with the "serious jump" power-up or a launch pad handed this
+    /// body (T07-089), kept until it lands; `None`: the ordinary window
+    /// ([`WalkConfig::air_control_period`], [`AIR_CONTROL_FACTOR`], multiplier 1).
+    air_control: Option<AirControl>,
     /// The eye's blend between the heights of two poses (T07-018, [`EYE_BLEND`]): the height
     /// it comes from, the one it goes to (none before the first step) and how long it has gone.
     eye_from: f32,
@@ -568,6 +621,20 @@ pub struct Walker {
 }
 
 impl Walker {
+    /// Throw the body at `velocity` with the air-control window of a launch pad (T07-089; the
+    /// original's `DoJump`): the window opens now for `air.period` seconds with force `air.factor`
+    /// and wished speed times `air.velocity_multiplier`, until the body lands. A pad's window
+    /// counts as a push at the moment of the throw, so a body thrown after it has been airborne
+    /// longer than [`AIR_PUSH_LEAST`] steers at once; one thrown from the floor, from `air_time`
+    /// 0, steers once its keys have been down that long.
+    pub fn launch(&mut self, velocity: Vec3, air: AirControl) {
+        self.velocity = velocity;
+        self.grounded = false;
+        self.air_control = Some(air.sanitised());
+        self.since_jump = 0.0;
+        self.air_push = self.air_time;
+    }
+
     /// A walker standing still at `position` (feet), not yet on ground.
     pub fn new(position: Vec3) -> Self {
         Self {
@@ -590,6 +657,7 @@ impl Walker {
             since_jump: SWIM_JUMP_GAP,
             air_time: AIR_STALE,
             air_push: 0.0,
+            air_control: None,
             eye_from: 0.0,
             eye_to: None,
             eye_blend: EYE_BLEND,
@@ -864,6 +932,7 @@ impl Walker {
             // A jump out of the water has no floor to count the air control from (T07-086).
             self.air_time = AIR_STALE;
             self.air_push = AIR_STALE;
+            self.air_control = None;
             self.swim_substep(world, cfg, gravity, input);
             self.lying = None;
             return;
@@ -945,11 +1014,27 @@ impl Walker {
         } else if cfg.air_control_period > 0.0 {
             // The original's motion joint has no force in the air outside its window (T07-086):
             // left the floor, or jumped, less than the period ago, and pushed in the air more than
-            // AIR_PUSH_LEAST after the floor.
-            let open = self.air_time <= cfg.air_control_period
-                || self.since_jump <= cfg.air_control_period;
+            // AIR_PUSH_LEAST after the floor. The period and factor are the ordinary ones unless a
+            // jump with the power-up or a pad's throw handed the body its own (T07-089).
+            let window = self.air_control.unwrap_or(AirControl {
+                period: cfg.air_control_period,
+                factor: AIR_CONTROL_FACTOR,
+                velocity_multiplier: 1.0,
+            });
+            let open = self.air_time <= window.period || self.since_jump <= window.period;
             if open && self.air_push > AIR_PUSH_LEAST {
-                motor_towards(horizontal, target, cfg.air_accel * h, cfg.air_brake * h)
+                // While the power-up is on its multiplier counts (read every step, like the
+                // original's getter); else the one a pad left (1 for an ordinary body).
+                let multiplier = input.air_power_up.map_or(window.velocity_multiplier, |p| {
+                    p.sanitised().velocity_multiplier
+                });
+                let scale = window.factor / AIR_CONTROL_FACTOR;
+                motor_towards(
+                    horizontal,
+                    target * multiplier,
+                    cfg.air_accel * scale * h,
+                    cfg.air_brake * scale * h,
+                )
             } else {
                 horizontal
             }
@@ -963,8 +1048,9 @@ impl Walker {
 
         let mut jumped = false;
         if self.grounded && *jump && self.jump_armed {
-            // T09-049: the "serious jump" power-up multiplier on the jump-up speed only (module
-            // docs on `WalkInput::jump_multiplier`: the air-control substitution is not modelled).
+            // T09-049: the "serious jump" power-up multiplier on the jump-up speed; its air-control
+            // window (T07-089) replaces the ordinary one until the landing, and an ordinary jump
+            // goes back to the ordinary one.
             let power_up_jump = if input.jump_multiplier.is_finite() && input.jump_multiplier > 0.0
             {
                 input.jump_multiplier
@@ -972,6 +1058,11 @@ impl Walker {
                 1.0
             };
             self.velocity.y = cfg.jump_speed * power_up_jump;
+            self.air_control = input.air_power_up.map(|p| AirControl {
+                // Only the period and the factor are kept; the multiplier is read live above.
+                velocity_multiplier: 1.0,
+                ..p.sanitised()
+            });
             self.grounded = false;
             *jump = false;
             self.jump_armed = false;
@@ -1076,6 +1167,10 @@ impl Walker {
         // Fall-height measurement and footstep events (T09-007), from this substep's final
         // grounded state.
         if self.grounded {
+            if !was_grounded {
+                // Landing puts the air control back (T07-089; the original's reset on landing).
+                self.air_control = None;
+            }
             if !was_grounded && let Some(peak) = self.air_peak_y.take() {
                 let fall = peak - self.position.y;
                 if fall > 1e-3 {
