@@ -668,8 +668,10 @@ impl Menu {
                     match question {
                         Question::QuitProgram => self.perform(Action::Quit),
                         Question::LeaveGame => self.perform(Action::QuitToMenu),
-                        // The options panel asks this one itself; the menu never holds it.
-                        Question::ApplyChanges => Vec::new(),
+                        // The options panel asks these itself; the menu never holds them.
+                        Question::ApplyChanges
+                        | Question::ApplySettings
+                        | Question::RestoreDefaults => Vec::new(),
                         // Asked by the profile screen, which answers it itself.
                         Question::DeleteProfile => Vec::new(),
                     }

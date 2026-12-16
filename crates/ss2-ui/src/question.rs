@@ -24,6 +24,10 @@ pub enum Question {
     /// An options page left (or another opened from it) with edits waiting for Apply: asked by the options panel,
     /// never by the menu.
     ApplyChanges,
+    /// The Apply button of an options page: asked by the options panel, never by the menu (T10-092 follow-up).
+    ApplySettings,
+    /// The Defaults button of an options page: asked by the options panel, never by the menu.
+    RestoreDefaults,
     /// Delete a player profile (T10-094): asked by the profile screen, never by the menu.
     DeleteProfile,
 }
@@ -42,6 +46,10 @@ impl Question {
                 "A change has been detected.",
                 "Do you want to apply these settings now?",
             ],
+            // `ETRSVideoOptionsMenu.Apply` of the video page, split where the original's advanced page breaks it.
+            Question::ApplySettings => &["Apply these settings", "(this might take a while)?"],
+            // `ETRSVideoOptionsMenu.ResetToDefaults`.
+            Question::RestoreDefaults => &["Restore default settings?"],
             Question::DeleteProfile => &[
                 "Are you sure you want to delete this player?",
                 "Game progress and settings will be lost.",

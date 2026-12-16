@@ -43,6 +43,21 @@ fn press(p: &mut OptionsPanel, n: NavInput) -> PanelOutcome {
     p.handle(nav(n))
 }
 
+/// Answer the open question with "yes" (the focus starts on "no"; Left moves it, Enter answers).
+fn answer_yes(p: &mut OptionsPanel) -> PanelOutcome {
+    press(p, NavInput::Left);
+    press(p, NavInput::Activate)
+}
+
+/// Press the footer button with this label (`footer_label`), by its slot.
+fn press_button(p: &mut OptionsPanel, label: &str) -> PanelOutcome {
+    let i = (0..p.footer_count())
+        .find(|&i| p.footer_label(i) == label)
+        .expect("the button is there");
+    p.slot = Slot::Footer(i);
+    press(p, NavInput::Activate)
+}
+
 fn texts(p: &OptionsPanel) -> Vec<String> {
     let mut list = DrawList::default();
     p.draw_into(&mut list);
@@ -132,7 +147,8 @@ fn a_risky_edit_waits_for_apply_while_an_ordinary_one_goes_through() {
     press(&mut p, NavInput::Down); // buttons
     assert_eq!(p.slot, Slot::Footer(0));
     assert!(texts(&p).contains(&"Apply (1)".to_owned()));
-    assert_eq!(press(&mut p, NavInput::Activate), PanelOutcome::APPLIED);
+    assert_eq!(press(&mut p, NavInput::Activate), PanelOutcome::NONE);
+    assert_eq!(answer_yes(&mut p), PanelOutcome::APPLIED);
     assert_eq!(p.screen().applied("size"), Some("1280x720"));
     assert!(p.is_confirming());
     assert!(
@@ -150,6 +166,7 @@ fn the_countdown_keeps_on_enter_and_puts_back_on_escape_or_when_it_runs_out() {
         press(p, NavInput::Down);
         press(p, NavInput::Down);
         press(p, NavInput::Activate);
+        answer_yes(p);
         assert!(p.is_confirming());
     };
     // keep
@@ -214,7 +231,8 @@ fn defaults_puts_every_row_back_and_applies_it() {
     press(&mut p, NavInput::Up);
     press(&mut p, NavInput::Right); // Footer(1)
     assert_eq!(p.slot, Slot::Footer(1));
-    assert_eq!(press(&mut p, NavInput::Activate), PanelOutcome::APPLIED);
+    assert_eq!(press(&mut p, NavInput::Activate), PanelOutcome::NONE);
+    assert_eq!(answer_yes(&mut p), PanelOutcome::APPLIED);
     assert_eq!(p.screen().applied("master"), Some("0.8"));
     assert!(!p.screen().has_changes());
 }
@@ -400,6 +418,8 @@ fn from_the_pause_menu_back_returns_to_it_and_the_clock_runs_out_a_countdown() {
     ] {
         m.handle(nav(n));
     }
+    m.handle(nav(NavInput::Left));
+    m.handle(nav(NavInput::Activate));
     assert!(m.options.as_ref().unwrap().is_confirming());
     assert!(m.tick(19.0).is_empty());
     assert_eq!(m.tick(20.0), vec![MenuCommand::OptionsApplied]);
@@ -883,7 +903,8 @@ fn apply_on_a_page_opens_the_countdown_and_defaults_resets_only_that_page() {
     press(&mut p, NavInput::Down);
     assert_eq!(p.slot, Slot::Footer(0));
     press(&mut p, NavInput::Right);
-    assert_eq!(press(&mut p, NavInput::Activate), PanelOutcome::APPLIED);
+    assert_eq!(press(&mut p, NavInput::Activate), PanelOutcome::NONE);
+    assert_eq!(answer_yes(&mut p), PanelOutcome::APPLIED);
     assert_eq!(p.screen().applied("vsync"), Some("on"));
     assert_eq!(p.screen().applied("master"), Some("0.9"), "audio untouched");
     // Apply with a resolution waiting asks
@@ -893,7 +914,8 @@ fn apply_on_a_page_opens_the_countdown_and_defaults_resets_only_that_page() {
     press(&mut p, NavInput::Right);
     assert!(p.screen().is_changed("size"));
     p.slot = Slot::Footer(2);
-    assert_eq!(press(&mut p, NavInput::Activate), PanelOutcome::APPLIED);
+    assert_eq!(press(&mut p, NavInput::Activate), PanelOutcome::NONE);
+    assert_eq!(answer_yes(&mut p), PanelOutcome::APPLIED);
     assert!(p.is_confirming());
     assert_eq!(
         p.view().confirm.as_deref().map(|c| c.starts_with("Keep")),
@@ -982,4 +1004,34 @@ fn the_menu_back_from_the_hub_leaves_the_options_screen() {
     );
     assert!(m.handle(nav(NavInput::Back)).is_empty());
     assert_eq!(m.screen(), ScreenId::Main);
+}
+
+#[test]
+fn apply_asks_first_and_no_drops_the_change_and_stays_on_the_page() {
+    let mut p = video_page_with_a_change();
+    assert_eq!(press_button(&mut p, "APPLY (1)"), PanelOutcome::NONE);
+    let question = p.question().expect("the question is open");
+    assert_eq!(
+        question.lines,
+        ["Apply these settings", "(this might take a while)?"]
+    );
+    assert_eq!(p.question_focus(), Some(false), "No has the focus");
+    assert_eq!(press(&mut p, NavInput::Activate), PanelOutcome::NONE);
+    assert!(p.question().is_none());
+    assert!(!p.screen().has_changes(), "No drops the change");
+    assert_eq!(p.screen().applied("size"), Some("800x600"));
+    assert!(!p.on_hub(), "the page stays");
+}
+
+#[test]
+fn defaults_asks_first_and_no_keeps_what_waits() {
+    let mut p = video_page_with_a_change();
+    assert_eq!(press_button(&mut p, "DEFAULT SETTINGS"), PanelOutcome::NONE);
+    let question = p.question().expect("the question is open");
+    assert_eq!(question.lines, ["Restore default settings?"]);
+    assert_eq!(p.question_focus(), Some(false), "No has the focus");
+    assert_eq!(press(&mut p, NavInput::Activate), PanelOutcome::NONE);
+    assert!(p.question().is_none());
+    assert_eq!(p.screen().pending("size"), Some("1280x720"));
+    assert_eq!(p.screen().applied("size"), Some("800x600"));
 }
