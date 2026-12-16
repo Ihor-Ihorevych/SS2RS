@@ -5658,6 +5658,23 @@ impl GameplayWorld {
                 puppet_rnd,
                 brain_plan.as_ref().map(|p| p.mover),
             );
+            // T09-064: a circling mover turns round on its own clock (`CircleClock`).
+            if matches!(
+                puppet.blackboard.mover,
+                crate::movers::MoverKind::CircleAroundFoe { .. }
+            ) {
+                let mut rng = puppet
+                    .blackboard
+                    .action_rng
+                    .take()
+                    .unwrap_or_else(|| ActionRng::for_key(puppet.entity.to_u64()));
+                puppet.blackboard.tick_circling(
+                    brain_plan.as_ref().and_then(|p| p.circle_flip),
+                    now,
+                    &mut rng,
+                );
+                puppet.blackboard.action_rng = Some(rng);
+            }
             // T09-086: the generic behaviour a list/animation/wait/local-move action started
             // keeps running here, and holds the think point back until it ends.
             exec_ctx.mover_is_area = puppet.blackboard.mover_reason == crate::ai::MoverReason::Area;
@@ -6388,6 +6405,11 @@ impl GameplayWorld {
                 let got = Vec3::new(landed.x - from.x, 0.0, landed.z - from.z).length();
                 let held = want > 1e-4 && got < 0.5 * want;
                 puppet.steer.note_move(held);
+                // T09-064: a circling puppet that a wall stopped turns round (`OnWallHit`;
+                // stand-in: the wall the ground step met, `Ground::last_block`).
+                if puppet.ground.last_block().is_some() {
+                    puppet.blackboard.circle_wall_hit(now);
+                }
                 landed
             } else {
                 // T09-199: a flier flies in three dimensions, at the height its behaviour wants

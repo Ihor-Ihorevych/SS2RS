@@ -260,6 +260,10 @@ pub struct BrainPlan {
     pub velocity: VelocityAdjuster,
     /// The matched band's mover's `mc_bLookAtFoe` (set with no band: the default mover's).
     pub look_at_foe: bool,
+    /// The minimum and maximum time between two turns of a circling mover
+    /// ([`CompiledBand::circle_flip`]), `None` when the band's mover does not circle or never
+    /// turns round.
+    pub circle_flip: Option<(f32, f32)>,
 }
 
 /// The band lookup of `brain`'s current state (`brain-movement.md` section 2.2) for a foe at
@@ -308,6 +312,7 @@ pub fn plan(
         timing: band.map(|b| b.timing.clone()),
         velocity: band.map_or_else(VelocityAdjuster::default, |b| b.velocity),
         look_at_foe: band.is_none_or(CompiledBand::look_at_foe),
+        circle_flip: band.and_then(CompiledBand::circle_flip),
     }
 }
 

@@ -38,10 +38,11 @@
 //! (`behavior-mover-steering.md` section 4): not used by `stay_in_area` either, matching that.
 //!
 //! **No per-mover config for these six classes without a `.cb`/tactic/`.ep` reader**:
-//! `CMCCircleAroundFoe`'s own `en_fChangeDirectionTimeMin`/`Max` (the periodic direction
-//! re-roll) and its `OnWallHit` flip are not implemented — `circle_around_foe`'s own
-//! `circle_right` never changes mid-flight here (this crate's puppets do not report wall hits to
-//! their AI yet); `CMCPatternMoving`'s own graphs (`pm_pgrHAngleMin`/`Max`,
+//! `circle_around_foe` itself never changes `circle_right`; the turn round on a clock
+//! (`en_fChangeDirectionTimeMin`/`Max`) and on a wall hit (`OnWallHit`) are the blackboard's
+//! ([`crate::ai::Blackboard::tick_circling`], [`crate::ai::Blackboard::circle_wall_hit`], T09-064)
+//! for a band's mover, the times coming from the behaviour file; a tactic's own circling mover
+//! keeps its way (T09-485). `CMCPatternMoving`'s own graphs (`pm_pgrHAngleMin`/`Max`,
 //! `pm_pgrPatternMultiplier`) are a plain sine of one fixed scale given by the caller
 //! ([`MoverKind::PatternMoving::scale_degrees`]), with no area-ratio/distance multiplier term.
 //!
