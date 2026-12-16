@@ -299,3 +299,191 @@ fn the_river_pushes_less_than_the_walker_s_ground_friction_holds() {
     assert!(push < cfg.friction, "{push} against {}", cfg.friction);
     assert!(push < cfg.accel);
 }
+
+/// A world with a field along +x over the box from x = -20 to 20 (4,000 N, up to 20 m/s) and a
+/// floor at y = 0, gravity 30.
+fn river_world() -> (GameplayWorld, EntityId) {
+    let mut world = GameplayWorld::new();
+    world.set_gravity(Vec3::new(0.0, -30.0, 0.0));
+    let report = world.spawn_records(&[field_entity(1, [0.0, 0.0, 0.0])]);
+    let field = report.entities[0].1.unwrap();
+    world.barriers.volumes.insert(
+        field,
+        ForceField {
+            lo: Vec3::new(-20.0, 0.0, -20.0),
+            hi: Vec3::new(20.0, 5.0, 20.0),
+            force: 4_000.0,
+            speed: 20.0,
+            direction: Vec3::X,
+            drag: 0.5,
+        },
+    );
+    (world, field)
+}
+
+fn health_item(id: u32, at: [f32; 3]) -> Record {
+    Record {
+        placement: Some(Transform::from_translation(at)),
+        ..Record::new(id, "SHealthItemMEntity")
+    }
+    .member("CEntityProperties", "4", RecordValue::Text("Health".into()))
+    .member("CEntity", "1", RecordValue::Int(id.into()))
+}
+
+fn item_x(world: &GameplayWorld) -> f32 {
+    world.alive_items().next().unwrap().position.x
+}
+
+#[test]
+fn an_item_lying_in_a_field_is_carried_along_it() {
+    let (mut world, _) = river_world();
+    world.spawn_records(&[health_item(2, [0.0, 0.2, 0.0])]);
+    let physics = floor();
+    for _ in 0..60 {
+        world.step_items(&physics, DT);
+    }
+    assert!(item_x(&world) > 1.0, "x = {}", item_x(&world));
+}
+
+#[test]
+fn an_item_outside_the_field_or_floating_stays_put() {
+    let (mut world, _) = river_world();
+    world.spawn_records(&[health_item(2, [60.0, 0.2, 0.0])]);
+    let physics = floor();
+    for _ in 0..60 {
+        world.step_items(&physics, DT);
+    }
+    assert!((item_x(&world) - 60.0).abs() < 0.05);
+
+    let (mut world, _) = river_world();
+    world.spawn_records(&[health_item(2, [0.0, 2.0, 0.0])]);
+    for item in world.items.values_mut() {
+        item.no_gravity = true;
+        item.body = crate::free_body::FreeBody::new(item.position, true);
+    }
+    for _ in 0..60 {
+        world.step_items(&physics, DT);
+    }
+    assert!(
+        item_x(&world).abs() < 0.05,
+        "a floating pickup is not met by a field"
+    );
+}
+
+#[test]
+fn a_grenade_in_a_field_is_carried_and_one_out_of_it_is_not() {
+    let (world, _) = river_world();
+    let mut projectiles = crate::projectile::ProjectileWorld::new();
+    use crate::projectile::{DamageType, Pair, ProjectileClass, SeekParams};
+    let class = ProjectileClass {
+        body: crate::free_body::Surface::DEFAULT,
+        source: crate::combat_fx::ProjectileSource::NONE,
+        falls_under_gravity: true,
+        homing: false,
+        add_shooter_velocity: false,
+        flying_speed: 0.0,
+        life_time: 5.0,
+        ignore_launcher_period: 0.0,
+        dont_explode_period: 0.0,
+        explodes_on_first_touch: false,
+        explodes_on_puppets: true,
+        direct_damage: Pair::flat(0.0),
+        area_damage: Pair::flat(0.0),
+        damage_hotspot: Pair::flat(0.0),
+        damage_falloff: Pair::flat(0.0),
+        damage_type: DamageType::Impact,
+        range_damage_owner_multiplier: 1.0,
+        direct_damage_owner_multiplier: 1.0,
+        stop_seeking_distance: 0.0,
+        seeking_angular_velocity_deg: 0.0,
+        min_power_seeking_ratio: 1.0,
+        seek: SeekParams::default(),
+    };
+    let spawn = |at: Vec3| crate::projectile::ProjectileSpawn {
+        class,
+        position: at,
+        direction: Vec3::NEG_Z,
+        launch_velocity: Some(0.0),
+        shooter_velocity: Vec3::ZERO,
+        fire_power: 0.0,
+        owner: crate::projectile::TargetId(0),
+        damage_multiplier: 1.0,
+        homing_target: None,
+        max_bounces: 0,
+    };
+    let inside = projectiles.spawn(spawn(Vec3::new(0.0, 2.0, 0.0)));
+    let outside = projectiles.spawn(spawn(Vec3::new(60.0, 2.0, 0.0)));
+    world.push_projectiles(&mut projectiles, DT);
+    assert!(projectiles.velocity(inside).unwrap().x > 0.1);
+    assert!(projectiles.velocity(outside).unwrap().x.abs() < 1e-6);
+}
+
+#[test]
+fn a_walker_an_updraught_beats_gravity_on_is_lifted_into_a_flight() {
+    let mut world = GameplayWorld::new();
+    world.set_gravity(Vec3::new(0.0, -30.0, 0.0));
+    let report =
+        world.spawn_records(&[field_entity(1, [0.0, 0.0, 0.0]), grunt(2, [0.0, 0.0, 0.0])]);
+    let (field, puppet) = (report.entities[0].1.unwrap(), report.entities[1].1.unwrap());
+    world.barriers.volumes.insert(
+        field,
+        ForceField {
+            lo: Vec3::new(-5.0, -1.0, -5.0),
+            hi: Vec3::new(5.0, 20.0, 5.0),
+            force: 3_000.0,
+            speed: 30.0,
+            direction: Vec3::Y,
+            drag: 0.85,
+        },
+    );
+    world.puppet_mut(puppet).unwrap().hull = crate::hull::Hull {
+        radius: 0.5,
+        bottom: 0.0,
+        top: 2.0,
+        reach: 0.5,
+    };
+    // 3,000 N on 100 kg is exactly the pull: not enough to lift.
+    world.puppet_mut(puppet).unwrap().mass = Some(100.0);
+    let physics = floor();
+    world.step_flights(&physics, DT);
+    assert!(!world.is_in_flight(puppet));
+    // On 60 kg it is.
+    world.puppet_mut(puppet).unwrap().mass = Some(60.0);
+    world.step_flights(&physics, DT);
+    assert!(world.is_in_flight(puppet));
+    for _ in 0..30 {
+        world.step_flights(&physics, DT);
+    }
+    assert!(world.puppet(puppet).unwrap().position.y > 0.5);
+}
+
+#[test]
+fn a_corpse_the_push_beats_is_carried_and_one_it_does_not_is_held() {
+    let (mut world, _) = river_world();
+    world.spawn_records(&[grunt(2, [0.0, 0.0, 0.0])]);
+    let puppet = world.puppets.keys().next().copied().unwrap();
+    world.puppet_mut(puppet).unwrap().alive = false;
+    world.sync_deaths();
+    assert_eq!(world.corpses().count(), 1);
+    // Dry: 2,000 N is under the friction of 100 kg's weight (3,000 N).
+    for field in world.barriers.volumes.values_mut() {
+        field.force = 2_000.0;
+    }
+    let before = world.corpses().next().unwrap().position;
+    for _ in 0..30 {
+        world.tick_corpses(DT);
+    }
+    assert_eq!(
+        world.corpses().next().unwrap().position,
+        before,
+        "held by its weight"
+    );
+    // 4,000 N beats it: the body drifts.
+    for field in world.barriers.volumes.values_mut() {
+        field.force = 4_000.0;
+    }
+    for _ in 0..30 {
+        world.tick_corpses(DT);
+    }
+    assert!(world.corpses().next().unwrap().position.x > before.x + 0.5);
+}

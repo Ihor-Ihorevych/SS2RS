@@ -50,6 +50,8 @@ impl GameplayWorld {
         let gravity = self.gravity;
         // T09-175: what characters hold moves with them, not by its own body.
         self.step_picks();
+        // T09-395: a force field pushes the items in it, the lying ones too.
+        self.apply_force_fields_to_items(dt);
         let mut moved = self.carry_item_riders();
         for (&id, item) in &mut self.items {
             if !item.body.is_awake() || self.picks.is_held(id) {

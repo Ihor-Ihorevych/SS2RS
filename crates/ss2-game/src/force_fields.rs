@@ -15,14 +15,34 @@
 //!   1);
 //! * and its spin is multiplied by 0.99.
 //!
-//! Which bodies (T09-380). The 38 fields' own category is the empty one (all 38 checked in the
-//! worlds, not `detector`), which the characters collide with and which has no pair of its own
-//! that excludes props: the player, the free props (as their own bodies, over their mass) and
-//! the puppets in the air are pushed. A walking puppet is not swept along, as the player is not:
-//! the river's 20 m/s^2 is under the walker's ground friction (57) and acceleration (47), and
-//! the original drives its legs with a motor stronger than the push. **Stand-ins**: items,
-//! grenades, debris and corpses are not pushed (their pairing with the empty category is not
-//! read), and a puppet lifted off the floor by an updraught is not started on a flight.
+//! Which bodies (T09-380, T09-395). The 38 fields' own category is the empty one (all 38 checked
+//! in the worlds, not `detector`). Whether a field meets a body is decided by the pair of
+//! categories in the game's table (`docs/re/wld-physics.md`; read again from the game module's
+//! start-up routine, as machine code, for T09-395): a pair is skipped when either side's flag
+//! has bit 1, and a category's flags are its default unless a pair entry was set. The empty
+//! category has no default and only one pair entry of its own (with `corpse`, 0), so its side is
+//! "tested"; the other side decides:
+//!
+//! * pushed (their default is 0 or 2, or their pair with the empty category is 0): the player, the
+//!   characters, `prop`, `item` and `item_invisible`, `corpse`, `debris_with_all`, the
+//!   projectile categories (`projectile_solid`, `projectile_magic`, `projectile_bullet`);
+//! * not pushed (default 1, and no pair with the empty category): `item_no_gravity` (a floating
+//!   pickup), `debris_with_solids`, the detectors, `killer`, `bouncer`, `barrier` and the rays.
+//!
+//! What is done here for each: the player, free props, items, grenades (the projectiles that
+//! fall), corpses and the puppets in the air are pushed and dragged over their mass; a puppet
+//! that walks is lifted by a field whose push up beats the pull of gravity on it (it then flies,
+//! [`lifts_off`]). A body that lies on a floor does not slide unless the push beats its weight's
+//! friction ([`beats_floor_friction`]), as for props.
+//!
+//! **Stand-ins**: a walking puppet or the player on the floor is not swept along: the river's
+//! 20 m/s^2 is under the walker's ground friction (57) and acceleration (47), and the original
+//! drives its legs with a motor stronger than the push. Items weigh [`ITEM_MASS`] and grenades
+//! [`PROJECTILE_MASS`] (their models' masses are not read); a corpse drifts only while it is in
+//! a field and is not stopped by walls; debris pieces are not pushed (the pieces do not keep
+//! their collision mode, `debris_with_all` or `debris_with_solids`, which the destruction
+//! files carry); the projectiles that do not fall (rockets, bolts) fly by their own engine and
+//! are not pushed; fliers (aircraft, flying bosses) are held by their own flight motor.
 //!
 //! Sim-safe: deterministic, no clock, no hash maps.
 
@@ -32,6 +52,31 @@ use crate::triggers::{AreaShape, TriggerArea};
 
 /// The factor a body's spin keeps each step it is in a field.
 pub const SPIN_KEPT: f32 = 0.99;
+
+/// What an item weighs in a field, kilograms (**stand-in**: its model's mass is not read).
+pub const ITEM_MASS: f32 = 10.0;
+/// What a grenade weighs in a field, kilograms (**stand-in**).
+pub const PROJECTILE_MASS: f32 = 5.0;
+/// What a corpse weighs in a field when its puppet's mass is not at hand, kilograms.
+pub const CORPSE_MASS: f32 = 100.0;
+/// A corpse's density against water, kilograms per cubic metre (**stand-in**: a human body).
+pub const CORPSE_DENSITY: f32 = 1_000.0;
+
+/// Whether a push of `newtons` moves a body of `mass` kilograms that lies on a floor under
+/// `gravity` (metres per second squared), when water carries the share `lift` (0 to 1) of its
+/// weight: it must beat the friction of what is left of its weight.
+#[must_use]
+pub fn beats_floor_friction(newtons: f32, mass: f32, gravity: f32, lift: f32) -> bool {
+    let weight = mass * gravity * (1.0 - lift).max(0.0);
+    newtons > crate::free_body::FRICTION * weight
+}
+
+/// Whether a field whose push on a body at rest is `push` newtons lifts a body of `mass`
+/// kilograms off the floor under `gravity`: its upward acceleration is more than the pull.
+#[must_use]
+pub fn lifts_off(push: Vec3, mass: f32, gravity: f32) -> bool {
+    push.is_finite() && push.y / mass.max(1.0e-3) > gravity
+}
 
 /// One force field.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]

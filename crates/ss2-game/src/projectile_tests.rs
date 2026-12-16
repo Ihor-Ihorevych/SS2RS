@@ -1128,3 +1128,14 @@ fn a_flame_that_ran_out_of_life_inside_puppets_bursts_once() {
     assert!(touches.is_empty(), "never reached it");
     assert_eq!(bursts.len(), 1, "its life time ends it");
 }
+
+#[test]
+fn push_falling_changes_a_grenade_and_leaves_a_rocket_alone() {
+    let mut world = ProjectileWorld::new();
+    let grenade = world.spawn(basic_spawn(grenade_class(5.0), Vec3::ZERO, Vec3::NEG_Z));
+    let rocket = world.spawn(basic_spawn(rocket_class(30.0), Vec3::X, Vec3::NEG_Z));
+    let before_rocket = world.velocity(rocket).unwrap();
+    world.push_falling(|_, v| Some(v + Vec3::new(7.0, 0.0, 0.0)));
+    assert!((world.velocity(grenade).unwrap().x - 7.0).abs() < 1e-4);
+    assert_eq!(world.velocity(rocket).unwrap(), before_rocket);
+}
