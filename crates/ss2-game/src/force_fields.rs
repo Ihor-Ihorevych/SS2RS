@@ -15,8 +15,14 @@
 //!   1);
 //! * and its spin is multiplied by 0.99.
 //!
-//! The pair is only tested when the collision-category table lets a force field touch it (the
-//! field's category `detector`: the characters and the player, not props).
+//! Which bodies (T09-380). The 38 fields' own category is the empty one (all 38 checked in the
+//! worlds, not `detector`), which the characters collide with and which has no pair of its own
+//! that excludes props: the player, the free props (as their own bodies, over their mass) and
+//! the puppets in the air are pushed. A walking puppet is not swept along, as the player is not:
+//! the river's 20 m/s^2 is under the walker's ground friction (57) and acceleration (47), and
+//! the original drives its legs with a motor stronger than the push. **Stand-ins**: items,
+//! grenades, debris and corpses are not pushed (their pairing with the empty category is not
+//! read), and a puppet lifted off the floor by an updraught is not started on a flight.
 //!
 //! Sim-safe: deterministic, no clock, no hash maps.
 

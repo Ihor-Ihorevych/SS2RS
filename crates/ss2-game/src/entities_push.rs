@@ -93,7 +93,7 @@ impl GameplayWorld {
     }
 
     /// The body of free prop `id`, woken (a sleeping one is made where it stands).
-    fn wake_prop(&mut self, id: EntityId) -> Option<&mut FreeBody> {
+    pub(super) fn wake_prop(&mut self, id: EntityId) -> Option<&mut FreeBody> {
         if !self.props.get(&id).is_some_and(|p| self.prop_is_free(p)) {
             return None;
         }
@@ -211,7 +211,7 @@ impl GameplayWorld {
     }
 
     /// How much of `prop`'s weight the water it is in carries, 0 to 1 ([`fluids::lift_in`]).
-    fn prop_lift(&self, prop: &PropRuntime) -> f32 {
+    pub(super) fn prop_lift(&self, prop: &PropRuntime) -> f32 {
         let Some(b) = bounds_of(prop.hulls()) else {
             return 0.0;
         };
