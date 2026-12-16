@@ -6,17 +6,23 @@
 //! weapons use, base schemes followed), picks an alternative by weight and plays it with the alternative's volume and pitch, the pitch randomly
 //! varied. The scheme sound takes nothing from the action itself (`ss2_game::action_run`: the explicit-sound branch is null in all 47 stored actions).
 //!
-//! **Labelled stand-ins**: the voice is placed with a hot spot and fall-off of [`HOT_SPOT`] and [`FALL_OFF`] metres (the scheme's own fall-off is
-//! not read; the mixer's curve is linear, T06-003), and at most [`MAX_VOICES`] enemy voices play at once, the rest are dropped. Footsteps, the
-//! sounds of animation events and the rest of the enemy audio are T06-016.
+//! **Range and voice slot** (T06-045, T06-046): the voice is heard over the puppet's own sound range, as in the original (the parameter file's
+//! hot spot and fall-off for puppet sounds, else the global 10 and 150 metres of an evil puppet and 10 and 50 of any other), and a puppet has one
+//! voice: a new cry of the same puppet cuts the one still playing.
+//!
+//! **Labelled stand-ins**: the voice stays where the puppet stood when it spoke (the original's follows it), and at most [`MAX_VOICES`] enemy
+//! voices play at once, the rest are dropped. Footsteps, the sounds of animation events and the rest of the enemy audio are T06-016.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use ss2_audio_api::{Audio, PlayParams, Priority, SoundId, Spatial, VoiceId};
 use ss2_core::math::Vec3;
 use ss2_format_mat::{SchemeRef, SoundScheme};
 use ss2_game::action_run::SoundRequest;
-use ss2_game::entities::GameplayWorld;
+use ss2_game::combat_fx_data::{PuppetSoundOverrides, puppet_sound_overrides};
+use ss2_game::entities::{Alignment, GameplayWorld};
+use ss2_sim::EntityId;
 use ss2_vfs::{Vfs, VfsPath};
 
 use crate::game_sound::{SoundRng, vary_pitch};
@@ -26,12 +32,10 @@ use crate::puppet_render::resolve_model_path;
 /// The scheme events a `.cb` behaviour plays (`bacs_idSoundInScheme`), the death cry and the panic a level script asks of
 /// the villagers; loaded ahead for the puppets of a level.
 pub(crate) const SCHEME_EVENTS: [&str; 6] = ["Sight", "War", "Wound", "Taunt", "Death", "Panic"];
-/// Full volume within this distance of the puppet, metres.
-pub(crate) const HOT_SPOT: f32 = 10.0;
-/// Silent beyond this distance, metres.
-pub(crate) const FALL_OFF: f32 = 120.0;
 /// How many enemy voices may play at once.
 pub(crate) const MAX_VOICES: usize = 16;
+/// How fast a puppet's voice fades out when it starts a new one.
+const CUT_FADE: Duration = Duration::from_millis(30);
 
 /// A scheme's alternatives for one event, with their sounds asked of the bank.
 type Resolved = Vec<(SoundId, Alternative)>;
@@ -43,6 +47,12 @@ pub(crate) struct EnemyAudio {
     /// The resolved alternatives by (parameter file, event).
     events: BTreeMap<(String, String), Resolved>,
     voices: Vec<VoiceId>,
+    /// The voice each puppet is still saying (one source per puppet).
+    speaking: BTreeMap<EntityId, VoiceId>,
+    /// Whether each puppet seen so far is evil (the global ranges differ).
+    evil: BTreeMap<EntityId, bool>,
+    /// The sound ranges a parameter file sets, by file (lower case).
+    ranges: BTreeMap<String, PuppetSoundOverrides>,
     rng: SoundRng,
     /// The roster serial `prepare` last saw (`GameplayWorld::roster_serial`), so a puppet that joins later is prepared too.
     roster: Option<u64>,
@@ -54,6 +64,9 @@ impl EnemyAudio {
             schemes: BTreeMap::new(),
             events: BTreeMap::new(),
             voices: Vec::new(),
+            speaking: BTreeMap::new(),
+            evil: BTreeMap::new(),
+            ranges: BTreeMap::new(),
             rng: SoundRng::new(0x000E_4E31_u32),
             roster: None,
         }
@@ -74,6 +87,9 @@ impl EnemyAudio {
         gameplay: &GameplayWorld,
     ) {
         self.roster = Some(gameplay.roster_serial());
+        for p in gameplay.alive_puppets() {
+            self.evil.insert(p.entity, p.alignment == Alignment::Evil);
+        }
         let paths: Vec<String> = gameplay
             .alive_puppets()
             .filter(|p| p.brain.is_some())
@@ -153,27 +169,59 @@ impl EnemyAudio {
         let Some((sound, alt)) = chosen else {
             return false;
         };
-        let (volume, base_pitch, variation) = (alt.volume, alt.pitch, alt.variation);
+        // An unknown speaker (a puppet that spawned this frame) counts as evil: most are.
+        let evil = self.evil.get(&request.entity).copied().unwrap_or(true);
+        let range = voice_range(&self.ranges_of(vfs, params), evil);
+        self.speak(audio, request.entity, sound, alt, request.position, range)
+    }
+
+    /// The sound ranges the parameter file `params` sets (cached).
+    fn ranges_of(&mut self, vfs: &dyn Vfs, params: &str) -> PuppetSoundOverrides {
+        *self
+            .ranges
+            .entry(params.to_ascii_lowercase())
+            .or_insert_with(|| puppet_sound_overrides(vfs, params))
+    }
+
+    /// Play `alt` as `entity`'s voice at `position`, heard over `range` (hot spot, fall-off): the voice the puppet
+    /// is still saying is cut first, as the original's single voice source replaces its playing sound.
+    fn speak(
+        &mut self,
+        audio: &mut dyn Audio,
+        entity: EntityId,
+        sound: SoundId,
+        alt: &Alternative,
+        position: Vec3,
+        range: (f32, f32),
+    ) -> bool {
         let u = self.rng.next_f32();
         let mut params = PlayParams::sfx()
-            .with_volume(volume)
-            .with_pitch(vary_pitch(base_pitch, variation, u).clamp(0.1, 4.0))
+            .with_volume(alt.volume)
+            .with_pitch(vary_pitch(alt.pitch, alt.variation, u).clamp(0.1, 4.0))
             .with_priority(Priority::NORMAL);
-        if request.position.is_finite() {
+        if position.is_finite() {
             params.spatial = Some(Spatial {
-                position: request.position,
+                position,
                 velocity: Vec3::ZERO,
-                min_distance: HOT_SPOT,
-                max_distance: FALL_OFF,
+                min_distance: range.0,
+                max_distance: range.1,
             });
+        }
+        if entity != EntityId::NULL
+            && let Some(old) = self.speaking.remove(&entity)
+        {
+            audio.stop(old, CUT_FADE);
         }
         match audio.play(sound, &params) {
             Ok(voice) => {
                 self.voices.push(voice);
+                if entity != EntityId::NULL {
+                    self.speaking.insert(entity, voice);
+                }
                 true
             }
             Err(why) => {
-                tracing::warn!(event = %request.scheme_id, "enemy sound not played: {why}");
+                tracing::warn!("enemy sound not played: {why}");
                 false
             }
         }
@@ -184,6 +232,15 @@ impl EnemyAudio {
     pub(crate) fn playing(&self, audio: &dyn Audio) -> usize {
         self.voices.iter().filter(|v| audio.is_playing(**v)).count()
     }
+}
+
+/// How far a puppet's voice is heard: its hot spot and fall-off in metres, from what its parameter file sets
+/// and the global ranges of an evil puppet or any other (`SPuppetEffectParams`; the original's voice source is
+/// initialised with them). Kept a valid span (`fall-off` beyond the hot spot, both above zero).
+pub(crate) fn voice_range(overrides: &PuppetSoundOverrides, evil: bool) -> (f32, f32) {
+    let range = overrides.ranges(evil).puppet;
+    let hot_spot = range.hot_spot.max(0.1);
+    (hot_spot, range.fall_off.max(hot_spot + 0.1))
 }
 
 /// The model sound scheme of the puppet with parameter file `params`.
@@ -199,3 +256,7 @@ pub(crate) fn scheme_of(vfs: &dyn Vfs, params: &str) -> Option<SchemeRef<SoundSc
         }
     }
 }
+
+#[cfg(test)]
+#[path = "enemy_sound_tests.rs"]
+mod tests;
