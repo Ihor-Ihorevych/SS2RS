@@ -432,6 +432,11 @@ pub(crate) trait ViewModelSlots {
     fn shots(&self) -> &WeaponShots;
     /// The slot's placement in the viewmodel pass's camera space at `time`.
     fn slot_matrix(&self, slot: &ShotSlot, time: f32) -> Option<Mat4>;
+    /// How many times as long as its own the shot's animation plays (T09-480): the delays of its events scale
+    /// with it.
+    fn shot_stretch(&self) -> f32 {
+        1.0
+    }
 }
 
 /// The triangles of one flash, in the viewmodel pass's camera space.
@@ -528,7 +533,7 @@ impl Muzzle {
     pub(crate) fn fired(&mut self, model: &dyn ViewModelSlots, time: f32) {
         for (i, event) in model.shots().events.iter().enumerate() {
             self.pending.push(Pending {
-                due: time + event.delay,
+                due: time + event.delay * model.shot_stretch(),
                 event: i,
             });
         }

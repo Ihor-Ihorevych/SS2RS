@@ -760,7 +760,7 @@ fn a_shot_flashes_at_the_weapon_s_muzzle() {
             start,
             &format!("muzzle_{name}_before"),
         );
-        model.note_fired(start + DT);
+        model.note_fired(start + DT, 0.0);
         let view = stage.session.view();
         muzzle.fired(
             &Posed {
@@ -797,7 +797,7 @@ fn a_shot_flashes_at_the_weapon_s_muzzle() {
             let time = start + 1.0 + DT * i as f32;
             let view = stage.session.view();
             if i % 3 == 0 {
-                model.note_fired(time);
+                model.note_fired(time, 0.0);
                 muzzle.fired(
                     &Posed {
                         model: &model,

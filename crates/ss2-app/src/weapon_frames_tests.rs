@@ -132,7 +132,7 @@ impl Stage {
                 } = event
                 {
                     fired += count;
-                    self.viewmodel.note_fired(self.time);
+                    self.viewmodel.note_fired(self.time, 0.0);
                     let model = &self.viewmodel;
                     let view = self.session.view();
                     self.muzzle
