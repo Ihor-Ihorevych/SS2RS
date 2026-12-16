@@ -1,0 +1,276 @@
+//! The "Enter name" popup of the save list (T10-093): a text field with the name on offer, typing and
+//! Backspace, Enter to accept and Esc to cancel, as the original's text popup answers (the typed text, or
+//! nothing at all).
+//!
+//! As the original does, an empty field is not a name: accepting it takes the name that was on offer (the
+//! level's name for a new save, the old name when a save is written over). The popup only holds the text; the
+//! save screen draws [`NameView`] and acts on the [`NameAnswer`].
+
+use ss2_core::input::NavInput;
+
+use crate::data_wizard::{TextField, WizardInput};
+use crate::geometry::{CANVAS_H, CANVAS_W, Rect, Vec2};
+use crate::menu::UiInput;
+
+/// Canvas units per unit of the original's 640 by 480 screen, across and down.
+const SX: f32 = CANVAS_W / 640.0;
+const SY: f32 = CANVAS_H / 480.0;
+
+/// The longest name, in characters (the field shows all of it).
+pub const NAME_MAX_CHARS: usize = 32;
+
+/// The popup's caption, as the original words it (`ETRSSaveGame`).
+pub const TITLE: &str = "Enter name";
+
+/// What the popup's input led to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NameAnswer {
+    /// Still open.
+    Open,
+    /// Accepted, with this name (never empty).
+    Accepted(String),
+    /// Cancelled: nothing is saved.
+    Cancelled,
+}
+
+/// A button of the popup, for the pointer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Button {
+    Ok,
+    Cancel,
+}
+
+/// A rectangle of the original's screen, stretched to the canvas.
+fn stretched(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect {
+        x: x * SX,
+        y: y * SY,
+        w: w * SX,
+        h: h * SY,
+    }
+}
+
+/// The box, the text field and the two buttons.
+fn places() -> (Rect, Rect, Rect, Rect) {
+    (
+        stretched(130.0, 180.0, 380.0, 130.0),
+        stretched(160.0, 222.0, 320.0, 26.0),
+        stretched(170.0, 266.0, 130.0, 26.0),
+        stretched(340.0, 266.0, 130.0, 26.0),
+    )
+}
+
+/// The popup as the skin draws it; the pointer uses the same rectangles.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NameView {
+    /// The caption.
+    pub title: &'static str,
+    /// The box around everything.
+    pub panel: Rect,
+    /// The text field.
+    pub field: Rect,
+    /// The "ok" button.
+    pub ok: Rect,
+    /// The "cancel" button.
+    pub cancel: Rect,
+    /// The typed text.
+    pub text: String,
+    /// The cursor, in characters from the start.
+    pub cursor: usize,
+    /// The button under the pointer, if any: `Some(true)` is "ok".
+    pub hover_ok: Option<bool>,
+}
+
+/// An open "Enter name" popup.
+#[derive(Clone, Debug)]
+pub struct NameEntry {
+    field: TextField,
+    /// What an empty field stands for.
+    fallback: String,
+    hover: Option<Button>,
+    pressed: Option<Button>,
+}
+
+impl NameEntry {
+    /// A popup with `preset` typed in; an empty answer takes `fallback`.
+    pub fn new(preset: &str, fallback: &str) -> Self {
+        let mut field = TextField::new(NAME_MAX_CHARS);
+        field.set(preset);
+        Self {
+            field,
+            fallback: fallback.to_string(),
+            hover: None,
+            pressed: None,
+        }
+    }
+
+    /// The text typed so far.
+    pub fn text(&self) -> &str {
+        self.field.text()
+    }
+
+    /// What to draw.
+    pub fn view(&self) -> NameView {
+        let (panel, field, ok, cancel) = places();
+        NameView {
+            title: TITLE,
+            panel,
+            field,
+            ok,
+            cancel,
+            text: self.field.text().to_string(),
+            cursor: self.field.cursor(),
+            hover_ok: self.hover.map(|b| b == Button::Ok),
+        }
+    }
+
+    fn accept(&self) -> NameAnswer {
+        let typed = self.field.text().trim();
+        let name = if typed.is_empty() {
+            self.fallback.trim()
+        } else {
+            typed
+        };
+        if name.is_empty() {
+            // Nothing on offer either: keep the popup open rather than make a nameless save.
+            NameAnswer::Open
+        } else {
+            NameAnswer::Accepted(name.to_string())
+        }
+    }
+
+    /// Take one input.
+    pub fn handle(&mut self, input: WizardInput) -> NameAnswer {
+        match input {
+            WizardInput::Text(text) => self.field.insert_str(&text),
+            WizardInput::Backspace => self.field.backspace(),
+            WizardInput::Delete => self.field.delete(),
+            WizardInput::Home => self.field.home(),
+            WizardInput::End => self.field.end(),
+            WizardInput::Ui(UiInput::Nav(NavInput::Activate)) => return self.accept(),
+            WizardInput::Ui(UiInput::Nav(NavInput::Back)) => return NameAnswer::Cancelled,
+            WizardInput::Ui(UiInput::Nav(NavInput::Left)) => self.field.left(),
+            WizardInput::Ui(UiInput::Nav(NavInput::Right)) => self.field.right(),
+            WizardInput::Ui(UiInput::Nav(_)) => {}
+            WizardInput::Ui(UiInput::PointerMoved(p)) => self.hover = Self::button_at(p),
+            WizardInput::Ui(UiInput::PointerPressed(p)) => self.pressed = Self::button_at(p),
+            WizardInput::Ui(UiInput::PointerReleased(p)) => {
+                let pressed = self.pressed.take();
+                if pressed.is_some() && pressed == Self::button_at(p) {
+                    return match pressed {
+                        Some(Button::Ok) => self.accept(),
+                        _ => NameAnswer::Cancelled,
+                    };
+                }
+            }
+        }
+        NameAnswer::Open
+    }
+
+    fn button_at(p: Vec2) -> Option<Button> {
+        let (_, _, ok, cancel) = places();
+        if ok.contains(p) {
+            Some(Button::Ok)
+        } else if cancel.contains(p) {
+            Some(Button::Cancel)
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn typed(entry: &mut NameEntry, text: &str) {
+        entry.handle(WizardInput::Text(text.to_string()));
+    }
+
+    fn enter(entry: &mut NameEntry) -> NameAnswer {
+        entry.handle(WizardInput::Ui(UiInput::Nav(NavInput::Activate)))
+    }
+
+    fn centre(r: Rect) -> Vec2 {
+        Vec2 {
+            x: r.x + r.w / 2.0,
+            y: r.y + r.h / 2.0,
+        }
+    }
+
+    #[test]
+    fn the_name_on_offer_is_typed_in_and_enter_accepts_it() {
+        let mut entry = NameEntry::new("Jungle", "Jungle");
+        assert_eq!(entry.text(), "Jungle");
+        assert_eq!(entry.view().cursor, 6);
+        assert_eq!(enter(&mut entry), NameAnswer::Accepted("Jungle".into()));
+    }
+
+    #[test]
+    fn typing_and_backspace_edit_the_name() {
+        let mut entry = NameEntry::new("Jungle", "Jungle");
+        entry.handle(WizardInput::Backspace);
+        entry.handle(WizardInput::Backspace);
+        typed(&mut entry, "le run");
+        assert_eq!(entry.text(), "Jungle run");
+        entry.handle(WizardInput::Home);
+        entry.handle(WizardInput::Delete);
+        typed(&mut entry, "j");
+        assert_eq!(enter(&mut entry), NameAnswer::Accepted("jungle run".into()));
+    }
+
+    #[test]
+    fn an_emptied_field_takes_the_name_on_offer_and_escape_cancels() {
+        let mut entry = NameEntry::new("My save", "Old name");
+        for _ in 0..20 {
+            entry.handle(WizardInput::Backspace);
+        }
+        assert_eq!(entry.text(), "");
+        assert_eq!(enter(&mut entry), NameAnswer::Accepted("Old name".into()));
+        let back = WizardInput::Ui(UiInput::Nav(NavInput::Back));
+        assert_eq!(entry.handle(back), NameAnswer::Cancelled);
+    }
+
+    #[test]
+    fn spaces_around_the_name_are_dropped_and_a_blank_name_is_not_one() {
+        let mut entry = NameEntry::new("  Hi  ", "x");
+        assert_eq!(enter(&mut entry), NameAnswer::Accepted("Hi".into()));
+        let mut entry = NameEntry::new("   ", "");
+        assert_eq!(enter(&mut entry), NameAnswer::Open);
+    }
+
+    #[test]
+    fn the_name_has_a_length_limit_and_no_control_characters() {
+        let mut entry = NameEntry::new("", "x");
+        typed(&mut entry, &"a".repeat(NAME_MAX_CHARS + 10));
+        assert_eq!(entry.text().chars().count(), NAME_MAX_CHARS);
+        let mut entry = NameEntry::new("", "x");
+        typed(&mut entry, "a\nb\tc");
+        assert_eq!(entry.text(), "abc");
+    }
+
+    #[test]
+    fn the_pointer_answers_on_release_over_the_button_it_went_down_on() {
+        let mut entry = NameEntry::new("Jungle", "Jungle");
+        let view = entry.view();
+        let (ok, cancel) = (centre(view.ok), centre(view.cancel));
+        let ui = |i| WizardInput::Ui(i);
+        entry.handle(ui(UiInput::PointerMoved(ok)));
+        assert_eq!(entry.view().hover_ok, Some(true));
+        entry.handle(ui(UiInput::PointerPressed(ok)));
+        assert_eq!(
+            entry.handle(ui(UiInput::PointerReleased(cancel))),
+            NameAnswer::Open
+        );
+        entry.handle(ui(UiInput::PointerPressed(ok)));
+        assert_eq!(
+            entry.handle(ui(UiInput::PointerReleased(ok))),
+            NameAnswer::Accepted("Jungle".into())
+        );
+        entry.handle(ui(UiInput::PointerPressed(cancel)));
+        assert_eq!(
+            entry.handle(ui(UiInput::PointerReleased(cancel))),
+            NameAnswer::Cancelled
+        );
+    }
+}

@@ -1,8 +1,9 @@
 //! The save and load screens (T10-033): a list of saved games with the picture and details of the one
 //! under the focus, as the original's pause menu opens them (`CMSSaveGame`, `CMSLoadGame`).
 //!
-//! The save screen has a "new save" row first and asks "Overwrite?" before it writes over a save; the load
-//! screen loads the row that is chosen. The screen only holds the list and the focus: the host reads the
+//! The save screen has a "new save" row first and asks "Overwrite?" before it writes over a save; both ways end
+//! in the "Enter name" popup ([`crate::name_entry`]) for the name the save is listed by; the load screen loads
+//! the row that is chosen. The screen only holds the list and the focus: the host reads the
 //! files, draws [`SlotScreen::view`] with [`crate::menu_skin::MenuSkin::draw_slots`] and acts on the
 //! [`SlotCommand`] that [`SlotScreen::handle`] returns.
 //!
@@ -23,9 +24,11 @@ use std::borrow::Cow;
 
 use ss2_core::input::NavInput;
 
+use crate::data_wizard::WizardInput;
 use crate::draw::{DrawList, Quad, TextAlign, TextRun};
 use crate::geometry::{CANVAS_H, CANVAS_W, Rect, Vec2};
 use crate::menu::UiInput;
+use crate::name_entry::{NameAnswer, NameEntry, NameView};
 use crate::theme;
 
 /// Canvas units per unit of the original's 640 by 480 screen, across and down.
@@ -110,10 +113,10 @@ impl SlotEntry {
 pub enum SlotCommand {
     /// Load this save.
     Load(String),
-    /// Write the game into a slot that is new.
-    SaveNew,
-    /// Write the game over this save (the player said yes).
-    Overwrite(String),
+    /// Write the game into a slot that is new, listed under this name.
+    SaveNew(String),
+    /// Write the game over this save (the player said yes), listed from now under this name.
+    Overwrite(String, String),
     /// Close the screen.
     Back,
 }
@@ -134,6 +137,14 @@ struct Confirm {
     yes: bool,
 }
 
+/// The "Enter name" popup and what it is for.
+#[derive(Clone, Debug)]
+struct Naming {
+    entry: NameEntry,
+    /// The save that is written over (an index into the entries), `None` for a new slot.
+    over: Option<usize>,
+}
+
 /// The state of the save or load screen.
 #[derive(Clone, Debug)]
 pub struct SlotScreen {
@@ -143,6 +154,9 @@ pub struct SlotScreen {
     focus: usize,
     scroll: usize,
     confirm: Option<Confirm>,
+    naming: Option<Naming>,
+    /// The name a new save is offered under.
+    default_name: String,
     pressed: Option<Pressed>,
     wheel_rest: f32,
     message: Option<String>,
@@ -189,6 +203,8 @@ pub struct SlotView<'a> {
     pub detail: Option<&'a SlotEntry>,
     /// The overwrite question, if it is asked.
     pub confirm: Option<ConfirmView>,
+    /// The "Enter name" popup, if it is up.
+    pub naming: Option<NameView>,
     /// Why the last choice did not work, until the next input.
     pub message: Option<&'a str>,
 }
@@ -203,10 +219,22 @@ impl SlotScreen {
             focus: 0,
             scroll: 0,
             confirm: None,
+            naming: None,
+            default_name: String::new(),
             pressed: None,
             wheel_rest: 0.0,
             message: None,
         }
+    }
+
+    /// The name a new save is offered under (the original offers the level's name).
+    pub fn set_default_name(&mut self, name: &str) {
+        self.default_name = name.to_string();
+    }
+
+    /// Whether the "Enter name" popup is up (the keyboard then types).
+    pub fn naming(&self) -> bool {
+        self.naming.is_some()
     }
 
     /// Say why the last choice did not work (shown until the next key or click).
@@ -264,7 +292,7 @@ impl SlotScreen {
 
     /// Scroll by a mouse wheel or trackpad: `lines` notches, positive up the list.
     pub fn wheel(&mut self, lines: f32) {
-        if !lines.is_finite() || self.confirm.is_some() {
+        if !lines.is_finite() || self.confirm.is_some() || self.naming.is_some() {
             return;
         }
         self.wheel_rest -= lines * ROWS_PER_NOTCH;
@@ -281,7 +309,14 @@ impl SlotScreen {
 
     fn activate(&mut self, row: usize) -> Option<SlotCommand> {
         match (self.mode, row.checked_sub(self.offset())) {
-            (SlotMode::Save, None) => Some(SlotCommand::SaveNew),
+            (SlotMode::Save, None) => {
+                let name = self.default_name.clone();
+                self.naming = Some(Naming {
+                    entry: NameEntry::new(&name, &name),
+                    over: None,
+                });
+                None
+            }
             (SlotMode::Save, Some(entry)) if entry < self.entries.len() => {
                 self.confirm = Some(Confirm { entry, yes: false });
                 None
@@ -296,13 +331,49 @@ impl SlotScreen {
 
     fn answer(&mut self, yes: bool) -> Option<SlotCommand> {
         let confirm = self.confirm.take()?;
-        yes.then(|| SlotCommand::Overwrite(self.entries[confirm.entry].file.clone()))
+        if yes {
+            // The original asks for the name next, with the old one in the field.
+            let old = &self.entries[confirm.entry].name;
+            self.naming = Some(Naming {
+                entry: NameEntry::new(old, old),
+                over: Some(confirm.entry),
+            });
+        }
+        None
+    }
+
+    /// Typing, for the "Enter name" popup; anything else goes to [`SlotScreen::handle`].
+    pub fn handle_typing(&mut self, input: WizardInput) -> Option<SlotCommand> {
+        let Some(naming) = &mut self.naming else {
+            return match input {
+                WizardInput::Ui(input) => self.handle(input),
+                _ => None,
+            };
+        };
+        match naming.entry.handle(input) {
+            NameAnswer::Open => None,
+            NameAnswer::Cancelled => {
+                self.naming = None;
+                None
+            }
+            NameAnswer::Accepted(name) => {
+                let over = naming.over;
+                self.naming = None;
+                Some(match over {
+                    None => SlotCommand::SaveNew(name),
+                    Some(i) => SlotCommand::Overwrite(self.entries[i].file.clone(), name),
+                })
+            }
+        }
     }
 
     /// React to one input.
     pub fn handle(&mut self, input: UiInput) -> Option<SlotCommand> {
         if matches!(input, UiInput::Nav(_) | UiInput::PointerPressed(_)) {
             self.message = None;
+        }
+        if self.naming.is_some() {
+            return self.handle_typing(WizardInput::Ui(input));
         }
         if let Some(confirm) = self.confirm {
             return self.handle_question(confirm, input);
@@ -408,6 +479,7 @@ impl SlotScreen {
                 .focused()
                 .filter(|_| self.rows() > usize::from(new_slot)),
             message: self.message.as_deref(),
+            naming: self.naming.as_ref().map(|n| n.entry.view()),
             confirm: self.confirm.map(|c| ConfirmView {
                 yes,
                 no,
@@ -509,6 +581,16 @@ impl SlotScreen {
                 };
                 text(out, at, label.to_string(), 28.0, TextAlign::Center);
             }
+        }
+        if let Some(name) = view.naming {
+            let at = Vec2 {
+                x: CANVAS_W / 2.0,
+                y: 560.0,
+            };
+            text(out, at, name.title.to_string(), 40.0, TextAlign::Center);
+            let shown = crate::data_wizard::field_view(&name.text, name.cursor, true);
+            let at = Vec2 { y: 640.0, ..at };
+            text(out, at, shown, 36.0, TextAlign::Center);
         }
     }
 

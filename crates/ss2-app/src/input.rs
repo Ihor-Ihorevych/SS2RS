@@ -102,6 +102,12 @@ impl WizardKeys {
         }
     }
 
+    /// A menu key that also makes text (Space) just opened a text field: drop the text it sends right after, so the
+    /// field does not start with it.
+    pub(crate) fn swallow_text_of(&mut self, key: KeyCode) {
+        self.swallow_text = Self::types_text(key);
+    }
+
     /// Follow the Ctrl and Shift keys; whether `key` is one of them.
     fn modifier(&mut self, key: KeyCode, pressed: bool) -> bool {
         let slot = match key {

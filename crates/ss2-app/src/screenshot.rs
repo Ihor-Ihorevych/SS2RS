@@ -158,6 +158,7 @@ fn slots_shot(
     view: &mut MenuView,
     out: &Path,
 ) -> Result<(), String> {
+    use ss2_ui::data_wizard::WizardInput;
     use ss2_ui::slot_screen::{SlotEntry, SlotMode, SlotScreen};
     let mode = if mode == "save" {
         SlotMode::Save
@@ -203,7 +204,12 @@ fn slots_shot(
         ));
     }
     let mut screen = SlotScreen::new(mode, entries);
-    if std::env::var("SS2_SHOT_SLOTS_ASK").is_ok() {
+    screen.set_default_name("Approaching the Village");
+    if std::env::var("SS2_SHOT_SLOTS_NAME").is_ok() {
+        // The "Enter name" popup of a new save, with a few characters typed over the offered name.
+        screen.handle(UiInput::Nav(NavInput::Activate));
+        screen.handle_typing(WizardInput::Text(" - before the bridge".to_string()));
+    } else if std::env::var("SS2_SHOT_SLOTS_ASK").is_ok() {
         screen.handle(UiInput::Nav(NavInput::Down));
         screen.handle(UiInput::Nav(NavInput::Activate));
     } else if std::env::var("SS2_SHOT_SLOTS_DOWN").is_ok() {
