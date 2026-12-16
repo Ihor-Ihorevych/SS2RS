@@ -71,6 +71,11 @@ pub mod speed {
     pub const IDLE: i32 = 2;
 }
 
+/// The part of a pose-change clip that is not waited for: the moving animation takes over this many
+/// seconds before the clip ends (`PlayPoseChangedAnim`).
+pub const POSE_CHANGE_TAIL: f32 = 0.2;
+/// The shortest wait for a pose-change clip, seconds.
+pub const POSE_CHANGE_LEAST: f32 = 0.1;
 /// The walking speed limit of an environment record that gives none, metres per second.
 pub const DEFAULT_SLOW_LIMIT: f32 = 2.5;
 /// A speed change below this keeps the speed class and the playing rate, metres per second.
@@ -361,6 +366,23 @@ struct Overlay {
     phase: f32,
 }
 
+/// A pose-change clip running as [`Locomotion::playing`]: the moving animation waits for it
+/// (T09-325).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct PoseChange {
+    /// Seconds until the moving animation is chosen again.
+    left: f32,
+}
+
+/// Whether a change from pose `from` to `to` is the stand and crouch pair, the only one a land
+/// puppet's pose follows without its medium changing.
+fn is_crouch_change(from: i32, to: i32) -> bool {
+    matches!(
+        (from, to),
+        (pose::STAND, pose::CROUCH) | (pose::CROUCH, pose::STAND)
+    )
+}
+
 /// One step's movement.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Step {
@@ -384,6 +406,10 @@ pub struct Locomotion {
     playing: Option<Playing>,
     body: Option<Overlay>,
     changes: u32,
+    /// The pose of the last step.
+    pose: Option<i32>,
+    /// The pose-change clip being waited for.
+    change: Option<PoseChange>,
 }
 
 impl Locomotion {
@@ -410,6 +436,41 @@ impl Locomotion {
     #[must_use]
     pub fn changes(&self) -> u32 {
         self.changes
+    }
+
+    /// The first part of a puppet's step: follow its pose. When it changed between stand and
+    /// crouch, the scheme's pose-change clip plays once and the moving animation waits for it; this
+    /// returns `true` while it does, and the step is then done (no [`Self::update`]). The player's
+    /// body overlays its pose changes itself and does not call this.
+    pub fn follow_pose(
+        &mut self,
+        clips: &ModelClips,
+        wanted: &Selector,
+        step: Step,
+        seed: u64,
+    ) -> bool {
+        let before = self.pose.replace(wanted.pose);
+        if let Some(from) = before
+            && is_crouch_change(from, wanted.pose)
+        {
+            self.begin_pose_change(clips, wanted, from, seed);
+        }
+        let Some(change) = &mut self.change else {
+            return false;
+        };
+        // The whole body plays the clip once; the arms' override is off meanwhile.
+        if let Some(p) = &mut self.playing {
+            p.phase = (p.phase + step.dt).min(p.seconds);
+        }
+        change.left -= step.dt;
+        if change.left > 0.0 {
+            return true;
+        }
+        // Over: the moving animation starts afresh.
+        self.change = None;
+        self.playing = None;
+        self.body = None;
+        false
     }
 
     /// One step: choose the animation for `wanted` (its speed class is set here) and move the
@@ -486,6 +547,43 @@ impl Locomotion {
             });
         }
         self.class = Some(class);
+    }
+
+    /// The pose went `from` to `wanted.pose`: play the scheme's pose-change clip, if it has one,
+    /// and wait for it. The original waits the clip's length less 0.2 s, at least 0.1 s, so the
+    /// moving animation fades in over its end (`PlayPoseChangedAnim`).
+    fn begin_pose_change(&mut self, clips: &ModelClips, wanted: &Selector, from: i32, seed: u64) {
+        let chain = clips.moving_schemes();
+        let asked = Selector {
+            pose: from,
+            speed: speed_class(0.0, DEFAULT_SLOW_LIMIT),
+            ..wanted.clone()
+        };
+        let Some(record) = choose_transition(chain, &asked, wanted.pose) else {
+            return;
+        };
+        let roll = seed.wrapping_add(u64::from(self.changes));
+        let resolved = clips.resolve(&record.animation);
+        let Some((clip, seconds)) = pick(&resolved.alternatives, || unit_of(roll))
+            .and_then(|a| Some((a.clip.clone(), a.seconds.filter(|s| *s > 0.0)?)))
+        else {
+            return;
+        };
+        self.changes = self.changes.wrapping_add(1);
+        self.body = None;
+        self.playing = Some(Playing {
+            id: record.animation.clone(),
+            clip,
+            seconds,
+            reverse: record.reverse,
+            nominal: -1.0,
+            rate: 1.0,
+            phase: 0.0,
+            body: None,
+        });
+        self.change = Some(PoseChange {
+            left: (seconds - POSE_CHANGE_TAIL).max(POSE_CHANGE_LEAST),
+        });
     }
 }
 
