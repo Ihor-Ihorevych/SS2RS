@@ -1478,7 +1478,12 @@ impl App {
                 self.quick_load();
             }
         } else if let Some(nav) = nav_for_key(key) {
+            let naming = self.slots.as_ref().is_some_and(SlotScreen::naming);
             self.dispatch(UiInput::Nav(nav));
+            // Space opened the "Enter name" popup: its text must not be typed into it.
+            if !naming && self.slots.as_ref().is_some_and(SlotScreen::naming) {
+                self.wizard_keys.swallow_text_of(key);
+            }
         }
     }
 
@@ -3091,6 +3096,12 @@ impl AppHandler for App {
             && self.wizard.is_some()
         {
             self.wizard_input(input);
+            return self.control();
+        }
+        if let PlatformEvent::Input(input @ (InputEvent::Key { .. } | InputEvent::Text(_))) = &event
+            && self.slots.as_ref().is_some_and(SlotScreen::naming)
+        {
+            self.naming_input(input);
             return self.control();
         }
         if self.menu_capture(&event) {

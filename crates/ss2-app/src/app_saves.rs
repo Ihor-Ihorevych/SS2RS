@@ -24,10 +24,11 @@ pub(crate) const AUTO_SAVE: &str = "autosave.ss2save";
 const NOTE_SECONDS: f32 = 2.0;
 
 /// The game `playing` is at.
-fn save_of(playing: &Playing) -> Result<SaveGame, String> {
+fn save_of(playing: &Playing, name: &str) -> Result<SaveGame, String> {
     let info = SaveInfo {
         level_id: playing.level_id.clone(),
         level_name: playing.name.clone(),
+        name: name.to_string(),
     };
     SaveGame::of(info, &playing.session, playing.weapons.as_ref()).map_err(|e| e.to_string())
 }
@@ -91,9 +92,10 @@ impl App {
         self.hud.say(Talker::Netricsa, text, NOTE_SECONDS);
     }
 
-    pub(super) fn write_save(&mut self, name: &str) -> Result<(), String> {
+    /// Write the game into the file `file` of the save folder, listed under `name` (empty: by its file name).
+    pub(super) fn write_save(&mut self, file: &str, name: &str) -> Result<(), String> {
         let path = self
-            .save_path(name)
+            .save_path(file)
             .ok_or_else(|| "there is no save folder".to_string())?;
         let Some(Phase::Playing(playing)) = &self.phase else {
             return Err("no level is being played".to_string());
@@ -101,7 +103,7 @@ impl App {
         if !can_save(playing) {
             return Err("not now".to_string());
         }
-        let save = save_of(playing)?;
+        let save = save_of(playing, name)?;
         save.write(&path).map_err(|e| e.to_string())?;
         tracing::info!(path = %path.display(), bytes = save.state.len(), "game saved");
         self.refresh_continue();
@@ -113,7 +115,7 @@ impl App {
         if self.level_end.is_some() || !matches!(self.phase, Some(Phase::Playing(_))) {
             return;
         }
-        match self.write_save(QUICK_SAVE) {
+        match self.write_save(QUICK_SAVE, "") {
             Ok(()) => self.note("Game saved"),
             Err(e) => self.note(&format!("Cannot save: {e}")),
         }
@@ -122,7 +124,7 @@ impl App {
     /// As a level starts.
     pub(super) fn autosave(&mut self) {
         if self.save_dir.is_some()
-            && let Err(e) = self.write_save(AUTO_SAVE)
+            && let Err(e) = self.write_save(AUTO_SAVE, "")
         {
             tracing::warn!("no autosave: {e}");
         }

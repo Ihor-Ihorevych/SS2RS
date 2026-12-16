@@ -3,6 +3,8 @@
 //! "Overwrite?" question. The positions are those of [`SlotView`], which the pointer uses too.
 
 use super::*;
+use crate::data_wizard::field_view;
+use crate::name_entry::NameView;
 use crate::slot_screen::{SlotMode, SlotView, picture_rect};
 
 impl MenuSkin {
@@ -203,6 +205,59 @@ impl MenuSkin {
                 let room = rect.w;
                 Self::line(out, zurich, label, at, text_height, middle, color, room);
             }
+        }
+        if let Some(name) = &view.naming {
+            self.draw_name_entry(name, time, out);
+        }
+    }
+
+    /// The "Enter name" popup over the dimmed screen: the caption, the text field with its cursor blinking,
+    /// and the OK and CANCEL buttons (the focus strip follows the pointer).
+    fn draw_name_entry(&self, name: &NameView, time: f32, out: &mut HudFrame) {
+        let (zurich, verdana) = (&self.zurich, &self.verdana);
+        out.quad(self.area.get(), Color([0.0, 0.0, 0.0, 0.6]));
+        out.quad(name.panel, Color([0.0, 0.0, 0.0, 0.85]));
+        let middle = HAlign::Center;
+        let centre = (name.panel.x + name.panel.w / 2.0) / SX;
+        let top = name.panel.y / SY + 16.0;
+        let title = ZURICH_SCALE * 0.8;
+        Self::text(out, zurich, title, name.title, centre, top, middle, WHITE);
+
+        // The field: a lighter frame round a dark box, the text from its left edge.
+        let border = 1.5 * SY;
+        let frame = Rect {
+            x: name.field.x - border,
+            y: name.field.y - border,
+            w: name.field.w + 2.0 * border,
+            h: name.field.h + 2.0 * border,
+        };
+        out.quad(frame, Color([0.55, 0.58, 0.8, 0.9]));
+        out.quad(name.field, Color([0.02, 0.02, 0.06, 1.0]));
+        let blink = ((time * 2.0) as u32).is_multiple_of(2);
+        let shown = field_view(&name.text, name.cursor, blink);
+        let text_height = 15.0 * SY;
+        let at = Vec2 {
+            x: name.field.x + 6.0 * SX,
+            y: name.field.y + (name.field.h - text_height) / 2.0,
+        };
+        let room = name.field.w - 12.0 * SX;
+        let (left, pale) = (HAlign::Left, PALE_BLUE);
+        Self::line(out, verdana, &shown, at, text_height, left, pale, room);
+
+        let pulse = focus_color(time);
+        for (rect, label, hovered) in [
+            (name.ok, "OK", name.hover_ok == Some(true)),
+            (name.cancel, "CANCEL", name.hover_ok == Some(false)),
+        ] {
+            if hovered {
+                Self::highlight(out, rect);
+            }
+            let color = if hovered { pulse } else { IDLE_TEXT };
+            let at = Vec2 {
+                x: rect.x + rect.w / 2.0,
+                y: rect.y + (rect.h - text_height) / 2.0,
+            };
+            Self::line(out, zurich, label, at, text_height, middle, color, rect.w);
         }
     }
 }

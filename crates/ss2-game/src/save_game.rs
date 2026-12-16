@@ -28,6 +28,9 @@ pub struct SaveInfo {
     pub level_id: String,
     /// The level's name for the player.
     pub level_name: String,
+    /// The name the player gave the save (T10-093); empty for a save that has none (the quick save, the
+    /// autosave, a save of an older build), which the lists name by its file.
+    pub name: String,
 }
 
 impl SaveInfo {

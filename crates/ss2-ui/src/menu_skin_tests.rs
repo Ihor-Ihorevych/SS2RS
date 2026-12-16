@@ -222,6 +222,30 @@ fn the_save_and_load_screens_draw_the_list_the_picture_and_the_question() {
     );
 }
 
+#[test]
+fn the_name_popup_draws_over_the_save_list_and_shows_the_typed_text() {
+    use crate::data_wizard::WizardInput;
+    use crate::slot_screen::{SlotEntry, SlotMode, SlotScreen};
+    let entry = SlotEntry::new("a.ss2save", "SAVE 0001", "1_1_jungle", "Jungle");
+    let mut screen = SlotScreen::new(SlotMode::Save, vec![entry]);
+    screen.set_default_name("Jungle");
+    let mut plain = HudFrame::default();
+    skin().draw_slots(&screen.view(), 0.25, &mut plain);
+    screen.handle(UiInput::Nav(NavInput::Activate));
+    assert!(screen.naming());
+    let mut popup = HudFrame::default();
+    skin().draw_slots(&screen.view(), 0.25, &mut popup);
+    assert!(
+        popup.cmds.len() > plain.cmds.len(),
+        "the popup adds to the frame"
+    );
+    let before = popup.cmds.len();
+    screen.handle_typing(WizardInput::Text("x".to_string()));
+    let mut typed = HudFrame::default();
+    skin().draw_slots(&screen.view(), 0.25, &mut typed);
+    assert!(typed.cmds.len() > before, "one more character is drawn");
+}
+
 /// The extent of the picture of `wanted` in `frame`.
 fn image_span(frame: &HudFrame, wanted: MenuImage) -> Option<(f32, f32)> {
     frame.cmds.iter().find_map(|c| match c {

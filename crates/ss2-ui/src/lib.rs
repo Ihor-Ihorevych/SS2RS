@@ -27,6 +27,7 @@ mod draw_tests;
 pub mod layout;
 pub mod level_select;
 pub mod loading;
+pub mod name_entry;
 pub mod options_panel;
 mod pointer;
 pub mod question;

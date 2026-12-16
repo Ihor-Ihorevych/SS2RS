@@ -8,6 +8,7 @@ use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ss2_game::save_game::SaveInfo;
+use ss2_platform_api::{InputEvent, KeyCode};
 use ss2_ui::slot_screen::{SlotCommand, SlotEntry, SlotMode, SlotScreen};
 use ss2_ui::{DrawList, UiInput};
 
@@ -15,8 +16,13 @@ use super::saves::SAVE_EXTENSION;
 use super::{App, Phase, Scene};
 use crate::loading_screen::level_picture;
 
-/// The name a save's file has for the player: "QUICK SAVE", "AUTOSAVE", "SAVE 0003".
-fn slot_name(file: &str) -> String {
+/// The name a save is listed by: the one the player typed, else what its file is called ("QUICK SAVE",
+/// "AUTOSAVE", "SAVE 0003").
+fn slot_name(file: &str, given: &str) -> String {
+    let given = given.trim();
+    if !given.is_empty() {
+        return given.to_string();
+    }
     let stem = Path::new(file)
         .file_stem()
         .and_then(|s| s.to_str())
@@ -85,8 +91,8 @@ pub(super) fn list_saves(dir: &Path, now: SystemTime) -> Vec<(SlotEntry, SystemT
             let file = path.file_name()?.to_str()?.to_string();
             let info = SaveInfo::read(&path).ok()?;
             let written = e.metadata().ok()?.modified().ok()?;
-            let mut entry =
-                SlotEntry::new(&file, &slot_name(&file), &info.level_id, &info.level_name);
+            let name = slot_name(&file, &info.name);
+            let mut entry = SlotEntry::new(&file, &name, &info.level_id, &info.level_name);
             entry.date = date(written);
             entry.age = age(now.duration_since(written).unwrap_or_default());
             Some((entry, written))
@@ -114,6 +120,9 @@ impl App {
             .map(|(entry, _)| entry)
             .collect();
         let mut screen = SlotScreen::new(mode, entries);
+        if let Some(Phase::Playing(playing)) = &self.phase {
+            screen.set_default_name(&playing.name);
+        }
         if mode == SlotMode::Save && !self.can_save_now() {
             screen.set_message("The game cannot be saved now.");
         }
@@ -140,6 +149,11 @@ impl App {
         let Some(command) = self.slots.as_mut().and_then(|s| s.handle(input)) else {
             return;
         };
+        self.slots_command(command);
+    }
+
+    /// What the list asked for.
+    fn slots_command(&mut self, command: SlotCommand) {
         match command {
             SlotCommand::Back => self.close_slots(),
             SlotCommand::Load(file) => {
@@ -151,7 +165,7 @@ impl App {
                     }
                 }
             }
-            SlotCommand::SaveNew => {
+            SlotCommand::SaveNew(name) => {
                 let existing: Vec<String> = self
                     .save_dir
                     .as_deref()
@@ -161,15 +175,40 @@ impl App {
                     .map(|(e, _)| e.file)
                     .collect();
                 let file = next_slot_file(existing.iter().map(String::as_str));
-                self.save_into_slot(&file);
+                self.save_into_slot(&file, &name);
             }
-            SlotCommand::Overwrite(file) => self.save_into_slot(&file),
+            SlotCommand::Overwrite(file, name) => self.save_into_slot(&file, &name),
         }
     }
 
-    /// Write the game into `file` and go back to playing.
-    fn save_into_slot(&mut self, file: &str) {
-        match self.write_save(file) {
+    /// Keys and typed text while the "Enter name" popup is up: they type, they do not navigate. F12 still
+    /// takes a screenshot.
+    pub(super) fn naming_input(&mut self, input: &InputEvent) {
+        if let InputEvent::Key {
+            key: KeyCode::F12,
+            pressed: true,
+            repeat,
+        } = input
+        {
+            self.key_pressed(KeyCode::F12, *repeat);
+            return;
+        }
+        let Some(input) = self.wizard_keys.map(input, true) else {
+            return;
+        };
+        let Some(command) = self
+            .slots
+            .as_mut()
+            .and_then(|slots| slots.handle_typing(input))
+        else {
+            return;
+        };
+        self.slots_command(command);
+    }
+
+    /// Write the game into `file`, listed under `name`, and go back to playing.
+    fn save_into_slot(&mut self, file: &str, name: &str) {
+        match self.write_save(file, name) {
             Ok(()) => {
                 self.close_slots();
                 self.state.scene = Scene::Playing;
@@ -214,9 +253,18 @@ mod tests {
 
     #[test]
     fn slots_are_named_for_the_player() {
-        assert_eq!(slot_name("quicksave.ss2save"), "QUICK SAVE");
-        assert_eq!(slot_name("autosave.ss2save"), "AUTOSAVE");
-        assert_eq!(slot_name("save_0012.ss2save"), "SAVE 0012");
+        assert_eq!(slot_name("quicksave.ss2save", ""), "QUICK SAVE");
+        assert_eq!(slot_name("autosave.ss2save", ""), "AUTOSAVE");
+        assert_eq!(slot_name("save_0012.ss2save", ""), "SAVE 0012");
+    }
+
+    #[test]
+    fn a_name_the_player_gave_is_what_the_list_shows() {
+        assert_eq!(
+            slot_name("save_0012.ss2save", "Before the boss"),
+            "Before the boss"
+        );
+        assert_eq!(slot_name("save_0012.ss2save", "   "), "SAVE 0012");
     }
 
     #[test]
@@ -253,13 +301,22 @@ mod tests {
         let info = ss2_game::save_game::SaveInfo {
             level_id: "1_1_jungle".to_string(),
             level_name: "Jungle".to_string(),
+            name: String::new(),
         };
         let save = ss2_game::save_game::SaveGame {
             info,
             weapons: None,
             state: vec![1, 2, 3],
         };
-        save.write(&folder.join("save_0001.ss2save"))
+        let named = ss2_game::save_game::SaveGame {
+            info: ss2_game::save_game::SaveInfo {
+                name: "Before the boss".to_string(),
+                ..save.info.clone()
+            },
+            ..save.clone()
+        };
+        named
+            .write(&folder.join("save_0001.ss2save"))
             .expect("writes");
         std::thread::sleep(Duration::from_millis(30));
         save.write(&folder.join("quicksave.ss2save"))
@@ -270,6 +327,9 @@ mod tests {
         std::fs::remove_dir_all(&folder).expect("cleans up");
         let files: Vec<&str> = listed.iter().map(|(e, _)| e.file.as_str()).collect();
         assert_eq!(files, ["quicksave.ss2save", "save_0001.ss2save"]);
+        // The quick save has no name of its own, the numbered one carries the typed name.
+        assert_eq!(listed[0].0.name, "QUICK SAVE");
+        assert_eq!(listed[1].0.name, "Before the boss");
         assert_eq!(listed[0].0.level, "Jungle");
         assert_eq!(listed[0].0.level_id, "1_1_jungle");
     }

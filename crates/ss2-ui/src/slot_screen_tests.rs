@@ -1,5 +1,7 @@
 use ss2_core::input::NavInput;
 
+use crate::data_wizard::WizardInput;
+
 use super::*;
 
 fn entries(n: usize) -> Vec<SlotEntry> {
@@ -51,9 +53,41 @@ fn the_save_screen_starts_on_the_new_slot() {
     let mut screen = SlotScreen::new(SlotMode::Save, entries(2));
     assert_eq!(screen.view().rows[0].label, "NEW SAVE");
     assert!(screen.view().detail.is_none());
+    // The new slot asks for a name first, with the level's on offer.
+    screen.set_default_name("Jungle");
+    assert_eq!(nav(&mut screen, NavInput::Activate), None);
+    assert!(screen.naming());
+    assert_eq!(screen.view().naming.expect("popup").text, "Jungle");
     assert_eq!(
         nav(&mut screen, NavInput::Activate),
-        Some(SlotCommand::SaveNew)
+        Some(SlotCommand::SaveNew("Jungle".to_string()))
+    );
+    assert!(!screen.naming());
+}
+
+#[test]
+fn a_typed_name_is_saved_and_escape_cancels_the_popup() {
+    let mut screen = SlotScreen::new(SlotMode::Save, entries(2));
+    screen.set_default_name("Jungle");
+    nav(&mut screen, NavInput::Activate);
+    for _ in 0..6 {
+        screen.handle_typing(WizardInput::Backspace);
+    }
+    screen.handle_typing(WizardInput::Text("Bridge".to_string()));
+    // Back cancels the popup, not the screen; nothing is saved and the list is as it was.
+    assert_eq!(nav(&mut screen, NavInput::Back), None);
+    assert!(!screen.naming());
+    assert_eq!(screen.focus(), 0);
+    nav(&mut screen, NavInput::Activate);
+    // The name on offer is back, not what was typed before.
+    assert_eq!(screen.view().naming.expect("popup").text, "Jungle");
+    for _ in 0..6 {
+        screen.handle_typing(WizardInput::Backspace);
+    }
+    screen.handle_typing(WizardInput::Text("Bridge".to_string()));
+    assert_eq!(
+        screen.handle_typing(WizardInput::Ui(UiInput::Nav(NavInput::Activate))),
+        Some(SlotCommand::SaveNew("Bridge".to_string()))
     );
 }
 
@@ -68,11 +102,18 @@ fn a_save_is_overwritten_only_after_a_yes() {
     assert!(!screen.asking());
     nav(&mut screen, NavInput::Activate);
     nav(&mut screen, NavInput::Left);
+    // A yes asks for the name, with the old one in the field.
+    assert_eq!(nav(&mut screen, NavInput::Activate), None);
+    assert!(!screen.asking());
+    assert_eq!(screen.view().naming.expect("popup").text, "SAVE 0000");
+    screen.handle_typing(WizardInput::Text("!".to_string()));
     assert_eq!(
         nav(&mut screen, NavInput::Activate),
-        Some(SlotCommand::Overwrite("save_0000.ss2save".to_string()))
+        Some(SlotCommand::Overwrite(
+            "save_0000.ss2save".to_string(),
+            "SAVE 0000!".to_string()
+        ))
     );
-    assert!(!screen.asking());
     // Back closes the question, not the screen.
     nav(&mut screen, NavInput::Activate);
     assert_eq!(nav(&mut screen, NavInput::Back), None);
@@ -92,9 +133,15 @@ fn the_pointer_picks_rows_and_answers() {
     assert_eq!(confirm.name, "SAVE 0001");
     let yes = centre(confirm.yes);
     screen.handle(UiInput::PointerPressed(yes));
+    assert_eq!(screen.handle(UiInput::PointerReleased(yes)), None);
+    let ok = centre(screen.view().naming.expect("asks the name").ok);
+    screen.handle(UiInput::PointerPressed(ok));
     assert_eq!(
-        screen.handle(UiInput::PointerReleased(yes)),
-        Some(SlotCommand::Overwrite("save_0001.ss2save".to_string()))
+        screen.handle(UiInput::PointerReleased(ok)),
+        Some(SlotCommand::Overwrite(
+            "save_0001.ss2save".to_string(),
+            "SAVE 0001".to_string()
+        ))
     );
     let back = centre(SlotScreen::back_rect());
     screen.handle(UiInput::PointerPressed(back));
