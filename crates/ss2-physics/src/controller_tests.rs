@@ -1695,3 +1695,208 @@ fn a_config_without_the_window_steers_in_the_air_the_whole_time() {
     assert!(!p.grounded);
     assert!(horizontal_speed(&p) > 7.0, "{}", horizontal_speed(&p));
 }
+
+// ---- The window's own numbers: the serious jump and the launch pads (T07-089) ----
+
+/// The "serious jump" power-up's window: 5 s, factor 0.5, wished speed times 2.2.
+const SERIOUS_JUMP: AirControl = AirControl {
+    period: 5.0,
+    factor: 0.5,
+    velocity_multiplier: 2.2,
+};
+
+fn pad_throw(period: f32, factor: f32, velocity_multiplier: f32) -> AirControl {
+    AirControl {
+        period,
+        factor,
+        velocity_multiplier,
+    }
+}
+
+/// A walker on the floor thrown straight up at `up` metres per second by a pad with `air`, then
+/// `rest` seconds of `input` (the first, with the take-off, is not counted).
+fn thrown_up(up: f32, air: AirControl, input: &WalkInput, rest: f32) -> (QueryWorld, Walker) {
+    let w = world(&[floor()]);
+    let mut p = Walker::new(Vec3::ZERO);
+    run(&w, &mut p, &idle(), 0.2);
+    p.launch(Vec3::new(0.0, up, 0.0), air);
+    run(&w, &mut p, input, rest);
+    (w, p)
+}
+
+#[test]
+fn the_serious_jump_keeps_the_window_open_for_five_seconds_and_speeds_the_steering_up() {
+    let w = world(&[floor()]);
+    let high = |air_power_up| WalkInput {
+        jump_multiplier: 3.8,
+        air_power_up,
+        ..forward()
+    };
+    // The ordinary window ends at half a second: the speed it reaches there is the wished 7.5.
+    let mut plain = jumped_with(&w, &high(None));
+    run(&w, &mut plain, &high(None), 1.5);
+    assert!(!plain.grounded);
+    assert!(
+        (horizontal_speed(&plain) - 7.5).abs() < 0.1,
+        "{}",
+        horizontal_speed(&plain)
+    );
+    // With the power-up the keys still steer in the flight after that, to 7.5 times 2.2.
+    let on = high(Some(SERIOUS_JUMP));
+    let mut p = jumped_with(&w, &on);
+    run(&w, &mut p, &on, 1.5);
+    assert!(!p.grounded);
+    assert!(
+        (horizontal_speed(&p) - 16.5).abs() < 0.1,
+        "{}",
+        horizontal_speed(&p)
+    );
+    // And it steers late in the flight: the other way round turns the body round.
+    let back = WalkInput {
+        wish: Vec2::new(0.0, -1.0),
+        ..on
+    };
+    run(&w, &mut p, &back, 0.5);
+    assert!(!p.grounded);
+    assert!(p.velocity.z > 0.0, "{}", p.velocity);
+}
+
+#[test]
+fn the_power_up_s_multiplier_counts_only_while_it_is_on() {
+    let w = world(&[floor()]);
+    let on = WalkInput {
+        jump_multiplier: 3.8,
+        air_power_up: Some(SERIOUS_JUMP),
+        ..forward()
+    };
+    let mut p = jumped_with(&w, &on);
+    run(&w, &mut p, &on, 1.2);
+    assert!(horizontal_speed(&p) > 16.0, "{}", horizontal_speed(&p));
+    // The power-up runs out in the flight: the window it opened stays, the multiplier is gone,
+    // so the body is brought back to the plain wished speed.
+    let off = WalkInput {
+        air_power_up: None,
+        ..on
+    };
+    run(&w, &mut p, &off, 0.5);
+    assert!(!p.grounded);
+    assert!(
+        (horizontal_speed(&p) - 7.5).abs() < 0.1,
+        "{}",
+        horizontal_speed(&p)
+    );
+}
+
+#[test]
+fn a_jump_without_the_power_up_has_the_ordinary_window_and_landing_resets_the_numbers() {
+    let w = world(&[floor()]);
+    let on = WalkInput {
+        air_power_up: Some(SERIOUS_JUMP),
+        ..forward()
+    };
+    let mut p = jumped_with(&w, &on);
+    assert_eq!(p.air_control.map(|a| a.period), Some(5.0));
+    run(&w, &mut p, &idle(), 2.0);
+    assert!(p.grounded);
+    assert_eq!(p.air_control, None, "landing puts them back");
+    // The next jump, power-up off, is the ordinary one: no steering after half a second.
+    let high = WalkInput {
+        jump_multiplier: 3.8,
+        ..forward()
+    };
+    let mut q = jumped_with(&w, &high);
+    assert_eq!(q.air_control, None);
+    run(&w, &mut q, &high, 0.6);
+    run(&w, &mut q, &backward(), 0.1);
+    assert!(!q.grounded);
+    assert!(q.velocity.z < -7.0, "{}", q.velocity);
+}
+
+#[test]
+fn a_pad_s_window_of_ten_thousand_seconds_lasts_the_whole_flight() {
+    let (w, mut p) = thrown_up(40.0, pad_throw(10_000.0, 0.5, 1.0), &forward(), 2.0);
+    assert!(!p.grounded);
+    // Two seconds into the flight the body is at its wished speed and a turn still works.
+    assert!(
+        (horizontal_speed(&p) - 7.5).abs() < 0.1,
+        "{}",
+        horizontal_speed(&p)
+    );
+    run(&w, &mut p, &backward(), 0.5);
+    assert!(!p.grounded);
+    assert!(p.velocity.z > 0.0, "{}", p.velocity);
+    // Another body thrown with the ordinary window has no force that late.
+    let (w, mut q) = thrown_up(40.0, pad_throw(0.5, 0.5, 1.0), &forward(), 2.0);
+    let before = q.velocity;
+    run(&w, &mut q, &backward(), 0.5);
+    assert!(!q.grounded);
+    assert!(
+        (q.velocity.z - before.z).abs() < 1e-4,
+        "{before} -> {}",
+        q.velocity
+    );
+}
+
+#[test]
+fn a_pad_with_a_factor_of_nothing_gives_no_steering_and_no_braking() {
+    let (w, mut p) = thrown_up(40.0, pad_throw(10_000.0, 0.0, 1.0), &forward(), 1.5);
+    assert!(horizontal_speed(&p) < 1e-4, "{}", horizontal_speed(&p));
+    // A body thrown sideways keeps its speed whatever it is told.
+    p.launch(Vec3::new(20.0, 40.0, 0.0), pad_throw(10_000.0, 0.0, 1.0));
+    run(&w, &mut p, &backward(), 1.0);
+    assert!(
+        (p.velocity.x - 20.0).abs() < 1e-4 && p.velocity.z.abs() < 1e-4,
+        "{}",
+        p.velocity
+    );
+}
+
+#[test]
+fn a_pad_with_no_time_gives_no_window_at_all() {
+    let (_, p) = thrown_up(40.0, pad_throw(0.0, 1.0, 1.0), &forward(), 1.0);
+    assert!(horizontal_speed(&p) < 1e-4, "{}", horizontal_speed(&p));
+}
+
+#[test]
+fn a_pad_s_factor_scales_the_force_and_its_multiplier_the_wished_speed() {
+    // 0.2 s of nothing, then 0.1 s of the window: the force is the factor times the land's 75.
+    let speed_with = |factor| {
+        let (_, p) = thrown_up(40.0, pad_throw(10_000.0, factor, 1.0), &forward(), 0.3);
+        horizontal_speed(&p)
+    };
+    let (half, full) = (speed_with(0.5), speed_with(1.0));
+    assert!(half > 2.0 && half < 5.0, "{half}");
+    assert!((full / half - 2.0).abs() < 0.2, "{half} {full}");
+    // The multiplier: the wished speed is 7.5 times it once there is time.
+    let (_, p) = thrown_up(60.0, pad_throw(10_000.0, 1.0, 1.6), &forward(), 1.5);
+    assert!(
+        (horizontal_speed(&p) - 12.0).abs() < 0.1,
+        "{}",
+        horizontal_speed(&p)
+    );
+    // Half of it with no key held down: the multiplier has nothing to scale.
+    let (_, p) = thrown_up(60.0, pad_throw(10_000.0, 1.0, 1.6), &idle(), 1.0);
+    assert!(horizontal_speed(&p) < 1e-4);
+}
+
+#[test]
+fn a_body_thrown_late_in_a_fall_steers_at_once() {
+    // Never on the floor, so its push counts from far after the floor: the throw opens the window
+    // for control without the fifth of a second.
+    let w = world(&[floor()]);
+    let mut p = Walker::new(Vec3::new(0.0, 30.0, 0.0));
+    run(&w, &mut p, &forward(), 0.3);
+    assert!(horizontal_speed(&p) < 1e-4);
+    p.launch(Vec3::new(0.0, 5.0, 0.0), pad_throw(10_000.0, 0.5, 1.0));
+    run(&w, &mut p, &forward(), 0.1);
+    assert!(horizontal_speed(&p) > 2.0, "{}", horizontal_speed(&p));
+}
+
+#[test]
+fn stray_pad_numbers_are_made_harmless_and_an_old_save_has_no_window() {
+    let s = pad_throw(f32::NAN, -1.0, f32::NAN).sanitised();
+    assert_eq!((s.period, s.factor, s.velocity_multiplier), (0.0, 0.0, 1.0));
+    let ok = pad_throw(10_000.0, 10.0, 0.0).sanitised();
+    assert_eq!(ok, pad_throw(10_000.0, 10.0, 0.0));
+    assert_eq!(Walker::default().air_control, None);
+}

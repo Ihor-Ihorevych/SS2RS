@@ -47,10 +47,11 @@
 //!   multiplier, 5 s air-control period, 0.5 air-control factor, 2.2 air-control velocity
 //!   multiplier — not the constructor's own different defaults (5, 5, 0.5, 1), which no placed
 //!   item actually uses. [`JUMP_SPEED_MULTIPLIER`] applies only the jump multiplier, to
-//!   [`ss2_physics::controller::WalkInput::jump_multiplier`]: the air-control three are **not
-//!   modelled**, exactly like the rest of the original's "short air-control window"
-//!   (`ss2_physics::controller` module docs: "neither is modelled here" already, before this
-//!   task — a power-up cannot hand a timed boost to a mechanic the walker does not have).
+//!   [`ss2_physics::controller::WalkInput::jump_multiplier`]; the air-control three
+//!   ([`JUMP_AIR_CONTROL`], T07-089) go to
+//!   [`ss2_physics::controller::WalkInput::air_power_up`]: a jump while the power-up is on keeps the
+//!   air-control window open for 5 s instead of 0.5 s, and the wished speed in the window is
+//!   multiplied by 2.2 for as long as the power-up lasts.
 //! - **Open — labelled, not guessed** ([`PowerUpIndex::Strength`]): `docs/re/player-rules.md`
 //!   line 50: "the help file also says ... strength increased: only the speed and score numbers
 //!   are in the data." No spec page in this repository gives a number or even a named mechanic
@@ -84,6 +85,16 @@ pub const SPEED_MULTIPLIER: f32 = 2.0;
 /// [`PowerUpIndex::Jump`] is active (the data's own placed-item value, not the constructor
 /// default no world uses).
 pub const JUMP_SPEED_MULTIPLIER: f32 = 3.8;
+
+/// The "serious jump" power-up's own air-control window (T07-089; the same placed-item record:
+/// 5 s, factor 0.5, wished speed times 2.2), handed to
+/// [`ss2_physics::controller::WalkInput::air_power_up`] while [`PowerUpIndex::Jump`] is active.
+pub const JUMP_AIR_CONTROL: ss2_physics::controller::AirControl =
+    ss2_physics::controller::AirControl {
+        period: 5.0,
+        factor: 0.5,
+        velocity_multiplier: 2.2,
+    };
 
 /// `ggp_slSeriousScoreMultiplier` (module docs): one global factor, not per-mode.
 pub const SCORE_MULTIPLIER: i64 = 5;
