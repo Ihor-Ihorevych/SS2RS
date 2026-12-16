@@ -223,6 +223,11 @@ pub struct ModelClips {
     /// where they rest by its last frame, with how it moves them: the Pyramid's doors and
     /// crystal in `Door_Opened`.
     opened: Vec<(String, Vec<MovedPart>)>,
+    /// T09-450: the skeleton and animations for the bones that carry hulls, from which the
+    /// simulation poses a puppet whose hulls follow its bones ([`crate::bone_pose`]). `None`
+    /// for a model without hulls or a skeleton; not saved (read again with the model).
+    #[serde(skip)]
+    rig: Option<Arc<crate::bone_pose::BoneRig>>,
 }
 
 /// T09-020g: a mechanism part an upper-body override clip moves ([`ModelClips::moved_parts`]).
@@ -460,15 +465,16 @@ impl ModelClips {
                 Vec::new()
             }
         };
-        let sets: Vec<&AnimSet> = model
+        let shared: Vec<Arc<AnimSet>> = model
             .anim_sets
             .iter()
             .filter_map(|source| match source {
-                AnimSetSource::Embedded(set) => Some(set),
-                AnimSetSource::External(p) => cache.0.get(p).and_then(|s| s.as_deref()),
+                AnimSetSource::Embedded(set) => Some(Arc::new(set.clone())),
+                AnimSetSource::External(p) => cache.0.get(p).and_then(Clone::clone),
                 _ => None,
             })
             .collect();
+        let sets: Vec<&AnimSet> = shared.iter().map(|s| &**s).collect();
         let read = |file: &str| vfs.read(&VfsPath::new(file).ok()?).ok();
         let hulled: Vec<u64> = crate::hull::primitives_from_model(&bytes, &read)
             .iter()
@@ -476,12 +482,18 @@ impl ModelClips {
             .filter(|&p| p != 0)
             .collect();
         let opened = moved_parts(&rig, &moving, &sets, &hulled);
+        let bones = rig
+            .skeleton()
+            .cloned()
+            .and_then(|skeleton| crate::bone_pose::BoneRig::new(skeleton, shared.clone(), &hulled))
+            .map(Arc::new);
         Ok(Self {
             clips,
             schemes,
             moving,
             rest,
             opened,
+            rig: bones,
         })
     }
 
@@ -493,6 +505,20 @@ impl ModelClips {
             .iter()
             .find(|(c, _)| c.eq_ignore_ascii_case(clip))
             .map_or(&[], |(_, parts)| parts.as_slice())
+    }
+
+    /// The model with this bone rig (tests and callers that built one already).
+    #[must_use]
+    pub fn with_bone_rig(mut self, rig: crate::bone_pose::BoneRig) -> Self {
+        self.rig = Some(Arc::new(rig));
+        self
+    }
+
+    /// The skeleton and animations that pose the bones carrying hulls (T09-450,
+    /// [`crate::bone_pose`]); `None` for a model without hulls or a skeleton.
+    #[must_use]
+    pub fn bone_rig(&self) -> Option<&crate::bone_pose::BoneRig> {
+        self.rig.as_deref()
     }
 
     /// The length of the clip called `name` (exact, else ignoring ASCII case) and the clip's own
@@ -532,6 +558,7 @@ impl ModelClips {
             moving: Vec::new(),
             rest: Vec::new(),
             opened: Vec::new(),
+            rig: None,
         }
     }
 
@@ -544,6 +571,7 @@ impl ModelClips {
             moving: Vec::new(),
             rest: Vec::new(),
             opened: Vec::new(),
+            rig: None,
         }
     }
 
@@ -868,6 +896,7 @@ mod tests {
             moving: Vec::new(),
             rest: Vec::new(),
             opened: Vec::new(),
+            rig: None,
         }
     }
 

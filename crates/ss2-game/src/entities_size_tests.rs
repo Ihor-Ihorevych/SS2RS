@@ -402,7 +402,9 @@ fn a_shot_meets_a_bone_driven_part_where_the_clip_drew_it() {
             world.puppet(id).unwrap().bone_driven_parts().len(),
             usize::from(follows)
         );
-        world.set_drawn_parts(id, vec![lifted]);
+        if follows {
+            world.puppet_mut(id).unwrap().drawn_parts = vec![lifted];
+        }
         let p = world.puppet(id).unwrap();
         let [(centre, _)] = p.hit_volumes()[..] else {
             panic!("one volume");
@@ -414,4 +416,62 @@ fn a_shot_meets_a_bone_driven_part_where_the_clip_drew_it() {
         // The drawn pose changes what is hit: the head stands 4 m up now.
         assert_eq!(shot_hits(&world, id, 4.0 * s), follows);
     }
+}
+
+/// T09-450: the simulation poses a bone-driven puppet from its own clips: no drawn model, the
+/// macro clock and the puppet's script clip are all it needs.
+#[test]
+fn a_bone_driven_puppet_takes_its_pose_from_its_own_clip_in_the_simulation() {
+    use crate::bone_pose::tests::rig;
+    let arm = crate::hull::part_id("Arm");
+    let sphere = Primitive {
+        kind: 0,
+        centre: Vec3::new(0.0, 2.0, 0.0),
+        axes: [Vec3::X, Vec3::Y, Vec3::Z],
+        size: [0.5, 0.0, 0.0],
+        part: arm,
+    };
+    let s = FILE_STRETCH * PLACED_STRETCH;
+    let lift = |follows: bool| {
+        let (mut world, id) = world(
+            PLACED_STRETCH,
+            PuppetBody {
+                bones_move_hulls: follows,
+                ..body()
+            },
+        );
+        let puppet = world.puppet_mut(id).unwrap();
+        puppet.solids = vec![sphere].into();
+        puppet.params_path = Some("Lizard.ep".to_string());
+        world.anims.puppet_clips.insert(
+            "Lizard.ep".to_string(),
+            (
+                Arc::new(crate::model_clips::ModelClips::default().with_bone_rig(rig())),
+                0.2,
+            ),
+        );
+        // At rest nothing has moved.
+        world.follow_bones(0.1);
+        assert!(world.puppet(id).unwrap().drawn_parts.is_empty());
+        // A script plays the clip; a second of the macro clock later the arm is raised.
+        world.play_gun_clip(id, "Raise", 2.0, 1.0, false);
+        world.anims.clock = u64::from(TRIGGER_TICK_HZ);
+        world.follow_bones(0.1);
+        let p = world.puppet(id).unwrap();
+        let [(centre, _)] = p.hit_volumes()[..] else {
+            panic!("one volume");
+        };
+        (p.drawn_parts.len(), centre)
+    };
+    let (n, centre) = lift(true);
+    assert_eq!(n, 1);
+    // The sphere at (0, 2, 0) is swung about the arm's pivot a metre up: to (-1, 1, 0).
+    assert!(
+        close(centre, AT + Vec3::new(-1.0, 1.0, 0.0) * s),
+        "{centre}"
+    );
+    // A puppet whose hulls do not follow its bones stays at rest.
+    let (n, centre) = lift(false);
+    assert_eq!(n, 0);
+    assert!(close(centre, AT + Vec3::new(0.0, 2.0, 0.0) * s), "{centre}");
 }

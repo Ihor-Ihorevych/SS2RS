@@ -1310,6 +1310,34 @@ fn clip_moments(
     })
 }
 
+impl GameplayWorld {
+    /// T09-450: every living puppet whose hulls follow its bones takes the pose its own clips
+    /// give ([`PuppetRuntime::follow_bones`]); called once a tick after the puppets have
+    /// thought.
+    pub(super) fn follow_bones(&mut self, dt: f32) {
+        let macro_now = self.macro_clock_seconds();
+        let (puppets, anims) = (&mut self.puppets, &self.anims);
+        for puppet in puppets
+            .values_mut()
+            .filter(|p| p.present() && p.alive && p.body.is_some_and(|b| b.bones_move_hulls))
+        {
+            let Some(rig) = puppet
+                .params_path
+                .as_deref()
+                .and_then(|p| anims.puppet_clips.get(p))
+                .and_then(|(clips, _)| clips.bone_rig())
+            else {
+                continue;
+            };
+            let scripts = anims
+                .playing
+                .get(&puppet.entity)
+                .map_or(&[][..], Vec::as_slice);
+            puppet.follow_bones(rig, dt, scripts, macro_now);
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "entities_anim_tests.rs"]
 mod tests;
