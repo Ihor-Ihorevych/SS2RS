@@ -8,7 +8,7 @@
 //! **What applies when.** An edit of an ordinary row is applied at once (a volume is heard, the quality is seen), together with every other ordinary row still
 //! pending. A *risky* row (the window mode and the resolution: [`RowSpec::risky`](crate::settings_model::RowSpec::risky)) stays pending, marked with a star, until the player chooses **Apply**; applying it
 //! opens the countdown: the new values are in force, **Enter** keeps them, **Esc** or the end of the time puts the old ones back. **Defaults** puts every row at its
-//! default and applies it the same way. **Back** leaves; with the pages of a hub, edits still pending first ask "A change has been detected. Do you want to apply these settings now?" (Yes applies them, No drops them, and either way the page is left), as the original's video page does.
+//! default and applies it the same way. **Back** leaves; with the pages of a hub, edits still pending first ask "A change has been detected. Do you want to apply these settings now?" (Yes applies them, No drops them, and either way the page is left), as the original's video page does. **Apply** and **Defaults** first ask "Apply these settings (this might take a while)?" and "Restore default settings?" (Yes does it, No drops the pending edits for Apply and does nothing for Defaults).
 //!
 //! **Focus.** One focus walks the tab strip, the rows of the tab and the buttons below them (up and down); left and right change a tab, a row's value or the button.
 //! Everything is reachable with the six [`NavInput`]s, so a keyboard, a gamepad and the stick all work, and the pointer can click any of it.
@@ -124,8 +124,8 @@ pub struct OptionsPanel {
     hub: Option<OptionsHub>,
     /// With a hub: the page that shows (while the focus is not on the hub's own links).
     page: usize,
-    /// The question over a page left with edits waiting for Apply, and what the answer goes on to do (T10-092).
-    asking: Option<(Asked, hub::Then)>,
+    /// The open question (over a page left with edits waiting for Apply, or over the Apply and Defaults buttons), and what its answer does.
+    asking: Option<(Asked, hub::Asking)>,
     /// After a "yes" that opened the keep-these-settings countdown: what to do once it is answered.
     after_confirm: Option<hub::Then>,
 }
@@ -417,30 +417,38 @@ impl OptionsPanel {
 
     fn press_footer(&mut self, i: usize) -> PanelOutcome {
         match i {
-            0 => PanelOutcome {
-                applied: self
-                    .screen
-                    .apply(self.now)
-                    .is_ok_and(|o| !o.changes.is_empty()),
-                close: false,
-            },
+            0 => {
+                self.ask(hub::Asking::Apply);
+                PanelOutcome::NONE
+            }
             1 => {
-                if self.screen.reset_all().is_err() {
-                    return PanelOutcome::NONE;
-                }
-                PanelOutcome {
-                    applied: self
-                        .screen
-                        .apply(self.now)
-                        .is_ok_and(|o| !o.changes.is_empty()),
-                    close: false,
-                }
+                self.ask(hub::Asking::Defaults);
+                PanelOutcome::NONE
             }
             _ => {
                 self.screen.revert();
                 PanelOutcome::CLOSE
             }
         }
+    }
+
+    /// Apply what waits, as the Apply button does; the outcome says whether a value changed (a display change may open the countdown).
+    pub(super) fn apply_pending(&mut self) -> PanelOutcome {
+        PanelOutcome {
+            applied: self
+                .screen
+                .apply(self.now)
+                .is_ok_and(|o| !o.changes.is_empty()),
+            close: false,
+        }
+    }
+
+    /// Every row of every tab at its default and applied: the Defaults button of the layout without a hub.
+    pub(super) fn defaults_all(&mut self) -> PanelOutcome {
+        if self.screen.reset_all().is_err() {
+            return PanelOutcome::NONE;
+        }
+        self.apply_pending()
     }
 
     fn click(&mut self, p: Vec2) -> PanelOutcome {
