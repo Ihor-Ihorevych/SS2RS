@@ -98,9 +98,9 @@ struct VertexIn {
     @location(12) sh_4: vec4<f32>,
     @location(13) sh_5: vec4<f32>,
     @location(14) sh_6: vec4<f32>,
-    // The mesh's second coordinates (a shade texture's own UV map, RFC 0013 amendment 29); the lightmap UVs again for
-    // a mesh without them, never read then.
-    @location(15) second_uv: vec2<f32>,
+    // The mesh's second coordinates in `xy` and its third ones in `zw` (a shade texture's own UV map, RFC 0013
+    // amendments 29 and 35); zeros for a mesh without them, never read then.
+    @location(15) second_uv: vec4<f32>,
 };
 
 struct VertexOut {
@@ -112,6 +112,7 @@ struct VertexOut {
     // The level's light at the vertex, in stored values (unclamped).
     @location(4) level: vec3<f32>,
     @location(5) second_uv: vec2<f32>,
+    @location(6) third_uv: vec2<f32>,
 };
 
 @vertex
@@ -124,7 +125,8 @@ fn vs_main(v: VertexIn) -> VertexOut {
     out.normal = (model * vec4<f32>(v.normal, 0.0)).xyz;
     out.uv = v.uv;
     out.lightmap_uv = v.lightmap_uv;
-    out.second_uv = v.second_uv;
+    out.second_uv = v.second_uv.xy;
+    out.third_uv = v.second_uv.zw;
     let sh = array<vec4<f32>, 7>(v.sh_0, v.sh_1, v.sh_2, v.sh_3, v.sh_4, v.sh_5, v.sh_6);
     out.level = level_light(sh, unit(out.normal));
     return out;
@@ -142,7 +144,7 @@ struct SkinnedIn {
     @location(9) weights: vec4<f32>,
     @location(10) lightmap_uv: vec2<f32>,
     // As `VertexIn::second_uv`.
-    @location(11) second_uv: vec2<f32>,
+    @location(11) second_uv: vec4<f32>,
 };
 
 // Linear blend skinning: the bind-pose vertex moved by its four skin matrices, weighted by the normalised weights; all
@@ -171,7 +173,8 @@ fn vs_skinned(v: SkinnedIn) -> VertexOut {
     out.normal = (model * (skin * vec4<f32>(v.normal, 0.0))).xyz;
     out.uv = v.uv;
     out.lightmap_uv = v.lightmap_uv;
-    out.second_uv = v.second_uv;
+    out.second_uv = v.second_uv.xy;
+    out.third_uv = v.second_uv.zw;
     out.level = level_light(skinned_lighting.c, unit(out.normal));
     return out;
 }
@@ -188,10 +191,12 @@ fn tile(uv: vec2<f32>, t: vec4<f32>) -> vec2<f32> {
     return uv * t.xy + t.zw;
 }
 
-// The coordinates shade layer `bit` (0 to 2, the add texture 3) is read with: the mesh's own or its second ones.
+// The coordinates shade layer `bit` (0 to 2, the add texture 3) is read with: the mesh's own, its second ones or its
+// third ones (the bits four higher).
 fn layer_uv(f: VertexOut, bit: u32) -> vec2<f32> {
-    let second = (u32(material.base_v.w + 0.5) >> bit) & 1u;
-    return select(f.uv, f.second_uv, second == 1u);
+    let flags = u32(material.base_v.w + 0.5) >> bit;
+    let own = select(f.uv, f.second_uv, (flags & 1u) == 1u);
+    return select(own, f.third_uv, ((flags >> 4u) & 1u) == 1u);
 }
 
 // Set by the pipelines that draw into a multisampled target with alpha-to-coverage on (the opaque ones): an

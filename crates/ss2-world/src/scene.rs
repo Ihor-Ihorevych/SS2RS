@@ -38,6 +38,10 @@ pub struct ModelPart {
     /// ([`ShadeMaterial::second_uv`](ss2_render_api::scene_data::ShadeMaterial::second_uv), amendment 29); `None` for
     /// the others.
     pub mask_uvs: Option<Vec<[f32; 2]>>,
+    /// The third texture coordinates of each vertex, for a part whose shade material also reads a texture on a third
+    /// UV map ([`ShadeMaterial::third_uv`](ss2_render_api::scene_data::ShadeMaterial::third_uv), amendment 35); only
+    /// with `mask_uvs`; `None` for the others.
+    pub third_uvs: Option<Vec<[f32; 2]>>,
 }
 
 /// Triangles that collide, in the model's own space.
@@ -126,6 +130,9 @@ pub struct SkinnedPart {
     /// reads a shade texture on a second UV map ([`ModelPart::mask_uvs`], RFC 0013 amendment 29: the palms'
     /// gradients, the ivy's stains); `None` for the others.
     pub mask_uvs: Option<Vec<[f32; 2]>>,
+    /// The third texture coordinates of each vertex, for a part whose shade material also reads a texture on a third
+    /// UV map ([`ModelPart::third_uvs`], amendment 31: the bush's stain); only with `mask_uvs`; `None` for the others.
+    pub third_uvs: Option<Vec<[f32; 2]>>,
 }
 
 /// One key of a [`BoneTrack`].
@@ -920,7 +927,11 @@ fn model_bytes(model: &ModelData) -> (usize, usize) {
     let meshes = model
         .parts
         .iter()
-        .map(|p| mesh_bytes(&p.mesh) + p.mask_uvs.as_deref().map_or(0, bytes_of))
+        .map(|p| {
+            mesh_bytes(&p.mesh)
+                + p.mask_uvs.as_deref().map_or(0, bytes_of)
+                + p.third_uvs.as_deref().map_or(0, bytes_of)
+        })
         .sum();
     (meshes, collision_bytes(model.collision.as_ref()))
 }
@@ -987,7 +998,8 @@ impl LevelScene {
                     + bytes_of(&m.indices)
                     + bytes_of(&m.inverse_bind)
                     + m.lightmap_uvs.as_deref().map_or(0, bytes_of)
-                    + part.mask_uvs.as_deref().map_or(0, bytes_of);
+                    + part.mask_uvs.as_deref().map_or(0, bytes_of)
+                    + part.third_uvs.as_deref().map_or(0, bytes_of);
             }
             out.animations += model
                 .animations
@@ -1086,10 +1098,17 @@ impl LevelScene {
                 part.mesh
                     .validate()
                     .map_err(|e| wrap(format!("model {i} ({}) part {j}", model.name), e))?;
-                if let Some(uvs) = &part.mask_uvs
-                    && (uvs.len() != part.mesh.vertices.len()
-                        || !uvs.iter().flatten().all(|c| c.is_finite()))
-                {
+                if let Some(uvs) = part.third_uvs.as_ref().filter(|_| part.mask_uvs.is_none()) {
+                    return bad(format!(
+                        "model {i} ({}) part {j} has {} third coordinates without second ones",
+                        model.name,
+                        uvs.len()
+                    ));
+                }
+                if let Some(uvs) = part.mask_uvs.iter().chain(&part.third_uvs).find(|uvs| {
+                    uvs.len() != part.mesh.vertices.len()
+                        || !uvs.iter().flatten().all(|c| c.is_finite())
+                }) {
                     return bad(format!(
                         "model {i} ({}) part {j} has {} mask coordinates for {} vertices or one is not finite",
                         model.name,
@@ -1563,6 +1582,7 @@ impl LevelScene {
                     },
                     material: 0,
                     mask_uvs: None,
+                    third_uvs: None,
                 }],
                 collision: Some(collision),
             }],
@@ -1680,6 +1700,7 @@ pub fn test_skinned_bar() -> SkinnedModelData {
             },
             material: 0,
             mask_uvs: None,
+            third_uvs: None,
         }],
         skeleton,
         animations: vec![SkeletalAnimation {
@@ -1729,6 +1750,7 @@ pub fn test_skinned_bar_with_attachment() -> SkinnedModelData {
                 },
                 material: 0,
                 mask_uvs: None,
+                third_uvs: None,
             }],
             collision: None,
         }),

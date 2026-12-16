@@ -31,8 +31,8 @@ use ss2_render_api::skinning::{SkinnedMeshData, SkinnedVertex};
 use ss2_world::scene::{AnimationPlayer, LevelScene, ModelPart};
 
 use crate::level_session::{
-    alpha_cutoff, create_skinned_part_mesh, part_lightmap, pass_looks, reads_second_uvs,
-    shade_look, skinned_refraction,
+    MeshUvs, alpha_cutoff, create_skinned_part_mesh, model_part_uvs, part_lightmap, pass_looks,
+    shade_look, skinned_part_uvs, skinned_refraction,
 };
 
 /// A static mesh as a skinned one with a single bone every vertex follows fully (module docs).
@@ -55,14 +55,15 @@ pub(crate) fn one_bone(mesh: &MeshData) -> SkinnedMeshData {
     }
 }
 
-/// Whether a carried static part's mesh is uploaded with its second coordinates (T04-084): its model's own material
+/// Which extra coordinates a carried static part's mesh is uploaded with (T04-084, T04-086): its model's own material
 /// reads shade textures there. A placement's own material comes from the same preset, so it reads them on the same
-/// UV map.
-fn second_uvs_of(scene: &LevelScene, part: &ModelPart) -> bool {
+/// UV maps.
+fn second_uvs_of(scene: &LevelScene, part: &ModelPart) -> MeshUvs {
     scene
         .materials
         .get(part.material as usize)
-        .is_some_and(|m| reads_second_uvs(m, part.mask_uvs.is_some()))
+        .map(|m| model_part_uvs(m, part))
+        .unwrap_or_default()
 }
 
 /// Whether a carried static part's mesh is uploaded with its second coordinates because its refraction reads its
@@ -141,9 +142,20 @@ pub(crate) fn build(
                 .iter()
                 .map(|p| match &p.mask_uvs {
                     // T04-084: with its second coordinates when its shade textures read them.
-                    Some(uvs) if second_uvs_of(scene, p) || mask_uvs_of(scene, p) => {
-                        renderer.create_skinned_mesh_with_second_uvs(&one_bone(&p.mesh), uvs)
-                    }
+                    Some(uvs) if second_uvs_of(scene, p).second || mask_uvs_of(scene, p) => match p
+                        .third_uvs
+                        .as_deref()
+                        .filter(|_| second_uvs_of(scene, p).third)
+                    {
+                        Some(third) => renderer.create_skinned_mesh_with_third_uvs(
+                            &one_bone(&p.mesh),
+                            uvs,
+                            third,
+                        ),
+                        None => {
+                            renderer.create_skinned_mesh_with_second_uvs(&one_bone(&p.mesh), uvs)
+                        }
+                    },
                     _ => renderer.create_skinned_mesh(&one_bone(&p.mesh)),
                 })
                 .collect::<Result<Vec<_>, _>>()
@@ -224,10 +236,10 @@ pub(crate) fn build(
                 palette: palette.clone(),
                 bounds,
                 lightmap: part_lightmap(lightmap, part.mesh.lightmap_uvs.is_some(), material),
-                shade: shade_look(material, part.mask_uvs.is_some(), |t| {
+                shade: shade_look(material, skinned_part_uvs(part), |t| {
                     textures.get(t as usize).copied()
                 }),
-                passes: pass_looks(material, part.mask_uvs.is_some(), |t| {
+                passes: pass_looks(material, skinned_part_uvs(part), |t| {
                     textures.get(t as usize).copied()
                 }),
                 refraction: skinned_refraction(material, part.mask_uvs.is_some(), textures),

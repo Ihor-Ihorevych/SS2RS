@@ -161,6 +161,7 @@ fn an_additive_shade_surface_adds_its_colour_to_what_is_behind() {
             shades: [None; 3],
             add: None,
             second_uv: [false; 4],
+            third_uv: [false; 4],
             animation: None,
         }),
         passes: Vec::new(),
@@ -198,6 +199,7 @@ fn shade_on(
         ],
         add: None,
         second_uv: [second, false, false, false],
+        third_uv: [false; 4],
         animation: None,
     }
 }
@@ -225,7 +227,9 @@ fn a_shade_texture_is_read_on_the_mesh_s_second_coordinates() {
         .unwrap();
     let plain = r.create_mesh(&square()).unwrap();
     for (u, want) in [(0.25, [0, 0, 0, 255]), (0.75, [255, 255, 255, 255])] {
-        let mesh = r.create_layered_mesh(&square(), &[[u, 0.5]; 4]).unwrap();
+        let mesh = r
+            .create_shade_mesh(&square(), &[[u, 0.5]; 4], None)
+            .unwrap();
         let surface = WorldBatch {
             shade: Some(shade_on(shade, true, ParticleBlend::Opaque)),
             ..batch(mesh, [1.0; 4], -3.0)
@@ -250,6 +254,66 @@ fn a_shade_texture_is_read_on_the_mesh_s_second_coordinates() {
     );
 }
 
+/// T04-086: a shade texture on the mesh's third coordinates is read there, not on its second ones: the square's second
+/// coordinates sit on the shade texture's black texel and its third ones on the grey one, so a layer flagged third is
+/// white and one flagged second is black; a mesh made without third coordinates cannot be given a third-flagged layer.
+#[test]
+fn a_shade_texture_is_read_on_the_mesh_s_third_coordinates() {
+    use ss2_render_api::particles::ParticleBlend;
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((64, 64)) else {
+        return;
+    };
+    let shade = r
+        .create_texture(&TextureData {
+            width: 2,
+            height: 1,
+            format: TexelFormat::Rgba8,
+            mips: vec![vec![0, 0, 0, 255, 128, 128, 128, 255]],
+            repeat_u: true,
+            repeat_v: true,
+            cube: false,
+        })
+        .unwrap();
+    let third = |look: crate::ShadeLook| crate::ShadeLook {
+        third_uv: [true, false, false, false],
+        ..look
+    };
+    let mesh = r
+        .create_shade_mesh(&square(), &[[0.25, 0.5]; 4], Some(&[[0.75, 0.5]; 4][..]))
+        .unwrap();
+    for (look, want) in [
+        (shade_on(shade, true, ParticleBlend::Opaque), [0, 0, 0, 255]),
+        (
+            third(shade_on(shade, false, ParticleBlend::Opaque)),
+            [255; 4],
+        ),
+    ] {
+        let surface = WorldBatch {
+            shade: Some(look),
+            ..batch(mesh, [1.0; 4], -3.0)
+        };
+        r.set_world(vec![surface]).unwrap();
+        let img = r.render_world_to_image(&camera(), None, SKY).unwrap();
+        assert!(
+            close(px(&img, 32, 32), want, 3),
+            "{:?} for {want:?}",
+            px(&img, 32, 32)
+        );
+    }
+    let second_only = r
+        .create_shade_mesh(&square(), &[[0.25, 0.5]; 4], None)
+        .unwrap();
+    let flat = WorldBatch {
+        shade: Some(third(shade_on(shade, false, ParticleBlend::Opaque))),
+        ..batch(second_only, [1.0; 4], -3.0)
+    };
+    assert!(
+        r.set_world(vec![flat]).is_err(),
+        "a mesh without third coordinates"
+    );
+}
+
 /// T04-072: alpha-blended shade surfaces are drawn back to front whatever order they are given in, so the nearer one
 /// is laid over the farther one: half-see-through red in front of half-see-through green comes out mostly red.
 #[test]
@@ -269,6 +333,7 @@ fn alpha_blended_shade_surfaces_are_drawn_back_to_front() {
             shades: [None; 3],
             add: None,
             second_uv: [false; 4],
+            third_uv: [false; 4],
             animation: None,
         }),
         ..batch(mesh, [1.0; 4], z)
@@ -319,6 +384,7 @@ fn a_shade_look_s_gradient_runs_at_the_animation_clock() {
             shades: [None; 3],
             add: None,
             second_uv: [false; 4],
+            third_uv: [false; 4],
             animation: Some(std::sync::Arc::new(animation)),
         }),
         passes: Vec::new(),
@@ -356,6 +422,7 @@ fn a_shade_surface_is_lit_by_the_level_s_sun_from_the_front_only() {
             shades: [None; 3],
             add: None,
             second_uv: [false; 4],
+            third_uv: [false; 4],
             animation: None,
         }),
         passes: Vec::new(),
@@ -417,6 +484,7 @@ fn a_later_config_lands_on_its_first_configs_pixels() {
             shades: [None; 3],
             add: None,
             second_uv: [false; 4],
+            third_uv: [false; 4],
             animation: None,
         }),
         replaces_base: false,
@@ -1861,6 +1929,7 @@ fn a_new_list_keeps_the_looks_it_holds_and_draws_as_a_full_build_does() {
         shades: [None; 3],
         add: None,
         second_uv: [false; 4],
+        third_uv: [false; 4],
         animation,
     };
     let pulse = std::sync::Arc::new(ShadeAnimation {

@@ -72,8 +72,8 @@ use ss2_world::load::{LoadOptions, load_standalone_model};
 use ss2_world::scene::{AnimationPlayer, ModelData, SkinnedModelData};
 
 use crate::level_session::{
-    alpha_cutoff, create_part_mesh, create_skinned_part_mesh, pass_looks, reads_second_uvs,
-    shade_look, skinned_refraction,
+    alpha_cutoff, create_part_mesh, create_skinned_part_mesh, model_part_uvs, pass_looks,
+    shade_look, skinned_part_uvs, skinned_refraction,
 };
 
 /// How far into the open animation a door at `openness` (`[0, 1]`) shows, given the clip's own
@@ -409,10 +409,10 @@ pub(crate) fn rebuild(
                         palette: palette.clone(),
                         bounds,
                         lightmap: None,
-                        shade: shade_look(material, part.mask_uvs.is_some(), |t| {
+                        shade: shade_look(material, skinned_part_uvs(part), |t| {
                             model.textures.get(t as usize).copied()
                         }),
-                        passes: pass_looks(material, part.mask_uvs.is_some(), |t| {
+                        passes: pass_looks(material, skinned_part_uvs(part), |t| {
                             model.textures.get(t as usize).copied()
                         }),
                         refraction: skinned_refraction(
@@ -451,16 +451,12 @@ pub(crate) fn rebuild(
                         alpha_cutoff: alpha_cutoff(material),
                         instances: vec![snap.model_transform],
                         lightmap: None,
-                        shade: shade_look(
-                            material,
-                            reads_second_uvs(material, part.mask_uvs.is_some()),
-                            |t| model.textures.get(t as usize).copied(),
-                        ),
-                        passes: pass_looks(
-                            material,
-                            reads_second_uvs(material, part.mask_uvs.is_some()),
-                            |t| model.textures.get(t as usize).copied(),
-                        ),
+                        shade: shade_look(material, model_part_uvs(material, part), |t| {
+                            model.textures.get(t as usize).copied()
+                        }),
+                        passes: pass_looks(material, model_part_uvs(material, part), |t| {
+                            model.textures.get(t as usize).copied()
+                        }),
                     });
                 }
             }

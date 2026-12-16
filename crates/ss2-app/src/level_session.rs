@@ -368,36 +368,77 @@ pub(crate) fn reads_second_uvs(material: &MaterialData, part_has_them: bool) -> 
             }))
 }
 
+/// Whether a part's material reads a shade or add texture on the part's third coordinates (T04-086), as
+/// [`reads_second_uvs`]; the part has them only together with its second ones.
+pub(crate) fn reads_third_uvs(material: &MaterialData, part_has_them: bool) -> bool {
+    use ss2_render_api::scene_data::PassProgram;
+    let reads = |s: &ss2_render_api::scene_data::ShadeMaterial| s.third_uv.contains(&true);
+    part_has_them
+        && (material.shade.as_ref().is_some_and(reads)
+            || material.passes.iter().any(|p| match &p.program {
+                PassProgram::Shade(s) => reads(s),
+                _ => false,
+            }))
+}
+
+/// Which extra texture coordinates a part's mesh was made with, for [`shade_look`] and [`pass_looks`]: a layer on a set
+/// the mesh does not have is left out. A `bool` is the second coordinates alone (an animated mesh has no third ones).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MeshUvs {
+    pub second: bool,
+    pub third: bool,
+}
+
+impl From<bool> for MeshUvs {
+    fn from(second: bool) -> Self {
+        MeshUvs {
+            second,
+            third: false,
+        }
+    }
+}
+
+/// The extra coordinates a static part's mesh is made with for `material` ([`create_part_mesh`]).
+pub(crate) fn model_part_uvs(material: &MaterialData, part: &ModelPart) -> MeshUvs {
+    let second = reads_second_uvs(material, part.mask_uvs.is_some());
+    MeshUvs {
+        second,
+        third: second && reads_third_uvs(material, part.third_uvs.is_some()),
+    }
+}
+
 /// A shade material's look for the renderer (RFC 0013 amendment 17, T04-067), its textures looked up by `texture`
 /// (a layer whose texture is missing is left out); `None` for the other materials. A shade or add texture on the
-/// mesh part's second coordinates (amendment 29) is kept when the mesh is made with them (`second_uvs`: a static
-/// mesh when [`reads_second_uvs`], a level's skinned mesh when its part has them) and left out otherwise.
+/// mesh part's second or third coordinates (amendments 29 and 35) is kept when the mesh is made with them (`uvs`: a
+/// static mesh by [`model_part_uvs`], a level's skinned mesh when its part has second ones) and left out otherwise.
 pub(crate) fn shade_look(
     material: &MaterialData,
-    second_uvs: bool,
+    uvs: impl Into<MeshUvs>,
     texture: impl Fn(u32) -> Option<TextureHandle>,
 ) -> Option<ShadeLook> {
+    let uvs = uvs.into();
     let s = material.shade.as_ref()?;
-    let layer = |l: Option<ss2_render_api::scene_data::MaterialLayer>, second: bool| {
-        let l = l.filter(|_| second_uvs || !second)?;
-        Some(LayerTexture {
-            texture: texture(l.texture)?,
-            colour: l.colour,
-            uv: l.uv,
-        })
-    };
+    let layer =
+        |l: Option<ss2_render_api::scene_data::MaterialLayer>, second: bool, third: bool| {
+            let l = l.filter(|_| (uvs.second || !second) && (uvs.third || !third))?;
+            Some(LayerTexture {
+                texture: texture(l.texture)?,
+                colour: l.colour,
+                uv: l.uv,
+            })
+        };
     // The renderer multiplies by the shades in order: a missing one ends the list.
     let mut shades = [None; 3];
     for (slot, l) in shades.iter_mut().zip(
         s.shades
             .iter()
-            .zip(s.second_uv)
-            .map(|(l, second)| layer(*l, second))
+            .zip(s.second_uv.into_iter().zip(s.third_uv))
+            .map(|(l, (second, third))| layer(*l, second, third))
             .take_while(Option::is_some),
     ) {
         *slot = l;
     }
-    let add = layer(s.add, s.second_uv[3]);
+    let add = layer(s.add, s.second_uv[3], s.third_uv[3]);
     Some(ShadeLook {
         colour: s.colour,
         full_bright: s.full_bright,
@@ -409,37 +450,52 @@ pub(crate) fn shade_look(
         base_uv: s.base_uv,
         shades,
         add,
-        second_uv: if second_uvs { s.second_uv } else { [false; 4] },
+        second_uv: if uvs.second { s.second_uv } else { [false; 4] },
+        third_uv: if uvs.third { s.third_uv } else { [false; 4] },
         animation: s.animation.clone(),
     })
 }
 
-/// Upload a static model part's mesh, with its second coordinates when `material`'s shade textures read them
-/// ([`reads_second_uvs`]; T04-084: a door's, mover's, item's, held model's or tool's), and say whether it carries
-/// them: [`shade_look`]'s `second_uvs`.
+/// Upload a static model part's mesh, with its second and third coordinates when `material`'s shade textures read them
+/// ([`model_part_uvs`]; T04-084: a door's, mover's, item's, held model's or tool's; T04-086: the third), and say which
+/// it carries: [`shade_look`]'s `uvs`.
 pub(crate) fn create_part_mesh(
     renderer: &mut Renderer,
     part: &ModelPart,
     material: &MaterialData,
-) -> Result<(MeshHandle, bool), ss2_render::RenderError> {
+) -> Result<(MeshHandle, MeshUvs), ss2_render::RenderError> {
+    let uvs = model_part_uvs(material, part);
     match &part.mask_uvs {
-        Some(uvs) if reads_second_uvs(material, true) => {
-            Ok((renderer.create_layered_mesh(&part.mesh, uvs)?, true))
+        Some(second) if uvs.second => {
+            let third = part.third_uvs.as_deref().filter(|_| uvs.third);
+            Ok((renderer.create_shade_mesh(&part.mesh, second, third)?, uvs))
         }
-        _ => Ok((renderer.create_mesh(&part.mesh)?, false)),
+        _ => Ok((renderer.create_mesh(&part.mesh)?, MeshUvs::default())),
     }
 }
 
-/// Upload an animated model part's mesh, with its second coordinates when it has them (the loader gives them to a
-/// part only when its shade material reads a texture there, T04-072): a level's animated placement, a character, a
-/// door or the view model (T04-084). Its draws pass `part.mask_uvs.is_some()` to [`shade_look`].
+/// Upload an animated model part's mesh, with its second and third coordinates when it has them (the loader gives
+/// them to a part only when its shade material reads a texture there, T04-072, T04-086): a level's animated placement,
+/// a character, a door or the view model (T04-084). Its draws pass [`skinned_part_uvs`] to [`shade_look`].
 pub(crate) fn create_skinned_part_mesh(
     renderer: &mut Renderer,
     part: &SkinnedPart,
 ) -> Result<SkinnedMeshHandle, ss2_render::RenderError> {
-    match &part.mask_uvs {
-        Some(uvs) => renderer.create_skinned_mesh_with_second_uvs(&part.mesh, uvs),
-        None => renderer.create_skinned_mesh(&part.mesh),
+    match (&part.mask_uvs, &part.third_uvs) {
+        (Some(second), Some(third)) => {
+            renderer.create_skinned_mesh_with_third_uvs(&part.mesh, second, third)
+        }
+        (Some(second), None) => renderer.create_skinned_mesh_with_second_uvs(&part.mesh, second),
+        (None, _) => renderer.create_skinned_mesh(&part.mesh),
+    }
+}
+
+/// The extra coordinates [`create_skinned_part_mesh`] made `part`'s mesh with, for [`shade_look`] and [`pass_looks`].
+pub(crate) fn skinned_part_uvs(part: &SkinnedPart) -> MeshUvs {
+    let second = part.mask_uvs.is_some();
+    MeshUvs {
+        second,
+        third: second && part.third_uvs.is_some(),
     }
 }
 
@@ -480,13 +536,15 @@ pub(crate) fn skinned_refraction(
 /// A material's later configs for the renderer (RFC 0013 amendment 26, T04-071), its textures looked up by `texture`:
 /// each drawn over the one before with its own blend type, as the original draws a preset. A texture that is missing
 /// is drawn as the program's stand-in (a shade pass without its base texture is left out). A shade pass's textures on
-/// the part's second coordinates are kept when the mesh is made with them (`second_uvs`, as [`shade_look`]'s; T04-084).
+/// the part's second and third coordinates are kept when the mesh is made with them (`uvs`, as [`shade_look`]'s; T04-084,
+/// T04-086).
 pub(crate) fn pass_looks(
     material: &MaterialData,
-    second_uvs: bool,
+    uvs: impl Into<MeshUvs>,
     texture: impl Fn(u32) -> Option<TextureHandle>,
 ) -> Vec<PassLook> {
     use ss2_render_api::scene_data::{PassProgram, TiledTexture};
+    let uvs = uvs.into();
     let tiled = |t: Option<TiledTexture>| {
         let t = t?;
         Some(TiledTexture {
@@ -505,7 +563,7 @@ pub(crate) fn pass_looks(
                         passes: Vec::new(),
                         ..MaterialData::FALLBACK
                     };
-                    let mut look = shade_look(&shade, second_uvs, &texture)?;
+                    let mut look = shade_look(&shade, uvs, &texture)?;
                     // A pass lands on its first config's pixels, so its blending does not depend on the order.
                     look.blend = s.blend;
                     PassLookProgram::Shade(look)
@@ -789,6 +847,7 @@ pub(crate) fn upload_with(
             // The part's meshes, made once for every group that needs one: plain, with the mask coordinates.
             let mut plain: Option<MeshHandle> = None;
             let mut masked: Option<MeshHandle> = None;
+            let mut shaded: Option<MeshHandle> = None;
             // Water is drawn without the lightmap: its placements go in one batch per material.
             let mut water_groups: std::collections::BTreeMap<u32, Vec<Placed>> =
                 std::collections::BTreeMap::new();
@@ -838,16 +897,18 @@ pub(crate) fn upload_with(
                     continue;
                 }
                 // T04-072: a shade texture on another UV map is read on the part's second coordinates.
-                let second = reads_second_uvs(material, part.mask_uvs.is_some());
-                let mesh = match (second, &part.mask_uvs) {
-                    (true, Some(uvs)) => match masked {
+                let second = model_part_uvs(material, part);
+                let mesh = match (second.second, &part.mask_uvs) {
+                    (true, Some(uvs)) => match shaded {
                         Some(m) => m,
                         None => {
+                            // T04-086: with the third coordinates when the part has them (any material of its groups
+                            // may read them).
                             let m = renderer
-                                .create_layered_mesh(&part.mesh, uvs)
+                                .create_shade_mesh(&part.mesh, uvs, part.third_uvs.as_deref())
                                 .map_err(|e| e.to_string())?;
                             report.meshes += 1;
-                            *masked.insert(m)
+                            *shaded.insert(m)
                         }
                     },
                     _ => match plain {
@@ -1289,10 +1350,10 @@ fn upload_skinned(
                 palette: palette.clone(),
                 bounds: bounds[m],
                 lightmap,
-                shade: shade_look(material, part.mask_uvs.is_some(), |t| {
+                shade: shade_look(material, skinned_part_uvs(part), |t| {
                     textures.get(t as usize).copied()
                 }),
-                passes: pass_looks(material, part.mask_uvs.is_some(), |t| {
+                passes: pass_looks(material, skinned_part_uvs(part), |t| {
                     textures.get(t as usize).copied()
                 }),
                 refraction: skinned_refraction(material, part.mask_uvs.is_some(), textures),
@@ -2019,6 +2080,7 @@ mod tests {
                 shades: [Some(layer(1)), Some(layer(2)), None],
                 add: None,
                 second_uv: [true, false, false, false],
+                third_uv: [false; 4],
                 animation: None,
             }),
             refraction: None,
@@ -2037,12 +2099,32 @@ mod tests {
             look.second_uv, [false; 4],
             "a mesh without second coordinates"
         );
+        // T04-086: the layers on the third coordinates are flagged only for a mesh made with them.
+        let mut third = material.clone();
+        let mut shade = third.shade.take().unwrap();
+        shade.second_uv = [false; 4];
+        shade.third_uv = [false, true, false, false];
+        third.shade = Some(shade);
+        assert!(!reads_third_uvs(&third, false));
+        assert!(reads_third_uvs(&third, true));
+        let both = MeshUvs {
+            second: true,
+            third: true,
+        };
+        let look = shade_look(&third, both, |_| None).unwrap();
+        assert_eq!(look.third_uv, [false, true, false, false]);
+        let look = shade_look(&third, true, |_| None).unwrap();
+        assert_eq!(
+            look.third_uv, [false; 4],
+            "a mesh without third coordinates"
+        );
         // T04-084: a material whose shade pass alone reads the second coordinates still has its mesh made with them.
         use ss2_render_api::scene_data::{MaterialPass, PassProgram};
         let mut pass_only = material.clone();
         let mut shade = pass_only.shade.take().unwrap();
         pass_only.shade = Some(ShadeMaterial {
             second_uv: [false; 4],
+            third_uv: [false; 4],
             ..shade.clone()
         });
         assert!(!reads_second_uvs(&pass_only, true));
