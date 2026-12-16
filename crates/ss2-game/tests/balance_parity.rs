@@ -1,6 +1,7 @@
 //! Data-gated (skips without `SS2_DATA_DIR`): roadmap T09-030, the balance table. For every player
 //! weapon and for the enemies of `1_1_jungle`, `1_2_ApproachingVillage`, `1_3_village`,
-//! `1_4_approachingcity` and `5_2_seasidetownapproaching`, the numbers OUR data
+//! `1_4_approachingcity`, `5_2_seasidetownapproaching`, `2_1_swamp`, `2_2_deserted_base` and
+//! `2_3_branchester`, the numbers OUR data
 //! and code give (damage per shot, rate of fire, projectile speed, enemy health, walk and run
 //! speed, time to kill) are set against the numbers the original's own files hold.
 //!
@@ -163,8 +164,12 @@ const WEAPONS: &[WeaponOracle] = &[
 
 /// One band of a character's `Default` state: where it ends, and the speed factor of its velocity
 /// adjuster (every mover of these characters has a factor of 1; a band with no mover is walked
-/// towards the foe).
+/// towards the foe). [`STILL`] where the band's mover keeps the character still (`DontMove`) or has
+/// no mover: the file gives no speed to set against.
 type Band = (f32, f32);
+
+/// The factor of a band that has no speed to check.
+const STILL: f32 = -1.0;
 
 /// One melee attack by its id: damage and radius.
 type Melee = (&'static str, f32, f32);
@@ -189,7 +194,14 @@ struct EnemyOracle {
     leaps: &'static [(&'static str, f32)],
     /// `rof_fSpeedMultiplier` of the run-overs by id.
     run_overs: &'static [(&'static str, f32)],
+    /// The shooting processes that fire bullets, by id: the waits before, for the aim and after,
+    /// the bullets of a blast and the damage of each.
+    bullets: &'static [Fire],
 }
+
+/// One shooting process that fires bullets by its id: the waits before, for the aim and after, the
+/// bullets of its first blast and the damage of one bullet.
+type Fire = (&'static str, f32, f32, f32, u32, f32);
 
 const ENEMIES: &[EnemyOracle] = &[
     EnemyOracle {
@@ -208,6 +220,7 @@ const ENEMIES: &[EnemyOracle] = &[
         shoot: &[("ThrowAxe", 0.0, 0.0, 0.25, 75.0, 20.0)],
         leaps: &[],
         run_overs: &[],
+        bullets: &[],
     },
     EnemyOracle {
         stem: "Lizard",
@@ -219,6 +232,7 @@ const ENEMIES: &[EnemyOracle] = &[
         shoot: &[],
         leaps: &[("JumpAttack", 15.0)],
         run_overs: &[],
+        bullets: &[],
     },
     EnemyOracle {
         stem: "Neanderthal",
@@ -230,6 +244,7 @@ const ENEMIES: &[EnemyOracle] = &[
         shoot: &[],
         leaps: &[("RunningKick", 30.0)],
         run_overs: &[("RunOverFoe", 1.3)],
+        bullets: &[],
     },
     EnemyOracle {
         stem: "Neanderthal_NoShield",
@@ -241,6 +256,7 @@ const ENEMIES: &[EnemyOracle] = &[
         shoot: &[],
         leaps: &[("Leap", 30.0)],
         run_overs: &[("RunOverFoe", 2.0)],
+        bullets: &[],
     },
     EnemyOracle {
         stem: "SciFi_Commander",
@@ -261,6 +277,7 @@ const ENEMIES: &[EnemyOracle] = &[
         ],
         leaps: &[],
         run_overs: &[],
+        bullets: &[],
     },
     EnemyOracle {
         stem: "SciFi_Destroyer",
@@ -278,6 +295,7 @@ const ENEMIES: &[EnemyOracle] = &[
         shoot: &[("Shoot", 0.0, 0.8, 0.2, 20.0, 10.0)],
         leaps: &[],
         run_overs: &[],
+        bullets: &[],
     },
     EnemyOracle {
         stem: "SciFi_Grunt",
@@ -295,6 +313,7 @@ const ENEMIES: &[EnemyOracle] = &[
         shoot: &[("Shoot", 0.0, 0.5, 0.1, 30.0, 10.0)],
         leaps: &[],
         run_overs: &[],
+        bullets: &[],
     },
     EnemyOracle {
         stem: "Albino",
@@ -306,6 +325,7 @@ const ENEMIES: &[EnemyOracle] = &[
         shoot: &[("Shoot", 0.5, 0.0, 0.5, 40.0, 5.0)],
         leaps: &[],
         run_overs: &[],
+        bullets: &[],
     },
     EnemyOracle {
         stem: "Kamikaze",
@@ -317,6 +337,7 @@ const ENEMIES: &[EnemyOracle] = &[
         shoot: &[],
         leaps: &[],
         run_overs: &[],
+        bullets: &[],
     },
     EnemyOracle {
         stem: "Rhino",
@@ -328,6 +349,7 @@ const ENEMIES: &[EnemyOracle] = &[
         shoot: &[],
         leaps: &[],
         run_overs: &[("Kick", 1.0)],
+        bullets: &[],
     },
     EnemyOracle {
         stem: "BullSoldier",
@@ -339,6 +361,7 @@ const ENEMIES: &[EnemyOracle] = &[
         shoot: &[("LaunchRockets", 0.0, 1.0, 0.5, 40.0, 20.0)],
         leaps: &[],
         run_overs: &[],
+        bullets: &[],
     },
     EnemyOracle {
         stem: "Tank",
@@ -356,6 +379,7 @@ const ENEMIES: &[EnemyOracle] = &[
         shoot: &[("TankRocket", 0.0, 1.0, 0.5, 80.0, 10.0)],
         leaps: &[],
         run_overs: &[],
+        bullets: &[],
     },
     EnemyOracle {
         stem: "Tank",
@@ -373,6 +397,7 @@ const ENEMIES: &[EnemyOracle] = &[
         shoot: &[("TankRocket", 0.0, 1.0, 0.5, 80.0, 10.0)],
         leaps: &[],
         run_overs: &[],
+        bullets: &[],
     },
     EnemyOracle {
         stem: "SciFi_Gunner",
@@ -390,6 +415,7 @@ const ENEMIES: &[EnemyOracle] = &[
         shoot: &[("Shoot", 0.0, 1.0, 0.5, 40.0, 5.0)],
         leaps: &[],
         run_overs: &[],
+        bullets: &[],
     },
     EnemyOracle {
         stem: "Spider_Big",
@@ -401,6 +427,7 @@ const ENEMIES: &[EnemyOracle] = &[
         shoot: &[("Shoot", 0.25, 0.0, 0.75, 90.0, 10.0)],
         leaps: &[],
         run_overs: &[],
+        bullets: &[],
     },
     EnemyOracle {
         stem: "Centaur",
@@ -418,6 +445,7 @@ const ENEMIES: &[EnemyOracle] = &[
         shoot: &[("Shoot", 0.0, 0.0, 0.5, 30.0, 10.0)],
         leaps: &[],
         run_overs: &[],
+        bullets: &[],
     },
     EnemyOracle {
         stem: "Clown",
@@ -429,6 +457,7 @@ const ENEMIES: &[EnemyOracle] = &[
         shoot: &[],
         leaps: &[],
         run_overs: &[],
+        bullets: &[],
     },
     EnemyOracle {
         stem: "Footballer",
@@ -446,6 +475,7 @@ const ENEMIES: &[EnemyOracle] = &[
         shoot: &[("ThrowBall", 0.0, 0.0, 0.0, 30.0, 20.0)],
         leaps: &[],
         run_overs: &[("RunOverFoe", 1.25)],
+        bullets: &[],
     },
     EnemyOracle {
         stem: "Tank_Monster",
@@ -457,6 +487,7 @@ const ENEMIES: &[EnemyOracle] = &[
         shoot: &[("TankRocket", 0.0, 1.0, 0.5, 45.0, 50.0)],
         leaps: &[],
         run_overs: &[],
+        bullets: &[],
     },
     EnemyOracle {
         stem: "Tmech",
@@ -468,6 +499,92 @@ const ENEMIES: &[EnemyOracle] = &[
         shoot: &[("Shoot", 0.0, 1.0, 0.5, 60.0, 20.0)],
         leaps: &[],
         run_overs: &[],
+        bullets: &[],
+    },
+    // The first enemies of chapter 2 (`2_1_swamp`, `2_2_deserted_base`, `2_3_branchester`).
+    EnemyOracle {
+        stem: "Witch",
+        behavior: "Witch",
+        health: 140.0,
+        speed: (6.0, 6.0),
+        bands: &[
+            (2.0, 1.0),
+            (20.0, 1.0),
+            (25.0, 0.5),
+            (70.0, 1.0),
+            (500.0, 1.2),
+        ],
+        melee: &[("Melee", 15.0, 2.0)],
+        shoot: &[("Shoot", 0.5, 0.0, 0.5, 12.0, 10.0)],
+        leaps: &[],
+        run_overs: &[],
+        bullets: &[],
+    },
+    // The zombie soldier stands still to fight: its first band has no mover, its second keeps
+    // still, and it fires a one-bullet minigun burst of 2.
+    EnemyOracle {
+        stem: "ZombieSoldier",
+        behavior: "ZombieSoldier",
+        health: 130.0,
+        speed: (2.5, 2.5),
+        bands: &[(5.0, STILL), (20.0, STILL), (80.0, 1.0), (500.0, 1.0)],
+        melee: &[("Melee", 20.0, 3.0)],
+        shoot: &[],
+        leaps: &[],
+        run_overs: &[],
+        bullets: &[("Minigun", 0.0, 0.5, 0.0, 1, 2.0)],
+    },
+    EnemyOracle {
+        stem: "Cerberus",
+        behavior: "Cerberus",
+        health: 125.0,
+        speed: (12.0, 12.0),
+        bands: &[(3.5, STILL), (10.0, STILL), (40.0, 1.0), (500.0, 1.0)],
+        melee: &[("Melee", 15.0, 4.0)],
+        shoot: &[],
+        leaps: &[("JumpAttack", 20.0)],
+        run_overs: &[("JumpAttack", 1.1)],
+        bullets: &[],
+    },
+    // The guards: a grunt and a gunner with the `SciFi_Guard` behavior, which keeps them where
+    // they stand.
+    EnemyOracle {
+        stem: "SciFi_Grunt",
+        behavior: "SciFi_Guard",
+        health: 19.0,
+        speed: (6.0, 6.0),
+        bands: &[(50.0, STILL), (100.0, STILL)],
+        melee: &[("Kick", 20.0, 3.0)],
+        shoot: &[("Shoot", 0.0, 0.5, 0.1, 30.0, 10.0)],
+        leaps: &[],
+        run_overs: &[],
+        bullets: &[],
+    },
+    EnemyOracle {
+        stem: "SciFi_Gunner",
+        behavior: "SciFi_Guard",
+        health: 40.0,
+        speed: (6.0, 6.0),
+        bands: &[(50.0, STILL), (100.0, STILL)],
+        melee: &[("Kick", 20.0, 3.0)],
+        shoot: &[("Shoot", 0.0, 1.0, 0.5, 40.0, 5.0)],
+        leaps: &[],
+        run_overs: &[],
+        bullets: &[],
+    },
+    EnemyOracle {
+        stem: "SciFi_JetPack",
+        behavior: "SciFi_JetPack",
+        health: 80.0,
+        // The jet-pack soldier flies (`MA_FLY`): it moves by the air record of its file, 5 m/s,
+        // not the land record's 8, and its `Default` state has no land band.
+        speed: (5.0, 5.0),
+        bands: &[],
+        melee: &[],
+        shoot: &[("Shoot", 0.0001, 0.3, 0.0, 25.0, 10.0)],
+        leaps: &[],
+        run_overs: &[],
+        bullets: &[],
     },
 ];
 
@@ -487,12 +604,15 @@ const SNIPER_MULTIPLIER: &[(&str, f32)] = &[
 ];
 
 /// The levels whose cast this is.
-const LEVELS: [&str; 5] = [
+const LEVELS: [&str; 8] = [
     "1_1_jungle",
     "1_2_approachingvillage",
     "1_3_village",
     "1_4_approachingcity",
     "5_2_seasidetownapproaching",
+    "2_1_swamp",
+    "2_2_deserted_base",
+    "2_3_branchester",
 ];
 
 fn near(a: f32, b: f32) -> bool {
@@ -820,11 +940,16 @@ fn the_enemies_of_the_four_levels_match_the_originals_numbers() {
         for &(end, factor) in e.bands {
             let at = (start + end) / 2.0;
             let plan = brain::plan(brain, state, Some(at), nominal, 1.0, rnd, Medium::Land);
-            diffs.check(
-                format!("{stem} speed at {at} m"),
-                plan.engagement.chase_speed,
-                speed_at(e, rnd) * factor,
-            );
+            if plan.matched.is_none() {
+                diffs.0.push(format!("{stem}: no band at {at} m"));
+            }
+            if factor != STILL {
+                diffs.check(
+                    format!("{stem} speed at {at} m"),
+                    plan.engagement.chase_speed,
+                    speed_at(e, rnd) * factor,
+                );
+            }
             start = end;
         }
         let beyond = brain::plan(
@@ -870,6 +995,27 @@ fn the_enemies_of_the_four_levels_match_the_originals_numbers() {
                             );
                         }
                         None => diffs.0.push(format!("{stem}: {id} launches nothing")),
+                    }
+                }
+                None => diffs.0.push(format!("{stem}: no shooting process {id}")),
+            }
+        }
+        for &(id, before, aim, after, count, damage) in e.bullets {
+            match brain.attacks.shoot_named(id) {
+                Some(s) => {
+                    diffs.check(format!("{stem} {id} wait before"), s.wait_before, before);
+                    diffs.check(format!("{stem} {id} aim time"), s.aim_time, aim);
+                    diffs.check(format!("{stem} {id} wait after"), s.wait_after, after);
+                    match &s.bullets {
+                        Some(b) => {
+                            diffs.check(
+                                format!("{stem} {id} bullets"),
+                                b.count as f32,
+                                count as f32,
+                            );
+                            diffs.check(format!("{stem} {id} bullet damage"), b.damage, damage);
+                        }
+                        None => diffs.0.push(format!("{stem}: {id} fires no bullets")),
                     }
                 }
                 None => diffs.0.push(format!("{stem}: no shooting process {id}")),
@@ -929,6 +1075,8 @@ fn the_enemies_of_the_four_levels_match_the_originals_numbers() {
 /// that moves (towards the foe, away from it or around it; a band whose mover keeps still has no
 /// speed to set against).
 struct NpcOracle {
+    /// The level that places it.
+    level: &'static str,
     stem: &'static str,
     behavior: &'static str,
     health: f32,
@@ -940,6 +1088,7 @@ struct NpcOracle {
 
 const VILLAGERS: &[NpcOracle] = &[
     NpcOracle {
+        level: "1_3_village",
         stem: "Simba_Chief",
         behavior: "Simba_Chief",
         health: 500.0,
@@ -953,6 +1102,7 @@ const VILLAGERS: &[NpcOracle] = &[
         ],
     },
     NpcOracle {
+        level: "1_3_village",
         stem: "Simba_Warrior",
         behavior: "NPC_Warrior",
         health: 35.0,
@@ -966,6 +1116,7 @@ const VILLAGERS: &[NpcOracle] = &[
         ],
     },
     NpcOracle {
+        level: "1_3_village",
         stem: "Simba_Female",
         behavior: "NPC_Civilian",
         health: 60.0,
@@ -973,15 +1124,95 @@ const VILLAGERS: &[NpcOracle] = &[
         bands: &[(1000.0, None)],
     },
     NpcOracle {
+        level: "1_3_village",
         stem: "Simba_Child",
         behavior: "NPC_Civilian",
         health: 50.0,
         speed: (6.0, 6.0),
         bands: &[(1000.0, None)],
     },
+    // The Zixie of `2_3_branchester`: villagers like the Simba of `1_3_village`; their fighters
+    // have the bands of the Simba warrior and of the Simba chief.
+    NpcOracle {
+        level: "2_3_branchester",
+        stem: "Zixie_Chief",
+        behavior: "NPC_Civilian",
+        health: 500.0,
+        speed: (6.0, 6.0),
+        bands: &[(1000.0, None)],
+    },
+    NpcOracle {
+        level: "2_3_branchester",
+        stem: "Zixie_Child",
+        behavior: "NPC_Civilian_Good",
+        health: 20.0,
+        speed: (6.0, 6.0),
+        bands: &[(1000.0, None)],
+    },
+    NpcOracle {
+        level: "2_3_branchester",
+        stem: "Zixie_F",
+        behavior: "NPC_Civilian",
+        health: 20.0,
+        speed: (6.0, 6.0),
+        bands: &[(1000.0, None)],
+    },
+    NpcOracle {
+        level: "2_3_branchester",
+        stem: "Zixie_F",
+        behavior: "NPC_Civilian_Good",
+        health: 20.0,
+        speed: (6.0, 6.0),
+        bands: &[(1000.0, None)],
+    },
+    NpcOracle {
+        level: "2_3_branchester",
+        stem: "Zixie_M",
+        behavior: "NPC_Civilian",
+        health: 20.0,
+        speed: (6.0, 6.0),
+        bands: &[(1000.0, None)],
+    },
+    NpcOracle {
+        level: "2_3_branchester",
+        stem: "Zixie_M",
+        behavior: "NPC_Civilian_Good",
+        health: 20.0,
+        speed: (6.0, 6.0),
+        bands: &[(1000.0, None)],
+    },
+    NpcOracle {
+        level: "2_3_branchester",
+        stem: "Zixie_Gunner",
+        behavior: "NPC_Gunner",
+        health: 35.0,
+        speed: (6.0, 6.0),
+        bands: &[
+            (2.0, Some(1.0)),
+            (25.0, Some(1.0)),
+            (40.0, Some(0.5)),
+            (100.0, Some(1.0)),
+            (300.0, Some(1.2)),
+        ],
+    },
+    NpcOracle {
+        level: "2_3_branchester",
+        stem: "Zixie_M_Plasma",
+        behavior: "NPC_Warrior",
+        health: 35.0,
+        speed: (6.0, 6.0),
+        bands: &[
+            (2.0, None),
+            (16.0, Some(1.0)),
+            (30.0, Some(0.5)),
+            (60.0, Some(1.0)),
+            (200.0, Some(1.0)),
+        ],
+    },
 ];
 
-/// The villagers of `1_3_village` (the Simba and their chief, women and children) have the health,
+/// The villagers of `1_3_village` (the Simba and their chief, women and children) and of
+/// `2_3_branchester` (the Zixie) have the health,
 /// the speed and the bands of their files, whichever spawner makes them, and the level places
 /// each kind of the table.
 #[test]
@@ -989,26 +1220,31 @@ fn the_villagers_of_the_village_match_the_originals_numbers() {
     let dir = ss2_testkit::require_game_data!();
     let vfs = ss2_vfs::mount_install(&dir).unwrap();
     let levels = discover_levels(&vfs).unwrap();
-    let info = levels
-        .iter()
-        .find(|l| l.id.eq_ignore_ascii_case("1_3_village"))
-        .expect("the level");
-    let mut placed = GameplayWorld::new();
-    placed.spawn_level(&vfs.read(&info.wld).unwrap()).unwrap();
-    let kinds = placed.puppet_kinds();
+    let mut placed = std::collections::BTreeMap::new();
+    for n in VILLAGERS {
+        placed.entry(n.level).or_insert_with(|| {
+            let info = levels
+                .iter()
+                .find(|l| l.id.eq_ignore_ascii_case(n.level))
+                .expect("the level");
+            let mut world = GameplayWorld::new();
+            world.spawn_level(&vfs.read(&info.wld).unwrap()).unwrap();
+            world.puppet_kinds()
+        });
+    }
     let mut diffs = Diffs::default();
     let mut world = GameplayWorld::new();
     for (serial, n) in VILLAGERS.iter().enumerate() {
         let stem = n.stem;
         let params = format!("{DB}/Puppets/NPCs/{stem}.ep");
         let behavior = format!("{DB}/Behaviors/NPCs/{}.cb", n.behavior);
-        if !kinds
+        if !placed[n.level]
             .iter()
             .any(|(p, b)| *p == params && b.as_deref() == Some(behavior.as_str()))
         {
             diffs
                 .0
-                .push(format!("{stem} with {} is not in the village", n.behavior));
+                .push(format!("{stem} with {} is not in {}", n.behavior, n.level));
         }
         let puppet = puppet_in(
             &mut world,
@@ -1499,18 +1735,122 @@ const DEATHS: &[DeathOracle] = &[
         hotspot: 0.0,
         impulse: 0.0,
     },
+    // The cast of chapter 2: every body bursts without damage (a blast of 0, 0 and 0 m).
+    DeathOracle {
+        stem: "Witch",
+        threshold: 0,
+        ignore_bullets: false,
+        damage: 0.0,
+        falloff: 0.0,
+        hotspot: 0.0,
+        impulse: 0.0,
+    },
+    DeathOracle {
+        stem: "Witch_Flying",
+        threshold: 0,
+        ignore_bullets: false,
+        damage: 0.0,
+        falloff: 0.0,
+        hotspot: 0.0,
+        impulse: 0.0,
+    },
+    DeathOracle {
+        stem: "ZombieSoldier",
+        threshold: 120,
+        ignore_bullets: false,
+        damage: 0.0,
+        falloff: 0.0,
+        hotspot: 0.0,
+        impulse: 0.0,
+    },
+    DeathOracle {
+        stem: "Cerberus",
+        threshold: 125,
+        ignore_bullets: false,
+        damage: 0.0,
+        falloff: 0.0,
+        hotspot: 0.0,
+        impulse: 0.0,
+    },
+    DeathOracle {
+        stem: "SciFi_Grunt",
+        threshold: 100,
+        ignore_bullets: false,
+        damage: 0.0,
+        falloff: 0.0,
+        hotspot: 0.0,
+        impulse: 0.0,
+    },
+    DeathOracle {
+        stem: "SciFi_Gunner",
+        threshold: 100,
+        ignore_bullets: false,
+        damage: 0.0,
+        falloff: 0.0,
+        hotspot: 0.0,
+        impulse: 0.0,
+    },
+    DeathOracle {
+        stem: "SciFi_JetPack",
+        threshold: 0,
+        ignore_bullets: false,
+        damage: 0.0,
+        falloff: 0.0,
+        hotspot: 0.0,
+        impulse: 0.0,
+    },
+    DeathOracle {
+        stem: "Levitator",
+        threshold: 0,
+        ignore_bullets: false,
+        damage: 0.0,
+        falloff: 0.0,
+        hotspot: 0.0,
+        impulse: 0.0,
+    },
+    DeathOracle {
+        stem: "NPCs/Zixie_Chief",
+        threshold: 0,
+        ignore_bullets: false,
+        damage: 0.0,
+        falloff: 0.0,
+        hotspot: 0.0,
+        impulse: 0.0,
+    },
+    DeathOracle {
+        stem: "NPCs/Zixie_M",
+        threshold: 0,
+        ignore_bullets: false,
+        damage: 0.0,
+        falloff: 0.0,
+        hotspot: 0.0,
+        impulse: 0.0,
+    },
+    DeathOracle {
+        stem: "NPCs/Zixie_Gunner",
+        threshold: 0,
+        ignore_bullets: false,
+        damage: 0.0,
+        falloff: 0.0,
+        hotspot: 0.0,
+        impulse: 0.0,
+    },
 ];
 
-/// The bodies that blow up when the cast of `5_2_seasidetownapproaching` dies do so by the numbers
-/// of their files (the clown's blast hurts, the others burst without damage, the footballer's
-/// threshold ignores bullets).
+/// The bodies that blow up when the cast of `5_2_seasidetownapproaching` and of the first levels of
+/// chapter 2 die do so by the numbers of their files (the clown's blast hurts, the others burst
+/// without damage, the footballer's threshold ignores bullets).
 #[test]
 fn the_deaths_of_the_seaside_cast_match_the_originals_numbers() {
     let dir = ss2_testkit::require_game_data!();
     let vfs = ss2_vfs::mount_install(&dir).unwrap();
     let mut diffs = Diffs::default();
     for d in DEATHS {
-        let path = format!("{DB}/Puppets/Enemies/{}.ep", d.stem);
+        let path = if d.stem.contains('/') {
+            format!("{DB}/Puppets/{}.ep", d.stem)
+        } else {
+            format!("{DB}/Puppets/Enemies/{}.ep", d.stem)
+        };
         let Some(ours) = ss2_game::enemy_attacks::resolve_death(&vfs, &path) else {
             diffs.0.push(format!("{}: does not explode", d.stem));
             continue;
@@ -1597,90 +1937,110 @@ const MACHINES: &[MachineOracle] = &[
         health: 325.0,
         shoot: &[],
     },
+    // The flying witch and the levitator of the first levels of chapter 2.
+    MachineOracle {
+        file: "Enemies/Witch_Flying",
+        health: 120.0,
+        shoot: &[("Shoot", -1.0, 0.0, 1.0, 1.0, Some((30.0, 10.0)))],
+    },
+    MachineOracle {
+        file: "Enemies/Levitator",
+        health: 120.0,
+        shoot: &[("Shoot", -1.0, 0.5, 0.0, 0.2, Some((50.0, 10.0)))],
+    },
+];
+
+/// The levels whose machines are checked.
+const MACHINE_LEVELS: [&str; 3] = [
+    "5_2_seasidetownapproaching",
+    "2_1_swamp",
+    "2_2_deserted_base",
 ];
 
 /// The aircraft, turrets and balls the spawners of `5_2_seasidetownapproaching` make have the
 /// health and the shooting processes of their files, and every machine of the table is placed.
 #[test]
-fn the_machines_of_the_seaside_level_match_the_originals_numbers() {
+fn the_machines_of_the_seaside_and_swamp_levels_match_the_originals_numbers() {
     let dir = ss2_testkit::require_game_data!();
     let vfs = ss2_vfs::mount_install(&dir).unwrap();
     let levels = discover_levels(&vfs).unwrap();
-    let info = levels
-        .iter()
-        .find(|l| l.id.eq_ignore_ascii_case("5_2_seasidetownapproaching"))
-        .expect("the level");
-    let mut world = GameplayWorld::new();
-    world.spawn_level(&vfs.read(&info.wld).unwrap()).unwrap();
-    let placed: std::collections::BTreeSet<String> =
-        world.puppet_kinds().into_iter().map(|(p, _)| p).collect();
-    let effective = Effective::new(
-        DifficultyTable::PC.get(Difficulty::Normal),
-        &CoopScaling::NONE,
-        1,
-    )
-    .unwrap();
-    world.set_spawn_effective(effective);
-    let spawners: Vec<_> = world.spawner_ids().collect();
-    for spawner in spawners {
-        world.trigger_spawner_simple(spawner, &effective);
-    }
-    for _ in 0..100 {
-        world.think_spawners(0.1);
-    }
-    world.resolve_enemy_attacks(&vfs, &AiProfile::default());
-
     let mut diffs = Diffs::default();
     let mut made = 0;
     let mut with_brain = 0;
-    for puppet in world.alive_puppets() {
-        let Some(path) = puppet.params_path.as_deref() else {
-            continue;
-        };
-        let Some(m) = MACHINES
+    let mut placed = std::collections::BTreeSet::new();
+    for level in MACHINE_LEVELS {
+        let info = levels
             .iter()
-            .find(|m| path == format!("{DB}/Puppets/{}.ep", m.file))
-        else {
-            continue;
-        };
-        made += 1;
-        let name = m.file;
-        diffs.check(format!("a {name}'s health"), puppet.health, m.health);
-        let Some(brain) = puppet.brain.as_ref() else {
-            continue;
-        };
-        with_brain += 1;
-        for &(id, start, before, aim, after, projectile) in m.shoot {
-            let Some(s) = brain.attacks.shoot_named(id) else {
-                diffs.0.push(format!("{name}: no shooting process {id}"));
+            .find(|l| l.id.eq_ignore_ascii_case(level))
+            .expect("the level");
+        let mut world = GameplayWorld::new();
+        world.spawn_level(&vfs.read(&info.wld).unwrap()).unwrap();
+        placed.extend(world.puppet_kinds().into_iter().map(|(p, _)| p));
+        let effective = Effective::new(
+            DifficultyTable::PC.get(Difficulty::Normal),
+            &CoopScaling::NONE,
+            1,
+        )
+        .unwrap();
+        world.set_spawn_effective(effective);
+        let spawners: Vec<_> = world.spawner_ids().collect();
+        for spawner in spawners {
+            world.trigger_spawner_simple(spawner, &effective);
+        }
+        for _ in 0..100 {
+            world.think_spawners(0.1);
+        }
+        world.resolve_enemy_attacks(&vfs, &AiProfile::default());
+
+        for puppet in world.alive_puppets() {
+            let Some(path) = puppet.params_path.as_deref() else {
                 continue;
             };
-            diffs.check(
-                format!("{name} {id} start distance"),
-                s.start_distance,
-                start,
-            );
-            diffs.check(format!("{name} {id} wait before"), s.wait_before, before);
-            diffs.check(format!("{name} {id} aim time"), s.aim_time, aim);
-            diffs.check(format!("{name} {id} wait after"), s.wait_after, after);
-            match (&s.projectile, projectile) {
-                (Some(p), Some((speed, direct))) => {
-                    diffs.check(
-                        format!("{name} {id} projectile speed"),
-                        p.flying_speed,
-                        speed,
-                    );
-                    diffs.check(
-                        format!("{name} {id} projectile damage"),
-                        p.direct_damage.at_zero,
-                        direct,
-                    );
+            let Some(m) = MACHINES
+                .iter()
+                .find(|m| path == format!("{DB}/Puppets/{}.ep", m.file))
+            else {
+                continue;
+            };
+            made += 1;
+            let name = m.file;
+            diffs.check(format!("a {name}'s health"), puppet.health, m.health);
+            let Some(brain) = puppet.brain.as_ref() else {
+                continue;
+            };
+            with_brain += 1;
+            for &(id, start, before, aim, after, projectile) in m.shoot {
+                let Some(s) = brain.attacks.shoot_named(id) else {
+                    diffs.0.push(format!("{name}: no shooting process {id}"));
+                    continue;
+                };
+                diffs.check(
+                    format!("{name} {id} start distance"),
+                    s.start_distance,
+                    start,
+                );
+                diffs.check(format!("{name} {id} wait before"), s.wait_before, before);
+                diffs.check(format!("{name} {id} aim time"), s.aim_time, aim);
+                diffs.check(format!("{name} {id} wait after"), s.wait_after, after);
+                match (&s.projectile, projectile) {
+                    (Some(p), Some((speed, direct))) => {
+                        diffs.check(
+                            format!("{name} {id} projectile speed"),
+                            p.flying_speed,
+                            speed,
+                        );
+                        diffs.check(
+                            format!("{name} {id} projectile damage"),
+                            p.direct_damage.at_zero,
+                            direct,
+                        );
+                    }
+                    (None, None) => {}
+                    (Some(_), None) => diffs
+                        .0
+                        .push(format!("{name} {id}: launches, original fires bullets")),
+                    (None, Some(_)) => diffs.0.push(format!("{name} {id}: launches nothing")),
                 }
-                (None, None) => {}
-                (Some(_), None) => diffs
-                    .0
-                    .push(format!("{name} {id}: launches, original fires bullets")),
-                (None, Some(_)) => diffs.0.push(format!("{name} {id}: launches nothing")),
             }
         }
     }
