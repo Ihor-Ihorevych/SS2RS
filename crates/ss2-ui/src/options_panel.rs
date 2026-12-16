@@ -20,6 +20,7 @@ use ss2_core::input::NavInput;
 use crate::draw::{DrawList, Quad, TextAlign, TextRun};
 use crate::geometry::{CANVAS_H, CANVAS_W, Rect, Vec2};
 use crate::menu::UiInput;
+use crate::options_hub::OptionsHub;
 use crate::settings_model::{Nav, RowKind, RowView, SettingsScreen};
 use crate::theme;
 
@@ -77,6 +78,8 @@ enum Slot {
     Row,
     /// One of the buttons under the rows.
     Footer(usize),
+    /// An entry of the hub's page of links (see [`OptionsPanel::with_hub`]).
+    Hub(usize),
 }
 
 /// What an input did to the settings, for the menu to report.
@@ -116,6 +119,10 @@ pub struct OptionsPanel {
     capturing: Option<String>,
     /// The time of the last [`OptionsPanel::tick`], what applying and the countdown use.
     now: f32,
+    /// The hub of pages in front of the rows, instead of the strip of tabs (T10-092).
+    hub: Option<OptionsHub>,
+    /// With a hub: the page that shows (while the focus is not on the hub's own links).
+    page: usize,
 }
 
 impl OptionsPanel {
@@ -128,6 +135,8 @@ impl OptionsPanel {
             original: false,
             capturing: None,
             now: 0.0,
+            hub: None,
+            page: 0,
         }
     }
 
@@ -288,6 +297,9 @@ impl OptionsPanel {
                 _ => PanelOutcome::NONE,
             };
         }
+        if self.hub.is_some() {
+            return self.handle_hub_nav(n);
+        }
         match (self.slot, n) {
             (_, NavInput::Back) => {
                 self.screen.revert();
@@ -345,6 +357,7 @@ impl OptionsPanel {
                 PanelOutcome::NONE
             }
             (Slot::Footer(i), NavInput::Activate) => self.press_footer(i),
+            (Slot::Hub(_), _) => PanelOutcome::NONE,
         }
     }
 
@@ -418,6 +431,9 @@ impl OptionsPanel {
         if self.screen.is_confirming() {
             return PanelOutcome::NONE;
         }
+        if self.hub.is_some() && self.original && Self::back_rect().contains(p) {
+            return self.hub_back();
+        }
         let Some(slot) = self.slot_at(p) else {
             return PanelOutcome::NONE;
         };
@@ -432,22 +448,27 @@ impl OptionsPanel {
                 }
                 PanelOutcome::NONE
             }
-            Slot::Row => {
-                let left = self
-                    .row_rect(self.row_index().saturating_sub(self.scroll))
-                    .x;
-                let dx = p.x - left;
-                let input = if dx < CLICK_DOWN_FROM || self.focused_is_key() {
-                    NavInput::Activate
-                } else if dx < CLICK_UP_FROM {
-                    NavInput::Left
-                } else {
-                    NavInput::Right
-                };
-                self.edit_row(input)
-            }
+            Slot::Row => self.click_row(p),
+            Slot::Footer(i) if self.hub.is_some() => self.press_hub_footer(i),
             Slot::Footer(i) => self.press_footer(i),
+            Slot::Hub(i) => self.open_hub_entry(i),
         }
+    }
+
+    /// A click on the focused row: a step down left of the value, up right of it, else a flip (a key row waits for a key).
+    fn click_row(&mut self, p: Vec2) -> PanelOutcome {
+        let left = self
+            .row_rect(self.row_index().saturating_sub(self.scroll))
+            .x;
+        let dx = p.x - left;
+        let input = if dx < CLICK_DOWN_FROM || self.focused_is_key() {
+            NavInput::Activate
+        } else if dx < CLICK_UP_FROM {
+            NavInput::Left
+        } else {
+            NavInput::Right
+        };
+        self.edit_row(input)
     }
 
     // ------------------------------------------------------------------ focus
@@ -495,7 +516,13 @@ impl OptionsPanel {
         if self.screen.is_confirming() {
             return None;
         }
-        if (0..self.screen.tab_names().len()).any(|t| self.tab_rect(t).contains(p)) {
+        if let Some(hub) = &self.hub {
+            if matches!(self.slot, Slot::Hub(_)) {
+                return (0..hub.entries.len())
+                    .find(|&i| Self::hub_rect(i).contains(p))
+                    .map(Slot::Hub);
+            }
+        } else if (0..self.screen.tab_names().len()).any(|t| self.tab_rect(t).contains(p)) {
             return Some(Slot::Tabs);
         }
         let ids: Vec<String> = self
@@ -512,7 +539,7 @@ impl OptionsPanel {
                 return Some(Slot::Row);
             }
         }
-        (0..LABELS.len())
+        (0..self.footer_count())
             .find(|&i| self.footer_rect(i).contains(p))
             .map(Slot::Footer)
     }
@@ -568,12 +595,22 @@ impl OptionsPanel {
                 x: CANVAS_W / 2.0,
                 y: TITLE_Y,
             },
-            text: "Options".into(),
+            // The placeholder's title is in the case of the old tabbed screen; a page keeps its title as it is given.
+            text: match self.caption() {
+                caption if caption == "OPTIONS" => "Options".into(),
+                caption => caption.into(),
+            },
             size: 80.0,
             color: theme::TEXT,
             align: TextAlign::Center,
         });
-        self.draw_tabs(list);
+        if matches!(self.slot, Slot::Hub(_)) {
+            self.draw_hub_entries(list);
+            return;
+        }
+        if self.hub.is_none() {
+            self.draw_tabs(list);
+        }
         self.draw_rows(list);
         self.draw_scroll_marks(list);
         self.draw_footer(list);
@@ -602,9 +639,13 @@ impl OptionsPanel {
     }
 
     pub(crate) fn footer_rect(&self, i: usize) -> Rect {
-        let n = LABELS.len() as f32;
+        let n = self.footer_count() as f32;
         if self.original {
-            let (w, gap) = (96.0 * SX, 12.0 * SX);
+            let (w, gap) = if self.hub.is_some() {
+                (170.0 * SX, 8.0 * SX)
+            } else {
+                (96.0 * SX, 12.0 * SX)
+            };
             let total = n * w + (n - 1.0) * gap;
             return Rect {
                 x: (CANVAS_W - total) / 2.0 + i as f32 * (w + gap),
@@ -745,18 +786,14 @@ impl OptionsPanel {
     }
 
     fn draw_footer(&self, list: &mut DrawList) {
-        for (i, name) in LABELS.iter().enumerate() {
+        for i in 0..self.footer_count() {
             let r = self.footer_rect(i);
             let focused = self.slot == Slot::Footer(i);
             list.quads.push(Quad {
                 rect: r,
                 color: if focused { theme::FOCUSED } else { theme::IDLE },
             });
-            let text = if i == 0 && self.screen.has_changes() {
-                Cow::Owned(format!("{name} ({})", self.screen.changed().len()))
-            } else {
-                Cow::Borrowed(*name)
-            };
+            let text = Cow::Owned(self.footer_label(i));
             Self::label(list, r, r.x + r.w / 2.0, text, TextAlign::Center);
         }
         let hint = self.hint();
@@ -788,11 +825,20 @@ impl OptionsPanel {
     /// What there is to draw, with the positions of the screen's layout (the original's when [`OptionsPanel::set_original`] was called): for a host that
     /// draws the screen in its own look (`MenuSkin::draw`) instead of [`OptionsPanel::draw_into`].
     pub fn view(&self) -> OptionsView {
+        if let Slot::Hub(focus) = self.slot {
+            return OptionsView {
+                caption: self.caption(),
+                entries: self.hub_view(focus),
+                back: self.original.then(Self::back_rect),
+                ..OptionsView::default()
+            };
+        }
         let tabs = self
             .screen
             .tab_names()
             .iter()
             .enumerate()
+            .filter(|_| self.hub.is_none())
             .map(|(t, name)| ViewTab {
                 rect: self.tab_rect(t),
                 name: if self.screen.changed_in_tab(t) > 0 {
@@ -829,21 +875,18 @@ impl OptionsPanel {
                 can_increase: row.can_increase,
             })
             .collect();
-        let buttons = LABELS
-            .iter()
-            .enumerate()
-            .map(|(i, name)| ViewButton {
+        let buttons = (0..self.footer_count())
+            .map(|i| ViewButton {
                 rect: self.footer_rect(i),
-                label: if i == 0 && self.screen.has_changes() {
-                    format!("{name} ({})", self.screen.changed().len())
-                } else {
-                    (*name).to_owned()
-                },
+                label: self.footer_label(i),
                 focused: self.slot == Slot::Footer(i),
             })
             .collect();
         let (first, total) = self.scroll_window();
         OptionsView {
+            caption: self.caption(),
+            entries: Vec::new(),
+            back: (self.hub.is_some() && self.original).then(Self::back_rect),
             tabs,
             rows,
             buttons,
@@ -953,8 +996,14 @@ pub struct ViewButton {
 }
 
 /// What the options screen shows, without a look: see [`OptionsPanel::view`].
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct OptionsView {
+    /// The caption of the screen: `OPTIONS` for the hub or the strip of tabs, the page's title on a page.
+    pub caption: String,
+    /// The links of the hub's own screen (the rows and buttons are then empty), top to bottom.
+    pub entries: Vec<ViewButton>,
+    /// Where the "back" of the button bar is, for the screens that have a hub (the pointer can click it).
+    pub back: Option<Rect>,
     /// The tab strip.
     pub tabs: Vec<ViewTab>,
     /// The rows that show.
@@ -979,6 +1028,9 @@ pub fn split_keys(text: &str) -> Vec<String> {
         .map(str::to_owned)
         .collect()
 }
+
+#[path = "options_panel_hub.rs"]
+mod hub;
 
 #[cfg(test)]
 #[path = "options_panel_tests.rs"]

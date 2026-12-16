@@ -171,6 +171,41 @@ fn the_options_screen_has_the_original_s_look_and_its_positions() {
 }
 
 #[test]
+fn the_options_hub_stands_where_the_original_s_links_stand_and_its_pages_carry_their_title() {
+    use crate::options_hub::{OptionsHub, OptionsPage};
+    let mut menu = options_menu();
+    let page = |title: &str| OptionsPage {
+        title: title.to_owned(),
+        tab: 0,
+        links: vec![],
+    };
+    let hub = OptionsHub::new(
+        vec![0, 1],
+        vec![page("GAME OPTIONS"), page("VIDEO OPTIONS")],
+    )
+    .unwrap();
+    let panel = menu.options_panel().unwrap().clone().with_hub(hub);
+    menu.set_options_panel(panel);
+    let mut frame = HudFrame::default();
+    assert!(skin().draw(&menu, 0.25, &mut frame));
+    let view = menu.options_panel().unwrap().view();
+    assert_eq!(view.caption, "OPTIONS");
+    assert!(view.rows.is_empty() && view.tabs.is_empty());
+    // The links are centred on the screen, 200 and 224 units down (their tops 16 units higher), and the pointer finds what is drawn.
+    let (first, second) = (view.entries[0].rect, view.entries[1].rect);
+    assert!((first.x + first.w / 2.0 - 320.0 * SX).abs() < 0.01);
+    assert!((first.y - (200.0 - 16.0) * SY).abs() < 0.01);
+    assert!((second.y - (224.0 - 16.0) * SY).abs() < 0.01);
+    // A page shows its own title as the caption.
+    menu.handle(UiInput::Nav(NavInput::Activate));
+    let view = menu.options_panel().unwrap().view();
+    assert_eq!(view.caption, "GAME OPTIONS");
+    assert_eq!(view.rows.len(), 2);
+    assert!(view.tabs.is_empty() && view.entries.is_empty());
+    assert!(skin().draw(&menu, 0.25, &mut frame));
+}
+
+#[test]
 fn without_the_original_the_options_keep_the_placeholder_layout() {
     let menu = options_menu();
     let mut panel = menu.options_panel().unwrap().clone();
