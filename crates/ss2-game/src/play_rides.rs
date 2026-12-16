@@ -52,8 +52,9 @@ const SITTING_EYE: f32 = 0.7;
 const CAMERA_PROBE: f32 = 0.3;
 /// How far a shot from a ride is aimed when the view meets nothing.
 const AIM_DISTANCE: f32 = 300.0;
-/// How much farther than its length a hovercraft's ray looks for ground to tilt to, metres (T09-435).
-const RAY_SLACK: f32 = 1.0;
+/// How far above its start a hovercraft's ray is cast, so ground that comes up past the start
+/// still counts as squeezing the spring fully, metres (T09-436).
+const RAY_LEAD: f32 = 0.5;
 /// The smallest and the largest radius of a flown ride's ball, metres (T09-168: a stand-in for
 /// its mechanism's shapes).
 const FLIGHT_BALL: (f32, f32) = (0.5, 4.0);
@@ -361,8 +362,18 @@ impl PlaySession {
             && !drive.hover.is_idle()
             && let Some(at) = self.gameplay.puppet(drive.ride).map(|p| p.position)
         {
-            let at = at - Vec3::Y * drive.hover.offset;
-            self.gameplay.place_upright(drive.ride, at, Some(drive.yaw));
+            let body_at = at - Vec3::Y * drive.hover.offset;
+            if drive.hover.floats_on_rays() && drive.body.grounded {
+                // T09-436: a craft on its rays stays hovering where it was left, at the height
+                // its spring holds it, tilted as its rays leave it.
+                let rotation =
+                    drive.hover.level() * ss2_core::math::Quat::from_rotation_y(drive.yaw);
+                let at = body_at + Vec3::Y * drive.hover.range.rest;
+                self.gameplay.place_turned(drive.ride, at, rotation);
+            } else {
+                self.gameplay
+                    .place_upright(drive.ride, body_at, Some(drive.yaw));
+            }
         }
         // T09-168: an aircraft left in the air levels out where it is.
         if let Some(drive) = &drive
@@ -531,8 +542,12 @@ impl PlaySession {
                         drive.bank += change;
                         drive.bank_speed = speed;
                     }
-                    if hover.is_some() {
-                        drive.hover.tilt(!drive.body.grounded, dt);
+                    if let Some(hover) = hover {
+                        // T09-436: a craft on its rays tilts as its body pitches.
+                        match hover.joint {
+                            Some(joint) => drive.hover.follow_pitch(&joint, drive.yaw),
+                            None => drive.hover.tilt(!drive.body.grounded, dt),
+                        }
                         let rotation = drive.hover.level()
                             * ss2_core::math::Quat::from_rotation_y(drive.yaw)
                             * ss2_core::math::Quat::from_rotation_z(drive.bank);
@@ -755,26 +770,7 @@ impl PlaySession {
             let ground = Ray::new(drive.body.position + Vec3::Y * 0.5, Vec3::NEG_Y)
                 .and_then(|ray| world.raycast(&ray, 3.0, &level))
                 .map(|hit| hit.normal);
-            // T09-435: the tilt follows the ground under the joint's two rays, as the model
-            // is drawn when settled; a craft without a readable joint follows the one normal.
-            drive.hover.ground = match hover.joint {
-                Some(joint) => {
-                    let origin = drive.body.position
-                        + Vec3::Y * (self.gameplay.ride_lift(drive.ride) + drive.hover.range.rest);
-                    let starts = joint.starts(origin, drive.yaw);
-                    // A ray looks a little farther than it pushes, to see which way the
-                    // ground leans where the craft is about to settle.
-                    let hits = [0, 1].map(|i| {
-                        Ray::new(starts[i], Vec3::NEG_Y)
-                            .and_then(|ray| {
-                                world.raycast(&ray, joint.rays[i].length + RAY_SLACK, &level)
-                            })
-                            .map(|hit| hit.point.y)
-                    });
-                    joint.incline(drive.yaw, starts, hits)
-                }
-                None => ground.unwrap_or(Vec3::ZERO),
-            };
+            drive.hover.ground = ground.unwrap_or(Vec3::ZERO);
             if drive.body.grounded {
                 drive.body.velocity = crate::hover::jets(
                     &hover,
@@ -798,6 +794,10 @@ impl PlaySession {
             if let Some(kick) = kick {
                 drive.body.velocity += kick;
                 drive.body.grounded = false;
+                // The craft the rays carry goes up with it.
+                if hover.joint.is_some() {
+                    drive.hover.speed += kick.y;
+                }
             }
             // The walker only carries the body on: nothing of the jets or the jump is its own.
             config.accel = 0.0;
@@ -825,7 +825,38 @@ impl PlaySession {
                 after: (drive.body.position.y, drive.body.velocity.y),
                 grounded: (from.2, drive.body.grounded),
             };
-            drive.hover.settle(&hover, &step, self.scene.gravity.y, dt);
+            if let Some(joint) = hover.joint {
+                // T09-436: the rays carry the craft; each looks for ground below its own start.
+                let world = fields.around(&self.physics, BarrierMover::Player);
+                let level = QueryFilter {
+                    dynamics: false,
+                    ..QueryFilter::default()
+                };
+                let lift = self.gameplay.ride_lift(drive.ride);
+                let origin = Vec3::new(
+                    drive.body.position.x,
+                    drive.hover.origin_height(drive.body.position.y, lift),
+                    drive.body.position.z,
+                );
+                let starts = joint.starts(origin, drive.yaw);
+                let ground = [0, 1].map(|i| {
+                    Ray::new(starts[i] + Vec3::Y * RAY_LEAD, Vec3::NEG_Y)
+                        .and_then(|ray| {
+                            world.raycast(&ray, joint.rays[i].length + RAY_LEAD, &level)
+                        })
+                        .map(|hit| hit.point.y)
+                });
+                drive.hover.float_on_rays(
+                    &hover,
+                    &joint,
+                    ground,
+                    (drive.body.position.y, lift),
+                    self.scene.gravity.y,
+                    dt,
+                );
+            } else {
+                drive.hover.settle(&hover, &step, self.scene.gravity.y, dt);
+            }
         }
     }
 
