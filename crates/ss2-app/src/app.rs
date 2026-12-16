@@ -28,7 +28,7 @@ use ss2_game::rules::GameMode;
 use ss2_game::settings::{GameSettings, applied_settings_over};
 use ss2_game::sniper_zoom::{self, SniperZoom};
 use ss2_game::weapon_data::{AmmoKind, WeaponDataCache};
-use ss2_game::weapon_state::WeaponEvent;
+use ss2_game::weapon_state::{WeaponEvent, recoil_duration};
 use ss2_game::weapon_switch::{
     AutoChangeWeapon, Hand, InventoryEvent, PlayerWeapons, SwitchRequest,
 };
@@ -2005,6 +2005,11 @@ impl App {
                             tracing::info!(weapon, count, fire_power, ?hand, "weapon fired");
                             self.sound
                                 .weapon_fired(&mut playing.sounds, vfs, hand, weapon, count);
+                            // T09-480: the shot's clip is stretched to its recoil duration.
+                            let recoil = playing
+                                .weapon_cache
+                                .get(vfs, weapon)
+                                .map_or(0.0, |d| recoil_duration(&d.timing, fire_power));
                             let (vm, muzzle) = match hand {
                                 Hand::Right => (playing.viewmodel.as_mut(), &mut playing.muzzle),
                                 Hand::Left => {
@@ -2014,7 +2019,7 @@ impl App {
                             // T09-192: a projectile leaves from this hand's barrel.
                             let mut barrel = None;
                             if let Some(vm) = vm {
-                                vm.note_fired(time);
+                                vm.note_fired(time, recoil);
                                 // T04-050: what the shot shows at the muzzle.
                                 let view = playing.session.view();
                                 let posed = Posed { model: vm, view };

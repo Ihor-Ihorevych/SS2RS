@@ -73,6 +73,8 @@ use crate::muzzle::{ShotSlot, ViewModelSlots, WeaponShots};
 /// that is a plain, one-handed, never-charging model.
 pub(crate) const DEFAULT_WEAPON: u16 = 12;
 
+/// The zap gun's weapon number.
+const ZAP_GUN: u16 = 1;
 /// The minigun's weapon number.
 const MINIGUN: u16 = 5;
 
@@ -276,6 +278,14 @@ pub(crate) struct WeaponViewModel {
     /// [`note_fired`](WeaponViewModel::note_fired) is then a no-op and [`pose`] always shows the
     /// idle pose).
     fire: Option<u32>,
+    /// The zap gun's second fire clip (`Fire02`): its shots pick one of the two at random
+    /// (`CZapGunWeaponEntity::GetRecoilAnim`, T09-480).
+    fire_second: Option<u32>,
+    /// How many times as long as its own length the clip of the last shot plays: the shot's recoil duration over the
+    /// clip's length (`DoRecoil`, T09-480). 1 for every other clip.
+    stretch: f32,
+    /// Shots so far, for the zap gun's pick of a clip.
+    shot_count: u32,
     /// What a shot shows at the muzzle (T04-050, [`crate::muzzle`]).
     shots: WeaponShots,
     /// How far the charge has moved the model ([`WeaponViewModel::set_charge`]).
@@ -343,6 +353,10 @@ pub(crate) struct Posed<'a> {
 }
 
 impl ViewModelSlots for Posed<'_> {
+    fn shot_stretch(&self) -> f32 {
+        self.model.stretch
+    }
+
     fn shots(&self) -> &WeaponShots {
         &self.model.shots
     }
@@ -412,7 +426,7 @@ impl WeaponViewModel {
                 .skinned
                 .animations
                 .get(self.player.animation as usize)
-                .is_some_and(|a| time - self.player.start >= a.duration);
+                .is_some_and(|a| time - self.player.start >= a.duration * self.stretch);
         if finished {
             self.skinned.default_player()
         } else {
@@ -429,7 +443,7 @@ impl WeaponViewModel {
                 a.local_pose_once(skeleton, a.duration - (time - player.start))
             }
             Some(a) if player.mode == PlayMode::Once => {
-                a.local_pose_once(skeleton, time - player.start)
+                a.local_pose_once(skeleton, (time - player.start) / self.stretch)
             }
             Some(a) => a.local_pose(skeleton, time - player.start),
             None => skeleton.rest_pose(),
@@ -468,10 +482,12 @@ impl WeaponViewModel {
         };
         if let Some(animation) = once {
             self.player = AnimationPlayer::once(animation, time);
+            self.stretch = 1.0;
             self.backwards = state == WeaponState::PuttingDown;
         } else if self.backwards || matches!(state, WeaponState::Charging | WeaponState::SpinFiring)
         {
             self.player = self.skinned.default_player();
+            self.stretch = 1.0;
             self.backwards = false;
         }
     }
@@ -483,11 +499,40 @@ impl WeaponViewModel {
 
     /// A shot just fired (T09-036, `ss2_game::weapon_state::WeaponEvent::Fired`): start this
     /// weapon's own "Fire" animation playing once from `time`, if it has one.
-    pub(crate) fn note_fired(&mut self, time: f32) {
-        if let Some(animation) = self.fire {
+    ///
+    /// `recoil` is the shot's recoil duration (`ss2_game::weapon_state::recoil_duration`): the clip is played
+    /// stretched to last that long (T09-480, `DoRecoil`).
+    pub(crate) fn note_fired(&mut self, time: f32, recoil: f32) {
+        let mut clip = self.fire;
+        if let Some(second) = self.fire_second {
+            // The zap gun's pick is random in the original; a hash of the shot count stands in for it.
+            self.shot_count = self.shot_count.wrapping_add(1);
+            if self.shot_count.wrapping_mul(0x9E37_79B1) >> 31 == 1 {
+                clip = Some(second);
+            }
+        }
+        if let Some(animation) = clip {
+            let length = self
+                .skinned
+                .animations
+                .get(animation as usize)
+                .map_or(0.0, |a| a.duration);
             self.player = AnimationPlayer::once(animation, time);
+            self.stretch = fire_stretch(length, recoil);
             self.backwards = false;
         }
+    }
+}
+
+/// How many times as long as its own length a fire clip of `length` seconds plays for a shot whose recoil lasts
+/// `recoil` seconds (`CBaseWeaponEntity::DoRecoil` scales the clip to the recoil, T09-480). Its own length (1) when
+/// either is not a usable duration; the recoil is the clip's length already for a weapon whose minimum recoil is 0
+/// (`ss2_game::weapon_state::recoil_duration`).
+pub(crate) fn fire_stretch(length: f32, recoil: f32) -> f32 {
+    if length.is_finite() && recoil.is_finite() && length > 0.0 && recoil > 0.0 {
+        recoil / length
+    } else {
+        1.0
     }
 }
 
@@ -609,6 +654,16 @@ pub(crate) fn load_hand_viewmodel(
         .enumerate()
         .find(|(_, a)| a.name.to_ascii_lowercase().starts_with("fire"))
         .map(|(i, _)| i as u32);
+    // The zap gun alone picks between two clips (`GetRecoilAnim`).
+    let fire_second = if index == ZAP_GUN {
+        skinned
+            .animations
+            .iter()
+            .position(|a| a.name.eq_ignore_ascii_case("Fire02"))
+            .map(|i| i as u32)
+    } else {
+        None
+    };
     let shots = fire
         .and_then(|i| skinned.animations.get(i as usize))
         .map(|a| crate::muzzle::weapon_shots(vfs, &model_path, &a.name, left))
@@ -647,6 +702,9 @@ pub(crate) fn load_hand_viewmodel(
         view,
         player,
         fire,
+        fire_second,
+        stretch: 1.0,
+        shot_count: 0,
         displacement: Vec3::ZERO,
         left,
         two: false,
@@ -724,6 +782,23 @@ mod tests {
     use super::*;
     use ss2_testkit::fixtures::ctsemeta::{MetaBuilder, ObjectBytes, TypeBlock};
     use ss2_vfs::MemoryVfs;
+
+    /// T09-480: the zap gun's tap (clip 0.495 s, recoil 0.25 s) plays twice as fast; the auto shotgun's clip
+    /// (0.833 s in 1.0 s) plays slower; a clip with no usable length or recoil keeps its own.
+    #[test]
+    fn a_fire_clip_is_stretched_to_the_recoil() {
+        assert!((fire_stretch(0.495, 0.25) - 0.505).abs() < 0.001);
+        assert!((fire_stretch(0.833, 1.0) - 1.2).abs() < 0.001);
+        assert_eq!(fire_stretch(0.5, 0.5), 1.0);
+        for (length, recoil) in [
+            (0.0, 0.5),
+            (0.5, 0.0),
+            (f32::NAN, 0.5),
+            (0.5, f32::INFINITY),
+        ] {
+            assert_eq!(fire_stretch(length, recoil), 1.0, "{length} {recoil}");
+        }
+    }
 
     #[test]
     fn the_left_hand_s_weapon_is_the_right_one_s_picture_mirrored() {

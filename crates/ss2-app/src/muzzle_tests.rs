@@ -293,7 +293,7 @@ fn every_retail_muzzle_is_in_front_of_the_eye() {
         if !model.shots().flashes() {
             continue;
         }
-        model.note_fired(1.0);
+        model.note_fired(1.0, 0.0);
         let posed = crate::viewmodel::Posed {
             model: &model,
             view: PlayerView::new(),
