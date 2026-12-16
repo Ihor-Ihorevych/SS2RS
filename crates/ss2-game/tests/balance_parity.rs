@@ -1,6 +1,6 @@
 //! Data-gated (skips without `SS2_DATA_DIR`): roadmap T09-030, the balance table. For every player
-//! weapon and for the enemies of `1_1_jungle`, `1_2_ApproachingVillage`, `1_3_village` and
-//! `1_4_approachingcity`, the numbers OUR data
+//! weapon and for the enemies of `1_1_jungle`, `1_2_ApproachingVillage`, `1_3_village`,
+//! `1_4_approachingcity` and `5_2_seasidetownapproaching`, the numbers OUR data
 //! and code give (damage per shot, rate of fire, projectile speed, enemy health, walk and run
 //! speed, time to kill) are set against the numbers the original's own files hold.
 //!
@@ -402,6 +402,73 @@ const ENEMIES: &[EnemyOracle] = &[
         leaps: &[],
         run_overs: &[],
     },
+    EnemyOracle {
+        stem: "Centaur",
+        behavior: "Centaur",
+        health: 130.0,
+        speed: (9.0, 9.0),
+        bands: &[
+            (3.0, 1.0),
+            (15.0, 1.0),
+            (40.0, 1.0),
+            (100.0, 1.0),
+            (600.0, 1.2),
+        ],
+        melee: &[("Melee", 20.0, 3.0)],
+        shoot: &[("Shoot", 0.0, 0.0, 0.5, 30.0, 10.0)],
+        leaps: &[],
+        run_overs: &[],
+    },
+    EnemyOracle {
+        stem: "Clown",
+        behavior: "Clown",
+        health: 61.0,
+        speed: (8.0, 9.0),
+        bands: &[(2.0, 1.0), (10.0, 1.1), (80.0, 1.0), (500.0, 1.25)],
+        melee: &[],
+        shoot: &[],
+        leaps: &[],
+        run_overs: &[],
+    },
+    EnemyOracle {
+        stem: "Footballer",
+        behavior: "Footballer",
+        health: 252.0,
+        speed: (10.0, 10.0),
+        bands: &[
+            (3.0, 1.0),
+            (14.0, 1.1),
+            (40.0, 1.0),
+            (80.0, 1.0),
+            (700.0, 1.0),
+        ],
+        melee: &[("HandKick", 25.0, 4.0)],
+        shoot: &[("ThrowBall", 0.0, 0.0, 0.0, 30.0, 20.0)],
+        leaps: &[],
+        run_overs: &[("RunOverFoe", 1.25)],
+    },
+    EnemyOracle {
+        stem: "Tank_Monster",
+        behavior: "Tank_Monster",
+        health: 5000.0,
+        speed: (5.0, 5.0),
+        bands: &[(40.0, 1.0), (50.0, 1.0), (500.0, 1.0), (1000.0, 1.0)],
+        melee: &[("HandKick", 100.0, 20.0)],
+        shoot: &[("TankRocket", 0.0, 1.0, 0.5, 45.0, 50.0)],
+        leaps: &[],
+        run_overs: &[],
+    },
+    EnemyOracle {
+        stem: "Tmech",
+        behavior: "Tmech",
+        health: 700.0,
+        speed: (9.0, 9.0),
+        bands: &[(25.0, 1.0), (150.0, 1.0), (1000.0, 1.0)],
+        melee: &[],
+        shoot: &[("Shoot", 0.0, 1.0, 0.5, 60.0, 20.0)],
+        leaps: &[],
+        run_overs: &[],
+    },
 ];
 
 /// The speed a character of `e` takes for a random number `r` of its spawn.
@@ -415,14 +482,17 @@ const SNIPER_MULTIPLIER: &[(&str, f32)] = &[
     ("BullSoldier", 0.5),
     ("Tank", 0.5),
     ("Spider_Big", 0.25),
+    ("Tank_Monster", 0.5),
+    ("Tmech", 0.5),
 ];
 
 /// The levels whose cast this is.
-const LEVELS: [&str; 4] = [
+const LEVELS: [&str; 5] = [
     "1_1_jungle",
     "1_2_approachingvillage",
     "1_3_village",
     "1_4_approachingcity",
+    "5_2_seasidetownapproaching",
 ];
 
 fn near(a: f32, b: f32) -> bool {
@@ -1363,6 +1433,264 @@ fn the_aircraft_turrets_and_gunners_of_the_city_match_the_originals_numbers() {
                 line += &format!(" {}:{shots}/{expected}", w.name.split(' ').next().unwrap());
             }
             println!("{line}");
+        }
+    }
+    diffs.finish();
+}
+
+/// What the original's files give for the death of a character of `5_2_seasidetownapproaching` (the
+/// retail reading, as above): the accumulated damage a death needs to blow up the body
+/// (`pdp_slExplodingDamage`), whether bullets count towards it, the blast's damage, fall-off and
+/// hot spot, and the push it gives (`pdp_fExplosionForceImpulse`).
+struct DeathOracle {
+    stem: &'static str,
+    threshold: i32,
+    ignore_bullets: bool,
+    damage: f32,
+    falloff: f32,
+    hotspot: f32,
+    impulse: f32,
+}
+
+const DEATHS: &[DeathOracle] = &[
+    DeathOracle {
+        stem: "Centaur",
+        threshold: 80,
+        ignore_bullets: false,
+        damage: 0.0,
+        falloff: 0.0,
+        hotspot: 0.0,
+        impulse: 0.0,
+    },
+    // The clown is a bomb: it blows up for 40 at its own feet, full up to 2 m, none beyond 8.
+    DeathOracle {
+        stem: "Clown",
+        threshold: 0,
+        ignore_bullets: false,
+        damage: 40.0,
+        falloff: 8.0,
+        hotspot: 2.0,
+        impulse: 2000.0,
+    },
+    DeathOracle {
+        stem: "Footballer",
+        threshold: 120,
+        ignore_bullets: true,
+        damage: 0.0,
+        falloff: 0.0,
+        hotspot: 0.0,
+        impulse: 0.0,
+    },
+    DeathOracle {
+        stem: "Tank_Monster",
+        threshold: 0,
+        ignore_bullets: false,
+        damage: 0.0,
+        falloff: 10.0,
+        hotspot: 5.0,
+        impulse: 0.0,
+    },
+    DeathOracle {
+        stem: "Tmech",
+        threshold: 200,
+        ignore_bullets: false,
+        damage: 0.0,
+        falloff: 0.0,
+        hotspot: 0.0,
+        impulse: 0.0,
+    },
+];
+
+/// The bodies that blow up when the cast of `5_2_seasidetownapproaching` dies do so by the numbers
+/// of their files (the clown's blast hurts, the others burst without damage, the footballer's
+/// threshold ignores bullets).
+#[test]
+fn the_deaths_of_the_seaside_cast_match_the_originals_numbers() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let mut diffs = Diffs::default();
+    for d in DEATHS {
+        let path = format!("{DB}/Puppets/Enemies/{}.ep", d.stem);
+        let Some(ours) = ss2_game::enemy_attacks::resolve_death(&vfs, &path) else {
+            diffs.0.push(format!("{}: does not explode", d.stem));
+            continue;
+        };
+        let stem = d.stem;
+        diffs.check(
+            format!("{stem} threshold"),
+            ours.threshold as f32,
+            d.threshold as f32,
+        );
+        if ours.ignore_bullets != d.ignore_bullets {
+            diffs.0.push(format!(
+                "{stem}: bullets count {}, original {}",
+                !ours.ignore_bullets, !d.ignore_bullets
+            ));
+        }
+        diffs.check(format!("{stem} blast damage"), ours.damage, d.damage);
+        diffs.check(format!("{stem} blast fall-off"), ours.falloff, d.falloff);
+        diffs.check(format!("{stem} blast hot spot"), ours.hotspot, d.hotspot);
+        diffs.check(format!("{stem} blast impulse"), ours.impulse, d.impulse);
+    }
+    diffs.finish();
+}
+
+/// One shooting process of a machine of `5_2_seasidetownapproaching` (an aircraft, a turret): its id,
+/// start distance, the waits before, for the aim and after, and the speed and direct damage of the
+/// projectile its first blast launches (`None`: it fires bullets instead).
+type MachineShoot = (&'static str, f32, f32, f32, f32, Option<(f32, f32)>);
+
+/// A machine of the level: its parameter file under `Puppets/` and its health on Normal.
+struct MachineOracle {
+    file: &'static str,
+    health: f32,
+    shoot: &'static [MachineShoot],
+}
+
+const MACHINES: &[MachineOracle] = &[
+    MachineOracle {
+        file: "Vehicles/Helicopter",
+        health: 380.0,
+        shoot: &[
+            ("ShootBullets", -1.0, 0.0, 0.0, 0.0, None),
+            ("ShootRockets", -1.0, 0.5, 0.0, 0.5, Some((25.0, 15.0))),
+            ("DropBombs", -1.0, 0.5, 0.0, 0.5, Some((0.0, 0.0))),
+        ],
+    },
+    MachineOracle {
+        file: "Vehicles/Fighter01_Mental",
+        health: 300.0,
+        shoot: &[
+            ("Bullets", 100.0, 0.0, 0.0, 2.0, None),
+            ("Laser", 100.0, 0.0, 0.0, 2.0, Some((150.0, 5.0))),
+            ("Bombs", -1.0, 0.5, 0.0, 0.5, Some((30.0, 0.0))),
+        ],
+    },
+    MachineOracle {
+        file: "Vehicles/Fighter02_Mental",
+        health: 300.0,
+        shoot: &[
+            ("Bullets", 300.0, 0.0, 0.0, 3.0, None),
+            ("Bombs", 200.0, 0.0, 0.0, 3.0, Some((30.0, 0.0))),
+        ],
+    },
+    MachineOracle {
+        file: "Vehicles/HoverFighter",
+        health: 500.0,
+        shoot: &[
+            ("ShootPlayer", -1.0, 0.0, 0.0, 0.0, Some((125.0, 35.0))),
+            ("Shoot", -1.0, 0.0, 0.0, 0.0, Some((50.0, 10.0))),
+        ],
+    },
+    MachineOracle {
+        file: "Turrets/AutoTurret_Cannon",
+        health: 255.0,
+        shoot: &[("Shoot", -1.0, 0.0, 0.0, 0.0, Some((0.0, 15.0)))],
+    },
+    MachineOracle {
+        file: "Turrets/AutoTurret_Rocket",
+        health: 255.0,
+        shoot: &[("Shoot", -1.0, 0.0, 0.0, 0.0, Some((35.0, 5.0)))],
+    },
+    MachineOracle {
+        file: "Vehicles/RollingBall",
+        health: 325.0,
+        shoot: &[],
+    },
+];
+
+/// The aircraft, turrets and balls the spawners of `5_2_seasidetownapproaching` make have the
+/// health and the shooting processes of their files, and every machine of the table is placed.
+#[test]
+fn the_machines_of_the_seaside_level_match_the_originals_numbers() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let levels = discover_levels(&vfs).unwrap();
+    let info = levels
+        .iter()
+        .find(|l| l.id.eq_ignore_ascii_case("5_2_seasidetownapproaching"))
+        .expect("the level");
+    let mut world = GameplayWorld::new();
+    world.spawn_level(&vfs.read(&info.wld).unwrap()).unwrap();
+    let placed: std::collections::BTreeSet<String> =
+        world.puppet_kinds().into_iter().map(|(p, _)| p).collect();
+    let effective = Effective::new(
+        DifficultyTable::PC.get(Difficulty::Normal),
+        &CoopScaling::NONE,
+        1,
+    )
+    .unwrap();
+    world.set_spawn_effective(effective);
+    let spawners: Vec<_> = world.spawner_ids().collect();
+    for spawner in spawners {
+        world.trigger_spawner_simple(spawner, &effective);
+    }
+    for _ in 0..100 {
+        world.think_spawners(0.1);
+    }
+    world.resolve_enemy_attacks(&vfs, &AiProfile::default());
+
+    let mut diffs = Diffs::default();
+    let mut made = 0;
+    let mut with_brain = 0;
+    for puppet in world.alive_puppets() {
+        let Some(path) = puppet.params_path.as_deref() else {
+            continue;
+        };
+        let Some(m) = MACHINES
+            .iter()
+            .find(|m| path == format!("{DB}/Puppets/{}.ep", m.file))
+        else {
+            continue;
+        };
+        made += 1;
+        let name = m.file;
+        diffs.check(format!("a {name}'s health"), puppet.health, m.health);
+        let Some(brain) = puppet.brain.as_ref() else {
+            continue;
+        };
+        with_brain += 1;
+        for &(id, start, before, aim, after, projectile) in m.shoot {
+            let Some(s) = brain.attacks.shoot_named(id) else {
+                diffs.0.push(format!("{name}: no shooting process {id}"));
+                continue;
+            };
+            diffs.check(
+                format!("{name} {id} start distance"),
+                s.start_distance,
+                start,
+            );
+            diffs.check(format!("{name} {id} wait before"), s.wait_before, before);
+            diffs.check(format!("{name} {id} aim time"), s.aim_time, aim);
+            diffs.check(format!("{name} {id} wait after"), s.wait_after, after);
+            match (&s.projectile, projectile) {
+                (Some(p), Some((speed, direct))) => {
+                    diffs.check(
+                        format!("{name} {id} projectile speed"),
+                        p.flying_speed,
+                        speed,
+                    );
+                    diffs.check(
+                        format!("{name} {id} projectile damage"),
+                        p.direct_damage.at_zero,
+                        direct,
+                    );
+                }
+                (None, None) => {}
+                (Some(_), None) => diffs
+                    .0
+                    .push(format!("{name} {id}: launches, original fires bullets")),
+                (None, Some(_)) => diffs.0.push(format!("{name} {id}: launches nothing")),
+            }
+        }
+    }
+    println!("{made} machines checked, {with_brain} with a brain");
+    assert!(made > 10, "the level makes its machines ({made} checked)");
+    for m in MACHINES {
+        if !placed.contains(&format!("{DB}/Puppets/{}.ep", m.file)) {
+            diffs
+                .0
+                .push(format!("{} is not in the level any more", m.file));
         }
     }
     diffs.finish();
