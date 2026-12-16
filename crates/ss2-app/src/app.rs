@@ -390,8 +390,8 @@ fn hud_state_of(
     }
 }
 
-/// The sniper's scope while the rifle is zoomed (T09-015m): the zoom factor, the distance to the puppet under the
-/// crosshair, the weapon's readiness and the wheel's turn (`ss2_ui::hud::scope`).
+/// The sniper's scope while the rifle is zoomed (T09-015m): the zoom factor, the distance to what the view ray meets,
+/// the weapon's readiness and the wheel's turn (`ss2_ui::hud::scope`).
 fn scope_of(
     playing: &Playing,
     aimed: Option<&ss2_game::entities::AimedPuppet>,
@@ -406,12 +406,12 @@ fn scope_of(
         .is_some_and(|m| matches!(m.state(), WeaponState::Idle | WeaponState::Boring));
     Some(ScopeShown {
         zoom: zoom.zoom_factor(),
-        distance: aimed.map(|a| (a.centre - camera.position).length()),
+        // T09-323: the original reads the distance of the player's view ray, which stops at any surface (wall,
+        // floor, prop) as well as at a puppet.
+        distance: playing.session.view_ray_distance(camera),
         ready,
-        // **Stand-in:** the original tints the wheel with the aimed entity's own colour.
-        aimed_color: aimed
-            .filter(|a| a.marked)
-            .map(|_| ss2_ui::Color([1.0, 0.3, 0.3, 1.0])),
+        // T09-323: a puppet under the ray tints the wheel with its health colour (the colour the crosshair takes).
+        aimed_color: aimed.map(|a| hud_view::health_color(a.health_ratio)),
         wheel_angle: zoom.progress() * std::f32::consts::TAU,
     })
 }
