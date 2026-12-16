@@ -96,6 +96,13 @@ pub(super) struct RideDrive {
     bank_speed: f32,
     /// The tilt of a turret's gun (T09-225).
     tilt: crate::turret::GunMotion,
+    /// A ridden walker's body turn: its quadrant and the heading it is turning to (T09-495).
+    #[serde(default)]
+    turning: crate::facing::Turning,
+    /// Whether a ridden walker may walk this tick: its body may be turned too far from the way
+    /// the keys point (T09-495).
+    #[serde(default = "thrusting")]
+    thrust: bool,
     /// A hovercraft's spring, jump timer and tilt (T09-243).
     #[serde(default)]
     hover: crate::hover::Suspension,
@@ -111,6 +118,18 @@ pub(super) struct RideDrive {
     sequence: Option<Sequence>,
     /// Seconds since he sat down.
     seated_for: f32,
+}
+
+/// The saved state of a ride from before `thrust` existed: free to walk.
+fn thrusting() -> bool {
+    true
+}
+
+/// The heading the movement keys `movement` point at when the view looks along `look`, `None` with
+/// no key held: the keys turned by the view as the original turns its operator's.
+fn key_heading(look: f32, movement: Vec3) -> Option<f32> {
+    (movement.x != 0.0 || movement.z != 0.0)
+        .then(|| crate::facing::wrap(look + (-movement.x).atan2(movement.z)))
 }
 
 /// The walker a driven ground ride of `radius` moves as, from the player's `walk`. Only a
@@ -319,6 +338,8 @@ impl PlaySession {
             bank: 0.0,
             bank_speed: 0.0,
             tilt: crate::turret::GunMotion::default(),
+            turning: crate::facing::Turning::default(),
+            thrust: true,
             hover: match self.gameplay.ride_profile(ride).map(|p| p.kind) {
                 Some(RideKind::Ground(Mobility {
                     hover: Some(hover), ..
@@ -485,13 +506,40 @@ impl PlaySession {
                     .set_ride_gun_pitch(drive.ride, drive.tilt.pitch);
             }
             RideKind::Ground(mobility) => {
-                let heading = if mobility.turns_to_walk {
-                    wanted + walk_offset(input.movement, mobility.backward > 0.0)
+                let turned = if let Some(feet) = mobility.footing {
+                    // T09-495: a walker's body turns as a walking puppet's does
+                    // ([`crate::facing`]): to the keys' way plus the look's quadrant while it
+                    // walks, at its standing rate and only once the look leaves its cone while it
+                    // stands, and it may walk only inside its allowed angle.
+                    let want = key_heading(wanted, input.movement);
+                    // The operator's command is a wanted velocity, not a goal point: no snap.
+                    let out = drive.turning.step_with(
+                        &crate::facing::TurnInput {
+                            yaw: drive.yaw,
+                            dt: dt.max(f32::EPSILON),
+                            want,
+                            look: crate::facing::Look::At(wanted),
+                            moving_rate: mobility.turn,
+                            standing_rate: feet.standing_turn,
+                            allowed_angle: feet.allowed_angle,
+                            abilities: feet.abilities,
+                            cone: feet.look_cone,
+                        },
+                        false,
+                    );
+                    drive.yaw = out.yaw;
+                    drive.thrust = out.thrust || want.is_none();
+                    out.turned
                 } else {
-                    wanted
+                    let heading = if mobility.turns_to_walk {
+                        wanted + walk_offset(input.movement, mobility.backward > 0.0)
+                    } else {
+                        wanted
+                    };
+                    let turned = crate::turret::turn_step(drive.yaw, heading, mobility.turn * dt);
+                    drive.yaw += turned;
+                    turned
                 };
-                let turned = crate::turret::turn_step(drive.yaw, heading, mobility.turn * dt);
-                drive.yaw += turned;
                 // T09-225: the share of its full turn it makes, for the lean.
                 let share = if mobility.turn * dt > 0.0 {
                     (turned / (mobility.turn * dt)).clamp(-1.0, 1.0)
@@ -507,6 +555,17 @@ impl PlaySession {
         if let RideKind::Ground(mobility) = profile.kind {
             // Still while getting on or off: no keys reach it.
             let keys = if busy { &PlayInput::default() } else { input };
+            // T09-495: a walker facing too far from its way stands and turns first.
+            let held;
+            let keys = if drive.thrust {
+                keys
+            } else {
+                held = PlayInput {
+                    movement: Vec3::new(0.0, keys.movement.y, 0.0),
+                    ..*keys
+                };
+                &held
+            };
             self.drive_ground(&mut drive, mobility, keys, dt);
         }
         let lift = self.gameplay.ride_lift(drive.ride);
