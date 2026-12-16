@@ -93,7 +93,8 @@ pub enum Substitute {
     None,
     /// An external `.mdl`, the next phase.
     Model(String),
-    /// A model stored inside the file: not drawn here.
+    /// A helper configuration of the file that has a mesh: not drawn here (no retail model has one: T09-470
+    /// found the four that store a substitute inside the file break into nothing).
     Embedded,
 }
 
@@ -200,6 +201,25 @@ pub fn read_model(bytes: &[u8]) -> Option<ModelDestruction> {
     out.substitute =
         match member(&decoded, config, "CDestructionConfig", "2").and_then(Value::as_ref_id) {
             None => Substitute::None,
+            // The model as its own substitute (`house_25` of chapter 1, `swamptree_01/phase02`, the
+            // deathmatch `house_15`): the original reports an "infinite destruction loop" and the model
+            // disappears.
+            Some(id) if id == main.id => Substitute::None,
+            // A helper configuration of the file (`platform_glass`) with no mesh: a model that draws and
+            // collides with nothing, so the model disappears as well.
+            Some(id)
+                if decoded.object(id).is_some_and(|o| {
+                    decoded.types.type_name(o.type_id) == Some("CModelConfiguration")
+                        && o.value.as_struct().is_some_and(|c| {
+                            matches!(
+                                member(&decoded, c, "CModelConfiguration", "3"),
+                                Some(Value::List(meshes)) if meshes.is_empty()
+                            )
+                        })
+                }) =>
+            {
+                Substitute::None
+            }
             Some(id) if decoded.object(id).is_some() => Substitute::Embedded,
             Some(id) => container
                 .external_objects
