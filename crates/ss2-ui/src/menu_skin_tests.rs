@@ -217,6 +217,50 @@ fn the_options_hub_stands_where_the_original_s_links_stand_and_its_pages_carry_t
 }
 
 #[test]
+fn leaving_an_options_page_with_a_change_waiting_draws_the_question_over_it() {
+    use crate::options_hub::{OptionsHub, OptionsPage};
+    use crate::settings_model::{RowKind, RowSpec, SettingsScreen, TabSpec};
+    let rows = vec![
+        RowSpec::new(
+            "size",
+            "Resolution",
+            RowKind::Choice(vec!["800x600".into(), "1280x720".into()]),
+            "800x600",
+        )
+        .risky(),
+    ];
+    let screen = SettingsScreen::new(vec![TabSpec::new("Video", rows)], 15.0).unwrap();
+    let hub = OptionsHub::new(
+        vec![0],
+        vec![OptionsPage {
+            title: "VIDEO OPTIONS".to_owned(),
+            tab: 0,
+            links: vec![],
+        }],
+    )
+    .unwrap();
+    let mut menu = original();
+    menu.handle(UiInput::Nav(NavInput::Down));
+    menu.handle(UiInput::Nav(NavInput::Activate));
+    menu.set_options_panel(crate::options_panel::OptionsPanel::new(screen).with_hub(hub));
+    menu.handle(UiInput::Nav(NavInput::Activate));
+    menu.handle(UiInput::Nav(NavInput::Right));
+    let mut before = HudFrame::default();
+    assert!(skin().draw(&menu, 0.25, &mut before));
+    assert!(menu.handle(UiInput::Nav(NavInput::Back)).is_empty());
+    let mut asked = HudFrame::default();
+    assert!(skin().draw(&menu, 0.25, &mut asked));
+    assert!(
+        asked.cmds.len() > before.cmds.len(),
+        "the box, text and buttons"
+    );
+    assert!(
+        menu.options_panel().unwrap().view().question.is_some(),
+        "the same view is what the pointer uses"
+    );
+}
+
+#[test]
 fn without_the_original_the_options_keep_the_placeholder_layout() {
     let menu = options_menu();
     let mut panel = menu.options_panel().unwrap().clone();

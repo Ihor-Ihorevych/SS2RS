@@ -5,10 +5,21 @@
 //! the "back" of its button bar is the Esc key's entry at the lower left.
 
 use super::{
-    OptionsHub, OptionsPanel, PanelOutcome, Quad, Rect, SX, SY, Slot, TextAlign, TextRun, Vec2,
-    ViewButton, theme,
+    Answer, Asked, OptionsHub, OptionsPanel, PanelOutcome, Quad, QuestionView, Rect, SX, SY, Slot,
+    TextAlign, TextRun, Vec2, ViewButton, theme,
 };
+use crate::menu::UiInput;
+use crate::question::Question;
 use ss2_core::input::NavInput;
+
+/// What follows the answer to the question over a page with edits waiting for Apply.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Then {
+    /// Back to what opened the page.
+    Leave,
+    /// Open the page `.0` that links from this one.
+    Open(usize),
+}
 
 /// What a button under the rows of a page does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -177,7 +188,11 @@ impl OptionsPanel {
     pub(super) fn press_hub_footer(&mut self, i: usize) -> PanelOutcome {
         match self.actions().get(i).copied() {
             Some(Action::Link(page)) => {
-                self.open_page(page);
+                if self.page_waits() {
+                    self.ask(Then::Open(page));
+                } else {
+                    self.open_page(page);
+                }
                 PanelOutcome::NONE
             }
             Some(Action::Defaults) => self.defaults_of_page(),
@@ -241,29 +256,166 @@ impl OptionsPanel {
         PanelOutcome::NONE
     }
 
-    /// Back: from a page to what opened it (edits that wait for Apply are dropped, as with Back before); from the hub out of the options screen.
+    /// Back: from a page to what opened it, from the hub out of the options screen. A page with edits still waiting for Apply asks first, as the original's
+    /// video page does (T10-092).
     pub(super) fn hub_back(&mut self) -> PanelOutcome {
-        let Some(hub) = &self.hub else {
+        if self.hub.is_none() {
             return PanelOutcome::NONE;
-        };
+        }
         if self.on_hub() {
             self.screen.revert();
             return PanelOutcome::CLOSE;
         }
-        let from = self.page;
-        let parent = hub.parent_of(from);
-        let entry = hub.entries.iter().position(|&e| e == from);
-        self.screen.revert();
-        self.scroll = 0;
-        if let Some(parent) = parent {
-            self.open_page(parent);
-            if let Some(at) = self.actions().iter().position(|a| *a == Action::Link(from)) {
-                self.slot = Slot::Footer(at);
-            }
+        if self.page_waits() {
+            self.ask(Then::Leave);
         } else {
-            self.slot = Slot::Hub(entry.unwrap_or(0));
+            self.go_on(Then::Leave);
         }
         PanelOutcome::NONE
+    }
+
+    /// Whether the page that shows has edits waiting for Apply (only the rows that apply later, the display mode and the resolution, can).
+    fn page_waits(&self) -> bool {
+        let tab = self
+            .hub
+            .as_ref()
+            .and_then(|h| h.pages.get(self.page))
+            .map_or_else(|| self.screen.tab(), |p| p.tab);
+        self.screen.changed_in_tab(tab) > 0
+    }
+
+    /// Leave the page (what is still pending is dropped) or open the page that links from it.
+    fn go_on(&mut self, then: Then) {
+        match then {
+            Then::Open(page) => self.open_page(page),
+            Then::Leave => {
+                let Some(hub) = &self.hub else {
+                    return;
+                };
+                let from = self.page;
+                let parent = hub.parent_of(from);
+                let entry = hub.entries.iter().position(|&e| e == from);
+                self.screen.revert();
+                self.scroll = 0;
+                if let Some(parent) = parent {
+                    self.open_page(parent);
+                    if let Some(at) = self.actions().iter().position(|a| *a == Action::Link(from)) {
+                        self.slot = Slot::Footer(at);
+                    }
+                } else {
+                    self.slot = Slot::Hub(entry.unwrap_or(0));
+                }
+            }
+        }
+    }
+
+    /// What was waiting for the keep-these-settings countdown to end goes on.
+    pub(super) fn go_on_after_confirm(&mut self) {
+        if let Some(then) = self.after_confirm.take() {
+            self.go_on(then);
+        }
+    }
+
+    // ------------------------------------------------------------------ the question
+
+    /// Open the question over the page: "A change has been detected. Do you want to apply these settings now?", the focus on "No".
+    fn ask(&mut self, then: Then) {
+        self.asking = Some((Asked::new(Question::ApplyChanges), then));
+    }
+
+    /// The open question, for the skin that draws it.
+    pub fn question(&self) -> Option<QuestionView> {
+        self.asking.as_ref().map(|(asked, _)| asked.view())
+    }
+
+    /// Which button of the open question has the focus: `Some(true)` is "yes".
+    pub fn question_focus(&self) -> Option<bool> {
+        self.asking.as_ref().map(|(asked, _)| asked.yes_focused())
+    }
+
+    /// One input while the question is open. Yes applies what waits (a display change then asks whether to keep it, and the page is left after that is
+    /// answered), No drops it; either way the page is left, or the page that was asked for opens.
+    pub(super) fn answer_question(&mut self, input: UiInput) -> PanelOutcome {
+        let Some((mut asked, then)) = self.asking else {
+            return PanelOutcome::NONE;
+        };
+        match asked.handle(input) {
+            Answer::Open => {
+                self.asking = Some((asked, then));
+                PanelOutcome::NONE
+            }
+            Answer::No => {
+                self.asking = None;
+                self.screen.revert();
+                self.go_on(then);
+                PanelOutcome::NONE
+            }
+            Answer::Yes => {
+                self.asking = None;
+                let applied = self
+                    .screen
+                    .apply(self.now)
+                    .is_ok_and(|o| !o.changes.is_empty());
+                if self.screen.is_confirming() {
+                    self.after_confirm = Some(then);
+                } else {
+                    self.go_on(then);
+                }
+                PanelOutcome {
+                    applied,
+                    close: false,
+                }
+            }
+        }
+    }
+
+    /// The question in the placeholder look: the screen shaded, a box, the lines, and the two buttons.
+    pub(super) fn draw_question(question: &QuestionView, list: &mut crate::draw::DrawList) {
+        list.quads.push(Quad {
+            rect: Rect {
+                x: 0.0,
+                y: 0.0,
+                w: crate::geometry::CANVAS_W,
+                h: crate::geometry::CANVAS_H,
+            },
+            color: theme::SHADE,
+        });
+        list.quads.push(Quad {
+            rect: question.panel,
+            color: theme::TRACK,
+        });
+        let centre = question.panel.x + question.panel.w / 2.0;
+        for (i, line) in question.lines.iter().enumerate() {
+            list.texts.push(TextRun {
+                pos: Vec2 {
+                    x: centre,
+                    y: question.panel.y + 20.0 * SY + 40.0 * i as f32,
+                },
+                text: (*line).into(),
+                size: 32.0,
+                color: theme::TEXT,
+                align: TextAlign::Center,
+            });
+        }
+        for (rect, label, focused) in [
+            (question.yes, "Yes", question.yes_focused),
+            (question.no, "No", !question.yes_focused),
+        ] {
+            list.quads.push(Quad {
+                rect,
+                color: if focused { theme::FOCUSED } else { theme::IDLE },
+            });
+            list.texts.push(TextRun {
+                pos: Vec2 {
+                    x: rect.x + rect.w / 2.0,
+                    y: rect.y + 4.0 * SY,
+                },
+                text: label.into(),
+                size: 32.0,
+                color: theme::TEXT,
+                align: TextAlign::Center,
+            });
+        }
     }
 
     /// One input on the hub's page or on a page of rows.

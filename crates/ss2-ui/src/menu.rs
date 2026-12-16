@@ -647,7 +647,10 @@ impl Menu {
 
     /// Which button of an open question has the focus: `Some(true)` is "yes". For the sound of moving between them.
     pub fn question_focus(&self) -> Option<bool> {
-        self.question.as_ref().map(Asked::yes_focused)
+        self.question
+            .as_ref()
+            .map(Asked::yes_focused)
+            .or_else(|| self.options_panel().and_then(OptionsPanel::question_focus))
     }
 
     /// Feed one input event; returns what the app must do.
@@ -665,6 +668,8 @@ impl Menu {
                     match question {
                         Question::QuitProgram => self.perform(Action::Quit),
                         Question::LeaveGame => self.perform(Action::QuitToMenu),
+                        // The options panel asks this one itself; the menu never holds it.
+                        Question::ApplyChanges => Vec::new(),
                         // Asked by the profile screen, which answers it itself.
                         Question::DeleteProfile => Vec::new(),
                     }
