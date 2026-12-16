@@ -195,7 +195,7 @@ fn a_motor_command_this_engine_cannot_carry_out_stays_unsupported() {
     assert_eq!(
         world.motor_action(&[ids[1]], "SetTorqueP", &[]),
         None,
-        "no angular axes"
+        "its source is no hinge platform"
     );
     assert_eq!(world.motor_action(&[ids[0]], "SetForceY", &[]), None);
 }

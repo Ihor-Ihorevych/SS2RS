@@ -2634,6 +2634,9 @@ pub struct GameplayWorld {
     joint_hosts: BTreeMap<u32, u32>,
     /// The generic motors and the prop the player carries (T09-158, `plates_glue`).
     motors: BTreeMap<EntityId, plates_glue::MotorState>,
+    /// What scripts have set on the pitch axis of the motors that drive hinge platforms, by the
+    /// platform's prop (T09-529, [`plates_glue::HingeDrive`]).
+    hinge_drives: BTreeMap<EntityId, plates_glue::HingeDrive>,
     carried: Option<EntityId>,
     /// Changes whenever the props' draw changes.
     props_revision: u64,
@@ -2869,6 +2872,7 @@ impl GameplayWorld {
             prop_joints: Vec::new(),
             joint_hosts: BTreeMap::new(),
             motors: BTreeMap::new(),
+            hinge_drives: BTreeMap::new(),
             carried: None,
             props_revision: 0,
             scenery: breakables::Scenery::default(),
