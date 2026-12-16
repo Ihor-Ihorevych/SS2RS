@@ -552,6 +552,9 @@ pub struct Corpse {
     effect: bool,
     lifetime: f32,
     remaining: f32,
+    /// How fast a force field carries it (T09-395), metres per second; zero when it lies.
+    #[serde(default)]
+    drift: Vec3,
     /// What a hit on the body counts towards (T09-303, `entities_corpse.rs`): `None` for a body
     /// that cannot burst, and for one read back from a save.
     #[serde(skip)]
@@ -3804,6 +3807,7 @@ impl GameplayWorld {
                     effect: !config.own_config,
                     lifetime,
                     remaining: lifetime,
+                    drift: Vec3::ZERO,
                     body: p.death.map(|death| corpse_body::CorpseBody {
                         entity: *id,
                         target_id: p.target_id,
@@ -3894,6 +3898,8 @@ impl GameplayWorld {
             return 0;
         }
         let before = self.corpses.len();
+        // T09-395: a field in the level carries the bodies that lie in it.
+        self.apply_force_fields_to_corpses(dt);
         fx_glue::note_corpse_sinks(&mut self.corpse_sinks, &self.corpses, dt);
         for corpse in &mut self.corpses {
             corpse.remaining -= dt;

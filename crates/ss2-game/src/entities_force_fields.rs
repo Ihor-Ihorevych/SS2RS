@@ -11,7 +11,7 @@ use ss2_sim::{EntityId, MemberKey, Record, RecordValue, SpawnReport};
 
 use super::hazard_glue::numbers;
 use super::{GameplayWorld, player_entity_id, transform_matrix};
-use crate::force_fields::ForceField;
+use crate::force_fields::{self, ForceField};
 use crate::free_body::FRICTION;
 use crate::player_hull::PlayerHull;
 use crate::prop_hulls::bounds_of;
@@ -215,6 +215,173 @@ impl GameplayWorld {
         }
     }
 
+    /// Run the force fields for `dt` seconds against the items (T09-395): an item that is not
+    /// floating (`en_bNoGravity`: the category `item_no_gravity` is not met by a field) and not
+    /// in a hand, whose hull a field's box touches, gets the push and the drag over its weight.
+    /// One that lies on the floor and whose weight's friction the push does not beat stays; any
+    /// other starts to move, whatever it was doing. Part of [`Self::step_items`].
+    pub(super) fn apply_force_fields_to_items(&mut self, dt: f32) {
+        if self.barriers.volumes.is_empty()
+            || self.items.is_empty()
+            || !(dt.is_finite() && dt > 0.0)
+        {
+            return;
+        }
+        let fields = self.force_fields_now();
+        if fields.is_empty() {
+            return;
+        }
+        let gravity = self.gravity;
+        for (&id, item) in &mut self.items {
+            if item.no_gravity || self.picks.is_held(id) || self.flow.hidden.contains(&id) {
+                continue;
+            }
+            let toucher = Toucher::puppet(id, &item.hull, item.position);
+            let before = item.body.velocity();
+            let Some(velocity) =
+                LiveField::velocity_of(&fields, &toucher, force_fields::ITEM_MASS, before, dt)
+            else {
+                continue;
+            };
+            if !item.body.is_awake() {
+                let strongest = fields
+                    .iter()
+                    .filter(|f| f.area.touches(&toucher))
+                    .map(|f| f.field.push(f.direction, before).length())
+                    .fold(0.0_f32, f32::max);
+                if !force_fields::beats_floor_friction(
+                    strongest,
+                    force_fields::ITEM_MASS,
+                    gravity,
+                    0.0,
+                ) {
+                    continue;
+                }
+            }
+            item.body.set_velocity(velocity);
+        }
+    }
+
+    /// Run the force fields for `dt` seconds against the grenades in the air (T09-395): the
+    /// projectiles that fall (`PF_FALLING`; a rocket flies by its own engine) are pushed and
+    /// dragged over [`force_fields::PROJECTILE_MASS`] when they are inside a field's box.
+    pub fn push_projectiles(&self, projectiles: &mut crate::projectile::ProjectileWorld, dt: f32) {
+        if self.barriers.volumes.is_empty() || !(dt.is_finite() && dt > 0.0) {
+            return;
+        }
+        let fields = self.force_fields_now();
+        if fields.is_empty() {
+            return;
+        }
+        projectiles.push_falling(|at, velocity| {
+            LiveField::velocity_at(&fields, at, force_fields::PROJECTILE_MASS, velocity, dt)
+        });
+    }
+
+    /// Run the force fields for `dt` seconds against the corpses (T09-395: the category `corpse`
+    /// is met by a field): a corpse inside a field's box is pushed and dragged over its weight
+    /// and drifts the way the push takes it, with its hit volumes. One that lies on the floor
+    /// is held by the friction of its weight (less what the water under it carries) unless the
+    /// push beats it, and one that has left the field is not moved on (**stand-in**: the
+    /// body is not stopped by walls). Part of [`Self::tick_corpses`].
+    pub(super) fn apply_force_fields_to_corpses(&mut self, dt: f32) {
+        if self.barriers.volumes.is_empty()
+            || self.corpses.is_empty()
+            || !(dt.is_finite() && dt > 0.0)
+        {
+            return;
+        }
+        let fields = self.force_fields_now();
+        if fields.is_empty() {
+            return;
+        }
+        let gravity = self.gravity;
+        let mut shifts = Vec::new();
+        for (index, corpse) in self.corpses.iter().enumerate() {
+            let height = (corpse.sink_depth * 2.0).max(0.1);
+            let middle = corpse.position + Vec3::Y * (height * 0.5);
+            let toucher = Toucher::point(corpse.entity, middle, false);
+            let before = corpse.drift;
+            let Some(velocity) =
+                LiveField::velocity_of(&fields, &toucher, force_fields::CORPSE_MASS, before, dt)
+            else {
+                shifts.push((index, Vec3::ZERO));
+                continue;
+            };
+            let lift = self.fluid_at(corpse.position, height).map_or(0.0, |c| {
+                crate::fluids::lift_in(
+                    c.density,
+                    c.height_ratio(corpse.position.y, height),
+                    force_fields::CORPSE_DENSITY,
+                )
+                .min(1.0)
+            });
+            let strongest = fields
+                .iter()
+                .filter(|f| f.area.touches(&toucher))
+                .map(|f| f.field.push(f.direction, before).length())
+                .fold(0.0_f32, f32::max);
+            if before == Vec3::ZERO
+                && !force_fields::beats_floor_friction(
+                    strongest,
+                    force_fields::CORPSE_MASS,
+                    gravity,
+                    lift,
+                )
+            {
+                continue;
+            }
+            shifts.push((index, velocity));
+        }
+        for (index, velocity) in shifts {
+            let corpse = &mut self.corpses[index];
+            corpse.drift = velocity;
+            let shift = velocity * dt;
+            if shift != Vec3::ZERO {
+                corpse.position += shift;
+                corpse.model_transform = Mat4::from_translation(shift) * corpse.model_transform;
+                if let Some(body) = corpse.body.as_mut() {
+                    for (at, _) in &mut body.volumes {
+                        *at += shift;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Start a flight for each walking puppet that a field lifts off the floor (T09-395): the
+    /// push up on it, at rest, beats the pull of gravity on its mass. It then flies as a thrown
+    /// puppet does ([`Self::step_flights`]), the field going on to act on it.
+    pub(super) fn lift_puppets_off(&mut self) {
+        if self.barriers.volumes.is_empty() || self.puppets.is_empty() {
+            return;
+        }
+        let fields = self.force_fields_now();
+        if fields.is_empty() {
+            return;
+        }
+        let gravity = self.gravity;
+        let lifted: Vec<EntityId> = self
+            .puppets
+            .iter()
+            .filter(|(id, p)| {
+                p.alive && p.present() && p.walks_on_ground() && !self.flights.contains_key(id)
+            })
+            .filter(|(id, p)| {
+                let toucher = Toucher::puppet(**id, &p.hull, p.position);
+                let mass = p.mass.unwrap_or(PLAYER_MASS).max(1.0);
+                fields.iter().filter(|f| f.area.touches(&toucher)).any(|f| {
+                    force_fields::lifts_off(f.field.push(f.direction, Vec3::ZERO), mass, gravity)
+                })
+            })
+            .map(|(&id, _)| id)
+            .collect();
+        for id in lifted {
+            // A velocity that is not zero starts the arc at the next step.
+            self.launch_puppet(id, Vec3::Y * 1.0e-2, false);
+        }
+    }
+
     /// The fields that push now, for a body to be run through [`LiveField::velocity_of`].
     pub(super) fn force_fields_now(&self) -> Vec<LiveField> {
         if self.barriers.volumes.is_empty() {
@@ -251,6 +418,25 @@ impl LiveField {
             touched = true;
         }
         (touched && velocity.is_finite()).then_some(velocity)
+    }
+}
+
+impl LiveField {
+    /// [`Self::velocity_of`] for a body that is one point (a grenade).
+    pub(super) fn velocity_at(
+        fields: &[Self],
+        at: Vec3,
+        mass: f32,
+        velocity: Vec3,
+        dt: f32,
+    ) -> Option<Vec3> {
+        Self::velocity_of(
+            fields,
+            &Toucher::point(player_entity_id(0), at, false),
+            mass,
+            velocity,
+            dt,
+        )
     }
 }
 

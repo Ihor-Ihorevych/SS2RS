@@ -747,6 +747,8 @@ impl PlaySession {
         // and the owner's own collider; the explosions it returns are then applied to those same
         // puppets (`projectile::apply_explosion`) once the read-only borrow above has ended.
         self.last_explosions = if dt > 0.0 {
+            // T09-395: a force field in the level pushes the grenades in the air.
+            self.gameplay.push_projectiles(&mut self.projectiles, dt);
             let targets = self.gameplay.damage_target_refs();
             // T09-015: a homing projectile of a puppet finds the player, one of the player's does not.
             self.projectiles.set_player(Some(projectile::SeekPoint {

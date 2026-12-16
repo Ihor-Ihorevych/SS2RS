@@ -786,6 +786,19 @@ impl ProjectileWorld {
         }
     }
 
+    /// Let `push(position, velocity)` change the velocity of every live projectile that falls
+    /// under gravity (a thrown grenade; a rocket flies by its own engine), when it answers
+    /// `Some(new velocity)` (T09-395: a force field's push). Called before [`Self::step`].
+    pub fn push_falling(&mut self, push: impl Fn(Vec3, Vec3) -> Option<Vec3>) {
+        for p in &mut self.live {
+            if p.class.falls_under_gravity
+                && let Some(velocity) = push(p.position, p.velocity)
+            {
+                p.velocity = velocity;
+            }
+        }
+    }
+
     /// The materials of the level's static triangles, for the bounces.
     pub fn set_surfaces(&mut self, surfaces: SurfaceTable) {
         self.surfaces = surfaces;
