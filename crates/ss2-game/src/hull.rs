@@ -247,7 +247,7 @@ fn walk_default_template(bytes: &[u8], whole: bool, visit: &mut Visit<'_>) -> Op
 
 /// Give `with` the mechanism template named `Default` (the first one when none is) of the file
 /// `bytes`.
-fn with_default_template<T>(
+pub(crate) fn with_default_template<T>(
     bytes: &[u8],
     with: impl FnOnce(
         &ss2_meta::Decoded,
@@ -292,7 +292,10 @@ fn with_default_template<T>(
 }
 
 /// The external template file (`.mch`) a model names for its mechanisms.
-fn external_templates(bytes: &[u8], read: &dyn Fn(&str) -> Option<Vec<u8>>) -> Option<Vec<u8>> {
+pub(crate) fn external_templates(
+    bytes: &[u8],
+    read: &dyn Fn(&str) -> Option<Vec<u8>>,
+) -> Option<Vec<u8>> {
     let container = Container::parse(bytes).ok()?;
     let external = container
         .external_objects

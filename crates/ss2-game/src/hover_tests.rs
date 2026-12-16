@@ -10,6 +10,7 @@ fn fighter() -> Hover {
         jump_slope_cos: 70f32.to_radians().cos(),
         jump: (5.0, 10.0),
         side: (50.0, 50.0),
+        joint: None,
     }
 }
 
@@ -104,7 +105,7 @@ fn a_step_up_is_followed_smoothly() {
 #[test]
 fn a_jump_needs_the_ground_the_period_and_a_gentle_slope() {
     let hover = fighter();
-    let mut s = Suspension::fresh(&hover);
+    let mut s = Suspension::fresh(&hover, 0.0, -9.8);
     // In the air: nothing.
     assert!(s.jump(&hover, true, false, Vec3::Y, 0.0, DT).is_none());
     // Key not held: nothing.
@@ -197,4 +198,132 @@ fn a_save_without_the_suspension_still_loads() {
     let s: Suspension = rmp_serde::from_slice(&bytes).expect("an older save loads");
     assert_eq!(s.offset, 0.1);
     assert_eq!(s.since_jump, 0.0);
+    // T09-435: an older save has no range and no joint: the old bump stops and the old tilt.
+    assert_eq!(s.range, Range::default());
+    #[derive(serde::Serialize)]
+    struct OlderHover {
+        spring: f32,
+    }
+    let bytes = rmp_serde::to_vec_named(&OlderHover { spring: 50.0 }).expect("encodes");
+    let h: Hover = rmp_serde::from_slice(&bytes).expect("an older profile loads");
+    assert!(h.spring == 50.0 && h.joint.is_none());
+}
+
+/// The hover fighter's joint: 0.39 m up the model, two rays of 1 m 1.25 m ahead and behind it.
+fn fighter_joint() -> Joint {
+    Joint {
+        at: Vec3::new(0.0, 0.39, -0.77),
+        rays: [
+            crate::hover_joint::Ray {
+                offset: -1.25,
+                length: 1.0,
+            },
+            crate::hover_joint::Ray {
+                offset: 1.25,
+                length: 1.0,
+            },
+        ],
+        max_tilt: 60f32.to_radians(),
+        front: Vec3::Z,
+    }
+}
+
+#[test]
+fn the_spring_rests_where_the_rays_carry_the_craft_against_gravity() {
+    let hover = Hover {
+        joint: Some(fighter_joint()),
+        ..fighter()
+    };
+    // Two rays of 1 m, the joint 0.39 m up: the sag is g / (2 k) = 0.098 m below the unsqueezed
+    // height of 0.61 m.
+    let range = hover.range(0.0, -9.8);
+    assert!((range.rest - (0.61 - 0.098)).abs() < 1e-3, "{range:?}");
+    assert!((range.low + 0.39).abs() < 1e-5 && (range.high - 0.61).abs() < 1e-5);
+    // A weaker spring sags more.
+    let soft = Hover {
+        spring: 30.0,
+        ..hover
+    };
+    assert!(soft.range(0.0, -9.8).rest < range.rest - 0.05);
+    // A model origin above its body counts from the body.
+    assert!((hover.range(0.2, -9.8).rest - (range.rest - 0.2)).abs() < 1e-5);
+    // No joint: the old bump stops about the body.
+    assert_eq!(fighter().range(0.0, -9.8), Range::default());
+}
+
+#[test]
+fn a_mounted_craft_rises_to_its_rest_height_and_stays_there() {
+    let hover = Hover {
+        joint: Some(fighter_joint()),
+        ..fighter()
+    };
+    let mut s = Suspension::fresh(&hover, 0.0, -9.8);
+    assert_eq!(s.offset, 0.0);
+    for _ in 0..600 {
+        s.settle(&hover, &standing(), -9.8, DT);
+    }
+    assert!(
+        (s.offset - s.range.rest).abs() < 0.01 && s.range.rest > 0.4,
+        "{s:?}"
+    );
+    assert!(s.speed.abs() < 0.05);
+}
+
+#[test]
+fn the_tilt_follows_the_ground_under_the_two_rays() {
+    let joint = fighter_joint();
+    let origin = Vec3::new(0.0, 0.5, 0.0);
+    // Facing -z (yaw 0): the front ray is at z = -0.77 - 1.25, the back one at +0.48.
+    let starts = joint.starts(origin, 0.0);
+    assert!(starts[0].z < starts[1].z && (starts[0].y - 0.89).abs() < 1e-5);
+    // Flat ground under both: level.
+    let flat = joint.incline(0.0, starts, [Some(0.0), Some(0.0)]);
+    assert_eq!(flat, Vec3::ZERO);
+    // Ground 0.5 m higher at the front than at the back, 2.5 m apart: a rise of about 11 degrees
+    // ahead, so the nose goes up and the normal leans back (+z).
+    let up = joint.incline(0.0, starts, [Some(0.5), Some(0.0)]);
+    assert!(up.z > 0.15 && up.x.abs() < 1e-5, "{up}");
+    assert!((up.y.acos() - (0.5f32 / 2.5).atan()).abs() < 1e-4, "{up}");
+    // The other way round.
+    let down = joint.incline(0.0, starts, [Some(0.0), Some(0.5)]);
+    assert!(down.z < -0.15, "{down}");
+    // Turned a quarter, the pitch is about the other axis (the front is -x at yaw 90 degrees).
+    let quarter = std::f32::consts::FRAC_PI_2;
+    let starts = joint.starts(origin, quarter);
+    let turned = joint.incline(quarter, starts, [Some(0.5), Some(0.0)]);
+    assert!(turned.x > 0.15 && turned.z.abs() < 1e-4, "{turned}");
+    // A slope the side lies on does not roll it: both rays are on the same height.
+    assert_eq!(
+        joint.incline(0.0, joint.starts(origin, 0.0), [Some(0.3), Some(0.3)]),
+        Vec3::ZERO
+    );
+    // A wall is held to the joint's steepest tilt.
+    let wall = joint.incline(0.0, joint.starts(origin, 0.0), [Some(50.0), Some(0.0)]);
+    assert!((wall.y.acos() - 60f32.to_radians()).abs() < 1e-3, "{wall}");
+    // No ground under either ray: level.
+    assert_eq!(
+        joint.incline(0.0, joint.starts(origin, 0.0), [None, None]),
+        Vec3::ZERO
+    );
+    // A ray that meets nothing counts as unsqueezed: the end dips.
+    let edge = joint.incline(0.0, joint.starts(origin, 0.0), [None, Some(-0.4)]);
+    assert!(edge.z.abs() > 0.05, "{edge}");
+}
+
+#[test]
+fn the_jets_push_along_the_crafts_own_heading() {
+    let hover = fighter();
+    // The craft is turned a quarter to the left of the way it was going (yaw 90 degrees: it
+    // faces -x): the forward key sends it -x, whatever the view.
+    let quarter = std::f32::consts::FRAC_PI_2;
+    let v = jets(
+        &hover,
+        Vec3::ZERO,
+        quarter,
+        (1.0, 0.0),
+        (20.0, 12.0, 12.0),
+        (200.0, 15.0),
+        0.1,
+    );
+    assert!(v.x < -1.0 && v.z.abs() < 1e-3, "{v}");
 }

@@ -957,6 +957,7 @@ fn a_hovercraft_jumps_and_bobs_on_its_spring() {
         jump_slope_cos: 70f32.to_radians().cos(),
         jump: (5.0, 10.0),
         side: (50.0, 50.0),
+        joint: None,
     };
     let (mut s, ride) = session_with(RideProfile {
         seats: vec![seat()],

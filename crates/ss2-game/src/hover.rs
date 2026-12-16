@@ -12,15 +12,25 @@
 //! Here the walker still carries the ride over the ground (collisions, steps, gravity); the
 //! [`Suspension`] is a spring between that body and the model, so the model is drawn a little
 //! above or below it while the spring is stretched or squeezed, and tilted to the ground it
-//! floats over. **Stand-ins**: the spring's rest length is the walker's own height (the joint
-//! template's ray lengths were not read, so the sag under gravity is not drawn), the squeeze is
-//! stopped by a bump stop, the solver's own damping is a fixed step, and the tilt is a smoothed
-//! ground normal where the original had two rays and joint limits.
+//! floats over.
+//!
+//! **From the model's hover joint** (T09-435, [`crate::hover_joint`]): the spring rests where its
+//! two rays are squeezed just enough to carry the craft against gravity, so the model floats at
+//! the rays' length less that sag above the joint's own height, and the squeeze and stretch end
+//! where a ray is fully squeezed or no longer reaches the ground. The tilt follows the ground
+//! under the two rays (pitch along the craft's heading; the original has no ray to the sides),
+//! and the jets push along the craft's own heading, which trails the view at the turning speed.
+//! **Stand-ins**: the solver's own damping is a fixed step; the tilt follows a smoothed
+//! target instead of the rigid body's angular response; a craft whose model has no readable
+//! joint rests at the walker's own height with the old bump stops and one smoothed ground normal.
 
 use ss2_core::math::{Quat, Vec3};
 
+use crate::hover_joint::Joint;
+
 /// What a hovercraft's parameter file says about its suspension and its jets.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Hover {
     /// The spring, per unit of mass (`hpp_fSpringCoef`), 1/s^2.
     pub spring: f32,
@@ -36,13 +46,72 @@ pub struct Hover {
     /// The side jets' acceleration and deceleration (`hpp_fSideAcceleration`,
     /// `hpp_fSideDecceleration`), metres per second squared.
     pub side: (f32, f32),
+    /// The hover joint of the craft's model (T09-435); `None` when it could not be read.
+    pub joint: Option<Joint>,
+}
+
+impl Default for Hover {
+    fn default() -> Self {
+        Self {
+            spring: 30.0,
+            damping: 0.1,
+            min_jump_period: 0.5,
+            jump_slope_cos: 70f32.to_radians().cos(),
+            jump: (0.0, 0.0),
+            side: (30.0, 15.0),
+            joint: None,
+        }
+    }
+}
+
+/// Where the spring rests and how far it goes either way: the model's height above (+) the body
+/// the walker carries, metres.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Range {
+    /// Where the spring balances gravity.
+    pub rest: f32,
+    /// The lowest the model goes (the rays fully squeezed).
+    pub low: f32,
+    /// The highest (the rays no longer reach the ground).
+    pub high: f32,
+}
+
+impl Default for Range {
+    /// The bump stops of a craft whose joint could not be read, about the walker's own height.
+    fn default() -> Self {
+        Self {
+            rest: 0.0,
+            low: -MAX_SQUEEZE,
+            high: MAX_STRETCH,
+        }
+    }
+}
+
+impl Hover {
+    /// The range of the spring of a craft whose model origin is `lift` above its body, under
+    /// gravity `gravity` (m/s^2, either sign).
+    #[must_use]
+    pub fn range(&self, lift: f32, gravity: f32) -> Range {
+        let Some(joint) = &self.joint else {
+            return Range::default();
+        };
+        let low = -joint.at.y - lift;
+        let high = joint.rays[0].length.max(joint.rays[1].length) - joint.at.y - lift;
+        let rest = joint.rest_height(self.spring, gravity) - lift;
+        Range {
+            low,
+            rest: rest.clamp(low, high),
+            high,
+        }
+    }
 }
 
 /// How the solver of the original damps a spring on top of its own damping coefficient: an
 /// implicit step of this many seconds (a stand-in: the step it ran at was not read) adds the
 /// spring times the step to the damping.
 const SOLVER_STEP: f32 = 0.05;
-/// How far the body may be squeezed below, or stretched above, its place, metres (a bump stop).
+/// How far the body may be squeezed below, or stretched above, its place, metres (a bump stop
+/// for a craft without a readable joint).
 const MAX_SQUEEZE: f32 = 0.2;
 const MAX_STRETCH: f32 = 0.35;
 /// The longest slice the spring is stepped in, seconds.
@@ -72,10 +141,12 @@ pub struct Suspension {
     pub speed: f32,
     /// Seconds since the last jump.
     pub since_jump: f32,
-    /// The ground's normal as last seen under the body, and the smoothed one the model is tilted
-    /// to; the zero vector is level.
+    /// The ground's normal as last seen under the body (under its two rays, T09-435), and the
+    /// smoothed one the model is tilted to; the zero vector is level.
     pub ground: Vec3,
     pub normal: Vec3,
+    /// Where the spring rests and its stops.
+    pub range: Range,
 }
 
 impl Default for Suspension {
@@ -86,16 +157,20 @@ impl Default for Suspension {
             since_jump: 0.0,
             ground: Vec3::ZERO,
             normal: Vec3::ZERO,
+            range: Range::default(),
         }
     }
 }
 
 impl Suspension {
-    /// The state of a craft that has just been mounted: it may jump at once.
+    /// The state of a craft that has just been mounted: it may jump at once, and rises from
+    /// where it stands to where its spring rests (`lift`: the model origin's height above its
+    /// body; `gravity`: m/s^2).
     #[must_use]
-    pub fn fresh(hover: &Hover) -> Self {
+    pub fn fresh(hover: &Hover, lift: f32, gravity: f32) -> Self {
         Self {
             since_jump: hover.min_jump_period,
+            range: hover.range(lift, gravity),
             ..Self::default()
         }
     }
@@ -119,21 +194,22 @@ impl Suspension {
             self.speed += v0 + g0 - v1;
         }
         let damping = hover.damping + hover.spring * SOLVER_STEP;
+        let rest = self.range.rest;
         let mut left = dt;
         while left > 1e-6 {
             let h = left.min(SLICE);
             left -= h;
             // Implicit Euler, so a stiff spring cannot blow up.
-            let speed = (self.speed - h * hover.spring * self.offset)
+            let speed = (self.speed - h * hover.spring * (self.offset - rest))
                 / (1.0 + h * damping + h * h * hover.spring);
             self.speed = speed;
             self.offset += h * speed;
         }
-        if self.offset < -MAX_SQUEEZE {
-            self.offset = -MAX_SQUEEZE;
+        if self.offset < self.range.low {
+            self.offset = self.range.low;
             self.speed = self.speed.max(0.0);
-        } else if self.offset > MAX_STRETCH {
-            self.offset = MAX_STRETCH;
+        } else if self.offset > self.range.high {
+            self.offset = self.range.high;
             self.speed = self.speed.min(0.0);
         }
         if !(self.offset.is_finite() && self.speed.is_finite()) {
@@ -208,7 +284,8 @@ impl Suspension {
 }
 
 /// The ground speed of a hovercraft after `dt` seconds of its jets, from its `velocity` (the
-/// horizontal part is used), in the frame of the way it is steered `yaw` (the view's): `along`
+/// horizontal part is used), in the frame of the craft's own heading `yaw` (the jets push along
+/// the body's axes, which trail the view's: T09-435): `along`
 /// and `side` (-1 to 1; side positive to the right) are the keys, `top` the speeds at full keys
 /// (forward, backward, side), `accel` and `decel` the front jets' numbers.
 #[must_use]
