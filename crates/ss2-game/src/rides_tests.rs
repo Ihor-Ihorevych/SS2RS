@@ -136,12 +136,19 @@ fn the_hover_fighter_leans_and_the_turrets_name_their_gun_pivot() {
     assert!((lean.speed - 60f32.to_radians()).abs() < 1e-5);
     assert!((lean.accel - 1000f32.to_radians()).abs() < 1e-4);
     assert!(hover.gun_pivot.is_none());
+    // T09-243: its spring, its jump and its side jets.
+    let suspension = mobility.hover.expect("a hovercraft floats on a spring");
+    assert!((suspension.spring - 50.0).abs() < 1e-4);
+    assert!(suspension.damping > 0.0 && suspension.damping < 0.3);
+    assert!((suspension.min_jump_period - 0.5).abs() < 1e-5);
+    assert!((suspension.jump_slope_cos - 70f32.to_radians().cos()).abs() < 1e-5);
+    assert!(suspension.jump.1 >= 10.0 && suspension.jump.0 <= suspension.jump.1);
     let ball = read_ride(
         &vfs,
         "Content/SeriousSam2/Databases/Puppets/Vehicles/rollingball_player.ep",
     )
     .unwrap();
-    assert!(matches!(ball.kind, RideKind::Ground(m) if m.lean.is_none()));
+    assert!(matches!(ball.kind, RideKind::Ground(m) if m.lean.is_none() && m.hover.is_none()));
     // The machine gun's gun bone sits 1.06 m above its base, the cannon's up-down joint 0.74 m.
     let pivot = |file: &str| {
         read_ride(

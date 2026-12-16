@@ -46,6 +46,7 @@ pub mod hanging;
 pub mod hazards;
 pub mod hitscan;
 pub mod hitscan_data;
+pub mod hover;
 pub mod hull;
 pub mod items;
 pub mod kill_score;
