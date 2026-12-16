@@ -2164,10 +2164,11 @@ impl App {
             }
             (Scene::Playing, _) if self.level_end.is_some() => {
                 self.draw_list.clear();
+                skinned = false;
                 if let Some(end) = &self.level_end {
                     end.screen.draw(&mut self.draw_list);
+                    skinned = self.menu_view.build_statistics(&end.screen);
                 }
-                skinned = self.menu_view.build_list(&self.draw_list);
                 theme::BACKGROUND
             }
             (Scene::Playing, Some(Phase::Picking(picker))) => {

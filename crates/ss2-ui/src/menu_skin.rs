@@ -13,6 +13,7 @@ use crate::geometry::{CANVAS_H, CANVAS_W, Rect, Vec2};
 use crate::hud::{BitmapFont, HAlign, HudFrame, HudImage};
 use crate::menu::{Item, Menu, ScreenId, items};
 use crate::options_panel::OptionsView;
+use crate::statistics_screen::Medal;
 use crate::theme;
 
 /// A picture of the menus, by its role.
@@ -40,6 +41,8 @@ pub enum MenuImage {
     Enter,
     /// The Escape key of the button bar (`Menu/PC_Esc`).
     Esc,
+    /// A medal of the statistics screen (`Menu/serious_medal`, `gold_medal`, `silver_medal`, `bronze_medal`).
+    Medal(Medal),
     /// The picture of the level of the save under the focus, set by the host (T10-033).
     Level,
     /// The atlas of `SeriousZurich_HD`, the menus' item and title font.
@@ -759,6 +762,9 @@ impl MenuSkin {
 
 #[path = "menu_skin_slots.rs"]
 mod slots;
+
+#[path = "menu_skin_statistics.rs"]
+mod statistics;
 
 #[cfg(test)]
 #[path = "menu_skin_tests.rs"]

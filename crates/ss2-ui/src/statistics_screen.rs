@@ -1,7 +1,11 @@
 //! The statistics screen at a level's end (T10-020b): the original's `CMSStatistics`, the
 //! captions, rows and columns of its layout file on its 640 x 480 page. **Chosen:** how the text
 //! sits in them (the captions' and numbers' alignment, the two totals of the bonus column moved
-//! down so that nothing overlaps), the sizes and the font.
+//! so that they stay clear of the medal), the sizes and the font.
+//!
+//! The medal and its caption stand where the layout has them, and "YOU CHEATED!" in place of the
+//! medal; the original look is drawn by [`crate::menu_skin::MenuSkin::draw_statistics`] from
+//! [`StatisticsScreen::lines`], in the layout's three fonts at their scales.
 //!
 //! The level's own numbers stand at once; the five bonuses then count up one after the other,
 //! the total bonus and the total score with them. "Continue" (the accept or back keys, or a
@@ -43,10 +47,10 @@ const STEPS_PER_COUNTER: u32 = 60;
 /// How long a bonus of nothing holds the count.
 const NOTHING_SECONDS: f32 = 0.5;
 
-/// Canvas units in one of the page's.
+/// Canvas units in one of the page's, down and across (the page is stretched to the canvas, as the other
+/// screens of the menus' look are; pictures keep their shape).
 const SCALE: f32 = CANVAS_H / 480.0;
-/// The page's left edge on the canvas.
-const LEFT: f32 = (CANVAS_W - 640.0 * SCALE) / 2.0;
+const SX: f32 = CANVAS_W / 640.0;
 
 const TEXT_SIZE: f32 = 40.0;
 const BONUS_CAPTION_SIZE: f32 = 24.0;
@@ -56,9 +60,78 @@ const VALUE: Color = Color([0.79, 0.80, 1.0, 1.0]);
 
 /// The game's logo on the page: `SeriousSam2Logo`, its place and size.
 const LOGO: [f32; 4] = [370.0, 15.0, 225.0, 75.0];
+/// "MEDAL:" and "YOU CHEATED!": where each starts on the page.
+const MEDAL_CAPTION: [f32; 2] = [520.0, 368.0];
+const CHEATED: [f32; 2] = [482.0, 347.0];
+/// A stand-in: the layout's colour for the cheat notice is not decoded.
+const CHEATED_COLOR: Color = Color([1.0, 0.25, 0.2, 1.0]);
 
 /// The button's place on the page.
 const CONTINUE: [f32; 4] = [460.0, 408.0, 132.0, 32.0];
+
+/// The medals a level can earn (`Menu/*_medal`), best first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Medal {
+    /// `serious_medal`.
+    Serious,
+    /// `gold_medal`.
+    Gold,
+    /// `silver_medal`.
+    Silver,
+    /// `bronze_medal`.
+    Bronze,
+}
+
+impl Medal {
+    /// All of them, best first.
+    pub const ALL: [Medal; 4] = [Medal::Serious, Medal::Gold, Medal::Silver, Medal::Bronze];
+
+    /// The texture's name in `Textures/Menu`.
+    #[must_use]
+    pub fn texture(self) -> &'static str {
+        match self {
+            Medal::Serious => "serious_medal",
+            Medal::Gold => "gold_medal",
+            Medal::Silver => "silver_medal",
+            Medal::Bronze => "bronze_medal",
+        }
+    }
+}
+
+/// The fonts of the screen's layout (names of `Databases/MenuLayout.rsc`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatisticsFont {
+    /// `SeriousZurich`: the caption, the row captions, the medal's caption and the total score.
+    Zurich,
+    /// `SeriousZurichSmall`: the bonus column's captions and "YOU CHEATED!".
+    ZurichSmall,
+    /// `SeriousVerdanaLarge`: the numbers.
+    VerdanaLarge,
+}
+
+/// One line of the screen on its 640 x 480 page.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StatisticsLine {
+    /// Where it is anchored, page units; `y` is the top of the line.
+    pub x: f32,
+    /// See `x`.
+    pub y: f32,
+    /// The font.
+    pub font: StatisticsFont,
+    /// How `x` anchors it.
+    pub align: TextAlign,
+    /// The colour.
+    pub color: Color,
+    /// The text.
+    pub text: Cow<'static, str>,
+    /// The size the placeholder look gives it, canvas units.
+    size: f32,
+}
+
+/// The medal's picture on the page: left, top, width, height.
+pub const MEDAL: [f32; 4] = [495.0, 330.0, 64.0, 64.0];
+/// The button bar's two entries on the page: "back" at the left and "continue" at the right.
+const BACK: [f32; 4] = [48.5, 408.5, 90.0, 32.0];
 
 /// What the screen shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -81,6 +154,10 @@ pub struct Statistics {
     pub par_seconds: u32,
     /// The difficulty, kills, secrets, lives and time bonuses, in the order they count.
     pub bonuses: [u32; 5],
+    /// The medal earned. Its rule is the profile's (`T01-342`) and is not read, so the game gives `None`.
+    pub medal: Option<Medal>,
+    /// Whether a cheat was used: "YOU CHEATED!" stands in place of the medal.
+    pub cheated: bool,
 }
 
 /// The screen.
@@ -99,14 +176,22 @@ pub struct StatisticsScreen {
     sounds: Vec<StatisticsSound>,
 }
 
-fn button() -> Rect {
-    let [x, y, w, h] = CONTINUE;
+fn page_rect([x, y, w, h]: [f32; 4]) -> Rect {
     Rect {
-        x: LEFT + x * SCALE,
+        x: x * SX,
         y: y * SCALE,
-        w: w * SCALE,
+        w: w * SX,
         h: h * SCALE,
     }
+}
+
+fn button() -> Rect {
+    page_rect(CONTINUE)
+}
+
+/// The "back" entry of the bar, which leaves like "continue".
+fn back() -> Rect {
+    page_rect(BACK)
 }
 
 impl StatisticsScreen {
@@ -187,69 +272,63 @@ impl StatisticsScreen {
         match input {
             UiInput::Nav(NavInput::Activate | NavInput::Back) => true,
             UiInput::PointerPressed(p) => {
-                self.pressed = button().contains(p);
+                self.pressed = button().contains(p) || back().contains(p);
                 false
             }
             UiInput::PointerReleased(p) => {
-                std::mem::take(&mut self.pressed) && button().contains(p)
+                std::mem::take(&mut self.pressed) && (button().contains(p) || back().contains(p))
             }
             _ => false,
         }
     }
 
-    /// Draw over the whole canvas.
-    pub fn draw(&self, list: &mut DrawList) {
-        let [x, y, w, h] = LOGO;
-        list.pictures.push(Picture {
-            image: MenuImage::Logo,
-            rect: Rect {
-                x: LEFT + x * SCALE,
-                y: y * SCALE,
-                w: w * SCALE,
-                h: h * SCALE,
-            },
-            tint: Color([1.0; 4]),
-        });
-        // The captions are in the menus' title font, the numbers in the small one.
-        let mut text = |x: f32, y: f32, size: f32, color, align, text: Cow<'static, str>| {
-            let run = TextRun {
-                pos: Vec2 {
-                    x: LEFT + x * SCALE,
-                    y: y * SCALE,
-                },
+    /// The medal on show: none when a cheat was used.
+    #[must_use]
+    pub fn medal(&self) -> Option<Medal> {
+        self.stats.medal.filter(|_| !self.stats.cheated)
+    }
+
+    /// Every line of text, in the order they are drawn, on the 640 x 480 page.
+    #[must_use]
+    pub fn lines(&self) -> Vec<StatisticsLine> {
+        use StatisticsFont::{VerdanaLarge, Zurich, ZurichSmall};
+        let mut out = Vec::with_capacity(32);
+        let mut line = |x: f32, y: f32, font, size: f32, color, align, text: Cow<'static, str>| {
+            out.push(StatisticsLine {
+                x,
+                y,
+                font,
+                align,
+                color,
                 text,
                 size,
-                color,
-                align,
-            };
-            if color == CAPTION {
-                list.titles.push(run);
-            } else {
-                list.texts.push(run);
-            }
+            });
         };
+        let (left, right) = (TextAlign::Left, TextAlign::Right);
         let s = &self.stats;
         let bonus: u32 = self.counted.iter().fold(0, |sum, &n| sum.saturating_add(n));
-        text(
+        line(
             232.0,
             82.5,
+            Zurich,
             TITLE_SIZE,
             CAPTION,
-            TextAlign::Left,
+            left,
             "STATISTICS".into(),
         );
 
         // The captions on the left and the level's own numbers, each ending at 506.
         let mut row = |y: f32, caption: &'static str, value: String| {
-            text(
-                200.0,
+            line(200.0, y, Zurich, TEXT_SIZE, CAPTION, left, caption.into());
+            line(
+                506.0,
                 y,
+                VerdanaLarge,
                 TEXT_SIZE,
-                CAPTION,
-                TextAlign::Left,
-                caption.into(),
+                VALUE,
+                right,
+                value.into(),
             );
-            text(506.0, y, TEXT_SIZE, VALUE, TextAlign::Right, value.into());
         };
         row(160.0, "SCORE:", s.score.to_string());
         row(183.0, "DIFFICULTY:", s.difficulty.to_string());
@@ -264,56 +343,111 @@ impl StatisticsScreen {
         }
         row(275.0, "PLAYTIME:", hms(s.playing_seconds));
         row(300.0, "EST. TIME:", hms(s.par_seconds));
-        row(
+        // The total score is in the caption's own font.
+        line(
+            200.0,
             385.0,
-            "TOTAL SCORE:",
-            (s.score + i64::from(bonus)).to_string(),
+            Zurich,
+            TEXT_SIZE,
+            CAPTION,
+            left,
+            "TOTAL SCORE:".into(),
         );
+        let total = (s.score + i64::from(bonus)).to_string();
+        line(505.0, 385.0, Zurich, TEXT_SIZE, VALUE, right, total.into());
 
         // The bonuses in a column of their own, ending at 620.
         let shown = [183.0, 206.0, 229.0, 251.0, 300.0];
         for (i, (y, n)) in shown.into_iter().zip(self.counted).enumerate() {
             if i != 3 || s.lives.is_some() {
-                text(
-                    620.0,
-                    y,
-                    TEXT_SIZE,
-                    VALUE,
-                    TextAlign::Right,
-                    n.to_string().into(),
-                );
+                let text = n.to_string().into();
+                line(620.0, y, VerdanaLarge, TEXT_SIZE, VALUE, right, text);
             }
         }
-        text(
-            620.0,
-            350.0,
-            TEXT_SIZE,
-            VALUE,
-            TextAlign::Right,
-            bonus.to_string().into(),
-        );
+        let text = bonus.to_string().into();
+        line(620.0, 331.0, VerdanaLarge, TEXT_SIZE, VALUE, right, text);
         for (y, caption) in [
             (164.0, "BONUSES:"),
             (278.0, "TIME BONUS:"),
-            (330.0, "TOTAL BONUS:"),
+            (320.0, "TOTAL BONUS:"),
         ] {
-            text(
-                620.0,
-                y,
-                BONUS_CAPTION_SIZE,
-                CAPTION,
-                TextAlign::Right,
-                caption.into(),
-            );
+            let size = BONUS_CAPTION_SIZE;
+            line(620.0, y, ZurichSmall, size, CAPTION, right, caption.into());
         }
-        text(
-            591.5,
-            412.0,
-            TEXT_SIZE,
-            VALUE,
-            TextAlign::Right,
-            "CONTINUE".into(),
-        );
+        if s.cheated {
+            let (x, y) = (CHEATED[0], CHEATED[1]);
+            let text = "YOU CHEATED!".into();
+            line(
+                x,
+                y,
+                ZurichSmall,
+                BONUS_CAPTION_SIZE,
+                CHEATED_COLOR,
+                left,
+                text,
+            );
+        } else if self.medal().is_some() {
+            let (x, y) = (MEDAL_CAPTION[0], MEDAL_CAPTION[1]);
+            line(x, y, Zurich, TEXT_SIZE, CAPTION, left, "MEDAL:".into());
+        }
+        out
+    }
+
+    /// Draw over the whole canvas, in the placeholder look (one font, no button bar). The original's
+    /// look is drawn from [`Self::lines`] by the menus' skin.
+    pub fn draw(&self, list: &mut DrawList) {
+        let [x, y, w, h] = LOGO;
+        list.pictures.push(Picture {
+            image: MenuImage::Logo,
+            rect: Rect {
+                x: (x + w / 2.0) * SX - w * SCALE / 2.0,
+                y: y * SCALE,
+                w: w * SCALE,
+                h: h * SCALE,
+            },
+            tint: Color([1.0; 4]),
+        });
+        if let Some(medal) = self.medal() {
+            let [x, y, w, h] = MEDAL;
+            list.pictures.push(Picture {
+                image: MenuImage::Medal(medal),
+                rect: Rect {
+                    x: (x + w / 2.0) * SX - w * SCALE / 2.0,
+                    y: y * SCALE,
+                    w: w * SCALE,
+                    h: h * SCALE,
+                },
+                tint: Color([1.0; 4]),
+            });
+        }
+        // The captions are in the menus' title font, the rest in the small one.
+        for line in self.lines() {
+            let run = TextRun {
+                pos: Vec2 {
+                    x: line.x * SX,
+                    y: line.y * SCALE,
+                },
+                text: line.text,
+                size: line.size,
+                color: line.color,
+                align: line.align,
+            };
+            if line.font == StatisticsFont::VerdanaLarge {
+                list.texts.push(run);
+            } else {
+                list.titles.push(run);
+            }
+        }
+        list.texts.push(TextRun {
+            pos: Vec2 {
+                x: 591.5 * SX,
+                y: 412.0 * SCALE,
+            },
+            text: "CONTINUE".into(),
+            size: TEXT_SIZE,
+            color: VALUE,
+            align: TextAlign::Right,
+        });
     }
 }
 
@@ -342,6 +476,8 @@ mod tests {
             playing_seconds: 3725,
             par_seconds: 900,
             bonuses: [5_000, 610, 800, 2_000, 0],
+            medal: None,
+            cheated: false,
         }
     }
 
@@ -399,6 +535,54 @@ mod tests {
     }
 
     #[test]
+    fn the_numbers_are_in_the_large_verdana_and_the_captions_in_zurich() {
+        let screen = StatisticsScreen::new(stats(Some(2)));
+        let lines = screen.lines();
+        let font = |text: &str| lines.iter().find(|l| l.text == text).map(|l| l.font);
+        assert_eq!(font("SCORE:"), Some(StatisticsFont::Zurich));
+        assert_eq!(font("NORMAL"), Some(StatisticsFont::VerdanaLarge));
+        assert_eq!(font("BONUSES:"), Some(StatisticsFont::ZurichSmall));
+    }
+
+    #[test]
+    fn the_medal_and_its_caption_stand_only_with_a_medal() {
+        let medal_of = |screen: &StatisticsScreen| {
+            let mut list = DrawList::default();
+            screen.draw(&mut list);
+            let picture = list
+                .pictures
+                .iter()
+                .any(|p| p.image == MenuImage::Medal(Medal::Gold));
+            (picture, shown(screen).iter().any(|t| t == "MEDAL:"))
+        };
+        assert_eq!(
+            medal_of(&StatisticsScreen::new(stats(None))),
+            (false, false)
+        );
+        let gold = Statistics {
+            medal: Some(Medal::Gold),
+            ..stats(None)
+        };
+        assert_eq!(medal_of(&StatisticsScreen::new(gold)), (true, true));
+    }
+
+    #[test]
+    fn a_cheat_takes_the_medals_place() {
+        let cheated = Statistics {
+            medal: Some(Medal::Gold),
+            cheated: true,
+            ..stats(None)
+        };
+        let screen = StatisticsScreen::new(cheated);
+        assert_eq!(screen.medal(), None);
+        let texts = shown(&screen);
+        assert!(texts.iter().any(|t| t == "YOU CHEATED!"));
+        assert!(!texts.iter().any(|t| t == "MEDAL:"));
+        let honest = StatisticsScreen::new(stats(None));
+        assert!(!shown(&honest).iter().any(|t| t == "YOU CHEATED!"));
+    }
+
+    #[test]
     fn without_lives_their_row_is_left_out() {
         let mut screen = StatisticsScreen::new(Statistics {
             bonuses: [1_000, 0, 0, 0, 0],
@@ -424,5 +608,13 @@ mod tests {
         assert!(!screen.handle(UiInput::PointerReleased(on)));
         assert!(!screen.handle(UiInput::PointerPressed(on)));
         assert!(screen.handle(UiInput::PointerReleased(on)));
+        // The bar's "back" leaves too.
+        let r = back();
+        let back_on = Vec2 {
+            x: r.x + 4.0,
+            y: r.y + 4.0,
+        };
+        assert!(!screen.handle(UiInput::PointerPressed(back_on)));
+        assert!(screen.handle(UiInput::PointerReleased(back_on)));
     }
 }

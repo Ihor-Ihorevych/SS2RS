@@ -283,3 +283,34 @@ fn on_a_wide_window_the_backgrounds_run_out_to_its_edges_and_the_logo_keeps_its_
         Some((0.0, CANVAS_W))
     );
 }
+
+#[test]
+fn the_statistics_have_their_logo_medal_and_button_bar() {
+    use crate::statistics_screen::{Medal, Statistics, StatisticsScreen};
+    let stats = |medal| Statistics {
+        score: 1,
+        difficulty: "NORMAL",
+        kills: 1,
+        secrets: 0,
+        secrets_total: 0,
+        lives: None,
+        playing_seconds: 1,
+        par_seconds: 1,
+        bonuses: [0; 5],
+        medal,
+        cheated: false,
+    };
+    let drawn = |medal| {
+        let mut frame = HudFrame::default();
+        skin().draw_statistics(&StatisticsScreen::new(stats(medal)), &mut frame);
+        frame
+    };
+    let plain = drawn(None);
+    assert!(draws(&plain, MenuImage::Logo));
+    assert!(draws(&plain, MenuImage::Enter) && draws(&plain, MenuImage::Esc));
+    assert!(!draws(&plain, MenuImage::Medal(Medal::Silver)));
+    assert!(draws(
+        &drawn(Some(Medal::Silver)),
+        MenuImage::Medal(Medal::Silver)
+    ));
+}
