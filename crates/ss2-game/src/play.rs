@@ -117,7 +117,8 @@ pub struct PlayInput {
     pub movement: Vec3,
     /// Look change in input units (mouse pixels): `x` positive turns right, `y` positive looks down.
     pub look: Vec2,
-    /// Jump (walk mode); held is fine, a jump starts only on the ground.
+    /// Jump (walk mode); a jump starts only on the ground, and only after the key was let go
+    /// since the last one: holding it gives one jump, not a hop on every landing (T07-088).
     pub jump: bool,
     /// Crouch (walk mode; T09-007). Held, the walker shrinks; released, it stands back up only
     /// once there is room overhead ([`ss2_physics::controller::WalkInput::crouch`]). No effect
