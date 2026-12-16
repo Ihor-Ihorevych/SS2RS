@@ -4,7 +4,7 @@
 //! profiles on disk and that puts the chosen profile's settings, key bindings and saves in force.
 //!
 //! A profile carries the player's own choices: the key bindings, the gameplay and crosshair options and the
-//! difficulty, and the saves. The window, graphics and sound options stay as they are when another profile is
+//! difficulty, and the saves. The window, display (gamma), graphics and sound options stay as they are when another profile is
 //! chosen (the original keeps those in its own options file, not in the profile).
 
 use ss2_core::settings::Settings;
@@ -174,9 +174,10 @@ impl App {
             .unwrap_or_default();
         apply_original_mouse(&mut loaded, &imported);
         let from_file = loaded.game.clone();
-        // The window, the graphics and the sound stay as they are in the window now.
+        // The window, the screen's gamma ramp, the graphics and the sound stay as they are in the window now.
         let mut game = loaded.game;
         game.video = self.game.video.clone();
+        game.display = self.game.display.clone();
         game.quality = self.game.quality.clone();
         game.audio = self.game.audio.clone();
 

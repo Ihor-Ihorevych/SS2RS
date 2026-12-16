@@ -20,6 +20,7 @@ mod demo_view_model;
 mod demo_view_sim;
 mod demo_view_stage;
 mod diagnostics;
+mod display_ramp;
 mod door_render;
 mod door_sound;
 mod enemy_sound;

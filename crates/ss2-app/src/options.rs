@@ -53,6 +53,8 @@ pub(crate) struct Loaded {
     pub(crate) resolution_chosen: bool,
     /// Whether the options file holds the mouse sensitivity (without it the app starts from the original's `Sam2.ini`).
     pub(crate) mouse_chosen: bool,
+    /// Whether the options file holds any of the gamma, brightness and contrast rows (without them the app starts from the original's `Sam2.ini`, T04-107).
+    pub(crate) display_chosen: bool,
 }
 
 /// The settings file's values with the options file's over them. A missing or unreadable options file is the same as an empty one: this never fails.
@@ -72,6 +74,9 @@ pub(crate) fn load(core: &Settings, options_path: Option<&Path>) -> Loaded {
         quality_chosen: options_text_has_quality(&text),
         resolution_chosen: options_text_has_row(&text, "resolution"),
         mouse_chosen: options_text_has_row(&text, "mouse_sensitivity"),
+        display_chosen: ["gamma", "brightness", "contrast"]
+            .iter()
+            .any(|id| options_text_has_row(&text, id)),
     }
 }
 

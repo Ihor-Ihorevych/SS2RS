@@ -1097,6 +1097,28 @@ colour (its directions came out skewed on an sRGB target) and turned by a frame 
   location 10 of the pass pipelines only) and uses its smooth direction in place of the derivatives' when the two agree;
   static meshes (`MeshVertex`) still have none (follow-up).
 
+### Amendment 37: the display gamma ramp (T04-107)
+
+The original's only final-image step besides bloom is the display gamma ramp: after the picture is drawn, a table of
+256 entries per colour made from its video options is handed to the display. `ss2_render::GammaRamp` (new, in the
+crate root) holds those options: `gamma`, `brightness`, `contrast`, a `bias` per colour and `levels`, held to the
+ranges the original clamps them to (gamma 0.1 to 10, brightness -0.9 to 0.9, contrast 0.1 to 10, biases 0 to 10, levels
+2 to 256) by `GammaRamp::clamped`. For a stored value `c`: `x = c^(1/gamma)`, `v = (x - 0.5) * contrast + 0.5 +
+brightness`, `v` rounded to one of `levels` steps, the step times the colour's bias, held to 0..=1 (`GammaRamp::map` is
+the table's entry).
+
+`ss2_render::Renderer` gains `set_gamma_ramp(GammaRamp)` and `gamma_ramp()`. The default ramp is the shipped one
+(gamma 1, brightness 0, contrast 1, biases 1, 256 levels), the identity to within one step, and **draws no pass**, so a
+caller that never sets one, and a player who never moves a slider, see exactly what they saw before. Any other ramp
+draws the whole picture (world, bloom, interface) into an intermediate texture (the frame's own size, without sRGB
+decoding, as the bloom's scene texture) and writes it to the frame through one full-screen pass, in the values the
+frame stores; the same holds for the captured images (`render_*_to_image`, `capture_*`). The app reads
+`gfx_fGamma`, `gfx_fBrightness`, `gfx_fContrast`, the three biases and `gfx_iLevels` from the install's `Sam2.ini`
+(all the identity as shipped), takes the biases and levels from there, and lets the options screen's gamma, brightness
+and contrast rows (`GameSettings::display`, the original's sliders: 0 to 100 in steps of 2, 50 the shipped value) replace
+the other three once the player has chosen one. `SS2_GAMMA`, `SS2_BRIGHTNESS` and `SS2_CONTRAST` replace one value in the
+`--shot` picture.
+
 ## Open questions
 
 - The UV v-direction and front-face winding of meshes are not yet verified (`docs/re/bmf.md`). The first
