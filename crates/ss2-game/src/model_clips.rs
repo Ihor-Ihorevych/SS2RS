@@ -109,6 +109,12 @@ pub enum BlastKind {
     DetachTool,
     /// A dying character's tools fly off (`CThrowDeathToolsAnimEvent`).
     DeathTools,
+    /// T09-347: the puppet vanishes at this moment of its disappear animation
+    /// (`CPuppetDisappearAnimEvent`; no parameters).
+    PuppetDisappear,
+    /// T09-347: the puppet appears at this moment of its appear animation
+    /// (`CPuppetAppearAnimEvent`; no parameters).
+    PuppetAppear,
 }
 
 /// One attack event of a clip.
@@ -335,8 +341,19 @@ fn blast_events(
                 "CAttachToolAnimEvent" => (BlastKind::AttachTool, "atae_fLerpPeriod"),
                 "CDetachToolAnimEvent" => (BlastKind::DetachTool, ""),
                 "CThrowDeathToolsAnimEvent" => (BlastKind::DeathTools, ""),
+                "CPuppetDisappearAnimEvent" => (BlastKind::PuppetDisappear, ""),
+                "CPuppetAppearAnimEvent" => (BlastKind::PuppetAppear, ""),
                 _ => return None,
             };
+            if matches!(kind, BlastKind::PuppetDisappear | BlastKind::PuppetAppear) {
+                return Some(BlastEvent {
+                    kind,
+                    id: String::new(),
+                    seconds: ((e.frame - a.first_frame as f32) * a.seconds_per_frame).max(0.0),
+                    period: 0.0,
+                    places: Vec::new(),
+                });
+            }
             let tool = !matches!(kind, BlastKind::Melee | BlastKind::Shoot | BlastKind::Macro);
             if tool && e.flags & 4 != 0 {
                 return None;

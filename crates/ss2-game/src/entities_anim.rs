@@ -783,6 +783,23 @@ impl GameplayWorld {
         clips.clip(clip).map(|(_, seconds, _)| seconds)
     }
 
+    /// The seconds into `clip` of the model of puppet `id` at which its first event of `kind`
+    /// comes, when the clip has one (T09-347: the moment a disappearing puppet vanishes).
+    pub(super) fn puppet_clip_event_seconds(
+        &self,
+        id: EntityId,
+        clip: &str,
+        kind: crate::model_clips::BlastKind,
+    ) -> Option<f32> {
+        let params = self.puppets.get(&id)?.params_path.as_ref()?;
+        let (clips, _) = self.anims.puppet_clips.get(params)?;
+        let (clip, _) = clips.clip_info(clip)?;
+        clip.blasts
+            .iter()
+            .find(|e| e.kind == kind)
+            .map(|e| e.seconds)
+    }
+
     /// Play `clip` once on character `id`'s macro layer, as a script's `PlayAnim` does.
     pub(super) fn start_script_clip(&mut self, id: EntityId, clip: &str) {
         self.puppet_command(id, "PlayAnim", &[MacroValue::Str(clip.to_string())]);
