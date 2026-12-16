@@ -237,6 +237,8 @@ pub(crate) struct HudAssets {
     pub(crate) messages: Option<BitmapFont>,
     /// The 20 crosshair files of `PlayerCrosshairs.rsc`, in order.
     crosshair_files: Vec<String>,
+    /// The text effects of the message and pickup lines (T10-058).
+    pub(crate) text_effects: ss2_ui::hud::TextEffects,
 }
 
 impl HudAssets {
@@ -247,6 +249,7 @@ impl HudAssets {
             numbers: None,
             messages: None,
             crosshair_files: crosshair_files(vfs),
+            text_effects: crate::hud_text_fx::load(vfs),
         };
         let hud = |name: &str| format!("{HUD}/{name}.tex");
         let simple = [

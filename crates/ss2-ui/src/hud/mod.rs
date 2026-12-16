@@ -23,6 +23,7 @@ pub mod scope;
 #[cfg(test)]
 mod tests;
 pub mod text;
+pub mod textfx;
 pub mod weapons;
 
 pub use damage::{DamageFlashes, Edge, edge_for};
@@ -35,6 +36,7 @@ pub use scope::ScopeShown;
 pub use text::{
     BitmapFont, COUNT_BUF, GlyphRect, HAlign, format_count, strip_key, vital_text_value,
 };
+pub use textfx::{FxState, TextEffects, TextFx};
 pub use weapons::{ListedWeapon, VERTICAL_ROWS, WEAPON_COLUMNS, WeaponListShown};
 
 use std::borrow::Cow;
@@ -461,6 +463,8 @@ pub struct Hud {
     pub pickup: PickupLine,
     /// The damage edges.
     pub damage: DamageFlashes,
+    /// The text effect files of the message and pickup lines, when they were read (T10-058).
+    pub effects: TextEffects,
     last: [Option<i64>; SHAKING],
     since: [f32; SHAKING],
 }
@@ -478,6 +482,7 @@ impl Hud {
             messages: MessageLog::default(),
             pickup: PickupLine::default(),
             damage: DamageFlashes::default(),
+            effects: TextEffects::default(),
             last: [None; SHAKING],
             since: [SHAKE_END; SHAKING],
         }
@@ -490,6 +495,14 @@ impl Hud {
         self.damage.clear();
         self.last = [None; SHAKING];
         self.since = [SHAKE_END; SHAKING];
+    }
+
+    /// Use the text effect files `ss2-app` read: the pickup line takes the times of `ItemPicked.tfx`.
+    pub fn set_effects(&mut self, effects: TextEffects) {
+        if let Some(fx) = &effects.pickup {
+            self.pickup.set_timing(fx.duration(), fx.timing[0]);
+        }
+        self.effects = effects;
     }
 
     /// Advance `dt` seconds with this frame's values: ages the lines and flashes and starts the shake of every
@@ -884,32 +897,80 @@ impl Hud {
 
     fn message_lines(&self, m: &HudMetrics, res: &HudResources<'_>, out: &mut HudFrame) {
         if let Some(shown) = self.messages.shown() {
-            let a = shown.opacity();
             let shadow = messages::shadow_of(shown.talker);
-            paragraph(
-                m,
-                res,
-                out,
-                &shown.text,
-                MESSAGE_CENTER,
-                MESSAGE_BOX.0,
-                MESSAGE_SCALE,
-                a,
-                shadow,
-            );
+            let fx = match shown.talker {
+                Talker::Netricsa => &self.effects.netricsa,
+                Talker::Player => &self.effects.player,
+                Talker::Puppet => &self.effects.puppet,
+            };
+            // A conversation line stays for the seconds its script gave (the file's own time is only a repeat of
+            // its held state).
+            let look = match fx {
+                Some(fx) => fx.at(shown.age, true).map(|s| Look::of(fx, s, res)),
+                None => Some(Look {
+                    font: res.messages,
+                    center: MESSAGE_CENTER,
+                    width: MESSAGE_BOX.0,
+                    scale: MESSAGE_SCALE,
+                    color: [1.0, 1.0, 1.0, shown.opacity()],
+                    shadow,
+                    background: None,
+                }),
+            };
+            if let Some(look) = look {
+                paragraph(m, out, &shown.text, &look);
+            }
         }
-        if let Some((text, a)) = self.pickup.shown() {
-            paragraph(
-                m,
-                res,
-                out,
-                text,
-                PICKUP_CENTER,
-                400.0,
-                PICKUP_SCALE,
-                a,
-                Color([0.0, 0.0, 0.0, 1.0]),
-            );
+        if let Some((text, age)) = self.pickup.shown_age() {
+            let look = match &self.effects.pickup {
+                Some(fx) => fx.at(age, false).map(|s| Look::of(fx, s, res)),
+                None => {
+                    let (_, a) = self.pickup.shown().unwrap_or(("", 0.0));
+                    Some(Look {
+                        font: res.messages,
+                        center: PICKUP_CENTER,
+                        width: 400.0,
+                        scale: PICKUP_SCALE,
+                        color: [1.0, 1.0, 1.0, a],
+                        shadow: Color([0.0, 0.0, 0.0, 1.0]),
+                        background: None,
+                    })
+                }
+            };
+            if let Some(look) = look {
+                paragraph(m, out, text, &look);
+            }
+        }
+    }
+}
+
+/// How a line of text is drawn this frame.
+struct Look<'a> {
+    font: Option<&'a BitmapFont>,
+    center: (f32, f32),
+    width: f32,
+    scale: f32,
+    /// Colour with its alpha.
+    color: [f32; 4],
+    shadow: Color,
+    /// The colour of the box behind the text, if any.
+    background: Option<[f32; 4]>,
+}
+
+impl<'a> Look<'a> {
+    /// A configuration's line in the state `s`.
+    fn of(fx: &TextFx, s: FxState, res: &HudResources<'a>) -> Self {
+        Self {
+            font: match fx.font {
+                textfx::FxFont::Numbers => res.numbers,
+                textfx::FxFont::Messages => res.messages,
+            },
+            center: s.position,
+            width: fx.box_width,
+            scale: s.scale,
+            color: s.color,
+            shadow: Color([fx.shadow[0], fx.shadow[1], fx.shadow[2], 1.0]),
+            background: (fx.background[3] > 0.0).then_some(fx.background),
         }
     }
 }
@@ -1015,28 +1076,22 @@ const NUMBER_FALLBACK_PX: f32 = 20.0;
 /// The size of a message in the fallback font, in canvas units (**chosen**).
 const MESSAGE_FALLBACK_PX: f32 = 18.0;
 
-/// Wrapped, centred text in a box of `width` canvas units centred horizontally at `center.0`, its block centred
-/// vertically at `center.1`, faded to opacity `alpha` with a one-pixel shadow.
-#[allow(clippy::too_many_arguments)]
-fn paragraph(
-    m: &HudMetrics,
-    res: &HudResources<'_>,
-    out: &mut HudFrame,
-    text: &str,
-    center: (f32, f32),
-    width: f32,
-    scale: f32,
-    alpha: f32,
-    shadow: Color,
-) {
-    let a = alpha.clamp(0.0, 1.0);
-    if a <= 0.0 {
+/// Wrapped, centred text in a box of `look.width` canvas units centred horizontally at `look.center.0`, its block
+/// centred vertically at `look.center.1`, in the look's colour with a one-pixel shadow.
+fn paragraph(m: &HudMetrics, out: &mut HudFrame, text: &str, look: &Look<'_>) {
+    let a = look.color[3].clamp(0.0, 1.0);
+    if a <= 0.0 || look.scale <= 0.0 {
         return;
     }
-    let mid = m.point(center.0, center.1);
-    let white = Color([1.0, 1.0, 1.0, a]);
-    let shade = Color([shadow.0[0], shadow.0[1], shadow.0[2], a * 0.75]);
-    let Some(font) = res.messages else {
+    let mid = m.point(look.center.0, look.center.1);
+    let tint = Color([look.color[0], look.color[1], look.color[2], a]);
+    let shade = Color([
+        look.shadow.0[0],
+        look.shadow.0[1],
+        look.shadow.0[2],
+        a * 0.75,
+    ]);
+    let Some(font) = look.font else {
         let px = m.len(MESSAGE_FALLBACK_PX);
         out.cmds.push(HudCmd::Text {
             pos: Vec2 {
@@ -1045,24 +1100,46 @@ fn paragraph(
             },
             text: Cow::Owned(text.to_owned()),
             px,
-            color: white,
+            color: tint,
             align: HAlign::Center,
         });
         return;
     };
-    let px = m.len(scale);
-    let max_texels = (m.len(width) / px).max(1.0) as i32;
+    let px = m.len(look.scale);
+    let max_texels = (m.len(look.width) / px).max(1.0) as i32;
     let line_px = font.line_height() as f32 * px;
     let mut lines = 0usize;
-    font.wrap(text, max_texels, |_| lines += 1);
-    let mut y = mid.y - lines as f32 * line_px / 2.0;
+    let mut widest = 0i32;
+    font.wrap(text, max_texels, |line| {
+        lines += 1;
+        widest = widest.max(font.width(line));
+    });
+    let top = mid.y - lines as f32 * line_px / 2.0;
+    if let Some(bg) = look.background {
+        // The box behind the text: the wrapped block with a margin (the margin is chosen).
+        let pad = m.len(BACKGROUND_PAD);
+        let w = widest as f32 * px + 2.0 * pad;
+        out.quad(
+            Rect {
+                x: mid.x - w / 2.0,
+                y: top - pad,
+                w,
+                h: lines as f32 * line_px + 2.0 * pad,
+            },
+            Color([bg[0], bg[1], bg[2], bg[3] * a]),
+        );
+    }
+    let mut y = top;
     font.wrap(text, max_texels, |line| {
         let shadow_at = Vec2 {
             x: mid.x + 1.0,
             y: y + 1.0,
         };
         font.draw_line(out, line, shadow_at, px, HAlign::Center, shade);
-        font.draw_line(out, line, Vec2 { x: mid.x, y }, px, HAlign::Center, white);
+        font.draw_line(out, line, Vec2 { x: mid.x, y }, px, HAlign::Center, tint);
         y += line_px;
     });
 }
+
+/// The margin of the box behind a conversation line, in canvas units (**chosen**).
+const BACKGROUND_PAD: f32 = 4.0;

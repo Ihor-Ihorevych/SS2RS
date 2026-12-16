@@ -13,8 +13,8 @@
 //! `dhep_fWidth` = 200 canvas units wide and spans the edge's full length (640 units for the top and bottom, 480
 //! for the sides).
 //!
-//! **Chosen, not read:** the arrow's size (its texture's own 16 by 64 texels at one canvas unit per texel) and its
-//! place (the middle of the band's outer edge).
+//! The arrow is its texture's own size (16 by 64 texels, one canvas unit per texel) centred in the middle of the band
+//! (100 units in from the edge, half way along it), drawn in the colour above with the flash's own fade (T10-058).
 
 use crate::draw::Color;
 use crate::geometry::Rect;
@@ -54,8 +54,6 @@ pub const FLASH_SECONDS: f32 = 1.0;
 pub const BAND_WIDTH: f32 = 200.0;
 /// The nominal health a hit's share is measured against.
 pub const NOMINAL_HEALTH: f32 = 100.0;
-/// Canvas units between the arrow and the screen edge (chosen).
-const ARROW_MARGIN: f32 = 6.0;
 
 const COLOR_MIN: [f32; 3] = [
     0x79 as f32 / 255.0,
@@ -190,22 +188,32 @@ impl DamageFlashes {
                 let (image, rect, uv) = match edge {
                     Edge::Left => (
                         HudImage::ArrowSide,
-                        m.rect(ARROW_MARGIN, mid_y - th / 2.0, tw, th),
+                        m.rect(BAND_WIDTH / 2.0 - tw / 2.0, mid_y - th / 2.0, tw, th),
                         [0.0, 0.0, 1.0, 1.0],
                     ),
                     Edge::Right => (
                         HudImage::ArrowSide,
-                        m.rect(HUD_W - ARROW_MARGIN - tw, mid_y - th / 2.0, tw, th),
+                        m.rect(
+                            HUD_W - BAND_WIDTH / 2.0 - tw / 2.0,
+                            mid_y - th / 2.0,
+                            tw,
+                            th,
+                        ),
                         [1.0, 0.0, 0.0, 1.0],
                     ),
                     Edge::Top => (
                         HudImage::ArrowFlat,
-                        m.rect(mid_x - th / 2.0, ARROW_MARGIN, th, tw),
+                        m.rect(mid_x - th / 2.0, BAND_WIDTH / 2.0 - tw / 2.0, th, tw),
                         [0.0, 0.0, 1.0, 1.0],
                     ),
                     Edge::Bottom => (
                         HudImage::ArrowFlat,
-                        m.rect(mid_x - th / 2.0, HUD_H - ARROW_MARGIN - tw, th, tw),
+                        m.rect(
+                            mid_x - th / 2.0,
+                            HUD_H - BAND_WIDTH / 2.0 - tw / 2.0,
+                            th,
+                            tw,
+                        ),
                         [0.0, 1.0, 1.0, 0.0],
                     ),
                 };

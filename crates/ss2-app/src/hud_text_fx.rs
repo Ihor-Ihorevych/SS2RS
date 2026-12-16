@@ -1,0 +1,139 @@
+//! The HUD's text effect files (`*.tfx`, T10-058): read through the VFS and turned into the types `ss2-ui` draws
+//! from (`ss2_ui::hud::textfx`). A file that cannot be read leaves its line on the HUD's stand-in fade.
+
+use ss2_format_fx::graph::{Graph, GraphKind};
+use ss2_format_fx::tfx::{LetterEffectKind, TextEffectConfiguration, TextEffectKind};
+use ss2_ui::hud::TextEffects;
+use ss2_ui::hud::textfx::{Curve, CurveKind, FxFont, Part, PartKind, TextFx};
+use ss2_vfs::{Vfs, VfsPath};
+
+const DIR: &str = "content/serioussam2/misc/texteffects";
+
+/// Read the effect files of the pickup line and of the three conversation lines.
+pub(crate) fn load(vfs: &dyn Vfs) -> TextEffects {
+    let read = |name: &str| read_file(vfs, &format!("{DIR}/{name}.tfx"));
+    TextEffects {
+        pickup: read("itempicked"),
+        player: read("playerconversation"),
+        puppet: read("puppetconversation"),
+        netricsa: read("netricsaconversation"),
+    }
+}
+
+fn read_file(vfs: &dyn Vfs, path: &str) -> Option<TextFx> {
+    let bytes = VfsPath::new(path).ok().and_then(|p| vfs.read(&p).ok());
+    let Some(bytes) = bytes else {
+        tracing::warn!("text effect {path} not found, the HUD's stand-in fade is used");
+        return None;
+    };
+    match TextEffectConfiguration::from_bytes(&bytes) {
+        Ok(cfg) => Some(convert(&cfg)),
+        Err(e) => {
+            tracing::warn!("text effect {path} not read: {e}");
+            None
+        }
+    }
+}
+
+fn rgba(c: u32) -> [f32; 4] {
+    let ch = |shift: u32| ((c >> shift) & 0xFF) as f32 / 255.0;
+    [ch(16), ch(8), ch(0), ch(24)]
+}
+
+fn curve(g: Option<&Graph>) -> Curve {
+    let Some(g) = g else {
+        return Curve::constant(0.0);
+    };
+    let kind = match g.kind {
+        GraphKind::Value | GraphKind::Random => CurveKind::Value,
+        GraphKind::Linear => CurveKind::Linear,
+        GraphKind::Sine => CurveKind::Sine,
+        GraphKind::StepUp | GraphKind::StepDown => CurveKind::Step,
+    };
+    Curve {
+        kind,
+        points: g.points.iter().map(|p| (p.x, p.y)).collect(),
+        x_stretch: g.common.member_8,
+        y_stretch: g.common.member_7,
+    }
+}
+
+fn curves(graphs: &[Option<Graph>; 4]) -> [Curve; 4] {
+    std::array::from_fn(|i| curve(graphs[i].as_ref()))
+}
+
+/// The configuration as the HUD draws it. The per-letter effects with a delay between letters are left out; the
+/// per-letter size effects without a delay change all letters alike and are taken as whole-line stretches.
+pub(crate) fn convert(cfg: &TextEffectConfiguration) -> TextFx {
+    let mut parts = Vec::new();
+    for e in cfg.effects.iter().filter(|e| e.base.enabled) {
+        let kind = match &e.kind {
+            TextEffectKind::Blend { from, to } => PartKind::Blend {
+                from: rgba(*from),
+                to: rgba(*to),
+            },
+            TextEffectKind::Stretch { values } => PartKind::Stretch(*values),
+            TextEffectKind::Move { offset } => PartKind::Move(*offset),
+        };
+        parts.push(Part {
+            kind,
+            curves: curves(&e.base.graphs),
+        });
+    }
+    for e in cfg.letter_effects.iter().filter(|e| e.base.enabled) {
+        if let LetterEffectKind::Size { values } = &e.kind
+            && e.letter_delay == 0.0
+        {
+            parts.push(Part {
+                kind: PartKind::Stretch(*values),
+                curves: curves(&e.base.graphs),
+            });
+        }
+    }
+    let font = cfg.font.font.as_deref().unwrap_or("").to_ascii_lowercase();
+    TextFx {
+        timing: cfg.timing,
+        position: (cfg.position[0], cfg.position[1]),
+        box_width: cfg.box_size[0],
+        font: if font.contains("zurich") {
+            FxFont::Numbers
+        } else {
+            FxFont::Messages
+        },
+        scale: cfg.font.members_4_to_7[2],
+        color: rgba(cfg.font.color),
+        shadow: rgba(cfg.font.shadow_color),
+        background: rgba(cfg.background_color),
+        parts,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Data-gated: the pickup line's file makes the original's 2.9 second line at (320, 300) in the numbers' font, and
+    /// the conversation files make plain lines.
+    #[test]
+    fn the_install_text_effects_are_read() {
+        let dir = ss2_testkit::require_game_data!();
+        let game = crate::level_session::GameData::open(&dir).expect("the install mounts");
+        let fx = load(game.vfs());
+        let pickup = fx.pickup.expect("itempicked.tfx");
+        assert!((pickup.duration() - 2.9).abs() < 1e-4);
+        assert_eq!(pickup.position, (320.0, 300.0));
+        assert_eq!(pickup.font, FxFont::Numbers);
+        // It grows from nothing, is fully there while held, and fades out at the end.
+        assert_eq!(pickup.at(0.0, false).unwrap().scale, 0.0);
+        let held = pickup.at(1.8, false).unwrap();
+        assert_eq!(held.color[3], 1.0);
+        assert_eq!(held.position, (320.0, 300.0));
+        assert!(pickup.at(2.9, false).unwrap().color[3] < 1e-4);
+        for conversation in [fx.player, fx.puppet, fx.netricsa] {
+            let c = conversation.expect("a conversation file");
+            assert!(c.parts.is_empty());
+            assert_eq!(c.position, (320.0, 386.0));
+            assert!(c.background[3] > 0.0);
+        }
+    }
+}
