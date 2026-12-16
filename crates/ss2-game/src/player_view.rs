@@ -18,19 +18,19 @@
 //! - [`PlayerView::camera_roll`]: a camera bank driven by the strafe-lean value `q`
 //!   (`docs/re/weapon-view.md` section 3 point 2's last sentence: "the strafe lean `q` ... feeds
 //!   the view roll"), scaled by the player's own `ppp_fMaxSideStepBanking` (`docs/re/camera-view.md`,
-//!   1 degree in every player file). **Simplification:** the original's own roll formula
-//!   (`AnimateViewOrigin`, section 3b) adds a second, forward-movement banking term from
-//!   `ppp_fMaxMoveBanking` and a signed, squared magnitude term whose coefficients were not
-//!   resolved from the decompile (section 3b, "medium"); this module reproduces only the
-//!   side-step term, linearly in `q`, since that is the one piece with both a concrete driver
-//!   (`q`) and a concrete constant.
+//!   1 degree in every player file), plus (T09-481) the signed square of the walk-bob phase times
+//!   `ppp_fMaxMoveBanking` (0.25 degrees): the roll of `AnimateViewOrigin`, read again in the
+//!   decompiled tree.
 //! - [`PlayerView::camera_damping_offset`]: the view-damping spring itself (section 3 point 3:
 //!   stiffness 160, damping 10, clamped to -0.4..0.1), applied as a vertical offset of the camera
-//!   ("offsets of the view", `docs/re/camera-view.md`'s own words for the same spring) — this
-//!   module's chosen reading of "camera bob": a landing dip, not a walking bob (the original's own
-//!   walking-bob formula, read in full, moves only the weapon; the camera's own unconditional
-//!   "added height" term in `AnimateViewOrigin` rests on two unresolved constants, section 3b, and
-//!   is not reproduced here).
+//!   ("offsets of the view", `docs/re/camera-view.md`'s own words for the same spring). **What drives
+//!   it (T09-481, `UpdateDampingValues` read in the decompiled tree; the spec's "velocity change" was
+//!   wrong):** the body's vertical **displacement** each step, velocity times the step, taken off the
+//!   spring, so the view lags a rise and is lifted by a fall; a rise is left out for 0.5 s after a
+//!   jump, so the view goes up with it; the weapon's own spring ([`PlayerView::weapon_offset`]) takes
+//!   only a downward move. A landing from a fall leaves the spring moving at the fall's speed, which
+//!   dips the view (to -0.4 at most). The camera's own unconditional "added height" term in
+//!   `AnimateViewOrigin` rests on two unresolved constants, section 3b, and is not reproduced here.
 //! - [`main_view_fov_y`]: the main view's field of view (`docs/re/weapon-view.md` section 4.2/6: 80
 //!   degrees horizontal at 4:3, widened for other aspect ratios, limited to 45 to 135 degrees).
 //!
@@ -83,6 +83,13 @@ pub const BOB_Y_COEFFICIENT: f32 = 30.0;
 /// `ppp_fMaxSideStepBanking`, degrees (`docs/re/camera-view.md`): the camera roll's limit this
 /// module reproduces (see module docs for what is simplified).
 pub const MAX_SIDESTEP_BANK_DEG: f32 = 1.0;
+/// `ppp_fMaxMoveBanking`, degrees (`docs/re/camera-view.md`): the roll the walk bob's signed square gives.
+pub const MAX_MOVE_BANK_DEG: f32 = 0.25;
+/// A rise of the vertical velocity of at least this, metres per second, in one step is a jump's take-off
+/// (the walker's jump is 10).
+pub const JUMP_TAKEOFF_LEAST: f32 = 4.0;
+/// After a jump the camera's spring leaves a rise out for this long, seconds (`UpdateDampingValues`).
+pub const JUMP_RISE_IGNORED_FOR: f32 = 0.5;
 /// The main view's horizontal field of view at a 4:3 aspect ratio, degrees
 /// (`CGlobalPlayerParams.gpp_fFOV`, `docs/re/camera-view.md`).
 pub const MAIN_FOV_X_AT_4_3_DEG: f32 = 80.0;
@@ -125,6 +132,13 @@ pub struct PlayerView {
     damping: f32,
     /// The view-damping spring's own velocity (not the player's).
     damping_vel: f32,
+    /// The weapon's own spring, which only a downward move drives (T09-481).
+    weapon_damping: f32,
+    /// Its velocity.
+    weapon_damping_vel: f32,
+    /// Seconds since the player's last jump (a take-off is a jump in the vertical velocity,
+    /// [`JUMP_TAKEOFF_LEAST`]).
+    since_jump: f32,
     /// The player's vertical velocity on the previous tick, to find this tick's change.
     prev_vertical_velocity: f32,
     /// The swim wobble's weight, 0 to 1 (T07-018).
@@ -150,6 +164,9 @@ impl PlayerView {
             sprint: 1.0,
             damping: 0.0,
             damping_vel: 0.0,
+            weapon_damping: 0.0,
+            weapon_damping_vel: 0.0,
+            since_jump: JUMP_RISE_IGNORED_FOR,
             prev_vertical_velocity: 0.0,
             wobble: 0.0,
             carry: 0.0,
@@ -208,25 +225,45 @@ impl PlayerView {
         let sprint_rate = (SPRINT_MULTIPLIER - 1.0) / SPRINT_RAMP_TIME;
         self.sprint = move_towards(self.sprint, sprint_target, sprint_rate * h);
 
-        // View-damping spring: a damped harmonic oscillator kicked by the player's vertical
-        // velocity's change this tick (a landing or a jump start perturbs it; it then relaxes).
+        // The view-damping springs (`CPlayerPuppetEntity::UpdateDampingValues`, T09-481): each step the
+        // body's vertical displacement (its velocity times the step) is taken off the camera's spring, so
+        // the view lags a rise and is lifted by a fall; within `JUMP_RISE_IGNORED_FOR` of a jump a rise is
+        // left out (the view goes up with the jump), and the weapon's spring only takes a downward move.
         let vertical_velocity = if input.vertical_velocity.is_finite() {
             input.vertical_velocity
         } else {
             self.prev_vertical_velocity
         };
-        let kick = vertical_velocity - self.prev_vertical_velocity;
-        self.prev_vertical_velocity = vertical_velocity;
-        self.damping_vel -= kick;
-        let accel = -VIEW_DAMPING_K * self.damping - VIEW_DAMPING_D * self.damping_vel;
-        self.damping_vel += accel * h;
-        self.damping += self.damping_vel * h;
-        let range = if input.swimming {
-            SWIM_DAMPING_RANGE
+        if vertical_velocity - self.prev_vertical_velocity >= JUMP_TAKEOFF_LEAST {
+            self.since_jump = 0.0;
         } else {
-            VIEW_DAMPING_RANGE
+            self.since_jump = (self.since_jump + h).min(JUMP_RISE_IGNORED_FOR);
+        }
+        self.prev_vertical_velocity = vertical_velocity;
+        let mut moved = vertical_velocity * h;
+        if self.since_jump < JUMP_RISE_IGNORED_FOR {
+            moved = moved.min(0.0);
+        }
+        self.damping -= moved;
+        self.weapon_damping -= moved.min(0.0);
+        let lowest = if input.swimming {
+            SWIM_DAMPING_RANGE.0
+        } else {
+            VIEW_DAMPING_RANGE.0
         };
-        self.damping = self.damping.clamp(range.0, range.1);
+        let highest = VIEW_DAMPING_RANGE.1;
+        spring(
+            &mut self.damping,
+            &mut self.damping_vel,
+            h,
+            (lowest, highest),
+        );
+        spring(
+            &mut self.weapon_damping,
+            &mut self.weapon_damping_vel,
+            h,
+            (lowest, highest),
+        );
         // The swim wobble's weight (T07-018).
         let wobble = if input.swimming { 1.0 } else { 0.0 };
         self.wobble = move_towards(self.wobble, wobble, SWIM_WOBBLE_RATE * h);
@@ -251,20 +288,30 @@ impl PlayerView {
         let u = bobbing_mul * self.phase * self.sprint * BOB_X_COEFFICIENT;
         Vec3::new(
             u,
-            BOB_Y_COEFFICIENT * u * u + self.damping * WEAPON_DAMPING_SCALE,
+            BOB_Y_COEFFICIENT * u * u + self.weapon_damping * WEAPON_DAMPING_SCALE,
             0.0,
         )
     }
 
     /// The camera's bank from strafing, radians (see module docs for what this simplifies).
     pub fn camera_roll(&self) -> f32 {
-        (self.lean * MAX_SIDESTEP_BANK_DEG).to_radians()
+        // `AnimateViewOrigin`: the strafe lean times the side-step banking, plus the signed square of the
+        // walk-bob phase times the move banking (T09-481).
+        (self.lean * MAX_SIDESTEP_BANK_DEG + self.phase * self.phase.abs() * MAX_MOVE_BANK_DEG)
+            .to_radians()
     }
 
     /// The view-damping spring's own value, metres: the camera's vertical offset (see module docs).
     pub fn camera_damping_offset(&self) -> f32 {
         self.damping
     }
+}
+
+/// One step of a view-damping spring (`UpdateDampingValues`): `pos` and `vel`, stiffness
+/// [`VIEW_DAMPING_K`], damping [`VIEW_DAMPING_D`], the position held to `limits`.
+fn spring(pos: &mut f32, vel: &mut f32, h: f32, limits: (f32, f32)) {
+    *vel -= h * *pos * VIEW_DAMPING_K + h * *vel * VIEW_DAMPING_D;
+    *pos = (*vel * h + *pos).clamp(limits.0, limits.1);
 }
 
 /// Move `from` towards `to` by at most `max` (`ss2_physics::controller`'s own helper, duplicated
@@ -460,6 +507,9 @@ mod tests {
             sprint: 1.5,
             damping: 0.0,
             damping_vel: 0.0,
+            weapon_damping: 0.0,
+            weapon_damping_vel: 0.0,
+            since_jump: JUMP_RISE_IGNORED_FOR,
             prev_vertical_velocity: 0.0,
             wobble: 0.0,
             carry: 0.0,
@@ -567,6 +617,97 @@ mod tests {
             "settles back to rest: {}",
             view.camera_damping_offset()
         );
+    }
+
+    /// A jump (10 m/s up, 30 m/s² of gravity) and its landing, one substep at a time: the view goes up with
+    /// the body (no dip at the take-off; T09-481), is lifted a little by the fall, and dips once the body
+    /// lands from it.
+    #[test]
+    fn a_jump_does_not_dip_the_view_at_the_take_off_but_the_landing_does() {
+        let substep = ss2_physics::controller::SUBSTEP;
+        let mut view = PlayerView::new();
+        let mut velocity = 10.0f32;
+        let (mut lowest_in_air, mut highest_in_air) = (0.0f32, 0.0f32);
+        let mut t = 0.0;
+        while t < 2.0 / 3.0 {
+            view.update(
+                &PlayerViewInput {
+                    vertical_velocity: velocity,
+                    ..PlayerViewInput::default()
+                },
+                substep,
+            );
+            lowest_in_air = lowest_in_air.min(view.camera_damping_offset());
+            highest_in_air = highest_in_air.max(view.camera_damping_offset());
+            velocity -= 30.0 * substep;
+            t += substep;
+        }
+        assert!(
+            lowest_in_air > -1e-4,
+            "no dip while rising: {lowest_in_air}"
+        );
+        assert!(
+            highest_in_air > 0.03,
+            "the fall lifts the view: {highest_in_air}"
+        );
+        // Landing: the velocity snaps to 0.
+        let mut lowest_after = 0.0f32;
+        for _ in 0..120 {
+            view.update(&PlayerViewInput::default(), substep);
+            lowest_after = lowest_after.min(view.camera_damping_offset());
+        }
+        assert!(
+            lowest_after < -0.05,
+            "the landing dips the view: {lowest_after}"
+        );
+        assert!(view.camera_damping_offset().abs() < 0.01, "and it settles");
+    }
+
+    /// A climb that is not a jump (a ramp, a lift) leaves the view behind by the spring's lag, speed times
+    /// damping over stiffness.
+    #[test]
+    fn a_climb_that_is_not_a_jump_lags_the_view_and_a_fall_lifts_the_weapon_only_downwards() {
+        let mut view = PlayerView::new();
+        let rising = PlayerViewInput {
+            vertical_velocity: 2.0,
+            ..PlayerViewInput::default()
+        };
+        // The first step of a rise from rest is a take-off only from 4 m/s up: this one is not.
+        step(&mut view, &rising, 1.5);
+        let lag = 2.0 * VIEW_DAMPING_D / VIEW_DAMPING_K;
+        assert!(
+            (view.camera_damping_offset() + lag).abs() < 0.02,
+            "{} against {lag}",
+            view.camera_damping_offset()
+        );
+        assert!(
+            view.weapon_offset(0.0).y.abs() < 1e-4,
+            "a rise leaves the weapon alone: {:?}",
+            view.weapon_offset(0.0)
+        );
+        let mut view = PlayerView::new();
+        let falling = PlayerViewInput {
+            vertical_velocity: -2.0,
+            ..PlayerViewInput::default()
+        };
+        step(&mut view, &falling, 1.5);
+        assert!(
+            view.weapon_offset(0.0).y > 0.01,
+            "{:?}",
+            view.weapon_offset(0.0)
+        );
+    }
+
+    #[test]
+    fn the_walk_bob_rolls_the_view_by_its_signed_square() {
+        let mut view = PlayerView::new();
+        view.phase = 1.0;
+        assert!((view.camera_roll() - MAX_MOVE_BANK_DEG.to_radians()).abs() < 1e-6);
+        view.phase = -0.5;
+        assert!((view.camera_roll() + 0.25 * MAX_MOVE_BANK_DEG.to_radians()).abs() < 1e-6);
+        view.lean = 1.0;
+        view.phase = 0.0;
+        assert!((view.camera_roll() - MAX_SIDESTEP_BANK_DEG.to_radians()).abs() < 1e-6);
     }
 
     #[test]
