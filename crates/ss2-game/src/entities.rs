@@ -783,7 +783,7 @@ pub struct PuppetRuntime {
     #[serde(default)]
     pub hidden: bool,
     /// T09-093: `Disappear` played the puppet's disappear animation and it vanishes at this AI
-    /// time (the animation's end), unless `Appear` comes first.
+    /// time (the animation's disappear event, T09-347), unless `Appear` comes first.
     #[serde(default)]
     pub vanish_at: Option<f32>,
     /// What the movement step reads of the puppet's `.ep` (T09-088, [`crate::motion`]): its
@@ -5303,7 +5303,12 @@ impl GameplayWorld {
             self.think_gate.note_seen(key, seen);
         }
         let think_gate = &self.think_gate;
-        for puppet in self.puppets.values_mut().filter(|p| p.present()) {
+        // T09-347: a puppet that plays its disappear animation does not think (`vanish_at`).
+        for puppet in self
+            .puppets
+            .values_mut()
+            .filter(|p| p.present() && p.vanish_at.is_none())
+        {
             puppet.forget_damage(dt);
             if puppet.ko_restart_gate > 0.0 {
                 puppet.ko_restart_gate = (puppet.ko_restart_gate - dt).max(0.0);

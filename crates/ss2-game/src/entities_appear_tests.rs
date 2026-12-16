@@ -119,6 +119,65 @@ fn a_puppet_plays_its_disappear_animation_before_it_vanishes() {
     assert!(!world.is_hidden(ids[0]));
 }
 
+/// T09-347: the puppet vanishes at the disappear event of its clip, not at the clip's end, and
+/// `Appear` shows it at once and plays the appear clip.
+#[test]
+fn a_puppet_vanishes_at_the_event_of_its_disappear_clip() {
+    use crate::model_clips::{BlastEvent, BlastKind, Clip, ModelClips};
+    let mut disappear = Clip::plain("Disappear", 2.0);
+    disappear.blasts.push(BlastEvent {
+        kind: BlastKind::PuppetDisappear,
+        id: String::new(),
+        seconds: 0.5,
+        period: 0.0,
+        places: Vec::new(),
+    });
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet_with_params(1)]);
+    let id = report.entities[0].1.unwrap();
+    world.set_puppet_model_clips(
+        "content/test/puppet.ep",
+        std::sync::Arc::new(ModelClips::with_full_clips([
+            disappear,
+            Clip::plain("Appear", 1.0),
+        ])),
+        0.2,
+    );
+    act(&mut world, id, "Disappear");
+    world.vanish_due(0.4);
+    assert!(!world.is_hidden(id));
+    world.vanish_due(0.6);
+    assert!(
+        world.is_hidden(id),
+        "gone at the event, before the clip ends"
+    );
+    act(&mut world, id, "Appear");
+    assert!(!world.is_hidden(id));
+    assert_eq!(world.macro_animations(id).len(), 1, "the appear clip plays");
+}
+
+/// T09-347: a puppet that plays its disappear animation does not think.
+#[test]
+fn a_puppet_does_not_think_while_its_disappear_animation_plays() {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet_with_params(1)]);
+    let id = report.entities[0].1.unwrap();
+    world.set_puppet_model_clips(
+        "content/test/puppet.ep",
+        clips(&[("Disappear", 100.0)]),
+        0.2,
+    );
+    let physics = ss2_physics::query::QueryWorld::new();
+    let profile = crate::ai::AiProfile::default();
+    let player = [Vec3::new(1.0, 2.0, 12.0)];
+    let start = world.puppet(id).unwrap().position;
+    act(&mut world, id, "Disappear");
+    for _ in 0..120 {
+        let _ = world.think_ai(&physics, &player, &profile, 1.0 / 60.0);
+    }
+    assert_eq!(world.puppet(id).unwrap().position, start, "it stood still");
+}
+
 /// A hidden puppet takes no part in the step loop: it does not move or attack.
 #[test]
 fn a_disappeared_puppet_does_not_think() {

@@ -25,8 +25,18 @@
 //!   drawn ([`GameplayWorld::alive_puppets`]), not hit ([`GameplayWorld::damage_targets_mut`]),
 //!   not a physics collider, not targeted and does not think. **Stand-ins:** the term of the
 //!   disappear animation is assumed to be `Disappear` (the data has one disappear event in all of
-//!   it), and the puppet vanishes when the clip's length is over ([`PuppetRuntime::vanish_at`])
-//!   instead of at the event's moment in the clip; it keeps thinking meanwhile.
+//!   it). T09-347: the puppet vanishes at the clip's disappear event
+//!   ([`BlastKind::PuppetDisappear`]; the clip's end when it has none, a stand-in) and does not
+//!   think meanwhile (the original is in its own "disappearing" state, in which the idle-time
+//!   work of `OnStep` is skipped; **stand-in:** here the whole think step is skipped). `Appear`
+//!   with the argument absent or 0 shows the puppet at once and plays its appear animation when
+//!   the model has one (the term is assumed to be `Appear`).
+//! * **Every other class.** Only `CPuppetEntity` and `CStaticModelEntity` define these two
+//!   actions; the decompiled tree has no `Disappear`/`Appear` on items, effects, pickups or any
+//!   other class (T09-347 checked), so a script that calls them there asks for an action the
+//!   class does not have and is counted by `unsupported_actions_by_class`, which is the right
+//!   outcome. 1_1_jungle and 1_2_ApproachingVillage call them on puppets (the dropships and the
+//!   secret's spawnees) and static models only.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -40,12 +50,15 @@ use ss2_vfs::Vfs;
 use super::GameplayWorld;
 use super::mover_parts::serial_of;
 use crate::macros::{ActionOutcome, MacroValue};
+use crate::model_clips::BlastKind;
 
 const STATIC_MODEL_CLASS: &str = "CStaticModelEntity";
 /// The animation-scheme term of a puppet's disappear animation (**assumed**: the original looks it
 /// up by a fixed term whose text is not in the decompiled tree; a model without it vanishes at
 /// once, which is also what the original does).
 const DISAPPEAR_CLIP: &str = "Disappear";
+/// The animation-scheme term of a puppet's appear animation (**assumed** like [`DISAPPEAR_CLIP`]).
+const APPEAR_CLIP: &str = "Appear";
 
 impl GameplayWorld {
     /// The class name of entity `id`.
@@ -83,18 +96,37 @@ impl GameplayWorld {
                         .flatten()
                         .filter(|s| *s > 0.0);
                     if let Some(seconds) = seconds {
+                        // The puppet vanishes at the clip's disappear event; a clip without one
+                        // (stand-in) vanishes it when the clip is over.
+                        let moment = self
+                            .puppet_clip_event_seconds(
+                                t,
+                                DISAPPEAR_CLIP,
+                                BlastKind::PuppetDisappear,
+                            )
+                            .map_or(seconds, |m| m.min(seconds));
                         self.start_script_clip(t, DISAPPEAR_CLIP);
-                        let at = self.ai_time + seconds;
+                        let at = self.ai_time + moment;
                         if let Some(puppet) = self.puppets.get_mut(&t) {
                             puppet.vanish_at = Some(at);
                         }
                     } else {
                         self.hide_puppet(t);
                     }
-                } else if let Some(puppet) = self.puppets.get_mut(&t) {
-                    puppet.vanish_at = None;
-                    if puppet.hidden {
-                        puppet.hidden = false;
+                } else {
+                    // `Appear(scheme_animation)`: with the argument absent or 0 and a model that
+                    // has an appear animation, the puppet is there at once and plays it.
+                    let shows = self.puppets.get_mut(&t).is_some_and(|puppet| {
+                        puppet.vanish_at = None;
+                        std::mem::take(&mut puppet.hidden)
+                    });
+                    if shows
+                        && with_animation
+                        && self
+                            .puppet_clip_seconds(t, APPEAR_CLIP)
+                            .is_some_and(|s| s > 0.0)
+                    {
+                        self.start_script_clip(t, APPEAR_CLIP);
                     }
                 }
             }
