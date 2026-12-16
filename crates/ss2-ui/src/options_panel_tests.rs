@@ -693,9 +693,177 @@ fn an_edit_on_a_page_applies_a_risky_one_waits_and_back_drops_it() {
         "the resolution waits for Apply"
     );
     assert_eq!(button_labels(&p)[2], "APPLY (1)");
+    // Back asks first (T10-092); No drops it and leaves
     press(&mut p, NavInput::Back);
+    assert!(p.question().is_some());
+    press(&mut p, NavInput::Activate);
+    assert!(p.question().is_none() && p.on_hub());
     assert!(!p.screen().has_changes());
     assert_eq!(p.screen().applied("size"), Some("800x600"));
+}
+
+/// The panel on its video page with the resolution edited and waiting for Apply.
+fn video_page_with_a_change() -> OptionsPanel {
+    let mut p = hub_panel();
+    press(&mut p, NavInput::Down);
+    press(&mut p, NavInput::Activate);
+    assert_eq!(p.screen().focused(), "size");
+    press(&mut p, NavInput::Right);
+    assert!(p.screen().is_changed("size"));
+    p
+}
+
+#[test]
+fn leaving_a_page_with_a_change_waiting_asks_with_no_focused_and_swallows_back() {
+    let mut p = video_page_with_a_change();
+    assert!(p.question().is_none());
+    assert_eq!(press(&mut p, NavInput::Back), PanelOutcome::NONE);
+    let question = p.question().expect("the question is open");
+    assert_eq!(
+        question.lines,
+        [
+            "A change has been detected.",
+            "Do you want to apply these settings now?"
+        ]
+    );
+    assert_eq!(p.view().question, Some(question));
+    assert_eq!(p.question_focus(), Some(false), "No has the focus");
+    // the page stays as it was, and Back only swallowed
+    assert_eq!(p.view().caption, "VIDEO OPTIONS");
+    press(&mut p, NavInput::Back);
+    assert!(p.question().is_some() && !p.on_hub());
+    assert!(p.screen().is_changed("size"), "nothing is dropped yet");
+    // a direction moves between the buttons
+    press(&mut p, NavInput::Left);
+    assert_eq!(p.question_focus(), Some(true));
+}
+
+#[test]
+fn no_drops_the_change_and_leaves() {
+    let mut p = video_page_with_a_change();
+    press(&mut p, NavInput::Back);
+    assert_eq!(press(&mut p, NavInput::Activate), PanelOutcome::NONE);
+    assert!(p.question().is_none() && p.on_hub());
+    assert!(p.view().entries[1].focused, "on the link of the page");
+    assert!(!p.screen().has_changes());
+    assert_eq!(p.screen().applied("size"), Some("800x600"));
+}
+
+#[test]
+fn yes_applies_and_the_page_is_left_once_the_display_change_is_answered() {
+    // Kept with Enter
+    let mut p = video_page_with_a_change();
+    press(&mut p, NavInput::Back);
+    press(&mut p, NavInput::Left);
+    assert_eq!(press(&mut p, NavInput::Activate), PanelOutcome::APPLIED);
+    assert_eq!(p.screen().applied("size"), Some("1280x720"));
+    assert!(p.is_confirming() && p.question().is_none());
+    assert!(!p.on_hub(), "the page stays under the countdown");
+    assert_eq!(press(&mut p, NavInput::Activate), PanelOutcome::APPLIED);
+    assert!(p.on_hub() && !p.is_confirming());
+    assert_eq!(p.screen().applied("size"), Some("1280x720"));
+    // Put back with Esc: the old value returns and the page is left all the same
+    let mut p = video_page_with_a_change();
+    press(&mut p, NavInput::Back);
+    press(&mut p, NavInput::Left);
+    press(&mut p, NavInput::Activate);
+    press(&mut p, NavInput::Back);
+    assert!(p.on_hub());
+    assert_eq!(p.screen().applied("size"), Some("800x600"));
+    // The time running out does the same
+    let mut p = video_page_with_a_change();
+    press(&mut p, NavInput::Back);
+    press(&mut p, NavInput::Left);
+    press(&mut p, NavInput::Activate);
+    assert!(!p.tick(1.0));
+    assert!(p.tick(100.0));
+    assert!(p.on_hub());
+    assert_eq!(p.screen().applied("size"), Some("800x600"));
+}
+
+#[test]
+fn a_page_opened_from_a_page_with_a_change_waiting_asks_first_and_opens_either_way() {
+    // The video page's button that opens the extra page is the first one.
+    for yes in [false, true] {
+        let mut p = video_page_with_a_change();
+        press(&mut p, NavInput::Down);
+        press(&mut p, NavInput::Down);
+        assert_eq!(p.slot, Slot::Footer(0));
+        press(&mut p, NavInput::Activate);
+        assert!(p.question().is_some());
+        assert_eq!(p.view().caption, "VIDEO OPTIONS");
+        if yes {
+            press(&mut p, NavInput::Left);
+        }
+        press(&mut p, NavInput::Activate);
+        if yes {
+            assert!(p.is_confirming());
+            assert_eq!(p.screen().applied("size"), Some("1280x720"));
+            press(&mut p, NavInput::Activate);
+        } else {
+            assert_eq!(p.screen().applied("size"), Some("800x600"));
+        }
+        assert_eq!(p.view().caption, "EXTRA");
+        assert!(!p.screen().is_changed("size"));
+    }
+}
+
+#[test]
+fn a_page_without_a_change_waiting_leaves_without_asking() {
+    let mut p = hub_panel();
+    press(&mut p, NavInput::Down);
+    press(&mut p, NavInput::Activate);
+    press(&mut p, NavInput::Back);
+    assert!(p.question().is_none() && p.on_hub());
+    // an ordinary edit applied at once is nothing that waits
+    press(&mut p, NavInput::Activate);
+    press(&mut p, NavInput::Down);
+    press(&mut p, NavInput::Right);
+    assert_eq!(p.screen().applied("vsync"), Some("off"));
+    press(&mut p, NavInput::Back);
+    assert!(p.question().is_none() && p.on_hub());
+}
+
+#[test]
+fn the_pointer_answers_the_question_and_it_is_drawn_in_the_placeholder_look() {
+    let mut p = video_page_with_a_change();
+    press(&mut p, NavInput::Back);
+    let view = p.question().unwrap();
+    let centre = |r: Rect| Vec2 {
+        x: r.x + r.w / 2.0,
+        y: r.y + r.h / 2.0,
+    };
+    p.set_original(false);
+    let drawn = texts(&p);
+    assert!(drawn.iter().any(|t| t == "A change has been detected."));
+    assert!(drawn.iter().any(|t| t == "Yes") && drawn.iter().any(|t| t == "No"));
+    // a click elsewhere does nothing, a click on a button answers on release
+    p.handle(UiInput::PointerPressed(Vec2 { x: 5.0, y: 5.0 }));
+    p.handle(UiInput::PointerReleased(Vec2 { x: 5.0, y: 5.0 }));
+    assert!(p.question().is_some());
+    p.handle(UiInput::PointerPressed(centre(view.no)));
+    p.handle(UiInput::PointerReleased(centre(view.no)));
+    assert!(p.question().is_none() && p.on_hub());
+}
+
+#[test]
+fn the_menu_keeps_the_options_screen_while_the_question_is_open() {
+    let mut m = Menu::new(Settings::default());
+    m.handle(nav(NavInput::Down));
+    m.handle(nav(NavInput::Activate));
+    m.set_options_panel(video_page_with_a_change());
+    assert_eq!(m.question_focus(), None);
+    assert!(m.handle(nav(NavInput::Back)).is_empty());
+    assert_eq!(m.question_focus(), Some(false));
+    assert!(m.handle(nav(NavInput::Back)).is_empty());
+    assert_eq!(m.screen(), ScreenId::Options);
+    assert_eq!(m.question_focus(), Some(false), "Back is swallowed");
+    m.handle(nav(NavInput::Left));
+    assert_eq!(m.question_focus(), Some(true));
+    assert_eq!(
+        m.handle(nav(NavInput::Activate)),
+        vec![MenuCommand::OptionsApplied]
+    );
 }
 
 #[test]

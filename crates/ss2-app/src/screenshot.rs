@@ -98,6 +98,12 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
                     for _ in 0..count("SS2_SHOT_OPTIONS_DOWN").unwrap_or(0) {
                         menu.handle(UiInput::Nav(NavInput::Down));
                     }
+                    // `SS2_SHOT_OPTIONS_LEAVE=1` edits the page's first row (the video page's display mode waits for Apply) and presses Back, so
+                    // the shot shows the question over the page.
+                    if std::env::var("SS2_SHOT_OPTIONS_LEAVE").is_ok() {
+                        menu.handle(UiInput::Nav(NavInput::Right));
+                        menu.handle(UiInput::Nav(NavInput::Back));
+                    }
                 }
             }
         }
