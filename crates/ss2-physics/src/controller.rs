@@ -67,7 +67,7 @@
 //! the body with a velocity motor along the wished direction whose force limits are the water
 //! record's acceleration (50, pushing along the wish) and deceleration (10, braking), and two side
 //! rows that bring any speed across the wish to nothing within the deceleration's limit
-//! ([`motor_towards`]). So speed builds along the wish at 50 per second, but an overshoot, a drift
+//! (`motor_towards`). So speed builds along the wish at 50 per second, but an overshoot, a drift
 //! across the wish (the old heading after a turn) and the whole speed with no wish fade at only 10
 //! per second; the top speed stays the record's 6. That the solver realises the limits one for
 //! one is a **stand-in** (the land record's 75 and 45 were measured as about 47 and 57 on land,
