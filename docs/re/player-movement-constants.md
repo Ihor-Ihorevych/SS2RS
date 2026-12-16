@@ -131,7 +131,7 @@ All values from `EntityParams/PlayerPuppet.ep` (single player/co-op) and `Player
 | Eye height, diving (`pbp_fViewHeightDive`) | 1.1 | 1.1 | data | high | same |
 | Model stretch (`pbp_fStretch`) | 0.9 | 0.9 | data | high | a scale factor on the player's model/mechanism; whether the view-origin numbers above are stored before or after it is **not determined** (medium-low); if before, the effective standing eye height would be ≈1.76 |
 | Keep-breath period (`pbp_fKeepBreathPeriod`) | 60 s | 60 s | data | high | drowning starts after this long submerged |
-| Crouch movement speed | not found | not found | absence | open | `GetSpeedMultiplier` (read in full elsewhere) covers the power-up, sprint and a deathmatch factor only; no crouch term was seen |
+| Crouch movement speed | ×0.5 | ×0.5 | code | medium | not in `GetSpeedMultiplier` but in the legged step (`LerpToDesiredVelocityAndLook`): while the pose is crouch the target speed it hands the motion joint (the wished maximum speed, power-up and sprint included) is multiplied by one half (T07-087, read from the decompiled step); the walker applies it to its whole target |
 | Collision radius / height | not found with confidence | — | — | open | see "Collision shape" |
 
 Water environment record (identical in both files; used only in the `PP_DIVE`/`PP_SWIM` poses):
@@ -268,7 +268,7 @@ only the walker's own feel.
    not the formula (T01-141).
 2. A general walkable-slope limit, if one exists as a single constant at all (see "Slope").
 3. The player's collision radius and height (see "Collision shape"; candidate follow-up to T01-057).
-4. Crouch movement speed (no data or code reading found a term for it).
+4. ~~Crouch movement speed~~ — found, ×0.5 in the legged step (T07-087).
 5. Whether the player's gravity is scaled from the world's own value.
 6. Whether `pbp_vViewOrigin` is stored before or after the 0.9 model stretch is applied (changes the
    effective eye height by about 0.2).
