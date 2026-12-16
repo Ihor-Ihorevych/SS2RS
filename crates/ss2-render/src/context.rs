@@ -9,6 +9,7 @@ use ss2_render_api::skinning::SkinnedMeshData;
 use ss2_render_api::{Camera, DebugLine};
 
 use crate::bloom::BloomGpu;
+use crate::gamma::{GammaGpu, GammaRamp};
 use ss2_ui::{Canvas, Color, DrawList, Vec2};
 use wgpu::util::DeviceExt;
 
@@ -112,6 +113,9 @@ pub struct Renderer {
     blooms: Vec<Bloom>,
     /// The video option scaling every bloom ([`Renderer::set_bloom_bias`]).
     bloom_bias: f32,
+    /// The display gamma ramp pass and the ramp in force ([`Renderer::set_gamma_ramp`]).
+    gamma: GammaGpu,
+    gamma_ramp: GammaRamp,
     /// The share of the window the world (and bloom) are rendered at before being upscaled to it (roadmap
     /// T04-020b, [`Renderer::set_render_scale`]); the UI is always drawn at the window's own resolution. 1.0
     /// draws the world straight into the window (no offscreen target, no upscale pass).
@@ -360,6 +364,7 @@ impl Renderer {
         let text = TextPainter::new(&device, &queue, format);
         let world = WorldGpu::new(&device, &queue, format, 1, 0);
         let bloom = BloomGpu::new(&device, format);
+        let gamma = GammaGpu::new(&device, format);
         let blit_vertices = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("render-scale upscale quad"),
             size: 6 * std::mem::size_of::<Vertex>() as u64,
@@ -388,6 +393,8 @@ impl Renderer {
             bloom,
             blooms: Vec::new(),
             bloom_bias: crate::bloom::DEFAULT_BLOOM_BIAS,
+            gamma,
+            gamma_ramp: GammaRamp::default(),
             render_scale: 1.0,
             scaled_target: None,
             blit_vertices,
@@ -703,8 +710,15 @@ impl Renderer {
             });
         let size = (self.size.0.max(1), self.size.1.max(1));
         let canvas = Canvas::fit(size.0, size.1).expect("size is non-zero");
-        let ui_clear = self.encode_world(&mut encoder, &view, size, world, clear);
-        self.draw(&view, &mut encoder, scene, ui_clear, size, &canvas, true)?;
+        // With a gamma ramp in force the whole picture is drawn aside and written through the ramp (T04-107).
+        let ramp = self.active_ramp();
+        let drawn = ramp.map_or_else(|| view.clone(), |_| self.gamma.scene(&self.device, size));
+        let ui_clear = self.encode_world(&mut encoder, &drawn, size, world, clear);
+        self.draw(&drawn, &mut encoder, scene, ui_clear, size, &canvas, true)?;
+        if let Some(ramp) = ramp {
+            self.gamma
+                .encode(&self.device, &self.queue, &mut encoder, &view, &ramp);
+        }
         self.queue.submit(Some(encoder.finish()));
         self.queue.present(frame);
         self.text.trim();
@@ -863,6 +877,7 @@ impl Renderer {
                 let mut temporary = Self::build(gpu, Target::Offscreen { texture }, size);
                 // The images are made again in the temporary renderer's own format.
                 temporary.images = self.images.clone_cpu();
+                temporary.gamma_ramp = self.gamma_ramp;
                 temporary.restore_images()?;
                 temporary.read_frame(overlay, clear, size, format, None)
             }
@@ -895,9 +910,11 @@ impl Renderer {
             });
         let size = (self.size.0.max(1), self.size.1.max(1));
         let canvas = Canvas::fit(size.0, size.1).expect("size is non-zero");
-        let ui_clear = self.encode_world(&mut encoder, &view, (w, h), world, clear);
+        let ramp = self.active_ramp();
+        let drawn = ramp.map_or_else(|| view.clone(), |_| self.gamma.scene(&self.device, (w, h)));
+        let ui_clear = self.encode_world(&mut encoder, &drawn, (w, h), world, clear);
         self.draw(
-            &view,
+            &drawn,
             &mut encoder,
             overlay.unwrap_or(&DrawList::default()),
             ui_clear,
@@ -905,6 +922,10 @@ impl Renderer {
             &canvas,
             true,
         )?;
+        if let Some(ramp) = ramp {
+            self.gamma
+                .encode(&self.device, &self.queue, &mut encoder, &view, &ramp);
+        }
         let pixels = self.read_texture(encoder, &texture, (w, h), swap_red_blue)?;
         self.text.trim();
         Ok(ImageRgba8 {
@@ -1584,6 +1605,24 @@ impl Renderer {
         } else {
             crate::bloom::DEFAULT_BLOOM_BIAS
         };
+    }
+
+    /// Put the whole picture (world, bloom and interface) through the original's display gamma ramp from the next frame
+    /// on (RFC 0013 amendment 37, T04-107): its values are held to the ranges the original clamps them to. The shipped
+    /// values ([`GammaRamp::default`]) are the identity and draw no pass, so a caller that never sets one changes
+    /// nothing.
+    pub fn set_gamma_ramp(&mut self, ramp: GammaRamp) {
+        self.gamma_ramp = ramp.clamped();
+    }
+
+    /// The ramp in force ([`Renderer::set_gamma_ramp`]).
+    pub fn gamma_ramp(&self) -> GammaRamp {
+        self.gamma_ramp
+    }
+
+    /// The ramp to draw through this frame, if it is not the identity.
+    fn active_ramp(&self) -> Option<GammaRamp> {
+        (!self.gamma_ramp.is_identity()).then_some(self.gamma_ramp)
     }
 
     /// Drop every mesh, texture and batch of the world, the skinned meshes and instances, and the sky.

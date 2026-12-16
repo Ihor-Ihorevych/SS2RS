@@ -286,9 +286,91 @@ impl NetworkSettings {
     }
 }
 
+/// How many steps the gamma, brightness and contrast sliders have, and the one they start on (the original's sliders run 0 to 100 in steps of 2 and start in the
+/// middle, which is the engine's own gamma 1, brightness 0 and contrast 1).
+pub const DISPLAY_SLIDER: (u32, u32, u32) = (0, 100, 2);
+/// The slider position of the shipped values.
+pub const DISPLAY_SLIDER_DEFAULT: u32 = 50;
+
+/// The picture's display ramp the player chose (T04-107): the original's `gfx_fGamma`, `gfx_fBrightness` and `gfx_fContrast`. The rows show the original's slider
+/// positions (0 to 100); a position `s` stands for a gamma of `0.5 + s / 100` (0.5 to 1.5), a brightness of `s / 100 - 0.5` (-0.5 to 0.5) and a contrast of
+/// `s / 50` (0 to 2, the engine holds it to 0.1 or more). The defaults are the shipped values, which make the ramp the identity.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DisplaySettings {
+    /// `gfx_fGamma`, 0.5 to 1.5.
+    pub gamma: f32,
+    /// `gfx_fBrightness`, -0.5 to 0.5.
+    pub brightness: f32,
+    /// `gfx_fContrast`, 0 to 2.
+    pub contrast: f32,
+}
+
+impl Default for DisplaySettings {
+    fn default() -> Self {
+        Self {
+            gamma: 1.0,
+            brightness: 0.0,
+            contrast: 1.0,
+        }
+    }
+}
+
+impl DisplaySettings {
+    /// The values of an install's options file, put on the sliders' grid (a value past the slider's end is held at it), so that reading the rows back never
+    /// changes what the file said by more than one slider step.
+    pub fn from_install(gamma: f32, brightness: f32, contrast: f32) -> Self {
+        Self {
+            gamma: Self::gamma_of(Self::gamma_slider(gamma)),
+            brightness: Self::brightness_of(Self::brightness_slider(brightness)),
+            contrast: Self::contrast_of(Self::contrast_slider(contrast)),
+        }
+    }
+
+    /// The slider position (0 to 100) of a gamma.
+    pub fn gamma_slider(gamma: f32) -> u32 {
+        slider_position((gamma - 0.5) * 100.0)
+    }
+
+    /// The gamma of a slider position.
+    pub fn gamma_of(slider: u32) -> f32 {
+        0.5 + slider as f32 / 100.0
+    }
+
+    /// The slider position of a brightness.
+    pub fn brightness_slider(brightness: f32) -> u32 {
+        slider_position((brightness + 0.5) * 100.0)
+    }
+
+    /// The brightness of a slider position.
+    pub fn brightness_of(slider: u32) -> f32 {
+        slider as f32 / 100.0 - 0.5
+    }
+
+    /// The slider position of a contrast.
+    pub fn contrast_slider(contrast: f32) -> u32 {
+        slider_position(contrast * 50.0)
+    }
+
+    /// The contrast of a slider position.
+    pub fn contrast_of(slider: u32) -> f32 {
+        slider as f32 / 50.0
+    }
+}
+
+/// A slider position from a value in slider units: whole, within the slider.
+fn slider_position(units: f32) -> u32 {
+    if units.is_finite() {
+        (units.round().max(0.0) as u32).min(DISPLAY_SLIDER.1)
+    } else {
+        DISPLAY_SLIDER_DEFAULT
+    }
+}
+
 /// Everything the settings screen edits.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GameSettings {
+    /// The gamma, brightness and contrast the player chose (T04-107).
+    pub display: DisplaySettings,
     /// The crosshair picture, colour and size the player chose.
     pub crosshair: CrosshairSettings,
     /// Window, resolution, camera.
@@ -355,15 +437,20 @@ const ASPECTS: [(&str, AspectMode); 2] = [
 const UI_SCALE_RANGE: (f32, f32) = (0.5, 1.0);
 
 /// The names of the rows of the Video tab, in screen order.
-pub const VIDEO_ROWS: [&str; 7] = [
+pub const VIDEO_ROWS: [&str; 8] = [
     "window_mode",
     "resolution",
     "msaa",
     "vsync",
     "fov",
+    "gamma",
     "aspect",
     "ui_scale",
 ];
+
+/// The rows the Graphics tab (the original's advanced video options) has besides every quality option, after them: the original's brightness and contrast
+/// sliders (T04-107). Its gamma slider stands on the Video page, as in the original's video options.
+pub const GRAPHICS_EXTRA_ROWS: [&str; 2] = ["brightness", "contrast"];
 
 /// The names of the rows of the Audio tab, in screen order (the bus order of `Bus::ALL`).
 pub const AUDIO_ROWS: [&str; 5] = [
@@ -421,7 +508,9 @@ pub fn section_of(id: &str) -> Option<Section> {
         Some(Section::Network)
     } else if OPTION_NAMES.contains(&id) {
         Some(Section::Accessibility)
-    } else if QualitySettings::options().iter().any(|o| o.name == id) {
+    } else if GRAPHICS_EXTRA_ROWS.contains(&id)
+        || QualitySettings::options().iter().any(|o| o.name == id)
+    {
         Some(Section::Graphics)
     } else {
         None
@@ -615,6 +704,7 @@ fn video_rows(resolutions: &[(u32, u32)], current: (u32, u32)) -> Vec<RowSpec> {
             &defaults.fov.to_string(),
         )
         .format(ValueFormat::Suffix("°")),
+        slider_row("gamma", "Gamma"),
         RowSpec::new(
             "aspect",
             "UI on wide screens",
@@ -633,6 +723,17 @@ fn video_rows(resolutions: &[(u32, u32)], current: (u32, u32)) -> Vec<RowSpec> {
         )
         .format(ValueFormat::Percent),
     ]
+}
+
+/// One of the display sliders: the original's 0 to 100 in steps of 2, starting in the middle.
+fn slider_row(id: &str, label: &str) -> RowSpec {
+    let (min, max, step) = DISPLAY_SLIDER;
+    RowSpec::new(
+        id,
+        label,
+        RowKind::Count { min, max, step },
+        &DISPLAY_SLIDER_DEFAULT.to_string(),
+    )
 }
 
 fn audio_rows() -> Vec<RowSpec> {
@@ -818,6 +919,18 @@ fn values_of(settings: &GameSettings) -> Vec<(String, String)> {
         ),
         ("fov".to_owned(), v.fov.to_string()),
         (
+            "gamma".to_owned(),
+            DisplaySettings::gamma_slider(settings.display.gamma).to_string(),
+        ),
+        (
+            "brightness".to_owned(),
+            DisplaySettings::brightness_slider(settings.display.brightness).to_string(),
+        ),
+        (
+            "contrast".to_owned(),
+            DisplaySettings::contrast_slider(settings.display.contrast).to_string(),
+        ),
+        (
             "aspect".to_owned(),
             name_of(&ASPECTS, v.ui.aspect).to_owned(),
         ),
@@ -944,7 +1057,16 @@ pub fn build_screen_with_keys(
         ),
         TabSpec::new(
             Section::Graphics.title(),
-            visible(QualitySettings::options().iter().map(quality_row).collect()),
+            visible(
+                QualitySettings::options()
+                    .iter()
+                    .map(quality_row)
+                    .chain([
+                        slider_row("brightness", "Brightness"),
+                        slider_row("contrast", "Contrast"),
+                    ])
+                    .collect(),
+            ),
         ),
         TabSpec::new(Section::Audio.title(), visible(audio_rows())),
         TabSpec::new(Section::Gameplay.title(), visible(gameplay_rows())),
@@ -1042,6 +1164,16 @@ fn read_back(
         parse_size(&size).ok_or_else(|| format!("resolution {size:?} is not WIDTHxHEIGHT"))?;
     s.video.vsync = get("vsync")? == "on";
     s.video.fov = number("fov")?;
+    let slider = |id: &str| -> Result<u32, String> {
+        get(id)?
+            .parse::<u32>()
+            .map_err(|_| format!("{id} is not a whole number"))
+    };
+    s.display = DisplaySettings {
+        gamma: DisplaySettings::gamma_of(slider("gamma")?),
+        brightness: DisplaySettings::brightness_of(slider("brightness")?),
+        contrast: DisplaySettings::contrast_of(slider("contrast")?),
+    };
     let msaa = get("msaa")?;
     let level = AA_LEVEL_WORDS
         .iter()
