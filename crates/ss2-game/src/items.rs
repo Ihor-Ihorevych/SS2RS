@@ -515,6 +515,10 @@ pub struct PickedUp {
     pub effect: ItemEffect,
     /// The score it added (`item-classes.md` section 5 rule 7).
     pub score: u32,
+    /// Whether the item would not be needed again: the player's health, armour or ammunition of its kind
+    /// is now at its cap (T09-491). The original asks the item once more after the pickup, and its
+    /// "picked up" line then says "full" instead of the amount (`CItemPickedHudElement::OnItemPicked`).
+    pub full: bool,
 }
 
 /// The pickup test and effect in one (module docs): `None` leaves the item in the world exactly
@@ -535,12 +539,14 @@ pub fn try_apply(
     pickups: &mut PlayerPickups,
     weapons: Option<&mut PlayerWeapons>,
 ) -> Option<PickedUp> {
+    let mut full = false;
     let score = match effect {
         ItemEffect::Health { amount, .. } => {
             if vitals.health() >= MAX_HEALTH {
                 return None;
             }
             vitals.heal(amount);
+            full = vitals.health() >= MAX_HEALTH;
             amount.max(0.0).round() as u32
         }
         ItemEffect::Armor { amount, .. } => {
@@ -548,6 +554,7 @@ pub fn try_apply(
                 return None;
             }
             vitals.add_armor(amount);
+            full = vitals.armor() >= MAX_ARMOR;
             amount.max(0.0).round() as u32
         }
         ItemEffect::Treasure { score } => score,
@@ -572,6 +579,7 @@ pub fn try_apply(
                 return None;
             }
             inventory.add(kind, amount);
+            full = inventory.count(kind) >= cap;
             AMMO_SCORE
         }
         // Always needed (section 3).
@@ -614,7 +622,11 @@ pub fn try_apply(
         }
     };
     pickups.score += score;
-    Some(PickedUp { effect, score })
+    Some(PickedUp {
+        effect,
+        score,
+        full,
+    })
 }
 
 /// The two ends of the straight part of `hull` on an item placed by `model_transform`: the

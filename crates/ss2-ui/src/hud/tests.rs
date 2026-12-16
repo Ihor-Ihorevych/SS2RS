@@ -784,6 +784,23 @@ fn the_pickup_line_shows_name_and_amount() {
 }
 
 #[test]
+fn a_full_pickup_reads_the_name_and_the_word_and_leaves_the_sum_alone() {
+    let mut line = PickupLine::default();
+    line.picked("Shells", 20);
+    line.update(0.5);
+    line.full("Shells", "full");
+    assert_eq!(line.shown_age(), Some(("Shells full", 0.0)), "restarts");
+    // The next pickup of the same item adds to the earlier amount, as the original's memory of it is untouched.
+    line.picked("Shells", 20);
+    assert_eq!(line.item(), Some(("Shells", 40)));
+    // A line that ended is shown again by a full pickup.
+    let mut idle = PickupLine::default();
+    assert_eq!(idle.shown(), None);
+    idle.full("Health", "full");
+    assert_eq!(idle.shown().map(|(text, _)| text), Some("Health full"));
+}
+
+#[test]
 fn without_fonts_counters_and_messages_use_the_fallback_text() {
     let mut hud = Hud::new();
     let state = full_state();

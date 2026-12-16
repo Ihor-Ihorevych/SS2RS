@@ -68,6 +68,9 @@ pub(crate) struct HudView {
     scope_frame: HudFrame,
     /// The Serious Bomb's white-out this frame (T09-015k): its colour, covering the whole window.
     glare: Option<[f32; 4]>,
+    /// Seconds since the player was last booted (a level start, a respawn, a continue, a restored checkpoint): the black
+    /// that clears over the first half second of it (T09-492).
+    boot_age: f32,
 }
 
 /// The marker on the aimed enemy (T09-191), placed by its share of the window.
@@ -192,6 +195,7 @@ impl HudView {
             scope: None,
             scope_frame: HudFrame::default(),
             glare: None,
+            boot_age: 0.0,
         }
     }
 
@@ -211,6 +215,13 @@ impl HudView {
         self.page = None;
         self.scope = None;
         self.glare = None;
+        self.boot_age = 0.0;
+    }
+
+    /// The player was booted again (a respawn, a continue, a restored checkpoint): the view fades in from black once
+    /// more (T09-492, `ss2_game::spawn_fade`).
+    pub(crate) fn restart_fade(&mut self) {
+        self.boot_age = 0.0;
     }
 
     /// The colour that covers the window this frame, if the Serious Bomb has just gone off (T09-015k).
@@ -358,9 +369,16 @@ impl HudView {
     }
 
     /// The player picked something up.
-    pub(crate) fn picked(&mut self, effect: &ItemEffect) {
+    /// `full` says the player can take no more of it now (T09-491): the line then reads the name and "full" in place of
+    /// the amount, and nothing at all for an item that has no amount.
+    pub(crate) fn picked(&mut self, effect: &ItemEffect, full: bool) {
         if let Some((name, amount)) = pickup_label(&self.strings, effect) {
-            self.hud.pickup.picked(&name, amount);
+            if !full {
+                self.hud.pickup.picked(&name, amount);
+            } else if amount > 0 {
+                let word = self.strings.translate(PICKED_ITEM_FULL).into_owned();
+                self.hud.pickup.full(&name, &word);
+            }
         }
     }
 
@@ -379,6 +397,7 @@ impl HudView {
     /// Advance the HUD by `dt` seconds with this frame's values.
     pub(crate) fn update(&mut self, dt: f32, state: &HudState) {
         self.hud.update(dt, state);
+        self.boot_age += dt;
         self.target_age += dt;
         self.netricsa_left = (self.netricsa_left - dt).max(0.0);
     }
@@ -497,6 +516,18 @@ impl HudView {
             };
             self.frame.cmds.insert(0, cover);
         }
+        // T09-492: the fade from black after a boot of the player is drawn last, over the HUD, as the original's is.
+        if let Some(rgba) = ss2_game::spawn_fade::color_at(self.boot_age) {
+            self.frame.cmds.push(HudCmd::Quad {
+                rect: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: window.0 as f32,
+                    h: window.1 as f32,
+                },
+                color: Color(rgba),
+            });
+        }
         if let Some(canvas) = crate::window_canvas(window.0, window.1) {
             assets.fill_frame(&self.frame, &canvas, &mut self.ui);
         }
@@ -515,6 +546,9 @@ pub(crate) fn respawn_prompt(strings: &StringTable, fire: &str) -> String {
 }
 /// The respawn prompt as the original's own string (`ETRSGamePlayerRespawn`).
 pub(crate) const RESPAWN_PROMPT: &str = "ETRSGamePlayerRespawn=Press fire to respawn";
+/// What the pickup line says in place of the amount when the player can take no more of the item
+/// (`ETRSHudElement.PickedItem.MaxLimit`).
+pub(crate) const PICKED_ITEM_FULL: &str = "ETRSHudElement.PickedItem.MaxLimit=full";
 /// The line the extra life shows when it is picked up (`ETRSExtraLifeHudElement.Message`).
 pub(crate) const EXTRA_LIFE_MESSAGE: &str = "ETRSExtraLifeHudElement.Message=EXTRA LIFE!";
 /// What the player with no lives left reads (`ETRSGameGameOver`) and the line under it (`ETRSGameOver.PressEsc`), as strings of the original's own form.
@@ -632,8 +666,7 @@ pub(crate) fn ammo_icon(kind: AmmoKind) -> AmmoIcon {
     }
 }
 
-/// The name and amount the "picked up" line shows for an effect; `None` for one that has no line (a treasure
-/// only adds score). The names of health, armour, ammunition, the ammunition pack, a weapon and the extra life are the
+/// The name and amount the "picked up" line shows for an effect (a treasure shows its money, T09-491). The names of health, armour, ammunition, the ammunition pack, a weapon and the extra life are the
 /// original's own strings (`ETRS<Item>Item.Name`, `ETRSExtraLifeHudElement.Message`, T10-011 and T10-085). **Stand-in:**
 /// the names of the power-ups and of a key are English words of the effect: no string of either is in the original's
 /// code or in the install's menu and HUD tables that this matches.
@@ -647,7 +680,12 @@ pub(crate) fn pickup_label(strings: &StringTable, effect: &ItemEffect) -> Option
             strings.translate("ETRSArmorItem.Name=Armor").into_owned(),
             amount.round() as i64,
         ),
-        ItemEffect::Treasure { .. } => return None,
+        ItemEffect::Treasure { score } => (
+            strings
+                .translate("ETRSTreasureItem.Name=Treasure")
+                .into_owned(),
+            i64::from(*score),
+        ),
         ItemEffect::Life => (strings.translate(EXTRA_LIFE_MESSAGE).into_owned(), 0),
         ItemEffect::PowerUp(index) => (index.hud_name().to_owned(), 0),
         ItemEffect::Key => ("Key".to_owned(), 0),
@@ -726,6 +764,43 @@ mod tests {
     fn pair(value: &ParamValue) -> Option<(f32, f32)> {
         let o = value.as_object()?;
         Some((o.find("1")?.as_f64()? as f32, o.find("2")?.as_f64()? as f32))
+    }
+
+    #[test]
+    fn the_pickup_line_names_the_item_and_its_amount_or_says_full() {
+        let mut view = HudView::new();
+        let health = ItemEffect::Health {
+            amount: 25.0,
+            fills_above_half: false,
+        };
+        view.picked(&health, false);
+        assert_eq!(view.hud.pickup.shown().map(|(t, _)| t), Some("Health 25"));
+        // The player can take no more of it: the name and the word, no amount.
+        view.picked(&health, true);
+        assert_eq!(view.hud.pickup.shown().map(|(t, _)| t), Some("Health full"));
+        // A treasure is named and shows its money (T09-491).
+        let mut view = HudView::new();
+        view.picked(&ItemEffect::Treasure { score: 1_000 }, false);
+        assert_eq!(
+            view.hud.pickup.shown().map(|(t, _)| t),
+            Some("Treasure 1000")
+        );
+        // An item with no amount has no "full" line.
+        let mut view = HudView::new();
+        view.picked(&ItemEffect::Key, true);
+        assert_eq!(view.hud.pickup.shown(), None);
+    }
+
+    #[test]
+    fn the_view_comes_out_of_black_after_every_boot_of_the_player() {
+        let mut view = HudView::new();
+        assert_eq!(view.boot_age, 0.0, "a level starts from black");
+        view.update(1.0, &HudState::default());
+        assert!(ss2_game::spawn_fade::color_at(view.boot_age).is_none());
+        view.restart_fade();
+        assert!(ss2_game::spawn_fade::color_at(view.boot_age).is_some());
+        view.reset();
+        assert_eq!(view.boot_age, 0.0);
     }
 
     #[test]

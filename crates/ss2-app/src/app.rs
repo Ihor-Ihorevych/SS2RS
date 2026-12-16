@@ -427,13 +427,15 @@ fn carry_from_playing(playing: &Playing) -> PlayerCarry {
 
 /// T09-209: after the level went back to the chapter's start, what the app keeps of the old one is
 /// dropped; what is keyed on the world's own counters follows by itself.
-fn drop_what_was_restored(playing: &mut Playing) {
-    if playing.session.take_restored() {
+fn drop_what_was_restored(playing: &mut Playing) -> bool {
+    let restored = playing.session.take_restored();
+    if restored {
         playing.script_draw = Default::default();
         playing.sniper_zoom = None;
         playing.debris = Default::default();
         playing.tracers = Default::default();
     }
+    restored
 }
 
 /// The session's combo weapons option: the command line's `--combo-weapons`, or the options menu's row (T09-192).
@@ -1403,7 +1405,9 @@ impl App {
             return;
         };
         playing.session.continue_after_game_over();
-        drop_what_was_restored(playing);
+        if drop_what_was_restored(playing) {
+            self.hud.restart_fade();
+        }
         let combo = combo_option(self.combo_weapons, &self.state.settings);
         reboot_player(playing, self.levels.vfs(), combo);
         if self.is_playing() {
@@ -1831,7 +1835,10 @@ impl App {
                     }
                 }
                 // T10-003: the hits the player took, as the edge of the screen they came from.
-                drop_what_was_restored(playing);
+                if drop_what_was_restored(playing) {
+                    // T09-492: the player was booted again, and the view comes out of black.
+                    self.hud.restart_fade();
+                }
                 let combo = combo_option(self.combo_weapons, &self.state.settings);
                 reboot_player(playing, self.levels.vfs(), combo);
                 // T09-209: a chapter has begun; a death gives back what is held now.
@@ -2086,7 +2093,7 @@ impl App {
                 // its own to grant those into).
                 for picked in playing.session.collect_pickups(playing.weapons.as_mut()) {
                     tracing::info!(effect = ?picked.effect, score = picked.score, "item picked up");
-                    self.hud.picked(&picked.effect);
+                    self.hud.picked(&picked.effect, picked.full);
                 }
                 // T10-003: what the HUD shows this frame, read once here (the shake of a changed number
                 // starts from it) and drawn by `App::redraw`.

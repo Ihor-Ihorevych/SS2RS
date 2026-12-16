@@ -246,6 +246,51 @@ fn ammo_is_refused_once_at_the_cap() {
     assert_eq!(weapons.ammo().count(AmmoKind::Rockets), 50);
 }
 
+// ---- the "full" form of the pickup line (T09-491) ---------------------------------------------
+
+#[test]
+fn a_pickup_that_fills_health_armour_or_ammunition_is_marked_full() {
+    let mut pickups = PlayerPickups::new();
+    // Health: 25 at 190 takes it to the cap of 200 (the cap is 200, not 100); 25 at 100 does not.
+    let health = effect_for_class("SHealthItemMEntity").unwrap();
+    let mut v = vitals(190.0, 0.0);
+    assert!(try_apply(health, &mut v, &mut pickups, None).unwrap().full);
+    let mut v = vitals(100.0, 0.0);
+    assert!(!try_apply(health, &mut v, &mut pickups, None).unwrap().full);
+    // Armour the same way, 50 at 160 against 50 at 100.
+    let armor = effect_for_class("SArmorItemLEntity").unwrap();
+    let mut v = vitals(100.0, 160.0);
+    assert!(try_apply(armor, &mut v, &mut pickups, None).unwrap().full);
+    let mut v = vitals(100.0, 100.0);
+    assert!(!try_apply(armor, &mut v, &mut pickups, None).unwrap().full);
+    // Ammunition: the pickup that brings the count to its cap.
+    let rockets = effect_for_class("SRocketsItemEntity").unwrap(); // 8 of a cap of 50
+    let mut weapons = empty_weapons();
+    weapons
+        .ammo_mut()
+        .set_cap(AmmoKind::Rockets, ammo_cap(AmmoKind::Rockets));
+    let mut v = vitals(100.0, 0.0);
+    weapons.ammo_mut().add(AmmoKind::Rockets, 40);
+    let first = try_apply(rockets, &mut v, &mut pickups, Some(&mut weapons)).unwrap();
+    assert_eq!(weapons.ammo().count(AmmoKind::Rockets), 48);
+    assert!(!first.full, "48 of 50 is not full");
+    let second = try_apply(rockets, &mut v, &mut pickups, Some(&mut weapons)).unwrap();
+    assert_eq!(weapons.ammo().count(AmmoKind::Rockets), 50);
+    assert!(second.full, "the cap is reached");
+}
+
+#[test]
+fn a_treasure_is_never_full() {
+    let mut pickups = PlayerPickups::new();
+    let mut v = vitals(200.0, 200.0);
+    let treasure = effect_for_class("STreasureItemLEntity").unwrap();
+    assert!(
+        !try_apply(treasure, &mut v, &mut pickups, None)
+            .unwrap()
+            .full
+    );
+}
+
 // ---- weapon pickups (`weapon-pickups.md` sections 3-4) ---------------------------------------
 
 #[test]
