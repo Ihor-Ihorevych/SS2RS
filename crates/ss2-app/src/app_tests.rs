@@ -1808,3 +1808,63 @@ fn new_game_with_a_difficulty_sets_it_and_loads() {
     assert_eq!(a.state.settings.difficulty, "hard");
     assert!(matches!(a.phase, Some(Phase::Loading(_))));
 }
+
+/// T10-094: "Single Player" shows the profile list; a profile made there and chosen puts its own folders in force (saves,
+/// settings, bindings), and choosing the first profile again brings the original places back. Nothing of the first
+/// profile's is written meanwhile.
+#[test]
+fn choosing_a_profile_puts_its_saves_and_settings_in_force() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (config, saves) = (tmp.path().join("config"), tmp.path().join("saves"));
+    let mut a = app();
+    a.menu.set_original(true);
+    a.settings_path = Some(config.join("settings.toml"));
+    a.options_path = Some(config.join("options.toml"));
+    a.save_dir = Some(saves.clone());
+    a.profiles = Some(crate::profiles::ProfileStore::open(&config, &saves));
+    let activate = UiInput::Nav(NavInput::Activate);
+
+    a.dispatch(activate);
+    assert!(
+        a.profile_screen.is_some(),
+        "Single Player asks for the profile"
+    );
+    assert_eq!(a.menu.screen(), ScreenId::Title);
+    // The NEW PROFILE row asks for a name (the next of the original's, as "Serious Sam" is taken) and Enter takes it.
+    a.dispatch(UiInput::Nav(NavInput::Down));
+    a.dispatch(activate);
+    assert!(a.profile_naming());
+    a.dispatch(activate);
+    assert_eq!(a.profile_screen.as_ref().unwrap().names().len(), 2);
+    assert!(
+        !config.join("settings.toml").exists(),
+        "the first profile's files are not touched"
+    );
+    // Choose the new one: single player opens on its folders.
+    a.dispatch(activate);
+    assert!(a.profile_screen.is_none());
+    assert_eq!(a.menu.screen(), ScreenId::SingleNew);
+    let second = a.profiles.as_ref().unwrap().paths(1);
+    assert_eq!(a.save_dir.as_ref(), Some(&second.saves));
+    assert_eq!(a.settings_path.as_ref(), Some(&second.settings));
+    assert_eq!(
+        a.bindings_path,
+        second.settings.parent().map(|d| d.join("bindings.toml"))
+    );
+    assert_eq!(a.profiles.as_ref().unwrap().active(), 1);
+
+    // Back to the first profile: its places again.
+    a.menu.open_main();
+    a.dispatch(activate);
+    assert_eq!(
+        a.profile_screen.as_ref().unwrap().focus(),
+        1,
+        "it opens on the one in use"
+    );
+    a.dispatch(UiInput::Nav(NavInput::Up));
+    assert_eq!(a.profile_screen.as_ref().unwrap().focus(), 0);
+    a.dispatch(activate);
+    assert_eq!(a.save_dir.as_ref(), Some(&saves));
+    assert_eq!(a.settings_path, Some(config.join("settings.toml")));
+    assert_eq!(a.profiles.as_ref().unwrap().active(), 0);
+}

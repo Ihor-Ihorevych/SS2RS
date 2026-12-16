@@ -177,9 +177,9 @@ impl App {
         // The window, the screen's gamma ramp, the graphics and the sound stay as they are in the window now.
         let mut game = loaded.game;
         game.video = self.game.video.clone();
-        game.display = self.game.display.clone();
+        game.display = self.game.display;
         game.quality = self.game.quality.clone();
-        game.audio = self.game.audio.clone();
+        game.audio = self.game.audio;
 
         let keys = self
             .key_defaults
