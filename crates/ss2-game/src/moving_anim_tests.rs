@@ -325,3 +325,71 @@ fn a_held_tool_picks_its_walk_and_lays_its_override_over_the_idle() {
     assert_eq!(body(&state), None);
     assert_eq!(state.changes(), changes + 1);
 }
+
+fn change(from: i32, to: i32, id: &str, reverse: bool) -> PoseTransition {
+    PoseTransition {
+        animation: id.into(),
+        reverse,
+        from,
+        to,
+        direction: ANY,
+        speed: ANY,
+        tools: Vec::new(),
+        readiness: ANY,
+        shield: -1,
+        emotion: ANY,
+    }
+}
+
+#[test]
+fn a_change_between_stand_and_crouch_plays_its_clip_first_and_waits_for_it() {
+    let mut chain = biped();
+    chain[0].transitions = vec![
+        change(pose::STAND, pose::CROUCH, "Crouch", false),
+        change(pose::CROUCH, pose::STAND, "Crouch", true),
+    ];
+    let clips = ModelClips::with_clips(
+        [("Idle", 1.0), ("Walk", 1.0), ("Crouch", 1.0)].map(|(n, s)| (n.to_string(), s)),
+    )
+    .with_moving_schemes(chain);
+    let mut state = Locomotion::default();
+    let stand = selector(direction::NOT_MOVING, speed::IDLE);
+    let crouch = Selector {
+        pose: pose::CROUCH,
+        ..stand.clone()
+    };
+    // Standing: the pose is only noted.
+    assert!(!state.follow_pose(&clips, &stand, step(0.0, 0.1), 1));
+    state.update(&clips, stand.clone(), step(0.0, 0.1), 1);
+    assert_eq!(state.playing().unwrap().clip, "Idle");
+    // The crouch: the clip plays for its length less 0.2 s (0.8 s), forward.
+    let mut held = 0.0_f32;
+    while state.follow_pose(&clips, &crouch, step(0.0, 0.1), 1) {
+        assert_eq!(state.playing().unwrap().clip, "Crouch");
+        held += 0.1;
+        assert!(held < 1.0);
+    }
+    assert!((held - 0.7).abs() < 0.11, "{held}");
+    assert!(
+        state.playing().is_none(),
+        "the moving animation is chosen next"
+    );
+    // Up again: the same clip, backwards.
+    assert!(state.follow_pose(&clips, &stand, step(0.0, 0.1), 1));
+    let playing = state.playing().unwrap();
+    assert_eq!(playing.clip, "Crouch");
+    assert!(playing.time() > 0.8, "{}", playing.time());
+}
+
+#[test]
+fn a_pose_without_a_change_clip_or_a_model_without_the_clip_changes_at_once() {
+    let clips = clips();
+    let mut state = Locomotion::default();
+    let stand = selector(direction::NOT_MOVING, speed::IDLE);
+    let crouch = Selector {
+        pose: pose::CROUCH,
+        ..stand.clone()
+    };
+    assert!(!state.follow_pose(&clips, &stand, step(0.0, 0.1), 1));
+    assert!(!state.follow_pose(&clips, &crouch, step(0.0, 0.1), 1));
+}

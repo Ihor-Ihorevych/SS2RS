@@ -6576,8 +6576,9 @@ fn animate_movement(
         .and_then(|m| m.environment(medium).map(|e| e.slow_limit))
         .unwrap_or(moving_anim::DEFAULT_SLOW_LIMIT);
     // A crouching puppet that walks again leaves the crouch: its next desired velocity replaces
-    // the downward one. (The original halves the animation speed of a crouching walker; here the
-    // crouch is only entered standing still, so there is nothing to halve.)
+    // the downward one at once (the original keeps the pose 0.25 s after a jump only, and none
+    // jumps here while crouching; it halves the animation speed of a crouching walker, which a
+    // puppet that leaves the crouch to walk never is).
     if movement.speed > 0.0 && puppet.actions.status.crouching() {
         puppet.actions.status.desired_tempo = None;
     }
@@ -6608,7 +6609,10 @@ fn animate_movement(
         puppet.moved_parts = moved.to_vec();
         puppet.opening_clip = body.filter(|_| !moved.is_empty()).map(str::to_string);
     }
-    puppet.locomotion.update(clips, wanted, step, seed);
+    // T09-325: a change between stand and crouch plays the scheme's pose-change clip first.
+    if !puppet.locomotion.follow_pose(clips, &wanted, step, seed) {
+        puppet.locomotion.update(clips, wanted, step, seed);
+    }
 }
 
 /// Move `puppet` to `new_position` and turn it by `turned` radians about the vertical axis, in its
