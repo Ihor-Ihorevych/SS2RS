@@ -1,5 +1,5 @@
 //! Data-gated (skips without `SS2_DATA_DIR`): roadmap T09-030, the balance table. For every player
-//! weapon and for the enemies of `1_1_jungle` and `1_2_ApproachingVillage`, the numbers OUR data
+//! weapon and for the enemies of `1_1_jungle`, `1_2_ApproachingVillage` and `1_4_approachingcity`, the numbers OUR data
 //! and code give (damage per shot, rate of fire, projectile speed, enemy health, walk and run
 //! speed, time to kill) are set against the numbers the original's own files hold.
 //!
@@ -174,8 +174,13 @@ type Shoot = (&'static str, f32, f32, f32, f32, f32);
 
 struct EnemyOracle {
     stem: &'static str,
+    /// The behavior file's stem (`Behaviors/Enemies/<behavior>.cb`); the stem unless the file shares
+    /// its puppet with another behavior.
+    behavior: &'static str,
     health: f32,
-    speed: f32,
+    /// Speed range of the land environment: members `.3` (least) and `.4` (most); the character
+    /// takes `least + r * (most - least)` for a random `r` in 0..1.
+    speed: (f32, f32),
     bands: &'static [Band],
     melee: &'static [Melee],
     shoot: &'static [Shoot],
@@ -188,8 +193,9 @@ struct EnemyOracle {
 const ENEMIES: &[EnemyOracle] = &[
     EnemyOracle {
         stem: "Barbarian",
+        behavior: "Barbarian",
         health: 380.0,
-        speed: 3.0,
+        speed: (3.0, 3.0),
         bands: &[
             (6.0, 1.0),
             (10.0, 1.25),
@@ -204,8 +210,9 @@ const ENEMIES: &[EnemyOracle] = &[
     },
     EnemyOracle {
         stem: "Lizard",
+        behavior: "Lizard",
         health: 60.0,
-        speed: 7.25,
+        speed: (7.25, 7.25),
         bands: &[(3.0, 1.0), (8.0, 1.0), (40.0, 1.0), (200.0, 1.0)],
         melee: &[("Melee", 15.0, 2.0)],
         shoot: &[],
@@ -214,8 +221,9 @@ const ENEMIES: &[EnemyOracle] = &[
     },
     EnemyOracle {
         stem: "Neanderthal",
+        behavior: "Neanderthal",
         health: 96.0,
-        speed: 5.0,
+        speed: (5.0, 5.0),
         bands: &[(3.0, 1.0), (20.0, 1.0), (500.0, 1.25)],
         melee: &[("Melee", 20.0, 3.0)],
         shoot: &[],
@@ -224,8 +232,9 @@ const ENEMIES: &[EnemyOracle] = &[
     },
     EnemyOracle {
         stem: "Neanderthal_NoShield",
+        behavior: "Neanderthal_NoShield",
         health: 96.0,
-        speed: 5.0,
+        speed: (5.0, 5.0),
         bands: &[(3.0, 1.0), (14.0, 1.0), (500.0, 1.25)],
         melee: &[("Melee", 20.0, 3.0)],
         shoot: &[],
@@ -234,8 +243,9 @@ const ENEMIES: &[EnemyOracle] = &[
     },
     EnemyOracle {
         stem: "SciFi_Commander",
+        behavior: "SciFi_Commander",
         health: 70.0,
-        speed: 6.5,
+        speed: (6.5, 6.5),
         bands: &[
             (2.0, 1.0),
             (8.0, 1.0),
@@ -253,8 +263,9 @@ const ENEMIES: &[EnemyOracle] = &[
     },
     EnemyOracle {
         stem: "SciFi_Destroyer",
+        behavior: "SciFi_Destroyer",
         health: 35.0,
-        speed: 6.0,
+        speed: (6.0, 6.0),
         bands: &[
             (2.0, 1.0),
             (15.0, 1.0),
@@ -269,8 +280,9 @@ const ENEMIES: &[EnemyOracle] = &[
     },
     EnemyOracle {
         stem: "SciFi_Grunt",
+        behavior: "SciFi_Grunt",
         health: 19.0,
-        speed: 6.0,
+        speed: (6.0, 6.0),
         bands: &[
             (2.0, 1.0),
             (10.0, 1.0),
@@ -283,10 +295,133 @@ const ENEMIES: &[EnemyOracle] = &[
         leaps: &[],
         run_overs: &[],
     },
+    EnemyOracle {
+        stem: "Albino",
+        behavior: "Albino",
+        health: 700.0,
+        speed: (6.0, 6.0),
+        bands: &[(8.0, 1.0), (16.0, 1.2), (60.0, 1.0), (500.0, 1.25)],
+        melee: &[("Slap_LeftHand", 25.0, 8.0), ("Slap_RightHand", 25.0, 8.0)],
+        shoot: &[("Shoot", 0.5, 0.0, 0.5, 40.0, 5.0)],
+        leaps: &[],
+        run_overs: &[],
+    },
+    EnemyOracle {
+        stem: "Kamikaze",
+        behavior: "Kamikaze",
+        health: 15.0,
+        speed: (7.0, 8.0),
+        bands: &[(2.0, 1.0), (200.0, 1.0)],
+        melee: &[],
+        shoot: &[],
+        leaps: &[],
+        run_overs: &[],
+    },
+    EnemyOracle {
+        stem: "Rhino",
+        behavior: "Rhino",
+        health: 225.0,
+        speed: (18.0, 22.0),
+        bands: &[(6.0, 1.0), (15.0, 1.0), (700.0, 1.0)],
+        melee: &[("Melee", 20.0, 5.0)],
+        shoot: &[],
+        leaps: &[],
+        run_overs: &[("Kick", 1.0)],
+    },
+    EnemyOracle {
+        stem: "BullSoldier",
+        behavior: "BullSoldier",
+        health: 252.0,
+        speed: (3.5, 3.5),
+        bands: &[(2.0, 1.0), (16.0, 1.0), (125.0, 1.0), (700.0, 1.0)],
+        melee: &[("HandKick", 25.0, 3.0)],
+        shoot: &[("LaunchRockets", 0.0, 1.0, 0.5, 40.0, 20.0)],
+        leaps: &[],
+        run_overs: &[],
+    },
+    EnemyOracle {
+        stem: "Tank",
+        behavior: "Tank",
+        health: 252.0,
+        speed: (5.0, 5.0),
+        bands: &[
+            (4.0, 1.0),
+            (20.0, 1.0),
+            (35.0, 1.0),
+            (90.0, 1.0),
+            (700.0, 1.0),
+        ],
+        melee: &[("HandKick", 25.0, 4.0)],
+        shoot: &[("TankRocket", 0.0, 1.0, 0.5, 80.0, 10.0)],
+        leaps: &[],
+        run_overs: &[],
+    },
+    EnemyOracle {
+        stem: "Tank",
+        behavior: "Tank_Fast",
+        health: 252.0,
+        speed: (5.0, 5.0),
+        bands: &[
+            (4.0, 1.0),
+            (20.0, 1.5),
+            (35.0, 1.5),
+            (150.0, 1.5),
+            (700.0, 1.0),
+        ],
+        melee: &[("HandKick", 25.0, 4.0)],
+        shoot: &[("TankRocket", 0.0, 1.0, 0.5, 80.0, 10.0)],
+        leaps: &[],
+        run_overs: &[],
+    },
+    EnemyOracle {
+        stem: "SciFi_Gunner",
+        behavior: "SciFi_Gunner",
+        health: 40.0,
+        speed: (6.0, 6.0),
+        bands: &[
+            (2.0, 1.0),
+            (20.0, 1.0),
+            (35.0, 0.5),
+            (80.0, 1.0),
+            (300.0, 1.2),
+        ],
+        melee: &[("Kick", 20.0, 3.0)],
+        shoot: &[("Shoot", 0.0, 1.0, 0.5, 40.0, 5.0)],
+        leaps: &[],
+        run_overs: &[],
+    },
+    EnemyOracle {
+        stem: "Spider_Big",
+        behavior: "Spider_Big",
+        health: 2500.0,
+        speed: (6.0, 6.0),
+        bands: &[(25.0, 1.0), (40.0, 1.0), (150.0, 1.0), (1000.0, 1.2)],
+        melee: &[("Melee", 20.0, 18.0)],
+        shoot: &[("Shoot", 0.25, 0.0, 0.75, 90.0, 10.0)],
+        leaps: &[],
+        run_overs: &[],
+    },
+];
+
+/// The speed a character of `e` takes for a random number `r` of its spawn.
+fn speed_at(e: &EnemyOracle, r: f32) -> f32 {
+    e.speed.0 + r * (e.speed.1 - e.speed.0)
+}
+
+/// `mpp_fSniperDamageMultiplier` of the parameter files that differ from 1 (the other cast is 1).
+const SNIPER_MULTIPLIER: &[(&str, f32)] = &[
+    ("Albino", 0.75),
+    ("BullSoldier", 0.5),
+    ("Tank", 0.5),
+    ("Spider_Big", 0.25),
 ];
 
 /// The levels whose cast this is.
-const LEVELS: [&str; 2] = ["1_1_jungle", "1_2_approachingvillage"];
+const LEVELS: [&str; 3] = [
+    "1_1_jungle",
+    "1_2_approachingvillage",
+    "1_4_approachingcity",
+];
 
 fn near(a: f32, b: f32) -> bool {
     (a - b).abs() <= 1.0e-3 * b.abs().max(1.0)
@@ -326,9 +461,15 @@ fn expected_shot(w: &WeaponOracle) -> f32 {
 }
 
 /// Our puppet of a kind, made as a spawner would make it.
-fn puppet_of(world: &mut GameplayWorld, vfs: &dyn Vfs, stem: &str, serial: u32) -> PuppetRuntime {
+fn puppet_of(
+    world: &mut GameplayWorld,
+    vfs: &dyn Vfs,
+    behavior: &str,
+    stem: &str,
+    serial: u32,
+) -> PuppetRuntime {
     let params = format!("{DB}/Puppets/Enemies/{stem}.ep");
-    let behavior = format!("{DB}/Behaviors/Enemies/{stem}.cb");
+    let behavior = format!("{DB}/Behaviors/Enemies/{behavior}.cb");
     let id = 910_000 + serial;
     let record = Record {
         placement: Some(Transform::from_translation([0.0, 0.0, 0.0])),
@@ -489,7 +630,7 @@ fn the_weapons_match_the_originals_numbers() {
 }
 
 #[test]
-fn the_enemies_of_the_first_two_levels_match_the_originals_numbers() {
+fn the_enemies_of_the_three_levels_match_the_originals_numbers() {
     let dir = ss2_testkit::require_game_data!();
     let vfs = ss2_vfs::mount_install(&dir).unwrap();
 
@@ -550,7 +691,7 @@ fn the_enemies_of_the_first_two_levels_match_the_originals_numbers() {
                 e.health,
             );
             let speed = puppet.nominal_speed(0.5, f32::NAN);
-            diffs.check(format!("{id}: a {stem}'s speed"), speed, e.speed);
+            diffs.check(format!("{id}: a {stem}'s speed"), speed, speed_at(e, 0.5));
         }
     }
     assert!(made > 20, "the levels make their enemies ({made} checked)");
@@ -569,13 +710,13 @@ fn the_enemies_of_the_first_two_levels_match_the_originals_numbers() {
         "enemy", "health", "speed"
     );
     for (serial, e) in ENEMIES.iter().enumerate() {
-        let puppet = puppet_of(&mut world, &vfs, e.stem, serial as u32);
+        let puppet = puppet_of(&mut world, &vfs, e.behavior, e.stem, serial as u32);
         let stem = e.stem;
         diffs.check(format!("{stem} health"), puppet.health, e.health);
         diffs.check(format!("{stem} max health"), puppet.max_health, e.health);
         let rnd = 0.25;
         let nominal = puppet.nominal_speed(rnd, f32::NAN);
-        diffs.check(format!("{stem} nominal speed"), nominal, e.speed);
+        diffs.check(format!("{stem} nominal speed"), nominal, speed_at(e, rnd));
 
         // Walk and run: the speed each band of the `Default` state asks for.
         let brain = puppet
@@ -590,7 +731,7 @@ fn the_enemies_of_the_first_two_levels_match_the_originals_numbers() {
             diffs.check(
                 format!("{stem} speed at {at} m"),
                 plan.engagement.chase_speed,
-                e.speed * factor,
+                speed_at(e, rnd) * factor,
             );
             start = end;
         }
@@ -656,10 +797,20 @@ fn the_enemies_of_the_first_two_levels_match_the_originals_numbers() {
         }
 
         // Time to kill with each weapon, one hit after the other at point-blank.
-        let mut line = format!("{:<21} {:>6} {:>6} ", e.stem, e.health, e.speed);
+        let mut line = format!("{:<21} {:>6} {:>6} ", e.stem, e.health, e.speed.0);
         for w in WEAPONS.iter().filter(|w| w.index != 1) {
             let shots = shots_to_kill(&vfs, w.index, &puppet);
-            let expected = (e.health / expected_shot(w)).ceil() as u32;
+            let mut per_shot = expected_shot(w);
+            if w.index == 13 {
+                // A sniper bullet's damage is scaled by the victim's own multiplier, and the
+                // whole-number damage of the original is truncated (`puppet-damage.md`, step 2).
+                let multiplier = SNIPER_MULTIPLIER
+                    .iter()
+                    .find(|(n, _)| *n == e.stem)
+                    .map_or(1.0, |(_, m)| *m);
+                per_shot = (per_shot * multiplier).trunc();
+            }
+            let expected = (e.health / per_shot).ceil() as u32;
             let period = w.period.unwrap_or(0.0);
             if shots != expected {
                 diffs.0.push(format!(
