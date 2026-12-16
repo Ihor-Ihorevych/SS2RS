@@ -63,10 +63,18 @@
 //! multiplier: 500 swimming, 1000 diving, against the 1200 it was made for): a swimmer floats with
 //! half of the body under (the surface at the hull's middle, the eyes 0.4 m over it), a diver
 //! neither sinks nor rises. Coming up from a dive into the swimming pose stops the body, as the
-//! original's mechanism swap does. **Stand-ins**: the original drives a physical body with a
-//! motion joint and lets the physics float it; here the water record's acceleration (50) and
-//! deceleration (10) are rates of change of velocity, and the float is damped by a drag of
-//! [`WATER_DRAG`] per second that is not in the data. A blocked swimmer steps up onto a
+//! original's mechanism swap does. **The motion joint (T07-075, code, high).** The original drives
+//! the body with a velocity motor along the wished direction whose force limits are the water
+//! record's acceleration (50, pushing along the wish) and deceleration (10, braking), and two side
+//! rows that bring any speed across the wish to nothing within the deceleration's limit
+//! (`motor_towards`). So speed builds along the wish at 50 per second, but an overshoot, a drift
+//! across the wish (the old heading after a turn) and the whole speed with no wish fade at only 10
+//! per second; the top speed stays the record's 6. That the solver realises the limits one for
+//! one is a **stand-in** (the land record's 75 and 45 were measured as about 47 and 57 on land,
+//! with the ground in contact, so the factor between force and rate there is not 1; none was
+//! measured in the water). Also a stand-in: the fluid's own drag on the body is in the physics
+//! solver, which was not read, so the float is
+//! damped by a drag of [`WATER_DRAG`] per second that is not in the data. A blocked swimmer steps up onto a
 //! ledge, so a bank up to [`WalkConfig::swim_step_height`] over the swimmer's feet is climbed
 //! (**stand-in**).
 //!
@@ -78,9 +86,7 @@
 //! bank climb then carries the body that far on in one go (**stand-in**), and the original's
 //! **auto-jump**, which the code does not bar in the water poses, jumps a swimmer out at a ledge
 //! the climb cannot take (move keys held, the jump key not, once a second). Not modelled: the
-//! lying capsule following the look's pitch, and the joint forces behind the 50 and 10 (the land
-//! record's 75 and 45 measured as about 47 and 57 per second squared, so the water's are
-//! probably not the same numbers either).
+//! lying capsule following the look's pitch.
 //!
 //! The eye follows the pose: [`WalkConfig::swim_eye_height`] and
 //! [`WalkConfig::dive_eye_height`] in the water, and every change of the eye's height, crouching
@@ -979,7 +985,6 @@ impl Walker {
             dir.z /= flat;
         }
         dir.y = dir.y.clamp(-1.0, 1.0);
-        let wishes = dir.length_squared() > 1e-12;
 
         // Swimming, up is a jump out of the water, once a second.
         let mut jumped = false;
@@ -1006,11 +1011,7 @@ impl Walker {
             1.0
         };
         let target = dir * cfg.swim_speed * power_up_speed;
-        let rate = if wishes {
-            cfg.swim_accel
-        } else {
-            cfg.swim_decel
-        } * h;
+        let (accel, decel) = (cfg.swim_accel * h, cfg.swim_decel * h);
         // Buoyancy against gravity, by the pose's body density.
         let g = gravity.length();
         let body = if dive {
@@ -1020,13 +1021,14 @@ impl Walker {
         };
         let lift = g * (self.fluid_ratio * self.fluid_density / body - 1.0);
         if dive {
-            self.velocity = move_towards(self.velocity, target, rate);
+            self.velocity = motor_towards(self.velocity, target, accel, decel);
             self.velocity.y += lift * h;
         } else {
-            let horizontal = move_towards(
+            let horizontal = motor_towards(
                 Vec3::new(self.velocity.x, 0.0, self.velocity.z),
                 Vec3::new(target.x, 0.0, target.z),
-                rate,
+                accel,
+                decel,
             );
             self.velocity.x = horizontal.x;
             self.velocity.z = horizontal.z;
@@ -1472,6 +1474,28 @@ fn clip(v: Vec3, n: Vec3) -> Vec3 {
 }
 
 /// Move `from` towards `to` by at most `max`.
+/// One step of the original's motion joint (T07-075): a velocity motor along the wished direction
+/// whose force may push at most `accel` (a speed per step) along it and brake at most `decel`,
+/// and two side rows that bring any speed across the wish to nothing at `decel` too. So a
+/// swimmer picks speed up along its wish at the water record's acceleration, but sheds an
+/// overshoot and a drift sideways (a turn's old heading) at the much smaller deceleration; with
+/// no wish the whole velocity is shed at `decel`.
+fn motor_towards(velocity: Vec3, target: Vec3, accel: f32, decel: f32) -> Vec3 {
+    let speed = target.length();
+    if speed < 1e-6 {
+        return move_towards(velocity, Vec3::ZERO, decel);
+    }
+    let axis = target / speed;
+    let along = velocity.dot(axis);
+    let across = velocity - axis * along;
+    let along = if along < speed {
+        (along + accel).min(speed)
+    } else {
+        (along - decel).max(speed)
+    };
+    axis * along + move_towards(across, Vec3::ZERO, decel)
+}
+
 fn move_towards(from: Vec3, to: Vec3, max: f32) -> Vec3 {
     let d = to - from;
     let len = d.length();
