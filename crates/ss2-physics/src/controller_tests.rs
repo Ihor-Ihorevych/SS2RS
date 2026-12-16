@@ -724,10 +724,48 @@ fn sprinting_increases_ground_speed_and_crouching_cancels_it() {
         0.6,
     );
     let crouched = -crouch_sprinting.position.z;
+    // Sprint is gated off while crouched; the crouch itself halves the speed (T07-087).
     assert!(
-        (crouched - normal).abs() < 0.3,
+        crouched < normal * 0.7,
         "crouching cancels the sprint bonus: {crouched} vs {normal}"
     );
+}
+
+#[test]
+fn a_crouched_walker_walks_at_half_the_speed() {
+    // T07-087: the crouch pose halves the wished speed.
+    let w = world(&[floor()]);
+    let cfg = WalkConfig::PROVISIONAL;
+    let crouch = WalkInput {
+        crouch: true,
+        ..forward()
+    };
+    let mut walker = Walker::new(Vec3::ZERO);
+    run(&w, &mut walker, &crouch, 1.0);
+    assert!(walker.crouched() && walker.grounded);
+    let before = walker.position.z;
+    run(&w, &mut walker, &crouch, 1.0);
+    let crouched_speed = before - walker.position.z;
+    assert!(
+        (crouched_speed - cfg.speed * 0.5).abs() < 0.05,
+        "{crouched_speed} vs {}",
+        cfg.speed * 0.5
+    );
+    // The speed multiplier of a power-up is halved too, and standing up gives the full speed back.
+    let mut boosted = Walker::new(Vec3::ZERO);
+    let both = WalkInput {
+        speed_multiplier: 2.0,
+        ..crouch
+    };
+    run(&w, &mut boosted, &both, 1.0);
+    let before = boosted.position.z;
+    run(&w, &mut boosted, &both, 1.0);
+    assert!(((before - boosted.position.z) - cfg.speed).abs() < 0.05);
+    run(&w, &mut walker, &forward(), 1.0);
+    assert!(!walker.crouched());
+    let before = walker.position.z;
+    run(&w, &mut walker, &forward(), 1.0);
+    assert!(((before - walker.position.z) - cfg.speed).abs() < 0.05);
 }
 
 #[test]

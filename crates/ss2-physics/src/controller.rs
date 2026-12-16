@@ -210,6 +210,8 @@ pub const AIR_PUSH_LEAST: f32 = 0.2;
 /// An air time that counts from no landing at all (in the water, or a body that has not yet
 /// stood), seconds (T07-086).
 const AIR_STALE: f32 = 1.0e3;
+/// The crouch pose scales the wished speed by this (T07-087; the original's own half).
+pub const CROUCH_SPEED_FACTOR: f32 = 0.5;
 
 /// Length of one internal step, seconds.
 pub const SUBSTEP: f32 = 1.0 / 120.0;
@@ -428,7 +430,8 @@ pub struct WalkInput {
     /// Extra ground-speed multiplier on top of sprint (T09-049, `ss2_game::power_ups`'s own
     /// "serious speed" `SPEED_MULTIPLIER`): the caller resolves whether the power-up is active
     /// and for how much longer; this field is just the resulting number, 1.0 doing nothing. Not
-    /// gated off while crouched (no spec rule says the power-up should be, unlike sprint).
+    /// gated off while crouched (no spec rule says the power-up should be, unlike sprint); the
+    /// crouch halves the product (T07-087).
     pub speed_multiplier: f32,
     /// Extra multiplier on [`WalkConfig::jump_speed`] (T09-049, `ss2_game::power_ups`'s own
     /// "serious jump" `JUMP_SPEED_MULTIPLIER`), 1.0 doing nothing. The original's own "serious
@@ -890,8 +893,18 @@ impl Walker {
         let (sin, cos) = input.yaw.sin_cos();
         let forward = Vec3::new(-sin, 0.0, -cos);
         let right = Vec3::new(cos, 0.0, -sin);
-        let target =
-            (right * wish.x + forward * wish.y) * cfg.speed * sprint_factor * power_up_speed;
+        // T07-087: the crouch pose halves the wished speed, on the ground and in the air window
+        // alike (the original scales the motion joint's target speed, whatever else went into it).
+        let crouch_factor = if self.crouched {
+            CROUCH_SPEED_FACTOR
+        } else {
+            1.0
+        };
+        let target = (right * wish.x + forward * wish.y)
+            * cfg.speed
+            * sprint_factor
+            * power_up_speed
+            * crouch_factor;
         let horizontal = Vec3::new(self.velocity.x, 0.0, self.velocity.z);
         // The air control's clocks (T07-086): time since the floor, and the last push in the air.
         if self.grounded {
