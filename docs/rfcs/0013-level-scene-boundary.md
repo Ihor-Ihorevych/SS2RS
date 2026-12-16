@@ -1079,6 +1079,24 @@ used all 16 vertex attributes wgpu guarantees.
 - The app (`level_session::MeshUvs`, `model_part_uvs`, `skinned_part_uvs`) tells `shade_look` and `pass_looks` which
   sets a mesh was made with, and a layer on a set it lacks is left out.
 
+### Amendment 36: the reflection's parallax variant and mesh tangents (T04-083)
+
+The reflection program's variant with a height map (offset mapping) was left out, and the bump map was read as an sRGB
+colour (its directions came out skewed on an sRGB target) and turned by a frame from screen-space derivatives only.
+
+- `ss2_render_api::scene_data::HeightMap<T>` (texture, `scale`, `bias`) is new; `ReflectionMaterial` gains
+  `height: Option<HeightMap<T>>`. The loader fills it when the config has a bump map, a height map (`.30`) and a
+  bump power times coefficient (`.31`, default 1) above zero, with `scale` and `bias` that product times 0.04 and
+  -0.02 (`mtr.md`, "Reflection"). `MaterialPass::textures` names the height texture; every `ReflectionMaterial`
+  literal gains `height: None`. `ss2_render::PassLookProgram::Reflection` carries it (`level_session::pass_looks`).
+- The pass shader reads the height map at the bump map's coordinates through the detail map's binding and moves the
+  bump and shade maps' coordinates by `(height * scale + bias)` times the eye's direction in the surface's frame.
+- `ss2_render_api::skinning::SkinnedVertex` gains `tangent: [f32; 4]` (last, 72 bytes now: the bind-pose tangent and
+  the bitangent's sign; all zero for a mesh without tangents). The loader copies the surface's tangent stream; a
+  literal that has none writes `[0.0; 4]`. The reflection pass reads it for skinned draws (a new vertex attribute
+  location 10 of the pass pipelines only) and uses its smooth direction in place of the derivatives' when the two agree;
+  static meshes (`MeshVertex`) still have none (follow-up).
+
 ## Open questions
 
 - The UV v-direction and front-face winding of meshes are not yet verified (`docs/re/bmf.md`). The first

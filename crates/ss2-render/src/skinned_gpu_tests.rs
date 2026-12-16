@@ -81,6 +81,7 @@ fn bar() -> (Vec<SkinnedVertex>, Vec<u32>) {
                 uv: [0.5, 0.5],
                 joints: [bone, 0, 0, 0],
                 weights: [1.0, 0.0, 0.0, 0.0],
+                tangent: [0.0; 4],
             });
         }
         indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);

@@ -103,7 +103,7 @@ pub(crate) fn replaced_blend(passes: &[GpuPass]) -> Option<Option<usize>> {
 }
 
 /// The floats of a program pass's uniform (`Pass` in `passes.wgsl`).
-const PASS_FLOATS: usize = 36;
+const PASS_FLOATS: usize = 40;
 
 /// The pipelines and layouts of the passes.
 pub(crate) struct PassesGpu {
@@ -307,6 +307,10 @@ impl PassesGpu {
         let skinned_attributes = wgpu::vertex_attr_array![
             0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 8 => Uint16x4, 9 => Float32x4
         ];
+        // `passes.wgsl`'s skinned vertex also reads the tangent, after the weights.
+        let program_skinned_attributes = wgpu::vertex_attr_array![
+            0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 8 => Uint16x4, 9 => Float32x4, 10 => Float32x4
+        ];
         let model_attributes = wgpu::vertex_attr_array![3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4];
         // The world shader's static instance: the matrix, then the coefficients (its locations 8 to 14).
         let world_instance = wgpu::vertex_attr_array![
@@ -351,7 +355,7 @@ impl PassesGpu {
                 buffer(instance_stride, Instance, &pass_instance),
             ],
             (PassShader::Program, true) => vec![
-                buffer(skinned_vertex, Vertex, &skinned_attributes),
+                buffer(skinned_vertex, Vertex, &program_skinned_attributes),
                 buffer(64, Instance, &model_attributes),
             ],
         };
@@ -401,10 +405,10 @@ fn pass_uniform(
     program: &PassLookProgram,
     cutoff: f32,
     srgb: bool,
-    present: [bool; 4],
+    present: [bool; 5],
 ) -> [f32; PASS_FLOATS] {
     let flag = |b: bool| if b { 1.0 } else { 0.0 };
-    let [base, detail, shade, cube] = present;
+    let [base, detail, shade, cube, height] = present;
     let mut u = [0f32; PASS_FLOATS];
     let blend = program.blend();
     u[1] = flag(srgb);
@@ -442,6 +446,9 @@ fn pass_uniform(
             }
             if let Some(d) = &r.shade {
                 u[32..36].copy_from_slice(&d.uv);
+            }
+            if let Some(h) = &r.height {
+                u[36..40].copy_from_slice(&[h.scale, h.bias, flag(height), 0.0]);
             }
         }
     }
@@ -510,7 +517,7 @@ impl WorldGpu {
                 (PassShader::World, material, animated)
             }
             program => {
-                let (detail, shade, cube) = match program {
+                let (detail, shade, cube, height) = match program {
                     PassLookProgram::Specular(s) => {
                         let finite = s
                             .colour
@@ -525,7 +532,7 @@ impl WorldGpu {
                                 "a specular pass with a non-finite number: {s:?}"
                             )));
                         }
-                        (s.detail, s.shade, None)
+                        (s.detail, s.shade, None, None)
                     }
                     PassLookProgram::Reflection(r) => {
                         let finite = r
@@ -533,6 +540,7 @@ impl WorldGpu {
                             .iter()
                             .chain(&r.fresnel)
                             .chain([&r.bump_power, &r.shade_strength])
+                            .chain(r.height.iter().flat_map(|h| [&h.scale, &h.bias]))
                             .chain(r.bump.iter().chain(&r.shade).flat_map(|t| &t.uv))
                             .all(|c| c.is_finite());
                         if !finite {
@@ -540,7 +548,8 @@ impl WorldGpu {
                                 "a reflection pass with a non-finite number: {r:?}"
                             )));
                         }
-                        (None, r.shade, r.cube)
+                        // The height map takes the detail map's place (binding 3).
+                        (None, r.shade, r.cube, r.height.map(|h| h.texture))
                     }
                     PassLookProgram::Shade(_) => unreachable!("matched above"),
                 };
@@ -552,6 +561,7 @@ impl WorldGpu {
                     _ => texture,
                 };
                 let detail = detail.map(|t| self.texture(t.texture)).transpose()?;
+                let height = height.map(|t| self.texture(t)).transpose()?;
                 let shade = shade.map(|t| self.texture(t.texture)).transpose()?;
                 let cube_view = cube
                     .map(|t| self.texture(t))
@@ -566,6 +576,7 @@ impl WorldGpu {
                         detail.is_some(),
                         shade.is_some(),
                         cube_view.is_some(),
+                        height.is_some(),
                     ],
                 );
                 let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -593,7 +604,7 @@ impl WorldGpu {
                         },
                         wgpu::BindGroupEntry {
                             binding: 3,
-                            resource: wgpu::BindingResource::TextureView(view(detail)),
+                            resource: wgpu::BindingResource::TextureView(view(height.or(detail))),
                         },
                         wgpu::BindGroupEntry {
                             binding: 4,
@@ -632,7 +643,7 @@ impl WorldGpu {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ss2_render_api::scene_data::TiledTexture;
+    use ss2_render_api::scene_data::{HeightMap, TiledTexture};
 
     #[test]
     fn a_reflection_fills_the_pass_uniform() {
@@ -644,6 +655,7 @@ mod tests {
             bump_power: 1.5,
             shade: None,
             shade_strength: 0.5,
+            height: None,
             full_bright: false,
             blend: ParticleBlend::AdditiveAlpha,
         };
@@ -651,7 +663,7 @@ mod tests {
             &PassLookProgram::Reflection(r),
             0.0,
             true,
-            [true, false, false, true],
+            [true, false, false, true, false],
         );
         assert_eq!(
             &u[..4],
@@ -665,5 +677,43 @@ mod tests {
             "a bump map and a cube map"
         );
         assert_eq!(u[17], 1.0, "blended");
+        assert_eq!(&u[36..40], &[0.0; 4], "no height map");
+    }
+
+    #[test]
+    fn a_height_map_fills_the_pass_uniform() {
+        let r = ReflectionMaterial {
+            colour: [0.5; 4],
+            cube: None,
+            fresnel: [0.0, 1.0],
+            bump: Some(TiledTexture {
+                texture: TextureHandle {
+                    index: 0,
+                    generation: 0,
+                },
+                uv: [2.0, 2.0, 0.0, 0.0],
+            }),
+            bump_power: 1.0,
+            shade: None,
+            shade_strength: 0.5,
+            height: Some(HeightMap {
+                texture: TextureHandle {
+                    index: 0,
+                    generation: 0,
+                },
+                scale: 0.04,
+                bias: -0.02,
+            }),
+            full_bright: false,
+            blend: ParticleBlend::Opaque,
+        };
+        let u = pass_uniform(
+            &PassLookProgram::Reflection(r),
+            0.0,
+            false,
+            [true, false, false, false, true],
+        );
+        assert_eq!(&u[36..40], &[0.04, -0.02, 1.0, 0.0]);
+        assert_eq!(&u[28..32], &[2.0, 2.0, 0.0, 0.0], "the bump map's tiling");
     }
 }

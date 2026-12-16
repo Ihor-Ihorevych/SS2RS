@@ -563,6 +563,7 @@ fn a_reflection_pass_mirrors_the_view_into_its_cube_map() {
             bump_power: 1.0,
             shade: None,
             shade_strength: 0.5,
+            height: None,
             full_bright: true,
             blend: ParticleBlend::Additive,
         }),
@@ -1821,6 +1822,7 @@ fn a_refracting_skinned_draw_follows_its_transform() {
                     uv: v.uv,
                     joints: [0; 4],
                     weights: [1.0, 0.0, 0.0, 0.0],
+                    tangent: [0.0; 4],
                 })
                 .collect(),
             indices: quad.indices.clone(),

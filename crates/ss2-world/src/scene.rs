@@ -1678,6 +1678,7 @@ pub fn test_skinned_bar() -> SkinnedModelData {
                 uv: v.uv,
                 joints: [u16::from(p.y > 1.0), 0, 0, 0],
                 weights: [1.0, 0.0, 0.0, 0.0],
+                tangent: [0.0; 4],
             }
         })
         .collect();

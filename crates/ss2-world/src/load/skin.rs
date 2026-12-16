@@ -281,6 +281,14 @@ pub(super) fn append_skinned_surface(
             uv,
             joints: [0; 4],
             weights: [0.0; 4],
+            // T04-083: the tangent stream, when the surface has one (unit, with the bitangent's sign).
+            tangent: surface
+                .tangents
+                .as_ref()
+                .and_then(|t| t.get(i))
+                .copied()
+                .filter(|t| t.iter().all(|c| c.is_finite()) && t[3].abs() > 0.5)
+                .unwrap_or([0.0; 4]),
         };
         if !joints.is_empty()
             && let (Some(w), Some(j)) = (

@@ -590,6 +590,13 @@ pub(crate) fn pass_looks(
                         bump_power: r.bump_power,
                         shade: tiled(r.shade),
                         shade_strength: r.shade_strength,
+                        height: r.height.and_then(|h| {
+                            Some(ss2_render_api::scene_data::HeightMap {
+                                texture: texture(h.texture)?,
+                                scale: h.scale,
+                                bias: h.bias,
+                            })
+                        }),
                         full_bright: r.full_bright,
                         blend: r.blend,
                     })
