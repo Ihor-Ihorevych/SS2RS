@@ -1104,13 +1104,9 @@ impl AppAudio {
             sounds.burning.sync(audio, vfs, &session.burning_puppets());
             sounds.anims.sync(audio, vfs, session.gameplay());
             sounds.anims.statics(audio, vfs, session.gameplay());
-            sounds.puppets.world(
-                audio,
-                vfs,
-                sounds.level.clock,
-                session.camera().position,
-                session.gameplay(),
-            );
+            sounds
+                .puppets
+                .world(audio, vfs, session.camera().position, session.gameplay());
         }
     }
 
