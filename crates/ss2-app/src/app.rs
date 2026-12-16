@@ -523,6 +523,9 @@ struct App {
     quality_chosen: bool,
     /// The player has chosen a window size before: otherwise the window keeps the size it opened with.
     resolution_chosen: bool,
+    /// What the install's `Sam2.ini` holds of the display gamma ramp (T04-107): its colour biases and level count are always used, its gamma, brightness
+    /// and contrast until the player has chosen one of those rows.
+    install_ramp: ss2_render::GammaRamp,
     /// Graphics quality (roadmap T04-020b, T04-020, T04-052): the options file's, or the tier picked from the adapter in `window_ready`
     /// (`ss2_render::gpu::DeviceReport::default_quality_tier`) when the player has not chosen; changed by the options screen.
     quality: QualitySettings,
@@ -696,6 +699,14 @@ impl App {
                 gameplay.invert_mouse = invert;
             }
         }
+        let install_ramp = levels
+            .vfs()
+            .map(crate::display_ramp::from_install)
+            .unwrap_or_default();
+        if !loaded.display_chosen {
+            // Not chosen yet: the sliders start from the original's own options.
+            loaded.game.display = crate::display_ramp::display_of(&install_ramp);
+        }
         let key_defaults = KeyMap::standard().with_profile(&imported.keys);
         let keys = key_defaults.clone().load_over(bindings_path.as_deref());
         let profile_crosshair = CrosshairChoice::from_imported(&imported);
@@ -741,6 +752,7 @@ impl App {
             options_path,
             quality_chosen: loaded.quality_chosen,
             resolution_chosen: loaded.resolution_chosen,
+            install_ramp,
             dynres: DynamicResolution::new(DynamicResolutionConfig::default(), 1.0)
                 .expect("the default dynamic-resolution config and ceiling are valid"),
             pending_carry: None,
@@ -3209,6 +3221,11 @@ impl AppHandler for App {
                 self.quality.render_scale
             };
             renderer.set_render_scale(scale);
+            // T04-107: the display gamma ramp, the options screen's sliders over the install's own biases.
+            renderer.set_gamma_ramp(crate::display_ramp::ramp(
+                &self.install_ramp,
+                &self.game.display,
+            ));
         }
         let now_ms = u64::try_from(self.clock.as_millis()).unwrap_or(u64::MAX);
         if !self.is_playing()

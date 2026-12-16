@@ -10,6 +10,9 @@ mod debug_lines_gpu_tests;
 mod flares;
 #[cfg(test)]
 mod flares_gpu_tests;
+mod gamma;
+#[cfg(test)]
+mod gamma_gpu_tests;
 pub mod golden;
 pub mod gpu;
 mod hud_frame;
@@ -38,6 +41,7 @@ pub use batch::*;
 pub use bloom::DEFAULT_BLOOM_BIAS;
 pub use context::*;
 pub use debug_lines::push_debug_labels;
+pub use gamma::GammaRamp;
 pub use hud_frame::push_hud_frame;
 pub use image_diff::*;
 pub use nine_slice::*;

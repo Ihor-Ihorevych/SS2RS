@@ -51,6 +51,11 @@ fn everything_different() -> GameSettings {
         color: Some(4),
         size: Some(1.25),
     };
+    s.display = DisplaySettings {
+        gamma: DisplaySettings::gamma_of(80),
+        brightness: DisplaySettings::brightness_of(30),
+        contrast: DisplaySettings::contrast_of(75),
+    };
     s.network = NetworkSettings {
         connection: 3,
         max_up_bps: 6_000,
@@ -86,9 +91,11 @@ fn the_screen_has_seven_tabs_and_a_row_for_every_option_the_game_has() {
             "Network"
         ]
     );
-    assert_eq!(screen.rows_in(0).len(), 7);
-    assert_eq!(screen.rows_in(1).len(), QualitySettings::options().len());
-    assert_eq!(screen.rows_in(1).len(), 10);
+    assert_eq!(screen.rows_in(0).len(), VIDEO_ROWS.len());
+    assert_eq!(
+        screen.rows_in(1).len(),
+        QualitySettings::options().len() + GRAPHICS_EXTRA_ROWS.len()
+    );
     assert_eq!(screen.rows_in(2).len(), 5);
     assert_eq!(screen.rows_in(3).len(), GAMEPLAY_ROWS.len());
     assert_eq!(screen.rows_in(4).len(), CONTROLS_ROWS.len());
@@ -101,6 +108,7 @@ fn the_screen_has_seven_tabs_and_a_row_for_every_option_the_game_has() {
         .chain(&GAMEPLAY_ROWS)
         .chain(&CONTROLS_ROWS)
         .chain(&NETWORK_ROWS)
+        .chain(&GRAPHICS_EXTRA_ROWS)
         .chain(&OPTION_NAMES)
     {
         assert!(ids.iter().any(|i| i == id), "no row {id}");
@@ -991,7 +999,7 @@ fn rows_can_be_left_out_and_keep_the_value_they_had() {
     };
     let screen =
         build_screen_without(&base, &SIZES, 15.0, &["aspect", "ui_scale", "nope"]).unwrap();
-    assert_eq!(screen.rows_in(0).len(), 5);
+    assert_eq!(screen.rows_in(0).len(), VIDEO_ROWS.len() - 2);
     assert!(screen.row("aspect").is_none() && screen.row("ui_scale").is_none());
     assert_eq!(applied_settings_over(&screen, &base).unwrap(), base);
     // without a base the left-out rows are the defaults
@@ -1341,4 +1349,84 @@ fn the_network_options_survive_the_options_file_and_an_older_file_has_the_defaul
     let n = GameSettings::default().with_options_text(wild).network;
     assert_eq!(n.connection, 3);
     assert_eq!((n.max_up_bps, n.max_down_bps), (7_500, 100_000));
+}
+
+#[test]
+fn the_display_rows_are_the_originals_sliders_and_start_on_the_shipped_values() {
+    let screen = default_screen();
+    for id in ["gamma", "brightness", "contrast"] {
+        let row = screen.row(id).unwrap();
+        assert_eq!(
+            row.kind,
+            RowKind::Count {
+                min: 0,
+                max: 100,
+                step: 2
+            },
+            "{id}"
+        );
+        assert_eq!(row.default, "50");
+        assert_eq!(screen.applied(id), Some("50"));
+    }
+    // Gamma on the video page, brightness and contrast on the advanced one.
+    assert_eq!(section_of("gamma"), Some(Section::Video));
+    assert_eq!(section_of("brightness"), Some(Section::Graphics));
+    assert_eq!(section_of("contrast"), Some(Section::Graphics));
+    // A slider position is the original's value: gamma 0.5 to 1.5, brightness -0.5 to 0.5, contrast 0 to 2.
+    let at = |gamma: u32, brightness: u32, contrast: u32| {
+        let mut screen = default_screen();
+        screen.set_text("gamma", &gamma.to_string()).unwrap();
+        screen
+            .set_text("brightness", &brightness.to_string())
+            .unwrap();
+        screen.set_text("contrast", &contrast.to_string()).unwrap();
+        screen.apply(0.0).unwrap();
+        applied_settings(&screen).unwrap().display
+    };
+    assert_eq!(at(50, 50, 50), DisplaySettings::default());
+    assert_eq!(
+        at(0, 0, 0),
+        DisplaySettings {
+            gamma: 0.5,
+            brightness: -0.5,
+            contrast: 0.0
+        }
+    );
+    assert_eq!(
+        at(100, 100, 100),
+        DisplaySettings {
+            gamma: 1.5,
+            brightness: 0.5,
+            contrast: 2.0
+        }
+    );
+    assert_eq!(
+        DisplaySettings::gamma_slider(DisplaySettings::gamma_of(80)),
+        80
+    );
+    assert_eq!(DisplaySettings::brightness_slider(-0.2), 30);
+    assert_eq!(DisplaySettings::contrast_slider(1.5), 75);
+}
+
+#[test]
+fn the_display_values_are_saved_and_an_older_options_file_loads_the_shipped_ones() {
+    let mut mine = GameSettings::default();
+    mine.display.gamma = DisplaySettings::gamma_of(70);
+    mine.display.contrast = 0.5;
+    let text = mine.options_text();
+    assert!(text.contains("gamma = \"70\""), "{text}");
+    let back = GameSettings::default().with_options_text(&text);
+    assert_eq!(back.display, mine.display);
+    // A file from before the rows has no such lines.
+    let old = "fov = \"90\"\nvsync = \"off\"\n";
+    assert_eq!(
+        GameSettings::default().with_options_text(old).display,
+        DisplaySettings::default()
+    );
+    // A hand-edited value outside the slider is refused, the row keeps the shipped value.
+    let wild = "gamma = \"900\"\nbrightness = \"x\"\n";
+    assert_eq!(
+        GameSettings::default().with_options_text(wild).display,
+        DisplaySettings::default()
+    );
 }

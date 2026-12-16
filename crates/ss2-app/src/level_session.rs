@@ -630,7 +630,7 @@ pub(crate) fn pass_looks(
 }
 
 /// Where the original keeps its options (the install's own `Sam2.ini`).
-const OPTIONS_FILE: &str = "Content/SeriousSam2/Sam2.ini";
+pub(crate) const OPTIONS_FILE: &str = "Content/SeriousSam2/Sam2.ini";
 
 /// Where the original keeps the players' profiles (a folder per profile, each with a `Profile.txt` and a `Profile.dat`).
 const PROFILES_DIR: &str = "Content/SeriousSam2/PlayerProfiles";
@@ -1864,6 +1864,10 @@ pub(crate) fn take_level_screenshot(
     let blooms = scene.blooms_at(camera.position);
     renderer.set_blooms(&blooms).map_err(|e| e.to_string())?;
     renderer.set_bloom_bias(bloom_bias(game.vfs()));
+    // T04-107: the install's display gamma ramp (`SS2_GAMMA`, `SS2_BRIGHTNESS` and `SS2_CONTRAST` replace one value for a comparison).
+    renderer.set_gamma_ramp(crate::display_ramp::with_env_override(
+        crate::display_ramp::from_install(game.vfs()),
+    ));
     // T04-049: the player's view-model weapon, the same fixed default the interactive app starts a level with.
     let weapon = view
         .hud
