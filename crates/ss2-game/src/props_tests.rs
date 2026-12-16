@@ -100,3 +100,26 @@ fn damage_adds_up_only_within_the_window_and_breaks_above_the_health() {
     a.tick(0.2);
     assert!(!a.receive(60, 100));
 }
+
+/// T09-470: the four retail models whose substitute is stored inside their destruction file break into
+/// nothing: three name themselves (the original reports a destruction loop and the model disappears), one
+/// names a helper configuration without a mesh.
+#[test]
+fn a_substitute_stored_inside_the_file_leaves_nothing() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let base = "Content/SeriousSam2/Models/Levels/";
+    for path in [
+        "01_Mdigbo/Architecture/House_25/House.mdl",
+        "03_Brimland/Plants/Swamptree_01/Phase02/Phase02.mdl",
+        "08_Sirius/Architecture/Platform_18/Platform_Glass.mdl",
+        "Multiplayer/DM_Metropolis/House_15/House_15.mdl",
+    ] {
+        let data = read_path(&vfs, &format!("{base}{path}")).unwrap();
+        assert!(data.breakable, "{path}");
+        assert_eq!(data.substitute, Substitute::None, "{path}");
+        let chain = destruction_chain(&vfs, &format!("{base}{path}"));
+        assert_eq!(chain.len(), 1, "{path}");
+        assert!(chain[0].breaks, "{path}");
+    }
+}
