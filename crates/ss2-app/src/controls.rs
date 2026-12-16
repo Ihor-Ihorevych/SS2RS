@@ -530,7 +530,7 @@ pub(crate) struct ProfileCrosshair {
     pub(crate) size: f32,
 }
 
-fn ini_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+pub(crate) fn ini_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     text.lines().find_map(|line| {
         let (k, v) = line.split_once('=')?;
         (k.trim() == key).then(|| v.trim().trim_end_matches(';').trim())

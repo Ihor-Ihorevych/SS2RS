@@ -57,6 +57,7 @@ mod screenshot;
 mod script_anim;
 mod speech_sound;
 mod state;
+mod strings;
 #[cfg(test)]
 mod test_frames;
 mod tracers;

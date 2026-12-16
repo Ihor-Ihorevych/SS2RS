@@ -51,6 +51,10 @@ What is **not** localized in the install: the subtitles (`.srt`: English only, a
 
 For a reimplementation: keep the **key → default text** mapping, load translation tables from a **new, documented format** (the original one is unavailable), and apply the locale-folder overlay rule to the long texts.
 
+## Update (T10-011): how a text is looked up
+
+Read from the engine's behaviour (medium confidence): every text in the game's code is written `"<Key>=<English text>"`. A lookup cuts the key at the first `=`, drops a leading `DTRS`, `ETRS` or `TTRS:`, and searches the loaded tables; no hit gives the text after the `=`. The tables are the `*.tbl` files of `Content/SeriousSam2/Locales/` (the files below `Locales/<locale>/` when the `str_strCurrentLocale` option of `Sam2.ini` names a locale; empty by default). A table is text with a header, an entry count and `key=text` lines in which `\n` is a line break. No `.tbl` is in the retail install. Our reader is `ss2_ui::l10n` and `ss2-app`'s `strings.rs`.
+
 ## Reader invariants
 
 1. `CTransString`: two strings; an empty default text is valid.

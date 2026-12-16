@@ -22,6 +22,7 @@ use ss2_ui::hud::{
     ListedWeapon, NetricsaLevel, NetricsaPage, ObjectiveLine, PowerUpShown, ScopeShown, Talker,
     VERTICAL_ROWS, WeaponListShown, edge_for, overlays, scope,
 };
+use ss2_ui::l10n::StringTable;
 use ss2_ui::{Color, Rect, Vec2};
 use ss2_vfs::Vfs;
 
@@ -42,6 +43,8 @@ pub(crate) struct HudView {
     /// The use key's prompt for what the player looks at (T09-169: a ride to get into).
     prompt: Option<String>,
     respawn: bool,
+    /// The game's own strings of the install's language (T10-011); English when it has no tables.
+    strings: StringTable,
     /// Whether the player with no lives left reads "Game over" (T10-044).
     game_over: bool,
     /// What the respawn prompt says (it names the fire key).
@@ -174,6 +177,7 @@ impl HudView {
             boss_icon: None,
             prompt: None,
             respawn: false,
+            strings: StringTable::new(),
             game_over: false,
             respawn_text: respawn_prompt("Mouse Button 1"),
             the_end: false,
@@ -301,6 +305,16 @@ impl HudView {
         self.boss_icon = Some((path.to_string(), icon));
     }
 
+    /// The install's strings, for every text the HUD writes itself (T10-011).
+    pub(crate) fn set_strings(&mut self, strings: StringTable) {
+        self.strings = strings;
+    }
+
+    /// The strings the HUD reads its texts from.
+    pub(crate) fn strings(&self) -> &StringTable {
+        &self.strings
+    }
+
     /// The use key's prompt for this frame, if there is one.
     pub(crate) fn set_prompt(&mut self, prompt: Option<String>) {
         self.prompt = prompt;
@@ -345,7 +359,7 @@ impl HudView {
 
     /// The player picked something up.
     pub(crate) fn picked(&mut self, effect: &ItemEffect) {
-        if let Some((name, amount)) = pickup_label(effect) {
+        if let Some((name, amount)) = pickup_label(&self.strings, effect) {
             self.hud.pickup.picked(&name, amount);
         }
     }
@@ -448,7 +462,13 @@ impl HudView {
                 overlays::respawn_prompt(m, &res, &mut self.frame, &self.respawn_text);
             }
             if self.game_over {
-                overlays::game_over(m, &res, &mut self.frame, GAME_OVER, GAME_OVER_HINT);
+                overlays::game_over(
+                    m,
+                    &res,
+                    &mut self.frame,
+                    &self.strings.translate(GAME_OVER),
+                    &self.strings.translate(GAME_OVER_HINT),
+                );
             }
             if self.the_end {
                 overlays::the_end(m, &res, &mut self.frame, THE_END);
@@ -492,26 +512,33 @@ impl HudView {
 pub(crate) fn respawn_prompt(fire: &str) -> String {
     format!("Press {fire} to respawn")
 }
-/// What the player with no lives left reads (`ETRSGameGameOver`, `ETRSGameOver.PressEsc`; English only).
-pub(crate) const GAME_OVER: &str = "Game over";
-/// The line under it.
-pub(crate) const GAME_OVER_HINT: &str = "Please press 'Esc'";
+/// What the player with no lives left reads (`ETRSGameGameOver`) and the line under it (`ETRSGameOver.PressEsc`), as strings of the original's own form.
+pub(crate) const GAME_OVER: &str = "ETRSGameGameOver=Game over";
+pub(crate) const GAME_OVER_HINT: &str = "ETRSGameOver.PressEsc=Please press 'Esc'";
 /// T09-020g: what shows while the campaign's end sequence runs.
 pub(crate) const THE_END: &str = "THE END";
 
-/// The prompt over a ride the player can get into (`docs/re/puppet-carry-rides.md` 1.2: a ridable
-/// puppet's `Press {plcmdUse} to enter`, the use command being whatever key the player bound). **Stand-in**:
-/// English only, and not the ride that needs fixing first.
-pub(crate) fn ride_prompt(use_key: &str) -> String {
-    format!("Press {use_key} to enter")
+/// The prompt over a ride the player can get into (`ETRSObjectActionMessage.UseButtonToEnter`, `docs/re/puppet-carry-rides.md` 1.2), the use command
+/// being whatever key the player bound.
+pub(crate) fn ride_prompt(strings: &StringTable, use_key: &str) -> String {
+    strings.translate_with(
+        "ETRSObjectActionMessage.UseButtonToEnter=Press {plcmdUse} to enter",
+        &[("plcmdUse", use_key)],
+    )
 }
-/// The prompt over a prop the player can take (`ETRSObjectActionMessage.UseButtonToTake`,
-/// English only).
-pub(crate) fn take_prompt(use_key: &str) -> String {
-    format!("Press {use_key} to take")
+/// The prompt over a prop the player can take (`ETRSObjectActionMessage.UseButtonToTake`).
+pub(crate) fn take_prompt(strings: &StringTable, use_key: &str) -> String {
+    strings.translate_with(
+        "ETRSObjectActionMessage.UseButtonToTake=Press {plcmdUse} to take",
+        &[("plcmdUse", use_key)],
+    )
 }
-/// The prompt over a locked door (`ETRSObjectActionMessage.TheDoorIsLocked`, English only).
-pub(crate) const DOOR_LOCKED_PROMPT: &str = "The door is locked";
+/// The prompt over a locked door (`ETRSObjectActionMessage.TheDoorIsLocked`).
+pub(crate) fn door_locked_prompt(strings: &StringTable) -> String {
+    strings
+        .translate("ETRSObjectActionMessage.TheDoorIsLocked=The door is locked")
+        .into_owned()
+}
 
 /// A way point marker: the picture grows and comes in once a second, the distance stays written below the point.
 fn way_mark(
@@ -601,35 +628,52 @@ pub(crate) fn ammo_icon(kind: AmmoKind) -> AmmoIcon {
 }
 
 /// The name and amount the "picked up" line shows for an effect; `None` for one that has no line (a treasure
-/// only adds score). **Chosen:** the names are the English words of the effect, not the items' own localized
-/// names (`docs/re/item-classes.md` leaves their source open).
-pub(crate) fn pickup_label(effect: &ItemEffect) -> Option<(String, i64)> {
+/// only adds score). The names of health, armour, ammunition and the ammunition pack are the items' own strings
+/// (`ETRS<Item>Item.Name`, T10-011). **Stand-in:** the names of a life, the power-ups, a key and a weapon are English
+/// words of the effect (their source in the original is not known, or, for a weapon, the pickup's index is not mapped
+/// to its item name yet).
+pub(crate) fn pickup_label(strings: &StringTable, effect: &ItemEffect) -> Option<(String, i64)> {
     Some(match effect {
-        ItemEffect::Health { amount, .. } => ("Health".to_owned(), amount.round() as i64),
-        ItemEffect::Armor { amount, .. } => ("Armor".to_owned(), amount.round() as i64),
+        ItemEffect::Health { amount, .. } => (
+            strings.translate("ETRSHealthItem.Name=Health").into_owned(),
+            amount.round() as i64,
+        ),
+        ItemEffect::Armor { amount, .. } => (
+            strings.translate("ETRSArmorItem.Name=Armor").into_owned(),
+            amount.round() as i64,
+        ),
         ItemEffect::Treasure { .. } => return None,
         ItemEffect::Life => ("Extra life".to_owned(), 0),
         ItemEffect::PowerUp(index) => (index.hud_name().to_owned(), 0),
         ItemEffect::Key => ("Key".to_owned(), 0),
-        ItemEffect::Ammo { kind, amount } => (ammo_name(*kind).to_owned(), i64::from(*amount)),
+        ItemEffect::Ammo { kind, amount } => (
+            strings.translate(ammo_name(*kind)).into_owned(),
+            i64::from(*amount),
+        ),
         ItemEffect::Weapon { .. } => ("Weapon".to_owned(), 0),
-        ItemEffect::AmmoPack { .. } => ("Ammo pack".to_owned(), 0),
+        ItemEffect::AmmoPack { .. } => (
+            strings
+                .translate("ETRSAmmoPackItem.Name=Ammo pack")
+                .into_owned(),
+            0,
+        ),
     })
 }
 
+/// The item name of an ammunition kind, as the original's own string (`ETRS<Item>Item.Name`).
 fn ammo_name(kind: AmmoKind) -> &'static str {
     match kind {
-        AmmoKind::Bullets => "Bullets",
-        AmmoKind::Shells => "Shells",
-        AmmoKind::Rockets => "Rockets",
-        AmmoKind::Grenades => "Grenades",
-        AmmoKind::Plasma => "Plasma",
-        AmmoKind::Klodovik => "Klodovik",
-        AmmoKind::CannonBalls => "Cannon balls",
-        AmmoKind::SeriousBombs => "Serious bomb",
-        AmmoKind::SniperBullets => "Sniper bullets",
-        AmmoKind::Napalm => "Napalm",
-        AmmoKind::HandGrenades => "Hand grenades",
+        AmmoKind::Bullets => "ETRSBulletsItem.Name=Bullets",
+        AmmoKind::Shells => "ETRSShellsItem.Name=Shells",
+        AmmoKind::Rockets => "ETRSRocketsItem.Name=Rockets",
+        AmmoKind::Grenades => "ETRSGrenadesItem.Name=Grenades",
+        AmmoKind::Plasma => "ETRSPlasmaItem.Name=Plasma",
+        AmmoKind::Klodovik => "ETRSKlodovikItem.Name=Klodovik",
+        AmmoKind::CannonBalls => "ETRSCannonBallsItem.Name=Cannon balls",
+        AmmoKind::SeriousBombs => "ETRSSeriousBombItem.Name=Serious bombs",
+        AmmoKind::SniperBullets => "ETRSSniperBulletsItem.Name=Sniper bullets",
+        AmmoKind::Napalm => "ETRSNapalmItem.Name=Napalm",
+        AmmoKind::HandGrenades => "ETRSHandGrenadesItem.Name=Hand grenades",
     }
 }
 
@@ -657,8 +701,15 @@ mod tests {
     #[test]
     fn the_prompts_name_the_bound_keys() {
         use crate::controls::{FIRE, KeyMap, USE};
-        assert_eq!(ride_prompt("F"), "Press F to enter");
-        assert_eq!(take_prompt("Enter"), "Press Enter to take");
+        assert_eq!(ride_prompt(&StringTable::new(), "F"), "Press F to enter");
+        assert_eq!(
+            take_prompt(&StringTable::new(), "Enter"),
+            "Press Enter to take"
+        );
+        let mut german = StringTable::new();
+        german.add_table("ObjectActionMessage.UseButtonToTake=Mit {plcmdUse} nehmen\n");
+        assert_eq!(take_prompt(&german, "E"), "Mit E nehmen");
+        assert_eq!(door_locked_prompt(&german), "The door is locked");
         let standard = KeyMap::standard();
         assert_eq!(standard.first_name(USE, "?"), "E");
         assert_eq!(
