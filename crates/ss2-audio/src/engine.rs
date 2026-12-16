@@ -158,6 +158,7 @@ enum Command {
     Listener(Listener),
     BusVolume(Bus, f32),
     Suspend(bool),
+    Environment(u8),
     Shutdown,
 }
 
@@ -420,6 +421,12 @@ impl AudioEngine {
         self.send(|_| Command::Suspend(suspended));
     }
 
+    /// The listener is in the `SfxEnvironment` `preset` (0 for none): the effects and speech take that environment's reverb
+    /// ([`Mixer::set_environment`]).
+    pub fn set_environment(&self, preset: u8) {
+        self.send(|_| Command::Environment(preset));
+    }
+
     /// What the engine is doing.
     pub fn status(&self) -> EngineStatus {
         let mut status = lock(&self.shared.status).clone();
@@ -575,6 +582,7 @@ impl Engine {
             }
             Command::BusVolume(bus, volume) => self.mixer.set_bus_volume(bus, volume),
             Command::Suspend(on) => self.mixer.set_suspended(on),
+            Command::Environment(preset) => self.mixer.set_environment(preset),
             Command::Shutdown => return true,
         }
         false

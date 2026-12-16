@@ -765,6 +765,8 @@ pub(crate) struct AppAudio {
     extra_sent: bool,
     /// Seconds since the music's state was last logged.
     music_log: f32,
+    /// The reverb preset the mixer has been given (`SfxEnvironment`, 0 for none), from the level's `CEnvSFXEntity` boxes at the listener.
+    environment: u8,
 }
 
 impl AppAudio {
@@ -778,6 +780,7 @@ impl AppAudio {
             extra: [1.0, 1.0],
             extra_sent: false,
             music_log: 0.0,
+            environment: 0,
         }
     }
 
@@ -887,6 +890,11 @@ impl AppAudio {
             audio.set_bus_volume(Bus::Ui, self.extra[1]);
             self.extra_sent = true;
         }
+        // Out of a level there is no box to be in.
+        if !playing && self.environment != 0 {
+            self.environment = 0;
+            audio.set_environment(0);
+        }
         let suspend = !self.focused || !(playing || menu);
         if suspend != self.suspended {
             audio.set_suspended(suspend);
@@ -919,6 +927,8 @@ impl AppAudio {
         let level = match &mut self.audio {
             Some(audio) => {
                 audio.end_level(Duration::ZERO);
+                audio.set_environment(0);
+                self.environment = 0;
                 let level = LevelSounds::register(audio, session.gameplay().static_sounds());
                 if let Some(vfs) = vfs {
                     // T03-047: all of them, so that taking one up does not read its files in play.
@@ -1060,6 +1070,14 @@ impl AppAudio {
         }
         if let Err(why) = audio.set_listener(&listener_from(&session.camera())) {
             tracing::debug!("listener not set: {why}");
+        }
+        // The reverb of the box the ears are in (a `CEnvSFXEntity`, T09-426).
+        let preset = session
+            .gameplay()
+            .sound_environment_at(session.camera().position);
+        if preset != self.environment {
+            self.environment = preset;
+            audio.set_environment(preset);
         }
         if let (Some(vfs), Some(weapon)) = (vfs, weapon) {
             sounds.weapons.prepare(audio, vfs, weapon);
