@@ -294,6 +294,93 @@ fn holding_jump_in_the_air_does_not_jump_again() {
     assert!(p.velocity.y <= 0.0, "jumped in the air");
 }
 
+/// Frames of `input` on `walker`; counts the jumps (the frames in which the upward speed leaps by
+/// most of a jump to near a jump's speed; gravity alone adds a few percent in one frame and a
+/// landing only takes the speed to zero).
+fn count_jumps(w: &QueryWorld, walker: &mut Walker, input: &WalkInput, seconds: f32) -> usize {
+    let cfg = WalkConfig::PROVISIONAL;
+    let mut jumps = 0;
+    for _ in 0..(seconds / DT).round() as usize {
+        let before = walker.velocity.y;
+        walker.step(w, &cfg, GRAVITY, input, DT);
+        if walker.velocity.y > cfg.jump_speed * 0.8
+            && walker.velocity.y - before > cfg.jump_speed * 0.8
+        {
+            jumps += 1;
+        }
+    }
+    jumps
+}
+
+#[test]
+fn holding_the_jump_key_gives_one_jump_not_a_hop_on_every_landing() {
+    // T07-088.
+    let w = world(&[floor()]);
+    let mut p = Walker::new(Vec3::ZERO);
+    run(&w, &mut p, &idle(), 0.2);
+    let held = WalkInput {
+        jump: true,
+        ..idle()
+    };
+    // A jump is about two thirds of a second of air: five seconds of the key held cover several
+    // landings.
+    assert_eq!(count_jumps(&w, &mut p, &held, 5.0), 1);
+    assert!(p.grounded, "landed and stayed down");
+}
+
+#[test]
+fn letting_the_key_go_and_pressing_again_jumps_again() {
+    let w = world(&[floor()]);
+    let mut p = Walker::new(Vec3::ZERO);
+    run(&w, &mut p, &idle(), 0.2);
+    let held = WalkInput {
+        jump: true,
+        ..idle()
+    };
+    assert_eq!(count_jumps(&w, &mut p, &held, 3.0), 1);
+    // Let go in the air or on the ground, press again.
+    run(&w, &mut p, &idle(), 0.1);
+    assert_eq!(count_jumps(&w, &mut p, &held, 0.2), 1);
+    // The same with the key let go only for one frame, in the air.
+    let mut q = Walker::new(Vec3::ZERO);
+    run(&w, &mut q, &idle(), 0.2);
+    assert_eq!(count_jumps(&w, &mut q, &held, 0.1), 1);
+    assert!(!q.grounded);
+    run(&w, &mut q, &idle(), DT);
+    assert_eq!(
+        count_jumps(&w, &mut q, &held, 3.0),
+        1,
+        "the next landing jumps"
+    );
+}
+
+#[test]
+fn a_walker_that_never_saw_the_key_let_go_does_not_jump() {
+    // A walker loaded from an older save is unarmed until the key is let go (T07-088).
+    let w = world(&[floor()]);
+    let mut p = Walker {
+        position: Vec3::new(0.0, 0.05, 0.0),
+        ..Walker::default()
+    };
+    let held = WalkInput {
+        jump: true,
+        ..idle()
+    };
+    // Settle on the floor with the key held: no jump.
+    assert_eq!(count_jumps(&w, &mut p, &held, 1.0), 0);
+    run(&w, &mut p, &idle(), 0.1);
+    assert_eq!(count_jumps(&w, &mut p, &held, 0.2), 1);
+}
+
+#[test]
+fn the_auto_jump_at_a_ledge_still_works_with_the_jump_key_let_go() {
+    // T09-289 keeps working: the auto-jump is for a body whose jump key is not held, and the
+    // jump latch is not in its way.
+    let (p, jumps, _) = at_a_ledge(1.5, &forward(), 2.0);
+    assert!(!jumps.is_empty(), "no auto-jump");
+    assert!(p.position.y > 1.4, "up on the ledge: {}", p.position.y);
+}
+
 #[test]
 fn a_gentle_ramp_is_walked_up_and_a_steep_one_is_slid_down() {
     let ramp = |angle: f32| -> QueryWorld {

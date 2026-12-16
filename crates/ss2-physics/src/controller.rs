@@ -49,6 +49,11 @@
 //! one, not measured), and the window of the "serious jump" power-up and of the launch pads (T07-089).
 //! A config with `air_control_period` zero (a driven ride's) steers in the air the whole time.
 //!
+//! **A jump needs a fresh key press** (T07-088): the original arms the next jump only once the jump wish
+//! has been let go since the last one, so holding the key gives one jump, not a hop on every landing.
+//! The latch re-arms on any frame without the wish and is spent by a jump from the ground; the water
+//! jump and the auto-jump keep their own gaps and do not touch it.
+//!
 //! **T09-007** adds four things on top of T07-030's walk/jump: **crouch** (the capsule shrinks to
 //! [`WalkConfig::crouch_height`] while [`WalkInput::crouch`] is held and the eyes drop to
 //! [`WalkConfig::crouch_eye_height`], `docs/re/player-movement-constants.md`'s stored 0.7, data,
@@ -550,6 +555,10 @@ pub struct Walker {
     jumped_from_water: bool,
     /// The share of the full jump of an auto-jump during the last [`Walker::step`].
     auto_jumped: Option<f32>,
+    /// Whether the next jump on the ground is armed (T07-088): set by a frame without the jump
+    /// wish, spent by a jump from the ground. Holding the key gives one jump, not a hop on every
+    /// landing. A walker loaded from an older save starts unarmed until the key is first let go.
+    jump_armed: bool,
     /// How far above (+) or below (-) its place the eye still is after a step, metres.
     eye_step: f32,
     /// While a swimmer or diver is moved: the horizontal direction its lying capsule points in
@@ -586,6 +595,7 @@ impl Walker {
             eye_blend: EYE_BLEND,
             jumped_from_water: false,
             auto_jumped: None,
+            jump_armed: true,
             eye_step: 0.0,
             lying: None,
         }
@@ -759,7 +769,13 @@ impl Walker {
         self.jumped_from_water = false;
         self.auto_jumped = None;
         self.carry += dt.min(MAX_FRAME);
-        // The jump press is taken once per frame, by the first substep that stands on ground.
+        // The jump press is taken once per frame, by the first substep that stands on ground, and
+        // only when the key has been let go since the last jump (T07-088: the original re-arms the
+        // jump on a frame without the wish, in the air and in the water as well, and spends it on
+        // a jump from the ground).
+        if !input.jump {
+            self.jump_armed = true;
+        }
         let mut jump = input.jump;
         let elapsed = (self.carry / SUBSTEP).floor() * SUBSTEP;
         while self.carry >= SUBSTEP {
@@ -946,7 +962,7 @@ impl Walker {
         self.velocity.z = horizontal.z;
 
         let mut jumped = false;
-        if self.grounded && *jump {
+        if self.grounded && *jump && self.jump_armed {
             // T09-049: the "serious jump" power-up multiplier on the jump-up speed only (module
             // docs on `WalkInput::jump_multiplier`: the air-control substitution is not modelled).
             let power_up_jump = if input.jump_multiplier.is_finite() && input.jump_multiplier > 0.0
@@ -958,6 +974,7 @@ impl Walker {
             self.velocity.y = cfg.jump_speed * power_up_jump;
             self.grounded = false;
             *jump = false;
+            self.jump_armed = false;
             jumped = true;
             self.since_jump = 0.0;
         }
