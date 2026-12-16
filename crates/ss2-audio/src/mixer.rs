@@ -7,10 +7,11 @@
 //!   equal-power law from where it is relative to the listener; a 2D voice is centred.
 //! * **Buses** (`Master`, `Music`, `Sfx`, `Voice`, `Ui`) have user volumes (0 to 1); `Master` scales the rest. **Ducking** lowers `Music` while any
 //!   `Voice` voice is audible, with an attack and a release.
-//! * **Voice management.** At most `max_voices` voices are mixed (a mobile tier sets fewer); the rest are **virtualized**: they keep advancing as if
-//!   playing, so they are in the right place if they become audible again, but cost no mixing. Which voices stay audible: higher priority first,
-//!   then the louder, then the older. **`Priority::CRITICAL` voices are never virtualized by pressure**, and do not count against the limit.
-//!   A voice beyond its `max_distance` is silent and so virtualized too.
+//! * **Voice management** (T06-022, the original's policy). At most `max_voices` voices are mixed, by priority, then loudness, then age. A voice
+//!   past the limit, below an audibility threshold, or whose sound already adds up to `max_same_sound` is **stopped** if it is a non-looped decoded
+//!   one-shot (it fades out and does not return) and virtualized otherwise (a looped or streamed voice keeps advancing, so it is in step when it
+//!   comes back). **`Priority::CRITICAL` voices are never limited**, and do not count against the limit. While a speech voice plays the
+//!   effects are lowered by `voice_attenuation`.
 //! * **Suspend** (`set_suspended`) fades the output (all but [`Bus::Ui`]) to silence and back without dropping voices.
 //! * **Environment reverb** (`set_environment`, T09-426): while the listener is in one of a level's environment boxes the effects and speech buses
 //!   (not the music or the interface) are also summed apart and fed to a small reverb (`crate::reverb`); the send level fades over half a second.
@@ -109,7 +110,20 @@ pub struct MixerConfig {
     pub ducking: Ducking,
     /// How long a stop with no fade, and a suspend or resume, take to fade, in milliseconds (so nothing clicks).
     pub declick_ms: f32,
+    /// The most the same sound may add up to: the sum of the loudness (volume times distance gain) of the voices playing one buffer. A
+    /// voice that would take the sum past it is stopped (a looped or streamed one is virtualized instead). The original's start-up
+    /// script sets 5. At least 2.
+    pub max_same_sound: f32,
+    /// The gain the effects get while a speech voice (voice bus, volume above [`VOICE_MIN_VOLUME`]) is playing, 0.1 to 1 (the original's
+    /// start-up script sets 0.9; its options screen's low setting 0.6). The music has its own ducking.
+    pub voice_attenuation: f32,
 }
+
+/// A voice-bus voice quieter than this does not lower the effects (the original's threshold for a speech sound).
+pub const VOICE_MIN_VOLUME: f32 = 0.1;
+
+/// A voice whose loudness (volume times distance gain) is below this is not worth mixing: a one-shot is stopped, the others are virtualized.
+pub const AUDIBLE_THRESHOLD: f32 = 0.001;
 
 impl Default for MixerConfig {
     /// 48 kHz, 32 voices, default ducking, a 10 ms declick.
@@ -119,6 +133,8 @@ impl Default for MixerConfig {
             max_voices: 32,
             ducking: Ducking::default(),
             declick_ms: 10.0,
+            max_same_sound: 5.0,
+            voice_attenuation: 0.9,
         }
     }
 }
@@ -162,6 +178,8 @@ enum Source {
 
 struct Voice {
     source: Source,
+    /// The sound it plays (a streamed voice has none): the same-sound cap counts by it.
+    sound: Option<SoundId>,
     params: PlayParams,
     cursor: f64,
     virtualized: bool,
@@ -173,12 +191,15 @@ struct Voice {
     pause_asked: bool,
     /// The pause is complete: the voice is not mixed and does not move.
     paused: bool,
+    /// The voice policy stopped it (past the limit, too quiet, or too many of the same sound): it fades out and is gone.
+    cut: bool,
 }
 
 impl Voice {
-    fn new(source: Source, params: PlayParams) -> Self {
+    fn new(source: Source, sound: Option<SoundId>, params: PlayParams) -> Self {
         Self {
             source,
+            sound,
             params,
             cursor: 0.0,
             virtualized: false,
@@ -187,6 +208,7 @@ impl Voice {
             fresh: true,
             pause_asked: false,
             paused: false,
+            cut: false,
         }
     }
 }
@@ -254,7 +276,10 @@ impl Mixer {
             && d.release_ms.is_finite()
             && d.release_ms >= 0.0
             && cfg.declick_ms.is_finite()
-            && cfg.declick_ms >= 0.0;
+            && cfg.declick_ms >= 0.0
+            && cfg.max_same_sound.is_finite()
+            && cfg.max_same_sound >= 2.0
+            && (0.1..=1.0).contains(&cfg.voice_attenuation);
         if !ok {
             return Err(Error::invalid("mixer config", format!("{cfg:?}")));
         }
@@ -312,7 +337,7 @@ impl Mixer {
         }
         self.next_voice = self.next_voice.max(id.0.saturating_add(1));
         self.voices
-            .insert(id, Voice::new(Source::Buffer(buffer), *params));
+            .insert(id, Voice::new(Source::Buffer(buffer), Some(sound), *params));
         Ok(id)
     }
 
@@ -336,8 +361,10 @@ impl Mixer {
             ));
         }
         self.next_voice = self.next_voice.max(id.0.saturating_add(1));
-        self.voices
-            .insert(id, Voice::new(Source::Stream(Box::new(stream)), *params));
+        self.voices.insert(
+            id,
+            Voice::new(Source::Stream(Box::new(stream)), None, *params),
+        );
         Ok(id)
     }
 
@@ -367,6 +394,17 @@ impl Mixer {
         let frames = self.ms_to_frames(fade).max(1);
         if let Some(v) = self.voices.get_mut(&voice).filter(|v| v.stop.is_none()) {
             v.stop = Some((frames, frames));
+        }
+    }
+
+    /// The voice policy stops a voice: it fades out over the declick time like a stop, and does not count against the limits meanwhile.
+    fn cut(&mut self, voice: VoiceId) {
+        let frames = self.ms_to_frames(self.cfg.declick_ms).max(1);
+        if let Some(v) = self.voices.get_mut(&voice) {
+            v.cut = true;
+            if v.stop.is_none() {
+                v.stop = Some((frames, frames));
+            }
         }
     }
 
@@ -527,55 +565,117 @@ impl Mixer {
         };
         let suspend_to = self.suspend;
 
-        // Pass 1: what each voice would sound like (before the limit).
+        // Pass 1: what each voice would sound like (before the limit). While a speech voice plays, the effects are lowered.
         struct Candidate {
             id: VoiceId,
             priority: Priority,
+            /// Volume times distance gain (times the attenuation by speech): what the voice policy ranks and counts by. The bus
+            /// volumes are left out, so a quiet setting does not change which sounds play.
+            loudness: f32,
             audibility: f32,
             gains: [f32; 2],
+            /// A one-shot of a decoded buffer: the policy stops it; any other is virtualized.
+            stoppable: bool,
+            sound: Option<SoundId>,
         }
+        let mut spoken = false;
+        for v in self.voices.values() {
+            if v.paused || v.cut || v.stop.is_some() {
+                continue;
+            }
+            if v.params.bus == Bus::Voice && v.params.volume > VOICE_MIN_VOLUME {
+                let (distance_gain, _) = self.spatialize(&v.params);
+                spoken |= v.params.volume * distance_gain * self.bus_gain(Bus::Voice) > 0.0;
+            }
+        }
+        let attenuation = if spoken {
+            self.cfg.voice_attenuation
+        } else {
+            1.0
+        };
         let mut candidates: Vec<Candidate> = Vec::with_capacity(self.voices.len());
-        let mut any_voice_bus_audible = false;
+        let mut doomed: BTreeMap<VoiceId, [f32; 2]> = BTreeMap::new();
         for (id, v) in &self.voices {
             if v.paused {
                 continue;
             }
+            if v.cut {
+                // Stopped by the policy: it keeps its level while it fades out, and no longer counts.
+                doomed.insert(*id, v.gain);
+                continue;
+            }
             let (distance_gain, pan) = self.spatialize(&v.params);
-            let level = v.params.volume * distance_gain * self.bus_gain(v.params.bus);
+            let lowered = if v.params.bus == Bus::Sfx {
+                attenuation
+            } else {
+                1.0
+            };
+            let loudness = v.params.volume * distance_gain * lowered;
+            let level = loudness * self.bus_gain(v.params.bus);
             let angle = (pan + 1.0) * std::f32::consts::FRAC_PI_4;
             // A voice that is being paused ramps to silence over this block, and is held after it.
             let held = if v.pause_asked { 0.0 } else { 1.0 };
             candidates.push(Candidate {
                 id: *id,
                 priority: v.params.priority,
+                loudness,
                 audibility: level,
                 gains: [level * angle.cos() * held, level * angle.sin() * held],
+                stoppable: !v.params.looped && matches!(v.source, Source::Buffer(_)),
+                sound: v.sound,
             });
         }
-        // Pass 2: who is mixed. Critical voices always; the others by priority, loudness, age, up to the limit; the silent ones never.
-        let mut audible: BTreeMap<VoiceId, [f32; 2]> = BTreeMap::new();
+        // Pass 2: who is mixed. Critical voices always. The others, in order of priority, loudness and age: a voice is mixed while there is
+        // room (the limit), it is audible (above a threshold) and the same sound does not add up to too much. The rest are stopped, as the
+        // original does, when they are one-shots; a looped or streamed voice is virtualized so it is in sync when it can be heard again.
+        let mut audible: BTreeMap<VoiceId, [f32; 2]> = doomed;
         let mut contenders: Vec<&Candidate> = Vec::new();
         for c in &candidates {
             if c.priority == Priority::CRITICAL {
                 audible.insert(c.id, c.gains);
-            } else if c.audibility > 0.0 {
+            } else {
                 contenders.push(c);
             }
         }
         contenders.sort_by(|a, b| {
             b.priority
                 .cmp(&a.priority)
-                .then(b.audibility.total_cmp(&a.audibility))
+                .then(b.loudness.total_cmp(&a.loudness))
                 .then(a.id.cmp(&b.id))
         });
-        for c in contenders.into_iter().take(self.cfg.max_voices) {
-            audible.insert(c.id, c.gains);
+        let mut taken = 0usize;
+        let mut per_sound: BTreeMap<SoundId, f32> = BTreeMap::new();
+        let mut to_stop: Vec<VoiceId> = Vec::new();
+        for c in contenders {
+            let sum = c
+                .sound
+                .map_or(0.0, |s| per_sound.get(&s).copied().unwrap_or(0.0));
+            let fits = taken < self.cfg.max_voices
+                && c.loudness >= AUDIBLE_THRESHOLD
+                && c.audibility > 0.0
+                && sum + c.loudness <= self.cfg.max_same_sound;
+            if fits {
+                taken += 1;
+                if let Some(s) = c.sound {
+                    per_sound.insert(s, sum + c.loudness);
+                }
+                audible.insert(c.id, c.gains);
+            } else if c.stoppable {
+                to_stop.push(c.id);
+            }
         }
+        for id in to_stop {
+            self.cut(id);
+            if let Some(v) = self.voices.get(&id) {
+                audible.insert(id, v.gain);
+            }
+        }
+        let mut any_voice_bus_audible = false;
         for (id, gains) in &audible {
             if self
                 .voices
                 .get(id)
-                .is_some_and(|v| v.params.bus == Bus::Voice)
+                .is_some_and(|v| v.params.bus == Bus::Voice && !v.cut)
                 && gains[0].max(gains[1]) > 0.0
             {
                 any_voice_bus_audible = true;
