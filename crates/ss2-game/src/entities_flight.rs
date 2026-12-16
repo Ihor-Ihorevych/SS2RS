@@ -22,8 +22,11 @@ use ss2_physics::query::SpatialQuery;
 use ss2_sim::EntityId;
 
 use super::GameplayWorld;
+use super::force_field_glue::LiveField;
 use crate::free_body::{FreeBody, Surface, auto_fall_position};
 use crate::hull::Hull;
+use crate::solid_bodies::PLAYER_MASS;
+use crate::triggers::Toucher;
 
 /// A puppet in the air on its launch.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
@@ -90,6 +93,8 @@ impl GameplayWorld {
             return;
         }
         let gravity = self.gravity;
+        // T09-380: the force fields push a puppet in the air.
+        let fields = self.force_fields_now();
         let mut done = Vec::new();
         let mut moved = Vec::new();
         for (&id, flight) in &mut self.flights {
@@ -114,6 +119,15 @@ impl GameplayWorld {
             }
             flight.velocity = Vec3::ZERO;
             let hull = flight_hull(&puppet.hull);
+            if !fields.is_empty() {
+                let toucher = Toucher::puppet(id, &puppet.hull, flight.at);
+                let mass = puppet.mass.unwrap_or(PLAYER_MASS).max(1.0);
+                if let Some(v) =
+                    LiveField::velocity_of(&fields, &toucher, mass, flight.body.velocity(), dt)
+                {
+                    flight.body.set_velocity(v);
+                }
+            }
             let middle = Vec3::Y * ((hull.bottom + hull.top) * 0.5);
             flight.at = flight.body.step(
                 physics,
