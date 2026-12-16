@@ -70,6 +70,7 @@ use ss2_sim::{EntityId, Record, RecordValue, SpawnReport, ThinkQueue, World, due
 
 use super::{GameplayWorld, MemberKey, TRIGGER_TICK_HZ};
 use crate::macros::{ActionOutcome, MacroValue};
+use crate::sound_environment::{SoundEnvironmentBox, environment_at};
 use crate::way_markers::{WayMarker, WayMarkerKind};
 
 /// `SetNextThink`'s delay in the original (`0x3727c5ac` as a float): the "next step" hop.
@@ -448,6 +449,8 @@ pub(super) struct LevelFlow {
     sound_setups: Vec<StaticSoundSetup>,
     /// Accepted sound commands the audio layer has not taken yet.
     sound_commands: Vec<StaticSoundCommand>,
+    /// The reverb regions the level places, in record order (T09-426).
+    sound_environments: Vec<SoundEnvironmentBox>,
     /// Entities `EnableUsage` switched on (door `DF_CAN_BE_USED`, static model and puppet flags).
     pub(super) usage: BTreeSet<EntityId>,
     messages: Vec<ScriptMessage>,
@@ -516,6 +519,13 @@ impl GameplayWorld {
                 "CStaticModelEntity" => {
                     if let Some(serial) = super::mover_parts::serial_of(record) {
                         self.flow.static_serial.insert(serial, id);
+                    }
+                    continue;
+                }
+                // T09-426: a reverb preset over a box (`crate::sound_environment`).
+                "CEnvSFXEntity" => {
+                    if let Some(region) = self.sound_environment_of(record, id) {
+                        self.flow.sound_environments.push(region);
                     }
                     continue;
                 }
@@ -1286,6 +1296,39 @@ impl GameplayWorld {
     #[must_use]
     pub fn static_sound_mode(&self, id: EntityId) -> Option<StaticSoundMode> {
         self.flow.sounds.get(&id).copied()
+    }
+
+    /// The reverb preset in effect for a listener at `point` (`SfxEnvironment`; 0 is none): that of the smallest `CEnvSFXEntity` box
+    /// that holds it (T09-426).
+    #[must_use]
+    pub fn sound_environment_at(&self, point: Vec3) -> u8 {
+        environment_at(&self.flow.sound_environments, point)
+    }
+
+    /// The reverb regions of the level as placed, in record order.
+    #[must_use]
+    pub fn sound_environments(&self) -> &[SoundEnvironmentBox] {
+        &self.flow.sound_environments
+    }
+
+    /// One `CEnvSFXEntity` record as a region: its preset and the box of its three edge lengths, centred on its placement.
+    fn sound_environment_of(&self, record: &Record, id: EntityId) -> Option<SoundEnvironmentBox> {
+        let transform = self.model.world_transform(id).ok()?;
+        let owner = "CEnvSFXProperties";
+        let preset = match record.find(&MemberKey::named(owner, "1")) {
+            Some(RecordValue::Int(v)) => u8::try_from(*v).ok()?,
+            _ => 0,
+        };
+        let edge = |name: &str| match record.find(&MemberKey::named(owner, name)) {
+            Some(RecordValue::Float(v)) => (*v as f32).max(0.0) * 0.5,
+            Some(RecordValue::Int(v)) => (*v as f32).max(0.0) * 0.5,
+            _ => 0.0,
+        };
+        Some(SoundEnvironmentBox {
+            preset,
+            placement: transform,
+            half_size: [edge("2"), edge("3"), edge("4")],
+        })
     }
 
     /// Every static sound entity of the level as placed (record order), for the layer that plays them.

@@ -88,6 +88,7 @@ pub mod settings;
 pub mod shaker;
 pub mod sniper_zoom;
 pub mod solid_bodies;
+pub mod sound_environment;
 pub mod spawn_shapes;
 pub mod spawner_tweaks;
 pub mod spectate;

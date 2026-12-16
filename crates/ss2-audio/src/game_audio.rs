@@ -129,6 +129,11 @@ impl GameAudio {
         }
     }
 
+    /// The listener is in the `SfxEnvironment` `preset` (0 for none, `ss2_game::sound_environment`): the effects and speech take its reverb.
+    pub fn set_environment(&mut self, preset: u8) {
+        self.engine.set_environment(preset);
+    }
+
     /// Bring the dynamic music in step with the game's slots (`ss2_game::music::MusicView`, mapped by the app): streamed voices on the
     /// music bus, started, held, resumed and set to their volume as the slots say (`crate::music`). Returns the slots whose track (one
     /// that does not loop) has played to its end.

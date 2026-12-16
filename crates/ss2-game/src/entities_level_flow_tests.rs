@@ -1072,3 +1072,52 @@ fn the_retail_objectives_carry_their_text() {
         );
     }
 }
+
+/// A `CEnvSFXEntity` record (T09-426): preset and the three edge lengths, placed at `at`.
+fn environment_box(id: u32, preset: i64, size: [f64; 3], at: [f32; 3]) -> Record {
+    let mut record = plain(id, "CEnvSFXEntity")
+        .member("CEnvSFXProperties", "1", RecordValue::Int(preset))
+        .member("CEnvSFXProperties", "2", RecordValue::Float(size[0]))
+        .member("CEnvSFXProperties", "3", RecordValue::Float(size[1]))
+        .member("CEnvSFXProperties", "4", RecordValue::Float(size[2]));
+    record.placement = Some(Transform::from_translation(at));
+    record
+}
+
+#[test]
+fn a_sound_environment_box_gives_its_preset_to_a_listener_inside() {
+    let (world, _) = spawn(&[
+        environment_box(1, 13, [100.0, 40.0, 100.0], [0.0, 0.0, 0.0]),
+        environment_box(2, 3, [10.0, 10.0, 10.0], [0.0, 0.0, 0.0]),
+    ]);
+    assert_eq!(world.sound_environments().len(), 2);
+    assert_eq!(world.sound_environment_at(Vec3::new(1.0, 1.0, 1.0)), 3);
+    assert_eq!(world.sound_environment_at(Vec3::new(30.0, 1.0, 0.0)), 13);
+    // The edge lengths are whole edges: 40 high is 20 each way.
+    assert_eq!(world.sound_environment_at(Vec3::new(30.0, 25.0, 0.0)), 0);
+    assert_eq!(world.sound_environment_at(Vec3::new(80.0, 0.0, 0.0)), 0);
+}
+
+/// Data-gated: the retail levels place their environment boxes (1 in the village, 2 in the city), every preset is a defined one.
+#[test]
+fn the_retail_levels_place_their_sound_environments() {
+    use ss2_vfs::Vfs;
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let levels = ss2_vfs::levels::discover_levels(&vfs).unwrap();
+    for (id, count) in [("1_3_village", 1), ("1_4_approachingcity", 2)] {
+        let level = levels
+            .iter()
+            .find(|l| l.id.eq_ignore_ascii_case(id))
+            .expect(id);
+        let mut world = GameplayWorld::new();
+        world.spawn_level(&vfs.read(&level.wld).unwrap()).unwrap();
+        let boxes = world.sound_environments();
+        assert_eq!(boxes.len(), count, "{id}");
+        for b in boxes {
+            assert!(b.preset < 20, "{id}: {b:?}");
+            assert!(b.volume() > 0.0, "{id}: {b:?}");
+            eprintln!("{id}: {b:?}");
+        }
+    }
+}

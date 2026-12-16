@@ -17,6 +17,7 @@ pub mod game_audio;
 pub mod mixer;
 pub mod music;
 pub mod resample;
+pub mod reverb;
 pub mod ring;
 pub mod stream;
 pub mod wav;
@@ -40,4 +41,5 @@ pub use mixer::{
 };
 pub use music::{MusicPlayer, MusicSlot, MusicStats};
 pub use resample::Resampler;
+pub use reverb::{ENVIRONMENT_NAMES, Reverb, ReverbParams, reverb_for_environment};
 pub use stream::{OggDecoder, StreamConfig, StreamHandle, StreamHub, StreamReader, StreamStatus};
