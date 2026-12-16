@@ -658,6 +658,84 @@ fn a_puppet_below_the_floor_by_a_step_is_put_on_it_and_one_inside_a_wall_is_not_
 }
 
 #[test]
+fn a_puppet_that_starts_inside_a_wall_is_pushed_out_of_it_and_walks_on() {
+    let mut level = Level::default();
+    level.floor(0.0, (-50.0, 50.0), (-50.0, 50.0));
+    level.block(Vec3::new(5.0, -1.0, -50.0), Vec3::new(6.0, 4.0, 50.0));
+    let world = level.world();
+    let env = GroundEnv {
+        physics: &world,
+        nav: None,
+        gravity: DEFAULT_GRAVITY,
+        platforms: false,
+    };
+    let hull = Hull::STAND_IN;
+    let clear = |at: Vec3| {
+        hull::overlaps(
+            &world,
+            &hull,
+            LIMITS.climb(DEFAULT_GRAVITY),
+            hull::MIN_BAND,
+            at,
+            INSIDE_SHRINK,
+        ) == Some(false)
+    };
+    // Its hull (the narrow band the check uses is 15 cm round) in the face by 3, 8 and 13 cm.
+    for start in [
+        Vec3::new(4.9, 0.0, 0.0),
+        Vec3::new(4.95, 0.0, 3.0),
+        Vec3::new(5.0, 0.0, -2.0),
+    ] {
+        assert!(!clear(start), "{start:?} is a place inside the wall");
+        let mut ground = Ground::default();
+        let mut at = start;
+        // Standing still: the puppet is moved out at once.
+        at = ground.resolve(&env, &LIMITS, at, at, DT);
+        assert!(clear(at), "{start:?} -> {at:?}");
+        assert!(at.distance(start) < 1.5, "{start:?} -> {at:?}");
+        assert!(at.y.abs() < 0.01, "on the floor: {at:?}");
+        // And it goes on walking along the wall without going back in.
+        for _ in 0..60 {
+            let to = at + Vec3::new(1.0, 0.0, 1.0).normalize() * 6.0 * DT;
+            at = ground.resolve(&env, &LIMITS, at, to, DT);
+            assert!(clear(at), "{start:?} -> {at:?}");
+        }
+    }
+}
+
+#[test]
+fn a_puppet_walking_at_a_low_block_never_has_its_hull_in_it() {
+    // A guard for the check at the end of a step (T09-149): whatever the floor does under the
+    // move (the block is climbed by a hop or held), no tick ends with the hull in the block.
+    let mut level = Level::default();
+    level.floor(0.0, (-50.0, 50.0), (-50.0, 50.0));
+    level.block(Vec3::new(3.0, 0.0, -50.0), Vec3::new(9.0, 0.6, 50.0));
+    let world = level.world();
+    let env = GroundEnv {
+        physics: &world,
+        nav: None,
+        gravity: DEFAULT_GRAVITY,
+        platforms: false,
+    };
+    let hull = Hull::STAND_IN;
+    let mut ground = Ground::default();
+    let mut at = Vec3::new(0.0, 0.0, 0.0);
+    for _ in 0..240 {
+        let to = at + Vec3::X * 5.0 * DT;
+        at = ground.resolve(&env, &LIMITS, at, to, DT);
+        let inside = hull::overlaps(
+            &world,
+            &hull,
+            LIMITS.climb(DEFAULT_GRAVITY),
+            hull::MIN_BAND,
+            at,
+            INSIDE_SHRINK,
+        );
+        assert_eq!(inside, Some(false), "{at:?}");
+    }
+}
+
+#[test]
 fn the_mesh_plane_is_the_floor_where_the_collision_has_none() {
     use ss2_world::nav::{NavMesh, NavNode};
     // One node, 100 x 100, a plane rising 0.1 per metre along x.
