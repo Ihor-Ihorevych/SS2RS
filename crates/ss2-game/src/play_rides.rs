@@ -52,6 +52,8 @@ const SITTING_EYE: f32 = 0.7;
 const CAMERA_PROBE: f32 = 0.3;
 /// How far a shot from a ride is aimed when the view meets nothing.
 const AIM_DISTANCE: f32 = 300.0;
+/// How much farther than its length a hovercraft's ray looks for ground to tilt to, metres (T09-435).
+const RAY_SLACK: f32 = 1.0;
 /// The smallest and the largest radius of a flown ride's ball, metres (T09-168: a stand-in for
 /// its mechanism's shapes).
 const FLIGHT_BALL: (f32, f32) = (0.5, 4.0);
@@ -317,7 +319,11 @@ impl PlaySession {
             hover: match self.gameplay.ride_profile(ride).map(|p| p.kind) {
                 Some(RideKind::Ground(Mobility {
                     hover: Some(hover), ..
-                })) => crate::hover::Suspension::fresh(&hover),
+                })) => crate::hover::Suspension::fresh(
+                    &hover,
+                    self.gameplay.ride_lift(ride),
+                    self.scene.gravity.y,
+                ),
                 _ => crate::hover::Suspension::default(),
             },
             guns: [GunClock::default(); 2],
@@ -749,12 +755,31 @@ impl PlaySession {
             let ground = Ray::new(drive.body.position + Vec3::Y * 0.5, Vec3::NEG_Y)
                 .and_then(|ray| world.raycast(&ray, 3.0, &level))
                 .map(|hit| hit.normal);
-            drive.hover.ground = ground.unwrap_or(Vec3::ZERO);
+            // T09-435: the tilt follows the ground under the joint's two rays, as the model
+            // is drawn when settled; a craft without a readable joint follows the one normal.
+            drive.hover.ground = match hover.joint {
+                Some(joint) => {
+                    let origin = drive.body.position
+                        + Vec3::Y * (self.gameplay.ride_lift(drive.ride) + drive.hover.range.rest);
+                    let starts = joint.starts(origin, drive.yaw);
+                    // A ray looks a little farther than it pushes, to see which way the
+                    // ground leans where the craft is about to settle.
+                    let hits = [0, 1].map(|i| {
+                        Ray::new(starts[i], Vec3::NEG_Y)
+                            .and_then(|ray| {
+                                world.raycast(&ray, joint.rays[i].length + RAY_SLACK, &level)
+                            })
+                            .map(|hit| hit.point.y)
+                    });
+                    joint.incline(drive.yaw, starts, hits)
+                }
+                None => ground.unwrap_or(Vec3::ZERO),
+            };
             if drive.body.grounded {
                 drive.body.velocity = crate::hover::jets(
                     &hover,
                     drive.body.velocity,
-                    self.camera.yaw(),
+                    drive.yaw,
                     (along, input.movement.x.clamp(-1.0, 1.0)),
                     (mobility.forward, mobility.backward, mobility.side),
                     (mobility.accel, mobility.decel),
