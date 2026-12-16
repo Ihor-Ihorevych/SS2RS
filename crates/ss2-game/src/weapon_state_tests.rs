@@ -558,3 +558,43 @@ fn determinism_is_not_affected_by_how_a_held_period_is_split_into_steps() {
     assert_eq!(one_step.state(), WeaponState::Boring);
     assert_eq!(many_steps.state(), WeaponState::Boring);
 }
+
+// --- held-trigger rate of fire over a few seconds (T09-370) ---------------------------------------
+//
+// The original has no fixed tick: every rendered frame is one simulation step of the real frame
+// time, a held trigger fires `trunc(elapsed / period)` shots on the first step that finds a whole
+// period gone, and the shot's time is that step's time (the remainder is lost). So the rate a
+// weapon reaches is a property of the frame rate, not only of its data: the same here, because the
+// app steps the machine with the real frame time.
+
+/// Shots fired in `seconds` of held trigger when every step is `1 / hz` long.
+fn shots_held_for(period: f32, hz: u32, seconds: u32) -> u32 {
+    let p = flat(period);
+    let mut w = WeaponMachine::new();
+    let mut ammo = UnlimitedAmmo;
+    let dt = 1.0 / hz as f32;
+    (0..hz * seconds)
+        .map(|_| fire_count(&w.step(dt, true, &p, &mut ammo)))
+        .sum()
+}
+
+#[test]
+fn held_trigger_rate_of_the_uzi_and_the_minigun_over_three_seconds() {
+    // Uzi: 0.12 s a shot (data: 8.33 a second). At 60 steps a second the first step that finds
+    // 0.12 s gone is the eighth (0.1333 s), so about 7.5 a second: 22 or 23 shots in 3 s.
+    let uzi = shots_held_for(0.12, 60, 3);
+    assert!((22..=23).contains(&uzi), "uzi at 60 Hz: {uzi}");
+    // Minigun: 0.035 s a shot (data: 28.6 a second). Three 60 Hz steps (0.05 s) are the first to
+    // pass it, so 20 a second: 59 or 60 shots in 3 s.
+    let gun = shots_held_for(0.035, 60, 3);
+    assert!((59..=60).contains(&gun), "minigun at 60 Hz: {gun}");
+    // A faster frame loses less of each period, so the rate follows the frame rate: 144 steps a
+    // second give the minigun 24 a second, 240 give it 26.7.
+    assert_eq!(shots_held_for(0.035, 144, 3), 72);
+    assert_eq!(shots_held_for(0.035, 240, 3), 80);
+    assert!(shots_held_for(0.12, 144, 3) >= uzi);
+    // It never exceeds the data rate (85 shots in 3 s, 86 counting the first at once), and a slow frame fires the whole periods it
+    // finds in one step (10 steps a second: two a step, about 20 a second).
+    assert!(shots_held_for(0.035, 1000, 3) <= 86);
+    assert_eq!(shots_held_for(0.035, 10, 3), 59);
+}
