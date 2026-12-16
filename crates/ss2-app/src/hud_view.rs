@@ -179,7 +179,7 @@ impl HudView {
             respawn: false,
             strings: StringTable::new(),
             game_over: false,
-            respawn_text: respawn_prompt("Mouse Button 1"),
+            respawn_text: respawn_prompt(&StringTable::new(), "Mouse Button 1"),
             the_end: false,
             power_ups: Vec::new(),
             target: None,
@@ -323,8 +323,8 @@ impl HudView {
     /// Whether the dead player is asked to press fire, and whether the campaign's end is showing.
     pub(crate) fn set_announcements(&mut self, respawn: bool, the_end: bool, fire_key: &str) {
         self.respawn = respawn;
-        if respawn && !self.respawn_text.contains(fire_key) {
-            self.respawn_text = respawn_prompt(fire_key);
+        if respawn {
+            self.respawn_text = respawn_prompt(&self.strings, fire_key);
         }
         self.the_end = the_end;
     }
@@ -508,10 +508,15 @@ impl HudView {
     }
 }
 
-/// What a dead player waiting to come back reads (`ETRSGamePlayerRespawn`, English only).
-pub(crate) fn respawn_prompt(fire: &str) -> String {
-    format!("Press {fire} to respawn")
+/// What a dead player waiting to come back reads (`ETRSGamePlayerRespawn`). The original's text says "fire" where the
+/// key goes; here that word is replaced by the key the player bound. **Stand-in:** the original shows the word itself.
+pub(crate) fn respawn_prompt(strings: &StringTable, fire: &str) -> String {
+    strings.translate(RESPAWN_PROMPT).replacen("fire", fire, 1)
 }
+/// The respawn prompt as the original's own string (`ETRSGamePlayerRespawn`).
+pub(crate) const RESPAWN_PROMPT: &str = "ETRSGamePlayerRespawn=Press fire to respawn";
+/// The line the extra life shows when it is picked up (`ETRSExtraLifeHudElement.Message`).
+pub(crate) const EXTRA_LIFE_MESSAGE: &str = "ETRSExtraLifeHudElement.Message=EXTRA LIFE!";
 /// What the player with no lives left reads (`ETRSGameGameOver`) and the line under it (`ETRSGameOver.PressEsc`), as strings of the original's own form.
 pub(crate) const GAME_OVER: &str = "ETRSGameGameOver=Game over";
 pub(crate) const GAME_OVER_HINT: &str = "ETRSGameOver.PressEsc=Please press 'Esc'";
@@ -628,10 +633,10 @@ pub(crate) fn ammo_icon(kind: AmmoKind) -> AmmoIcon {
 }
 
 /// The name and amount the "picked up" line shows for an effect; `None` for one that has no line (a treasure
-/// only adds score). The names of health, armour, ammunition and the ammunition pack are the items' own strings
-/// (`ETRS<Item>Item.Name`, T10-011). **Stand-in:** the names of a life, the power-ups, a key and a weapon are English
-/// words of the effect (their source in the original is not known, or, for a weapon, the pickup's index is not mapped
-/// to its item name yet).
+/// only adds score). The names of health, armour, ammunition, the ammunition pack, a weapon and the extra life are the
+/// original's own strings (`ETRS<Item>Item.Name`, `ETRSExtraLifeHudElement.Message`, T10-011 and T10-085). **Stand-in:**
+/// the names of the power-ups and of a key are English words of the effect: no string of either is in the original's
+/// code or in the install's menu and HUD tables that this matches.
 pub(crate) fn pickup_label(strings: &StringTable, effect: &ItemEffect) -> Option<(String, i64)> {
     Some(match effect {
         ItemEffect::Health { amount, .. } => (
@@ -643,14 +648,14 @@ pub(crate) fn pickup_label(strings: &StringTable, effect: &ItemEffect) -> Option
             amount.round() as i64,
         ),
         ItemEffect::Treasure { .. } => return None,
-        ItemEffect::Life => ("Extra life".to_owned(), 0),
+        ItemEffect::Life => (strings.translate(EXTRA_LIFE_MESSAGE).into_owned(), 0),
         ItemEffect::PowerUp(index) => (index.hud_name().to_owned(), 0),
         ItemEffect::Key => ("Key".to_owned(), 0),
         ItemEffect::Ammo { kind, amount } => (
             strings.translate(ammo_name(*kind)).into_owned(),
             i64::from(*amount),
         ),
-        ItemEffect::Weapon { .. } => ("Weapon".to_owned(), 0),
+        ItemEffect::Weapon { index, .. } => (weapon_name(strings, *index), 0),
         ItemEffect::AmmoPack { .. } => (
             strings
                 .translate("ETRSAmmoPackItem.Name=Ammo pack")
@@ -658,6 +663,31 @@ pub(crate) fn pickup_label(strings: &StringTable, effect: &ItemEffect) -> Option
             0,
         ),
     })
+}
+
+/// The item name of a weapon by its index: the `ETRS<Weapon>Item.Name` of the weapon's item class (the indices of
+/// `ss2_game::weapon_data::WEAPON_STEMS`, and the combo weapons at 14). **Stand-in:** any other index reads "Weapon".
+fn weapon_name(strings: &StringTable, index: u16) -> String {
+    let tagged = match index {
+        0 => "ETRSCircularSawItem.Name=circular saw",
+        1 => "ETRSZapGunItem.Name=Zap gun",
+        2 => "ETRSAutoShotgunItem.Name=Auto shotgun",
+        3 => "ETRSDoubleShotgunItem.Name=Double shotgun",
+        4 => "ETRSUziItem.Name=Uzi",
+        5 => "ETRSMiniGunItem.Name=Minigun",
+        6 => "ETRSRocketLauncherItem.Name=Rocket launcher",
+        7 => "ETRSGrenadeLauncherItem.Name=Grenade launcher",
+        8 => "ETRSPlasmaRifleItem.Name=Plasma rifle",
+        9 => "ETRSKlodovikItem.Name=Klodovik",
+        10 => "ETRSCannonItem.Name=Cannon",
+        11 => "ETRSSeriousBombItem.Name=Serious bombs",
+        12 => "ETRSColtItem.Name=Colt",
+        13 => "ETRSSniperItem.Name=Sniper",
+        14 => "ETRSComboWeaponsItem.Name=Combo weapons",
+        15 => "ETRSBeamGunItem.Name=Beam gun",
+        _ => return "Weapon".to_owned(),
+    };
+    strings.translate(tagged).into_owned()
 }
 
 /// The item name of an ammunition kind, as the original's own string (`ETRS<Item>Item.Name`).
@@ -713,12 +743,18 @@ mod tests {
         let standard = KeyMap::standard();
         assert_eq!(standard.first_name(USE, "?"), "E");
         assert_eq!(
-            respawn_prompt(&standard.first_name(FIRE, "?")),
+            respawn_prompt(&StringTable::new(), &standard.first_name(FIRE, "?")),
             "Press Mouse Button 1 to respawn"
         );
         let mut hud = HudView::new();
         hud.set_announcements(true, false, "Space");
         assert_eq!(hud.respawn_text, "Press Space to respawn");
+        let mut german = StringTable::new();
+        german.add_table("GamePlayerRespawn=Drücke fire zum Wiederbeleben\n");
+        assert_eq!(
+            respawn_prompt(&german, "Space"),
+            "Drücke Space zum Wiederbeleben"
+        );
     }
 
     #[test]
