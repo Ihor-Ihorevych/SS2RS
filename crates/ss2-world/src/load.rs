@@ -149,8 +149,9 @@
 //! (the palms' gradients, the branches' and rocks' stains) are flagged in [`ShadeMaterial::second_uv`] and the parts
 //! drawn with the material carry that map's coordinates in [`ModelPart::mask_uvs`] (T04-072, RFC 0013 amendment 29);
 //! a later shade config drawn as a pass reads its own on the same second coordinates, and names that map when the
-//! config drawn first needs none (T04-084). One on a third UV map, or on none (id 0), is left out, as are those of a
-//! pass after a config drawn by its own program. How it is drawn is the renderer's matter (RFC 0013 amendment 17).
+//! config drawn first needs none (T04-084). One on a third UV map is flagged in [`ShadeMaterial::third_uv`] and read
+//! on the part's [`ModelPart::third_uvs`] (T04-086, RFC 0013 amendment 35); one on a fourth, or on none (id 0), is left
+//! out, as are those of a pass after a config drawn by its own program. How it is drawn is the renderer's matter (RFC 0013 amendment 17).
 //!
 //! The config's modifiers (`mtr.md`, "Modifiers") become the look's [`ShadeAnimation`] (T04-070, RFC 0013
 //! amendment 22): a gradient or float graph whose target names `constant color`, `illumination`, a group's
@@ -522,6 +523,7 @@ pub fn load_standalone_model(
         materials: Vec::new(),
         material_ids: BTreeMap::new(),
         material_presets: BTreeMap::new(),
+        third_maps: BTreeMap::new(),
         texture_paths: Vec::new(),
         texture_ids: BTreeMap::new(),
         mtr_cache: BTreeMap::new(),
@@ -595,6 +597,7 @@ impl LevelScene {
             materials: Vec::new(),
             material_ids: BTreeMap::new(),
             material_presets: BTreeMap::new(),
+            third_maps: BTreeMap::new(),
             texture_paths: Vec::new(),
             texture_ids: BTreeMap::new(),
             mtr_cache: BTreeMap::new(),
@@ -712,6 +715,7 @@ pub fn load_model_parted_by_bone(
         materials: Vec::new(),
         material_ids: BTreeMap::new(),
         material_presets: BTreeMap::new(),
+        third_maps: BTreeMap::new(),
         texture_paths: Vec::new(),
         texture_ids: BTreeMap::new(),
         mtr_cache: BTreeMap::new(),
@@ -771,6 +775,7 @@ fn scene_of_world(
         materials: Vec::new(),
         material_ids: BTreeMap::new(),
         material_presets: BTreeMap::new(),
+        third_maps: BTreeMap::new(),
         texture_paths: Vec::new(),
         texture_ids: BTreeMap::new(),
         mtr_cache: BTreeMap::new(),
@@ -1567,6 +1572,9 @@ struct Loader<'a> {
     /// applied to (T04-077, [`Loader::placement_materials`]); `true` for the refraction a glass part is drawn with
     /// ([`Loader::glass_in`]).
     material_presets: BTreeMap<u32, (Material, bool)>,
+    /// The UV map id of the third coordinates of each material that reads a shade texture on a third UV map (T04-086,
+    /// [`third_uv_map`]); the parts drawn with it carry those coordinates.
+    third_maps: BTreeMap<u32, u32>,
     /// Distinct textures in order of first use; read after the models.
     texture_paths: Vec<VfsPath>,
     texture_ids: BTreeMap<VfsPath, u32>,
@@ -1735,7 +1743,7 @@ impl Loader<'_> {
             .ok_or_else(|| format!("no bone `{bone}`"))?;
         let materials = self.surface_materials(name, model, 0, lod, embedded);
         let (parts, _, _) = skin::skinned_parts(&lod.surfaces, &skeleton, idents, None, |i| {
-            self.material(materials[i].as_ref())
+            self.skinned_material(materials[i].as_ref())
         });
         let (mut rest, mut moved) = (Vec::new(), Vec::new());
         for part in parts {
@@ -1784,6 +1792,7 @@ impl Loader<'_> {
                         material: part.material,
                         // Every vertex is kept, so the second coordinates stay in step.
                         mask_uvs: part.mask_uvs.clone(),
+                        third_uvs: part.third_uvs.clone(),
                     });
                 }
             }
@@ -2235,23 +2244,30 @@ impl Loader<'_> {
     ) -> (Vec<ModelPart>, Vec<String>) {
         let mut parts: Vec<ModelPart> = Vec::new();
         let mut part_of: BTreeMap<u32, usize> = BTreeMap::new();
-        let mut add = |parts: &mut Vec<ModelPart>, material, surface, uv_map, mask_map| {
-            let i = *part_of.entry(material).or_insert_with(|| {
-                parts.push(ModelPart {
-                    mesh: MeshData::default(),
-                    material,
-                    mask_uvs: None,
+        let mut add =
+            |parts: &mut Vec<ModelPart>, material, surface, uv_map, mask_map, third_map| {
+                let i = *part_of.entry(material).or_insert_with(|| {
+                    parts.push(ModelPart {
+                        mesh: MeshData::default(),
+                        material,
+                        mask_uvs: None,
+                        third_uvs: None,
+                    });
+                    parts.len() - 1
                 });
-                parts.len() - 1
-            });
-            // A layered material's mask has its own coordinates (T04-065); every surface of the part shares the
-            // material, so they stay in step with the vertices.
-            if let Some(map) = mask_map {
-                let uvs = parts[i].mask_uvs.get_or_insert_with(Vec::new);
-                append_uv_stream(uvs, surface, Some(map));
-            }
-            append_surface(&mut parts[i].mesh, surface, uv_map, lightmap_stream);
-        };
+                // A layered material's mask has its own coordinates (T04-065); every surface of the part shares the
+                // material, so they stay in step with the vertices.
+                if let Some(map) = mask_map {
+                    let uvs = parts[i].mask_uvs.get_or_insert_with(Vec::new);
+                    append_uv_stream(uvs, surface, Some(map));
+                }
+                // A shade material's textures on a third UV map (T04-086).
+                if let Some(map) = third_map {
+                    let uvs = parts[i].third_uvs.get_or_insert_with(Vec::new);
+                    append_uv_stream(uvs, surface, Some(map));
+                }
+                append_surface(&mut parts[i].mesh, surface, uv_map, lightmap_stream);
+            };
         for (surface, material) in surfaces.iter().zip(materials) {
             let glass = material.as_ref().is_some_and(is_glass);
             // Glass without a colour of its own is only the glass pane below, not the grey
@@ -2271,11 +2287,12 @@ impl Loader<'_> {
                 } else {
                     second
                 };
-                add(&mut parts, material, surface, uv_map, mask_map);
+                let third = self.third_maps.get(&material).copied();
+                add(&mut parts, material, surface, uv_map, mask_map, third);
             }
             if let Some(m) = material.as_ref().filter(|_| glass) {
                 let (material, uv_map, mask_map) = self.glass_surface(m);
-                add(&mut parts, material, surface, uv_map, mask_map);
+                add(&mut parts, material, surface, uv_map, mask_map, None);
             }
         }
         let mut kept = Vec::with_capacity(parts.len());
@@ -2397,10 +2414,19 @@ impl Loader<'_> {
     /// [`Loader::material`] for a surface of an animated model (T04-080): glass without a colour of its own is drawn
     /// as a static one is. A glass surface with a colour texture keeps only that: a surface of a skinned part is in
     /// one material.
-    fn skinned_material(&mut self, material: Option<&Material>) -> (u32, Option<u32>, Option<u32>) {
+    fn skinned_material(
+        &mut self,
+        material: Option<&Material>,
+    ) -> (u32, Option<u32>, Option<u32>, Option<u32>) {
         match material.filter(|m| is_glass(m) && m.base_color_texture().is_none()) {
-            Some(m) => self.glass_surface(m),
-            None => self.material(material),
+            Some(m) => {
+                let (id, uv_map, second) = self.glass_surface(m);
+                (id, uv_map, second, None)
+            }
+            None => {
+                let (id, uv_map, second) = self.material(material);
+                (id, uv_map, second, self.third_maps.get(&id).copied())
+            }
         }
     }
 
@@ -2573,8 +2599,9 @@ impl Loader<'_> {
             _ => None,
         };
         let second = second_uv_map(config, uv_map);
+        let third = third_uv_map(config, uv_map, second);
         let shade = match config.args_class.as_str() {
-            "CShadeShaderArgs" => self.shade(config, uv_map, second),
+            "CShadeShaderArgs" => self.shade(config, uv_map, (second, third)),
             "CPixelightShaderArgs" => self.scrolling_pixelight(config),
             _ => None,
         };
@@ -2586,7 +2613,7 @@ impl Loader<'_> {
             .and_then(|c| {
                 let c = frame::effective(c, outer);
                 let uv = program_uv_map(&c).or(uv_map);
-                let pass = self.pass(&c, uv, None)?;
+                let pass = self.pass(&c, uv, (None, None))?;
                 Some((
                     MaterialPass {
                         replaces_base: true,
@@ -2595,13 +2622,13 @@ impl Loader<'_> {
                     uv,
                 ))
             });
-        let (uv_map, passes, second) = match first {
+        let (uv_map, passes, second, third) = match first {
             Some((first, uv)) => {
                 let later: Vec<ShaderConfig> =
                     pc[1..].iter().map(|c| frame::effective(c, outer)).collect();
                 let mut passes = vec![first];
-                passes.extend(later.iter().filter_map(|c| self.pass(c, uv, None)));
-                (uv, passes, second)
+                passes.extend(later.iter().filter_map(|c| self.pass(c, uv, (None, None))));
+                (uv, passes, second, third)
             }
             None => {
                 // T04-071: the configs after the one drawn above, each drawn over it as the original draws a preset (a
@@ -2623,11 +2650,17 @@ impl Loader<'_> {
                         .filter(|c| c.uv_map_of(10) == uv_map)
                         .find_map(|c| second_uv_map(c, uv_map))
                 });
+                let third = third.or_else(|| {
+                    later
+                        .iter()
+                        .filter(|c| c.uv_map_of(10) == uv_map)
+                        .find_map(|c| third_uv_map(c, uv_map, second))
+                });
                 let passes = later
                     .iter()
-                    .filter_map(|c| self.pass(c, uv_map, second))
+                    .filter_map(|c| self.pass(c, uv_map, (second, third)))
                     .collect();
-                (uv_map, passes, second)
+                (uv_map, passes, second, third)
             }
         };
         let data = MaterialData {
@@ -2648,7 +2681,13 @@ impl Loader<'_> {
             drops_lightmap: frame::drops_lightmap(stored, outer),
         };
         let second = second.filter(|_| reads_second_uvs(&data));
-        (self.intern_salted(data, &salt), uv_map, second)
+        let third = third.filter(|_| second.is_some() && reads_third_uvs(&data));
+        let id = self.intern_salted(data, &salt);
+        // The part's third coordinates are kept by the material (one per material: the same configs always name the same map).
+        if let Some(map) = third {
+            self.third_maps.insert(id, map);
+        }
+        (id, uv_map, second)
     }
 
     /// A config drawn after the first of its preset as its own pass (module docs, "Passes"; RFC 0013 amendment 26), on
@@ -2659,7 +2698,7 @@ impl Loader<'_> {
         &mut self,
         config: &ShaderConfig,
         uv_map: Option<u32>,
-        second: Option<u32>,
+        extra: (Option<u32>, Option<u32>),
     ) -> Option<MaterialPass> {
         let float = |member: u32, default: f32| match config.param(member) {
             Some(Param::Float(v)) if v.is_finite() => *v,
@@ -2705,7 +2744,7 @@ impl Loader<'_> {
                 let texture = self.texture_param(config, 10)?;
                 (
                     Some(texture),
-                    PassProgram::Shade(self.shade(config, uv_map, second)?),
+                    PassProgram::Shade(self.shade(config, uv_map, extra)?),
                 )
             }
             "CSpecularShaderArgs" => {
@@ -2796,7 +2835,7 @@ impl Loader<'_> {
         &mut self,
         config: &ShaderConfig,
         uv_map: Option<u32>,
-        second: Option<u32>,
+        (second, third): (Option<u32>, Option<u32>),
     ) -> Option<ShadeMaterial> {
         let float = |member: u32, default: f32| match config.param(member) {
             Some(Param::Float(v)) if v.is_finite() => *v,
@@ -2834,8 +2873,12 @@ impl Loader<'_> {
             .filter_map(|g| texture_path(g).map(|p| (g, p)))
             .collect();
         let add_group = ((add_colour >> 24) != 0).then(|| groups.pop()).flatten();
-        // On the base texture's coordinates or on the part's second ones (T04-072); a layer on a third set is left out.
-        let on_second = |group: u32| config.uv_map_of(group) != uv_map;
+        // On the base texture's coordinates, on the part's second ones (T04-072) or on its third ones (T04-086); a layer
+        // on another set is left out.
+        let other = |group: u32| config.uv_map_of(group) != uv_map;
+        let on_third =
+            |group: u32| other(group) && third.is_some() && config.uv_map_of(group) == third;
+        let on_second = |group: u32| other(group) && !on_third(group);
         let mut layer = |(group, raw): (u32, String), colour: [f32; 4]| {
             if on_second(group) && (second.is_none() || config.uv_map_of(group) != second) {
                 return None;
@@ -2869,18 +2912,27 @@ impl Loader<'_> {
         slots.extend(add_group.as_ref().map(|(g, _)| (*g, ShadeLayer::Add)));
         let mut shades = [None; 3];
         let mut second_uv = [false; 4];
-        for ((slot, flag), g) in shades.iter_mut().zip(&mut second_uv).zip(groups) {
+        let mut third_uv = [false; 4];
+        for (((slot, flag), flag3), g) in shades
+            .iter_mut()
+            .zip(&mut second_uv)
+            .zip(&mut third_uv)
+            .zip(groups)
+        {
             let group = g.0;
             *slot = layer(g, [0.5; 4]);
             *flag = slot.is_some() && on_second(group);
+            *flag3 = slot.is_some() && on_third(group);
         }
         let strength = ((add_colour >> 24) & 0xFF) as f32 / 255.0;
         let add = add_group.and_then(|g| {
             let c = stored(add_colour);
             second_uv[3] = on_second(g.0);
+            third_uv[3] = on_third(g.0);
             layer(g, [c[0] * strength, c[1] * strength, c[2] * strength, 1.0])
         });
         second_uv[3] &= add.is_some();
+        third_uv[3] &= add.is_some();
         let base = (
             [float(12, 1.0), float(13, 1.0)],
             [float(14, 0.0), float(15, 0.0)],
@@ -2899,6 +2951,7 @@ impl Loader<'_> {
             shades,
             add,
             second_uv,
+            third_uv,
             animation,
         })
     }
@@ -2938,6 +2991,7 @@ impl Loader<'_> {
             shades: [None; 3],
             add: None,
             second_uv: [false; 4],
+            third_uv: [false; 4],
             animation: Some(animation),
         })
     }
@@ -3393,8 +3447,17 @@ fn material_uv_ids(material: &Material) -> Vec<u32> {
 /// Whether `material` reads a shade or add texture on the part's second coordinates: its own shade look or that of a
 /// shade pass (T04-072, T04-084).
 fn reads_second_uvs(material: &MaterialData) -> bool {
-    let shade = |s: &ShadeMaterial| s.second_uv.contains(&true);
-    material.shade.as_ref().is_some_and(shade)
+    reads_uvs(material, |s| s.second_uv.contains(&true))
+}
+
+/// Whether `material` reads a shade or add texture on the part's third coordinates (T04-086).
+fn reads_third_uvs(material: &MaterialData) -> bool {
+    reads_uvs(material, |s| s.third_uv.contains(&true))
+}
+
+/// Whether `shade` holds for the shade look of `material` or of one of its shade passes.
+fn reads_uvs(material: &MaterialData, shade: impl Fn(&ShadeMaterial) -> bool) -> bool {
+    material.shade.as_ref().is_some_and(&shade)
         || material.passes.iter().any(|p| match &p.program {
             PassProgram::Shade(s) => shade(s),
             _ => false,
@@ -3404,6 +3467,18 @@ fn reads_second_uvs(material: &MaterialData) -> bool {
 /// The UV map a shade config's (`CShadeShaderArgs`) shade or add textures need besides the base texture's `uv_map`: that
 /// of the first of them on another one (T04-072). A UV map id of 0 names no map and is not taken.
 fn second_uv_map(config: &ShaderConfig, uv_map: Option<u32>) -> Option<u32> {
+    other_uv_map(config, |m| m != uv_map)
+}
+
+/// The UV map of the first shade or add texture of `config` that is on neither the base texture's `uv_map` nor the
+/// `second` one (T04-086: the stain `Stain06`): the part's third coordinates.
+fn third_uv_map(config: &ShaderConfig, uv_map: Option<u32>, second: Option<u32>) -> Option<u32> {
+    second?;
+    other_uv_map(config, |m| m != uv_map && m != second)
+}
+
+/// The first named UV map of a shade config's shade or add textures that `wanted` accepts.
+fn other_uv_map(config: &ShaderConfig, wanted: impl Fn(Option<u32>) -> bool) -> Option<u32> {
     if config.args_class != "CShadeShaderArgs" {
         return None;
     }
@@ -3416,7 +3491,7 @@ fn second_uv_map(config: &ShaderConfig, uv_map: Option<u32>) -> Option<u32> {
             )
         })
         .map(|g| config.uv_map_of(g))
-        .find(|m| *m != uv_map && m.is_some_and(|id| id != 0))
+        .find(|m| wanted(*m) && m.is_some_and(|id| id != 0))
         .flatten()
 }
 
