@@ -10,7 +10,7 @@ use ss2_core::math::Vec2;
 use ss2_core::settings::Settings;
 use ss2_game::player_view::{MAIN_FOV_X_AT_4_3_DEG, main_view_fov_y, main_view_fov_y_for};
 use ss2_game::settings::{
-    GameSettings, GameplaySettings, build_screen_with_keys, options_text_has_quality,
+    GameSettings, GameplaySettings, build_screen_with_keys, options_hub, options_text_has_quality,
     options_text_has_row,
 };
 use ss2_platform_api::{MonitorInfo, resolution_list, select_monitor};
@@ -125,7 +125,13 @@ pub(crate) fn panel(
         }
         Ok(screen)
     }) {
-        Ok(screen) => Some(OptionsPanel::new(screen)),
+        Ok(screen) => match options_hub(&screen) {
+            Ok(hub) => Some(OptionsPanel::new(screen).with_hub(hub)),
+            Err(e) => {
+                tracing::warn!("cannot build the options hub: {e}");
+                Some(OptionsPanel::new(screen))
+            }
+        },
         Err(e) => {
             tracing::warn!("cannot build the options screen: {e}");
             None

@@ -523,3 +523,295 @@ fn key_names_split_on_the_separator() {
     );
     assert!(split_keys("").is_empty());
 }
+
+// ------------------------------------------------------------------ T10-092: the hub of pages
+
+use crate::options_hub::{OptionsHub, OptionsPage};
+
+/// A screen of three tabs (video with a risky row, audio, extra) and a hub: Audio then Video as links, the extra page opening from the video page.
+fn hub_panel() -> OptionsPanel {
+    let mut tabs = vec![];
+    let volume = || RowKind::Range {
+        min: 0.0,
+        max: 1.0,
+        step: 0.1,
+    };
+    tabs.push(TabSpec::new(
+        "Video",
+        vec![
+            RowSpec::new(
+                "size",
+                "Resolution",
+                RowKind::Choice(vec!["800x600".into(), "1280x720".into()]),
+                "800x600",
+            )
+            .risky(),
+            RowSpec::new("vsync", "Vertical sync", RowKind::Toggle, "on"),
+        ],
+    ));
+    tabs.push(TabSpec::new(
+        "Audio",
+        vec![
+            RowSpec::new("master", "Master volume", volume(), "0.8"),
+            RowSpec::new("music", "Music volume", volume(), "0.5"),
+        ],
+    ));
+    tabs.push(TabSpec::new(
+        "Extra",
+        vec![RowSpec::new("fog", "Fog", RowKind::Toggle, "off")],
+    ));
+    let page = |title: &str, tab, links: &[usize]| OptionsPage {
+        title: title.to_owned(),
+        tab,
+        links: links.to_vec(),
+    };
+    let hub = OptionsHub::new(
+        vec![1, 0],
+        vec![
+            page("VIDEO OPTIONS", 0, &[2]),
+            page("AUDIO OPTIONS", 1, &[]),
+            page("EXTRA", 2, &[]),
+        ],
+    )
+    .unwrap();
+    let mut p = OptionsPanel::new(SettingsScreen::new(tabs, 15.0).unwrap()).with_hub(hub);
+    p.set_original(true);
+    p
+}
+
+fn entry_labels(p: &OptionsPanel) -> Vec<String> {
+    p.view().entries.into_iter().map(|e| e.label).collect()
+}
+
+fn button_labels(p: &OptionsPanel) -> Vec<String> {
+    p.view().buttons.into_iter().map(|b| b.label).collect()
+}
+
+#[test]
+fn the_panel_with_a_hub_starts_on_its_links_with_no_strip_of_tabs() {
+    let mut p = hub_panel();
+    assert!(p.on_hub());
+    let view = p.view();
+    assert_eq!(view.caption, "OPTIONS");
+    assert_eq!(entry_labels(&p), ["AUDIO OPTIONS", "VIDEO OPTIONS"]);
+    assert!(view.tabs.is_empty() && view.rows.is_empty() && view.buttons.is_empty());
+    assert!(view.entries[0].focused && !view.entries[1].focused);
+    // up and down walk the links and wrap
+    press(&mut p, NavInput::Down);
+    assert!(p.view().entries[1].focused);
+    press(&mut p, NavInput::Down);
+    assert!(p.view().entries[0].focused);
+    press(&mut p, NavInput::Up);
+    assert!(p.view().entries[1].focused);
+    // left and right do nothing here
+    assert_eq!(press(&mut p, NavInput::Left), PanelOutcome::NONE);
+    assert!(p.on_hub());
+}
+
+#[test]
+fn a_link_opens_its_page_and_back_returns_to_the_link_and_then_leaves() {
+    let mut p = hub_panel();
+    press(&mut p, NavInput::Activate);
+    assert!(!p.on_hub());
+    let view = p.view();
+    assert_eq!(view.caption, "AUDIO OPTIONS");
+    assert!(view.tabs.is_empty() && view.entries.is_empty());
+    let labels: Vec<_> = view.rows.iter().map(|r| r.label.as_str()).collect();
+    assert_eq!(labels, ["Master volume", "Music volume"]);
+    assert_eq!(p.screen().tab(), 1);
+    assert_eq!(p.screen().focused(), "master");
+    assert_eq!(press(&mut p, NavInput::Back), PanelOutcome::NONE);
+    assert!(p.on_hub());
+    assert!(p.view().entries[0].focused);
+    // from the second link too, with the focus where it was
+    press(&mut p, NavInput::Down);
+    press(&mut p, NavInput::Activate);
+    assert_eq!(p.view().caption, "VIDEO OPTIONS");
+    press(&mut p, NavInput::Back);
+    assert!(p.view().entries[1].focused);
+    // Back on the hub leaves the options
+    assert_eq!(press(&mut p, NavInput::Back), PanelOutcome::CLOSE);
+}
+
+#[test]
+fn a_page_has_its_own_buttons_and_the_one_that_opens_a_page_comes_back() {
+    let mut p = hub_panel();
+    // audio: only Defaults (no row waits for Apply)
+    press(&mut p, NavInput::Activate);
+    assert_eq!(button_labels(&p), ["DEFAULT SETTINGS"]);
+    press(&mut p, NavInput::Back);
+    // video: the page it opens, Defaults and Apply, in the original's order
+    press(&mut p, NavInput::Down);
+    press(&mut p, NavInput::Activate);
+    assert_eq!(button_labels(&p), ["EXTRA", "DEFAULT SETTINGS", "APPLY"]);
+    // down from the last row goes to the first button
+    press(&mut p, NavInput::Down);
+    press(&mut p, NavInput::Down);
+    assert_eq!(p.slot, Slot::Footer(0));
+    press(&mut p, NavInput::Activate);
+    assert_eq!(p.view().caption, "EXTRA");
+    assert_eq!(p.screen().focused(), "fog");
+    // Back goes to the video page with the focus on the button that opened this one
+    press(&mut p, NavInput::Back);
+    assert_eq!(p.view().caption, "VIDEO OPTIONS");
+    assert_eq!(p.slot, Slot::Footer(0));
+    // and once more to the hub, on the link of the video page
+    press(&mut p, NavInput::Back);
+    assert!(p.on_hub() && p.view().entries[1].focused);
+}
+
+#[test]
+fn the_placeholder_look_has_a_back_button_the_original_looks_has_a_back_in_its_bar() {
+    let mut p = hub_panel();
+    press(&mut p, NavInput::Activate);
+    assert_eq!(button_labels(&p), ["DEFAULT SETTINGS"]);
+    assert!(p.view().back.is_some());
+    p.set_original(false);
+    assert_eq!(button_labels(&p), ["DEFAULT SETTINGS", "BACK"]);
+    assert!(p.view().back.is_none());
+    press(&mut p, NavInput::Down);
+    press(&mut p, NavInput::Down);
+    assert_eq!(p.slot, Slot::Footer(0));
+    press(&mut p, NavInput::Right);
+    assert_eq!(press(&mut p, NavInput::Activate), PanelOutcome::NONE);
+    assert!(p.on_hub(), "the Back button returns to the hub");
+}
+
+#[test]
+fn an_edit_on_a_page_applies_a_risky_one_waits_and_back_drops_it() {
+    let mut p = hub_panel();
+    press(&mut p, NavInput::Activate);
+    assert_eq!(press(&mut p, NavInput::Right), PanelOutcome::APPLIED);
+    assert_eq!(p.screen().applied("master"), Some("0.9"));
+    press(&mut p, NavInput::Back);
+    press(&mut p, NavInput::Down);
+    press(&mut p, NavInput::Activate);
+    assert_eq!(p.screen().focused(), "size");
+    assert_eq!(press(&mut p, NavInput::Right), PanelOutcome::NONE);
+    assert!(
+        p.screen().is_changed("size"),
+        "the resolution waits for Apply"
+    );
+    assert_eq!(button_labels(&p)[2], "APPLY (1)");
+    press(&mut p, NavInput::Back);
+    assert!(!p.screen().has_changes());
+    assert_eq!(p.screen().applied("size"), Some("800x600"));
+}
+
+#[test]
+fn apply_on_a_page_opens_the_countdown_and_defaults_resets_only_that_page() {
+    let mut p = hub_panel();
+    // edit audio and vsync, then reset the video page only
+    press(&mut p, NavInput::Activate);
+    press(&mut p, NavInput::Right);
+    assert_eq!(p.screen().applied("master"), Some("0.9"));
+    press(&mut p, NavInput::Back);
+    press(&mut p, NavInput::Down);
+    press(&mut p, NavInput::Activate);
+    press(&mut p, NavInput::Down);
+    press(&mut p, NavInput::Right);
+    assert_eq!(p.screen().applied("vsync"), Some("off"));
+    // Defaults is the second button of the video page
+    press(&mut p, NavInput::Down);
+    assert_eq!(p.slot, Slot::Footer(0));
+    press(&mut p, NavInput::Right);
+    assert_eq!(press(&mut p, NavInput::Activate), PanelOutcome::APPLIED);
+    assert_eq!(p.screen().applied("vsync"), Some("on"));
+    assert_eq!(p.screen().applied("master"), Some("0.9"), "audio untouched");
+    // Apply with a resolution waiting asks
+    press(&mut p, NavInput::Up);
+    press(&mut p, NavInput::Up);
+    assert_eq!(p.screen().focused(), "size");
+    press(&mut p, NavInput::Right);
+    assert!(p.screen().is_changed("size"));
+    p.slot = Slot::Footer(2);
+    assert_eq!(press(&mut p, NavInput::Activate), PanelOutcome::APPLIED);
+    assert!(p.is_confirming());
+    assert_eq!(
+        p.view().confirm.as_deref().map(|c| c.starts_with("Keep")),
+        Some(true)
+    );
+}
+
+#[test]
+fn the_pointer_opens_links_clicks_back_in_the_bar_and_buttons() {
+    let mut p = hub_panel();
+    let at = |r: Rect| Vec2 {
+        x: r.x + r.w / 2.0,
+        y: r.y + r.h / 2.0,
+    };
+    // hovering a link focuses it; a click opens it
+    let second = p.view().entries[1].rect;
+    p.handle(UiInput::PointerMoved(at(second)));
+    assert!(p.view().entries[1].focused);
+    p.handle(UiInput::PointerPressed(at(second)));
+    assert_eq!(p.view().caption, "VIDEO OPTIONS");
+    // the button that opens a page, then the "back" of the bar twice
+    let button = p.view().buttons[0].rect;
+    p.handle(UiInput::PointerPressed(at(button)));
+    assert_eq!(p.view().caption, "EXTRA");
+    let back = p.view().back.expect("the original's bar has a back");
+    p.handle(UiInput::PointerPressed(at(back)));
+    assert_eq!(p.view().caption, "VIDEO OPTIONS");
+    p.handle(UiInput::PointerPressed(at(back)));
+    assert!(p.on_hub());
+    assert_eq!(
+        p.handle(UiInput::PointerPressed(at(back))),
+        PanelOutcome::CLOSE
+    );
+}
+
+#[test]
+fn the_hub_and_its_pages_draw_in_the_placeholder_look_inside_the_canvas() {
+    let mut p = hub_panel();
+    p.set_original(false);
+    let mut list = DrawList::default();
+    p.draw_into(&mut list);
+    let words: Vec<String> = list.texts.iter().map(|t| t.text.to_string()).collect();
+    assert_eq!(words, ["Options", "AUDIO OPTIONS", "VIDEO OPTIONS"]);
+    press(&mut p, NavInput::Down);
+    press(&mut p, NavInput::Activate);
+    p.draw_into(&mut list);
+    let words: Vec<String> = list.texts.iter().map(|t| t.text.to_string()).collect();
+    assert_eq!(words[0], "VIDEO OPTIONS");
+    for needle in [
+        "Resolution",
+        "Vertical sync",
+        "EXTRA",
+        "DEFAULT SETTINGS",
+        "APPLY",
+        "BACK",
+    ] {
+        assert!(words.iter().any(|w| w == needle), "{needle} in {words:?}");
+    }
+    for quad in &list.quads {
+        let r = quad.rect;
+        assert!(r.x >= 0.0 && r.y >= 0.0 && r.x + r.w <= CANVAS_W && r.y + r.h <= CANVAS_H);
+    }
+}
+
+#[test]
+fn the_menu_back_from_the_hub_leaves_the_options_screen() {
+    let mut m = Menu::new(Settings::default());
+    m.handle(nav(NavInput::Down));
+    assert_eq!(
+        m.handle(nav(NavInput::Activate)),
+        vec![MenuCommand::OpenOptions]
+    );
+    m.set_options_panel(hub_panel());
+    assert!(m.shows_options_panel());
+    m.handle(nav(NavInput::Activate));
+    assert_eq!(
+        m.screen(),
+        ScreenId::Options,
+        "a page is still the options screen"
+    );
+    assert!(m.handle(nav(NavInput::Back)).is_empty());
+    assert_eq!(
+        m.screen(),
+        ScreenId::Options,
+        "back from a page shows the hub"
+    );
+    assert!(m.handle(nav(NavInput::Back)).is_empty());
+    assert_eq!(m.screen(), ScreenId::Main);
+}

@@ -132,9 +132,11 @@ fn the_panel_hides_what_the_app_cannot_use_and_reads_back_with_it_intact() {
             "Audio",
             "Gameplay",
             "Controls",
-            "Accessibility"
+            "Accessibility",
+            "Network"
         ]
     );
+    assert!(panel.on_hub(), "the options open on the hub of pages");
     for hidden in HIDDEN_ROWS {
         assert!(screen.row(hidden).is_none(), "{hidden}");
     }

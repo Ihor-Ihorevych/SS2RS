@@ -24,16 +24,35 @@ All values are **text**, in the spelling the existing option sets already use (`
 - **The countdown.** Rows marked **risky** (here: the window mode and the resolution, the two that can leave a player with a screen they cannot read) start a question when applied: `apply(now)` returns `confirm_until = now + 15 s` (the time is the caller's argument; there is no clock in the model). The new values are in force while the question is open. `confirm()` keeps them; `revert_applied()` or `tick(now)` once `now >= deadline` puts the previous values back and returns the list of changes to undo, with pending equal to applied again. While the question is open rows cannot be edited or applied (`Locked`), but the focus can move. `confirm_prompt(now)` reads `Keep these settings? Reverting in 12 s` and counts whole seconds upward, so it never shows `0 s` before the time is out. A time that is not a finite number is ignored (`tick`) or refused (`apply`: nothing is applied). Fifteen seconds is my guess, not a researched number.
 - **Reset to defaults** is an edit: it sets every pending value to its default and still needs Apply (and, for the resolution, confirmation).
 
+## The hub of pages (T10-092)
+
+In the app the tabs are not shown as a strip. **Options** opens the original's page of four links in the order they stand on its screen (**Game, Video, Audio, Network**, `cmsoptionsselection`), each opening one page of rows on its own screen; Esc (or the "back" of the button bar, which the pointer can click) returns to what opened the page, and from the hub to the menu. `ss2_ui::options_hub::OptionsHub` says which tab each page shows and which page opens from which (`ss2_game::settings::options_hub` builds it); without a hub the panel keeps the strip of tabs (the model's tests, hosts without one).
+
+| Page (caption) | Tab | Rows, in the original's order where it has the row |
+|---|---|---|
+| Game options | Gameplay | difficulty, combo weapons, vertical weapons list, crosshair picture, colour, size; buttons **Controls**, **Accessibility**, Default settings |
+| Video options | Video | display mode, resolution, anti-aliasing, vertical sync, field of view; buttons **Advanced video options**, Default settings, Apply |
+| Advanced video options | Graphics | the quality rows |
+| Audio options | Audio | master, effects, music, voice, interface volume |
+| Network options | Network | connection type, max BPS down, max BPS up; Default settings |
+| Controls | Controls | as the Controls tab |
+| Accessibility | Accessibility | as the Accessibility tab |
+
+The original's four links and the row order are those of its layouts (`CMSOptionsSelection`, `CMSVideoOptions`, `CMSAudioOptions`, `CMSGameOptions`, `CMSNetworkOptions`; the order of a page is that of its arranger). Where ours has no row of the original's (quality preset, texture size, maximum FPS, gamma, movie volume, the voice and subtitle rows, radar, sprinting, the audio hardware rows, auto-detect) it is simply missing; rows the original has no place for went where they fit best: **Controls** (the original keeps the player's controls in the profile's advanced options behind its Game link) and **Accessibility** (not in the original) open from the Game page, the quality rows (**Graphics**) open from the Video page as the original's advanced video options do. A page's buttons come after its rows in the original's order (advanced, default settings, apply); **Default settings** puts back the rows of that page only, **Apply** is on the pages that have a row waiting for it (the display mode and the resolution), and the placeholder look has a Back button (the original's has its button bar). Leaving a page drops edits that still wait for Apply.
+
+**The Network page** has the original's connection types (56k modem, ISDN, Cable/ADSL, Custom) with its presets (3,000/12,000, 5,000/65,536, 7,500/100,000 bytes per second up/down) and the two limits with the integer boxes' ranges (up 2,000 to 10,000 by 500, down 10,000 to 200,000 by 5,000; defaults Cable/ADSL, 7,500 and 100,000). **Stand-ins:** the two limits are plain rows, they do not follow the connection type as the original's boxes do (they count only with Custom, `NetworkSettings::limits`), and nothing reads any of it yet: the game does not connect (T10-018b). The values are saved in `options.toml`; an older file without them loads the defaults.
+
 ## The tabs
 
 | Tab | Rows |
 |---|---|
-| **Video** | `window_mode` (windowed, borderless, exclusive: risky), `resolution` (risky), `vsync`, `fov` (30 to 120 degrees in steps of 5, default 80: the range and default of the `r_fov` console variable), `aspect` (letterbox or expand: `ss2_ui::scale`), `ui_scale` (50 % to 100 %) |
+| **Video** | `window_mode` (windowed, borderless, exclusive: risky), `resolution` (risky), `msaa`, `vsync`, `fov` (30 to 120 degrees in steps of 5, default 80: the range and default of the `r_fov` console variable), `aspect` (letterbox or expand: `ss2_ui::scale`), `ui_scale` (50 % to 100 %) |
 | **Graphics** | every option of `QualitySettings::options()` (11), with steps 0.25 for `lod_bias`, 0.1 for `view_distance`, 0.05 for `particle_density` and `render_scale`, 50 for `max_decals`; `set_quality_preset(screen, tier)` sets the pending values of all of them and `quality_label_of(screen)` names the preset they equal or `Custom` |
-| **Audio** | `master_volume`, `music_volume`, `sfx_volume`, `voice_volume`, `ui_volume`: one per `ss2_audio_api::Bus` in the order of `Bus::ALL`, 0 to 100 % in steps of 10 %; `AudioSettings::apply(&mut dyn Audio)` and `read(&dyn Audio)` talk to the mixer |
+| **Audio** | `master_volume`, `music_volume`, `sfx_volume`, `voice_volume`, `ui_volume`: one per `ss2_audio_api::Bus`, 0 to 100 % in steps of 10 % (shown master, effects, music, voice, interface as the original's page does; the settings keep the order of `Bus::ALL`); `AudioSettings::apply(&mut dyn Audio)` and `read(&dyn Audio)` talk to the mixer |
 | **Gameplay** | `difficulty`, `combo_weapons` (the Options row of T09-192) and `vertical_weapons_list` (T09-186) |
 | **Controls** (T10-049) | `mouse_sensitivity` (25 % to 400 %, default 100 %), `invert_mouse` (shown as "Invert look", the original's name), then one `key_<action>` row per action (`RowKind::Key`: up to two keyboard or mouse keys, `ss2-app`'s `controls` module). Enter (or a click) on a key row waits for the next key or mouse button, which goes first and is taken from every other row; Delete takes the row's keys away and Esc keeps them. A tab longer than 11 rows scrolls with the focus. Saved in `bindings.toml`; the first values are the standard keys with the keys of the player's own profile in the install over them |
 | **Accessibility** | every option of `AccessibilitySettings` (10): text size, colour-blind mode, subtitle size and background, the three reductions, hold or toggle for crouch, sprint and aim |
+| **Network** (T10-092) | `connection_type`, `max_bps_down`, `max_bps_up` (see the hub above) |
 
 The resolution row lists what the caller gives `build_screen` (use `ss2_platform_api::resolution_list` of the monitor), plus the current resolution if it is missing, smallest first (so "increase" goes to a larger resolution). Its default is 1920x1080 if the list has it, else the largest.
 
@@ -66,9 +85,9 @@ The resolution row lists what the caller gives `build_screen` (use `ss2_platform
 
 ## Not covered (follow-up T10-012b)
 
-- **The screen has the original's look only with the game's data** (T10-050; the placeholder otherwise). A tab longer than the rows in view scrolls with the focus (the Controls tab, T10-049); no mouse wheel. No "Preset" selector (`set_quality_preset` and `quality_label_of` exist, nothing shows them), no slider drag, no `ss2_ui::focus` hookup (T10-005b), labels are English literals (T10-011), not the original's layout (hub with Video, Audio, Game and Network screens). The golden images of the screens are of the **built-in** options rows (no panel attached); the tabbed screen has none yet (T10-015b).
+- **The screen has the original's look only with the game's data** (T10-050; the placeholder otherwise). A tab longer than the rows in view scrolls with the focus (the Controls tab, T10-049); no mouse wheel. No "Preset" selector (`set_quality_preset` and `quality_label_of` exist, nothing shows them), no slider drag, no `ss2_ui::focus` hookup (T10-005b), labels are English literals (T10-011). The hub of pages is done (T10-092); the pages' rows are not the original's own rows (see the hub above). The golden images of the screens are of the **built-in** options rows (no panel attached); the tabbed screen has none yet (T10-015b).
 - **Not put to work:** the accessibility options, the UI aspect and size (rows hidden), the refresh rate and the monitor (not rows). Exclusive fullscreen asks the window layer for the closest video mode of the chosen resolution, falling back to borderless when the monitor lists none; it was not tried on a real display here.
-- **No controls tab (T03-005 rebinding), no network tab**: the title names them; they are not done. The rest of the session options (`crate::rules::GameRules`: lives, sprinting, ...) have no row.
+- **The Network page is a stand-in** (T10-092: the rows and the file, nothing reads them). The rest of the session options (`crate::rules::GameRules`: lives, sprinting, ...) have no row.
 - **Choice words are shown capitalised, not translated or prettified**: `shadows` reads `Medium`.
 - **The 15-second countdown is a guess.**
 - **No "unsaved changes?" flow**: Back drops what is waiting.

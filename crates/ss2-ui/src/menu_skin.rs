@@ -468,18 +468,30 @@ impl MenuSkin {
             WHITE,
         );
         let left = HAlign::Left;
-        Self::text(
-            out,
-            zurich,
-            ZURICH_SCALE,
-            "OPTIONS",
-            54.5,
-            70.5,
-            left,
-            WHITE,
-        );
+        let caption = if view.caption.is_empty() {
+            "OPTIONS"
+        } else {
+            &view.caption
+        };
+        Self::text(out, zurich, ZURICH_SCALE, caption, 54.5, 70.5, left, WHITE);
 
         let pulse = focus_color(time);
+        // The links of the hub: the main menu's way, centred text and the focused one pulsing, without a strip.
+        for entry in &view.entries {
+            let color = if entry.focused { pulse } else { IDLE_TEXT };
+            let centre = HAlign::Center;
+            let top = entry.rect.y / SY;
+            Self::text(
+                out,
+                zurich,
+                ZURICH_SCALE,
+                &entry.label,
+                320.0,
+                top,
+                centre,
+                color,
+            );
+        }
         let text_height = 15.0 * SY;
         let top = |r: Rect| Vec2 {
             x: 0.0,

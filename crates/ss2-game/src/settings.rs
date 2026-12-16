@@ -28,6 +28,7 @@ use crate::difficulty::Difficulty;
 use ss2_platform_api::{DisplayRequest, WindowMode};
 use ss2_render_api::quality::{OptionDesc, OptionKind, QualitySettings, QualityTier};
 use ss2_ui::accessibility::{AccessibilitySettings, OPTION_NAMES};
+use ss2_ui::options_hub::{OptionsHub, OptionsPage};
 use ss2_ui::scale::{AspectMode, ScaleSettings};
 use ss2_ui::settings_model::{
     Change, RowKind, RowSpec, SettingsError, SettingsScreen, TabSpec, ValueFormat,
@@ -53,6 +54,8 @@ pub enum Section {
     Controls,
     /// `AccessibilitySettings`: the HUD, subtitles, effects and input.
     Accessibility,
+    /// The connection and its bandwidth limits ([`NetworkSettings`]).
+    Network,
 }
 
 impl Section {
@@ -65,6 +68,7 @@ impl Section {
             Self::Gameplay => "Gameplay",
             Self::Controls => "Controls",
             Self::Accessibility => "Accessibility",
+            Self::Network => "Network",
         }
     }
 }
@@ -236,6 +240,52 @@ pub struct CrosshairSettings {
     pub size: Option<f32>,
 }
 
+/// The connection types of the original's network options (`CMSNetworkOptions`), by the words of the row.
+pub const CONNECTION_WORDS: [&str; 4] = ["56k modem", "ISDN", "Cable/ADSL", "Custom"];
+/// What each of the first three connection types allows, as (upstream, downstream) bytes per second: the original's presets (`docs/re/menu-classes-options.md`
+/// section 6).
+pub const CONNECTION_PRESETS: [(u32, u32); 3] =
+    [(3_000, 12_000), (5_000, 65_536), (7_500, 100_000)];
+/// The smallest and largest upstream limit of the custom connection, and the step of its row (the original's integer box).
+pub const UPSTREAM_RANGE: (u32, u32, u32) = (2_000, 10_000, 500);
+/// The smallest and largest downstream limit of the custom connection, and the step of its row.
+pub const DOWNSTREAM_RANGE: (u32, u32, u32) = (10_000, 200_000, 5_000);
+/// The connection type of a fresh install: `Cable/ADSL`, whose preset is the original's default pair.
+pub const DEFAULT_CONNECTION: usize = 2;
+
+/// The network options (the original's `cli_iMaxOutBPS` and `cli_iMaxBPS` through its connection type box). Nothing in the game connects yet, so nothing
+/// reads them: they are kept in the options file for the multiplayer to come (T10-018b).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NetworkSettings {
+    /// The connection type, an index into [`CONNECTION_WORDS`]; the last one, `Custom`, uses the two limits below.
+    pub connection: usize,
+    /// The upstream limit of `Custom`, bytes per second.
+    pub max_up_bps: u32,
+    /// The downstream limit of `Custom`, bytes per second.
+    pub max_down_bps: u32,
+}
+
+impl Default for NetworkSettings {
+    fn default() -> Self {
+        let (up, down) = CONNECTION_PRESETS[DEFAULT_CONNECTION];
+        Self {
+            connection: DEFAULT_CONNECTION,
+            max_up_bps: up,
+            max_down_bps: down,
+        }
+    }
+}
+
+impl NetworkSettings {
+    /// The (upstream, downstream) limits in force: the connection type's preset, or for `Custom` the two chosen limits.
+    pub fn limits(&self) -> (u32, u32) {
+        CONNECTION_PRESETS
+            .get(self.connection)
+            .copied()
+            .unwrap_or((self.max_up_bps, self.max_down_bps))
+    }
+}
+
 /// Everything the settings screen edits.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GameSettings {
@@ -251,6 +301,8 @@ pub struct GameSettings {
     pub gameplay: GameplaySettings,
     /// Accessibility options.
     pub accessibility: AccessibilitySettings,
+    /// The connection type and its limits.
+    pub network: NetworkSettings,
 }
 
 impl GameSettings {
@@ -306,8 +358,8 @@ const UI_SCALE_RANGE: (f32, f32) = (0.5, 1.0);
 pub const VIDEO_ROWS: [&str; 7] = [
     "window_mode",
     "resolution",
-    "vsync",
     "msaa",
+    "vsync",
     "fov",
     "aspect",
     "ui_scale",
@@ -331,6 +383,8 @@ pub const GAMEPLAY_ROWS: [&str; 6] = [
     "crosshair_color",
     "crosshair_size",
 ];
+/// The names of the rows of the Network tab, in screen order.
+pub const NETWORK_ROWS: [&str; 3] = ["connection_type", "max_bps_down", "max_bps_up"];
 /// The rows of the Controls tab that are plain settings, before the key rows.
 pub const CONTROLS_ROWS: [&str; 2] = ["mouse_sensitivity", "invert_mouse"];
 /// What the id of a key row starts with (`RowKind::Key`, added by the host).
@@ -363,6 +417,8 @@ pub fn section_of(id: &str) -> Option<Section> {
         Some(Section::Gameplay)
     } else if CONTROLS_ROWS.contains(&id) || id.starts_with(KEY_ROW_PREFIX) {
         Some(Section::Controls)
+    } else if NETWORK_ROWS.contains(&id) {
+        Some(Section::Network)
     } else if OPTION_NAMES.contains(&id) {
         Some(Section::Accessibility)
     } else if QualitySettings::options().iter().any(|o| o.name == id) {
@@ -537,16 +593,16 @@ fn video_rows(resolutions: &[(u32, u32)], current: (u32, u32)) -> Vec<RowSpec> {
         )
         .risky(),
         RowSpec::new(
-            "vsync",
-            "Vertical sync",
-            RowKind::Toggle,
-            on_off(defaults.vsync),
-        ),
-        RowSpec::new(
             "msaa",
             "Anti-aliasing (MSAA)",
             RowKind::Choice(AA_LEVEL_WORDS.iter().map(|w| (*w).to_owned()).collect()),
             AA_LEVEL_WORDS[usize::from(DEFAULT_AA_LEVEL)],
+        ),
+        RowSpec::new(
+            "vsync",
+            "Vertical sync",
+            RowKind::Toggle,
+            on_off(defaults.vsync),
         ),
         RowSpec::new(
             "fov",
@@ -588,7 +644,7 @@ fn audio_rows() -> Vec<RowSpec> {
         "Voice volume",
         "Interface volume",
     ];
-    AUDIO_ROWS
+    let mut rows: Vec<RowSpec> = AUDIO_ROWS
         .iter()
         .zip(labels)
         .zip(Bus::ALL)
@@ -605,7 +661,43 @@ fn audio_rows() -> Vec<RowSpec> {
             )
             .format(ValueFormat::Percent)
         })
-        .collect()
+        .collect();
+    // The original's audio page lists the effects volume before the music volume (its master, effects, music, movie).
+    rows.swap(1, 2);
+    rows
+}
+
+fn network_rows() -> Vec<RowSpec> {
+    let defaults = NetworkSettings::default();
+    let count = |id: &str, label: &str, (min, max, step): (u32, u32, u32), default: u32| {
+        RowSpec::new(
+            id,
+            label,
+            RowKind::Count { min, max, step },
+            &default.to_string(),
+        )
+    };
+    // The original's order: the connection type, then the downstream and the upstream limit.
+    vec![
+        RowSpec::new(
+            "connection_type",
+            "Connection type",
+            RowKind::Choice(CONNECTION_WORDS.iter().map(|w| (*w).to_owned()).collect()),
+            CONNECTION_WORDS[defaults.connection],
+        ),
+        count(
+            "max_bps_down",
+            "Max BPS (down)",
+            DOWNSTREAM_RANGE,
+            defaults.max_down_bps,
+        ),
+        count(
+            "max_bps_up",
+            "Max BPS (up)",
+            UPSTREAM_RANGE,
+            defaults.max_up_bps,
+        ),
+    ]
 }
 
 fn gameplay_rows() -> Vec<RowSpec> {
@@ -783,6 +875,13 @@ fn values_of(settings: &GameSettings) -> Vec<(String, String)> {
             settings.accessibility.get(id).unwrap_or_default(),
         ));
     }
+    let n = &settings.network;
+    out.push((
+        "connection_type".to_owned(),
+        CONNECTION_WORDS[n.connection.min(CONNECTION_WORDS.len() - 1)].to_owned(),
+    ));
+    out.push(("max_bps_down".to_owned(), n.max_down_bps.to_string()));
+    out.push(("max_bps_up".to_owned(), n.max_up_bps.to_string()));
     out
 }
 
@@ -863,6 +962,7 @@ pub fn build_screen_with_keys(
                     .collect(),
             ),
         ),
+        TabSpec::new(Section::Network.title(), visible(network_rows())),
     ];
     let mut screen = SettingsScreen::new(tabs, confirm_secs)?;
     for (id, text) in values_of(current) {
@@ -871,6 +971,39 @@ pub fn build_screen_with_keys(
         }
     }
     Ok(screen)
+}
+
+/// The options hub of the original (`CMSOptionsSelection`, T10-092) over a screen from [`build_screen`]: its four links, in the order they stand on the original's
+/// screen (Game, Video, Audio, Network), each opening the page of the matching tab. Two pages open from another page, as the original's advanced video options
+/// do from the video page: **Controls** and **Accessibility** from the Game page (the original keeps the player's controls in the profile's advanced options
+/// behind its game link; it has no accessibility page), and **Advanced video options** (the Graphics tab) from the Video page.
+///
+/// # Errors
+/// If the screen lacks one of the tabs ([`Section`]).
+pub fn options_hub(screen: &SettingsScreen) -> Result<OptionsHub, String> {
+    let tabs = screen.tab_names();
+    let page = |section: Section, title: &str, links: Vec<usize>| -> Result<OptionsPage, String> {
+        let tab = tabs
+            .iter()
+            .position(|t| *t == section.title())
+            .ok_or_else(|| format!("the screen has no {} tab", section.title()))?;
+        Ok(OptionsPage {
+            title: title.to_owned(),
+            tab,
+            links,
+        })
+    };
+    // Pages, by index: 0 video, 1 advanced video, 2 audio, 3 game, 4 controls, 5 accessibility, 6 network.
+    let pages = vec![
+        page(Section::Video, "VIDEO OPTIONS", vec![1])?,
+        page(Section::Graphics, "ADVANCED VIDEO OPTIONS", vec![])?,
+        page(Section::Audio, "AUDIO OPTIONS", vec![])?,
+        page(Section::Gameplay, "GAME OPTIONS", vec![4, 5])?,
+        page(Section::Controls, "CONTROLS", vec![])?,
+        page(Section::Accessibility, "ACCESSIBILITY", vec![])?,
+        page(Section::Network, "NETWORK OPTIONS", vec![])?,
+    ];
+    OptionsHub::new(vec![3, 0, 2, 6], pages)
 }
 
 // ------------------------------------------------------------------------ reading back
@@ -964,6 +1097,18 @@ fn read_back(
             .set(id, &get(id)?)
             .map_err(|e| e.to_string())?;
     }
+    let connection = get("connection_type")?;
+    s.network.connection = CONNECTION_WORDS
+        .iter()
+        .position(|w| *w == connection)
+        .ok_or_else(|| format!("connection_type {connection:?} is not a connection type"))?;
+    let whole = |id: &str| -> Result<u32, String> {
+        get(id)?
+            .parse::<u32>()
+            .map_err(|_| format!("{id} is not a whole number"))
+    };
+    s.network.max_down_bps = whole("max_bps_down")?;
+    s.network.max_up_bps = whole("max_bps_up")?;
     Ok(s)
 }
 

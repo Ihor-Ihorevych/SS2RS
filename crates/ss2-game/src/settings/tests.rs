@@ -13,7 +13,7 @@ fn default_screen() -> SettingsScreen {
 }
 
 fn all_ids(screen: &SettingsScreen) -> Vec<String> {
-    (0..6)
+    (0..7)
         .flat_map(|t| screen.rows_in(t).iter().map(|r| r.id.clone()))
         .collect()
 }
@@ -51,6 +51,11 @@ fn everything_different() -> GameSettings {
         color: Some(4),
         size: Some(1.25),
     };
+    s.network = NetworkSettings {
+        connection: 3,
+        max_up_bps: 6_000,
+        max_down_bps: 80_000,
+    };
     s.accessibility.set("text_scale", "1.5").unwrap();
     s.accessibility.set("colorblind", "tritanopia").unwrap();
     s.accessibility.set("subtitle_size", "extra_large").unwrap();
@@ -67,7 +72,7 @@ fn everything_different() -> GameSettings {
 }
 
 #[test]
-fn the_screen_has_six_tabs_and_a_row_for_every_option_the_game_has() {
+fn the_screen_has_seven_tabs_and_a_row_for_every_option_the_game_has() {
     let screen = default_screen();
     assert_eq!(
         screen.tab_names(),
@@ -77,7 +82,8 @@ fn the_screen_has_six_tabs_and_a_row_for_every_option_the_game_has() {
             "Audio",
             "Gameplay",
             "Controls",
-            "Accessibility"
+            "Accessibility",
+            "Network"
         ]
     );
     assert_eq!(screen.rows_in(0).len(), 7);
@@ -87,12 +93,14 @@ fn the_screen_has_six_tabs_and_a_row_for_every_option_the_game_has() {
     assert_eq!(screen.rows_in(3).len(), GAMEPLAY_ROWS.len());
     assert_eq!(screen.rows_in(4).len(), CONTROLS_ROWS.len());
     assert_eq!(screen.rows_in(5).len(), OPTION_NAMES.len());
+    assert_eq!(screen.rows_in(6).len(), NETWORK_ROWS.len());
     let ids = all_ids(&screen);
     for id in VIDEO_ROWS
         .iter()
         .chain(&AUDIO_ROWS)
         .chain(&GAMEPLAY_ROWS)
         .chain(&CONTROLS_ROWS)
+        .chain(&NETWORK_ROWS)
         .chain(&OPTION_NAMES)
     {
         assert!(ids.iter().any(|i| i == id), "no row {id}");
@@ -110,6 +118,7 @@ fn the_screen_has_six_tabs_and_a_row_for_every_option_the_game_has() {
         Section::Gameplay,
         Section::Controls,
         Section::Accessibility,
+        Section::Network,
     ]
     .into_iter()
     .enumerate()
@@ -788,24 +797,27 @@ fn the_window_request_carries_the_mode_and_the_resolution() {
 fn the_screen_can_be_driven_with_navigation_inputs_alone() {
     use ss2_core::input::NavInput;
     let mut screen = default_screen();
-    // Video tab: focus the vsync row (third) and flip it, then change the tab and lower the music volume
-    screen.press(NavInput::Down).unwrap();
-    screen.press(NavInput::Down).unwrap();
+    // Video tab: focus the vsync row (fourth) and flip it, then change the tab and lower the music volume
+    for _ in 0..3 {
+        screen.press(NavInput::Down).unwrap();
+    }
     assert_eq!(screen.focused(), "vsync");
     assert_eq!(screen.press(NavInput::Activate), Ok(Nav::Changed));
     assert_eq!(screen.pending("vsync"), Some("off"));
     screen.next_tab();
     screen.next_tab();
     assert_eq!(screen.focused(), "master_volume");
+    // the effects volume stands before the music volume, as on the original's audio page
     screen.press(NavInput::Down).unwrap();
+    assert_eq!(screen.focused(), "sfx_volume");
     assert_eq!(screen.press(NavInput::Left), Ok(Nav::Changed));
-    assert_eq!(screen.pending("music_volume"), Some("0.5"));
+    assert_eq!(screen.pending("sfx_volume"), Some("0.7"));
     assert_eq!(screen.changed().len(), 2);
     let out = screen.apply(0.0).unwrap();
     assert_eq!(out.changes.len(), 2);
     let now = applied_settings(&screen).unwrap();
     assert!(!now.video.vsync);
-    assert_eq!(now.audio.music, 0.5);
+    assert_eq!(now.audio.sfx, 0.7);
 }
 
 #[test]
@@ -1174,4 +1186,159 @@ fn an_unchosen_crosshair_stays_out_of_the_options_text_and_a_chosen_default_stay
         "crosshair_picture = \"99\"\ncrosshair_color = \"plaid\"\ncrosshair_size = \"9\"\n",
     );
     assert_eq!(got.crosshair, CrosshairSettings::default());
+}
+
+// ------------------------------------------------------------------ T10-092: the hub and the network page
+
+#[test]
+fn the_hub_has_the_originals_four_links_and_a_page_for_every_tab() {
+    let screen = default_screen();
+    let hub = options_hub(&screen).unwrap();
+    let title = |page: usize| hub.pages[page].title.as_str();
+    // the order the links stand in on the original's screen
+    let entries: Vec<&str> = hub.entries.iter().map(|&p| title(p)).collect();
+    assert_eq!(
+        entries,
+        [
+            "GAME OPTIONS",
+            "VIDEO OPTIONS",
+            "AUDIO OPTIONS",
+            "NETWORK OPTIONS"
+        ]
+    );
+    // every tab is a page once, so every row can be reached, and the pages that open from another say so
+    let mut tabs: Vec<usize> = hub.pages.iter().map(|p| p.tab).collect();
+    tabs.sort_unstable();
+    assert_eq!(tabs, (0..screen.tab_names().len()).collect::<Vec<_>>());
+    let opens =
+        |page: usize| -> Vec<&str> { hub.pages[page].links.iter().map(|&l| title(l)).collect() };
+    assert_eq!(opens(0), ["ADVANCED VIDEO OPTIONS"]);
+    assert_eq!(opens(3), ["CONTROLS", "ACCESSIBILITY"]);
+    let tab_of = |page: &str| {
+        let p = hub.pages.iter().find(|p| p.title == page).unwrap();
+        screen.tab_names()[p.tab]
+    };
+    assert_eq!(tab_of("ADVANCED VIDEO OPTIONS"), "Graphics");
+    assert_eq!(tab_of("GAME OPTIONS"), "Gameplay");
+}
+
+#[test]
+fn a_screen_without_a_tab_has_no_hub() {
+    let screen = build_screen_without(&GameSettings::default(), &SIZES, 15.0, &[]).unwrap();
+    assert!(options_hub(&screen).is_ok());
+    let lone = SettingsScreen::new(
+        vec![TabSpec::new(
+            "Video",
+            vec![RowSpec::new(
+                "vsync",
+                "Vertical sync",
+                RowKind::Toggle,
+                "on",
+            )],
+        )],
+        15.0,
+    )
+    .unwrap();
+    assert!(options_hub(&lone).unwrap_err().contains("Graphics"));
+}
+
+#[test]
+fn the_pages_list_their_rows_in_the_originals_order() {
+    let screen = default_screen();
+    let ids =
+        |tab: usize| -> Vec<String> { screen.rows_in(tab).iter().map(|r| r.id.clone()).collect() };
+    // video: display mode, resolution, anti-aliasing (its page starts so), then what the original has no row for
+    assert_eq!(&ids(0)[..3], ["window_mode", "resolution", "msaa"]);
+    // audio: master, effects, music
+    assert_eq!(
+        &ids(2)[..3],
+        ["master_volume", "sfx_volume", "music_volume"]
+    );
+    // network: the connection type, then the downstream and the upstream limit
+    assert_eq!(ids(6), ["connection_type", "max_bps_down", "max_bps_up"]);
+}
+
+#[test]
+fn the_network_page_has_the_originals_presets_ranges_and_defaults() {
+    let defaults = NetworkSettings::default();
+    assert_eq!(CONNECTION_WORDS[defaults.connection], "Cable/ADSL");
+    assert_eq!(defaults.limits(), (7_500, 100_000));
+    assert_eq!(
+        (defaults.max_up_bps, defaults.max_down_bps),
+        (7_500, 100_000)
+    );
+    let screen = default_screen();
+    let row = |id: &str| screen.row(id).unwrap().kind.clone();
+    assert_eq!(
+        row("max_bps_up"),
+        RowKind::Count {
+            min: 2_000,
+            max: 10_000,
+            step: 500
+        }
+    );
+    assert_eq!(
+        row("max_bps_down"),
+        RowKind::Count {
+            min: 10_000,
+            max: 200_000,
+            step: 5_000
+        }
+    );
+    let RowKind::Choice(words) = row("connection_type") else {
+        panic!("a choice");
+    };
+    assert_eq!(words, ["56k modem", "ISDN", "Cable/ADSL", "Custom"]);
+    // a preset's limits are the preset's, the custom type's are the two chosen
+    for (connection, preset) in CONNECTION_PRESETS.iter().enumerate() {
+        let n = NetworkSettings {
+            connection,
+            max_up_bps: 2_000,
+            max_down_bps: 10_000,
+        };
+        assert_eq!(n.limits(), *preset);
+    }
+    let custom = NetworkSettings {
+        connection: 3,
+        max_up_bps: 6_000,
+        max_down_bps: 80_000,
+    };
+    assert_eq!(custom.limits(), (6_000, 80_000));
+}
+
+#[test]
+fn the_network_options_survive_the_options_file_and_an_older_file_has_the_defaults() {
+    let game = GameSettings {
+        network: NetworkSettings {
+            connection: 3,
+            max_up_bps: 6_500,
+            max_down_bps: 85_000,
+        },
+        ..GameSettings::default()
+    };
+    let text = game.options_text();
+    for line in [
+        "connection_type = \"Custom\"",
+        "max_bps_down = \"85000\"",
+        "max_bps_up = \"6500\"",
+    ] {
+        assert!(text.contains(line), "{line} in {text}");
+    }
+    let back = GameSettings::default().with_options_text(&text);
+    assert_eq!(back.network, game.network);
+    // a file written before the network page existed has no such line: the defaults stay
+    let older: String = text
+        .lines()
+        .filter(|l| !l.starts_with("connection_type") && !l.starts_with("max_bps"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    assert_eq!(
+        GameSettings::default().with_options_text(&older).network,
+        NetworkSettings::default()
+    );
+    // a value out of the row's range is refused and the default stays
+    let wild = "connection_type = \"Custom\"\nmax_bps_up = \"1\"\nmax_bps_down = \"nine\"\n";
+    let n = GameSettings::default().with_options_text(wild).network;
+    assert_eq!(n.connection, 3);
+    assert_eq!((n.max_up_bps, n.max_down_bps), (7_500, 100_000));
 }

@@ -71,20 +71,33 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
                 &keys,
             ) {
                 menu.set_options_panel(panel);
-                // A diagnostic: `SS2_SHOT_OPTIONS_TAB` is how many tabs to the right of the first, `SS2_SHOT_OPTIONS_DOWN` how many rows
-                // down the focus goes after that.
+                // A diagnostic: the hub of pages is drawn, unless `SS2_SHOT_OPTIONS_PAGE` says how many links down to open (0 is the
+                // first: Game, Video, Audio, Network in the original's order); `SS2_SHOT_OPTIONS_BUTTON` then presses the nth button
+                // under the rows (the page that opens from it), and `SS2_SHOT_OPTIONS_DOWN` is how many rows the focus goes down after that.
                 let count = |name: &str| {
                     std::env::var(name)
                         .ok()
                         .and_then(|v| v.parse::<usize>().ok())
-                        .unwrap_or(0)
                 };
-                for _ in 0..count("SS2_SHOT_OPTIONS_TAB") {
-                    menu.handle(UiInput::Nav(NavInput::Right));
-                }
-                let down = count("SS2_SHOT_OPTIONS_DOWN");
-                for _ in 0..down {
-                    menu.handle(UiInput::Nav(NavInput::Down));
+                if let Some(links) = count("SS2_SHOT_OPTIONS_PAGE") {
+                    for _ in 0..links {
+                        menu.handle(UiInput::Nav(NavInput::Down));
+                    }
+                    menu.handle(UiInput::Nav(NavInput::Activate));
+                    if let Some(button) = count("SS2_SHOT_OPTIONS_BUTTON") {
+                        // Up goes to the last button, Left to the first, then right to the one asked for.
+                        menu.handle(UiInput::Nav(NavInput::Up));
+                        for _ in 0..8 {
+                            menu.handle(UiInput::Nav(NavInput::Left));
+                        }
+                        for _ in 0..button {
+                            menu.handle(UiInput::Nav(NavInput::Right));
+                        }
+                        menu.handle(UiInput::Nav(NavInput::Activate));
+                    }
+                    for _ in 0..count("SS2_SHOT_OPTIONS_DOWN").unwrap_or(0) {
+                        menu.handle(UiInput::Nav(NavInput::Down));
+                    }
                 }
             }
         }
