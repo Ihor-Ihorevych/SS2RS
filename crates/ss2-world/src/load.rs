@@ -176,7 +176,8 @@
 //! UV map `.22`, stretch `.23`/`.24`, offset `.25`/`.26` and turn `.28`, gloss attenuation `.1`, highlight colour `.9`,
 //! exponent `.8`, detail map `.10` tiled by `.12` to `.15`, shade map `.30` tiled by `.32` to `.35`) or a
 //! **reflection** config (`CReflectionShaderArgs`: colour `.1`, cube map `.2`, fresnel `.5` and angle `.6`, bump map
-//! `.20` tiled by `.23` to `.26` with power `.27`, shade map `.10` tiled by `.13` to `.16` at strength `.12`), clamped
+//! `.20` tiled by `.23` to `.26` with power `.27`, shade map `.10` tiled by `.13` to `.16` at strength `.12`, and, for
+//! its parallax variant, the height map `.30` with coefficient `.31`: [`ReflectionMaterial::height`], T04-083), clamped
 //! as the original clamps them. A config of another class, a pass whose own texture is on other coordinates than the
 //! first config's and a shade pass without a base texture are left out; so is the water's refraction config (drawn
 //! as the water's, above). Configs before the first one drawn (a preset whose first config has no base texture
@@ -354,10 +355,10 @@ use ss2_render_api::material_animation::{
 };
 use ss2_render_api::particles::ParticleBlend;
 use ss2_render_api::scene_data::{
-    AlphaMode, CubeFace, LayeredMaterial, MaterialData, MaterialLayer, MaterialPass, MeshData,
-    MeshVertex, PassProgram, ReflectionMaterial, RefractionMaterial, SceneLight, SceneLightKind,
-    ShadeMaterial, ShadowMap, SpecularMaterial, TexelFormat, TextureData, TiledTexture,
-    WaterMaterial,
+    AlphaMode, CubeFace, HeightMap, LayeredMaterial, MaterialData, MaterialLayer, MaterialPass,
+    MeshData, MeshVertex, PassProgram, ReflectionMaterial, RefractionMaterial, SceneLight,
+    SceneLightKind, ShadeMaterial, ShadowMap, SpecularMaterial, TexelFormat, TextureData,
+    TiledTexture, WaterMaterial,
 };
 use ss2_render_api::skinning::{BoneTransform, SkeletonData};
 use ss2_vfs::{Vfs, VfsPath};
@@ -688,6 +689,9 @@ fn with_textures_from(mut material: MaterialData, first: u32) -> MaterialData {
                 m.cube = m.cube.map(|t| t + first);
                 tiled(&mut m.bump);
                 tiled(&mut m.shade);
+                if let Some(h) = &mut m.height {
+                    h.texture += first;
+                }
             }
         }
     }
@@ -2786,6 +2790,20 @@ impl Loader<'_> {
                 let cube = self.texture_param(config, 2);
                 let fresnel = float(5, 0.0).clamp(-1.0, 1.0);
                 let angle = float(6, 90.0).clamp(0.0, 90.0);
+                let bump_power = float(27, 1.0).clamp(0.0, 2.0);
+                // T04-083: the parallax variant, with a height map (`.30`) read at the bump map's coordinates and a
+                // coefficient (`.31`) times the bump power above zero; its offset is that product times 0.04 and
+                // -0.02.
+                let reach = bump_power * float(31, 1.0).clamp(0.0, 2.0);
+                let height = if bump.is_some() && reach > 0.0 {
+                    self.texture_param(config, 30).map(|texture| HeightMap {
+                        texture,
+                        scale: reach * 0.04,
+                        bias: reach * -0.02,
+                    })
+                } else {
+                    None
+                };
                 (
                     None,
                     PassProgram::Reflection(ReflectionMaterial {
@@ -2796,9 +2814,10 @@ impl Loader<'_> {
                             if fresnel > 0.0 { 1.0 - fresnel } else { 1.0 },
                         ],
                         bump,
-                        bump_power: float(27, 1.0).clamp(0.0, 2.0),
+                        bump_power,
                         shade,
                         shade_strength: float(12, 0.5).clamp(0.0, 1.0),
+                        height,
                         full_bright,
                         blend,
                     }),

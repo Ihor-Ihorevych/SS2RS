@@ -90,6 +90,7 @@ fn quad(skeleton: &SkeletonData, half_extent: f32) -> SkinnedMeshData {
         uv: [0.5, 0.5],
         joints: [0, 0, 0, 0],
         weights: [1.0, 0.0, 0.0, 0.0],
+        tangent: [0.0; 4],
     };
     SkinnedMeshData {
         vertices: vec![v(-h, -h), v(h, -h), v(h, h), v(-h, h)],

@@ -337,10 +337,25 @@ pub struct ReflectionMaterial<T = u32> {
     pub shade: Option<TiledTexture<T>>,
     /// How much of the shade map is used (0: none, 1: all of it).
     pub shade_strength: f32,
+    /// The height map of the parallax variant (RFC 0013 amendment 36); `None`: the plain variant.
+    pub height: Option<HeightMap<T>>,
     /// Not lit: a constant half light instead of the light around it.
     pub full_bright: bool,
     /// How it is laid over what is behind it (the config's `GfuBlendType`).
     pub blend: ParticleBlend,
+}
+
+/// The height map of a reflection's parallax variant (`docs/re/mtr.md` "Reflection"): its two channels, as stored,
+/// times `scale` plus `bias`, are how far the bump (and shade) map's coordinates move along the eye's direction in the
+/// surface's frame (offset mapping).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HeightMap<T = u32> {
+    /// The texture, read at the bump map's coordinates.
+    pub texture: T,
+    /// The factor on the stored channels.
+    pub scale: f32,
+    /// What is added after it.
+    pub bias: f32,
 }
 
 /// How the game's shade material (`CShadeShaderArgs`, `mtr.md`) draws a surface beyond its base texture (RFC 0013
@@ -662,6 +677,7 @@ impl MaterialPass {
                         .iter()
                         .chain(&r.fresnel)
                         .chain([&r.bump_power, &r.shade_strength])
+                        .chain(r.height.iter().flat_map(|h| [&h.scale, &h.bias]))
                         .all(|c| c.is_finite())
                         && layers_ok(&[&r.bump, &r.shade])
                 }
@@ -679,6 +695,7 @@ impl MaterialPass {
                 .cube
                 .into_iter()
                 .chain(r.bump.iter().chain(&r.shade).map(|x| x.texture))
+                .chain(r.height.iter().map(|h| h.texture))
                 .collect(),
         };
         self.texture.into_iter().chain(program)
@@ -1194,6 +1211,7 @@ mod tests {
                 bump_power: 1.0,
                 shade: None,
                 shade_strength: 0.5,
+                height: None,
                 full_bright: false,
                 blend: ParticleBlend::Opaque,
             }),

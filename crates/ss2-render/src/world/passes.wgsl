@@ -31,6 +31,9 @@ struct Pass {
     detail_uv: vec4<f32>,
     // The shade map's tiling.
     shade_uv: vec4<f32>,
+    // Reflection's height map (the parallax variant; read through the detail texture's binding): x the factor on its
+    // channels, y what is added, z 1 = present.
+    height: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> camera: Camera;
@@ -106,6 +109,8 @@ struct VertexOut {
     @location(6) to_world_0: vec3<f32>,
     @location(7) to_world_1: vec3<f32>,
     @location(8) to_world_2: vec3<f32>,
+    // The mesh's tangent in the world and the bitangent's sign; w = 0: the mesh has none.
+    @location(9) tangent: vec4<f32>,
 };
 
 @vertex
@@ -124,6 +129,7 @@ fn vs_main(v: VertexIn) -> VertexOut {
     out.to_world_0 = vec3<f32>(1.0, 0.0, 0.0);
     out.to_world_1 = vec3<f32>(0.0, 1.0, 0.0);
     out.to_world_2 = vec3<f32>(0.0, 0.0, 1.0);
+    out.tangent = vec4<f32>(0.0);
     return out;
 }
 
@@ -137,6 +143,7 @@ struct SkinnedIn {
     @location(6) model_3: vec4<f32>,
     @location(8) joints: vec4<u32>,
     @location(9) weights: vec4<f32>,
+    @location(10) tangent: vec4<f32>,
 };
 
 @vertex
@@ -167,6 +174,7 @@ fn vs_skinned(v: SkinnedIn) -> VertexOut {
     out.to_world_0 = skinned_lighting.to_world[0].xyz;
     out.to_world_1 = skinned_lighting.to_world[1].xyz;
     out.to_world_2 = skinned_lighting.to_world[2].xyz;
+    out.tangent = vec4<f32>((model * (skin * vec4<f32>(v.tangent.xyz, 0.0))).xyz, v.tangent.w);
     return out;
 }
 
@@ -212,8 +220,42 @@ fn specular(f: VertexOut) -> vec4<f32> {
     return vec4<f32>(c, diffuse.a * params.colour.a);
 }
 
+// The frame the mesh's coordinates run along: the tangent along increasing u and the bitangent along increasing v, in
+// the world, scaled alike. It comes from the screen-space derivatives of the position and the coordinates; where the
+// mesh has tangents (`mesh_tangent.w` is not 0: the skinned ones) their smooth direction replaces the derivatives'
+// (flat per triangle) when it agrees with them, the bitangent on the side the coordinates run (the stream's sign
+// convention is the exporter's, so the derivatives pick it).
+fn uv_frame(world: vec3<f32>, uv: vec2<f32>, n: vec3<f32>, mesh_tangent: vec4<f32>) -> array<vec3<f32>, 2> {
+    let dp1 = dpdx(world);
+    let dp2 = dpdy(world);
+    let duv1 = dpdx(uv);
+    let duv2 = dpdy(uv);
+    let dp2perp = cross(dp2, n);
+    let dp1perp = cross(n, dp1);
+    let tangent = dp2perp * duv1.x + dp1perp * duv2.x;
+    let bitangent = dp2perp * duv1.y + dp1perp * duv2.y;
+    let scale = inverseSqrt(max(max(dot(tangent, tangent), dot(bitangent, bitangent)), 1e-20));
+    var frame = array<vec3<f32>, 2>(tangent * scale, bitangent * scale);
+    if abs(mesh_tangent.w) > 0.5 {
+        let t = mesh_tangent.xyz - n * dot(n, mesh_tangent.xyz);
+        if dot(t, t) > 1e-12 {
+            let smooth_t = normalize(t);
+            if dot(smooth_t, unit(frame[0])) > 0.7 {
+                let side = select(-1.0, 1.0, dot(cross(n, smooth_t), frame[1]) >= 0.0);
+                frame = array<vec3<f32>, 2>(
+                    smooth_t * length(frame[0]),
+                    cross(n, smooth_t) * side * length(frame[1]),
+                );
+            }
+        }
+    }
+    return frame;
+}
+
 // The game's reflection program (`docs/re/mtr.md`, "Reflection"): the cube map in the direction the eye sees mirrored
-// in the (bump-mapped) surface, times the light and the colour, fading in or out with the viewing angle.
+// in the (bump-mapped) surface, times the light and the colour, fading in or out with the viewing angle. With a height
+// map (the parallax variant) the bump and shade maps are read where the eye's direction in the surface's frame moves
+// their coordinates (offset mapping).
 fn reflection(f: VertexOut) -> vec4<f32> {
     let n = unit(f.normal);
     let towards_eye = unit(camera.eye.xyz - f.world);
@@ -221,23 +263,23 @@ fn reflection(f: VertexOut) -> vec4<f32> {
     let tint = clamp(select(vec3<f32>(0.5), f.level, lit) * params.colour.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
     let facing = max(dot(n, towards_eye), 0.0);
     let opacity = clamp(params.colour.a * (facing * facing * params.a.x + params.a.y), 0.0, 1.0);
-    // The bump map's normal, its sideways part scaled by the power, in the frame the mesh's coordinates run along.
-    let bump = textureSample(base_texture, base_sampler, tile(f.uv, params.detail_uv));
+    let frame = uv_frame(f.world, f.uv, n, f.tangent);
+    let bump_uv = tile(f.uv, params.detail_uv);
+    var offset = vec2<f32>(0.0);
+    if params.b.x > 0.5 && params.height.z > 0.5 {
+        let height = stored(textureSample(detail_texture, tiled, bump_uv).rgb).xy;
+        let along = vec2<f32>(dot(towards_eye, unit(frame[0])), dot(towards_eye, unit(frame[1])));
+        offset = (height * params.height.x + params.height.y) * along;
+    }
+    // The bump map's normal, its sideways part scaled by the power, in the frame the mesh's coordinates run along. A
+    // normal map holds directions: its stored values, not the sampler's decoded colours.
+    let bump = textureSample(base_texture, base_sampler, bump_uv + offset);
     var normal = n;
     var gloss = 1.0;
     if params.b.x > 0.5 {
-        var t = bump.rgb * 2.0 - 1.0;
+        var t = stored(bump.rgb) * 2.0 - 1.0;
         t = vec3<f32>(t.xy * params.a.z, t.z);
-        let dp1 = dpdx(f.world);
-        let dp2 = dpdy(f.world);
-        let duv1 = dpdx(f.uv);
-        let duv2 = dpdy(f.uv);
-        let dp2perp = cross(dp2, n);
-        let dp1perp = cross(n, dp1);
-        let tangent = dp2perp * duv1.x + dp1perp * duv2.x;
-        let bitangent = dp2perp * duv1.y + dp1perp * duv2.y;
-        let scale = inverseSqrt(max(max(dot(tangent, tangent), dot(bitangent, bitangent)), 1e-20));
-        normal = unit(tangent * scale * t.x + bitangent * scale * t.y + n * t.z);
+        normal = unit(frame[0] * t.x + frame[1] * t.y + n * t.z);
         gloss = bump.a;
     }
     let mirrored = 2.0 * normal * dot(normal, towards_eye) - towards_eye * dot(normal, normal);
@@ -247,7 +289,7 @@ fn reflection(f: VertexOut) -> vec4<f32> {
     // The game's space against the cube map's (Direct3D's) faces: Z turns round.
     let sampled = textureSample(cube_texture, cube_sampler, vec3<f32>(world.x, world.y, -world.z));
     let cube = select(vec3<f32>(1.0), stored(sampled.rgb), params.b.w > 0.5);
-    let shade = stored(textureSample(shade_texture, tiled, tile(f.uv, params.shade_uv)).rgb);
+    let shade = stored(textureSample(shade_texture, tiled, tile(f.uv, params.shade_uv) + offset).rgb);
     var c = cube * tint * 4.0;
     if params.b.y > 0.5 {
         c = cube * tint * mix(vec3<f32>(0.5), shade, params.a.w) * 8.0;

@@ -47,6 +47,7 @@ pub(crate) fn one_bone(mesh: &MeshData) -> SkinnedMeshData {
                 uv: v.uv,
                 joints: [0; 4],
                 weights: [1.0, 0.0, 0.0, 0.0],
+                tangent: [0.0; 4],
             })
             .collect(),
         indices: mesh.indices.clone(),

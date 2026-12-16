@@ -346,6 +346,16 @@ direction with its Z negated (the cube's faces are Direct3D's). The result is th
 times 4, or, with a shade map, times the mix of mid grey and the shade texel by the shade strength, times 8; the alpha
 is the bump map's alpha (the gloss; 1 without a bump map) times the vertex alpha. Without a cube map the cube is white.
 
+The bump map's texels are directions, read as stored (not as sRGB colours). The **height-map (parallax) variant** (T04-083)
+is used when `.30` names a texture and the bump power times the coefficient `.31` (default 1, clamped to 0 … 2) is
+above zero: the two channels of the height map, read at the bump map's coordinates, times 0.04 times that product plus
+-0.02 times it, multiply the unit vector towards the eye in the surface's frame (tangent along `u`, bitangent along `v`;
+only the two sideways parts), and the sum is added to the bump map's coordinates and to the shade map's. It needs a
+bump map. The frame is the mesh's tangent stream (a unit tangent and the bitangent's sign, in 120 of the 353 retail
+surfaces) when the surface has one. Of the puppets of `1_1_jungle` and `1_2_ApproachingVillage` none has a height map;
+the weapons' (the minigun's), the tank's, the spider mechs', the scorpion soldiers', the cars', the player models' and
+the power-ups' have.
+
 ## Reader invariants
 
 1. A preset is valid only if every config's shader reference is an external reference (or the file fails loudly) and its arguments object is one of the eight classes.

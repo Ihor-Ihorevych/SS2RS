@@ -79,6 +79,10 @@ pub struct SkinnedVertex {
     /// The weight of each joint, not negative. They are normalised by their sum when drawn; all
     /// zero means "not skinned": the vertex stays at its bind position.
     pub weights: [f32; 4],
+    /// The tangent (xyz, unit, along the texture's `u`) and the sign of the bitangent (`w`, 1 or -1), in the bind
+    /// pose, when the mesh has them (RFC 0013 amendment 36); all zero: it has none and the renderer derives the frame
+    /// from the coordinates. Last in the vertex, so the attributes before it keep their places.
+    pub tangent: [f32; 4],
 }
 
 /// An indexed triangle list skinned by a bone palette.
@@ -527,6 +531,7 @@ mod tests {
             uv: [0.0, 0.0],
             joints,
             weights,
+            tangent: [0.0; 4],
         }
     }
 
@@ -564,7 +569,7 @@ mod tests {
 
     #[test]
     fn a_skinned_vertex_is_56_bytes() {
-        assert_eq!(size_of::<SkinnedVertex>(), 56);
+        assert_eq!(size_of::<SkinnedVertex>(), 72);
     }
 
     #[test]

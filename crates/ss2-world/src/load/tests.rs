@@ -3218,3 +3218,69 @@ fn a_first_specular_or_reflection_config_is_drawn_by_its_own_program() {
     let (id, _, _) = loader.material(Some(&plain));
     assert!(loader.materials[id as usize].passes.is_empty());
 }
+
+/// T04-083: a reflection config with a bump map and a height map (`.30`) is drawn by its parallax variant, with the
+/// offset the bump power times the coefficient (`.31`, default 1) gives; without a bump map, or with a coefficient of
+/// zero, it is the plain variant.
+#[test]
+fn a_reflection_with_a_height_map_is_the_parallax_variant() {
+    use ss2_format_mtr::{ShaderClass, ShaderConfig};
+    use ss2_render_api::scene_data::PassProgram;
+    let vfs = MemoryVfs::new();
+    let mut loader = Loader {
+        vfs: &vfs,
+        skipped: Vec::new(),
+        materials: Vec::new(),
+        material_ids: BTreeMap::new(),
+        material_presets: BTreeMap::new(),
+        third_maps: BTreeMap::new(),
+        texture_paths: Vec::new(),
+        texture_ids: BTreeMap::new(),
+        mtr_cache: BTreeMap::new(),
+        skeleton_cache: BTreeMap::new(),
+        anim_cache: BTreeMap::new(),
+        report: LightmapReport::default(),
+    };
+    let tex = |path: &str| Param::Texture(TextureRef::External(path.into()));
+    let reflection = |params: Vec<(u32, Param)>| ShaderConfig {
+        shader: ShaderClass::Reflection,
+        platform_mask: 0x3,
+        args_class: "CReflectionShaderArgs".into(),
+        common: Vec::new(),
+        params,
+        modifiers: Vec::new(),
+    };
+    let mut height_of = |params: Vec<(u32, Param)>| {
+        let preset = Material {
+            id: 3,
+            configs: vec![reflection(params)],
+            physical: ss2_format_mtr::PhysicalMaterial::None,
+        };
+        let (id, _, _) = loader.material(Some(&preset));
+        let data = loader.materials[id as usize].clone();
+        let [pass] = data.passes.as_slice() else {
+            panic!("one pass: {:?}", data.passes);
+        };
+        let PassProgram::Reflection(r) = &pass.program else {
+            panic!("a reflection pass: {pass:?}");
+        };
+        r.height
+    };
+    let base = vec![
+        (2, tex("Cube.tex")),
+        (20, tex("Bump.tex")),
+        (21, Param::UvMap(1)),
+        (30, tex("Height.tex")),
+    ];
+    let h = height_of(base.clone()).expect("a height map");
+    assert!((h.scale - 0.04).abs() < 1e-6 && (h.bias + 0.02).abs() < 1e-6);
+    let mut strong = base.clone();
+    strong.extend([(31, Param::Float(2.0)), (27, Param::Float(0.5))]);
+    let h = height_of(strong).expect("a height map");
+    assert!((h.scale - 0.04).abs() < 1e-6, "0.5 * 2 * 0.04");
+    let mut none = base.clone();
+    none.push((31, Param::Float(0.0)));
+    assert!(height_of(none).is_none(), "a coefficient of zero");
+    let no_bump: Vec<_> = base.into_iter().filter(|(m, _)| *m != 20).collect();
+    assert!(height_of(no_bump).is_none(), "no bump map");
+}
