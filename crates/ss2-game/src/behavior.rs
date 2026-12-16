@@ -76,6 +76,21 @@ impl CompiledBand {
             .map_or(MoverKind::TowardsFoe, |m| mover_kind_of(m, puppet_rnd))
     }
 
+    /// The direction-change times of a circling mover (`en_fChangeDirectionTimeMin` and `Max`,
+    /// seconds), `None` for any other mover and for a circling one whose times are not both
+    /// above zero (a time of 0 means it never turns round, `behavior-mover-steering.md` section 3).
+    #[must_use]
+    pub fn circle_flip(&self) -> Option<(f32, f32)> {
+        match self.mover.as_ref().map(|m| &m.kind) {
+            Some(CbMover::CircleAroundFoe {
+                change_direction_time_min: min,
+                change_direction_time_max: max,
+                ..
+            }) if *min > 0.0 && *max > 0.0 => Some((*min, *max)),
+            _ => None,
+        }
+    }
+
     /// The mover's `mc_fSpeedMultiplier` (`en_fMoverMultiplier` while the mover runs): 1 for a
     /// band without a mover (the default `CMCTowardsFoe` has none to apply).
     #[must_use]

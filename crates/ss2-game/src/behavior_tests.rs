@@ -282,6 +282,20 @@ fn movers_map_onto_the_movement_catalogue() {
         band_with(circle(0)).mover_kind(0.7),
         MoverKind::CircleAroundFoe { circle_right: true }
     );
+    // T09-064: the circling mover's turn times travel with the band; a time of 0 means never.
+    assert_eq!(band_with(circle(0)).circle_flip(), Some((2.0, 5.0)));
+    assert_eq!(band_with(CbMover::DontMove).circle_flip(), None);
+    assert_eq!(
+        band_with(CbMover::CircleAroundFoe {
+            inner_range: 8.0,
+            outer_range: 16.0,
+            change_direction_time_min: 0.0,
+            change_direction_time_max: 0.0,
+            initial_direction: 0,
+        })
+        .circle_flip(),
+        None
+    );
     assert_eq!(
         band_with(CbMover::DontMove).mover_kind(0.0),
         MoverKind::DontMove

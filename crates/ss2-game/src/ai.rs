@@ -338,6 +338,82 @@ pub struct Blackboard {
     /// mover is chosen again at the next band lookup, whatever the band is
     /// ([`Self::observe_band_with`]).
     pub rechoose_mover: bool,
+    /// The running circling mover's own clocks (T09-064).
+    pub circle: CircleClock,
+}
+
+/// The minimum time between two turns of a circling mover caused by a wall, seconds
+/// (`CMCCircleAroundFoe::OnWallHit`, `behavior-mover-steering.md` section 3).
+pub const CIRCLE_WALL_HIT_DEBOUNCE: f32 = 1.0;
+
+/// What a [`crate::movers::MoverKind::CircleAroundFoe`] mover keeps besides its direction
+/// (`mc_tmLastDirectionChange`, `mc_fCirclingRnd`, `mc_tmLastWallHitTime`; T09-064): the time of
+/// its last turn round, the draw that sets the next one, and the time of the last wall hit that
+/// turned it. A circling puppet turns round every `Min + (Max - Min) x draw` seconds (the band's
+/// mover gives the two times) and when a wall stops it, at most once a second.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct CircleClock {
+    /// The [`Blackboard::mover_started`] of the mover this clock belongs to; `None` before the
+    /// mover's first step (`FirstTimeExecuted`), and when the mover is another one.
+    pub for_mover: Option<f32>,
+    /// `mc_tmLastDirectionChange`: the AI-clock time of the mover's start or last turn round.
+    pub changed_at: f32,
+    /// `mc_fCirclingRnd`: the draw in `[0, 1)` that places the next turn between the two times.
+    pub draw: f32,
+    /// `mc_tmLastWallHitTime`: when a wall last turned the mover round, `None` before the first.
+    pub wall_hit_at: Option<f32>,
+}
+
+impl Blackboard {
+    /// One step of a circling mover's turning clock (T09-064, `CMCCircleAroundFoe::MoveCharacter`
+    /// after `FirstTimeExecuted`): the first step starts the clock and draws; later, once more than
+    /// `Min + (Max - Min) x draw` seconds have passed since the last turn and both times are above
+    /// zero (`flip`), the mover turns round (`mc_bCircleRight` flips), the clock restarts and a new
+    /// draw is made. Does nothing while the brain's mover is not a circling one.
+    pub fn tick_circling(
+        &mut self,
+        flip: Option<(f32, f32)>,
+        now: f32,
+        rng: &mut dyn crate::action_select::UnitRng,
+    ) {
+        let crate::movers::MoverKind::CircleAroundFoe { circle_right } = &mut self.mover else {
+            return;
+        };
+        if self.circle.for_mover != Some(self.mover_started) {
+            self.circle = CircleClock {
+                for_mover: Some(self.mover_started),
+                changed_at: now,
+                draw: rng.next_unit(),
+                wall_hit_at: None,
+            };
+            return;
+        }
+        if let Some((min, max)) = flip
+            && min > 0.0
+            && max > 0.0
+            && now - self.circle.changed_at > min + (max - min) * self.circle.draw
+        {
+            *circle_right = !*circle_right;
+            self.circle.changed_at = now;
+            self.circle.draw = rng.next_unit();
+        }
+    }
+
+    /// A wall stopped the puppet (`CMCCircleAroundFoe::OnWallHit`): a circling mover turns round
+    /// when more than [`CIRCLE_WALL_HIT_DEBOUNCE`] seconds have passed since the last wall hit that
+    /// turned it (the first always does). Does nothing while the mover is not a circling one.
+    pub fn circle_wall_hit(&mut self, now: f32) {
+        if let crate::movers::MoverKind::CircleAroundFoe { circle_right } = &mut self.mover
+            && self
+                .circle
+                .wall_hit_at
+                .is_none_or(|at| now - at > CIRCLE_WALL_HIT_DEBOUNCE)
+        {
+            *circle_right = !*circle_right;
+            self.circle.wall_hit_at = Some(now);
+        }
+    }
 }
 
 impl Blackboard {
@@ -451,6 +527,7 @@ impl Blackboard {
             self.rechoose_mover = false;
         }
         self.mover = crate::movers::MoverKind::default();
+        self.circle = CircleClock::default();
     }
 
     /// Record this tick's [`band_lookup`] result (`en_asd`, section 2.2/3.1). `distance` is the
@@ -501,6 +578,7 @@ impl Blackboard {
             self.mover_started = now;
             self.mover =
                 mover.unwrap_or_else(|| crate::movers::default_mover_for_band(new_id, puppet_rnd));
+            self.circle = CircleClock::default();
         }
         match matched {
             Some(m) if distance >= 0.0 => {
@@ -1725,5 +1803,121 @@ mod tests {
             Some((1, near)),
             "the nearer one wins, and its own index (not the nearer-first slice position) is reported"
         );
+    }
+
+    /// A fixed draw for the circling tests.
+    struct Draw(f32);
+    impl crate::action_select::UnitRng for Draw {
+        fn next_unit(&mut self) -> f32 {
+            self.0
+        }
+    }
+
+    fn circling(right: bool) -> Blackboard {
+        Blackboard {
+            mover: MoverKind::CircleAroundFoe {
+                circle_right: right,
+            },
+            mover_started: 2.0,
+            ..Blackboard::default()
+        }
+    }
+
+    fn right_of(bb: &Blackboard) -> bool {
+        match bb.mover {
+            MoverKind::CircleAroundFoe { circle_right } => circle_right,
+            other => panic!("not circling: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_circling_mover_turns_round_between_its_two_times() {
+        // The sci-fi grunt's mover: every 4 to 9 s; with a draw of 0.5 the first turn is 6.5 s
+        // after the mover's first step (the draw is made then).
+        let mut bb = circling(true);
+        let flip = Some((4.0, 9.0));
+        let mut draw = Draw(0.5);
+        bb.tick_circling(flip, 2.0, &mut draw);
+        assert!(right_of(&bb), "the first step only starts the clock");
+        bb.tick_circling(flip, 8.4, &mut draw);
+        assert!(right_of(&bb), "6.4 s: not yet");
+        bb.tick_circling(flip, 8.6, &mut draw);
+        assert!(!right_of(&bb), "6.6 s: turned round");
+        bb.tick_circling(flip, 15.0, &mut draw);
+        assert!(!right_of(&bb), "6.4 s after the turn: not yet again");
+        bb.tick_circling(flip, 15.2, &mut draw);
+        assert!(right_of(&bb), "6.6 s after the turn: back the first way");
+    }
+
+    #[test]
+    fn a_circling_mover_with_no_times_never_turns_round() {
+        for flip in [None, Some((0.0, 9.0)), Some((4.0, 0.0))] {
+            let mut bb = circling(false);
+            let mut draw = Draw(0.0);
+            bb.tick_circling(flip, 0.0, &mut draw);
+            bb.tick_circling(flip, 1000.0, &mut draw);
+            assert!(!right_of(&bb), "{flip:?}");
+        }
+    }
+
+    #[test]
+    fn a_new_circling_mover_starts_its_clock_again() {
+        let mut bb = circling(true);
+        let flip = Some((4.0, 4.0));
+        let mut draw = Draw(0.0);
+        bb.tick_circling(flip, 2.0, &mut draw);
+        bb.tick_circling(flip, 6.5, &mut draw);
+        assert!(!right_of(&bb));
+        // The band changes and the mover is chosen again, at 10 s.
+        bb.mover = MoverKind::CircleAroundFoe { circle_right: true };
+        bb.mover_started = 10.0;
+        bb.circle = CircleClock::default();
+        bb.tick_circling(flip, 10.0, &mut draw);
+        bb.tick_circling(flip, 13.9, &mut draw);
+        assert!(right_of(&bb), "3.9 s after its start: not yet");
+        bb.tick_circling(flip, 14.1, &mut draw);
+        assert!(!right_of(&bb));
+    }
+
+    #[test]
+    fn a_wall_turns_a_circling_mover_round_at_most_once_a_second() {
+        let mut bb = circling(true);
+        bb.circle_wall_hit(5.0);
+        assert!(!right_of(&bb), "the first hit always turns it");
+        bb.circle_wall_hit(5.5);
+        assert!(!right_of(&bb), "half a second later: ignored");
+        bb.circle_wall_hit(6.1);
+        assert!(
+            right_of(&bb),
+            "more than a second after the first: turned again"
+        );
+    }
+
+    #[test]
+    fn the_circling_clocks_leave_other_movers_alone() {
+        let mut bb = Blackboard::default();
+        let mut draw = Draw(0.3);
+        bb.tick_circling(Some((1.0, 2.0)), 50.0, &mut draw);
+        bb.circle_wall_hit(50.0);
+        assert_eq!(bb.mover, MoverKind::TowardsFoe);
+        assert_eq!(bb.circle, CircleClock::default());
+    }
+
+    #[test]
+    fn a_save_without_the_circling_clocks_still_loads() {
+        #[derive(serde::Serialize)]
+        struct Older {
+            state: u16,
+            mover: MoverKind,
+        }
+        let bytes = rmp_serde::to_vec_named(&Older {
+            state: 3,
+            mover: MoverKind::CircleAroundFoe { circle_right: true },
+        })
+        .expect("encodes");
+        let bb: Blackboard = rmp_serde::from_slice(&bytes).expect("an older save loads");
+        assert_eq!(bb.state, 3);
+        assert!(right_of(&bb));
+        assert_eq!(bb.circle, CircleClock::default());
     }
 }
