@@ -28,6 +28,7 @@ mod game_sound;
 mod hud_assets;
 #[cfg(test)]
 mod hud_shot_tests;
+mod hud_text_fx;
 mod hud_view;
 mod input;
 mod item_particles;

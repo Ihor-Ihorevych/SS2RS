@@ -1507,6 +1507,9 @@ fn shot_hud(
     if let Some([x, y, z, amount]) = shot.hit {
         hud.hit(amount, Some([x, y, z]));
     }
+    if shot.pickup {
+        hud.show_pickup("Shells", 12);
+    }
     if let Some(ratio) = shot.boss {
         // T10-039: Kwongo's element, his picture read from his own parameter file.
         hud.set_boss(

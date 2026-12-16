@@ -30,6 +30,8 @@ use crate::hud_assets::HudAssets;
 /// The HUD, its assets and its frames.
 pub(crate) struct HudView {
     hud: Hud,
+    /// Whether the text effect files were handed to the HUD (T10-058).
+    effects_set: bool,
     assets: Option<HudAssets>,
     frame: HudFrame,
     ui: UiFrame,
@@ -164,6 +166,7 @@ impl HudView {
     pub(crate) fn new() -> Self {
         Self {
             hud: Hud::new(),
+            effects_set: false,
             assets: None,
             frame: HudFrame::default(),
             ui: UiFrame::new(),
@@ -347,6 +350,11 @@ impl HudView {
         }
     }
 
+    /// Put `amount` of `name` on the pickup line, as a pickup does (a screenshot's sample item).
+    pub(crate) fn show_pickup(&mut self, name: &str, amount: i64) {
+        self.hud.pickup.picked(name, amount);
+    }
+
     /// The player was hurt: `amount` points from the direction `towards_source` in the player's own frame
     /// (`x` right, `y` up, `z` ahead), or from none.
     pub(crate) fn hit(&mut self, amount: f32, towards_source: Option<[f32; 3]>) {
@@ -379,6 +387,10 @@ impl HudView {
         let assets = self
             .assets
             .get_or_insert_with(|| HudAssets::load(renderer, vfs));
+        if !self.effects_set {
+            self.effects_set = true;
+            self.hud.set_effects(assets.text_effects.clone());
+        }
         if let Some(c) = state.crosshair
             && state.visible
             && assets.crosshair_loadable(c.index)
