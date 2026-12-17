@@ -1601,3 +1601,14 @@ fn the_saving_text_shows_for_one_second_after_a_save() {
     hud.reset();
     assert!(!says(&hud));
 }
+
+#[test]
+fn reduced_flashing_softens_the_damage_flash_and_the_default_does_not() {
+    let mut f = DamageFlashes::default();
+    f.hit(Edge::Top, 50.0);
+    assert!((f.opacity(Edge::Top) - 1.0).abs() < 1e-6);
+    f.set_strength(0.25);
+    assert!((f.opacity(Edge::Top) - 0.25).abs() < 1e-6);
+    f.set_strength(f32::NAN);
+    assert!((f.opacity(Edge::Top) - 1.0).abs() < 1e-6);
+}
