@@ -3,7 +3,9 @@
 //! `1_4_approachingcity`, `5_2_seasidetownapproaching`, `2_1_swamp`, `2_2_deserted_base`,
 //! `2_3_branchester`, `1_5_city_suburbs`, `1_6_inside_temple`, `1_7_city_metropolis`, `2_4_woodstock`,
 //! `2_5_land_of_giants`, `2_6_bossarena`, `4_1_wasteland`, `4_2_canyon`, `4_3_bone_yard` and
-//! `4_4_bossarena` and the five levels of chapter 3 (`3_1_chifang_suburbs` to `3_5_bossarena`), the numbers OUR data
+//! `4_4_bossarena`, the five levels of chapter 3 (`3_1_chifang_suburbs` to `3_5_bossarena`),
+//! `5_1_village`, `5_3_town_city`, `5_4_town_sewers`, `5_5_town_garden`, `5_6_skyislands` and
+//! `5_7_bossarena`, the numbers OUR data
 //! and code give (damage per shot, rate of fire, projectile speed, enemy health, walk and run
 //! speed, time to kill) are set against the numbers the original's own files hold.
 //!
@@ -727,6 +729,20 @@ const ENEMIES: &[EnemyOracle] = &[
         run_overs: &[],
         bullets: &[],
     },
+    // The flier first met in chapter 5 (`5_5_town_garden`, `5_6_skyislands`): it drops eggs. Its
+    // bands are air bands; `the_cast_of_chapter_five_matches_the_originals_numbers` reads them.
+    EnemyOracle {
+        stem: "Harpy",
+        behavior: "Harpy",
+        health: 70.0,
+        speed: (9.0, 9.0),
+        bands: &[],
+        melee: &[("Melee", 15.0, 3.0)],
+        shoot: &[("Shoot", 0.7, 0.0, 0.0, 30.0, 10.0)],
+        leaps: &[],
+        run_overs: &[("RunOverFoe", 1.5)],
+        bullets: &[],
+    },
     EnemyOracle {
         stem: "BoneSnake",
         behavior: "BoneSnake",
@@ -821,7 +837,7 @@ const SNIPER_MULTIPLIER: &[(&str, f32)] = &[
 ];
 
 /// The levels whose cast this is.
-const LEVELS: [&str; 23] = [
+const LEVELS: [&str; 29] = [
     "1_1_jungle",
     "1_2_approachingvillage",
     "1_3_village",
@@ -845,6 +861,12 @@ const LEVELS: [&str; 23] = [
     "3_3_chaolin_chambers",
     "3_4_chans_palace",
     "3_5_bossarena",
+    "5_1_village",
+    "5_3_town_city",
+    "5_4_town_sewers",
+    "5_5_town_garden",
+    "5_6_skyislands",
+    "5_7_bossarena",
 ];
 
 fn near(a: f32, b: f32) -> bool {
@@ -1319,6 +1341,55 @@ struct NpcOracle {
 }
 
 const VILLAGERS: &[NpcOracle] = &[
+    // The Elvian townsfolk of chapter 5: 30 health, no weapon, they stand still whoever comes.
+    NpcOracle {
+        level: "5_1_village",
+        stem: "Elvian_F_old",
+        behavior: "NPC_Civilian",
+        health: 30.0,
+        speed: (6.0, 6.0),
+        bands: &[(1000.0, None)],
+    },
+    NpcOracle {
+        level: "5_1_village",
+        stem: "Elvian_M_old",
+        behavior: "NPC_Civilian",
+        health: 30.0,
+        speed: (6.0, 6.0),
+        bands: &[(1000.0, None)],
+    },
+    NpcOracle {
+        level: "5_1_village",
+        stem: "Elvian_M_old",
+        behavior: "NPC_Civilian_Good",
+        health: 30.0,
+        speed: (6.0, 6.0),
+        bands: &[(1000.0, None)],
+    },
+    NpcOracle {
+        level: "5_3_town_city",
+        stem: "Elvian_F",
+        behavior: "NPC_Civilian",
+        health: 30.0,
+        speed: (6.0, 6.0),
+        bands: &[(1000.0, None)],
+    },
+    NpcOracle {
+        level: "5_3_town_city",
+        stem: "Elvian_M",
+        behavior: "NPC_Civilian_Good",
+        health: 30.0,
+        speed: (6.0, 6.0),
+        bands: &[(1000.0, None)],
+    },
+    NpcOracle {
+        level: "5_4_town_sewers",
+        stem: "Elvian_F",
+        behavior: "NPC_Civilian_Good",
+        health: 30.0,
+        speed: (6.0, 6.0),
+        bands: &[(1000.0, None)],
+    },
     NpcOracle {
         level: "1_3_village",
         stem: "Simba_Chief",
@@ -2109,6 +2180,134 @@ const CHAPTER_FOUR: &[CityOracle] = &[CityOracle {
     ride: None,
 }];
 
+/// The kinds first met in chapter 5 that are no walking enemy of the tables above: the harpy's air
+/// bands, the Elvian gunner, the plasma turret, the ridden cannon and crossbow, the slow hover
+/// fighter and the dragon of `5_7_bossarena`. Read from the retail files like the city's table
+/// (the dragon's speed and bands are its air record's: it flies).
+const CHAPTER_FIVE: &[CityOracle] = &[
+    CityOracle {
+        group: "Enemies",
+        stem: "Harpy",
+        class: "SLeggedCharacterEntity",
+        behavior: ("Enemies", "Harpy"),
+        alignment: 1,
+        health: 70.0,
+        speed: 9.0,
+        bands: Some(&[(2.0, 1.0), (14.0, 1.0), (70.0, 1.0), (600.0, 1.5)]),
+        shoot: &[("Shoot", 0.7, 0.0, 0.0, 30.0, 10.0)],
+        bullets: &[],
+        kick: None,
+        ride: None,
+    },
+    CityOracle {
+        group: "NPCs",
+        stem: "Elvian_Gunner",
+        class: "SLeggedCharacterEntity",
+        behavior: ("NPCs", "NPC_Gunner"),
+        alignment: 0,
+        health: 35.0,
+        speed: 6.0,
+        bands: Some(&[
+            (2.0, 1.0),
+            (25.0, 1.0),
+            (40.0, 0.5),
+            (100.0, 1.0),
+            (300.0, 1.2),
+        ]),
+        shoot: &[("Shoot", 0.0, 0.5, 0.1, 25.0, 20.0)],
+        bullets: &[],
+        kick: None,
+        ride: None,
+    },
+    CityOracle {
+        group: "Turrets",
+        stem: "AutoTurret_Plasma",
+        class: "STurretCharacterEntity",
+        behavior: ("Turrets", "AutoTurret_Plasma"),
+        alignment: 1,
+        health: 255.0,
+        speed: 0.0,
+        bands: None,
+        shoot: &[("Shoot", 0.0, 0.0, 0.0, 30.0, 10.0)],
+        bullets: &[],
+        kick: None,
+        ride: None,
+    },
+    CityOracle {
+        group: "Turrets",
+        stem: "Turret_Cannon",
+        class: "STurretCharacterEntity",
+        behavior: ("", ""),
+        alignment: 0,
+        health: 500.0,
+        speed: 0.0,
+        bands: None,
+        shoot: &[],
+        bullets: &[],
+        kick: None,
+        ride: Some(RideOracle {
+            blasts: 1,
+            bullets: None,
+            projectile: Some((200.0, 600.0)),
+        }),
+    },
+    CityOracle {
+        group: "Vehicles",
+        stem: "HoverFighter_SlowRate",
+        class: "SHovercraftCharacterEntity",
+        behavior: ("", ""),
+        alignment: 0,
+        health: 500.0,
+        speed: 0.0,
+        bands: None,
+        shoot: &[],
+        bullets: &[],
+        kick: Some((150.0, 200.0, 0.1, 2000.0)),
+        ride: Some(RideOracle {
+            blasts: 2,
+            bullets: None,
+            projectile: Some((125.0, 80.0)),
+        }),
+    },
+    CityOracle {
+        group: "BossTurrets",
+        stem: "Turret_CrossBow",
+        class: "STurretCharacterEntity",
+        behavior: ("", ""),
+        alignment: 0,
+        health: 250.0,
+        speed: 0.0,
+        bands: None,
+        shoot: &[],
+        bullets: &[],
+        kick: None,
+        ride: Some(RideOracle {
+            blasts: 1,
+            bullets: None,
+            projectile: Some((300.0, 5000.0)),
+        }),
+    },
+    // The boss of `5_7_bossarena`: two fire attacks from 150 m with five seconds between, and a
+    // kick of 50 (impulse 4000).
+    CityOracle {
+        group: "Bosses",
+        stem: "Dragon",
+        class: "SLeggedCharacterEntity",
+        behavior: ("Bosses", "Dragon"),
+        alignment: 1,
+        health: 50000.0,
+        speed: 120.0,
+        bands: Some(&[(30.0, 1.0), (5000.0, 0.75)]),
+        shoot: &[
+            ("FlyByFireBreath", 0.0, 0.0, 5.0, 140.0, 5.0),
+            ("FlyByFireBall", 0.0, 0.0, 5.0, 100.0, 50.0),
+        ],
+        bullets: &[],
+        kick: Some((50.0, 50.0, 1.0, 4000.0)),
+        ride: None,
+    },
+];
+
 /// All of `table`.
 fn everything(table: &'static [CityOracle]) -> Vec<&'static CityOracle> {
     table.iter().collect()
@@ -2123,6 +2322,7 @@ fn picked(stems: &[&str]) -> Vec<&'static CityOracle> {
                 .chain(LATE)
                 .chain(CHAPTER_TWO)
                 .chain(CHAPTER_FOUR)
+                .chain(CHAPTER_FIVE)
                 .find(|o| o.stem == *stem)
                 .unwrap_or_else(|| panic!("{stem} is in a city table"))
         })
@@ -2143,6 +2343,43 @@ fn the_machines_of_woodstock_and_the_land_of_giants_match_the_originals_numbers(
         &picked(&["RollingBall", "Tank_General", "Spider"]),
     );
     check_machines(&["2_6_bossarena"], &picked(&["ZumZum"]));
+}
+
+/// The kinds first met in chapter 5, each by the numbers of its files: the harpy with its air bands,
+/// the Elvian gunner, the turrets and the hover fighter the player can ride, and the dragon (its
+/// healing 200 to 500 at 1 a second and its melee and run-over, which the table has no column for).
+#[test]
+fn the_cast_of_chapter_five_matches_the_originals_numbers() {
+    check_machines(
+        &[
+            "5_1_village",
+            "5_5_town_garden",
+            "5_6_skyislands",
+            "5_7_bossarena",
+        ],
+        &everything(CHAPTER_FIVE),
+    );
+
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let mut world = GameplayWorld::new();
+    let dragon = CHAPTER_FIVE.iter().find(|o| o.stem == "Dragon").unwrap();
+    let boss = machine_puppet(&mut world, &vfs, dragon, 0);
+    let mut diffs = Diffs::default();
+    match boss.body.and_then(|b| b.healing) {
+        Some(h) => {
+            diffs.check("dragon healing start", h.start, 200.0);
+            diffs.check("dragon healing end", h.end, 500.0);
+            diffs.check("dragon healing per second", h.per_second, 1.0);
+        }
+        None => diffs.0.push("the dragon has no healing".to_string()),
+    }
+    let brain = boss.brain.as_ref().expect("the dragon has a brain");
+    match brain.attacks.run_over_named("FlyOverGrab") {
+        Some(r) => diffs.check("dragon run-over speed factor", r.speed, 2.0),
+        None => diffs.0.push("the dragon has no FlyOverGrab".to_string()),
+    }
+    diffs.finish();
 }
 
 /// The boss of `4_4_bossarena` as the file's numbers have him: the shot and kick through the
@@ -2617,6 +2854,53 @@ struct DeathOracle {
 }
 
 const DEATHS: &[DeathOracle] = &[
+    // Chapter 5: the harpy bursts without damage, the turrets and the hover fighter blast for 0
+    // (10 m fall-off, 5 m hot spot) and throw what is near.
+    DeathOracle {
+        stem: "Harpy",
+        threshold: 0,
+        ignore_bullets: false,
+        damage: 0.0,
+        falloff: 0.0,
+        hotspot: 0.0,
+        impulse: 0.0,
+    },
+    DeathOracle {
+        stem: "Turrets/AutoTurret_Plasma",
+        threshold: 0,
+        ignore_bullets: false,
+        damage: 0.0,
+        falloff: 10.0,
+        hotspot: 5.0,
+        impulse: 1500.0,
+    },
+    DeathOracle {
+        stem: "Turrets/Turret_Cannon",
+        threshold: 0,
+        ignore_bullets: false,
+        damage: 0.0,
+        falloff: 10.0,
+        hotspot: 5.0,
+        impulse: 1500.0,
+    },
+    DeathOracle {
+        stem: "BossTurrets/Turret_CrossBow",
+        threshold: 0,
+        ignore_bullets: false,
+        damage: 0.0,
+        falloff: 10.0,
+        hotspot: 5.0,
+        impulse: 1500.0,
+    },
+    DeathOracle {
+        stem: "Vehicles/HoverFighter_SlowRate",
+        threshold: 0,
+        ignore_bullets: false,
+        damage: 0.0,
+        falloff: 10.0,
+        hotspot: 5.0,
+        impulse: 1000.0,
+    },
     DeathOracle {
         stem: "Centaur",
         threshold: 80,
@@ -2917,8 +3201,13 @@ fn the_deaths_of_the_seaside_cast_match_the_originals_numbers() {
 }
 
 /// The bodies of the cast that do not blow up when they die (`pdp_bExplodes` 0): the worm and the
-/// bosses of chapter 2 and chapter 4.
-const NO_BLAST: [&str; 3] = ["Animals/Worm", "Bosses/ZumZum", "Bosses/Kleerofski"];
+/// bosses of chapters 2, 4 and 5.
+const NO_BLAST: [&str; 4] = [
+    "Animals/Worm",
+    "Bosses/ZumZum",
+    "Bosses/Kleerofski",
+    "Bosses/Dragon",
+];
 
 /// One shooting process of a machine of `5_2_seasidetownapproaching` (an aircraft, a turret): its id,
 /// start distance, the waits before, for the aim and after, and the speed and direct damage of the
