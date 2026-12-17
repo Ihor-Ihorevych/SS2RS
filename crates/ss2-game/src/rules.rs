@@ -284,6 +284,9 @@ pub struct SinglePlayerCampaign {
     lives_left: u32,
     game_over: bool,
     score: i64,
+    /// Lives added since [`Self::take_lives_added`] last asked (for the HUD's message; not saved).
+    #[serde(skip)]
+    lives_added: u32,
 }
 
 impl SinglePlayerCampaign {
@@ -296,6 +299,7 @@ impl SinglePlayerCampaign {
             lives_left,
             game_over: false,
             score: 0,
+            lives_added: 0,
         }
     }
 
@@ -333,6 +337,7 @@ impl SinglePlayerCampaign {
         let after = self.score.max(0) / EXTRA_LIFE_SCORE;
         let granted = (after - before).max(0) as u32;
         self.lives_left += granted;
+        self.lives_added += granted;
         granted
     }
 
@@ -342,6 +347,13 @@ impl SinglePlayerCampaign {
     /// goes through `add_score` separately, so the two can both fire on the same pickup).
     pub fn grant_life(&mut self, n: u32) {
         self.lives_left += n;
+        self.lives_added += n;
+    }
+
+    /// How many lives were added, by score or directly, since this was last called (T10-099: the
+    /// HUD says "EXTRA LIFE!"). Lives given back by a continue or taken by a death do not count.
+    pub fn take_lives_added(&mut self) -> u32 {
+        std::mem::take(&mut self.lives_added)
     }
 }
 

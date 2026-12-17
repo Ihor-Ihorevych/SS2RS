@@ -2147,6 +2147,11 @@ impl App {
                     tracing::info!(effect = ?picked.effect, score = picked.score, "item picked up");
                     self.hud.picked(&picked.effect, picked.full);
                 }
+                // T10-099: every life added, by a pickup or by score, in a game that counts lives.
+                let mode = playing.session.game_mode_mut();
+                if mode.take_lives_added() > 0 && mode.lives_left().is_some() {
+                    self.hud.extra_life();
+                }
                 // T10-003: what the HUD shows this frame, read once here (the shake of a changed number
                 // starts from it) and drawn by `App::redraw`.
                 let aspect = self.window.as_ref().map_or(4.0 / 3.0, |w| {

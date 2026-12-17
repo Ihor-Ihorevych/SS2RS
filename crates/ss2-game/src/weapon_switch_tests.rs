@@ -677,3 +677,44 @@ fn the_weapon_list_leaves_out_the_serious_bomb_while_the_left_hand_is_chosen() {
     pw.step(0.01, false, &mut cache, &vfs);
     assert!(listed(&pw, &mut cache).contains(&11));
 }
+
+#[test]
+fn a_number_key_that_changes_nothing_still_brings_the_list_up() {
+    let d = data(0.1, 0.05, None, 0, 0);
+    let mut cache = cache_with(&[(0, d), (1, d), (12, d)]);
+    let vfs = MemoryVfs::new();
+    let mut pw = PlayerWeapons::new(
+        starting_weapons(false),
+        AutoChangeWeapon::Off,
+        0,
+        &mut cache,
+        &vfs,
+    );
+    pw.step(0.01, false, &mut cache, &vfs);
+    assert_eq!(pw.selection(&mut cache, &vfs), None);
+
+    // The key of the saw, which is in hand.
+    assert_eq!(
+        pw.request_switch(SwitchRequest::Slot(1), &mut cache, &vfs),
+        Ok(0)
+    );
+    pw.step(0.01, false, &mut cache, &vfs);
+    let list = pw.selection(&mut cache, &vfs).expect("up with no change");
+    assert_eq!((list.selected, list.pressed), (0, Some(1)));
+
+    for _ in 0..210 {
+        pw.step(0.01, false, &mut cache, &vfs);
+    }
+    assert_eq!(pw.selection(&mut cache, &vfs), None);
+
+    // A key with no weapon owned on it.
+    assert!(
+        pw.request_switch(SwitchRequest::Slot(8), &mut cache, &vfs)
+            .is_err()
+    );
+    pw.step(0.01, false, &mut cache, &vfs);
+    let list = pw
+        .selection(&mut cache, &vfs)
+        .expect("up with nothing owned");
+    assert_eq!((list.selected, list.pressed), (0, Some(8)));
+}

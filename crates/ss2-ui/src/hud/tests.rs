@@ -1527,3 +1527,48 @@ fn a_cutscene_camera_shows_the_conversation_line_only() {
         "no pickup line on a camera"
     );
 }
+
+#[test]
+fn the_extra_life_message_is_drawn_by_its_own_effect_until_it_ends() {
+    use super::textfx::{FxFont, TextFx};
+    let mut hud = Hud::new();
+    hud.set_effects(super::TextEffects {
+        extra_life: Some(TextFx {
+            timing: [0.5, 1.5, 1.0],
+            position: (320.0, 200.0),
+            box_width: 400.0,
+            font: FxFont::Numbers,
+            scale: 0.5,
+            color: [1.0; 4],
+            shadow: [0.0, 0.0, 0.0, 1.0],
+            background: [0.0; 4],
+            parts: Vec::new(),
+        }),
+        ..Default::default()
+    });
+    let state = HudState::default();
+    let size_of = |_| None;
+    let res = HudResources {
+        numbers: None,
+        messages: None,
+        image_size: &size_of,
+    };
+    let says = |hud: &Hud| {
+        let mut out = HudFrame::default();
+        hud.draw((640, 480), &state, &res, &mut out);
+        out.cmds
+            .iter()
+            .any(|c| matches!(c, HudCmd::Text { text, .. } if text.contains("EXTRA")))
+    };
+    assert!(!says(&hud));
+    hud.extra_life("EXTRA LIFE!");
+    assert!(says(&hud));
+    assert_eq!(hud.pickup.shown(), None, "not the pickup line");
+    hud.update(2.5, &state);
+    assert!(says(&hud), "still up within the effect's three seconds");
+    hud.update(1.0, &state);
+    assert!(!says(&hud));
+    hud.extra_life("EXTRA LIFE!");
+    hud.reset();
+    assert!(!says(&hud));
+}

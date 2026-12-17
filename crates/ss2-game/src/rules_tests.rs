@@ -237,3 +237,18 @@ fn score_accounting_is_deterministic() {
     };
     assert_eq!(run(), run());
 }
+
+#[test]
+fn lives_added_are_reported_once_whether_earned_or_picked_up() {
+    let mut mode = SinglePlayerCampaign::default();
+    assert_eq!(mode.take_lives_added(), 0);
+    mode.add_score(EXTRA_LIFE_SCORE - 1);
+    assert_eq!(mode.take_lives_added(), 0);
+    mode.add_score(1);
+    assert_eq!(mode.take_lives_added(), 1);
+    assert_eq!(mode.take_lives_added(), 0);
+    mode.grant_life(1);
+    assert_eq!(mode.take_lives_added(), 1);
+    mode.continue_after_game_over();
+    assert_eq!(mode.take_lives_added(), 0);
+}

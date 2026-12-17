@@ -605,11 +605,8 @@ impl PlayerWeapons {
         if self.choosing_left {
             return self.request_left(req, cache, vfs);
         }
-        // The list marks the number pressed even when the key then changes nothing.
-        if let SwitchRequest::Slot(n) = req
-            && (1..=SLOT_COUNT).contains(&usize::from(n))
-        {
-            self.pressed_slot = Some(n);
+        if let SwitchRequest::Slot(n) = req {
+            self.number_pressed(n);
         }
         if matches!(
             req,
@@ -642,7 +639,7 @@ impl PlayerWeapons {
         vfs: &dyn Vfs,
     ) -> Result<u16, SwitchDenied> {
         if let SwitchRequest::Slot(n) = req {
-            self.pressed_slot = Some(n);
+            self.number_pressed(n);
         }
         let to = self.resolve(req, cache, vfs)?;
         // The Serious Bomb takes both hands.
@@ -651,6 +648,15 @@ impl PlayerWeapons {
         }
         self.left_chosen = Some(to);
         Ok(to)
+    }
+
+    /// A number key was pressed: the list comes up for its stay with that number marked, also when the key then
+    /// changes nothing (the key of the weapon in hand, a key with no weapon owned, a weapon that cannot be put down).
+    fn number_pressed(&mut self, n: u8) {
+        if (1..=SLOT_COUNT).contains(&usize::from(n)) {
+            self.pressed_slot = Some(n);
+            self.list_shown_at = Some(self.clock);
+        }
     }
 
     /// The weapon the chosen hand will end up holding once every request so far is carried out:
@@ -750,7 +756,7 @@ impl PlayerWeapons {
     }
 
     /// What the on-screen weapon list shows now, or `None` while it is not up. It comes up when a
-    /// change of weapon begins (a key, the wheel, a pickup, running dry) and goes
+    /// number key is pressed or a change of weapon begins (the wheel, a pickup, running dry) and goes
     /// [`LIST_STAY_SECONDS`] later, with no fade.
     #[must_use]
     pub fn selection(&self, cache: &mut WeaponDataCache, vfs: &dyn Vfs) -> Option<WeaponSelection> {
