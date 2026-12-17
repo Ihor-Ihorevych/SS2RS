@@ -608,6 +608,23 @@ pub(super) struct SpawnSlots {
     /// own `ep_ctMaxEvilSpawneesAtOnce`; `None` is the 10,000 "no limit" of nearly every chapter,
     /// which the lag-factor gate reads as 30.
     chapter_limit: Option<f32>,
+    /// The level is one of the three arenas (`7_3` to `7_5`), whose spawners the original never
+    /// multiplies (T09-560, [`is_arena_level`]).
+    arena_level: bool,
+}
+
+/// The levels whose every spawner the original's code sets to "no multiplier" before it reads the
+/// tweak table (`docs/re/mechanism-classes-spawner-tweaks.md` section 4): the three stadiums. The
+/// case of `level` does not matter.
+#[must_use]
+pub fn is_arena_level(level: &str) -> bool {
+    [
+        "7_3_arenas_desertstadium",
+        "7_4_arenas_junglestadium",
+        "7_5_arenas_lavastadium",
+    ]
+    .iter()
+    .any(|arena| arena.eq_ignore_ascii_case(level))
 }
 
 impl Default for SpawnSlots {
@@ -617,6 +634,7 @@ impl Default for SpawnSlots {
             lag: 0.0,
             multiplier: 1,
             chapter_limit: None,
+            arena_level: false,
         }
     }
 }
@@ -685,6 +703,13 @@ impl GameplayWorld {
         self.slots.multiplier = multiplier.max(1);
     }
 
+    /// Tell the world which level it is (T09-560, [`is_arena_level`]): in the three arenas the original
+    /// gives every spawner the "no multiplier" result, so the count a spawner makes there never
+    /// scales with the players.
+    pub fn set_arena_level(&mut self, arena: bool) {
+        self.slots.arena_level = arena;
+    }
+
     /// The current chapter's limit of evil spawnees at once, for the lag-factor gate (module
     /// docs); `None` is "no limit set" (the gate then uses 30).
     pub fn set_chapter_spawn_limit(&mut self, limit: Option<f32>) {
@@ -736,8 +761,9 @@ impl GameplayWorld {
         // `crate::spawner_tweaks`): in a single-player game they change nothing.
         let tweaked = (self.slots.multiplier >= 2 && !setup.tweaks.is_empty())
             .then(|| TweakedStart::of(setup));
-        let no_multiplier =
-            setup.limit_type == 4 || tweaked.as_ref().is_some_and(|t| t.no_multiplier);
+        let no_multiplier = setup.limit_type == 4
+            || self.slots.arena_level
+            || tweaked.as_ref().is_some_and(|t| t.no_multiplier);
         let mut total = if no_multiplier {
             base_total
         } else {

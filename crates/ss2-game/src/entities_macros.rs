@@ -433,6 +433,13 @@ impl MacroHost for WorldHost<'_> {
                     .born_player()
                     .map_or(MacroValue::Null, MacroValue::Entity),
             ),
+            // T09-559: `GetPlayer` of the world info, meant for debugging only in the original
+            // (it warns): the player the game info holds, here the first player in the game.
+            "GetPlayer" => Some(
+                self.world
+                    .first_player()
+                    .map_or(MacroValue::Null, MacroValue::Entity),
+            ),
             "GetLastSpawned" => Some(
                 self.world
                     .last_spawned(target.entity()?)

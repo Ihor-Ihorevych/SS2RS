@@ -101,6 +101,36 @@ fn hops(n: f64) -> f64 {
     n * f64::from(HOP_SECONDS)
 }
 
+/// T09-560: under a co-op count scaling an evil spawner makes more than its stored count, except in
+/// the three arena levels, whose spawners the original never multiplies.
+#[test]
+fn the_spawners_of_the_arena_levels_are_never_multiplied() {
+    use crate::difficulty::Milli;
+    let scaled = Effective::new(
+        DifficultyTable::PC.get(Difficulty::Normal),
+        &CoopScaling::new(Milli::ZERO, Milli::from_thousandths(1000)).unwrap(),
+        2,
+    )
+    .unwrap();
+    let made = |arena: bool| {
+        let (mut world, id) = world_with(&Spec::new(4, 8));
+        world.set_arena_level(arena);
+        assert!(world.trigger_spawner_simple(id, &scaled));
+        run_for(&mut world, 3.0).len()
+    };
+    assert_eq!(made(false), 8, "a plain level doubles it for two players");
+    assert_eq!(made(true), 4, "an arena keeps the stored count");
+    for level in [
+        "7_3_arenas_desertstadium",
+        "7_4_Arenas_JungleStadium",
+        "7_5_arenas_lavastadium",
+    ] {
+        assert!(is_arena_level(level), "{level}");
+    }
+    assert!(!is_arena_level("7_2_city_part_ii"));
+    assert!(!is_arena_level("7_7_mental"));
+}
+
 #[test]
 fn a_simple_spawner_makes_one_every_delay_plus_three_hops() {
     // The kamikaze spawner of `Demo_0003` (single delay 1.3, group 8) makes one every 1.37 s.

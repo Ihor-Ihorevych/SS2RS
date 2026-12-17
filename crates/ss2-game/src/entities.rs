@@ -247,6 +247,7 @@ pub use props_glue::PropRuntime;
 
 #[path = "entities_spawners.rs"]
 mod spawners;
+pub use spawners::is_arena_level;
 
 #[path = "entities_patrol.rs"]
 mod patrol_glue;
@@ -4170,6 +4171,14 @@ impl GameplayWorld {
             // a marker, ...) is where it was placed; an id the model no longer holds has no
             // placement (the original's null handle).
             .or_else(|| self.model_position(id))
+    }
+
+    /// `GetPlayer()` of the world info (T09-559): the player the game info holds. The original's call is
+    /// for debugging only and says so; here it is the first player of the game (the lowest
+    /// slot, which holds the highest [`EntityId`]), `None` with nobody in it.
+    #[must_use]
+    pub fn first_player(&self) -> Option<EntityId> {
+        self.players.keys().next_back().copied()
     }
 
     /// `GetClosestPlayer(fromEntity, maxDistance)` (T09-071, `docs/re/level-logic-api.md`,

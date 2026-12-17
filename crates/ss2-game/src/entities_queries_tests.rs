@@ -1289,6 +1289,23 @@ fn set_emotion_state_names_the_face_and_anything_else_is_normal() {
     }
 }
 
+/// T09-559: `WorldInfo.GetPlayer()` (the stadium timer of `7_5_arenas_lavastadium` kills "the
+/// player" with it) names the game's first player, and nobody before there is one.
+#[test]
+fn get_player_names_the_first_player() {
+    let mut world = GameplayWorld::default();
+    assert_eq!(
+        call(&mut world, MacroValue::Null, "GetPlayer", &[]),
+        Some(MacroValue::Null)
+    );
+    let first = world.sync_player(0, Vec3::ZERO, true, 100.0);
+    world.sync_player(1, Vec3::new(5.0, 0.0, 0.0), true, 100.0);
+    assert_eq!(
+        call(&mut world, MacroValue::Null, "GetPlayer", &[]),
+        Some(e(first))
+    );
+}
+
 #[test]
 fn integer_division_and_remainder_are_c_s_and_a_zero_divisor_gives_zero() {
     let mut world = GameplayWorld::default();
