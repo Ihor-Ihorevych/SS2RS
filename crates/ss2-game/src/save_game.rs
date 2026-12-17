@@ -13,6 +13,7 @@ use flate2::write::GzEncoder;
 use serde::{Deserialize, Serialize};
 
 use crate::campaign::PlayerCarry;
+use crate::difficulty::Difficulty;
 use crate::play::{PlaySession, StateError};
 use crate::weapon_switch::PlayerWeapons;
 
@@ -36,6 +37,9 @@ pub struct SaveInfo {
     /// still to be started: such a save has no state, and loading it starts `level_id` as the
     /// level change does. `None` for a save of a game in progress.
     pub carry: Option<PlayerCarry>,
+    /// The difficulty of the game (T09-583): a save of a level still to be started has no state to
+    /// hold it. `None` in a save of an older build.
+    pub difficulty: Option<Difficulty>,
 }
 
 impl SaveInfo {
