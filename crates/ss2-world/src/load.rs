@@ -67,7 +67,7 @@
 //! [0, 1] is taken; equal overlaps go to a stream no surface's material uses (the UV map of a
 //! non-empty texture group of any config), then to the lowest position. Every part of the model
 //! gets [`MeshData::lightmap_uvs`] from the chosen stream. With several such streams, the one
-//! with the least overlap is taken (T01-420 stage 1); when several tie on it (usually at 0 %),
+//! with the least overlap is taken (T01-420 stage 1); when several tie on it (usually at 0 %; overlaps within 0.1 % of the least tie with it, T04-113),
 //! **each lit placement chooses for itself** (T07-045): of the tied streams, the one whose
 //! footprint is the most lit in the placement's own lightmap (decoded at mip 0; T01-420 stage 2
 //! with T01-421's lit-texel test), and on a further tie a stream no material uses, then the
