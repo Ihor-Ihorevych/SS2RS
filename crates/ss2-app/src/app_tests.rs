@@ -1946,3 +1946,35 @@ fn a_new_game_or_a_picked_level_drops_the_carry_of_an_earlier_one() {
     assert!(matches!(a.phase, Some(Phase::Loading(_))));
     assert!(a.pending_carry.is_none());
 }
+
+/// T09-583: a loaded game goes on at its own difficulty, not at the one the settings have, also in
+/// the level after it and in the save of a level still to be started.
+#[test]
+fn a_loaded_campaign_keeps_its_difficulty_through_the_next_levels() {
+    use ss2_game::difficulty::Difficulty;
+    use ss2_game::rules::GameMode as _;
+    let played = |a: &App| session(a).game_mode().rules().difficulty();
+    let (mut a, dir) = playing_with_saves("saved-difficulty");
+    a.game.gameplay.difficulty = Difficulty::Hard;
+    a.start_loading(TEST_ROOM_ID);
+    until_playing(&mut a);
+    a.quick_save();
+
+    a.game.gameplay.difficulty = Difficulty::Easy;
+    a.quick_load();
+    until_playing(&mut a);
+    assert_eq!(played(&a), Difficulty::Hard, "the saved level");
+    a.start_loading(TEST_ROOM_ID);
+    until_playing(&mut a);
+    assert_eq!(played(&a), Difficulty::Hard, "the level after it");
+
+    a.autosave_next_level(TEST_ROOM_ID, PlayerCarry::default());
+    a.leave_game();
+    a.game.gameplay.difficulty = Difficulty::Easy;
+    a.continue_game();
+    until_playing(&mut a);
+    assert_eq!(played(&a), Difficulty::Hard, "a level still to be started");
+
+    let _ = std::fs::remove_file(dir.join(saves::QUICK_SAVE));
+    drop_saves(&dir);
+}
