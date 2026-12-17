@@ -413,3 +413,138 @@ fn a_prop_is_put_to_sleep_woken_and_has_its_physics_switched_off() {
     // Another entity's call is not ours.
     assert_eq!(world.prop_action(&[], "WakeUp", &[]), None);
 }
+
+/// A joint record with the ends the editor gave it (T09-548): `Link` and `Unlink` are taken
+/// whatever the record says.
+fn joint_with_ends(id: u32, a: Option<u32>, b: Option<u32>) -> Record {
+    let end = |to: Option<u32>| RecordValue::Ref(to);
+    Record {
+        placement: Some(Transform::from_translation([0.0, 5.0, 0.0])),
+        ..Record::new(id, "CTestJointEntity")
+    }
+    .member("CTestJointEntity", "3", end(a))
+    .member("CTestJointEntity", "5", end(b))
+}
+
+/// T09-548: the arm of the bridge of `5_1_village` hangs on a joint whose record names it; the
+/// script's `Unlink` lets it go and the editor's ends of `5_6_skyislands` give way to what a
+/// `Link` ties, so both calls are taken (they were not for a joint with ends).
+#[test]
+fn a_joint_the_record_gave_ends_is_linked_and_unlinked_by_a_script() {
+    use crate::macros::{ActionOutcome, MacroValue};
+
+    let (mut world, _physics, ids) = world(&[
+        prop(1, [0.0, 5.0, 0.0], BOX),
+        prop(2, [4.0, 5.0, 0.0], BOX),
+        joint_with_ends(7, None, Some(1)),
+    ]);
+    let (arm, other, joint) = (ids[0], ids[1], ids[2]);
+    assert!(world.external_joints.contains_key(&joint));
+    assert_eq!(world.prop_joints.iter().filter(|j| j.ties(arm)).count(), 1);
+
+    let act = |world: &mut GameplayWorld, name: &str, args: &[MacroValue]| {
+        world.external_joint_action(&[joint], name, args)
+    };
+    assert_eq!(act(&mut world, "Unlink", &[]), Some(ActionOutcome::Done));
+    assert!(world.prop_joints.is_empty(), "the arm is let go");
+    // Tied again, now to the other prop, and the arm stays free.
+    let args = [MacroValue::Null, MacroValue::Entity(other)];
+    assert_eq!(act(&mut world, "Link", &args), Some(ActionOutcome::Done));
+    assert_eq!(world.prop_joints.len(), 1);
+    assert!(world.prop_joints[0].ties(other) && !world.prop_joints[0].ties(arm));
+}
+
+/// T09-548: a prop `Link`ed to an animated mover (a balloon on its platform, `5_6_skyislands`)
+/// goes where the mover goes, with the prop tied to it (the barrel under the balloon), and stays
+/// where it is once the joint lets it go.
+#[test]
+fn a_prop_linked_to_a_mover_goes_where_the_mover_goes() {
+    use crate::macros::MacroValue;
+
+    let mover_record = Record {
+        placement: Some(Transform::from_translation([0.0, 5.0, 0.0])),
+        ..Record::new(8, "SAnimatedMoverEntity")
+    };
+    let (mut world, _physics, ids) = world(&[
+        prop(1, [0.0, 5.0, 0.0], BOX),
+        prop(2, [0.0, 3.0, 0.0], BOX),
+        joint_with_ends(7, None, None),
+        joint_with_ends(9, None, None),
+        mover_record,
+    ]);
+    let (balloon, barrel, balloon_joint, barrel_joint, mover) =
+        (ids[0], ids[1], ids[2], ids[3], ids[4]);
+    assert!(world.movers.contains_key(&mover), "the mover is registered");
+    world.external_joint_action(
+        &[balloon_joint],
+        "Link",
+        &[MacroValue::Entity(mover), MacroValue::Entity(balloon)],
+    );
+    world.external_joint_action(
+        &[barrel_joint],
+        "Link",
+        &[MacroValue::Entity(barrel), MacroValue::Entity(balloon)],
+    );
+    assert_eq!(world.tethers.len(), 1, "only the balloon is on the mover");
+
+    // The mover has not moved: nothing does.
+    world.carry_tethered();
+    assert_eq!(at(&world, balloon), Vec3::new(0.0, 5.0, 0.0));
+    // It flies 10 m on and 2 m up: the balloon follows, and so does the barrel under it.
+    let moved = Transform::from_translation([10.0, 7.0, 0.0]);
+    world.model.set_world_transform(mover, moved).unwrap();
+    world.carry_tethered();
+    assert_eq!(at(&world, balloon), Vec3::new(10.0, 7.0, 0.0));
+    assert_eq!(at(&world, barrel), Vec3::new(10.0, 5.0, 0.0));
+    // The next tick it has not moved again: they stay.
+    world.carry_tethered();
+    assert_eq!(at(&world, balloon), Vec3::new(10.0, 7.0, 0.0));
+
+    // `Unlink` ends the carrying.
+    world.external_joint_action(&[balloon_joint], "Unlink", &[]);
+    assert!(world.tethers.is_empty());
+    world
+        .model
+        .set_world_transform(mover, Transform::from_translation([20.0, 7.0, 0.0]))
+        .unwrap();
+    world.carry_tethered();
+    assert_eq!(at(&world, balloon), Vec3::new(10.0, 7.0, 0.0));
+}
+
+/// T09-548: a puppet `Link`ed to a mover (the Elvian prisoners on the bird platform of
+/// `5_6_skyislands`) is carried by it, keeping its heading.
+#[test]
+fn a_puppet_linked_to_a_mover_is_carried_by_it() {
+    use crate::macros::MacroValue;
+
+    let puppet_record = Record {
+        placement: Some(Transform::from_translation([0.0, 5.0, 0.0])),
+        ..Record::new(3, "SLeggedCharacterEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(3))
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(30))
+    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(30));
+    let mover_record = Record {
+        placement: Some(Transform::from_translation([0.0, 5.0, 0.0])),
+        ..Record::new(8, "SAnimatedMoverEntity")
+    };
+    let (mut world, _physics, ids) =
+        world(&[puppet_record, joint_with_ends(7, None, None), mover_record]);
+    let (puppet, joint, mover) = (ids[0], ids[1], ids[2]);
+    world.external_joint_action(
+        &[joint],
+        "Link",
+        &[MacroValue::Entity(mover), MacroValue::Entity(puppet)],
+    );
+    assert!(world.tethers.contains_key(&puppet));
+    world
+        .model
+        .set_world_transform(mover, Transform::from_translation([0.0, 5.0, -30.0]))
+        .unwrap();
+    world.carry_tethered();
+    let there = world.puppet(puppet).unwrap().position;
+    assert!(
+        (there - Vec3::new(0.0, 5.0, -30.0)).length() < 1.0e-3,
+        "{there}"
+    );
+}

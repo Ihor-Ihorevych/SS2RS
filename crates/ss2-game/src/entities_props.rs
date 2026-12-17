@@ -61,6 +61,18 @@ pub(super) struct ExternalJoint {
     pub break_force: f32,
 }
 
+/// What a script's `Link` of a joint to an animated mover made (T09-548): a prop or a puppet that
+/// goes where the mover goes, from where the mover stood when it was tied.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(super) struct Tether {
+    /// The animated mover that carries it.
+    pub mover: EntityId,
+    /// The mover's placement when it was tied, then at the last carry.
+    pub at: Mat4,
+    /// The joint entity whose `Link` this is (its `Unlink` or next `Link` ends it).
+    pub joint: EntityId,
+}
+
 impl PropJoint {
     /// Whether the joint ties `id`.
     pub(super) fn ties(&self, id: EntityId) -> bool {
@@ -477,12 +489,12 @@ impl GameplayWorld {
             } else {
                 continue;
             };
-            if joint.a.is_some() || joint.b.is_some() {
-                self.prop_joints.push(joint);
-            } else if !joint.motor
+            // A joint entity is one a script ties later (`Link`) or lets go (`Unlink`), whether or
+            // not the record names ends: the editor's ends of `5_6_skyislands` are templates the
+            // script replaces by what it spawns (T09-548).
+            if !joint.motor
                 && let Some(joint_entity) = joint.entity
             {
-                // A joint with no ends is one a script ties later (`Link`).
                 self.external_joints.insert(
                     joint_entity,
                     ExternalJoint {
@@ -490,6 +502,9 @@ impl GameplayWorld {
                         break_force: joint.break_force,
                     },
                 );
+            }
+            if joint.a.is_some() || joint.b.is_some() {
+                self.prop_joints.push(joint);
             }
         }
     }
