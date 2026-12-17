@@ -1,5 +1,5 @@
 //! Data-gated (skips without `SS2_DATA_DIR`), roadmap T09-164: the mover clip events the scripts
-//! of `1_6`, `2_4`, `3_3`, `5_4` and `5_6` wait for are in the movers' clips, and playing the clip
+//! of `1_6`, `2_4`, `3_3`, `5_4`, `5_6` and `6_3` wait for are in the movers' clips, and playing the clip
 //! raises each of them on the mover.
 
 use std::collections::BTreeSet;
@@ -8,12 +8,14 @@ use ss2_game::entities::GameplayWorld;
 use ss2_vfs::Vfs;
 
 /// The level (a piece of its world file's path) and the events its scripts wait for.
-const WAITED: [(&str, &[&str]); 5] = [
+const WAITED: [(&str, &[&str]); 6] = [
     ("1_6_", &["Fuze_End"]),
     ("2_4_", &["Lift_Lowered", "Rised"]),
     ("3_3_", &["SpikesRise"]),
     ("5_4_", &["Fuze_End", "Portal_Zombie_01"]),
     ("5_6_", &["EndRide"]),
+    // The elevator of the snow base: the script that plays its sounds waits for its stop.
+    ("6_3_", &["ElevatorStop"]),
 ];
 
 #[test]
