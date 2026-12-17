@@ -988,7 +988,7 @@ impl WorldGpu {
                 mag_filter: wgpu::FilterMode::Linear,
                 min_filter: wgpu::FilterMode::Linear,
                 mipmap_filter: wgpu::MipmapFilterMode::Linear,
-                anisotropy_clamp: 8,
+                anisotropy_clamp: 16,
                 ..Default::default()
             })
         };
@@ -1219,21 +1219,28 @@ impl WorldGpu {
             (TexelFormat::Bc3, false) => wgpu::TextureFormat::Bc3RgbaUnorm,
             (TexelFormat::Bc3, true) => wgpu::TextureFormat::Bc3RgbaUnormSrgb,
         };
-        let mip_level_count = u32::try_from(texture.mips.len())
+        // A flat RGBA8 texture stored without a chain gets one, as the original's GPU path does.
+        let generated: Option<Vec<Vec<u8>>> = (texture.format == TexelFormat::Rgba8
+            && !texture.cube
+            && texture.mips.len() == 1
+            && (w > 1 || h > 1))
+            .then(|| crate::mips::rgba8_chain(w, h, &texture.mips[0]));
+        let mip_data: &[Vec<u8>] = generated.as_deref().unwrap_or(&texture.mips);
+        let mip_level_count = u32::try_from(mip_data.len())
             .map_err(|_| RenderError::World("too many mip levels".into()))?;
         let layers = if texture.cube { 6 } else { 1 };
         // Each level holds a cube map's six faces; the upload wants each face's levels together.
         let data: Vec<u8> = if texture.cube {
             (0..6)
                 .flat_map(|f| {
-                    texture.mips.iter().flat_map(move |level| {
+                    mip_data.iter().flat_map(move |level| {
                         let face = level.len() / 6;
                         level[f * face..(f + 1) * face].iter().copied()
                     })
                 })
                 .collect()
         } else {
-            texture.mips.concat()
+            mip_data.concat()
         };
         let gpu = device.create_texture_with_data(
             queue,
