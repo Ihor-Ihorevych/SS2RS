@@ -4215,6 +4215,27 @@ impl GameplayWorld {
             .collect()
     }
 
+    /// Every living entity whose class is `class_name` or derives from it (`WorldInfo`'s
+    /// `macGetAllEntitiesOfClass`, T09-552); none for a name the registry does not know.
+    #[must_use]
+    pub fn entities_of_class(&self, class_name: &str) -> Vec<EntityId> {
+        let registry = self.model.world().registry();
+        let Some(wanted) = registry.class_id(class_name) else {
+            return Vec::new();
+        };
+        self.model
+            .entities()
+            .into_iter()
+            .filter(|&id| {
+                self.model
+                    .world()
+                    .class_of(id)
+                    .ok()
+                    .is_some_and(|actual| registry.is_a(actual, wanted))
+            })
+            .collect()
+    }
+
     /// `GetCharacters(className, alignment, fromEntity, range)` (T09-071, `docs/re/
     /// level-logic-api.md`; read `CWorldInfoEntity::GetCharacters` of `Sam2Game.dll` as a
     /// reference, not copied): every player and puppet matching every filter given —

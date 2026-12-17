@@ -548,3 +548,51 @@ fn a_puppet_linked_to_a_mover_is_carried_by_it() {
         "{there}"
     );
 }
+
+/// T09-552: `WorldInfo.macGetAllEntitiesOfClass(Str("CStaticModelEntity"))` answers every entity
+/// of the class (or of a class below it) and `macDestroyOnePhase` of such a list skips what has
+/// no phase to lose instead of refusing the whole list (the boss arenas of `3_5` and `5_7`).
+#[test]
+fn every_entity_of_a_class_is_listed_and_a_mixed_list_is_broken_where_it_can_be() {
+    use crate::macros::{ActionOutcome, MacroValue};
+
+    let puppet = Record {
+        placement: Some(Transform::from_translation([0.0, 5.0, 0.0])),
+        ..Record::new(3, "SLeggedCharacterEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(3));
+    let (mut world, _physics, ids) = world(&[
+        prop(1, [0.0, 5.0, 0.0], BOX),
+        prop(2, [3.0, 5.0, 0.0], BOX),
+        puppet,
+    ]);
+    let (a, b, character) = (ids[0], ids[1], ids[2]);
+    let mut props = world.entities_of_class("SPropEntity");
+    props.sort();
+    assert_eq!(props, vec![a, b]);
+    assert!(world.entities_of_class("SNoSuchEntity").is_empty());
+    assert!(
+        world
+            .entities_of_class("SLeggedCharacterEntity")
+            .contains(&character)
+    );
+
+    // The list holds a puppet: it is taken, the props in it break as they would alone.
+    assert_eq!(
+        world.prop_action(
+            &[a, b, character],
+            "macDestroyOnePhase",
+            &[MacroValue::Bool(true)]
+        ),
+        Some(ActionOutcome::Done)
+    );
+    // A single target that does not break is still not this handler's.
+    assert_eq!(
+        world.prop_action(
+            &[character],
+            "macDestroyOnePhase",
+            &[MacroValue::Bool(true)]
+        ),
+        None
+    );
+}

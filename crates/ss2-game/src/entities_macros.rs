@@ -458,6 +458,15 @@ impl MacroHost for WorldHost<'_> {
                         .map_or(MacroValue::Null, MacroValue::Entity),
                 )
             }
+            // T09-552: every entity of a class or of one derived from it (the boss arenas ask
+            // for all `CStaticModelEntity` to break the ones that break). An unknown class
+            // names none.
+            "macGetAllEntitiesOfClass" => {
+                let class_name = args.first().and_then(MacroValue::as_str).unwrap_or("");
+                Some(MacroValue::Entities(
+                    self.world.entities_of_class(class_name),
+                ))
+            }
             "GetAllPlayersInRange" => {
                 let from = self.position_arg(args, 0);
                 let max_distance = self.float_arg(args, 1);
