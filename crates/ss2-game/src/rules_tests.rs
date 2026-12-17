@@ -59,12 +59,16 @@ fn a_fresh_single_player_campaign_has_max_lives_and_is_not_over() {
 }
 
 #[test]
-fn death_spends_one_life_and_respawns_until_the_last_one_ends_the_game() {
+fn three_lives_are_three_respawns_and_the_fourth_death_ends_the_game() {
+    // T09-571: a respawn takes a life and is refused only to a player with none left.
     let mut mode = SinglePlayerCampaign::default();
     assert_eq!(mode.on_player_death(), DeathOutcome::Respawn);
     assert_eq!(mode.lives_left(), Some(2));
     assert_eq!(mode.on_player_death(), DeathOutcome::Respawn);
     assert_eq!(mode.lives_left(), Some(1));
+    assert_eq!(mode.on_player_death(), DeathOutcome::Respawn);
+    assert_eq!(mode.lives_left(), Some(0));
+    assert!(!mode.is_game_over(), "the last respawn is still a respawn");
     assert_eq!(mode.on_player_death(), DeathOutcome::GameOver);
     assert_eq!(mode.lives_left(), Some(0));
     assert!(mode.is_game_over());
@@ -80,6 +84,7 @@ fn a_further_death_after_game_over_stays_game_over_and_never_panics() {
             ..GameRuleToggles::SINGLE_PLAYER
         },
     ));
+    assert_eq!(mode.on_player_death(), DeathOutcome::Respawn);
     assert_eq!(mode.on_player_death(), DeathOutcome::GameOver);
     assert_eq!(mode.on_player_death(), DeathOutcome::GameOver);
     assert_eq!(mode.lives_left(), Some(0));
@@ -95,6 +100,7 @@ fn continue_after_game_over_resets_lives_to_the_cap_boot_type_4() {
             ..GameRuleToggles::SINGLE_PLAYER
         },
     ));
+    mode.on_player_death();
     mode.on_player_death();
     assert_eq!(mode.on_player_death(), DeathOutcome::GameOver);
     mode.continue_after_game_over();
@@ -201,6 +207,7 @@ fn continue_after_game_over_does_not_touch_the_score() {
         },
     ));
     mode.add_score(500);
+    mode.on_player_death();
     assert_eq!(mode.on_player_death(), DeathOutcome::GameOver);
     mode.continue_after_game_over();
     assert_eq!(
