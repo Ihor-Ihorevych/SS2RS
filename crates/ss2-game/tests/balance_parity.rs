@@ -1,7 +1,8 @@
 //! Data-gated (skips without `SS2_DATA_DIR`): roadmap T09-030, the balance table. For every player
 //! weapon and for the enemies of `1_1_jungle`, `1_2_ApproachingVillage`, `1_3_village`,
 //! `1_4_approachingcity`, `5_2_seasidetownapproaching`, `2_1_swamp`, `2_2_deserted_base`,
-//! `2_3_branchester`, `1_5_city_suburbs`, `1_6_inside_temple` and `1_7_city_metropolis`, the numbers OUR data
+//! `2_3_branchester`, `1_5_city_suburbs`, `1_6_inside_temple`, `1_7_city_metropolis`, `2_4_woodstock`,
+//! `2_5_land_of_giants` and `2_6_bossarena`, the numbers OUR data
 //! and code give (damage per shot, rate of fire, projectile speed, enemy health, walk and run
 //! speed, time to kill) are set against the numbers the original's own files hold.
 //!
@@ -655,6 +656,44 @@ const ENEMIES: &[EnemyOracle] = &[
         run_overs: &[],
         bullets: &[("Shotgun", 0.0001, 1.0, 0.3, 6, 4.0)],
     },
+    // The first enemies met in `2_4_woodstock` and `2_5_land_of_giants`: the guard destroyer, the
+    // small spider and the general's tank.
+    EnemyOracle {
+        stem: "SciFi_Destroyer",
+        behavior: "SciFi_Guard",
+        health: 35.0,
+        speed: (6.0, 6.0),
+        bands: &[(50.0, STILL), (100.0, STILL)],
+        melee: &[("Kick", 20.0, 3.0)],
+        shoot: &[("Shoot", 0.0, 0.8, 0.2, 20.0, 10.0)],
+        leaps: &[],
+        run_overs: &[],
+        bullets: &[],
+    },
+    EnemyOracle {
+        stem: "Spider",
+        behavior: "Spider",
+        health: 70.0,
+        speed: (8.0, 8.0),
+        bands: &[(3.0, STILL), (25.0, 1.0), (70.0, 1.0), (600.0, 1.0)],
+        melee: &[("Melee", 15.0, 3.0)],
+        shoot: &[("Shoot", 0.0, 0.0, 0.0, 50.0, 10.0)],
+        leaps: &[("Leap", 15.0)],
+        run_overs: &[],
+        bullets: &[],
+    },
+    EnemyOracle {
+        stem: "Tank_General",
+        behavior: "Tank_General",
+        health: 2000.0,
+        speed: (5.0, 5.0),
+        bands: &[(8.0, STILL), (30.0, 1.0), (500.0, 1.0), (1000.0, 1.0)],
+        melee: &[("HandKick", 25.0, 4.0)],
+        shoot: &[("TankRocket", 0.0, 1.0, 0.5, 45.0, 50.0)],
+        leaps: &[],
+        run_overs: &[],
+        bullets: &[],
+    },
 ];
 
 /// The speed a character of `e` takes for a random number `r` of its spawn.
@@ -668,13 +707,14 @@ const SNIPER_MULTIPLIER: &[(&str, f32)] = &[
     ("Neanderthal_Gigant", 0.5),
     ("BullSoldier", 0.5),
     ("Tank", 0.5),
+    ("Tank_General", 0.5),
     ("Spider_Big", 0.25),
     ("Tank_Monster", 0.5),
     ("Tmech", 0.5),
 ];
 
 /// The levels whose cast this is.
-const LEVELS: [&str; 11] = [
+const LEVELS: [&str; 14] = [
     "1_1_jungle",
     "1_2_approachingvillage",
     "1_3_village",
@@ -686,6 +726,9 @@ const LEVELS: [&str; 11] = [
     "1_5_city_suburbs",
     "1_6_inside_temple",
     "1_7_city_metropolis",
+    "2_4_woodstock",
+    "2_5_land_of_giants",
+    "2_6_bossarena",
 ];
 
 fn near(a: f32, b: f32) -> bool {
@@ -1268,6 +1311,21 @@ const VILLAGERS: &[NpcOracle] = &[
             (300.0, Some(1.2)),
         ],
     },
+    // The gunner of `2_4_woodstock` is the same character.
+    NpcOracle {
+        level: "2_4_woodstock",
+        stem: "Zixie_Gunner",
+        behavior: "NPC_Gunner",
+        health: 35.0,
+        speed: (6.0, 6.0),
+        bands: &[
+            (2.0, Some(1.0)),
+            (25.0, Some(1.0)),
+            (40.0, Some(0.5)),
+            (100.0, Some(1.0)),
+            (300.0, Some(1.2)),
+        ],
+    },
     NpcOracle {
         level: "2_3_branchester",
         stem: "Zixie_M_Plasma",
@@ -1800,7 +1858,7 @@ const LATE: &[CityOracle] = &[
 /// retail files, and the shots that bring each down.
 #[test]
 fn the_aircraft_turrets_and_gunners_of_the_city_match_the_originals_numbers() {
-    check_machines(&["1_4_approachingcity"], CITY);
+    check_machines(&["1_4_approachingcity"], &everything(CITY));
 }
 
 /// The machines and cast of `1_5_city_suburbs`, `1_6_inside_temple` and `1_7_city_metropolis` that
@@ -1815,13 +1873,96 @@ fn the_machines_of_the_last_city_levels_match_the_originals_numbers() {
             "1_6_inside_temple",
             "1_7_city_metropolis",
         ],
-        LATE,
+        &everything(LATE),
     );
+}
+
+/// The kicks and the boss of chapter 2 that the tables above leave out (the numbers of the walking
+/// enemies are in [`ENEMIES`], the boss's attacks in [`MACHINES`]): what each kicks with, and for
+/// the boss its speed from the air record and its place in the arena.
+const CHAPTER_TWO: &[CityOracle] = &[
+    CityOracle {
+        group: "Enemies",
+        stem: "Tank_General",
+        class: "SLeggedCharacterEntity",
+        behavior: ("Enemies", "Tank_General"),
+        alignment: 1,
+        health: 2000.0,
+        speed: 5.0,
+        bands: None,
+        shoot: &[],
+        bullets: &[],
+        kick: Some((20.0, 60.0, 1.0, 3000.0)),
+        ride: None,
+    },
+    CityOracle {
+        group: "Enemies",
+        stem: "Spider",
+        class: "SLeggedCharacterEntity",
+        behavior: ("Enemies", "Spider"),
+        alignment: 1,
+        health: 70.0,
+        speed: 8.0,
+        bands: None,
+        shoot: &[],
+        bullets: &[],
+        kick: Some((10.0, 10.0, 1.0, 1000.0)),
+        ride: None,
+    },
+    CityOracle {
+        group: "Bosses",
+        stem: "ZumZum",
+        class: "SLeggedCharacterEntity",
+        behavior: ("Bosses", "ZumZum"),
+        alignment: 1,
+        health: 5000.0,
+        speed: 0.0,
+        bands: None,
+        shoot: &[],
+        bullets: &[],
+        kick: Some((50.0, 50.0, 1.0, 4000.0)),
+        ride: None,
+    },
+];
+
+/// All of `table`.
+fn everything(table: &'static [CityOracle]) -> Vec<&'static CityOracle> {
+    table.iter().collect()
+}
+
+/// The entries of the city tables `stems` name (the first of that name).
+fn picked(stems: &[&str]) -> Vec<&'static CityOracle> {
+    stems
+        .iter()
+        .map(|stem| {
+            CITY.iter()
+                .chain(LATE)
+                .chain(CHAPTER_TWO)
+                .find(|o| o.stem == *stem)
+                .unwrap_or_else(|| panic!("{stem} is in a city table"))
+        })
+        .collect()
+}
+
+/// The helicopter and the plasma turret of `2_4_woodstock` and the rolling ball of
+/// `2_5_land_of_giants` are the machines of the city levels: the numbers of their entries in the
+/// tables above hold for the levels that place them.
+#[test]
+fn the_machines_of_woodstock_and_the_land_of_giants_match_the_originals_numbers() {
+    check_machines(
+        &["2_4_woodstock"],
+        &picked(&["Helicopter", "Turret_Plasma"]),
+    );
+    check_machines(
+        &["2_5_land_of_giants"],
+        &picked(&["RollingBall", "Tank_General", "Spider"]),
+    );
+    check_machines(&["2_6_bossarena"], &picked(&["ZumZum"]));
 }
 
 /// Spawns each machine of `table` as the levels' spawners make it and sets its numbers against the
 /// originals; every kind must be among what `levels` place.
-fn check_machines(level_ids: &[&str], table: &[CityOracle]) {
+fn check_machines(level_ids: &[&str], table: &[&CityOracle]) {
     let dir = ss2_testkit::require_game_data!();
     let vfs = ss2_vfs::mount_install(&dir).unwrap();
     let levels = discover_levels(&vfs).unwrap();
@@ -2170,6 +2311,55 @@ const DEATHS: &[DeathOracle] = &[
         hotspot: 0.0,
         impulse: 0.0,
     },
+    // The cast first met in `2_4_woodstock` to `2_6_bossarena`: the guard destroyer bursts at 100,
+    // the general's tank like the monster tank, the spider and the little flier without a blast
+    // of their own, the little flier and the fly with one that hurts. The worm and the boss do not
+    // blow up (see `NO_BLAST`).
+    DeathOracle {
+        stem: "SciFi_Destroyer",
+        threshold: 100,
+        ignore_bullets: false,
+        damage: 0.0,
+        falloff: 0.0,
+        hotspot: 0.0,
+        impulse: 0.0,
+    },
+    DeathOracle {
+        stem: "Tank_General",
+        threshold: 0,
+        ignore_bullets: false,
+        damage: 0.0,
+        falloff: 10.0,
+        hotspot: 5.0,
+        impulse: 0.0,
+    },
+    DeathOracle {
+        stem: "Spider",
+        threshold: 0,
+        ignore_bullets: false,
+        damage: 0.0,
+        falloff: 0.0,
+        hotspot: 0.0,
+        impulse: 0.0,
+    },
+    DeathOracle {
+        stem: "ZumZumFly",
+        threshold: 0,
+        ignore_bullets: false,
+        damage: 10.0,
+        falloff: 10.0,
+        hotspot: 5.0,
+        impulse: 1000.0,
+    },
+    DeathOracle {
+        stem: "Animals/Fly",
+        threshold: 0,
+        ignore_bullets: false,
+        damage: 25.0,
+        falloff: 12.0,
+        hotspot: 4.0,
+        impulse: 2000.0,
+    },
     DeathOracle {
         stem: "NPCs/Zixie_Chief",
         threshold: 0,
@@ -2234,8 +2424,20 @@ fn the_deaths_of_the_seaside_cast_match_the_originals_numbers() {
         diffs.check(format!("{stem} blast hot spot"), ours.hotspot, d.hotspot);
         diffs.check(format!("{stem} blast impulse"), ours.impulse, d.impulse);
     }
+    // The bodies whose file says they do not blow up: the worm and the boss.
+    for stem in NO_BLAST {
+        let path = format!("{DB}/Puppets/{stem}.ep");
+        if ss2_game::enemy_attacks::resolve_death(&vfs, &path).is_some() {
+            diffs
+                .0
+                .push(format!("{stem}: blows up, the original's does not"));
+        }
+    }
     diffs.finish();
 }
+
+/// The bodies of the cast that do not blow up when they die (`pdp_bExplodes` 0).
+const NO_BLAST: [&str; 2] = ["Animals/Worm", "Bosses/ZumZum"];
 
 /// One shooting process of a machine of `5_2_seasidetownapproaching` (an aircraft, a turret): its id,
 /// start distance, the waits before, for the aim and after, and the speed and direct damage of the
@@ -2310,13 +2512,54 @@ const MACHINES: &[MachineOracle] = &[
         health: 120.0,
         shoot: &[("Shoot", -1.0, 0.5, 0.0, 0.2, Some((50.0, 10.0)))],
     },
+    // The boss of `2_6_bossarena`: two spits that start at 100 m (the slime, 80 m/s, 25) and the
+    // needle (100 m/s, 30) that it must stand still to fire, with no wait after (-1).
+    MachineOracle {
+        file: "Bosses/ZumZum",
+        health: 5000.0,
+        shoot: &[
+            ("FlyByFire", 100.0, 0.0, 0.0, 3.0, Some((80.0, 25.0))),
+            ("FlyFire", 100.0, 0.0, 0.0, 3.0, Some((80.0, 25.0))),
+            ("FireNeedle", -1.0, 0.5, 0.0, -1.0, Some((100.0, 30.0))),
+        ],
+    },
+    // The little flier the boss's flies spawner makes, the giant worms of `2_5_land_of_giants`
+    // (one bullet of 5 a shot) and the harmless flies of the same level.
+    MachineOracle {
+        file: "Enemies/ZumZumFly",
+        health: 10.0,
+        shoot: &[],
+    },
+    MachineOracle {
+        file: "Animals/Worm",
+        health: 100.0,
+        shoot: &[("Shoot", -1.0, 0.0, 0.0, 0.0, None)],
+    },
+    // The Zixie that stroll about `2_4_woodstock` (no weapon: the behavior has no states).
+    MachineOracle {
+        file: "NPCs/Zixie_M",
+        health: 20.0,
+        shoot: &[],
+    },
+    MachineOracle {
+        file: "Animals/Fly",
+        health: 140.0,
+        shoot: &[
+            ("ShootSpit", -1.0, 0.5, 0.0, 0.5, Some((30.0, 5.0))),
+            ("ShootHands", -1.0, 0.5, 0.0, 0.5, Some((30.0, 10.0))),
+            ("ShootButt", -1.0, 0.5, 0.0, 0.5, Some((30.0, 5.0))),
+        ],
+    },
 ];
 
 /// The levels whose machines are checked.
-const MACHINE_LEVELS: [&str; 3] = [
+const MACHINE_LEVELS: [&str; 6] = [
     "5_2_seasidetownapproaching",
     "2_1_swamp",
     "2_2_deserted_base",
+    "2_4_woodstock",
+    "2_5_land_of_giants",
+    "2_6_bossarena",
 ];
 
 /// The aircraft, turrets and balls the spawners of `5_2_seasidetownapproaching` make have the

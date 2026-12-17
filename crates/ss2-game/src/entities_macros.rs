@@ -268,6 +268,14 @@ impl MacroHost for WorldHost<'_> {
         if let Some(outcome) = self.world.score_action(&targets, name, args) {
             return outcome;
         }
+        // T09-534: `TeleportPlayersToCurentChapter` of the world-info entity.
+        if let Some(outcome) = self.world.chapter_teleport_action(&targets, name) {
+            return outcome;
+        }
+        // T09-535: `Link` and `Unlink` of a joint entity.
+        if let Some(outcome) = self.world.external_joint_action(&targets, name, args) {
+            return outcome;
+        }
         // T09-175: `macPickTool` and `macThrowPickedToolAtTargetEntity` of a character.
         if let Some(outcome) = self.world.pick_action(&targets, name, args) {
             return outcome;
