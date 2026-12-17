@@ -132,3 +132,26 @@ fn the_running_speed_is_kept_and_a_shove_is_not_speed() {
     motion.tick(Vec3::X * 18.0 * DT + Vec3::Z * 0.3, DT);
     assert!(motion.launch(None).z.abs() < 0.01);
 }
+
+#[test]
+fn a_hit_living_puppet_is_shoved_by_speed_that_fades() {
+    let mut motion = DeathMotion::default();
+    motion.push(Vec3::new(300.0, 50.0, 0.0), Some(100.0));
+    // Speed is impulse over mass, along the floor only: 3 m/s.
+    let mut moved = 0.0;
+    for _ in 0..200 {
+        moved += motion.shove_step(0.01).x;
+    }
+    assert!(moved > 0.3 && moved < 1.2, "carried {moved}");
+    assert_eq!(motion.shove_step(0.01), Vec3::ZERO);
+}
+
+#[test]
+fn a_heavy_body_barely_moves_and_the_speed_is_capped() {
+    let mut light = DeathMotion::default();
+    light.push(Vec3::new(1e6, 0.0, 0.0), Some(100.0));
+    let mut heavy = DeathMotion::default();
+    heavy.push(Vec3::new(300.0, 0.0, 0.0), Some(5000.0));
+    assert!(light.shove_step(0.01).length() <= 0.0401);
+    assert!(heavy.shove_step(0.01).length() < 0.001);
+}
