@@ -28,11 +28,11 @@
 //! `ExecuteRespawn`** (the page's own test vector 2: "one life is taken first ... -> 1 left") —
 //! and row 4 (`CBT_GAME_OVER_MENU_CONTINUE_PLAYING`) resets lives to the global cap
 //! (`sgp_ctMaxLives`). [`SinglePlayerCampaign::on_player_death`] is `ExecuteRespawn`'s spend, and
-//! [`SinglePlayerCampaign::continue_after_game_over`] is boot type 4's reset; the "no lives left"
-//! -> [`DeathOutcome::GameOver`] edge is this crate's own reading of what spending the last life
-//! must mean (the page does not name a boot type for it — the original's game-over menu is a UI
-//! state, `docs/re/menu-classes-session.md`, out of scope here, T01-342's medal/unlock page is the
-//! nearest spec and does not cover it either).
+//! [`SinglePlayerCampaign::continue_after_game_over`] is boot type 4's reset. The game over is a
+//! death with **no life left** (T09-571): `ExecuteRespawn` refuses a dead player with fewer than
+//! one life, and the death screen then reads "Game over" instead of "Press fire to respawn", so
+//! three lives are three respawns and the fourth death ends the game (the original's game-over
+//! menu is a UI state, `docs/re/menu-classes-session.md`).
 //!
 //! `sgp_bUseLives` off (never the single-player default, **Spec** 1) means deaths never cost a
 //! life: [`GameMode::on_player_death`] always answers [`DeathOutcome::Respawn`].
@@ -366,11 +366,13 @@ impl GameMode for SinglePlayerCampaign {
             // gets the same answer every time, never a panic on an empty life count.
             return DeathOutcome::GameOver;
         }
-        self.lives_left = self.lives_left.saturating_sub(1);
+        // The original refuses a respawn only to a dead player with no life left, and a respawn
+        // takes one: three lives are three respawns, the fourth death is the game over.
         if self.lives_left == 0 {
             self.game_over = true;
             DeathOutcome::GameOver
         } else {
+            self.lives_left -= 1;
             DeathOutcome::Respawn
         }
     }

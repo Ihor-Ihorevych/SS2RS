@@ -84,9 +84,10 @@ fn without_a_fire_key_to_wait_for_the_respawn_is_at_once() {
 
 #[test]
 fn with_no_lives_left_the_view_sinks_and_no_fire_press_respawns() {
-    use crate::rules::{GameRuleToggles, GameRules, SinglePlayerCampaign};
+    use crate::rules::{GameMode as _, GameRuleToggles, GameRules, SinglePlayerCampaign};
     let mut s = session();
     s.set_respawn_on_fire(true);
+    // One life, already spent: the next death is the game over (T09-571).
     *s.game_mode_mut() = SinglePlayerCampaign::new(GameRules::new(
         crate::difficulty::Difficulty::Normal,
         &crate::difficulty::DifficultyTable::PC,
@@ -95,6 +96,7 @@ fn with_no_lives_left_the_view_sinks_and_no_fire_press_respawns() {
             ..GameRuleToggles::SINGLE_PLAYER
         },
     ));
+    s.game_mode_mut().on_player_death();
     let eye = s.camera().position;
     kill_player(&mut s);
     assert!(

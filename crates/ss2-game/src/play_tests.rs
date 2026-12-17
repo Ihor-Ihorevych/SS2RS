@@ -696,17 +696,20 @@ fn chapter_info_with_exit_at(s: &mut PlaySession, id: u32, at: Vec3, next_level:
 }
 
 /// A single-player mode exactly like the default (T09-002's own spec defaults) except for
-/// `sgp_ctMaxLives` = 1, so the very first death already ends the game — for the two tests of the
-/// "no lives left" rule below.
+/// `sgp_ctMaxLives` = 1 and that life already spent by a death, so the next death ends the game
+/// (T09-571) — for the two tests of the "no lives left" rule below.
 fn one_life_mode() -> crate::rules::SinglePlayerCampaign {
-    crate::rules::SinglePlayerCampaign::new(crate::rules::GameRules::new(
+    use crate::rules::GameMode as _;
+    let mut mode = crate::rules::SinglePlayerCampaign::new(crate::rules::GameRules::new(
         crate::difficulty::Difficulty::Normal,
         &DifficultyTable::PC,
         crate::rules::GameRuleToggles {
             max_lives: 1,
             ..crate::rules::GameRuleToggles::SINGLE_PLAYER
         },
-    ))
+    ));
+    mode.on_player_death();
+    mode
 }
 
 /// A puppet placed inside the shared AI profile's own attack range (module docs: no attack
@@ -836,7 +839,7 @@ fn running_out_of_lives_is_a_game_over_not_a_respawn_and_continuing_recovers() {
     let mut s = session();
     let start = s.scene().start().position;
     chapter_info_at(&mut s, 50, start, 60, 20);
-    // One life only: the very first death is already the last one.
+    // No life left: the next death is the game over.
     *s.game_mode_mut() = one_life_mode();
 
     s.set_ai_profile(crate::ai::AiProfile {
@@ -848,7 +851,7 @@ fn running_out_of_lives_is_a_game_over_not_a_respawn_and_continuing_recovers() {
     spawn_test_puppet(&mut s, 51, close);
 
     assert!(!s.game_over());
-    assert_eq!(s.game_mode().lives_left(), Some(1));
+    assert_eq!(s.game_mode().lives_left(), Some(0));
     let died_at = s.feet();
     let_enemies_react(&mut s);
     s.update(&PlayInput::default(), DT);
