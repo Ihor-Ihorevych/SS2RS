@@ -488,6 +488,11 @@ struct App {
     /// The left stick, for menu navigation with key-repeat.
     stick: StickNavigator,
     stick_xy: (f32, f32),
+    /// Whether the stick has been neutral since play last held it: a stick already pushed when a menu opens (strafing) steps nothing until it is let go once.
+    stick_armed: bool,
+    /// The keys whose fresh press came while a menu had the keyboard. A repeat of any other key was held down before (the strafe key of the moment the
+    /// pause menu opened) and is dropped: it must not walk a slider.
+    menu_keys: std::collections::HashSet<KeyCode>,
     /// Time since start, summed from frame deltas (for the stick's repeat).
     clock: Duration,
     cursor: Vec2,
@@ -734,6 +739,8 @@ impl App {
             renderer: None,
             stick: StickNavigator::new(),
             stick_xy: (0.0, 0.0),
+            stick_armed: true,
+            menu_keys: std::collections::HashSet::new(),
             clock: Duration::ZERO,
             cursor: Vec2::default(),
             frames_left,
@@ -1094,6 +1101,8 @@ impl App {
             self.menu.open_pause();
         }
         self.controls.release_all();
+        self.menu_keys.clear();
+        self.stick_armed = false;
         self.capture_cursor(false);
     }
 
@@ -3147,8 +3156,37 @@ impl App {
     }
 }
 
+/// How far the stick must be pushed to count as held (the navigator's own dead zone).
+const STICK_NEUTRAL: f32 = 0.5;
+
 impl AppHandler for App {
     fn event(&mut self, event: PlatformEvent) -> AppControl {
+        // The stick is followed in play too: a menu that opens over a pushed stick has to know it is pushed.
+        if let PlatformEvent::Input(InputEvent::GamepadAxis { axis, value, .. }) = &event {
+            match axis {
+                GamepadAxis::LeftStickX => self.stick_xy.0 = *value,
+                GamepadAxis::LeftStickY => self.stick_xy.1 = *value,
+                _ => {}
+            }
+        }
+        if let PlatformEvent::Input(InputEvent::Key {
+            key,
+            pressed,
+            repeat,
+        }) = &event
+        {
+            if !pressed {
+                self.menu_keys.remove(key);
+            } else if !repeat {
+                if self.is_playing() {
+                    self.menu_keys.remove(key);
+                } else {
+                    self.menu_keys.insert(*key);
+                }
+            } else if !self.is_playing() && !self.menu_keys.contains(key) {
+                return self.control();
+            }
+        }
         if let PlatformEvent::Input(input @ (InputEvent::Key { .. } | InputEvent::Text(_))) = &event
             && self.wizard.is_some()
         {
@@ -3281,8 +3319,16 @@ impl AppHandler for App {
             ));
         }
         let now_ms = u64::try_from(self.clock.as_millis()).unwrap_or(u64::MAX);
+        // Play uses the stick to move: a menu that opens over it waits for the stick to come back to the middle once.
+        let neutral = self.stick_xy.0.abs().max(self.stick_xy.1.abs()) < STICK_NEUTRAL;
+        if self.is_playing() {
+            self.stick_armed = false;
+        } else if neutral {
+            self.stick_armed = true;
+        }
         if !self.is_playing()
             && let Some(nav) = self.stick.update(self.stick_xy.0, self.stick_xy.1, now_ms)
+            && self.stick_armed
         {
             self.dispatch(UiInput::Nav(nav));
         }

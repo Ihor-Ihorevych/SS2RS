@@ -316,3 +316,90 @@ fn a_step_on_one_volume_leaves_the_others_alone_even_off_the_step_grid() {
     assert_eq!((again.0, again.1), (0.8, 0.6));
     assert!((again.2 - 0.2).abs() < 1e-6);
 }
+
+/// An app playing the test room, `held` already down, with the options' Audio page open over the pause menu (Esc, Options, Audio), the master row focused.
+fn paused_on_the_audio_page(dir: &Path, hold: impl FnOnce(&mut App)) -> App {
+    let mut a = app_in(dir);
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    let until = Instant::now() + Duration::from_secs(20);
+    while !a.is_playing() {
+        assert!(Instant::now() < until, "the level never finished loading");
+        run_script(&mut a, [ScriptStep::Frame]);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    hold(&mut a);
+    taps(&mut a, &[Escape]);
+    assert!(!a.is_playing(), "the pause menu is open");
+    // Options is the fourth button of the pause menu; the Audio page is the hub's third link.
+    taps(&mut a, &[Down, Down, Down, Enter]);
+    assert_eq!(a.menu.screen(), ScreenId::Options);
+    taps(&mut a, &[Down, Down, Enter]);
+    a
+}
+
+fn key(k: KeyCode, pressed: bool, repeat: bool) -> ScriptStep {
+    InputEvent::Key {
+        key: k,
+        pressed,
+        repeat,
+    }
+    .into()
+}
+
+#[test]
+fn a_key_held_when_the_menu_opens_does_not_walk_a_volume_until_it_is_let_go() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = paused_on_the_audio_page(dir.path(), |a| {
+        // Strafing left when Esc is pressed.
+        run_script(a, [key(KeyCode::A, true, false)]);
+    });
+    let start = volumes(&a);
+    // Three seconds with A still down: the operating system repeats it about thirty times a second.
+    for _ in 0..90 {
+        run_script(
+            &mut a,
+            [
+                key(KeyCode::A, true, true),
+                ScriptStep::Frame,
+                ScriptStep::Frame,
+            ],
+        );
+    }
+    assert_eq!(volumes(&a), start, "the held key moved nothing");
+    // Let go, then a fresh press steps once (and its own repeats work).
+    run_script(&mut a, [key(KeyCode::A, false, false)]);
+    run_script(&mut a, [key(KeyCode::A, true, false)]);
+    let stepped = volumes(&a);
+    assert!((stepped.0 - (start.0 - 0.1)).abs() < 1e-5, "{stepped:?}");
+    assert_eq!((stepped.1, stepped.2), (start.1, start.2));
+    run_script(&mut a, [key(KeyCode::A, true, true)]);
+    assert!(
+        volumes(&a).0 < stepped.0,
+        "a key pressed in the menu repeats"
+    );
+}
+
+#[test]
+fn a_stick_pushed_when_the_menu_opens_does_not_walk_a_volume_until_it_is_let_go() {
+    use ss2_platform_api::{GamepadAxis, GamepadId};
+    let dir = tempfile::tempdir().unwrap();
+    let axis = |value: f32| -> ScriptStep {
+        InputEvent::GamepadAxis {
+            pad: GamepadId(0),
+            axis: GamepadAxis::LeftStickX,
+            value,
+        }
+        .into()
+    };
+    let mut a = paused_on_the_audio_page(dir.path(), |a| {
+        run_script(a, [axis(-1.0)]);
+    });
+    let start = volumes(&a);
+    run_script(&mut a, std::iter::repeat_n(ScriptStep::Frame, 200));
+    assert_eq!(volumes(&a), start, "the held stick moved nothing");
+    run_script(
+        &mut a,
+        [axis(0.0), ScriptStep::Frame, axis(-1.0), ScriptStep::Frame],
+    );
+    assert!(volumes(&a).0 < start.0, "a fresh push steps");
+}
