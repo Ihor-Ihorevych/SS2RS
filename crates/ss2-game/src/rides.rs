@@ -928,6 +928,23 @@ pub fn boss_icon(vfs: &dyn Vfs, path: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// `mpp_strBossName` of the parameter file at `path`: the name the boss's HUD element shows (`CMiscPupeptParams`), as
+/// the tagged text `ETRS<key>=<English text>` that the string table translates; `None` when the file has none.
+#[must_use]
+pub fn boss_name(vfs: &dyn Vfs, path: &str) -> Option<String> {
+    let bytes = vfs.read(&VfsPath::new(path).ok()?).ok()?;
+    let params = EntityParams::from_bytes(&bytes).ok()?;
+    let name = object(&params.root, "pp_mppMiscPuppetParams")?
+        .find("mpp_strBossName")?
+        .as_object()?;
+    let text = |member: &str| match name.get("CTransString", member)? {
+        ParamValue::Text(text) => Some(text.clone()),
+        _ => None,
+    };
+    let (key, english) = (text("1")?, text("2")?);
+    (!english.is_empty()).then(|| format!("ETRS{key}={english}"))
+}
+
 /// `SPuppetHealthParams.1` of the parameter file at `path`: the health a character made from it
 /// starts with.
 #[must_use]
