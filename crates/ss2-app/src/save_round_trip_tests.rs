@@ -1,6 +1,8 @@
 //! A save made while playing `1_1_jungle` (also on a dinosaur), `1_2_ApproachingVillage`, `1_3_Village`,
 //! `1_4_ApproachingCity` (in a turret, the rolling ball and the hover fighter), `1_5_City_Suburbs` (in the air
-//! after a launch pad) or `2_1_swamp` comes back (T10-045): the whole
+//! after a launch pad), `2_1_swamp`, `2_3_branchester` (the ledge trap in mid swing), `2_5_land_of_giants` (a match
+//! still tied), `5_6_skyislands` (prisoners and balloons tied to a mover, the can game) or the boss arena `2_6` comes
+//! back (T10-045): the whole
 //! state is the same after the load, what a player would notice (where they stand, their health, ammo and
 //! weapon, the enemies and their health, the music, what was picked up, the doors and movers, what the
 //! scripts say) is the same, and all of it stays the same when both games are played on. Needs the game data.
@@ -362,6 +364,23 @@ fn seen(app: &mut App) -> Vec<(&'static str, String)> {
                 .collect::<Vec<_>>()
                 .join("; "),
         ),
+        (
+            "props: where they stand, how a hinge platform has turned",
+            gameplay
+                .alive_props()
+                .map(|p| {
+                    format!(
+                        "{:?} {:?} {:?} {:?}",
+                        p.entity,
+                        p.position,
+                        p.model_transform,
+                        p.swing().map(ss2_game::hanging::Swing::angle)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("; "),
+        ),
+        ("what scripts tied", format!("{:?}", gameplay.script_ties())),
     ]
 }
 
@@ -716,4 +735,138 @@ fn a_quick_save_in_the_hover_fighter_of_1_4_comes_back_and_plays_on_the_same() {
 #[test]
 fn a_quick_save_in_the_air_after_a_launch_pad_of_1_5_comes_back_and_plays_on_the_same() {
     round_trip_from("1_5_City_Suburbs", None, launch_pad, false);
+}
+
+/// The trigger area called `name`, where it is.
+fn area(app: &mut App, name: &str) -> Vec3 {
+    let gameplay = playing(app).session.gameplay();
+    gameplay
+        .trigger_areas()
+        .find(|(id, _)| gameplay.entity_name(*id) == Some(name))
+        .map(|(_, area)| area.position)
+        .unwrap_or_else(|| panic!("the level has {name}"))
+}
+
+/// The ledge trap at the start of `2_3_branchester`: the player steps on the detector of the ledge,
+/// the macro gives the three motors of the hinge platforms their numbers, and the slabs are swung
+/// up one after the other; the save is made in the first frame a slab is on its way.
+fn ledge_trap(a: &mut App) {
+    frames(a, 60);
+    let at = area(a, "DetectorArea039");
+    playing(a).session.teleport(at + Vec3::new(0.0, 1.0, 0.0));
+    let on_its_way = |a: &mut App| {
+        playing(a)
+            .session
+            .gameplay()
+            .alive_props()
+            .filter_map(|p| p.swing())
+            .any(|s| s.angle() > 0.2 && s.angle() < 1.3)
+    };
+    for _ in 0..25 * 60 {
+        frames(a, 1);
+        if on_its_way(a) {
+            break;
+        }
+    }
+    assert!(on_its_way(a), "a slab is swinging at the save");
+    let ties = playing(a).session.gameplay().script_ties();
+    assert!(ties.0 > 0, "the motors have been given numbers: {ties:?}");
+}
+
+/// Play on for `seconds`, and say what scripts have tied by then.
+fn tied_after(a: &mut App, seconds: u64) -> (usize, usize, usize, usize) {
+    let before = playing(a).session.gameplay().script_ties();
+    frames(a, seconds * 60);
+    let after = playing(a).session.gameplay().script_ties();
+    eprintln!("scripts tied: {before:?} then {after:?}");
+    after
+}
+
+/// The match puzzle of `2_5_land_of_giants` (chapter 5): a match is tied to the world by its joint.
+fn matches_tied(a: &mut App) {
+    let before = playing(a).session.gameplay().script_ties();
+    let after = tied_after(a, 10);
+    assert!(after.1 > before.1, "a match is tied");
+}
+
+/// The prisoners (chapter 3) or the balloons (chapter 6) of `5_6_skyislands`, tied to the platforms
+/// that fly them.
+fn tied_to_movers(a: &mut App) {
+    let after = tied_after(a, 10);
+    assert!(after.2 > 0, "something is carried by a mover");
+}
+
+/// The can game of `5_6_skyislands`: a teleporter takes the player there, the
+/// cans stand stacked, and a burst at them knocks them over: some are still falling at the save.
+fn can_game(a: &mut App) {
+    frames(a, 60);
+    let at = area(a, "DetectorArea012");
+    playing(a).session.teleport(at + Vec3::new(0.0, 1.0, 0.0));
+    frames(a, 60 * 8);
+    let cans: Vec<Vec3> = playing(a)
+        .session
+        .gameplay()
+        .alive_props()
+        .filter(|p| {
+            p.model_path
+                .as_deref()
+                .is_some_and(|m| m.ends_with("Can.mdl"))
+        })
+        .map(|p| p.position)
+        .collect();
+    assert!(!cans.is_empty(), "the cans are set up");
+    let stack = cans.iter().fold(Vec3::ZERO, |sum, &c| sum + c) / cans.len() as f32;
+    playing(a)
+        .session
+        .teleport(Vec3::new(stack.x, stack.y - 0.6, stack.z - 7.0));
+    frames(a, 10);
+    playing(a).session.look_at(stack);
+    fire(a, 40);
+    frames(a, 6);
+    let moved = playing(a)
+        .session
+        .gameplay()
+        .alive_props()
+        .filter(|p| {
+            p.model_path
+                .as_deref()
+                .is_some_and(|m| m.ends_with("Can.mdl"))
+        })
+        .any(|p| !cans.iter().any(|c| c.distance(p.position) < 0.05));
+    eprintln!("5_6: a can has moved: {moved}");
+}
+
+#[test]
+fn a_quick_save_in_the_ledge_trap_of_2_3_comes_back_and_plays_on_the_same() {
+    round_trip_from("2_3_branchester", None, ledge_trap, false);
+}
+
+#[test]
+fn a_quick_save_with_a_match_tied_in_2_5_comes_back_and_plays_on_the_same() {
+    round_trip_from(
+        "2_5_land_of_giants",
+        Some("Chapter005"),
+        matches_tied,
+        false,
+    );
+}
+
+#[test]
+fn a_quick_save_with_prisoners_on_a_flying_platform_of_5_6_comes_back_and_plays_on_the_same() {
+    round_trip_from("5_6_skyislands", Some("Chapter003"), tied_to_movers, false);
+}
+
+#[test]
+fn a_quick_save_with_balloons_on_a_mover_of_5_6_comes_back_and_plays_on_the_same() {
+    round_trip_from("5_6_skyislands", Some("Chapter006"), tied_to_movers, false);
+}
+
+#[test]
+fn a_quick_save_in_the_can_game_of_5_6_comes_back_and_plays_on_the_same() {
+    round_trip_from("5_6_skyislands", None, can_game, false);
+}
+
+#[test]
+fn a_quick_save_in_the_boss_fight_of_2_6_comes_back_and_plays_on_the_same() {
+    round_trip("2_6_bossarena", first_fight);
 }
