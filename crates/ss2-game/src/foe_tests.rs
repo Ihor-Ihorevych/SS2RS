@@ -181,3 +181,30 @@ fn the_foe_manager_sleeps_by_how_near_the_nearest_foe_is() {
     assert_eq!(sleep_time(Some(100.0), 50.0, 100.0), 5.0);
     assert_eq!(sleep_time(Some(40.0), 50.0, 100.0), 0.1);
 }
+
+/// A save keeps when the foe manager looks next, and what the last look found: a loaded game
+/// looks when the original would have, not at once. A save made without them loads.
+#[test]
+fn the_foe_managers_next_look_is_saved() {
+    let memory = FoeMemory {
+        look_at: Some(12.5),
+        last_look: Some(true),
+        ..FoeMemory::default()
+    };
+    let bytes = rmp_serde::to_vec_named(&memory).expect("encodes");
+    let loaded: FoeMemory = rmp_serde::from_slice(&bytes).expect("decodes");
+    assert_eq!(loaded, memory);
+
+    #[derive(serde::Serialize)]
+    struct Older {
+        rank: Rank,
+        last_tested: Option<Foe>,
+    }
+    let older = rmp_serde::to_vec_named(&Older {
+        rank: Rank::default(),
+        last_tested: None,
+    })
+    .expect("encodes");
+    let loaded: FoeMemory = rmp_serde::from_slice(&older).expect("an older save loads");
+    assert_eq!(loaded.look_at, None);
+}

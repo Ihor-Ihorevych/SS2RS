@@ -226,12 +226,10 @@ pub struct FoeMemory {
     /// `en_henToBeFoe`: the character that becomes the foe at the given AI time, and its rank.
     pending: Option<(Foe, Rank, f32)>,
     /// The AI time of the foe manager's next look (it sleeps between looks, [`sleep_time`]);
-    /// not saved: a loaded game looks at once.
-    #[serde(skip)]
+    /// saved, so a loaded game looks when the unsaved one would (a save without it looks at once).
     pub look_at: Option<f32>,
     /// What the last look answered while a foe is held: `Some(line of sight)` when the foe was
     /// in view, `None` when it was not. The ticks between two looks repeat it.
-    #[serde(skip)]
     pub last_look: Option<bool>,
 }
 

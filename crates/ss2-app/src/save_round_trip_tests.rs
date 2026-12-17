@@ -1,4 +1,5 @@
-//! A save made while playing `1_1_jungle` or `1_2_ApproachingVillage` comes back (T10-045): the whole
+//! A save made while playing `1_1_jungle`, `1_2_ApproachingVillage`, `1_3_Village`, `1_4_ApproachingCity`
+//! (in a ride) or `2_1_swamp` comes back (T10-045): the whole
 //! state is the same after the load, what a player would notice (where they stand, their health, ammo and
 //! weapon, the enemies and their health, the music, what was picked up, the doors and movers, what the
 //! scripts say) is the same, and all of it stays the same when both games are played on. Needs the game data.
@@ -163,6 +164,7 @@ fn seen(app: &mut App) -> Vec<(&'static str, String)> {
             format!("{} {}", session.health(), session.armor()),
         ),
         ("deaths", session.deaths().to_string()),
+        ("riding", format!("{:?}", session.riding())),
         (
             "weapon held",
             format!("{:?}", weapons.and_then(|w| w.current())),
@@ -293,6 +295,73 @@ fn village(a: &mut App) {
     playing(a).session.set_vitals(63.0, 17.0);
 }
 
+/// Play on from the start until an enemy is about (at most 25 s), then turn to the nearest and shoot.
+fn first_fight(a: &mut App) {
+    for _ in 0..25 {
+        frames(a, 60);
+        if alive_enemies(a) > 0 {
+            break;
+        }
+    }
+    frames(a, 90);
+    let feet = playing(a).session.feet();
+    let nearest = playing(a)
+        .session
+        .gameplay()
+        .alive_puppets()
+        .map(|p| p.position)
+        .min_by(|x, y| x.distance(feet).total_cmp(&y.distance(feet)));
+    if let Some(at) = nearest {
+        playing(a).session.look_at(at);
+    }
+    playing(a).session.set_vitals(150.0, 40.0);
+    fire(a, 150);
+    playing(a).session.set_vitals(63.0, 17.0);
+}
+
+/// The start of `2_1_swamp`: the detectors near the start are walked into (they bring the first
+/// enemies), then the fight.
+fn swamp(a: &mut App) {
+    frames(a, 120);
+    let start = playing(a).session.feet();
+    let gameplay = playing(a).session.gameplay();
+    let mut near: Vec<Vec3> = gameplay
+        .trigger_areas()
+        .map(|(_, area)| area.position)
+        .filter(|at| at.distance(start) < 70.0)
+        .collect();
+    near.sort_by(|x, y| x.distance(start).total_cmp(&y.distance(start)));
+    for at in near {
+        playing(a).session.teleport(at + Vec3::new(0.0, 1.0, 0.0));
+        frames(a, 30);
+    }
+    playing(a).session.teleport(start);
+    first_fight(a);
+}
+
+/// The approach to the city: the nearest ride (the level has turrets) is boarded, then the fight.
+fn city(a: &mut App) {
+    frames(a, 60);
+    let feet = playing(a).session.feet();
+    let gameplay = playing(a).session.gameplay();
+    let ride = gameplay
+        .rides()
+        .filter(|&id| gameplay.ride_profile(id).is_some())
+        .filter_map(|id| Some((id, gameplay.puppet(id)?.position)))
+        .min_by(|x, y| x.1.distance(feet).total_cmp(&y.1.distance(feet)));
+    match ride {
+        Some((id, at)) => {
+            eprintln!("1_4: boarding a ride {at:?} from {feet:?}");
+            playing(a).session.teleport(at + Vec3::new(0.0, 1.0, 0.0));
+            let boarded = playing(a).session.enter_ride(id, 0);
+            eprintln!("1_4: boarded {boarded}");
+        }
+        None => eprintln!("1_4: no ride in the level"),
+    }
+    frames(a, 30);
+    first_fight(a);
+}
+
 /// Play `level` through `scenario`, quick save, load into a fresh app, and play both on.
 fn round_trip(level: &str, scenario: fn(&mut App)) {
     let folder = tempfile::tempdir().expect("a folder");
@@ -342,11 +411,9 @@ fn round_trip(level: &str, scenario: fn(&mut App)) {
     for part in 1..=4 {
         frames(&mut a, 150);
         frames(&mut b, 150);
-        assert_same_seen(
-            &mut a,
-            &mut b,
-            &format!("after {} s more of play", part * 5 / 2),
-        );
+        let when = format!("after {} s more of play", part * 5 / 2);
+        assert_same_seen(&mut a, &mut b, &when);
+        assert_same(&mut a, &mut b, &when);
     }
     assert_eq!(
         script_events(&mut a),
@@ -375,4 +442,19 @@ fn a_quick_save_on_1_1_comes_back_and_plays_on_the_same() {
 #[test]
 fn a_quick_save_on_1_2_comes_back_and_plays_on_the_same() {
     round_trip("1_2_ApproachingVillage", village);
+}
+
+#[test]
+fn a_quick_save_on_1_3_comes_back_and_plays_on_the_same() {
+    round_trip("1_3_Village", first_fight);
+}
+
+#[test]
+fn a_quick_save_on_1_4_in_a_ride_comes_back_and_plays_on_the_same() {
+    round_trip("1_4_ApproachingCity", city);
+}
+
+#[test]
+fn a_quick_save_on_2_1_comes_back_and_plays_on_the_same() {
+    round_trip("2_1_swamp", swamp);
 }
