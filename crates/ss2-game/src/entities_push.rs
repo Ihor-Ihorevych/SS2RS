@@ -35,6 +35,7 @@ impl GameplayWorld {
         prop.present()
             && !prop.carried
             && prop.mass > 0.0
+            && !prop.physics_off
             && prop.slider.is_none()
             && prop.swing().is_none()
             && prop.braces().is_none()
