@@ -30,7 +30,7 @@ use ss2_physics::query::{ColliderId, DynamicCollider, PhysMaterialId, Shape};
 use ss2_sim::EntityId;
 
 /// What a corpse that can still burst keeps of its puppet.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct CorpseBody {
     pub(super) entity: EntityId,
     pub(super) target_id: TargetId,

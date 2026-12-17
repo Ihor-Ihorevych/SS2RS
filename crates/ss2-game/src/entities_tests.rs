@@ -6501,6 +6501,39 @@ fn a_hit_on_a_corpse_bursts_it_when_the_damage_reaches_the_threshold() {
     assert!(world.take_death_explosions().is_empty(), "once");
 }
 
+/// T09-567: a body that can still burst is still hit and still bursts after a quick save and a
+/// load, with the damage it had already taken counted.
+#[test]
+fn a_corpse_that_can_burst_still_bursts_after_a_load() {
+    let (mut world, id) = puppet_with_death(200, true);
+    world.puppet_mut(id).unwrap().health = 10.0;
+    hit_of(&mut world, id, 150.0, DamageType::from_raw(11));
+    world.sync_deaths();
+    assert_eq!(world.colliders().len(), 1, "shots can hit it");
+
+    let bytes = rmp_serde::to_vec_named(&world).expect("encodes");
+    let mut loaded: GameplayWorld = rmp_serde::from_slice(&bytes).expect("decodes");
+    loaded.adopt_level_data(&world);
+    assert_eq!(loaded.corpses().count(), 1);
+    assert_eq!(loaded.colliders().len(), 1, "shots can still hit it");
+    let hit = |amount: f32| crate::projectile::DamageHit {
+        amount,
+        damage_type: DamageType::Impact,
+        dealer: crate::projectile::TargetId(0),
+        direction: Vec3::ZERO,
+        point: Vec3::ZERO,
+    };
+    assert!(!loaded.damage_targets_mut()[0].receive_damage(hit(20.0)));
+    assert!(loaded.take_death_explosions().is_empty());
+    loaded.damage_targets_mut()[0].receive_damage(hit(40.0));
+    assert_eq!(
+        loaded.take_death_explosions().len(),
+        1,
+        "the 150 taken before the save and the 60 after reach 200"
+    );
+    assert_eq!(loaded.corpses().count(), 0);
+}
+
 /// T09-190: only the hits of one burst count towards bursting apart: a puppet worn down by single
 /// shots far enough apart falls whole.
 #[test]

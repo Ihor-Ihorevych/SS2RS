@@ -73,7 +73,10 @@ impl Default for QueryFilter {
 }
 
 /// A shape to cast or to test for overlap.
-#[derive(Clone, Copy, Debug, PartialEq)]
+///
+/// Serialisable so that what a saved game keeps of a body (the hit volumes of a dying puppet)
+/// can be written out.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Shape {
     /// A sphere.
     Sphere {
