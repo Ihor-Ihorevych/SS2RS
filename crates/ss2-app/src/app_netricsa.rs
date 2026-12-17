@@ -90,6 +90,12 @@ pub(crate) fn sample_level(name: &str, description: String) -> NetricsaLevel {
     }
 }
 
+/// Whether the level's own sound (music, ambience, voices, weapon loops) is heard: in the original the local pause that
+/// Netricsa's page brings suspends the sound list as the pause menu does, so it falls silent while the page is open.
+pub(super) fn world_sound_heard(playing: bool, netricsa_open: bool) -> bool {
+    playing && !netricsa_open
+}
+
 impl App {
     /// Whether Netricsa's page is open.
     pub(super) fn netricsa_open(&self) -> bool {
@@ -205,6 +211,14 @@ fn description_scroll_of_key(key: KeyCode) -> Option<i32> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_level_is_silent_while_netricsa_is_open() {
+        use super::world_sound_heard;
+        assert!(world_sound_heard(true, false));
+        assert!(!world_sound_heard(true, true));
+        assert!(!world_sound_heard(false, false));
+    }
+
     use super::*;
 
     #[test]
