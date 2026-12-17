@@ -565,7 +565,8 @@ struct App {
     /// `--combo-weapons`: the session's combo weapons option (T09-037), as well as the settings' own
     /// `combo_weapons` ([`combo_option`]). Off by default.
     combo_weapons: bool,
-    /// The stage times of the frames of play, with `SS2_FRAME_STATS=1` ([`FrameStats`]).
+    /// The stage times of the frames of play: for the hitches in the log, and with `SS2_FRAME_STATS=1` the whole report
+    /// ([`FrameStats`]).
     stats: Option<FrameStats>,
 }
 
@@ -665,7 +666,7 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
     app.profiles = profiles;
     app.refresh_continue();
     app.combo_weapons = options.combo_weapons;
-    app.stats = FrameStats::from_env();
+    app.stats = Some(FrameStats::from_env());
     app.wizard = options.wizard;
     app.choose_folder = options.data_store.map(|store| -> SceneMaker {
         Box::new(move || WizardScene::for_system(crate::wizard_scene::from_menu(), store.clone()))
@@ -805,6 +806,9 @@ impl App {
         }
         stats.record_redraw(redraw);
         stats.record(Stage::Frame, frame);
+        if let Some(line) = stats.slow_frame(Instant::now()) {
+            tracing::info!("{line}");
+        }
         stats.end_frame();
         if let Some(report) = stats.report_if_due() {
             tracing::info!("frame stats: {report}");

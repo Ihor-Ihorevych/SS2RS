@@ -3,11 +3,20 @@
 //! With `SS2_FRAME_STATS=1` the mean, 99th percentile and worst of every stage go to the log for each five seconds of
 //! play, so that the cost of a frame can be read without a profiler or a viewer. Only frames of a running level are
 //! counted: menus, the pause screen and loading are not.
+//!
+//! Without the variable the stages are timed too, for one thing only: a frame of play longer than 50 ms is logged with
+//! its longest stages, at most one line per two seconds (T07-092), so that a hitch somebody felt is in their log.
 
 use std::time::{Duration, Instant};
 
 /// How much frame time one report covers.
 const REPORT_EVERY: Duration = Duration::from_secs(5);
+
+/// A frame of play longer than this is a hitch.
+const SLOW_FRAME: Duration = Duration::from_millis(50);
+
+/// The least time between two lines about hitches.
+const SLOW_FRAME_EVERY: Duration = Duration::from_secs(2);
 
 /// A part of a frame. All times are what the main thread spends, waits included.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +64,12 @@ pub(crate) struct FrameStats {
     current: [Duration; Stage::ALL.len()],
     /// One entry per finished frame, by [`Stage`].
     samples: [Vec<Duration>; Stage::ALL.len()],
+    /// Only hitches are logged: no frames are kept for the five-second report.
+    hitches_only: bool,
+    /// When the last hitch was logged.
+    slow_logged: Option<Instant>,
+    /// Hitches since then that the rate limit kept out of the log.
+    slow_unlogged: u32,
 }
 
 impl FrameStats {
@@ -62,13 +77,54 @@ impl FrameStats {
         Self::default()
     }
 
-    /// The statistics, when `SS2_FRAME_STATS=1` asks for them.
-    pub(crate) fn from_env() -> Option<Self> {
+    /// The statistics: the whole report with `SS2_FRAME_STATS=1`, the hitches alone without.
+    pub(crate) fn from_env() -> Self {
         Self::from_value(std::env::var("SS2_FRAME_STATS").ok().as_deref())
     }
 
-    fn from_value(value: Option<&str>) -> Option<Self> {
-        (value == Some("1")).then(Self::new)
+    fn from_value(value: Option<&str>) -> Self {
+        Self {
+            hitches_only: value != Some("1"),
+            ..Self::new()
+        }
+    }
+
+    /// The log line about the frame in progress, when it was a hitch and the last line is old enough. Ask before
+    /// [`Self::end_frame`].
+    pub(crate) fn slow_frame(&mut self, now: Instant) -> Option<String> {
+        let frame = self.current[Stage::Frame as usize];
+        if frame <= SLOW_FRAME {
+            return None;
+        }
+        if self
+            .slow_logged
+            .is_some_and(|at| now.saturating_duration_since(at) < SLOW_FRAME_EVERY)
+        {
+            self.slow_unlogged = self.slow_unlogged.saturating_add(1);
+            return None;
+        }
+        self.slow_logged = Some(now);
+        let unlogged = std::mem::take(&mut self.slow_unlogged);
+        let mut stages: Vec<(Stage, Duration)> = Stage::ALL
+            .iter()
+            .filter(|&&stage| stage != Stage::Frame)
+            .map(|&stage| (stage, self.current[stage as usize]))
+            .collect();
+        stages.sort_by_key(|&(_, time)| std::cmp::Reverse(time));
+        let top: Vec<String> = stages
+            .iter()
+            .take(3)
+            .map(|(stage, time)| format!("{} {}", stage.name(), time.as_millis()))
+            .collect();
+        let mut line = format!(
+            "slow frame: {} ms ({} ms)",
+            frame.as_millis(),
+            top.join(", ")
+        );
+        if unlogged > 0 {
+            line += &format!("; {unlogged} more since the last line");
+        }
+        Some(line)
     }
 
     /// Add `time` to `stage` of the frame in progress.
@@ -87,6 +143,10 @@ impl FrameStats {
 
     /// Keep the frame in progress; a stage it did not record counts as zero.
     pub(crate) fn end_frame(&mut self) {
+        if self.hitches_only {
+            self.discard_frame();
+            return;
+        }
         for (samples, time) in self.samples.iter_mut().zip(&mut self.current) {
             samples.push(std::mem::take(time));
         }
@@ -201,11 +261,39 @@ mod tests {
     }
 
     #[test]
-    fn only_a_one_turns_it_on() {
-        assert!(FrameStats::from_value(Some("1")).is_some());
+    fn only_a_one_keeps_frames_for_the_report() {
+        assert!(!FrameStats::from_value(Some("1")).hitches_only);
         for off in [None, Some(""), Some("0"), Some("yes")] {
-            assert!(FrameStats::from_value(off).is_none(), "{off:?}");
+            let mut stats = FrameStats::from_value(off);
+            stats.record(Stage::Frame, ms(6000));
+            stats.end_frame();
+            assert_eq!(stats.report_if_due(), None, "{off:?}");
         }
+    }
+
+    #[test]
+    fn a_hitch_names_its_longest_stages_and_is_logged_once_per_two_seconds() {
+        let mut stats = FrameStats::from_value(None);
+        let start = Instant::now();
+        let frame = |stats: &mut FrameStats, whole: u64, at: u64| {
+            stats.record(Stage::Logic, ms(7));
+            stats.record(Stage::Render, ms(60));
+            stats.record(Stage::Pose, ms(12));
+            stats.record(Stage::Frame, ms(whole));
+            let line = stats.slow_frame(start + ms(at));
+            stats.end_frame();
+            line
+        };
+        assert_eq!(frame(&mut stats, 50, 0), None);
+        assert_eq!(
+            frame(&mut stats, 83, 0).as_deref(),
+            Some("slow frame: 83 ms (render 60, pose 12, logic 7 ms)")
+        );
+        assert_eq!(frame(&mut stats, 90, 1999), None);
+        assert_eq!(
+            frame(&mut stats, 70, 2000).as_deref(),
+            Some("slow frame: 70 ms (render 60, pose 12, logic 7 ms); 1 more since the last line")
+        );
     }
 
     #[test]
