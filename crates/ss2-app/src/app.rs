@@ -42,6 +42,7 @@ use ss2_platform_api::{
 use ss2_render::{Renderer, WorldBatch};
 use ss2_render_api::quality::{DynamicResolution, DynamicResolutionConfig, QualitySettings};
 use ss2_render_api::scene_data::TextureData;
+use ss2_render_api::texture_sampling::WorldSampling;
 use ss2_render_api::{DebugCategory, DebugColor, DebugDraw, Projection};
 use ss2_ui::data_wizard::WizardInput;
 use ss2_ui::hud::{
@@ -1365,6 +1366,9 @@ impl App {
         if old.quality != self.game.quality {
             self.quality = self.game.quality.clone();
             self.rebuild_dynamic_resolution();
+            if let Some(r) = self.renderer.as_mut() {
+                r.set_world_sampling(WorldSampling::from_quality(&self.quality, 16));
+            }
         }
         if (old.audio.voice, old.audio.ui) != (self.game.audio.voice, self.game.audio.ui) {
             self.sound
@@ -3435,6 +3439,7 @@ impl PlatformApp for App {
                 self.game.quality = self.quality.clone();
             }
             self.rebuild_dynamic_resolution();
+            renderer.set_world_sampling(WorldSampling::from_quality(&self.quality, 16));
             renderer.set_render_scale(if self.quality.dynamic_resolution {
                 self.dynres.scale()
             } else {
