@@ -564,6 +564,8 @@ pub(crate) struct WorldGpu {
     depth: Option<(wgpu::TextureView, (u32, u32))>,
     generation: u64,
     srgb: bool,
+    /// The view-distance option, a scale (1.0 = today's picture): see [`within_view_distance`].
+    view_distance: f32,
     bc: bool,
     /// The debug-line pass (T04-018b): drawn in this same render pass, after the world's own geometry, so
     /// depth-tested lines are hidden behind whatever this frame drew.
@@ -1075,6 +1077,7 @@ impl WorldGpu {
             depth: None,
             generation,
             srgb: format.is_srgb(),
+            view_distance: 1.0,
             bc: device
                 .features()
                 .contains(wgpu::Features::TEXTURE_COMPRESSION_BC),
@@ -2294,6 +2297,7 @@ impl WorldGpu {
         let aspect = size.0 as f32 / size.1.max(1) as f32;
         // Culls the skinned draws below (T04-048); not the static batches, which have no per-instance bounds yet.
         let frustum = Frustum::from_camera(camera, aspect);
+        let view_limit = (camera.position, self.view_distance);
         let mut uniform = [0f32; 32];
         uniform[..16].copy_from_slice(&camera.view_projection(aspect).to_cols_array());
         uniform[16..19].copy_from_slice(&camera.forward().to_array());
@@ -2414,14 +2418,14 @@ impl WorldGpu {
             &self.meshes,
             camera.position,
             &frustum,
-            crumbs::view_scale(&camera.projection, aspect),
+            crumbs::view_scale(&camera.projection, aspect) * self.view_distance,
         );
         if !self.skinned.is_empty() {
             pass.set_pipeline(&self.skinned_pipeline);
             pass.set_bind_group(0, &self.camera_group, &[]);
             let plain = |d: &&GpuSkinnedDraw| d.blend.is_none() && d.refraction.is_none();
             for d in self.skinned.iter().filter(plain) {
-                if !skinned_draw_visible(&frustum, d.bounds, d.transform) {
+                if !skinned_draw_drawn(&frustum, view_limit, d.bounds, d.transform) {
                     continue;
                 }
                 let mesh = &self.skinned_meshes[d.mesh as usize];
@@ -2505,7 +2509,7 @@ impl WorldGpu {
             pass
         };
         // Blended surfaces of the world and its models after everything opaque (RFC 0013 amendment 17).
-        self.encode_blended(&mut pass, &frustum, camera.position);
+        self.encode_blended(&mut pass, &frustum, view_limit);
         // The blended particles after the opaque geometry, depth-tested against it (T04-013).
         self.particles.encode(&mut pass);
         // After the world's own geometry (static and skinned), so depth-tested debug lines are hidden
@@ -2778,10 +2782,16 @@ impl WorldGpu {
     /// modes in the order they were given (static, then skinned), then those blended with alpha or premultiplied alpha
     /// back to front, each static instance and skinned draw by the distance from `eye` to the centre of its
     /// placement's box (RFC 0013 amendment 29; the original sorts its objects by that distance).
-    fn encode_blended(&self, pass: &mut wgpu::RenderPass<'_>, frustum: &Frustum, eye: Vec3) {
+    fn encode_blended(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        frustum: &Frustum,
+        view_limit: (Vec3, f32),
+    ) {
+        let eye = view_limit.0;
         pass.set_bind_group(0, &self.camera_group, &[]);
         let visible = |d: &GpuSkinnedDraw| {
-            d.refraction.is_none() && skinned_draw_visible(frustum, d.bounds, d.transform)
+            d.refraction.is_none() && skinned_draw_drawn(frustum, view_limit, d.bounds, d.transform)
         };
         if let Some(instances) = &self.instances {
             for b in self
@@ -2901,6 +2911,32 @@ impl WorldGpu {
 /// never `Outside` for something a pixel could show).
 fn skinned_draw_visible(frustum: &Frustum, bounds: Aabb, transform: Mat4) -> bool {
     frustum.test_aabb(bounds.transformed(transform)) != Visibility::Outside
+}
+
+/// How far, in metres, a skinned draw (a monster, a pickup, a prop with a skeleton) is drawn at the default view distance. The original has no
+/// such global number (it gives each model its own cull distance, "none" for most), so this is a stand-in that is only used when the player lowers
+/// the view-distance option: at 1.0 or more nothing is culled by distance, which is today's picture.
+const SKINNED_DRAW_DISTANCE: f32 = 200.0;
+
+/// Whether something whose world-space box is `bounds` is drawn at the option `view_distance` from `eye`: always at 1.0 or more, else only when
+/// the nearest point of the box is within [`SKINNED_DRAW_DISTANCE`] times the option.
+fn within_view_distance(eye: Vec3, bounds: Aabb, view_distance: f32) -> bool {
+    if view_distance.is_nan() || view_distance >= 1.0 {
+        return true;
+    }
+    let limit = SKINNED_DRAW_DISTANCE * view_distance.max(0.0);
+    eye.clamp(bounds.min, bounds.max).distance_squared(eye) <= limit * limit
+}
+
+/// [`skinned_draw_visible`] and the view-distance rule (`view_limit` is the eye and the option).
+fn skinned_draw_drawn(
+    frustum: &Frustum,
+    view_limit: (Vec3, f32),
+    bounds: Aabb,
+    transform: Mat4,
+) -> bool {
+    within_view_distance(view_limit.0, bounds.transformed(transform), view_limit.1)
+        && skinned_draw_visible(frustum, bounds, transform)
 }
 
 /// An error unless every number of `d` but its palette can be drawn with.
@@ -3153,6 +3189,29 @@ mod skinned_culling_tests {
         assert!(skinned_draw_visible(&f, unit_box(), ahead));
         let far_aside = Mat4::from_translation(Vec3::new(40.0, 0.0, -5.0));
         assert!(!skinned_draw_visible(&f, unit_box(), far_aside));
+    }
+
+    #[test]
+    fn the_view_distance_culls_only_when_lowered() {
+        let eye = Vec3::ZERO;
+        let at = |z: f32| Aabb {
+            min: Vec3::new(-1.0, -1.0, z),
+            max: Vec3::new(1.0, 1.0, z + 2.0),
+        };
+        // The default and anything above it: never culled by distance, however far.
+        assert!(within_view_distance(eye, at(-5000.0), 1.0));
+        assert!(within_view_distance(eye, at(-5000.0), 2.0));
+        // Half: the limit is half the base distance, measured to the nearest point of the box.
+        let half = SKINNED_DRAW_DISTANCE * 0.5;
+        assert!(within_view_distance(eye, at(-half + 1.0), 0.5));
+        assert!(!within_view_distance(eye, at(-half - 3.0), 0.5));
+        // A box that contains the eye is always drawn; a NaN option falls back to the default.
+        assert!(within_view_distance(eye, at(-1.0), 0.5));
+        assert!(within_view_distance(eye, at(-5000.0), f32::NAN));
+        // Lower means sooner.
+        let b = at(-150.0);
+        assert!(within_view_distance(eye, b, 0.9));
+        assert!(!within_view_distance(eye, b, 0.7));
     }
 
     #[test]
