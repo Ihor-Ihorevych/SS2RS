@@ -75,6 +75,7 @@ pub struct ParticleSystem {
     draws: Vec<DrawItem>,
     draw_refs: Vec<(u32, u16)>,
     order: Vec<u32>,
+    density: f32,
 }
 
 impl ParticleSystem {
@@ -91,7 +92,22 @@ impl ParticleSystem {
             draws: Vec::new(),
             draw_refs: Vec::new(),
             order: Vec::new(),
+            density: 1.0,
         }
+    }
+
+    /// Make only this share of the particles (0 to 1; 1, the default, all of them): the particle density option. Takes effect from the next update.
+    pub fn set_density(&mut self, density: f32) {
+        self.density = if density.is_finite() {
+            density.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+    }
+
+    /// The share of particles made.
+    pub fn density(&self) -> f32 {
+        self.density
     }
 
     /// The system's clock (seconds of [`ParticleSystem::update`] so far).
@@ -260,6 +276,7 @@ impl ParticleSystem {
         }
         let mut budget = Budget {
             remaining: self.config.budget.saturating_sub(self.live),
+            density: self.density,
         };
         let now = self.now;
         let mut live = 0;

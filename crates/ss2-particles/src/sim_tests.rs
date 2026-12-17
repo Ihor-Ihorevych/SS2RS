@@ -511,3 +511,33 @@ fn orientation_3_faces_the_surface_normal_and_4_the_mirrored_travel() {
     let p = sys.instance(h).unwrap().emitters()[0].particles[0];
     assert!((p.direction - Vec3::NEG_Z).length() < 1e-4);
 }
+
+#[test]
+fn the_density_makes_that_share_of_the_particles_and_one_is_unchanged() {
+    let steady = |density: f32| {
+        let fx = effect(1, 5.0, particle_effect(machine(10.0, 1.0, 0.0)));
+        let mut sys = ParticleSystem::new(SystemConfig::default());
+        sys.set_density(density);
+        let h = sys.spawn(Arc::new(fx), owner_at(Vec3::ZERO), 1.0, 1, true, false);
+        run(&mut sys, 3.0);
+        sys.instance(h).unwrap().live_particles()
+    };
+    let full = steady(1.0);
+    assert!((9..=11).contains(&full), "default density: {full}");
+    let half = steady(0.5);
+    assert!((4..=6).contains(&half), "half density: {half}");
+    assert_eq!(steady(0.0), 0);
+}
+
+#[test]
+fn a_burst_at_low_density_keeps_its_timeline() {
+    let mut pe = particle_effect(machine(1000.0, 0.5, 1.0));
+    pe.max_particles = 10;
+    let fx = effect(0, 1.0, pe);
+    let mut sys = ParticleSystem::new(SystemConfig::default());
+    sys.set_density(0.3);
+    let h = sys.spawn(Arc::new(fx), owner_at(Vec3::ZERO), 1.0, 1, true, true);
+    run(&mut sys, 0.1);
+    assert_eq!(sys.instance(h).unwrap().live_particles(), 3);
+    assert!(super::kept_by_density(0, 1.0) && super::kept_by_density(7, f32::NAN));
+}

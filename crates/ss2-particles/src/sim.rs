@@ -196,6 +196,9 @@ pub struct EffectInstance {
 pub struct Budget {
     /// How many more particles may be alive at once.
     pub remaining: usize,
+    /// The share of particles that are made, 0 to 1 (the particle density option): 1 makes them all. The timeline is unchanged (an effect's
+    /// count limit and its emission clock run as authored); only some of the particles are left out, evenly spread.
+    pub density: f32,
 }
 
 impl EffectInstance {
@@ -528,8 +531,12 @@ fn emit(e: &mut Emitter, m: &MachineEffect, cx: EmitContext, budget: &mut Budget
         if e.emitted >= cx.cap {
             break;
         }
+        let index = e.emitted;
         e.emitted += 1;
         made = k;
+        if !kept_by_density(index, budget.density) {
+            continue;
+        }
         let born = e.next_emit + k as f64 * period;
         if born < oldest_useful || e.particles.len() >= cx.per_emitter_cap || budget.remaining == 0
         {
@@ -540,6 +547,15 @@ fn emit(e: &mut Emitter, m: &MachineEffect, cx: EmitContext, budget: &mut Budget
         e.particles.push(p);
     }
     e.next_emit += made as f64 * period;
+}
+
+/// Whether the `index`th particle of an emitter is made at `density` (0 to 1): the kept ones are spread evenly, and 1 keeps every one.
+fn kept_by_density(index: u64, density: f32) -> bool {
+    if density >= 1.0 || !density.is_finite() {
+        return true;
+    }
+    let d = f64::from(density.max(0.0));
+    ((index + 1) as f64 * d).floor() > (index as f64 * d).floor()
 }
 
 fn spawn(e: &Emitter, m: &MachineEffect, cx: &EmitContext, born: f64, rng: &mut Rng) -> Particle {

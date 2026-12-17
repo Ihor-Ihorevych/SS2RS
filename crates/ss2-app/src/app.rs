@@ -2221,6 +2221,8 @@ impl App {
                     vertical,
                     &self.crosshair,
                 );
+                self.hud
+                    .set_flash_strength(self.game.accessibility.flash_strength());
                 self.hud.update(dt, &state);
                 let gameplay = playing.session.gameplay();
                 self.hud.set_boss(
@@ -3097,6 +3099,7 @@ impl App {
                         };
                         particles.follow_puppets(playing_now, &place, camera.position, vfs);
                     }
+                    particles.set_density(self.quality.particle_density);
                     particles.update(playing.session.gameplay_mut(), dt, camera.position);
                     // T09-223: the flashes of the weapons in Sam's hands while the view is behind him.
                     let mut glow = bodies.glow;
