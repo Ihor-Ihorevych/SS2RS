@@ -152,10 +152,18 @@ pub struct Think {
 /// assert_eq!(thoughts, 400);                                   // each thought exactly once in 8 ticks
 /// ```
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct AiScheduler {
     max_per_tick: usize,
     /// The tick of each agent's last thought (a virtual one, possibly before tick 0, for an agent not thought for yet), so signed.
     last: BTreeMap<u64, i64>,
+}
+
+impl Default for AiScheduler {
+    /// The scheduler of the game's think gate ([`crate::think_rate::THOUGHT_CAP`] thoughts per tick).
+    fn default() -> Self {
+        Self::new(crate::think_rate::THOUGHT_CAP)
+    }
 }
 
 impl AiScheduler {
