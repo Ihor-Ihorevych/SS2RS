@@ -151,7 +151,7 @@ pub struct Think {
 /// let thoughts: usize = (0..8).map(|tick| ai.plan(tick, &agents).len()).sum();
 /// assert_eq!(thoughts, 400);                                   // each thought exactly once in 8 ticks
 /// ```
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct AiScheduler {
     max_per_tick: usize,
     /// The tick of each agent's last thought (a virtual one, possibly before tick 0, for an agent not thought for yet), so signed.
