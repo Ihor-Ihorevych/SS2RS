@@ -2,7 +2,7 @@
 //! rules): a free prop wakes as the [`FreeBody`] a thrown one is, so it slides, falls off what it
 //! stood on, and floats or sinks in water (T07-064).
 
-use ss2_core::math::Vec3;
+use ss2_core::math::{Mat4, Vec3};
 use ss2_physics::geometry::Aabb;
 use ss2_physics::query::ColliderId;
 use ss2_sim::EntityId;
@@ -35,6 +35,7 @@ impl GameplayWorld {
         prop.present()
             && !prop.carried
             && prop.mass > 0.0
+            && !prop.physics_off
             && prop.slider.is_none()
             && prop.swing().is_none()
             && prop.braces().is_none()
@@ -107,9 +108,11 @@ impl GameplayWorld {
         }
         for &joint in targets {
             self.release_joints(|j| j.entity != Some(joint), false);
+            self.tethers.retain(|_, t| t.joint != joint);
             if name == "Unlink" {
                 continue;
             }
+            self.tether_to_mover(joint, args);
             let end = |i: usize| {
                 args.get(i)
                     .and_then(MacroValue::entity)
@@ -132,6 +135,87 @@ impl GameplayWorld {
             });
         }
         Some(ActionOutcome::Done)
+    }
+
+    /// `Link(a, b, ..)` where one end is an animated mover (T09-548): the other end, a prop or a
+    /// puppet, goes where the mover goes from now on ([`Self::carry_tethered`]); the balloons
+    /// and prisoners of `5_6_skyislands` are tied to the platforms that fly them this way.
+    fn tether_to_mover(&mut self, joint: EntityId, args: &[MacroValue]) {
+        let ends: Vec<EntityId> = args.iter().take(2).filter_map(MacroValue::entity).collect();
+        let Some(&mover) = ends.iter().find(|e| self.movers.contains_key(e)) else {
+            return;
+        };
+        let Ok(live) = self.model.world_transform(mover) else {
+            return;
+        };
+        let at = super::mover_parts::matrix_of(&live);
+        for carried in ends.into_iter().filter(|&e| {
+            e != mover && (self.props.contains_key(&e) || self.puppets.contains_key(&e))
+        }) {
+            self.tethers
+                .insert(carried, super::props_glue::Tether { mover, at, joint });
+        }
+    }
+
+    /// Carry what a script's `Link` tied to an animated mover by the mover's motion since the
+    /// last tick (T09-548): a prop moves with the props tied to it, a puppet is placed where the
+    /// motion takes it, keeping its heading (as a puppet on a mover's part is, T07-061).
+    pub(super) fn carry_tethered(&mut self) {
+        if self.tethers.is_empty() {
+            return;
+        }
+        let tethers: Vec<_> = self.tethers.iter().map(|(&e, &t)| (e, t)).collect();
+        for (carried, tether) in tethers {
+            let Ok(live) = self.model.world_transform(tether.mover) else {
+                continue;
+            };
+            let now = super::mover_parts::matrix_of(&live);
+            let delta = now * tether.at.inverse();
+            if !delta.is_finite() || delta.abs_diff_eq(Mat4::IDENTITY, 1.0e-6) {
+                continue;
+            }
+            if let Some(t) = self.tethers.get_mut(&carried) {
+                t.at = now;
+            }
+            if let Some(from) = self.props.get(&carried).map(|p| p.position) {
+                self.shift_tied_props(carried, delta.transform_point3(from) - from);
+            } else if let Some(puppet) = self.puppets.get_mut(&carried)
+                && puppet.present()
+            {
+                let to = delta.transform_point3(puppet.position);
+                super::place_puppet(&mut self.model, puppet, to, 0.0);
+                puppet.ground.carried_to(puppet.position);
+            }
+        }
+    }
+
+    /// Move prop `start` by `by`, and every prop a joint ties to it, and those to them.
+    fn shift_tied_props(&mut self, start: EntityId, by: Vec3) {
+        let mut moving = vec![start];
+        let mut next = 0;
+        while let Some(&id) = moving.get(next) {
+            next += 1;
+            for joint in &self.prop_joints {
+                let other = if joint.a == Some(id) {
+                    joint.b
+                } else if joint.b == Some(id) {
+                    joint.a
+                } else {
+                    None
+                };
+                if let Some(other) = other
+                    && self.props.contains_key(&other)
+                    && !moving.contains(&other)
+                {
+                    moving.push(other);
+                }
+            }
+        }
+        for id in moving {
+            if let Some(prop) = self.props.get_mut(&id) {
+                prop.shift(by);
+            }
+        }
     }
 
     /// A hit gave prop `id` `impulse`: the joints tying it whose break force that load beats
