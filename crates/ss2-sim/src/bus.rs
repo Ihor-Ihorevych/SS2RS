@@ -120,7 +120,7 @@ struct Queued<E> {
     event: E,
 }
 
-type Handler<W, E> = Box<dyn FnMut(&mut W, &E, &mut Outbox<E>)>;
+type Handler<W, E> = Box<dyn FnMut(&mut W, &E, &mut Outbox<E>) + Send>;
 
 /// The bus; `W` is the world the handlers may change and `E` the event type (usually an enum).
 ///
@@ -195,7 +195,7 @@ impl<W, E: Clone> EventBus<W, E> {
     pub fn subscribe(
         &mut self,
         name: &str,
-        handler: impl FnMut(&mut W, &E, &mut Outbox<E>) + 'static,
+        handler: impl FnMut(&mut W, &E, &mut Outbox<E>) + Send + 'static,
     ) -> Result<(), BusError> {
         if name.is_empty() {
             return Err(BusError::EmptyName);

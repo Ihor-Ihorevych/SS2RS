@@ -6,7 +6,6 @@
 //! which sets it; a puppet that walks the level is thrown on an arc ([`super::flight`]).
 
 use ss2_core::math::{Mat4, Quat, Vec3};
-use ss2_meta::Container;
 use ss2_sim::{EntityId, MemberKey, Record, RecordValue, SpawnReport};
 
 use super::hazard_glue::{number, primitive_hull};
@@ -55,7 +54,7 @@ impl GameplayWorld {
     /// when the pad has one, else the properties' primitive), launch directions and numbers.
     pub(super) fn collect_bouncers(
         &mut self,
-        wld_bytes: &[u8],
+        wld: Option<&ss2_sim::wld_records::ParsedWld<'_>>,
         records: &[Record],
         report: &SpawnReport,
     ) {
@@ -68,8 +67,7 @@ impl GameplayWorld {
         if pads.is_empty() {
             return;
         }
-        let container = Container::parse(wld_bytes).ok();
-        let decoded = container.as_ref().and_then(|c| c.decode_objects().ok());
+        let decoded = wld.map(|w| &w.decoded);
         for (record, id) in pads {
             let hull = match (
                 record.find(&MemberKey::named("CBouncerEntity", "en_hhu")),

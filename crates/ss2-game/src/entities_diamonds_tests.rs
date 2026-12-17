@@ -33,7 +33,7 @@ fn world() -> (GameplayWorld, EntityId, EntityId) {
     let records = vec![hand(1, 0.0, 1, Some(2), 0.0), hand(2, 10.0, 3, None, 10.0)];
     let mut world = GameplayWorld::new();
     let report = world.spawn_records(&records);
-    world.collect_diamonds(&[], &records, &report);
+    world.collect_diamonds(None, &records, &report);
     let id = |n: usize| report.entities[n].1.expect("spawned");
     (world, id(0), id(1))
 }

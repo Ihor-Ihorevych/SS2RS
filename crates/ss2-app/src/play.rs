@@ -5,6 +5,9 @@ use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
+use ss2_game::difficulty::Difficulty;
+use ss2_game::entities::GameplayError;
+use ss2_game::play::{PlaySession, SpawnedLevel};
 use ss2_physics::query::QueryWorld;
 use ss2_render_api::scene_data::TextureData;
 use ss2_ui::level_select::PickerEntry;
@@ -13,6 +16,8 @@ use ss2_ui::{CANVAS_H, Color, DrawList, TextAlign, TextRun, Vec2};
 use ss2_vfs::Vfs;
 use ss2_world::collision::build_static;
 use ss2_world::scene::{LevelScene, LoadProgress, LoadStage};
+
+use crate::particles_view::LevelParticles;
 
 use crate::level_session::GameData;
 
@@ -30,6 +35,87 @@ pub(crate) struct LoadedLevel {
     /// The raw `.wld` bytes (T09-001) for `PlaySession::spawn_gameplay_entities`; empty for the procedural test
     /// room, which has none.
     pub(crate) wld_bytes: Vec<u8>,
+    /// What [`Loading`]'s thread made of the level beyond that (T07-091); `None` from [`Levels::load`].
+    pub(crate) prepared: Option<Box<Prepared>>,
+}
+
+/// The parts of entering a level that need neither the window nor the GPU, done on the loading thread (T07-091):
+/// done in the frame the level was entered, they held the window still for seconds.
+pub(crate) struct Prepared {
+    /// The level's session, its entities spawned and resolved ([`build_session`]).
+    pub(crate) session: PlaySession,
+    /// The level's particle effects as it starts.
+    pub(crate) particles: Option<LevelParticles>,
+}
+
+/// The session of a level as it is loaded: the level's entities (those of `spawned`, or spawned here from
+/// `wld_bytes`) and everything the game's files say about them.
+pub(crate) fn build_session(
+    scene: Arc<LevelScene>,
+    physics: QueryWorld,
+    wld_bytes: &[u8],
+    spawned: Option<Result<SpawnedLevel, GameplayError>>,
+    vfs: Option<&dyn Vfs>,
+    level_id: &str,
+    difficulty: Difficulty,
+) -> PlaySession {
+    let mut session = PlaySession::new(scene, physics);
+    // T04-052: the difficulty the options screen (or the settings file) has; set before the level's spawners read it.
+    session.set_difficulty(difficulty);
+    // T09-001: the procedural test room has no `.wld` bytes, so there is nothing to spawn for it.
+    if wld_bytes.is_empty() {
+        return session;
+    }
+    let report = match spawned {
+        Some(spawned) => spawned.map(|s| session.adopt_spawned_level(s)),
+        None => session.spawn_gameplay_entities(wld_bytes),
+    };
+    match report {
+        Ok(report) => tracing::info!(
+            entities = report.entities.len(),
+            unknown_classes = report.unknown.len(),
+            unknown_records = report.unknown.values().sum::<usize>(),
+            puppets = session.gameplay().puppet_count(),
+            "gameplay entities spawned"
+        ),
+        Err(e) => tracing::warn!(error = %e, "gameplay entities not spawned"),
+    }
+    let Some(vfs) = vfs else {
+        return session;
+    };
+    // T09-031b: the difficulty table of the game's (or a mod's) `GlobalGameParameters.rsc`, before the enemies are
+    // given their health by it.
+    session.load_difficulty_table(vfs);
+    // T09-048: each puppet's own attacks from its `.ep` file.
+    let counts = session.resolve_enemy_attacks(vfs);
+    tracing::info!(
+        resolved = counts.resolved,
+        fallback = counts.fallback,
+        behaviors = counts.behaviors,
+        behaviors_missing = counts.behaviors_missing,
+        "enemy attacks resolved"
+    );
+    // T09-050: each puppet's own `GetKillScore`.
+    let scored = session.resolve_kill_scores(vfs);
+    tracing::info!(scored, "kill scores resolved");
+    // T09-222: the player's third-person camera.
+    session.resolve_player_cameras(vfs);
+    // T09-345: the level's spawner tweaks (`spawnertweaks.rsc`).
+    let tweaked = session.load_spawner_tweaks(vfs, level_id);
+    tracing::info!(tweaked, "spawner tweaks applied");
+    // T09-070: the external `.mac` programs some macro entities run; the scripts boot on the session's first update.
+    let macros = session.resolve_macro_files(vfs);
+    tracing::info!(
+        entities = macros.entities,
+        programs = macros.programs_parsed,
+        failed = macros.programs_failed + macros.files_failed,
+        mac_files = macros.files_loaded,
+        "level scripts loaded"
+    );
+    // T09-081: how long each sound entity's sound is, for `PlayOnceWait`.
+    let lengths = crate::game_sound::resolve_sound_lengths(&mut session, vfs);
+    tracing::info!(lengths, "sound entity lengths resolved");
+    session
 }
 
 type LoadResult = Result<LoadedLevel, String>;
@@ -85,7 +171,55 @@ impl Levels {
             textures,
             physics,
             wld_bytes,
+            prepared: None,
         })
+    }
+
+    /// [`Self::load`] with the level's session and particle effects made too (T07-091): the entities are spawned on
+    /// a second thread while the scene is read, the rest follows the scene on this one.
+    fn load_to_play(
+        &self,
+        id: &str,
+        difficulty: Difficulty,
+        progress: &mut dyn FnMut(LoadProgress),
+    ) -> LoadResult {
+        let bytes = self.game.as_ref().and_then(|game| {
+            let level = game.find(id).filter(|_| id != TEST_ROOM_ID)?;
+            game.vfs().read(&level.wld).ok()
+        });
+        let (level, spawned) = std::thread::scope(|scope| {
+            let spawner = bytes.as_deref().and_then(|bytes| {
+                std::thread::Builder::new()
+                    .name(format!("spawn {id}"))
+                    .spawn_scoped(scope, move || SpawnedLevel::from_wld_bytes(bytes))
+                    .ok()
+            });
+            let level = self.load(id, progress);
+            // A spawner that panicked leaves the spawn to `build_session`.
+            (level, spawner.and_then(|s| s.join().ok()))
+        });
+        let mut level = level?;
+        let physics = std::mem::replace(
+            &mut level.physics,
+            build_static(&LevelScene::test_room()).map_err(|e| e.to_string())?,
+        );
+        let vfs = self.vfs();
+        let session = build_session(
+            level.scene.clone(),
+            physics,
+            &level.wld_bytes,
+            spawned,
+            vfs,
+            id,
+            difficulty,
+        );
+        let particles = vfs.map(|vfs| {
+            let mut particles = LevelParticles::load(session.gameplay(), vfs);
+            particles.load_fight(session.scene(), session.gameplay(), vfs);
+            particles
+        });
+        level.prepared = Some(Box::new(Prepared { session, particles }));
+        Ok(level)
     }
 
     /// The scene of the level `id` and, for an install's level, its raw `.wld` bytes.
@@ -214,7 +348,7 @@ pub(crate) struct Loading {
 
 impl Loading {
     /// Start loading `id` from `levels` on a new thread.
-    pub(crate) fn start(levels: Arc<Levels>, id: &str) -> Self {
+    pub(crate) fn start(levels: Arc<Levels>, id: &str, difficulty: Difficulty) -> Self {
         let (tx, rx) = channel();
         let name = levels.name_of(id);
         let worker_id = id.to_string();
@@ -222,7 +356,7 @@ impl Loading {
             .name(format!("load {id}"))
             .spawn(move || {
                 let progress_tx = tx.clone();
-                let result = levels.load(&worker_id, &mut |p| {
+                let result = levels.load_to_play(&worker_id, difficulty, &mut |p| {
                     let _ = progress_tx.send(Message::Progress(p));
                 });
                 let _ = tx.send(Message::Done(Box::new(result)));
@@ -353,13 +487,45 @@ mod tests {
     }
 
     #[test]
+    fn a_session_made_on_the_loading_thread_is_the_one_made_in_place() {
+        let dir = ss2_testkit::require_game_data!();
+        let levels = Levels::new(Some(GameData::open(&dir).unwrap()));
+        let id = "1_2_approachingvillage";
+        let hard = Difficulty::Hard;
+        let prepared = levels
+            .load_to_play(id, hard, &mut |_| {})
+            .unwrap()
+            .prepared
+            .unwrap();
+        let level = levels.load(id, &mut |_| {}).unwrap();
+        let in_place = build_session(
+            level.scene,
+            level.physics,
+            &level.wld_bytes,
+            None,
+            levels.vfs(),
+            id,
+            hard,
+        );
+        let mut loaded = prepared.session;
+        let mut in_place = in_place;
+        loaded.respawn();
+        in_place.respawn();
+        assert_eq!(
+            loaded.gameplay().puppet_kinds(),
+            in_place.gameplay().puppet_kinds()
+        );
+        assert!(loaded.save_state().unwrap() == in_place.save_state().unwrap());
+    }
+
+    #[test]
     fn without_game_data_only_the_test_room_is_listed_and_it_loads() {
         let levels = Arc::new(Levels::new(None));
         let entries = levels.entries();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].id, TEST_ROOM_ID);
         assert_eq!(levels.name_of(TEST_ROOM_ID), "Test room");
-        let mut loading = Loading::start(levels.clone(), TEST_ROOM_ID);
+        let mut loading = Loading::start(levels.clone(), TEST_ROOM_ID, Difficulty::default());
         assert_eq!(loading.name, "Test room");
         assert_eq!(loading.id, TEST_ROOM_ID);
         let level = wait(&mut loading).unwrap();
@@ -383,7 +549,7 @@ mod tests {
     #[test]
     fn an_unknown_level_fails_with_its_name() {
         let levels = Arc::new(Levels::new(None));
-        let mut loading = Loading::start(levels, "1_1_jungle");
+        let mut loading = Loading::start(levels, "1_1_jungle", Difficulty::default());
         let Err(err) = wait(&mut loading) else {
             panic!("an unknown level must not load");
         };
@@ -397,7 +563,7 @@ mod tests {
         let entries = levels.entries();
         assert_eq!(entries.len(), 58 + 1);
         assert_eq!(entries.last().map(|e| e.id.as_str()), Some(TEST_ROOM_ID));
-        let mut loading = Loading::start(levels, "dm_dockingbay");
+        let mut loading = Loading::start(levels, "dm_dockingbay", Difficulty::default());
         let level = wait(&mut loading).unwrap();
         assert!(!level.scene.instances.is_empty());
         assert!(

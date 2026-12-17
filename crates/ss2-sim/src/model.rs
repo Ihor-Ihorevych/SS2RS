@@ -36,7 +36,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::entity::{ClassId, EntityId};
 use crate::record::{MemberKey, Record, to_property};
@@ -132,7 +132,7 @@ impl Transform {
 /// What an entity does. Every callback gets the entity's handle and the model, so it can read and
 /// write properties, spawn, destroy and schedule thinks. A callback must not call
 /// [`EntityModel::flush_destroyed`] or [`EntityModel::tick`].
-pub trait Behavior<W: World = SimpleWorld> {
+pub trait Behavior<W: World = SimpleWorld>: Send {
     /// Once, at the start of the first tick after the spawn.
     fn init(&mut self, _me: EntityId, _model: &mut EntityModel<W>) {}
     /// Every tick after `init`, in creation order.
@@ -145,7 +145,7 @@ pub trait Behavior<W: World = SimpleWorld> {
 }
 
 /// Makes the behaviour of a new entity; it gets the record when spawned from one.
-pub type Constructor<W> = Rc<dyn Fn(Option<&Record>) -> Box<dyn Behavior<W>>>;
+pub type Constructor<W> = Arc<dyn Fn(Option<&Record>) -> Box<dyn Behavior<W>> + Send + Sync>;
 
 /// A class to register: its schema, record bindings and behaviour.
 pub struct ClassSpec<W: World = SimpleWorld> {
@@ -175,9 +175,9 @@ impl<W: World> ClassSpec<W> {
     #[must_use]
     pub fn behavior(
         mut self,
-        ctor: impl Fn(Option<&Record>) -> Box<dyn Behavior<W>> + 'static,
+        ctor: impl Fn(Option<&Record>) -> Box<dyn Behavior<W>> + Send + Sync + 'static,
     ) -> Self {
-        self.ctor = Some(Rc::new(ctor));
+        self.ctor = Some(Arc::new(ctor));
         self
     }
 }
