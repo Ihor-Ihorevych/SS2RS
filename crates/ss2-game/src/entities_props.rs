@@ -46,6 +46,19 @@ pub(super) struct PropJoint {
     /// The entity whose model the joint hangs on ([`ss2_sim::wld_records::joint_hosts`]): the
     /// joint goes when that model breaks (T09-229).
     pub host: Option<EntityId>,
+    /// A script's `Link` made it (T09-535): the hands of the player can pull the prop off it, and
+    /// the joint says `Broken` (the matches of `2_5_land_of_giants` stand in a joint until taken).
+    /// **Stand-in:** the original breaks it by the force of the manipulator; here any grip does.
+    #[serde(default)]
+    pub pullable: bool,
+}
+
+/// A joint entity of the level with no ends yet, which a script's `Link` ties at run time
+/// (T09-535): where it is and the force that breaks it.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(super) struct ExternalJoint {
+    pub anchor: Vec3,
+    pub break_force: f32,
 }
 
 impl PropJoint {
@@ -442,6 +455,7 @@ impl GameplayWorld {
                         .get(&record.id)
                         .and_then(|h| ids.get(h))
                         .copied(),
+                    pullable: false,
                 }
             } else if has("CGenericMotorEntity") {
                 PropJoint {
@@ -453,12 +467,24 @@ impl GameplayWorld {
                     entity,
                     break_force: -1.0,
                     host: None,
+                    pullable: false,
                 }
             } else {
                 continue;
             };
             if joint.a.is_some() || joint.b.is_some() {
                 self.prop_joints.push(joint);
+            } else if !joint.motor
+                && let Some(joint_entity) = joint.entity
+            {
+                // A joint with no ends is one a script ties later (`Link`).
+                self.external_joints.insert(
+                    joint_entity,
+                    ExternalJoint {
+                        anchor: joint.anchor,
+                        break_force: joint.break_force,
+                    },
+                );
             }
         }
     }

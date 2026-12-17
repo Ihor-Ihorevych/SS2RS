@@ -2629,6 +2629,9 @@ pub struct GameplayWorld {
     >,
     /// The level's ties that name a prop: test joints and motors (T09-145).
     prop_joints: Vec<props_glue::PropJoint>,
+    /// The joint entities of the level that have no ends until a script's `Link` ties them
+    /// (T09-535).
+    external_joints: BTreeMap<EntityId, props_glue::ExternalJoint>,
     /// The entity each joint of the level hangs on, by record id
     /// ([`ss2_sim::wld_records::joint_hosts`], T09-229), read before the level spawns.
     joint_hosts: BTreeMap<u32, u32>,
@@ -2870,6 +2873,7 @@ impl GameplayWorld {
             prop_models: BTreeMap::new(),
             prop_mechanisms: BTreeMap::new(),
             prop_joints: Vec::new(),
+            external_joints: BTreeMap::new(),
             joint_hosts: BTreeMap::new(),
             motors: BTreeMap::new(),
             hinge_drives: BTreeMap::new(),

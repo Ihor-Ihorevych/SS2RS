@@ -448,10 +448,8 @@ impl GameplayWorld {
                     && p.swing().is_none()
                     && p.braces().is_none()
                     && p.mass > 0.0
-                    && !self
-                        .prop_joints
-                        .iter()
-                        .any(|j| j.a == Some(p.entity) || j.b == Some(p.entity))
+                    // A joint a script tied can be pulled off (T09-535).
+                    && !self.prop_joints.iter().any(|j| j.ties(p.entity) && !j.pullable)
             })
             .filter_map(|p| {
                 let b = bounds_of(p.hulls())?;
@@ -480,6 +478,9 @@ impl GameplayWorld {
         let under = bounds_of(prop.hulls());
         self.carried = Some(id);
         self.items_revision += 1;
+        // The joints a script tied it with give way, each saying `Broken` (T09-535); the prop is
+        // in the hands already, so it does not fall.
+        self.unlink_joints(|j| !(j.ties(id) && j.pullable));
         // What lay on it falls.
         self.wake_props_on(under.as_slice());
         self.raise_spawner_event("BeenTaken", id);

@@ -195,6 +195,7 @@ fn a_prop_on_a_joint_is_not_pushed() {
         entity: None,
         break_force: -1.0,
         host: None,
+        pullable: false,
     });
     world
         .props
@@ -217,6 +218,7 @@ fn tie(world: &mut GameplayWorld, a: EntityId, break_force: f32, host: Option<En
         entity: None,
         break_force,
         host,
+        pullable: false,
     });
 }
 
@@ -309,4 +311,65 @@ fn the_ball_of_1_1_hangs_on_its_palm_by_a_breakable_joint() {
     assert!(prop.take && prop.mass > 0.0, "{}", prop.mass);
     world.prop_joints.retain(|j| !j.ties(ball));
     assert!(world.prop_is_free(world.prop(ball).unwrap()));
+}
+
+/// T09-535: a joint entity of the level with no ends that a script `Link`s to a prop holds the
+/// prop where it stands, out of the player's reach, until he pulls it off (the match of
+/// `2_5_land_of_giants`); the joint then gives way (its `Broken` event goes through `raise_spawner_event`, as a hit's does) and
+/// `take_prop` has the prop in hand.
+#[test]
+fn a_linked_prop_is_held_until_the_player_pulls_it_off() {
+    use crate::macros::{ActionOutcome, MacroValue};
+
+    let joint_record = Record {
+        placement: Some(Transform::from_translation([0.0, 5.0, 0.0])),
+        ..Record::new(7, "CTestJointEntity")
+    };
+    let (mut world, mut physics, ids) = world(&[prop(1, [0.0, 5.0, 0.0], BOX), joint_record]);
+    let (match_prop, joint) = (ids[0], ids[1]);
+    // The joint of the level has no ends yet and is told where to hold and what breaks it.
+    world.external_joints.insert(
+        joint,
+        super::super::props_glue::ExternalJoint {
+            anchor: Vec3::new(0.0, 5.0, 0.0),
+            break_force: 10.0,
+        },
+    );
+    let link = |world: &mut GameplayWorld, name: &str| {
+        world.external_joint_action(
+            &[joint],
+            name,
+            &[MacroValue::Null, MacroValue::Entity(match_prop)],
+        )
+    };
+    // Another entity's `Link` is not ours to take.
+    assert_eq!(
+        world.external_joint_action(&[match_prop], "Link", &[]),
+        None
+    );
+
+    world.props.get_mut(&match_prop).unwrap().take = true;
+    assert_eq!(link(&mut world, "Link"), Some(ActionOutcome::Done));
+    run(&mut world, &mut physics, 0.5);
+    assert_eq!(at(&world, match_prop), Vec3::new(0.0, 5.0, 0.0), "held");
+    // The player can reach for it; letting go with `Unlink` frees it without a `Broken`.
+    let view = Vec3::new(0.0, 5.0, 3.0);
+    assert_eq!(
+        world
+            .takeable_prop(view, Vec3::NEG_Z, 5.0)
+            .map(|(_, id)| id),
+        Some(match_prop)
+    );
+    assert_eq!(link(&mut world, "Unlink"), Some(ActionOutcome::Done));
+    assert!(world.prop_joints.is_empty());
+    run(&mut world, &mut physics, 2.0);
+    assert!(at(&world, match_prop).y < 1.0, "fell");
+
+    // Tie it again and pull it off.
+    world.props.get_mut(&match_prop).unwrap().position = Vec3::new(0.0, 5.0, 0.0);
+    assert_eq!(link(&mut world, "Link"), Some(ActionOutcome::Done));
+    assert_eq!(world.prop_joints.len(), 1);
+    assert!(world.take_prop(match_prop));
+    assert!(world.prop_joints.is_empty(), "the joint gave way");
+    assert_eq!(world.carried_prop(), Some(match_prop));
 }

@@ -5262,6 +5262,42 @@ fn the_current_chapter_gives_its_gear_and_counts_the_earlier_weapons() {
 }
 
 #[test]
+fn the_world_info_teleports_the_players_to_the_current_chapter() {
+    use crate::macros::{ActionOutcome, MacroValue};
+
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&chapter_chain_records(1, [10, 11, 12], 20));
+    let info = report.entities[0].1.unwrap();
+    let last = report.entities[3].1.unwrap();
+    let script = report.entities[4].1.unwrap();
+    world.music.world_info = Some(info);
+    let ask = |world: &mut GameplayWorld, to: EntityId| {
+        world.action_for_test(
+            MacroValue::Entity(to),
+            "TeleportPlayersToCurentChapter",
+            &[],
+        )
+    };
+    // Before a chapter is current there is nowhere to go; the command is still taken.
+    assert_eq!(ask(&mut world, info), ActionOutcome::Done);
+    assert!(!world.take_chapter_teleport());
+
+    assert!(world.set_start_chapter(last));
+    world.start_first_chapter();
+    assert_eq!(ask(&mut world, info), ActionOutcome::Done);
+    assert!(world.take_chapter_teleport(), "the players are sent");
+    assert!(!world.take_chapter_teleport());
+    let place = world.current_chapter_placement().unwrap();
+    assert!((place.position - Vec3::new(200.0, 0.0, 0.0)).length() < 1e-4);
+
+    // Only the world info has the command.
+    assert_eq!(
+        world.chapter_teleport_action(&[script], "TeleportPlayersToCurentChapter"),
+        None
+    );
+}
+
+#[test]
 fn the_first_chapter_is_started_after_the_macro_boot_so_a_script_waiting_on_it_runs() {
     use crate::macros::MacroValue;
 

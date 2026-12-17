@@ -219,6 +219,8 @@ pub(super) struct BossWorld {
     player_push: Vec3,
     /// Where a script's `macTeleport` put the player: the feet and the way to face.
     player_teleport: Option<(Vec3, Vec3)>,
+    /// A script sent the players to the current chapter (T09-534).
+    chapter_teleport: bool,
     killed: usize,
 }
 
@@ -453,6 +455,35 @@ impl GameplayWorld {
     /// position and the direction to face (level).
     pub(crate) fn take_script_teleport(&mut self) -> Option<(Vec3, Vec3)> {
         self.boss.player_teleport.take()
+    }
+
+    /// `TeleportPlayersToCurentChapter` of the world-info entity (T09-534): every player's puppet
+    /// goes to the placement the current chapter gives a player, which is where a chapter's
+    /// `Booted` script puts them again after a restart. `None` for anything else.
+    pub(super) fn chapter_teleport_action(
+        &mut self,
+        targets: &[EntityId],
+        name: &str,
+    ) -> Option<ActionOutcome> {
+        if name != "TeleportPlayersToCurentChapter" {
+            return None;
+        }
+        let world_info = self.music.world_info?;
+        if !targets.iter().all(|t| *t == world_info) {
+            return None;
+        }
+        // A level without a chapter chain has nowhere to send them.
+        if self.current_chapter_placement().is_some() {
+            self.boss.chapter_teleport = true;
+        }
+        Some(ActionOutcome::Done)
+    }
+
+    /// Whether `TeleportPlayersToCurentChapter` ran since the last call: the session puts the
+    /// player where a chapter's start puts him ([`Self::current_chapter_placement`], on the
+    /// ground under it when the chapter asks for that).
+    pub(crate) fn take_chapter_teleport(&mut self) -> bool {
+        std::mem::take(&mut self.boss.chapter_teleport)
     }
 
     /// The marker a teleport goes to: its place and the way it faces, flattened.

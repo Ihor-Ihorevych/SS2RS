@@ -11,6 +11,7 @@ use super::GameplayWorld;
 use super::props_glue::PropRuntime;
 use crate::fluids;
 use crate::free_body::FreeBody;
+use crate::macros::{ActionOutcome, MacroValue};
 use crate::prop_hulls::{bounds_of, volume_of};
 use crate::prop_push::{self, Obstacle};
 
@@ -45,9 +46,19 @@ impl GameplayWorld {
     /// Take the joints `keep` refuses out of the level: each says `Broken` (its macro event,
     /// `docs/re/bouncer-motor-joint-rules.md` section 5), and a prop one of them tied that is
     /// free now falls (T09-229). Returns the props let go.
-    fn unlink_joints(
+    pub(super) fn unlink_joints(
+        &mut self,
+        keep: impl FnMut(&super::props_glue::PropJoint) -> bool,
+    ) -> Vec<EntityId> {
+        self.release_joints(keep, true)
+    }
+
+    /// [`Self::unlink_joints`], with the `Broken` event only when `broken` says the joint gave
+    /// way (a script's `Unlink` and `Link` let go without it).
+    fn release_joints(
         &mut self,
         mut keep: impl FnMut(&super::props_glue::PropJoint) -> bool,
+        broken: bool,
     ) -> Vec<EntityId> {
         let mut gone = Vec::new();
         self.prop_joints.retain(|j| {
@@ -59,7 +70,7 @@ impl GameplayWorld {
         });
         let mut freed = Vec::new();
         for joint in gone {
-            if let Some(entity) = joint.entity {
+            if let Some(entity) = joint.entity.filter(|_| broken) {
                 self.raise_spawner_event("Broken", entity);
             }
             for id in [joint.a, joint.b].into_iter().flatten() {
@@ -75,6 +86,52 @@ impl GameplayWorld {
             }
         }
         freed
+    }
+
+    /// `Link` and `Unlink` of a joint entity of the level (T09-535, `bouncer-motor-joint-rules.md`
+    /// section 5): `Link(a, b, ..)` ties the two bodies, a prop of the level or the world where an
+    /// end is none (or not a prop: a puppet is held by its own legs here), and lets go of what
+    /// the joint tied before; `Unlink` lets go. Neither says `Broken`, which only an overload
+    /// does. `None` for another action or target.
+    pub(super) fn external_joint_action(
+        &mut self,
+        targets: &[EntityId],
+        name: &str,
+        args: &[MacroValue],
+    ) -> Option<ActionOutcome> {
+        if !matches!(name, "Link" | "Unlink")
+            || targets.is_empty()
+            || !targets.iter().all(|t| self.external_joints.contains_key(t))
+        {
+            return None;
+        }
+        for &joint in targets {
+            self.release_joints(|j| j.entity != Some(joint), false);
+            if name == "Unlink" {
+                continue;
+            }
+            let end = |i: usize| {
+                args.get(i)
+                    .and_then(MacroValue::entity)
+                    .filter(|e| self.props.contains_key(e))
+            };
+            let (a, b) = (end(0), end(1));
+            if a.is_none() && b.is_none() {
+                continue;
+            }
+            let own = self.external_joints[&joint];
+            self.prop_joints.push(super::props_glue::PropJoint {
+                a,
+                b,
+                anchor: own.anchor,
+                motor: false,
+                entity: Some(joint),
+                break_force: own.break_force,
+                host: None,
+                pullable: true,
+            });
+        }
+        Some(ActionOutcome::Done)
     }
 
     /// A hit gave prop `id` `impulse`: the joints tying it whose break force that load beats
