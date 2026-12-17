@@ -521,8 +521,8 @@ fn yes() -> bool {
 pub struct Corpse {
     /// The entity that died (the same id its own [`PuppetRuntime::entity`] had).
     pub entity: EntityId,
-    /// Where it lies: its place at the moment of death, then wherever its fall took it
-    /// (T09-585).
+    /// Where it lies: its place at the moment of death, then wherever its fall or the push of
+    /// the hits that killed it took it (T09-585, T09-586).
     pub position: Vec3,
     /// The same placement as [`Self::position`], as a model-to-world matrix (`ss2-app`'s own
     /// draw convention, `crate::entities::PuppetRuntime::model_transform`'s module docs).
@@ -756,7 +756,7 @@ pub struct PuppetRuntime {
     /// How long the clip of its attack or action has played ([`crate::bone_pose`]).
     #[serde(default)]
     pub(crate) action_clock: crate::bone_pose::ActionClock,
-    /// Its speed, for the body it leaves (T09-585).
+    /// Its speed and the push of the hits on it, for the body it leaves (T09-585, T09-586).
     #[serde(default)]
     death_motion: corpse_fall::DeathMotion,
     /// The way the killing hit pushed it (T09-190), zero for a death without one.
@@ -1555,6 +1555,8 @@ impl DamageTarget for PuppetRuntime {
     /// exists.
     fn receive_damage(&mut self, hit: DamageHit) -> bool {
         if !self.alive {
+            // T09-586: the rest of the volley that killed it still pushes its body.
+            self.death_motion.hit(&hit);
             return false;
         }
         // T09-076: `BeInvulnerable` ignores everything but an instant kill.
@@ -1614,6 +1616,7 @@ impl DamageTarget for PuppetRuntime {
             ..damage::ReceiveContext::single_player(1.0)
         };
         let outcome = damage::receive_damage(&damage, dealer_alignment, self, &ctx);
+        self.death_motion.hit(&hit);
         if outcome.died {
             self.death_push = hit.direction;
         }

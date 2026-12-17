@@ -296,9 +296,9 @@ pub fn waves_off_own_blast(
 /// 5. The knockback impulse (module docs: a position offset), for a strictly positive D of a
 ///    non-exempt type, outside deathmatch, with a non-zero direction — **chosen**, skipped
 ///    entirely for a hit this call just made fatal: the spec's own order has the kick land
-///    before the health/armour change (its step 4, this function's step 5), but this engine
-///    freezes a dead puppet/player exactly where they died, with no ragdoll to hand a knockback
-///    impulse to, so re-ordering the two here avoids a dead target sliding any further.
+///    before the health/armour change (its step 4, this function's step 5); here the push of
+///    the hits that kill a puppet goes to the body it leaves (T09-586,
+///    `entities_corpse_fall.rs`), and this offset is for the living.
 ///
 /// `dealer_alignment` is the dealer's own [`Alignment`] (`None` when [`Damage::dealer`] is
 /// [`Dealer::World`] or the dealer's alignment is not tracked) — only read for the enemy-vs-enemy
@@ -349,9 +349,8 @@ pub fn receive_damage<T: DamageReceiver>(
         };
     }
 
-    // Step 5 (done ahead of step 4's knockback, module docs: a fatal hit never knocks the corpse
-    // around any further — **chosen**, since this engine freezes a dead puppet/player exactly
-    // where they died, with no ragdoll to hand the impulse to).
+    // Step 5, done ahead of step 4's knockback: a fatal hit gets no position offset (a puppet's
+    // body is thrown instead, T09-586).
     let mut health = target.health();
     let mut armor = target.armor();
     let died = if d < 0.0 {
