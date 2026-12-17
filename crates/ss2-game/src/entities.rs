@@ -1645,8 +1645,9 @@ impl DamageTarget for PuppetRuntime {
         } else if let Some(knockback) = outcome.knockback
             && !self.script.boss
         {
-            self.position += knockback;
-            self.death_motion.shoved(knockback);
+            // A short push of speed (impulse over mass) that fades, not a jump of place.
+            self.death_motion
+                .push(knockback / damage::KNOCKBACK_METRES_PER_IMPULSE, self.mass);
             // `CheckImpulseForKnockOut` (module docs on `KnockOutState`): `receive_damage` only
             // ever hands back a knockback vector for a hit that just landed on a still-alive
             // puppet (`crate::damage` module docs' own step ordering), so `outcome.died` need not
@@ -5434,6 +5435,22 @@ impl GameplayWorld {
         {
             puppet.forget_damage(dt);
             puppet.death_motion.tick(puppet.position, dt);
+            // The shove of the hits it took (`DeathMotion::push`), stopped by a wall.
+            let shove = puppet.death_motion.shove_step(dt);
+            if shove != Vec3::ZERO {
+                let chest = Vec3::new(0.0, 0.8, 0.0);
+                if clear_line(
+                    physics,
+                    puppet.position + chest,
+                    puppet.position + shove + chest,
+                    puppet.collider_id(),
+                ) {
+                    puppet.position += shove;
+                    puppet.death_motion.shoved(shove);
+                } else {
+                    puppet.death_motion.stop_shove();
+                }
+            }
             puppet.moments.note_riding(seated.contains(&puppet.entity));
             if puppet.ko_restart_gate > 0.0 {
                 puppet.ko_restart_gate = (puppet.ko_restart_gate - dt).max(0.0);
