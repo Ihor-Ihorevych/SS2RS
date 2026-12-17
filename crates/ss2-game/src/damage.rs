@@ -263,6 +263,24 @@ fn impulse_magnitude(d: f32, damage_type: DamageType) -> f32 {
     clamped * scale
 }
 
+/// T09-576: whether the player waves off a hit at once, before it touches health or armour, a hit flash or a
+/// pain cry. On **Tourist and Easy** the player puppet drops damage of the explosion type that the player
+/// himself dealt (his own rocket, grenade or cannon ball); from Normal up it counts, with the weapon's own
+/// blast multiplier. Read in the decompiled original (the player's own damage handler, which checks the
+/// difficulty after the rocket-jumping push); the check does not look at the amount, and the kill sentinel
+/// of a script is never of the explosion type, so it is not special-cased.
+#[must_use]
+pub fn waves_off_own_blast(
+    difficulty: crate::difficulty::Difficulty,
+    damage: &Damage,
+    player: TargetId,
+) -> bool {
+    use crate::difficulty::Difficulty;
+    matches!(difficulty, Difficulty::Tourist | Difficulty::Easy)
+        && damage.damage_type == DamageType::Explosion
+        && damage.dealer == Dealer::Puppet(player)
+}
+
 /// `docs/re/puppet-damage.md` section 1's order of operations, against any [`DamageReceiver`]:
 ///
 /// 1. The enemy-vs-enemy multiplier, then, for a positive amount only, `GetReceiveDamageMultiplier`

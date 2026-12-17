@@ -211,3 +211,47 @@ fn falling_out_with_no_life_left_is_the_game_over() {
     held(&mut s, false, 1.5);
     assert!(!s.vitals().is_alive() && !s.waiting_to_respawn());
 }
+
+fn own_rocket_blast(amount: f32) -> Damage {
+    Damage {
+        amount,
+        damage_type: DamageType::Explosion,
+        dealer: Dealer::Puppet(crate::play::PLAYER_TARGET),
+        direction: Vec3::ZERO,
+        point: Vec3::ZERO,
+    }
+}
+
+#[test]
+fn his_own_blast_hurts_him_on_normal_but_not_on_tourist_or_easy() {
+    use crate::difficulty::Difficulty;
+    for (level, hurt) in [
+        (Difficulty::Tourist, false),
+        (Difficulty::Easy, false),
+        (Difficulty::Normal, true),
+        (Difficulty::Hard, true),
+        (Difficulty::Serious, true),
+    ] {
+        let mut s = session();
+        s.set_difficulty(level);
+        let before = s.vitals();
+        s.apply_damage_to_player(own_rocket_blast(30.0));
+        let after = s.vitals();
+        let lost = (before.health() + before.armor()) - (after.health() + after.armor());
+        assert_eq!(lost > 0.0, hurt, "{level}: lost {lost}");
+        assert!(after.is_alive());
+    }
+}
+
+#[test]
+fn another_dealers_blast_still_hurts_him_on_tourist() {
+    use crate::difficulty::Difficulty;
+    let mut s = session();
+    s.set_difficulty(Difficulty::Tourist);
+    let before = s.vitals();
+    let mut damage = own_rocket_blast(30.0);
+    damage.dealer = Dealer::Puppet(crate::projectile::TargetId(9));
+    s.apply_damage_to_player(damage);
+    let after = s.vitals();
+    assert!(after.health() + after.armor() < before.health() + before.armor());
+}

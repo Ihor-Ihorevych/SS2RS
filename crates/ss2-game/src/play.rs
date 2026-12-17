@@ -1973,6 +1973,14 @@ impl PlaySession {
     }
 
     fn apply_damage_to_player(&mut self, damage: Damage) {
+        // T09-576: on Tourist and Easy his own blast does not hurt him at all.
+        if crate::damage::waves_off_own_blast(
+            self.game_mode.rules().difficulty(),
+            &damage,
+            PLAYER_TARGET,
+        ) {
+            return;
+        }
         // `IsInvulnerable` and `DisablesForceImpulses` of the player brain are both true while the
         // world has a current camera (T09-107): nothing hurts or pushes a player during a cutscene.
         // T09-144: a blocked hit is cancelled unless it is the kill sentinel of a type other than
