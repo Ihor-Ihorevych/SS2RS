@@ -248,3 +248,71 @@ fn the_mouse_settings_turn_the_view_through_the_session() {
         "twice the sensitivity turns about twice as far: {slow} {fast}"
     );
 }
+
+/// The three volumes of the settings the game reads.
+fn volumes(a: &App) -> (f32, f32, f32) {
+    let s = &a.state.settings;
+    (s.master_volume, s.music_volume, s.sfx_volume)
+}
+
+#[test]
+fn opening_walking_and_leaving_the_options_never_changes_a_volume() {
+    // The defaults, and what an older build's 0.05-step menu could have left behind.
+    for (master, music, sfx) in [(0.8, 0.6, 0.8), (0.8, 0.0, 0.15), (0.35, 0.85, 0.05)] {
+        let dir = tempfile::tempdir().unwrap();
+        let start = Settings {
+            master_volume: master,
+            music_volume: music,
+            sfx_volume: sfx,
+            ..Settings::default()
+        };
+        start.save_to(&dir.path().join("settings.toml")).unwrap();
+        let mut a = app_in(dir.path());
+        assert_eq!(volumes(&a), (master, music, sfx));
+        // Options, each of the hub's pages in turn: every row visited, nothing edited, back out.
+        for page in 0..4 {
+            taps(&mut a, &[Down, Enter]);
+            for _ in 0..page {
+                taps(&mut a, &[Down]);
+            }
+            taps(&mut a, &[Enter]);
+            for _ in 0..12 {
+                taps(&mut a, &[Down]);
+            }
+            taps(&mut a, &[Escape, Escape]);
+            assert_eq!(a.menu.screen(), ScreenId::Main);
+            assert_eq!(volumes(&a), (master, music, sfx), "page {page}");
+            assert_eq!((a.game.audio.music, a.game.audio.sfx), (music, sfx));
+        }
+        let after = Settings::load_from(&dir.path().join("settings.toml"));
+        assert_eq!(
+            (after.master_volume, after.music_volume, after.sfx_volume),
+            (master, music, sfx),
+            "the file"
+        );
+        assert_eq!(volumes(&app_in(dir.path())), (master, music, sfx));
+    }
+}
+
+#[test]
+fn a_step_on_one_volume_leaves_the_others_alone_even_off_the_step_grid() {
+    let dir = tempfile::tempdir().unwrap();
+    Settings {
+        master_volume: 0.8,
+        music_volume: 0.6,
+        sfx_volume: 0.15,
+        ..Settings::default()
+    }
+    .save_to(&dir.path().join("settings.toml"))
+    .unwrap();
+    let mut a = app_in(dir.path());
+    // The Audio page lists master, effects, music: step the effects one up.
+    taps(&mut a, &[Down, Enter, Down, Down, Enter, Down, Right]);
+    let (master, music, sfx) = volumes(&a);
+    assert_eq!((master, music), (0.8, 0.6));
+    assert!((sfx - 0.2).abs() < 1e-6, "{sfx}");
+    // And the file and a restart agree.
+    let again = volumes(&app_in(dir.path()));
+    assert_eq!((again.0, again.1), (0.8, 0.6));
+    assert!((again.2 - 0.2).abs() < 1e-6);
+}
