@@ -1556,6 +1556,25 @@ fn render_scale_is_clamped_and_ignores_non_finite_values() {
 }
 
 #[test]
+fn a_changed_world_sampling_drops_the_world_and_an_unchanged_one_does_not() {
+    use ss2_render_api::texture_sampling::WorldSampling;
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((64, 64)) else {
+        return;
+    };
+    let start = r.world_generation();
+    let same = r.set_world_sampling(WorldSampling::default());
+    assert_eq!(same, WorldSampling::default());
+    assert_eq!(r.world_generation(), start, "nothing changed");
+    let low = r.set_world_sampling(WorldSampling {
+        anisotropy: 4,
+        skipped_mips: 1,
+    });
+    assert_eq!((low.anisotropy, low.skipped_mips), (4, 1));
+    assert_ne!(r.world_generation(), start, "the world is uploaded again");
+}
+
+#[test]
 fn a_render_at_half_scale_uses_a_half_size_intermediate_and_a_full_size_final_image() {
     let _gpu = gpu_test_guard();
     let Some(mut r) = offscreen((64, 64)) else {

@@ -143,6 +143,42 @@ pub fn sampler_for(
     }
 }
 
+/// What the player's graphics settings do to the world's samplers: anisotropic filtering, and how many of the top mip levels are never sampled (the
+/// texture detail option: half size skips one, quarter size two).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorldSampling {
+    /// 1 (off), 2, 4, 8 or 16.
+    pub anisotropy: u8,
+    /// Top mip levels never sampled: 0, 1 or 2.
+    pub skipped_mips: u8,
+}
+
+impl WorldSampling {
+    /// The setting's values, with the anisotropy kept to what `device_max_anisotropy` allows.
+    pub fn from_quality(settings: &QualitySettings, device_max_anisotropy: u8) -> Self {
+        Self {
+            anisotropy: settings
+                .anisotropy
+                .clamp(1, device_max_anisotropy.clamp(1, 16)),
+            skipped_mips: match settings.texture_detail {
+                TextureDetail::Quarter => 2,
+                TextureDetail::Half => 1,
+                TextureDetail::Full => 0,
+            },
+        }
+    }
+}
+
+impl Default for WorldSampling {
+    /// Full detail, 16x (what the world drew with before the options reached it).
+    fn default() -> Self {
+        Self {
+            anisotropy: 16,
+            skipped_mips: 0,
+        }
+    }
+}
+
 /// How many mip levels a texture of this size has: `floor(log2(max(width, height))) + 1`, and 0 for an empty texture.
 pub fn mip_count(width: u32, height: u32) -> u32 {
     let longest = width.max(height);
@@ -320,6 +356,29 @@ pub fn direction_to_cube_face(dir: Vec3) -> Option<(CubeFace, f32, f32)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn world_sampling_follows_the_settings_and_the_device() {
+        use super::WorldSampling;
+        use crate::quality::{QualitySettings, TextureDetail};
+        let mut q = QualitySettings {
+            anisotropy: 8,
+            texture_detail: TextureDetail::Quarter,
+            ..QualitySettings::default()
+        };
+        let s = WorldSampling::from_quality(&q, 16);
+        assert_eq!((s.anisotropy, s.skipped_mips), (8, 2));
+        q.texture_detail = TextureDetail::Half;
+        assert_eq!(WorldSampling::from_quality(&q, 16).skipped_mips, 1);
+        q.texture_detail = TextureDetail::Full;
+        assert_eq!(WorldSampling::from_quality(&q, 16).skipped_mips, 0);
+        assert_eq!(
+            WorldSampling::from_quality(&q, 4).anisotropy,
+            4,
+            "device limit"
+        );
+        assert_eq!(WorldSampling::from_quality(&q, 0).anisotropy, 1);
+    }
+
     use super::*;
     use crate::quality::QualityTier;
 

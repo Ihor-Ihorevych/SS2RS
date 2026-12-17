@@ -6,6 +6,7 @@ use std::time::Instant;
 use ss2_core::math::Mat4;
 use ss2_render_api::scene_data::{Bloom, Fog, MeshData, TexelFormat, TextureData};
 use ss2_render_api::skinning::SkinnedMeshData;
+use ss2_render_api::texture_sampling::WorldSampling;
 use ss2_render_api::{Camera, DebugLine};
 
 use crate::bloom::BloomGpu;
@@ -108,6 +109,8 @@ pub struct Renderer {
     world: WorldGpu,
     /// Samples per pixel the world is drawn with ([`Renderer::set_msaa`]); 1 is no multisampling.
     msaa: u32,
+    /// The world samplers' anisotropy and skipped mips ([`Renderer::set_world_sampling`]).
+    sampling: WorldSampling,
     /// The bloom chain and the blooms of the next frames ([`Renderer::set_blooms`]).
     bloom: BloomGpu,
     blooms: Vec<Bloom>,
@@ -362,7 +365,7 @@ impl Renderer {
             mapped_at_creation: false,
         });
         let text = TextPainter::new(&device, &queue, format);
-        let world = WorldGpu::new(&device, &queue, format, 1, 0);
+        let world = WorldGpu::new(&device, &queue, format, 1, 0, Default::default());
         let bloom = BloomGpu::new(&device, format);
         let gamma = GammaGpu::new(&device, format);
         let blit_vertices = device.create_buffer(&wgpu::BufferDescriptor {
@@ -390,6 +393,7 @@ impl Renderer {
             text,
             world,
             msaa: 1,
+            sampling: WorldSampling::default(),
             bloom,
             blooms: Vec::new(),
             bloom_bias: crate::bloom::DEFAULT_BLOOM_BIAS,
@@ -507,6 +511,7 @@ impl Renderer {
             fresh.format,
             fresh.msaa,
             self.world.generation() + 1,
+            self.sampling,
         );
         fresh.world.set_refraction_mip(self.world.refraction_mip());
         *self = fresh;
@@ -601,10 +606,35 @@ impl Renderer {
                 self.format,
                 samples,
                 self.world.generation() + 1,
+                self.sampling,
             );
             self.world.set_refraction_mip(refraction_mip);
         }
         samples
+    }
+
+    /// Set the world's texture filtering from the graphics options (anisotropy, texture detail). A change drops the
+    /// world like [`Renderer::set_msaa`] does, because the materials hold the samplers: its owner uploads it again.
+    /// Returns the sampling in force.
+    pub fn set_world_sampling(&mut self, wanted: WorldSampling) -> WorldSampling {
+        let sampling = WorldSampling {
+            anisotropy: wanted.anisotropy.clamp(1, 16),
+            skipped_mips: wanted.skipped_mips.min(2),
+        };
+        if sampling != self.sampling {
+            self.sampling = sampling;
+            let refraction_mip = self.world.refraction_mip();
+            self.world = WorldGpu::new(
+                &self.device,
+                &self.queue,
+                self.format,
+                self.msaa,
+                self.world.generation() + 1,
+                sampling,
+            );
+            self.world.set_refraction_mip(refraction_mip);
+        }
+        sampling
     }
 
     /// The sample count set by [`Renderer::set_msaa`] (1 until changed).
