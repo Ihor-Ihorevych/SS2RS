@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 use ss2_game::campaign::PlayerCarry;
 use ss2_game::play::PlaySession;
+use ss2_game::rules::GameMode as _;
 use ss2_game::save_game::{SaveGame, SaveInfo};
 use ss2_game::weapon_switch::PlayerWeapons;
 use ss2_ui::hud::messages::Talker;
@@ -31,6 +32,7 @@ fn save_of(playing: &Playing, name: &str) -> Result<SaveGame, String> {
         level_name: playing.name.clone(),
         name: name.to_string(),
         carry: None,
+        difficulty: Some(playing.session.game_mode().rules().difficulty()),
     };
     SaveGame::of(info, &playing.session, playing.weapons.as_ref()).map_err(|e| e.to_string())
 }
@@ -146,6 +148,10 @@ impl App {
                 level_name: name.map_or_else(|| id.to_string(), |e| e.label),
                 name: String::new(),
                 carry: Some(carry),
+                difficulty: Some(match &self.phase {
+                    Some(Phase::Playing(p)) => p.session.game_mode().rules().difficulty(),
+                    _ => self.game.gameplay.difficulty,
+                }),
             },
             weapons: None,
             state: Vec::new(),
@@ -167,6 +173,10 @@ impl App {
         if let Some(carry) = save.info.carry.clone() {
             // T09-578: a level still to be started.
             self.pending_carry = Some(carry);
+            // T09-583: the campaign's own difficulty, not the settings'.
+            if let Some(difficulty) = save.info.difficulty {
+                self.game.gameplay.difficulty = difficulty;
+            }
             self.start_loading(&id);
             return Ok(());
         }

@@ -973,7 +973,11 @@ impl App {
         }
         if let Some(save) = saved {
             match saves::apply_save(save, &mut session, &mut weapons, combo_weapons) {
-                Ok(()) => self.hud.say(Talker::Netricsa, "Game loaded", 2.0),
+                Ok(()) => {
+                    // T09-583: the levels after this one are loaded at the saved game's difficulty.
+                    self.game.gameplay.difficulty = session.game_mode().rules().difficulty();
+                    self.hud.say(Talker::Netricsa, "Game loaded", 2.0);
+                }
                 Err(e) => {
                     tracing::warn!("cannot load the saved game: {e}");
                     let text = format!("Cannot load: {e}");

@@ -244,6 +244,8 @@ With **`gs_bCheating` 1** every bonus is 0 and the total is just `gs_slScore`. T
 4. If the argument is a non-empty name: **that movie** is queued after them as a movie action (the volume argument -1.0 and the other flags were read but their meaning was not).
 5. **An "end" action** (a second marker) is appended.
 
+This is not the only opener of `CMSStatistics` (read, medium): when the engine changes from a loaded world to another one, it calls a hook of the project instance which, in a local session, queues the same outro movies (unless skipped), `LevelFinished` and the statistics menu. So **every level change of the campaign shows the statistics**; `TheEndSequence` is for an end without a world change.
+
 The queue plays in order; leaving the last action returns to the game (the world is **not** changed by this function; the level change is the chapter trigger of `chapter-restore.md` section 5). A script that calls it right before triggering the "Next Level Link" chapter gets: outro movies, the statistics screen, then the level change.
 
 ### 7. What a port needs
