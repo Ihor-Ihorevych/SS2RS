@@ -204,6 +204,7 @@ fn statistics_shot(renderer: &mut Renderer, view: &mut MenuView, out: &Path) -> 
         score: 12_300,
         difficulty: "NORMAL",
         kills: 61,
+        kills_total: 63,
         secrets: 4,
         secrets_total: 5,
         lives: Some(2),

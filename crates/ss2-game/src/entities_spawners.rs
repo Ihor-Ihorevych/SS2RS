@@ -657,6 +657,34 @@ impl GameplayWorld {
         self.spawner_setups.keys().copied()
     }
 
+    /// The level's enemy count, the second number of the statistics screen's kills (`CalculateGameTotalStats`):
+    /// every evil puppet placed live counts 1, and every spawner that makes evil puppets
+    /// counts what it will make (its total scaled like a started spawner's, [`Effective::spawn_count`]).
+    /// **Stand-in:** the puppets a dying puppet's death spawner makes are not counted.
+    #[must_use]
+    pub fn kills_total(&self) -> u32 {
+        let spawned: u32 = self
+            .spawner_setups
+            .values()
+            .filter(|s| {
+                matches!(
+                    s.template
+                        .find(&MemberKey::named("SPuppetEntity", "en_baAlignment")),
+                    Some(RecordValue::Int(1))
+                )
+            })
+            .map(|s| {
+                let base = s.ct_total.max(0) as u32;
+                if s.limit_type == 4 || self.slots.arena_level {
+                    base
+                } else {
+                    self.spawn_effective.spawn_count(base)
+                }
+            })
+            .sum();
+        self.placed_enemies.saturating_add(spawned)
+    }
+
     /// One line per recognised spawner for diagnostics (`ss2-app --demo-compare`'s `spawners.csv`):
     /// where it is, what it makes, its design numbers and what it has done so far.
     #[must_use]

@@ -142,6 +142,8 @@ pub struct Statistics {
     pub difficulty: &'static str,
     /// Enemies killed.
     pub kills: u32,
+    /// Enemies the level has: the second number of the kills line.
+    pub kills_total: u32,
     /// Secrets found.
     pub secrets: u32,
     /// Secrets the level has.
@@ -332,7 +334,7 @@ impl StatisticsScreen {
         };
         row(160.0, "SCORE:", s.score.to_string());
         row(183.0, "DIFFICULTY:", s.difficulty.to_string());
-        row(206.0, "KILLS:", s.kills.to_string());
+        row(206.0, "KILLS:", format!("{}/{}", s.kills, s.kills_total));
         row(
             229.0,
             "SECRETS:",
@@ -470,6 +472,7 @@ mod tests {
             score: 100,
             difficulty: "NORMAL",
             kills: 61,
+            kills_total: 63,
             secrets: 4,
             secrets_total: 5,
             lives,

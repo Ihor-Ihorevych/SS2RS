@@ -37,6 +37,7 @@ impl LevelEnd {
                 score: level.score,
                 difficulty: difficulty_name(level.difficulty),
                 kills: level.kills,
+                kills_total: level.kills_total,
                 secrets: level.secrets,
                 secrets_total: level.secrets_total,
                 lives: level.lives,
