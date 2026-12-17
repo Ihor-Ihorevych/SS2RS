@@ -3404,8 +3404,11 @@ impl AppHandler for App {
             ]);
             self.sound.menu_music(menu_view::MUSIC, menu);
         }
-        self.sound
-            .sync(&self.state.settings, self.is_playing(), menu);
+        self.sound.sync(
+            &self.state.settings,
+            netricsa::world_sound_heard(self.is_playing(), self.netricsa_open()),
+            menu,
+        );
         let ticking = Instant::now();
         {
             profiling::profile_scope!("logic");
