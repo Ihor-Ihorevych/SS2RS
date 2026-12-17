@@ -299,6 +299,7 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("ss2rs-slots-{}", std::process::id()));
         std::fs::create_dir_all(&folder).expect("folder");
         let info = ss2_game::save_game::SaveInfo {
+            carry: None,
             level_id: "1_1_jungle".to_string(),
             level_name: "Jungle".to_string(),
             name: String::new(),
@@ -310,6 +311,7 @@ mod tests {
         };
         let named = ss2_game::save_game::SaveGame {
             info: ss2_game::save_game::SaveInfo {
+                carry: None,
                 name: "Before the boss".to_string(),
                 ..save.info.clone()
             },

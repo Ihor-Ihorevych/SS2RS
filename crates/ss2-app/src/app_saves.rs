@@ -6,6 +6,7 @@
 
 use std::path::PathBuf;
 
+use ss2_game::campaign::PlayerCarry;
 use ss2_game::play::PlaySession;
 use ss2_game::save_game::{SaveGame, SaveInfo};
 use ss2_game::weapon_switch::PlayerWeapons;
@@ -29,6 +30,7 @@ fn save_of(playing: &Playing, name: &str) -> Result<SaveGame, String> {
         level_id: playing.level_id.clone(),
         level_name: playing.name.clone(),
         name: name.to_string(),
+        carry: None,
     };
     SaveGame::of(info, &playing.session, playing.weapons.as_ref()).map_err(|e| e.to_string())
 }
@@ -130,6 +132,30 @@ impl App {
         }
     }
 
+    /// As a level is finished (T09-578): the automatic save becomes the start of the level `id`
+    /// with what the player carries out, as the original's chapter save of a last chapter names
+    /// the next level.
+    pub(super) fn autosave_next_level(&mut self, id: &str, carry: PlayerCarry) {
+        let Some(path) = self.save_path(AUTO_SAVE) else {
+            return;
+        };
+        let name = self.levels.entries().into_iter().find(|e| e.id == id);
+        let save = SaveGame {
+            info: SaveInfo {
+                level_id: id.to_string(),
+                level_name: name.map_or_else(|| id.to_string(), |e| e.label),
+                name: String::new(),
+                carry: Some(carry),
+            },
+            weapons: None,
+            state: Vec::new(),
+        };
+        match save.write(&path) {
+            Ok(()) => self.refresh_continue(),
+            Err(e) => tracing::warn!("no autosave of the next level: {e}"),
+        }
+    }
+
     /// Read the save at `path` and start loading its level. The game being played stays if it
     /// cannot be read.
     pub(super) fn load_save(&mut self, path: Option<PathBuf>) -> Result<(), String> {
@@ -137,8 +163,14 @@ impl App {
             .filter(|path| path.is_file())
             .ok_or_else(|| "there is no saved game".to_string())?;
         let save = SaveGame::read(&path).map_err(|e| e.to_string())?;
-        PlaySession::check_state(&save.state).map_err(|e| e.to_string())?;
         let id = save.info.level_id.clone();
+        if let Some(carry) = save.info.carry.clone() {
+            // T09-578: a level still to be started.
+            self.pending_carry = Some(carry);
+            self.start_loading(&id);
+            return Ok(());
+        }
+        PlaySession::check_state(&save.state).map_err(|e| e.to_string())?;
         self.pending_carry = None;
         self.start_loading(&id);
         // After `start_loading`, which forgets a load that was given up.
