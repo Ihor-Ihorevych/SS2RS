@@ -1,5 +1,6 @@
-//! The body of a dead puppet moves (T09-585). In the original the body stays a body of the
-//! physics after its death: it keeps the speed it had and gravity takes it to the floor.
+//! The body of a dead puppet moves (T09-585, T09-586). In the original the body stays a body of
+//! the physics after its death: it keeps the speed it had, gravity takes it to the floor, and the
+//! impulse of the hits that killed it (`docs/re/puppet-damage.md` section 4) throws it.
 //!
 //! **Stand-ins**, there being no rigid-body solver here: the body is stepped with the walkers'
 //! own [`Ground`] (floor, walls, fall), keeps the hull it stood in, does not tumble, and slides on
@@ -9,10 +10,20 @@ use ss2_core::math::{Mat4, Vec3};
 use ss2_physics::query::SpatialQuery;
 
 use super::{GameplayWorld, PuppetRuntime};
+use crate::damage::is_impact_exempt;
 use crate::ground::{Ground, GroundEnv, Limits, Walls};
 use crate::hull::Hull;
+use crate::projectile::{DamageHit, DamageType};
 use ss2_format_cb::Medium;
 
+/// Hits no further apart than this are one burst, seconds (`puppet-damage.md` section 1).
+const BURST_SECONDS: f32 = 0.25;
+/// The most damage of one hit that counts towards the push (section 4).
+const MOST_DAMAGE: f32 = 5000.0;
+/// The impulse of a burst is this times the square root of its scaled damage (section 4).
+const IMPULSE_SCALE: f32 = 200.0;
+/// The mass of a puppet whose model was not read, kilograms (**stand-in**).
+const DEFAULT_MASS: f32 = 100.0;
 /// The fastest a body is thrown or carries on, metres per second (**stand-in**).
 const MAX_SPEED: f32 = 20.0;
 /// How hard the floor slows a sliding body, as a share of gravity (**stand-in**).
@@ -22,6 +33,15 @@ const STILL: f32 = 0.3;
 /// The longest a body is stepped, seconds: one that has found no floor by then is left be.
 const LONGEST: f32 = 6.0;
 
+/// The part of a hit's damage that pushes, by its type (section 4).
+fn push_scale(damage_type: DamageType) -> f32 {
+    match damage_type {
+        DamageType::Explosion | DamageType::Impact => 1.5,
+        DamageType::Drowning | DamageType::Cutting => 0.1,
+        _ => 1.0,
+    }
+}
+
 /// What a living puppet keeps for the body it may leave.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct DeathMotion {
@@ -29,6 +49,10 @@ pub(super) struct DeathMotion {
     last: Option<Vec3>,
     /// How fast it moved over the last tick, metres per second.
     velocity: Vec3,
+    /// The scaled damage of the running burst of hits, along their directions.
+    burst: Vec3,
+    /// Seconds since the burst's last hit.
+    quiet: f32,
 }
 
 impl DeathMotion {
@@ -41,6 +65,21 @@ impl DeathMotion {
                 .clamp_length_max(MAX_SPEED);
         }
         self.last = Some(at);
+        self.quiet += dt;
+    }
+
+    /// A hit landed on it.
+    pub(super) fn hit(&mut self, hit: &DamageHit) {
+        if hit.amount <= 0.0 || hit.amount.is_nan() || is_impact_exempt(hit.damage_type) {
+            return;
+        }
+        if self.quiet > BURST_SECONDS {
+            self.burst = Vec3::ZERO;
+        }
+        self.quiet = 0.0;
+        if let Some(direction) = hit.direction.try_normalize() {
+            self.burst += direction * hit.amount.min(MOST_DAMAGE) * push_scale(hit.damage_type);
+        }
     }
 
     /// The living puppet was moved by hand by `shift`: that is not speed of its own.
@@ -50,9 +89,16 @@ impl DeathMotion {
         }
     }
 
-    /// The speed its body starts with.
-    fn launch(&self) -> Vec3 {
-        self.velocity
+    /// The speed a body of `mass` kilograms starts with: what it had, and the burst's impulse.
+    fn launch(&self, mass: Option<f32>) -> Vec3 {
+        let mass = mass.unwrap_or(DEFAULT_MASS).max(1.0);
+        let thrown = self.burst.try_normalize().map_or(Vec3::ZERO, |along| {
+            let mut push = along * (IMPULSE_SCALE * self.burst.length().sqrt() / mass);
+            // A shot from above does not drive the body into the floor.
+            push.y = push.y.max(0.0);
+            push
+        });
+        (self.velocity + thrown).clamp_length_max(MAX_SPEED)
     }
 }
 
@@ -80,7 +126,7 @@ impl CorpseFall {
         {
             return None;
         }
-        Some(Self::new(p.death_motion.launch(), p.hull))
+        Some(Self::new(p.death_motion.launch(p.mass), p.hull))
     }
 
     fn new(velocity: Vec3, hull: Hull) -> Self {
