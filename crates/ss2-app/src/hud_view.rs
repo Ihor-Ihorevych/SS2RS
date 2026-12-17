@@ -411,6 +411,11 @@ impl HudView {
         self.hud.damage.hit(edge, amount);
     }
 
+    /// The reduce-flashing option: how strong the damage flashes are, 0 to 1.
+    pub(crate) fn set_flash_strength(&mut self, strength: f32) {
+        self.hud.damage.set_strength(strength);
+    }
+
     /// Advance the HUD by `dt` seconds with this frame's values.
     pub(crate) fn update(&mut self, dt: f32, state: &HudState) {
         self.hud.update(dt, state);

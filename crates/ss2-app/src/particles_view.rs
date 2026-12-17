@@ -256,6 +256,11 @@ impl LevelParticles {
         self.system.update(dt, camera);
     }
 
+    /// The particle density option: the share of particles made, 0.1 to 1 (1 is as authored).
+    pub(crate) fn set_density(&mut self, density: f32) {
+        self.system.set_density(density);
+    }
+
     /// How many particles are alive.
     pub(crate) fn live_particles(&self) -> usize {
         self.system.live_particles()

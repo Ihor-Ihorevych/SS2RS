@@ -106,9 +106,20 @@ struct Flash {
 }
 
 /// The four edges' flashes.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DamageFlashes {
     flashes: [Option<Flash>; 4],
+    /// Multiplier on every flash's opacity (the reduce-flashing option; 1 shows them as authored).
+    strength: f32,
+}
+
+impl Default for DamageFlashes {
+    fn default() -> Self {
+        Self {
+            flashes: [None; 4],
+            strength: 1.0,
+        }
+    }
 }
 
 impl DamageFlashes {
@@ -118,6 +129,15 @@ impl DamageFlashes {
             age: 0.0,
             rgb: flash_rgb(amount),
         });
+    }
+
+    /// Scale every flash's opacity by `strength` (0 to 1; `Accessibility::flash_strength`): 1 is the default look.
+    pub fn set_strength(&mut self, strength: f32) {
+        self.strength = if strength.is_finite() {
+            strength.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
     }
 
     /// Advance `dt` seconds.
@@ -134,7 +154,9 @@ impl DamageFlashes {
 
     /// The opacity of `edge`'s flash now, 0 to 1 (0 when it has none).
     pub fn opacity(&self, edge: Edge) -> f32 {
-        self.flashes[edge.index()].map_or(0.0, |f| (1.0 - f.age / FLASH_SECONDS).clamp(0.0, 1.0))
+        self.flashes[edge.index()].map_or(0.0, |f| {
+            (1.0 - f.age / FLASH_SECONDS).clamp(0.0, 1.0) * self.strength
+        })
     }
 
     /// Whether any edge flashes.
