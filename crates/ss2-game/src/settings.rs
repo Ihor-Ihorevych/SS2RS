@@ -203,6 +203,9 @@ pub struct GameplaySettings {
     pub mouse_sensitivity: f32,
     /// Moving the mouse up looks down.
     pub invert_mouse: bool,
+    /// Each frame's mouse movement is averaged with the frame before's (`inp_bMouseSmoothing`, the profile's "Mouse smoothing", on in the original;
+    /// T10-097).
+    pub mouse_smoothing: bool,
 }
 
 impl Default for GameplaySettings {
@@ -213,6 +216,7 @@ impl Default for GameplaySettings {
             vertical_weapons_list: false,
             mouse_sensitivity: 1.0,
             invert_mouse: false,
+            mouse_smoothing: true,
         }
     }
 }
@@ -473,7 +477,7 @@ pub const GAMEPLAY_ROWS: [&str; 6] = [
 /// The names of the rows of the Network tab, in screen order.
 pub const NETWORK_ROWS: [&str; 3] = ["connection_type", "max_bps_down", "max_bps_up"];
 /// The rows of the Controls tab that are plain settings, before the key rows.
-pub const CONTROLS_ROWS: [&str; 2] = ["mouse_sensitivity", "invert_mouse"];
+pub const CONTROLS_ROWS: [&str; 3] = ["mouse_sensitivity", "invert_mouse", "mouse_smoothing"];
 /// What the id of a key row starts with (`RowKind::Key`, added by the host).
 pub const KEY_ROW_PREFIX: &str = "key_";
 
@@ -900,6 +904,12 @@ fn controls_rows() -> Vec<RowSpec> {
             RowKind::Toggle,
             on_off(defaults.invert_mouse),
         ),
+        RowSpec::new(
+            "mouse_smoothing",
+            "Mouse smoothing",
+            RowKind::Toggle,
+            on_off(defaults.mouse_smoothing),
+        ),
     ]
 }
 
@@ -963,6 +973,10 @@ fn values_of(settings: &GameSettings) -> Vec<(String, String)> {
         g.mouse_sensitivity.to_string(),
     ));
     out.push(("invert_mouse".to_owned(), on_off(g.invert_mouse).to_owned()));
+    out.push((
+        "mouse_smoothing".to_owned(),
+        on_off(g.mouse_smoothing).to_owned(),
+    ));
     let c = &settings.crosshair;
     out.push((
         "crosshair_picture".to_owned(),
@@ -1211,6 +1225,7 @@ fn read_back(
     s.gameplay.vertical_weapons_list = get("vertical_weapons_list")? == "on";
     s.gameplay.mouse_sensitivity = number("mouse_sensitivity")?;
     s.gameplay.invert_mouse = get("invert_mouse")? == "on";
+    s.gameplay.mouse_smoothing = get("mouse_smoothing")? == "on";
     // A crosshair value nobody has chosen (the base has none and the row still shows its default) stays unchosen, so the profile keeps deciding.
     let picture = get("crosshair_picture")?;
     let picture = picture_of(&picture)

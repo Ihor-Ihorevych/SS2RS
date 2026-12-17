@@ -44,6 +44,10 @@ pub(crate) const MOVE_FORWARD: &str = "move_forward";
 pub(crate) const MOVE_BACKWARD: &str = "move_backward";
 pub(crate) const MOVE_LEFT: &str = "move_left";
 pub(crate) const MOVE_RIGHT: &str = "move_right";
+pub(crate) const LOOK_LEFT: &str = "look_left";
+pub(crate) const LOOK_RIGHT: &str = "look_right";
+pub(crate) const LOOK_UP: &str = "look_up";
+pub(crate) const LOOK_DOWN: &str = "look_down";
 pub(crate) const JUMP: &str = "jump";
 pub(crate) const CROUCH: &str = "crouch";
 pub(crate) const SPRINT: &str = "sprint";
@@ -60,11 +64,15 @@ pub(crate) const FLY: &str = "fly";
 pub(crate) const DISPLAY_NETRICSA: &str = "display_netricsa";
 
 /// Every action of the Controls tab, in the order of its rows.
-pub(crate) const ACTIONS: [ActionInfo; 30] = [
+pub(crate) const ACTIONS: [ActionInfo; 34] = [
     action(MOVE_FORWARD, "Move forward", Some("MoveForward")),
     action(MOVE_BACKWARD, "Move backward", Some("MoveBackward")),
     action(MOVE_LEFT, "Strafe left", Some("StrafeLeft")),
     action(MOVE_RIGHT, "Strafe right", Some("StrafeRight")),
+    action(LOOK_LEFT, "Look left", Some("LookLeft")),
+    action(LOOK_RIGHT, "Look right", Some("LookRight")),
+    action(LOOK_UP, "Look up", Some("LookUp")),
+    action(LOOK_DOWN, "Look down", Some("LookDown")),
     action(JUMP, "Jump / up", Some("UpJump")),
     action(CROUCH, "Crouch / down", Some("DownDuck")),
     action(SPRINT, "Sprint", Some("Sprint")),
@@ -291,6 +299,11 @@ impl KeyMap {
             (MOVE_BACKWARD, vec![key(KeyCode::S)]),
             (MOVE_LEFT, vec![key(KeyCode::A)]),
             (MOVE_RIGHT, vec![key(KeyCode::D)]),
+            // The original binds the arrow keys to the same four commands as the mouse's axes (T10-097).
+            (LOOK_LEFT, vec![key(KeyCode::ArrowLeft)]),
+            (LOOK_RIGHT, vec![key(KeyCode::ArrowRight)]),
+            (LOOK_UP, vec![key(KeyCode::ArrowUp)]),
+            (LOOK_DOWN, vec![key(KeyCode::ArrowDown)]),
             (JUMP, vec![key(KeyCode::Space), pad(GamepadButton::South)]),
             (
                 CROUCH,
@@ -513,6 +526,8 @@ pub(crate) struct Imported {
     pub(crate) sensitivity: Option<f32>,
     /// `inp_bInvertMouseY` of `Sam2.ini`.
     pub(crate) invert: Option<bool>,
+    /// `inp_bMouseSmoothing` of `Sam2.ini`.
+    pub(crate) smoothing: Option<bool>,
     /// `hud_bShowCrosshair` of `Sam2.ini` (T10-040).
     pub(crate) show_crosshair: Option<bool>,
     /// The crosshair of the active profile's options (T10-040).
@@ -551,6 +566,11 @@ pub(crate) fn import_profile(vfs: &dyn Vfs) -> Imported {
         .and_then(|v| v.parse::<f32>().ok())
         .filter(|v| v.is_finite() && *v > 0.0);
     out.invert = ini_value(&ini_text, "inp_bInvertMouseY").and_then(|v| match v {
+        "0" => Some(false),
+        "1" => Some(true),
+        _ => None,
+    });
+    out.smoothing = ini_value(&ini_text, "inp_bMouseSmoothing").and_then(|v| match v {
         "0" => Some(false),
         "1" => Some(true),
         _ => None,

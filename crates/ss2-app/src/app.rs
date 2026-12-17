@@ -1809,6 +1809,9 @@ impl App {
             // simulation then); T10-052: the page's own clock goes on, for its ring.
             Some(Phase::Playing(_)) if standing => self.hud.tick_netricsa(dt),
             Some(Phase::Playing(playing)) if self.state.scene == Scene::Playing => {
+                // T10-097: the options' mouse smoothing.
+                self.controls
+                    .set_mouse_smoothing(self.game.gameplay.mouse_smoothing);
                 let mut input = self.controls.frame(dt);
                 // T04-052: the options screen's mouse sensitivity and invert.
                 input.look = options::scaled_look(input.look, &self.game.gameplay);

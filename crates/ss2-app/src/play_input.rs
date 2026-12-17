@@ -15,10 +15,15 @@ use ss2_game::weapon_switch::SwitchRequest;
 use ss2_platform_api::{Binding, GamepadAxis, InputEvent};
 
 use crate::controls::{
-    ALT_FIRE, CHOOSE_LEFT, CROUCH, FIRE, FLY, GRENADE, JUMP, KeyMap, MOVE_BACKWARD, MOVE_FORWARD,
-    MOVE_LEFT, MOVE_RIGHT, SPRINT, THIRD_PERSON, USE,
+    ALT_FIRE, CHOOSE_LEFT, CROUCH, FIRE, FLY, GRENADE, JUMP, KeyMap, LOOK_DOWN, LOOK_LEFT,
+    LOOK_RIGHT, LOOK_UP, MOVE_BACKWARD, MOVE_FORWARD, MOVE_LEFT, MOVE_RIGHT, SPRINT, THIRD_PERSON,
+    USE,
 };
 use crate::weapon_keys::{WeaponInput, WeaponKeys};
+
+/// How fast the look keys turn, in look units (mouse pixels) per second: the original turns the view by 10 radians per second times the profile's sensitivity,
+/// a mouse count by 0.01 radian times it, so a held key is 1000 counts a second (T10-097).
+pub(crate) const LOOK_KEY_SPEED: f32 = 1000.0;
 
 /// How fast a fully pushed right stick turns, in look units (mouse pixels) per second.
 pub(crate) const STICK_LOOK_SPEED: f32 = 1400.0;
@@ -41,6 +46,15 @@ pub(crate) fn binding_of(event: &InputEvent) -> Option<(Binding, bool, bool)> {
     }
 }
 
+/// A frame's mouse movement `current` after the smoothing: the original averages it with the frame before's `previous` when "Mouse smoothing" is on.
+fn smoothed(current: Vec2, previous: Vec2, on: bool) -> Vec2 {
+    if on {
+        (current + previous) * 0.5
+    } else {
+        current
+    }
+}
+
 /// What is held and what happened since the last frame.
 #[derive(Debug, Default)]
 pub(crate) struct PlayControls {
@@ -48,6 +62,10 @@ pub(crate) struct PlayControls {
     /// The keys and buttons that are down.
     held: BTreeSet<Binding>,
     look: Vec2,
+    /// Average each frame's mouse movement with the frame before's (the options' "Mouse smoothing"); [`Self::set_mouse_smoothing`].
+    smoothing: bool,
+    /// The mouse movement of the last frame, for the smoothing.
+    previous_look: Vec2,
     left_stick: Vec2,
     right_stick: Vec2,
     toggle_fly: bool,
@@ -189,11 +207,18 @@ impl PlayControls {
         let mut weapons = std::mem::take(&mut self.weapons);
         weapons.release_all();
         let keys = std::mem::take(&mut self.keys);
+        let smoothing = self.smoothing;
         *self = Self {
             weapons,
             keys,
+            smoothing,
             ..Self::default()
         };
+    }
+
+    /// Whether the mouse's movement is averaged with the last frame's from now on (T10-097).
+    pub(crate) fn set_mouse_smoothing(&mut self, on: bool) {
+        self.smoothing = on;
     }
 
     fn held_axis(&self, action: &str) -> f32 {
@@ -219,9 +244,18 @@ impl PlayControls {
         let faster = self.action_held(SPRINT);
         // Stick up (positive) looks up, which is a negative look.y.
         let stick = Vec2::new(self.right_stick.x, -self.right_stick.y) * STICK_LOOK_SPEED * dt;
+        // T10-097: the look keys (right and down are positive).
+        let look_keys = Vec2::new(
+            self.held_axis(LOOK_RIGHT) - self.held_axis(LOOK_LEFT),
+            self.held_axis(LOOK_DOWN) - self.held_axis(LOOK_UP),
+        ) * LOOK_KEY_SPEED
+            * dt;
+        let raw = std::mem::take(&mut self.look);
+        let mouse = smoothed(raw, self.previous_look, self.smoothing);
+        self.previous_look = raw;
         PlayInput {
             movement,
-            look: std::mem::take(&mut self.look) + stick,
+            look: mouse + look_keys + stick,
             jump: up > 0.0,
             crouch: down > 0.0,
             sprint: faster,
@@ -246,6 +280,39 @@ mod tests {
             pressed,
             repeat: false,
         }
+    }
+
+    /// T10-097: with smoothing a frame's mouse movement is averaged with the frame before's (half now, half next frame); without it, taken as it is.
+    #[test]
+    fn mouse_smoothing_spreads_a_movement_over_two_frames() {
+        let motion = |dx: f32| InputEvent::MouseMotion { dx, dy: 0.0 };
+        let mut c = PlayControls::default();
+        c.set_mouse_smoothing(true);
+        c.on_event(&motion(10.0));
+        assert_eq!(c.frame(0.016).look, Vec2::new(5.0, 0.0));
+        assert_eq!(c.frame(0.016).look, Vec2::new(5.0, 0.0), "the other half");
+        assert_eq!(c.frame(0.016).look, Vec2::ZERO);
+        c.set_mouse_smoothing(false);
+        c.on_event(&motion(10.0));
+        assert_eq!(c.frame(0.016).look, Vec2::new(10.0, 0.0));
+        assert_eq!(c.frame(0.016).look, Vec2::ZERO);
+    }
+
+    /// T10-097: the arrow keys turn the view at a thousand counts a second, right and down positive, and cancel when both of a pair are held.
+    #[test]
+    fn the_arrow_keys_turn_the_view() {
+        let mut c = PlayControls::default();
+        c.on_event(&key(KeyCode::ArrowRight, true));
+        c.on_event(&key(KeyCode::ArrowUp, true));
+        let look = c.frame(0.01).look;
+        assert!((look - Vec2::new(10.0, -10.0)).length() < 1e-4, "{look:?}");
+        c.on_event(&key(KeyCode::ArrowLeft, true));
+        assert_eq!(c.frame(0.01).look.x, 0.0, "left and right cancel");
+        c.on_event(&key(KeyCode::ArrowRight, false));
+        c.on_event(&key(KeyCode::ArrowLeft, false));
+        c.on_event(&key(KeyCode::ArrowUp, false));
+        c.on_event(&key(KeyCode::ArrowDown, true));
+        assert!(c.frame(0.01).look.y > 9.9);
     }
 
     #[test]
