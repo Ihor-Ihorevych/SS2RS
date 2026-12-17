@@ -119,6 +119,8 @@ mod music_glue;
 
 #[path = "entities_corpse.rs"]
 mod corpse_body;
+#[path = "entities_corpse_fall.rs"]
+mod corpse_fall;
 
 #[path = "entities_fx.rs"]
 mod fx_glue;
@@ -519,7 +521,8 @@ fn yes() -> bool {
 pub struct Corpse {
     /// The entity that died (the same id its own [`PuppetRuntime::entity`] had).
     pub entity: EntityId,
-    /// Its placement at the moment of death (frozen: a corpse never moves).
+    /// Where it lies: its place at the moment of death, then wherever its fall took it
+    /// (T09-585).
     pub position: Vec3,
     /// The same placement as [`Self::position`], as a model-to-world matrix (`ss2-app`'s own
     /// draw convention, `crate::entities::PuppetRuntime::model_transform`'s module docs).
@@ -556,6 +559,9 @@ pub struct Corpse {
     /// How fast a force field carries it (T09-395), metres per second; zero when it lies.
     #[serde(default)]
     drift: Vec3,
+    /// Its motion until it has come to rest (T09-585).
+    #[serde(default)]
+    fall: Option<corpse_fall::CorpseFall>,
     /// What a hit on the body counts towards (T09-303, `entities_corpse.rs`): `None` for a body
     /// that cannot burst. A save from before it was saved reads it as `None`.
     #[serde(default)]
@@ -750,6 +756,9 @@ pub struct PuppetRuntime {
     /// How long the clip of its attack or action has played ([`crate::bone_pose`]).
     #[serde(default)]
     pub(crate) action_clock: crate::bone_pose::ActionClock,
+    /// Its speed, for the body it leaves (T09-585).
+    #[serde(default)]
+    death_motion: corpse_fall::DeathMotion,
     /// The way the killing hit pushed it (T09-190), zero for a death without one.
     #[serde(default)]
     death_push: Vec3,
@@ -1634,6 +1643,7 @@ impl DamageTarget for PuppetRuntime {
             && !self.script.boss
         {
             self.position += knockback;
+            self.death_motion.shoved(knockback);
             // `CheckImpulseForKnockOut` (module docs on `KnockOutState`): `receive_damage` only
             // ever hands back a knockback vector for a hit that just landed on a still-alive
             // puppet (`crate::damage` module docs' own step ordering), so `outcome.died` need not
@@ -3054,6 +3064,7 @@ impl GameplayWorld {
             drawn_parts: Vec::new(),
             action_clock: crate::bone_pose::ActionClock::default(),
             opening_clip: None,
+            death_motion: Default::default(),
             death_push: Vec3::ZERO,
             fixed_mount: self.is_fixed_mount(id),
             legged: self.has_class(id, LEGGED_CLASS),
@@ -3839,6 +3850,7 @@ impl GameplayWorld {
                     lifetime,
                     remaining: lifetime,
                     drift: Vec3::ZERO,
+                    fall: corpse_fall::CorpseFall::of(p),
                     body: p.death.map(|death| corpse_body::CorpseBody {
                         entity: *id,
                         target_id: p.target_id,
@@ -3933,7 +3945,14 @@ impl GameplayWorld {
         self.apply_force_fields_to_corpses(dt);
         fx_glue::note_corpse_sinks(&mut self.corpse_sinks, &self.corpses, dt);
         for corpse in &mut self.corpses {
-            corpse.remaining -= dt;
+            // T09-585: a body does not start to sink before it has landed.
+            let landing = corpse.fall.as_ref().is_some_and(|f| f.airborne());
+            let sinks_at = corpse.sink_seconds + corpse.sink_delay;
+            corpse.remaining = if landing && corpse.remaining > sinks_at {
+                (corpse.remaining - dt).max(sinks_at)
+            } else {
+                corpse.remaining - dt
+            };
         }
         self.corpses.retain(|c| c.remaining > 0.0);
         before - self.corpses.len()
@@ -5405,6 +5424,7 @@ impl GameplayWorld {
             .filter(|p| p.present() && p.vanish_at.is_none())
         {
             puppet.forget_damage(dt);
+            puppet.death_motion.tick(puppet.position, dt);
             puppet.moments.note_riding(seated.contains(&puppet.entity));
             if puppet.ko_restart_gate > 0.0 {
                 puppet.ko_restart_gate = (puppet.ko_restart_gate - dt).max(0.0);

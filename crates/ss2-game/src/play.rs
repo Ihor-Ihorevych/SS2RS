@@ -808,6 +808,8 @@ impl PlaySession {
         // T09-004: age every corpse's own cleanup budget every frame, unconditionally (module
         // docs on `GameplayWorld::tick_corpses`: not gated on `puppet_count() > 0` the way
         // `think_ai` below is, so the very last corpse still gets cleaned up).
+        // T09-585: the bodies that have not come to rest fall and slide.
+        self.gameplay.step_corpses(&self.physics, dt);
         self.gameplay.tick_corpses(dt);
         // T09-006: count down the cosmetic "you died" state.
         self.death_message = (self.death_message - dt).max(0.0);
