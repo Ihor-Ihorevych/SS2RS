@@ -41,10 +41,12 @@ use crate::tactics::{
 };
 
 /// The script commands of a puppet's patrol and tactics (module docs).
-pub(super) const PATROL_COMMANDS: [&str; 7] = [
+pub(super) const PATROL_COMMANDS: [&str; 8] = [
     "SetTacticEntity",
     "PatrolMarkers",
     "StopPatrolingMarkers",
+    // T09-550: `StopMoving` of a character: it gives up the walk it was sent on.
+    "macStopMoving",
     "ContinuePatrolingMarkers",
     "SetPatrolingSpeedMultiplier",
     "SetPatrolingRotateSpeedMultiplier",
@@ -287,7 +289,9 @@ impl GameplayWorld {
                         outcome = ActionOutcome::Latent(t);
                     }
                 }
-                "StopPatrolingMarkers" => puppet.patrol.stop_patrol(),
+                // The brain asks for its next move every tick, as the original's does, so what
+                // is left of `macStopMoving` is the patrol it ends (stand-in: no extra state).
+                "StopPatrolingMarkers" | "macStopMoving" => puppet.patrol.stop_patrol(),
                 "ContinuePatrolingMarkers" => {
                     if puppet.patrol.continue_patrol(markers) {
                         outcome = ActionOutcome::Latent(t);
