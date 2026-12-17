@@ -464,7 +464,8 @@ fn force_game_over(a: &mut App) -> u32 {
         panic!("not playing");
     };
     let max_lives = playing.session.game_mode().rules().max_lives();
-    for _ in 0..max_lives {
+    // Every life buys a respawn; the death after the last one is the game over (T09-571).
+    for _ in 0..=max_lives {
         playing.session.game_mode_mut().on_player_death();
     }
     assert!(
