@@ -61,6 +61,18 @@ pub(super) struct ExternalJoint {
     pub break_force: f32,
 }
 
+/// What a script's `Link` of a joint to an animated mover made (T09-548): a prop or a puppet that
+/// goes where the mover goes, from where the mover stood when it was tied.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(super) struct Tether {
+    /// The animated mover that carries it.
+    pub mover: EntityId,
+    /// The mover's placement when it was tied, then at the last carry.
+    pub at: Mat4,
+    /// The joint entity whose `Link` this is (its `Unlink` or next `Link` ends it).
+    pub joint: EntityId,
+}
+
 impl PropJoint {
     /// Whether the joint ties `id`.
     pub(super) fn ties(&self, id: EntityId) -> bool {
@@ -163,6 +175,10 @@ pub struct PropRuntime {
     pub(super) spin: Vec3,
     /// The player has had it: it turns as it falls, until it lies still.
     pub(super) tumbling: bool,
+    /// A script's `DisablePhysics` took its body away (T09-549): it stays where it is, whatever
+    /// hits or moves under it, until `EnablePhysics`.
+    #[serde(default)]
+    pub(super) physics_off: bool,
     /// Seconds since it last touched water (T07-064: its splash waits for a quarter of a second out of it).
     pub(super) water_idle: f32,
     /// Seconds until a hard touch of it raises dust again (T09-299).
@@ -358,6 +374,7 @@ impl GameplayWorld {
             grab: Vec3::ZERO,
             spin: Vec3::ZERO,
             tumbling: false,
+            physics_off: false,
             push: Vec3::ZERO,
             report: false,
             damaged: false,
@@ -472,12 +489,12 @@ impl GameplayWorld {
             } else {
                 continue;
             };
-            if joint.a.is_some() || joint.b.is_some() {
-                self.prop_joints.push(joint);
-            } else if !joint.motor
+            // A joint entity is one a script ties later (`Link`) or lets go (`Unlink`), whether or
+            // not the record names ends: the editor's ends of `5_6_skyislands` are templates the
+            // script replaces by what it spawns (T09-548).
+            if !joint.motor
                 && let Some(joint_entity) = joint.entity
             {
-                // A joint with no ends is one a script ties later (`Link`).
                 self.external_joints.insert(
                     joint_entity,
                     ExternalJoint {
@@ -485,6 +502,9 @@ impl GameplayWorld {
                         break_force: joint.break_force,
                     },
                 );
+            }
+            if joint.a.is_some() || joint.b.is_some() {
+                self.prop_joints.push(joint);
             }
         }
     }
@@ -875,6 +895,19 @@ impl GameplayWorld {
         name: &str,
         args: &[MacroValue],
     ) -> Option<ActionOutcome> {
+        // T09-549: the physics of a prop on and off, asleep and awake.
+        if matches!(
+            name,
+            "EnablePhysics" | "DisablePhysics" | "GoToSleep" | "WakeUp"
+        ) {
+            if targets.is_empty() || !targets.iter().all(|t| self.props.contains_key(t)) {
+                return None;
+            }
+            for &t in targets {
+                self.prop_physics(t, name);
+            }
+            return Some(ActionOutcome::Done);
+        }
         // T09-027a: scripts spell it with the `mac` prefix.
         if !matches!(name, "macDestroyOnePhase" | "DestroyOnePhase") {
             return None;
@@ -906,6 +939,35 @@ impl GameplayWorld {
         self.process_prop_breaks();
         self.process_static_breaks();
         Some(ActionOutcome::Done)
+    }
+
+    /// `EnablePhysics`, `DisablePhysics`, `GoToSleep` and `WakeUp` of one prop (T09-549,
+    /// `docs/re/worldcontent-models-props.md`: physics on and off by creating or deleting the
+    /// mechanism, wake and sleep activate and deactivate it). Off, the prop is a fixed body;
+    /// asleep it stays where it is until a hit, a push or `WakeUp` moves it; awake it falls if
+    /// nothing holds it.
+    fn prop_physics(&mut self, id: EntityId, name: &str) {
+        match name {
+            "DisablePhysics" => {
+                if let Some(p) = self.props.get_mut(&id) {
+                    p.physics_off = true;
+                    p.loose = None;
+                }
+            }
+            "EnablePhysics" => {
+                if let Some(p) = self.props.get_mut(&id) {
+                    p.physics_off = false;
+                }
+            }
+            "GoToSleep" => {
+                if let Some(p) = self.props.get_mut(&id) {
+                    p.loose = None;
+                }
+            }
+            _ => {
+                self.wake_prop(id);
+            }
+        }
     }
 
     /// The hulls of the props still there, as moving colliders; a prop's hulls share its id.

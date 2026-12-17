@@ -2632,6 +2632,9 @@ pub struct GameplayWorld {
     /// The joint entities of the level that have no ends until a script's `Link` ties them
     /// (T09-535).
     external_joints: BTreeMap<EntityId, props_glue::ExternalJoint>,
+    /// What a script's `Link` to an animated mover carries along, by the prop or puppet carried
+    /// (T09-548).
+    tethers: BTreeMap<EntityId, props_glue::Tether>,
     /// The entity each joint of the level hangs on, by record id
     /// ([`ss2_sim::wld_records::joint_hosts`], T09-229), read before the level spawns.
     joint_hosts: BTreeMap<u32, u32>,
@@ -2874,6 +2877,7 @@ impl GameplayWorld {
             prop_mechanisms: BTreeMap::new(),
             prop_joints: Vec::new(),
             external_joints: BTreeMap::new(),
+            tethers: BTreeMap::new(),
             joint_hosts: BTreeMap::new(),
             motors: BTreeMap::new(),
             hinge_drives: BTreeMap::new(),
@@ -5223,6 +5227,8 @@ impl GameplayWorld {
         self.vanish_due(now);
         // T07-061: a mover's part carries whoever stands on it, before they move on their own.
         self.carry_puppet_riders();
+        // T09-548: so does a mover a script's `Link` tied something to.
+        self.carry_tethered();
         self.step_vigour(dt);
         // T09-098: which puppets that may swim stand in water now, before they look up bands.
         self.step_fluid_contacts();
