@@ -163,6 +163,10 @@ pub struct PropRuntime {
     pub(super) spin: Vec3,
     /// The player has had it: it turns as it falls, until it lies still.
     pub(super) tumbling: bool,
+    /// A script's `DisablePhysics` took its body away (T09-549): it stays where it is, whatever
+    /// hits or moves under it, until `EnablePhysics`.
+    #[serde(default)]
+    pub(super) physics_off: bool,
     /// Seconds since it last touched water (T07-064: its splash waits for a quarter of a second out of it).
     pub(super) water_idle: f32,
     /// Seconds until a hard touch of it raises dust again (T09-299).
@@ -358,6 +362,7 @@ impl GameplayWorld {
             grab: Vec3::ZERO,
             spin: Vec3::ZERO,
             tumbling: false,
+            physics_off: false,
             push: Vec3::ZERO,
             report: false,
             damaged: false,
@@ -875,6 +880,19 @@ impl GameplayWorld {
         name: &str,
         args: &[MacroValue],
     ) -> Option<ActionOutcome> {
+        // T09-549: the physics of a prop on and off, asleep and awake.
+        if matches!(
+            name,
+            "EnablePhysics" | "DisablePhysics" | "GoToSleep" | "WakeUp"
+        ) {
+            if targets.is_empty() || !targets.iter().all(|t| self.props.contains_key(t)) {
+                return None;
+            }
+            for &t in targets {
+                self.prop_physics(t, name);
+            }
+            return Some(ActionOutcome::Done);
+        }
         // T09-027a: scripts spell it with the `mac` prefix.
         if !matches!(name, "macDestroyOnePhase" | "DestroyOnePhase")
             || !targets
@@ -893,6 +911,35 @@ impl GameplayWorld {
         self.process_prop_breaks();
         self.process_static_breaks();
         Some(ActionOutcome::Done)
+    }
+
+    /// `EnablePhysics`, `DisablePhysics`, `GoToSleep` and `WakeUp` of one prop (T09-549,
+    /// `docs/re/worldcontent-models-props.md`: physics on and off by creating or deleting the
+    /// mechanism, wake and sleep activate and deactivate it). Off, the prop is a fixed body;
+    /// asleep it stays where it is until a hit, a push or `WakeUp` moves it; awake it falls if
+    /// nothing holds it.
+    fn prop_physics(&mut self, id: EntityId, name: &str) {
+        match name {
+            "DisablePhysics" => {
+                if let Some(p) = self.props.get_mut(&id) {
+                    p.physics_off = true;
+                    p.loose = None;
+                }
+            }
+            "EnablePhysics" => {
+                if let Some(p) = self.props.get_mut(&id) {
+                    p.physics_off = false;
+                }
+            }
+            "GoToSleep" => {
+                if let Some(p) = self.props.get_mut(&id) {
+                    p.loose = None;
+                }
+            }
+            _ => {
+                self.wake_prop(id);
+            }
+        }
     }
 
     /// The hulls of the props still there, as moving colliders; a prop's hulls share its id.

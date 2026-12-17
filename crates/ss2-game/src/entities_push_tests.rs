@@ -373,3 +373,43 @@ fn a_linked_prop_is_held_until_the_player_pulls_it_off() {
     assert!(world.prop_joints.is_empty(), "the joint gave way");
     assert_eq!(world.carried_prop(), Some(match_prop));
 }
+
+/// T09-549: the can game of `5_6_skyislands` puts its cans to sleep and wakes them: a sleeping
+/// prop stays where it is, `WakeUp` lets it fall, and with the physics off it never moves.
+#[test]
+fn a_prop_is_put_to_sleep_woken_and_has_its_physics_switched_off() {
+    use crate::macros::ActionOutcome;
+
+    let (mut world, mut physics, ids) = world(&[prop(1, [0.0, 4.0, 0.0], BOX)]);
+    let can = ids[0];
+    let act = |world: &mut GameplayWorld, name: &str| world.prop_action(&[can], name, &[]);
+    assert_eq!(act(&mut world, "GoToSleep"), Some(ActionOutcome::Done));
+    run(&mut world, &mut physics, 1.0);
+    assert_eq!(at(&world, can), Vec3::new(0.0, 4.0, 0.0), "asleep");
+
+    assert_eq!(act(&mut world, "WakeUp"), Some(ActionOutcome::Done));
+    run(&mut world, &mut physics, 2.0);
+    assert!(
+        at(&world, can).y < 1.0,
+        "awake and fell: {}",
+        at(&world, can)
+    );
+
+    // Off: it is lifted back and stays, wake or no wake.
+    world
+        .props
+        .get_mut(&can)
+        .unwrap()
+        .shift(Vec3::new(0.0, 4.0, 0.0));
+    assert_eq!(act(&mut world, "DisablePhysics"), Some(ActionOutcome::Done));
+    act(&mut world, "WakeUp");
+    run(&mut world, &mut physics, 1.0);
+    assert!(at(&world, can).y > 3.0, "fixed: {}", at(&world, can));
+    act(&mut world, "EnablePhysics");
+    act(&mut world, "WakeUp");
+    run(&mut world, &mut physics, 2.0);
+    assert!(at(&world, can).y < 1.0, "free again");
+
+    // Another entity's call is not ours.
+    assert_eq!(world.prop_action(&[], "WakeUp", &[]), None);
+}
