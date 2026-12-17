@@ -1572,3 +1572,32 @@ fn the_extra_life_message_is_drawn_by_its_own_effect_until_it_ends() {
     hud.reset();
     assert!(!says(&hud));
 }
+
+#[test]
+fn the_saving_text_shows_for_one_second_after_a_save() {
+    let mut hud = Hud::new();
+    let state = HudState::default();
+    let size_of = |_| None;
+    let res = HudResources {
+        numbers: None,
+        messages: None,
+        image_size: &size_of,
+    };
+    let says = |hud: &Hud| {
+        let mut out = HudFrame::default();
+        hud.draw((640, 480), &state, &res, &mut out);
+        out.cmds
+            .iter()
+            .any(|c| matches!(c, HudCmd::Text { text, .. } if text.contains("Saving")))
+    };
+    assert!(!says(&hud));
+    hud.saving("Saving...");
+    assert!(says(&hud));
+    hud.update(0.9, &state);
+    assert!(says(&hud));
+    hud.update(0.2, &state);
+    assert!(!says(&hud), "gone after a second");
+    hud.saving("Saving...");
+    hud.reset();
+    assert!(!says(&hud));
+}

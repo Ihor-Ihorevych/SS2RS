@@ -215,7 +215,6 @@ impl App {
                 if self.is_playing() {
                     self.capture_cursor(true);
                 }
-                self.note("Game saved");
             }
             Err(e) => {
                 tracing::warn!("cannot save {file}: {e}");
