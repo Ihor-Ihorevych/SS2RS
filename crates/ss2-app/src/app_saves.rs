@@ -110,6 +110,8 @@ impl App {
         let save = save_of(playing, name)?;
         save.write(&path).map_err(|e| e.to_string())?;
         tracing::info!(path = %path.display(), bytes = save.state.len(), "game saved");
+        // The original shows "Saving..." for a second at every save, a chapter's automatic one included.
+        self.hud.saving();
         self.refresh_continue();
         Ok(())
     }
@@ -120,7 +122,7 @@ impl App {
             return;
         }
         match self.write_save(QUICK_SAVE, "") {
-            Ok(()) => self.note("Game saved"),
+            Ok(()) => {}
             Err(e) => self.note(&format!("Cannot save: {e}")),
         }
     }

@@ -393,6 +393,12 @@ impl HudView {
         self.hud.extra_life(&text);
     }
 
+    /// The game was saved: "Saving..." for a second (`CSavingHudElement`, `ETRSSavingHudElement.Saving`).
+    pub(crate) fn saving(&mut self) {
+        let text = self.strings.translate(SAVING_MESSAGE).into_owned();
+        self.hud.saving(&text);
+    }
+
     /// Put `amount` of `name` on the pickup line, as a pickup does (a screenshot's sample item).
     pub(crate) fn show_pickup(&mut self, name: &str, amount: i64) {
         self.hud.pickup.picked(name, amount);
@@ -563,6 +569,9 @@ pub(crate) const RESPAWN_PROMPT: &str = "ETRSGamePlayerRespawn=Press fire to res
 /// What the pickup line says in place of the amount when the player can take no more of the item
 /// (`ETRSHudElement.PickedItem.MaxLimit`).
 pub(crate) const PICKED_ITEM_FULL: &str = "ETRSHudElement.PickedItem.MaxLimit=full";
+/// The text of the saving element (`ETRSSavingHudElement.Saving`).
+pub(crate) const SAVING_MESSAGE: &str = "ETRSSavingHudElement.Saving=Saving...";
+
 /// The line the extra life shows when it is picked up (`ETRSExtraLifeHudElement.Message`).
 pub(crate) const EXTRA_LIFE_MESSAGE: &str = "ETRSExtraLifeHudElement.Message=EXTRA LIFE!";
 /// What the player with no lives left reads (`ETRSGameGameOver`) and the line under it (`ETRSGameOver.PressEsc`), as strings of the original's own form.

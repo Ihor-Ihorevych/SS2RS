@@ -64,6 +64,11 @@ const MESSAGE_SCALE: f32 = 0.175;
 /// The pickup line (`ItemPicked.tfx`): where it is centred and its font scale.
 const PICKUP_CENTER: (f32, f32) = (320.0, 280.0);
 const PICKUP_SCALE: f32 = 0.225;
+/// Seconds the "Saving..." text stays after a save (`CSavingHudElement`).
+pub const SAVING_STAY: f32 = 1.0;
+/// Where the "Saving..." text is drawn: the element's position is (50, 100); its text is centred a little to the right.
+const SAVING_CENTER: (f32, f32) = (90.0, 100.0);
+const SAVING_SCALE: f32 = 0.13;
 
 /// How a simple element shows a bar: where, how long, and in which colours.
 #[derive(Clone, Copy)]
@@ -472,6 +477,8 @@ pub struct Hud {
     pub effects: TextEffects,
     /// The extra life message while it is up: its text and the seconds since it appeared (`CExtraLifeHudElement`).
     extra_life: Option<(String, f32)>,
+    /// The "Saving..." text while it is up: its text and the seconds since the save (`CSavingHudElement`).
+    saving: Option<(String, f32)>,
     last: [Option<i64>; SHAKING],
     since: [f32; SHAKING],
 }
@@ -491,6 +498,7 @@ impl Hud {
             damage: DamageFlashes::default(),
             effects: TextEffects::default(),
             extra_life: None,
+            saving: None,
             last: [None; SHAKING],
             since: [SHAKE_END; SHAKING],
         }
@@ -502,6 +510,7 @@ impl Hud {
         self.pickup.clear();
         self.damage.clear();
         self.extra_life = None;
+        self.saving = None;
         self.last = [None; SHAKING];
         self.since = [SHAKE_END; SHAKING];
     }
@@ -509,6 +518,12 @@ impl Hud {
     /// A life was added: show `text` by `ExtraLife.tfx`, from the effect's beginning.
     pub fn extra_life(&mut self, text: &str) {
         self.extra_life = Some((text.to_owned(), 0.0));
+    }
+
+    /// The game was saved (a quick save, a named one, the automatic one at a chapter start): show `text`
+    /// ("Saving...") for [`SAVING_STAY`] seconds.
+    pub fn saving(&mut self, text: &str) {
+        self.saving = Some((text.to_owned(), 0.0));
     }
 
     /// Seconds the extra life message lasts: its effect file's, or the pickup line's stand-in.
@@ -534,6 +549,12 @@ impl Hud {
         self.messages.update(dt);
         self.pickup.update(dt);
         self.damage.update(dt);
+        if let Some((_, age)) = &mut self.saving {
+            *age += dt;
+            if *age >= SAVING_STAY {
+                self.saving = None;
+            }
+        }
         let stay = self.extra_life_stay();
         if let Some((_, age)) = &mut self.extra_life {
             *age += dt;
@@ -931,6 +952,29 @@ impl Hud {
         self.conversation_line(m, res, out);
         self.pickup_line(m, res, out);
         self.extra_life_line(m, res, out);
+        self.saving_line(m, res, out);
+    }
+
+    /// `CSavingHudElement`: the text at (50, 100) of the canvas, one second, in a small font. Stand-in: the
+    /// alignment of the text (it is centred on a point a little right of the position) and its plain white look.
+    fn saving_line(&self, m: &HudMetrics, res: &HudResources<'_>, out: &mut HudFrame) {
+        let Some((text, _)) = &self.saving else {
+            return;
+        };
+        paragraph(
+            m,
+            out,
+            text,
+            &Look {
+                font: res.messages,
+                center: SAVING_CENTER,
+                width: 160.0,
+                scale: SAVING_SCALE,
+                color: [1.0, 1.0, 1.0, 1.0],
+                shadow: Color([0.0, 0.0, 0.0, 1.0]),
+                background: None,
+            },
+        );
     }
 
     fn extra_life_line(&self, m: &HudMetrics, res: &HudResources<'_>, out: &mut HudFrame) {
