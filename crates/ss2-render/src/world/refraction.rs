@@ -818,6 +818,17 @@ impl WorldGpu {
         self.refraction.mip
     }
 
+    pub(crate) fn view_distance(&self) -> f32 {
+        self.view_distance
+    }
+
+    /// The view-distance option (a scale, 1.0 = today's picture): it scales the crumbs' draw distance and culls far skinned draws when below 1.
+    pub(crate) fn set_view_distance(&mut self, scale: f32) {
+        if scale.is_finite() {
+            self.view_distance = scale.clamp(0.5, 2.0);
+        }
+    }
+
     pub(crate) fn set_refraction_mip(&mut self, mip: u32) {
         self.refraction.mip = mip.min(3);
     }

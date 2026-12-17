@@ -514,6 +514,7 @@ impl Renderer {
             self.sampling,
         );
         fresh.world.set_refraction_mip(self.world.refraction_mip());
+        fresh.world.set_view_distance(self.world.view_distance());
         *self = fresh;
         Ok(())
     }
@@ -600,6 +601,7 @@ impl Renderer {
         if samples != self.msaa {
             self.msaa = samples;
             let refraction_mip = self.world.refraction_mip();
+            let view_distance = self.world.view_distance();
             self.world = WorldGpu::new(
                 &self.device,
                 &self.queue,
@@ -609,6 +611,7 @@ impl Renderer {
                 self.sampling,
             );
             self.world.set_refraction_mip(refraction_mip);
+            self.world.set_view_distance(view_distance);
         }
         samples
     }
@@ -624,6 +627,7 @@ impl Renderer {
         if sampling != self.sampling {
             self.sampling = sampling;
             let refraction_mip = self.world.refraction_mip();
+            let view_distance = self.world.view_distance();
             self.world = WorldGpu::new(
                 &self.device,
                 &self.queue,
@@ -633,6 +637,7 @@ impl Renderer {
                 sampling,
             );
             self.world.set_refraction_mip(refraction_mip);
+            self.world.set_view_distance(view_distance);
         }
         sampling
     }
@@ -1459,6 +1464,12 @@ impl Renderer {
     /// dimensions before their size limits are applied. The bias is clamped to 0–3 and defaults to 0.
     pub fn set_refraction_mip(&mut self, mip: u32) {
         self.world.set_refraction_mip(mip);
+    }
+
+    /// Set the view-distance option as a scale (0.5 to 2, 1.0 = the default picture). It scales the crumbs' draw distance, and below 1.0 also stops
+    /// drawing skinned things beyond a stand-in distance times the scale; it takes effect on the next frame, no reload.
+    pub fn set_view_distance(&mut self, scale: f32) {
+        self.world.set_view_distance(scale);
     }
 
     /// Upload a skinned mesh for the world (RFC 0013 amendment 7). The handle lasts until the world is dropped.
