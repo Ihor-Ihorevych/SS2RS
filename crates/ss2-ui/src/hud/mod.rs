@@ -479,6 +479,9 @@ pub struct Hud {
     extra_life: Option<(String, f32)>,
     /// The "Saving..." text while it is up: its text and the seconds since the save (`CSavingHudElement`).
     saving: Option<(String, f32)>,
+    /// Seconds since the last life was added and whether the score gave it (`en_tmLifeAdded`,
+    /// `en_bLifeAddedByScore`): the lives icon and the score pulse from it.
+    life_added: Option<(f32, bool)>,
     last: [Option<i64>; SHAKING],
     since: [f32; SHAKING],
 }
@@ -499,6 +502,7 @@ impl Hud {
             effects: TextEffects::default(),
             extra_life: None,
             saving: None,
+            life_added: None,
             last: [None; SHAKING],
             since: [SHAKE_END; SHAKING],
         }
@@ -511,13 +515,45 @@ impl Hud {
         self.damage.clear();
         self.extra_life = None;
         self.saving = None;
+        self.life_added = None;
         self.last = [None; SHAKING];
         self.since = [SHAKE_END; SHAKING];
     }
 
     /// A life was added: show `text` by `ExtraLife.tfx`, from the effect's beginning.
-    pub fn extra_life(&mut self, text: &str) {
+    /// `by_score` is whether the score's threshold gave it (the score text then pulses, too).
+    pub fn extra_life(&mut self, text: &str, by_score: bool) {
         self.extra_life = Some((text.to_owned(), 0.0));
+        self.life_added = Some((0.0, by_score));
+    }
+
+    /// The lives number shown: one lower than the real count until [`LIVES_PULSE_DELAY`] seconds after a life was
+    /// added, so the number counts up as the icon begins to pulse.
+    fn lives_shown(&self, lives: u32) -> i64 {
+        let held = self
+            .life_added
+            .is_some_and(|(age, _)| age < LIVES_PULSE_DELAY);
+        i64::from(lives) - i64::from(held && lives > 0)
+    }
+
+    /// The lives icon's stretch factor now (1 at rest).
+    fn lives_stretch(&self) -> f32 {
+        self.life_added.map_or(1.0, |(age, _)| {
+            half_sine_stretch(
+                age - LIVES_PULSE_DELAY,
+                LIVES_PULSE_PERIOD,
+                LIVES_PULSE_EXTRA,
+            )
+        })
+    }
+
+    /// The score text's stretch factor now (1 at rest; only a life given by score pulses it).
+    fn points_stretch(&self) -> f32 {
+        self.life_added
+            .filter(|&(_, by_score)| by_score)
+            .map_or(1.0, |(age, _)| {
+                half_sine_stretch(age, POINTS_PULSE_PERIOD, POINTS_PULSE_EXTRA)
+            })
     }
 
     /// The game was saved (a quick save, a named one, the automatic one at a chapter start): show `text`
@@ -555,6 +591,9 @@ impl Hud {
                 self.saving = None;
             }
         }
+        if let Some((age, _)) = &mut self.life_added {
+            *age = (*age + dt).min(LIFE_PULSE_END);
+        }
         let stay = self.extra_life_stay();
         if let Some((_, age)) = &mut self.extra_life {
             *age += dt;
@@ -566,7 +605,7 @@ impl Hud {
             Some(vital_text_value(state.health, state.max_health)),
             Some(vital_text_value(state.armor, state.max_armor)),
             state.ammo.and_then(|a| a.count).map(i64::from),
-            state.lives.map(i64::from),
+            state.lives.map(|n| self.lives_shown(n)),
             state.score,
             state.grenades.map(i64::from),
             state
@@ -623,16 +662,24 @@ impl Hud {
         damage::draw_frost(&m, out, state.freezing);
         self.damage.draw(&m, out, arrow);
         if let Some(lives) = state.lives {
+            let pulsing = SimpleCfg {
+                icon: (
+                    LIVES.icon.0,
+                    LIVES.icon.1,
+                    LIVES.icon.2 * self.lives_stretch(),
+                ),
+                ..LIVES
+            };
             self.simple(
                 &m,
                 res,
                 out,
-                &LIVES,
+                &pulsing,
                 S_LIVES,
                 Some(HudImage::Lives),
                 0.0,
                 0.0,
-                Some(i64::from(lives)),
+                Some(self.lives_shown(lives)),
             );
         }
         if let Some(v) = state.vehicle {
@@ -885,7 +932,8 @@ impl Hud {
     fn points(&self, m: &HudMetrics, res: &HudResources<'_>, out: &mut HudFrame, score: i64) {
         let (sx, sy) = self.shake(S_SCORE, 4.0);
         let at = m.point(POINTS_POS.0 + sx, POINTS_POS.1 + sy);
-        number_text(m, res, out, score, at, HAlign::Center, NUMBER_SCALE, WHITE);
+        let scale = NUMBER_SCALE * self.points_stretch();
+        number_text(m, res, out, score, at, HAlign::Center, scale, WHITE);
     }
 
     fn ammo(
@@ -1146,6 +1194,29 @@ fn draw_bar(
             whole,
             Color(color),
         );
+    }
+}
+
+/// Seconds after a life was added when the lives icon starts to pulse and its number counts up
+/// (`lshep_fStretchingDelay`).
+const LIVES_PULSE_DELAY: f32 = 1.5;
+/// Seconds the lives icon pulses (`lshep_fStretchingPeriod`).
+const LIVES_PULSE_PERIOD: f32 = 0.7;
+/// How much bigger the lives icon gets at the top of its pulse (`lshep_fExtraStretch`).
+const LIVES_PULSE_EXTRA: f32 = 0.6;
+/// Seconds the score text pulses after a life given by score (`pshep_fStretchingPeriod`).
+const POINTS_PULSE_PERIOD: f32 = 0.6;
+/// How much bigger the score text gets at the top of its pulse (`pshep_fAdditionalStretch`).
+const POINTS_PULSE_EXTRA: f32 = 0.6;
+/// Past this many seconds since a life was added nothing pulses any more.
+const LIFE_PULSE_END: f32 = 10.0;
+
+/// `1 + extra * sin(pi * t / period)` while `t` is inside `(0, period)`, else 1.
+fn half_sine_stretch(t: f32, period: f32, extra: f32) -> f32 {
+    if t > 0.0 && t < period {
+        1.0 + extra * (std::f32::consts::PI * t / period).sin()
+    } else {
+        1.0
     }
 }
 

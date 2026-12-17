@@ -2164,7 +2164,8 @@ impl App {
                 // T10-099: every life added, by a pickup or by score, in a game that counts lives.
                 let mode = playing.session.game_mode_mut();
                 if mode.take_lives_added() > 0 && mode.lives_left().is_some() {
-                    self.hud.extra_life();
+                    let by_score = mode.last_life_by_score();
+                    self.hud.extra_life(by_score);
                 }
                 // T10-003: what the HUD shows this frame, read once here (the shake of a changed number
                 // starts from it) and drawn by `App::redraw`.

@@ -403,9 +403,9 @@ impl HudView {
     }
 
     /// The player got another life, picked up or earned by score (T10-099): "EXTRA LIFE!".
-    pub(crate) fn extra_life(&mut self) {
+    pub(crate) fn extra_life(&mut self, by_score: bool) {
         let text = self.strings.translate(EXTRA_LIFE_MESSAGE).into_owned();
-        self.hud.extra_life(&text);
+        self.hud.extra_life(&text, by_score);
     }
 
     /// The game was saved: "Saving..." for a second (`CSavingHudElement`, `ETRSSavingHudElement.Saving`).

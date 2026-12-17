@@ -287,6 +287,9 @@ pub struct SinglePlayerCampaign {
     /// Lives added since [`Self::take_lives_added`] last asked (for the HUD's message; not saved).
     #[serde(skip)]
     lives_added: u32,
+    /// Whether the last life added came from the score's threshold (the HUD pulses the score then; not saved).
+    #[serde(skip)]
+    last_life_by_score: bool,
 }
 
 impl SinglePlayerCampaign {
@@ -300,6 +303,7 @@ impl SinglePlayerCampaign {
             game_over: false,
             score: 0,
             lives_added: 0,
+            last_life_by_score: false,
         }
     }
 
@@ -338,6 +342,9 @@ impl SinglePlayerCampaign {
         let granted = (after - before).max(0) as u32;
         self.lives_left += granted;
         self.lives_added += granted;
+        if granted > 0 {
+            self.last_life_by_score = true;
+        }
         granted
     }
 
@@ -348,6 +355,13 @@ impl SinglePlayerCampaign {
     pub fn grant_life(&mut self, n: u32) {
         self.lives_left += n;
         self.lives_added += n;
+        self.last_life_by_score = false;
+    }
+
+    /// Whether the last life added came from the score rather than a pickup.
+    #[must_use]
+    pub const fn last_life_by_score(&self) -> bool {
+        self.last_life_by_score
     }
 
     /// How many lives were added, by score or directly, since this was last called (T10-099: the

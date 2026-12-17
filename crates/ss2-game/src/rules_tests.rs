@@ -252,3 +252,15 @@ fn lives_added_are_reported_once_whether_earned_or_picked_up() {
     mode.continue_after_game_over();
     assert_eq!(mode.take_lives_added(), 0);
 }
+
+#[test]
+fn the_last_added_life_remembers_whether_the_score_gave_it() {
+    let mut m = SinglePlayerCampaign::default();
+    assert!(!m.last_life_by_score());
+    m.grant_life(1);
+    assert!(!m.last_life_by_score());
+    m.add_score(200_000);
+    assert!(m.last_life_by_score());
+    m.grant_life(1);
+    assert!(!m.last_life_by_score());
+}
