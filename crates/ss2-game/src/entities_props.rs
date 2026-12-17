@@ -876,15 +876,28 @@ impl GameplayWorld {
         args: &[MacroValue],
     ) -> Option<ActionOutcome> {
         // T09-027a: scripts spell it with the `mac` prefix.
-        if !matches!(name, "macDestroyOnePhase" | "DestroyOnePhase")
-            || !targets
-                .iter()
-                .all(|&t| self.props.contains_key(&t) || self.static_breakable(t).is_some())
-        {
+        if !matches!(name, "macDestroyOnePhase" | "DestroyOnePhase") {
             return None;
         }
+        let breaks = |this: &Self, t: EntityId| {
+            this.props.contains_key(&t) || this.static_breakable(t).is_some()
+        };
+        // T09-552: a list (`macGetAllEntitiesOfClass`'s answer, the boss arenas break every
+        // static model that breaks) has members that have no phase to lose: they stay as they
+        // are. A single target that does not break is left to the other handlers.
+        let targets: Vec<EntityId> = if targets.len() > 1 {
+            targets
+                .iter()
+                .copied()
+                .filter(|&t| breaks(self, t))
+                .collect()
+        } else if targets.iter().all(|&t| breaks(self, t)) {
+            targets.to_vec()
+        } else {
+            return None;
+        };
         let every_phase = args.first().is_some_and(MacroValue::truthy);
-        for &t in targets {
+        for t in targets {
             if !self.break_prop(t, every_phase) {
                 // T09-163: the static models.
                 self.break_static(t, every_phase);
