@@ -686,6 +686,13 @@ impl PlaySession {
             self.teleport(feet);
             self.look_at(self.camera.position() + forward);
         }
+        // T09-534: `TeleportPlayersToCurentChapter` puts the player where the chapter starts him.
+        if self.gameplay.take_chapter_teleport() {
+            let (feet, yaw) = self.start_place();
+            self.teleport(feet);
+            let (sin, cos) = yaw.sin_cos();
+            self.look_at(self.camera.position() + Vec3::new(-sin, 0.0, -cos));
+        }
         // T06-005: the world's music follows the fights (after the scripts, which may force a track).
         self.gameplay.step_music(dt);
         // T07-012: advance every door's and animated mover's own state machine
