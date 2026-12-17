@@ -2692,6 +2692,8 @@ pub struct GameplayWorld {
     /// How many placed puppets were left dormant because a spawner owns them as its template
     /// (`is_dormant_template`); see [`Self::dormant_puppet_templates`].
     dormant_puppet_templates: usize,
+    /// How many evil puppets the level placed live (the enemies of the kills total, [`Self::kills_total`]).
+    placed_enemies: u32,
     /// Bumped whenever a puppet joins or leaves the live roster ([`Self::roster_serial`]).
     roster_serial: u64,
     /// Same for placed props; see [`Self::dormant_prop_templates`].
@@ -2913,6 +2915,7 @@ impl GameplayWorld {
             .expect("1 player at the default difficulty, with no co-op scaling, is always valid"),
             spawners_unreferenced: 0,
             dormant_puppet_templates: 0,
+            placed_enemies: 0,
             roster_serial: 0,
             dormant_item_templates: 0,
             dormant_prop_templates: 0,
@@ -3269,6 +3272,9 @@ impl GameplayWorld {
             let mut runtime = self.build_puppet_runtime(id);
             runtime.passive = passive;
             self.attach_behavior(&mut runtime, record);
+            if runtime.alignment == Alignment::Evil {
+                self.placed_enemies += 1;
+            }
             foes_glue::insert_puppet(&mut self.friends, &mut self.puppets, id, runtime);
             self.rides.queue_mounts(id, record);
             self.roster_serial += 1;

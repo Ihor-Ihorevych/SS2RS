@@ -1090,3 +1090,12 @@ fn the_level_s_weapons_are_those_lying_in_it_and_those_its_spawners_make() {
     // The shotgun (2) is only a template; the rocket launcher (6) lies there.
     assert_eq!(found, [2, 6]);
 }
+
+#[test]
+fn the_kills_total_counts_placed_enemies_and_what_the_spawners_will_make() {
+    let mut world = GameplayWorld::new();
+    // A spawner of 3 with its dormant template, and one live evil puppet placed by itself.
+    let template = puppet(200).member("SPuppetEntity", "30", RecordValue::Ref(Some(100)));
+    world.spawn_records(&[spawner(100, 200, &Spec::new(3, 1)), template, puppet(300)]);
+    assert_eq!(world.kills_total(), 1 + 3);
+}

@@ -2867,6 +2867,7 @@ impl PlaySession {
             score: self.game_mode.score(),
             difficulty: self.game_mode.rules().difficulty(),
             kills: self.kills,
+            kills_total: self.gameplay.kills_total(),
             secrets: self.gameplay.secrets_found(),
             secrets_total: u32::try_from(self.gameplay.secrets_total()).unwrap_or(u32::MAX),
             lives: self.game_mode.lives_left(),

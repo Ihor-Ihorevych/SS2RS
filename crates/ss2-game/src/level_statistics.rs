@@ -12,6 +12,8 @@ pub struct LevelStatistics {
     pub difficulty: Difficulty,
     /// Enemies killed.
     pub kills: u32,
+    /// Enemies the level has (the `/total` of the kills line).
+    pub kills_total: u32,
     /// Secrets found.
     pub secrets: u32,
     /// Secrets the level has.
@@ -88,6 +90,7 @@ mod tests {
             score: 12_300,
             difficulty: Difficulty::Normal,
             kills: 61,
+            kills_total: 63,
             secrets: 4,
             secrets_total: 5,
             lives: Some(2),
@@ -113,6 +116,7 @@ mod tests {
             score: 0,
             difficulty: Difficulty::Serious,
             kills: 0,
+            kills_total: 0,
             secrets: 0,
             secrets_total: 0,
             lives: None,

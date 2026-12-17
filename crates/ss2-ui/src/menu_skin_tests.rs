@@ -437,6 +437,7 @@ fn the_statistics_have_their_logo_medal_and_button_bar() {
         score: 1,
         difficulty: "NORMAL",
         kills: 1,
+        kills_total: 2,
         secrets: 0,
         secrets_total: 0,
         lives: None,
