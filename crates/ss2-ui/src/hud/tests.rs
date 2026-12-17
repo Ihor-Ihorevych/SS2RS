@@ -1561,14 +1561,14 @@ fn the_extra_life_message_is_drawn_by_its_own_effect_until_it_ends() {
             .any(|c| matches!(c, HudCmd::Text { text, .. } if text.contains("EXTRA")))
     };
     assert!(!says(&hud));
-    hud.extra_life("EXTRA LIFE!");
+    hud.extra_life("EXTRA LIFE!", false);
     assert!(says(&hud));
     assert_eq!(hud.pickup.shown(), None, "not the pickup line");
     hud.update(2.5, &state);
     assert!(says(&hud), "still up within the effect's three seconds");
     hud.update(1.0, &state);
     assert!(!says(&hud));
-    hud.extra_life("EXTRA LIFE!");
+    hud.extra_life("EXTRA LIFE!", false);
     hud.reset();
     assert!(!says(&hud));
 }
@@ -1611,4 +1611,48 @@ fn reduced_flashing_softens_the_damage_flash_and_the_default_does_not() {
     assert!((f.opacity(Edge::Top) - 0.25).abs() < 1e-6);
     f.set_strength(f32::NAN);
     assert!((f.opacity(Edge::Top) - 1.0).abs() < 1e-6);
+}
+
+#[test]
+fn an_added_life_counts_up_late_and_pulses_the_lives_icon_and_a_scored_one_the_score() {
+    let mut hud = Hud::new();
+    let state = HudState::default();
+    assert_eq!(hud.lives_shown(3), 3);
+    assert_eq!(hud.lives_stretch(), 1.0);
+    hud.extra_life("EXTRA LIFE!", false);
+    assert_eq!(
+        hud.lives_shown(3),
+        2,
+        "one lower until the delay has passed"
+    );
+    hud.update(1.4, &state);
+    assert_eq!(hud.lives_shown(3), 2);
+    assert_eq!(hud.lives_stretch(), 1.0);
+    hud.update(0.45, &state);
+    assert_eq!(hud.lives_shown(3), 3);
+    // 1.85 s: 0.35 s into the 0.7 s pulse, the top of the half sine.
+    assert!(
+        (hud.lives_stretch() - 1.6).abs() < 1e-3,
+        "{}",
+        hud.lives_stretch()
+    );
+    assert_eq!(
+        hud.points_stretch(),
+        1.0,
+        "a pickup does not pulse the score"
+    );
+    hud.update(0.5, &state);
+    assert_eq!(hud.lives_stretch(), 1.0, "the pulse is over");
+    hud.extra_life("EXTRA LIFE!", true);
+    hud.update(0.3, &state);
+    assert!(
+        (hud.points_stretch() - 1.6).abs() < 1e-3,
+        "{}",
+        hud.points_stretch()
+    );
+    hud.update(0.4, &state);
+    assert_eq!(hud.points_stretch(), 1.0);
+    hud.extra_life("EXTRA LIFE!", true);
+    hud.reset();
+    assert_eq!(hud.lives_shown(3), 3);
 }
