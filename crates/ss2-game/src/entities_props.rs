@@ -834,6 +834,22 @@ impl GameplayWorld {
             .map(|p| p.entity)
     }
 
+    /// What scripts have tied or switched off so far: `(hinge platforms a motor was given numbers
+    /// for, joints that tie something at their ends, props carried by a mover, props whose physics
+    /// is off)`.
+    #[must_use]
+    pub fn script_ties(&self) -> (usize, usize, usize, usize) {
+        (
+            self.hinge_drives.len(),
+            self.prop_joints
+                .iter()
+                .filter(|j| j.entity.is_some())
+                .count(),
+            self.tethers.len(),
+            self.props.values().filter(|p| p.physics_off).count(),
+        )
+    }
+
     /// The prop `id`, if it is one.
     #[must_use]
     pub fn prop(&self, id: EntityId) -> Option<&PropRuntime> {
