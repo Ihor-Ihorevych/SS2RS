@@ -453,14 +453,17 @@ impl HudView {
             for mark in &self.way_marks {
                 way_mark(&mut self.frame, m, &res, mark, self.way_pulse);
             }
-            if (self.netricsa || self.netricsa_left > 0.0)
-                && let Some((w, h)) = assets.image_size(HudImage::NetricsaIcon)
-            {
-                // `CNetricsaIconHudElementParams`: its corner at (25, 270), a quarter of the picture's size.
-                let rect = m.rect(25.0, 270.0, w as f32 * 0.25, h as f32 * 0.25);
-                self.frame
-                    .image(HudImage::NetricsaIcon, rect, Color([1.0; 4]));
-            }
+        }
+        // T09-582: the icon is one of the elements drawn over a cutscene camera's shot too.
+        if (state.visible || state.on_camera)
+            && let Some(m) = &metrics
+            && (self.netricsa || self.netricsa_left > 0.0)
+            && let Some((w, h)) = assets.image_size(HudImage::NetricsaIcon)
+        {
+            // `CNetricsaIconHudElementParams`: its corner at (25, 270), a quarter of the picture's size.
+            let rect = m.rect(25.0, 270.0, w as f32 * 0.25, h as f32 * 0.25);
+            self.frame
+                .image(HudImage::NetricsaIcon, rect, Color([1.0; 4]));
         }
         if state.visible
             && let Some(t) = self.target
