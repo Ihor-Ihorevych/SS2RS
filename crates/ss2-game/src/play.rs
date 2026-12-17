@@ -331,6 +331,9 @@ pub struct PlaySession {
     respawn_on_fire: bool,
     /// Seconds the player has lain dead, waiting for that key (module `death`).
     dying: Option<f32>,
+    /// Where the player stood when an abyss killed him: the view of that death stays there
+    /// (module `death`).
+    abyss_fall: Option<Vec3>,
     /// Hits the player took that no HUD has taken yet (T10-003, [`PlaySession::take_player_hits`]).
     player_hits: Vec<PlayerHit>,
     /// When the player cries out (T06-030).
@@ -436,6 +439,7 @@ impl PlaySession {
             death_message: 0.0,
             respawn_on_fire: false,
             dying: None,
+            abyss_fall: None,
             player_hits: Vec::new(),
             voice: Default::default(),
             breath: crate::fluids::Breath::default(),
@@ -1154,8 +1158,7 @@ impl PlaySession {
                     && (self.walker.position.y < self.floor_limit
                         || !self.walker.position.is_finite())
                 {
-                    self.respawns += 1;
-                    self.return_pending = true;
+                    self.fall_out_of_the_level();
                 }
                 self.camera.set_position(self.walker.eye(&self.walk));
                 // The weapon's walk bob/lean and the view's landing-dip damping (T09-008), driven
@@ -2018,6 +2021,7 @@ impl PlaySession {
                 .queue_world_sound(WorldSound::Player { event });
         }
         if outcome.died {
+            self.note_abyss_death(&damage);
             self.deaths += 1;
             self.death_message = DEATH_MESSAGE_SECONDS;
             self.gameplay.player_died();
@@ -2044,6 +2048,7 @@ impl PlaySession {
     /// test room, or a level this slice could not find a chapter info in).
     pub fn respawn(&mut self) {
         self.dying = None;
+        self.abyss_fall = None;
         if self.drive.is_some() {
             self.dismount();
         }

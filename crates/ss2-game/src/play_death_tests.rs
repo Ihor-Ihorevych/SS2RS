@@ -116,3 +116,98 @@ fn with_no_lives_left_the_view_sinks_and_no_fire_press_respawns() {
         "the view sank"
     );
 }
+
+fn kill_in_an_abyss(s: &mut PlaySession) {
+    s.apply_damage_to_player(Damage {
+        amount: crate::entities::KILL_SENTINEL,
+        damage_type: DamageType::Abyss,
+        dealer: Dealer::World,
+        direction: Vec3::ZERO,
+        point: Vec3::ZERO,
+    });
+}
+
+#[test]
+fn an_abyss_is_watched_from_where_the_player_fell_looking_at_the_body() {
+    let mut s = session();
+    s.set_respawn_on_fire(true);
+    let fell_at = s.walker.position;
+    kill_in_an_abyss(&mut s);
+    assert!(s.shows_dead_body(), "the body is drawn behind him");
+    held(&mut s, false, 0.1);
+    // The body has gone on: the view stays and turns to it.
+    s.walker.position = fell_at + Vec3::new(3.0, 0.0, -4.0);
+    let view = s.rendered_camera(1.5);
+    assert!(
+        (view.position - fell_at).length() < 1e-4,
+        "{:?}",
+        view.position
+    );
+    let expected = Vec3::new(3.0, 0.0, -4.0) / 5.0;
+    assert!(view.forward().dot(expected) > 0.999, "{:?}", view.forward());
+    // Straight under it: the heading is 0 and the view looks down.
+    s.walker.position = fell_at - Vec3::Y * 50.0;
+    let view = s.rendered_camera(1.5);
+    assert!(view.forward().dot(-Vec3::Y) > 0.999, "{:?}", view.forward());
+}
+
+#[test]
+fn another_death_keeps_the_view_over_the_body() {
+    let mut s = session();
+    s.set_respawn_on_fire(true);
+    let eye = s.camera().position;
+    kill_player(&mut s);
+    assert!(!s.shows_dead_body());
+    held(&mut s, false, 1.5);
+    s.walker.position += Vec3::new(3.0, 0.0, 0.0);
+    let lying = s.rendered_camera(1.5).position;
+    assert!(
+        lying.y < eye.y - 0.5,
+        "the view sank: {lying:?} from {eye:?}"
+    );
+}
+
+#[test]
+fn the_abyss_view_ends_with_the_respawn() {
+    let mut s = session();
+    s.set_respawn_on_fire(true);
+    kill_in_an_abyss(&mut s);
+    held(&mut s, false, 1.2);
+    held(&mut s, true, DT);
+    assert!(s.vitals().is_alive() && !s.shows_dead_body());
+}
+
+#[test]
+fn falling_out_of_the_level_is_an_abyss_death_that_takes_a_life() {
+    use crate::rules::GameMode as _;
+    let mut s = session();
+    s.set_respawn_on_fire(true);
+    let lives = s.game_mode().lives_left().unwrap();
+    s.teleport(Vec3::new(0.0, -1.0e6, 0.0));
+    held(&mut s, false, 1.5);
+    assert_eq!(
+        (s.respawns(), s.deaths()),
+        (1, 1),
+        "one death, however long it falls"
+    );
+    assert_eq!(s.game_mode().lives_left(), Some(lives - 1));
+    assert!(!s.vitals().is_alive() && s.waiting_to_respawn() && s.shows_dead_body());
+    held(&mut s, false, DT);
+    held(&mut s, true, DT);
+    assert!(s.vitals().is_alive());
+    assert!(s.feet().y > -100.0, "back at the start");
+}
+
+#[test]
+fn falling_out_with_no_life_left_is_the_game_over() {
+    use crate::rules::GameMode as _;
+    let mut s = session();
+    s.set_respawn_on_fire(true);
+    for _ in 0..4 {
+        s.game_mode_mut().on_player_death();
+    }
+    assert!(s.game_over());
+    s.teleport(Vec3::new(0.0, -1.0e6, 0.0));
+    held(&mut s, false, 1.5);
+    assert!(!s.vitals().is_alive() && !s.waiting_to_respawn());
+}

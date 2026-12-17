@@ -14,8 +14,10 @@
 //! kill count go back to how they were when the chapter began, and after a death a treasure or an
 //! extra life taken since then stays taken (`chapter-restore.md` section 3.3).
 //!
-//! **Stand-ins.** A fall out of the level does what a death does without taking a life.
-//! "Continue Playing" has no reset of its own in the original (boot type 4 has no caller): it
+//! A fall out of the level is an abyss death (T09-573, [`PlaySession::fall_out_of_the_level`]):
+//! it takes a life like any other.
+//!
+//! **Stand-ins.** "Continue Playing" has no reset of its own in the original (boot type 4 has no caller): it
 //! resets as a death does but brings back the treasure.
 
 use ss2_core::math::Vec3;
@@ -107,6 +109,7 @@ impl PlaySession {
     pub(super) fn return_to_chapter(&mut self, death: bool) {
         self.return_pending = false;
         self.dying = None;
+        self.abyss_fall = None;
         if self.drive.is_some() {
             self.dismount();
         }

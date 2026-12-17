@@ -281,7 +281,7 @@ impl PlayerBody {
             self.looked = true;
             self.animation = BodyAnimation::load(vfs, PLAYER_MODEL, PLAYER_PARAMS);
         }
-        let behind = session.renders_in_third_person();
+        let behind = session.renders_in_third_person() || session.shows_dead_body();
         self.follow_hands(renderer, vfs, cache, hands, session.hands_busy(), behind);
         if !behind {
             self.pending.clear();
