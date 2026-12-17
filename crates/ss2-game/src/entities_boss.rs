@@ -386,8 +386,9 @@ impl GameplayWorld {
         self.puppets.get(&id)?.params_path.as_deref()
     }
 
-    /// What a boss health bar shows: the registered boss's name (the one the script gave, else
-    /// its parameter file's) and its health from 0 to 1, while it is alive.
+    /// What a boss health bar shows: the name the script gave the registered boss (empty when it gave none: the HUD
+    /// then reads the character's own `mpp_strBossName`, `rides::boss_name`) and its health from 0 to 1, while it is
+    /// alive.
     #[must_use]
     pub fn boss_bar(&self) -> Option<(String, f32)> {
         let (id, title) = self.boss()?;
@@ -395,17 +396,7 @@ impl GameplayWorld {
             .puppets
             .get(&id)
             .filter(|p| p.alive && p.max_health > 0.0)?;
-        let name = if title.is_empty() {
-            puppet
-                .params_path
-                .as_deref()
-                .and_then(|p| p.rsplit(['/', '\\']).next())
-                .and_then(|f| f.split('.').next())
-                .unwrap_or("Boss")
-        } else {
-            title
-        };
-        Some((name.to_string(), puppet.health / puppet.max_health))
+        Some((title.to_string(), puppet.health / puppet.max_health))
     }
 
     /// The throws due since the last call, for the play session to launch.

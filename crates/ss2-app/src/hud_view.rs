@@ -40,6 +40,8 @@ pub(crate) struct HudView {
     boss: Option<(String, f32)>,
     /// The boss's own picture (`mpp_ptxBossIcon`, T10-039), and the character file it was read for.
     boss_icon: Option<(String, Option<u8>)>,
+    /// The character file's own boss name (`mpp_strBossName`, tagged), for a boss the script gave none (T10-109).
+    boss_own_name: Option<String>,
     /// The use key's prompt for what the player looks at (T09-169: a ride to get into).
     prompt: Option<String>,
     respawn: bool,
@@ -178,6 +180,7 @@ impl HudView {
             ui: UiFrame::new(),
             boss: None,
             boss_icon: None,
+            boss_own_name: None,
             prompt: None,
             respawn: false,
             strings: StringTable::new(),
@@ -314,6 +317,18 @@ impl HudView {
             .and_then(|vfs| ss2_game::rides::boss_icon(vfs, path))
             .and_then(|file| crate::hud_assets::boss_icon(Some(&file)));
         self.boss_icon = Some((path.to_string(), icon));
+        self.boss_own_name = vfs.and_then(|vfs| ss2_game::rides::boss_name(vfs, path));
+    }
+
+    /// The text the boss bar writes: the script's name, else the character's own, translated; empty when there is none
+    /// (T10-109).
+    fn boss_text(strings: &StringTable, own: Option<&str>, given: &str) -> String {
+        let tagged = if given.is_empty() {
+            own.unwrap_or("")
+        } else {
+            given
+        };
+        strings.translate(tagged).into_owned()
     }
 
     /// The install's strings, for every text the HUD writes itself (T10-011).
@@ -459,9 +474,14 @@ impl HudView {
         if state.visible
             && let Some(m) = &metrics
         {
-            if let Some((name, ratio)) = &self.boss {
+            if let Some((name, ratio)) = self.boss.as_ref().map(|(n, r)| {
+                (
+                    Self::boss_text(&self.strings, self.boss_own_name.as_deref(), n),
+                    *r,
+                )
+            }) {
                 let icon = self.boss_icon.as_ref().and_then(|(_, icon)| *icon);
-                overlays::boss(m, &res, &mut self.frame, name, *ratio, icon);
+                overlays::boss(m, &res, &mut self.frame, &name, ratio, icon);
             }
             if let Some(prompt) = &self.prompt {
                 overlays::action_prompt(m, &res, &mut self.frame, prompt);
@@ -1068,6 +1088,39 @@ mod tests {
             view.frame.cmds.capacity(),
             capacity,
             "the HUD frame does not grow"
+        );
+    }
+
+    /// T10-109: the boss bar writes the script's name, else the character's own, translated; never a file name.
+    #[test]
+    fn the_boss_bar_name_is_the_scripts_or_the_characters_own_translated() {
+        let mut view = HudView::new();
+        // No script name and no file read: nothing is invented.
+        assert_eq!(
+            HudView::boss_text(&view.strings, view.boss_own_name.as_deref(), ""),
+            ""
+        );
+        view.boss_own_name = Some("ETRSB111F83C=Kwongo".to_string());
+        assert_eq!(
+            HudView::boss_text(&view.strings, view.boss_own_name.as_deref(), ""),
+            "Kwongo"
+        );
+        // A script's tagged name wins and is cut to its text.
+        assert_eq!(
+            HudView::boss_text(
+                &view.strings,
+                view.boss_own_name.as_deref(),
+                "ETRSBoss.Chan=Prince Chan"
+            ),
+            "Prince Chan"
+        );
+        // The table's text is preferred where it has the key.
+        let mut strings = StringTable::new();
+        strings.add_table("B111F83C=Kwongo the Great\n");
+        view.set_strings(strings);
+        assert_eq!(
+            HudView::boss_text(&view.strings, view.boss_own_name.as_deref(), ""),
+            "Kwongo the Great"
         );
     }
 }

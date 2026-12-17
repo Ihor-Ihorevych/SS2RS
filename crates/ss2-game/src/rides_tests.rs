@@ -285,3 +285,24 @@ fn the_players_aircraft_fly_and_shoot_as_their_files_say() {
         .is_none()
     );
 }
+
+/// T10-109, data-gated: the seven bosses' own names (ZumZum's and Kwongo's, "Hugo" for the Transformer, the
+/// placeholder `Cecil` for the Dragon, none for the Pyramid).
+#[test]
+fn the_bosses_own_names_are_read() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let name = |file: &str| {
+        boss_name(
+            &vfs,
+            &format!("Content/SeriousSam2/Databases/Puppets/bosses/{file}.ep"),
+        )
+    };
+    assert_eq!(name("kwongo").as_deref(), Some("ETRSB111F83C=Kwongo"));
+    assert_eq!(
+        name("princchan").as_deref(),
+        Some("ETRSB1132023=Prince Chan")
+    );
+    assert_eq!(name("dragon").as_deref(), Some("ETRSB1125F4B=Cecil"));
+    assert_eq!(name("pyramidslow"), None);
+}
