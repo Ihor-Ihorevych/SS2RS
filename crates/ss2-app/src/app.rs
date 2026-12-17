@@ -548,6 +548,8 @@ struct App {
     /// level's chapter start by [`App::enter_play`]. `None` for every load that is not a level
     /// change (a fresh pick, "Restart Level").
     pending_carry: Option<PlayerCarry>,
+    /// T09-577: a chapter has begun, and the automatic save is to be made of it.
+    autosave_due: bool,
     /// T10-045: the saved game to lay over the level being loaded (module `saves`).
     pending_load: Option<SaveGame>,
     /// T10-094: the player profiles; `None` in a run that has no configuration folder to keep them in.
@@ -769,6 +771,7 @@ impl App {
             dynres: DynamicResolution::new(DynamicResolutionConfig::default(), 1.0)
                 .expect("the default dynamic-resolution config and ceiling are valid"),
             pending_carry: None,
+            autosave_due: false,
             pending_load: None,
             profiles: None,
             profile_screen: None,
@@ -854,6 +857,7 @@ impl App {
         self.stop_statistics_loop();
         self.level_end = None;
         self.pending_load = None;
+        self.autosave_due = false;
         self.close_slots();
         self.state.scene = Scene::Playing;
         self.phase = Some(Phase::Loading(Loading::start(
@@ -1094,6 +1098,8 @@ impl App {
         self.stop_statistics_loop();
         self.level_end = None;
         self.pending_load = None;
+        self.pending_carry = None;
+        self.autosave_due = false;
         self.close_slots();
         self.phase = None;
         self.refresh_continue();
@@ -1146,6 +1152,8 @@ impl App {
             }
             self.run_effects(effects);
         }
+        // T09-579: nothing of an earlier game.
+        self.pending_carry = None;
         let entries = self.levels.entries();
         let first = entries
             .iter()
@@ -1190,7 +1198,11 @@ impl App {
         match self.state.scene {
             Scene::Playing => match &mut self.phase {
                 Some(Phase::Picking(picker)) => match picker.handle(input) {
-                    Some(PickerCommand::Start(id)) => self.start_loading(&id),
+                    Some(PickerCommand::Start(id)) => {
+                        // T09-579: a level picked on its own starts from its chapter alone.
+                        self.pending_carry = None;
+                        self.start_loading(&id);
+                    }
                     Some(PickerCommand::Back) => {
                         self.leave_game();
                         self.state.scene = Scene::Menu;
@@ -1772,6 +1784,10 @@ impl App {
             }
             return;
         }
+        // T09-577: at the next frame, when the chapter's first one is whole.
+        if self.state.scene == Scene::Playing && std::mem::take(&mut self.autosave_due) {
+            self.autosave();
+        }
         let standing = self.state.scene == Scene::Playing && self.netricsa_open();
         match &mut self.phase {
             Some(Phase::Loading(loading)) => {
@@ -1845,6 +1861,8 @@ impl App {
                 if playing.session.checkpoint_wants_carry() && playing.weapons.is_some() {
                     let carry = carry_from_playing(playing);
                     playing.session.set_checkpoint_carry(carry);
+                    // T09-577: the original saves as every chapter starts.
+                    self.autosave_due = true;
                 }
                 let hits = playing.session.take_player_hits();
                 if !hits.is_empty() {
@@ -1911,8 +1929,10 @@ impl App {
                 }
                 playing.the_end = (playing.the_end - dt).max(0.0);
                 if let Some(next_id) = statistics {
-                    if next_id.is_some() {
-                        self.pending_carry = Some(carry_from_playing(playing));
+                    if let Some(id) = &next_id {
+                        let carry = carry_from_playing(playing);
+                        self.pending_carry = Some(carry.clone());
+                        self.autosave_next_level(id, carry);
                     }
                     self.show_statistics(next_id);
                     return;

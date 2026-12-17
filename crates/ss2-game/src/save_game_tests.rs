@@ -19,6 +19,7 @@ fn play(session: &mut PlaySession, input: &PlayInput, ticks: u32) {
 
 fn info() -> SaveInfo {
     SaveInfo {
+        carry: None,
         level_id: "test_room".to_string(),
         level_name: "Test room".to_string(),
         name: "Before the bridge".to_string(),
@@ -325,7 +326,7 @@ fn a_save_without_a_field_of_its_weapons_or_header_still_loads() {
             .map(|_| ())
             .map_err(|e| e.to_string())
     });
-    assert_eq!(tried, 3);
+    assert_eq!(tried, 4);
     assert!(refused.is_empty(), "refused:\n{}", refused.join("\n"));
 }
 
