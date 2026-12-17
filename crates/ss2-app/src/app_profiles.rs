@@ -219,4 +219,7 @@ pub(super) fn apply_original_mouse(loaded: &mut options::Loaded, imported: &cont
     if let Some(invert) = imported.invert {
         gameplay.invert_mouse = invert;
     }
+    if let Some(smoothing) = imported.smoothing {
+        gameplay.mouse_smoothing = smoothing;
+    }
 }

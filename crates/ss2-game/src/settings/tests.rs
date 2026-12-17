@@ -45,6 +45,7 @@ fn everything_different() -> GameSettings {
         vertical_weapons_list: true,
         mouse_sensitivity: 2.5,
         invert_mouse: true,
+        mouse_smoothing: false,
     };
     s.crosshair = CrosshairSettings {
         picture: Some(11),
@@ -956,7 +957,10 @@ fn the_gameplay_tab_has_the_weapon_options_and_the_mouse() {
     let ids: Vec<&str> = screen.rows_in(3).iter().map(|r| r.id.as_str()).collect();
     assert_eq!(ids, GAMEPLAY_ROWS);
     let ids: Vec<&str> = screen.rows_in(4).iter().map(|r| r.id.as_str()).collect();
-    assert_eq!(ids, ["mouse_sensitivity", "invert_mouse"]);
+    assert_eq!(
+        ids,
+        ["mouse_sensitivity", "invert_mouse", "mouse_smoothing"]
+    );
     assert_eq!(screen.row("combo_weapons").unwrap().label, "Combo weapons");
     assert_eq!(
         screen.row("vertical_weapons_list").unwrap().label,
@@ -965,10 +969,23 @@ fn the_gameplay_tab_has_the_weapon_options_and_the_mouse() {
     let mut screen = default_screen();
     screen.set_text("mouse_sensitivity", "2").unwrap();
     screen.set_text("invert_mouse", "on").unwrap();
+    assert_eq!(
+        screen.row("mouse_smoothing").unwrap().label,
+        "Mouse smoothing"
+    );
+    screen.set_text("mouse_smoothing", "off").unwrap();
     screen.set_text("combo_weapons", "on").unwrap();
     assert!(screen.set_text("mouse_sensitivity", "9").is_err());
     screen.apply(0.0).unwrap();
     let g = applied_settings(&screen).unwrap().gameplay;
+    assert_eq!(
+        (g.mouse_sensitivity, g.invert_mouse, g.combo_weapons),
+        (2.0, true, true)
+    );
+    assert!(
+        !g.mouse_smoothing && GameplaySettings::default().mouse_smoothing,
+        "smoothing is on until the player turns it off"
+    );
     assert_eq!(
         (g.mouse_sensitivity, g.invert_mouse, g.combo_weapons),
         (2.0, true, true)
