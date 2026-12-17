@@ -146,15 +146,16 @@ fn a_death_puts_the_level_back_to_the_start_of_the_current_chapter() {
 }
 
 #[test]
-fn falling_out_of_the_level_goes_back_without_taking_a_life() {
+fn falling_out_of_the_level_is_an_abyss_death_that_takes_a_life() {
     let (mut s, _, enemy) = level();
     s.update(&PlayInput::default(), DT);
     let lives = s.game_mode().lives_left();
     kill(&mut s, enemy);
     s.teleport(Vec3::new(0.0, -1.0e6, 0.0));
     s.update(&PlayInput::default(), DT);
-    assert_eq!((s.respawns(), s.deaths()), (1, 0));
-    assert_eq!(s.game_mode().lives_left(), lives);
+    // T09-573: the fall is an abyss death, which takes a life.
+    assert_eq!((s.respawns(), s.deaths()), (1, 1));
+    assert_eq!(s.game_mode().lives_left().map(|l| l + 1), lives);
     assert!(s.gameplay.puppet(enemy).is_some());
     assert!((s.feet() - s.scene().start().position).length() < 0.1);
 }

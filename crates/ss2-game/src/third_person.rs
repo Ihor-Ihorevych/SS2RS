@@ -47,8 +47,9 @@
 //! `Body_Gun_Fire` and `Body_Minigun_Fire` are clips of the shared biped actions that only the
 //! enemies' behaviours name. No wound clip: the enemies' wounds are their behaviours' `Damage`
 //! reactions, and the player has a player brain. No death clip seen: a dead player's view is not
-//! behind him (the original's third-person rule asks for a living puppet), so the first-person
-//! death view shows as before. The grab and throw of a carried prop (`ObjectGrab`,
+//! behind him (the original's third-person rule asks for a living puppet, or a dead one killed
+//! by an abyss: its view is from where he fell, T09-572), so the first-person death view shows
+//! as before. The grab and throw of a carried prop (`ObjectGrab`,
 //! `ObjectThrowPrepare`, `ObjectThrow`) are played as actions ([`BodyAnimation::play_term`]) when
 //! the model has their clips (a term without a clip plays nothing, as the original's
 //! `mdlAnimationExists` check does); the prop is held two metres in front of the eye, where the

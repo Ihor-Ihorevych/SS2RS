@@ -715,9 +715,8 @@ impl PlaySession {
         }
         let fallen = drive.body.position.y < self.floor_limit || !drive.body.position.is_finite();
         self.drive = Some(drive);
-        if fallen {
-            self.respawns += 1;
-            self.return_pending = true;
+        if fallen && self.dying.is_none() {
+            self.fall_out_of_the_level();
         }
     }
 

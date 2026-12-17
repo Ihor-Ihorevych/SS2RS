@@ -1,12 +1,24 @@
 //! A death in single player (T10-020b): the original opens no screen. The world goes on, the
 //! view sinks over the body in a second, "Press fire to respawn" shows, and only a fire press
 //! made after that second puts the player back.
+//!
+//! **An abyss** (T09-572, read in the original's puppet code): a puppet whose last damage was of
+//! type `DMT_ABYSS` renders in the third person while it lies dead (any other dead puppet does
+//! not), and the camera of that view stays at the point the puppet stood at when the lethal
+//! hit came and looks at the body wherever it has got to (straight along the line to it; with
+//! the body right under or over the camera the heading is 0). The named `3rdPersonDeathCamera`
+//! is not used for a player's death, so its missing entry in `Cameras.rsc` costs nothing.
+//! **Falling out of the level** (T09-573) is such a death: this engine's safety net 100 m under
+//! the level deals the lethal abyss damage through the normal death path (a life is spent).
 
 use ss2_core::math::{Quat, Vec3};
 use ss2_render_api::Camera;
 
 use super::{Mode, PlayInput, PlaySession};
 use crate::chapter_start::PlayerBoot;
+use crate::damage::{Damage, Dealer};
+use crate::entities::KILL_SENTINEL;
+use crate::projectile::DamageType;
 
 /// How long the view takes to reach its place over the body, and how long fire is ignored.
 pub const DEATH_VIEW_SECONDS: f32 = 1.0;
@@ -14,6 +26,9 @@ pub const DEATH_VIEW_SECONDS: f32 = 1.0;
 const DEATH_VIEW_HEIGHT: f32 = 0.5;
 /// The pitch and the roll the view ends with: looking a little down, the head on its side.
 const DEATH_VIEW_TILT: f32 = -10.0 * std::f32::consts::PI / 180.0;
+/// How steep the line from the abyss view to the body may be before the heading is set to 0:
+/// the sine of the pitch.
+const STRAIGHT_UP_OR_DOWN: f32 = 0.99999;
 
 impl PlaySession {
     /// Whether a death waits for the fire key (the running game) or respawns at once (the
@@ -70,11 +85,70 @@ impl PlaySession {
         }
     }
 
+    /// Remember where the player stood if the hit that killed him came from an abyss, on foot.
+    pub(super) fn note_abyss_death(&mut self, damage: &Damage) {
+        if damage.damage_type == DamageType::Abyss
+            && self.drive.is_none()
+            && self.mode == Mode::Walk
+        {
+            self.abyss_fall = Some(self.walker.position);
+        }
+    }
+
+    /// The player went out of the level (the safety net under it): the lethal abyss damage of a
+    /// killer, which is a death like any other (T09-573). `respawns` counts these falls.
+    pub(super) fn fall_out_of_the_level(&mut self) {
+        if !self.vitals.is_alive() {
+            return;
+        }
+        self.respawns += 1;
+        if self.drive.is_some() {
+            self.dismount();
+        }
+        self.apply_damage_to_player(Damage {
+            amount: KILL_SENTINEL,
+            damage_type: DamageType::Abyss,
+            dealer: Dealer::World,
+            direction: Vec3::ZERO,
+            point: self.walker.position,
+        });
+    }
+
+    /// Whether the player lies dead where his body is drawn behind him: after an abyss.
+    #[must_use]
+    pub fn shows_dead_body(&self) -> bool {
+        self.dying.is_some() && self.abyss_fall.is_some()
+    }
+
+    /// The view of a player killed by an abyss: from where he fell, at the body.
+    fn abyss_camera(&self, from: Vec3) -> Camera {
+        let mut camera = self.camera.camera();
+        camera.position = from;
+        let to = self.walker.position - from;
+        let (yaw, pitch) = match to.try_normalize() {
+            Some(d) => {
+                let yaw = if d.y.abs() > STRAIGHT_UP_OR_DOWN {
+                    0.0
+                } else {
+                    (-d.x).atan2(-d.z)
+                };
+                (yaw, d.y.clamp(-1.0, 1.0).asin())
+            }
+            // On the point itself: keep looking where the view was.
+            None => (self.camera.yaw(), self.camera.pitch()),
+        };
+        camera.rotation = Quat::from_rotation_y(yaw) * Quat::from_rotation_x(pitch);
+        camera
+    }
+
     /// The view of a player lying dead, on foot; `None` alive (or in a ride).
     pub(super) fn death_camera(&self) -> Option<Camera> {
         let seconds = self.dying?;
         if self.drive.is_some() || self.mode != Mode::Walk {
             return None;
+        }
+        if let Some(from) = self.abyss_fall {
+            return Some(self.abyss_camera(from));
         }
         let t = (seconds / DEATH_VIEW_SECONDS).clamp(0.0, 1.0);
         let mut camera = self.camera.camera();

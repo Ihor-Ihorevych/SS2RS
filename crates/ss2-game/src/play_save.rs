@@ -11,6 +11,7 @@
 //! that so), so that a rebuild does not throw the player's saves away. A file that is damaged, or
 //! whose entity classes differ ([`StateError::Schema`]), is still refused.
 
+use ss2_core::math::Vec3;
 use ss2_physics::controller::{WalkConfig, Walker};
 
 use super::{Mode, PlaySession, checkpoint, grenade, rides};
@@ -127,6 +128,7 @@ session_state! {
         death_message: f32,
         respawn_on_fire: bool,
         dying: Option<f32>,
+        abyss_fall: Option<Vec3>,
         voice: PlayerVoice,
         breath: Breath,
         pickups: PlayerPickups,
