@@ -11,7 +11,7 @@
 //! up for a co-op multiplier, and that code is skipped when the session's enemy multiplier is below 2. A
 //! single-player game therefore never meets a tweak, and the spawners there make exactly what the level stores;
 //! here the folded tweaks are kept per spawner and only take effect when the player count scales the spawn counts
-//! (see [`SpawnerTweakEffects`]). The hard-coded cases for the three arena levels are not part of this table.
+//! (see [`SpawnerTweakEffects`]). The hard-coded cases for the three arena levels are not part of this table; the world applies them itself (`GameplayWorld::set_arena_level`, T09-560: no multiplier for any spawner of `7_3` to `7_5`; the delay change is still open).
 
 use ss2_format_ep::{ParamObject, ParamValue};
 use ss2_format_rsc::ResourceDatabase;

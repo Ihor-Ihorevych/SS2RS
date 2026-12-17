@@ -613,6 +613,9 @@ impl PlaySession {
     /// once after [`Self::spawn_gameplay_entities`]. A file that is missing or does not read leaves the
     /// spawners as the level stores them, with a warning. Returns how many spawners a condition matched.
     pub fn load_spawner_tweaks(&mut self, vfs: &dyn Vfs, level: &str) -> usize {
+        // T09-560: the three arenas are hard-coded to "no multiplier", whatever the table says.
+        self.gameplay
+            .set_arena_level(crate::entities::is_arena_level(level));
         match crate::spawner_tweaks::SpawnerTweakTable::read(vfs) {
             Ok(table) => self.gameplay.apply_spawner_tweaks(&table.for_level(level)),
             Err(e) => {

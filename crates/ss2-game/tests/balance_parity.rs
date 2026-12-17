@@ -5,7 +5,8 @@
 //! `2_5_land_of_giants`, `2_6_bossarena`, `4_1_wasteland`, `4_2_canyon`, `4_3_bone_yard` and
 //! `4_4_bossarena`, the five levels of chapter 3 (`3_1_chifang_suburbs` to `3_5_bossarena`),
 //! `5_1_village`, `5_3_town_city`, `5_4_town_sewers`, `5_5_town_garden`, `5_6_skyislands` and
-//! `5_7_bossarena` and the five of chapter 6 (`6_1_compound` to `6_5_bossarena`), the numbers OUR data
+//! `5_7_bossarena`, the five of chapter 6 (`6_1_compound` to `6_5_bossarena`) and the seven of
+//! chapter 7 (`7_1_city_part_i` to `7_7_mental`), the numbers OUR data
 //! and code give (damage per shot, rate of fire, projectile speed, enemy health, walk and run
 //! speed, time to kill) are set against the numbers the original's own files hold.
 //!
@@ -886,7 +887,7 @@ const SNIPER_MULTIPLIER: &[(&str, f32)] = &[
 ];
 
 /// The levels whose cast this is.
-const LEVELS: [&str; 34] = [
+const LEVELS: [&str; 41] = [
     "1_1_jungle",
     "1_2_approachingvillage",
     "1_3_village",
@@ -921,6 +922,13 @@ const LEVELS: [&str; 34] = [
     "6_3_snow_base",
     "6_4_alliance_headquarters",
     "6_5_bossarena",
+    "7_1_city_part_i",
+    "7_2_city_part_ii",
+    "7_3_arenas_desertstadium",
+    "7_4_arenas_junglestadium",
+    "7_5_arenas_lavastadium",
+    "7_6_city_part_iii",
+    "7_7_mental",
 ];
 
 fn near(a: f32, b: f32) -> bool {
@@ -2451,6 +2459,272 @@ const CHAPTER_SIX: &[CityOracle] = &[
     },
 ];
 
+/// The machines, the little fliers and the Pyramid first met in chapter 7. The fighters of the
+/// Pyramid fight differ from the city fighter in their health, speed and shots; the player's own
+/// air fighter, ball and hover fighter are the rides of `7_1_city_part_i`, `7_4_arenas_junglestadium`
+/// and `7_7_mental`; the Pyramid's shots and states are read by
+/// [`the_pyramid_matches_the_originals_numbers`].
+const CHAPTER_SEVEN: &[CityOracle] = &[
+    // The little flier of the city: three air bands, one blue laser (50 m/s for 10).
+    CityOracle {
+        group: "Enemies",
+        stem: "Levitator_Air",
+        class: "SAircraftCharacterEntity",
+        behavior: ("Enemies", "Levitator_Air"),
+        alignment: 1,
+        health: 120.0,
+        speed: 15.0,
+        bands: Some(&[(20.0, 1.0), (35.0, 1.5), (500.0, 1.25)]),
+        shoot: &[("Shoot", 0.5, 0.0, 0.2, 50.0, 10.0)],
+        bullets: &[],
+        kick: None,
+        ride: None,
+    },
+    CityOracle {
+        group: "Enemies",
+        stem: "RobotFloater",
+        class: "SAircraftCharacterEntity",
+        behavior: ("Enemies", "RobotFloater"),
+        alignment: 1,
+        health: 28.0,
+        speed: 30.0,
+        bands: Some(&[(8.0, 1.0), (32.0, 1.0), (500.0, 1.0)]),
+        // GreenLaserBeam: 50 m/s for 8.
+        shoot: &[("Shoot", 0.0, 1.0, 1.0, 50.0, 8.0)],
+        bullets: &[],
+        kick: None,
+        ride: None,
+    },
+    // The cactus of the desert stadium: a legged plant under the killer plant's behavior that
+    // walks at its foe (6 m/s) and shoots the bazooka rocket (40 m/s for 5).
+    CityOracle {
+        group: "Objects",
+        stem: "Cactus",
+        class: "SLeggedCharacterEntity",
+        behavior: ("Objects", "KillerPlant"),
+        alignment: 1,
+        health: 100.0,
+        speed: 6.0,
+        bands: Some(&[(8.0, 1.0), (100.0, 1.0), (300.0, 1.2)]),
+        shoot: &[("Shoot", 0.1, 0.5, 0.5, 40.0, 5.0)],
+        bullets: &[],
+        kick: None,
+        ride: None,
+    },
+    // The fighter of the Mental: lasers, bullets and bombs; its states are the script's to switch.
+    CityOracle {
+        group: "Vehicles",
+        stem: "Fighter01_Mental",
+        class: "SAircraftCharacterEntity",
+        behavior: ("Enemies", "Fighter01_Mental"),
+        alignment: 1,
+        health: 300.0,
+        speed: 50.0,
+        bands: Some(&[(5000.0, 1.0)]),
+        shoot: &[
+            ("Laser", 0.0, 0.0, 2.0, 150.0, 5.0),
+            ("Bombs", 0.5, 0.0, 0.5, 30.0, 0.0),
+            ("Laser_Agressive", 0.0, 0.0, 0.5, 150.0, 5.0),
+            ("Laser_Pyramid", 0.0, 0.0, 0.5, 150.0, 5.0),
+        ],
+        bullets: &[("Bullets", 1, 5.0)],
+        kick: Some((1000.0, 1000.0, 0.0, 3000.0)),
+        ride: None,
+    },
+    // The three fighters of the Pyramid fight: the laser fighter, the kamikaze (a kick of 50 and
+    // no shot of its own) and the bombarder.
+    CityOracle {
+        group: "Vehicles",
+        stem: "Fighter01_Mental_Pyramid",
+        class: "SAircraftCharacterEntity",
+        behavior: ("Enemies", "Fighter01_Mental_Pyramid"),
+        alignment: 1,
+        health: 100.0,
+        speed: 50.0,
+        bands: Some(&[(5000.0, 1.0)]),
+        shoot: &[("Laser_Pyramid", 0.0, 0.0, 0.75, 150.0, 5.0)],
+        bullets: &[],
+        kick: Some((1000.0, 1000.0, 0.0, 3000.0)),
+        ride: None,
+    },
+    CityOracle {
+        group: "Vehicles",
+        stem: "Fighter01_Mental_Pyramid_Kamikaze",
+        class: "SAircraftCharacterEntity",
+        behavior: ("Enemies", "Fighter01_Mental_Pyramid_Kamikaze"),
+        alignment: 1,
+        health: 100.0,
+        speed: 60.0,
+        bands: Some(&[(5000.0, 1.0)]),
+        shoot: &[],
+        bullets: &[],
+        kick: Some((50.0, 50.0, 0.0, 3000.0)),
+        ride: None,
+    },
+    CityOracle {
+        group: "Vehicles",
+        stem: "Fighter02_Mental_Pyramid",
+        class: "SAircraftCharacterEntity",
+        behavior: ("Enemies", "Fighter02_Mental_Pyramid"),
+        alignment: 1,
+        health: 100.0,
+        speed: 100.0,
+        bands: Some(&[(5000.0, 1.0)]),
+        // Bomb_Fighter_Pyramid: 30 m/s, no direct damage (a blast of 75).
+        shoot: &[("Bombs", 0.0, 0.0, 3.0, 30.0, 0.0)],
+        bullets: &[],
+        kick: Some((1000.0, 1000.0, 0.0, 3000.0)),
+        ride: None,
+    },
+    // The turret of the city under the laser turret's behavior (15 shots to a series): 100 m/s
+    // for 10 (Laser_Turret_Plasma).
+    CityOracle {
+        group: "Turrets",
+        stem: "AutoTurret_PlasmaLaser",
+        class: "STurretCharacterEntity",
+        behavior: ("Turrets", "Turret_Laser"),
+        alignment: 1,
+        health: 255.0,
+        speed: 0.0,
+        bands: None,
+        shoot: &[("Shoot", 0.0, 0.0, 0.0, 100.0, 10.0)],
+        bullets: &[],
+        kick: None,
+        ride: None,
+    },
+    // What the player flies or rolls in: the air fighter of `7_1_city_part_i` (two guided
+    // rockets, 200 m/s for 60), the ball of the jungle stadium and the hover fighter of the
+    // Pyramid fight (two plasma shots, 300 m/s for 1,000).
+    CityOracle {
+        group: "Vehicles",
+        stem: "AirFighter_Rockets",
+        class: "SAircraftCharacterEntity",
+        behavior: ("Objects", "Ameba"),
+        alignment: 0,
+        health: 200.0,
+        speed: 15.0,
+        bands: None,
+        shoot: &[],
+        bullets: &[],
+        kick: Some((5.0, 30.0, 1.0, 1000.0)),
+        ride: Some(RideOracle {
+            blasts: 2,
+            bullets: None,
+            projectile: Some((200.0, 60.0)),
+        }),
+    },
+    CityOracle {
+        group: "Vehicles",
+        stem: "RollingBall_Player",
+        class: "SRollingBallCharacterEntity",
+        behavior: ("Objects", "Ameba"),
+        alignment: 0,
+        health: 500.0,
+        speed: 0.0,
+        bands: None,
+        shoot: &[],
+        bullets: &[],
+        kick: Some((700.0, 700.0, 0.1, 2000.0)),
+        ride: None,
+    },
+    CityOracle {
+        group: "Vehicles",
+        stem: "HoverFighter_PyramidFight",
+        class: "SHovercraftCharacterEntity",
+        behavior: ("", ""),
+        alignment: 0,
+        health: 500.0,
+        speed: 0.0,
+        bands: None,
+        shoot: &[],
+        bullets: &[],
+        kick: Some((150.0, 200.0, 0.1, 2000.0)),
+        ride: Some(RideOracle {
+            blasts: 2,
+            bullets: None,
+            projectile: Some((300.0, 1000.0)),
+        }),
+    },
+    // The cars that fly through the city (15 m/s, 200 health, a kick of 5 to 30).
+    CityOracle {
+        group: "Vehicles",
+        stem: "Sirius_Car05_Blue",
+        class: "SAircraftCharacterEntity",
+        behavior: ("Objects", "Ameba"),
+        alignment: 0,
+        health: 200.0,
+        speed: 15.0,
+        bands: None,
+        shoot: &[],
+        bullets: &[],
+        kick: Some((5.0, 30.0, 1.0, 1000.0)),
+        ride: None,
+    },
+    CityOracle {
+        group: "Vehicles",
+        stem: "Sirius_Car05_Red",
+        class: "SAircraftCharacterEntity",
+        behavior: ("Objects", "Ameba"),
+        alignment: 0,
+        health: 200.0,
+        speed: 15.0,
+        bands: None,
+        shoot: &[],
+        bullets: &[],
+        kick: Some((5.0, 30.0, 1.0, 1000.0)),
+        ride: None,
+    },
+    CityOracle {
+        group: "Vehicles",
+        stem: "Sirius_Car05_Green",
+        class: "SAircraftCharacterEntity",
+        behavior: ("Objects", "Ameba"),
+        alignment: 0,
+        health: 200.0,
+        speed: 15.0,
+        bands: None,
+        shoot: &[],
+        bullets: &[],
+        kick: Some((5.0, 30.0, 1.0, 1000.0)),
+        ride: None,
+    },
+    CityOracle {
+        group: "Vehicles",
+        stem: "Sirius_Car05_Yellow",
+        class: "SAircraftCharacterEntity",
+        behavior: ("Objects", "Ameba"),
+        alignment: 0,
+        health: 200.0,
+        speed: 15.0,
+        bands: None,
+        shoot: &[],
+        bullets: &[],
+        kick: Some((5.0, 30.0, 1.0, 1000.0)),
+        ride: None,
+    },
+    // The Pyramid: 1,000,000 health, 2.35 m/s, a kick of 10,000,000. His three shooting processes
+    // (the cannon ball has no launch speed of its own and hits for 30, the fireball 20 m/s for
+    // 25, the rocket 40 m/s for 25) all start at once and have no wait.
+    CityOracle {
+        group: "Bosses",
+        stem: "PyramidSlow",
+        class: "SLeggedCharacterEntity",
+        behavior: ("Bosses", "Pyramid"),
+        alignment: 1,
+        health: 1_000_000.0,
+        speed: 2.35,
+        bands: None,
+        shoot: &[
+            ("FireCannons", 0.0, 0.0, 0.0, 0.0, 30.0),
+            ("FireFireballs", 0.0, 0.0, 0.0, 20.0, 25.0),
+            ("FireRockets", 0.0, 0.0, 0.0, 40.0, 25.0),
+        ],
+        bullets: &[],
+        kick: Some((10_000_000.0, 10_000_000.0, 0.01, 1000.0)),
+        ride: None,
+    },
+];
+
 /// All of `table`.
 fn everything(table: &'static [CityOracle]) -> Vec<&'static CityOracle> {
     table.iter().collect()
@@ -2467,6 +2741,7 @@ fn picked(stems: &[&str]) -> Vec<&'static CityOracle> {
                 .chain(CHAPTER_FOUR)
                 .chain(CHAPTER_FIVE)
                 .chain(CHAPTER_SIX)
+                .chain(CHAPTER_SEVEN)
                 .find(|o| o.stem == *stem)
                 .unwrap_or_else(|| panic!("{stem} is in a city table"))
         })
@@ -2758,12 +3033,28 @@ fn prince_chan_fights_by_the_numbers_of_his_files() {
 /// The attacks the `Action` list of the band a foe `at` metres away falls in runs, named by their
 /// ids in the puppet's file (`"missing"` for an id the file has no record of).
 fn band_attacks(brain: &brain::PuppetBrain, state: u16, at: f32, medium: Medium) -> Vec<String> {
+    let plan = brain::plan(brain, state, Some(at), 9.0, 1.0, 0.25, medium);
+    brain::handlers(brain, state, &plan)
+        .band
+        .map_or_else(Vec::new, |band| action_names(brain, band))
+}
+
+/// The attacks the `Action` list of the state itself runs (the Pyramid's states have no band that
+/// does), named by their ids.
+fn state_attacks(brain: &brain::PuppetBrain, state: u16) -> Vec<String> {
+    let plan = brain::plan(brain, state, Some(50.0), 2.35, 1.0, 0.25, Medium::Land);
+    brain::handlers(brain, state, &plan)
+        .state
+        .map_or_else(Vec::new, |handler| action_names(brain, handler))
+}
+
+/// The attacks a handler's `Action` lists run, named by their ids in the puppet's file.
+fn action_names(
+    brain: &brain::PuppetBrain,
+    band: &ss2_game::action_select::MomentHandler<ss2_game::enemy_attacks::AttackAction>,
+) -> Vec<String> {
     use ss2_game::action_select::{ActionKind, Moment};
     use ss2_game::enemy_attacks::AttackAction;
-    let plan = brain::plan(brain, state, Some(at), 9.0, 1.0, 0.25, medium);
-    let Some(band) = brain::handlers(brain, state, &plan).band else {
-        return Vec::new();
-    };
     let mut names = Vec::new();
     for list in band.lists.iter().filter(|l| l.moment == Moment::Action) {
         for entry in &list.actions {
@@ -2789,6 +3080,108 @@ fn band_attacks(brain: &brain::PuppetBrain, state: u16, at: f32, medium: Medium)
         }
     }
     names
+}
+
+/// The machines, the little fliers and the fighters first met in chapter 7, each by the numbers of
+/// its files, with the Pyramid (his own test reads his states).
+#[test]
+fn the_cast_of_chapter_seven_matches_the_originals_numbers() {
+    check_machines(
+        &[
+            "7_1_city_part_i",
+            "7_2_city_part_ii",
+            "7_3_arenas_desertstadium",
+            "7_4_arenas_junglestadium",
+            "7_5_arenas_lavastadium",
+            "7_6_city_part_iii",
+            "7_7_mental",
+        ],
+        &everything(CHAPTER_SEVEN),
+    );
+}
+
+/// The last boss of `7_7_mental` as his files have him: 1,000,000 health and no healing, a kick that
+/// kills what it touches, and four states: `Default` does nothing, and each of the three others
+/// walks at the foe at the plain speed from any distance and runs its one shooting process of
+/// three blasts at the state's own `Action` moment (cannon balls, fireballs, rockets).
+#[test]
+fn the_pyramid_matches_the_originals_numbers() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let mut world = GameplayWorld::new();
+    let oracle = CHAPTER_SEVEN
+        .iter()
+        .find(|o| o.stem == "PyramidSlow")
+        .expect("the Pyramid is in the table");
+    let boss = machine_puppet(&mut world, &vfs, oracle, 0);
+    let mut diffs = Diffs::default();
+    if let Some(h) = boss.body.and_then(|b| b.healing) {
+        diffs.check("Pyramid healing per second", h.per_second, 0.0);
+    }
+    let brain = boss.brain.as_ref().expect("the Pyramid has a brain");
+    let nominal = boss.nominal_speed(0.25, f32::NAN);
+    diffs.check("Pyramid speed", nominal, 2.35);
+
+    for (id, blasts) in [
+        ("FireCannons", 3.0),
+        ("FireFireballs", 3.0),
+        ("FireRockets", 3.0),
+    ] {
+        match brain.attacks.shoot_named(id) {
+            Some(s) => {
+                diffs.check(format!("{id} blasts"), s.blast_count as f32, blasts);
+                diffs.check(format!("{id} start distance"), s.start_distance, -1.0);
+            }
+            None => diffs
+                .0
+                .push(format!("the Pyramid has no shooting process {id}")),
+        }
+    }
+
+    // The state names and what each runs: the idle state nothing, the others one shot each.
+    let states: &[(&str, &[&str])] = &[
+        ("Default", &[]),
+        ("ShootingCannonballs", &["FireCannons"]),
+        ("ShootingFireballs", &["FireFireballs"]),
+        ("ShootingRockets", &["FireRockets"]),
+    ];
+    for &(name, shots) in states {
+        let Some(state) = brain.def.state_index(name) else {
+            diffs.0.push(format!("the Pyramid has no {name} state"));
+            continue;
+        };
+        let state = state as u16;
+        let ours = state_attacks(brain, state);
+        if ours != shots {
+            diffs
+                .0
+                .push(format!("{name}: runs {ours:?}, original {shots:?}"));
+        }
+        // The one band of a shooting state reaches out 100,000,000 m and walks at the foe.
+        for at in [5.0, 500.0, 50_000.0] {
+            let plan = brain::plan(brain, state, Some(at), nominal, 1.0, 0.25, Medium::Land);
+            if shots.is_empty() {
+                if plan.matched.is_some() {
+                    diffs.0.push(format!("{name}: a band at {at} m"));
+                }
+                continue;
+            }
+            if plan.matched.is_none() {
+                diffs.0.push(format!("{name}: no band at {at} m"));
+            }
+            if !format!("{:?}", plan.mover).starts_with("TowardsFoe") {
+                diffs
+                    .0
+                    .push(format!("{name} at {at} m: mover {:?}", plan.mover));
+            }
+            diffs.check(
+                format!("{name} speed at {at} m"),
+                plan.engagement.chase_speed,
+                nominal,
+            );
+        }
+    }
+    diffs.finish();
 }
 
 /// The boss of `6_5_bossarena` as the files have him: the speed, shots and kick through the
@@ -3413,6 +3806,117 @@ const DEATHS: &[DeathOracle] = &[
         hotspot: 0.0,
         impulse: 0.0,
     },
+    // The cast first met in chapter 7: the little fliers burst without a blast, the fighters of the
+    // Mental, the air fighter, the cars and the ball with one that throws what is near, the
+    // turret and the hover fighter with a harmless one; the cactus bursts without damage too.
+    DeathOracle {
+        stem: "Levitator_Air",
+        threshold: 0,
+        ignore_bullets: false,
+        damage: 0.0,
+        falloff: 0.0,
+        hotspot: 0.0,
+        impulse: 0.0,
+    },
+    DeathOracle {
+        stem: "RobotFloater",
+        threshold: 0,
+        ignore_bullets: false,
+        damage: 0.0,
+        falloff: 0.0,
+        hotspot: 0.0,
+        impulse: 0.0,
+    },
+    DeathOracle {
+        stem: "Objects/Cactus",
+        threshold: 0,
+        ignore_bullets: false,
+        damage: 0.0,
+        falloff: 0.0,
+        hotspot: 0.0,
+        impulse: 0.0,
+    },
+    DeathOracle {
+        stem: "Vehicles/Fighter01_Mental",
+        threshold: 0,
+        ignore_bullets: false,
+        damage: 25.0,
+        falloff: 10.0,
+        hotspot: 5.0,
+        impulse: 2000.0,
+    },
+    DeathOracle {
+        stem: "Vehicles/Fighter01_Mental_Pyramid",
+        threshold: 0,
+        ignore_bullets: false,
+        damage: 25.0,
+        falloff: 10.0,
+        hotspot: 5.0,
+        impulse: 2000.0,
+    },
+    DeathOracle {
+        stem: "Vehicles/Fighter01_Mental_Pyramid_Kamikaze",
+        threshold: 0,
+        ignore_bullets: false,
+        damage: 25.0,
+        falloff: 10.0,
+        hotspot: 5.0,
+        impulse: 2000.0,
+    },
+    DeathOracle {
+        stem: "Vehicles/Fighter02_Mental_Pyramid",
+        threshold: 0,
+        ignore_bullets: false,
+        damage: 25.0,
+        falloff: 10.0,
+        hotspot: 5.0,
+        impulse: 2000.0,
+    },
+    DeathOracle {
+        stem: "Turrets/AutoTurret_PlasmaLaser",
+        threshold: 0,
+        ignore_bullets: false,
+        damage: 0.0,
+        falloff: 10.0,
+        hotspot: 5.0,
+        impulse: 1500.0,
+    },
+    DeathOracle {
+        stem: "Vehicles/AirFighter_Rockets",
+        threshold: 0,
+        ignore_bullets: false,
+        damage: 25.0,
+        falloff: 12.0,
+        hotspot: 4.0,
+        impulse: 2000.0,
+    },
+    DeathOracle {
+        stem: "Vehicles/RollingBall_Player",
+        threshold: 0,
+        ignore_bullets: false,
+        damage: 20.0,
+        falloff: 4.0,
+        hotspot: 0.0,
+        impulse: 2000.0,
+    },
+    DeathOracle {
+        stem: "Vehicles/HoverFighter_PyramidFight",
+        threshold: 0,
+        ignore_bullets: false,
+        damage: 0.0,
+        falloff: 10.0,
+        hotspot: 5.0,
+        impulse: 1000.0,
+    },
+    DeathOracle {
+        stem: "Vehicles/Sirius_Car05_Blue",
+        threshold: 0,
+        ignore_bullets: false,
+        damage: 25.0,
+        falloff: 12.0,
+        hotspot: 4.0,
+        impulse: 2000.0,
+    },
     DeathOracle {
         stem: "Levitator",
         threshold: 0,
@@ -3641,13 +4145,14 @@ fn the_deaths_of_the_seaside_cast_match_the_originals_numbers() {
 }
 
 /// The bodies of the cast that do not blow up when they die (`pdp_bExplodes` 0): the worm and the
-/// bosses of chapters 2, 4, 5 and 6.
-const NO_BLAST: [&str; 5] = [
+/// bosses of chapters 2, 4, 5, 6 and 7.
+const NO_BLAST: [&str; 6] = [
     "Animals/Worm",
     "Bosses/ZumZum",
     "Bosses/Kleerofski",
     "Bosses/Dragon",
     "Bosses/Transformer",
+    "Bosses/PyramidSlow",
 ];
 
 /// One shooting process of a machine of `5_2_seasidetownapproaching` (an aircraft, a turret): its id,
@@ -3790,7 +4295,7 @@ const MACHINES: &[MachineOracle] = &[
 ];
 
 /// The levels whose machines are checked.
-const MACHINE_LEVELS: [&str; 12] = [
+const MACHINE_LEVELS: [&str; 19] = [
     "5_2_seasidetownapproaching",
     "2_1_swamp",
     "2_2_deserted_base",
@@ -3803,6 +4308,13 @@ const MACHINE_LEVELS: [&str; 12] = [
     "6_3_snow_base",
     "6_4_alliance_headquarters",
     "6_5_bossarena",
+    "7_1_city_part_i",
+    "7_2_city_part_ii",
+    "7_3_arenas_desertstadium",
+    "7_4_arenas_junglestadium",
+    "7_5_arenas_lavastadium",
+    "7_6_city_part_iii",
+    "7_7_mental",
 ];
 
 /// The aircraft, turrets and balls the spawners of `5_2_seasidetownapproaching` make have the
