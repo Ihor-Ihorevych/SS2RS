@@ -604,6 +604,33 @@ fn netricsa_lines_and_icon_go_to_the_player() {
     assert!(world.take_script_messages().is_empty());
 }
 
+/// T09-538: `ClearConversation` of a player (the Netricsa tips of `3_1_chifang_suburbs` cut each
+/// other off with it) reaches the HUD and the voices in order with the lines around it.
+#[test]
+fn clearing_the_conversation_is_heard_between_the_lines() {
+    let mut world = GameplayWorld::new();
+    let p = player_entity_id(0);
+    world.sync_player(0, Vec3::ZERO, true, 100.0);
+    let say = |text: &str| {
+        [
+            MacroValue::Null,
+            MacroValue::Str(text.into()),
+            MacroValue::Float(2.0),
+        ]
+    };
+    act(&mut world, p, "SayNetricsa", &say("first"));
+    act(&mut world, p, "ClearConversation", &[]);
+    act(&mut world, p, "SayNetricsa", &say("second"));
+    let msgs = world.take_script_messages();
+    let order: Vec<(bool, &str)> = msgs.iter().map(|m| (m.clear, m.text.as_str())).collect();
+    assert_eq!(order, [(false, "first"), (true, ""), (false, "second")]);
+    assert_eq!(msgs[1].player, p);
+    assert!(
+        world.unsupported_actions_by_class().is_empty(),
+        "the command is taken"
+    );
+}
+
 #[test]
 fn latent_timing_is_deterministic() {
     let run = || {

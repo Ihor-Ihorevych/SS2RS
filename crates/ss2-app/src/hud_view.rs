@@ -368,6 +368,11 @@ impl HudView {
         self.hud.messages.say(talker, text, stay);
     }
 
+    /// A script cleared the conversation: the line on show and the ones waiting go.
+    pub(crate) fn clear_conversation(&mut self) {
+        self.hud.messages.clear();
+    }
+
     /// The player picked something up.
     /// `full` says the player can take no more of it now (T09-491): the line then reads the name and "full" in place of
     /// the amount, and nothing at all for an item that has no amount.

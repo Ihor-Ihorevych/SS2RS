@@ -54,6 +54,19 @@ impl SpeechAudio {
         start(audio, line, Bus::Voice);
     }
 
+    /// `ClearConversation`: Netricsa and the player stop talking at once, and a line still being
+    /// waited for is given up (a puppet's voice goes on: the original stops its player's two
+    /// channels only).
+    pub(crate) fn clear(&mut self, audio: &mut dyn Audio) {
+        for speaker in [Speaker::Netricsa, Speaker::Player] {
+            let line = &mut self.lines[slot(speaker)];
+            line.waiting = None;
+            if let Some(old) = line.voice.take() {
+                audio.stop(old, CUT);
+            }
+        }
+    }
+
     /// The sound file `path` played once beside what is said (a found secret's jingle).
     pub(crate) fn jingle(&mut self, audio: &mut dyn Audio, path: &str) {
         let line = &mut self.lines[JINGLE];
