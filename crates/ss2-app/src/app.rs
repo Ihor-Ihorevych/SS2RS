@@ -1837,6 +1837,11 @@ impl App {
                 // T10-097: the options' mouse smoothing.
                 self.controls
                     .set_mouse_smoothing(self.game.gameplay.mouse_smoothing);
+                // T10-104: the accessibility options' hold-or-toggle modes.
+                self.controls.set_hold_modes(
+                    self.game.accessibility.crouch,
+                    self.game.accessibility.sprint,
+                );
                 let mut input = self.controls.frame(dt);
                 // T04-052: the options screen's mouse sensitivity and invert.
                 input.look = options::scaled_look(input.look, &self.game.gameplay);
