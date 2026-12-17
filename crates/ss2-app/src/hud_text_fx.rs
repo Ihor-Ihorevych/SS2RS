@@ -9,11 +9,12 @@ use ss2_vfs::{Vfs, VfsPath};
 
 const DIR: &str = "content/serioussam2/misc/texteffects";
 
-/// Read the effect files of the pickup line and of the three conversation lines.
+/// Read the effect files of the pickup line, the extra life message and the three conversation lines.
 pub(crate) fn load(vfs: &dyn Vfs) -> TextEffects {
     let read = |name: &str| read_file(vfs, &format!("{DIR}/{name}.tfx"));
     TextEffects {
         pickup: read("itempicked"),
+        extra_life: read("extralife"),
         player: read("playerconversation"),
         puppet: read("puppetconversation"),
         netricsa: read("netricsaconversation"),
@@ -129,6 +130,7 @@ mod tests {
         assert_eq!(held.color[3], 1.0);
         assert_eq!(held.position, (320.0, 300.0));
         assert!(pickup.at(2.9, false).unwrap().color[3] < 1e-4);
+        assert!(fx.extra_life.expect("extralife.tfx").duration() > 0.0);
         for conversation in [fx.player, fx.puppet, fx.netricsa] {
             let c = conversation.expect("a conversation file");
             assert!(c.parts.is_empty());

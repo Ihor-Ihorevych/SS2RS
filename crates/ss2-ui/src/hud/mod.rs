@@ -470,6 +470,8 @@ pub struct Hud {
     pub damage: DamageFlashes,
     /// The text effect files of the message and pickup lines, when they were read (T10-058).
     pub effects: TextEffects,
+    /// The extra life message while it is up: its text and the seconds since it appeared (`CExtraLifeHudElement`).
+    extra_life: Option<(String, f32)>,
     last: [Option<i64>; SHAKING],
     since: [f32; SHAKING],
 }
@@ -488,6 +490,7 @@ impl Hud {
             pickup: PickupLine::default(),
             damage: DamageFlashes::default(),
             effects: TextEffects::default(),
+            extra_life: None,
             last: [None; SHAKING],
             since: [SHAKE_END; SHAKING],
         }
@@ -498,8 +501,22 @@ impl Hud {
         self.messages.clear();
         self.pickup.clear();
         self.damage.clear();
+        self.extra_life = None;
         self.last = [None; SHAKING];
         self.since = [SHAKE_END; SHAKING];
+    }
+
+    /// A life was added: show `text` by `ExtraLife.tfx`, from the effect's beginning.
+    pub fn extra_life(&mut self, text: &str) {
+        self.extra_life = Some((text.to_owned(), 0.0));
+    }
+
+    /// Seconds the extra life message lasts: its effect file's, or the pickup line's stand-in.
+    fn extra_life_stay(&self) -> f32 {
+        self.effects
+            .extra_life
+            .as_ref()
+            .map_or(messages::PICKUP_STAY, TextFx::duration)
     }
 
     /// Use the text effect files `ss2-app` read: the pickup line takes the times of `ItemPicked.tfx`.
@@ -517,6 +534,13 @@ impl Hud {
         self.messages.update(dt);
         self.pickup.update(dt);
         self.damage.update(dt);
+        let stay = self.extra_life_stay();
+        if let Some((_, age)) = &mut self.extra_life {
+            *age += dt;
+            if *age >= stay {
+                self.extra_life = None;
+            }
+        }
         let now = [
             Some(vital_text_value(state.health, state.max_health)),
             Some(vital_text_value(state.armor, state.max_armor)),
@@ -906,6 +930,28 @@ impl Hud {
     fn message_lines(&self, m: &HudMetrics, res: &HudResources<'_>, out: &mut HudFrame) {
         self.conversation_line(m, res, out);
         self.pickup_line(m, res, out);
+        self.extra_life_line(m, res, out);
+    }
+
+    fn extra_life_line(&self, m: &HudMetrics, res: &HudResources<'_>, out: &mut HudFrame) {
+        let Some((text, age)) = &self.extra_life else {
+            return;
+        };
+        let look = match &self.effects.extra_life {
+            Some(fx) => fx.at(*age, false).map(|s| Look::of(fx, s, res)),
+            None => Some(Look {
+                font: res.messages,
+                center: PICKUP_CENTER,
+                width: 400.0,
+                scale: PICKUP_SCALE,
+                color: [1.0, 1.0, 1.0, messages::fade(*age, messages::PICKUP_STAY)],
+                shadow: Color([0.0, 0.0, 0.0, 1.0]),
+                background: None,
+            }),
+        };
+        if let Some(look) = look {
+            paragraph(m, out, text, &look);
+        }
     }
 
     fn conversation_line(&self, m: &HudMetrics, res: &HudResources<'_>, out: &mut HudFrame) {

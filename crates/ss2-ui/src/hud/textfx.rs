@@ -252,6 +252,8 @@ impl TextFx {
 pub struct TextEffects {
     /// `ItemPicked.tfx`.
     pub pickup: Option<TextFx>,
+    /// `ExtraLife.tfx`.
+    pub extra_life: Option<TextFx>,
     /// The three conversation files: the player's, a puppet's and Netricsa's.
     pub player: Option<TextFx>,
     /// See `player`.

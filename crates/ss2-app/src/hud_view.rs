@@ -387,6 +387,12 @@ impl HudView {
         }
     }
 
+    /// The player got another life, picked up or earned by score (T10-099): "EXTRA LIFE!".
+    pub(crate) fn extra_life(&mut self) {
+        let text = self.strings.translate(EXTRA_LIFE_MESSAGE).into_owned();
+        self.hud.extra_life(&text);
+    }
+
     /// Put `amount` of `name` on the pickup line, as a pickup does (a screenshot's sample item).
     pub(crate) fn show_pickup(&mut self, name: &str, amount: i64) {
         self.hud.pickup.picked(name, amount);
@@ -694,7 +700,8 @@ pub(crate) fn pickup_label(strings: &StringTable, effect: &ItemEffect) -> Option
                 .into_owned(),
             i64::from(*score),
         ),
-        ItemEffect::Life => (strings.translate(EXTRA_LIFE_MESSAGE).into_owned(), 0),
+        // T10-099: a life has its own message ([`HudView::extra_life`]), not a pickup line.
+        ItemEffect::Life => return None,
         ItemEffect::PowerUp(index) => (index.hud_name().to_owned(), 0),
         ItemEffect::Key => ("Key".to_owned(), 0),
         ItemEffect::Ammo { kind, amount } => (
