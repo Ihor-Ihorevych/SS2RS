@@ -647,6 +647,13 @@ impl PlaySession {
         if !dt.is_finite() || dt < 0.0 {
             return;
         }
+        // T10-096: the original multiplies the turn of the view by the field-of-view multiplier, so the mouse slows down by the zoom factor in the sniper
+        // scope (a quarter at the 4x zoom).
+        let zoomed_look = PlayInput {
+            look: input.look * self.zoom_fov_multiplier,
+            ..*input
+        };
+        let input = &zoomed_look;
         // T09-210: the copy a reset to a chapter boots from, before the first update boots the
         // scripts.
         self.keep_level_boot();

@@ -107,6 +107,27 @@ fn looking_turns_the_walk_direction() {
     assert!(feet.x > 1.0 && (feet.z - 6.0).abs() < 0.3, "{feet}");
 }
 
+/// T10-096: a mouse count turns the view by 0.003 radian (the original's at its default profile) and the sniper scope's field-of-view multiplier scales
+/// the turn: at a quarter of the view (the 4x zoom) the same movement turns a quarter as far.
+#[test]
+fn a_mouse_count_turns_three_thousandths_of_a_radian_and_the_zoom_slows_it() {
+    let turned = |multiplier: f32| {
+        let mut s = session();
+        s.set_sniper_zoom(multiplier, 1.0);
+        s.update(
+            &PlayInput {
+                look: Vec2::new(100.0, 0.0),
+                ..PlayInput::default()
+            },
+            DT,
+        );
+        s.camera().forward().x.abs().asin()
+    };
+    assert!((turned(1.0) - 0.3).abs() < 1e-4, "{}", turned(1.0));
+    assert!((turned(0.25) - 0.075).abs() < 1e-4, "{}", turned(0.25));
+    assert!((turned(0.5) - 0.15).abs() < 1e-4, "{}", turned(0.5));
+}
+
 #[test]
 fn the_walls_hold_the_walker_in() {
     let mut s = session();

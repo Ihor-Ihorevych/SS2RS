@@ -26,7 +26,7 @@ render(&cam.camera());
 - A **diagonal is no faster** than straight ahead (the push is limited to length 1); a half-pushed stick moves at half speed.
 - `boost` (default x4) and `slow` (default x0.25) scale the speed; both together cancel. The **scroll wheel** changes the cruising speed by
   a factor of 1.25 per notch, between 0.1 and 1000.
-- **Pitch stops at 89 degrees** (also when aiming with `look_at`), so the view never flips. Yaw is kept within one turn so that precision
+- **Pitch stops a hair short of 90 degrees** (89.89) (also when aiming with `look_at`), so the view never flips. Yaw is kept within one turn so that precision
   does not drift after many turns.
 - **Smoothing:** `accel_time` is the time to reach about two thirds of the target speed (default 0.08 s; 0 follows the input at once).
 - **Frame-rate independent:** the same time in 20 steps or 100 steps goes the same distance (with `accel_time` 0).
