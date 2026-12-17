@@ -345,3 +345,25 @@ fn a_drawn_tool_is_in_the_hand_until_it_is_thrown() {
     assert_eq!(throws[0].tool, path);
     assert!(throws[0].origin.is_some());
 }
+
+#[test]
+fn drop_dead_of_a_player_is_a_blow_that_nothing_survives() {
+    use crate::entities::player_entity_id;
+    let mut world = GameplayWorld::new();
+    let player = MacroValue::Entity(player_entity_id(0));
+    // A script's `macInflictDamage` is the amount it names.
+    let outcome = world.action_for_test(player.clone(), "macInflictDamage", &[MacroValue::Int(25)]);
+    assert_eq!(outcome, ActionOutcome::Done);
+    assert_eq!(world.take_script_player_damage(), vec![25.0]);
+    // `DropDead` (the killing fields of `1_4_approachingcity` and `4_3_bone_yard`) is the largest.
+    let outcome = world.action_for_test(player, "DropDead", &[]);
+    assert_eq!(
+        outcome,
+        ActionOutcome::Done,
+        "no longer an unsupported action"
+    );
+    assert_eq!(
+        world.take_script_player_damage(),
+        vec![crate::entities::queries::INSTAKILL_DAMAGE]
+    );
+}
