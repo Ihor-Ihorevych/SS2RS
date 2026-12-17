@@ -28,6 +28,10 @@ const DEFAULT_MASS: f32 = 100.0;
 const MAX_SPEED: f32 = 20.0;
 /// How hard the floor slows a sliding body, as a share of gravity (**stand-in**).
 const FRICTION: f32 = 0.8;
+/// The fastest a living puppet is shoved by a hit, metres per second (**stand-in**).
+const MAX_SHOVE: f32 = 4.0;
+/// How fast a shoved living puppet slows down, metres per second squared (**stand-in**).
+const SHOVE_DRAG: f32 = 6.0;
 /// A body on the floor slower than this lies still, metres per second.
 const STILL: f32 = 0.3;
 /// The longest a body is stepped, seconds: one that has found no floor by then is left be.
@@ -44,7 +48,10 @@ fn push_scale(damage_type: DamageType) -> f32 {
 
 /// What a living puppet keeps for the body it may leave.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub(super) struct DeathMotion {
+    /// The speed the hits on the living puppet gave it, along the floor, metres per second.
+    shove: Vec3,
     /// Where it was at the last tick.
     last: Option<Vec3>,
     /// How fast it moved over the last tick, metres per second.
@@ -80,6 +87,32 @@ impl DeathMotion {
         if let Some(direction) = hit.direction.try_normalize() {
             self.burst += direction * hit.amount.min(MOST_DAMAGE) * push_scale(hit.damage_type);
         }
+    }
+
+    /// A hit's impulse `impulse` (`ApplyDamageImpact`'s units) on a living puppet of `mass`
+    /// kilograms: a change of speed of impulse over mass, along the floor. The original has no
+    /// immunity list of its own: a heavy body just barely moves (the caller leaves bosses out).
+    pub(super) fn push(&mut self, impulse: Vec3, mass: Option<f32>) {
+        let mass = mass.unwrap_or(DEFAULT_MASS).max(1.0);
+        let dv = Vec3::new(impulse.x, 0.0, impulse.z) / mass;
+        self.shove = (self.shove + dv).clamp_length_max(MAX_SHOVE);
+    }
+
+    /// How far the shove carries the puppet over `dt` seconds; the shove slows by the drag.
+    pub(super) fn shove_step(&mut self, dt: f32) -> Vec3 {
+        let speed = self.shove.length();
+        if speed <= 0.0 || dt.is_nan() || dt <= 0.0 {
+            return Vec3::ZERO;
+        }
+        let left = (speed - SHOVE_DRAG * dt).max(0.0);
+        let step = self.shove * ((speed + left) * 0.5 * dt / speed);
+        self.shove *= left / speed;
+        step
+    }
+
+    /// The shove is over (the puppet met a wall).
+    pub(super) fn stop_shove(&mut self) {
+        self.shove = Vec3::ZERO;
     }
 
     /// The living puppet was moved by hand by `shift`: that is not speed of its own.
