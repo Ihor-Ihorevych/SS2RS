@@ -219,24 +219,88 @@ fn the_current_camera_is_set_while_it_plays_and_cleared_at_its_end() {
 }
 
 #[test]
-fn enter_space_a_left_click_and_the_pad_s_south_button_skip_and_nothing_else_does() {
+fn only_the_fire_commands_skip_a_cutscene() {
+    use ss2_platform_api::{GamepadButton, GamepadId, KeyCode, MouseButton};
+    let keys = crate::controls::KeyMap::standard();
     let key = |key, pressed| InputEvent::Key {
         key,
         pressed,
         repeat: false,
     };
-    assert!(is_skip_input(&key(KeyCode::Enter, true)));
-    assert!(is_skip_input(&key(KeyCode::Space, true)));
-    assert!(!is_skip_input(&key(KeyCode::Space, false)), "a release");
-    assert!(!is_skip_input(&key(KeyCode::W, true)));
-    assert!(is_skip_input(&InputEvent::MouseButton {
-        button: MouseButton::Left,
-        pressed: true,
-    }));
-    assert!(!is_skip_input(&InputEvent::MouseButton {
-        button: MouseButton::Right,
-        pressed: true,
-    }));
+    let mouse = |button, pressed| InputEvent::MouseButton { button, pressed };
+    assert!(is_skip_input(&mouse(MouseButton::Left, true), &keys));
+    assert!(is_skip_input(&mouse(MouseButton::Right, true), &keys));
+    assert!(
+        !is_skip_input(&mouse(MouseButton::Left, false), &keys),
+        "a release"
+    );
+    assert!(!is_skip_input(&mouse(MouseButton::Middle, true), &keys));
+    for other in [KeyCode::Space, KeyCode::Enter, KeyCode::W, KeyCode::E] {
+        assert!(!is_skip_input(&key(other, true), &keys), "{other:?}");
+    }
+    assert!(is_skip_input(
+        &InputEvent::GamepadButton {
+            pad: GamepadId(0),
+            button: GamepadButton::South,
+            pressed: true,
+        },
+        &keys
+    ));
+    // It is the command that skips, wherever the player has put it.
+    let rebound = keys.with_profile(
+        &[(
+            crate::controls::FIRE.to_string(),
+            vec![ss2_platform_api::Binding::Key(KeyCode::G)],
+        )]
+        .into_iter()
+        .collect(),
+    );
+    assert!(is_skip_input(&key(KeyCode::G, true), &rebound));
+    assert!(!is_skip_input(&mouse(MouseButton::Left, true), &rebound));
+}
+
+#[test]
+fn nothing_of_the_players_input_reaches_him_while_a_camera_is_the_view() {
+    let held = PlayInput {
+        movement: ss2_core::math::Vec3::new(1.0, 1.0, 1.0),
+        look: ss2_core::math::Vec2::new(30.0, -10.0),
+        jump: true,
+        fire: true,
+        alt_fire: true,
+        use_object: true,
+        ..PlayInput::default()
+    };
+    let mut lock = CutsceneLock::default();
+    lock.step(true, true);
+    assert!(!lock.fire_allowed());
+    let got = lock.filter(held);
+    assert_eq!(got.movement, ss2_core::math::Vec3::ZERO);
+    assert_eq!(got.look, ss2_core::math::Vec2::ZERO);
+    assert!(!got.jump && !got.fire && !got.alt_fire && !got.use_object);
+    // The clip runs out on its own: everything is back, a held trigger too.
+    lock.step(false, true);
+    assert!(lock.fire_allowed());
+    assert!(lock.filter(held).fire);
+}
+
+#[test]
+fn the_press_that_skips_does_not_fire_until_it_is_let_go() {
+    let held = PlayInput {
+        jump: true,
+        fire: true,
+        ..PlayInput::default()
+    };
+    let mut lock = CutsceneLock::default();
+    lock.step(true, false);
+    lock.skipped();
+    lock.step(false, true);
+    assert!(!lock.fire_allowed());
+    let got = lock.filter(held);
+    assert!(!got.fire && got.jump, "only the triggers wait");
+    lock.step(false, false);
+    lock.step(false, true);
+    assert!(lock.fire_allowed());
+    assert!(lock.filter(held).fire);
 }
 
 // ---- a real level's cutscene (data and GPU gated) ------------------------------------------------

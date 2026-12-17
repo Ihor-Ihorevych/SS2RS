@@ -18,41 +18,77 @@
 //!   picture rectangle does).
 //! * **Fade.** The shot's fade is an overlay over the picture only: black below 1 and white above
 //!   it, its alpha the distance from 1 up to 1 ([`fade_overlay`]).
-//! * **Players meanwhile** are invulnerable and take no impulses (`PlaySession`), their fire
-//!   buttons are released when a camera starts (`OnCameraStarted`, not modelled: the app's fire key
-//!   is read from the held state), and nothing takes their movement away.
-//! * **Skip.** `UserBreak1`/`UserBreak2` stop the camera when user break is enabled
-//!   (`GameplayWorld::camera_user_break`); what raises them in the original was not found, so the
-//!   app takes Enter, Space, a left click or the pad's south button (a stand-in).
+//! * **Players meanwhile** are invulnerable and take no impulses (`PlaySession`), and they stand
+//!   still (T09-580): while a camera is current the player brain reads its two fire commands for
+//!   the skip and nothing else, and hands the puppet empty actions ([`CutsceneLock`]).
+//! * **Skip.** The primary fire command raises `UserBreak1` and the secondary one `UserBreak2`
+//!   (T09-581), which stop the camera when user break is enabled
+//!   (`GameplayWorld::camera_user_break`). The app binds no gamepad button to fire, so the pad's
+//!   south button skips as well (a stand-in). The press that skipped does not fire the weapon.
 //! * **Stand-in:** the original's HUD gets a "camera active" flag whose effect was not followed;
 //!   the app draws no HUD while a camera plays (script messages included until T09-092 draws
 //!   them).
 
 use ss2_core::math::Quat;
 use ss2_game::entities::GameplayWorld;
-use ss2_platform_api::{GamepadButton, InputEvent, KeyCode, MouseButton};
+use ss2_game::play::PlayInput;
+use ss2_platform_api::{Binding, GamepadButton, InputEvent};
 use ss2_render_api::{Camera, Projection};
 use ss2_sim::EntityId;
 use ss2_ui::{Color, DrawList, Quad, Rect};
 
-/// Whether `input` asks to skip a cutscene: Enter, Space, a left click or the pad's south button,
-/// pressed (a stand-in, module docs).
-pub(crate) fn is_skip_input(input: &InputEvent) -> bool {
-    matches!(
-        input,
-        InputEvent::Key {
-            key: KeyCode::Enter | KeyCode::Space,
-            pressed: true,
-            ..
-        } | InputEvent::MouseButton {
-            button: MouseButton::Left,
-            pressed: true,
-        } | InputEvent::GamepadButton {
-            button: GamepadButton::South,
-            pressed: true,
-            ..
+use crate::controls::{ALT_FIRE, FIRE, KeyMap};
+
+/// Whether `input` asks to skip a cutscene (T09-581): the press of a key or button that `keys`
+/// binds to primary or secondary fire, or of the pad's south button (module docs).
+pub(crate) fn is_skip_input(input: &InputEvent, keys: &KeyMap) -> bool {
+    let Some((binding, true, false)) = crate::play_input::binding_of(input) else {
+        return false;
+    };
+    binding == Binding::GamepadButton(GamepadButton::South)
+        || keys.has(FIRE, binding)
+        || keys.has(ALT_FIRE, binding)
+}
+
+/// What a cutscene leaves of the player's controls (T09-580, T09-581): nothing while a camera is
+/// the view, and after a skip no fire until the fire buttons have been let go.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct CutsceneLock {
+    camera: bool,
+    wait_for_release: bool,
+}
+
+impl CutsceneLock {
+    /// A fire press has just stopped the camera.
+    pub(crate) fn skipped(&mut self) {
+        self.wait_for_release = true;
+    }
+
+    /// Take this frame's state: whether a camera is the view, and whether primary or secondary
+    /// fire is held.
+    pub(crate) fn step(&mut self, camera: bool, fire_held: bool) {
+        self.camera = camera;
+        if !camera && !fire_held {
+            self.wait_for_release = false;
         }
-    )
+    }
+
+    /// Whether the weapon's triggers reach the weapon.
+    pub(crate) fn fire_allowed(self) -> bool {
+        !self.camera && !self.wait_for_release
+    }
+
+    /// The part of `input` that reaches the player.
+    pub(crate) fn filter(self, input: PlayInput) -> PlayInput {
+        if self.camera {
+            return PlayInput::default();
+        }
+        PlayInput {
+            fire: input.fire && !self.wait_for_release,
+            alt_fire: input.alt_fire && !self.wait_for_release,
+            ..input
+        }
+    }
 }
 
 /// A rectangle in window pixels.
