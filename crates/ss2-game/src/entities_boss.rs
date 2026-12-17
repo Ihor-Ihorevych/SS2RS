@@ -728,9 +728,17 @@ impl GameplayWorld {
         let text = args.first().and_then(MacroValue::as_str).unwrap_or("");
         let mut any = false;
         for &id in targets {
-            if name == "macInflictDamage" && super::player_slot_of(id).is_some() {
-                let amount = args.first().and_then(MacroValue::number).unwrap_or(0.0);
-                self.boss.player_damage.push(amount as f32);
+            // T09-543: `DropDead` of a player (the killing fields of `1_4_approachingcity` and
+            // `4_3_bone_yard`) is a blow nothing survives; the session applies it to the player.
+            if matches!(name, "macInflictDamage" | "DropDead")
+                && super::player_slot_of(id).is_some()
+            {
+                let amount = if name == "DropDead" {
+                    super::queries::INSTAKILL_DAMAGE
+                } else {
+                    args.first().and_then(MacroValue::number).unwrap_or(0.0) as f32
+                };
+                self.boss.player_damage.push(amount);
                 any = true;
                 continue;
             }

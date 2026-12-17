@@ -2,7 +2,8 @@
 //! weapon and for the enemies of `1_1_jungle`, `1_2_ApproachingVillage`, `1_3_village`,
 //! `1_4_approachingcity`, `5_2_seasidetownapproaching`, `2_1_swamp`, `2_2_deserted_base`,
 //! `2_3_branchester`, `1_5_city_suburbs`, `1_6_inside_temple`, `1_7_city_metropolis`, `2_4_woodstock`,
-//! `2_5_land_of_giants` and `2_6_bossarena`, the numbers OUR data
+//! `2_5_land_of_giants`, `2_6_bossarena`, `4_1_wasteland`, `4_2_canyon`, `4_3_bone_yard` and
+//! `4_4_bossarena`, the numbers OUR data
 //! and code give (damage per shot, rate of fire, projectile speed, enemy health, walk and run
 //! speed, time to kill) are set against the numbers the original's own files hold.
 //!
@@ -694,6 +695,92 @@ const ENEMIES: &[EnemyOracle] = &[
         run_overs: &[],
         bullets: &[],
     },
+    // The cast first met in chapter 4 (`4_1_wasteland`, `4_2_canyon`, `4_3_bone_yard`): the Kleer
+    // and its flier, the bone snakes and the scorpions.
+    EnemyOracle {
+        stem: "Kleer",
+        behavior: "Kleer",
+        health: 96.0,
+        speed: (8.5, 9.5),
+        bands: &[
+            (3.0, 1.0),
+            (6.0, 1.0),
+            (25.0, 1.0),
+            (70.0, 1.0),
+            (500.0, 1.0),
+        ],
+        melee: &[("Slash", 15.0, 3.0)],
+        shoot: &[("Chainballs", 0.0, 0.0, 0.0, 30.0, 10.0)],
+        leaps: &[("Jump", 20.0)],
+        run_overs: &[],
+        bullets: &[],
+    },
+    EnemyOracle {
+        stem: "Kleer_Flying",
+        behavior: "Kleer_Flying",
+        health: 100.0,
+        speed: (7.0, 7.0),
+        bands: &[],
+        melee: &[],
+        shoot: &[("Shoot", 0.7, 0.0, 0.0, 60.0, 10.0)],
+        leaps: &[],
+        run_overs: &[],
+        bullets: &[],
+    },
+    EnemyOracle {
+        stem: "BoneSnake",
+        behavior: "BoneSnake",
+        health: 70.0,
+        speed: (3.5, 3.5),
+        bands: &[(4.0, 1.0), (16.0, 1.2), (40.0, 1.0), (500.0, 1.0)],
+        melee: &[("Melee", 15.0, 3.0)],
+        shoot: &[("Shoot", 0.5, 0.0, 0.5, 30.0, 10.0)],
+        leaps: &[],
+        run_overs: &[],
+        bullets: &[],
+    },
+    EnemyOracle {
+        stem: "BoneSnake_Big",
+        behavior: "BoneSnake_Big",
+        health: 800.0,
+        speed: (5.0, 5.0),
+        bands: &[(16.0, 1.0), (80.0, 1.0), (700.0, 1.0)],
+        melee: &[("Melee", 15.0, 10.0)],
+        shoot: &[("Shoot", 0.5, 0.0, 0.5, 25.0, 5.0)],
+        leaps: &[],
+        run_overs: &[],
+        bullets: &[],
+    },
+    EnemyOracle {
+        stem: "Scorp",
+        behavior: "Scorp",
+        health: 125.0,
+        speed: (8.0, 8.0),
+        bands: &[
+            (4.25, 1.0),
+            (10.0, 1.4),
+            (30.0, 0.5),
+            (80.0, 1.0),
+            (500.0, 1.2),
+        ],
+        melee: &[("Melee", 20.0, 4.0)],
+        shoot: &[("Shoot", 0.5, 0.0, 0.5, 100.0, 5.0)],
+        leaps: &[],
+        run_overs: &[],
+        bullets: &[],
+    },
+    EnemyOracle {
+        stem: "Scorp_Big",
+        behavior: "Scorp_Big",
+        health: 600.0,
+        speed: (8.0, 8.0),
+        bands: &[(6.0, 1.0), (20.0, 1.0), (120.0, 1.0), (700.0, 1.2)],
+        melee: &[("Melee", 20.0, 6.0)],
+        shoot: &[("Shoot", 0.2, 0.0, 0.0, 100.0, 10.0)],
+        leaps: &[],
+        run_overs: &[],
+        bullets: &[],
+    },
 ];
 
 /// The speed a character of `e` takes for a random number `r` of its spawn.
@@ -708,13 +795,14 @@ const SNIPER_MULTIPLIER: &[(&str, f32)] = &[
     ("BullSoldier", 0.5),
     ("Tank", 0.5),
     ("Tank_General", 0.5),
+    ("Scorp_Big", 0.5),
     ("Spider_Big", 0.25),
     ("Tank_Monster", 0.5),
     ("Tmech", 0.5),
 ];
 
 /// The levels whose cast this is.
-const LEVELS: [&str; 14] = [
+const LEVELS: [&str; 18] = [
     "1_1_jungle",
     "1_2_approachingvillage",
     "1_3_village",
@@ -729,6 +817,10 @@ const LEVELS: [&str; 14] = [
     "2_4_woodstock",
     "2_5_land_of_giants",
     "2_6_bossarena",
+    "4_1_wasteland",
+    "4_2_canyon",
+    "4_3_bone_yard",
+    "4_4_bossarena",
 ];
 
 fn near(a: f32, b: f32) -> bool {
@@ -1925,6 +2017,24 @@ const CHAPTER_TWO: &[CityOracle] = &[
     },
 ];
 
+/// The boss of `4_4_bossarena`: its speed, the shot, the kick of its file. The bands of its two
+/// states, its melee and run-over and its healing are read by
+/// [`the_boss_of_the_kleer_arena_matches_the_originals_numbers`].
+const CHAPTER_FOUR: &[CityOracle] = &[CityOracle {
+    group: "Bosses",
+    stem: "Kleerofski",
+    class: "SLeggedCharacterEntity",
+    behavior: ("Bosses", "Kleerofski"),
+    alignment: 1,
+    health: 5000.0,
+    speed: 30.0,
+    bands: None,
+    shoot: &[("Fireball", 0.0, 0.0, 0.0, 30.0, 20.0)],
+    bullets: &[],
+    kick: Some((30.0, 30.0, 1.0, 3000.0)),
+    ride: None,
+}];
+
 /// All of `table`.
 fn everything(table: &'static [CityOracle]) -> Vec<&'static CityOracle> {
     table.iter().collect()
@@ -1938,6 +2048,7 @@ fn picked(stems: &[&str]) -> Vec<&'static CityOracle> {
             CITY.iter()
                 .chain(LATE)
                 .chain(CHAPTER_TWO)
+                .chain(CHAPTER_FOUR)
                 .find(|o| o.stem == *stem)
                 .unwrap_or_else(|| panic!("{stem} is in a city table"))
         })
@@ -1958,6 +2069,144 @@ fn the_machines_of_woodstock_and_the_land_of_giants_match_the_originals_numbers(
         &picked(&["RollingBall", "Tank_General", "Spider"]),
     );
     check_machines(&["2_6_bossarena"], &picked(&["ZumZum"]));
+}
+
+/// The boss of `4_4_bossarena` as the file's numbers have him: the shot and kick through the
+/// machine table, then what the table has no column for.
+#[test]
+fn the_boss_of_the_kleer_arena_matches_the_originals_numbers() {
+    check_machines(&["4_4_bossarena"], &picked(&["Kleerofski"]));
+
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let mut world = GameplayWorld::new();
+    let boss = machine_puppet(&mut world, &vfs, &CHAPTER_FOUR[0], 0);
+    let mut diffs = Diffs::default();
+    // Healing 4,999 to 5,000 at 200 a second: the boss mends itself as soon as it is hurt.
+    match boss.body.and_then(|b| b.healing) {
+        Some(h) => {
+            diffs.check("boss healing start", h.start, 4999.0);
+            diffs.check("boss healing end", h.end, 5000.0);
+            diffs.check("boss healing per second", h.per_second, 200.0);
+        }
+        None => diffs.0.push("the boss has no healing".to_string()),
+    }
+    let brain = boss.brain.as_ref().expect("the boss has a brain");
+    match brain.attacks.melee_named("Melee") {
+        Some(m) => {
+            diffs.check("boss melee damage", m.damage, 40.0);
+            diffs.check("boss melee radius", m.range, 12.0);
+        }
+        None => diffs.0.push("the boss has no melee".to_string()),
+    }
+    match brain.attacks.run_over_named("RunOverFoe") {
+        Some(r) => diffs.check("boss run-over speed factor", r.speed, 1.6),
+        None => diffs.0.push("the boss has no run-over".to_string()),
+    }
+    // The two states and the speed each band's mover asks for (`Default` stays near the diamond,
+    // `Agressive` circles and backs away at one and a half times the speed).
+    let nominal = boss.nominal_speed(0.25, f32::NAN);
+    /// One band of a state: its far end, the speed factor of its mover and the mover.
+    type StateBand = (f32, f32, &'static str);
+    let states: &[(&str, &[StateBand])] = &[
+        (
+            "Default",
+            &[
+                (12.0, STILL, "DontMove"),
+                (20.0, 1.0, "AwayFromFoe"),
+                (70.0, 1.0, "StayInArea"),
+                (100_000.0, 1.0, "TowardsFoe"),
+            ],
+        ),
+        (
+            "Agressive",
+            &[
+                (20.0, 1.5, "AwayFromFoe"),
+                (70.0, 1.0, "CircleAroundFoe"),
+                (1000.0, 1.0, "TowardsFoe"),
+            ],
+        ),
+    ];
+    for &(name, bands) in states {
+        let Some(state) = brain.def.state_index(name) else {
+            diffs.0.push(format!("the boss has no {name} state"));
+            continue;
+        };
+        let mut start = 0.0;
+        for &(end, factor, mover) in bands {
+            let at = (start + end) / 2.0;
+            let plan = brain::plan(
+                brain,
+                state as u16,
+                Some(at),
+                nominal,
+                1.0,
+                0.25,
+                Medium::Land,
+            );
+            if plan.matched.is_none() {
+                diffs.0.push(format!("{name}: no band at {at} m"));
+            }
+            if !format!("{:?}", plan.mover).starts_with(mover) {
+                diffs.0.push(format!(
+                    "{name} at {at} m: mover {:?}, original {mover}",
+                    plan.mover
+                ));
+            }
+            if factor != STILL {
+                diffs.check(
+                    format!("{name} speed at {at} m"),
+                    plan.engagement.chase_speed,
+                    nominal * factor,
+                );
+            }
+            start = end;
+        }
+    }
+    diffs.finish();
+}
+
+/// A puppet of `o` made as the levels' spawners make it, with its attacks resolved.
+fn machine_puppet(
+    world: &mut GameplayWorld,
+    vfs: &dyn Vfs,
+    o: &CityOracle,
+    serial: usize,
+) -> PuppetRuntime {
+    let stem = o.stem;
+    let params = format!("{DB}/Puppets/{}/{stem}.ep", o.group);
+    let behavior = format!("{DB}/Behaviors/{}/{}.cb", o.behavior.0, o.behavior.1);
+    let id = 920_000 + serial as u32;
+    let record = Record {
+        placement: Some(Transform::from_translation([0.0, 0.0, 0.0])),
+        ..Record::new(id, o.class)
+    }
+    .member("CEntity", "1", RecordValue::Int(i64::from(id)))
+    .member(
+        "SPuppetEntity",
+        "en_pppPuppetParams",
+        RecordValue::File(params),
+    )
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(1))
+    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(1))
+    .member(
+        "SPuppetEntity",
+        "en_baAlignment",
+        RecordValue::Int(o.alignment),
+    );
+    let record = if o.behavior.0.is_empty() {
+        record
+    } else {
+        record.member(
+            "SPuppetEntity",
+            "en_pcbCharacterBehavior",
+            RecordValue::File(behavior),
+        )
+    };
+    let report = world.spawn_records(&[record]);
+    let entity = report.entities[0].1.expect("the puppet spawned");
+    world.resolve_enemy_attacks(vfs, &AiProfile::default());
+    world.puppet(entity).expect("the puppet").clone()
 }
 
 /// Spawns each machine of `table` as the levels' spawners make it and sets its numbers against the
@@ -1991,39 +2240,7 @@ fn check_machines(level_ids: &[&str], table: &[&CityOracle]) {
                 .0
                 .push(format!("{stem} with {behavior} is not in the levels"));
         }
-        let puppet = {
-            let id = 920_000 + serial as u32;
-            let record = Record {
-                placement: Some(Transform::from_translation([0.0, 0.0, 0.0])),
-                ..Record::new(id, o.class)
-            }
-            .member("CEntity", "1", RecordValue::Int(i64::from(id)))
-            .member(
-                "SPuppetEntity",
-                "en_pppPuppetParams",
-                RecordValue::File(params.clone()),
-            )
-            .member("SPuppetEntity", "en_slHealth", RecordValue::Int(1))
-            .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(1))
-            .member(
-                "SPuppetEntity",
-                "en_baAlignment",
-                RecordValue::Int(o.alignment),
-            );
-            let record = if o.behavior.0.is_empty() {
-                record
-            } else {
-                record.member(
-                    "SPuppetEntity",
-                    "en_pcbCharacterBehavior",
-                    RecordValue::File(behavior),
-                )
-            };
-            let report = world.spawn_records(&[record]);
-            let entity = report.entities[0].1.expect("the puppet spawned");
-            world.resolve_enemy_attacks(&vfs, &AiProfile::default());
-            world.puppet(entity).expect("the puppet").clone()
-        };
+        let puppet = machine_puppet(&mut world, &vfs, o, serial);
         diffs.check(format!("{stem} health"), puppet.health, o.health);
         diffs.check(format!("{stem} max health"), puppet.max_health, o.health);
         let rnd = 0.25;
@@ -2360,6 +2577,61 @@ const DEATHS: &[DeathOracle] = &[
         hotspot: 4.0,
         impulse: 2000.0,
     },
+    // The cast first met in chapter 4: all six burst into nothing that hurts or throws.
+    DeathOracle {
+        stem: "Kleer",
+        threshold: 0,
+        ignore_bullets: false,
+        damage: 0.0,
+        falloff: 0.0,
+        hotspot: 0.0,
+        impulse: 0.0,
+    },
+    DeathOracle {
+        stem: "Kleer_Flying",
+        threshold: 0,
+        ignore_bullets: false,
+        damage: 0.0,
+        falloff: 0.0,
+        hotspot: 0.0,
+        impulse: 0.0,
+    },
+    DeathOracle {
+        stem: "BoneSnake",
+        threshold: 0,
+        ignore_bullets: false,
+        damage: 0.0,
+        falloff: 0.0,
+        hotspot: 0.0,
+        impulse: 0.0,
+    },
+    DeathOracle {
+        stem: "BoneSnake_Big",
+        threshold: 0,
+        ignore_bullets: false,
+        damage: 0.0,
+        falloff: 0.0,
+        hotspot: 0.0,
+        impulse: 0.0,
+    },
+    DeathOracle {
+        stem: "Scorp",
+        threshold: 0,
+        ignore_bullets: false,
+        damage: 0.0,
+        falloff: 0.0,
+        hotspot: 0.0,
+        impulse: 0.0,
+    },
+    DeathOracle {
+        stem: "Scorp_Big",
+        threshold: 0,
+        ignore_bullets: false,
+        damage: 0.0,
+        falloff: 0.0,
+        hotspot: 0.0,
+        impulse: 0.0,
+    },
     DeathOracle {
         stem: "NPCs/Zixie_Chief",
         threshold: 0,
@@ -2436,8 +2708,9 @@ fn the_deaths_of_the_seaside_cast_match_the_originals_numbers() {
     diffs.finish();
 }
 
-/// The bodies of the cast that do not blow up when they die (`pdp_bExplodes` 0).
-const NO_BLAST: [&str; 2] = ["Animals/Worm", "Bosses/ZumZum"];
+/// The bodies of the cast that do not blow up when they die (`pdp_bExplodes` 0): the worm and the
+/// bosses of chapter 2 and chapter 4.
+const NO_BLAST: [&str; 3] = ["Animals/Worm", "Bosses/ZumZum", "Bosses/Kleerofski"];
 
 /// One shooting process of a machine of `5_2_seasidetownapproaching` (an aircraft, a turret): its id,
 /// start distance, the waits before, for the aim and after, and the speed and direct damage of the
@@ -2523,6 +2796,12 @@ const MACHINES: &[MachineOracle] = &[
             ("FireNeedle", -1.0, 0.5, 0.0, -1.0, Some((100.0, 30.0))),
         ],
     },
+    // The boss of `4_4_bossarena`: one fireball (30 m/s, 20), fired from any distance, no waits.
+    MachineOracle {
+        file: "Bosses/Kleerofski",
+        health: 5000.0,
+        shoot: &[("Fireball", -1.0, 0.0, 0.0, 0.0, Some((30.0, 20.0)))],
+    },
     // The little flier the boss's flies spawner makes, the giant worms of `2_5_land_of_giants`
     // (one bullet of 5 a shot) and the harmless flies of the same level.
     MachineOracle {
@@ -2553,13 +2832,14 @@ const MACHINES: &[MachineOracle] = &[
 ];
 
 /// The levels whose machines are checked.
-const MACHINE_LEVELS: [&str; 6] = [
+const MACHINE_LEVELS: [&str; 7] = [
     "5_2_seasidetownapproaching",
     "2_1_swamp",
     "2_2_deserted_base",
     "2_4_woodstock",
     "2_5_land_of_giants",
     "2_6_bossarena",
+    "4_4_bossarena",
 ];
 
 /// The aircraft, turrets and balls the spawners of `5_2_seasidetownapproaching` make have the
