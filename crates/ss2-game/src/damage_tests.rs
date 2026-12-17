@@ -499,3 +499,52 @@ fn the_player_s_difficulty_multiplier_scales_only_a_positive_amount() {
     let outcome = receive_damage(&hit(0.0, DamageType::Bullet), None, &mut player, &tourist);
     assert_eq!((outcome.scaled_amount, player.health), (0.0, 60.0));
 }
+
+fn own_blast(dealer: Dealer, damage_type: DamageType) -> Damage {
+    Damage {
+        amount: 30.0,
+        damage_type,
+        dealer,
+        direction: Vec3::ZERO,
+        point: Vec3::ZERO,
+    }
+}
+
+#[test]
+fn only_tourist_and_easy_wave_off_the_players_own_explosion() {
+    use crate::difficulty::Difficulty;
+    let me = TargetId(0);
+    let own = own_blast(Dealer::Puppet(me), DamageType::Explosion);
+    for (level, waved) in [
+        (Difficulty::Tourist, true),
+        (Difficulty::Easy, true),
+        (Difficulty::Normal, false),
+        (Difficulty::Hard, false),
+        (Difficulty::Serious, false),
+    ] {
+        assert_eq!(waves_off_own_blast(level, &own, me), waved, "{level}");
+    }
+}
+
+#[test]
+fn a_hit_that_is_not_his_own_explosion_is_never_waved_off() {
+    use crate::difficulty::Difficulty;
+    let me = TargetId(0);
+    let level = Difficulty::Tourist;
+    // Another dealer's blast, the world's, and his own hit of another type all count.
+    assert!(!waves_off_own_blast(
+        level,
+        &own_blast(Dealer::Puppet(TargetId(7)), DamageType::Explosion),
+        me
+    ));
+    assert!(!waves_off_own_blast(
+        level,
+        &own_blast(Dealer::World, DamageType::Explosion),
+        me
+    ));
+    assert!(!waves_off_own_blast(
+        level,
+        &own_blast(Dealer::Puppet(me), DamageType::Bullet),
+        me
+    ));
+}
