@@ -21,7 +21,7 @@
 use std::collections::BTreeMap;
 
 use ss2_core::math::{Mat4, Quat, Vec3};
-use ss2_meta::{Container, Decoded, Value};
+use ss2_meta::{Decoded, Value};
 use ss2_physics::query::{DynamicCollider, PhysMaterialId};
 use ss2_sim::{EntityId, MemberKey, Record, RecordValue, SpawnReport};
 use ss2_vfs::{Vfs, VfsPath};
@@ -127,7 +127,7 @@ impl GameplayWorld {
     /// Read the level's diamond hands (module docs).
     pub(super) fn collect_diamonds(
         &mut self,
-        wld_bytes: &[u8],
+        wld: Option<&ss2_sim::wld_records::ParsedWld<'_>>,
         records: &[Record],
         report: &SpawnReport,
     ) {
@@ -145,8 +145,7 @@ impl GameplayWorld {
             .iter()
             .filter_map(|&(record, id)| id.map(|id| (record, id)))
             .collect();
-        let container = Container::parse(wld_bytes).ok();
-        let decoded = container.as_ref().and_then(|c| c.decode_objects().ok());
+        let decoded = wld.map(|w| &w.decoded);
         for (record, id) in hands {
             let entity = |name: &str| number(record, "CDiamondHandEntity", name);
             let place = match record.find(&MemberKey::named("CDiamondHandEntity", "en_cptType")) {
@@ -174,7 +173,6 @@ impl GameplayWorld {
                 ("en_hmrDiamond", "en_pmcDiamond"),
             ] {
                 let placed = decoded
-                    .as_ref()
                     .zip(reference(record, member))
                     .and_then(|(d, r)| renderable(d, r));
                 if let (Some((rotation, translation, stretch)), Some(model)) =

@@ -3,7 +3,7 @@
 //! puppets; and its water (T07-018, [`crate::fluids`]). A child of `entities`.
 
 use ss2_core::math::{Mat4, Quat, Vec3};
-use ss2_meta::{Container, Decoded, Value};
+use ss2_meta::{Decoded, Value};
 use ss2_sim::{EntityId, MemberKey, Record, RecordValue, SpawnReport};
 
 use super::{GameplayWorld, KILL_SENTINEL, player_entity_id, transform_matrix};
@@ -141,7 +141,7 @@ impl GameplayWorld {
     /// Read the level's killers (their volumes are objects of the file) and freezing zones.
     pub(super) fn collect_hazards(
         &mut self,
-        wld_bytes: &[u8],
+        wld: Option<&ss2_sim::wld_records::ParsedWld<'_>>,
         records: &[Record],
         report: &SpawnReport,
     ) {
@@ -173,10 +173,7 @@ impl GameplayWorld {
         if !spawned().any(|(r, _)| r.class == "SKillerEntity" || r.class == "CFluidEntity") {
             return;
         }
-        let Ok(container) = Container::parse(wld_bytes) else {
-            return;
-        };
-        let Ok(decoded) = container.decode_objects() else {
+        let Some(decoded) = wld.map(|w| &w.decoded) else {
             return;
         };
         // T07-018: the water. `CFluidEntity.1` is its fluid hull.
@@ -189,7 +186,7 @@ impl GameplayWorld {
             else {
                 continue;
             };
-            if let Some(fluid) = fluid_hull(&decoded, *hull) {
+            if let Some(fluid) = fluid_hull(decoded, *hull) {
                 self.fluids.insert(id, fluid);
             }
         }
@@ -202,7 +199,7 @@ impl GameplayWorld {
             else {
                 continue;
             };
-            let Some((kind, sizes, offset)) = primitive_hull(&decoded, *hull) else {
+            let Some((kind, sizes, offset)) = primitive_hull(decoded, *hull) else {
                 continue;
             };
             let mut killer = Killer::new(kind, sizes, offset);

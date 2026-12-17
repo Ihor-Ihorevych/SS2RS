@@ -103,7 +103,7 @@ impl GameplayWorld {
     /// `spawn_level` spawned, `wld_bytes` the file the tactics' movers are read from.
     pub(super) fn collect_patrol_data(
         &mut self,
-        wld_bytes: &[u8],
+        wld: Option<&ss2_sim::wld_records::ParsedWld<'_>>,
         records: &[Record],
         report: &ss2_sim::SpawnReport,
     ) {
@@ -113,7 +113,9 @@ impl GameplayWorld {
             .filter_map(|&(record, id)| id.map(|id| (record, id)))
             .collect();
         let resolve = |id: u32| entity_of.get(&id).copied();
-        let movers = ss2_sim::wld_records::mover_objects(wld_bytes).unwrap_or_default();
+        let movers = wld
+            .and_then(|w| ss2_sim::wld_records::mover_objects_in(w).ok())
+            .unwrap_or_default();
         for record in records {
             let Some(&id) = entity_of.get(&record.id) else {
                 continue;

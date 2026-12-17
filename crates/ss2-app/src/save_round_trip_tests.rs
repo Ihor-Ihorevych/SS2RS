@@ -1,7 +1,8 @@
 //! A save made while playing `1_1_jungle` (also on a dinosaur), `1_2_ApproachingVillage`, `1_3_Village`,
 //! `1_4_ApproachingCity` (in a turret, the rolling ball and the hover fighter), `1_5_City_Suburbs` (in the air
 //! after a launch pad), `2_1_swamp`, `2_3_branchester` (the ledge trap in mid swing), `2_5_land_of_giants` (a match
-//! still tied), `5_6_skyislands` (prisoners and balloons tied to a mover, the can game) or the boss arena `2_6` comes
+//! still tied), `5_6_skyislands` (prisoners and balloons tied to a mover, the can game), the boss arena `2_6` or in
+//! a first fight of `3_1`, `4_1`, `4_3`, `6_1`, `7_3` or `7_5` comes
 //! back (T10-045): the whole
 //! state is the same after the load, what a player would notice (where they stand, their health, ammo and
 //! weapon, the enemies and their health, the music, what was picked up, the doors and movers, what the
@@ -484,7 +485,7 @@ fn first_fight(a: &mut App) {
     playing(a).session.set_vitals(63.0, 17.0);
 }
 
-/// The start of `2_1_swamp`: the detectors near the start are walked into (they bring the first
+/// The start of `2_1_swamp`, `4_1_wasteland` and `4_3_bone_yard`: the detectors near the start are walked into (they bring the first
 /// enemies), then the fight.
 fn swamp(a: &mut App) {
     frames(a, 120);
@@ -869,4 +870,36 @@ fn a_quick_save_in_the_can_game_of_5_6_comes_back_and_plays_on_the_same() {
 #[test]
 fn a_quick_save_in_the_boss_fight_of_2_6_comes_back_and_plays_on_the_same() {
     round_trip("2_6_bossarena", first_fight);
+}
+
+// Chapters 3, 4, 6 and 7: the first fight of an early level of each.
+
+#[test]
+fn a_quick_save_on_3_1_comes_back_and_plays_on_the_same() {
+    round_trip("3_1_chifang_suburbs", first_fight);
+}
+
+#[test]
+fn a_quick_save_on_4_1_comes_back_and_plays_on_the_same() {
+    round_trip("4_1_wasteland", swamp);
+}
+
+#[test]
+fn a_quick_save_on_4_3_comes_back_and_plays_on_the_same() {
+    round_trip("4_3_bone_yard", swamp);
+}
+
+#[test]
+fn a_quick_save_on_6_1_comes_back_and_plays_on_the_same() {
+    round_trip("6_1_compound", first_fight);
+}
+
+#[test]
+fn a_quick_save_on_7_3_comes_back_and_plays_on_the_same() {
+    round_trip("7_3_arenas_desertstadium", first_fight);
+}
+
+#[test]
+fn a_quick_save_on_7_5_comes_back_and_plays_on_the_same() {
+    round_trip("7_5_arenas_lavastadium", first_fight);
 }

@@ -1,9 +1,8 @@
 //! Tests of the entity model (`model.rs`).
 
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::f32::consts::FRAC_1_SQRT_2;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use crate::entity::EntityId;
 use crate::model::{Behavior, ClassError, ClassSpec, Classes, EntityModel, Transform};
@@ -12,13 +11,13 @@ use crate::reflect::{ClassDesc, PropertyDesc, PropertyType, PropertyValue};
 use crate::schedule::{Schedule, TickContext};
 use crate::world::World;
 
-type Hook = Rc<dyn Fn(EntityId, &mut EntityModel, u32)>;
+type Hook = Arc<dyn Fn(EntityId, &mut EntityModel, u32) + Send + Sync>;
 
 /// A shared log of callbacks and hooks that run on a given (label, callback).
 #[derive(Clone, Default)]
 struct Rig {
-    log: Rc<RefCell<Vec<String>>>,
-    hooks: Rc<RefCell<BTreeMap<(String, &'static str), Hook>>>,
+    log: Arc<Mutex<Vec<String>>>,
+    hooks: Arc<Mutex<BTreeMap<(String, &'static str), Hook>>>,
 }
 
 impl Rig {
@@ -26,11 +25,12 @@ impl Rig {
         &self,
         label: &str,
         event: &'static str,
-        f: impl Fn(EntityId, &mut EntityModel, u32) + 'static,
+        f: impl Fn(EntityId, &mut EntityModel, u32) + Send + Sync + 'static,
     ) {
         self.hooks
-            .borrow_mut()
-            .insert((label.to_string(), event), Rc::new(f));
+            .lock()
+            .unwrap()
+            .insert((label.to_string(), event), Arc::new(f));
     }
 
     fn hit(&self, event: &'static str, me: EntityId, m: &mut EntityModel, state: u32) {
@@ -43,15 +43,15 @@ impl Rig {
         } else {
             format!("{event}:{label}")
         };
-        self.log.borrow_mut().push(entry);
-        let hook = self.hooks.borrow().get(&(label, event)).cloned();
+        self.log.lock().unwrap().push(entry);
+        let hook = self.hooks.lock().unwrap().get(&(label, event)).cloned();
         if let Some(h) = hook {
             h(me, m, state);
         }
     }
 
     fn take(&self) -> Vec<String> {
-        std::mem::take(&mut self.log.borrow_mut())
+        std::mem::take(&mut self.log.lock().unwrap())
     }
 }
 

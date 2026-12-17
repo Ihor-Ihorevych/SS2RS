@@ -183,7 +183,7 @@ impl<W> Scenario<W> {
         phase: Phase,
         name: &str,
         order: i32,
-        system: impl FnMut(&mut W, &TickContext) + 'static,
+        system: impl FnMut(&mut W, &TickContext) + Send + 'static,
     ) -> Result<(), ScheduleError> {
         self.sim.schedule_mut().add(phase, name, order, system)
     }

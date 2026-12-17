@@ -6,7 +6,7 @@
 //! ([`GameplayWorld::barrier_action`]).
 
 use ss2_core::math::{Mat4, Vec3};
-use ss2_meta::{Container, Decoded};
+use ss2_meta::Decoded;
 use ss2_sim::{EntityId, MemberKey, Record, RecordValue, SpawnReport};
 
 use super::hazard_glue::numbers;
@@ -72,7 +72,7 @@ impl GameplayWorld {
     /// [`Self::spawn_level`]). `CForceFieldEntity.1` is the field's hull.
     pub(super) fn collect_force_fields(
         &mut self,
-        wld_bytes: &[u8],
+        wld: Option<&ss2_sim::wld_records::ParsedWld<'_>>,
         records: &[Record],
         report: &SpawnReport,
     ) {
@@ -85,10 +85,7 @@ impl GameplayWorld {
         if fields.is_empty() {
             return;
         }
-        let Ok(container) = Container::parse(wld_bytes) else {
-            return;
-        };
-        let Ok(decoded) = container.decode_objects() else {
+        let Some(decoded) = wld.map(|w| &w.decoded) else {
             return;
         };
         for (record, id) in fields {
@@ -97,7 +94,7 @@ impl GameplayWorld {
             else {
                 continue;
             };
-            if let Some(field) = hull_field(&decoded, *hull) {
+            if let Some(field) = hull_field(decoded, *hull) {
                 self.barriers.volumes.insert(id, field);
             }
         }

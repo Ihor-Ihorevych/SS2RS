@@ -383,6 +383,38 @@ pub struct PlaySession {
     auto_aim_hands: bool,
 }
 
+/// A level's gameplay entities and navigation mesh, made from the `.wld` bytes alone (T07-091):
+/// it needs neither the scene nor a session, so a loading thread can make it while the scene is
+/// still being read, for [`PlaySession::adopt_spawned_level`].
+pub struct SpawnedLevel {
+    gameplay: GameplayWorld,
+    report: SpawnReport,
+}
+
+impl SpawnedLevel {
+    /// Spawn the entities of the world in `wld_bytes` and read its navigation mesh. A mesh that
+    /// cannot be read costs the mesh alone (logged).
+    ///
+    /// # Errors
+    /// The bytes could not be read into records.
+    pub fn from_wld_bytes(wld_bytes: &[u8]) -> Result<Self, GameplayError> {
+        let mut gameplay = GameplayWorld::new();
+        let report = gameplay.spawn_level(wld_bytes)?;
+        read_nav_graph(&mut gameplay, wld_bytes);
+        Ok(Self { gameplay, report })
+    }
+}
+
+fn read_nav_graph(gameplay: &mut GameplayWorld, wld_bytes: &[u8]) {
+    match ss2_world::nav::NavGraph::from_wld_bytes(wld_bytes) {
+        Ok(nav) => gameplay.set_nav_graph(nav),
+        Err(e) => tracing::warn!(
+            error = %e,
+            "T07-051: the level's navigation mesh could not be read; AI falls back to the straight line"
+        ),
+    }
+}
+
 impl PlaySession {
     /// Start `scene` walking at its start point; `physics` is its collision world
     /// (`ss2_world::collision::build_static`).
@@ -485,17 +517,29 @@ impl PlaySession {
         wld_bytes: &[u8],
     ) -> Result<SpawnReport, GameplayError> {
         let report = self.gameplay.spawn_level(wld_bytes)?;
+        read_nav_graph(&mut self.gameplay, wld_bytes);
+        self.finish_spawn();
+        Ok(report)
+    }
+
+    /// The rest of [`Self::spawn_gameplay_entities`] for entities already spawned (T07-091): they
+    /// become this session's own, with its gravity, its difficulty and its collision.
+    pub fn adopt_spawned_level(&mut self, spawned: SpawnedLevel) -> SpawnReport {
+        let SpawnedLevel { gameplay, report } = spawned;
+        self.gameplay = gameplay;
+        self.gameplay.set_gravity(self.scene.gravity);
+        // The birth `Self::new` told the empty world it replaces.
+        self.gameplay.player_born();
+        self.finish_spawn();
+        report
+    }
+
+    /// What the spawned entities need from the session they are in.
+    fn finish_spawn(&mut self) {
         // T07-059: the placements the scene detached for the movers carry their own collision, at their
         // live placement, as moving colliders from here on (instead of the static world).
         self.gameplay.register_mover_parts(&self.scene);
         self.physics.set_dynamic(self.gameplay.colliders());
-        match ss2_world::nav::NavGraph::from_wld_bytes(wld_bytes) {
-            Ok(nav) => self.gameplay.set_nav_graph(nav),
-            Err(e) => tracing::warn!(
-                error = %e,
-                "T07-051: the level's navigation mesh could not be read; AI falls back to the straight line"
-            ),
-        }
         // T09-072: every recognised spawner is idle until a level script's own `SpawnSimple`/
         // `SpawnGroup`/`SpawnMaintainGroup`/`RespawnByGroup`/`SpawnOne` names it
         // (`docs/re/spawner-state-machine.md` section 4, routed by `crate::entities::macro_glue`'s
@@ -507,7 +551,6 @@ impl PlaySession {
         // item a spawner owns stays a dormant template (`GameplayWorld::dormant_puppet_templates`).
         self.gameplay
             .set_spawn_effective(self.effective_difficulty());
-        Ok(report)
     }
 
     /// Seconds since the Use key was last pressed (infinite before the first press): how strong and how pulsed the
