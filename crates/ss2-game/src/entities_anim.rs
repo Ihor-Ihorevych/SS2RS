@@ -245,6 +245,21 @@ enum Length {
     Unresolved,
 }
 
+impl MacroAnims {
+    /// Take the model clips of the freshly spawned level over the ones a save carried: a save
+    /// holds the clips' lists but not the skeletons that pose the hulls of a body that follows its
+    /// bones ([`ModelClips::bone_rig`]), which are read with the model. Without them such a puppet
+    /// stops following its bones after a load.
+    pub(super) fn adopt_clips(&mut self, fresh: &Self) {
+        for (params, clips) in &fresh.puppet_clips {
+            self.puppet_clips.insert(params.clone(), clips.clone());
+        }
+        for (id, clips) in &fresh.static_clips {
+            self.static_clips.insert(*id, Arc::clone(clips));
+        }
+    }
+}
+
 impl GameplayWorld {
     /// Remember the static models and cameras just spawned. Called by [`Self::spawn_records`].
     pub(super) fn collect_macro_anims(&mut self, records: &[Record], report: &SpawnReport) {
