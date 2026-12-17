@@ -18,6 +18,7 @@ pub mod gpu;
 mod hud_frame;
 mod image_diff;
 mod images;
+mod mips;
 mod nine_slice;
 pub mod particles;
 #[cfg(test)]
