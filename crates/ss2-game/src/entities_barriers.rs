@@ -612,19 +612,19 @@ fn collision_triangles(collision: &ss2_format_bmf::CollisionMesh) -> Vec<[Vec3; 
 /// The collision triangles of the embedded models `wanted` names (object ids of the world file),
 /// in each model's own space. A model that cannot be read, is not embedded or has no collision
 /// triangles is missing from the result.
-fn read_models(wld_bytes: &[u8], wanted: &BTreeSet<u32>) -> BTreeMap<u32, Vec<[Vec3; 3]>> {
+fn read_models(
+    wld: Option<&ss2_sim::wld_records::ParsedWld<'_>>,
+    wanted: &BTreeSet<u32>,
+) -> BTreeMap<u32, Vec<[Vec3; 3]>> {
     let mut out = BTreeMap::new();
     if wanted.is_empty() {
         return out;
     }
-    let Ok(container) = ss2_meta::Container::parse(wld_bytes) else {
-        return out;
-    };
-    let Ok(decoded) = container.decode_objects() else {
+    let Some(wld) = wld else {
         return out;
     };
     for &id in wanted {
-        let Ok(model) = ss2_format_mdl::Model::from_object(&container, &decoded, id) else {
+        let Ok(model) = ss2_format_mdl::Model::from_object(&wld.container, &wld.decoded, id) else {
             continue;
         };
         let ss2_format_mdl::MeshSource::Embedded(mesh) = model.mesh() else {
@@ -742,14 +742,17 @@ impl GameplayWorld {
 
     /// Read each barrier field's collision mesh from the world file it was placed from (the
     /// bytes [`Self::spawn_level`] got), scaled by its stretch.
-    pub(super) fn attach_barrier_geometry(&mut self, wld_bytes: &[u8]) {
+    pub(super) fn attach_barrier_geometry(
+        &mut self,
+        wld: Option<&ss2_sim::wld_records::ParsedWld<'_>>,
+    ) {
         let wanted: BTreeSet<u32> = self
             .barriers
             .fields
             .values()
             .filter_map(|f| f.model)
             .collect();
-        let models = read_models(wld_bytes, &wanted);
+        let models = read_models(wld, &wanted);
         for field in self.barriers.fields.values_mut() {
             let Some(local) = field.model.and_then(|m| models.get(&m)) else {
                 continue;

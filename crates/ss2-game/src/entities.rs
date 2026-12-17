@@ -61,7 +61,7 @@ use std::sync::Arc;
 
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_physics::query::{ColliderId, DynamicCollider, PhysMaterialId, SpatialQuery};
-use ss2_sim::wld_records::{WldRecordError, world_records};
+use ss2_sim::wld_records::WldRecordError;
 use ss2_sim::{
     ClassDesc, ClassError, ClassId, ClassSpec, Classes, EntityId, EntityModel, MemberKey,
     PropertyDesc, PropertyType, PropertyValue, Record, RecordValue, SimpleWorld, SpawnReport,
@@ -3603,35 +3603,39 @@ impl GameplayWorld {
     /// # Errors
     /// The bytes could not be read into records ([`GameplayError::Record`]).
     pub fn spawn_level(&mut self, wld_bytes: &[u8]) -> Result<SpawnReport, GameplayError> {
-        let records = world_records(wld_bytes).map_err(GameplayError::Record)?;
+        // Decoded once for every pass below that reads the file's objects (T07-091).
+        let parsed =
+            ss2_sim::wld_records::ParsedWld::parse(wld_bytes).map_err(GameplayError::Record)?;
+        let wld = &parsed;
+        let records = ss2_sim::wld_records::world_records_in(wld).map_err(GameplayError::Record)?;
         // T09-075: the formations, launchers and multi-spawner template lists the spawners point at.
-        if let Ok(objects) = ss2_sim::wld_records::spawner_objects(wld_bytes) {
+        if let Ok(objects) = ss2_sim::wld_records::spawner_objects_in(wld) {
             self.set_spawner_objects(objects);
         }
         // T09-162: the riders the level places its puppets with.
-        if let Ok(objects) = ss2_sim::wld_records::mount_objects(wld_bytes) {
+        if let Ok(objects) = ss2_sim::wld_records::mount_objects_in(wld) {
             self.set_mount_objects(&objects);
         }
         // T09-229: what the joints hang on, for the props they tie.
-        self.joint_hosts = ss2_sim::wld_records::joint_hosts(wld_bytes).unwrap_or_default();
+        self.joint_hosts = ss2_sim::wld_records::joint_hosts_in(wld).unwrap_or_default();
         let report = self.spawn_records(&records);
         // T06-005: the level's music records.
         self.collect_music(&records, &report);
         // T09-046: the level's path markers and tactics (their movers are objects of the file).
-        self.collect_patrol_data(wld_bytes, &records, &report);
+        self.collect_patrol_data(Some(wld), &records, &report);
         self.collect_boss_data(wld_bytes, &records, &report);
         // T09-080: the cameras' own animation sets, from the same bytes.
-        self.collect_camera_anims(wld_bytes, &records, &report);
+        self.collect_camera_anims(wld, &records, &report);
         // T09-081: the barrier fields' collision meshes, from the same bytes.
-        self.attach_barrier_geometry(wld_bytes);
+        self.attach_barrier_geometry(Some(wld));
         // T09-142: the killers' volumes and the freezing zones.
-        self.collect_hazards(wld_bytes, &records, &report);
+        self.collect_hazards(Some(wld), &records, &report);
         // T09-166: the bouncers' volumes and directions.
-        self.collect_bouncers(wld_bytes, &records, &report);
+        self.collect_bouncers(Some(wld), &records, &report);
         // T09-346: the force fields' volumes and pushes.
-        self.collect_force_fields(wld_bytes, &records, &report);
+        self.collect_force_fields(Some(wld), &records, &report);
         // T09-020d: the diamond hands, their chain and where their parts stand.
-        self.collect_diamonds(wld_bytes, &records, &report);
+        self.collect_diamonds(Some(wld), &records, &report);
         // T09-255: the camera shakers.
         self.collect_shakers(&records, &report);
         // T09-070: the level's macro entities and programs, booted on the first think.
@@ -3641,7 +3645,7 @@ impl GameplayWorld {
         // entity id (`Record::id`), the same id `records`/`report.entities` share order with —
         // never an error for a mover whose own chain does not resolve (module docs on
         // `MoverEnvelope::anim`), only for bytes `world_records` would already have refused.
-        if let Ok(anim_sets) = ss2_sim::wld_records::mover_anim_sets(wld_bytes) {
+        if let Ok(anim_sets) = ss2_sim::wld_records::mover_anim_sets_in(wld) {
             for (record, &(_, id)) in records.iter().zip(report.entities.iter()) {
                 let (Some(id), Some(set)) = (id, anim_sets.get(&record.id)) else {
                     continue;

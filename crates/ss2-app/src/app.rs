@@ -856,7 +856,11 @@ impl App {
         self.pending_load = None;
         self.close_slots();
         self.state.scene = Scene::Playing;
-        self.phase = Some(Phase::Loading(Loading::start(self.levels.clone(), id)));
+        self.phase = Some(Phase::Loading(Loading::start(
+            self.levels.clone(),
+            id,
+            self.game.gameplay.difficulty,
+        )));
     }
 
     fn enter_play(&mut self, level: LoadedLevel, level_id: String, name: String) {
@@ -865,7 +869,12 @@ impl App {
             textures,
             physics,
             wld_bytes,
+            prepared,
         } = level;
+        // Where the time of entering a level goes, as the end of each step in ms since the call began.
+        let entered = std::time::Instant::now();
+        let mut laps: Vec<(&'static str, u128)> = Vec::new();
+        let mut lap = |name: &'static str| laps.push((name, entered.elapsed().as_millis()));
         self.controls.release_all();
         self.hud.reset();
         // Deathmatch sessions are not modeled yet, so this is always the single-player table
@@ -876,65 +885,30 @@ impl App {
         // session — the only way to see the feature at all until that console lands.
         let mut debug_draw = DebugDraw::new(4096, 0);
         debug_draw.overlays_mut().set(DebugCategory::Gameplay, true);
-        let mut session = PlaySession::new(scene, physics);
-        // T04-052: the difficulty the options screen (or the settings file) has; set before the level's spawners read it.
-        session.set_difficulty(self.game.gameplay.difficulty);
+        // T07-091: the loading thread has usually made the session and its effects already.
+        let (mut session, mut ready_particles) = match prepared {
+            Some(prepared) => (prepared.session, prepared.particles),
+            None => (
+                crate::play::build_session(
+                    scene,
+                    physics,
+                    &wld_bytes,
+                    None,
+                    self.levels.vfs(),
+                    &level_id,
+                    self.game.gameplay.difficulty,
+                ),
+                None,
+            ),
+        };
+        lap("session");
         // T10-020b: a death waits for the fire key.
         session.set_respawn_on_fire(true);
-        // T09-001: the level's own gameplay entities (player start markers, static models, the
-        // world info entity, puppets and item pickups), spawned on load; the procedural test
-        // room has no `.wld` bytes, so there is nothing to spawn for it.
         if !wld_bytes.is_empty() {
-            match session.spawn_gameplay_entities(&wld_bytes) {
-                Ok(report) => tracing::info!(
-                    entities = report.entities.len(),
-                    unknown_classes = report.unknown.len(),
-                    unknown_records = report.unknown.values().sum::<usize>(),
-                    puppets = session.gameplay().puppet_count(),
-                    "gameplay entities spawned"
-                ),
-                Err(e) => tracing::warn!(error = %e, "gameplay entities not spawned"),
-            }
-            // T09-048: each puppet's own attacks from its `.ep` file, instead of the one shared
-            // profile every enemy used before.
-            if let Some(vfs) = self.levels.vfs() {
-                // T09-031b: the difficulty table of the game's (or a mod's) `GlobalGameParameters.rsc`,
-                // before the enemies are given their health by it.
-                session.load_difficulty_table(vfs);
-                let counts = session.resolve_enemy_attacks(vfs);
-                tracing::info!(
-                    resolved = counts.resolved,
-                    fallback = counts.fallback,
-                    behaviors = counts.behaviors,
-                    behaviors_missing = counts.behaviors_missing,
-                    "enemy attacks resolved"
-                );
-                // T09-050: each puppet's own `GetKillScore`, so a kill credits its real score
-                // instead of 0 (`PlaySession::resolve_kill_scores` module docs).
-                let scored = session.resolve_kill_scores(vfs);
-                tracing::info!(scored, "kill scores resolved");
-                // T09-222: the player's third-person camera.
-                session.resolve_player_cameras(vfs);
-                // T09-345: the level's spawner tweaks (`spawnertweaks.rsc`).
-                let tweaked = session.load_spawner_tweaks(vfs, &level_id);
-                tracing::info!(tweaked, "spawner tweaks applied");
-                // T09-070: the external `.mac` programs some macro entities run; the scripts boot
-                // on the session's first update.
-                let macros = session.resolve_macro_files(vfs);
-                tracing::info!(
-                    entities = macros.entities,
-                    programs = macros.programs_parsed,
-                    failed = macros.programs_failed + macros.files_failed,
-                    mac_files = macros.files_loaded,
-                    "level scripts loaded"
-                );
-                // T09-081: how long each sound entity's sound is, for `PlayOnceWait` (read from the
-                // files' headers; no audio device involved).
-                let lengths = crate::game_sound::resolve_sound_lengths(&mut session, vfs);
-                tracing::info!(lengths, "sound entity lengths resolved");
-            }
             // T09-020g: `--chapter NAME` starts the first level at that chapter.
             if let Some(chapter) = self.start_chapter.take() {
+                // The effects are those of the chapter's level state.
+                ready_particles = None;
                 start_at_chapter(&mut session, &chapter);
             }
             // T09-025b: `PlaySession::new` already called `respawn()` once, before any
@@ -982,6 +956,10 @@ impl App {
             .take()
             .filter(|save| save.info.level_id == level_id);
         let resumed = saved.is_some();
+        if resumed {
+            // As with a chapter: read them from the state the save leaves.
+            ready_particles = None;
+        }
         if let Some(save) = saved {
             match saves::apply_save(save, &mut session, &mut weapons, combo_weapons) {
                 Ok(()) => self.hud.say(Talker::Netricsa, "Game loaded", 2.0),
@@ -1001,11 +979,15 @@ impl App {
         );
         // T04-013: the level's effect entities and their `.pfx` files, read once here, with those of its fights
         // (T04-054).
-        let particles = self.levels.vfs().map(|vfs| {
+        lap("sounds");
+        let particles = ready_particles.or_else(|| {
+            let vfs = self.levels.vfs()?;
             let mut particles = LevelParticles::load(session.gameplay(), vfs);
             particles.load_fight(session.scene(), session.gameplay(), vfs);
-            particles
+            Some(particles)
         });
+        lap("particles");
+        tracing::info!(?laps, level = %level_id, "level entered on the main thread (ms since the call began)");
         self.phase = Some(Phase::Playing(Box::new(Playing {
             session,
             sounds,
@@ -2356,6 +2338,8 @@ impl App {
                                     combo_option(self.combo_weapons, &self.state.settings),
                                 );
                             }
+                            // T07-091: the level's sounds were loading beside all of the above.
+                            self.sound.finish_level_load();
                         }
                         Err(e) => {
                             self.failure = Some(format!("cannot upload {}: {e}", playing.name));

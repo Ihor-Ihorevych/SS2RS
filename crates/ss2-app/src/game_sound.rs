@@ -902,7 +902,25 @@ impl AppAudio {
         }
     }
 
-    /// A level's gameplay entities are spawned: register its sound entities and the weapon's, and wait a moment for them to load.
+    /// Wait a moment for what [`Self::begin_level`] asked for to be loaded, so that the first sound of the level is not
+    /// lost to a file still being read. Called once the level is on the GPU: the files are read beside that work.
+    pub(crate) fn finish_level_load(&mut self) {
+        let Some(audio) = &mut self.audio else {
+            return;
+        };
+        let loaded = audio.wait_loaded(LEVEL_LOAD_WAIT);
+        let stats = audio.bank().stats();
+        tracing::info!(
+            loaded,
+            ready = stats.ready,
+            streamed = stats.streamed,
+            failed = stats.failed,
+            "level sounds loaded"
+        );
+    }
+
+    /// A level's gameplay entities are spawned: register its sound entities and the weapon's and start loading them
+    /// ([`Self::finish_level_load`] waits for them).
     pub(crate) fn begin_level(
         &mut self,
         session: &PlaySession,
@@ -979,16 +997,7 @@ impl AppAudio {
                         anims.prepare_kind(audio, vfs, params);
                     }
                 }
-                let loaded = audio.wait_loaded(LEVEL_LOAD_WAIT);
-                let stats = audio.bank().stats();
-                tracing::info!(
-                    sound_entities = level.len(),
-                    loaded,
-                    ready = stats.ready,
-                    streamed = stats.streamed,
-                    failed = stats.failed,
-                    "level sounds registered"
-                );
+                tracing::info!(sound_entities = level.len(), "level sounds registered");
                 level
             }
             None => LevelSounds::empty(),

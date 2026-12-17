@@ -184,7 +184,7 @@ mod tests {
     #[test]
     fn without_game_data_the_bar_and_the_name_are_drawn() {
         let levels = Arc::new(Levels::new(None));
-        let mut loading = Loading::start(levels, TEST_ROOM_ID);
+        let mut loading = Loading::start(levels, TEST_ROOM_ID, Default::default());
         while loading.poll(0.05).is_none() {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }

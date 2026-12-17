@@ -85,7 +85,7 @@ impl fmt::Display for ScheduleError {
 
 impl std::error::Error for ScheduleError {}
 
-type SystemFn<W> = Box<dyn FnMut(&mut W, &TickContext)>;
+type SystemFn<W> = Box<dyn FnMut(&mut W, &TickContext) + Send>;
 
 struct Entry<W> {
     name: String,
@@ -124,7 +124,7 @@ impl<W> Schedule<W> {
         phase: Phase,
         name: &str,
         order: i32,
-        system: impl FnMut(&mut W, &TickContext) + 'static,
+        system: impl FnMut(&mut W, &TickContext) + Send + 'static,
     ) -> Result<(), ScheduleError> {
         if name.is_empty() {
             return Err(ScheduleError::EmptyName);

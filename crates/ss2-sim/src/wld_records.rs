@@ -131,10 +131,41 @@ impl Reader<'_> {
     }
 }
 
+/// A world file's container and objects, decoded once. A level load reads many things from one
+/// world: each `*_in` function here takes this instead of parsing the bytes again.
+pub struct ParsedWld<'a> {
+    /// The file's container.
+    pub container: Container<'a>,
+    /// Its decoded objects.
+    pub decoded: Decoded,
+}
+
+impl<'a> ParsedWld<'a> {
+    /// Parse and decode `bytes`.
+    ///
+    /// # Errors
+    /// When the bytes are not a container or its objects do not decode.
+    pub fn parse(bytes: &'a [u8]) -> Result<Self, WldRecordError> {
+        let container = Container::parse(bytes).map_err(|e| bad(e.to_string()))?;
+        let decoded = container.decode_objects().map_err(|e| bad(e.to_string()))?;
+        Ok(Self { container, decoded })
+    }
+}
+
 /// One [`Record`] per entity of the world in `bytes`, in the order of its entity list.
+///
+/// # Errors
+/// When the bytes are not a world with one root.
 pub fn world_records(bytes: &[u8]) -> Result<Vec<Record>, WldRecordError> {
-    let container = Container::parse(bytes).map_err(|e| bad(e.to_string()))?;
-    let decoded = container.decode_objects().map_err(|e| bad(e.to_string()))?;
+    world_records_in(&ParsedWld::parse(bytes)?)
+}
+
+/// [`world_records`] of a world already decoded.
+///
+/// # Errors
+/// As [`world_records`].
+pub fn world_records_in(parsed: &ParsedWld<'_>) -> Result<Vec<Record>, WldRecordError> {
+    let ParsedWld { container, decoded } = parsed;
     let objects: BTreeMap<u32, &Object> = decoded
         .objects
         .iter()
@@ -169,8 +200,8 @@ pub fn world_records(bytes: &[u8]) -> Result<Vec<Record>, WldRecordError> {
     let record_list = refs("5")?;
 
     let mut reader = Reader {
-        container: &container,
-        decoded: &decoded,
+        container,
+        decoded,
         objects,
         files,
         entity_of_record: BTreeMap::new(),
@@ -247,7 +278,15 @@ pub const SPAWN_OBJECT_CLASSES: [&str; 10] = [
 /// # Errors
 /// When the file is not a world.
 pub fn spawner_objects(bytes: &[u8]) -> Result<BTreeMap<u32, Record>, WldRecordError> {
-    objects_of_classes(bytes, &SPAWN_OBJECT_CLASSES)
+    objects_of_classes(&ParsedWld::parse(bytes)?, &SPAWN_OBJECT_CLASSES)
+}
+
+/// [`spawner_objects`] of a world already decoded.
+///
+/// # Errors
+/// As [`spawner_objects`].
+pub fn spawner_objects_in(parsed: &ParsedWld<'_>) -> Result<BTreeMap<u32, Record>, WldRecordError> {
+    objects_of_classes(parsed, &SPAWN_OBJECT_CLASSES)
 }
 
 /// The classes of the movers a tactic holds (`STacticEntity.en_hmcCharacterMover`, T09-046; spec
@@ -278,17 +317,24 @@ pub const MOVER_OBJECT_CLASSES: [&str; 14] = [
 /// # Errors
 /// When the file is not a world.
 pub fn mover_objects(bytes: &[u8]) -> Result<BTreeMap<u32, Record>, WldRecordError> {
-    objects_of_classes(bytes, &MOVER_OBJECT_CLASSES)
+    objects_of_classes(&ParsedWld::parse(bytes)?, &MOVER_OBJECT_CLASSES)
+}
+
+/// [`mover_objects`] of a world already decoded.
+///
+/// # Errors
+/// As [`mover_objects`].
+pub fn mover_objects_in(parsed: &ParsedWld<'_>) -> Result<BTreeMap<u32, Record>, WldRecordError> {
+    objects_of_classes(parsed, &MOVER_OBJECT_CLASSES)
 }
 
 /// The non-entity objects of the given classes, keyed by object id (the shared walk of
 /// [`spawner_objects`] and [`mover_objects`]).
 fn objects_of_classes(
-    bytes: &[u8],
+    parsed: &ParsedWld<'_>,
     classes: &[&str],
 ) -> Result<BTreeMap<u32, Record>, WldRecordError> {
-    let container = Container::parse(bytes).map_err(|e| bad(e.to_string()))?;
-    let decoded = container.decode_objects().map_err(|e| bad(e.to_string()))?;
+    let ParsedWld { container, decoded } = parsed;
     let objects: BTreeMap<u32, &Object> = decoded
         .objects
         .iter()
@@ -316,8 +362,8 @@ fn objects_of_classes(
         }
     }
     let reader = Reader {
-        container: &container,
-        decoded: &decoded,
+        container,
+        decoded,
         objects,
         files,
         entity_of_record,
@@ -365,7 +411,17 @@ fn objects_of_classes(
 pub fn mover_anim_sets(
     bytes: &[u8],
 ) -> Result<BTreeMap<u32, ss2_format_ans::AnimSet>, WldRecordError> {
-    entity_anim_sets(bytes, "SAnimatedMoverProperties", "10")
+    entity_anim_sets(&ParsedWld::parse(bytes)?, "SAnimatedMoverProperties", "10")
+}
+
+/// [`mover_anim_sets`] of a world already decoded.
+///
+/// # Errors
+/// As [`mover_anim_sets`].
+pub fn mover_anim_sets_in(
+    parsed: &ParsedWld<'_>,
+) -> Result<BTreeMap<u32, ss2_format_ans::AnimSet>, WldRecordError> {
+    entity_anim_sets(parsed, "SAnimatedMoverProperties", "10")
 }
 
 /// Every spawned `SCameraEntity`'s own animation set (roadmap T09-080; `docs/re/cutscenes.md`),
@@ -378,19 +434,28 @@ pub fn mover_anim_sets(
 pub fn camera_anim_sets(
     bytes: &[u8],
 ) -> Result<BTreeMap<u32, ss2_format_ans::AnimSet>, WldRecordError> {
-    entity_anim_sets(bytes, "SCameraProperties", "10")
+    entity_anim_sets(&ParsedWld::parse(bytes)?, "SCameraProperties", "10")
+}
+
+/// [`camera_anim_sets`] of a world already decoded.
+///
+/// # Errors
+/// As [`camera_anim_sets`].
+pub fn camera_anim_sets_in(
+    parsed: &ParsedWld<'_>,
+) -> Result<BTreeMap<u32, ss2_format_ans::AnimSet>, WldRecordError> {
+    entity_anim_sets(parsed, "SCameraProperties", "10")
 }
 
 /// The animation sets behind the `CEntityAnimConfiguration` that member `member` of every
 /// property record of class `props_class` points to (the shared walk of [`mover_anim_sets`] and
 /// [`camera_anim_sets`]).
 fn entity_anim_sets(
-    bytes: &[u8],
+    parsed: &ParsedWld<'_>,
     props_class: &str,
     member: &str,
 ) -> Result<BTreeMap<u32, ss2_format_ans::AnimSet>, WldRecordError> {
-    let container = Container::parse(bytes).map_err(|e| bad(e.to_string()))?;
-    let decoded = container.decode_objects().map_err(|e| bad(e.to_string()))?;
+    let ParsedWld { container, decoded } = parsed;
     let objects: BTreeMap<u32, &Object> = decoded
         .objects
         .iter()
@@ -462,7 +527,7 @@ fn entity_anim_sets(
             else {
                 continue;
             };
-            if let Ok(set) = ss2_format_ans::AnimSet::from_object(&container, &decoded, set_id) {
+            if let Ok(set) = ss2_format_ans::AnimSet::from_object(container, decoded, set_id) {
                 if name.is_empty() {
                     name = set.name;
                 }
@@ -486,8 +551,15 @@ fn entity_anim_sets(
 /// # Errors
 /// When the file cannot be read as a set of objects.
 pub fn joint_hosts(bytes: &[u8]) -> Result<BTreeMap<u32, u32>, WldRecordError> {
-    let container = Container::parse(bytes).map_err(|e| bad(e.to_string()))?;
-    let decoded = container.decode_objects().map_err(|e| bad(e.to_string()))?;
+    joint_hosts_in(&ParsedWld::parse(bytes)?)
+}
+
+/// [`joint_hosts`] of a world already decoded.
+///
+/// # Errors
+/// As [`joint_hosts`].
+pub fn joint_hosts_in(parsed: &ParsedWld<'_>) -> Result<BTreeMap<u32, u32>, WldRecordError> {
+    let ParsedWld { decoded, .. } = parsed;
     let objects: BTreeMap<u32, &Object> = decoded
         .objects
         .iter()
@@ -528,5 +600,13 @@ pub const MOUNT_OBJECT_CLASSES: [&str; 2] = ["CCharacterMounts", "CCharacterMoun
 /// # Errors
 /// When the file is not a world.
 pub fn mount_objects(bytes: &[u8]) -> Result<BTreeMap<u32, Record>, WldRecordError> {
-    objects_of_classes(bytes, &MOUNT_OBJECT_CLASSES)
+    objects_of_classes(&ParsedWld::parse(bytes)?, &MOUNT_OBJECT_CLASSES)
+}
+
+/// [`mount_objects`] of a world already decoded.
+///
+/// # Errors
+/// As [`mount_objects`].
+pub fn mount_objects_in(parsed: &ParsedWld<'_>) -> Result<BTreeMap<u32, Record>, WldRecordError> {
+    objects_of_classes(parsed, &MOUNT_OBJECT_CLASSES)
 }

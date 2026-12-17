@@ -351,11 +351,11 @@ impl GameplayWorld {
     /// (`ss2_sim::wld_records::camera_anim_sets`). Called by [`Self::spawn_level`].
     pub(super) fn collect_camera_anims(
         &mut self,
-        bytes: &[u8],
+        wld: &ss2_sim::wld_records::ParsedWld<'_>,
         records: &[Record],
         report: &SpawnReport,
     ) {
-        let Ok(sets) = ss2_sim::wld_records::camera_anim_sets(bytes) else {
+        let Ok(sets) = ss2_sim::wld_records::camera_anim_sets_in(wld) else {
             return;
         };
         for (record, &(_, id)) in records.iter().zip(report.entities.iter()) {
