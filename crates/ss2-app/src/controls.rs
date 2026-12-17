@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use ss2_meta::{Container, Value};
-use ss2_platform_api::{ActionMap, Binding, GamepadButton, KeyCode, MouseButton};
+use ss2_platform_api::{ActionMap, Binding, GamepadAxis, GamepadButton, KeyCode, MouseButton};
 use ss2_ui::options_panel::{KEY_SEPARATOR, split_keys};
 use ss2_ui::settings_model::{RowKind, RowSpec};
 use ss2_vfs::{EntryKind, Vfs, VfsPath};
@@ -294,6 +294,10 @@ impl KeyMap {
         let key = Binding::Key;
         let pad = Binding::GamepadButton;
         let mouse = Binding::Mouse;
+        let trigger = |axis| Binding::GamepadAxis {
+            axis,
+            positive: true,
+        };
         for (action, bindings) in [
             (MOVE_FORWARD, vec![key(KeyCode::W)]),
             (MOVE_BACKWARD, vec![key(KeyCode::S)]),
@@ -325,8 +329,14 @@ impl KeyMap {
                 USE,
                 vec![key(KeyCode::E), key(KeyCode::F), pad(GamepadButton::West)],
             ),
-            (FIRE, vec![mouse(MouseButton::Left)]),
-            (ALT_FIRE, vec![mouse(MouseButton::Right)]),
+            (
+                FIRE,
+                vec![mouse(MouseButton::Left), trigger(GamepadAxis::RightTrigger)],
+            ),
+            (
+                ALT_FIRE,
+                vec![mouse(MouseButton::Right), trigger(GamepadAxis::LeftTrigger)],
+            ),
             (
                 GRENADE,
                 vec![mouse(MouseButton::Middle), pad(GamepadButton::DPadUp)],
@@ -337,7 +347,10 @@ impl KeyMap {
             (QUICK_SAVE, vec![key(KeyCode::F6)]),
             (QUICK_LOAD, vec![key(KeyCode::F9)]),
             (FLY, vec![key(KeyCode::L), pad(GamepadButton::North)]),
-            (DISPLAY_NETRICSA, vec![key(KeyCode::Tab)]),
+            (
+                DISPLAY_NETRICSA,
+                vec![key(KeyCode::Tab), pad(GamepadButton::Select)],
+            ),
         ] {
             for b in bindings {
                 map.bind(action, b);

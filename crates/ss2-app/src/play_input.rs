@@ -29,6 +29,11 @@ pub(crate) const LOOK_KEY_SPEED: f32 = 1000.0;
 /// How fast a fully pushed right stick turns, in look units (mouse pixels) per second.
 pub(crate) const STICK_LOOK_SPEED: f32 = 1400.0;
 
+/// How far an analog trigger must be pulled to count as pressed (T10-115).
+const TRIGGER_PRESS: f32 = 0.5;
+/// How far it must be let go to count as released again.
+const TRIGGER_RELEASE: f32 = 0.3;
+
 /// The key, mouse button or gamepad button an event is about, whether it went down and whether it is a repeat of a held key.
 pub(crate) fn binding_of(event: &InputEvent) -> Option<(Binding, bool, bool)> {
     match *event {
@@ -138,6 +143,14 @@ impl PlayControls {
         self.keys.has(action, binding)
     }
 
+    /// Whether the analog trigger `axis` counts as pressed.
+    pub(crate) fn trigger_down(&self, axis: GamepadAxis) -> bool {
+        self.held.contains(&Binding::GamepadAxis {
+            axis,
+            positive: true,
+        })
+    }
+
     fn action_held(&self, action: &str) -> bool {
         self.keys
             .bindings(action)
@@ -186,14 +199,29 @@ impl PlayControls {
                     GamepadAxis::LeftStickY => self.left_stick.y = value,
                     GamepadAxis::RightStickX => self.right_stick.x = value,
                     GamepadAxis::RightStickY => self.right_stick.y = value,
+                    GamepadAxis::LeftTrigger | GamepadAxis::RightTrigger => {
+                        // T10-115: a trigger is a button that is down while it is pulled far enough
+                        // (with a gap so it does not chatter at the edge).
+                        let binding = Binding::GamepadAxis {
+                            axis,
+                            positive: true,
+                        };
+                        let down = self.held.contains(&binding);
+                        if value >= TRIGGER_PRESS || (down && value > TRIGGER_RELEASE) {
+                            self.held.insert(binding);
+                        } else {
+                            self.held.remove(&binding);
+                        }
+                    }
                     _ => {}
                 }
             }
             InputEvent::GamepadDisconnected(_) => {
                 self.left_stick = Vec2::ZERO;
                 self.right_stick = Vec2::ZERO;
-                self.held
-                    .retain(|b| !matches!(b, Binding::GamepadButton(_)));
+                self.held.retain(|b| {
+                    !matches!(b, Binding::GamepadButton(_) | Binding::GamepadAxis { .. })
+                });
             }
             _ => {}
         }
@@ -595,6 +623,29 @@ mod tests {
             pressed: true,
         });
         assert!(c.take_throw_grenade());
+    }
+
+    #[test]
+    fn the_right_trigger_fires_the_left_trigger_fires_the_left_hand() {
+        let mut c = PlayControls::default();
+        let pad = GamepadId(0);
+        let pull = |axis, value| InputEvent::GamepadAxis { pad, axis, value };
+        c.on_event(&pull(GamepadAxis::RightTrigger, 0.4));
+        assert!(!c.fire_held(), "a light touch does not fire");
+        c.on_event(&pull(GamepadAxis::RightTrigger, 0.8));
+        assert!(c.fire_held());
+        assert!(!c.alt_fire_held());
+        c.on_event(&pull(GamepadAxis::RightTrigger, 0.4));
+        assert!(
+            c.fire_held(),
+            "held until it is let go below the release point"
+        );
+        c.on_event(&pull(GamepadAxis::RightTrigger, 0.1));
+        assert!(!c.fire_held());
+        c.on_event(&pull(GamepadAxis::LeftTrigger, 1.0));
+        assert!(c.alt_fire_held());
+        c.on_event(&InputEvent::GamepadDisconnected(pad));
+        assert!(!c.alt_fire_held(), "a pad that goes away lets go");
     }
 
     #[test]
