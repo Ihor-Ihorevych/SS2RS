@@ -6647,3 +6647,25 @@ fn a_corpse_with_a_configuration_of_its_own_plays_no_disappear_effect() {
     world.tick_corpses(CORPSE_CLEANUP_SECONDS - 0.1);
     assert!(world.take_corpse_sinks().is_empty());
 }
+
+/// T09-550: `macStopMoving` of a character (the gunners of `5_6_skyislands`) is taken and ends
+/// the patrol it was on, like `StopPatrolingMarkers`.
+#[test]
+fn macstopmoving_of_a_character_ends_its_patrol() {
+    let (mut world, puppet, _) = patrol_world(3, &[]);
+    let marker = EntityId::new(1001, 0);
+    world.action_for_test(
+        MacroValue::Entity(puppet),
+        "PatrolMarkers",
+        &[MacroValue::Entity(marker)],
+    );
+    let physics = QueryWorld::new();
+    let profile = AiProfile::default();
+    for _ in 0..30 {
+        world.think_ai(&physics, &[], &profile, 1.0 / 60.0);
+    }
+    assert!(world.puppet(puppet).unwrap().patrol.is_patrolling());
+    let outcome = world.action_for_test(MacroValue::Entity(puppet), "macStopMoving", &[]);
+    assert_eq!(outcome, crate::macros::ActionOutcome::Done);
+    assert!(!world.puppet(puppet).unwrap().patrol.is_patrolling());
+}
