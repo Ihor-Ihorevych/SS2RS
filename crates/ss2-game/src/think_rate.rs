@@ -61,8 +61,14 @@ pub fn is_quiet(puppet: &PuppetRuntime) -> bool {
 }
 
 /// Who is stepped this tick and who coasts, among the quiet puppets.
-#[derive(Clone, Debug)]
+///
+/// Saved with the game (T09-574): a loaded game goes on with the same puppets held back, so that when
+/// each one looks next is what it would have been without the save. The rates are the build's own and
+/// are not saved.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ThinkGate {
+    #[serde(skip)]
     policy: RatePolicy,
     scheduler: AiScheduler,
     /// Whether a player had a clear line to the puppet at its last step; a puppet not stepped yet counts as seen.
@@ -149,6 +155,33 @@ mod tests {
         // 300 units away, seen: every 16th tick.
         let stepped: usize = (0..160).map(|t| gate.plan(t, &quiet).len()).sum();
         assert_eq!(stepped, 10);
+    }
+
+    /// T09-574: a gate put back from a save steps the same puppets on the same ticks.
+    #[test]
+    fn a_saved_gate_goes_on_with_the_same_steps() {
+        let mut gate = ThinkGate::default();
+        let quiet = [(1u64, 300.0f32), (2, 120.0), (3, 60.0), (4, 5.0)];
+        for tick in 0..37 {
+            gate.plan(tick, &quiet);
+            gate.note_seen(2, tick % 3 == 0);
+        }
+        let bytes = rmp_serde::to_vec_named(&gate).expect("encodes");
+        let mut loaded: ThinkGate = rmp_serde::from_slice(&bytes).expect("decodes");
+        for tick in 37..200 {
+            assert_eq!(
+                gate.plan(tick, &quiet),
+                loaded.plan(tick, &quiet),
+                "tick {tick}"
+            );
+            for key in 1..=4 {
+                assert_eq!(
+                    gate.coasts(key),
+                    loaded.coasts(key),
+                    "tick {tick}, puppet {key}"
+                );
+            }
+        }
     }
 
     #[test]

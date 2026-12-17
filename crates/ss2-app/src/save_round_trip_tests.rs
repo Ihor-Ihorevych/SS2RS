@@ -1,5 +1,6 @@
-//! A save made while playing `1_1_jungle`, `1_2_ApproachingVillage`, `1_3_Village`, `1_4_ApproachingCity`
-//! (in a ride) or `2_1_swamp` comes back (T10-045): the whole
+//! A save made while playing `1_1_jungle` (also on a dinosaur), `1_2_ApproachingVillage`, `1_3_Village`,
+//! `1_4_ApproachingCity` (in a turret, the rolling ball and the hover fighter), `1_5_City_Suburbs` (in the air
+//! after a launch pad) or `2_1_swamp` comes back (T10-045): the whole
 //! state is the same after the load, what a player would notice (where they stand, their health, ammo and
 //! weapon, the enemies and their health, the music, what was picked up, the doors and movers, what the
 //! scripts say) is the same, and all of it stays the same when both games are played on. Needs the game data.
@@ -90,8 +91,8 @@ fn first_difference(a: &[u8], b: &[u8]) -> String {
     let at = a.iter().zip(b).position(|(x, y)| x != y);
     let at = at.unwrap_or_else(|| a.len().min(b.len()));
     let around = |bytes: &[u8]| {
-        let from = at.saturating_sub(300);
-        let to = (at + 60).min(bytes.len());
+        let from = at.saturating_sub(150);
+        let to = (at + 260).min(bytes.len());
         String::from_utf8_lossy(&bytes[from..to]).replace(|c: char| !c.is_ascii_graphic(), ".")
     };
     format!(
@@ -103,10 +104,155 @@ fn first_difference(a: &[u8], b: &[u8]) -> String {
     )
 }
 
+/// A MessagePack value read back from a saved state, to say where two states first part.
+#[derive(PartialEq, Debug)]
+enum Node {
+    Leaf(String),
+    List(Vec<Node>),
+    Map(Vec<(Node, Node)>),
+}
+
+/// Read one value of `b` from `i` on.
+fn mp(b: &[u8], i: &mut usize) -> Node {
+    let t = b[*i];
+    *i += 1;
+    let take = |n: usize, i: &mut usize| -> u64 {
+        let mut v = 0u64;
+        for _ in 0..n {
+            v = (v << 8) | b[*i] as u64;
+            *i += 1;
+        }
+        v
+    };
+    let leaf = |s: String| Node::Leaf(s);
+    match t {
+        0x00..=0x7f => leaf(format!("{t}")),
+        0xe0..=0xff => leaf(format!("{}", t as i8)),
+        0xc0 => leaf("nil".into()),
+        0xc2 => leaf("false".into()),
+        0xc3 => leaf("true".into()),
+        0xcc => {
+            let v = take(1, i);
+            leaf(format!("{v}"))
+        }
+        0xcd => {
+            let v = take(2, i);
+            leaf(format!("{v}"))
+        }
+        0xce => {
+            let v = take(4, i);
+            leaf(format!("{v}"))
+        }
+        0xcf => {
+            let v = take(8, i);
+            leaf(format!("{v}"))
+        }
+        0xd0 => {
+            let v = take(1, i);
+            leaf(format!("{}", v as i8))
+        }
+        0xd1 => {
+            let v = take(2, i);
+            leaf(format!("{}", v as i16))
+        }
+        0xd2 => {
+            let v = take(4, i);
+            leaf(format!("{}", v as i32))
+        }
+        0xd3 => {
+            let v = take(8, i);
+            leaf(format!("{}", v as i64))
+        }
+        0xca => {
+            let v = take(4, i);
+            leaf(format!("f{}", f32::from_bits(v as u32)))
+        }
+        0xcb => {
+            let v = take(8, i);
+            leaf(format!("d{}", f64::from_bits(v)))
+        }
+        0xa0..=0xbf | 0xd9 | 0xda | 0xdb | 0xc4 | 0xc5 | 0xc6 => {
+            let n = match t {
+                0xa0..=0xbf => (t & 0x1f) as usize,
+                0xd9 | 0xc4 => take(1, i) as usize,
+                0xda | 0xc5 => take(2, i) as usize,
+                _ => take(4, i) as usize,
+            };
+            let s = String::from_utf8_lossy(&b[*i..*i + n]).into_owned();
+            *i += n;
+            leaf(format!("{s:?}"))
+        }
+        0x90..=0x9f | 0xdc | 0xdd => {
+            let n = match t {
+                0x90..=0x9f => (t & 0xf) as usize,
+                0xdc => take(2, i) as usize,
+                _ => take(4, i) as usize,
+            };
+            Node::List((0..n).map(|_| mp(b, i)).collect())
+        }
+        0x80..=0x8f | 0xde | 0xdf => {
+            let n = match t {
+                0x80..=0x8f => (t & 0xf) as usize,
+                0xde => take(2, i) as usize,
+                _ => take(4, i) as usize,
+            };
+            Node::Map(
+                (0..n)
+                    .map(|_| {
+                        let k = mp(b, i);
+                        let v = mp(b, i);
+                        (k, v)
+                    })
+                    .collect(),
+            )
+        }
+        other => panic!("msgpack type {other:#x}"),
+    }
+}
+
+/// The paths and values where `a` and `b` differ (the first dozen).
+fn node_diff(path: &str, a: &Node, b: &Node, out: &mut Vec<String>) {
+    if out.len() > 12 {
+        return;
+    }
+    match (a, b) {
+        (Node::Map(x), Node::Map(y)) if x.len() == y.len() => {
+            for ((k, v), (_, w)) in x.iter().zip(y) {
+                let key = match k {
+                    Node::Leaf(s) => s.clone(),
+                    other => format!("{other:?}"),
+                };
+                node_diff(&format!("{path}.{key}"), v, w, out);
+            }
+        }
+        (Node::List(x), Node::List(y)) if x.len() == y.len() => {
+            for (i, (v, w)) in x.iter().zip(y).enumerate() {
+                node_diff(&format!("{path}[{i}]"), v, w, out);
+            }
+        }
+        _ => {
+            if a != b {
+                let t = |n: &Node| {
+                    let s = format!("{n:?}");
+                    s.chars().take(80).collect::<String>()
+                };
+                out.push(format!("{path}: {} vs {}", t(a), t(b)));
+            }
+        }
+    }
+}
+
 fn assert_same(a: &mut App, b: &mut App, when: &str) {
     let (state_a, weapons_a) = state(a);
     let (state_b, weapons_b) = state(b);
     assert_eq!(weapons_a, weapons_b, "weapons {when}");
+    if state_a != state_b {
+        let x = mp(&state_a, &mut 0);
+        let y = mp(&state_b, &mut 0);
+        let mut out = Vec::new();
+        node_diff("", &x, &y, &mut out);
+        eprintln!("the states differ {when}:\n{}", out.join("\n"));
+    }
     assert!(
         state_a == state_b,
         "the states differ {when}: {}",
@@ -364,12 +510,24 @@ fn city(a: &mut App) {
 
 /// Play `level` through `scenario`, quick save, load into a fresh app, and play both on.
 fn round_trip(level: &str, scenario: fn(&mut App)) {
+    round_trip_from(level, None, scenario, true);
+}
+
+/// [`round_trip`] with the level started at its chapter `chapter`, and whether the save has to be made
+/// with enemies about.
+fn round_trip_from(
+    level: &str,
+    chapter: Option<&str>,
+    scenario: fn(&mut App),
+    enemies_about: bool,
+) {
     let folder = tempfile::tempdir().expect("a folder");
     let Some(mut a) = app(folder.path()) else {
         eprintln!("skipped: no game data");
         return;
     };
     a.start_level = Some(level.to_string());
+    a.start_chapter = chapter.map(str::to_string);
     until_playing(&mut a);
     assert!(
         folder.path().join(saves::AUTO_SAVE).is_file(),
@@ -380,7 +538,10 @@ fn round_trip(level: &str, scenario: fn(&mut App)) {
     scenario(&mut a);
     let enemies = alive_enemies(&mut a);
     eprintln!("{level}: {enemies} enemies alive at the save");
-    assert!(enemies > 0, "the save is made with enemies about");
+    assert!(
+        enemies > 0 || !enemies_about,
+        "the save is made with enemies about"
+    );
 
     let started = Instant::now();
     press(&mut a, KeyCode::F6);
@@ -457,4 +618,102 @@ fn a_quick_save_on_1_4_in_a_ride_comes_back_and_plays_on_the_same() {
 #[test]
 fn a_quick_save_on_2_1_comes_back_and_plays_on_the_same() {
     round_trip("2_1_swamp", swamp);
+}
+
+/// Sit in the ground ride nearest `near` (a dinosaur, the rolling ball, a hover fighter), play on until it
+/// has one (at most 25 s), and drive it towards `to` for a few seconds.
+fn drive(a: &mut App, near: Vec3, to: Vec3) {
+    let ground = |a: &mut App| {
+        let gameplay = playing(a).session.gameplay();
+        gameplay
+            .rides()
+            .filter(|&id| {
+                gameplay
+                    .ride_profile(id)
+                    .is_some_and(|p| matches!(p.kind, ss2_game::rides::RideKind::Ground(_)))
+            })
+            .filter_map(|id| Some((id, gameplay.puppet(id)?.position)))
+            .min_by(|x, y| x.1.distance(near).total_cmp(&y.1.distance(near)))
+    };
+    for _ in 0..25 {
+        if ground(a).is_some() {
+            break;
+        }
+        frames(a, 60);
+    }
+    frames(a, 60);
+    let (ride, at) = ground(a).expect("a ground ride is about");
+    playing(a).session.teleport(at + Vec3::new(0.0, 1.0, 0.0));
+    assert!(playing(a).session.enter_ride(ride, 0), "seated");
+    frames(a, 30);
+    assert_eq!(playing(a).session.riding(), Some(ride));
+    walk_toward(a, to, 1.0, 3.0);
+}
+
+/// The dinosaur of `1_1_jungle`'s second chapter, ridden.
+fn dinosaur(a: &mut App) {
+    drive(a, Vec3::new(34.0, 1.8, -76.7), Vec3::new(34.0, 1.8, -40.0));
+}
+
+/// The rolling ball of `1_4`'s fifth chapter, rolled.
+fn ball(a: &mut App) {
+    frames(a, 300);
+    drive(
+        a,
+        Vec3::new(-129.0, 59.0, 238.0),
+        Vec3::new(-123.0, 62.0, 271.0),
+    );
+}
+
+/// The hover fighter of `1_4`'s eighth chapter, flown over the ground.
+fn fighter(a: &mut App) {
+    drive(
+        a,
+        Vec3::new(170.0, 47.0, -188.0),
+        Vec3::new(201.0, 46.0, -223.0),
+    );
+}
+
+/// The first launch pad of `1_5`: the player is thrown by it and is in the air at the save.
+fn launch_pad(a: &mut App) {
+    frames(a, 30);
+    let pad = {
+        let gameplay = playing(a).session.gameplay();
+        let (id, _) = gameplay.bouncers().next().expect("1_5 has a launch pad");
+        gameplay.bouncer_placement(id).expect("it stands somewhere")
+    };
+    let at = pad.w_axis.truncate();
+    playing(a).session.teleport(at + Vec3::new(0.0, 0.3, 0.0));
+    for _ in 0..60 {
+        frames(a, 1);
+        if !playing(a).session.grounded() {
+            break;
+        }
+    }
+    frames(a, 12);
+    eprintln!(
+        "1_5: grounded {} at {:?}",
+        playing(a).session.grounded(),
+        playing(a).session.feet()
+    );
+}
+
+#[test]
+fn a_quick_save_on_a_dinosaur_of_1_1_comes_back_and_plays_on_the_same() {
+    round_trip_from("1_1_jungle", Some("Chapter002"), dinosaur, false);
+}
+
+#[test]
+fn a_quick_save_in_the_rolling_ball_of_1_4_comes_back_and_plays_on_the_same() {
+    round_trip_from("1_4_ApproachingCity", Some("Chapter005"), ball, false);
+}
+
+#[test]
+fn a_quick_save_in_the_hover_fighter_of_1_4_comes_back_and_plays_on_the_same() {
+    round_trip_from("1_4_ApproachingCity", Some("Chapter008"), fighter, false);
+}
+
+#[test]
+fn a_quick_save_in_the_air_after_a_launch_pad_of_1_5_comes_back_and_plays_on_the_same() {
+    round_trip_from("1_5_City_Suburbs", None, launch_pad, false);
 }

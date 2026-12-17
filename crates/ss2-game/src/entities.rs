@@ -2480,8 +2480,8 @@ pub struct GameplayWorld {
     path_budget: crate::ai_budget::PathBudget,
     /// The tick counter the path budget ages its requests by: one per [`Self::think_ai`].
     path_tick: u64,
-    /// Which quiet puppets are stepped this tick and which coast (T09-017b, [`crate::think_rate`]); not saved: a loaded game steps everyone once.
-    #[serde(skip)]
+    /// Which quiet puppets are stepped this tick and which coast (T09-017b, [`crate::think_rate`]); saved
+    /// (T09-574), as the foe manager's next look of a puppet that coasts depends on it.
     think_gate: crate::think_rate::ThinkGate,
     /// The magnitude of the level's gravity, metres per second squared: what pulls a puppet that
     /// has no floor under it down (T09-125, [`crate::ground`]).
