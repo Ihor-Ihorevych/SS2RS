@@ -557,8 +557,8 @@ pub struct Corpse {
     #[serde(default)]
     drift: Vec3,
     /// What a hit on the body counts towards (T09-303, `entities_corpse.rs`): `None` for a body
-    /// that cannot burst, and for one read back from a save.
-    #[serde(skip)]
+    /// that cannot burst. A save from before it was saved reads it as `None`.
+    #[serde(default)]
     body: Option<corpse_body::CorpseBody>,
 }
 
