@@ -1,5 +1,7 @@
-//! A save made while playing `1_1_jungle` comes back (T10-045): the whole state is the same after
-//! the load, and stays the same when both games are played on. Needs the game data.
+//! A save made while playing `1_1_jungle` or `1_2_ApproachingVillage` comes back (T10-045): the whole
+//! state is the same after the load, what a player would notice (where they stand, their health, ammo and
+//! weapon, the enemies and their health, the music, what was picked up, the doors and movers, what the
+//! scripts say) is the same, and all of it stays the same when both games are played on. Needs the game data.
 
 use super::*;
 use ss2_core::math::Vec3;
@@ -111,49 +113,204 @@ fn assert_same(a: &mut App, b: &mut App, when: &str) {
     );
 }
 
-#[test]
-fn a_quick_save_on_1_1_comes_back_and_plays_on_the_same() {
+/// Hold the forward key and walk towards `to` (turning to it every frame) for at most `seconds`, or
+/// until within `reach` of it.
+fn walk_toward(app: &mut App, to: Vec3, reach: f32, seconds: f32) {
+    let key = |app: &mut App, pressed| {
+        run_script(
+            app,
+            [ScriptStep::Event(PlatformEvent::Input(InputEvent::Key {
+                key: KeyCode::W,
+                pressed,
+                repeat: false,
+            }))],
+        );
+    };
+    key(app, true);
+    for index in 0..(seconds * 60.0) as u64 {
+        let feet = playing(app).session.feet();
+        if Vec3::new(to.x - feet.x, 0.0, to.z - feet.z).length() <= reach {
+            break;
+        }
+        let eye = playing(app).session.camera().position;
+        playing(app).session.look_at(Vec3::new(to.x, eye.y, to.z));
+        let _ = app.frame(&FrameInfo { index, delta: DT });
+    }
+    key(app, false);
+}
+
+/// Hold the left mouse button for `count` frames.
+fn fire(app: &mut App, count: u64) {
+    app.controls.on_event(&InputEvent::MouseButton {
+        button: MouseButton::Left,
+        pressed: true,
+    });
+    frames(app, count);
+    app.controls.release_all();
+}
+
+/// What a player would notice of the game `app` is playing, one named line each.
+fn seen(app: &mut App) -> Vec<(&'static str, String)> {
+    let playing = playing(app);
+    let session = &playing.session;
+    let gameplay = session.gameplay();
+    let weapons = playing.weapons.as_ref();
+    let stats = session.stats();
+    vec![
+        ("feet", format!("{:?}", session.feet())),
+        (
+            "health and armor",
+            format!("{} {}", session.health(), session.armor()),
+        ),
+        ("deaths", session.deaths().to_string()),
+        (
+            "weapon held",
+            format!("{:?}", weapons.and_then(|w| w.current())),
+        ),
+        ("weapons owned", format!("{:?}", weapons.map(|w| w.owned()))),
+        (
+            "ammo",
+            format!("{:?}", weapons.map(|w| format!("{:?}", w.ammo()))),
+        ),
+        ("pickups", format!("{:?}", session.pickups())),
+        (
+            "kills and time",
+            format!("{} {:.3}", stats.kills, stats.time),
+        ),
+        (
+            "enemies alive and their health",
+            gameplay
+                .alive_puppets()
+                .map(|p| format!("{:?} {:?} {}", p.entity, p.position, p.health))
+                .collect::<Vec<_>>()
+                .join("; "),
+        ),
+        (
+            "items still lying about",
+            format!("{:?}", gameplay.item_positions().collect::<Vec<_>>()),
+        ),
+        ("music", format!("{:?}", gameplay.music_view())),
+        (
+            "chapters",
+            format!(
+                "{:?} shut down {}",
+                gameplay.chapter_chain(),
+                gameplay.chapter_shut_down_count()
+            ),
+        ),
+        (
+            "doors",
+            gameplay
+                .doors()
+                .map(|(id, door)| format!("{id:?} {door:?}"))
+                .collect::<Vec<_>>()
+                .join("; "),
+        ),
+        (
+            "movers",
+            gameplay
+                .movers()
+                .map(|(id, mover)| format!("{id:?} {mover:?}"))
+                .collect::<Vec<_>>()
+                .join("; "),
+        ),
+    ]
+}
+
+/// The script events since the last call, as `name@object`.
+fn script_events(app: &mut App) -> Vec<String> {
+    let gameplay = playing(app).session.gameplay_mut();
+    gameplay
+        .take_event_log()
+        .into_iter()
+        .map(|(name, object)| {
+            let object = object.and_then(|o| gameplay.entity_name(o)).unwrap_or("?");
+            format!("{name}@{object}")
+        })
+        .collect()
+}
+
+fn assert_same_seen(a: &mut App, b: &mut App, when: &str) {
+    let differing: Vec<String> = seen(a)
+        .into_iter()
+        .zip(seen(b))
+        .filter(|((_, from_a), (_, from_b))| from_a != from_b)
+        .map(|((what, from_a), (_, from_b))| {
+            format!("{what}:\n  original {from_a}\n  loaded   {from_b}")
+        })
+        .collect();
+    assert!(
+        differing.is_empty(),
+        "{when}, differing:\n{}",
+        differing.join("\n")
+    );
+}
+
+/// The first chapter of `1_1_jungle`: the two detectors bring the first enemies, an item is picked
+/// up, shots are fired, and the player stands among them, hurt.
+fn jungle(a: &mut App) {
+    frames(a, 120);
+    // On foot towards the first detector, then on to the second.
+    let first = detector(a, "DetectorArea_SimbaPanic");
+    playing(a)
+        .session
+        .teleport(first + Vec3::new(-12.0, 0.0, 0.0));
+    walk_toward(a, first, 1.0, 8.0);
+    for name in ["DetectorArea_SimbaPanic", "DetectorArea002"] {
+        let at = detector(a, name);
+        playing(a).session.teleport(at);
+        frames(a, 30);
+    }
+    let item = playing(a)
+        .session
+        .gameplay()
+        .item_positions()
+        .next()
+        .expect("1_1 has items");
+    let among = playing(a).session.feet();
+    playing(a).session.teleport(item);
+    frames(a, 30);
+    playing(a).session.teleport(among);
+    playing(a).session.set_vitals(150.0, 40.0);
+    fire(a, 150);
+    playing(a).session.set_vitals(63.0, 17.0);
+}
+
+/// The first chapters of `1_2_ApproachingVillage`: on foot to the detector that starts the second
+/// chapter, then into the fight in front of the river, shooting.
+fn village(a: &mut App) {
+    frames(a, 120);
+    let detector = Vec3::new(-70.0, 9.0, 252.0);
+    playing(a)
+        .session
+        .teleport(detector + Vec3::new(0.0, 0.0, 10.0));
+    walk_toward(a, detector, 1.0, 6.0);
+    frames(a, 60);
+    playing(a).session.teleport(Vec3::new(-59.0, 5.0, 207.0));
+    frames(a, 240);
+    playing(a).session.set_vitals(150.0, 40.0);
+    fire(a, 180);
+    playing(a).session.set_vitals(63.0, 17.0);
+}
+
+/// Play `level` through `scenario`, quick save, load into a fresh app, and play both on.
+fn round_trip(level: &str, scenario: fn(&mut App)) {
     let folder = tempfile::tempdir().expect("a folder");
     let Some(mut a) = app(folder.path()) else {
         eprintln!("skipped: no game data");
         return;
     };
-    a.start_level = Some("1_1_jungle".to_string());
+    a.start_level = Some(level.to_string());
     until_playing(&mut a);
     assert!(
         folder.path().join(saves::AUTO_SAVE).is_file(),
         "a level start is saved"
     );
 
-    // Something to remember: the two detectors of the first chapter bring the first enemies, an
-    // item is picked up, shots are fired, and the player stands among them, hurt.
     playing(&mut a).session.set_respawn_on_fire(false);
-    frames(&mut a, 120);
-    for name in ["DetectorArea_SimbaPanic", "DetectorArea002"] {
-        let at = detector(&mut a, name);
-        playing(&mut a).session.teleport(at);
-        frames(&mut a, 30);
-    }
-    let item = playing(&mut a)
-        .session
-        .gameplay()
-        .item_positions()
-        .next()
-        .expect("1_1 has items");
-    let among = playing(&mut a).session.feet();
-    playing(&mut a).session.teleport(item);
-    frames(&mut a, 30);
-    playing(&mut a).session.teleport(among);
-    playing(&mut a).session.set_vitals(150.0, 40.0);
-    a.controls.on_event(&InputEvent::MouseButton {
-        button: MouseButton::Left,
-        pressed: true,
-    });
-    frames(&mut a, 150);
-    a.controls.release_all();
-    playing(&mut a).session.set_vitals(63.0, 17.0);
+    scenario(&mut a);
     let enemies = alive_enemies(&mut a);
-    eprintln!("{enemies} enemies alive at the save");
+    eprintln!("{level}: {enemies} enemies alive at the save");
     assert!(enemies > 0, "the save is made with enemies about");
 
     let started = Instant::now();
@@ -168,23 +325,35 @@ fn a_quick_save_on_1_1_comes_back_and_plays_on_the_same() {
 
     let mut b = app(folder.path()).expect("the data is still there");
     assert_eq!(b.menu.screen(), ss2_ui::ScreenId::MainContinue);
-    b.start_level = Some("1_1_jungle".to_string());
+    b.start_level = Some(level.to_string());
     until_playing(&mut b);
     // A fresh level, then the quick save over it.
     press(&mut b, KeyCode::F9);
     until_playing(&mut b);
 
+    assert_same_seen(&mut a, &mut b, "after the load");
     assert_same(&mut a, &mut b, "after the load");
-    let feet = playing(&mut a).session.feet();
-    assert_eq!(playing(&mut b).session.feet(), feet);
-    assert_eq!(
-        playing(&mut b).session.health(),
-        playing(&mut a).session.health()
-    );
 
-    frames(&mut a, 300);
-    frames(&mut b, 300);
-    assert_same(&mut a, &mut b, "after five more seconds of play");
+    // The scripts' events from here on are the same too.
+    for app in [&mut a, &mut b] {
+        playing(app).session.gameplay_mut().set_event_log(true);
+        let _ = script_events(app);
+    }
+    for part in 1..=4 {
+        frames(&mut a, 150);
+        frames(&mut b, 150);
+        assert_same_seen(
+            &mut a,
+            &mut b,
+            &format!("after {} s more of play", part * 5 / 2),
+        );
+    }
+    assert_eq!(
+        script_events(&mut a),
+        script_events(&mut b),
+        "the scripts' events after ten seconds more of play"
+    );
+    assert_same(&mut a, &mut b, "after ten more seconds of play");
 
     // A death after a load goes back to the chapter's start, as it would have without it.
     for app in [&mut a, &mut b] {
@@ -194,5 +363,16 @@ fn a_quick_save_on_1_1_comes_back_and_plays_on_the_same() {
     }
     frames(&mut a, 120);
     frames(&mut b, 120);
+    assert_same_seen(&mut a, &mut b, "after a return to the chapter's start");
     assert_same(&mut a, &mut b, "after a return to the chapter's start");
+}
+
+#[test]
+fn a_quick_save_on_1_1_comes_back_and_plays_on_the_same() {
+    round_trip("1_1_jungle", jungle);
+}
+
+#[test]
+fn a_quick_save_on_1_2_comes_back_and_plays_on_the_same() {
+    round_trip("1_2_ApproachingVillage", village);
 }
