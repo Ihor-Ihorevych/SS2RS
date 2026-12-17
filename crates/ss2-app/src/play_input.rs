@@ -13,6 +13,7 @@ use ss2_core::math::{Vec2, Vec3};
 use ss2_game::play::PlayInput;
 use ss2_game::weapon_switch::SwitchRequest;
 use ss2_platform_api::{Binding, GamepadAxis, InputEvent};
+use ss2_ui::accessibility::{HoldMode, HoldToggle};
 
 use crate::controls::{
     ALT_FIRE, CHOOSE_LEFT, CROUCH, FIRE, FLY, GRENADE, JUMP, KeyMap, LOOK_DOWN, LOOK_LEFT,
@@ -55,9 +56,42 @@ fn smoothed(current: Vec2, previous: Vec2, on: bool) -> Vec2 {
     }
 }
 
+/// One action the accessibility options let the player hold or toggle (crouch, sprint).
+#[derive(Debug)]
+struct Latch(HoldMode, HoldToggle);
+
+impl Default for Latch {
+    fn default() -> Self {
+        Self(HoldMode::Hold, HoldToggle::new(HoldMode::Hold))
+    }
+}
+
+impl Latch {
+    /// Take the option's mode; a change switches the action off.
+    fn set_mode(&mut self, mode: HoldMode) {
+        if self.0 != mode {
+            self.0 = mode;
+            self.1.set_mode(mode);
+        }
+    }
+
+    /// This frame's button state; whether the action is on.
+    fn update(&mut self, down: bool) -> bool {
+        self.1.update(down)
+    }
+
+    /// Switch it off (keeps the mode).
+    fn cancel(&mut self) {
+        self.1.cancel();
+    }
+}
+
 /// What is held and what happened since the last frame.
 #[derive(Debug, Default)]
 pub(crate) struct PlayControls {
+    /// The crouch and sprint options' hold-or-toggle state.
+    crouch_latch: Latch,
+    sprint_latch: Latch,
     keys: KeyMap,
     /// The keys and buttons that are down.
     held: BTreeSet<Binding>,
@@ -206,14 +240,28 @@ impl PlayControls {
     pub(crate) fn release_all(&mut self) {
         let mut weapons = std::mem::take(&mut self.weapons);
         weapons.release_all();
+        let (mut crouch_latch, mut sprint_latch) = (
+            std::mem::take(&mut self.crouch_latch),
+            std::mem::take(&mut self.sprint_latch),
+        );
+        crouch_latch.cancel();
+        sprint_latch.cancel();
         let keys = std::mem::take(&mut self.keys);
         let smoothing = self.smoothing;
         *self = Self {
             weapons,
             keys,
             smoothing,
+            crouch_latch,
+            sprint_latch,
             ..Self::default()
         };
+    }
+
+    /// The accessibility options' hold-or-toggle modes for crouch and sprint: in toggle mode a press switches the action and releasing keeps it.
+    pub(crate) fn set_hold_modes(&mut self, crouch: HoldMode, sprint: HoldMode) {
+        self.crouch_latch.set_mode(crouch);
+        self.sprint_latch.set_mode(sprint);
     }
 
     /// Whether the mouse's movement is averaged with the last frame's from now on (T10-097).
@@ -232,7 +280,11 @@ impl PlayControls {
         let keys_z = self.held_axis(MOVE_FORWARD) - self.held_axis(MOVE_BACKWARD);
         let up = self.held_axis(JUMP);
         // The same "crouch or sink" key(s) serve both roles, walking or flying (T09-007 module docs).
-        let down = self.held_axis(CROUCH);
+        let down = if self.crouch_latch.update(self.action_held(CROUCH)) {
+            1.0
+        } else {
+            0.0
+        };
         let mut movement = Vec3::new(
             keys_x + self.left_stick.x,
             up - down,
@@ -241,7 +293,16 @@ impl PlayControls {
         movement.x = movement.x.clamp(-1.0, 1.0);
         movement.z = movement.z.clamp(-1.0, 1.0);
         // The same "sprint or fly faster" key(s) serve both roles (T09-007 module docs).
-        let faster = self.action_held(SPRINT);
+        let mut faster = self.sprint_latch.update(self.action_held(SPRINT));
+        // A toggled sprint ends when the player stops moving.
+        if faster
+            && self.sprint_latch.0 == HoldMode::Toggle
+            && movement.x == 0.0
+            && movement.z == 0.0
+        {
+            self.sprint_latch.cancel();
+            faster = false;
+        }
         // Stick up (positive) looks up, which is a negative look.y.
         let stick = Vec2::new(self.right_stick.x, -self.right_stick.y) * STICK_LOOK_SPEED * dt;
         // T10-097: the look keys (right and down are positive).
@@ -280,6 +341,42 @@ mod tests {
             pressed,
             repeat: false,
         }
+    }
+
+    /// T10-104: with crouch and sprint on "toggle", a press keeps the action on after the key is released and a second press ends it; "hold" is as before.
+    #[test]
+    fn crouch_and_sprint_toggle_when_the_options_say_so() {
+        let mut c = PlayControls::with_keys(KeyMap::default());
+        let crouch_key = c.keys().bindings(CROUCH)[0];
+        let sprint_key = c.keys().bindings(SPRINT)[0];
+        let ev = |b: Binding, pressed: bool| match b {
+            Binding::Key(code) => key(code, pressed),
+            _ => panic!("a key binding"),
+        };
+        // Hold (the default): released means off.
+        c.on_event(&ev(crouch_key, true));
+        assert!(c.frame(0.016).crouch);
+        c.on_event(&ev(crouch_key, false));
+        assert!(!c.frame(0.016).crouch);
+        // Toggle.
+        c.set_hold_modes(HoldMode::Toggle, HoldMode::Toggle);
+        c.on_event(&ev(crouch_key, true));
+        assert!(c.frame(0.016).crouch);
+        c.on_event(&ev(crouch_key, false));
+        assert!(c.frame(0.016).crouch, "still crouched after the release");
+        c.on_event(&ev(crouch_key, true));
+        assert!(!c.frame(0.016).crouch, "the second press ends it");
+        c.on_event(&ev(crouch_key, false));
+        // A toggled sprint holds while moving and ends when the player stops.
+        let forward = c.keys().bindings(MOVE_FORWARD)[0];
+        c.on_event(&ev(forward, true));
+        c.on_event(&ev(sprint_key, true));
+        assert!(c.frame(0.016).sprint);
+        c.on_event(&ev(sprint_key, false));
+        assert!(c.frame(0.016).sprint, "kept after the release");
+        c.on_event(&ev(forward, false));
+        assert!(!c.frame(0.016).sprint, "stopping ends it");
+        assert!(!c.frame(0.016).sprint);
     }
 
     /// T10-097: with smoothing a frame's mouse movement is averaged with the frame before's (half now, half next frame); without it, taken as it is.
