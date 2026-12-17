@@ -5,7 +5,7 @@
 //! `2_5_land_of_giants`, `2_6_bossarena`, `4_1_wasteland`, `4_2_canyon`, `4_3_bone_yard` and
 //! `4_4_bossarena`, the five levels of chapter 3 (`3_1_chifang_suburbs` to `3_5_bossarena`),
 //! `5_1_village`, `5_3_town_city`, `5_4_town_sewers`, `5_5_town_garden`, `5_6_skyislands` and
-//! `5_7_bossarena`, the numbers OUR data
+//! `5_7_bossarena` and the five of chapter 6 (`6_1_compound` to `6_5_bossarena`), the numbers OUR data
 //! and code give (damage per shot, rate of fire, projectile speed, enemy health, walk and run
 //! speed, time to kill) are set against the numbers the original's own files hold.
 //!
@@ -816,6 +816,53 @@ const ENEMIES: &[EnemyOracle] = &[
         run_overs: &[],
         bullets: &[],
     },
+    // The cast first met in chapter 6 (`6_2_military_base` to `6_4_alliance_headquarters`): the big
+    // general's tank (the file of the general with a bigger size and score), the boiling-ball
+    // spawner and the guard destroyer under the grunt's behavior.
+    EnemyOracle {
+        stem: "Tank_General_Big",
+        behavior: "Tank_General",
+        health: 2000.0,
+        speed: (5.0, 5.0),
+        bands: &[(8.0, STILL), (30.0, 1.0), (500.0, 1.0), (1000.0, 1.0)],
+        melee: &[("HandKick", 25.0, 4.0)],
+        shoot: &[("TankRocket", 0.0, 1.0, 0.5, 45.0, 50.0)],
+        leaps: &[],
+        run_overs: &[],
+        bullets: &[],
+    },
+    // The spawner's hand kick has no record in its file, so only the shot is read: the boiling
+    // ball, 40 m/s for 5.
+    EnemyOracle {
+        stem: "Spawner",
+        behavior: "Spawner",
+        health: 1000.0,
+        speed: (6.0, 6.0),
+        bands: &[(2.0, STILL), (20.0, 1.5), (125.0, 1.0), (750.0, 1.0)],
+        melee: &[],
+        shoot: &[("Shoot", 0.1, 0.5, 0.5, 40.0, 5.0)],
+        leaps: &[],
+        run_overs: &[],
+        bullets: &[],
+    },
+    EnemyOracle {
+        stem: "SciFi_Destroyer",
+        behavior: "SciFi_Grunt",
+        health: 35.0,
+        speed: (6.0, 6.0),
+        bands: &[
+            (2.0, 1.0),
+            (10.0, 1.0),
+            (18.0, 0.5),
+            (80.0, 1.0),
+            (500.0, 1.2),
+        ],
+        melee: &[("Kick", 20.0, 3.0)],
+        shoot: &[("Shoot", 0.0, 0.8, 0.2, 20.0, 10.0)],
+        leaps: &[],
+        run_overs: &[],
+        bullets: &[],
+    },
 ];
 
 /// The speed a character of `e` takes for a random number `r` of its spawn.
@@ -831,13 +878,15 @@ const SNIPER_MULTIPLIER: &[(&str, f32)] = &[
     ("Tank", 0.5),
     ("Tank_General", 0.5),
     ("Scorp_Big", 0.5),
+    ("Spawner", 0.25),
+    ("Tank_General_Big", 0.5),
     ("Spider_Big", 0.25),
     ("Tank_Monster", 0.5),
     ("Tmech", 0.5),
 ];
 
 /// The levels whose cast this is.
-const LEVELS: [&str; 29] = [
+const LEVELS: [&str; 34] = [
     "1_1_jungle",
     "1_2_approachingvillage",
     "1_3_village",
@@ -867,6 +916,11 @@ const LEVELS: [&str; 29] = [
     "5_5_town_garden",
     "5_6_skyislands",
     "5_7_bossarena",
+    "6_1_compound",
+    "6_2_military_base",
+    "6_3_snow_base",
+    "6_4_alliance_headquarters",
+    "6_5_bossarena",
 ];
 
 fn near(a: f32, b: f32) -> bool {
@@ -1430,6 +1484,16 @@ const VILLAGERS: &[NpcOracle] = &[
         level: "1_3_village",
         stem: "Simba_Child",
         behavior: "NPC_Civilian",
+        health: 50.0,
+        speed: (6.0, 6.0),
+        bands: &[(1000.0, None)],
+    },
+    // The Simba child of `6_2_military_base`: the file of `1_3_village` under the good civilian's
+    // behavior (stands still, runs away from a foe).
+    NpcOracle {
+        level: "6_2_military_base",
+        stem: "Simba_Child",
+        behavior: "NPC_Civilian_Good",
         health: 50.0,
         speed: (6.0, 6.0),
         bands: &[(1000.0, None)],
@@ -2308,6 +2372,85 @@ const CHAPTER_FIVE: &[CityOracle] = &[
     },
 ];
 
+/// The machines and the boss first met in chapter 6: the plasma and rocket turrets under the plain
+/// `AutoTurret` behavior (the rocket turret of the city levels has its own), the helicopter the
+/// player flies against the Transformer, and the Transformer himself (his speed, shots, kick and
+/// the bands of his first state; the rest is read by
+/// [`the_transformer_matches_the_originals_numbers`]).
+const CHAPTER_SIX: &[CityOracle] = &[
+    CityOracle {
+        group: "Turrets",
+        stem: "AutoTurret_Plasma",
+        class: "STurretCharacterEntity",
+        behavior: ("Turrets", "AutoTurret"),
+        alignment: 1,
+        health: 255.0,
+        speed: 0.0,
+        bands: None,
+        // PlasmaBall_Turret: 30 m/s for 10.
+        shoot: &[("Shoot", 0.0, 0.0, 0.0, 30.0, 10.0)],
+        bullets: &[],
+        kick: None,
+        ride: None,
+    },
+    CityOracle {
+        group: "Turrets",
+        stem: "AutoTurret_Rocket",
+        class: "STurretCharacterEntity",
+        behavior: ("Turrets", "AutoTurret"),
+        alignment: 1,
+        health: 255.0,
+        speed: 0.0,
+        bands: None,
+        shoot: &[("Shoot", 0.0, 0.0, 0.0, 35.0, 5.0)],
+        bullets: &[],
+        kick: None,
+        ride: None,
+    },
+    // What the player flies in `6_5_bossarena`: its primary gun (`sp_pfPlayerFire` 1) is the two
+    // rockets (Missile_Helicopter, 200 m/s for 5,000), the bullets (2 of 2) are its secondary.
+    CityOracle {
+        group: "BossVehicles",
+        stem: "PlayerHelicopter",
+        class: "SAircraftCharacterEntity",
+        behavior: ("", ""),
+        alignment: 0,
+        health: 300.0,
+        speed: 30.0,
+        bands: None,
+        shoot: &[],
+        bullets: &[],
+        kick: Some((100.0, 100.0, 1.0, 1000.0)),
+        ride: Some(RideOracle {
+            blasts: 2,
+            bullets: None,
+            projectile: Some((200.0, 5000.0)),
+        }),
+    },
+    // The Transformer: 9 m/s on foot; the cannon ball (no launch speed of its own, 30), the rocket
+    // (20 m/s, 50) and the laser (80 m/s, 20), none with a wait, and the two air shots that wait 2 s.
+    CityOracle {
+        group: "Bosses",
+        stem: "Transformer",
+        class: "SLeggedCharacterEntity",
+        behavior: ("Bosses", "Transformer"),
+        alignment: 1,
+        health: 100_000.0,
+        speed: 9.0,
+        bands: Some(&[(50.0, 1.0), (80.0, 1.5), (5000.0, 2.0)]),
+        shoot: &[
+            ("Cannon", 0.0, 0.0, 0.0, 0.0, 30.0),
+            ("Rockets", 0.0, 0.0, 0.0, 20.0, 50.0),
+            ("Laser", 0.0, 0.0, 0.0, 80.0, 20.0),
+            ("Fly_FireCannon", 0.0, 0.0, 2.0, 0.0, 30.0),
+            ("FlyByLaser", 0.0, 0.0, 2.0, 80.0, 20.0),
+        ],
+        bullets: &[],
+        kick: Some((300.0, 300.0, 1.0, 3000.0)),
+        ride: None,
+    },
+];
+
 /// All of `table`.
 fn everything(table: &'static [CityOracle]) -> Vec<&'static CityOracle> {
     table.iter().collect()
@@ -2323,6 +2466,7 @@ fn picked(stems: &[&str]) -> Vec<&'static CityOracle> {
                 .chain(CHAPTER_TWO)
                 .chain(CHAPTER_FOUR)
                 .chain(CHAPTER_FIVE)
+                .chain(CHAPTER_SIX)
                 .find(|o| o.stem == *stem)
                 .unwrap_or_else(|| panic!("{stem} is in a city table"))
         })
@@ -2608,6 +2752,264 @@ fn prince_chan_fights_by_the_numbers_of_his_files() {
     if beyond.matched.is_some() {
         diffs.0.push("a band beyond 500 m".into());
     }
+    diffs.finish();
+}
+
+/// The attacks the `Action` list of the band a foe `at` metres away falls in runs, named by their
+/// ids in the puppet's file (`"missing"` for an id the file has no record of).
+fn band_attacks(brain: &brain::PuppetBrain, state: u16, at: f32, medium: Medium) -> Vec<String> {
+    use ss2_game::action_select::{ActionKind, Moment};
+    use ss2_game::enemy_attacks::AttackAction;
+    let plan = brain::plan(brain, state, Some(at), 9.0, 1.0, 0.25, medium);
+    let Some(band) = brain::handlers(brain, state, &plan).band else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    for list in band.lists.iter().filter(|l| l.moment == Moment::Action) {
+        for entry in &list.actions {
+            let ActionKind::Act(AttackAction::Behavior(index)) = &entry.kind else {
+                continue;
+            };
+            names.push(match brain::resolve_action(brain, *index) {
+                brain::Resolved::Shoot(s) => brain
+                    .attacks
+                    .shoot
+                    .iter()
+                    .find(|(_, a)| std::ptr::eq(a, s))
+                    .map_or_else(|| "?".to_string(), |(n, _)| n.clone()),
+                brain::Resolved::Melee(m) => brain
+                    .attacks
+                    .melee
+                    .iter()
+                    .find(|(_, a)| std::ptr::eq(a, m))
+                    .map_or_else(|| "?".to_string(), |(n, _)| n.clone()),
+                brain::Resolved::Missing => "missing".to_string(),
+                other => format!("{other:?}"),
+            });
+        }
+    }
+    names
+}
+
+/// The boss of `6_5_bossarena` as the files have him: the speed, shots and kick through the
+/// machine table, then the three kinds of swing, the run-over, the start distances and blasts of
+/// his shooting processes, and the speed each band of his four states asks for.
+#[test]
+fn the_transformer_matches_the_originals_numbers() {
+    check_machines(&["6_5_bossarena"], &picked(&["Transformer"]));
+
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let mut world = GameplayWorld::new();
+    let boss_oracle = CHAPTER_SIX
+        .iter()
+        .find(|o| o.stem == "Transformer")
+        .expect("the Transformer is in the table");
+    let boss = machine_puppet(&mut world, &vfs, boss_oracle, 0);
+    let mut diffs = Diffs::default();
+    // No healing, no bar of armour: 100,000 health, 5,000 points of score are the file's.
+    if let Some(h) = boss.body.and_then(|b| b.healing) {
+        diffs.check("boss healing per second", h.per_second, 0.0);
+    }
+    let brain = boss.brain.as_ref().expect("the boss has a brain");
+
+    // The swings: (name, [(damage, radius, attachment, kick impulse, launch pitch, environment)]).
+    type Blast = (f32, f32, &'static str, f32, f32, Option<f32>);
+    let swings: &[(&str, &[Blast])] = &[
+        (
+            "RightHandKick",
+            &[(30.0, 15.0, "BarrelCannon", 4000.0, 15.0, None)],
+        ),
+        (
+            "RightHandSmash",
+            &[(30.0, 15.0, "BarrelCannon", 4000.0, 15.0, Some(500.0))],
+        ),
+        (
+            "EngineBurn",
+            &[
+                (10_000.0, 50.0, "EngineKicker", 4000.0, 15.0, None),
+                (10_000.0, 20.0, "BarrelCannon", 4000.0, 15.0, None),
+                (10_000.0, 20.0, "Hand", 4000.0, 15.0, None),
+            ],
+        ),
+    ];
+    for &(name, blasts) in swings {
+        let Some(swing) = brain.attacks.swing_named(name) else {
+            diffs.0.push(format!("the boss has no swing {name}"));
+            continue;
+        };
+        diffs.check(
+            format!("{name} blasts"),
+            swing.blasts.len() as f32,
+            blasts.len() as f32,
+        );
+        for (n, (b, &(damage, radius, attachment, impulse, pitch, env))) in
+            swing.blasts.iter().zip(blasts).enumerate()
+        {
+            diffs.check(format!("{name} blast {n} damage"), b.damage, damage);
+            diffs.check(format!("{name} blast {n} radius"), b.radius, radius);
+            diffs.check(format!("{name} blast {n} impulse"), b.kick_impulse, impulse);
+            diffs.check(format!("{name} blast {n} pitch"), b.launch_pitch, pitch);
+            if b.attachment != attachment {
+                diffs.0.push(format!(
+                    "{name} blast {n}: attachment {}, original {attachment}",
+                    b.attachment
+                ));
+            }
+            if b.environment_damage != env {
+                diffs.0.push(format!(
+                    "{name} blast {n}: environment damage {:?}, original {env:?}",
+                    b.environment_damage
+                ));
+            }
+        }
+    }
+    match brain.attacks.run_over_named("RunOverFoe") {
+        Some(r) => {
+            diffs.check("run-over speed factor", r.speed, 1.5);
+            diffs.check("run-over time least", r.time_min, 0.8);
+            diffs.check("run-over time most", r.time_max, 0.8);
+            diffs.check("run-over run-through", r.run_through, 50.0);
+            diffs.check("run-over kick distance", r.kick_distance, 1000.0);
+            diffs.check("run-over wait after", r.post_wait, 1.0);
+        }
+        None => diffs.0.push("the boss has no run-over".to_string()),
+    }
+
+    // The shooting processes: start distance and the blasts of each.
+    for (id, start, blasts) in [
+        ("Cannon", -1.0, 1),
+        ("Rockets", -1.0, 3),
+        ("Laser", -1.0, 3),
+        ("FlyOver", 75.0, 1),
+        ("Fly_FireCannon", 150.0, 1),
+        ("FlyByLaser", 150.0, 3),
+    ] {
+        match brain.attacks.shoot_named(id) {
+            Some(s) => {
+                diffs.check(format!("{id} start distance"), s.start_distance, start);
+                diffs.check(format!("{id} blasts"), s.blast_count as f32, blasts as f32);
+            }
+            None => diffs
+                .0
+                .push(format!("the boss has no shooting process {id}")),
+        }
+    }
+
+    // The four states and what each band's mover asks for: he walks at his foe, faster as it gets
+    // further (x1, x1.5, x2); `Static` keeps him still; `Flying` has no bands.
+    let nominal = boss.nominal_speed(0.25, f32::NAN);
+    type StateBand = (f32, f32, &'static str);
+    let walking: &[StateBand] = &[
+        (50.0, 1.0, "TowardsFoe"),
+        (80.0, 1.5, "TowardsFoe"),
+        (5000.0, 2.0, "TowardsFoe"),
+    ];
+    let states: &[(&str, &[StateBand])] = &[
+        ("Default", walking),
+        ("Outside", walking),
+        ("Flying", &[]),
+        (
+            "Static",
+            &[
+                (50.0, STILL, "DontMove"),
+                (200.0, STILL, "DontMove"),
+                (2000.0, STILL, "DontMove"),
+            ],
+        ),
+    ];
+    for &(name, bands) in states {
+        let Some(state) = brain.def.state_index(name) else {
+            diffs.0.push(format!("the boss has no {name} state"));
+            continue;
+        };
+        let mut start = 0.0;
+        for &(end, factor, mover) in bands {
+            let at = (start + end) / 2.0;
+            let plan = brain::plan(
+                brain,
+                state as u16,
+                Some(at),
+                nominal,
+                1.0,
+                0.25,
+                Medium::Land,
+            );
+            if plan.matched.is_none() {
+                diffs.0.push(format!("{name}: no band at {at} m"));
+            }
+            if !format!("{:?}", plan.mover).starts_with(mover) {
+                diffs.0.push(format!(
+                    "{name} at {at} m: mover {:?}, original {mover}",
+                    plan.mover
+                ));
+            }
+            if factor != STILL {
+                diffs.check(
+                    format!("{name} speed at {at} m"),
+                    plan.engagement.chase_speed,
+                    nominal * factor,
+                );
+            }
+            start = end;
+        }
+        let beyond = brain::plan(
+            brain,
+            state as u16,
+            Some(start + 1.0),
+            nominal,
+            1.0,
+            0.25,
+            Medium::Land,
+        );
+        if beyond.matched.is_some() {
+            diffs.0.push(format!("{name}: a band beyond {start} m"));
+        }
+    }
+
+    // What each band runs at the `Action` moment, in the stored order. The air bands of `Flying`
+    // name `FlyByRockets`, which his file has no record of (the original's action fails there too).
+    let melees = ["RightHandKick", "EngineBurn"];
+    let runs: &[(&str, Medium, f32, &[&str])] = &[
+        ("Default", Medium::Land, 25.0, &melees),
+        ("Default", Medium::Land, 65.0, &["Laser", "Cannon"]),
+        ("Default", Medium::Land, 1000.0, &[]),
+        ("Outside", Medium::Land, 25.0, &melees),
+        (
+            "Outside",
+            Medium::Land,
+            65.0,
+            &["Laser", "Cannon", "Rockets"],
+        ),
+        ("Static", Medium::Land, 25.0, &["Cannon"]),
+        ("Static", Medium::Land, 100.0, &["Rockets", "Laser"]),
+        ("Static", Medium::Land, 1000.0, &["Laser", "Rockets"]),
+        (
+            "Flying",
+            Medium::Air,
+            100.0,
+            &["FlyOver", "FlyByLaser", "missing", "Fly_FireCannon"],
+        ),
+        ("Flying", Medium::Air, 1000.0, &[]),
+    ];
+    for &(name, medium, at, expected) in runs {
+        let state = brain.def.state_index(name).expect("the state") as u16;
+        let ours = band_attacks(brain, state, at, medium);
+        if ours != expected {
+            diffs.0.push(format!(
+                "{name} at {at} m ({medium:?}): runs {ours:?}, original {expected:?}"
+            ));
+        }
+    }
+    // The air band of `Flying` walks at the foe at the plain speed.
+    let flying = brain.def.state_index("Flying").expect("Flying") as u16;
+    let plan = brain::plan(brain, flying, Some(100.0), 90.0, 1.0, 0.25, Medium::Air);
+    if !format!("{:?}", plan.mover).starts_with("TowardsFoe") {
+        diffs
+            .0
+            .push(format!("Flying at 100 m: mover {:?}", plan.mover));
+    }
+    diffs.check("Flying speed at 100 m", plan.engagement.chase_speed, 90.0);
     diffs.finish();
 }
 
@@ -3124,6 +3526,44 @@ const DEATHS: &[DeathOracle] = &[
         hotspot: 0.0,
         impulse: 0.0,
     },
+    // The cast first met in chapter 6: the spawner and the big tank burst without hurting or
+    // throwing, the turrets throw a little, the helicopter the player flies blows up with a blast.
+    DeathOracle {
+        stem: "Spawner",
+        threshold: 0,
+        ignore_bullets: false,
+        damage: 0.0,
+        falloff: 0.0,
+        hotspot: 0.0,
+        impulse: 0.0,
+    },
+    DeathOracle {
+        stem: "Tank_General_Big",
+        threshold: 0,
+        ignore_bullets: false,
+        damage: 0.0,
+        falloff: 10.0,
+        hotspot: 5.0,
+        impulse: 0.0,
+    },
+    DeathOracle {
+        stem: "Turrets/AutoTurret_Rocket",
+        threshold: 0,
+        ignore_bullets: false,
+        damage: 0.0,
+        falloff: 10.0,
+        hotspot: 5.0,
+        impulse: 1500.0,
+    },
+    DeathOracle {
+        stem: "BossVehicles/PlayerHelicopter",
+        threshold: 0,
+        ignore_bullets: false,
+        damage: 25.0,
+        falloff: 12.0,
+        hotspot: 4.0,
+        impulse: 2000.0,
+    },
     DeathOracle {
         stem: "NPCs/Zixie_Chief",
         threshold: 0,
@@ -3201,12 +3641,13 @@ fn the_deaths_of_the_seaside_cast_match_the_originals_numbers() {
 }
 
 /// The bodies of the cast that do not blow up when they die (`pdp_bExplodes` 0): the worm and the
-/// bosses of chapters 2, 4 and 5.
-const NO_BLAST: [&str; 4] = [
+/// bosses of chapters 2, 4, 5 and 6.
+const NO_BLAST: [&str; 5] = [
     "Animals/Worm",
     "Bosses/ZumZum",
     "Bosses/Kleerofski",
     "Bosses/Dragon",
+    "Bosses/Transformer",
 ];
 
 /// One shooting process of a machine of `5_2_seasidetownapproaching` (an aircraft, a turret): its id,
@@ -3299,6 +3740,26 @@ const MACHINES: &[MachineOracle] = &[
         health: 5000.0,
         shoot: &[("Fireball", -1.0, 0.0, 0.0, 0.0, Some((30.0, 20.0)))],
     },
+    // The plasma turret of chapter 6, and the boss of `6_5_bossarena`: the cannon ball, the three
+    // rockets and the three lasers from any distance with no waits, the air shots from 150 m with
+    // 2 s after (and a fly-over from 75 m that launches nothing).
+    MachineOracle {
+        file: "Turrets/AutoTurret_Plasma",
+        health: 255.0,
+        shoot: &[("Shoot", -1.0, 0.0, 0.0, 0.0, Some((30.0, 10.0)))],
+    },
+    MachineOracle {
+        file: "Bosses/Transformer",
+        health: 100_000.0,
+        shoot: &[
+            ("Cannon", -1.0, 0.0, 0.0, 0.0, Some((0.0, 30.0))),
+            ("Rockets", -1.0, 0.0, 0.0, 0.0, Some((20.0, 50.0))),
+            ("Laser", -1.0, 0.0, 0.0, 0.0, Some((80.0, 20.0))),
+            ("FlyOver", 75.0, 0.0, 0.0, 2.0, None),
+            ("Fly_FireCannon", 150.0, 0.0, 0.0, 2.0, Some((0.0, 30.0))),
+            ("FlyByLaser", 150.0, 0.0, 0.0, 2.0, Some((80.0, 20.0))),
+        ],
+    },
     // The little flier the boss's flies spawner makes, the giant worms of `2_5_land_of_giants`
     // (one bullet of 5 a shot) and the harmless flies of the same level.
     MachineOracle {
@@ -3329,7 +3790,7 @@ const MACHINES: &[MachineOracle] = &[
 ];
 
 /// The levels whose machines are checked.
-const MACHINE_LEVELS: [&str; 7] = [
+const MACHINE_LEVELS: [&str; 12] = [
     "5_2_seasidetownapproaching",
     "2_1_swamp",
     "2_2_deserted_base",
@@ -3337,6 +3798,11 @@ const MACHINE_LEVELS: [&str; 7] = [
     "2_5_land_of_giants",
     "2_6_bossarena",
     "4_4_bossarena",
+    "6_1_compound",
+    "6_2_military_base",
+    "6_3_snow_base",
+    "6_4_alliance_headquarters",
+    "6_5_bossarena",
 ];
 
 /// The aircraft, turrets and balls the spawners of `5_2_seasidetownapproaching` make have the
