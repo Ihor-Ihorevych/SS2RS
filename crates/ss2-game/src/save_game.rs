@@ -12,6 +12,7 @@ use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use serde::{Deserialize, Serialize};
 
+use crate::campaign::PlayerCarry;
 use crate::play::{PlaySession, StateError};
 use crate::weapon_switch::PlayerWeapons;
 
@@ -31,6 +32,10 @@ pub struct SaveInfo {
     /// The name the player gave the save (T10-093); empty for a save that has none (the quick save, the
     /// autosave, a save of an older build), which the lists name by its file.
     pub name: String,
+    /// What the player carried out of the level before (T09-578), in the save of a level that is
+    /// still to be started: such a save has no state, and loading it starts `level_id` as the
+    /// level change does. `None` for a save of a game in progress.
+    pub carry: Option<PlayerCarry>,
 }
 
 impl SaveInfo {

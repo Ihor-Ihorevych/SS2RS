@@ -1869,3 +1869,80 @@ fn choosing_a_profile_puts_its_saves_and_settings_in_force() {
     assert_eq!(a.settings_path, Some(config.join("settings.toml")));
     assert_eq!(a.profiles.as_ref().unwrap().active(), 0);
 }
+
+/// An app playing the test room, saving into a folder of its own.
+fn playing_with_saves(name: &str) -> (App, PathBuf) {
+    let dir = std::env::temp_dir().join(format!("ss2rs-test-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_file(dir.join(saves::AUTO_SAVE));
+    let mut a = app();
+    a.save_dir = Some(dir.clone());
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    (a, dir)
+}
+
+fn drop_saves(dir: &std::path::Path) {
+    let _ = std::fs::remove_file(dir.join(saves::AUTO_SAVE));
+    let _ = std::fs::remove_dir(dir);
+}
+
+/// T09-577: a chapter that has begun is saved, so "Continue" comes back to it.
+#[test]
+fn a_chapter_that_has_begun_is_autosaved_on_the_next_frame() {
+    let (mut a, dir) = playing_with_saves("chapter-autosave");
+    let file = dir.join(saves::AUTO_SAVE);
+    std::fs::remove_file(&file).expect("the save of the level's start");
+    a.advance(0.01);
+    assert!(!file.exists(), "nothing is saved without a new chapter");
+    a.autosave_due = true;
+    a.advance(0.01);
+    assert!(file.exists() && !a.autosave_due);
+    drop_saves(&dir);
+}
+
+/// T09-578: after a level is finished, "Continue" starts the next one with what was carried out.
+#[test]
+fn continue_after_a_finished_level_starts_the_next_one_with_the_carry() {
+    let (mut a, dir) = playing_with_saves("next-level-autosave");
+    let carry = PlayerCarry {
+        health: 137,
+        armor: 42,
+        ..PlayerCarry::default()
+    };
+    a.autosave_next_level(TEST_ROOM_ID, carry.clone());
+    a.leave_game();
+    a.continue_game();
+    assert!(matches!(a.phase, Some(Phase::Loading(_))));
+    assert_eq!(a.pending_carry.as_ref(), Some(&carry));
+    assert!(a.pending_load.is_none(), "no state is laid over the level");
+    until_playing(&mut a);
+    assert_eq!(session(&a).health(), 137.0);
+    assert_eq!(session(&a).armor(), 42.0);
+    drop_saves(&dir);
+}
+
+/// T09-579: the carry of a finished level does not reach a new game or a picked level.
+#[test]
+fn a_new_game_or_a_picked_level_drops_the_carry_of_an_earlier_one() {
+    let carry = || {
+        Some(PlayerCarry {
+            health: 137,
+            ..PlayerCarry::default()
+        })
+    };
+    let mut a = app();
+    a.pending_carry = carry();
+    a.new_campaign(u8::MAX);
+    assert!(a.pending_carry.is_none());
+
+    a.pending_carry = carry();
+    a.leave_game();
+    assert!(a.pending_carry.is_none());
+
+    a.state.scene = Scene::Playing;
+    a.phase = Some(Phase::Picking(a.new_picker()));
+    a.pending_carry = carry();
+    a.take_input(UiInput::Nav(NavInput::Activate));
+    assert!(matches!(a.phase, Some(Phase::Loading(_))));
+    assert!(a.pending_carry.is_none());
+}
