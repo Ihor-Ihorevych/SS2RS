@@ -199,7 +199,7 @@ pub struct GameplaySettings {
     /// The profile option "weapons list": `false` is the list across the top of the screen (the original's default), `true` the list at the right edge
     /// (T09-186).
     pub vertical_weapons_list: bool,
-    /// How much a mouse movement turns the view, within [`SENSITIVITY_RANGE`]; `1` is the engine's own speed.
+    /// How much a mouse movement turns the view, within [`SENSITIVITY_RANGE`]; `1` is the original's speed at its default profile: 0.003 radian per mouse count (T10-096).
     pub mouse_sensitivity: f32,
     /// Moving the mouse up looks down.
     pub invert_mouse: bool,

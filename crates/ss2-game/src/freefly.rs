@@ -21,9 +21,10 @@ pub struct FreeFlyConfig {
     pub boost: f32,
     /// What the slow key multiplies the speed by.
     pub slow: f32,
-    /// Radians of turn per unit of look input (a pixel of mouse movement).
+    /// Radians of turn per unit of look input (a pixel of mouse movement). The default is the original's at its default profile (T10-096): a count turns
+    /// the view by 0.01 radian times the profile's sensitivity, which is 0.3 on a fresh profile.
     pub sensitivity: f32,
-    /// The steepest look up or down, in radians; below a quarter turn so the view never flips.
+    /// The steepest look up or down, in radians; a hair below a quarter turn (the original stops at the quarter turn itself) so the view never flips.
     pub max_pitch: f32,
     /// Seconds to reach about two thirds of the target speed; 0 follows the input at once.
     pub accel_time: f32,
@@ -44,8 +45,8 @@ impl Default for FreeFlyConfig {
             speed: 8.0,
             boost: 4.0,
             slow: 0.25,
-            sensitivity: 0.0025,
-            max_pitch: 89.0_f32.to_radians(),
+            sensitivity: 0.003,
+            max_pitch: std::f32::consts::FRAC_PI_2 - 0.002,
             accel_time: 0.08,
         }
     }
