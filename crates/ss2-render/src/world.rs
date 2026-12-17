@@ -612,6 +612,7 @@ impl WorldGpu {
         format: wgpu::TextureFormat,
         samples: u32,
         generation: u64,
+        sampling: ss2_render_api::texture_sampling::WorldSampling,
     ) -> Self {
         let samples = samples.max(1);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -988,7 +989,8 @@ impl WorldGpu {
                 mag_filter: wgpu::FilterMode::Linear,
                 min_filter: wgpu::FilterMode::Linear,
                 mipmap_filter: wgpu::MipmapFilterMode::Linear,
-                anisotropy_clamp: 16,
+                anisotropy_clamp: u16::from(sampling.anisotropy.clamp(1, 16)),
+                lod_min_clamp: f32::from(sampling.skipped_mips),
                 ..Default::default()
             })
         };
