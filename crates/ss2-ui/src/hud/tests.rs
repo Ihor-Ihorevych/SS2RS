@@ -1485,3 +1485,45 @@ fn a_conversation_line_without_effects_neither_fades_nor_moves() {
         )));
     }
 }
+
+/// T09-582: over a cutscene camera's shot the conversation line is drawn and nothing else.
+#[test]
+fn a_cutscene_camera_shows_the_conversation_line_only() {
+    let numbers = |_: HudImage| Some((64, 64));
+    let res = HudResources {
+        numbers: None,
+        messages: None,
+        image_size: &numbers,
+    };
+    let state = |visible, on_camera| HudState {
+        visible,
+        on_camera,
+        lives: Some(3),
+        ..HudState::default()
+    };
+    let drawn = |hud: &Hud, state: &HudState| {
+        let mut out = HudFrame::default();
+        hud.draw((1280, 720), state, &res, &mut out);
+        out.cmds.len()
+    };
+    let mut hud = Hud::new();
+    assert_eq!(drawn(&hud, &state(false, true)), 0, "nobody speaks");
+    hud.messages.say(Talker::Netricsa, "Watch the plane", 4.0);
+    hud.update(0.0, &state(false, true));
+    hud.update(0.5, &state(false, true));
+    let line = drawn(&hud, &state(false, true));
+    assert!(line > 0, "the line is drawn over the shot");
+    assert_eq!(drawn(&hud, &state(false, false)), 0, "no player is playing");
+    assert!(
+        drawn(&hud, &state(true, false)) > line,
+        "the rest is the player's"
+    );
+    hud.messages.clear();
+    hud.pickup.picked("Shells", 10);
+    hud.update(0.5, &state(false, true));
+    assert_eq!(
+        drawn(&hud, &state(false, true)),
+        0,
+        "no pickup line on a camera"
+    );
+}

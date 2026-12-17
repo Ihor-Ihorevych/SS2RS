@@ -368,8 +368,12 @@ pub const DEFAULT_CROSSHAIR_SIZE: f32 = 0.065;
 /// What the HUD shows this frame; the app fills it from the game.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HudState {
-    /// `false` draws nothing at all: a cutscene camera is the view, or no player is playing.
+    /// `false` draws none of the player's elements: a cutscene camera is the view, or no player is
+    /// playing.
     pub visible: bool,
+    /// A cutscene camera is the view: while not `visible`, the conversation line is still drawn (the
+    /// original's "render on camera" elements, T09-582).
+    pub on_camera: bool,
     /// The player's health.
     pub health: f32,
     /// The most the health can be (the two bars each cover half of it).
@@ -410,6 +414,7 @@ impl Default for HudState {
     fn default() -> Self {
         Self {
             visible: true,
+            on_camera: false,
             health: 100.0,
             max_health: 200.0,
             armor: 0.0,
@@ -561,6 +566,9 @@ impl Hud {
             return;
         };
         if !state.visible {
+            if state.on_camera {
+                self.conversation_line(&m, res, out);
+            }
             return;
         }
         if let Some(c) = state.crosshair {
@@ -896,6 +904,11 @@ impl Hud {
     }
 
     fn message_lines(&self, m: &HudMetrics, res: &HudResources<'_>, out: &mut HudFrame) {
+        self.conversation_line(m, res, out);
+        self.pickup_line(m, res, out);
+    }
+
+    fn conversation_line(&self, m: &HudMetrics, res: &HudResources<'_>, out: &mut HudFrame) {
         if let Some(shown) = self.messages.shown() {
             let shadow = messages::shadow_of(shown.talker);
             let fx = match shown.talker {
@@ -921,6 +934,9 @@ impl Hud {
                 paragraph(m, out, &shown.text, &look);
             }
         }
+    }
+
+    fn pickup_line(&self, m: &HudMetrics, res: &HudResources<'_>, out: &mut HudFrame) {
         if let Some((text, age)) = self.pickup.shown_age() {
             let look = match &self.effects.pickup {
                 Some(fx) => fx.at(age, false).map(|s| Look::of(fx, s, res)),

@@ -214,6 +214,8 @@ struct Playing {
     script_draw: ScriptDraw,
     /// The view of a cutscene camera while one plays (T09-107, `cutscene_view`).
     cutscene: CutsceneView,
+    /// What a cutscene leaves of the player's controls (T09-580, T09-581).
+    cutscene_lock: crate::cutscene_view::CutsceneLock,
     /// What the HUD shows, as `App::advance` last read it from the session (T10-003).
     hud_state: HudState,
     /// The level's exit has been taken (T09-025b): it is taken once.
@@ -351,6 +353,7 @@ fn hud_state_of(
     });
     HudState {
         visible: !cutscene,
+        on_camera: cutscene,
         health: playing.session.health(),
         max_health: ss2_game::player::MAX_HEALTH,
         armor: playing.session.armor(),
@@ -1033,6 +1036,7 @@ impl App {
             door_built: false,
             script_draw: ScriptDraw::default(),
             cutscene: CutsceneView::default(),
+            cutscene_lock: Default::default(),
             hud_state: HudState::default(),
             exit_taken: false,
             the_end: 0.0,
@@ -1536,9 +1540,10 @@ impl App {
     /// Input while a level is being played: Esc and Start pause, a click takes the mouse back (after focus was
     /// lost), F12 still takes a screenshot, everything else goes to the controls.
     fn play_input(&mut self, input: InputEvent) {
-        // T09-107: the keys and buttons that skip a cutscene (`cutscene_view::is_skip_input`) also
-        // do whatever they do in play.
-        if crate::cutscene_view::is_skip_input(&input) {
+        // T09-580, T09-581: while a cutscene camera is the view a fire press skips it, and no press
+        // does what it does in play.
+        let cutscene = self.cutscene_is_view();
+        if cutscene && crate::cutscene_view::is_skip_input(&input, self.controls.keys()) {
             self.skip_cutscene();
         }
         // T10-008: while Netricsa's page is open the keys are its own.
@@ -1564,9 +1569,11 @@ impl App {
             } => self.key_pressed(KeyCode::F12, repeat),
             other => {
                 if let Some((binding, pressed, repeat)) = crate::play_input::binding_of(&other) {
-                    self.bound_input(binding, pressed, repeat);
+                    self.bound_input(binding, pressed, repeat, cutscene);
                 }
-                if let InputEvent::Scroll { dy, .. } = other {
+                if let InputEvent::Scroll { dy, .. } = other
+                    && !cutscene
+                {
                     // T09-036: the wheel already scrolls the level picker (`AppHandler::event`); here,
                     // `play_input` only runs while actually playing, so this is the one place it
                     // cycles weapons instead.
@@ -1581,7 +1588,7 @@ impl App {
 
     /// A key or button of the controls went down or up while playing: what the actions of its bindings do beyond what the controls hold
     /// ([`crate::controls`]).
-    fn bound_input(&mut self, binding: Binding, pressed: bool, repeat: bool) {
+    fn bound_input(&mut self, binding: Binding, pressed: bool, repeat: bool, cutscene: bool) {
         use controls::{ALT_FIRE, CHOOSE_LEFT, QUICK_LOAD, QUICK_SAVE, TOGGLE_DUAL};
         if pressed && !repeat {
             // A click also takes the mouse back after a lost focus, whatever the button does.
@@ -1595,30 +1602,39 @@ impl App {
             if self.controls.is_bound(QUICK_LOAD, binding) {
                 self.quick_load();
             }
-            if self.controls.is_bound(controls::DISPLAY_NETRICSA, binding) {
-                self.toggle_netricsa();
-            }
-            if self.controls.is_bound(ALT_FIRE, binding) {
-                self.toggle_sniper_zoom();
-            }
-            // T09-037: the combo weapons keys (nothing without the option).
-            if self.controls.is_bound(TOGGLE_DUAL, binding) {
-                self.toggle_dual_wielding();
+            if !cutscene {
+                if self.controls.is_bound(controls::DISPLAY_NETRICSA, binding) {
+                    self.toggle_netricsa();
+                }
+                if self.controls.is_bound(ALT_FIRE, binding) {
+                    self.toggle_sniper_zoom();
+                }
+                // T09-037: the combo weapons keys (nothing without the option).
+                if self.controls.is_bound(TOGGLE_DUAL, binding) {
+                    self.toggle_dual_wielding();
+                }
             }
         }
         if self.controls.is_bound(CHOOSE_LEFT, binding)
             && let Some(Phase::Playing(playing)) = &mut self.phase
             && let Some(weapons) = playing.weapons.as_mut()
         {
-            weapons.hold_choose_left(pressed);
+            weapons.hold_choose_left(pressed && !cutscene);
         }
         // T09-185, T09-186: the weapon keys (`crate::weapon_keys`): a slot or the last weapon on the press,
         // next and previous on the release; a held key asks once.
-        if self.controls.is_weapon_key(binding)
+        if !cutscene
+            && self.controls.is_weapon_key(binding)
             && let Some(req) = self.controls.weapon_event(binding, pressed, repeat)
         {
             self.request_weapon_switch(req);
         }
+    }
+
+    /// Whether a cutscene camera is the view of the level being played.
+    fn cutscene_is_view(&self) -> bool {
+        matches!(&self.phase, Some(Phase::Playing(playing))
+            if playing.session.gameplay().current_camera().is_some())
     }
 
     /// `UserBreak` of the camera that plays (T09-107): the world stops it when user break is enabled
@@ -1632,6 +1648,9 @@ impl App {
                 .session
                 .gameplay_mut()
                 .camera_user_break(current.entity);
+            if playing.session.gameplay().current_camera().is_none() {
+                playing.cutscene_lock.skipped();
+            }
         }
     }
 
@@ -1821,6 +1840,12 @@ impl App {
                 let mut input = self.controls.frame(dt);
                 // T04-052: the options screen's mouse sensitivity and invert.
                 input.look = options::scaled_look(input.look, &self.game.gameplay);
+                // T09-580: the player stands still while a cutscene camera is the view.
+                playing.cutscene_lock.step(
+                    playing.session.gameplay().current_camera().is_some(),
+                    self.controls.fire_held() || self.controls.alt_fire_held(),
+                );
+                let input = playing.cutscene_lock.filter(input);
                 playing.session.update(&input, dt);
                 // T06-024: the ears at the camera, the sound entities' commands, the weapon's delayed sounds.
                 self.sound.frame(
@@ -1967,6 +1992,7 @@ impl App {
                 // T09-158: with a prop in hand it throws the prop (`PlayInput::fire` again).
                 let alive = playing.session.vitals().is_alive();
                 let fire_held = self.controls.fire_held()
+                    && playing.cutscene_lock.fire_allowed()
                     && alive
                     && playing.session.riding().is_none()
                     && !playing.session.hands_busy();
@@ -2004,6 +2030,7 @@ impl App {
                     weapons.hold_choose_left(self.controls.choose_left_held());
                     weapons.set_alt_trigger(
                         self.controls.alt_fire_held()
+                            && playing.cutscene_lock.fire_allowed()
                             && alive
                             && playing.session.riding().is_none()
                             && !playing.session.hands_busy(),
@@ -2108,6 +2135,7 @@ impl App {
                 // T09-206: the hand grenade button throws one, beside the weapon in hand. Taken even
                 // when nothing can be thrown, so that a press is not kept for later.
                 if self.controls.take_throw_grenade()
+                    && playing.session.gameplay().current_camera().is_none()
                     && let Some(vfs) = self.levels.vfs()
                     && let Some(weapons) = playing.weapons.as_mut()
                     && let Err(e) = playing.session.throw_hand_grenade(weapons.ammo_mut(), vfs)
