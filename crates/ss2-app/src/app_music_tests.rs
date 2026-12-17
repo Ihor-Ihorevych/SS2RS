@@ -352,14 +352,24 @@ fn rms(part: &[f32]) -> f64 {
 /// The level's first ten seconds from the main menu as the app does, at the default volumes with the level's sound entities `on` or off:
 /// the RMS of the captured output per second (the music bus alone when `sfx` is off). Returns them.
 fn first_seconds(dir: &std::path::Path, sfx: bool) -> (Vec<f64>, Rig) {
-    let mut r = rig_from(dir, "1_1_jungle", true);
+    first_seconds_of(dir, "1_1_jungle", sfx, 10)
+}
+
+/// [`first_seconds`] for any level and any number of seconds.
+fn first_seconds_of(
+    dir: &std::path::Path,
+    level: &str,
+    sfx: bool,
+    seconds: usize,
+) -> (Vec<f64>, Rig) {
+    let mut r = rig_from(dir, level, true);
     // The settings a player starts with: the rig turned the buses to full for the other tests.
     let d = Settings::default();
     r.app.state.settings.master_volume = d.master_volume;
     r.app.state.settings.music_volume = d.music_volume;
     r.app.state.settings.sfx_volume = if sfx { d.sfx_volume } else { 0.0 };
     let mut levels = Vec::new();
-    for second in 0..10 {
+    for second in 0..seconds {
         let from = r.left().len();
         r.run(1.0);
         let left = r.left();
@@ -767,4 +777,47 @@ fn the_level_s_music_on_the_real_device_reports_its_underruns() {
     );
     assert_eq!(fighting, Some(MusicType::Fight));
     assert_eq!(stats.streams, 2);
+}
+
+/// What the owner hears when 1_1 starts, at the settings a player starts with (data-gated; the owner: "no music after spawn"): the
+/// chapter's script forces its own cheerful track (`1_3_Mdigbo_Jungle_Peace_Relax`) as the `Continuous` music at the first step, at the
+/// slot's full volume; it is in the output from the first second, at an audible level (the music bus alone, -34 dB or more).
+#[test]
+fn the_jungle_has_an_audible_track_in_its_first_second() {
+    let dir = ss2_testkit::require_game_data!();
+    let (levels, r) = first_seconds_of(&dir, "1_1_jungle", false, 1);
+    assert_eq!(r.current(), Some(MusicType::Continuous));
+    let path = r.slot_path(MusicType::Continuous);
+    assert!(
+        path.ends_with("1_3_Mdigbo_Jungle_Peace_Relax.ogg"),
+        "{path}"
+    );
+    let slot = &r.session().gameplay().music_view().slots[MusicType::Continuous.index()];
+    assert!(slot.gain > 0.99 && !slot.paused, "{slot:?}");
+    let stats = r.audio().music_stats();
+    assert!(
+        stats.streams >= 1 && stats.decoded_frames > 40_000,
+        "{stats:?}"
+    );
+    let settings = Settings::default();
+    let expected = 0.12 * f64::from(settings.music_volume * settings.master_volume);
+    assert!(
+        levels[0] > 0.5 * expected && levels[0] > 0.02,
+        "the first second of the level's music is near silent: rms {} (the file says about {expected})",
+        levels[0]
+    );
+}
+
+/// The same for the village approach, whose relaxing track fades in over two seconds from the start: audible in the second second.
+#[test]
+fn the_village_has_an_audible_track_by_its_second_second() {
+    let dir = ss2_testkit::require_game_data!();
+    let (levels, r) = first_seconds_of(&dir, "1_2_approachingvillage", false, 3);
+    let current = r.current().expect("a track");
+    let path = r.slot_path(current);
+    assert!(path.to_lowercase().ends_with(".ogg"), "{path}");
+    assert!(
+        levels[1] > 0.01 && levels[2] > 0.02,
+        "{levels:?} for {path}"
+    );
 }
