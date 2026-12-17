@@ -596,3 +596,167 @@ fn every_entity_of_a_class_is_listed_and_a_mixed_list_is_broken_where_it_can_be(
         None
     );
 }
+
+/// The world as a load puts it back: written out, read in, and given the level's own data again.
+fn after_a_save(world: &GameplayWorld) -> GameplayWorld {
+    let bytes = rmp_serde::to_vec_named(world).expect("encodes");
+    let mut loaded: GameplayWorld = rmp_serde::from_slice(&bytes).expect("decodes");
+    loaded.adopt_level_data(world);
+    loaded
+}
+
+/// T09-566: a prop a script tied with `Link` (the match of `2_5_land_of_giants`) is still held
+/// after a quick save and a load, and the player can still pull it off.
+#[test]
+fn a_linked_prop_is_still_held_after_a_load() {
+    use crate::macros::{ActionOutcome, MacroValue};
+
+    let (mut world, mut physics, ids) = world(&[
+        prop(1, [0.0, 5.0, 0.0], BOX),
+        Record {
+            placement: Some(Transform::from_translation([0.0, 5.0, 0.0])),
+            ..Record::new(7, "CTestJointEntity")
+        },
+    ]);
+    let (held, joint) = (ids[0], ids[1]);
+    world.external_joints.insert(
+        joint,
+        super::super::props_glue::ExternalJoint {
+            anchor: Vec3::new(0.0, 5.0, 0.0),
+            break_force: 10.0,
+        },
+    );
+    world.props.get_mut(&held).unwrap().take = true;
+    let args = [MacroValue::Null, MacroValue::Entity(held)];
+    assert_eq!(
+        world.external_joint_action(&[joint], "Link", &args),
+        Some(ActionOutcome::Done)
+    );
+    run(&mut world, &mut physics, 0.25);
+
+    let mut loaded = after_a_save(&world);
+    assert_eq!(loaded.prop_joints.len(), 1, "the joint is saved");
+    assert!(loaded.external_joints.contains_key(&joint));
+    run(&mut loaded, &mut physics, 1.0);
+    assert_eq!(
+        at(&loaded, held),
+        Vec3::new(0.0, 5.0, 0.0),
+        "it still hangs"
+    );
+    // Pulled off, it gives way and the hands have it; a later `Unlink` finds the joint.
+    assert!(loaded.take_prop(held));
+    assert!(loaded.prop_joints.is_empty());
+    assert_eq!(loaded.carried_prop(), Some(held));
+}
+
+/// T09-566: a can that was put to sleep, or whose physics a script switched off, is still so after
+/// a load (it did not fall, and `EnablePhysics` still lets it).
+#[test]
+fn a_sleeping_prop_and_one_with_its_physics_off_stay_so_after_a_load() {
+    let (mut world, mut physics, ids) =
+        world(&[prop(1, [0.0, 4.0, 0.0], BOX), prop(2, [5.0, 4.0, 0.0], BOX)]);
+    let (asleep, fixed) = (ids[0], ids[1]);
+    world.prop_action(&[asleep], "GoToSleep", &[]);
+    world.prop_action(&[fixed], "DisablePhysics", &[]);
+    run(&mut world, &mut physics, 0.25);
+
+    let mut loaded = after_a_save(&world);
+    run(&mut loaded, &mut physics, 1.0);
+    assert_eq!(at(&loaded, asleep), Vec3::new(0.0, 4.0, 0.0), "asleep");
+    assert_eq!(at(&loaded, fixed), Vec3::new(5.0, 4.0, 0.0), "physics off");
+    loaded.prop_action(&[asleep], "WakeUp", &[]);
+    loaded.prop_action(&[fixed], "EnablePhysics", &[]);
+    loaded.prop_action(&[fixed], "WakeUp", &[]);
+    run(&mut loaded, &mut physics, 2.0);
+    assert!(at(&loaded, asleep).y < 1.0, "woken, it falls");
+    assert!(at(&loaded, fixed).y < 1.0, "enabled, it falls");
+}
+
+/// T09-566: what a script `Link`ed to a mover (a balloon, a barrel under it, a prisoner) is still
+/// carried by the mover after a load.
+#[test]
+fn what_is_linked_to_a_mover_is_still_carried_after_a_load() {
+    use crate::macros::MacroValue;
+
+    let puppet_record = Record {
+        placement: Some(Transform::from_translation([3.0, 5.0, 0.0])),
+        ..Record::new(3, "SLeggedCharacterEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(3))
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(30))
+    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(30));
+    let mover_record = Record {
+        placement: Some(Transform::from_translation([0.0, 5.0, 0.0])),
+        ..Record::new(8, "SAnimatedMoverEntity")
+    };
+    let (mut world, _physics, ids) = world(&[
+        prop(1, [0.0, 5.0, 0.0], BOX),
+        prop(2, [0.0, 3.0, 0.0], BOX),
+        puppet_record,
+        joint_with_ends(7, None, None),
+        joint_with_ends(9, None, None),
+        joint_with_ends(10, None, None),
+        mover_record,
+    ]);
+    let (balloon, barrel, prisoner, balloon_joint, barrel_joint, prisoner_joint, mover) =
+        (ids[0], ids[1], ids[2], ids[3], ids[4], ids[5], ids[6]);
+    for (joint, a, b) in [
+        (balloon_joint, mover, balloon),
+        (barrel_joint, barrel, balloon),
+        (prisoner_joint, mover, prisoner),
+    ] {
+        world.external_joint_action(
+            &[joint],
+            "Link",
+            &[MacroValue::Entity(a), MacroValue::Entity(b)],
+        );
+    }
+    assert_eq!(world.tethers.len(), 2);
+
+    let mut loaded = after_a_save(&world);
+    assert_eq!(loaded.tethers.len(), 2, "the mover's hold is saved");
+    assert_eq!(loaded.prop_joints.len(), world.prop_joints.len());
+    loaded
+        .model
+        .set_world_transform(mover, Transform::from_translation([10.0, 7.0, 0.0]))
+        .unwrap();
+    loaded.carry_tethered();
+    assert_eq!(at(&loaded, balloon), Vec3::new(10.0, 7.0, 0.0));
+    assert_eq!(at(&loaded, barrel), Vec3::new(10.0, 5.0, 0.0));
+    let there = loaded.puppet(prisoner).unwrap().position;
+    assert!(
+        (there - Vec3::new(13.0, 7.0, 0.0)).length() < 1.0e-3,
+        "the prisoner went with the mover: {there}"
+    );
+}
+
+/// T09-566: a prop in the player's hands is still carried after a load, and the point he took it
+/// by is kept: let go of it, it spins as the one that was not saved does.
+#[test]
+fn a_carried_prop_is_still_in_the_hands_after_a_load() {
+    let (mut world, _physics, ids) = world(&[prop(1, [0.0, 1.0, 0.0], HEAVY)]);
+    let heavy = ids[0];
+    world.props.get_mut(&heavy).unwrap().take = true;
+    let eye = Vec3::new(0.4, 1.4, 4.0);
+    assert!(world.take_prop_from(heavy, eye, Vec3::NEG_Z));
+    assert_ne!(
+        world.prop(heavy).unwrap().grab,
+        Vec3::ZERO,
+        "taken off its middle"
+    );
+
+    let mut loaded = after_a_save(&world);
+    assert_eq!(loaded.carried_prop(), Some(heavy));
+    assert!(loaded.prop(heavy).unwrap().carried);
+    assert_eq!(
+        loaded.prop(heavy).unwrap().grab,
+        world.prop(heavy).unwrap().grab
+    );
+    let throw = Vec3::new(0.0, 2.0, -9.0);
+    assert!(world.release_prop(throw));
+    assert!(loaded.release_prop(throw));
+    assert_eq!(
+        loaded.prop(heavy).unwrap().spin,
+        world.prop(heavy).unwrap().spin
+    );
+}

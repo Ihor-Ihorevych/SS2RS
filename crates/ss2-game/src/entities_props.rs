@@ -168,8 +168,9 @@ pub struct PropRuntime {
     /// How it is turned to the view of the player carrying it (T09-176).
     pub(super) grip: Option<Quat>,
     /// Where the player took hold of it, from the middle of its hulls (T09-298): a heavy prop
-    /// let go is struck there and turns.
-    #[serde(skip)]
+    /// let go is struck there and turns. Saved with the prop: a heavy prop held across a load is
+    /// still struck where it was taken.
+    #[serde(default)]
     pub(super) grab: Vec3,
     /// How it turns, radians per second about this axis, once let go.
     pub(super) spin: Vec3,

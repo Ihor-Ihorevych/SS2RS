@@ -754,6 +754,69 @@ fn a_motor_holds_a_hinge_platform_level_and_lets_it_fall() {
     assert_eq!(angle(&world), std::f32::consts::FRAC_PI_2);
 }
 
+/// T09-566: a hinge platform's motor survives a quick save: one that holds the slab level still
+/// holds it after a load, and one that has let it go carries on falling exactly as the unsaved world
+/// does.
+#[test]
+fn a_hinge_motor_keeps_its_hold_across_a_load() {
+    use crate::macros::MacroValue::Int;
+    let motor = Record::new(60, "CGenericMotorEntity").member(
+        "CGenericMotorEntity",
+        "3",
+        RecordValue::Ref(Some(1)),
+    );
+    let (mut world, platform, _) = hanging_world(&[motor]);
+    let motor = *world.motors.keys().next().expect("the motor");
+    let angle = |world: &GameplayWorld| world.prop(platform).unwrap().swing().unwrap().angle();
+    let run = |world: &mut GameplayWorld, seconds: f32| {
+        for _ in 0..(seconds * 60.0) as u32 {
+            world.think_mechanisms(1.0 / 60.0);
+        }
+    };
+    let set = |world: &mut GameplayWorld, torque: i64, velocity: i64, position: i64| {
+        for (name, value) in [
+            ("SetTorqueP", torque),
+            ("SetAngVelocityP", velocity),
+            ("SetPositionP", position),
+        ] {
+            assert!(world.motor_action(&[motor], name, &[Int(value)]).is_some());
+        }
+    };
+    let after_a_save = |world: &GameplayWorld| {
+        let bytes = rmp_serde::to_vec_named(world).expect("encodes");
+        let mut loaded: GameplayWorld = rmp_serde::from_slice(&bytes).expect("decodes");
+        loaded.adopt_level_data(world);
+        loaded
+    };
+
+    // Held level with torque: saved, it is still held.
+    set(&mut world, 40000, 720, 0);
+    run(&mut world, 0.5);
+    let mut loaded = after_a_save(&world);
+    shot_at(&mut loaded, platform, 40.0, Vec3::new(-2.0, 9.85, 0.0));
+    run(&mut loaded, 2.0);
+    assert_eq!(angle(&loaded), 0.0, "the motor still holds it");
+
+    // Let go and saved in mid-fall: the loaded world falls as the other does, bit for bit.
+    set(&mut world, 0, 0, 180);
+    run(&mut world, 0.25);
+    assert!(angle(&world) > 0.0, "it is falling");
+    let mut loaded = after_a_save(&world);
+    run(&mut world, 4.0);
+    run(&mut loaded, 4.0);
+    assert_eq!(angle(&loaded), std::f32::consts::FRAC_PI_2);
+    assert_eq!(
+        rmp_serde::to_vec_named(&loaded).unwrap(),
+        rmp_serde::to_vec_named(&world).unwrap(),
+        "what a load puts back plays on as the world that was saved"
+    );
+
+    // And the motor still answers a script after the load.
+    set(&mut loaded, 40000, 720, 0);
+    run(&mut loaded, 1.0);
+    assert_eq!(angle(&loaded), 0.0, "brought back up");
+}
+
 /// An item lying on the slab falls to the floor when the platform is hit, where a player standing
 /// on the floor takes it; and two runs are bit for bit the same.
 #[test]

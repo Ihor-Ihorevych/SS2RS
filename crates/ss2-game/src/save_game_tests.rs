@@ -245,6 +245,58 @@ fn a_save_without_a_field_still_loads() {
     );
 }
 
+/// T09-566: a field the player's walk config lacks in an old save takes the player's own value,
+/// not a zero: a zero air-control period turns the window off and the player steers in the air
+/// the whole time (and a zero brake never slows him there).
+#[test]
+fn a_walk_config_without_its_air_numbers_keeps_the_players() {
+    let mut played = session();
+    play(&mut played, &PlayInput::default(), 5);
+    let bytes = played.save_state().expect("encodes");
+    let mut whole: rmpv::Value = rmpv::decode::read_value(&mut &*bytes).expect("reads back");
+    let rmpv::Value::Map(pairs) = &mut whole else {
+        panic!("a state is a map");
+    };
+    let walk = pairs
+        .iter_mut()
+        .find(|(key, _)| key.as_str() == Some("walk"))
+        .map(|(_, value)| value)
+        .expect("the walk config is saved");
+    let rmpv::Value::Map(fields) = walk else {
+        panic!("a config is a map");
+    };
+    let before = fields.len();
+    fields.retain(|(key, _)| !matches!(key.as_str(), Some("air_control_period" | "air_brake")));
+    assert_eq!(fields.len(), before - 2, "both fields were there");
+    let mut older = Vec::new();
+    rmpv::encode::write_value(&mut older, &whole).expect("encodes");
+
+    let mut loaded = session();
+    loaded.load_state(&older).expect("an older save loads");
+    let resaved: rmpv::Value =
+        rmpv::decode::read_value(&mut &*loaded.save_state().expect("encodes")).expect("reads");
+    let number = |name: &str| {
+        let rmpv::Value::Map(pairs) = &resaved else {
+            panic!("a state is a map");
+        };
+        let walk = &pairs
+            .iter()
+            .find(|(k, _)| k.as_str() == Some("walk"))
+            .unwrap()
+            .1;
+        let rmpv::Value::Map(fields) = walk else {
+            panic!("a config is a map");
+        };
+        fields
+            .iter()
+            .find(|(k, _)| k.as_str() == Some(name))
+            .and_then(|(_, v)| v.as_f64())
+            .unwrap_or_else(|| panic!("{name} is saved"))
+    };
+    assert_eq!(number("air_control_period"), 0.5);
+    assert_eq!(number("air_brake"), 22.5);
+}
+
 /// The same for what a save holds besides the state: the weapons and the header.
 #[test]
 fn a_save_without_a_field_of_its_weapons_or_header_still_loads() {
