@@ -125,7 +125,7 @@ pub(crate) fn choose(surfaces: &[Surface], material_uv_ids: &[Vec<u32>]) -> Stre
                 .fold(f64::INFINITY, f64::min);
             let mut tied: Vec<usize> = in_range
                 .iter()
-                .filter(|(o, _)| *o == least)
+                .filter(|(o, _)| *o <= least + OVERLAP_TIE)
                 .map(|(_, k)| *k)
                 .collect();
             tied.sort_by(|&a, &b| stage3(a, b));
@@ -133,6 +133,11 @@ pub(crate) fn choose(surfaces: &[Surface], material_uv_ids: &[Vec<u32>]) -> Stre
         }
     }
 }
+
+/// Overlaps this close to the least count as tied with it. An unwrap can have a few cells covered twice along its
+/// seams, and that must not hand the lightmap to a stream that merely has none (a blend map over a corner of the
+/// square, as on the beach terrain of `1_2_ApproachingVillage`); the placement's lightmap decides between them.
+const OVERLAP_TIE: f64 = 0.001;
 
 /// The reference grey of the lit-texel test: the colour of a lightmap's unlit gutters (T01-421).
 const GREY: u8 = 127;
@@ -479,6 +484,34 @@ mod tests {
             assert_eq!(choice.stream(), Some(2));
             assert_eq!(choice.ties(), None);
         }
+    }
+
+    #[test]
+    fn a_few_cells_covered_twice_still_tie_with_a_stream_that_has_none() {
+        // Slot 0 is an unwrap but for one tiny quad lying on another; slot 1 fills a corner of the square without
+        // any overlap.
+        let patch = 3.0 / GRID as f32;
+        let seam = stream(5, |q| {
+            if q < 4 {
+                strip(q, 4)
+            } else {
+                let a = 0.1;
+                [
+                    [a, a],
+                    [a + patch, a],
+                    [a, a + patch],
+                    [a + patch, a + patch],
+                ]
+            }
+        });
+        let corner = stream(5, |q| strip(q, 5).map(|[u, v]| [u * 0.3, v * 0.3]));
+        let s = surface(5, vec![seam, corner]);
+        let s = std::slice::from_ref(&s);
+        let o = overlap(s, 0);
+        assert!(o > 0.0 && o <= OVERLAP_TIE, "{o}");
+        assert_eq!(overlap(s, 1), 0.0);
+        let choice = choose(s, &[vec![3, 4]]);
+        assert_eq!(choice.ties(), Some(&[0, 1][..]));
     }
 
     #[test]
