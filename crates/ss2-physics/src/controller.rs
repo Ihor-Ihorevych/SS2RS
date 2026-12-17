@@ -247,6 +247,18 @@ pub struct AirControl {
     pub velocity_multiplier: f32,
 }
 
+impl Default for AirControl {
+    /// The ordinary window of a body (0.5 s, [`AIR_CONTROL_FACTOR`], speed times 1): what a launch
+    /// pad that says nothing hands over, and what a saved pad without the numbers keeps.
+    fn default() -> Self {
+        Self {
+            period: 0.5,
+            factor: AIR_CONTROL_FACTOR,
+            velocity_multiplier: 1.0,
+        }
+    }
+}
+
 impl AirControl {
     /// The same numbers with anything that is not a number or is negative made harmless: a stray
     /// multiplier counts as 1, a stray period or factor as 0 (no window, no force).
@@ -329,7 +341,11 @@ const MIN_FOOTSTEP_SPEED: f32 = 0.05;
 const MAX_FOOTSTEPS_PER_STEP: usize = 16;
 
 /// The walker's size and feel. Units: metres, seconds, radians.
-#[derive(Default, Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+///
+/// The default is the player's own ([`Self::PROVISIONAL`]), not zeros: a field that a saved game
+/// lacks (one a later build added) takes it, and a zero air-control period would turn the window
+/// off, so a player loaded from an older save steered in the air the whole time.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct WalkConfig {
     /// Radius of the body's capsule.
@@ -398,6 +414,12 @@ pub struct WalkConfig {
     pub swim_accel: f32,
     /// How fast the speed drops in the water with no wish (T07-018).
     pub swim_decel: f32,
+}
+
+impl Default for WalkConfig {
+    fn default() -> Self {
+        Self::PROVISIONAL
+    }
 }
 
 impl WalkConfig {

@@ -107,3 +107,22 @@ fn a_stray_velocity_multiplier_of_a_pad_counts_as_one() {
     b.air_control.velocity_multiplier = 0.0;
     assert_eq!(b.thrown_air_control().velocity_multiplier, 0.0);
 }
+
+/// T09-566: a quick save from before a pad carried an air-control window has none of its numbers:
+/// it loads, and the pad hands over the ordinary window (0.5 s, 0.5, speed times 1).
+#[test]
+fn a_saved_pad_without_its_air_window_loads_with_the_ordinary_one() {
+    let bytes = rmp_serde::to_vec_named(&pad(Vec3::Y, 10.0)).expect("encodes");
+    let mut whole: rmpv::Value = rmpv::decode::read_value(&mut &*bytes).expect("reads back");
+    let rmpv::Value::Map(pairs) = &mut whole else {
+        panic!("a pad is a map");
+    };
+    let before = pairs.len();
+    pairs.retain(|(key, _)| key.as_str() != Some("air_control"));
+    assert_eq!(pairs.len(), before - 1, "the field was there");
+    let mut older = Vec::new();
+    rmpv::encode::write_value(&mut older, &whole).expect("encodes");
+    let loaded: Bouncer = rmp_serde::from_slice(&older).expect("an older save loads");
+    assert_eq!(loaded, pad(Vec3::Y, 10.0));
+    assert_eq!(loaded.air_control, AirControl::default());
+}

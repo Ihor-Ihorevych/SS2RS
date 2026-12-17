@@ -22,7 +22,7 @@
 //! Sim-safe: deterministic, no clock of its own, no hash maps.
 
 use ss2_core::math::{Mat4, Vec3};
-use ss2_physics::controller::{AIR_CONTROL_FACTOR, AirControl};
+use ss2_physics::controller::AirControl;
 use ss2_sim::EntityId;
 
 use crate::hazards::volume_touches;
@@ -58,7 +58,8 @@ pub struct Bouncer {
     /// `en_fIgnoreSameEntityPeriod`, seconds.
     pub ignore_period: f32,
     /// `en_fAirControlTime`, `Factor` and `VelocityMultiplier`: the air window the pad hands the
-    /// player it throws (T07-089).
+    /// player it throws (T07-089). A save from before the field has the ordinary window.
+    #[serde(default)]
     pub air_control: AirControl,
     /// Whether the volume exists: the pads that are not `ep_bAutoActivated` have no hull until a
     /// script's `Activate`, and `Deactivate` takes it away.
@@ -83,11 +84,7 @@ impl Bouncer {
             max_exit: f32::INFINITY,
             ignore_period: 0.1,
             // A pad that says nothing hands over the ordinary window (0.5 s, 0.5, 1).
-            air_control: AirControl {
-                period: 0.5,
-                factor: AIR_CONTROL_FACTOR,
-                velocity_multiplier: 1.0,
-            },
+            air_control: AirControl::default(),
             active: true,
             last: None,
         }

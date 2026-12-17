@@ -2070,3 +2070,13 @@ fn a_ride_without_a_window_ignores_the_level() {
     }
     assert!(horizontal_speed(&p) > 7.0, "{}", horizontal_speed(&p));
 }
+
+/// T09-566: the default of the config is the player's own, so that a saved config that lacks a
+/// field a later build added keeps the player's value (a zero air-control period is "no window").
+#[test]
+fn the_default_walk_config_is_the_players() {
+    assert_eq!(WalkConfig::default(), WalkConfig::PROVISIONAL);
+    assert!(WalkConfig::default().air_control_period > 0.0);
+    assert_eq!(AirControl::default().period, 0.5);
+    assert_eq!(AirControl::default().factor, AIR_CONTROL_FACTOR);
+}
