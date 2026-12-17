@@ -993,6 +993,8 @@ impl AppAudio {
             }
             None => LevelSounds::empty(),
         };
+        // The music's first state line comes a second into the level (what plays at spawn, and at which volumes), not ten.
+        self.music_log = MUSIC_LOG_EVERY - 1.0;
         let mut sounds = LevelAudio {
             level,
             weapons,
@@ -1056,6 +1058,11 @@ impl AppAudio {
             if stats.streams > 0 {
                 let view = session.gameplay().music_view();
                 let heard = view.current.map_or(0.0, |c| view.slots[c.index()].gain);
+                if audio.bus_volume(Bus::Music) * audio.bus_volume(Bus::Master) <= 0.0 {
+                    tracing::warn!(
+                        "music: the music or master volume of the settings is 0, so the level's music cannot be heard (options screen or settings.toml)"
+                    );
+                }
                 tracing::info!(
                     "music: {:?} at gain {heard:.2}; {} streams ({} held), {} frames decoded, {} underruns; music bus {:.2}, master {:.2}",
                     view.current,
