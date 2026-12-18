@@ -549,6 +549,7 @@ fn round_trip_from(
     a.start_level = Some(level.to_string());
     a.start_chapter = chapter.map(str::to_string);
     until_playing(&mut a);
+    crate::save_writer::flush();
     assert!(
         folder.path().join(saves::AUTO_SAVE).is_file(),
         "a level start is saved"

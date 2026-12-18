@@ -70,6 +70,7 @@ impl App {
 
     /// The save written last (quick, automatic or a slot), what "Continue" loads.
     fn newest_save(&self) -> Option<PathBuf> {
+        crate::save_writer::flush();
         let dir = self.save_dir.as_ref()?;
         std::fs::read_dir(dir)
             .ok()?
@@ -98,6 +99,12 @@ impl App {
 
     /// Write the game into the file `file` of the save folder, listed under `name` (empty: by its file name).
     pub(super) fn write_save(&mut self, file: &str, name: &str) -> Result<(), String> {
+        self.write_save_with(file, name, false)
+    }
+
+    /// [`Self::write_save`]; with `later` the packing and the file are left to a thread (`save_writer`), and whatever
+    /// reads the folder waits for it.
+    fn write_save_with(&mut self, file: &str, name: &str, later: bool) -> Result<(), String> {
         let path = self
             .save_path(file)
             .ok_or_else(|| "there is no save folder".to_string())?;
@@ -108,11 +115,21 @@ impl App {
             return Err("not now".to_string());
         }
         let save = save_of(playing, name)?;
-        save.write(&path).map_err(|e| e.to_string())?;
-        tracing::info!(path = %path.display(), bytes = save.state.len(), "game saved");
+        let bytes = save.state.len();
+        if later {
+            crate::save_writer::write_later(save, path.clone());
+        } else {
+            save.write(&path).map_err(|e| e.to_string())?;
+        }
+        tracing::info!(path = %path.display(), bytes, later, "game saved");
         // The original shows "Saving..." for a second at every save, a chapter's automatic one included.
         self.hud.saving();
-        self.refresh_continue();
+        if later {
+            // The save is on its way: "Continue" needs no look at the folder.
+            self.menu.set_can_continue(true);
+        } else {
+            self.refresh_continue();
+        }
         Ok(())
     }
 
@@ -130,7 +147,7 @@ impl App {
     /// As a level starts.
     pub(super) fn autosave(&mut self) {
         if self.save_dir.is_some()
-            && let Err(e) = self.write_save(AUTO_SAVE, "")
+            && let Err(e) = self.write_save_with(AUTO_SAVE, "", true)
         {
             tracing::warn!("no autosave: {e}");
         }
@@ -143,6 +160,7 @@ impl App {
         let Some(path) = self.save_path(AUTO_SAVE) else {
             return;
         };
+        crate::save_writer::flush();
         let name = self.levels.entries().into_iter().find(|e| e.id == id);
         let save = SaveGame {
             info: SaveInfo {
@@ -167,6 +185,7 @@ impl App {
     /// Read the save at `path` and start loading its level. The game being played stays if it
     /// cannot be read.
     pub(super) fn load_save(&mut self, path: Option<PathBuf>) -> Result<(), String> {
+        crate::save_writer::flush();
         let path = path
             .filter(|path| path.is_file())
             .ok_or_else(|| "there is no saved game".to_string())?;

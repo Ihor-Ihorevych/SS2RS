@@ -383,6 +383,20 @@ impl ItemModelCache {
         self.get_or_load(renderer, vfs, model_path);
     }
 
+    /// Load and upload, ahead of play, every model the level's items and props show as it starts, and the models a
+    /// broken prop turns into: the first rebuild and the first break would otherwise read them in a frame.
+    pub(crate) fn warm(
+        &mut self,
+        renderer: &mut Renderer,
+        vfs: &dyn Vfs,
+        world: &GameplayWorld,
+        substitutes: &BTreeSet<String>,
+    ) {
+        for path in warm_paths(world, substitutes) {
+            self.get_or_load(renderer, vfs, &path);
+        }
+    }
+
     /// The batches of the items of `draws` that turn, as they stand `time` seconds into the level
     /// ([`rebuild`] leaves them out of its own). Made anew every frame.
     pub(crate) fn turning(&mut self, draws: &ItemDraws, time: f64) -> Vec<WorldBatch> {
@@ -460,6 +474,20 @@ pub(crate) struct ItemModelReport {
     pub(crate) total: usize,
     /// Of those, drawn with a real model (the rest fall back to the debug box).
     pub(crate) resolved: usize,
+}
+
+/// The model paths [`ItemModelCache::warm`] reads, each once, in sorted order.
+fn warm_paths(world: &GameplayWorld, substitutes: &BTreeSet<String>) -> BTreeSet<String> {
+    let mut paths: BTreeSet<String> = substitutes.clone();
+    paths.extend(world.alive_items().filter_map(|i| i.model_path.clone()));
+    paths.extend(world.alive_props().filter_map(|p| p.model_path.clone()));
+    paths.extend(
+        world
+            .diamond_models()
+            .iter()
+            .map(|(_, model, _)| (*model).to_string()),
+    );
+    paths
 }
 
 /// Resolve every still-in-the-world item's own model and build one static [`WorldBatch`] per

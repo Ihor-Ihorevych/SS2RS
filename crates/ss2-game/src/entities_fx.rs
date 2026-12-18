@@ -65,6 +65,8 @@ pub struct FlyingModels {
     pub pieces: BTreeSet<String>,
     /// The items that tools drop.
     pub items: BTreeSet<String>,
+    /// The models a broken prop shows in place of itself (its next phase), so that a break does not read one.
+    pub substitutes: BTreeSet<String>,
 }
 
 impl GameplayWorld {
@@ -79,6 +81,15 @@ impl GameplayWorld {
                 .filter(|(_, d)| d.as_ref().is_some_and(|d| d.breakable))
                 .map(|(path, _)| path.clone()),
         );
+        out.substitutes
+            .extend(
+                self.prop_models
+                    .values()
+                    .filter_map(|d| match &d.as_ref()?.substitute {
+                        crate::props::Substitute::Model(path) => Some(path.clone()),
+                        _ => None,
+                    }),
+            );
         out.breaking.extend(
             self.scenery
                 .roster
