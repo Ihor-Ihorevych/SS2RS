@@ -1791,6 +1791,35 @@ fn the_statistics_screen_holds_the_game_until_continue() {
     assert!(matches!(a.phase, Some(Phase::Loading(_))), "the next level");
 }
 
+/// T06-011: a level's end goes to its statistics, and the campaign's ending movie waits for them. Without a movie to show (no
+/// game data here, or movies off) nothing blocks: the statistics come at once and "Continue" ends the sequence.
+#[test]
+fn a_level_end_without_a_playable_movie_goes_straight_to_the_statistics() {
+    let mut a = app();
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    for on in [false, true] {
+        a.movies_on = on;
+        a.level_over(None, Some("Content/SeriousSam2/Movies/NTSC/END.ogv".into()));
+        assert!(
+            a.movie.is_none(),
+            "no movie can be opened here (movies on: {on})"
+        );
+        assert!(a.level_end.is_some() && !a.is_playing());
+        assert!(
+            a.pending_end_movie.is_some(),
+            "the ending waits for the statistics"
+        );
+        run_script(&mut a, tap(KeyCode::Enter));
+        assert!(a.level_end.is_none() && a.is_playing());
+        assert!(
+            a.pending_end_movie.is_none(),
+            "the ending was asked for once"
+        );
+        assert!(a.movie.is_none());
+    }
+}
+
 /// T10-047: "Single Player, New Game, Hard" keeps the difficulty and starts loading the campaign's first level.
 #[test]
 fn new_game_with_a_difficulty_sets_it_and_loads() {

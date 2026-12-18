@@ -42,6 +42,7 @@ mod menu_view;
 mod minigun_sound;
 mod model_sounds;
 mod mover_render;
+mod movie_screen;
 mod muzzle;
 mod options;
 mod particles_view;
