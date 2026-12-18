@@ -31,7 +31,7 @@ PC first; mobile audio/memory work is Phase 2.
 - [ ] **T06-019** · Memory-lean mode: compressed-in-RAM voices, streaming for long SFX · `M` · `PHASE 2`
 
 ## Video / cutscenes
-- [ ] **T06-010** · `.ogv` Theora decode (pure-Rust or vetted binding) with frame queue → GPU texture upload (YUV→RGB in shader), A/V sync to audio clock · `L` · `P1`
+- [~] **T06-010** [INPRG @Ihor-Ihorevych/agent · branch `T06-010-ogv-theora-decode-pure` · 2026-12-18] · `.ogv` Theora decode (pure-Rust or vetted binding) with frame queue → GPU texture upload (YUV→RGB in shader), A/V sync to audio clock · `L` · `P1`
 - [ ] **T06-011** · Cutscene player: fullscreen/letterboxed playback, skip/pause rules, subtitle track, resume on Android lifecycle · `M` · `P2`
 - [x] **T06-012** · Subtitles/captions overlay timing (source per T01-041): `ss2_ui::subtitles` (`docs/SUBTITLES.md`): a device-free cue queue with reading-time-based minimum durations, fades, a line limit with priority eviction and bounded waiting, late/out-of-order cues, pause, seek and skip; scope: timing model only, nothing draws it and no audio clock or subtitle data is connected (T06-012b) · `M` · `P2`
 - [ ] **T06-012b** · Draw the subtitle overlay (text, outline, box and wrapping on the HUD skin using `AccessibilitySettings::subtitle_style`), drive it from the real audio/video clock (T06-010, T06-011), and read cues from the localization tables and cutscene data per T01-041 (T10-011); tune the defaults on a screen · `M` · `P2`
