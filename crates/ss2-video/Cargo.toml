@@ -13,8 +13,12 @@ workspace = true
 
 [dependencies]
 ss2-vfs = { path = "../ss2-vfs" }
+ogg.workspace = true
+thiserror.workspace = true
+theora-rs.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+lewton.workspace = true
 ss2-testkit = { path = "../ss2-testkit" }
 tracing-subscriber.workspace = true

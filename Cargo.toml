@@ -12,6 +12,8 @@ repository = "https://github.com/Ihor-Ihorevych/SS2RS"
 [workspace.dependencies]
 thiserror = "2"
 lewton = "0.10"
+ogg = "0.8"
+theora-rs = "0.1"
 cpal = "0.18"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -49,3 +51,12 @@ inherits = "release"
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
+
+# Movies (T06-010): Theora decoding and the picture conversion run once per frame at 30 fps, so even a plain
+# `cargo run` (dev profile) builds them optimised; everything else in the dev profile is unchanged.
+[profile.dev.package.theora-rs]
+opt-level = 3
+[profile.dev.package.ogg]
+opt-level = 3
+[profile.dev.package.ss2-video]
+opt-level = 3

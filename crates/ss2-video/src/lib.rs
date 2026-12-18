@@ -1,14 +1,20 @@
 //! ss2-video — Theora cutscene playback (track T06)
 //!
-//! Today this crate holds the **format rule** only (T06-021); the Theora decoder is T06-010 and
-//! the player is T06-011. The rule: a movie is played only if it is Ogg Theora (`.ogv`). The one
-//! Xbox movie in the retail data (`.xmv`, see `docs/re/cutscenes.md`) is **ignored by design**:
-//! looking it up yields [`MovieOutcome::Skipped`] and a `tracing` warning, never an error, a
-//! panic or an attempt to decode it as Theora. The game goes on without that cutscene.
-//!
-//! Not yet connected to anything: no caller resolves level movies through
-//! [`resolve_movie`] / [`level_movies`] yet (the cutscene player does not exist); they are the
-//! lookup the player must use.
+//! * The **format rule** (T06-021): a movie is played only if it is Ogg Theora (`.ogv`). The one Xbox movie in the
+//!   retail data (`.xmv`, see `docs/re/cutscenes.md`) is **ignored by design**: looking it up yields
+//!   [`MovieOutcome::Skipped`] and a `tracing` warning, never an error, a panic or an attempt to decode it as Theora.
+//!   The game goes on without that cutscene. [`resolve_movie`] / [`level_movies`] are the lookup a player uses.
+//! * The **decoder** (T06-010): [`Movie`] opens the bytes of an `.ogv` and hands out [`YuvFrame`]s (Theora, pure
+//!   Rust) and the sound track as a Vorbis file; [`Playback`] is the frame queue a player drives with its clock.
+//!   See `docs/VIDEO_FORMATS.md`.
+
+mod ogv;
+#[cfg(test)]
+mod ogv_tests;
+mod playback;
+
+pub use ogv::{Chroma, Movie, MovieError, MovieInfo, YuvFrame};
+pub use playback::Playback;
 
 use ss2_vfs::{EntryKind, Nfo, Vfs, VfsPath};
 

@@ -1,7 +1,7 @@
 # Video formats: `.ogv` plays, `.xmv` is ignored
 
-Status: implemented as a lookup rule in `ss2-video` (roadmap task T06-021). The decoder (T06-010) and the cutscene
-player (T06-011) do not exist yet, so nothing in the running game calls the rule today.
+Status: the lookup rule (T06-021) and the Theora decoder (T06-010) are in `ss2-video`. The cutscene player
+(T06-011) is a separate task.
 
 ## The rule
 
@@ -46,3 +46,31 @@ resolves to `Skipped` and a real `.ogv` to `Play`.
 To support `.xmv`: add a decoder crate, make `VideoKind::Xmv` playable (`is_playable`, `resolve_movie`), drop
 `ignore_reason`, change the `modcheck` extension lists, and replace this page. The classifier and the outcome type
 stay, so callers do not change.
+
+## Decoding a `.ogv` (T06-010)
+
+`ss2_video::Movie::open(bytes)` takes the bytes of an `.ogv` (the VFS gives them whole; the biggest movie of the
+install is 66 MB) and does one pass over the container: it finds the Theora stream (the first stream whose first packet
+is a Theora header; a Vorbis stream is the sound, any other stream is ignored), keeps the three headers, counts the
+frames and collects the Vorbis packets. Then `next_frame()` decodes one picture at a time.
+
+- **Decoder:** the `theora-rs` crate (MPL-2.0, pure Rust, no `unsafe`, no dependencies, builds on Windows with no
+  extra install). It is a rewrite of libtheora's decoder. **Checked here** against `theora_nrp`, an independent port
+  that its author verified byte for byte against libtheora: every frame of two real movies of the install (1,340 and
+  438 frames, 640x368, 4:2:0) is identical, and so are the synthetic test movies in `testdata/video/` (4:2:0 cropped,
+  4:2:2, 4:4:4). ffmpeg's own Theora decoder differs from both on the first inter frame after each key frame, so it is not
+  used as the reference. The encoder half of `theora-rs` is a stub and is not used.
+- **Pictures:** `YuvFrame` has three tightly packed 8-bit planes, cropped to the stream's picture area (the real
+  movies are 640x368 at 29.97 fps, pixel shape 1:1). `to_rgba` converts one with the BT.601 studio-range matrix that
+  Theora streams use. Release builds decode a 640x368 frame in about 3 ms; `Cargo.toml` builds `theora-rs`, `ogg` and
+  `ss2-video` with `opt-level = 3` in the dev profile too, so a plain `cargo run` plays smoothly.
+- **Time:** frame `n` is due at `n * fps_denominator / fps_numerator` seconds. An empty packet (the encoder's "repeat
+  the last picture") still takes its frame time. A frame the decoder refuses is skipped and counted
+  (`damaged_frames`) and the frames after it keep their times; a container that breaks halfway ends the movie there.
+- **Sound:** `audio_ogg()` is the movie's Vorbis packets written as an Ogg file of their own (same packets, same page
+  breaks and granule positions). The audio crate plays it through its normal stream path, so the movie's sound uses the
+  mixer, the resampler and the volume buses of the game and needs no second decoder.
+- **Frame queue:** `Playback` decodes three pictures ahead, shows the picture due at the caller's clock, drops pictures
+  the clock has passed (at most six decodes per update, so a slow machine drops frames and never freezes), and says when
+  the last picture's time is over. The clock is the caller's: the audio position when the movie has sound.
+- **Errors** (`MovieError`) never stop the game: the caller logs and skips the movie.
