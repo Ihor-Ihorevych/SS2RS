@@ -1199,3 +1199,37 @@ fn transformer_is_fought_and_won() {
         playing.name
     );
 }
+
+/// T09-631: a player who dies in the Transformer's walk (`6_5_bossarena`, standing where he was born) comes back at the
+/// start of the chapter now current, which is the original's rule (`GotoCurrentChapter` puts him at the chapter's own
+/// placement; there is no checkpoint nearer to the boss). The data keeps that start well ahead of the boss, whom the
+/// chapter's reboot teleports back to its own marker: he is out of the reach of his blasts (50 m) and has some ten
+/// seconds to walk on before the boss is on him again.
+#[test]
+fn a_player_who_dies_in_the_transformers_walk_starts_ahead_of_him() {
+    let Some(mut d) = Driver::start("6_5_bossarena") else {
+        return;
+    };
+    d.refill_to_the_most();
+    assert!(
+        d.run_until(60.0, |d| d.session().deaths() > 0),
+        "the boss never reached the player who stood still"
+    );
+    let place = d
+        .session()
+        .gameplay()
+        .current_chapter_placement()
+        .expect("the chapter's placement");
+    let feet = d.session().feet();
+    assert!(
+        feet.distance(place.position) < 1.0,
+        "born at the chapter's start: {feet:?} against {:?}",
+        place.position
+    );
+    let (_, boss_at, health, alive) = boss(&d).expect("a boss");
+    assert!(alive && health == 100_000.0);
+    assert!(
+        boss_at.distance(feet) > 60.0,
+        "the boss is on top of the new player: {boss_at:?} against {feet:?}"
+    );
+}
