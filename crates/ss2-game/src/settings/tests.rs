@@ -38,6 +38,7 @@ fn everything_different() -> GameSettings {
         sfx: 1.0,
         voice: 0.55,
         ui: 0.1,
+        movie: 0.35,
     };
     s.gameplay = GameplaySettings {
         difficulty: Difficulty::Serious,
@@ -98,7 +99,7 @@ fn the_screen_has_seven_tabs_and_a_row_for_every_option_the_game_has() {
         screen.rows_in(1).len(),
         QualitySettings::options().len() + GRAPHICS_EXTRA_ROWS.len()
     );
-    assert_eq!(screen.rows_in(2).len(), 5);
+    assert_eq!(screen.rows_in(2).len(), AUDIO_ROWS.len());
     assert_eq!(screen.rows_in(3).len(), GAMEPLAY_ROWS.len());
     assert_eq!(screen.rows_in(4).len(), CONTROLS_ROWS.len());
     assert_eq!(screen.rows_in(5).len(), OPTION_NAMES.len());
@@ -118,8 +119,9 @@ fn the_screen_has_seven_tabs_and_a_row_for_every_option_the_game_has() {
     for desc in QualitySettings::options() {
         assert!(ids.iter().any(|i| i == desc.name), "no row {}", desc.name);
     }
-    // one audio row per bus, in the order of Bus::ALL
-    assert_eq!(AUDIO_ROWS.len(), Bus::ALL.len());
+    // one audio row per bus, in the order of Bus::ALL, and the movie volume after them
+    assert_eq!(AUDIO_ROWS.len(), Bus::ALL.len() + 1);
+    assert_eq!(AUDIO_ROWS[Bus::ALL.len()], "movie_volume");
     // and every row belongs to a section, in the tab it is on
     for (tab, section) in [
         Section::Video,
@@ -679,6 +681,8 @@ fn the_defaults_of_the_rows_are_the_defaults_of_the_settings() {
     );
     assert_eq!(screen.default_of("voice_volume"), Some("1"));
     assert_eq!(screen.default_of("ui_volume"), Some("1"));
+    // The movie volume starts where the original's audio page does.
+    assert_eq!(screen.default_of("movie_volume"), Some("0.9"));
     assert_eq!(screen.default_of("vsync"), Some(on_off(core.vsync)));
     assert_eq!(screen.default_of("fov"), Some("80"));
     assert_eq!(DEFAULT_FOV, 80.0);
@@ -709,7 +713,8 @@ fn the_volumes_reach_the_mixer_and_come_back() {
             music: 1.0,
             sfx: 1.0,
             voice: 1.0,
-            ui: 1.0
+            ui: 1.0,
+            movie: DEFAULT_MOVIE_VOLUME,
         }
     );
     let v = AudioSettings {
@@ -718,6 +723,7 @@ fn the_volumes_reach_the_mixer_and_come_back() {
         sfx: 0.6,
         voice: 0.9,
         ui: 0.1,
+        movie: DEFAULT_MOVIE_VOLUME,
     };
     v.apply(&mut audio);
     assert_eq!(AudioSettings::read(&audio), v);
@@ -931,6 +937,7 @@ fn the_steps_of_the_graphics_rows_are_the_ones_documented() {
         "sfx_volume",
         "voice_volume",
         "ui_volume",
+        "movie_volume",
     ] {
         assert_eq!(screen.row(id).unwrap().format, ValueFormat::Percent, "{id}");
     }
@@ -1474,4 +1481,38 @@ fn the_controller_dead_zone_starts_at_the_originals_slider_default_and_is_saved(
     assert_eq!(back.gameplay.controller_dead_zone, 0.25);
     let bad = GameSettings::default().with_options_text("controller_dead_zone = \"7\"\n");
     assert_eq!(bad.gameplay.controller_dead_zone, 0.5);
+}
+
+#[test]
+fn the_movie_volume_is_a_row_after_the_music_that_is_saved_and_read_back() {
+    let screen = build_screen(&GameSettings::default(), &[(1280, 720)], 15.0).unwrap();
+    let audio = screen
+        .tab_names()
+        .iter()
+        .position(|t| *t == Section::Audio.title())
+        .unwrap();
+    let ids: Vec<&str> = screen
+        .rows_in(audio)
+        .iter()
+        .map(|r| r.id.as_str())
+        .collect();
+    assert_eq!(
+        ids[..4],
+        [
+            "master_volume",
+            "sfx_volume",
+            "music_volume",
+            "movie_volume"
+        ]
+    );
+    let mut s = GameSettings::default();
+    s.audio.movie = 0.3;
+    let text = s.options_text();
+    assert!(text.contains("movie_volume = \"0.3\""), "{text}");
+    let back = GameSettings::default().with_options_text(&text);
+    assert_eq!(back.audio.movie, 0.3);
+    // An options file from before the row has none: the default stays.
+    let old = GameSettings::default().with_options_text("voice_volume = \"0.5\"\n");
+    assert_eq!(old.audio.movie, DEFAULT_MOVIE_VOLUME);
+    assert_eq!(old.audio.voice, 0.5);
 }

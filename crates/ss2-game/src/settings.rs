@@ -134,7 +134,14 @@ pub struct AudioSettings {
     pub voice: f32,
     /// Menu and HUD sounds.
     pub ui: f32,
+    /// The story movies' sound (the original's `snd_fMovieVolume`, T06-062). It is not a mixer bus: the movie player
+    /// reads it ([`AudioSettings::movie`]) and sets its own voice from it.
+    pub movie: f32,
 }
+
+/// The movie volume of a fresh install: the original's default of its audio page (0.9; its restore-defaults button
+/// sets the same).
+pub const DEFAULT_MOVIE_VOLUME: f32 = 0.9;
 
 impl Default for AudioSettings {
     /// The master, music and effects defaults of `ss2_core::settings::Settings` (0.8, 0.6, 0.8); voice and UI at full.
@@ -146,6 +153,7 @@ impl Default for AudioSettings {
             sfx: core.sfx_volume,
             voice: 1.0,
             ui: 1.0,
+            movie: DEFAULT_MOVIE_VOLUME,
         }
     }
 }
@@ -172,6 +180,19 @@ impl AudioSettings {
         }
     }
 
+    /// The volume of the audio page's row `id` ([`AUDIO_ROWS`]; 1 for a name it does not have).
+    fn volume_of_row(&self, id: &str) -> f32 {
+        match id {
+            "master_volume" => self.master,
+            "music_volume" => self.music,
+            "sfx_volume" => self.sfx,
+            "voice_volume" => self.voice,
+            "ui_volume" => self.ui,
+            "movie_volume" => self.movie,
+            _ => 1.0,
+        }
+    }
+
     /// The volumes the mixer has now.
     pub fn read(audio: &dyn Audio) -> Self {
         Self {
@@ -180,6 +201,7 @@ impl AudioSettings {
             sfx: audio.bus_volume(Bus::Sfx),
             voice: audio.bus_volume(Bus::Voice),
             ui: audio.bus_volume(Bus::Ui),
+            movie: DEFAULT_MOVIE_VOLUME,
         }
     }
 }
@@ -463,13 +485,14 @@ pub const VIDEO_ROWS: [&str; 8] = [
 /// sliders (T04-107). Its gamma slider stands on the Video page, as in the original's video options.
 pub const GRAPHICS_EXTRA_ROWS: [&str; 2] = ["brightness", "contrast"];
 
-/// The names of the rows of the Audio tab, in screen order (the bus order of `Bus::ALL`).
-pub const AUDIO_ROWS: [&str; 5] = [
+/// The names of the rows of the Audio tab (the bus order of `Bus::ALL`, then the movie volume, which is no bus).
+pub const AUDIO_ROWS: [&str; 6] = [
     "master_volume",
     "music_volume",
     "sfx_volume",
     "voice_volume",
     "ui_volume",
+    "movie_volume",
 ];
 
 /// The names of the rows of the Gameplay tab (T09-002, T09-192, T09-186, T04-052), in screen order.
@@ -760,12 +783,12 @@ fn audio_rows() -> Vec<RowSpec> {
         "Effects volume",
         "Voice volume",
         "Interface volume",
+        "Movie volume",
     ];
     let mut rows: Vec<RowSpec> = AUDIO_ROWS
         .iter()
         .zip(labels)
-        .zip(Bus::ALL)
-        .map(|((id, label), bus)| {
+        .map(|(id, label)| {
             RowSpec::new(
                 id,
                 label,
@@ -774,13 +797,15 @@ fn audio_rows() -> Vec<RowSpec> {
                     max: 1.0,
                     step: 0.1,
                 },
-                &defaults.volume(bus).unwrap_or(1.0).to_string(),
+                &defaults.volume_of_row(id).to_string(),
             )
             .format(ValueFormat::Percent)
         })
         .collect();
-    // The original's audio page lists the effects volume before the music volume (its master, effects, music, movie).
+    // The original's audio page lists master, effects, music, movie; ours has the voice and interface volumes besides, after them.
     rows.swap(1, 2);
+    let movie = rows.remove(5);
+    rows.insert(3, movie);
     rows
 }
 
@@ -975,11 +1000,8 @@ fn values_of(settings: &GameSettings) -> Vec<(String, String)> {
             settings.quality.get(desc.name).unwrap_or_default(),
         ));
     }
-    for (id, bus) in AUDIO_ROWS.iter().zip(Bus::ALL) {
-        out.push((
-            (*id).to_owned(),
-            settings.audio.volume(bus).unwrap_or(1.0).to_string(),
-        ));
+    for id in AUDIO_ROWS {
+        out.push((id.to_owned(), settings.audio.volume_of_row(id).to_string()));
     }
     let g = &settings.gameplay;
     out.push(("difficulty".to_owned(), g.difficulty.name().to_owned()));
@@ -1245,6 +1267,7 @@ fn read_back(
     s.audio.sfx = number(AUDIO_ROWS[2])?;
     s.audio.voice = number(AUDIO_ROWS[3])?;
     s.audio.ui = number(AUDIO_ROWS[4])?;
+    s.audio.movie = number(AUDIO_ROWS[5])?;
     let difficulty = get("difficulty")?;
     s.gameplay.difficulty = Difficulty::from_name(&difficulty)
         .ok_or_else(|| format!("difficulty {difficulty:?} is not a difficulty level"))?;

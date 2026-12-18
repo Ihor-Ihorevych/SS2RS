@@ -17,6 +17,7 @@ fn env(vfs: Option<Arc<dyn Vfs>>) -> MovieEnv<'static> {
         window: (1280, 720),
         focused: true,
         volume: 1.0,
+        style: ss2_ui::accessibility::AccessibilitySettings::default().subtitle_style([1.0; 3]),
     }
 }
 
@@ -135,13 +136,61 @@ fn the_picture_is_fitted_in_the_window_and_centred() {
 }
 
 #[test]
-fn the_picture_fades_in_and_a_skip_fades_it_out() {
-    assert_eq!(fade_level(0.0, None), 0.0);
-    assert!((fade_level(FADE_IN / 2.0, None) - 0.5).abs() < 1e-6);
-    assert_eq!(fade_level(3.0, None), 1.0);
-    assert!((fade_level(3.0, Some(FADE_OUT / 2.0)) - 0.5).abs() < 1e-6);
-    assert_eq!(fade_level(3.0, Some(FADE_OUT)), 0.0);
-    assert_eq!(fade_level(3.0, Some(10.0)), 0.0);
+fn there_is_no_fade_in_and_a_skip_fades_everything_out_in_a_straight_line() {
+    assert_eq!(fade_level(None), 1.0);
+    assert_eq!(fade_level(Some(0.0)), 1.0);
+    assert!((fade_level(Some(FADE_OUT / 2.0)) - 0.5).abs() < 1e-6);
+    assert!((fade_level(Some(FADE_OUT / 4.0)) - 0.75).abs() < 1e-6);
+    assert_eq!(fade_level(Some(FADE_OUT)), 0.0);
+    assert_eq!(fade_level(Some(10.0)), 0.0);
+    assert_eq!(FADE_OUT, 0.5);
+}
+
+#[test]
+fn a_credit_fades_in_over_its_first_second_and_out_over_its_last() {
+    assert_eq!(credit_alpha(0.5, 1.0, 6.0), 0.0, "before");
+    assert_eq!(credit_alpha(6.5, 1.0, 6.0), 0.0, "after");
+    assert!((credit_alpha(1.25, 1.0, 6.0) - 0.25).abs() < 1e-6);
+    assert_eq!(credit_alpha(3.0, 1.0, 6.0), 1.0);
+    assert!((credit_alpha(5.5, 1.0, 6.0) - 0.5).abs() < 1e-6);
+    // A cue shorter than two seconds never reaches full strength.
+    assert!(credit_alpha(1.5, 1.0, 2.0) <= 0.5 + 1e-6);
+}
+
+#[test]
+fn the_lettering_screen_is_four_by_three_in_any_window() {
+    for window in [(1280, 720), (1024, 768), (800, 1000)] {
+        let area = text_area(window).expect("area");
+        assert!((area.w / area.h - 4.0 / 3.0).abs() < 1e-3, "{window:?}");
+    }
+}
+
+#[test]
+fn a_credit_is_drawn_centred_on_its_place_and_a_subtitle_on_a_bar() {
+    let crt = "1\r\n00:00:00,000 --> 00:00:10,000\r\n<B pos=\"100,200\">Title\r\nName\r\n";
+    let files: [(&str, &[u8]); 3] = [
+        ("Content/SeriousSam2/Movies/Ntsc/test.ogv", FIXTURE),
+        ("Content/SeriousSam2/Movies/test.srt", SUBTITLES.as_bytes()),
+        ("Content/SeriousSam2/Movies/test.crt", crt.as_bytes()),
+    ];
+    let vfs: Arc<dyn Vfs> = Arc::new(MemoryVfs::from_files(files).expect("files"));
+    let mut screen = MovieScreen::new(vec!["Content/SeriousSam2/Movies/Ntsc/test.ogv".into()]);
+    let mut env = env(Some(vfs));
+    let mut seen = None;
+    for _ in 0..2000 {
+        let done = screen.update(0.05, &mut env);
+        let text = format!("{:?}", screen.frame());
+        if text.contains("Hello there") && text.contains("Name") {
+            seen = Some(text);
+            break;
+        }
+        if done {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let text = seen.expect("a subtitle and a credit at the same time");
+    assert!(text.contains("Quad"), "the bar behind the subtitle: {text}");
 }
 
 #[test]
@@ -318,13 +367,13 @@ fn a_real_movie_shape_is_letterboxed_in_16_9_and_4_3_windows() {
 }
 
 #[test]
-fn the_movie_volume_follows_the_effects_volume_whatever_the_interface_slider_says() {
-    // The interface bus multiplies it again, so the product is the effects volume.
-    for (effects, interface) in [(0.8_f32, 1.0_f32), (0.8, 0.8), (0.4, 0.5), (0.0, 1.0)] {
-        let gain = movie_gain(effects, interface);
+fn the_movie_volume_is_the_movie_sliders_alone_whatever_the_interface_slider_says() {
+    // The interface bus multiplies it again, so the product is the movie volume.
+    for (movie, interface) in [(0.9_f32, 1.0_f32), (0.8, 0.8), (0.4, 0.5), (0.0, 1.0)] {
+        let gain = movie_gain(movie, interface);
         assert!(
-            (gain * interface - effects).abs() < 1e-6,
-            "{effects} {interface}"
+            (gain * interface - movie).abs() < 1e-6,
+            "{movie} {interface}"
         );
     }
     // It cannot be louder than the bus's full volume, and a silent interface bus silences it.
