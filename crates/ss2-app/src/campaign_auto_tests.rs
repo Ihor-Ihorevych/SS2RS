@@ -23,6 +23,8 @@ const HUNT_AFTER: f32 = 60.0;
 const FREE_ORDER_AFTER: f32 = 240.0;
 /// Game seconds of one leg of a walk, after which the enemies near are looked at again.
 const LEG_SECONDS: f32 = 6.0;
+/// Metres within which the nearest enemy that is left is hunted on every round of a stall.
+const HUNT_NEAR: f32 = 120.0;
 /// Metres within which an enemy is fought before the walk goes on.
 const ESCORT_RANGE: f32 = 25.0;
 
@@ -71,6 +73,7 @@ fn drive(level: &str, seconds: f32) -> (City, Report) {
     let mut last_progress = (c.d.time(), c.d.events.len(), 0usize);
     let mut last_stall = 0.0f32;
     let mut hunt_turn = false;
+    let mut chase_skip: BTreeMap<EntityId, f32> = BTreeMap::new();
     let mut last_dump = -100.0f32;
     let mut door_seen: BTreeMap<EntityId, (String, bool)> = BTreeMap::new();
     let mut ignore: BTreeMap<EntityId, f32> = BTreeMap::new();
@@ -188,37 +191,71 @@ fn drive(level: &str, seconds: f32) -> (City, Report) {
         // (a player would, to finish the fight), and goes to the places in between.
         if now - last_progress.0 > HUNT_AFTER {
             hunt_turn = !hunt_turn;
-            if hunt_turn {
-                let mut all = c.d.enemies();
+            // Enemies that have a foe are after the player: they are the fight that is on, and
+            // they are hunted before anything else and for a short ignore only (found by T09-650:
+            // `1_5`'s last fight; the bot shot at them from far off, missed, ignored them for 90 s
+            // and left for goals of earlier chapters, through the door the fight had locked).
+            let mut all = c.d.enemies();
+            let chasers: Vec<EntityId> = c
+                .d
+                .session()
+                .gameplay()
+                .alive_puppets()
+                .filter(|p| {
+                    p.alignment == ss2_game::entities::Alignment::Evil && p.blackboard.foe.is_some()
+                })
+                .map(|p| p.entity)
+                .collect();
+            let chased = all.iter().any(|(id, _)| {
+                chasers.contains(id) && chase_skip.get(id).is_none_or(|until| now > *until)
+            });
+            if chased {
+                all.retain(|(id, _)| {
+                    chasers.contains(id) && chase_skip.get(id).is_none_or(|until| now > *until)
+                });
+            } else {
                 all.retain(|(id, _)| ignore.get(id).is_none_or(|until| now > *until));
-                all.sort_by(|a, b| a.1.distance(feet).total_cmp(&b.1.distance(feet)));
-                if let Some(&(id, at)) = all.first() {
-                    eprintln!(
-                        "[{level}] t={:.0} wall={:.0} hunt, {} enemies left, nearest {} {at} from {feet}",
+            }
+            all.sort_by(|a, b| a.1.distance(feet).total_cmp(&b.1.distance(feet)));
+            // An enemy that is near is hunted on every round, not every other: a fight that is
+            // being won must not be left for a goal on the far side of the level (found by T09-650:
+            // `1_5`'s last fight, the goals left over from earlier chapters pulled the bot away
+            // for minutes at a time).
+            let near = all
+                .first()
+                .is_some_and(|(_, at)| at.distance(feet) < HUNT_NEAR);
+            if (hunt_turn || near || chased)
+                && let Some(&(id, at)) = all.first()
+            {
+                eprintln!(
+                    "[{level}] t={:.0} wall={:.0} hunt, {} enemies left, nearest {} {at} from {feet}",
+                    c.d.time(),
+                    started.elapsed().as_secs_f32(),
+                    all.len(),
+                    c.d.session().gameplay().entity_name(id).unwrap_or("?")
+                );
+                if !walk_and_fight(&mut c, at, 25.0, GOAL_SECONDS, &mut ignore) && c.d.on_level() {
+                    report.teleports.push((
                         c.d.time(),
-                        started.elapsed().as_secs_f32(),
-                        all.len(),
-                        c.d.session().gameplay().entity_name(id).unwrap_or("?")
-                    );
-                    if !c.travel(at, 25.0, GOAL_SECONDS) && c.d.on_level() {
-                        report.teleports.push((
-                            c.d.time(),
-                            format!("hunt {at} from {}", c.d.session().feet()),
-                        ));
-                        if let Some(spot) = on_floor(&c, at) {
-                            c.d.teleport(spot);
-                            c.d.wait(0.5);
-                        }
+                        format!("hunt {at} from {}", c.d.session().feet()),
+                    ));
+                    if let Some(spot) = on_floor(&c, at) {
+                        c.d.teleport(spot);
+                        c.d.wait(0.5);
                     }
-                    if c.d.on_level() && !c.shoot(id) {
-                        *report
-                            .unkillable
-                            .entry(format!("hunt at {at}"))
-                            .or_insert(0) += 1;
+                }
+                if c.d.on_level() && !c.shoot(id) {
+                    *report
+                        .unkillable
+                        .entry(format!("hunt at {at}"))
+                        .or_insert(0) += 1;
+                    if chased {
+                        chase_skip.insert(id, c.d.time() + 15.0);
+                    } else {
                         ignore.insert(id, c.d.time() + 90.0);
                     }
-                    continue;
                 }
+                continue;
             }
         }
         // The nearest goal the scripts wait for.
@@ -385,6 +422,17 @@ fn probe(level: &str, c: &City) {
             }
         }
     }
+    // `SS2_AUTO_AREAS`: detector areas whose name contains the text, with their state.
+    if let Ok(text) = std::env::var("SS2_AUTO_AREAS") {
+        for (id, area) in g.trigger_areas() {
+            if g.entity_name(id).is_some_and(|n| n.contains(&text)) {
+                eprintln!(
+                    "[{level}] AREA {} {area:?}",
+                    g.entity_name(id).unwrap_or("?")
+                );
+            }
+        }
+    }
     // The pickups within 80 m: where they are and what they are (a quest item that is not there
     // or is out of reach is the whole stall).
     for item in g.alive_items() {
@@ -435,8 +483,15 @@ fn stall(c: &City, report: &mut Report, now: f32) {
         .filter(|p| p.alignment == ss2_game::entities::Alignment::Evil)
     {
         eprintln!(
-            "  STALL enemy {:?} at {:?} health {} ai {:?} foe {:?}",
-            p.params_path, p.position, p.health, p.ai, p.blackboard.foe
+            "  STALL enemy {:?} at {:?} health {} ai {:?} foe {:?} hidden {} invulnerable {} name {:?}",
+            p.params_path,
+            p.position,
+            p.health,
+            p.ai,
+            p.blackboard.foe,
+            p.hidden,
+            p.invulnerable,
+            g.entity_name(p.entity)
         );
     }
     report.stalls.push((
