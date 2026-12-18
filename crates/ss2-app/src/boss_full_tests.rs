@@ -171,3 +171,248 @@ fn a_boss_at_full_health_is_shot_dead() {
     let chapter = std::env::var("SS2_BOSS_CHAPTER").ok();
     full_fight(&level, chapter.as_deref(), env_f32("SS2_BOSS_MAX", 1500.0));
 }
+
+/// T09-633, run by hand: Prince Chan's temple on foot. The player starts where `3_5_bossarena`
+/// puts him and walks the navigation mesh towards the boss with no teleport; it prints where he
+/// is every 5 s, and whether there is a clear line from his feet to the boss, and stops when
+/// there is one or after `SS2_WALK_MAX` s (default 300). Before the walk it prints what the
+/// mesh reaches and which of its places have a clear line to the boss and to the gong; with
+/// `SS2_WALK_SHOOT` set it instead shoots at the boss from a grid of floor places (teleports:
+/// the one thing that is not real) and prints what each took off him.
+#[test]
+#[ignore = "T09-633: run by hand"]
+fn the_temple_is_walked_to_on_foot() {
+    let _ = ss2_testkit::require_game_data!();
+    let level = std::env::var("SS2_BOSS_LEVEL").unwrap_or_else(|_| "3_5_bossarena".into());
+    let chapter = std::env::var("SS2_BOSS_CHAPTER").ok();
+    let Some(d) = Driver::start_at(&level, chapter.as_deref()) else {
+        return;
+    };
+    let mut c = super::city::City {
+        d,
+        nav: super::city::navigation(&level),
+        side: false,
+    };
+    c.d.wait(2.0);
+    let max = env_f32("SS2_WALK_MAX", 300.0);
+    let boss_of = |c: &super::city::City| {
+        let g = c.d.session().gameplay();
+        g.boss()
+            .map(|(id, _)| id)
+            .and_then(|id| g.puppet(id).map(|p| (p.position, p.aim_point())))
+    };
+    let start = c.d.session().feet();
+    let target = boss_of(&c);
+    eprintln!(
+        "start {start}; boss {target:?}; awaiting {:?}",
+        awaited(&c.d)
+    );
+    if let Some((at, _)) = target {
+        eprintln!("path start->boss: {:?}", c.nav.find_path(start, at));
+    }
+    mesh_report(&c, start, target.map(|t| t.0));
+    if let Some((at, aim)) = target {
+        // Every place of the mesh (where a player can stand) against the boss's aim point.
+        let mut clear: Vec<(f32, Vec3)> = Vec::new();
+        let mut total = 0;
+        for n in &c.nav.mesh().nodes {
+            for (fx, fz) in [(0.5, 0.5), (0.0, 0.0), (1.0, 1.0), (0.0, 1.0), (1.0, 0.0)] {
+                let x = n.x as f32 + n.width as f32 * fx;
+                let z = n.z as f32 + n.depth as f32 * fz;
+                let y = n.plane[0] + n.plane[1] * x + n.plane[2] * z;
+                let spot = Vec3::new(x, y + 0.5, z);
+                total += 1;
+                if c.d.can_shoot_from(spot, aim) {
+                    clear.push((spot.distance(at), spot));
+                }
+            }
+        }
+        {
+            let world = c.d.session().collision_world();
+            let level = QueryFilter {
+                mask: Layers::PLATFORM,
+                ..QueryFilter::default()
+            };
+            for (x, y, z) in [
+                (-6.2, 0.0, -151.0),
+                (-6.2, 0.0, -120.0),
+                (-6.2, 0.0, -60.0),
+                (-6.2, 7.8, -100.0),
+                (-30.0, 0.0, -150.0),
+            ] {
+                let from = aim + Vec3::Y;
+                let to = Vec3::new(x, y + 1.5, z);
+                let hit = Ray::new(from, to - from)
+                    .and_then(|ray| world.raycast(&ray, from.distance(to), &level));
+                eprintln!("ray from boss to {to}: {hit:?}");
+            }
+        }
+        clear.sort_by(|a, b| a.0.total_cmp(&b.0));
+        eprintln!(
+            "lines: {} of {total} mesh places have a clear line to {aim}; nearest {:?}",
+            clear.len(),
+            clear.iter().take(5).collect::<Vec<_>>()
+        );
+    }
+    {
+        // The gong, once it has come out (the arena script slides it from the temple).
+        let find = |c: &super::city::City| {
+            let g = c.d.session().gameplay();
+            g.alive_props()
+                .find(|p| g.entity_name(p.entity) == Some("Gong"))
+                .map(|p| p.position + Vec3::Y * 3.0)
+        };
+        let rest = find(&c);
+        c.d.wait(15.0);
+        let out = find(&c);
+        eprintln!("gong at rest {rest:?}, after 15 s {out:?}");
+        if let Some(gong) = out {
+            let mut clear: Vec<(f32, Vec3)> = Vec::new();
+            for n in &c.nav.mesh().nodes {
+                for (fx, fz) in [(0.5, 0.5), (0.0, 0.0), (1.0, 1.0), (0.0, 1.0), (1.0, 0.0)] {
+                    let x = n.x as f32 + n.width as f32 * fx;
+                    let z = n.z as f32 + n.depth as f32 * fz;
+                    let y = n.plane[0] + n.plane[1] * x + n.plane[2] * z;
+                    let spot = Vec3::new(x, y + 0.5, z);
+                    if c.d.can_shoot_from(spot, gong) {
+                        clear.push((spot.distance(gong), spot));
+                    }
+                }
+            }
+            clear.sort_by(|a, b| a.0.total_cmp(&b.0));
+            eprintln!(
+                "gong lines: {} clear mesh places; nearest {:?}, farthest {:?}",
+                clear.len(),
+                clear.first(),
+                clear.last()
+            );
+        }
+        let boss_now = boss_of(&c);
+        eprintln!("boss after 15 s: {boss_now:?}");
+    }
+    if std::env::var_os("SS2_WALK_SHOOT").is_some() {
+        // Real shots from places on the floor of the arena: does the boss's health go down?
+        c.d.refill_to_the_most();
+        let mut hits = 0;
+        for z in [-150.0f32, -130.0, -100.0, -70.0, -40.0, -10.0, 20.0] {
+            for x in [-70.0f32, -40.0, -6.0, 25.0, 55.0] {
+                let Some(n) = c.nav.node_at(Vec3::new(x, 0.0, z)) else {
+                    continue;
+                };
+                let node = &c.nav.mesh().nodes[n];
+                let y = node.plane[0] + node.plane[1] * x + node.plane[2] * z;
+                c.d.teleport(Vec3::new(x, y + 0.3, z));
+                c.d.arm();
+                c.d.wait(0.5);
+                let Some((_, aim)) = boss_of(&c) else { break };
+                let g = |c: &super::city::City| {
+                    let g = c.d.session().gameplay();
+                    g.boss()
+                        .and_then(|(id, _)| g.puppet(id).map(|p| p.health))
+                        .unwrap_or(0.0)
+                };
+                let before = g(&c);
+                c.d.playing_mut().session.look_at(aim);
+                c.d.set_firing(true);
+                let end = c.d.time() + 2.0;
+                while c.d.time() < end && c.d.frame() {}
+                c.d.set_firing(false);
+                let lost = before - g(&c);
+                if lost > 0.0 {
+                    hits += 1;
+                }
+                eprintln!("shot from ({x}, {y:.1}, {z}): boss lost {lost}");
+            }
+        }
+        eprintln!("places where the boss was hurt: {hits}");
+        return;
+    }
+    let began = c.d.time();
+    let mut next_log = 0.0f32;
+    while c.d.on_level() && c.d.time() - began < max {
+        c.d.arm();
+        let now = c.d.time() - began;
+        let feet = c.d.session().feet();
+        let Some((at, aim)) = boss_of(&c) else {
+            eprintln!("t={now:.0} no boss yet; feet {feet}");
+            c.d.wait(2.0);
+            continue;
+        };
+        let line = c.d.can_shoot_from(feet + Vec3::Y * 0.5, aim);
+        if now >= next_log {
+            next_log = now + 5.0;
+            eprintln!(
+                "t={now:.0} feet {feet} boss {at} dist {:.1} line {line} path {:?}",
+                feet.distance(at),
+                c.nav.find_path(feet, at).map(|p| p.len())
+            );
+        }
+        if line && feet.distance(at) < 120.0 {
+            eprintln!("t={now:.0} CLEAR LINE at {feet}, boss {at}");
+            break;
+        }
+        c.travel(at, 3.0, 4.0);
+    }
+    eprintln!(
+        "end t={:.0} feet {} left level {}",
+        c.d.time() - began,
+        c.d.session().feet(),
+        !c.d.on_level()
+    );
+}
+
+/// The navigation mesh as the walk sees it: the heights of its nodes, the part reachable from
+/// the start over the links (any step), and what lies under the boss.
+fn mesh_report(c: &super::city::City, start: Vec3, boss: Option<Vec3>) {
+    let nodes = &c.nav.mesh().nodes;
+    let mut lowest = f32::MAX;
+    let mut highest = f32::MIN;
+    for n in nodes {
+        let (cx, cz) = n.center_xz();
+        let h = n.plane[0] + n.plane[1] * cx + n.plane[2] * cz;
+        lowest = lowest.min(h);
+        highest = highest.max(h);
+    }
+    eprintln!("mesh: {} nodes, height {lowest}..{highest}", nodes.len());
+    let Some(first) = c.nav.node_at(start) else {
+        eprintln!("mesh: nothing under the start");
+        return;
+    };
+    let mut seen = vec![false; nodes.len()];
+    let mut stack = vec![first];
+    seen[first] = true;
+    let mut top = f32::MIN;
+    while let Some(i) = stack.pop() {
+        let (cx, cz) = nodes[i].center_xz();
+        top = top.max(nodes[i].plane[0] + nodes[i].plane[1] * cx + nodes[i].plane[2] * cz);
+        for l in &nodes[i].links {
+            if !seen[l.target as usize] {
+                seen[l.target as usize] = true;
+                stack.push(l.target as usize);
+            }
+        }
+    }
+    eprintln!(
+        "mesh: {} nodes reachable from the start, the highest at {top}",
+        seen.iter().filter(|s| **s).count()
+    );
+    if let Some(b) = boss {
+        let under = c.nav.node_at(b);
+        eprintln!(
+            "mesh: under the boss {under:?} (reachable: {:?})",
+            under.map(|u| seen[u])
+        );
+        // The nodes within 40 m of the boss in the plane, by height.
+        let mut near: Vec<(f32, bool)> = nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, n)| {
+                let (cx, cz) = n.center_xz();
+                ((cx - b.x).hypot(cz - b.z) < 40.0)
+                    .then(|| (n.plane[0] + n.plane[1] * cx + n.plane[2] * cz, seen[i]))
+            })
+            .collect();
+        near.sort_by(|a, b| a.0.total_cmp(&b.0));
+        eprintln!("mesh: nodes within 40 m of the boss (height, reachable): {near:?}");
+    }
+}
