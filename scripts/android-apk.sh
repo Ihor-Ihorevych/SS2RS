@@ -3,7 +3,7 @@
 # `target/android/apk/ss2rs.apk` (arm64-v8a, NativeActivity, optimised by the `android` profile).
 #
 #   scripts/android-apk.sh            # build it
-#   scripts/android-apk.sh --locked   # extra arguments go to `cargo apk build`
+#   scripts/android-apk.sh --features x   # extra arguments go to `cargo apk build` (it does not know `--locked`)
 #
 # Needs: the Rust target `aarch64-linux-android`, an Android SDK (ANDROID_HOME) with a platform and build-tools
 # and an NDK (ANDROID_NDK_ROOT or ANDROID_NDK_HOME), a JDK (`keytool`). The APK is signed with a *debug* key that
@@ -30,5 +30,7 @@ fi
 export CARGO_APK_ANDROID_KEYSTORE="${keystore}"
 export CARGO_APK_ANDROID_KEYSTORE_PASSWORD=android
 
+# `cargo apk` has no `--locked`: fail here instead when Cargo.lock is out of date.
+cargo metadata --locked --format-version 1 >/dev/null
 cargo apk build -p ss2-android --profile android "$@"
 ls -l "${CARGO_TARGET_DIR:-target}/android/apk/ss2rs.apk"

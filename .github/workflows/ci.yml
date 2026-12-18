@@ -75,7 +75,7 @@ jobs:
           path: ~/.cargo/bin/cargo-apk
           key: cargo-apk-0.10.0-${{ runner.os }}
       - name: Build the APK
-        run: scripts/android-apk.sh --locked
+        run: scripts/android-apk.sh
       - uses: actions/upload-artifact@v7
         with:
           name: ss2rs-android-arm64-${{ github.sha }}
