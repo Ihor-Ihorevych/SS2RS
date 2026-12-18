@@ -15,7 +15,13 @@
 //!   and the app draws the phase [`GameplayWorld::broken_scenery`] names. A placement the scene
 //!   set apart (a script's or a mover's) shows the part of its phase (`entities_mover_parts`).
 //!
-//! **Stand-ins:** a blast measures its distance to the box around the model; a phase after the
+//! * **The owner's departure (T09-611).** The retail data lets rockets, grenades and cannon balls
+//!   break houses, towers and walls. The owner does not want the *player* to be able to, so what
+//!   the player deals (his shots, grenades, rockets, blasts, kicks: every hit whose dealer is
+//!   [`PLAYER_TARGET`]) does not count against [`is_architecture_model`] models
+//!   ([`PLAYER_FIRE_SPARES_ARCHITECTURE`]). Scripts, enemies and the small things are as in the original.
+//!
+//! **Stand-ins:** the departure above; a blast measures its distance to the box around the model; a phase after the
 //! first is drawn without a lightmap and at rest (a palm's stump does not sway).
 
 use std::collections::BTreeMap;
@@ -32,6 +38,47 @@ use crate::play::PLAYER_TARGET;
 use crate::projectile::{DamageHit, DamageTarget, TargetId};
 use crate::props::{self, Accumulator, PhaseData};
 use crate::spawn_shapes::Placement;
+
+/// **Departure from the original (T09-611), the one switch.** `true`: the player's own fire does
+/// no damage to the architecture models ([`is_architecture_model`]); `false`: the retail rule, a
+/// house takes what the data says. Not what the original does: the owner's order.
+pub const PLAYER_FIRE_SPARES_ARCHITECTURE: bool = true;
+
+/// The folders under an `architecture` model folder whose models are buildings and walls: a
+/// folder's name starts with one of these. (A folder of debris is not.)
+const ARCHITECTURE_KINDS: [&str; 8] = [
+    "house",
+    "building",
+    "tower",
+    "wall",
+    "ruin",
+    "pillar",
+    "skull_house",
+    "base",
+];
+
+/// Whether a model is a house, a building, a tower, a wall, a ruin or a pillar: the model sits in a
+/// folder of that kind directly under a folder called `architecture` (as
+/// `.../Architecture/House_04/house.mdl`). Props, barrels, crates, glass, palms, trees, rocks,
+/// lamps, fences, wells and doors are not (T09-611).
+#[must_use]
+pub fn is_architecture_model(model: &str) -> bool {
+    let mut parts = model.split(['/', '\\']);
+    parts.any(|p| p.eq_ignore_ascii_case("architecture"))
+        && parts.next().is_some_and(|folder| {
+            let folder = folder.to_ascii_lowercase();
+            !folder.contains("debri")
+                && ARCHITECTURE_KINDS
+                    .iter()
+                    .any(|kind| folder.starts_with(kind))
+        })
+}
+
+/// Whether the departure spares a model from a hit: the switch is on, the model is architecture
+/// and the player dealt it. `switch` is [`PLAYER_FIRE_SPARES_ARCHITECTURE`] (a parameter for the tests).
+fn spares_from_player(switch: bool, model: &str, dealer: TargetId) -> bool {
+    switch && dealer == PLAYER_TARGET && is_architecture_model(model)
+}
 
 /// What the level's scene says about one static model that can break.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -222,6 +269,13 @@ impl DamageTarget for StaticBreakable {
         self.last_damager = Some(hit.dealer);
         if std::mem::take(&mut self.report) {
             self.damaged = true;
+        }
+        // T09-611: the player's fire does not hurt a house (the hit is noted above, as for any
+        // model; only the damage is not counted).
+        if self.setup.phases.first().is_some_and(|first| {
+            spares_from_player(PLAYER_FIRE_SPARES_ARCHITECTURE, &first.model, hit.dealer)
+        }) {
+            return false;
         }
         let Some(custom) = self
             .setup
