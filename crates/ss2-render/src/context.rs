@@ -1700,6 +1700,69 @@ impl Renderer {
         Ok(handle)
     }
 
+    /// Replace the pixels of an uploaded image in place: the same handle and GPU texture, new content (a movie's
+    /// picture, 30 or 60 times a second, instead of a new image each time). `image` must be as large as the image
+    /// that was made; a render target, an unknown handle, another size or a wrong byte count is an error and
+    /// changes nothing. The kept CPU copy is updated too, so the new pixels survive a rebuilt device.
+    pub fn update_image(
+        &mut self,
+        handle: ImageHandle,
+        image: &ImageRgba8,
+    ) -> Result<(), RenderError> {
+        let (w, h) = (image.width, image.height);
+        let expected = w as usize * h as usize * 4;
+        if image.pixels.len() != expected {
+            return Err(RenderError::Image(format!(
+                "a {w}x{h} image needs {expected} bytes of RGBA8, got {}",
+                image.pixels.len()
+            )));
+        }
+        let Some(entry) = self.images.get_mut(handle) else {
+            return Err(RenderError::Image(format!(
+                "image {} is not registered",
+                handle.id()
+            )));
+        };
+        let Source::Pixels(kept) = &mut entry.source else {
+            return Err(RenderError::Image(
+                "a render target is drawn into, not updated".into(),
+            ));
+        };
+        if entry.size != (w, h) {
+            return Err(RenderError::Image(format!(
+                "the image is {}x{}, the update {w}x{h}",
+                entry.size.0, entry.size.1
+            )));
+        }
+        // Where nobody else holds the kept copy it is overwritten without allocating.
+        match Arc::get_mut(kept) {
+            Some(own) => own.pixels.copy_from_slice(&image.pixels),
+            None => *kept = Arc::new(image.clone()),
+        }
+        if let Some(gpu) = &entry.gpu {
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &gpu.texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &image.pixels,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(w * 4),
+                    rows_per_image: Some(h),
+                },
+                wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        Ok(())
+    }
+
     /// Make an empty (transparent) image of `width` x `height` pixels that [`Renderer::render_to_target`] can
     /// draw into and that can then be drawn like any other image.
     pub fn create_render_target(
@@ -1928,7 +1991,7 @@ impl Renderer {
                         sample_count: 1,
                         dimension: wgpu::TextureDimension::D2,
                         format,
-                        usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                         view_formats: &[],
                     },
                     wgpu::util::TextureDataOrder::LayerMajor,

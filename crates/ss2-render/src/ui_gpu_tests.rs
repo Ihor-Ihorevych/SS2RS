@@ -1003,6 +1003,51 @@ fn a_picture_cannot_be_drawn_into_itself_or_into_a_loop() {
 }
 
 #[test]
+fn an_updated_image_keeps_its_handle_and_shows_the_new_pixels_even_after_a_rebuilt_device() {
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = unit_renderer() else {
+        return;
+    };
+    let first = pattern(16, 16, 2);
+    let h = upload(&mut r, &first);
+    let count = r.image_count();
+    let mut f = UiFrame::new();
+    f.image(h, rect(10.0, 10.0, 16.0, 16.0));
+    assert_eq!(px(&render(&mut r, &f), 10, 10), px(&first, 0, 0));
+
+    let second = solid(16, 16, [200, 100, 50, 255]);
+    r.update_image(h, &second).expect("same size is updated");
+    assert_eq!(r.image_count(), count, "no new image");
+    assert_eq!(px(&render(&mut r, &f), 12, 13), [200, 100, 50, 255]);
+    assert_eq!(r.read_image(h).unwrap().pixels, second.pixels);
+
+    r.destroy_device_for_tests();
+    assert_eq!(px(&render(&mut r, &f), 12, 13), [200, 100, 50, 255]);
+
+    // A wrong size, a wrong byte count, a render target and a destroyed image are errors that change nothing.
+    for bad in [solid(8, 8, [1; 4]), solid(16, 17, [1; 4])] {
+        assert!(matches!(
+            r.update_image(h, &bad),
+            Err(RenderError::Image(_))
+        ));
+    }
+    let short = ImageRgba8 {
+        width: 16,
+        height: 16,
+        pixels: vec![0; 12],
+    };
+    assert!(matches!(
+        r.update_image(h, &short),
+        Err(RenderError::Image(_))
+    ));
+    let target = r.create_render_target(16, 16).unwrap();
+    assert!(r.update_image(target, &second).is_err());
+    assert!(r.destroy_image(h));
+    assert!(r.update_image(h, &second).is_err());
+    assert_eq!(r.image_count(), count);
+}
+
+#[test]
 fn bad_image_requests_are_errors_and_change_nothing() {
     let _gpu = gpu_test_guard();
     let Some(mut r) = unit_renderer() else {

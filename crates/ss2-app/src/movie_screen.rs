@@ -17,9 +17,12 @@
 //! until the sound is running, for at most a second) and the frame times otherwise, so picture and sound stay together.
 //! A window that lost focus stops the clock and the sound.
 //!
-//! **Stand-ins:** the fade lengths (the original's are not read), the movie's sound on the interface bus (the original has
-//! its own movie volume; the interface bus is the one the mixer plays while the level is suspended), the subtitle and
-//! credits lettering (the default font, white with a shadow).
+//! **Pictures.** Each picture is written into one texture that the movie keeps ([`ss2_render::Renderer::update_image`]);
+//! a new image is made only for the first picture of a movie.
+//!
+//! **Stand-ins:** the fade lengths (the original's are not read), the movie's sound on the interface bus (the mixer keeps
+//! that bus while the level is suspended) with a volume that follows the options' effects volume ([`movie_gain`]; the
+//! original has a movie slider of its own), the subtitle and credits lettering (the default font, white with a shadow).
 
 use std::collections::VecDeque;
 use std::io::Cursor;
@@ -59,6 +62,8 @@ pub(crate) struct MovieEnv<'a> {
     pub window: (u32, u32),
     /// Whether the window has the focus.
     pub focused: bool,
+    /// The movie volume the options give (`0..=1`; see [`movie_gain`]): the picture's fade is multiplied by it.
+    pub volume: f32,
 }
 
 /// A movie opened on its own thread.
@@ -123,6 +128,8 @@ pub(crate) struct Show {
     rgba: Vec<u8>,
     /// The picture and sound level now (fades), `0..=1`.
     level: f32,
+    /// The options' movie volume, `0..=1`.
+    volume: f32,
 }
 
 /// The list of movies being played, and what is drawn for the current one.
@@ -196,6 +203,53 @@ pub(crate) fn fade_level(real: f64, skip: Option<f64>) -> f32 {
     let fade_in = (real / FADE_IN).clamp(0.0, 1.0);
     let fade_out = skip.map_or(1.0, |s| 1.0 - (s / FADE_OUT).clamp(0.0, 1.0));
     (fade_in.min(fade_out)) as f32
+}
+
+/// The volume of a movie's voices, from the options. The movie has no volume slider of its own here (the original's
+/// `snd_fMovieVolume`, T06-061): it follows the effects volume. It plays on the interface bus (the one bus the mixer
+/// keeps while it holds the level behind the movie quiet), and that bus has its own slider, so the effects volume is
+/// divided by the interface bus's: the two cancel and the sound is as loud as the effects volume says (an interface
+/// volume of zero keeps the movie quiet, as it keeps every sound on that bus).
+pub(crate) fn movie_gain(effects: f32, interface_bus: f32) -> f32 {
+    if !(effects.is_finite() && interface_bus.is_finite()) || interface_bus <= 0.0 {
+        return 0.0;
+    }
+    (effects.clamp(0.0, 1.0) / interface_bus.clamp(0.0, 1.0)).min(1.0)
+}
+
+/// The picture's rectangle in a window of `window` pixels, in the canvas units the screens are drawn in (the whole
+/// window is `ScreenMetrics::visible_area`): the largest rectangle of the picture's shape, centred.
+pub(crate) fn picture_rect(window: (u32, u32), aspect: f32) -> Option<Rect> {
+    let metrics = ScreenMetrics::for_window(window.0, window.1)?;
+    Some(letterbox(metrics.visible_area(), aspect))
+}
+
+/// How the movie's clock follows the audio's play position: `clock` is moved by `dt`, then put at `position` when
+/// they are further apart than [`SYNC_JUMP`] and a tenth of the way to it otherwise (no visible steps).
+fn follow_audio(clock: f64, dt: f64, position: f64) -> f64 {
+    let clock = clock + dt;
+    let apart = position - clock;
+    if apart.abs() > SYNC_JUMP {
+        position
+    } else {
+        clock + apart * 0.1
+    }
+}
+
+/// The opening movies the install has, in the order they play.
+pub(crate) fn boot_movies(vfs: &dyn Vfs) -> Vec<String> {
+    const OTHER: &str = "Content/SeriousSam2/Movies/NTSC/Boot_3rdParty.ogv";
+    const BOOT: &str = "Content/SeriousSam2/Movies/NTSC/Boot.ogv";
+    let has = |path: &str| VfsPath::new(path).is_ok_and(|p| vfs.exists(&p));
+    // The original names the first only when the file is there, and plays the second without asking.
+    let mut movies = Vec::new();
+    if has(OTHER) {
+        movies.push(OTHER.to_owned());
+    }
+    if has(BOOT) {
+        movies.push(BOOT.to_owned());
+    }
+    movies
 }
 
 fn read_text(vfs: &dyn Vfs, path: &str) -> Vec<Cue> {
@@ -336,10 +390,10 @@ impl MovieScreen {
         let Some(Current::Showing(show)) = &self.current else {
             return;
         };
-        let Some(metrics) = ScreenMetrics::for_window(env.window.0, env.window.1) else {
+        let Some(shown) = picture_rect(env.window, show.play.info().display_aspect()) else {
             return;
         };
-        show.draw(&mut self.frame, metrics.visible_area());
+        show.draw(&mut self.frame, shown);
     }
 
     /// Stop everything and give the picture back to the renderer.
@@ -402,6 +456,7 @@ impl Show {
             image: None,
             rgba: Vec::new(),
             level: 0.0,
+            volume: env.volume.clamp(0.0, 1.0),
         }
     }
 
@@ -435,12 +490,14 @@ impl Show {
         }
         self.advance_clock(dt);
         self.level = fade_level(self.real, self.skip);
+        self.volume = env.volume.clamp(0.0, 1.0);
+        let heard = self.level * self.volume;
         if let (Some(sound), Some(audio)) = (&mut self.sound, env.audio.as_deref())
-            && (sound.gain - self.level).abs() > 0.004
+            && (sound.gain - heard).abs() > 0.004
         {
-            sound.gain = self.level;
+            sound.gain = heard;
             let update = VoiceUpdate {
-                volume: Some(self.level),
+                volume: Some(heard),
                 ..VoiceUpdate::default()
             };
             let _ = audio.engine().update_voice(sound.voice, &update);
@@ -460,15 +517,7 @@ impl Show {
                 self.audio_started = true;
                 self.clock = position;
             }
-            Some(position) => {
-                self.clock += dt;
-                let apart = position - self.clock;
-                if apart.abs() > SYNC_JUMP {
-                    self.clock = position;
-                } else {
-                    self.clock += apart * 0.1;
-                }
-            }
+            Some(position) => self.clock = follow_audio(self.clock, dt, position),
             None if self.sound.is_some()
                 && !self.audio_started
                 && self.waited < AUDIO_START_WAIT =>
@@ -490,7 +539,7 @@ impl Show {
                 (self.voices.get(self.next_voice), env.audio.as_deref_mut())
                 && late <= VOICE_LATE
                 && self.skip.is_none()
-                && let Err(e) = audio.play(*sound, &PlayParams::ui())
+                && let Err(e) = audio.play(*sound, &PlayParams::ui().with_volume(self.volume))
             {
                 tracing::warn!("a movie's voice-over was not played: {e}");
             }
@@ -510,20 +559,34 @@ impl Show {
             height: frame.height,
             pixels: std::mem::take(&mut self.rgba),
         };
-        match renderer.create_image(&image) {
-            Ok(handle) => {
-                if let Some(old) = self.image.replace(handle) {
-                    renderer.destroy_image(old);
+        // The picture goes into the one texture the movie keeps; a new one is made only for the first picture or when the
+        // size changes.
+        let updated = match self.image {
+            Some(handle) if renderer.image_size(handle) == Some((image.width, image.height)) => {
+                match renderer.update_image(handle, &image) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        tracing::warn!(error = %e, "a movie picture was not updated");
+                        false
+                    }
                 }
             }
-            Err(e) => tracing::warn!(error = %e, "a movie picture was not uploaded"),
+            _ => false,
+        };
+        if !updated {
+            match renderer.create_image(&image) {
+                Ok(handle) => {
+                    if let Some(old) = self.image.replace(handle) {
+                        renderer.destroy_image(old);
+                    }
+                }
+                Err(e) => tracing::warn!(error = %e, "a movie picture was not uploaded"),
+            }
         }
         self.rgba = image.pixels;
     }
 
-    fn draw(&self, frame: &mut UiFrame, area: Rect) {
-        let info = self.play.info();
-        let shown = letterbox(area, info.display_aspect());
+    fn draw(&self, frame: &mut UiFrame, shown: Rect) {
         let v = self.level;
         if let Some(image) = self.image {
             frame.image_ex(

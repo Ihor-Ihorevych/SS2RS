@@ -38,7 +38,12 @@ pub(crate) struct LevelMovies {
 impl App {
     /// The environment a movie screen runs in this frame.
     fn movie_env(&mut self) -> MovieEnv<'_> {
+        let volume = movie_screen::movie_gain(
+            self.state.settings.sfx_volume,
+            self.sound.interface_volume(),
+        );
         MovieEnv {
+            volume,
             vfs: self.levels.shared_vfs(),
             audio: self.sound.movie_audio(),
             renderer: self.renderer.as_mut(),
@@ -62,6 +67,25 @@ impl App {
         self.capture_cursor(false);
         self.movie = Some(MovieScreen::new(movies));
         self.movie_after = after;
+    }
+
+    /// The program's opening movies, once, at the first frame of a run that opens on the menu: `Boot_3rdParty.ogv` where the
+    /// install has one and then `Boot.ogv` (the original plays the same two, in that order, before its menu). They are
+    /// skipped like the story movies, by the same keys, and `SS2_SKIP_MOVIES=1` turns them off too.
+    pub(crate) fn start_boot_movies(&mut self) {
+        if !self.boot_movies || self.renderer.is_none() {
+            return;
+        }
+        self.boot_movies = false;
+        if self.wizard.is_some() || self.start_level.is_some() {
+            return;
+        }
+        let movies = self
+            .levels
+            .vfs()
+            .map(movie_screen::boot_movies)
+            .unwrap_or_default();
+        self.play_movies(movies, MovieAfter::Nothing);
     }
 
     /// The movies a level names.

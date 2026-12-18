@@ -491,6 +491,9 @@ struct App {
     movie_after: movies::MovieAfter,
     /// Whether movies play at all: off in a run with a frame limit and with `SS2_SKIP_MOVIES=1`.
     movies_on: bool,
+    /// The program's own opening movies (`boot.ogv`) have not played yet: set at the start of an interactive run that opens on
+    /// the menu, taken by the first frame that can show them.
+    boot_movies: bool,
     /// The ending movie the scripts asked for, played after the statistics.
     pending_end_movie: Option<String>,
     /// The level being loaded is a campaign start or a level change: its episode and intro movies play once it is in.
@@ -693,6 +696,9 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
         && !std::env::var("SS2_SKIP_MOVIES").is_ok_and(|v| !v.is_empty() && v != "0");
     app.stats = Some(FrameStats::from_env());
     app.wizard = options.wizard;
+    // The original plays its opening movies when the program starts on its menu; a level named on the command line starts
+    // at once.
+    app.boot_movies = app.movies_on && app.start_level.is_none() && app.wizard.is_none();
     app.choose_folder = options.data_store.map(|store| -> SceneMaker {
         Box::new(move || WizardScene::for_system(crate::wizard_scene::from_menu(), store.clone()))
     });
@@ -760,6 +766,7 @@ impl App {
             movie: None,
             movie_after: movies::MovieAfter::Nothing,
             movies_on: false,
+            boot_movies: false,
             pending_end_movie: None,
             entry_movies: false,
             window_focused: true,
@@ -3463,6 +3470,7 @@ impl AppHandler for App {
         {
             self.start_loading(&id);
         }
+        self.start_boot_movies();
         let dt = frame.delta.as_secs_f32();
         self.clock += frame.delta;
         // T04-052: a changed window mode or resolution the player has not kept is put back when its time is up.
@@ -3500,8 +3508,9 @@ impl AppHandler for App {
         {
             self.dispatch(UiInput::Nav(nav));
         }
-        let menu = self.menu_view.ready() && self.phase.is_none()
-            || matches!(self.phase, Some(Phase::Picking(_)));
+        let menu = (self.menu_view.ready() && self.phase.is_none()
+            || matches!(self.phase, Some(Phase::Picking(_))))
+            && self.movie.is_none();
         if self.menu_view.ready() {
             self.sound.load_menu_sounds(&[
                 menu_view::MOVE_SOUND,
