@@ -26,6 +26,9 @@ mod bosses;
 #[path = "boss_pyramid_tests.rs"]
 mod pyramid;
 
+#[path = "boss_full_tests.rs"]
+mod boss_full;
+
 #[path = "campaign_city_tests.rs"]
 mod city;
 
@@ -243,8 +246,18 @@ impl Driver {
     #[track_caller]
     fn expect(&mut self, event: &str, seconds: f32) {
         if !self.run_until(seconds, |d| d.seen(event)) {
+            let chapters: Vec<_> = self
+                .events
+                .iter()
+                .filter(|(_, e)| {
+                    e.starts_with("Started@")
+                        || e.starts_with("Finished@")
+                        || e.starts_with("PlayerBorn")
+                })
+                .map(|(t, e)| format!("{t:.0} {e}"))
+                .collect();
             panic!(
-                "{event} did not happen within {seconds} s (t = {:.1} s); last events: {:#?}",
+                "{event} did not happen within {seconds} s (t = {:.1} s); chapters so far: {chapters:?}; last events: {:#?}",
                 self.time(),
                 self.recent(30)
             );
