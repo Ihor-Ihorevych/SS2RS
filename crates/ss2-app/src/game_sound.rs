@@ -792,6 +792,11 @@ impl AppAudio {
         }
     }
 
+    /// The interface bus's volume (0 to 1) the options screen chose.
+    pub(crate) fn interface_volume(&self) -> f32 {
+        self.extra[1]
+    }
+
     /// No sound system: every call below does nothing.
     pub(crate) fn none() -> Self {
         Self::new(None)

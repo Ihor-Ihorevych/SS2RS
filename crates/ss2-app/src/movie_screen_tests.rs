@@ -16,6 +16,7 @@ fn env(vfs: Option<Arc<dyn Vfs>>) -> MovieEnv<'static> {
         renderer: None,
         window: (1280, 720),
         focused: true,
+        volume: 1.0,
     }
 }
 
@@ -253,4 +254,116 @@ fn the_subtitle_of_the_clock_is_drawn() {
         std::thread::sleep(Duration::from_millis(2));
     }
     assert!(text_seen, "the cue's text reached the frame");
+}
+
+/// The real movies are 640 by 368 (1.739): in a 16:9 window the picture has thin bars at the sides, in a 4:3 window
+/// broad ones above and below, and in both it is centred, keeps its shape and stays inside the window.
+#[test]
+fn a_real_movie_shape_is_letterboxed_in_16_9_and_4_3_windows() {
+    let aspect = 640.0 / 368.0;
+    for window in [
+        (1920, 1080),
+        (1280, 720),
+        (1024, 768),
+        (1600, 1200),
+        (800, 600),
+    ] {
+        let canvas = crate::window_canvas(window.0, window.1).expect("a canvas");
+        let rect = picture_rect(window, aspect).expect("a rectangle");
+        // The rectangle is in the canvas units of the screens: its window pixels are the corners through the canvas.
+        let top_left = canvas.to_screen(Vec2 {
+            x: rect.x,
+            y: rect.y,
+        });
+        let bottom_right = canvas.to_screen(Vec2 {
+            x: rect.x + rect.w,
+            y: rect.y + rect.h,
+        });
+        let (w, h) = (bottom_right.x - top_left.x, bottom_right.y - top_left.y);
+        let (ww, wh) = (window.0 as f32, window.1 as f32);
+        assert!(
+            (w / h - aspect).abs() < 0.002,
+            "{window:?}: the shape is kept ({w}x{h})"
+        );
+        assert!(
+            top_left.x >= -0.5
+                && top_left.y >= -0.5
+                && bottom_right.x <= ww + 0.5
+                && bottom_right.y <= wh + 0.5,
+            "{window:?}: inside the window"
+        );
+        assert!(
+            ((top_left.x + bottom_right.x) / 2.0 - ww / 2.0).abs() < 0.5
+                && ((top_left.y + bottom_right.y) / 2.0 - wh / 2.0).abs() < 0.5,
+            "{window:?}: centred"
+        );
+        // It is as large as it can be: it touches the window's sides or its top and bottom.
+        assert!((w - ww).abs() < 0.5 || (h - wh).abs() < 0.5, "{window:?}");
+    }
+    // 16:9 (1.778) is wider than the picture: full height, bars at the sides of 1.2 %; 4:3 is narrower: full width.
+    let wide = picture_rect((1920, 1080), aspect).unwrap();
+    assert!((wide.h - 1080.0).abs() < 0.01 && wide.w < 1920.0 && wide.w > 1850.0);
+    let boxy = crate::window_canvas(1024, 768).unwrap();
+    let rect = picture_rect((1024, 768), aspect).unwrap();
+    let width_px = rect.w * boxy.scale;
+    assert!(
+        (width_px - 1024.0).abs() < 0.5,
+        "full width in 4:3: {width_px}"
+    );
+    assert!(
+        rect.h * boxy.scale < 768.0 * 0.8,
+        "broad bars above and below"
+    );
+    assert!(picture_rect((0, 0), aspect).is_none());
+}
+
+#[test]
+fn the_movie_volume_follows_the_effects_volume_whatever_the_interface_slider_says() {
+    // The interface bus multiplies it again, so the product is the effects volume.
+    for (effects, interface) in [(0.8_f32, 1.0_f32), (0.8, 0.8), (0.4, 0.5), (0.0, 1.0)] {
+        let gain = movie_gain(effects, interface);
+        assert!(
+            (gain * interface - effects).abs() < 1e-6,
+            "{effects} {interface}"
+        );
+    }
+    // It cannot be louder than the bus's full volume, and a silent interface bus silences it.
+    assert_eq!(movie_gain(0.9, 0.3), 1.0);
+    assert_eq!(movie_gain(0.9, 0.0), 0.0);
+    assert_eq!(movie_gain(f32::NAN, 1.0), 0.0);
+    assert_eq!(movie_gain(2.0, 1.0), 1.0);
+    assert_eq!(movie_gain(-1.0, 1.0), 0.0);
+}
+
+#[test]
+fn the_clock_follows_the_audio_position() {
+    let dt = 1.0 / 60.0;
+    // Together: eased a tenth of the way, never a step.
+    let c = follow_audio(1.0, dt, 1.0 + dt + 0.05);
+    assert!((c - (1.0 + dt + 0.005)).abs() < 1e-9);
+    // The sound ahead by more than the jump: the clock is put on it; behind by more: put back on it too.
+    assert_eq!(follow_audio(1.0, dt, 2.0), 2.0);
+    assert_eq!(follow_audio(5.0, dt, 4.0), 4.0);
+    // The sound exactly at the clock's new time leaves the clock where it is.
+    assert!((follow_audio(1.0, dt, 1.0 + dt) - (1.0 + dt)).abs() < 1e-12);
+}
+
+#[test]
+fn the_opening_movies_are_the_ones_the_install_has_in_the_original_order() {
+    let none: Arc<dyn Vfs> = Arc::new(MemoryVfs::from_files(Vec::<(&str, &[u8])>::new()).unwrap());
+    assert!(boot_movies(none.as_ref()).is_empty());
+    let boot: [(&str, &[u8]); 1] = [("Content/SeriousSam2/Movies/Ntsc/Boot.ogv", FIXTURE)];
+    let only: Arc<dyn Vfs> = Arc::new(MemoryVfs::from_files(boot).unwrap());
+    assert_eq!(
+        boot_movies(only.as_ref()),
+        ["Content/SeriousSam2/Movies/NTSC/Boot.ogv"]
+    );
+    let both: [(&str, &[u8]); 2] = [
+        ("Content/SeriousSam2/Movies/Ntsc/Boot.ogv", FIXTURE),
+        ("Content/SeriousSam2/Movies/Ntsc/Boot_3rdParty.ogv", FIXTURE),
+    ];
+    let both: Arc<dyn Vfs> = Arc::new(MemoryVfs::from_files(both).unwrap());
+    let movies = boot_movies(both.as_ref());
+    assert_eq!(movies.len(), 2);
+    assert!(movies[0].ends_with("Boot_3rdParty.ogv") && movies[1].ends_with("Boot.ogv"));
 }
