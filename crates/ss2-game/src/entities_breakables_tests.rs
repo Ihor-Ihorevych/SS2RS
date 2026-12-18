@@ -192,3 +192,129 @@ fn a_break_is_told_and_range_damage_leaves_a_blast() {
     assert_eq!(world.take_model_breaks()[0].model, "stump.mdl");
     assert!(world.take_death_explosions().is_empty());
 }
+
+/// A wall, a house, a bridge: a model whose destruction setup has no custom data (what every model
+/// has that the original's `CanReceiveRangeDamage` and model damage routine skip) or is not on the
+/// roster at all. T09-610.
+fn wall(serial: u32) -> StaticSetup {
+    let mut setup = palm(serial);
+    for p in &mut setup.phases {
+        p.custom = None;
+    }
+    setup
+}
+
+/// A house of the retail data: 50 health, body type 1 (shrugs off bullets, takes blasts).
+fn house(serial: u32) -> StaticSetup {
+    let mut setup = palm(serial);
+    setup.phases[0].custom = Some(Custom {
+        range: None,
+        health: 50,
+        body_type: 1,
+    });
+    setup
+}
+
+/// Every damage type of the original's table, to leave none out.
+fn every_damage_type() -> Vec<DamageType> {
+    (-1..=26).map(DamageType::from_raw).collect()
+}
+
+#[test]
+fn a_model_with_no_destruction_data_takes_nothing_from_anything() {
+    let (mut world, ids) = world(&[model(1)], vec![wall(1)]);
+    for damage_type in every_damage_type() {
+        hit(&mut world, 1.0e6, damage_type);
+    }
+    world.sync_deaths();
+    assert!(world.settle_scenery().is_empty());
+    assert!(destroyed(&mut world).is_empty());
+    assert_eq!(world.static_breakable(ids[0]).unwrap().phase(), 0);
+    assert!(!world.static_breakable(ids[0]).unwrap().damageable());
+    assert!(!world.is_hidden(ids[0]));
+}
+
+#[test]
+fn a_static_model_that_is_not_on_the_roster_is_no_target_at_all() {
+    // Level geometry the level's models do not break: nothing to hit, so no bullet, rocket or
+    // blast can reach a state to change.
+    let (mut world, _) = world(&[model(1), model(2)], Vec::new());
+    assert!(world.damage_targets_mut().is_empty());
+    assert_eq!(world.static_breakables().count(), 0);
+}
+
+#[test]
+fn a_house_shrugs_off_every_bullet_and_falls_to_a_blast() {
+    let (mut world, ids) = world(&[model(1)], vec![house(1)]);
+    // Body type 1: no effect from the piercing, cutting-edge and "bullet" groups, however many.
+    for damage_type in [
+        DamageType::Piercing,
+        DamageType::Cut,
+        DamageType::Drowning,
+        DamageType::Heat,
+        DamageType::Cold,
+        DamageType::Electricity,
+        DamageType::Acid,
+        DamageType::Plasma,
+        DamageType::Bullet,
+        DamageType::SniperBullet,
+        DamageType::Slug,
+    ] {
+        for _ in 0..50 {
+            hit(&mut world, 1000.0, damage_type);
+        }
+    }
+    world.sync_deaths();
+    assert!(world.settle_scenery().is_empty());
+    assert_eq!(world.static_breakable(ids[0]).unwrap().phase(), 0);
+    // What the original lets a grenade or rocket do to a model flagged to break.
+    hit(&mut world, 100.0, DamageType::Impact);
+    assert!(!world.settle_scenery().is_empty());
+    assert_eq!(world.static_breakable(ids[0]).unwrap().phase(), 1);
+}
+
+/// A grenade that goes off between a wall (no destruction data), a house whose record says
+/// "Disable destruction" and a palm: the first two stand, the palm breaks.
+#[test]
+fn a_blast_breaks_only_what_the_data_and_the_record_let_break() {
+    use crate::projectile::{Explosion, apply_explosion};
+    let kept = model(2).member(
+        "CStaticModelProperties",
+        "ep_bDisableDestruction",
+        RecordValue::Int(1),
+    );
+    let (mut world, ids) = world(
+        &[model(1), kept, model(3)],
+        vec![wall(1), house(2), palm(3)],
+    );
+    let blast = Explosion {
+        position: Vec3::ZERO,
+        owner: PLAYER_TARGET,
+        direct_hit: None,
+        direct_damage: 0.0,
+        area_damage: 500.0,
+        damage_hotspot: 10.0,
+        damage_falloff: 20.0,
+        damage_type: DamageType::Impact,
+        range_damage_owner_multiplier: 1.0,
+        direct_damage_owner_multiplier: 1.0,
+    };
+    let physics = ss2_physics::query::QueryWorld::new();
+    apply_explosion(&blast, &physics, &mut world.damage_targets_mut());
+    world.settle_scenery();
+    assert_eq!(
+        world.static_breakable(ids[0]).unwrap().phase(),
+        0,
+        "the wall"
+    );
+    assert_eq!(
+        world.static_breakable(ids[1]).unwrap().phase(),
+        0,
+        "the kept house"
+    );
+    assert_eq!(
+        world.static_breakable(ids[2]).unwrap().phase(),
+        1,
+        "the palm"
+    );
+}
