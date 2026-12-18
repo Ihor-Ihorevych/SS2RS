@@ -923,9 +923,13 @@ fn attack_tables(attack: &ParamObject, vfs: &dyn Vfs) -> AttackTables {
             .collect::<Vec<_>>()
     };
     for ma in objects("pa_cmaMelee") {
-        if let (Some(ParamValue::Ident(id)), Some(a)) = (ma.find("ma_idName"), melee_attack_of(ma))
-        {
-            tables.melee.push((id.clone(), a));
+        if let Some(ParamValue::Ident(id)) = ma.find("ma_idName") {
+            // An attack without a blast (the NPCs' `Happy_Jump`, `TakingBow`, `IdleCrouch_Panic`:
+            // an animation and nothing to hit with) has no damage record, but a script can still
+            // order it by name (`AttackMelee`) and waits for its clip.
+            if let Some(a) = melee_attack_of(ma) {
+                tables.melee.push((id.clone(), a));
+            }
             tables.swings.push((id.clone(), melee_swing_of(ma)));
         }
     }
