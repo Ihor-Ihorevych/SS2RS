@@ -783,13 +783,27 @@ fn kleerofski_is_fought_and_won() {
     assert!(shoot_hand(&mut d, first, 20.0), "a hand took no bullets");
 
     // All hands open: the beam goes round and the circle closes.
-    for &hand in &hands {
-        open_hand(&mut d, hand);
+    // The arena's own script closes a hand now and then (`ClosingCandidate`, the first hand and
+    // a random one the beam has reached: `SetHealthRatio(100)`, which the hand's next hit clamps
+    // back to a closed 500), so the drive keeps every hand it has opened shot open (T09-630).
+    let mut closed = false;
+    for _ in 0..(60.0 / DT.as_secs_f32()) as u32 {
+        if d.frames % 30 == 0 {
+            for &hand in &hands {
+                if hand_health(&d, hand) > 0 {
+                    open_hand(&mut d, hand);
+                }
+            }
+        }
+        if !d.frame() {
+            break;
+        }
+        if d.seen("CircleClosed@LastDiamond") {
+            closed = true;
+            break;
+        }
     }
-    assert!(
-        d.run_until(30.0, |d| d.seen("CircleClosed@LastDiamond")),
-        "the circle never closed"
-    );
+    assert!(closed, "the circle never closed");
     report(&d, "circle closed");
     let agressive = d.run_until(10.0, |d| boss_state(d, id).0 != 0);
     assert!(agressive, "he never turned Agressive");
@@ -1035,6 +1049,31 @@ fn rocket_the_boss(d: &mut Driver, heli: EntityId, seconds: f32) -> bool {
     boss(d).is_some_and(|b| b.2 < before) || boss(d).is_none_or(|b| !b.3)
 }
 
+/// Run until `event` is seen, keeping the player (on foot) out of the reach of the boss `id`: a spot
+/// some 130 units from it with ground and a clear line, whenever he is nearer than 90.
+#[track_caller]
+fn expect_clear(d: &mut Driver, event: &str, seconds: f32) {
+    let end = d.time() + seconds;
+    let mut attempt = 0u32;
+    while !d.seen(event) && d.time() < end && d.playing().is_some() {
+        let feet = d.session().feet();
+        let at = boss(d).map(|b| b.1);
+        if let Some(at) = at.filter(|at| at.distance(feet) < 90.0 && d.session().riding().is_none())
+        {
+            let spot = |n: u32| {
+                let angle = n as f32 * 0.7;
+                at + Vec3::new(angle.cos() * 130.0, 1.0, angle.sin() * 130.0)
+            };
+            if let Some(n) = (attempt..attempt + 40).find(|&n| d.can_shoot_from(spot(n), at)) {
+                d.teleport(spot(n));
+                attempt = n + 1;
+            }
+        }
+        d.frame();
+    }
+    d.expect(event, 0.0);
+}
+
 /// T09-020f: the Transformer (`6_5_bossarena`). Invulnerable, he walks his tactic markers through
 /// the town (eight chapters), smashing the walls in his way (`WallHit` of his `Melee` clip) and
 /// turning `Outside` at chapter 6 (his blasts kill a player who stands in his way: the chapter
@@ -1068,11 +1107,14 @@ fn transformer_is_fought_and_won() {
             .invulnerable
     );
 
-    // The walk through the town: his tactics lead him from chapter to chapter.
-    d.expect("WallHit@LeggedCharacter001", 120.0);
+    // The walk through the town: his tactics lead him from chapter to chapter. A chapter that
+    // boots again puts the player back at its start, which is where the boss's smash lands
+    // (every swing is a blast of 10,000): a player who stays there dies at each round and the
+    // walk starts again, so the drive steps aside as a player would (T09-630).
+    expect_clear(&mut d, "WallHit@LeggedCharacter001", 120.0);
     let outside = state_named(&d, id, "Outside");
     for chapter in ["Chapter006", "Chapter007", "Chapter008"] {
-        d.expect(&format!("Started@{chapter}"), 120.0);
+        expect_clear(&mut d, &format!("Started@{chapter}"), 120.0);
         report(&d, chapter);
     }
     assert_eq!(boss_state(&d, id).0, outside, "Outside from chapter 6 on");
