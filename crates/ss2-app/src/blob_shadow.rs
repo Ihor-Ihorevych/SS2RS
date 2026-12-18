@@ -15,7 +15,8 @@
 //! the weapon pickups (the other items and the projectiles leave it off; debris asks only when a game parameter that is
 //! 0 in every level file says so), and the props and static models whose record's shadow setting is 1 (0 is the shadow
 //! baked into the lightmaps, 2 is none; the roadmap line first took 2 for the dynamic one). Static models are not
-//! given one yet: they are drawn in the level's scene, and only 8 of the first level's have the setting.
+//! given the setting by the level's own record (T05-102: [`static_casters`], read once as the level loads; 8 in the
+//! first level, none in the second).
 //!
 //! Stand-ins: the corners of a disc are each brought down to the surface under them (the original lays one flat
 //! square in the plane of the surface it hit, which floats on one side of a slope or kerb); a turning pickup casts from
@@ -42,6 +43,31 @@ use crate::projectile_render::GlowRun;
 pub(crate) struct Caster {
     pub(crate) transform: Mat4,
     pub(crate) bounds: Aabb,
+}
+
+/// The casters among the level's own static models (T05-102): the placements whose record's shadow setting is 1
+/// ([`ss2_world::scene::Instance::casts_shadow`]), each with its model's box. They are placed once as the level
+/// loads, so this is read once, not every frame.
+pub(crate) fn static_casters(scene: &ss2_world::scene::LevelScene) -> Vec<Caster> {
+    scene
+        .instances
+        .iter()
+        .filter(|i| i.casts_shadow)
+        .filter_map(|i| {
+            let model = scene.models.get(i.model as usize)?;
+            let bounds = Aabb::from_points(model.parts.iter().flat_map(|part| {
+                part.mesh
+                    .vertices
+                    .iter()
+                    .map(|v| Vec3::from_array(v.position))
+            }))
+            .filter(|b| b.min.is_finite() && b.max.is_finite())?;
+            Some(Caster {
+                transform: i.transform.matrix(),
+                bounds,
+            })
+        })
+        .collect()
 }
 
 /// The share of the screen's width below which a thing casts no shadow (the settings screen's level-1 value).

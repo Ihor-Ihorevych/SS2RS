@@ -579,6 +579,7 @@ impl LevelScene {
             lightmap: None,
             entity: Some(entity),
             materials: None,
+            casts_shadow: false,
         });
         Ok(())
     }
@@ -937,6 +938,7 @@ fn scene_of_world(
             lightmap: None,
             entity: Some(m.serial),
             materials: None,
+            casts_shadow: m.casts_shadow,
         });
         instance_source.push(m);
     }
