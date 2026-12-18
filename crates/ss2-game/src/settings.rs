@@ -184,6 +184,9 @@ impl AudioSettings {
     }
 }
 
+/// The controller dead zone slider's position when nothing else decides: the original's default of 50 of 100.
+pub const DEFAULT_CONTROLLER_DEAD_ZONE: f32 = 0.5;
+
 /// The mouse sensitivity the screen offers, as a multiplier of the look speed (`1` is the engine's own).
 pub const SENSITIVITY_RANGE: (f32, f32) = (0.25, 4.0);
 
@@ -206,6 +209,9 @@ pub struct GameplaySettings {
     /// Each frame's mouse movement is averaged with the frame before's (`inp_bMouseSmoothing`, the profile's "Mouse smoothing", on in the original;
     /// T10-097).
     pub mouse_smoothing: bool,
+    /// The profile's controller dead zone slider as a fraction `0.0..=1.0` of its 0 to 100 (`sldDeadZone`); the original's default is 50, `0.5`. It sets the
+    /// dead zone of the pad sticks (5000 to 25000 of 32767, `ss2_platform::gamepad::stick_dead_zone_of_slider`), live.
+    pub controller_dead_zone: f32,
 }
 
 impl Default for GameplaySettings {
@@ -217,6 +223,7 @@ impl Default for GameplaySettings {
             mouse_sensitivity: 1.0,
             invert_mouse: false,
             mouse_smoothing: true,
+            controller_dead_zone: DEFAULT_CONTROLLER_DEAD_ZONE,
         }
     }
 }
@@ -477,7 +484,12 @@ pub const GAMEPLAY_ROWS: [&str; 6] = [
 /// The names of the rows of the Network tab, in screen order.
 pub const NETWORK_ROWS: [&str; 3] = ["connection_type", "max_bps_down", "max_bps_up"];
 /// The rows of the Controls tab that are plain settings, before the key rows.
-pub const CONTROLS_ROWS: [&str; 3] = ["mouse_sensitivity", "invert_mouse", "mouse_smoothing"];
+pub const CONTROLS_ROWS: [&str; 4] = [
+    "mouse_sensitivity",
+    "invert_mouse",
+    "mouse_smoothing",
+    "controller_dead_zone",
+];
 /// What the id of a key row starts with (`RowKind::Key`, added by the host).
 pub const KEY_ROW_PREFIX: &str = "key_";
 
@@ -889,7 +901,7 @@ fn controls_rows() -> Vec<RowSpec> {
     vec![
         RowSpec::new(
             "mouse_sensitivity",
-            "Mouse sensitivity",
+            "Look sensitivity",
             RowKind::Range {
                 min: SENSITIVITY_RANGE.0,
                 max: SENSITIVITY_RANGE.1,
@@ -910,6 +922,17 @@ fn controls_rows() -> Vec<RowSpec> {
             RowKind::Toggle,
             on_off(defaults.mouse_smoothing),
         ),
+        RowSpec::new(
+            "controller_dead_zone",
+            "Controller dead zone",
+            RowKind::Range {
+                min: 0.0,
+                max: 1.0,
+                step: 0.05,
+            },
+            &defaults.controller_dead_zone.to_string(),
+        )
+        .format(ValueFormat::Percent),
     ]
 }
 
@@ -976,6 +999,10 @@ fn values_of(settings: &GameSettings) -> Vec<(String, String)> {
     out.push((
         "mouse_smoothing".to_owned(),
         on_off(g.mouse_smoothing).to_owned(),
+    ));
+    out.push((
+        "controller_dead_zone".to_owned(),
+        g.controller_dead_zone.to_string(),
     ));
     let c = &settings.crosshair;
     out.push((
@@ -1226,6 +1253,7 @@ fn read_back(
     s.gameplay.mouse_sensitivity = number("mouse_sensitivity")?;
     s.gameplay.invert_mouse = get("invert_mouse")? == "on";
     s.gameplay.mouse_smoothing = get("mouse_smoothing")? == "on";
+    s.gameplay.controller_dead_zone = number("controller_dead_zone")?;
     // A crosshair value nobody has chosen (the base has none and the row still shows its default) stays unchosen, so the profile keeps deciding.
     let picture = get("crosshair_picture")?;
     let picture = picture_of(&picture)
