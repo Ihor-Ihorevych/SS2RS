@@ -13,9 +13,18 @@ use super::*;
 use std::collections::BTreeMap;
 
 /// Game seconds a single goal is walked to before the bot teleports.
-const GOAL_SECONDS: f32 = 40.0;
+const GOAL_SECONDS: f32 = 90.0;
 /// Game seconds nothing at all happens (no new event, no kill) before a stall is reported.
 const QUIET_SECONDS: f32 = 90.0;
+/// Game seconds without a chapter event after which the bot also goes after the enemies that are
+/// left, wherever they stand.
+const HUNT_AFTER: f32 = 60.0;
+/// Game seconds without a chapter event after which every goal is taken by distance alone.
+const FREE_ORDER_AFTER: f32 = 240.0;
+/// Game seconds of one leg of a walk, after which the enemies near are looked at again.
+const LEG_SECONDS: f32 = 6.0;
+/// Metres within which an enemy is fought before the walk goes on.
+const ESCORT_RANGE: f32 = 25.0;
 
 /// What the bot goes to for an awaited event, if anything.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -56,10 +65,14 @@ fn drive(level: &str, seconds: f32) -> (City, Report) {
     };
     let mut report = Report::default();
     c.d.wait(3.0);
+    probe(level, &c);
     // (entity, event) -> when it was last visited.
     let mut visited: BTreeMap<(EntityId, String), f32> = BTreeMap::new();
     let mut last_progress = (c.d.time(), c.d.events.len(), 0usize);
     let mut last_stall = 0.0f32;
+    let mut hunt_turn = false;
+    let mut last_dump = -100.0f32;
+    let mut door_seen: BTreeMap<EntityId, (String, bool)> = BTreeMap::new();
     let mut ignore: BTreeMap<EntityId, f32> = BTreeMap::new();
     let mut shown = 0;
     let exit_after: f32 = std::env::var("SS2_AUTO_EXIT_AFTER")
@@ -82,6 +95,42 @@ fn drive(level: &str, seconds: f32) -> (City, Report) {
                 report
                     .nan
                     .push((now, format!("{:?} {:?}", p.entity, p.position)));
+            }
+        }
+        if std::env::var_os("SS2_AUTO_PROBE").is_some() {
+            let g = c.d.session().gameplay();
+            for (id, door) in g.doors() {
+                let now_state = (format!("{:?}", door.state), door.locked);
+                if door_seen.get(&id) != Some(&now_state) {
+                    eprintln!(
+                        "[{level}] DOOR t={now:.0} {} at {:?}: {:?} locked {}",
+                        g.entity_name(id).unwrap_or("?"),
+                        g.door_placement(id).map(|p| p.position),
+                        door.state,
+                        door.locked
+                    );
+                    door_seen.insert(id, now_state);
+                }
+            }
+        }
+        if std::env::var_os("SS2_AUTO_PROBE").is_some() && now - last_dump >= 15.0 {
+            last_dump = now;
+            for p in
+                c.d.session()
+                    .gameplay()
+                    .alive_puppets()
+                    .filter(|p| p.alignment == ss2_game::entities::Alignment::Evil)
+            {
+                eprintln!(
+                    "[{level}] PUPPET t={now:.0} {:?} at {:?} health {} ai {:?} script {:?}",
+                    p.params_path
+                        .as_deref()
+                        .map(|s| s.rsplit('/').next().unwrap_or(s)),
+                    p.position,
+                    p.health,
+                    p.ai.phase,
+                    p.script
+                );
             }
         }
         for (t, e) in c.d.events.iter().skip(shown) {
@@ -134,6 +183,43 @@ fn drive(level: &str, seconds: f32) -> (City, Report) {
             }
             continue;
         }
+        // A chapter that waits for kills (`AllKilled` of a group) while the rest stands far off and
+        // idle: on every other round of a stall the bot walks up to the nearest one that is left
+        // (a player would, to finish the fight), and goes to the places in between.
+        if now - last_progress.0 > HUNT_AFTER {
+            hunt_turn = !hunt_turn;
+            if hunt_turn {
+                let mut all = c.d.enemies();
+                all.retain(|(id, _)| ignore.get(id).is_none_or(|until| now > *until));
+                all.sort_by(|a, b| a.1.distance(feet).total_cmp(&b.1.distance(feet)));
+                if let Some(&(id, at)) = all.first() {
+                    eprintln!(
+                        "[{level}] t={:.0} wall={:.0} hunt, {} enemies left, nearest {} {at} from {feet}",
+                        c.d.time(),
+                        started.elapsed().as_secs_f32(),
+                        all.len(),
+                        c.d.session().gameplay().entity_name(id).unwrap_or("?")
+                    );
+                    if !c.travel(at, 25.0, GOAL_SECONDS) && c.d.on_level() {
+                        report.teleports.push((
+                            c.d.time(),
+                            format!("hunt {at} from {}", c.d.session().feet()),
+                        ));
+                        let spot = on_floor(&c, at);
+                        c.d.teleport(spot);
+                        c.d.wait(0.5);
+                    }
+                    if c.d.on_level() && !c.shoot(id) {
+                        *report
+                            .unkillable
+                            .entry(format!("hunt at {at}"))
+                            .or_insert(0) += 1;
+                        ignore.insert(id, c.d.time() + 90.0);
+                    }
+                    continue;
+                }
+            }
+        }
         // The nearest goal the scripts wait for.
         let g = c.d.session().gameplay();
         let mut goals: Vec<(f32, EntityId, String, Goal, Vec3)> = g
@@ -150,10 +236,16 @@ fn drive(level: &str, seconds: f32) -> (City, Report) {
                     return None;
                 }
                 // Detectors first (they move the chapters), then switches, then pickups.
-                let rank = match kind {
-                    Goal::Enter => 0.0,
-                    Goal::Use => 1000.0,
-                    Goal::Pick => 2000.0,
+                // In a stall the nearest goal of any kind: the detectors may all be walked through
+                // already, and the switch is what the scripts wait for.
+                let rank = if now - last_progress.0 > FREE_ORDER_AFTER {
+                    0.0
+                } else {
+                    match kind {
+                        Goal::Enter => 0.0,
+                        Goal::Use => 1000.0,
+                        Goal::Pick => 2000.0,
+                    }
                 };
                 Some((rank + feet.distance(at), e, name, kind, at))
             })
@@ -161,6 +253,7 @@ fn drive(level: &str, seconds: f32) -> (City, Report) {
         // Late in the level the way out is wanted first: the entity the scripts start the next
         // level from.
         if now > exit_after
+            && now - last_progress.0 > 200.0
             && now - last_exit_try > 120.0
             && let Some((e, _)) = g.named_entities().find(|(_, n)| *n == "Next Level Link")
             && let Some(at) = g.entity_position(e)
@@ -185,8 +278,14 @@ fn drive(level: &str, seconds: f32) -> (City, Report) {
             "{name}@{}",
             c.d.session().gameplay().entity_name(entity).unwrap_or("?")
         );
-        let reach = if kind == Goal::Use { 1.8 } else { 2.0 };
-        let arrived = c.travel(at, reach, GOAL_SECONDS);
+        // A pickup is taken by touching it: walk onto it (the walker stops within `reach`,
+        // and 1.5 m from a key is not touching it).
+        let reach = match kind {
+            Goal::Use => 1.8,
+            Goal::Pick => 0.3,
+            Goal::Enter => 0.6,
+        };
+        let arrived = walk_and_fight(&mut c, at, reach, GOAL_SECONDS, &mut ignore);
         if !arrived && c.d.on_level() {
             report.teleports.push((
                 c.d.time(),
@@ -195,7 +294,8 @@ fn drive(level: &str, seconds: f32) -> (City, Report) {
             // Something to be used is a thing in the way (a toilet cabin): a teleport into it
             // would shut the player in, so it is not visited.
             if kind != Goal::Use {
-                c.d.teleport(at + Vec3::Y * 0.3);
+                let spot = on_floor(&c, at);
+                c.d.teleport(spot);
                 c.d.wait(0.5);
             }
         }
@@ -221,6 +321,98 @@ fn drive(level: &str, seconds: f32) -> (City, Report) {
     (c, report)
 }
 
+/// Walk to `to` like [`City::travel`], in short legs; whatever comes within [`ESCORT_RANGE`] on
+/// the way is shot first (a player does not run on with zombies at his heels, and a goal beyond a
+/// door that a fight opens must not be reached by a teleport before the fight is won).
+fn walk_and_fight(
+    c: &mut City,
+    to: Vec3,
+    reach: f32,
+    seconds: f32,
+    ignore: &mut BTreeMap<EntityId, f32>,
+) -> bool {
+    let end = c.d.time() + seconds;
+    while c.d.on_level() && c.d.time() < end {
+        let now = c.d.time();
+        let near = c.near_enemies(ESCORT_RANGE);
+        if let Some(&(id, _)) = near
+            .iter()
+            .find(|(id, _)| ignore.get(id).is_none_or(|until| now > *until))
+        {
+            if !c.shoot(id) {
+                ignore.insert(id, c.d.time() + 60.0);
+            }
+            continue;
+        }
+        if c.travel(to, reach, LEG_SECONDS.min(end - now)) {
+            return true;
+        }
+    }
+    !c.d.on_level()
+}
+
+/// A spot to teleport to near `at`: on the navigation mesh's floor under it when there is one (a
+/// detector hangs a little above the floor, and over a shaft there is none: the player would
+/// fall to his death).
+fn on_floor(c: &City, at: Vec3) -> Vec3 {
+    c.nav
+        .floor_within(at.x, at.z, at.y - 6.0, at.y + 3.0)
+        .map_or(at + Vec3::Y * 0.3, |y| Vec3::new(at.x, y + 0.3, at.z))
+}
+
+/// `SS2_AUTO_PROBE`: where every enemy stands and whether the navigation mesh leads to it.
+fn probe(level: &str, c: &City) {
+    if std::env::var_os("SS2_AUTO_PROBE").is_none() {
+        return;
+    }
+    let from = c.d.session().feet();
+    let g = c.d.session().gameplay();
+    // `SS2_AUTO_VARS`: script variables (comma-separated) and the entities they name.
+    if let Ok(names) = std::env::var("SS2_AUTO_VARS") {
+        for index in 0..g.macros().instance_count() {
+            for name in names.split(',') {
+                if let Some(v) = g.macros().variable(index, name) {
+                    let at: Vec<_> = v
+                        .entities()
+                        .into_iter()
+                        .map(|e| (g.entity_name(e).unwrap_or("?"), g.entity_position(e)))
+                        .collect();
+                    eprintln!("[{level}] VAR instance {index} {name} = {at:?}");
+                }
+            }
+        }
+    }
+    // The pickups within 80 m: where they are and what they are (a quest item that is not there
+    // or is out of reach is the whole stall).
+    for item in g.alive_items() {
+        if (item.position - from).length() < 80.0 {
+            eprintln!(
+                "[{level}] ITEM at {:?} model {:?}",
+                item.position, item.model_path
+            );
+        }
+    }
+    for (id, door) in g.doors() {
+        let at = g.door_placement(id).map(|p| p.position);
+        if at.is_some_and(|a| a.distance(from) < 60.0) {
+            eprintln!(
+                "[{level}] PROBE door {} at {at:?}: {:?} locked {}",
+                g.entity_name(id).unwrap_or("?"),
+                door.state,
+                door.locked
+            );
+        }
+    }
+    for (id, at) in c.d.enemies() {
+        let name = c.d.session().gameplay().entity_name(id).unwrap_or("?");
+        let path = c.nav.find_path(from, at);
+        eprintln!(
+            "[{level}] PROBE from {from} enemy {name} at {at}: path {:?}",
+            path.map(|p| p.len())
+        );
+    }
+}
+
 /// What the scripts still wait for and what the enemies are doing, when a chapter has not come
 /// for a long time.
 fn stall(c: &City, report: &mut Report, now: f32) {
@@ -234,6 +426,7 @@ fn stall(c: &City, report: &mut Report, now: f32) {
         .collect();
     let feet = c.d.session().feet();
     eprintln!("  STALL t={now:.0} at {feet}: awaiting {awaited:?}");
+    probe("stall", c);
     for p in g
         .alive_puppets()
         .filter(|p| p.alignment == ss2_game::entities::Alignment::Evil)
@@ -317,4 +510,170 @@ fn auto_1_5() {
 #[ignore = "T09-600: long, run by hand"]
 fn auto_2_1() {
     run("2_1_swamp", 1500.0);
+}
+
+/// The levels the headless census (`ss2-game`'s `level_exits`, which has no scene) cannot leave:
+/// the same bot, with the scene and the real collision. `SS2_AUTO_MAX` is the game seconds.
+fn auto_stuck(level: &str) {
+    run(
+        level,
+        std::env::var("SS2_AUTO_MAX")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1500.0),
+    );
+}
+
+#[test]
+#[ignore = "long, run by hand"]
+fn auto_1_6() {
+    auto_stuck("1_6_inside_temple");
+}
+
+#[test]
+#[ignore = "long, run by hand"]
+fn auto_2_4() {
+    auto_stuck("2_4_woodstock");
+}
+
+#[test]
+#[ignore = "long, run by hand"]
+fn auto_3_3() {
+    auto_stuck("3_3_chaolin_chambers");
+}
+
+#[test]
+#[ignore = "long, run by hand"]
+fn auto_5_4() {
+    auto_stuck("5_4_town_sewers");
+}
+
+#[test]
+#[ignore = "long, run by hand"]
+fn auto_5_6() {
+    auto_stuck("5_6_skyislands");
+}
+
+/// `1_6_inside_temple`, chapter 7: the explosive switch lights a fuze, the fuze's clips raise
+/// their events, and the blocker stone breaks (`Destroyed` is what the chapter's scripts wait
+/// for). With the scene, as the app plays it.
+#[test]
+#[ignore = "T09-620: data-gated, a minute"]
+fn the_blocker_stone_of_1_6_breaks_after_the_switch() {
+    let _ = ss2_testkit::require_game_data!();
+    let mut c = {
+        let d = Driver::start_at("1_6_inside_temple", Some("Chapter007")).expect("game data");
+        City {
+            d,
+            nav: navigation("1_6_inside_temple"),
+            side: false,
+        }
+    };
+    c.d.wait(3.0);
+    let g = c.d.session().gameplay();
+    let switch = g
+        .macros()
+        .awaited_events()
+        .into_iter()
+        .find(|(e, n)| n == "Used" && g.entity_name(*e) == Some("StaticModel089"))
+        .map(|(e, _)| e)
+        .expect("a script waits for the switch to be used");
+    let at = g.entity_position(switch).expect("the switch is placed");
+    c.d.teleport(at + Vec3::new(1.5, 0.3, 0.0));
+    c.d.wait(1.0);
+    c.d.playing_mut().session.look_at(at);
+    let key = c.d.use_key();
+    c.press(key);
+    {
+        let g = c.d.session().gameplay();
+        for (id, name) in g.named_entities() {
+            if name.contains("Fuze") || name.contains("Smoke") || name.contains("Blocker") {
+                eprintln!(
+                    "  {name}: mover {} clips {:?}, at {:?}",
+                    g.mover(id).is_some(),
+                    g.mover(id).map(|m| m.looping),
+                    g.entity_position(id)
+                );
+            }
+        }
+    }
+    probe("1_6", &c);
+    let broke = c.d.run_until(120.0, |d| d.seen("Destroyed@StaticModel090"));
+    for (t, e) in c.d.events.iter().filter(|(_, e)| {
+        e.contains("Fuze") || e.contains("Destroyed@Static") || e.contains("Used@")
+    }) {
+        eprintln!("  t={t:.1} {e}");
+    }
+    eprintln!("unsupported: {}", c.d.unsupported());
+    assert!(broke, "the blocker stone did not break");
+}
+
+/// Can the bot walk the plateau of `1_6`'s chapter 7 to the explosive switch? (A drive of the
+/// whole level never pressed it.)
+#[test]
+#[ignore = "T09-620: data-gated, a minute"]
+fn the_switch_of_1_6_can_be_walked_to() {
+    let _ = ss2_testkit::require_game_data!();
+    let mut c = {
+        let d = Driver::start_at("1_6_inside_temple", Some("Chapter007")).expect("game data");
+        City {
+            d,
+            nav: navigation("1_6_inside_temple"),
+            side: false,
+        }
+    };
+    c.d.wait(3.0);
+    let switch = Vec3::new(169.538, 52.792, 1.911);
+    for from in [
+        Vec3::new(141.2, 52.1, -1.7),
+        Vec3::new(124.9, 36.5, -19.0),
+        Vec3::new(118.7, 46.7, -19.9),
+    ] {
+        c.d.teleport(from);
+        c.d.wait(1.0);
+        let path = c.nav.find_path(from, switch);
+        eprintln!("from {from}: path {:?}", path.as_ref().map(Vec::len));
+        let arrived = c.travel(switch, 2.0, 60.0);
+        eprintln!(
+            "  arrived {arrived} at {} (switch {switch})",
+            c.d.session().feet()
+        );
+    }
+}
+
+/// `5_4_town_sewers`, chapter 4: the prisoner's panic loop (`AttackMelee("IdleCrouch_Panic")`
+/// then an event that starts the loop again) must run at the pace of the clip, not many times a
+/// tick.
+#[test]
+#[ignore = "T09-621: data-gated, a minute"]
+fn the_panic_loop_of_5_4_runs_at_the_pace_of_its_clip() {
+    let _ = ss2_testkit::require_game_data!();
+    let mut d = Driver::start_at("5_4_town_sewers", Some("Chapter004")).expect("game data");
+    d.wait(10.0);
+    let loops = d
+        .events
+        .iter()
+        .filter(|(_, e)| e.starts_with("Panic_Loop"))
+        .count();
+    eprintln!("Panic_Loop events in 10 s: {loops}");
+    for p in d.session().gameplay().alive_puppets() {
+        if let Some(brain) = &p.brain {
+            let names: Vec<_> = brain
+                .attacks
+                .swings
+                .iter()
+                .map(|(n, s)| (n.as_str(), s.animation.as_str()))
+                .collect();
+            if names
+                .iter()
+                .any(|(n, _)| n.contains("Panic") || n.contains("Bow"))
+                || p.params_path
+                    .as_deref()
+                    .is_some_and(|s| s.contains("Elvian"))
+            {
+                eprintln!("{:?}: swings {names:?}", p.params_path);
+            }
+        }
+    }
+    assert!(loops < 200, "{loops} Panic_Loop events in 10 s");
 }
