@@ -3,9 +3,9 @@ name: release
 # Builds and packages the binaries (docs/RELEASING.md).
 #  - push of a tag `vX.Y.Z`: builds every platform and creates a DRAFT GitHub release.
 #  - pull request touching this workflow or the build profile: builds + packages on Linux and
-#    Windows only, so packaging is exercised before it matters. Creates nothing.
+#    Windows (and the Android APK) only, so packaging is exercised before it matters. Creates nothing.
 #  - manual run: builds + packages every platform and keeps the archives as workflow artifacts.
-#  - nightly (03:23 UTC): builds Linux, Windows and macOS from the default branch and refreshes the
+#  - nightly (03:23 UTC): builds Linux, Windows, macOS and the Android APK from the default branch and refreshes the
 #    `nightly` PRE-release on GitHub with the archives (no game data; unsigned). Tagged releases stay drafts.
 # Builds use scripts/dist-flags.sh and archives scripts/make_archive.py, so the same commit gives the
 # same bytes; the `reproducible` job rebuilds and compares (docs/RELEASING.md section 6).
@@ -121,6 +121,52 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # The Android APK (T03-006, docs/ANDROID.md): ss2-android packed by `cargo apk`, arm64-v8a, signed with a throwaway debug
+  # key until the owner provides a release key (T03-048). Runs everywhere `package` does; it needs no game data.
+  package-android:
+    name: package (android arm64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          target: aarch64-linux-android
+      - name: Android SDK platform and build tools (the runner image has the SDK and the NDK)
+        run: |
+          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" >/dev/null
+      - name: Work out the version
+        id: meta
+        run: |
+          workspace_version=$(cargo metadata --no-deps --format-version 1 --locked \
+            | python3 -c "import json,sys; print(json.load(sys.stdin)['packages'][0]['version'])")
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            version="${GITHUB_REF_NAME#v}"
+            if [ "${version}" != "${workspace_version}" ]; then
+              echo "::error::tag ${GITHUB_REF_NAME} does not match the workspace version ${workspace_version}"
+              exit 1
+            fi
+          else
+            version="${workspace_version}-dev.${GITHUB_SHA::7}"
+          fi
+          echo "name=ss2rs-${version}-android-arm64" >> "${GITHUB_OUTPUT}"
+      - name: Build the APK
+        run: scripts/android-apk.sh
+      - name: Stage it under its release name and check it
+        run: |
+          name="${{ steps.meta.outputs.name }}"
+          mkdir -p dist
+          cp target/android/apk/ss2rs.apk "dist/${name}.apk"
+          "${ANDROID_HOME}/build-tools/35.0.0/apksigner" verify --print-certs "dist/${name}.apk" | head -3
+          "${ANDROID_HOME}/build-tools/35.0.0/aapt2" dump badging "dist/${name}.apk" | head -3
+          (cd dist && sha256sum "${name}.apk" | tee -a "${GITHUB_STEP_SUMMARY}")
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.meta.outputs.name }}
+          path: dist/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
   # Rebuilds ss2-server twice in two empty target folders and compares the SHA-256 of the binaries.
   # (ss2-app takes minutes per build; check it by hand with `scripts/repro-check.sh ss2-app`.)
   reproducible:
@@ -141,7 +187,7 @@ jobs:
   # Only for tag pushes. Creates a DRAFT release; publishing it is a manual decision.
   draft-release:
     name: draft release
-    needs: package
+    needs: [package, package-android]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
@@ -166,7 +212,7 @@ jobs:
           if [ ! -s notes.md ]; then
             echo "No CHANGELOG.md section for ${version}; see the commit history." > notes.md
           fi
-          printf '\nBinaries are unsigned until 1.0, so your OS may warn. No game data is included: point the app at your own install (SS2_DATA_DIR).\n' >> notes.md
+          printf '\nBinaries are unsigned until 1.0, so your OS may warn. No game data is included: point the app at your own install (SS2_DATA_DIR). The Android APK (arm64) is signed with a debug key and has not been run on a device yet; see docs/ANDROID.md.\n' >> notes.md
           cat notes.md
       - name: Create the draft release
         env:
@@ -183,7 +229,7 @@ jobs:
   # release is replaced by the newest archives. A versioned release is still cut by tag (above).
   nightly-release:
     name: nightly pre-release
-    needs: package
+    needs: [package, package-android]
     if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     permissions:
@@ -202,7 +248,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           short="${GITHUB_SHA::7}"
-          printf 'Automatic build of `main` at %s (%s UTC).\n\nPlatforms: Windows x86-64, Linux x86-64, macOS (Apple silicon). Unpack, then run `ss2-app` with `SS2_DATA_DIR` pointing at your own Serious Sam 2 install. No game data is included; the binaries are unsigned, so your OS may warn. Nightly builds can be broken: see the README for what works.\n' \
+          printf 'Automatic build of `main` at %s (%s UTC).\n\nPlatforms: Windows x86-64, Linux x86-64, macOS (Apple silicon), and an Android arm64 APK (debug-signed, untried on a device: see docs/ANDROID.md). Unpack, then run `ss2-app` with `SS2_DATA_DIR` pointing at your own Serious Sam 2 install. No game data is included; the binaries are unsigned, so your OS may warn. Nightly builds can be broken: see the README for what works.\n' \
             "${short}" "$(date -u +%Y-%m-%d\ %H:%M)" > notes.md
           gh release delete nightly --cleanup-tag --yes || true
           gh release create nightly assets/* \
