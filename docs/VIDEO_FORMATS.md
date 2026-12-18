@@ -74,3 +74,20 @@ frames and collects the Vorbis packets. Then `next_frame()` decodes one picture 
   the clock has passed (at most six decodes per update, so a slow machine drops frames and never freezes), and says when
   the last picture's time is over. The clock is the caller's: the audio position when the movie has sound.
 - **Errors** (`MovieError`) never stop the game: the caller logs and skips the movie.
+
+## Story movies in the game (T06-011, T06-060)
+
+`crates/ss2-app/src/movie_screen.rs` plays a list of movies over the whole window and `app_movies.rs` decides which and when.
+
+| When | What plays | Then |
+|---|---|---|
+| New game, or the next level of the campaign (after the statistics) | the level's `EPISODE_MOVIE`, then its `INTRO_MOVIE`, once the level has loaded | the world starts |
+| The level's exit is taken | the level's `OUTRO_MOVIE` | the statistics, then the next level |
+| The campaign's end (`macTheEndSequence`) | the outro, the statistics, then the ending movie it names (`END.ogv`) | back in the level, as before |
+| Restart, a loaded save, `--level`, a level picked from the list | nothing | |
+
+Skipping: Esc, Enter, Space, a mouse button, the pad's A, B, Start, Back or a trigger, but only after the movie has played for one second; the picture and sound then fade out in half a second (stand-in length). The movie's `.srt` (in `Movies/`, one folder above `Ntsc/`) names a voice-over `.wav` per cue: the cue starts it, and its text is drawn as a subtitle; the `.crt` credits are drawn at the cue's place on the 640 by 480 screen. A movie that is missing, an `.xmv` or one that cannot be decoded is skipped with a log line, never an error. `SS2_SKIP_MOVIES=1` turns every movie off (the original's `sam_bSkipMovies`); a run with a frame limit (`--smoke-frames`, the headless runs) plays none.
+
+The sound goes through the audio stream path on the interface bus (the mixer keeps that bus while the level is suspended, so the level behind the movie stays quiet). The picture clock follows the audio play position when the movie has sound, and the wall clock when it has not; a window without the focus stops both. Each new picture is a new GPU image (the renderer has no update call); the old one is destroyed.
+
+Not done (T06-061): the movie volume option, the original's exact fades, subtitle styling options, `boot.ogv` at start.

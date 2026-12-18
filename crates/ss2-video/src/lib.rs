@@ -8,11 +8,13 @@
 //!   Rust) and the sound track as a Vorbis file; [`Playback`] is the frame queue a player drives with its clock.
 //!   See `docs/VIDEO_FORMATS.md`.
 
+mod cues;
 mod ogv;
 #[cfg(test)]
 mod ogv_tests;
 mod playback;
 
+pub use cues::{Cue, companion_path, parse_cues};
 pub use ogv::{Chroma, Movie, MovieError, MovieInfo, YuvFrame};
 pub use playback::Playback;
 

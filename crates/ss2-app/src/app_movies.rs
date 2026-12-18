@@ -1,0 +1,164 @@
+//! The story movies in the running game (T06-011, T06-060): which movie plays when, and what follows it.
+//!
+//! From the original (read for behaviour): when a level ends, its **outro movie** plays first, then the **statistics**,
+//! then the next level loads; when a level has loaded for a new campaign or a level change, the **episode movie** (the
+//! first level of an episode has one) and then the level's **intro movie** play before the world starts. A restart, a
+//! loaded save and a level picked from the list play no movie. The campaign's end (`macTheEndSequence`) is the last
+//! level's outro, the statistics, then the ending movie (`END.ogv`, with the credits); after it the player is back in the
+//! level, as in the original. A movie can be skipped after its first second; the original's `sam_bSkipMovies` switch is
+//! `SS2_SKIP_MOVIES=1` here, and a run with a frame limit (`--smoke-frames`, the headless runs) plays none.
+//!
+//! The pictures, the sound and the skip are [`crate::movie_screen`]'s; this file is the app's side: the queue, the input
+//! it takes from the movie, and the step to the next thing.
+
+use ss2_platform_api::{InputEvent, KeyCode, PlatformEvent};
+
+use super::{App, Phase};
+use crate::movie_screen::{self, MovieEnv, MovieScreen};
+
+/// What comes after the movies of a [`MovieScreen`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum MovieAfter {
+    /// The level's statistics, then `next` loads (or the game goes on where there is none).
+    Statistics { next: Option<String> },
+    /// The level that waited behind the movies starts.
+    Resume,
+    /// Nothing: back to where the player was.
+    Nothing,
+}
+
+/// The movies a level's `.nfo` names (`EPISODE_MOVIE`, `INTRO_MOVIE`, `OUTRO_MOVIE`), each if it names one.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LevelMovies {
+    pub episode: Option<String>,
+    pub intro: Option<String>,
+    pub outro: Option<String>,
+}
+
+impl App {
+    /// The environment a movie screen runs in this frame.
+    fn movie_env(&mut self) -> MovieEnv<'_> {
+        MovieEnv {
+            vfs: self.levels.shared_vfs(),
+            audio: self.sound.movie_audio(),
+            renderer: self.renderer.as_mut(),
+            window: self.window.as_ref().map_or((1280, 720), |w| w.size()),
+            focused: self.window_focused,
+        }
+    }
+
+    /// Play `movies` (install paths) and then do `after`. With nothing to play, or with movies off, `after` is done at once.
+    pub(crate) fn play_movies(&mut self, movies: Vec<String>, after: MovieAfter) {
+        let movies: Vec<String> = movies
+            .into_iter()
+            .filter(|m| !m.trim().is_empty())
+            .collect();
+        if !self.movies_on || movies.is_empty() || self.levels.vfs().is_none() {
+            self.movies_done(after);
+            return;
+        }
+        tracing::info!(?movies, ?after, "movies begin");
+        self.controls.release_all();
+        self.capture_cursor(false);
+        self.movie = Some(MovieScreen::new(movies));
+        self.movie_after = after;
+    }
+
+    /// The movies a level names.
+    pub(crate) fn movies_of_level(&self, level_id: &str) -> LevelMovies {
+        self.levels.movies_of(level_id)
+    }
+
+    /// The level's exit was taken or the scripts asked for the campaign's end: the level's outro, then the statistics,
+    /// then (at the end of the campaign) the ending movie.
+    pub(crate) fn level_over(&mut self, next: Option<String>, end_movie: Option<String>) {
+        if let Some(movie) = end_movie.filter(|m| !m.trim().is_empty()) {
+            self.pending_end_movie = Some(movie);
+        }
+        let outro = match &self.phase {
+            Some(Phase::Playing(playing)) => self.movies_of_level(&playing.level_id).outro,
+            _ => None,
+        };
+        self.play_movies(outro.into_iter().collect(), MovieAfter::Statistics { next });
+    }
+
+    /// The movies of a level that has just loaded for a new campaign or a level change.
+    pub(crate) fn entry_movies_for(&mut self, level_id: &str) {
+        let movies = self.movies_of_level(level_id);
+        self.play_movies(
+            movies.episode.into_iter().chain(movies.intro).collect(),
+            MovieAfter::Resume,
+        );
+    }
+
+    /// The movies have all played (or there were none).
+    pub(crate) fn movies_done(&mut self, after: MovieAfter) {
+        self.menu_keys.clear();
+        match after {
+            MovieAfter::Statistics { next } => self.show_statistics(next),
+            MovieAfter::Resume => {
+                self.controls.release_all();
+                self.capture_cursor(true);
+            }
+            MovieAfter::Nothing => {
+                self.controls.release_all();
+                self.capture_cursor(matches!(self.phase, Some(Phase::Playing(_))));
+            }
+        }
+    }
+
+    /// The statistics are left and the campaign has ended: its ending movie plays.
+    pub(crate) fn play_pending_end_movie(&mut self) {
+        if let Some(movie) = self.pending_end_movie.take() {
+            self.play_movies(vec![movie], MovieAfter::Nothing);
+        }
+    }
+
+    /// Once a frame while a movie plays.
+    pub(crate) fn advance_movie(&mut self, dt: f32) {
+        let Some(mut screen) = self.movie.take() else {
+            return;
+        };
+        let finished = screen.update(f64::from(dt), &mut self.movie_env());
+        if finished {
+            let after = std::mem::replace(&mut self.movie_after, MovieAfter::Nothing);
+            self.movies_done(after);
+        } else {
+            self.movie = Some(screen);
+        }
+    }
+
+    /// Drop every movie at once (the game was left).
+    pub(crate) fn stop_movies(&mut self) {
+        if let Some(mut screen) = self.movie.take() {
+            screen.release(&mut self.movie_env());
+        }
+        self.movie_after = MovieAfter::Nothing;
+        self.pending_end_movie = None;
+        self.entry_movies = false;
+    }
+
+    /// The input while a movie plays. Returns `true` when the event was taken (everything but the window's own events and
+    /// the screenshot key).
+    pub(crate) fn movie_event(&mut self, event: &PlatformEvent) -> bool {
+        let PlatformEvent::Input(input) = event else {
+            return false;
+        };
+        if matches!(
+            input,
+            InputEvent::Key {
+                key: KeyCode::F12,
+                ..
+            }
+        ) {
+            return false;
+        }
+        if movie_screen::is_skip_input(input)
+            && let Some(screen) = &mut self.movie
+            && screen.request_skip()
+        {
+            tracing::info!("the movie is skipped");
+        }
+        true
+    }
+}

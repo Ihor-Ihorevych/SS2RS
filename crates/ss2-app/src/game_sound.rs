@@ -797,6 +797,12 @@ impl AppAudio {
         Self::new(None)
     }
 
+    /// The sound system for a story movie (`movie_screen`), if there is one. The movie plays on the interface bus, which the
+    /// mixer keeps while it suspends the rest, so the level behind it stays silent.
+    pub(crate) fn movie_audio(&mut self) -> Option<&mut GameAudio> {
+        self.audio.as_mut()
+    }
+
     /// The audio for a test to look at.
     #[cfg(test)]
     pub(crate) fn audio(&self) -> Option<&GameAudio> {
