@@ -304,13 +304,15 @@ fn play(vfs: &dyn Vfs, bytes: &[u8], last: &BTreeSet<EntityId>, plan: Plan) -> O
     }
 }
 
-/// Levels the walker could not leave when this was written (events of mover
-/// animations and other gaps: the roadmap has them). Take a level out once it gets through.
-const KNOWN_STUCK: [&str; 5] = [
+/// Levels the headless walker cannot leave. It has no scene: a script that breaks a static
+/// model (`macDestroyOnePhase`) finds none registered, and the levels whose first fight needs a
+/// door or a player's walk to a place stay shut for it. The scene-driven bot of
+/// `ss2-app/src/campaign_auto_tests.rs` is the tool for these (roadmap T09-620 to T09-624). Take a
+/// level out once it gets through. (`2_4_woodstock` and `5_4_town_sewers` left this list: they
+/// are left by the walker since the mover-clip events of T09-164.)
+const KNOWN_STUCK: [&str; 3] = [
     "1_6_inside_temple",
-    "2_4_woodstock",
     "3_3_chaolin_chambers",
-    "5_4_town_sewers",
     "5_6_skyislands",
 ];
 
