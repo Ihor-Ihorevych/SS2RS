@@ -67,7 +67,7 @@ The frame is turned into **batches**, one GPU draw call each (text counted as on
 
 ## Images and recovery
 
-`create_image(&ImageRgba8) -> ImageHandle` uploads a picture and **keeps a CPU copy** (shared, not copied again); `create_render_target(w, h)` makes an empty picture to draw into; `destroy_image(handle)`; `image_size`, `image_count`, `read_image` (slow, for tests and tools).
+`create_image(&ImageRgba8) -> ImageHandle` uploads a picture and **keeps a CPU copy** (shared, not copied again); `create_render_target(w, h)` makes an empty picture to draw into; `update_image(handle, &ImageRgba8)` replaces the pixels of an uploaded image of the same size in place (one `write_texture`, the CPU copy follows, for a movie's picture 30 or 60 times a second); `destroy_image(handle)`; `image_size`, `image_count`, `read_image` (slow, for tests and tools).
 Handles are numbers that are never reused and stay valid across a rebuilt device; they belong to the renderer that made them. Using one that was destroyed (or never made) is `RenderError::Image` **before anything is drawn**.
 
 - Uploaded images have **straight alpha** and are `Rgba8Unorm` (`Rgba8UnormSrgb` when the target is an sRGB format, so a 1:1 draw shows the bytes in either case). Maximum size is the device's texture limit; a bad size or byte count is an error and changes nothing. No mipmaps.

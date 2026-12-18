@@ -258,6 +258,37 @@ fn playback_shows_the_due_frame_and_ends_after_the_last_one() {
     assert!(p.is_finished(5.0));
 }
 
+/// The rule that keeps picture and sound together (the clock is the audio's play position): a clock before the next
+/// picture's time holds the current picture, a clock that moved on shows the newest picture due and counts the
+/// ones it skipped as dropped, and a clock that is put back (the sound seeked backwards) shows nothing new.
+#[test]
+fn playback_holds_early_pictures_and_drops_late_ones_against_a_clock() {
+    let mut p = Playback::new(movie());
+    // Before the first picture's time (a clock that has not started) nothing is shown.
+    assert!(!p.update(-0.5));
+    assert!(p.current().is_none());
+    // On time: frame 0, then the clock just short of frame 1 (due at 0.1) holds frame 0.
+    assert!(p.update(0.0));
+    assert!(!p.update(0.0999));
+    assert_eq!(p.current().unwrap().index, 0);
+    assert_eq!(p.dropped_frames(), 0);
+    // Exactly at a picture's time it is shown.
+    assert!(p.update(0.1));
+    assert_eq!(p.current().unwrap().index, 1);
+    // Three pictures late (0.2, 0.3 and 0.4 are due at 0.45): the last due is shown, two earlier ones are dropped.
+    assert!(p.update(0.45));
+    assert_eq!(p.current().unwrap().index, 4);
+    assert_eq!(p.dropped_frames(), 2);
+    // The clock goes back (the sound jumped back): the picture shown stays, nothing is shown twice.
+    assert!(!p.update(0.2));
+    assert_eq!(p.current().unwrap().index, 4);
+    assert_eq!(p.dropped_frames(), 2);
+    // And forward again: the next picture comes without a drop.
+    assert!(p.update(0.5));
+    assert_eq!(p.current().unwrap().index, 5);
+    assert_eq!(p.dropped_frames(), 2);
+}
+
 #[test]
 fn playback_in_steps_of_one_frame_drops_nothing() {
     let mut p = Playback::new(movie());

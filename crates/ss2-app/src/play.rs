@@ -286,6 +286,28 @@ impl Levels {
         read().unwrap_or(0)
     }
 
+    /// The movies the `.nfo` of level `id` names (`EPISODE_MOVIE`, `INTRO_MOVIE`, `OUTRO_MOVIE`); none for a level that is not
+    /// the install's or names none.
+    pub(crate) fn movies_of(&self, id: &str) -> crate::app::movies::LevelMovies {
+        let read = || {
+            let game = self.game.as_ref()?;
+            let level = game.levels().iter().find(|l| l.id == id)?;
+            let nfo = ss2_vfs::Nfo::parse(&game.vfs().read(&level.nfo).ok()?).ok()?;
+            let key = |name: &str| {
+                nfo.get(name)
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .map(str::to_string)
+            };
+            Some(crate::app::movies::LevelMovies {
+                episode: key("EPISODE_MOVIE"),
+                intro: key("INTRO_MOVIE"),
+                outro: key("OUTRO_MOVIE"),
+            })
+        };
+        read().unwrap_or_default()
+    }
+
     /// The description text of the level `id` (its `.dsc` next to its `.nfo`, T10-052), empty without one.
     pub(crate) fn description_of(&self, id: &str) -> String {
         self.game

@@ -74,3 +74,26 @@ frames and collects the Vorbis packets. Then `next_frame()` decodes one picture 
   the clock has passed (at most six decodes per update, so a slow machine drops frames and never freezes), and says when
   the last picture's time is over. The clock is the caller's: the audio position when the movie has sound.
 - **Errors** (`MovieError`) never stop the game: the caller logs and skips the movie.
+
+## Story movies in the game (T06-011, T06-060)
+
+`crates/ss2-app/src/movie_screen.rs` plays a list of movies over the whole window and `app_movies.rs` decides which and when.
+
+| When | What plays | Then |
+|---|---|---|
+| New game, or the next level of the campaign (after the statistics) | the level's `EPISODE_MOVIE`, then its `INTRO_MOVIE`, once the level has loaded | the world starts |
+| The level's exit is taken | the level's `OUTRO_MOVIE` | the statistics, then the next level |
+| The campaign's end (`macTheEndSequence`) | the outro, the statistics, then the ending movie it names (`END.ogv`) | back in the level, as before |
+| Restart, a loaded save, `--level`, a level picked from the list | nothing | |
+
+Skipping: Esc, Enter, Space, a mouse button, the pad's A, B, Start, Back or a trigger, but only after the movie has played for one second; the picture and sound then fade out in half a second (stand-in length). The movie's `.srt` (in `Movies/`, one folder above `Ntsc/`) names a voice-over `.wav` per cue: the cue starts it, and its text is drawn as a subtitle; the `.crt` credits are drawn at the cue's place on the 640 by 480 screen. A movie that is missing, an `.xmv` or one that cannot be decoded is skipped with a log line, never an error. `SS2_SKIP_MOVIES=1` turns every movie off (the original's `sam_bSkipMovies`); a run with a frame limit (`--smoke-frames`, the headless runs) plays none.
+
+The sound goes through the audio stream path on the interface bus (the mixer keeps that bus while the level is suspended, so the level behind the movie stays quiet). The picture clock follows the audio play position when the movie has sound, and the wall clock when it has not; a window without the focus stops both. A picture is written into **one** GPU image the movie keeps (`Renderer::update_image`, one `write_texture`); a new image is made only for a movie's first picture.
+
+**Volume (T06-061).** The movie's sound (and its voice-over lines) follow the options' **effects volume**, times the fades; the interface bus's own slider is divided out, so the two do not multiply (an interface volume of zero keeps the movie quiet). The original has a movie slider of its own (`snd_fMovieVolume`, `sldMovieVolume`); that slider is not in our options screen yet.
+
+**Opening movies (T06-061).** When an interactive run opens on the menu (no `--level`, no first-run wizard, movies on) `Boot_3rdParty.ogv` (if the install has it) and `Boot.ogv` play first, in that order, as the original does before its menu. The patched install's `Boot.ogv` is the 1080p 59.94 fps Croteam logo; a slow machine drops frames of it. They are skipped like any other movie (after one second, by the same keys) and `SS2_SKIP_MOVIES=1` turns them off.
+
+**Checked on the real install (2026-12-18):** frames of `episode_1.ogv`, `1_1_intro.ogv` and `boot.ogv` decode with correct colours and orientation (no green or garbled planes); the story movies are 640 by 368 (1.739), shown in a 16:9 window with thin bars at the sides and in a 4:3 window with broad bars above and below (unit test `a_real_movie_shape_is_letterboxed_in_16_9_and_4_3_windows`).
+
+Not done: a movie slider in the options, the original's exact fades, subtitle styling options, the movie player on Android's lifecycle (T06-062).

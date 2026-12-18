@@ -75,6 +75,7 @@ use crate::level_session::{
 use crate::loading_screen::LoadingScreen;
 use crate::menu_view::{self, MenuView, Place};
 use crate::mover_render;
+use crate::movie_screen::MovieScreen;
 use crate::muzzle::{Muzzle, Sight, ViewModelSlots};
 use crate::options;
 use crate::particles_view::LevelParticles;
@@ -92,6 +93,8 @@ use ss2_game::save_game::SaveGame;
 use ss2_ui::hud::messages::Talker;
 use ss2_ui::statistics_screen::StatisticsSound;
 
+#[path = "app_movies.rs"]
+pub(crate) mod movies;
 #[path = "app_netricsa.rs"]
 pub(crate) mod netricsa;
 #[path = "app_profiles.rs"]
@@ -486,6 +489,21 @@ struct App {
     menu_view: MenuView,
     /// T10-020b: the statistics of the level just ended, on screen until "Continue".
     level_end: Option<LevelEnd>,
+    /// The story movie that plays over everything, while one does (T06-011, `app_movies`).
+    movie: Option<MovieScreen>,
+    /// What follows the movie that plays.
+    movie_after: movies::MovieAfter,
+    /// Whether movies play at all: off in a run with a frame limit and with `SS2_SKIP_MOVIES=1`.
+    movies_on: bool,
+    /// The program's own opening movies (`boot.ogv`) have not played yet: set at the start of an interactive run that opens on
+    /// the menu, taken by the first frame that can show them.
+    boot_movies: bool,
+    /// The ending movie the scripts asked for, played after the statistics.
+    pending_end_movie: Option<String>,
+    /// The level being loaded is a campaign start or a level change: its episode and intro movies play once it is in.
+    entry_movies: bool,
+    /// Whether the window has the focus (a movie stops while it has not).
+    window_focused: bool,
     /// The in-game HUD (T10-003): its assets, lines, flashes and the frame it draws over the world.
     hud: HudView,
     settings_path: Option<PathBuf>,
@@ -676,8 +694,15 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
     app.profiles = profiles;
     app.refresh_continue();
     app.combo_weapons = options.combo_weapons;
+    // The story movies play in an interactive run; a run with a frame limit (the smoke and headless runs) and
+    // `SS2_SKIP_MOVIES=1` (the original's `sam_bSkipMovies`) play none.
+    app.movies_on = options.smoke_frames.is_none()
+        && !std::env::var("SS2_SKIP_MOVIES").is_ok_and(|v| !v.is_empty() && v != "0");
     app.stats = Some(FrameStats::from_env());
     app.wizard = options.wizard;
+    // The original plays its opening movies when the program starts on its menu; a level named on the command line starts
+    // at once.
+    app.boot_movies = app.movies_on && app.start_level.is_none() && app.wizard.is_none();
     app.choose_folder = options.data_store.map(|store| -> SceneMaker {
         Box::new(move || WizardScene::for_system(crate::wizard_scene::from_menu(), store.clone()))
     });
@@ -742,6 +767,13 @@ impl App {
             loading_screen: LoadingScreen::default(),
             menu_view: MenuView::default(),
             level_end: None,
+            movie: None,
+            movie_after: movies::MovieAfter::Nothing,
+            movies_on: false,
+            boot_movies: false,
+            pending_end_movie: None,
+            entry_movies: false,
+            window_focused: true,
             hud,
             settings_path,
             screenshot_dir,
@@ -849,6 +881,7 @@ impl App {
     fn is_playing(&self) -> bool {
         self.state.scene == Scene::Playing
             && self.level_end.is_none()
+            && self.movie.is_none()
             && matches!(self.phase, Some(Phase::Playing(_)))
     }
 
@@ -865,6 +898,8 @@ impl App {
     }
 
     fn start_loading(&mut self, id: &str) {
+        self.entry_movies = false;
+        self.stop_movies();
         self.sound.end_level();
         self.stop_statistics_loop();
         self.level_end = None;
@@ -1061,6 +1096,14 @@ impl App {
         if !resumed {
             self.autosave();
         }
+        // A new campaign or the next level: its episode and intro movies play before the world starts.
+        if std::mem::take(&mut self.entry_movies) && !resumed {
+            let id = match &self.phase {
+                Some(Phase::Playing(playing)) => playing.level_id.clone(),
+                _ => String::new(),
+            };
+            self.entry_movies_for(&id);
+        }
     }
 
     /// T10-020b: put the statistics of the level being played on screen.
@@ -1079,7 +1122,12 @@ impl App {
     fn leave_statistics(&mut self) {
         self.stop_statistics_loop();
         match self.level_end.take().and_then(|end| end.next) {
-            Some(id) => self.start_loading(&id),
+            Some(id) => {
+                self.start_loading(&id);
+                // The next level of the campaign: its episode and intro movies play once it is in.
+                self.entry_movies = true;
+            }
+            None if self.pending_end_movie.is_some() => self.play_pending_end_movie(),
             None => self.capture_cursor(true),
         }
     }
@@ -1111,6 +1159,7 @@ impl App {
     }
 
     fn leave_game(&mut self) {
+        self.stop_movies();
         self.hud.close_netricsa();
         self.sound.end_level();
         self.stop_statistics_loop();
@@ -1179,6 +1228,8 @@ impl App {
             .or(entries.first());
         if let Some(id) = first.map(|e| e.id.clone()) {
             self.start_loading(&id);
+            // A new game starts with its episode movie and the first level's intro.
+            self.entry_movies = true;
         }
     }
 
@@ -1195,6 +1246,10 @@ impl App {
     }
 
     fn take_input(&mut self, input: UiInput) {
+        // A movie takes the screen: the menus behind it hear nothing.
+        if self.movie.is_some() {
+            return;
+        }
         if let Some(wizard) = &mut self.wizard {
             wizard.handle(WizardInput::Ui(input));
             return;
@@ -1823,6 +1878,11 @@ impl App {
 
     /// Advance the game scene by `dt` seconds.
     fn advance(&mut self, dt: f32) {
+        // A story movie stands over everything, the world included.
+        if self.movie.is_some() {
+            self.advance_movie(dt);
+            return;
+        }
         // T10-020b: the world stands while its statistics are read.
         if let Some(end) = &mut self.level_end {
             end.screen.update(dt);
@@ -1987,14 +2047,16 @@ impl App {
                 // the level's outro movies, the statistics, then the ending movie with the
                 // credits). No movie is played: the statistics show, then "THE END", and the
                 // world goes on as the original's does once the sequence is over.
+                let mut end_movie = None;
                 for movie in playing.session.gameplay_mut().take_end_sequence() {
                     tracing::info!(
                         level = %playing.name,
                         movie = %movie,
-                        "the end sequence (outro, ending movie and credits: not played yet)"
+                        "the end sequence: the outro, the statistics, then the ending movie"
                     );
                     playing.the_end = THE_END_SECONDS;
                     statistics.get_or_insert(None);
+                    end_movie = Some(movie);
                 }
                 playing.the_end = (playing.the_end - dt).max(0.0);
                 if let Some(next_id) = statistics {
@@ -2003,7 +2065,8 @@ impl App {
                         self.pending_carry = Some(carry.clone());
                         self.autosave_next_level(id, carry);
                     }
-                    self.show_statistics(next_id);
+                    // The level's outro movie, then its statistics (and then the ending movie at the campaign's end).
+                    self.level_over(next_id, end_movie);
                     return;
                 }
 
@@ -2290,6 +2353,7 @@ impl App {
         // The fog where the camera is (RFC 0013 amendment 4); none outside a level.
         let mut fog = None;
         let mut loading_shown = false;
+        let mut movie_shown = false;
         // The blooms where the camera is (RFC 0013 amendment 6); none outside a level.
         let mut blooms = Vec::new();
         // T09-039: this frame's debug lines (live-projectile crosses and fading impact marks);
@@ -2311,6 +2375,11 @@ impl App {
                     wizard.draw_into(&mut self.draw_list);
                 }
                 theme::BACKGROUND
+            }
+            _ if self.movie.is_some() => {
+                // The story movie fills the window; its frame is built as it plays.
+                movie_shown = true;
+                Color([0.0, 0.0, 0.0, 1.0])
             }
             (Scene::Menu, _) if self.profile_screen.is_some() => {
                 self.draw_list.clear();
@@ -3222,6 +3291,10 @@ impl App {
                     Some(camera) if !self.hud.frame().is_empty() => renderer
                         .render_world_with_frame(camera, &self.draw_list, self.hud.frame(), clear),
                     Some(camera) => renderer.render_world(camera, &self.draw_list, clear),
+                    None if movie_shown => match &self.movie {
+                        Some(movie) => renderer.render_frame(movie.frame(), clear),
+                        None => renderer.render(&self.draw_list, clear),
+                    },
                     None if loading_shown => {
                         renderer.render_frame(self.loading_screen.frame(), clear)
                     }
@@ -3271,6 +3344,10 @@ const STICK_NEUTRAL: f32 = 0.5;
 
 impl AppHandler for App {
     fn event(&mut self, event: PlatformEvent) -> AppControl {
+        // A story movie takes the keys, the mouse and the pad: they skip it, and nothing else hears them.
+        if self.movie.is_some() && self.movie_event(&event) {
+            return self.control();
+        }
         // The stick is followed in play too: a menu that opens over a pushed stick has to know it is pushed.
         if let PlatformEvent::Input(InputEvent::GamepadAxis { axis, value, .. }) = &event {
             match axis {
@@ -3329,6 +3406,7 @@ impl AppHandler for App {
             PlatformEvent::Lifecycle(LifecycleEvent::FocusChanged(focused)) => {
                 // T06-024: a lost focus silences the sound (the voices keep their places) until it is back.
                 self.sound.set_focus(focused);
+                self.window_focused = focused;
                 if !focused {
                     self.controls.release_all();
                 }
@@ -3411,6 +3489,7 @@ impl AppHandler for App {
         {
             self.start_loading(&id);
         }
+        self.start_boot_movies();
         let dt = frame.delta.as_secs_f32();
         self.clock += frame.delta;
         // T04-052: a changed window mode or resolution the player has not kept is put back when its time is up.
@@ -3448,8 +3527,9 @@ impl AppHandler for App {
         {
             self.dispatch(UiInput::Nav(nav));
         }
-        let menu = self.menu_view.ready() && self.phase.is_none()
-            || matches!(self.phase, Some(Phase::Picking(_)));
+        let menu = (self.menu_view.ready() && self.phase.is_none()
+            || matches!(self.phase, Some(Phase::Picking(_))))
+            && self.movie.is_none();
         if self.menu_view.ready() {
             self.sound.load_menu_sounds(&[
                 menu_view::MOVE_SOUND,

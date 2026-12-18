@@ -792,9 +792,20 @@ impl AppAudio {
         }
     }
 
+    /// The interface bus's volume (0 to 1) the options screen chose.
+    pub(crate) fn interface_volume(&self) -> f32 {
+        self.extra[1]
+    }
+
     /// No sound system: every call below does nothing.
     pub(crate) fn none() -> Self {
         Self::new(None)
+    }
+
+    /// The sound system for a story movie (`movie_screen`), if there is one. The movie plays on the interface bus, which the
+    /// mixer keeps while it suspends the rest, so the level behind it stays silent.
+    pub(crate) fn movie_audio(&mut self) -> Option<&mut GameAudio> {
+        self.audio.as_mut()
     }
 
     /// The audio for a test to look at.
