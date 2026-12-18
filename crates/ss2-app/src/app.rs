@@ -1586,7 +1586,21 @@ impl App {
                         self.request_weapon_switch(req);
                     }
                 }
+                let triggers = [GamepadAxis::LeftTrigger, GamepadAxis::RightTrigger]
+                    .map(|axis| (axis, self.controls.trigger_down(axis)));
                 self.controls.on_event(&other);
+                // T10-115: a trigger pulled or let go is a button press for what a button does beyond holding
+                // (the sniper zoom of the alternative fire).
+                for (axis, was) in triggers {
+                    let now = self.controls.trigger_down(axis);
+                    if now != was {
+                        let binding = Binding::GamepadAxis {
+                            axis,
+                            positive: true,
+                        };
+                        self.bound_input(binding, now, false, cutscene);
+                    }
+                }
             }
         }
     }

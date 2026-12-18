@@ -32,6 +32,18 @@ fn the_standard_keys_are_the_ones_the_game_always_had() {
     assert!(map.has(FLY, key(KeyCode::L)));
     // T10-008: the profile's "display Netricsa" key.
     assert!(map.has(DISPLAY_NETRICSA, key(KeyCode::Tab)));
+    // T10-115: a pad's Back button opens Netricsa and its triggers fire.
+    assert!(map.has(
+        DISPLAY_NETRICSA,
+        Binding::GamepadButton(ss2_platform_api::GamepadButton::Select)
+    ));
+    assert!(map.has(
+        FIRE,
+        Binding::GamepadAxis {
+            axis: ss2_platform_api::GamepadAxis::RightTrigger,
+            positive: true
+        }
+    ));
     assert!(map.has(FIRE, Binding::Mouse(MouseButton::Left)));
     assert!(map.has("weapon_slot_3", key(KeyCode::Digit3)));
     assert!(map.has(JUMP, Binding::GamepadButton(GamepadButton::South)));
