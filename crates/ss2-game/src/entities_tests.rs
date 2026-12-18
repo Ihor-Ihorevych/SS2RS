@@ -5130,6 +5130,33 @@ fn a_child_placement_follows_its_mover_s_envelope() {
     assert!((at(&world, child)[1] - 4.5).abs() < 1e-3, "held at the top");
 }
 
+/// T09-623: a script that plays a clip and then asks for a placement that rides the mover (the
+/// chapter teleport of `2_4`'s cable car) must find the mover where the clip puts it at once, not
+/// where it stood before the next tick of the mechanisms.
+#[test]
+fn a_clip_that_has_just_started_is_placed_without_a_tick() {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[
+        mover_record(1, [10.0, 0.0, 0.0], "Up"),
+        child_record(2, 1, [1.0, 0.5, 0.0]),
+    ]);
+    let (mover, child) = (report.entities[0].1.unwrap(), report.entities[1].1.unwrap());
+    let mut anim = lift_animation();
+    anim.translations[0].keys[0].value = [2.0, 0.0, 0.0];
+    world.set_mover_envelope(mover, anim);
+    let at = |w: &GameplayWorld, id| w.model.world_transform(id).unwrap().translation;
+    world.think_mechanisms(0.1);
+    assert_eq!(at(&world, child), [11.0, 0.5, 0.0], "idle: the default");
+    world.mover_play(mover, 1.0);
+    assert_eq!(at(&world, child), [11.0, 0.5, 0.0], "not placed yet");
+    world.place_movers();
+    assert_eq!(
+        at(&world, child),
+        [13.0, 0.5, 0.0],
+        "at the clip's first pose"
+    );
+}
+
 /// Two worlds fed the same envelope and ticks agree bit for bit.
 #[test]
 fn mover_envelope_placement_is_deterministic_through_the_whole_world() {
