@@ -276,6 +276,9 @@ struct PuppetModel {
     materials: Vec<MaterialData>,
     /// The visible, filled attachment slots, uploaded (module docs, "Held models").
     held: Vec<HeldModel>,
+    /// The box of its idle pose in the model's own space, for its blob shadow (T05-100); `None` for a model with no
+    /// vertex.
+    bounds: Option<Aabb>,
 }
 
 /// One drawn part of a held model.
@@ -361,13 +364,27 @@ fn load_and_upload(
         }
     }
     let held = upload_held(renderer, model_path, &skinned, &built.materials, &textures);
+    let bounds = idle_bounds(&skinned);
     Some(PuppetModel {
         skinned,
         meshes,
         textures,
         materials: built.materials,
         held,
+        bounds,
     })
+}
+
+/// The box around `skinned`'s vertices in its idle pose at its first moment, in the model's own space (T05-100: the
+/// box the blob shadow is sized by, as the engine sizes it by the model instance's box).
+fn idle_bounds(skinned: &SkinnedModelData) -> Option<Aabb> {
+    let clip = resolve_clip(skinned, AnimIntent::Idle)
+        .map_or(skinned.default_animation as usize, |c| c as usize);
+    let palette = skinned.palette(clip, 0.0);
+    let points = skinned.parts.iter().flat_map(|part| {
+        (0..part.mesh.vertices.len()).filter_map(|i| part.mesh.skinned_position(i, &palette))
+    });
+    Aabb::from_points(points).filter(|b| b.min.is_finite() && b.max.is_finite())
 }
 
 /// Upload the held models of `skinned`'s visible, filled attachment slots (module docs, "Held
@@ -671,6 +688,24 @@ impl PuppetDraws {
             .get(&id)
             .is_some_and(|s| s.living_intent.is_some())
             || self.statics.contains_key(&id)
+    }
+
+    /// The puppets that cast a blob shadow (T05-100): every living puppet and corpse drawn with an animated model,
+    /// at the place its draw is at now, with its model's box.
+    pub(crate) fn shadow_casters(
+        &self,
+        cache: &PuppetModelCache,
+    ) -> Vec<crate::blob_shadow::Caster> {
+        self.slots
+            .values()
+            .filter_map(|slot| {
+                let bounds = cache.models.get(&slot.ep_path)?.as_ref()?.bounds?;
+                Some(crate::blob_shadow::Caster {
+                    transform: slot.transform,
+                    bounds,
+                })
+            })
+            .collect()
     }
 
     /// T09-324: a puppet killed since `before` was built has a corpse slot here that starts its death clip: fade

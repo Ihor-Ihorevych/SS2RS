@@ -122,7 +122,6 @@ impl LevelLights {
     /// towards the lights around a model, each weighted by its brightness (a dark light by how dark it is), turned by
     /// `frame` as in [`LevelLights::sh`]; and the colour of the additive lights seen from that direction, each
     /// darkened by the dark lights, in stored values 0 to 1. Without a light: straight down -Z and black.
-    #[cfg(test)]
     pub(crate) fn average(&self, transform: Mat4, bounds: Aabb, frame: Quat) -> AverageLight {
         let (_, distant) = self.gather(transform, bounds);
         average(&distant, frame)

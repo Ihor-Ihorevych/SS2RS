@@ -7,7 +7,7 @@ use ss2_core::math::Mat4;
 use ss2_render_api::scene_data::{Bloom, Fog, MeshData, TexelFormat, TextureData};
 use ss2_render_api::skinning::SkinnedMeshData;
 use ss2_render_api::texture_sampling::WorldSampling;
-use ss2_render_api::{Camera, DebugLine};
+use ss2_render_api::{Aabb, Camera, DebugLine};
 
 use crate::bloom::BloomGpu;
 use crate::gamma::{GammaGpu, GammaRamp};
@@ -1412,6 +1412,20 @@ impl Renderer {
         lights: Option<Vec<ss2_render_api::scene_data::SceneLight>>,
     ) -> Result<(), RenderError> {
         self.world.set_lights(lights)
+    }
+
+    /// The one light the level's lights (set with [`Renderer::set_lights`]) make around a model drawn with
+    /// `transform` (model to world) whose own box is `bounds`: the unit direction towards it and its colour, in stored
+    /// values 0 to 1 (RFC 0013 amendment 38, T05-100: what the original's blob shadow is cast along and darkened by).
+    /// `None` without level lights.
+    pub fn average_light(&self, transform: Mat4, bounds: Aabb) -> Option<([f32; 3], [f32; 3])> {
+        self.world.average_light(transform, bounds)
+    }
+
+    /// Whether the frame's format is sRGB: blending then happens on linear values, where the original's happened on
+    /// the stored ones (T05-100: a darkening blend has to be corrected for it).
+    pub fn target_is_srgb(&self) -> bool {
+        self.format.is_srgb()
     }
 
     /// Upload a mesh for layered batches (RFC 0013 amendment 15, T04-065): `mask_uvs` are the blend mask's texture

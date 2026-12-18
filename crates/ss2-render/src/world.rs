@@ -1520,6 +1520,21 @@ impl WorldGpu {
         Ok(())
     }
 
+    /// The one light the level's lights make around a model drawn with `transform` whose own box is `bounds`
+    /// (T05-100): the unit direction towards it and its colour in stored values 0 to 1. `None` when the level
+    /// has no lights set ([`WorldGpu::set_lights`]).
+    pub(crate) fn average_light(
+        &self,
+        transform: Mat4,
+        bounds: Aabb,
+    ) -> Option<([f32; 3], [f32; 3])> {
+        let average = self
+            .lights
+            .as_ref()?
+            .average(transform, bounds, Quat::IDENTITY);
+        Some((average.direction, average.colour))
+    }
+
     /// Relight skinned `draws` if they moved or the lights changed: each is in the world at `place` of its own
     /// transform, its directions turned by `frame`.
     fn relight(
