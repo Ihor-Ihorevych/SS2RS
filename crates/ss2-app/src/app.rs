@@ -40,7 +40,9 @@ use ss2_platform_api::{
     LifecycleEvent, MouseButton, PlatformEvent, PlatformPaths, WindowMode,
 };
 use ss2_render::{Renderer, WorldBatch};
-use ss2_render_api::quality::{DynamicResolution, DynamicResolutionConfig, QualitySettings};
+use ss2_render_api::quality::{
+    DynamicResolution, DynamicResolutionConfig, QualitySettings, ShadowQuality,
+};
 use ss2_render_api::scene_data::TextureData;
 use ss2_render_api::texture_sampling::WorldSampling;
 use ss2_render_api::{DebugCategory, DebugColor, DebugDraw, Projection};
@@ -239,6 +241,8 @@ struct Playing {
     debris: crate::debris_view::DebrisView,
     /// The tracers of the player's shots (T09-014).
     tracers: crate::tracers::Tracers,
+    /// The blob shadows' disc (T05-100).
+    blob_shadows: crate::blob_shadow::BlobShadows,
     debris_clock: f64,
     /// Sam's own body, drawn while the view is behind him (T09-222).
     player_body: puppet_render::PlayerBody,
@@ -1048,6 +1052,7 @@ impl App {
             particles_clock: 0.0,
             debris: Default::default(),
             tracers: Default::default(),
+            blob_shadows: Default::default(),
             debris_clock: 0.0,
             player_body: puppet_render::PlayerBody::default(),
         })));
@@ -3149,6 +3154,20 @@ impl App {
                         glow.extend(playing.tracers.runs(renderer, vfs, time));
                     }
                     particles.set_bodies(glow);
+                    // T05-100: the blob shadows under the puppets, with the quality setting's switch.
+                    let shadows = match self.renderer.as_mut() {
+                        Some(renderer) if self.quality.shadows != ShadowQuality::Off => {
+                            let casters =
+                                playing.puppet_draws.shadow_casters(&playing.puppet_cache);
+                            let world = playing.session.collision_world();
+                            let ground = crate::blob_shadow::ground_in(world);
+                            playing
+                                .blob_shadows
+                                .runs(renderer, &casters, &ground, &camera, aspect)
+                        }
+                        _ => Vec::new(),
+                    };
+                    particles.set_shadows(shadows);
                     if let Some(renderer) = self.renderer.as_mut() {
                         particles.draw(renderer, self.levels.vfs(), &camera);
                     }

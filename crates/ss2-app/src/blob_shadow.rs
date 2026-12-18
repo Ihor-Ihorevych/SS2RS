@@ -1,0 +1,285 @@
+//! Blob shadows (roadmap T05-100): the soft dark disc the original lays on the ground under each moving thing.
+//!
+//! The engine's shadow quality is a number from 0 to 3. At 1, the default of the install's own safe-mode settings,
+//! a shadow is not a picture of the thing's outline but a disc: a ray is cast from the top of the model's box centre
+//! along the direction the lights around it shine, and where it meets the world (the level's collision) a round,
+//! soft-edged image is laid on the surface, lying in its plane, as wide as the box's mean width. It **darkens**
+//! what is under it (the engine's blend type 506, `dst x (1 - src)`) by the average light of the spot, so a thing in
+//! a dim corner casts a faint shadow and one in the sun a strong one. How strong it is depends on how high the thing
+//! is above the surface: it is faintest high up (nothing at four box heights) and strongest near the ground, and a
+//! surface that faces away from "up" (a wall) gets less. Things whose box is smaller than a share of the screen's
+//! width are given no shadow, and those barely over it a fading one. The values (the screen shares 0.05 and 0.1, the
+//! heights 0.75 and 4, the lift 0.01) are read from the engine's own code and settings screen.
+//!
+//! Stand-ins: the disc's picture is ours (a flat core with a soft rim; the original's is a texture of the engine's);
+//! the box of an animated puppet is its model's box in its idle pose, where the engine's follows the animation; the
+//! quality levels 2 and 3 (the disc projected on the world's surfaces, and a rendered outline) draw the same disc.
+//!
+//! Drawing: the discs are quads of the particle pass (blend type 506 is one of its modes), so they are depth tested
+//! against the world and never written to depth, like everything blended. On a target that blends in linear values
+//! the colour is corrected so that the ground darkens by the same share the original's stored-value blend gave.
+
+use ss2_core::math::{Mat4, Vec3};
+use ss2_physics::geometry::Ray;
+use ss2_physics::query::{QueryFilter, SpatialQuery};
+use ss2_render::{Renderer, TextureHandle};
+use ss2_render_api::particles::{ParticleBlend, ParticleVertex};
+use ss2_render_api::scene_data::{TexelFormat, TextureData};
+use ss2_render_api::{Aabb, Camera, Projection};
+
+use crate::projectile_render::GlowRun;
+
+/// A thing that casts a blob shadow: its model-to-world matrix and its model's own box.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Caster {
+    pub(crate) transform: Mat4,
+    pub(crate) bounds: Aabb,
+}
+
+/// The share of the screen's width below which a thing casts no shadow (the settings screen's level-1 value).
+const CULL_SIZE: f32 = 0.05;
+/// The share from which a shadow is as strong as the light makes it; between the two it fades in.
+const FADE_SIZE: f32 = 0.1;
+/// How far the ray reaches, in box heights.
+const REACH: f32 = 4.0;
+/// Below this height above the surface (in box heights) the shadow fades out towards the surface itself.
+const NEAR: f32 = 0.75;
+/// How far the disc is lifted off the surface so that it is not lost in it.
+const LIFT: f32 = 0.02;
+
+/// The light around a caster: the unit direction towards it and its colour in stored values 0 to 1.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Light {
+    pub(crate) towards: Vec3,
+    pub(crate) colour: [f32; 3],
+}
+
+/// What a ray cast through the world found: how far along it, and the unit normal of the surface.
+pub(crate) type Ground<'a> = dyn Fn(Vec3, Vec3, f32) -> Option<(f32, Vec3)> + 'a;
+
+/// The ground of `world`: the nearest surface of its static part along a ray (moving colliders, the casters' own
+/// bodies among them, are not the ground).
+pub(crate) fn ground_in(
+    world: &dyn SpatialQuery,
+) -> impl Fn(Vec3, Vec3, f32) -> Option<(f32, Vec3)> + '_ {
+    let filter = QueryFilter {
+        dynamics: false,
+        ..QueryFilter::default()
+    };
+    move |origin, direction, reach| {
+        let ray = Ray::new(origin, direction)?;
+        let hit = world.raycast(&ray, reach, &filter)?;
+        (!hit.started_overlapping).then_some((hit.distance, hit.normal))
+    }
+}
+
+/// One shadow: the disc's four corners and the colour the ground is darkened by (stored values, 0 to 255).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Blob {
+    pub(crate) corners: [Vec3; 4],
+    pub(crate) colour: [u8; 3],
+}
+
+/// How much of the screen's width a thing of size `diagonal` at `depth` takes (the engine's own cut-off measure).
+fn screen_share(diagonal: f32, depth: f32, camera: &Camera, aspect: f32) -> f32 {
+    let Projection::Perspective { fov_y, .. } = camera.projection else {
+        return 0.0;
+    };
+    0.5 * diagonal / (depth * (fov_y * 0.5).tan() * aspect)
+}
+
+/// The scale of a matrix along each model axis.
+fn scales(m: Mat4) -> Vec3 {
+    Vec3::new(
+        m.x_axis.truncate().length(),
+        m.y_axis.truncate().length(),
+        m.z_axis.truncate().length(),
+    )
+}
+
+/// The shadow of `caster` seen by `camera` (of the window's `aspect`), if it has one. `ground` casts the ray.
+pub(crate) fn blob(
+    caster: &Caster,
+    light: Light,
+    ground: &Ground<'_>,
+    camera: &Camera,
+    aspect: f32,
+) -> Option<Blob> {
+    let scale = scales(caster.transform);
+    let size = (caster.bounds.max - caster.bounds.min) * scale;
+    let height = size.y;
+    if !(height.is_finite() && height > 1e-4) || !(size.x > 0.0 || size.z > 0.0) {
+        return None;
+    }
+    let centre = caster
+        .transform
+        .transform_point3((caster.bounds.min + caster.bounds.max) * 0.5);
+    let depth = (centre - camera.position).dot(camera.forward());
+    if depth <= 0.01 {
+        return None;
+    }
+    let share = screen_share(size.length(), depth, camera, aspect);
+    if share < CULL_SIZE {
+        return None;
+    }
+    let fade = if share < FADE_SIZE {
+        (share - CULL_SIZE) / (FADE_SIZE - CULL_SIZE)
+    } else {
+        1.0
+    };
+    let direction = -light.towards.try_normalize()?;
+    let origin = centre + Vec3::Y * (height * 0.5);
+    let (distance, normal) = ground(origin, direction, height * REACH)?;
+    let normal = normal.try_normalize()?;
+    let hit = origin + direction * distance;
+    let above = origin.y - hit.y;
+    let ramp = if above > height * NEAR {
+        1.0 - above / (height * REACH)
+    } else {
+        above / (height * NEAR)
+    };
+    let strength = (ramp * normal.y).clamp(0.0, 1.0);
+    let amount = light.colour.map(|c| (c * fade * strength).clamp(0.0, 1.0));
+    let colour = amount.map(|a| (a * 255.0).round() as u8);
+    // The engine draws nothing when the colour's grey is under two of 255.
+    let grey =
+        (u32::from(colour[0]) * 72 + u32::from(colour[1]) * 152 + u32::from(colour[2]) * 33) / 257;
+    if grey < 2 {
+        return None;
+    }
+    let width = (size.x + size.z) * 0.5;
+    let helper = if normal.y.abs() < 0.9 {
+        Vec3::Y
+    } else {
+        Vec3::X
+    };
+    let a = normal.cross(helper).normalize() * (width * 0.5);
+    let b = normal.cross(a).normalize() * (width * 0.5);
+    let at = hit + normal * LIFT;
+    Some(Blob {
+        corners: [at - a - b, at - a + b, at + a + b, at + a - b],
+        colour,
+    })
+}
+
+/// The byte of the vertex colour that makes the particle pass darken by `amount` (0 to 1, as the original's
+/// stored-value blend does). The pass doubles texture times vertex colour, so the byte is half the value; a
+/// target that blends in linear values is given the value that darkens the same share there.
+pub(crate) fn vertex_byte(amount: u8, srgb: bool) -> u8 {
+    let c = f32::from(amount) / 255.0;
+    let value = if srgb {
+        // The pass hands the target `srgb_to_linear(value)`: it must equal the linear share that matches a
+        // multiplication of the stored values by `1 - c`.
+        let share = 1.0 - (1.0 - c).powf(2.2);
+        linear_to_srgb(share)
+    } else {
+        c
+    };
+    ((value * 0.5).clamp(0.0, 0.5) * 255.0).round() as u8
+}
+
+fn linear_to_srgb(c: f32) -> f32 {
+    if c <= 0.003_130_8 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+/// The six vertices (two triangles) of a blob's disc.
+pub(crate) fn vertices(blob: &Blob, srgb: bool) -> [ParticleVertex; 6] {
+    let [r, g, b] = blob.colour.map(|c| vertex_byte(c, srgb));
+    let uv = [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]];
+    [0usize, 1, 2, 0, 2, 3].map(|i| ParticleVertex {
+        position: blob.corners[i].to_array(),
+        uv: uv[i],
+        color: [r, g, b, 255],
+    })
+}
+
+/// The disc's picture: a flat core with a soft rim, as bright (full darkening) at the middle as the light makes it.
+pub(crate) fn disc_texture() -> TextureData {
+    const SIDE: u32 = 64;
+    let mut texels = Vec::with_capacity((SIDE * SIDE * 4) as usize);
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let dx = (x as f32 + 0.5) / SIDE as f32 * 2.0 - 1.0;
+            let dy = (y as f32 + 0.5) / SIDE as f32 * 2.0 - 1.0;
+            let d = (dx * dx + dy * dy).sqrt();
+            // 1 up to 0.35 of the radius, 0 at the rim, smooth between.
+            let t = ((1.0 - d) / 0.65).clamp(0.0, 1.0);
+            let v = (t * t * (3.0 - 2.0 * t) * 255.0).round() as u8;
+            texels.extend_from_slice(&[v, v, v, 255]);
+        }
+    }
+    TextureData {
+        width: SIDE,
+        height: SIDE,
+        format: TexelFormat::Rgba8,
+        mips: vec![texels],
+        cube: false,
+        repeat_u: false,
+        repeat_v: false,
+    }
+}
+
+/// The blob shadows of the level being played.
+#[derive(Default)]
+pub(crate) struct BlobShadows {
+    /// The disc's texture and the renderer's world generation it belongs to.
+    texture: Option<(u64, Option<TextureHandle>)>,
+}
+
+impl BlobShadows {
+    /// The discs of `casters` for the particle pass: `ground` casts a ray into the level's collision.
+    pub(crate) fn runs(
+        &mut self,
+        renderer: &mut Renderer,
+        casters: &[Caster],
+        ground: &Ground<'_>,
+        camera: &Camera,
+        aspect: f32,
+    ) -> Vec<GlowRun> {
+        if casters.is_empty() {
+            return Vec::new();
+        }
+        let generation = renderer.world_generation();
+        if self.texture.is_none_or(|(g, _)| g != generation) {
+            let handle = renderer
+                .create_texture(&disc_texture())
+                .map_err(|e| tracing::warn!(error = %e, "the blob shadow's disc not uploaded"))
+                .ok();
+            self.texture = Some((generation, handle));
+        }
+        let Some((_, Some(texture))) = self.texture else {
+            return Vec::new();
+        };
+        let srgb = renderer.target_is_srgb();
+        let mut quads = Vec::new();
+        for caster in casters {
+            let Some((direction, colour)) = renderer.average_light(caster.transform, caster.bounds)
+            else {
+                continue;
+            };
+            let light = Light {
+                towards: Vec3::from(direction),
+                colour,
+            };
+            if let Some(shadow) = blob(caster, light, ground, camera, aspect) {
+                quads.extend(vertices(&shadow, srgb));
+            }
+        }
+        if quads.is_empty() {
+            return Vec::new();
+        }
+        vec![GlowRun {
+            texture: Some(texture),
+            blend: ParticleBlend::Darken,
+            vertices: quads,
+        }]
+    }
+}
+
+#[cfg(test)]
+#[path = "blob_shadow_tests.rs"]
+mod tests;

@@ -1119,6 +1119,23 @@ and contrast rows (`GameSettings::display`, the original's sliders: 0 to 100 in 
 the other three once the player has chosen one. `SS2_GAMMA`, `SS2_BRIGHTNESS` and `SS2_CONTRAST` replace one value in the
 `--shot` picture.
 
+### Amendment 38: the light around a model and the target's colour space, for blob shadows (T05-100)
+
+The original's default dynamic shadow (shadow quality 1) is a soft disc laid on the ground under a moving thing, along
+the direction of the light around it and darkening by that light's colour. The app casts the ray (it owns the level's
+collision) and draws the disc through the particle pass (blend type 506, `ParticleBlend::Darken`), so the renderer
+only has to say what light is around a model and whether it blends in linear values:
+
+- `ss2_render::Renderer::average_light(transform, bounds) -> Option<([f32; 3], [f32; 3])>`: the unit direction towards
+  the one light the level's lights (`set_lights`) make around a model drawn with `transform` whose own box is
+  `bounds`, and its colour in stored values 0 to 1; the same light the specular program shines with (amendment 26).
+  `None` while the level has no lights set.
+- `ss2_render::Renderer::target_is_srgb() -> bool`: whether the frame's format is sRGB. The original blended stored
+  values; a darkening blend on a target that blends linear values has to be given a corrected colour.
+
+Nothing is drawn by the renderer itself and no scene type changes. The quality setting `shadows` (`Off` draws none)
+is read by the app.
+
 ## Open questions
 
 - The UV v-direction and front-face winding of meshes are not yet verified (`docs/re/bmf.md`). The first

@@ -67,6 +67,8 @@ pub(crate) struct LevelParticles {
     gpu: ParticleFrame<TextureHandle>,
     /// The blended parts of the projectiles' bodies this frame (T04-056), drawn after the particles.
     bodies: Vec<GlowRun>,
+    /// The blob shadows this frame (T05-100), drawn before the particles so that nothing is darkened through them.
+    shadows: Vec<GlowRun>,
     /// Seconds after which every effect entity's particles can be at their full count ([`Self::settle_time`]).
     settle: f32,
 }
@@ -125,6 +127,7 @@ impl LevelParticles {
             frame: ParticleFrame::default(),
             gpu: ParticleFrame::default(),
             bodies: Vec::new(),
+            shadows: Vec::new(),
             settle,
         }
     }
@@ -134,6 +137,11 @@ impl LevelParticles {
     /// this long, so a smoke column that took the player's first seconds to rise is as tall as when they look at it.
     pub(crate) fn settle_time(&self) -> f32 {
         self.settle
+    }
+
+    /// This frame's blob shadows (T05-100); they replace the last frame's.
+    pub(crate) fn set_shadows(&mut self, shadows: Vec<GlowRun>) {
+        self.shadows = shadows;
     }
 
     /// The blended triangles of this frame's projectile bodies; they replace the last frame's.
@@ -277,6 +285,16 @@ impl LevelParticles {
         self.system.build_frame(camera, &mut self.frame);
         self.textures.resize(self.system.textures().len(), None);
         self.gpu.clear();
+        for run in &self.shadows {
+            let start = self.gpu.vertices.len() as u32;
+            self.gpu.vertices.extend_from_slice(&run.vertices);
+            self.gpu.batches.push(ParticleBatch {
+                texture: run.texture,
+                blend: run.blend,
+                vertices: start..self.gpu.vertices.len() as u32,
+            });
+        }
+        let base = self.gpu.vertices.len() as u32;
         self.gpu.vertices.extend_from_slice(&self.frame.vertices);
         for b in &self.frame.batches {
             let texture = b.texture.and_then(|k| {
@@ -299,7 +317,7 @@ impl LevelParticles {
             self.gpu.batches.push(ParticleBatch {
                 texture,
                 blend: b.blend,
-                vertices: b.vertices.clone(),
+                vertices: b.vertices.start + base..b.vertices.end + base,
             });
         }
         for run in &self.bodies {
