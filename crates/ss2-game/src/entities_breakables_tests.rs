@@ -318,3 +318,115 @@ fn a_blast_breaks_only_what_the_data_and_the_record_let_break() {
         "the palm"
     );
 }
+
+// T09-611: the owner's departure, the player's fire does not break the architecture.
+
+const HOUSE_MODEL: &str =
+    "Content/SeriousSam2/Models/Levels/01_Mdigbo/Architecture/House_04/house.mdl";
+const BARREL_MODEL: &str =
+    "Content/SeriousSam2/Models/Levels/01_Mdigbo/Objects/Barrel_01/barrel.mdl";
+
+/// A static model of `model` that breaks at once from a blast (50 health, body type 1).
+fn made_of(serial: u32, model: &str) -> StaticSetup {
+    let mut setup = house(serial);
+    setup.phases[0].model = model.into();
+    setup
+}
+
+fn blast_by(world: &mut GameplayWorld, owner: TargetId) {
+    use crate::projectile::{Explosion, apply_explosion};
+    let blast = Explosion {
+        position: Vec3::ZERO,
+        owner,
+        direct_hit: None,
+        direct_damage: 0.0,
+        area_damage: 500.0,
+        damage_hotspot: 10.0,
+        damage_falloff: 20.0,
+        damage_type: DamageType::Impact,
+        range_damage_owner_multiplier: 1.0,
+        direct_damage_owner_multiplier: 1.0,
+    };
+    let physics = ss2_physics::query::QueryWorld::new();
+    apply_explosion(&blast, &physics, &mut world.damage_targets_mut());
+    world.settle_scenery();
+}
+
+#[test]
+fn the_rule_names_houses_towers_walls_and_ruins_and_nothing_small() {
+    for yes in [
+        HOUSE_MODEL,
+        "models\\levels\\01_mdigbo\\architecture\\tower_20\\tower_20.mdl",
+        "Models/Levels/06_Kronor/Architecture/Wall_09/wall.mdl",
+        "Models/Levels/06_Kronor/Architecture/Building_01/building.mdl",
+        "Models/Levels/05_Ellenier/Architecture/Ruin_06_1/ruin_06_1.mdl",
+        "Models/Levels/02_Chifang/Architecture/Pillar_01/pillar.mdl",
+    ] {
+        assert!(is_architecture_model(yes), "{yes}");
+    }
+    for no in [
+        BARREL_MODEL,
+        "Models/Levels/01_Mdigbo/Plants/Palm_06/palm.mdl",
+        "Models/Levels/04_Kleer/Architecture/Rock_14/rock.mdl",
+        "Models/Levels/08_Sirius/Architecture/StreetLamp_01/streetlamp.mdl",
+        "Models/Levels/05_Ellenier/Architecture/Fence_03/fence.mdl",
+        "Models/Levels/05_Ellenier/Architecture/Well_01/well.mdl",
+        "Models/Levels/05_Ellenier/Architecture/RuinsArDebris_01/debris.mdl",
+        "Models/Generic/Architecture/Bones_02/bones.mdl",
+        "palm.mdl",
+        "",
+    ] {
+        assert!(!is_architecture_model(no), "{no}");
+    }
+}
+
+#[test]
+fn the_players_grenade_and_rocket_leave_a_house_standing() {
+    let (mut world, ids) = world(&[model(1)], vec![made_of(1, HOUSE_MODEL)]);
+    blast_by(&mut world, PLAYER_TARGET);
+    for damage_type in every_damage_type() {
+        hit(&mut world, 1.0e6, damage_type);
+    }
+    world.sync_deaths();
+    assert!(world.settle_scenery().is_empty());
+    assert!(destroyed(&mut world).is_empty());
+    let house = world.static_breakable(ids[0]).unwrap();
+    assert_eq!(house.phase(), 0);
+    assert!(!house.is_destroyed());
+    // The hit is still noted for the scripts that ask who hurt it.
+    assert_eq!(house.last_damager, Some(PLAYER_TARGET));
+}
+
+#[test]
+fn an_enemys_blast_still_breaks_a_house() {
+    let (mut world, ids) = world(&[model(1)], vec![made_of(1, HOUSE_MODEL)]);
+    blast_by(&mut world, TargetId(77));
+    assert_eq!(world.static_breakable(ids[0]).unwrap().phase(), 1);
+}
+
+#[test]
+fn a_script_still_breaks_a_house() {
+    let (mut world, ids) = world(&[model(1)], vec![made_of(1, HOUSE_MODEL)]);
+    assert!(world.break_static(ids[0], false));
+    world.settle_scenery();
+    assert_eq!(world.static_breakable(ids[0]).unwrap().phase(), 1);
+    assert_eq!(destroyed(&mut world), vec![ids[0]]);
+}
+
+#[test]
+fn the_players_blast_still_breaks_a_barrel() {
+    let (mut world, ids) = world(&[model(1)], vec![made_of(1, BARREL_MODEL)]);
+    blast_by(&mut world, PLAYER_TARGET);
+    assert_eq!(world.static_breakable(ids[0]).unwrap().phase(), 1);
+}
+
+#[test]
+fn the_departure_is_one_switch() {
+    assert!(spares_from_player(true, HOUSE_MODEL, PLAYER_TARGET));
+    // Off: the retail rule.
+    assert!(!spares_from_player(false, HOUSE_MODEL, PLAYER_TARGET));
+    // Only the player's hits, only architecture.
+    assert!(!spares_from_player(true, HOUSE_MODEL, TargetId(5)));
+    assert!(!spares_from_player(true, BARREL_MODEL, PLAYER_TARGET));
+    const { assert!(PLAYER_FIRE_SPARES_ARCHITECTURE) };
+}
