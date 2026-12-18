@@ -177,3 +177,57 @@ fn the_disc_picture_is_full_in_the_middle_and_empty_at_the_rim() {
     let ramp: Vec<u8> = (32..64).map(|x| at(x, 32)).collect();
     assert!(ramp.windows(2).all(|w| w[0] >= w[1]), "{ramp:?}");
 }
+
+/// A floor at height 0 that steps up to `step` where x is above 0.1.
+fn kerb(step: f32) -> impl Fn(Vec3, Vec3, f32) -> Option<(f32, Vec3)> {
+    move |origin, direction, reach| {
+        if direction.y >= -1e-6 {
+            return None;
+        }
+        let y = if origin.x > 0.1 { step } else { 0.0 };
+        let t = (y - origin.y) / direction.y;
+        (0.0..=reach).contains(&t).then_some((t, Vec3::Y))
+    }
+}
+
+#[test]
+fn the_corners_of_a_disc_on_a_kerb_lie_on_the_ground_under_each() {
+    let shadow = blob(&person(), sun(0.8), &kerb(0.15), &camera(), ASPECT).unwrap();
+    for c in shadow.corners {
+        let expected = if c.x > 0.1 { 0.15 } else { 0.0 } + LIFT;
+        assert!(
+            (c.y - expected).abs() < 1e-4,
+            "{c:?} should be at {expected}"
+        );
+    }
+}
+
+#[test]
+fn a_corner_over_an_edge_stays_in_the_plane_of_the_disc() {
+    // The ground ends at x = 0.1: past it nothing is under the corners.
+    let ledge = |origin: Vec3, direction: Vec3, reach: f32| {
+        if origin.x > 0.1 {
+            return None;
+        }
+        floor(0.0)(origin, direction, reach)
+    };
+    let shadow = blob(&person(), sun(0.8), &ledge, &camera(), ASPECT).unwrap();
+    for c in shadow.corners {
+        assert!((c.y - LIFT).abs() < 1e-4, "{c:?}");
+    }
+}
+
+#[test]
+fn a_corner_under_a_wall_is_not_pulled_onto_it() {
+    // A wall faces sideways: its hit has a normal that is far from the disc's.
+    let wall = |origin: Vec3, direction: Vec3, reach: f32| {
+        if origin.x > 0.1 {
+            return Some((0.1, Vec3::X));
+        }
+        floor(0.0)(origin, direction, reach)
+    };
+    let shadow = blob(&person(), sun(0.8), &wall, &camera(), ASPECT).unwrap();
+    for c in shadow.corners {
+        assert!((c.y - LIFT).abs() < 1e-4, "{c:?}");
+    }
+}

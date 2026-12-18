@@ -1752,7 +1752,7 @@ pub(crate) fn take_level_screenshot(
                     &mut script_draw.anims,
                     view.script,
                 )?;
-                shadow_casters = puppet_draws.shadow_casters(&puppet_cache);
+                shadow_casters = puppet_draws.shadow_casters(&puppet_cache, &gameplay);
                 puppets_total = puppet_report.total;
                 puppets_resolved = puppet_report.resolved;
                 doors_total = door_report.total;
@@ -1782,6 +1782,8 @@ pub(crate) fn take_level_screenshot(
                     .map_err(|e| e.to_string())?;
                 items_total = item_report.total;
                 items_resolved = item_report.resolved;
+                // T05-101: and the weapon pickups and the props that cast one.
+                shadow_casters.extend(crate::item_render::shadow_casters(&gameplay, &item_cache));
                 tracing::info!(
                     entities = spawn_report.entities.len(),
                     puppets = puppets_total,

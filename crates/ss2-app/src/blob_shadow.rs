@@ -11,7 +11,15 @@
 //! width are given no shadow, and those barely over it a fading one. The values (the screen shares 0.05 and 0.1, the
 //! heights 0.75 and 4, the lift 0.01) are read from the engine's own code and settings screen.
 //!
-//! Stand-ins: the disc's picture is ours (a flat core with a soft rim; the original's is a texture of the engine's);
+//! What casts one (T05-101): what the original's own code turns the dynamic shadow on for: every puppet and corpse,
+//! the weapon pickups (the other items and the projectiles leave it off; debris asks only when a game parameter that is
+//! 0 in every level file says so), and the props and static models whose record's shadow setting is 1 (0 is the shadow
+//! baked into the lightmaps, 2 is none; the roadmap line first took 2 for the dynamic one). Static models are not
+//! given one yet: they are drawn in the level's scene, and only 8 of the first level's have the setting.
+//!
+//! Stand-ins: the corners of a disc are each brought down to the surface under them (the original lays one flat
+//! square in the plane of the surface it hit, which floats on one side of a slope or kerb); a turning pickup casts from
+//! its resting box; the disc's picture is ours (a flat core with a soft rim; the original's is a texture of the engine's);
 //! the box of an animated puppet is its model's box in its idle pose, where the engine's follows the animation; the
 //! quality levels 2 and 3 (the disc projected on the world's surfaces, and a rendered outline) draw the same disc.
 //!
@@ -156,10 +164,24 @@ pub(crate) fn blob(
     let a = normal.cross(helper).normalize() * (width * 0.5);
     let b = normal.cross(a).normalize() * (width * 0.5);
     let at = hit + normal * LIFT;
-    Some(Blob {
-        corners: [at - a - b, at - a + b, at + a + b, at + a - b],
-        colour,
-    })
+    let corners = [at - a - b, at - a + b, at + a + b, at + a - b]
+        .map(|corner| settle(corner, normal, width * 0.5, ground));
+    Some(Blob { corners, colour })
+}
+
+/// `corner` of a disc lying in the plane of the surface `normal`, brought down to the surface under it: the disc is
+/// as wide as a person, so on a slope or a kerb its flat plane would float over the ground on one side and dig in
+/// on the other. A ray along the normal from `reach` above the corner finds the surface there; a corner with no
+/// surface of nearly the same facing under it (an edge, a wall) stays where it is.
+fn settle(corner: Vec3, normal: Vec3, reach: f32, ground: &Ground<'_>) -> Vec3 {
+    let origin = corner + normal * reach;
+    let Some((distance, under)) = ground(origin, -normal, reach * 2.0) else {
+        return corner;
+    };
+    match under.try_normalize() {
+        Some(under) if under.dot(normal) > 0.8 => origin - normal * distance + under * LIFT,
+        _ => corner,
+    }
 }
 
 /// The byte of the vertex colour that makes the particle pass darken by `amount` (0 to 1, as the original's

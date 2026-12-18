@@ -695,10 +695,14 @@ impl PuppetDraws {
     pub(crate) fn shadow_casters(
         &self,
         cache: &PuppetModelCache,
+        world: &GameplayWorld,
     ) -> Vec<crate::blob_shadow::Caster> {
         self.slots
-            .values()
-            .filter_map(|slot| {
+            .iter()
+            // A living puppet a script has made disappear (or that is gone) is not drawn and casts nothing; a corpse
+            // has no puppet of its own any more.
+            .filter(|(id, slot)| slot.living_intent.is_none() || world.puppet(**id).is_some())
+            .filter_map(|(_, slot)| {
                 let bounds = cache.models.get(&slot.ep_path)?.as_ref()?.bounds?;
                 Some(crate::blob_shadow::Caster {
                     transform: slot.transform,

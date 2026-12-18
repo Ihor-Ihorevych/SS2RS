@@ -3223,11 +3223,16 @@ impl App {
                         glow.extend(playing.tracers.runs(renderer, vfs, time));
                     }
                     particles.set_bodies(glow);
-                    // T05-100: the blob shadows under the puppets, with the quality setting's switch.
+                    // T05-100, T05-101: the blob shadows under the puppets, the weapon pickups and the props, with the quality setting's switch.
                     let shadows = match self.renderer.as_mut() {
                         Some(renderer) if self.quality.shadows != ShadowQuality::Off => {
-                            let casters =
-                                playing.puppet_draws.shadow_casters(&playing.puppet_cache);
+                            let mut casters = playing
+                                .puppet_draws
+                                .shadow_casters(&playing.puppet_cache, playing.session.gameplay());
+                            casters.extend(item_render::shadow_casters(
+                                playing.session.gameplay(),
+                                &playing.item_cache,
+                            ));
                             let world = playing.session.collision_world();
                             let ground = crate::blob_shadow::ground_in(world);
                             playing

@@ -176,6 +176,10 @@ pub struct PropRuntime {
     pub(super) spin: Vec3,
     /// The player has had it: it turns as it falls, until it lies still.
     pub(super) tumbling: bool,
+    /// The record's shadow setting is the one that casts a dynamic shadow (T05-101: `EntityShadowType` 1; 0 is the
+    /// shadow baked into the lightmaps and 2 none): the renderer lays a blob shadow under it.
+    #[serde(default)]
+    pub casts_shadow: bool,
     /// A script's `DisablePhysics` took its body away (T09-549): it stays where it is, whatever
     /// hits or moves under it, until `EnablePhysics`.
     #[serde(default)]
@@ -295,6 +299,20 @@ fn float(record: &Record, owner: &str, name: &str) -> Option<f32> {
     }
 }
 
+/// Whether the record's shadow setting (`EntityShadowType`) is the dynamic one, 1: what the original gives a prop
+/// the renderable flag that makes its model cast a dynamic shadow for (0 and 2 leave it without).
+fn casts_dynamic_shadow(record: &Record) -> bool {
+    [("SPropEntity", "204"), ("SPropProperties", "13")]
+        .iter()
+        .find_map(
+            |(owner, name)| match record.find(&MemberKey::named(owner, name)) {
+                Some(RecordValue::Int(v)) => Some(*v == 1),
+                _ => None,
+            },
+        )
+        .unwrap_or(false)
+}
+
 impl GameplayWorld {
     /// Register every live placed prop of `records` (a spawner's template props are dormant:
     /// [`Self::dormant_prop_templates`]) and the level's ties between them.
@@ -375,6 +393,7 @@ impl GameplayWorld {
             grab: Vec3::ZERO,
             spin: Vec3::ZERO,
             tumbling: false,
+            casts_shadow: casts_dynamic_shadow(record),
             physics_off: false,
             push: Vec3::ZERO,
             report: false,

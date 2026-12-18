@@ -56,11 +56,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use ss2_core::math::Mat4;
+use ss2_core::math::{Mat4, Vec3};
 use ss2_format_mdl::{AttachedModel, MeshSource, Model};
 use ss2_game::entities::GameplayWorld;
+use ss2_game::items::ItemEffect;
 use ss2_game::model_attach::{SlotMotion, slot_at_rest};
 use ss2_render::{MeshHandle, Renderer, TextureHandle, WorldBatch};
+use ss2_render_api::Aabb;
 use ss2_render_api::scene_data::{MaterialData, TextureData};
 use ss2_sim::EntityId;
 use ss2_vfs::{Vfs, VfsPath};
@@ -85,6 +87,19 @@ struct ItemModel {
     local_offset: Mat4,
     /// The clip that carries the prop round, in place of `local_offset`, for an item that turns.
     motion: Option<SlotMotion>,
+    /// The box of its meshes in the item's own space, `local_offset` applied (T05-101: what a blob shadow is sized by).
+    bounds: Option<Aabb>,
+}
+
+/// The box of `model`'s meshes once `offset` has placed them.
+fn placed_bounds(model: &ModelData, offset: Mat4) -> Option<Aabb> {
+    Aabb::from_points(model.parts.iter().flat_map(|part| {
+        part.mesh
+            .vertices
+            .iter()
+            .map(move |v| offset.transform_point3(Vec3::from_array(v.position)))
+    }))
+    .filter(|b| b.min.is_finite() && b.max.is_finite())
 }
 
 /// The clip of an item wrapper played on every item lying in the world.
@@ -281,6 +296,7 @@ fn upload(
             }
         }
     }
+    let bounds = placed_bounds(&built.model, local_offset);
     Some(ItemModel {
         model: built.model,
         meshes,
@@ -288,6 +304,7 @@ fn upload(
         materials: built.materials,
         local_offset,
         motion: None,
+        bounds,
     })
 }
 
@@ -419,6 +436,13 @@ impl ItemModelCache {
         batches
     }
 
+    /// The box around everything the model at `model_path` shows, in the item's own space; `None` for a path that was
+    /// not loaded or draws nothing.
+    fn bounds_of(&self, model_path: &str) -> Option<Aabb> {
+        let boxes = self.models.get(model_path)?.iter().filter_map(|m| m.bounds);
+        boxes.reduce(|a, b| Aabb::new(a.min.min(b.min), a.max.max(b.max)))
+    }
+
     /// The models `model_path` shows, loading and uploading them the first time this path is seen
     /// (module docs); borrows `self` immutably afterwards since the cache already has the answer.
     fn get_or_load(
@@ -474,6 +498,31 @@ pub(crate) struct ItemModelReport {
     pub(crate) total: usize,
     /// Of those, drawn with a real model (the rest fall back to the debug box).
     pub(crate) resolved: usize,
+}
+
+/// The things this module draws that cast a blob shadow (T05-101), where they are now: the weapon pickups (the
+/// original's weapon item turns the dynamic shadow on; every other item and every projectile and piece of debris
+/// leaves it off) and the props whose record asks for a dynamic shadow. A thing whose model is not loaded casts none.
+pub(crate) fn shadow_casters(
+    world: &GameplayWorld,
+    cache: &ItemModelCache,
+) -> Vec<crate::blob_shadow::Caster> {
+    let weapons = world
+        .alive_items()
+        .zip(world.item_effects())
+        .filter(|(_, effect)| matches!(effect, ItemEffect::Weapon { .. }))
+        .map(|(item, _)| (item.model_path.as_deref(), item.model_transform));
+    let props = world
+        .alive_props()
+        .filter(|p| p.casts_shadow && p.swung_part().is_none())
+        .map(|p| (p.model_path.as_deref(), p.model_transform));
+    weapons
+        .chain(props)
+        .filter_map(|(path, transform)| {
+            let bounds = cache.bounds_of(path?)?;
+            Some(crate::blob_shadow::Caster { transform, bounds })
+        })
+        .collect()
 }
 
 /// The model paths [`ItemModelCache::warm`] reads, each once, in sorted order.
@@ -684,6 +733,84 @@ mod tests {
         let on_it = outer.local_offset.inverse() * inner.local_offset;
         let later = outer_motion.at(1.0).inverse() * inner_motion.at(1.0);
         assert!(later.abs_diff_eq(on_it, 1e-4), "{later} {on_it}");
+    }
+
+    /// A model of one triangle part with the given corners.
+    fn triangle(corners: [[f32; 3]; 3]) -> ModelData {
+        use ss2_render_api::scene_data::{MeshData, MeshVertex};
+        let vertices = corners
+            .iter()
+            .map(|&position| MeshVertex {
+                position,
+                normal: [0.0, 1.0, 0.0],
+                uv: [0.0; 2],
+            })
+            .collect();
+        ModelData {
+            name: "triangle".into(),
+            parts: vec![ss2_world::scene::ModelPart {
+                mesh: MeshData {
+                    vertices,
+                    indices: vec![0, 1, 2],
+                    lightmap_uvs: None,
+                },
+                material: 0,
+                mask_uvs: None,
+                third_uvs: None,
+            }],
+            collision: None,
+        }
+    }
+
+    #[test]
+    fn a_model_s_box_is_that_of_its_meshes_placed_by_its_slot() {
+        let model = triangle([[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 1.0, 3.0]]);
+        let there =
+            placed_bounds(&model, Mat4::from_translation(Vec3::new(10.0, 0.0, 0.0))).unwrap();
+        assert_eq!(there.min, Vec3::new(10.0, 0.0, 0.0));
+        assert_eq!(there.max, Vec3::new(12.0, 1.0, 3.0));
+        let nothing = ModelData {
+            parts: Vec::new(),
+            ..model
+        };
+        assert!(placed_bounds(&nothing, Mat4::IDENTITY).is_none());
+    }
+
+    #[test]
+    fn what_a_wrapper_shows_has_one_box_round_all_its_models() {
+        let item = |bounds: Option<Aabb>| ItemModel {
+            model: triangle([[0.0; 3]; 3]),
+            meshes: Vec::new(),
+            textures: Vec::new(),
+            materials: Vec::new(),
+            local_offset: Mat4::IDENTITY,
+            motion: None,
+            bounds,
+        };
+        let mut cache = ItemModelCache::new();
+        cache.models.insert(
+            "wrapper.mdl".into(),
+            vec![
+                item(Some(Aabb::new(
+                    Vec3::new(0.0, 0.0, 0.0),
+                    Vec3::new(1.0, 1.0, 1.0),
+                ))),
+                item(None),
+                item(Some(Aabb::new(
+                    Vec3::new(-2.0, 0.5, 0.0),
+                    Vec3::new(0.5, 3.0, 0.5),
+                ))),
+            ],
+        );
+        cache.models.insert("empty.mdl".into(), Vec::new());
+        let all = cache.bounds_of("wrapper.mdl").unwrap();
+        assert_eq!(all.min, Vec3::new(-2.0, 0.0, 0.0));
+        assert_eq!(all.max, Vec3::new(1.0, 3.0, 1.0));
+        assert!(
+            cache.bounds_of("empty.mdl").is_none(),
+            "nothing drawn, no box"
+        );
+        assert!(cache.bounds_of("never_loaded.mdl").is_none());
     }
 
     #[test]
