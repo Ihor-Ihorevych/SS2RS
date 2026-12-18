@@ -1099,3 +1099,22 @@ fn the_kills_total_counts_placed_enemies_and_what_the_spawners_will_make() {
     world.spawn_records(&[spawner(100, 200, &Spec::new(3, 1)), template, puppet(300)]);
     assert_eq!(world.kills_total(), 1 + 3);
 }
+
+#[test]
+fn a_multi_spawner_of_the_evil_limit_type_is_in_the_kills_total() {
+    let mut world = GameplayWorld::new();
+    // A multi-spawner's owner record is no puppet: it names the template list and has no
+    // alignment. Evil limit type: counted by what it will make; a misc one is not.
+    let multi = Record::new(300, "SMultiSpawnerEntity")
+        .member("SMultiSpawnerProperties", "2", RecordValue::Ref(Some(950)))
+        .member("SMultiSpawnerProperties", "3", RecordValue::Int(0))
+        .member("SMultiSpawnerProperties", "4", RecordValue::Float(0.5));
+    let mut misc = Spec::new(7, 1);
+    misc.limit_type = 4;
+    world.spawn_records(&[
+        spawner(100, 300, &Spec::new(5, 1)),
+        spawner(101, 300, &misc),
+        multi,
+    ]);
+    assert_eq!(world.kills_total(), 5);
+}

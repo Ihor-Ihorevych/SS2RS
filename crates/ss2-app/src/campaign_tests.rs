@@ -260,6 +260,22 @@ impl Driver {
         );
     }
 
+    /// The key the player's controls bind to the use action: the install's own profile decides
+    /// (the original's is `F`), not the built-in default.
+    fn use_key(&self) -> KeyCode {
+        self.a
+            .controls
+            .keys()
+            .bindings(crate::controls::USE)
+            .iter()
+            .find_map(|b| match b {
+                ss2_platform_api::Binding::Key(key) => Some(key),
+                _ => None,
+            })
+            .copied()
+            .expect("the use action is bound to a key")
+    }
+
     fn set_walking(&mut self, on: bool) {
         if self.walking != on {
             self.walking = on;
@@ -562,6 +578,7 @@ fn jungle_plate(d: &mut Driver, plate: Vec3) {
         d.run_until(5.0, |d| is(d, DoorState::Closed)),
         "the door stayed open"
     );
+    let use_key = d.use_key();
     let mut stones: Vec<(EntityId, Vec3)> = d
         .session()
         .gameplay()
@@ -583,9 +600,9 @@ fn jungle_plate(d: &mut Driver, plate: Vec3) {
         let from = at + (plate - at).with_y(0.0).normalize() * 1.6;
         d.walk_to(from, 0.3, 6.0);
         d.playing_mut().session.look_at(at);
-        d.key(KeyCode::E, true);
+        d.key(use_key, true);
         d.frame();
-        d.key(KeyCode::E, false);
+        d.key(use_key, false);
         assert_eq!(
             d.session().gameplay().carried_prop(),
             Some(stone),
@@ -601,9 +618,9 @@ fn jungle_plate(d: &mut Driver, plate: Vec3) {
         if i == 0 {
             d.picture("1_1_b_stone_in_hand", plate);
         }
-        d.key(KeyCode::E, true);
+        d.key(use_key, true);
         d.frame();
-        d.key(KeyCode::E, false);
+        d.key(use_key, false);
         assert_eq!(d.session().gameplay().carried_prop(), None);
         d.wait(1.0);
         assert_eq!(
@@ -784,9 +801,10 @@ fn the_village_approach_is_played_from_its_start_into_the_village() {
     d.playing_mut().session.look_at(bush + Vec3::Y * 0.8);
     d.picture("1_2_f_secret_bush", bush + Vec3::Y * 0.8);
     assert!(!d.seen("Used@Secret_Bush"));
-    d.key(KeyCode::E, true);
+    let use_key = d.use_key();
+    d.key(use_key, true);
     d.frame();
-    d.key(KeyCode::E, false);
+    d.key(use_key, false);
     d.expect("Used@Secret_Bush", 1.0);
 
     d.teleport(Vec3::new(-52.0, 5.0, -8.0));
@@ -888,9 +906,10 @@ fn the_big_banana_is_taken_and_carried_into_its_secret_detector() {
     d.teleport(at + Vec3::new(3.0, 0.5, 0.0));
     d.wait(1.0);
     d.playing_mut().session.look_at(at + Vec3::Y * 0.3);
-    d.key(KeyCode::E, true);
+    let use_key = d.use_key();
+    d.key(use_key, true);
     d.frame();
-    d.key(KeyCode::E, false);
+    d.key(use_key, false);
     assert_eq!(d.session().gameplay().carried_prop(), Some(id), "taken");
     // Carried to the detector: the player stands there, the banana follows the view.
     let detector = Vec3::new(88.57, 15.29, -33.56);
