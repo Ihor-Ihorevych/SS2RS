@@ -74,9 +74,14 @@ fn pyramid_is_fought_and_won() {
     let (id, _, health, _) = pyramid(&d).expect("the Pyramid");
     assert_eq!(d.session().gameplay().boss().map(|b| b.0), Some(id));
     assert_eq!(health, 1_000_000.0, "the parameter file's health");
-    assert_eq!(
-        d.session().gameplay().boss_bar().expect("a health bar").1,
-        1.0
+    let bar = d.session().gameplay().boss_bar().expect("a health bar");
+    assert_eq!(bar.1, 1.0);
+    // T09-631: the bar has a name after all: the one the arena script registers the boss with, a tagged text that
+    // the string table translates (the character's own file stores none).
+    assert!(
+        bar.0.contains("MENTAL INSTITUTION"),
+        "the script's name for the bar: {:?}",
+        bar.0
     );
     assert!(
         d.run_until(5.0, |d| d.session().riding().is_some()),
@@ -252,4 +257,68 @@ fn pyramid_probe() {
         }
     }
     println!("{}", d.unsupported());
+}
+
+/// T09-631, data-gated, run by hand (`SS2_PYRAMID_MAX` game seconds, default 1500): the Pyramid at full health, shot to
+/// death with the player's own fighter guns. The player stays where the chapter puts him and shoots at the crystal
+/// behind the doors, which opens between the phases (the armour takes none); the drive only keeps the player alive.
+#[test]
+#[ignore = "T09-631: long, run by hand"]
+fn the_pyramid_is_shot_dead_at_the_crystal() {
+    let Some(mut d) = Driver::start_at("7_7_mental", Some("Boss_Fight_Chapter")) else {
+        return;
+    };
+    let max: f32 = std::env::var("SS2_PYRAMID_MAX")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1500.0);
+    assert!(d.run_until(15.0, |d| pyramid(d).is_some()), "no Pyramid");
+    let (id, ..) = pyramid(&d).expect("the Pyramid");
+    let (mut next_log, mut shown) = (0.0f32, 0usize);
+    let mut died = None;
+    while d.time() < max && d.playing().is_some() && d.on_level() {
+        let g = d.session().gameplay();
+        let Some(p) = g.puppet(id).filter(|p| p.alive) else {
+            // Gone or dead: the end of the fight (the level moves on a few seconds later).
+            died = Some(d.time());
+            break;
+        };
+        let crystal = p
+            .world_from_model()
+            .transform_point3(Vec3::new(0.0, 40.0, -28.0));
+        let line = (d.time() >= next_log).then(|| {
+            format!(
+                "t {:.0} pyramid health {} emotion {} moved parts {} player {} riding {}",
+                d.time(),
+                p.health,
+                p.actions.status.emotion,
+                p.moved_parts.len(),
+                d.session().health(),
+                d.session().riding().is_some()
+            )
+        });
+        if let Some(line) = line {
+            next_log = d.time() + 10.0;
+            d.refill_to_the_most();
+            println!("{line}");
+            for (t, e) in &d.events[shown..] {
+                if e.contains("Phase") || e.contains("Died") {
+                    println!("   {t:.0} {e}");
+                }
+            }
+            shown = d.events.len();
+        }
+        d.playing_mut().session.look_at(crystal);
+        d.set_firing(true);
+        if !d.frame() {
+            break;
+        }
+    }
+    d.set_firing(false);
+    println!(
+        "the Pyramid died at {died:?} (game time {:.0}), Died seen {}",
+        d.time(),
+        d.seen("Died@Pyramid")
+    );
+    assert!(died.is_some(), "the Pyramid was not shot dead in {max} s");
 }
