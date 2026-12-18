@@ -217,7 +217,8 @@ impl City {
             let stand = seat + turn * out * (flat(beside, seat) + 0.5);
             self.travel(stand, 0.8, 10.0);
             self.d.playing_mut().session.look_at(seat);
-            self.press(KeyCode::E);
+            let key = self.d.use_key();
+            self.press(key);
             if self.d.session().riding() == Some(ride) {
                 return;
             }
