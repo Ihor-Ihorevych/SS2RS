@@ -180,7 +180,9 @@
 //! its parallax variant, the height map `.30` with coefficient `.31`: [`ReflectionMaterial::height`], T04-083), clamped
 //! as the original clamps them. A config of another class, a pass whose own texture is on other coordinates than the
 //! first config's and a shade pass without a base texture are left out; so is the water's refraction config (drawn
-//! as the water's, above). Configs before the first one drawn (a preset whose first config has no base texture
+//! as the water's, above). The exception is a shade pass with a shade texture on the first config's coordinates: its
+//! base and that texture change places, the base becoming a shade texture on the part's second coordinates (T04-119).
+//! Configs before the first one drawn (a preset whose first config has no base texture
 //! while a later one has) are still not drawn, except a first config of the specular or reflection class (T04-082):
 //! that one becomes the first pass, [`MaterialPass::replaces_base`], drawn in place of the fields of
 //! [`MaterialData`] (which stay as above, a stand-in), and every PC config after it a pass over it, all on the
@@ -2632,9 +2634,16 @@ impl Loader<'_> {
             Some((first, uv)) => {
                 let later: Vec<ShaderConfig> =
                     pc[1..].iter().map(|c| frame::effective(c, outer)).collect();
+                // A shade pass whose base texture is on another UV map than the first config's is drawn with its
+                // textures swapped (`swap_base_with_layer`): that map is the part's second coordinates.
+                let swapped = swapped_base_map(&later, uv);
                 let mut passes = vec![first];
-                passes.extend(later.iter().filter_map(|c| self.pass(c, uv, (None, None))));
-                (uv, passes, second, third)
+                passes.extend(
+                    later
+                        .iter()
+                        .filter_map(|c| self.pass(c, uv, (swapped, None))),
+                );
+                (uv, passes, second.or(swapped), third)
             }
             None => {
                 // T04-071: the configs after the one drawn above, each drawn over it as the original draws a preset (a
@@ -2655,6 +2664,7 @@ impl Loader<'_> {
                         .iter()
                         .filter(|c| c.uv_map_of(10) == uv_map)
                         .find_map(|c| second_uv_map(c, uv_map))
+                        .or_else(|| swapped_base_map(&later, uv_map))
                 });
                 let third = third.or_else(|| {
                     later
@@ -2744,9 +2754,15 @@ impl Loader<'_> {
         };
         let (texture, program) = match config.args_class.as_str() {
             "CShadeShaderArgs" => {
-                if config.uv_map_of(10) != uv_map {
-                    return None;
-                }
+                // T04-119: a base texture on the part's second coordinates is drawn as a shade texture there, the
+                // pass's base being one of its layers on the mesh's own coordinates.
+                let swapped;
+                let config = if config.uv_map_of(10) == uv_map {
+                    config
+                } else {
+                    swapped = swap_base_with_layer(config, uv_map, extra.0)?;
+                    &swapped
+                };
                 let texture = self.texture_param(config, 10)?;
                 (
                     Some(texture),
@@ -3482,6 +3498,54 @@ fn reads_uvs(material: &MaterialData, shade: impl Fn(&ShadeMaterial) -> bool) ->
         || material.passes.iter().any(|p| match &p.program {
             PassProgram::Shade(s) => shade(s),
             _ => false,
+        })
+}
+
+/// A shade config whose base texture is on another UV map than the pass's `uv_map` (the part's second coordinates,
+/// `second`) but that has a shade texture on `uv_map`, with the two exchanged: the shade texture is the base on the
+/// mesh's own coordinates and the old base a shade texture on the second ones (T04-119). The shade program multiplies
+/// the base, the colour and every shade texture together, so the product is the same; this is how the Prophecy Stone
+/// of `1_1_jungle` gets its painting (a modulate pass whose base `Prophecy_colors` is on the `Drawing` map, laid over
+/// the stone's detail texture on the `Stone` map). `None` when there is no such shade texture or the config's
+/// modifiers move its textures by group.
+fn swap_base_with_layer(
+    config: &ShaderConfig,
+    uv_map: Option<u32>,
+    second: Option<u32>,
+) -> Option<ShaderConfig> {
+    let base_map = config.uv_map_of(10).filter(|m| *m != 0)?;
+    if Some(base_map) != second || !config.modifiers.is_empty() {
+        return None;
+    }
+    let group = [20, 30, 40].into_iter().find(|g| {
+        matches!(
+            config.param(*g),
+            Some(Param::Texture(TextureRef::External(_)))
+        ) && config.uv_map_of(*g) == uv_map
+    })?;
+    let mut swapped = config.clone();
+    for offset in 0..=5 {
+        let (a, b) = (10 + offset, group + offset);
+        for (member, _) in &mut swapped.params {
+            if *member == a {
+                *member = b;
+            } else if *member == b {
+                *member = a;
+            }
+        }
+    }
+    Some(swapped)
+}
+
+/// The second UV map `configs` (the configs after the first one drawn, on the coordinates `uv_map`) need for a shade
+/// pass whose base texture is swapped with a shade texture ([`swap_base_with_layer`]).
+fn swapped_base_map(configs: &[ShaderConfig], uv_map: Option<u32>) -> Option<u32> {
+    configs
+        .iter()
+        .filter(|c| c.args_class == "CShadeShaderArgs")
+        .find_map(|c| {
+            let map = c.uv_map_of(10).filter(|m| *m != 0 && Some(*m) != uv_map)?;
+            swap_base_with_layer(c, uv_map, Some(map)).map(|_| map)
         })
 }
 

@@ -3284,3 +3284,104 @@ fn a_reflection_with_a_height_map_is_the_parallax_variant() {
     let no_bump: Vec<_> = base.into_iter().filter(|(m, _)| *m != 20).collect();
     assert!(height_of(no_bump).is_none(), "no bump map");
 }
+
+/// T04-119: a shade pass drawn after a specular first config whose base texture is on another UV map (the Prophecy
+/// Stone of `1_1_jungle`: the painting `Prophecy_colors` on the `Drawing` map, laid over the stone's detail texture on
+/// the `Stone` map) is drawn with the two exchanged: the detail texture is the pass's base on the mesh's own
+/// coordinates and the painting a shade texture on the part's second ones.
+#[test]
+fn a_shade_pass_whose_base_is_on_another_map_swaps_with_its_layer_on_the_own_map() {
+    use ss2_format_bmf::MaterialRef;
+    use ss2_format_mtr::{ShaderClass, ShaderConfig};
+    use ss2_render_api::scene_data::PassProgram;
+    let vfs = MemoryVfs::new();
+    let mut loader = Loader {
+        vfs: &vfs,
+        skipped: Vec::new(),
+        materials: Vec::new(),
+        material_ids: BTreeMap::new(),
+        material_presets: BTreeMap::new(),
+        third_maps: BTreeMap::new(),
+        texture_paths: Vec::new(),
+        texture_ids: BTreeMap::new(),
+        mtr_cache: BTreeMap::new(),
+        skeleton_cache: BTreeMap::new(),
+        anim_cache: BTreeMap::new(),
+        report: LightmapReport::default(),
+    };
+    let tex = |path: &str| Param::Texture(TextureRef::External(path.into()));
+    let specular = ShaderConfig {
+        shader: ShaderClass::Shade,
+        platform_mask: 3,
+        args_class: "CSpecularShaderArgs".into(),
+        common: vec![(1, Param::BlendType(500))],
+        params: vec![
+            (21, tex("Stone.tex")),
+            (22, Param::UvMap(5)),
+            (10, tex("Detail.tex")),
+            (11, Param::UvMap(5)),
+        ],
+        modifiers: Vec::new(),
+    };
+    let painting = ShaderConfig {
+        shader: ShaderClass::Shade,
+        platform_mask: 3,
+        args_class: "CShadeShaderArgs".into(),
+        common: vec![(1, Param::BlendType(502))],
+        params: vec![
+            (10, tex("Painting.tex")),
+            (11, Param::UvMap(3)),
+            (20, tex("Detail.tex")),
+            (21, Param::UvMap(5)),
+            (22, Param::Float(10.0)),
+            (23, Param::Float(10.0)),
+        ],
+        modifiers: Vec::new(),
+    };
+    let material = Material {
+        id: 4,
+        configs: vec![specular, painting],
+        physical: ss2_format_mtr::PhysicalMaterial::None,
+    };
+    let surface = Surface {
+        indices: vec![0, 1, 2],
+        positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        normals: vec![[0.0, 1.0, 0.0]; 3],
+        tangents: None,
+        uv_sets: vec![
+            vec![[0.1, 0.1], [0.2, 0.2], [0.3, 0.3]],
+            vec![[0.0, 0.0], [0.0, 0.5], [0.0, 1.0]],
+        ],
+        uv_map_ids: vec![5, 3],
+        bone_weights: None,
+        bone_indices: None,
+        bone_palette: Vec::new(),
+        material: MaterialRef::None,
+        name: String::new(),
+        master: None,
+    };
+    let (parts, left_out) = loader.parts(std::slice::from_ref(&surface), &[Some(material)], None);
+    assert!(left_out.is_empty(), "{left_out:?}");
+    assert_eq!(
+        parts[0].mask_uvs.as_deref(),
+        Some(&[[0.0, 0.0], [0.0, 0.5], [0.0, 1.0]][..]),
+        "the painting's coordinates are the part's second ones"
+    );
+    let data = &loader.materials[parts[0].material as usize];
+    let [specular_pass, shade_pass] = &data.passes[..] else {
+        panic!("a specular and a shade pass, not {:?}", data.passes);
+    };
+    assert!(specular_pass.replaces_base);
+    let PassProgram::Shade(look) = &shade_pass.program else {
+        panic!("a shade pass, not {:?}", shade_pass.program);
+    };
+    let path = |id: u32| loader.texture_paths[id as usize].as_str().to_string();
+    assert!(path(shade_pass.texture.unwrap()).ends_with("detail.tex"));
+    assert!(path(look.shades[0].as_ref().unwrap().texture).ends_with("painting.tex"));
+    assert_eq!(look.second_uv, [true, false, false, false]);
+    // The old base's mapping and the layer's exchange too: the detail's tiling is now the base's.
+    assert_eq!(
+        look.base_uv,
+        ss2_render_api::scene_data::ShadeMaterial::mapping([10.0, 10.0], [0.0, 0.0], 0.0)
+    );
+}
