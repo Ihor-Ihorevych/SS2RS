@@ -318,3 +318,16 @@ fn auto_1_5() {
 fn auto_2_1() {
     run("2_1_swamp", 1500.0);
 }
+
+/// T09-633: Prince Chan's arena from its start, on foot, with what the scripts wait for.
+#[test]
+#[ignore = "T09-633: long, run by hand"]
+fn auto_3_5() {
+    run(
+        "3_5_bossarena",
+        std::env::var("SS2_AUTO_MAX")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(900.0),
+    );
+}
