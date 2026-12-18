@@ -27,7 +27,7 @@ handle suspend/surface-loss in the lifecycle contract; no mouse-only assumptions
 - [ ] **T03-010** · macOS: `.app` bundle, Metal path verification, notarization notes, Apple Silicon + x86_64 · `M` · `P2`
 
 ## Android port (started 2026-12-19 by the owner's decision: the core lines below are `P1`; T03-022, T03-023 and T03-025 stay `PHASE 2`)
-- [ ] **T03-006** · Android build pipeline: Gradle/`cargo-ndk` (or `xbuild`), `GameActivity`, ABIs arm64 (+x86_64 emulator), debug+release APK/AAB, CI artifact · `L` · `P1`
+- [~] **T03-006** [INPRG @Ihor-Ihorevych/agent · branch `T03-006-android-build-pipeline-gradle` · 2026-12-18] · Android build pipeline: Gradle/`cargo-ndk` (or `xbuild`), `GameActivity`, ABIs arm64 (+x86_64 emulator), debug+release APK/AAB, CI artifact · `L` · `P1`
 - [ ] **T03-007** · Game-data import: user picks the folder (SAF) or copies the install to app storage; progress UI; verify by listing `.gro` files + version; resumable; **no data bundled in the APK** · `L` · `P1`
 - [ ] **T03-008** · Lifecycle: surface destroyed/recreated, `onPause` freeing GPU resources, immersive mode, notch/safe-area insets, orientation lock, back-button · `M` · `P1`
 - [ ] **T03-021** · Android input glue: touch + attached mouse/keyboard + gamepad, IME for chat, haptics · `M` · `P1`
