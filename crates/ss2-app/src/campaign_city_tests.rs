@@ -7,7 +7,7 @@ use ss2_world::nav::NavGraph;
 use super::*;
 
 /// The level's navigation mesh: what a person sees as the way round the rocks.
-fn navigation(level: &str) -> NavGraph {
+pub(super) fn navigation(level: &str) -> NavGraph {
     let dir = ss2_testkit::game_data_dir().expect("game data");
     let vfs = ss2_vfs::mount_install(&dir).expect("the real install mounts");
     let levels = ss2_vfs::levels::discover_levels(&vfs).expect("levels");
@@ -20,20 +20,20 @@ fn navigation(level: &str) -> NavGraph {
         .expect("a navigation mesh")
 }
 
-fn flat(a: Vec3, b: Vec3) -> f32 {
+pub(super) fn flat(a: Vec3, b: Vec3) -> f32 {
     Vec3::new(a.x - b.x, 0.0, a.z - b.z).length()
 }
 
-struct City {
-    d: Driver,
-    nav: NavGraph,
+pub(super) struct City {
+    pub(super) d: Driver,
+    pub(super) nav: NavGraph,
     /// Which way to step aside the next time the way is blocked.
-    side: bool,
+    pub(super) side: bool,
 }
 
 impl City {
     /// Press and let go of `key`.
-    fn press(&mut self, key: KeyCode) {
+    pub(super) fn press(&mut self, key: KeyCode) {
         self.d.key(key, true);
         self.d.frame();
         if self.d.playing().is_some() {
@@ -43,7 +43,7 @@ impl City {
     }
 
     /// Back off what the player is caught on, to one side and then the other.
-    fn back_off(&mut self) {
+    pub(super) fn back_off(&mut self) {
         let side = if self.side { KeyCode::A } else { KeyCode::D };
         self.side = !self.side;
         for key in [KeyCode::S, side, KeyCode::Space] {
@@ -60,7 +60,7 @@ impl City {
 
     /// Walk (or drive) towards `to` the way the navigation mesh goes, for at most `seconds`;
     /// whether the player came within `reach` of it in the level plane.
-    fn travel(&mut self, to: Vec3, reach: f32, seconds: f32) -> bool {
+    pub(super) fn travel(&mut self, to: Vec3, reach: f32, seconds: f32) -> bool {
         let end = self.d.time() + seconds;
         while self.d.on_level() {
             let feet = self.d.session().feet();
@@ -95,7 +95,7 @@ impl City {
     }
 
     /// Shoot at `id` for as long as it hurts; `true` once it is dead.
-    fn shoot(&mut self, id: EntityId) -> bool {
+    pub(super) fn shoot(&mut self, id: EntityId) -> bool {
         let mut health = f32::MAX;
         let mut check = self.d.time() + 1.5;
         loop {
@@ -131,7 +131,7 @@ impl City {
     }
 
     /// The enemies within `range` of the player, nearest first.
-    fn near_enemies(&self, range: f32) -> Vec<(EntityId, Vec3)> {
+    pub(super) fn near_enemies(&self, range: f32) -> Vec<(EntityId, Vec3)> {
         let feet = self.d.session().feet();
         let mut enemies = self.d.enemies();
         enemies.retain(|e| e.1.distance(feet) < range);
@@ -189,7 +189,7 @@ impl City {
 
     /// The vehicle nearest to `at` (turrets are not vehicles).
     #[track_caller]
-    fn vehicle_near(&self, at: Vec3) -> EntityId {
+    pub(super) fn vehicle_near(&self, at: Vec3) -> EntityId {
         let world = self.d.session().gameplay();
         world
             .rides()
@@ -206,7 +206,7 @@ impl City {
 
     /// Walk up to `ride` and get in with the use key.
     #[track_caller]
-    fn board(&mut self, ride: EntityId) {
+    pub(super) fn board(&mut self, ride: EntityId) {
         for attempt in 0..12 {
             let world = self.d.session().gameplay();
             let profile = world.ride_profile(ride).expect("a ride");
