@@ -1598,6 +1598,13 @@ impl App {
                             axis,
                             positive: true,
                         };
+                        // A trigger pulled during a cutscene is a fire press: it skips.
+                        if now
+                            && cutscene
+                            && crate::cutscene_view::is_skip_binding(binding, self.controls.keys())
+                        {
+                            self.skip_cutscene();
+                        }
                         self.bound_input(binding, now, false, cutscene);
                     }
                 }

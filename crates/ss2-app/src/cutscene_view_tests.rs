@@ -220,7 +220,7 @@ fn the_current_camera_is_set_while_it_plays_and_cleared_at_its_end() {
 
 #[test]
 fn only_the_fire_commands_skip_a_cutscene() {
-    use ss2_platform_api::{GamepadButton, GamepadId, KeyCode, MouseButton};
+    use ss2_platform_api::{Binding, GamepadAxis, GamepadButton, GamepadId, KeyCode, MouseButton};
     let keys = crate::controls::KeyMap::standard();
     let key = |key, pressed| InputEvent::Key {
         key,
@@ -238,14 +238,30 @@ fn only_the_fire_commands_skip_a_cutscene() {
     for other in [KeyCode::Space, KeyCode::Enter, KeyCode::W, KeyCode::E] {
         assert!(!is_skip_input(&key(other, true), &keys), "{other:?}");
     }
-    assert!(is_skip_input(
-        &InputEvent::GamepadButton {
-            pad: GamepadId(0),
-            button: GamepadButton::South,
-            pressed: true,
-        },
-        &keys
-    ));
+    // The pad's south button is jump, not fire (T10-121): the triggers skip, no pad button does.
+    for button in [
+        GamepadButton::South,
+        GamepadButton::East,
+        GamepadButton::Start,
+    ] {
+        assert!(
+            !is_skip_input(
+                &InputEvent::GamepadButton {
+                    pad: GamepadId(0),
+                    button,
+                    pressed: true,
+                },
+                &keys
+            ),
+            "{button:?}"
+        );
+    }
+    let trigger = |axis| Binding::GamepadAxis {
+        axis,
+        positive: true,
+    };
+    assert!(is_skip_binding(trigger(GamepadAxis::RightTrigger), &keys));
+    assert!(is_skip_binding(trigger(GamepadAxis::LeftTrigger), &keys));
     // It is the command that skips, wherever the player has put it.
     let rebound = keys.with_profile(
         &[(
