@@ -23,8 +23,9 @@
 //!   the skip and nothing else, and hands the puppet empty actions ([`CutsceneLock`]).
 //! * **Skip.** The primary fire command raises `UserBreak1` and the secondary one `UserBreak2`
 //!   (T09-581), which stop the camera when user break is enabled
-//!   (`GameplayWorld::camera_user_break`). The app binds no gamepad button to fire, so the pad's
-//!   south button skips as well (a stand-in). The press that skipped does not fire the weapon.
+//!   (`GameplayWorld::camera_user_break`). On the pad those are the triggers (the south button is
+//!   jump and does not skip). The press that skipped does not fire the weapon. Esc and Start open
+//!   the pause menu as in play: the original's menu key is read apart from the camera.
 //! * **Stand-in:** the original's HUD gets a "camera active" flag whose effect was not followed;
 //!   the app draws no HUD while a camera plays (script messages included until T09-092 draws
 //!   them).
@@ -32,7 +33,7 @@
 use ss2_core::math::Quat;
 use ss2_game::entities::GameplayWorld;
 use ss2_game::play::PlayInput;
-use ss2_platform_api::{Binding, GamepadButton, InputEvent};
+use ss2_platform_api::{Binding, InputEvent};
 use ss2_render_api::{Camera, Projection};
 use ss2_sim::EntityId;
 use ss2_ui::{Color, DrawList, Quad, Rect};
@@ -40,14 +41,19 @@ use ss2_ui::{Color, DrawList, Quad, Rect};
 use crate::controls::{ALT_FIRE, FIRE, KeyMap};
 
 /// Whether `input` asks to skip a cutscene (T09-581): the press of a key or button that `keys`
-/// binds to primary or secondary fire, or of the pad's south button (module docs).
+/// binds to primary or secondary fire. A pulled pad trigger is not an event of its own; the app
+/// asks [`is_skip_binding`] when a trigger goes down.
 pub(crate) fn is_skip_input(input: &InputEvent, keys: &KeyMap) -> bool {
     let Some((binding, true, false)) = crate::play_input::binding_of(input) else {
         return false;
     };
-    binding == Binding::GamepadButton(GamepadButton::South)
-        || keys.has(FIRE, binding)
-        || keys.has(ALT_FIRE, binding)
+    is_skip_binding(binding, keys)
+}
+
+/// Whether pressing `binding` is a press of primary or secondary fire. The pad's south button is
+/// jump, not fire, so it does not skip (T10-121): on the pad the fire commands are the triggers.
+pub(crate) fn is_skip_binding(binding: Binding, keys: &KeyMap) -> bool {
+    keys.has(FIRE, binding) || keys.has(ALT_FIRE, binding)
 }
 
 /// What a cutscene leaves of the player's controls (T09-580, T09-581): nothing while a camera is
