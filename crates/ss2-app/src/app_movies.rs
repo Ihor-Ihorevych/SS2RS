@@ -38,10 +38,7 @@ pub(crate) struct LevelMovies {
 impl App {
     /// The environment a movie screen runs in this frame.
     fn movie_env(&mut self) -> MovieEnv<'_> {
-        let volume = movie_screen::movie_gain(
-            self.state.settings.sfx_volume,
-            self.sound.interface_volume(),
-        );
+        let volume = movie_screen::movie_gain(self.game.audio.movie, self.sound.interface_volume());
         MovieEnv {
             volume,
             vfs: self.levels.shared_vfs(),
@@ -49,6 +46,7 @@ impl App {
             renderer: self.renderer.as_mut(),
             window: self.window.as_ref().map_or((1280, 720), |w| w.size()),
             focused: self.window_focused,
+            style: self.game.accessibility.subtitle_style([1.0; 3]),
         }
     }
 

@@ -7,7 +7,7 @@
 //!
 //! What it does, from the original's movie player (read for behaviour; the code is ours):
 //! * a movie can be skipped only after it has played for a second; the skip then fades the picture and sound out
-//!   over half a second (`ibcStopMoviePlayback`; here Esc, Enter, Space, a mouse button, the pad's A, B, Start and Back
+//!   over half a second, linearly (`ibcStopMoviePlayback`; here Esc, Enter, Space, a mouse button, the pad's A, B, Start and Back
 //!   buttons or a trigger);
 //! * the voice lines are not in the movie's own sound: the subtitle file names a `.wav` for each cue and the cue starts
 //!   it, so the movie is silent where the characters speak;
@@ -20,9 +20,22 @@
 //! **Pictures.** Each picture is written into one texture that the movie keeps ([`ss2_render::Renderer::update_image`]);
 //! a new image is made only for the first picture of a movie.
 //!
-//! **Stand-ins:** the fade lengths (the original's are not read), the movie's sound on the interface bus (the mixer keeps
-//! that bus while the level is suspended) with a volume that follows the options' effects volume ([`movie_gain`]; the
-//! original has a movie slider of its own), the subtitle and credits lettering (the default font, white with a shadow).
+//! **Fades and volume (T06-062).** The original has no fade in: a movie starts at full picture and sound. A skip fades
+//! both out linearly over [`FADE_OUT`] (half a second): a black cover over the picture and the lettering, and the sound
+//! down to nothing. The movie's sound level is the options' movie volume (`snd_fMovieVolume`, its own slider on the
+//! sound page, default 0.9), used as it is, not scaled by the effects volume ([`movie_gain`]).
+//!
+//! **Lettering (T06-062).** The original draws the subtitle lines and the credits on a 640 by 480 screen (forced to
+//! 4:3 when the window is not): subtitles centred in a stack that ends 60 units above the bottom, each line on a half
+//! transparent black bar, no fade; credits are not scrolled but placed: each cue's text sits centred on the cue's `pos`
+//! (the cue's place is the corner of a 100 by 100 box the lines are centred in), the first line in a larger face, and
+//! fades in over the first second of the cue and out over the last. Ours follows that, with the player's subtitle
+//! size, bar and colour choice (`AccessibilitySettings::subtitle_style`) on the subtitles.
+//!
+//! **Stand-ins:** the movie's sound on the interface bus (the mixer keeps that bus while the level is suspended), so the
+//! interface slider is divided out of the movie volume; the sound's fade starts from the movie volume (the original's
+//! start value for it is not seen set anywhere); the font sizes (the original's are the fonts' own, scaled) and the
+//! width of the subtitle bars (estimated from the text, there is no text measure here).
 
 use std::collections::VecDeque;
 use std::io::Cursor;
@@ -32,16 +45,15 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use ss2_audio::{GameAudio, StreamConfig, StreamHandle, StreamHub};
 use ss2_audio_api::{Audio, PlayParams, SoundId, VoiceId, VoiceUpdate};
 use ss2_render::{Filter, ImageHandle, ImageRgba8, Renderer, UiFrame, UvRect};
+use ss2_ui::accessibility::SubtitleStyle;
 use ss2_ui::scale::ScreenMetrics;
-use ss2_ui::{CANVAS_H, CANVAS_W, Color, Rect, TextAlign, Vec2};
+use ss2_ui::{Color, Rect, TextAlign, Vec2};
 use ss2_vfs::{Vfs, VfsPath};
 use ss2_video::{Cue, Movie, MovieOutcome, Playback, companion_path, parse_cues, resolve_movie};
 
 /// A movie can be skipped once it has played this long (seconds).
 pub(crate) const SKIP_AFTER: f64 = 1.0;
-/// The picture and sound fade in over this long when a movie starts (seconds).
-const FADE_IN: f64 = 0.4;
-/// A skip fades the picture and sound out over this long (seconds).
+/// A skip fades the picture, the lettering and the sound out over this long (seconds), linearly.
 pub(crate) const FADE_OUT: f64 = 0.5;
 /// The clock waits this long for the sound to start before it runs on its own (seconds).
 const AUDIO_START_WAIT: f64 = 1.0;
@@ -62,8 +74,10 @@ pub(crate) struct MovieEnv<'a> {
     pub window: (u32, u32),
     /// Whether the window has the focus.
     pub focused: bool,
-    /// The movie volume the options give (`0..=1`; see [`movie_gain`]): the picture's fade is multiplied by it.
+    /// The movie volume the options give (`0..=1`; see [`movie_gain`]): the sound's fade is multiplied by it.
     pub volume: f32,
+    /// How the player wants subtitles to look (size, bar behind them, colour).
+    pub style: SubtitleStyle,
 }
 
 /// A movie opened on its own thread.
@@ -198,23 +212,52 @@ pub(crate) fn letterbox(area: Rect, aspect: f32) -> Rect {
     }
 }
 
-/// The picture and sound level at `real` seconds into a movie, `skip` seconds after a skip was asked for.
-pub(crate) fn fade_level(real: f64, skip: Option<f64>) -> f32 {
-    let fade_in = (real / FADE_IN).clamp(0.0, 1.0);
-    let fade_out = skip.map_or(1.0, |s| 1.0 - (s / FADE_OUT).clamp(0.0, 1.0));
-    (fade_in.min(fade_out)) as f32
+/// The picture, lettering and sound level `skip` seconds after a skip was asked for (1 before it): a straight line down
+/// to 0 over [`FADE_OUT`], as the original's.
+pub(crate) fn fade_level(skip: Option<f64>) -> f32 {
+    skip.map_or(1.0, |s| (1.0 - s / FADE_OUT).clamp(0.0, 1.0) as f32)
 }
 
-/// The volume of a movie's voices, from the options. The movie has no volume slider of its own here (the original's
-/// `snd_fMovieVolume`, T06-061): it follows the effects volume. It plays on the interface bus (the one bus the mixer
-/// keeps while it holds the level behind the movie quiet), and that bus has its own slider, so the effects volume is
-/// divided by the interface bus's: the two cancel and the sound is as loud as the effects volume says (an interface
-/// volume of zero keeps the movie quiet, as it keeps every sound on that bus).
-pub(crate) fn movie_gain(effects: f32, interface_bus: f32) -> f32 {
-    if !(effects.is_finite() && interface_bus.is_finite()) || interface_bus <= 0.0 {
+/// The volume of a movie's sound on its bus, from the options. The original plays the movie at the movie volume
+/// (`snd_fMovieVolume`, its own slider, T06-062) as it stands: neither the effects volume nor anything else scales it.
+/// Ours plays on the interface bus (the one bus the mixer keeps while it holds the level behind the movie quiet), and
+/// that bus has its own slider, so the movie volume is divided by the interface bus's: the two cancel and the sound is
+/// as loud as the movie volume says (an interface volume of zero keeps the movie quiet, as it keeps every sound on that
+/// bus, and a movie volume above the interface bus's cannot be reached).
+pub(crate) fn movie_gain(movie: f32, interface_bus: f32) -> f32 {
+    if !(movie.is_finite() && interface_bus.is_finite()) || interface_bus <= 0.0 {
         return 0.0;
     }
-    (effects.clamp(0.0, 1.0) / interface_bus.clamp(0.0, 1.0)).min(1.0)
+    (movie.clamp(0.0, 1.0) / interface_bus.clamp(0.0, 1.0)).min(1.0)
+}
+
+/// The original's text screen is 640 by 480 units (its 4:3 shape is [`text_area`]'s).
+const TEXT_W: f32 = 640.0;
+/// The bottom of the subtitle stack on that screen (the last line ends 2 units above it).
+const SUBTITLE_BOTTOM: f32 = 420.0;
+/// Between two lines of text (units of the 640 by 480 screen).
+const LINE_GAP: f32 = 2.0;
+/// The lettering sizes (units of the 640 by 480 screen); stand-ins for the original's fonts.
+const SUBTITLE_SIZE: f32 = 22.0;
+const CREDIT_TITLE_SIZE: f32 = 24.0;
+const CREDIT_BODY_SIZE: f32 = 18.0;
+/// The credits centre their lines in a box this many units square whose corner is the cue's place.
+const CREDIT_BOX: f32 = 100.0;
+/// A credit cue fades in and out over this long (seconds).
+const CREDIT_FADE: f64 = 1.0;
+
+/// How opaque the credit cue `start..end` is at `clock`: in over its first second, out over its last, 0 outside.
+pub(crate) fn credit_alpha(clock: f64, start: f64, end: f64) -> f32 {
+    if clock <= start || clock >= end {
+        return 0.0;
+    }
+    (((clock - start) / CREDIT_FADE).clamp(0.0, 1.0))
+        .min(((end - clock) / CREDIT_FADE).clamp(0.0, 1.0)) as f32
+}
+
+/// The area the lettering is laid out in: the largest 4:3 rectangle of the window (all of it when the window is 4:3).
+pub(crate) fn text_area(window: (u32, u32)) -> Option<Rect> {
+    picture_rect(window, 4.0 / 3.0)
 }
 
 /// The picture's rectangle in a window of `window` pixels, in the canvas units the screens are drawn in (the whole
@@ -393,7 +436,8 @@ impl MovieScreen {
         let Some(shown) = picture_rect(env.window, show.play.info().display_aspect()) else {
             return;
         };
-        show.draw(&mut self.frame, shown);
+        let text = text_area(env.window).unwrap_or(shown);
+        show.draw(&mut self.frame, shown, text, &env.style);
     }
 
     /// Stop everything and give the picture back to the renderer.
@@ -455,7 +499,7 @@ impl Show {
             skip: None,
             image: None,
             rgba: Vec::new(),
-            level: 0.0,
+            level: 1.0,
             volume: env.volume.clamp(0.0, 1.0),
         }
     }
@@ -489,7 +533,7 @@ impl Show {
             }
         }
         self.advance_clock(dt);
-        self.level = fade_level(self.real, self.skip);
+        self.level = fade_level(self.skip);
         self.volume = env.volume.clamp(0.0, 1.0);
         let heard = self.level * self.volume;
         if let (Some(sound), Some(audio)) = (&mut self.sound, env.audio.as_deref())
@@ -586,7 +630,7 @@ impl Show {
         self.rgba = image.pixels;
     }
 
-    fn draw(&self, frame: &mut UiFrame, shown: Rect) {
+    fn draw(&self, frame: &mut UiFrame, shown: Rect, text: Rect, style: &SubtitleStyle) {
         let v = self.level;
         if let Some(image) = self.image {
             frame.image_ex(
@@ -597,42 +641,71 @@ impl Show {
                 Filter::Linear,
             );
         }
-        // The lines that belong to the clock: subtitles at the foot of the picture, credits where they say.
-        let size = (shown.h / 16.0).clamp(14.0, 56.0);
+        // The lines that belong to the clock: subtitles in a stack above the foot of the screen, credits where they say.
+        let unit = text.w / TEXT_W;
+        let size = SUBTITLE_SIZE * style.size_factor;
         let lines: Vec<&str> = self
             .subtitles
             .iter()
-            .filter(|c| c.start <= self.clock && self.clock < c.end && !c.text.is_empty())
+            .filter(|c| c.start <= self.clock && self.clock < c.end)
             .flat_map(|c| c.text.lines())
+            .filter(|l| !l.trim().is_empty())
             .collect();
-        let mut y = shown.y + shown.h - size * 1.3 * lines.len() as f32 - size * 1.5;
+        let step = size + LINE_GAP;
+        let mut y = SUBTITLE_BOTTOM - step * lines.len() as f32;
         for line in lines {
-            shadowed(
-                frame,
+            let center = text.x + text.w / 2.0;
+            // The bar is as wide as the line is estimated to be, with a margin.
+            let half = (line.chars().count() as f32 * size * 0.5 + 12.0) * unit / 2.0;
+            if style.background_alpha > 0.0 {
+                frame.quad(
+                    Rect {
+                        x: center - half,
+                        y: text.y + y * unit,
+                        w: half * 2.0,
+                        h: size * unit,
+                    },
+                    Color([0.0, 0.0, 0.0, style.background_alpha * v]),
+                );
+            }
+            let [r, g, b] = style.text;
+            frame.text(
                 Vec2 {
-                    x: shown.x + shown.w / 2.0,
-                    y,
+                    x: center,
+                    y: text.y + y * unit,
                 },
-                line,
-                size,
-                v,
+                line.to_owned(),
+                size * unit,
+                Color([r, g, b, v]),
                 TextAlign::Center,
             );
-            y += size * 1.3;
+            y += step;
         }
-        let (sx, sy) = (CANVAS_W / 640.0, CANVAS_H / 480.0);
-        for cue in self
-            .credits
-            .iter()
-            .filter(|c| c.start <= self.clock && self.clock < c.end)
-        {
-            let Some((px, py)) = cue.pos else { continue };
-            let mut y = shown.y + py * sy * (shown.h / CANVAS_H);
-            let x = shown.x + px * sx * (shown.w / CANVAS_W);
+        for cue in &self.credits {
+            let alpha = credit_alpha(self.clock, cue.start, cue.end) * v;
+            let Some((px, py)) = cue.pos.filter(|_| alpha > 0.0) else {
+                continue;
+            };
+            let x = text.x + (px + CREDIT_BOX / 2.0) * unit;
+            let mut y = py;
             for (i, line) in cue.text.lines().enumerate() {
-                let line_size = if i == 0 { size * 1.1 } else { size };
-                shadowed(frame, Vec2 { x, y }, line, line_size, v, TextAlign::Left);
-                y += line_size * 1.3;
+                let line_size = if i == 0 {
+                    CREDIT_TITLE_SIZE
+                } else {
+                    CREDIT_BODY_SIZE
+                };
+                // Centred in the box: the line's own height is centred on the box's middle, line after line.
+                frame.text(
+                    Vec2 {
+                        x,
+                        y: text.y + (y + (CREDIT_BOX - line_size) / 2.0) * unit,
+                    },
+                    line.to_owned(),
+                    line_size * unit,
+                    Color([1.0, 1.0, 1.0, alpha]),
+                    TextAlign::Center,
+                );
+                y += CREDIT_BODY_SIZE + LINE_GAP;
             }
         }
     }
@@ -646,28 +719,6 @@ impl Show {
             renderer.destroy_image(image);
         }
     }
-}
-
-/// White lettering with a dark shadow, at `level` brightness.
-fn shadowed(frame: &mut UiFrame, at: Vec2, text: &str, size: f32, level: f32, align: TextAlign) {
-    let shadow = Vec2 {
-        x: at.x + size * 0.06,
-        y: at.y + size * 0.06,
-    };
-    frame.text(
-        shadow,
-        text.to_owned(),
-        size,
-        Color([0.0, 0.0, 0.0, 0.85 * level]),
-        align,
-    );
-    frame.text(
-        at,
-        text.to_owned(),
-        size,
-        Color([1.0, 1.0, 1.0, level]),
-        align,
-    );
 }
 
 #[cfg(test)]
