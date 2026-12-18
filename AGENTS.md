@@ -15,6 +15,7 @@ These are the owner's current decisions. Where they differ from older text elsew
 - **The owner is the play tester.** Do not write or run long in-game tests (headless playthroughs, level
   censuses, whole data-gated test binaries). Run fmt, clippy, guard and the quick unit tests of what you changed,
   look at one rendered frame if something should be visible, push, and say what to try in the game.
+- **Android has started (owner's decision, 2026-12-19).** The core Android lines of `T03-platform.md` (T03-004, T03-006 to T03-009, T03-021, T03-024) are no longer `PHASE 2`; PC stays the main target, and PC behaviour and CI must not break. Other `PHASE 2` lines (iOS, other platforms, mobile perf) stay off-limits.
 - **At most 2 agents at once.** Ask the owner before raising it.
 - **Keep the owner's machine usable:** test one crate at a time, filtered; limit build jobs; never stop or touch
   a running `ss2-app`.
