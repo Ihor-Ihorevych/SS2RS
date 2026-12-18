@@ -376,3 +376,58 @@ fn the_corpse_record_reads_the_effect_size_and_the_own_sink_configuration() {
         (Some(100_000.0), Some(0.5), Some(1.0))
     );
 }
+
+/// T09-621: a melee attack with no blast (the NPCs' `Happy_Jump`, `TakingBow`,
+/// `IdleCrouch_Panic`: an animation to play) is still an attack a script can order by name, so
+/// `AttackMelee` finds it and waits for its clip. Dropped from the tables, the prisoner's panic
+/// loop of `5_4_town_sewers` (`AttackMelee`, then an event that starts the loop again) ran
+/// about a thousand times a second.
+#[test]
+fn a_melee_attack_without_a_blast_is_in_the_swing_table() {
+    use ss2_format_ep::{ParamMember, ParamObject, ParamValue};
+    let member = |name: &str, value| ParamMember {
+        owner: "X".into(),
+        name: name.into(),
+        value,
+    };
+    let object = |members| ParamObject {
+        class: "X".into(),
+        members,
+    };
+    let blast = object(vec![
+        member("mb_fDamageRadius", ParamValue::Float(2.0)),
+        member("mb_slDamage", ParamValue::Float(10.0)),
+    ]);
+    let bare = |name: &str| {
+        ParamValue::Object(Box::new(object(vec![
+            member("ma_idName", ParamValue::Ident(name.into())),
+            member("ma_idAnimation", ParamValue::Ident(name.into())),
+            member("sp_cmbMeleeBlasts", ParamValue::List(Vec::new())),
+        ])))
+    };
+    let armed = ParamValue::Object(Box::new(object(vec![
+        member("ma_idName", ParamValue::Ident("Punch".into())),
+        member("ma_idAnimation", ParamValue::Ident("Punch".into())),
+        member(
+            "sp_cmbMeleeBlasts",
+            ParamValue::List(vec![ParamValue::Object(Box::new(blast))]),
+        ),
+    ])));
+    let attack = object(vec![member(
+        "pa_cmaMelee",
+        ParamValue::List(vec![armed, bare("IdleCrouch_Panic"), bare("Happy_Jump")]),
+    )]);
+    let vfs = ss2_vfs::MemoryVfs::default();
+    let tables = attack_tables(&attack, &vfs);
+    assert!(tables.swing_named("Punch").is_some());
+    assert_eq!(
+        tables
+            .swing_named("IdleCrouch_Panic")
+            .map(|s| (s.animation.as_str(), s.blasts.len())),
+        Some(("IdleCrouch_Panic", 0))
+    );
+    assert!(tables.swing_named("Happy_Jump").is_some());
+    // Only the armed one has a damage record.
+    assert!(tables.melee_named("Punch").is_some());
+    assert!(tables.melee_named("IdleCrouch_Panic").is_none());
+}
