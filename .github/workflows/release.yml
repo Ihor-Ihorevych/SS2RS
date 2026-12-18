@@ -5,10 +5,12 @@ name: release
 #  - pull request touching this workflow or the build profile: builds + packages on Linux and
 #    Windows only, so packaging is exercised before it matters. Creates nothing.
 #  - manual run: builds + packages every platform and keeps the archives as workflow artifacts.
-#  - nightly (03:23 UTC): the same for Linux and Windows, from the default branch.
+#  - nightly (03:23 UTC): builds Linux, Windows and macOS from the default branch and refreshes the
+#    `nightly` PRE-release on GitHub with the archives (no game data; unsigned). Tagged releases stay drafts.
 # Builds use scripts/dist-flags.sh and archives scripts/make_archive.py, so the same commit gives the
 # same bytes; the `reproducible` job rebuilds and compares (docs/RELEASING.md section 6).
-# A release is only ever published by a human, from the draft.
+# A versioned release is only ever published by a human, from the draft. The rolling `nightly`
+# pre-release is the one thing CI publishes by itself (the repository is public, so macOS minutes are free).
 
 on:
   push:
@@ -37,11 +39,11 @@ env:
 jobs:
   package:
     name: package (${{ matrix.os }})
-    # macOS minutes are billed at 10x on private repos: macOS only for tags and manual runs.
+    # Pull requests only exercise Linux and Windows; tags, manual runs and the nightly build all three.
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((github.event_name == 'pull_request' || github.event_name == 'schedule') && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","windows-latest","macos-latest"]') }}
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","windows-latest","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -175,4 +177,36 @@ jobs:
           gh release create "${GITHUB_REF_NAME}" assets/* \
             --draft ${prerelease} \
             --title "SS2RS ${GITHUB_REF_NAME#v}" \
+            --notes-file notes.md
+
+  # The rolling pre-release: after every scheduled (or manually started, on main) build the `nightly`
+  # release is replaced by the newest archives. A versioned release is still cut by tag (above).
+  nightly-release:
+    name: nightly pre-release
+    needs: package
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: assets
+          merge-multiple: true
+      - name: Checksums
+        working-directory: assets
+        run: sha256sum ss2rs-* > SHA256SUMS && cat SHA256SUMS && sha256sum --check --strict SHA256SUMS
+      - name: Replace the nightly pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          short="${GITHUB_SHA::7}"
+          printf 'Automatic build of `main` at %s (%s UTC).\n\nPlatforms: Windows x86-64, Linux x86-64, macOS (Apple silicon). Unpack, then run `ss2-app` with `SS2_DATA_DIR` pointing at your own Serious Sam 2 install. No game data is included; the binaries are unsigned, so your OS may warn. Nightly builds can be broken: see the README for what works.\n' \
+            "${short}" "$(date -u +%Y-%m-%d\ %H:%M)" > notes.md
+          gh release delete nightly --cleanup-tag --yes || true
+          gh release create nightly assets/* \
+            --prerelease \
+            --target "${GITHUB_SHA}" \
+            --title "SS2RS nightly (${short})" \
             --notes-file notes.md
