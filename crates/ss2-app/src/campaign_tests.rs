@@ -29,6 +29,9 @@ mod pyramid;
 #[path = "campaign_city_tests.rs"]
 mod city;
 
+#[path = "campaign_auto_tests.rs"]
+mod auto;
+
 const DT: Duration = Duration::from_nanos(16_666_667);
 /// The minigun: the weapon the player is given to kill what the level waits to be killed.
 const MINIGUN: u16 = 5;

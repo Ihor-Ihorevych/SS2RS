@@ -1307,11 +1307,16 @@ impl MacroRuntime {
                 } => {
                     let target = self.eval(object, scope, host);
                     // One more thread of this instance, running this program's function with
-                    // `This` = the object, whatever it is (module docs).
-                    let child = match target.entity() {
-                        Some(this) => self.start_function(instance, function, this),
-                        None => None,
-                    };
+                    // `This` = the object, whatever it is (module docs). A group starts one
+                    // thread per member (the original's run statement does, unlike its calls); a
+                    // `Run` that waits waits for the last of them. A value that is neither an
+                    // object nor a group, or a function the program does not have, runs nothing
+                    // and the statement is over.
+                    let child = target
+                        .entities()
+                        .into_iter()
+                        .filter_map(|this| self.start_function(instance, function, this))
+                        .last();
                     match child {
                         Some(child) if !*is_async => {
                             if let Some(t) = self.threads.get_mut(&id) {
