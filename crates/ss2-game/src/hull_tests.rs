@@ -627,3 +627,38 @@ fn a_crowd_held_on_the_way_to_its_foe_does_not_run_on_the_spot() {
         "ticks shown running on the spot: {on_the_spot:?}"
     );
 }
+
+/// T09-624: a spawnee that a carrying projectile brought to a ceiling has its head in the slab; it
+/// is put under it (and not into the floor), and left alone where there is room.
+#[test]
+fn a_body_with_its_head_in_a_ceiling_is_put_under_it() {
+    let mut level = Boxes::default();
+    // The floor of a hall 17 m under a thin slab of a ceiling.
+    level.block(Vec3::new(-50.0, -16.5, -50.0), Vec3::new(50.0, -15.5, 50.0));
+    level.block(Vec3::new(-50.0, 1.385, -50.0), Vec3::new(50.0, 2.5, 50.0));
+    let world = level.world();
+    let top = 2.64;
+    // A ball's radius under the slab: the head is 2 m in it.
+    let under = Vec3::new(3.0, 0.9, 4.0);
+    let put = duck_under_ceiling(&world, under, top);
+    assert!(
+        (put.y + top - (1.385 - 0.05)).abs() < 0.02,
+        "the head is a hand under the slab: {put:?}"
+    );
+    assert_eq!((put.x, put.z), (3.0, 4.0));
+    // Room enough: left as it is.
+    let free = Vec3::new(3.0, -15.5, 4.0);
+    assert_eq!(duck_under_ceiling(&world, free, top), free);
+    let high = Vec3::new(3.0, -3.0, 4.0);
+    assert_eq!(duck_under_ceiling(&world, high, top), high);
+    // A room lower than the body: it keeps the floor.
+    let mut low = Boxes::default();
+    low.block(Vec3::new(-50.0, -1.0, -50.0), Vec3::new(50.0, 0.0, 50.0));
+    low.block(Vec3::new(-50.0, 1.5, -50.0), Vec3::new(50.0, 2.5, 50.0));
+    let low = low.world();
+    let put = duck_under_ceiling(&low, Vec3::new(0.0, 0.3, 0.0), top);
+    assert!(
+        put.y >= -0.01 && put.y <= 0.3,
+        "never under the floor: {put:?}"
+    );
+}
