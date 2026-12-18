@@ -3,3 +3,6 @@
 
 # Fuzz seeds are exact bytes (some are text with CR LF or LF on purpose): never convert line endings.
 /fuzz/seeds/** -text
+
+# Test movies are exact bytes: never convert line endings.
+/testdata/video/* -text

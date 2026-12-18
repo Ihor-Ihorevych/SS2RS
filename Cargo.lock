@@ -3359,8 +3359,12 @@ dependencies = [
 name = "ss2-video"
 version = "0.0.0"
 dependencies = [
+ "lewton",
+ "ogg",
  "ss2-testkit",
  "ss2-vfs",
+ "theora-rs",
+ "thiserror 2.0.21",
  "tracing",
  "tracing-subscriber",
 ]
@@ -3467,6 +3471,12 @@ checksum = "06794f8f6c5c898b3275aebefa6b8a1cb24cd2c6c79397ab15774837a0bc5755"
 dependencies = [
  "winapi-util",
 ]
+
+[[package]]
+name = "theora-rs"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e6b0009da581a0bb349c2e2b26e80d97cff7dbbbbddcd3e150c0d089a4702fe8"
 
 [[package]]
 name = "thiserror"
