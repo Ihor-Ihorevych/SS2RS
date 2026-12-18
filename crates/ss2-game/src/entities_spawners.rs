@@ -660,18 +660,27 @@ impl GameplayWorld {
     /// The level's enemy count, the second number of the statistics screen's kills (`CalculateGameTotalStats`):
     /// every evil puppet placed live counts 1, and every spawner that makes evil puppets
     /// counts what it will make (its total scaled like a started spawner's, [`Effective::spawn_count`]).
-    /// **Stand-in:** the puppets a dying puppet's death spawner makes are not counted.
+    /// A multi-spawner of the evil limit type counts too (`1_1_jungle`'s dropship soldiers were
+    /// missing from the total). **Stand-in:** the puppets a dying puppet's death spawner makes
+    /// are not counted.
     #[must_use]
     pub fn kills_total(&self) -> u32 {
         let spawned: u32 = self
             .spawner_setups
             .values()
             .filter(|s| {
-                matches!(
-                    s.template
-                        .find(&MemberKey::named("SPuppetEntity", "en_baAlignment")),
-                    Some(RecordValue::Int(1))
-                )
+                // A multi-spawner's template is no puppet: the original counts it by the
+                // spawner's own limit type (3, evil) instead of an alignment.
+                let multi = s
+                    .template
+                    .find(&MemberKey::named("SMultiSpawnerProperties", "2"))
+                    .is_some();
+                multi && s.limit_type == 3
+                    || matches!(
+                        s.template
+                            .find(&MemberKey::named("SPuppetEntity", "en_baAlignment")),
+                        Some(RecordValue::Int(1))
+                    )
             })
             .map(|s| {
                 let base = s.ct_total.max(0) as u32;
