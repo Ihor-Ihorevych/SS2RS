@@ -85,6 +85,7 @@ fn input<'a>(graph: &'a NavGraph, position: Vec3, destination: Vec3, now: f32) -
         limits: StepLimits::default(),
         eligible: true,
         plan_granted: true,
+        fall: 0.0,
         key: 7,
     }
 }
@@ -457,4 +458,97 @@ fn a_puppet_that_stands_held_keeps_its_path_and_plans_no_new_one() {
         nav.path().map(|(w, i)| (w.to_vec(), i)),
         Some((waypoints, index))
     );
+}
+
+/// A roof 6 m over a street, with a 4 m gap between them and no link (T09-304): the foe is on the
+/// street, the puppet on the roof.
+fn roof_and_street() -> (NavGraph, Vec3, Vec3) {
+    let mut mesh = mesh_of(&[(0, 0, 20, 20), (24, 0, 40, 20)]);
+    mesh.nodes[0].plane[0] = 6.0;
+    (
+        NavGraph::new(mesh),
+        Vec3::new(10.0, 6.0, 10.0),
+        Vec3::new(50.0, 0.0, 10.0),
+    )
+}
+
+/// Run the navigator at 60 Hz with `fall`, the puppet walking as in [`walk_one`] and falling to
+/// the mesh's floor when it is off the roof; the end position and the modes seen.
+fn drive_with_fall(fall: f32, seconds: f32) -> (Vec3, Vec<NavMode>) {
+    let (graph, mut position, foe) = roof_and_street();
+    let mut nav = Navigator::default();
+    let mut modes = Vec::new();
+    let dt = 1.0 / 60.0;
+    let mut now = 0.0;
+    while now < seconds {
+        let out = nav.drive(&NavInput {
+            fall,
+            ..input(&graph, position, foe, now)
+        });
+        if modes.last() != Some(&out.mode) {
+            modes.push(out.mode);
+        }
+        position = walk_one(position, foe, out.command, dt);
+        if position.x >= 24.0 {
+            position.y = 0.0;
+        }
+        now += dt;
+    }
+    (position, modes)
+}
+
+/// T09-304, the departure: a puppet that may fall, on a roof with no route to its foe, walks off
+/// the edge instead of standing, and goes on to the foe.
+#[test]
+fn a_puppet_that_may_fall_comes_down_from_an_island_and_goes_on_to_its_foe() {
+    let (end, modes) = drive_with_fall(8.0, 12.0);
+    assert!(modes.contains(&NavMode::Failed), "{modes:?}");
+    assert!(end.x > 40.0, "still on the roof at {end:?}");
+}
+
+/// The drop is checked against the allowed fall: 6 m of drop with a fall of 4 m keeps the
+/// original's stand (and the first move of the failure is a stand, not a walk).
+#[test]
+fn a_puppet_whose_fall_is_too_short_or_zero_keeps_standing_on_its_island() {
+    for fall in [0.0, 4.0] {
+        let (end, modes) = drive_with_fall(fall, 12.0);
+        assert!(modes.contains(&NavMode::Failed), "{modes:?}");
+        assert!(
+            (end.x - 10.0).abs() < 1e-3,
+            "fall {fall}: walked to {end:?}"
+        );
+    }
+}
+
+/// A failure that is not "no route" never drops (the look-ahead lost a path that exists), and a
+/// part of the mesh bigger than [`ISLAND_MAX_NODES`] is the level, not an island.
+#[test]
+fn only_a_small_island_with_no_route_looks_for_a_drop() {
+    let (graph, position, foe) = roof_and_street();
+    let i = NavInput {
+        fall: 8.0,
+        ..input(&graph, position, foe, 0.0)
+    };
+    assert!(find_drop(&i).is_some());
+    // Enough roofs in a row to be more than an island.
+    let rects: Vec<(i32, i32, u16, u16)> = (0..=ISLAND_MAX_NODES as i32)
+        .map(|n| (n * 20, 0, 20, 20))
+        .chain(std::iter::once((
+            ISLAND_MAX_NODES as i32 * 20 + 24,
+            0,
+            40,
+            20,
+        )))
+        .collect();
+    let big = NavGraph::new(mesh_of(&rects));
+    let i = NavInput {
+        fall: 8.0,
+        ..input(
+            &big,
+            Vec3::new(10.0, 0.0, 10.0),
+            Vec3::new(5400.0, 0.0, 10.0),
+            0.0,
+        )
+    };
+    assert!(find_drop(&i).is_none());
 }
