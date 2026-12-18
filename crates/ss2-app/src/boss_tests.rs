@@ -1233,3 +1233,137 @@ fn a_player_who_dies_in_the_transformers_walk_starts_ahead_of_him() {
         "the boss is on top of the new player: {boss_at:?} against {feet:?}"
     );
 }
+
+/// Shoot the diamond hand `hand` open from where it can be hit, with the player's own minigun, until its health is gone
+/// or the circle has closed: whether the hand is open.
+fn shoot_hand_open(d: &mut Driver, hand: EntityId, ground: f32, seconds: f32) -> bool {
+    let at = d
+        .session()
+        .gameplay()
+        .diamond_hand(hand)
+        .expect("a hand")
+        .centre;
+    let spot = |n: u32| {
+        let angle = n as f32 * 0.9;
+        let distance = 20.0 + (n % 5) as f32 * 8.0;
+        Vec3::new(
+            at.x + angle.cos() * distance,
+            ground,
+            at.z + angle.sin() * distance,
+        )
+    };
+    if let Some(n) = (0..120).find(|&n| d.can_shoot_from(spot(n), at)) {
+        d.teleport(spot(n));
+    }
+    let end = d.time() + seconds;
+    while hand_health(d, hand) > 0
+        && d.time() < end
+        && d.playing().is_some()
+        && !d.seen("CircleClosed@LastDiamond")
+    {
+        d.playing_mut().session.look_at(at);
+        d.set_firing(true);
+        if let Some(w) = d.playing_mut().weapons.as_mut() {
+            w.ammo_mut().add(AmmoKind::Bullets, 5);
+        }
+        if !d.frame() {
+            break;
+        }
+    }
+    d.set_firing(false);
+    hand_health(d, hand) == 0
+}
+
+/// T09-631: the Kleerofski fight (`4_4_bossarena`) played the way a player does it: after the first recharge the
+/// diamond hands are shot open one by one with the minigun (the script closes a hand again now and then, so the rounds
+/// go on) until the circle closes in time, and then he is shot dead from his full health. The drive only puts the player
+/// where each hand can be hit and hurts the boss once, to bring on the first recharge.
+#[test]
+fn kleerofski_is_beaten_with_real_bullets_at_the_hands() {
+    let Some(mut d) = Driver::start("4_4_bossarena") else {
+        return;
+    };
+    d.refill_to_the_most();
+    assert!(
+        d.run_until(5.0, |d| boss(d).is_some()),
+        "no boss registered"
+    );
+    let (id, ..) = boss(&d).expect("a boss");
+    let hands: Vec<EntityId> = d
+        .session()
+        .gameplay()
+        .diamond_hands()
+        .map(|h| h.entity)
+        .collect();
+    assert_eq!(hands.len(), 14, "the arena's diamond hands");
+    let ground = d.session().feet().y + 0.5;
+    d.wait(2.0);
+    hurt_to(&mut d, 3_500.0);
+    assert!(
+        d.run_until(20.0, |d| d.seen("HealingStarted@SP_Kleerofski")),
+        "he never started healing"
+    );
+    assert!(
+        d.run_until(15.0, |d| d.seen("RechargingOver@SP_Kleerofski")),
+        "the recharge never ended"
+    );
+    assert!(
+        d.run_until(5.0, |d| !invulnerable(d)),
+        "he stays invulnerable after the recharge"
+    );
+
+    // Round after round: every hand that is not open is shot open, until the circle closes.
+    d.arm();
+    let started = d.time();
+    let mut rounds = 0;
+    while !d.seen("CircleClosed@LastDiamond") && d.time() < started + 600.0 && d.playing().is_some()
+    {
+        rounds += 1;
+        for &hand in &hands {
+            if d.seen("CircleClosed@LastDiamond") {
+                break;
+            }
+            if hand_health(&d, hand) > 0 {
+                shoot_hand_open(&mut d, hand, ground, 20.0);
+            }
+        }
+        // The beam goes round the open hands before the circle closes.
+        d.wait(2.0);
+        println!(
+            "round {rounds}: t {:.0} open hands {}",
+            d.time() - started,
+            hands.iter().filter(|&&h| hand_health(&d, h) == 0).count()
+        );
+    }
+    println!(
+        "circle closed {} after {:.0} s and {rounds} rounds",
+        d.seen("CircleClosed@LastDiamond"),
+        d.time() - started
+    );
+    assert!(
+        d.seen("CircleClosed@LastDiamond"),
+        "the circle was never closed by bullets"
+    );
+    assert!(
+        d.run_until(10.0, |d| boss_state(d, id).0 != 0),
+        "he never turned Agressive"
+    );
+
+    // Then he is shot dead from his full health, and the next level loads.
+    assert_eq!(boss(&d).expect("a boss").2, 5_000.0);
+    assert!(d.kill(id, 240.0), "he was not shot dead");
+    report(&d, "killed");
+    assert!(!boss(&d).is_some_and(|b| b.3), "the boss did not die");
+    assert!(
+        d.run_until(15.0, |d| d.playing().is_none()),
+        "the level never changed"
+    );
+    d.until_loaded();
+    let playing = d.playing().expect("playing");
+    assert!(
+        playing.level_id.to_ascii_lowercase().contains("5_1_"),
+        "not 5_1 but {} ({})",
+        playing.level_id,
+        playing.name
+    );
+}
