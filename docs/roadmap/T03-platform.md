@@ -9,7 +9,7 @@ handle suspend/surface-loss in the lifecycle contract; no mouse-only assumptions
 - [x] **T03-001** · Window + event loop on `winit`, `ApplicationHandler`-style lifecycle; contract from T00-016 (suspend/resume/surface-lost/DPI change) · `M` · `P0`
 - [x] **T03-002** · Keyboard/mouse input: raw motion, cursor capture/release, key repeat, text input events for console/chat · `M` · `P0` · 🟢
 - [x] **T03-003** · Gamepad via `gilrs` (+ Android native pads): mapping DB, dead zones, triggers, rumble: `ss2_platform::gamepad` (`docs/GAMEPADS.md`): standard layout, radial dead zones, triggers, the `gilrs` mapping DB plus `SDL_GAMECONTROLLERCONFIG`, rumble; polled by the window loop; **no real pad has been tried** and Android's native pads are T03-021 · `M` · `P1` · 🟢
-- [ ] **T03-004** · Touch input layer: multi-touch tracking, gesture primitives, per-finger ownership (look vs move) · `M` · `PHASE 2`
+- [ ] **T03-004** · Touch input layer: multi-touch tracking, gesture primitives, per-finger ownership (look vs move) · `M` · `P1`
 - [x] **T03-005** · Input action system: data-driven action maps, contexts (menu/game/console), rebinding, serialization · `M` · `P0`
 - [x] **T03-012** · Platform paths: config/save/cache/data dirs per OS (`directories`), portable mode flag · `S` · `P0` · 🟢
 - [x] **T03-013** · Fixed-timestep driver + frame pacing: accumulator, max catch-up, interpolation alpha, vsync/uncapped, busy-wait policy · `M` · `P0`
@@ -26,15 +26,15 @@ handle suspend/surface-loss in the lifecycle contract; no mouse-only assumptions
 - [ ] **T03-011** · Linux: Wayland+X11, AppImage/Flatpak, Steam Deck/gamescope, handheld controller layouts · `M` · `P2`
 - [ ] **T03-010** · macOS: `.app` bundle, Metal path verification, notarization notes, Apple Silicon + x86_64 · `M` · `P2`
 
-## PHASE 2 — Android port (M9, not scheduled before M8)
-- [ ] **T03-006** · Android build pipeline: Gradle/`cargo-ndk` (or `xbuild`), `GameActivity`, ABIs arm64 (+x86_64 emulator), debug+release APK/AAB, CI artifact · `L` · `PHASE 2`
-- [ ] **T03-007** · Game-data import: user picks the folder (SAF) or copies the install to app storage; progress UI; verify by listing `.gro` files + version; resumable; **no data bundled in the APK** · `L` · `PHASE 2`
-- [ ] **T03-008** · Lifecycle: surface destroyed/recreated, `onPause` freeing GPU resources, immersive mode, notch/safe-area insets, orientation lock, back-button · `M` · `PHASE 2`
-- [ ] **T03-021** · Android input glue: touch + attached mouse/keyboard + gamepad, IME for chat, haptics · `M` · `PHASE 2`
+## Android port (started 2026-12-19 by the owner's decision: the core lines below are `P1`; T03-022, T03-023 and T03-025 stay `PHASE 2`)
+- [ ] **T03-006** · Android build pipeline: Gradle/`cargo-ndk` (or `xbuild`), `GameActivity`, ABIs arm64 (+x86_64 emulator), debug+release APK/AAB, CI artifact · `L` · `P1`
+- [ ] **T03-007** · Game-data import: user picks the folder (SAF) or copies the install to app storage; progress UI; verify by listing `.gro` files + version; resumable; **no data bundled in the APK** · `L` · `P1`
+- [ ] **T03-008** · Lifecycle: surface destroyed/recreated, `onPause` freeing GPU resources, immersive mode, notch/safe-area insets, orientation lock, back-button · `M` · `P1`
+- [ ] **T03-021** · Android input glue: touch + attached mouse/keyboard + gamepad, IME for chat, haptics · `M` · `P1`
 - [ ] **T03-022** · Android perf: thermal state API hooks, Adaptive Performance/frame-pacing (Swappy), sustained-perf mode, battery saver detection · `M` · `PHASE 2`
 - [ ] **T03-023** · Android storage/memory: low-memory callbacks → asset cache shrink; large-file mmap behavior on content URIs · `M` · `PHASE 2`
-- [ ] **T03-024** · Android packaging: signing, versioning, permissions minimal, Play/F-Droid policy notes (data supplied by user) · `M` · `PHASE 2`
-- [ ] **T03-009** · Touch controls framework: virtual stick, look-pad, fire/jump/crouch/reload/weapon-switch buttons, layout presets, per-button scale/opacity, left/right-handed, edit mode (UI side in T10-006) · `L` · `PHASE 2`
+- [ ] **T03-024** · Android packaging: signing, versioning, permissions minimal, Play/F-Droid policy notes (data supplied by user) · `M` · `P1`
+- [ ] **T03-009** · Touch controls framework: virtual stick, look-pad, fire/jump/crouch/reload/weapon-switch buttons, layout presets, per-button scale/opacity, left/right-handed, edit mode (UI side in T10-006) · `L` · `P1`
 - [ ] **T03-025** · Aim assist & gyro aiming (optional), sensitivity curves, auto-fire option · `M` · `PHASE 2`
 
 ## PHASE 2 — Other platforms (M10)
