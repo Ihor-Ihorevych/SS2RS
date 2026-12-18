@@ -71,6 +71,20 @@
 //!   ([`crate::steer`]): a random walk that may take it where its look-ahead loses the path, a
 //!   1 to 3 s stand, a new plan. T09-135's stand-in that closed the crossing a held puppet stood
 //!   at and planned round it is gone.
+//! * **A puppet on an island of the mesh drops off it** (T09-304, a **stand-in**: the owner's
+//!   decision of 2026-12-18, not the original's rule). The original leaves a puppet whose path
+//!   service finds no route standing for 1 to 3 s and planning again, for ever (T09-179: the roof
+//!   dog and the zombie agent of `1_5` chapter 5 never come down). Here, when the plan finds *no
+//!   route* and the puppet may fall (`fall`, the allowed fall of [`NavInput`]), the failure also
+//!   looks for a drop: a node of the mesh outside the puppet's own island (the nodes it reaches
+//!   over the links its step limits allow, at most [`ISLAND_MAX_NODES`] of them) that lies within
+//!   [`DROP_GAP_MAX`] metres beyond the island's edge, lower than the edge by no more than the
+//!   allowed fall (or higher by no more than the step-up), and from which the foe can be reached.
+//!   The nearest such place is the drop; the puppet walks straight at it ([`NavCommand::Goto`]
+//!   instead of the failure's stand) until it is off the island, or [`DROP_TIME_LIMIT`] seconds
+//!   have passed and the ordinary stand and retry take over. A puppet that may not fall, an
+//!   island with no lower neighbour in reach, a failure that is not "no route", or a puppet on a
+//!   big part of the mesh (the foe is merely cut off) keep the original's stand.
 //! * Off-mesh links and dynamic obstacles are T07-052 and T07-053: not here.
 
 use ss2_core::math::Vec3;
@@ -101,6 +115,20 @@ pub const RETRY_SPAN: f32 = 2.0;
 pub const PLAN_STORM_LIMIT: usize = 3;
 /// The window of [`PLAN_STORM_LIMIT`], seconds.
 pub const PLAN_STORM_WINDOW: f32 = 1.0;
+/// The largest island, in nodes, that a puppet looks for a drop off (T09-304, module docs). A
+/// bigger part of the mesh is the level itself, and a foe cut off from it is not a roof to come
+/// down from.
+pub const ISLAND_MAX_NODES: usize = 256;
+/// How far beyond the island's edge a drop may lie, metres (T09-304).
+pub const DROP_GAP_MAX: f32 = 6.0;
+/// How long a puppet walks at its drop before the stand and retry take over again, seconds
+/// (T09-304).
+pub const DROP_TIME_LIMIT: f32 = 8.0;
+/// How many of the nearest drops are tested for a way on to the foe (T09-304).
+const DROP_CANDIDATES: usize = 6;
+/// How far into the lower node the drop's goal lies, metres, so that the puppet is clear of the
+/// edge when it arrives (T09-304).
+const DROP_GOAL_INSET: f32 = 0.25;
 /// How near a puppet must be to a waypoint to have reached it, metres (module docs: a stand-in
 /// for the puppet's own goal-reached report). Under the 0.01 m push of a crossing's waypoint, so
 /// that arriving means standing in the node beyond the link: the next look-ahead then starts from
@@ -305,6 +333,10 @@ pub struct NavInput<'a> {
     pub eligible: bool,
     /// The path budget answered this puppet's request this tick.
     pub plan_granted: bool,
+    /// The deepest drop the puppet may take (`en_fCustomFallHeightAllowed`, else the parameter
+    /// file's allowed fall), metres; `0` or less keeps the original's stand on an island (T09-304,
+    /// module docs).
+    pub fall: f32,
     /// The puppet's own key, the seed of the failure's random time.
     pub key: u64,
 }
@@ -334,8 +366,21 @@ enum Phase {
         path: Option<Path>,
         held_goal: Option<Vec3>,
     },
-    /// The puppet stands until the clock reaches `retry_at`.
-    Failed { retry_at: f32 },
+    /// The puppet stands until the clock reaches `retry_at`, or, with a `drop`, walks at it.
+    Failed {
+        retry_at: f32,
+        #[serde(default)]
+        drop: Option<DropOff>,
+    },
+}
+
+/// A place to come down to from a mesh island (T09-304, module docs).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct DropOff {
+    /// Where the puppet walks, just inside the lower node.
+    goal: Vec3,
+    /// The nodes of the island the puppet is on; it is done when it stands on none of them.
+    island: Vec<u32>,
 }
 
 /// A puppet's navigation: the brain's navigation mover and its failure fallback (module docs).
@@ -428,7 +473,19 @@ impl Navigator {
                     wants_plan: true,
                 }
             }
-            Phase::Failed { retry_at } => {
+            Phase::Failed { retry_at, drop } => {
+                if let Some(d) = drop.as_ref().filter(|_| i.now < *retry_at) {
+                    let on_island = i
+                        .graph
+                        .node_at(i.position)
+                        .is_some_and(|n| d.island.contains(&(n as u32)));
+                    if on_island {
+                        return out(NavCommand::Goto(d.goal), NavMode::Failed);
+                    }
+                    // Off the island: the ordinary mover and navigation take it from here.
+                    self.phase = Phase::Idle;
+                    return self.drive(i);
+                }
                 if i.now < *retry_at {
                     return out(NavCommand::Stand, NavMode::Failed);
                 }
@@ -451,11 +508,25 @@ impl Navigator {
         self.failures += 1;
         self.last_failure = Some(cause);
         let u = (mix(i.key ^ (u64::from(self.failures) << 48)) >> 40) as f32 / (1_u64 << 24) as f32;
+        let stand = i.now + RETRY_MIN + RETRY_SPAN * u;
+        // T09-304: no route and a drop to take: walk at it instead of standing.
+        let drop = (cause == FailureCause::NoRoute)
+            .then(|| find_drop(i))
+            .flatten();
         self.phase = Phase::Failed {
-            retry_at: i.now + RETRY_MIN + RETRY_SPAN * u,
+            retry_at: if drop.is_some() {
+                i.now + DROP_TIME_LIMIT
+            } else {
+                stand
+            },
+            drop,
+        };
+        let command = match &self.phase {
+            Phase::Failed { drop: Some(d), .. } => NavCommand::Goto(d.goal),
+            _ => NavCommand::Stand,
         };
         NavOutput {
-            command: NavCommand::Stand,
+            command,
             mode: NavMode::Failed,
             wants_plan: false,
         }
@@ -538,6 +609,108 @@ impl Navigator {
         }
         navigating(NavCommand::Goto(p.goal), false)
     }
+}
+
+/// The nodes the puppet reaches over the links its step limits allow, `None` past
+/// [`ISLAND_MAX_NODES`] (T09-304).
+fn island_of(i: &NavInput<'_>) -> Option<Vec<u32>> {
+    let nodes = &i.graph.mesh().nodes;
+    let start = i.graph.node_at(i.position)?;
+    let mut island = vec![start as u32];
+    let mut next = 0;
+    while next < island.len() {
+        let owner = island[next] as usize;
+        next += 1;
+        for link in &nodes[owner].links {
+            let target = link.target;
+            if island.contains(&target) {
+                continue;
+            }
+            let (x, z) = (link.point.x, link.point.z);
+            let change = nodes[target as usize].height_at(x, z) - nodes[owner].height_at(x, z);
+            if change > i.limits.up || -change > i.limits.down {
+                continue;
+            }
+            if island.len() >= ISLAND_MAX_NODES {
+                return None;
+            }
+            island.push(target);
+        }
+    }
+    Some(island)
+}
+
+/// The nearest points of two intervals: the middle of their overlap, else the ends that face.
+fn nearest_span(a: (f32, f32), b: (f32, f32)) -> (f32, f32) {
+    let (lo, hi) = (a.0.max(b.0), a.1.min(b.1));
+    if lo <= hi {
+        let mid = (lo + hi) / 2.0;
+        (mid, mid)
+    } else if a.1 < b.0 {
+        (a.1, b.0)
+    } else {
+        (a.0, b.1)
+    }
+}
+
+/// T09-304: the drop off the puppet's island (module docs), `None` when it may not fall, stands on
+/// no small island or has no lower neighbour that leads on to the foe.
+fn find_drop(i: &NavInput<'_>) -> Option<DropOff> {
+    if i.fall <= 0.0 {
+        return None;
+    }
+    let island = island_of(i)?;
+    let nodes = &i.graph.mesh().nodes;
+    // (how far the puppet walks to the edge and across the gap, the goal)
+    let mut found: Vec<(f32, Vec3)> = Vec::new();
+    for &owner in &island {
+        let a = &nodes[owner as usize];
+        let a_x = (a.x as f32, a.x as f32 + f32::from(a.width));
+        let a_z = (a.z as f32, a.z as f32 + f32::from(a.depth));
+        for (index, b) in nodes.iter().enumerate() {
+            if island.contains(&(index as u32)) {
+                continue;
+            }
+            let b_x = (b.x as f32, b.x as f32 + f32::from(b.width));
+            let b_z = (b.z as f32, b.z as f32 + f32::from(b.depth));
+            let (ax, bx) = nearest_span(a_x, b_x);
+            let (az, bz) = nearest_span(a_z, b_z);
+            let gap = ((ax - bx).powi(2) + (az - bz).powi(2)).sqrt();
+            if gap > DROP_GAP_MAX {
+                continue;
+            }
+            let dropped = a.height_at(ax, az) - b.height_at(bx, bz);
+            if dropped > i.fall || -dropped > i.limits.up {
+                continue;
+            }
+            // Just inside the lower node, towards its middle.
+            let (cx, cz) = b.center_xz();
+            let toward = |from: f32, centre: f32| {
+                let d = centre - from;
+                if d.abs() <= DROP_GOAL_INSET {
+                    centre
+                } else {
+                    from + DROP_GOAL_INSET.copysign(d)
+                }
+            };
+            let (gx, gz) = (toward(bx, cx), toward(bz, cz));
+            let goal = Vec3::new(gx, b.height_at(gx, gz), gz);
+            let edge = Vec3::new(ax, a.height_at(ax, az), az);
+            let walk = horizontal_distance(i.position, edge) + gap;
+            found.push((walk, goal));
+        }
+    }
+    found.sort_by(|p, q| p.0.total_cmp(&q.0));
+    found
+        .into_iter()
+        .take(DROP_CANDIDATES)
+        .find(|&(_, goal)| {
+            i.graph
+                .find_waypoints(goal, i.destination, i.limits.down, i.limits.up)
+                .is_some_and(|w| w.len() >= 2)
+                || horizontal_distance(goal, i.destination) <= 1.0
+        })
+        .map(|(_, goal)| DropOff { goal, island })
 }
 
 fn horizontal_distance(a: Vec3, b: Vec3) -> f32 {

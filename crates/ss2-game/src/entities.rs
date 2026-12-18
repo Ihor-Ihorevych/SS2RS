@@ -5883,6 +5883,11 @@ impl GameplayWorld {
                             && puppet.senses.allowed_moving_range < 0.0
                             && mover_uses_navigation,
                         plan_granted: granted.contains(&key),
+                        fall: puppet
+                            .nav
+                            .settings
+                            .ground_limits(puppet.motion.as_ref())
+                            .fall,
                         key,
                     });
                     puppet.blackboard.set_navigation(out.mode);

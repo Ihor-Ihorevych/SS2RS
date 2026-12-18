@@ -891,6 +891,65 @@ fn a_run_on_another_object_shares_the_instance_variables_and_its_handlers_end_wi
     );
 }
 
+/// `Run Group.Function` of a group starts the function once for each member, with `This` = the
+/// member (the original's run statement walks the handles of an array); a run of a function the
+/// program does not have starts nothing, is counted and the statement is over (T09-600).
+#[test]
+fn a_run_on_a_group_starts_the_function_for_each_member() {
+    let function = |name: &str, body| MacroFunction {
+        name: name.into(),
+        class: String::new(),
+        body: block(body),
+        handlers: vec![],
+    };
+    let program = Arc::new(MacroProgram {
+        functions: vec![
+            function(
+                "Main",
+                vec![
+                    MacroStatement::Run {
+                        object: var("Group"),
+                        function: "Behavior".into(),
+                        is_async: false,
+                    },
+                    MacroStatement::Run {
+                        object: var("Group"),
+                        function: "Missing".into(),
+                        is_async: false,
+                    },
+                    send("Over"),
+                    MacroStatement::Wait(BoolExpr::False),
+                ],
+            ),
+            function("Behavior", vec![send("Ran"), wait_secs(0.1)]),
+        ],
+    });
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance(
+        eid(1),
+        program,
+        "Main",
+        vars(&[("Group", MacroValue::Entities(vec![eid(2), eid(3)]))]),
+    );
+    let mut log = Log::default();
+    rt.boot(&mut log);
+    for _ in 0..60 {
+        rt.think(DT, &mut log);
+    }
+    for member in [eid(2), eid(3)] {
+        assert!(
+            log.lines.contains(&format!("event Ran {:?}", Some(member))),
+            "{:?}",
+            log.lines
+        );
+    }
+    assert!(event_names(&log).contains(&"Over"), "{:?}", log.lines);
+    assert_eq!(
+        rt.unsupported().get("Run Missing (no such macro function)"),
+        Some(&1)
+    );
+}
+
 /// T09-265, `4_4_bossarena`'s `VulnerabilityControl`: `Main` loops on `i` and a handler counts
 /// its own `i` up to 100; the handler's counter is its thread's own, so `Main` goes on looping.
 #[test]
