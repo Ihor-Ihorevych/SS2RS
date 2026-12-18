@@ -1784,6 +1784,8 @@ pub(crate) fn take_level_screenshot(
                 items_resolved = item_report.resolved;
                 // T05-101: and the weapon pickups and the props that cast one.
                 shadow_casters.extend(crate::item_render::shadow_casters(&gameplay, &item_cache));
+                // T05-102: and the level's static models whose setting is the dynamic shadow.
+                shadow_casters.extend(crate::blob_shadow::static_casters(&scene));
                 tracing::info!(
                     entities = spawn_report.entities.len(),
                     puppets = puppets_total,

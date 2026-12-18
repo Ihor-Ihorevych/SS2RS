@@ -133,6 +133,10 @@ pub struct StaticModel {
     pub configured_animation: String,
     /// What the instance's animation queue holds as the level is stored.
     pub animation: QueuedAnimation,
+    /// Whether its property record's shadow setting (`CStaticModelProperties.9`, `EntityShadowType`) is 1: the engine
+    /// gives the model a dynamic shadow then (0 is the shadow baked into the lightmaps, 2 none). `false` without a
+    /// record.
+    pub casts_shadow: bool,
 }
 
 /// What a placement's animation queue holds as the level is stored (`CModelInstance.2` → `CAnimQueue.1` →
@@ -1316,6 +1320,13 @@ struct InstanceModifiers {
     list: ObjectRef,
 }
 
+/// A static model's property record, read apart: a missing shadow setting costs the shadow, not the model.
+#[derive(MetaDeserialize)]
+struct StaticModelShadow {
+    #[meta(owner = "CStaticModelProperties", name = "9")]
+    setting: i32,
+}
+
 /// Read apart from [`StaticModelEntity`]: a missing name costs the animation, not the model.
 #[derive(MetaDeserialize)]
 struct ConfiguredAnimation {
@@ -1846,7 +1857,10 @@ impl World {
             let name = names.get(&o.id).cloned().unwrap_or_default();
             match class {
                 "CStaticModelEntity" => {
-                    world.static_models.push(static_model(&g, o, serial, name)?);
+                    let record = records.get(&o.id).copied();
+                    world
+                        .static_models
+                        .push(static_model(&g, o, record, serial, name)?);
                 }
                 "CCubeBackgroundEntity" => {
                     let record = records.get(&o.id).copied();
@@ -1944,7 +1958,13 @@ impl World {
     }
 }
 
-fn static_model(g: &Graph<'_>, o: &Object, serial: u32, name: String) -> Result<StaticModel> {
+fn static_model(
+    g: &Graph<'_>,
+    o: &Object,
+    record: Option<&Object>,
+    serial: u32,
+    name: String,
+) -> Result<StaticModel> {
     let entity: StaticModelEntity = g.typed(o, "a static model entity")?;
     let what = format!("the renderable of static model {}", o.id);
     let renderable = g.object(entity.renderable.0, &what)?;
@@ -1968,6 +1988,9 @@ fn static_model(g: &Graph<'_>, o: &Object, serial: u32, name: String) -> Result<
             .typed::<ConfiguredAnimation>(o, "")
             .map_or_else(|_| String::new(), |c| g.ident(c.name).name),
         animation: g.queued_animation(instance_object),
+        casts_shadow: record
+            .and_then(|r| g.typed::<StaticModelShadow>(r, "").ok())
+            .is_some_and(|s| s.setting == 1),
     })
 }
 

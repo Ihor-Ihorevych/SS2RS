@@ -826,6 +826,20 @@ fn the_crumbs_of_the_jungle() {
     }
 }
 
+/// The static models of the jungle whose shadow setting asks for a dynamic shadow (T05-102): 8 of them.
+#[test]
+fn the_dynamic_shadows_of_the_jungle() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let path = files_with_extension(&vfs, "wld")
+        .into_iter()
+        .find(|p| p.as_str().to_ascii_lowercase().ends_with("/1_1_jungle.wld"))
+        .unwrap();
+    let world = World::from_bytes(&vfs.read(&path).unwrap()).unwrap();
+    let casters = world.static_models.iter().filter(|m| m.casts_shadow);
+    assert_eq!(casters.count(), 8);
+}
+
 /// The light sources of `1_1_Jungle` (T04-073, `lighting.md`): one sun with a 1024x1024 shadow buffer, and point
 /// and spot lights with a hot spot inside their fall-off.
 #[test]

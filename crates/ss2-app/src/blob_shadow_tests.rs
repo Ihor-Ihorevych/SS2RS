@@ -1,6 +1,7 @@
 //! Tests of the blob shadows (T05-100).
 
 use super::*;
+use ss2_core::math::Quat;
 
 /// A person-sized box standing on the origin.
 fn person() -> Caster {
@@ -230,4 +231,71 @@ fn a_corner_under_a_wall_is_not_pulled_onto_it() {
     for c in shadow.corners {
         assert!((c.y - LIFT).abs() < 1e-4, "{c:?}");
     }
+}
+
+/// The jungle's sun, as the original's average light finds it in the open (colour in stored values).
+const JUNGLE_SUN: [f32; 3] = [0.8745, 0.7843, 0.5412];
+
+#[test]
+fn a_person_standing_in_the_jungle_sun_darkens_by_three_quarters_of_its_colour() {
+    // The ground under a standing thing is one box height below the ray's start, which the ramp rates 0.75; the
+    // original's disc picture is as bright as the colour in its middle, so that is the strongest darkening of a
+    // thing standing on the ground: the sun's colour times 0.75, as the original's rule has it.
+    let light = Light {
+        towards: Vec3::Y,
+        colour: JUNGLE_SUN,
+    };
+    let shadow = blob(&person(), light, &floor(0.0), &camera(), ASPECT).unwrap();
+    assert_eq!(shadow.colour, [167, 150, 104]);
+}
+
+/// The box of the jungle's `Old_Tree` prop (a log) as its model gives it, and its placement's turn and stretch.
+fn log() -> Caster {
+    Caster {
+        transform: Mat4::from_scale_rotation_translation(
+            Vec3::splat(0.22),
+            Quat::from_rotation_x(0.3) * Quat::from_rotation_y(1.1) * Quat::from_rotation_z(2.9),
+            Vec3::new(125.0, 0.8, -212.0),
+        ),
+        bounds: Aabb::new(
+            Vec3::new(-6.06, -0.61, -25.55),
+            Vec3::new(5.95, 10.4, 25.55),
+        ),
+    }
+}
+
+#[test]
+fn a_big_prop_gets_a_disc_as_wide_as_the_mean_width_of_its_stretched_box_and_not_more() {
+    // The original sizes the disc by the mean of its box's x and z widths once the placement's stretch is in, however
+    // the placement turns the model, with no cap of its own: 0.22 x (12.0 + 51.1) / 2 = 6.9. The box taken as it
+    // is in the model, unstretched, would give 31.
+    let light = Light {
+        towards: Vec3::new(-0.17, 0.69, -0.7).normalize(),
+        colour: JUNGLE_SUN,
+    };
+    let eye = Camera {
+        position: Vec3::new(125.0, 4.0, -190.0),
+        ..Camera::default()
+    };
+    let shadow = blob(&log(), light, &floor(0.0), &eye, ASPECT).unwrap();
+    let side = (shadow.corners[0] - shadow.corners[1]).length();
+    assert!((side - 6.93).abs() < 0.05, "{side}");
+}
+
+#[test]
+fn the_static_models_that_cast_are_the_flagged_placements_with_their_models_box() {
+    let mut scene = ss2_world::scene::LevelScene::test_room();
+    assert!(static_casters(&scene).is_empty());
+    let flagged = scene.instances.len() - 1;
+    scene.instances[flagged].casts_shadow = true;
+    let casters = static_casters(&scene);
+    let [caster] = casters.as_slice() else {
+        panic!("{} casters", casters.len());
+    };
+    assert_eq!(
+        caster.transform,
+        scene.instances[flagged].transform.matrix()
+    );
+    // The test room's models are unit cubes.
+    assert!((caster.bounds.max - caster.bounds.min).abs_diff_eq(Vec3::ONE, 1e-4));
 }

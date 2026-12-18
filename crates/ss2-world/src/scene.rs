@@ -116,6 +116,10 @@ pub struct Instance {
     /// (RFC 0013 amendment 24, T04-077): an index into [`LevelScene::material_sets`]; `None` draws each part with
     /// its own [`ModelPart::material`]. See [`LevelScene::part_material`].
     pub materials: Option<u32>,
+    /// Whether the placement's record asks for a dynamic shadow (`EntityShadowType` 1; roadmap T05-102): the app lays a
+    /// blob shadow under it. Placements that are not static models of the world (procedural geometry, stand-ins for
+    /// broken pieces) have none.
+    pub casts_shadow: bool,
 }
 
 /// One drawable piece of an animated model: a skinned mesh with one material (RFC 0013 amendment 8).
@@ -1533,6 +1537,7 @@ impl LevelScene {
             lightmap: None,
             entity: None,
             materials: None,
+            casts_shadow: false,
         };
         let id = Quat::IDENTITY;
         let ramp = 20f32.to_radians();
@@ -2163,6 +2168,7 @@ mod tests {
             lightmap: None,
             entity: None,
             materials: None,
+            casts_shadow: false,
         });
         let after = room.bounds().unwrap();
         assert!(after.max.x >= 100.5 && after.min == before.min);

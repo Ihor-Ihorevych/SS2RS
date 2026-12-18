@@ -246,6 +246,8 @@ struct Playing {
     tracers: crate::tracers::Tracers,
     /// The blob shadows' disc (T05-100).
     blob_shadows: crate::blob_shadow::BlobShadows,
+    /// The level's static models that cast a blob shadow (T05-102).
+    static_casters: Vec<crate::blob_shadow::Caster>,
     debris_clock: f64,
     /// Sam's own body, drawn while the view is behind him (T09-222).
     player_body: puppet_render::PlayerBody,
@@ -1042,6 +1044,7 @@ impl App {
             Some(particles)
         });
         lap("particles");
+        let static_casters = crate::blob_shadow::static_casters(session.scene());
         tracing::info!(?laps, level = %level_id, "level entered on the main thread (ms since the call began)");
         self.phase = Some(Phase::Playing(Box::new(Playing {
             session,
@@ -1088,6 +1091,7 @@ impl App {
             debris: Default::default(),
             tracers: Default::default(),
             blob_shadows: Default::default(),
+            static_casters,
             debris_clock: 0.0,
             player_body: puppet_render::PlayerBody::default(),
         })));
@@ -3233,6 +3237,7 @@ impl App {
                                 playing.session.gameplay(),
                                 &playing.item_cache,
                             ));
+                            casters.extend_from_slice(&playing.static_casters);
                             let world = playing.session.collision_world();
                             let ground = crate::blob_shadow::ground_in(world);
                             playing
