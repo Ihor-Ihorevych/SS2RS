@@ -886,3 +886,20 @@ fn what_lies_on_a_hit_platform_falls_to_the_floor_and_can_be_taken() {
     };
     assert_eq!(run(), run());
 }
+
+#[test]
+fn only_the_dynamic_shadow_setting_casts_a_shadow() {
+    let with = |value: Option<i64>| {
+        let record = prop(1, [0.0; 3]);
+        match value {
+            Some(v) => record.member("SPropEntity", "204", RecordValue::Int(v)),
+            None => record,
+        }
+    };
+    assert!(!casts_dynamic_shadow(&with(None)), "no setting, no shadow");
+    assert!(!casts_dynamic_shadow(&with(Some(0))), "0 is the baked one");
+    assert!(casts_dynamic_shadow(&with(Some(1))), "1 is the dynamic one");
+    assert!(!casts_dynamic_shadow(&with(Some(2))), "2 is none");
+    let template = prop(2, [0.0; 3]).member("SPropProperties", "13", RecordValue::Int(1));
+    assert!(casts_dynamic_shadow(&template), "a template's own record");
+}
