@@ -80,6 +80,7 @@ fn date(written: SystemTime) -> String {
 
 /// The saves in `dir`, newest first, with what each file says of itself. Files that are not saves are left out.
 pub(super) fn list_saves(dir: &Path, now: SystemTime) -> Vec<(SlotEntry, SystemTime)> {
+    crate::save_writer::flush();
     let Ok(read) = std::fs::read_dir(dir) else {
         return Vec::new();
     };

@@ -2407,6 +2407,14 @@ impl App {
                                 for model in &flying.items {
                                     playing.item_cache.load(renderer, vfs, model);
                                 }
+                                // The models the placed items and props show, and a broken prop's next phase:
+                                // the first frame and the first break read them here, not in play.
+                                playing.item_cache.warm(
+                                    renderer,
+                                    vfs,
+                                    playing.session.gameplay(),
+                                    &flying.substitutes,
+                                );
                                 tracing::info!(
                                     projectiles,
                                     pieces,

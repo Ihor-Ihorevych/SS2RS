@@ -201,6 +201,18 @@ fn a_prop_whose_model_has_no_destruction_data_is_unhurtable() {
 }
 
 #[test]
+fn the_models_a_break_turns_into_are_named_for_loading_ahead() {
+    let models = [
+        (CRATE, data(50, 0, Substitute::Model(BROKEN.into()))),
+        (BROKEN, data(30, 0, Substitute::None)),
+    ];
+    let (world, _) = world_with(&[prop(1, [0.0; 3])], &models);
+    let flying = world.flying_models();
+    assert_eq!(flying.substitutes.len(), 1);
+    assert!(flying.substitutes.contains(BROKEN));
+}
+
+#[test]
 fn a_substitute_model_is_the_next_phase_and_a_kick_takes_every_phase() {
     let models = [
         (CRATE, data(50, 0, Substitute::Model(BROKEN.into()))),

@@ -1873,6 +1873,7 @@ fn choosing_a_profile_puts_its_saves_and_settings_in_force() {
 /// An app playing the test room, saving into a folder of its own.
 fn playing_with_saves(name: &str) -> (App, PathBuf) {
     let dir = std::env::temp_dir().join(format!("ss2rs-test-{name}-{}", std::process::id()));
+    crate::save_writer::flush();
     let _ = std::fs::remove_file(dir.join(saves::AUTO_SAVE));
     let mut a = app();
     a.save_dir = Some(dir.clone());
@@ -1882,6 +1883,7 @@ fn playing_with_saves(name: &str) -> (App, PathBuf) {
 }
 
 fn drop_saves(dir: &std::path::Path) {
+    crate::save_writer::flush();
     let _ = std::fs::remove_file(dir.join(saves::AUTO_SAVE));
     let _ = std::fs::remove_dir(dir);
 }
@@ -1891,11 +1893,13 @@ fn drop_saves(dir: &std::path::Path) {
 fn a_chapter_that_has_begun_is_autosaved_on_the_next_frame() {
     let (mut a, dir) = playing_with_saves("chapter-autosave");
     let file = dir.join(saves::AUTO_SAVE);
+    crate::save_writer::flush();
     std::fs::remove_file(&file).expect("the save of the level's start");
     a.advance(0.01);
     assert!(!file.exists(), "nothing is saved without a new chapter");
     a.autosave_due = true;
     a.advance(0.01);
+    crate::save_writer::flush();
     assert!(file.exists() && !a.autosave_due);
     drop_saves(&dir);
 }
