@@ -515,6 +515,19 @@ fn auto_2_1() {
     run("2_1_swamp", 1500.0);
 }
 
+/// T09-633: Prince Chan's arena from its start, on foot, with what the scripts wait for.
+#[test]
+#[ignore = "T09-633: long, run by hand"]
+fn auto_3_5() {
+    run(
+        "3_5_bossarena",
+        std::env::var("SS2_AUTO_MAX")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(900.0),
+    );
+}
+
 /// The levels the headless census (`ss2-game`'s `level_exits`, which has no scene) cannot leave:
 /// the same bot, with the scene and the real collision. `SS2_AUTO_MAX` is the game seconds.
 fn auto_stuck(level: &str) {
