@@ -54,6 +54,35 @@ jobs:
       - name: Script tests (the deterministic release archive)
         run: python3 -m unittest discover -s scripts
 
+  # The Android APK (T03-006, docs/ANDROID.md): ss2-android packed by `cargo apk`, signed with a throwaway debug key.
+  # Nothing here is required to merge; the APK is kept as a workflow artifact (14 days) so a branch can be tried on a phone.
+  android:
+    name: android (debug-signed APK)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          target: aarch64-linux-android
+      - name: Android SDK platform and build tools (the runner image has the SDK and the NDK)
+        run: |
+          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" >/dev/null
+          echo "NDK: ${ANDROID_NDK_HOME}"
+      - name: cargo-apk (cached)
+        uses: actions/cache@v6
+        with:
+          path: ~/.cargo/bin/cargo-apk
+          key: cargo-apk-0.10.0-${{ runner.os }}
+      - name: Build the APK
+        run: scripts/android-apk.sh --locked
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ss2rs-android-arm64-${{ github.sha }}
+          path: target/android/apk/ss2rs.apk
+          if-no-files-found: error
+          retention-days: 14
+
   deny:
     runs-on: ubuntu-latest
     steps:

@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Builds the Android APK (roadmap T03-006, docs/ANDROID.md): the `ss2-android` crate packed by `cargo apk` into
+# `target/android/apk/ss2rs.apk` (arm64-v8a, NativeActivity, optimised by the `android` profile).
+#
+#   scripts/android-apk.sh            # build it
+#   scripts/android-apk.sh --locked   # extra arguments go to `cargo apk build`
+#
+# Needs: the Rust target `aarch64-linux-android`, an Android SDK (ANDROID_HOME) with a platform and build-tools
+# and an NDK (ANDROID_NDK_ROOT or ANDROID_NDK_HOME), a JDK (`keytool`). The APK is signed with a *debug* key that
+# is generated on this machine if it is missing (`~/.android/debug.keystore`): no key is ever kept in the repository.
+set -euo pipefail
+
+: "${ANDROID_HOME:?set ANDROID_HOME to the Android SDK folder}"
+export ANDROID_NDK_ROOT="${ANDROID_NDK_ROOT:-${ANDROID_NDK_HOME:-}}"
+: "${ANDROID_NDK_ROOT:?set ANDROID_NDK_ROOT (or ANDROID_NDK_HOME) to an NDK folder}"
+
+# cargo-apk packs the library into an APK; the version is pinned so that a build means the same thing everywhere.
+if ! command -v cargo-apk >/dev/null 2>&1; then
+  cargo install cargo-apk --version 0.10.0 --locked
+fi
+
+# The debug key: the same file and password as Android Studio's, created like `cargo apk` creates it for its own
+# `dev` profile (our profile is `android`, so it has to be named here).
+keystore="${HOME}/.android/debug.keystore"
+if [ ! -f "${keystore}" ]; then
+  mkdir -p "$(dirname "${keystore}")"
+  keytool -genkeypair -v -keystore "${keystore}" -storepass android -alias androiddebugkey -keypass android \
+    -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US" >/dev/null
+fi
+export CARGO_APK_ANDROID_KEYSTORE="${keystore}"
+export CARGO_APK_ANDROID_KEYSTORE_PASSWORD=android
+
+cargo apk build -p ss2-android --profile android "$@"
+ls -l "${CARGO_TARGET_DIR:-target}/android/apk/ss2rs.apk"

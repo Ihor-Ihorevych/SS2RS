@@ -1,5 +1,7 @@
 //! ss2-platform — window, input, lifecycle and platform paths (track T03)
 
+#[cfg(target_os = "android")]
+pub mod android;
 pub mod clipboard;
 pub mod display;
 pub mod gamepad;

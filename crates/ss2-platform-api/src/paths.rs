@@ -38,6 +38,11 @@ impl UserDirs {
     /// [`Error::Invalid`] when the platform has no home directory for this user (for example a
     /// service account without a profile): use portable mode there.
     pub fn detect() -> Result<Self> {
+        // Android has no home directory: the entry point names the app's own storage (T03-006).
+        #[cfg(target_os = "android")]
+        if let Some(dirs) = ANDROID_DIRS.get() {
+            return Ok(dirs.clone());
+        }
         let base = directories::BaseDirs::new().ok_or_else(|| {
             Error::invalid(
                 "user directories",
@@ -54,6 +59,30 @@ impl UserDirs {
                 .to_path_buf(),
         })
     }
+}
+
+impl UserDirs {
+    /// The layout inside one app-private folder `files` (Android's `getFilesDir()`): `config`, `data`, `cache` and
+    /// `state` below it, so that the usual `SS2RS` sub-folders end up inside the app's own storage.
+    pub fn under_app_files(files: impl AsRef<Path>) -> Self {
+        let files = files.as_ref();
+        Self {
+            config: files.join("config"),
+            data: files.join("data"),
+            cache: files.join("cache"),
+            state: files.join("state"),
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+static ANDROID_DIRS: std::sync::OnceLock<UserDirs> = std::sync::OnceLock::new();
+
+/// Android only: name the app's own storage before anything asks for [`UserDirs::detect`]
+/// (`ss2-android`'s entry point, from the activity's files folder). The first call wins.
+#[cfg(target_os = "android")]
+pub fn set_android_dirs(dirs: UserDirs) {
+    let _ = ANDROID_DIRS.set(dirs);
 }
 
 /// Whether the app keeps its files next to the executable (portable) or in the per-user
@@ -239,6 +268,16 @@ mod tests {
             p.bindings_file(),
             Path::new("root").join("config").join("bindings.toml")
         );
+    }
+
+    #[test]
+    fn app_files_hold_every_base_directory_and_keep_saves_apart_from_the_cache() {
+        let paths = PlatformPaths::from_user_dirs(&UserDirs::under_app_files("files"));
+        assert_eq!(paths.config_dir, Path::new("files/config/SS2RS"));
+        assert!(paths.save_dir.starts_with("files/data"));
+        assert!(paths.cache_dir.starts_with("files/cache"));
+        assert!(paths.log_dir.starts_with("files/state"));
+        assert!(!paths.cache_dir.starts_with(&paths.save_dir));
     }
 
     #[test]

@@ -1,0 +1,54 @@
+[package]
+name = "ss2-android"
+description = "the Android entry point of the SS2RS client: a NativeActivity library (T03-006)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+# `libss2_android.so`, which the APK packs (`cargo apk build -p ss2-android`, `docs/ANDROID.md`). On other targets the
+# crate is empty, so a workspace build on a PC only links an empty library.
+[lib]
+name = "ss2_android"
+crate-type = ["cdylib"]
+
+[lints]
+workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+android-activity = { workspace = true, features = ["native-activity"] }
+ss2-app = { path = "../ss2-app" }
+ss2-platform = { path = "../ss2-platform" }
+ss2-platform-api = { path = "../ss2-platform-api" }
+
+# What `cargo apk` writes into AndroidManifest.xml. No permissions: the game data is read from the app's own folder on
+# the shared storage (`Android/data/<package>/files`), which needs none. The activity is the stock `NativeActivity`
+# (no Java code, no Gradle); GameActivity, for the soft keyboard, is a later step (T03-021).
+[package.metadata.android]
+package = "io.github.ihorihorevych.ss2rs"
+apk_name = "ss2rs"
+build_targets = ["aarch64-linux-android"]
+
+[package.metadata.android.sdk]
+min_sdk_version = 26
+target_sdk_version = 35
+
+[package.metadata.android.application]
+label = "Serious Sam 2 (SS2RS)"
+theme = "@android:style/Theme.NoTitleBar.Fullscreen"
+
+[package.metadata.android.application.activity]
+orientation = "sensorLandscape"
+config_changes = "orientation|keyboardHidden|screenSize|screenLayout|uiMode|smallestScreenSize|density|keyboard|navigation"
+
+# Vulkan is what the renderer wants; the GLES path of wgpu is the fallback, so neither is required.
+[[package.metadata.android.uses_feature]]
+name = "android.hardware.vulkan.version"
+required = false
+version = 0x400003
+
+[[package.metadata.android.uses_feature]]
+name = "android.hardware.touchscreen"
+required = false
