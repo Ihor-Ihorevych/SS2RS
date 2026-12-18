@@ -3380,6 +3380,12 @@ impl AppHandler for App {
         let started = Instant::now();
         // The frame that enters a level (spawning, the first upload) is not one of play.
         let was_playing = self.is_playing();
+        // T10-123: the options' controller dead zone reaches the pad reader at once, in menus and in play.
+        ss2_platform::gamepad::shared_stick_dead_zone().set(
+            ss2_platform::gamepad::stick_dead_zone_of_slider(
+                self.game.gameplay.controller_dead_zone,
+            ),
+        );
         self.poll_wizard();
         if self.wizard.is_none()
             && let Some(id) = self.start_level.take()

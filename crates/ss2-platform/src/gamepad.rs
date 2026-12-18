@@ -14,15 +14,59 @@
 //! - a pad that disconnects **releases** everything it held.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use gilrs::ff::{BaseEffect, BaseEffectType, Effect, EffectBuilder, Replay, Ticks};
 use gilrs::{Axis, Button, EventType, Gilrs, GilrsBuilder};
 use ss2_platform_api::{GamepadAxis, GamepadButton, GamepadId, InputEvent};
 
-/// The original's default stick dead zone: 15000 out of the 32767 a thumb stick reports (the profile's dead zone slider at its default
-/// position of 50 sits in the original's allowed range of 5000 to 25000; that this default maps to 15000 is the stand-in guess).
+/// The original's stick dead zone at the profile slider's default position of 50: 15000 out of the 32767 a thumb stick reports.
 pub const ORIGINAL_STICK_DEAD_ZONE: f32 = 15000.0 / 32767.0;
+
+/// What a thumb stick reports at full deflection in the original (the scale of its dead zone numbers).
+const STICK_FULL_SCALE: f32 = 32767.0;
+/// The original's dead zone at the bottom of the profile slider (0), and what each of the slider's 100 steps adds: the slider reaches 25000 at 100.
+const SLIDER_DEAD_ZONE_BASE: f32 = 5000.0;
+const SLIDER_DEAD_ZONE_SPAN: f32 = 20000.0;
+
+/// The stick dead zone (a fraction of full deflection) of the profile's dead zone slider, given as the fraction `0.0..=1.0` of its 0 to 100 (the slider's
+/// default, 50, is `0.5`). The original maps the slider linearly onto 5000 to 25000 of 32767 and rounds to a whole number. A value outside `0..=1` or not
+/// a number is limited (NaN reads as the default).
+pub fn stick_dead_zone_of_slider(slider: f32) -> f32 {
+    let slider = if slider.is_nan() { 0.5 } else { slider };
+    let raw = (slider * SLIDER_DEAD_ZONE_SPAN + SLIDER_DEAD_ZONE_BASE).round();
+    raw.clamp(SLIDER_DEAD_ZONE_BASE, 25000.0) / STICK_FULL_SCALE
+}
+
+/// The stick dead zone as a number several parts of the program can share: the options screen sets it, the translator in the window loop reads it, with no
+/// message between them. Cloning gives another handle to the same value.
+#[derive(Clone, Debug)]
+pub struct StickDeadZone(Arc<AtomicU32>);
+
+impl StickDeadZone {
+    /// A new, unshared value.
+    pub fn new(dead_zone: f32) -> Self {
+        Self(Arc::new(AtomicU32::new(dead_zone.to_bits())))
+    }
+
+    /// The dead zone now, a fraction of full deflection.
+    pub fn get(&self) -> f32 {
+        f32::from_bits(self.0.load(Ordering::Relaxed))
+    }
+
+    /// Change the dead zone for everyone holding this value.
+    pub fn set(&self, dead_zone: f32) {
+        self.0.store(dead_zone.to_bits(), Ordering::Relaxed);
+    }
+}
+
+/// The program-wide stick dead zone that [`GamepadSource`] (the pad reader of the window loop) follows; starts at [`ORIGINAL_STICK_DEAD_ZONE`].
+pub fn shared_stick_dead_zone() -> &'static StickDeadZone {
+    static SHARED: OnceLock<StickDeadZone> = OnceLock::new();
+    SHARED.get_or_init(|| StickDeadZone::new(ORIGINAL_STICK_DEAD_ZONE))
+}
 
 /// How the raw values are filtered.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -160,6 +204,7 @@ struct PadState {
 /// Turns [`PadEvent`]s into [`InputEvent`]s; see the module documentation.
 pub struct GamepadTranslator {
     config: GamepadConfig,
+    stick_dead_zone: StickDeadZone,
     pads: BTreeMap<u32, PadState>,
 }
 
@@ -168,8 +213,16 @@ impl GamepadTranslator {
     pub fn new(config: GamepadConfig) -> Self {
         Self {
             config,
+            stick_dead_zone: StickDeadZone::new(config.stick_dead_zone),
             pads: BTreeMap::new(),
         }
+    }
+
+    /// Follow `dead_zone` for the sticks (instead of the fixed one of the config) from now on, so it can be changed while the game runs.
+    #[must_use]
+    pub fn with_stick_dead_zone(mut self, dead_zone: StickDeadZone) -> Self {
+        self.stick_dead_zone = dead_zone;
+        self
     }
 
     /// How many pads are connected.
@@ -247,6 +300,7 @@ impl GamepadTranslator {
             out.push(InputEvent::GamepadConnected(pad));
         }
         let config = self.config;
+        let stick_dead_zone = self.stick_dead_zone.get();
         let state = self.pads.get_mut(&pad.0).expect("inserted above");
         match event {
             PadEvent::Connected | PadEvent::Disconnected => {}
@@ -286,7 +340,7 @@ impl GamepadTranslator {
                         let (x, y) = axial_dead_zone(
                             state.sticks[base],
                             state.sticks[base + 1],
-                            config.stick_dead_zone,
+                            stick_dead_zone,
                         );
                         let (ax, ay) = if left {
                             (GamepadAxis::LeftStickX, GamepadAxis::LeftStickY)
@@ -364,7 +418,8 @@ impl GamepadSource {
         let gilrs = builder.build().map_err(|e| e.to_string())?;
         Ok(Self {
             gilrs,
-            translator: GamepadTranslator::new(config),
+            translator: GamepadTranslator::new(config)
+                .with_stick_dead_zone(shared_stick_dead_zone().clone()),
             ids: BTreeMap::new(),
             effects: BTreeMap::new(),
         })
@@ -542,6 +597,56 @@ mod tests {
             GamepadConfig::default().stick_dead_zone,
             ORIGINAL_STICK_DEAD_ZONE
         );
+    }
+
+    #[test]
+    fn the_dead_zone_slider_maps_linearly_onto_5000_to_25000_of_32767() {
+        let units = |slider: f32| (stick_dead_zone_of_slider(slider) * 32767.0).round();
+        assert_eq!(units(0.0), 5000.0);
+        assert_eq!(units(0.5), 15000.0, "the slider's default");
+        assert_eq!(units(1.0), 25000.0);
+        // 200 a step of the 0 to 100 slider.
+        assert_eq!(units(0.01), 5200.0);
+        assert_eq!(units(0.25), 10000.0);
+        // Limited, never trusted; NaN reads as the default.
+        assert_eq!(units(-3.0), 5000.0);
+        assert_eq!(units(9.0), 25000.0);
+        assert_eq!(units(f32::NAN), 15000.0);
+        assert_eq!(stick_dead_zone_of_slider(0.5), ORIGINAL_STICK_DEAD_ZONE);
+    }
+
+    #[test]
+    fn a_shared_dead_zone_changes_what_a_running_translator_reports() {
+        let shared = StickDeadZone::new(0.1);
+        let mut t =
+            GamepadTranslator::new(GamepadConfig::default()).with_stick_dead_zone(shared.clone());
+        let pad = GamepadId(0);
+        let push = |t: &mut GamepadTranslator, value: f32| {
+            t.translate(
+                pad,
+                PadEvent::Axis {
+                    axis: Axis::RightStickX,
+                    value,
+                },
+            )
+        };
+        let reads = |events: &[InputEvent]| {
+            events.iter().any(|e| {
+                matches!(
+                    e,
+                    InputEvent::GamepadAxis {
+                        axis: GamepadAxis::RightStickX,
+                        value,
+                        ..
+                    } if *value > 0.0
+                )
+            })
+        };
+        assert!(reads(&push(&mut t, 0.3)), "outside a dead zone of 0.1");
+        push(&mut t, 0.0);
+        shared.set(0.5);
+        assert!(!reads(&push(&mut t, 0.3)), "inside the widened dead zone");
+        assert_eq!(shared_stick_dead_zone().get(), ORIGINAL_STICK_DEAD_ZONE);
     }
 
     #[test]

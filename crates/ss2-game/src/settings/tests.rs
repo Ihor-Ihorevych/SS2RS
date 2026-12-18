@@ -46,6 +46,7 @@ fn everything_different() -> GameSettings {
         mouse_sensitivity: 2.5,
         invert_mouse: true,
         mouse_smoothing: false,
+        controller_dead_zone: 0.8,
     };
     s.crosshair = CrosshairSettings {
         picture: Some(11),
@@ -959,7 +960,12 @@ fn the_gameplay_tab_has_the_weapon_options_and_the_mouse() {
     let ids: Vec<&str> = screen.rows_in(4).iter().map(|r| r.id.as_str()).collect();
     assert_eq!(
         ids,
-        ["mouse_sensitivity", "invert_mouse", "mouse_smoothing"]
+        [
+            "mouse_sensitivity",
+            "invert_mouse",
+            "mouse_smoothing",
+            "controller_dead_zone"
+        ]
     );
     assert_eq!(screen.row("combo_weapons").unwrap().label, "Combo weapons");
     assert_eq!(
@@ -1446,4 +1452,26 @@ fn the_display_values_are_saved_and_an_older_options_file_loads_the_shipped_ones
         GameSettings::default().with_options_text(wild).display,
         DisplaySettings::default()
     );
+}
+
+#[test]
+fn the_controller_dead_zone_starts_at_the_originals_slider_default_and_is_saved() {
+    // The original's slider starts at 50 of 100.
+    assert_eq!(GameplaySettings::default().controller_dead_zone, 0.5);
+    let screen = default_screen();
+    let row = screen.row("controller_dead_zone").unwrap();
+    assert_eq!(row.label, "Controller dead zone");
+    assert_eq!(screen.applied("controller_dead_zone"), Some("0.5"));
+    // An options file written before the row existed leaves the default.
+    let old = GameSettings::default().with_options_text("mouse_sensitivity = \"2\"\n");
+    assert_eq!(old.gameplay.controller_dead_zone, 0.5);
+    // A chosen value is written and read back; a value outside the slider is refused (the row keeps its default).
+    let mut chosen = GameSettings::default();
+    chosen.gameplay.controller_dead_zone = 0.25;
+    let text = chosen.options_text();
+    assert!(text.contains("controller_dead_zone = \"0.25\""), "{text}");
+    let back = GameSettings::default().with_options_text(&text);
+    assert_eq!(back.gameplay.controller_dead_zone, 0.25);
+    let bad = GameSettings::default().with_options_text("controller_dead_zone = \"7\"\n");
+    assert_eq!(bad.gameplay.controller_dead_zone, 0.5);
 }
