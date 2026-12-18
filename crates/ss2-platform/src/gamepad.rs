@@ -20,21 +20,24 @@ use gilrs::ff::{BaseEffect, BaseEffectType, Effect, EffectBuilder, Replay, Ticks
 use gilrs::{Axis, Button, EventType, Gilrs, GilrsBuilder};
 use ss2_platform_api::{GamepadAxis, GamepadButton, GamepadId, InputEvent};
 
+/// The original's default stick dead zone: 15000 out of the 32767 a thumb stick reports (the profile's dead zone slider at its default
+/// position of 50 sits in the original's allowed range of 5000 to 25000; that this default maps to 15000 is the stand-in guess).
+pub const ORIGINAL_STICK_DEAD_ZONE: f32 = 15000.0 / 32767.0;
+
 /// How the raw values are filtered.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GamepadConfig {
-    /// The radius of the dead zone of each stick, as a fraction of full deflection (limited to
-    /// `0.0..=0.95`).
+    /// The dead zone of each stick axis, as a fraction of full deflection (limited to `0.0..=0.95`).
     pub stick_dead_zone: f32,
     /// The dead zone of each analog trigger (limited to `0.0..=0.95`).
     pub trigger_dead_zone: f32,
 }
 
 impl Default for GamepadConfig {
-    /// A stick dead zone of 0.15 (typical for worn thumb sticks) and a trigger dead zone of 0.05.
+    /// The original's stick dead zone (15000 of 32767, the profile's default slider position) and a trigger dead zone of 0.05.
     fn default() -> Self {
         Self {
-            stick_dead_zone: 0.15,
+            stick_dead_zone: ORIGINAL_STICK_DEAD_ZONE,
             trigger_dead_zone: 0.05,
         }
     }
@@ -116,20 +119,18 @@ pub fn pad_event_from_gilrs(event: &EventType) -> Option<PadEvent> {
     })
 }
 
-/// The radial dead zone of a stick: inside the circle of radius `dead_zone` the stick reads zero;
-/// outside it the length is stretched so that the edge of the circle reads 0 and full deflection
-/// reads 1, the direction is kept, and a square pad's corner (longer than 1) is limited to the unit circle.
-pub fn radial_dead_zone(x: f32, y: f32, dead_zone: f32) -> (f32, f32) {
-    if !x.is_finite() || !y.is_finite() {
-        return (0.0, 0.0);
-    }
+/// The dead zone of a stick as the original has it: each axis on its own (a square, not a circle), `dead_zone` and below reads
+/// zero, the rest is stretched in a straight line to full deflection at 1. There is no curve: the response is linear.
+pub fn axial_dead_zone(x: f32, y: f32, dead_zone: f32) -> (f32, f32) {
     let dead_zone = dead_zone.clamp(0.0, 0.95);
-    let length = x.hypot(y);
-    if length <= dead_zone || length == 0.0 {
-        return (0.0, 0.0);
-    }
-    let scaled = ((length - dead_zone) / (1.0 - dead_zone)).min(1.0);
-    (x / length * scaled, y / length * scaled)
+    let one = |v: f32| {
+        if !v.is_finite() || v.abs() <= dead_zone {
+            0.0
+        } else {
+            v.signum() * ((v.abs() - dead_zone) / (1.0 - dead_zone)).min(1.0)
+        }
+    };
+    (one(x), one(y))
 }
 
 /// The dead zone of a trigger: `0.0..=dead_zone` reads 0, the rest is stretched to `0.0..=1.0`.
@@ -282,7 +283,7 @@ impl GamepadTranslator {
                         };
                         state.sticks[slot] = value;
                         let base = if left { 0 } else { 2 };
-                        let (x, y) = radial_dead_zone(
+                        let (x, y) = axial_dead_zone(
                             state.sticks[base],
                             state.sticks[base + 1],
                             config.stick_dead_zone,
@@ -443,7 +444,10 @@ mod tests {
     const PAD: GamepadId = GamepadId(0);
 
     fn translator() -> GamepadTranslator {
-        GamepadTranslator::new(GamepadConfig::default())
+        GamepadTranslator::new(GamepadConfig {
+            stick_dead_zone: 0.15,
+            ..GamepadConfig::default()
+        })
     }
 
     fn connected() -> GamepadTranslator {
@@ -513,43 +517,31 @@ mod tests {
     // ---- dead zones ------------------------------------------------------------------------
 
     #[test]
-    fn the_radial_dead_zone_zeroes_the_inside_and_stretches_the_rest_to_full_range() {
-        assert_eq!(radial_dead_zone(0.0, 0.0, 0.15), (0.0, 0.0));
+    fn the_stick_dead_zone_is_per_axis_linear_and_stretched_to_full_range() {
+        let dz = 0.4;
+        assert_eq!(axial_dead_zone(0.0, 0.0, dz), (0.0, 0.0));
         assert_eq!(
-            radial_dead_zone(0.1, 0.1, 0.15),
+            axial_dead_zone(0.4, -0.4, dz),
             (0.0, 0.0),
-            "inside the circle, though each axis is under it"
+            "the edge is dead"
         );
+        // A square, not a circle: one axis past the zone reads while the other, inside it, stays zero.
+        let (x, y) = axial_dead_zone(0.7, 0.39, dz);
+        assert!((x - 0.5).abs() < 1e-6 && y == 0.0, "{x} {y}");
+        assert_eq!(axial_dead_zone(1.0, -1.0, dz), (1.0, -1.0));
+        // Linear: half way between the edge and full reads one half, with the sign kept.
+        let (x, _) = axial_dead_zone(-0.7, 0.0, dz);
+        assert!((x + 0.5).abs() < 1e-6);
+        assert_eq!(axial_dead_zone(f32::NAN, 5.0, dz), (0.0, 1.0));
+    }
+
+    #[test]
+    fn the_default_stick_dead_zone_is_the_originals() {
+        assert!((ORIGINAL_STICK_DEAD_ZONE * 32767.0 - 15000.0).abs() < 1e-2);
         assert_eq!(
-            radial_dead_zone(0.15, 0.0, 0.15),
-            (0.0, 0.0),
-            "the edge is still dead"
+            GamepadConfig::default().stick_dead_zone,
+            ORIGINAL_STICK_DEAD_ZONE
         );
-        // Each axis is under the dead zone, but the stick is 0.198 from the centre: a circle, not a square.
-        let (x, y) = radial_dead_zone(0.14, 0.14, 0.15);
-        assert!(x > 0.0 && (x - y).abs() < 1e-6, "{x} {y}");
-        let (x, y) = radial_dead_zone(1.0, 0.0, 0.15);
-        assert!(
-            (x - 1.0).abs() < 1e-6 && y == 0.0,
-            "full deflection stays full"
-        );
-        let (x, _) = radial_dead_zone(0.575, 0.0, 0.15);
-        assert!(
-            (x - 0.5).abs() < 1e-5,
-            "halfway between the edge and full reads one half: {x}"
-        );
-        let (x, y) = radial_dead_zone(0.8, 0.6, 0.2); // length 1.0, direction (0.8, 0.6)
-        assert!(
-            (x - 0.8).abs() < 1e-5 && (y - 0.6).abs() < 1e-5,
-            "the direction is kept: {x} {y}"
-        );
-        let (x, y) = radial_dead_zone(1.0, 1.0, 0.15); // a square pad's corner: longer than 1
-        assert!(
-            ((x * x + y * y).sqrt() - 1.0).abs() < 1e-5 && (x - y).abs() < 1e-6,
-            "limited to the unit circle: {x} {y}"
-        );
-        let (x, y) = radial_dead_zone(-0.9, 0.0, 0.15);
-        assert!(x < 0.0 && y == 0.0, "signs are kept");
     }
 
     #[test]
@@ -655,17 +647,10 @@ mod tests {
         );
         let events = axis(&mut t, Axis::LeftStickX, 1.0);
         assert!((value_of(&events, GamepadAxis::LeftStickX).unwrap() - 1.0).abs() < 1e-6);
-        // Pushing the other axis changes the direction and the length: the first axis is re-reported.
+        // The axes are independent: pushing the other one reports only that one, and the first stays at full.
         let events = axis(&mut t, Axis::LeftStickY, 1.0);
-        let (x, y) = (
-            value_of(&events, GamepadAxis::LeftStickX).unwrap(),
-            value_of(&events, GamepadAxis::LeftStickY).unwrap(),
-        );
-        assert!(
-            (x - y).abs() < 1e-5 && (x * x + y * y).sqrt() <= 1.0 + 1e-5,
-            "a diagonal: {x} {y}"
-        );
-        // Letting go returns both to exactly zero.
+        assert!((value_of(&events, GamepadAxis::LeftStickY).unwrap() - 1.0).abs() < 1e-5);
+        assert!(value_of(&events, GamepadAxis::LeftStickX).is_none());
         axis(&mut t, Axis::LeftStickX, 0.0);
         let events = axis(&mut t, Axis::LeftStickY, 0.0);
         assert_eq!(value_of(&events, GamepadAxis::LeftStickY), Some(0.0));

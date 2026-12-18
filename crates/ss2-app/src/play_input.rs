@@ -26,8 +26,8 @@ use crate::weapon_keys::{WeaponInput, WeaponKeys};
 /// a mouse count by 0.01 radian times it, so a held key is 1000 counts a second (T10-097).
 pub(crate) const LOOK_KEY_SPEED: f32 = 1000.0;
 
-/// How fast a fully pushed right stick turns, in look units (mouse pixels) per second.
-pub(crate) const STICK_LOOK_SPEED: f32 = 1400.0;
+/// How fast a fully pushed right stick turns: the original feeds each stick direction in as the same 0 to 1 command value as a held look key, so full deflection turns as fast as the key (10 radians a second times the sensitivity, linear in the push, no ramp-up).
+pub(crate) const STICK_LOOK_SPEED: f32 = LOOK_KEY_SPEED;
 
 /// How far an analog trigger must be pulled to count as pressed (T10-115).
 const TRIGGER_PRESS: f32 = 0.5;
@@ -534,7 +534,7 @@ mod tests {
         assert_eq!(i.movement, Vec3::new(-0.5, 1.0, 1.0));
         assert_eq!(
             i.look,
-            Vec2::new(700.0, -700.0),
+            Vec2::new(500.0, -500.0),
             "right and up, for half a second"
         );
         assert!(i.jump && i.toggle_fly);
