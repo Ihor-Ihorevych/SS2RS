@@ -4683,6 +4683,15 @@ impl GameplayWorld {
                 TRIGGER_TICK_HZ,
             );
         }
+        self.place_movers();
+    }
+
+    /// Put every mover at the pose its current clip gives it now, which the model's readers (the
+    /// mover's own and its children's world placement) see from then on. [`Self::think_mechanisms`]
+    /// does this at its end; a caller that needs the placements a script's `PlayAnim` has just
+    /// asked for before the next tick (the chapter teleport of `TeleportPlayersToCurentChapter`,
+    /// T09-623) calls it itself. A clip that has just started is at its first pose.
+    pub fn place_movers(&mut self) {
         let updates: Vec<(EntityId, Transform)> = self
             .movers
             .iter()

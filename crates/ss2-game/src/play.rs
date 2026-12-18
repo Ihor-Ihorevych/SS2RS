@@ -745,6 +745,10 @@ impl PlaySession {
         }
         // T09-534: `TeleportPlayersToCurentChapter` puts the player where the chapter starts him.
         if self.gameplay.take_chapter_teleport() {
+            // The chapter's marker may ride a mover (the cable car of `2_4`) that the same script
+            // has just sent to its place: the placement is where the mover is now, not where it
+            // stood before this tick's mechanisms (T09-623).
+            self.gameplay.place_movers();
             let (feet, yaw) = self.start_place();
             self.teleport(feet);
             let (sin, cos) = yaw.sin_cos();
