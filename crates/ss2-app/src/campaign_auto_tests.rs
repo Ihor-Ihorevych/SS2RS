@@ -141,8 +141,15 @@ fn drive(level: &str, seconds: f32) -> (City, Report) {
                 );
             }
         }
+        // `SS2_AUTO_EVENTS`: more events to print (comma-separated parts of their names).
+        let extra = std::env::var("SS2_AUTO_EVENTS").unwrap_or_default();
         for (t, e) in c.d.events.iter().skip(shown) {
-            if e.contains("Chapter") || e.contains("Next") {
+            if e.contains("Chapter")
+                || e.contains("Next")
+                || extra
+                    .split(',')
+                    .any(|part| !part.is_empty() && e.contains(part))
+            {
                 eprintln!("[{level}] EVENT t={t:.0} {e}");
             }
         }
