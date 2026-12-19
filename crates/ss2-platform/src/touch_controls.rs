@@ -1,0 +1,1060 @@
+//! The on-screen controls of a touch screen (T03-009): a move stick under the left thumb, a look pad under the right one
+//! and the buttons around it, turned into what the game understands.
+//!
+//! Fingers come in through [`TouchControls::event`] (one report at a time, as [`crate::touch::TouchTracker`] takes them) and
+//! go out as [`TouchOutput`]s: the stick's push, a look delta, a button going down or up. Nothing here knows the
+//! game's keys: the app turns a [`TouchButton`] into whatever the player has bound to that action, and the look delta
+//! into mouse counts (so the look-sensitivity option applies to it as it does to a mouse). The overlay to draw is
+//! [`TouchControls::overlay`], plain shapes in window pixels.
+//!
+//! **Layout.** Everything is laid out in the *safe rectangle* (the window less the notch and the system bars) from its
+//! height, so that a phone and a tablet get the same hand-sized controls: a left half for the stick, a right half for
+//! looking, the buttons in the lower-right corner (the thumb's reach) and along the top. [`TouchSettings::left_handed`]
+//! mirrors it all. Fingers are owned by what they landed on: a finger that lands on a button is that button's until it
+//! lifts (and the fire buttons look as they move, so one thumb can fire and aim); one that lands in the stick's half is
+//! the stick's (floating: the stick is centred where the finger landed); one anywhere else is the look pad's.
+
+use std::collections::BTreeMap;
+
+use ss2_platform_api::TouchPhase;
+
+use crate::touch::{FingerEvent, GestureConfig, Point, TouchTracker};
+
+/// The buttons on the screen, each standing for an action of the game.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum TouchButton {
+    /// Primary fire (held).
+    Fire,
+    /// Secondary fire (held).
+    AltFire,
+    /// Jump.
+    Jump,
+    /// Crouch.
+    Crouch,
+    /// Use what is looked at.
+    Use,
+    /// Throw a hand grenade.
+    Grenade,
+    /// Sprint (held).
+    Sprint,
+    /// The weapon before this one.
+    PreviousWeapon,
+    /// The weapon after this one.
+    NextWeapon,
+    /// Netricsa.
+    Netricsa,
+    /// The pause menu.
+    Pause,
+}
+
+impl TouchButton {
+    /// The short word on the button.
+    pub fn label(self) -> &'static str {
+        match self {
+            TouchButton::Fire => "FIRE",
+            TouchButton::AltFire => "ALT",
+            TouchButton::Jump => "JUMP",
+            TouchButton::Crouch => "DUCK",
+            TouchButton::Use => "USE",
+            TouchButton::Grenade => "NADE",
+            TouchButton::Sprint => "RUN",
+            TouchButton::PreviousWeapon => "<",
+            TouchButton::NextWeapon => ">",
+            TouchButton::Netricsa => "NET",
+            TouchButton::Pause => "II",
+        }
+    }
+
+    /// Whether moving the finger that holds this button turns the view (the buttons the thumb stays on while aiming).
+    fn looks(self) -> bool {
+        matches!(self, TouchButton::Fire | TouchButton::AltFire)
+    }
+}
+
+/// What the player can change.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TouchSettings {
+    /// The size of the controls, [`MIN_SCALE`] to [`MAX_SCALE`] (1 is the design size).
+    pub scale: f32,
+    /// How opaque the controls are when no finger is on them, [`MIN_OPACITY`] to 1.
+    pub opacity: f32,
+    /// Mirror the layout: the stick on the right, looking and the buttons on the left.
+    pub left_handed: bool,
+    /// Look units (mouse counts) per pixel of a finger's move on a screen 1080 pixels high; the look-sensitivity option
+    /// applies after this.
+    pub look_gain: f32,
+}
+
+/// The smallest [`TouchSettings::scale`].
+pub const MIN_SCALE: f32 = 0.6;
+/// The largest [`TouchSettings::scale`].
+pub const MAX_SCALE: f32 = 1.4;
+/// The lowest [`TouchSettings::opacity`].
+pub const MIN_OPACITY: f32 = 0.1;
+
+impl Default for TouchSettings {
+    fn default() -> Self {
+        Self {
+            scale: 1.0,
+            opacity: 0.45,
+            left_handed: false,
+            look_gain: 0.5,
+        }
+    }
+}
+
+impl TouchSettings {
+    /// The settings with every value inside its range (a value that is not a number goes back to the default).
+    pub fn sanitized(self) -> Self {
+        let d = Self::default();
+        let pick = |value: f32, default: f32, lo: f32, hi: f32| {
+            if value.is_finite() {
+                value.clamp(lo, hi)
+            } else {
+                default
+            }
+        };
+        Self {
+            scale: pick(self.scale, d.scale, MIN_SCALE, MAX_SCALE),
+            opacity: pick(self.opacity, d.opacity, MIN_OPACITY, 1.0),
+            left_handed: self.left_handed,
+            look_gain: pick(self.look_gain, d.look_gain, 0.05, 5.0),
+        }
+    }
+}
+
+/// What the controls ask of the game.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TouchOutput {
+    /// The stick's push, each axis -1 to 1: `x` to the right, `y` forward (up the screen).
+    Move {
+        /// Right is positive.
+        x: f32,
+        /// Forward is positive.
+        y: f32,
+    },
+    /// The view turns by this many look units (mouse counts): `dx` to the right, `dy` down.
+    Look {
+        /// Right is positive.
+        dx: f32,
+        /// Down is positive.
+        dy: f32,
+    },
+    /// A button went down or up.
+    Button {
+        /// Which.
+        button: TouchButton,
+        /// Down is `true`.
+        pressed: bool,
+    },
+}
+
+/// Which controls are live.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum TouchMode {
+    /// All of them.
+    #[default]
+    Play,
+    /// Netricsa's page is open: only its own button (to close it) is live and drawn.
+    NetricsaOpen,
+}
+
+/// What a finger landed on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Owner {
+    Stick,
+    Look,
+    Button(TouchButton),
+}
+
+/// A shape of the overlay.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shape {
+    /// What it is.
+    pub kind: ShapeKind,
+    /// Its centre, in window pixels.
+    pub center: Point,
+    /// Its radius, in window pixels.
+    pub radius: f32,
+    /// How opaque it is, 0 to 1.
+    pub alpha: f32,
+}
+
+/// What a [`Shape`] stands for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ShapeKind {
+    /// A button; `held` while a finger is on it.
+    Button {
+        /// Which.
+        button: TouchButton,
+        /// A finger is on it.
+        held: bool,
+    },
+    /// The area the stick's thumb moves in.
+    StickBase,
+    /// The stick's thumb.
+    StickThumb,
+}
+
+/// The safe rectangle, as the pixel edges of the area.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Safe {
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+}
+
+impl Safe {
+    fn width(&self) -> f32 {
+        self.right - self.left
+    }
+
+    fn height(&self) -> f32 {
+        self.bottom - self.top
+    }
+}
+
+/// Where a button's centre is measured from.
+#[derive(Clone, Copy)]
+enum Corner {
+    BottomRight,
+    BottomLeft,
+    TopLeft,
+    TopRight,
+    TopMiddle,
+}
+
+/// One button of the layout: its corner, the distance from it along x and y, and its radius, all in heights of the safe
+/// rectangle.
+struct Slot {
+    button: TouchButton,
+    corner: Corner,
+    x: f32,
+    y: f32,
+    radius: f32,
+}
+
+const fn slot(button: TouchButton, corner: Corner, x: f32, y: f32, radius: f32) -> Slot {
+    Slot {
+        button,
+        corner,
+        x,
+        y,
+        radius,
+    }
+}
+
+/// The right-handed layout (the left-handed one is its mirror image). The thumb rests at the lower right: fire under it,
+/// the others in an arc around it.
+const SLOTS: [Slot; 11] = [
+    slot(TouchButton::Fire, Corner::BottomRight, 0.17, 0.27, 0.115),
+    slot(TouchButton::AltFire, Corner::BottomRight, 0.37, 0.14, 0.08),
+    slot(TouchButton::Jump, Corner::BottomRight, 0.12, 0.48, 0.08),
+    slot(TouchButton::Crouch, Corner::BottomRight, 0.37, 0.40, 0.065),
+    slot(TouchButton::Use, Corner::BottomRight, 0.55, 0.12, 0.065),
+    slot(TouchButton::Grenade, Corner::BottomRight, 0.56, 0.30, 0.055),
+    slot(TouchButton::Sprint, Corner::BottomLeft, 0.10, 0.50, 0.06),
+    slot(
+        TouchButton::PreviousWeapon,
+        Corner::TopMiddle,
+        -0.11,
+        0.07,
+        0.055,
+    ),
+    slot(
+        TouchButton::NextWeapon,
+        Corner::TopMiddle,
+        0.11,
+        0.07,
+        0.055,
+    ),
+    slot(TouchButton::Netricsa, Corner::TopRight, 0.07, 0.07, 0.05),
+    slot(TouchButton::Pause, Corner::TopLeft, 0.07, 0.07, 0.05),
+];
+
+/// How much bigger than drawn a button is to the finger: a thumb is not precise.
+const HIT_SLOP: f32 = 1.2;
+/// The stick's radius, in heights.
+const STICK_RADIUS: f32 = 0.17;
+/// The stick's centre while no finger is on it, from the left-bottom corner, in heights.
+const STICK_HOME: (f32, f32) = (0.30, 0.30);
+/// How far the stick must be pushed (of its radius) before it counts.
+const STICK_DEAD_ZONE: f32 = 0.12;
+
+/// One button of the laid out screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Placed {
+    button: TouchButton,
+    center: Point,
+    radius: f32,
+}
+
+/// The stick while a finger is on it.
+#[derive(Clone, Copy, Debug)]
+struct Stick {
+    id: u64,
+    base: Point,
+    thumb: Point,
+}
+
+/// The on-screen controls.
+#[derive(Debug)]
+pub struct TouchControls {
+    settings: TouchSettings,
+    mode: TouchMode,
+    window: (f32, f32),
+    insets: (f32, f32, f32, f32),
+    safe: Safe,
+    buttons: Vec<Placed>,
+    tracker: TouchTracker<Owner>,
+    stick: Option<Stick>,
+    /// The finger holding each button that is down.
+    held: BTreeMap<u64, TouchButton>,
+    /// The last push reported, so only a change is.
+    pushed: (f32, f32),
+    out: Vec<TouchOutput>,
+}
+
+impl TouchControls {
+    /// Controls for a window of `width` by `height` pixels with nothing covering its edges.
+    pub fn new(settings: TouchSettings, width: u32, height: u32) -> Self {
+        let mut controls = Self {
+            settings: settings.sanitized(),
+            mode: TouchMode::Play,
+            window: (0.0, 0.0),
+            insets: (0.0, 0.0, 0.0, 0.0),
+            safe: Safe {
+                left: 0.0,
+                top: 0.0,
+                right: 1.0,
+                bottom: 1.0,
+            },
+            buttons: Vec::new(),
+            tracker: TouchTracker::new(GestureConfig::default()),
+            stick: None,
+            held: BTreeMap::new(),
+            pushed: (0.0, 0.0),
+            out: Vec::new(),
+        };
+        controls.set_screen(width, height, (0.0, 0.0, 0.0, 0.0));
+        controls
+    }
+
+    /// The settings in force.
+    pub fn settings(&self) -> TouchSettings {
+        self.settings
+    }
+
+    /// Change the settings: the layout is made again (fingers that are down keep what they hold).
+    pub fn set_settings(&mut self, settings: TouchSettings) {
+        let settings = settings.sanitized();
+        if settings != self.settings {
+            self.settings = settings;
+            self.layout();
+        }
+    }
+
+    /// Which controls are live.
+    pub fn mode(&self) -> TouchMode {
+        self.mode
+    }
+
+    /// Change which controls are live. What was held is let go: the buttons it was on may be gone.
+    pub fn set_mode(&mut self, mode: TouchMode) {
+        if mode != self.mode {
+            self.mode = mode;
+            self.release_all();
+        }
+    }
+
+    /// The window is `width` by `height` pixels and the system covers `insets` (left, top, right, bottom) of it.
+    pub fn set_screen(&mut self, width: u32, height: u32, insets: (f32, f32, f32, f32)) {
+        let window = (width.max(1) as f32, height.max(1) as f32);
+        if window != self.window || insets != self.insets {
+            self.window = window;
+            self.insets = insets;
+            self.layout();
+        }
+    }
+
+    fn layout(&mut self) {
+        let (w, h) = self.window;
+        let (l, t, r, b) = self.insets;
+        let mut safe = Safe {
+            left: l.max(0.0),
+            top: t.max(0.0),
+            right: w - r.max(0.0),
+            bottom: h - b.max(0.0),
+        };
+        if safe.width() < 1.0 || safe.height() < 1.0 {
+            safe = Safe {
+                left: 0.0,
+                top: 0.0,
+                right: w,
+                bottom: h,
+            };
+        }
+        self.safe = safe;
+        let unit = safe.height();
+        let scale = self.settings.scale;
+        let mirror = self.settings.left_handed;
+        self.buttons = SLOTS
+            .iter()
+            .map(|s| {
+                // The whole layout grows or shrinks about its corners, so that bigger buttons never run into each other.
+                let (dx, dy) = (s.x * unit * scale, s.y * unit * scale);
+                let radius = s.radius * unit * scale;
+                let (x, y) = match s.corner {
+                    Corner::BottomRight => (safe.right - dx, safe.bottom - dy),
+                    Corner::BottomLeft => (safe.left + dx, safe.bottom - dy),
+                    Corner::TopLeft => (safe.left + dx, safe.top + dy),
+                    Corner::TopRight => (safe.right - dx, safe.top + dy),
+                    Corner::TopMiddle => ((safe.left + safe.right) / 2.0 + dx, safe.top + dy),
+                };
+                // Keep the whole button on the screen even at the largest scale.
+                let x = x.clamp(safe.left + radius, safe.right - radius);
+                let y = y.clamp(safe.top + radius, safe.bottom - radius);
+                let x = if mirror {
+                    safe.left + safe.right - x
+                } else {
+                    x
+                };
+                Placed {
+                    button: s.button,
+                    center: Point::new(x, y),
+                    radius,
+                }
+            })
+            .collect();
+    }
+
+    fn live(&self, button: TouchButton) -> bool {
+        match self.mode {
+            TouchMode::Play => true,
+            TouchMode::NetricsaOpen => button == TouchButton::Netricsa,
+        }
+    }
+
+    fn button_at(&self, at: Point) -> Option<TouchButton> {
+        // The nearest, by share of its radius, of the buttons the point is on (the slop can overlap two).
+        self.buttons
+            .iter()
+            .filter(|p| self.live(p.button))
+            .map(|p| (p, p.center.distance(at) / p.radius))
+            .filter(|(_, share)| *share <= HIT_SLOP)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(p, _)| p.button)
+    }
+
+    /// The stick's radius in pixels.
+    fn stick_radius(&self) -> f32 {
+        STICK_RADIUS * self.safe.height() * self.settings.scale
+    }
+
+    /// Where the stick sits while no finger is on it.
+    fn stick_home(&self) -> Point {
+        let unit = self.safe.height();
+        let x = self.safe.left + STICK_HOME.0 * unit;
+        let x = if self.settings.left_handed {
+            self.safe.left + self.safe.right - x
+        } else {
+            x
+        };
+        Point::new(x, self.safe.bottom - STICK_HOME.1 * unit)
+    }
+
+    /// Whether `at` is in the half of the screen the stick owns.
+    fn in_stick_half(&self, at: Point) -> bool {
+        let middle = (self.safe.left + self.safe.right) / 2.0;
+        (at.x < middle) != self.settings.left_handed
+    }
+
+    fn claim(&self, at: Point) -> Option<Owner> {
+        if let Some(button) = self.button_at(at) {
+            return Some(Owner::Button(button));
+        }
+        if self.mode == TouchMode::NetricsaOpen {
+            return None;
+        }
+        if self.in_stick_half(at) {
+            // One stick: a second finger in its half has nothing to do.
+            return self.stick.is_none().then_some(Owner::Stick);
+        }
+        Some(Owner::Look)
+    }
+
+    /// One report about a finger, at time `now` (seconds on any steady clock).
+    pub fn event(&mut self, id: u64, phase: TouchPhase, at: Point, now: f32) {
+        let claim = self.claim(at);
+        let events = self.tracker.event_all(id, phase, at, now, |_| claim);
+        for event in events {
+            self.apply(event);
+        }
+    }
+
+    fn apply(&mut self, event: FingerEvent<Owner>) {
+        match event {
+            FingerEvent::Down { id, owner, at } => match owner {
+                Owner::Button(button) => {
+                    self.held.insert(id, button);
+                    self.out.push(TouchOutput::Button {
+                        button,
+                        pressed: true,
+                    });
+                }
+                Owner::Stick => {
+                    let radius = self.stick_radius();
+                    let base = Point::new(
+                        at.x.clamp(self.safe.left + radius, self.safe.right - radius),
+                        at.y.clamp(self.safe.top + radius, self.safe.bottom - radius),
+                    );
+                    self.stick = Some(Stick {
+                        id,
+                        base,
+                        thumb: at,
+                    });
+                    self.push_stick();
+                }
+                Owner::Look => {}
+            },
+            FingerEvent::Moved {
+                id,
+                owner,
+                delta,
+                at,
+                ..
+            } => match owner {
+                Owner::Look => self.look(delta),
+                Owner::Button(button) if button.looks() => self.look(delta),
+                Owner::Button(_) => {}
+                Owner::Stick => {
+                    if let Some(stick) = &mut self.stick
+                        && stick.id == id
+                    {
+                        stick.thumb = at;
+                        self.push_stick();
+                    }
+                }
+            },
+            FingerEvent::Up { id, owner, .. } | FingerEvent::Cancelled { id, owner } => match owner
+            {
+                Owner::Button(_) => {
+                    if let Some(button) = self.held.remove(&id) {
+                        self.out.push(TouchOutput::Button {
+                            button,
+                            pressed: false,
+                        });
+                    }
+                }
+                Owner::Stick => {
+                    if self.stick.is_some_and(|s| s.id == id) {
+                        self.stick = None;
+                        self.push_stick();
+                    }
+                }
+                Owner::Look => {}
+            },
+        }
+    }
+
+    fn look(&mut self, delta: Point) {
+        // The same swipe turns a tall screen and a short one alike: the gain is for 1080 pixels of height.
+        let gain = self.settings.look_gain * 1080.0 / self.window.1;
+        self.out.push(TouchOutput::Look {
+            dx: delta.x * gain,
+            dy: delta.y * gain,
+        });
+    }
+
+    /// The stick's push now, from where its thumb is; reported when it changed.
+    fn push_stick(&mut self) {
+        let push = match self.stick {
+            None => (0.0, 0.0),
+            Some(stick) => {
+                let radius = self.stick_radius();
+                let (dx, dy) = (stick.thumb.x - stick.base.x, stick.thumb.y - stick.base.y);
+                let far = dx.hypot(dy);
+                let length = far / radius;
+                if length <= STICK_DEAD_ZONE {
+                    (0.0, 0.0)
+                } else {
+                    // Past the dead zone the push grows from nothing to full at the rim, whichever way it points.
+                    let strength = ((length - STICK_DEAD_ZONE) / (1.0 - STICK_DEAD_ZONE)).min(1.0);
+                    (dx / far * strength, -dy / far * strength)
+                }
+            }
+        };
+        if push != self.pushed {
+            self.pushed = push;
+            self.out.push(TouchOutput::Move {
+                x: push.0,
+                y: push.1,
+            });
+        }
+    }
+
+    /// Whether a finger is on the controls, or something they asked has not been taken yet.
+    pub fn is_busy(&self) -> bool {
+        !self.tracker.is_empty() || self.stick.is_some() || !self.held.is_empty() || !self.out.is_empty()
+    }
+
+    /// Everything the controls have asked since the last call.
+    pub fn take_outputs(&mut self) -> Vec<TouchOutput> {
+        std::mem::take(&mut self.out)
+    }
+
+    /// Let go of everything held: buttons up, the stick back to the middle (the app lost the focus, a menu opened).
+    pub fn release_all(&mut self) {
+        for event in self.tracker.cancel_all() {
+            self.apply(event);
+        }
+        self.held.clear();
+        self.stick = None;
+        self.push_stick();
+    }
+
+    /// The shapes to draw, back to front, in window pixels.
+    pub fn overlay(&self) -> Vec<Shape> {
+        let idle = self.settings.opacity;
+        let live = (idle * 1.9).min(1.0);
+        let mut shapes = Vec::new();
+        if self.mode == TouchMode::Play {
+            let radius = self.stick_radius();
+            match self.stick {
+                Some(stick) => {
+                    shapes.push(Shape {
+                        kind: ShapeKind::StickBase,
+                        center: stick.base,
+                        radius,
+                        alpha: idle,
+                    });
+                    // The thumb stays in the base.
+                    let (dx, dy) = (stick.thumb.x - stick.base.x, stick.thumb.y - stick.base.y);
+                    let reach = dx.hypot(dy).max(f32::EPSILON);
+                    let k = (radius / reach).min(1.0);
+                    shapes.push(Shape {
+                        kind: ShapeKind::StickThumb,
+                        center: Point::new(stick.base.x + dx * k, stick.base.y + dy * k),
+                        radius: radius * 0.45,
+                        alpha: live,
+                    });
+                }
+                None => {
+                    let home = self.stick_home();
+                    shapes.push(Shape {
+                        kind: ShapeKind::StickBase,
+                        center: home,
+                        radius,
+                        alpha: idle * 0.6,
+                    });
+                    shapes.push(Shape {
+                        kind: ShapeKind::StickThumb,
+                        center: home,
+                        radius: radius * 0.45,
+                        alpha: idle * 0.8,
+                    });
+                }
+            }
+        }
+        for placed in self.buttons.iter().filter(|p| self.live(p.button)) {
+            let held = self.held.values().any(|b| *b == placed.button);
+            shapes.push(Shape {
+                kind: ShapeKind::Button {
+                    button: placed.button,
+                    held,
+                },
+                center: placed.center,
+                radius: placed.radius,
+                alpha: if held { live } else { idle },
+            });
+        }
+        shapes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn controls() -> TouchControls {
+        TouchControls::new(TouchSettings::default(), 2400, 1080)
+    }
+
+    fn center_of(c: &TouchControls, button: TouchButton) -> Point {
+        c.buttons
+            .iter()
+            .find(|p| p.button == button)
+            .unwrap()
+            .center
+    }
+
+    fn radius_of(c: &TouchControls, button: TouchButton) -> f32 {
+        c.buttons
+            .iter()
+            .find(|p| p.button == button)
+            .unwrap()
+            .radius
+    }
+
+    fn down(c: &mut TouchControls, id: u64, at: Point) {
+        c.event(id, TouchPhase::Started, at, 0.0);
+    }
+
+    fn drag(c: &mut TouchControls, id: u64, at: Point) {
+        c.event(id, TouchPhase::Moved, at, 0.1);
+    }
+
+    fn up(c: &mut TouchControls, id: u64, at: Point) {
+        c.event(id, TouchPhase::Ended, at, 0.2);
+    }
+
+    fn pressed(button: TouchButton, pressed: bool) -> TouchOutput {
+        TouchOutput::Button { button, pressed }
+    }
+
+    #[test]
+    fn every_button_is_on_the_screen_and_no_two_overlap() {
+        let screens = [
+            (2400, 1080, 1.0),
+            (1920, 1080, 1.4),
+            (1280, 720, 0.6),
+            (2560, 1600, 1.4),
+            (1600, 1200, 1.4),
+        ];
+        for (width, height, scale) in screens {
+            for left_handed in [false, true] {
+                let settings = TouchSettings {
+                    scale,
+                    left_handed,
+                    ..TouchSettings::default()
+                };
+                let c = TouchControls::new(settings, width, height);
+                for a in &c.buttons {
+                    assert!(
+                        a.center.x - a.radius >= -0.5
+                            && a.center.x + a.radius <= width as f32 + 0.5
+                            && a.center.y - a.radius >= -0.5
+                            && a.center.y + a.radius <= height as f32 + 0.5,
+                        "{:?} is off a {width}x{height} screen at scale {scale}",
+                        a.button
+                    );
+                    for b in &c.buttons {
+                        if a.button < b.button {
+                            assert!(
+                                a.center.distance(b.center) >= a.radius + b.radius,
+                                "{:?} and {:?} overlap on {width}x{height} at scale {scale}",
+                                a.button,
+                                b.button
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_left_handed_layout_is_the_mirror_image() {
+        let right = controls();
+        let left = TouchControls::new(
+            TouchSettings {
+                left_handed: true,
+                ..TouchSettings::default()
+            },
+            2400,
+            1080,
+        );
+        for a in &right.buttons {
+            let b = left.buttons.iter().find(|p| p.button == a.button).unwrap();
+            assert!(
+                (a.center.x + b.center.x - 2400.0).abs() < 0.01,
+                "{:?}",
+                a.button
+            );
+            assert!((a.center.y - b.center.y).abs() < 0.01);
+        }
+        // The fire button is under the right thumb, or the left one; the stick is on the other side.
+        assert!(center_of(&right, TouchButton::Fire).x > 1200.0);
+        assert!(center_of(&left, TouchButton::Fire).x < 1200.0);
+        assert!(right.stick_home().x < 1200.0 && left.stick_home().x > 1200.0);
+    }
+
+    #[test]
+    fn the_controls_stay_inside_a_notch() {
+        let mut c = controls();
+        c.set_screen(2400, 1080, (140.0, 0.0, 60.0, 30.0));
+        for p in &c.buttons {
+            assert!(p.center.x - p.radius >= 140.0 - 0.5, "{:?}", p.button);
+            assert!(p.center.x + p.radius <= 2340.0 + 0.5, "{:?}", p.button);
+            assert!(p.center.y + p.radius <= 1050.0 + 0.5, "{:?}", p.button);
+        }
+        assert!(c.stick_home().x - c.stick_radius() >= 140.0 - 0.5);
+    }
+
+    #[test]
+    fn two_thumbs_move_and_look_at_once_and_each_keeps_its_own_finger() {
+        let mut c = controls();
+        // The left thumb lands low in the stick's half; the right one in the middle of the look pad.
+        down(&mut c, 1, Point::new(400.0, 800.0));
+        down(&mut c, 2, Point::new(1500.0, 300.0));
+        assert!(c.take_outputs().is_empty(), "landing alone moves nothing");
+        // The stick is pushed to the right and a little forward, past its dead zone.
+        let r = c.stick_radius();
+        drag(&mut c, 1, Point::new(400.0 + r * 0.6, 800.0 - r * 0.3));
+        let out = c.take_outputs();
+        let [TouchOutput::Move { x, y }] = out[..] else {
+            panic!("one stick report: {out:?}");
+        };
+        assert!(x > 0.3 && x < 1.0, "{x}");
+        assert!(y > 0.1 && y < x, "forward is up the screen: {y}");
+        // The right thumb drags left and down: the view turns that way.
+        drag(&mut c, 2, Point::new(1450.0, 340.0));
+        let out = c.take_outputs();
+        let [TouchOutput::Look { dx, dy }] = out[..] else {
+            panic!("one look: {out:?}");
+        };
+        assert!(dx < 0.0 && dy > 0.0, "{dx} {dy}");
+        // The left thumb wanders across into the look pad's half: still the stick's, no look comes of it.
+        drag(&mut c, 1, Point::new(1700.0, 800.0));
+        let out = c.take_outputs();
+        assert!(
+            out.iter().all(|o| matches!(o, TouchOutput::Move { .. })),
+            "the stick's finger never looks: {out:?}"
+        );
+        // Lifting the stick finger centres the stick; the look finger is untouched.
+        up(&mut c, 1, Point::new(1700.0, 800.0));
+        assert_eq!(c.take_outputs(), vec![TouchOutput::Move { x: 0.0, y: 0.0 }]);
+        drag(&mut c, 2, Point::new(1440.0, 340.0));
+        assert!(matches!(c.take_outputs()[..], [TouchOutput::Look { .. }]));
+    }
+
+    #[test]
+    fn the_stick_has_a_dead_zone_and_tops_out_at_its_rim_whichever_way_it_points() {
+        let mut c = controls();
+        down(&mut c, 1, Point::new(500.0, 700.0));
+        let r = c.stick_radius();
+        drag(&mut c, 1, Point::new(500.0 + r * 0.05, 700.0));
+        assert!(
+            c.take_outputs().is_empty(),
+            "a twitch inside the dead zone is nothing"
+        );
+        drag(&mut c, 1, Point::new(500.0, 700.0 + r * 5.0));
+        let out = c.take_outputs();
+        let [TouchOutput::Move { x, y }] = out[..] else {
+            panic!("{out:?}");
+        };
+        assert!(
+            x.abs() < 1e-4 && (y + 1.0).abs() < 1e-4,
+            "a long way back is full backward: {x} {y}"
+        );
+        drag(&mut c, 1, Point::new(500.0 + r * 5.0, 700.0 - r * 5.0));
+        let out = c.take_outputs();
+        let [TouchOutput::Move { x, y }] = out[..] else {
+            panic!("{out:?}");
+        };
+        assert!(
+            (x.hypot(y) - 1.0).abs() < 1e-4,
+            "never more than full: {}",
+            x.hypot(y)
+        );
+        assert!(
+            (x - y).abs() < 1e-4 && x > 0.0,
+            "up and to the right alike: {x} {y}"
+        );
+    }
+
+    #[test]
+    fn the_stick_floats_to_where_the_finger_landed_but_stays_on_the_screen() {
+        let mut c = controls();
+        down(&mut c, 1, Point::new(5.0, 1075.0));
+        let stick = c.stick.unwrap();
+        let r = c.stick_radius();
+        assert!((stick.base.x - r).abs() < 0.01 && (stick.base.y - (1080.0 - r)).abs() < 0.01);
+        // The thumb is drawn inside the base, however far the finger is from it.
+        let shapes = c.overlay();
+        let thumb = shapes
+            .iter()
+            .find(|s| s.kind == ShapeKind::StickThumb)
+            .unwrap();
+        assert!(thumb.center.distance(stick.base) <= r + 0.01);
+    }
+
+    #[test]
+    fn a_button_is_down_while_its_finger_is_and_the_fire_thumb_aims() {
+        let mut c = controls();
+        let fire = center_of(&c, TouchButton::Fire);
+        down(&mut c, 3, fire);
+        assert_eq!(c.take_outputs(), vec![pressed(TouchButton::Fire, true)]);
+        // The thumb rolls up and to the left while it holds the button: the view turns, the button stays down.
+        drag(&mut c, 3, Point::new(fire.x - 60.0, fire.y - 40.0));
+        let out = c.take_outputs();
+        assert!(
+            matches!(out[..], [TouchOutput::Look { dx, dy }] if dx < 0.0 && dy < 0.0),
+            "{out:?}"
+        );
+        up(&mut c, 3, Point::new(fire.x - 60.0, fire.y - 40.0));
+        assert_eq!(c.take_outputs(), vec![pressed(TouchButton::Fire, false)]);
+    }
+
+    #[test]
+    fn buttons_that_are_not_for_aiming_do_not_look_and_can_be_held_together() {
+        let mut c = controls();
+        let jump = center_of(&c, TouchButton::Jump);
+        let fire = center_of(&c, TouchButton::Fire);
+        down(&mut c, 1, jump);
+        down(&mut c, 2, fire);
+        drag(&mut c, 1, Point::new(jump.x - 100.0, jump.y));
+        assert_eq!(
+            c.take_outputs(),
+            vec![
+                pressed(TouchButton::Jump, true),
+                pressed(TouchButton::Fire, true)
+            ],
+            "two presses and no look"
+        );
+        // A cancelled finger lets go as a lifted one does.
+        c.event(2, TouchPhase::Cancelled, fire, 0.3);
+        assert_eq!(c.take_outputs(), vec![pressed(TouchButton::Fire, false)]);
+    }
+
+    #[test]
+    fn a_finger_on_the_look_pad_that_moves_into_a_button_does_not_press_it() {
+        let mut c = controls();
+        let jump = center_of(&c, TouchButton::Jump);
+        down(&mut c, 1, Point::new(1500.0, 200.0));
+        drag(&mut c, 1, jump);
+        let out = c.take_outputs();
+        assert!(
+            out.iter().all(|o| matches!(o, TouchOutput::Look { .. })),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn a_look_swipe_turns_a_tall_screen_less_than_a_short_one_by_their_heights() {
+        let look = |c: &mut TouchControls| match c.take_outputs()[..] {
+            [TouchOutput::Look { dy, .. }] => dy,
+            ref other => panic!("{other:?}"),
+        };
+        let mut tall = TouchControls::new(TouchSettings::default(), 2160, 2160);
+        let mut short = TouchControls::new(TouchSettings::default(), 2160, 1080);
+        // The same 100 pixels from the same spot of the look pad.
+        for c in [&mut tall, &mut short] {
+            down(c, 1, Point::new(1700.0, 300.0));
+            drag(c, 1, Point::new(1700.0, 400.0));
+        }
+        let (tall, short) = (look(&mut tall), look(&mut short));
+        assert!((short / tall - 2.0).abs() < 1e-3, "{tall} {short}");
+        assert!(
+            (short - 100.0 * TouchSettings::default().look_gain).abs() < 1e-3,
+            "at 1080 pixels high the gain is the setting itself: {short}"
+        );
+    }
+
+    #[test]
+    fn letting_go_of_everything_frees_buttons_and_centres_the_stick() {
+        let mut c = controls();
+        down(&mut c, 1, Point::new(400.0, 800.0));
+        let at = center_of(&c, TouchButton::Fire);
+        down(&mut c, 2, at);
+        let at = center_of(&c, TouchButton::Sprint);
+        down(&mut c, 3, at);
+        let r = c.stick_radius();
+        drag(&mut c, 1, Point::new(400.0 + r, 800.0));
+        c.take_outputs();
+        c.release_all();
+        let out = c.take_outputs();
+        assert!(out.contains(&pressed(TouchButton::Fire, false)), "{out:?}");
+        assert!(
+            out.contains(&pressed(TouchButton::Sprint, false)),
+            "{out:?}"
+        );
+        assert!(
+            out.contains(&TouchOutput::Move { x: 0.0, y: 0.0 }),
+            "{out:?}"
+        );
+        assert!(
+            c.overlay()
+                .iter()
+                .all(|s| !matches!(s.kind, ShapeKind::Button { held: true, .. }))
+        );
+        // The fingers are gone: a late lift says nothing.
+        up(&mut c, 2, Point::new(0.0, 0.0));
+        assert!(c.take_outputs().is_empty());
+    }
+
+    #[test]
+    fn with_netricsa_open_only_its_button_is_live_and_drawn() {
+        let mut c = controls();
+        let at = center_of(&c, TouchButton::Fire);
+        down(&mut c, 1, at);
+        c.take_outputs();
+        c.set_mode(TouchMode::NetricsaOpen);
+        assert_eq!(
+            c.take_outputs(),
+            vec![pressed(TouchButton::Fire, false)],
+            "what was held is let go"
+        );
+        let shapes = c.overlay();
+        assert_eq!(shapes.len(), 1, "{shapes:?}");
+        assert!(matches!(
+            shapes[0].kind,
+            ShapeKind::Button {
+                button: TouchButton::Netricsa,
+                ..
+            }
+        ));
+        let at = center_of(&c, TouchButton::Fire);
+        down(&mut c, 2, at);
+        down(&mut c, 3, Point::new(1500.0, 300.0));
+        assert!(c.take_outputs().is_empty(), "nothing else answers");
+        let at = center_of(&c, TouchButton::Netricsa);
+        down(&mut c, 4, at);
+        assert_eq!(c.take_outputs(), vec![pressed(TouchButton::Netricsa, true)]);
+    }
+
+    #[test]
+    fn the_settings_are_kept_in_range_and_change_the_layout() {
+        let wild = TouchSettings {
+            scale: 40.0,
+            opacity: f32::NAN,
+            left_handed: true,
+            look_gain: -3.0,
+        }
+        .sanitized();
+        assert_eq!(wild.scale, MAX_SCALE);
+        assert_eq!(wild.opacity, TouchSettings::default().opacity);
+        assert_eq!(wild.look_gain, 0.05);
+        let mut c = controls();
+        let before = radius_of(&c, TouchButton::Fire);
+        c.set_settings(TouchSettings {
+            scale: 1.3,
+            ..TouchSettings::default()
+        });
+        assert!((radius_of(&c, TouchButton::Fire) / before - 1.3).abs() < 1e-3);
+    }
+
+    #[test]
+    fn the_overlay_shows_a_ghost_stick_at_rest_and_the_held_button_brighter() {
+        let mut c = controls();
+        let alpha_of = |shapes: &[Shape], b: TouchButton| {
+            shapes
+                .iter()
+                .find(|s| matches!(s.kind, ShapeKind::Button { button, .. } if button == b))
+                .unwrap()
+                .alpha
+        };
+        let idle = c.overlay();
+        assert!(
+            idle.iter().any(|s| s.kind == ShapeKind::StickBase),
+            "the stick's home is shown"
+        );
+        let before = alpha_of(&idle, TouchButton::Jump);
+        let at = center_of(&c, TouchButton::Jump);
+        down(&mut c, 1, at);
+        let held = c.overlay();
+        assert!(alpha_of(&held, TouchButton::Jump) > before);
+        assert!(held.iter().all(|s| (0.0..=1.0).contains(&s.alpha)));
+    }
+}
