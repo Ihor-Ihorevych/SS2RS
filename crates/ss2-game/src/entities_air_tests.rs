@@ -334,3 +334,20 @@ fn the_sound_speed_is_the_movers_not_the_places() {
     assert_eq!(vigour.sound_speed(false), 7.0, "a ball's is");
     assert_eq!(vigour.ball_top(), 10.0);
 }
+
+/// T09-208: an aircraft that is not a boss is a flier for what stops one (the standing breakable
+/// things), though it does not fly free like a boss.
+#[test]
+fn an_aircraft_that_is_not_a_boss_meets_the_standing_breakables() {
+    use crate::motion::tests::{walker, world_with};
+    use crate::motion::{MA_FLY, Motion};
+    let flyer = Motion {
+        abilities: MA_FLY,
+        ..walker()
+    };
+    let (world, id) = world_with(Vec::new(), Vec::new(), 1, Some(flyer));
+    let puppet = world.puppet(id).unwrap();
+    assert!(puppet.flies() && !puppet.flies_free());
+    let (world, id) = world_with(Vec::new(), Vec::new(), 1, Some(walker()));
+    assert!(!world.puppet(id).unwrap().flies());
+}

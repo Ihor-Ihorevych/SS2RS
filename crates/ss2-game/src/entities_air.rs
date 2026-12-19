@@ -345,7 +345,12 @@ impl PuppetRuntime {
 
     /// A flier the app moves in three dimensions (module docs).
     pub(super) fn flies_free(&self) -> bool {
-        self.script.boss && !self.fixed_mount && self.medium() == ss2_format_cb::Medium::Air
+        self.script.boss && !self.fixed_mount && self.flies()
+    }
+
+    /// It is in the air medium and not a fixed mount: a flier of any kind, boss or not.
+    pub(super) fn flies(&self) -> bool {
+        !self.fixed_mount && self.medium() == ss2_format_cb::Medium::Air
     }
 }
 
@@ -353,7 +358,7 @@ impl GameplayWorld {
     /// The corners of the boxes of the standing breakable things, which stop a flier; empty
     /// while nothing flies.
     pub(super) fn flier_obstacles(&self) -> Vec<(Vec3, Vec3)> {
-        if !self.puppets.values().any(|p| p.present() && p.flies_free()) {
+        if !self.puppets.values().any(|p| p.present() && p.flies()) {
             return Vec::new();
         }
         self.static_breakables()
