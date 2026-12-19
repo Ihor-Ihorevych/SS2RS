@@ -154,7 +154,7 @@ Also **untried on a device**. The pure parts are in `ss2-platform` (`touch`, `to
 | What | How |
 |---|---|
 | Fingers | `winit` touches become `InputEvent::Touch`; `TouchTracker` follows each finger by id (slop, tap and long-press timing) and says who owns it. |
-| Menus | The first finger is the mouse: landing presses the left button, moving drags (sliders), lifting releases (a tap is a click). Lists do not scroll by drag yet (T03-051). |
+| Menus | The first finger is the mouse: landing presses the left button, moving drags (sliders), lifting releases (a tap is a click). On a screen with a list (levels, profiles, saves) a finger that drags up or down scrolls it instead, and a quick flick coasts on (`ss2_platform::touch_menu`, T03-051); a finger on the level list's scroll bar still drags the bar. Netricsa's page in a level scrolls by a finger anywhere off its button. A long press is a right click where a screen uses one (the Controls tab waiting for a button to bind). The menus have no notch insets of their own and their rows are small for a thumb (T03-071, T03-072). |
 | In a level | The left half is a floating move stick (it appears where the finger lands, fed in as the left stick of a pad), the right half a look pad (fed in as mouse motion, so the look-sensitivity and invert options apply), plus buttons for fire, alt-fire, jump, duck, use, grenade, run, previous and next weapon, Netricsa and pause. A button sends the first binding the player has for its action; pause is Escape. The controls sit inside the display cut-out insets. |
 | Switch on | Always on Android. On a PC set `SS2_TOUCH=1`: the mouse then stands in for one finger in a level and the cursor is not captured. |
 | Look | `touch.toml` beside the settings file: `enabled`, `scale` (0.6 to 1.4), `opacity`, `left_handed`, `look_gain`; the environment (`SS2_TOUCH_SCALE`, `SS2_TOUCH_OPACITY`, `SS2_TOUCH_LEFT`, `SS2_TOUCH_LOOK`) wins over the file. Options-screen rows and an edit mode are T03-052. |
@@ -162,6 +162,6 @@ Also **untried on a device**. The pure parts are in `ss2-platform` (`touch`, `to
 ## What is left
 
 Roadmap track T03: a run on the emulator and a device, the AAB and a release key (T03-070); the data import on a device (T03-063) and its
-follow-ups (T03-060 to T03-062, T03-064); a run of the lifecycle work above on a device (T03-050); touch follow-ups (T03-051, T03-052); input glue and `GameActivity` for the soft keyboard (T03-021); signing and policy notes (T03-024);
+follow-ups (T03-060 to T03-062, T03-064); a run of the lifecycle work above on a device (T03-050); touch follow-ups (T03-052, T03-071, T03-072); input glue and `GameActivity` for the soft keyboard (T03-021); signing and policy notes (T03-024);
 thermal and memory behaviour (T03-022, T03-023). The renderer's Vulkan path, the audio device (`cpal`, AAudio) and the
 frame time on a phone have not been seen on a device.

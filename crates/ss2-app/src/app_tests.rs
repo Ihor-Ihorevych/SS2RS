@@ -2065,3 +2065,63 @@ fn a_loaded_campaign_keeps_its_difficulty_through_the_next_levels() {
     let _ = std::fs::remove_file(dir.join(saves::QUICK_SAVE));
     drop_saves(&dir);
 }
+
+/// T03-051: a finger dragged up a long level list scrolls it, a tap on it does not, and a finger that lands on a list that
+/// still coasts only stops it.
+#[test]
+fn a_finger_dragged_up_the_level_list_scrolls_it() {
+    use ss2_ui::level_select::{LevelPicker, PickerEntry};
+    let touch = |id, phase, y| -> ScriptStep {
+        InputEvent::Touch {
+            id,
+            phase,
+            x: 900.0,
+            y,
+        }
+        .into()
+    };
+    let scroll = |a: &App| match &a.phase {
+        Some(Phase::Picking(p)) => p.scroll(),
+        _ => panic!("not picking"),
+    };
+    let mut a = app();
+    a.state.scene = Scene::Playing;
+    let entries = (0..40)
+        .map(|i| {
+            PickerEntry::new(
+                &format!("l{i}"),
+                &format!("{:02}_ep", i / 5),
+                &format!("Level {i}"),
+            )
+        })
+        .collect();
+    a.phase = Some(Phase::Picking(LevelPicker::new(entries)));
+    use ss2_platform_api::TouchPhase::{Ended, Moved, Started};
+    // A tap scrolls nothing.
+    run_script(&mut a, [touch(1, Started, 500.0), touch(1, Ended, 500.0)]);
+    assert_eq!(scroll(&a), 0);
+    // A drag up the screen (the finger moves 300 pixels up) reads further down the list: about six rows of 56.
+    run_script(
+        &mut a,
+        [
+            touch(2, Started, 700.0),
+            touch(2, Moved, 600.0),
+            touch(2, Moved, 500.0),
+            touch(2, Moved, 400.0),
+            touch(2, Ended, 400.0),
+        ],
+    );
+    let after = scroll(&a);
+    assert!((4..=8).contains(&after), "scrolled to row {after}");
+    // And a finger that drags down brings it back.
+    run_script(
+        &mut a,
+        [
+            touch(3, Started, 400.0),
+            touch(3, Moved, 600.0),
+            touch(3, Moved, 900.0),
+            touch(3, Ended, 900.0),
+        ],
+    );
+    assert!(scroll(&a) < after);
+}

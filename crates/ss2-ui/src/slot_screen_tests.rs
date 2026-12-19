@@ -170,3 +170,17 @@ fn a_long_list_scrolls_with_the_focus_and_the_wheel() {
     nav(&mut screen, NavInput::Up);
     assert_eq!(screen.focused().map(|e| e.name.as_str()), Some("SAVE 0019"));
 }
+
+#[test]
+fn a_finger_dragging_the_list_moves_the_rows_with_it() {
+    let mut screen = SlotScreen::new(SlotMode::Load, entries(20));
+    let pitch = row_rect(1).y - row_rect(0).y;
+    assert!(!screen.view().more_above);
+    // The finger moves up the screen: the list goes on down, a row for every row-height of the finger's travel.
+    screen.pan(-3.0 * pitch);
+    assert!(screen.view().more_above);
+    screen.pan(3.0 * pitch);
+    assert!(!screen.view().more_above, "and back where it was");
+    screen.pan(-1.0e6);
+    assert!(!screen.view().more_below, "stops at the end");
+}
