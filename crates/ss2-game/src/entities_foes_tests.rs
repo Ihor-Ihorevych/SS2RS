@@ -226,3 +226,41 @@ fn a_seen_player_becomes_the_foe_after_the_reaction_delay_of_the_difficulty() {
     assert!((0.5..0.57).contains(&normal), "{normal}");
     assert!((0.125..0.2).contains(&serious), "{serious}");
 }
+
+#[test]
+fn a_character_foe_that_moves_has_a_velocity_to_be_led_by() {
+    let (mut world, ids) = world_of(&[
+        puppet(1, Vec3::ZERO, EVIL),
+        puppet(2, Vec3::new(20.0, 0.0, 0.0), GOOD),
+    ]);
+    let (evil, good) = (ids[0], ids[1]);
+    run(&mut world, NOWHERE, 2);
+    assert_eq!(world.puppet(good).unwrap().velocity, Vec3::ZERO);
+    // Moved by 0.1 m over one 1/60 s tick: 6 m/s.
+    world.puppet_mut(good).unwrap().position.x += 0.1;
+    run(&mut world, NOWHERE, 1);
+    let velocity = world.puppet(good).unwrap().velocity;
+    assert!((velocity.x - 6.0).abs() < 1e-3, "{velocity:?}");
+    // It stands still again, and a jump (a teleport) is no speed.
+    run(&mut world, NOWHERE, 1);
+    assert_eq!(world.puppet(good).unwrap().velocity, Vec3::ZERO);
+    world.puppet_mut(good).unwrap().position.x += 500.0;
+    run(&mut world, NOWHERE, 1);
+    assert_eq!(world.puppet(good).unwrap().velocity, Vec3::ZERO);
+    let _ = evil;
+}
+
+#[test]
+fn a_shot_at_a_character_foe_is_given_its_velocity() {
+    let (mut world, ids) = world_of(&[
+        puppet(1, Vec3::ZERO, EVIL),
+        puppet(2, Vec3::new(20.0, 0.0, 0.0), GOOD),
+    ]);
+    run(&mut world, NOWHERE, REACTION);
+    let (evil, good) = (ids[0], ids[1]);
+    world.puppet_mut(good).unwrap().velocity = Vec3::new(0.0, 0.0, 4.0);
+    match world.attack_target(evil) {
+        AttackTarget::Puppet { velocity, .. } => assert_eq!(velocity, Vec3::new(0.0, 0.0, 4.0)),
+        other => panic!("{other:?}"),
+    }
+}
