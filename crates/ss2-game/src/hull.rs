@@ -828,6 +828,50 @@ pub fn overlaps<S: SpatialQuery + ?Sized>(
     Some(!out.is_empty())
 }
 
+/// How far over the feet the ceiling probe of [`duck_under_ceiling`] starts, metres.
+const DUCK_PROBE_LIFT: f32 = 0.05;
+/// How far under a ceiling the head is put by [`duck_under_ceiling`], metres.
+const DUCK_CLEARANCE: f32 = 0.05;
+
+/// Where a body that appears at `feet` with its head `top` metres over them stands once the level's
+/// own ceiling is not in its head (T09-624): a spawnee that a carrying projectile brought is made
+/// where the projectile ended, and a projectile that ended against a ceiling is a ball's radius
+/// under it, with the body's head far into the slab. The floor probe of [`crate::ground`] then finds
+/// the slab's top face a step above the feet and stands the body on the roof, out of the room and
+/// out of every line of sight (the Statue room of `5_4_town_sewers` kept two of its twenty zombies
+/// there for good); the original's rigid body is pushed down out of the slab and falls. Here the
+/// feet are lowered until the head is a hand under the ceiling, but never under the floor below
+/// (**stand-in** for the solver's push out). `feet` itself when nothing of the static level is
+/// within the head's height over it, or when the level cannot answer.
+#[must_use]
+pub fn duck_under_ceiling<S: SpatialQuery>(physics: &S, feet: Vec3, top: f32) -> Vec3 {
+    if !(top.is_finite() && top > 0.0 && feet.is_finite()) {
+        return feet;
+    }
+    let statics = QueryFilter {
+        dynamics: false,
+        ..QueryFilter::default()
+    };
+    let start = feet + Vec3::Y * DUCK_PROBE_LIFT;
+    let Some(ceiling) = ss2_physics::ballistics::ray_hit(physics, start, Vec3::Y, top, &statics)
+        .filter(|hit| !hit.started_overlapping)
+    else {
+        return feet;
+    };
+    let room = DUCK_PROBE_LIFT + ceiling.distance;
+    if room + DUCK_CLEARANCE >= top {
+        return feet;
+    }
+    let mut lowered = feet.y - (top - room + DUCK_CLEARANCE);
+    // Not into the floor: a low room keeps what it can.
+    if let Some(floor) =
+        ss2_physics::ballistics::ray_hit(physics, start, Vec3::NEG_Y, top, &statics)
+    {
+        lowered = lowered.max(start.y - floor.distance);
+    }
+    Vec3::new(feet.x, lowered.min(feet.y), feet.z)
+}
+
 /// The body of a puppet or a player as the [`Crowd`] sees it: an upright cylinder.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Body {

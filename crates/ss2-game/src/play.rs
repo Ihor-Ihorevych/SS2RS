@@ -965,7 +965,28 @@ impl PlaySession {
         // T09-311: the spawnees that carrying projectiles brought appear where those ended.
         let mut delivered = false;
         for (token, at) in self.projectiles.take_deliveries() {
-            delivered |= self.gameplay.deliver_carried(token, at).is_some();
+            let Some(id) = self.gameplay.deliver_carried(token, at) else {
+                continue;
+            };
+            delivered = true;
+            // T09-624: a carrier that ended against a ceiling brings its spawnee with its head in
+            // the slab, which the floor probe would stand on the roof.
+            let ducked = self
+                .gameplay
+                .puppet(id)
+                .filter(|p| p.walks_on_ground())
+                .map(|p| {
+                    (
+                        p.position,
+                        crate::hull::duck_under_ceiling(&self.physics, p.position, p.hull.top),
+                    )
+                });
+            if let Some((from, to)) = ducked
+                && to != from
+                && let Some(puppet) = self.gameplay.puppet_mut(id)
+            {
+                puppet.position = to;
+            }
         }
         if delivered {
             self.physics.set_dynamic(self.gameplay.colliders());
