@@ -126,6 +126,17 @@ impl Stage {
             self.time += DT;
             let vfs = self.game.vfs();
             for event in self.weapons.step(DT, held, &mut self.weapon_cache, vfs) {
+                match event {
+                    InventoryEvent::Weapon {
+                        event: WeaponEvent::BeamStarted,
+                        ..
+                    } => self.muzzle.beam_started(self.time),
+                    InventoryEvent::Weapon {
+                        event: WeaponEvent::BeamStopped { .. },
+                        ..
+                    } => self.muzzle.beam_stopped(),
+                    _ => {}
+                }
                 if let InventoryEvent::Weapon {
                     weapon,
                     event: WeaponEvent::Fired { count, fire_power },
@@ -137,9 +148,13 @@ impl Stage {
                     let view = self.session.view();
                     self.muzzle
                         .fired(&viewmodel::Posed { model, view }, self.time);
-                    self.session
+                    let outcome = self
+                        .session
                         .fire_weapon_shot(weapon, fire_power, count, false, vfs, &mut [])
                         .unwrap();
+                    if let Some(tick) = outcome.beams.last() {
+                        self.muzzle.beam_length(tick.length);
+                    }
                 }
             }
             self.casings();
@@ -318,6 +333,12 @@ fn the_beam_gun_is_drawn_burning_a_kleer_and_missing() {
     assert_eq!(before - after, 14.0 * ticks as f32);
     assert!(stage.particles.live_particles() > 0);
     assert!(differing_pixels(&idle, &burning) > 100);
+    // T09-156: the beam itself is on the screen while it is on.
+    stage.muzzle.beam_stopped();
+    let without = stage.picture("beam_off");
+    let seen = differing_pixels(&burning, &without);
+    eprintln!("beam model: {seen} pixels differ with the beam taken away");
+    assert!(seen > 1000, "the beam is drawn: {seen}");
 
     // Into the open sky: nothing is met and the miss effect plays at the end of the range, seen
     // here from four metres short of it.

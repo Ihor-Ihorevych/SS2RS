@@ -53,6 +53,7 @@ use ss2_render_api::particles::{ParticleBatch, ParticleBlend, ParticleFrame, Par
 use ss2_render_api::{Camera, Projection};
 use ss2_vfs::{Vfs, VfsPath};
 
+use crate::beam_view::BeamModel;
 use crate::particles_view::{EffectFiles, load_file, read_texture};
 
 /// The animation event that flashes a slot.
@@ -147,6 +148,8 @@ pub(crate) struct WeaponShots {
     pub(crate) missing: Vec<String>,
     /// The slot a projectile leaves from (`Barrel01`, T09-192); `None` for a model without one.
     pub(crate) barrel: Option<ShotSlot>,
+    /// The beam of the beam gun, drawn while it is on at the barrel (T09-156, [`crate::beam_view`]).
+    pub(crate) beam: Option<Arc<BeamModel>>,
 }
 
 impl WeaponShots {
@@ -474,6 +477,17 @@ pub(crate) struct Muzzle {
     textures: BTreeMap<String, Option<TextureHandle>>,
     textures_for: Option<u64>,
     quads: ParticleFrame<u32>,
+    /// The beam gun's beam while it is on.
+    beam: Option<BeamRun>,
+}
+
+/// A beam that is on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct BeamRun {
+    /// When it started (the animation clock of its model).
+    since: f32,
+    /// How long it is, from the last damage tick; `None` before the first.
+    length: Option<f32>,
 }
 
 impl Default for Muzzle {
@@ -497,6 +511,7 @@ impl Default for Muzzle {
             textures: BTreeMap::new(),
             textures_for: None,
             quads: ParticleFrame::default(),
+            beam: None,
         }
     }
 }
@@ -527,6 +542,27 @@ impl Muzzle {
         self.flashes.clear();
         self.casings.clear();
         self.thrown.clear();
+        self.beam = None;
+    }
+
+    /// The beam gun's beam came on at `time` (`StartBeam`): its model starts its loop.
+    pub(crate) fn beam_started(&mut self, time: f32) {
+        self.beam = Some(BeamRun {
+            since: time,
+            length: None,
+        });
+    }
+
+    /// A damage tick of the beam reached `length` metres (`SetBeamLength`).
+    pub(crate) fn beam_length(&mut self, length: f32) {
+        if let Some(run) = &mut self.beam {
+            run.length = length.is_finite().then_some(length.max(0.0));
+        }
+    }
+
+    /// The beam went off (`StopBeam`).
+    pub(crate) fn beam_stopped(&mut self) {
+        self.beam = None;
     }
 
     /// The weapon of `model` fired at `time`.
@@ -741,6 +777,7 @@ impl Muzzle {
                     vertices: base + b.vertices.start..base + b.vertices.end,
                 });
             }
+            self.append_beam(renderer, model, time, out);
             // The flares last: they are in front of their own smoke.
             for flash in self.flares(model, time) {
                 let texture = flash.texture.and_then(|p| self.texture(renderer, vfs, &p));
@@ -752,6 +789,47 @@ impl Muzzle {
                     vertices: start..out.vertices.len() as u32,
                 });
             }
+        }
+    }
+
+    /// Add the beam, if it is on, to `out`.
+    fn append_beam(
+        &mut self,
+        renderer: &mut Renderer,
+        model: &dyn ViewModelSlots,
+        time: f32,
+        out: &mut ParticleFrame<TextureHandle>,
+    ) {
+        let shots = model.shots();
+        let (Some(run), Some(beam), Some(barrel)) = (self.beam, &shots.beam, &shots.barrel) else {
+            return;
+        };
+        let Some(length) = run.length.filter(|l| *l > 0.0) else {
+            return;
+        };
+        let Some(place) = model.slot_matrix(barrel, time) else {
+            return;
+        };
+        for draw in beam.draws(place, length, (time - run.since).max(0.0)) {
+            let texture = draw.texture.and_then(|i| {
+                let data = beam.textures.get(i as usize)?;
+                *self
+                    .textures
+                    .entry(format!("<beam {i}>"))
+                    .or_insert_with(|| {
+                        renderer
+                            .supports(data.format)
+                            .then(|| renderer.create_texture(data).ok())
+                            .flatten()
+                    })
+            });
+            let start = out.vertices.len() as u32;
+            out.vertices.extend(draw.vertices);
+            out.batches.push(ParticleBatch {
+                texture,
+                blend: draw.blend,
+                vertices: start..out.vertices.len() as u32,
+            });
         }
     }
 

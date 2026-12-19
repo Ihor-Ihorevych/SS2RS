@@ -6,6 +6,7 @@
 mod anim_sound;
 mod app;
 mod audio_out;
+mod beam_view;
 mod blob_shadow;
 mod burning_sound;
 mod cli;
