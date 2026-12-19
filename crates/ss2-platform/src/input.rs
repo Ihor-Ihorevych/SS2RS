@@ -611,7 +611,7 @@ mod tests {
                 }
             );
         }
-}
+    }
 
     #[test]
     fn the_back_button_is_the_escape_key() {

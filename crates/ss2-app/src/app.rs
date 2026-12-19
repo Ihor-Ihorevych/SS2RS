@@ -106,6 +106,8 @@ mod saves;
 mod slots_screen;
 #[path = "app_touch.rs"]
 mod touch;
+use crate::touch_overlay::TouchPrefs;
+use ss2_platform::touch_controls::TouchControls;
 
 /// What the game scene is doing.
 enum Phase {
@@ -509,6 +511,15 @@ struct App {
     entry_movies: bool,
     /// The finger that stands for the mouse in the menus (T03-004, `app_touch`).
     touch_menu: ss2_platform::touch::TouchTracker<()>,
+    /// The on-screen controls in a level (T03-009, `app_touch`): whether they are on, and the controls once a level asked.
+    touch_prefs: TouchPrefs,
+    touch_controls: Option<TouchControls>,
+    /// The frame the controls are drawn into each frame.
+    touch_frame: ss2_ui::hud::HudFrame,
+    /// What the touch controls feed in is the app's own, not the player's: the mouse stand-in leaves it alone.
+    touch_synthetic: bool,
+    /// The left mouse button is down as a finger (the mouse stands in for one).
+    mouse_finger_down: bool,
     /// Whether the window has the focus (a movie stops while it has not): the system's word, less the time the app
     /// spends in the background.
     window_focused: bool,
@@ -786,6 +797,19 @@ impl App {
             pending_end_movie: None,
             entry_movies: false,
             touch_menu: ss2_platform::touch::TouchTracker::default(),
+            touch_prefs: TouchPrefs::from(
+                settings_path
+                    .as_deref()
+                    .and_then(std::path::Path::parent)
+                    .and_then(|dir| std::fs::read_to_string(dir.join("touch.toml")).ok())
+                    .as_deref(),
+                &|name| std::env::var(name).ok(),
+                cfg!(target_os = "android"),
+            ),
+            touch_controls: None,
+            touch_frame: ss2_ui::hud::HudFrame::default(),
+            touch_synthetic: false,
+            mouse_finger_down: false,
             window_focused: true,
             os_focused: true,
             in_background: false,
@@ -901,6 +925,10 @@ impl App {
     }
 
     fn capture_cursor(&self, captured: bool) {
+        // With the touch controls on the cursor stays free: the mouse is a finger then.
+        if captured && self.touch_prefs.enabled {
+            return;
+        }
         if let Some(w) = &self.window
             && let Err(e) = w.set_cursor_captured(captured)
         {
@@ -1169,6 +1197,7 @@ impl App {
         self.window_focused = focused;
         if !focused {
             self.controls.release_all();
+            self.release_play_touch();
         }
     }
 
@@ -1190,6 +1219,7 @@ impl App {
             self.menu.open_pause();
         }
         self.controls.release_all();
+        self.release_play_touch();
         self.menu_keys.clear();
         self.stick_armed = false;
         self.capture_cursor(false);
@@ -3337,6 +3367,8 @@ impl App {
         } else {
             self.hud.build(None, None, window_px, &HudState::default());
         }
+        // T03-009: the touch controls over the picture, in a level in play.
+        self.draw_touch_controls(window_px, insets);
         let rendering = Instant::now();
         let rendered =
             {
@@ -3412,6 +3444,9 @@ impl AppHandler for App {
         // T03-004: a finger is a mouse in the menus (and, with T03-009, the touch controls in a level).
         if let PlatformEvent::Input(InputEvent::Touch { id, phase, x, y }) = event {
             return self.touch_event(id, phase, x, y);
+        }
+        if self.mouse_as_finger(&event) {
+            return self.control();
         }
         // A story movie takes the keys, the mouse and the pad: they skip it, and nothing else hears them.
         if self.movie.is_some() && self.movie_event(&event) {

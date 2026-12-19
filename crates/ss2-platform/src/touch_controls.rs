@@ -596,7 +596,10 @@ impl TouchControls {
 
     /// Whether a finger is on the controls, or something they asked has not been taken yet.
     pub fn is_busy(&self) -> bool {
-        !self.tracker.is_empty() || self.stick.is_some() || !self.held.is_empty() || !self.out.is_empty()
+        !self.tracker.is_empty()
+            || self.stick.is_some()
+            || !self.held.is_empty()
+            || !self.out.is_empty()
     }
 
     /// Everything the controls have asked since the last call.

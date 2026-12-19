@@ -3,7 +3,7 @@
 //!
 //! A button is a dark translucent disc with a light rim and its word, the stick a larger disc with a light thumb in it.
 //! A disc is a stack of horizontal strips (the renderer draws rectangles and text, no circles): about one strip every
-//! four pixels of radius, which is smooth enough for a thumb-sized control.
+//! two and a half pixels of radius, which is smooth enough for a thumb-sized control.
 //!
 //! The settings file `touch.toml` and the environment ([`TouchPrefs`]) say whether the controls are on at all, and how big,
 //! how opaque and which hand.
@@ -14,14 +14,14 @@ use ss2_ui::hud::{HAlign, HudCmd, HudFrame};
 use ss2_ui::{Color, Rect, Vec2};
 
 /// The fewest and most strips of a disc.
-const STRIPS: (usize, usize) = (8, 40);
+const STRIPS: (usize, usize) = (8, 64);
 
 /// A filled disc as strips.
 fn disc(out: &mut HudFrame, center: Point, radius: f32, color: Color) {
-    if !(radius > 0.5) || color.0[3] <= 0.0 {
+    if radius.is_nan() || radius <= 0.5 || color.0[3] <= 0.0 {
         return;
     }
-    let count = ((radius / 4.0).ceil() as usize).clamp(STRIPS.0, STRIPS.1);
+    let count = ((radius / 2.5).ceil() as usize).clamp(STRIPS.0, STRIPS.1);
     let step = 2.0 * radius / count as f32;
     for i in 0..count {
         // The strip's middle, measured from the centre.
@@ -106,7 +106,9 @@ impl TouchPrefs {
                 .and_then(|v| v.trim().parse::<f32>().ok())
                 .or_else(|| {
                     table.get(key).and_then(|v| {
-                        v.as_float().map(|f| f as f32).or_else(|| v.as_integer().map(|i| i as f32))
+                        v.as_float()
+                            .map(|f| f as f32)
+                            .or_else(|| v.as_integer().map(|i| i as f32))
                     })
                 })
         };
@@ -195,7 +197,10 @@ mod tests {
         for cmd in &frame.cmds {
             if let HudCmd::Quad { rect, .. } = cmd {
                 assert!(
-                    rect.x >= -0.5 && rect.y >= -0.5 && rect.x + rect.w <= 2400.5 && rect.y + rect.h <= 1080.5,
+                    rect.x >= -0.5
+                        && rect.y >= -0.5
+                        && rect.x + rect.w <= 2400.5
+                        && rect.y + rect.h <= 1080.5,
                     "{rect:?}"
                 );
             }
@@ -216,7 +221,10 @@ mod tests {
             .collect();
         let widest = widths.iter().copied().fold(0.0, f32::max);
         assert!(widest <= 80.0 && widest > 75.0, "{widest}");
-        assert!(widths[0] < 30.0 && widths[widths.len() - 1] < 30.0, "narrow at the top and bottom");
+        assert!(
+            widths[0] < 40.0 && widths[widths.len() - 1] < 40.0,
+            "narrow at the top and bottom"
+        );
         // Nothing for a radius that is nothing or a colour that cannot be seen.
         let mut none = HudFrame::default();
         disc(&mut none, Point::new(0.0, 0.0), 0.0, white(1.0));

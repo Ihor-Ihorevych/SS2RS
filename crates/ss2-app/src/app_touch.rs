@@ -12,12 +12,90 @@
 //! stands in for a finger** in a level: the left button is a finger down, the cursor moves it, so the controls can be tried
 //! with a mouse (the cursor is not captured then).
 
+use ss2_platform::system_ui::SafeInsets;
 use ss2_platform::touch::{FingerEvent, Point};
+use ss2_platform::touch_controls::{TouchButton, TouchControls, TouchMode, TouchOutput};
 use ss2_platform_api::{
-    AppControl, AppHandler, InputEvent, MouseButton, PlatformEvent, TouchPhase,
+    AppControl, AppHandler, Binding, GamepadAxis, GamepadId, InputEvent, KeyCode, MouseButton,
+    PlatformEvent, TouchPhase,
 };
 
 use super::App;
+use crate::controls::{ALT_FIRE, CROUCH, DISPLAY_NETRICSA, FIRE, GRENADE, JUMP, SPRINT, USE};
+
+/// The id the mouse's finger has when the mouse stands in for one.
+const MOUSE_FINGER: u64 = u64::MAX;
+
+/// The pad the touch stick pretends to be.
+const TOUCH_PAD: GamepadId = GamepadId(u32::MAX);
+
+/// The action a button stands for, `None` for the pause button (which is the Escape key, always).
+fn action_of(button: TouchButton) -> Option<&'static str> {
+    Some(match button {
+        TouchButton::Fire => FIRE,
+        TouchButton::AltFire => ALT_FIRE,
+        TouchButton::Jump => JUMP,
+        TouchButton::Crouch => CROUCH,
+        TouchButton::Use => USE,
+        TouchButton::Grenade => GRENADE,
+        TouchButton::Sprint => SPRINT,
+        TouchButton::PreviousWeapon => "previous_weapon",
+        TouchButton::NextWeapon => "next_weapon",
+        TouchButton::Netricsa => DISPLAY_NETRICSA,
+        TouchButton::Pause => return None,
+    })
+}
+
+/// The event a binding makes when it goes down or up; `None` for the analog ones (a trigger).
+fn event_of(binding: Binding, pressed: bool) -> Option<InputEvent> {
+    match binding {
+        Binding::Key(key) => Some(InputEvent::Key {
+            key,
+            pressed,
+            repeat: false,
+        }),
+        Binding::Mouse(button) => Some(InputEvent::MouseButton { button, pressed }),
+        Binding::GamepadButton(button) => Some(InputEvent::GamepadButton {
+            pad: TOUCH_PAD,
+            button,
+            pressed,
+        }),
+        _ => None,
+    }
+}
+
+/// The events one answer of the touch controls comes to; `bound` is the first binding the player has for an action.
+pub(crate) fn events_for(
+    output: &TouchOutput,
+    bound: &dyn Fn(&str) -> Option<Binding>,
+) -> Vec<InputEvent> {
+    match *output {
+        TouchOutput::Move { x, y } => vec![
+            InputEvent::GamepadAxis {
+                pad: TOUCH_PAD,
+                axis: GamepadAxis::LeftStickX,
+                value: x,
+            },
+            InputEvent::GamepadAxis {
+                pad: TOUCH_PAD,
+                axis: GamepadAxis::LeftStickY,
+                value: y,
+            },
+        ],
+        TouchOutput::Look { dx, dy } => vec![InputEvent::MouseMotion { dx, dy }],
+        TouchOutput::Button { button, pressed } => match action_of(button) {
+            None => vec![InputEvent::Key {
+                key: KeyCode::Escape,
+                pressed,
+                repeat: false,
+            }],
+            Some(action) => bound(action)
+                .and_then(|binding| event_of(binding, pressed))
+                .into_iter()
+                .collect(),
+        },
+    }
+}
 
 /// The mouse events a finger report comes to: the cursor goes where the finger is, and the left button follows its
 /// landing and lifting. Pure, so that the sequence of a drag can be tested without an app.
@@ -51,7 +129,9 @@ impl App {
     /// One finger report in the menus (or anywhere that is not a level in play): the first finger is the mouse.
     fn touch_menus(&mut self, id: u64, phase: TouchPhase, x: f32, y: f32) -> AppControl {
         // The controls' fingers do not follow into a menu: let go of what they held.
-        if self.touch_controls.as_ref().is_some_and(|c| c.is_busy()) && self.release_play_touch() == AppControl::Exit {
+        if self.touch_controls.as_ref().is_some_and(|c| c.is_busy())
+            && self.release_play_touch() == AppControl::Exit
+        {
             return AppControl::Exit;
         }
         let now = self.clock.as_secs_f32();
@@ -91,7 +171,11 @@ impl App {
         let controls = self
             .touch_controls
             .get_or_insert_with(|| TouchControls::new(settings, width, height));
-        controls.set_screen(width, height, (insets.left, insets.top, insets.right, insets.bottom));
+        controls.set_screen(
+            width,
+            height,
+            (insets.left, insets.top, insets.right, insets.bottom),
+        );
         controls.set_mode(mode);
         controls.event(id, phase, Point::new(x, y), now);
         self.feed_touch_outputs()
@@ -127,6 +211,29 @@ impl App {
         }
         self.touch_synthetic = was_synthetic;
         answer
+    }
+
+    /// Put the touch controls over this frame's HUD: in a level in play (a cutscene has none).
+    pub(super) fn draw_touch_controls(&mut self, window: (u32, u32), insets: SafeInsets) {
+        if !self.touch_prefs.enabled || !self.is_playing() || self.cutscene_is_view() {
+            return;
+        }
+        let settings = self.touch_prefs.settings;
+        let controls = self
+            .touch_controls
+            .get_or_insert_with(|| TouchControls::new(settings, window.0, window.1));
+        controls.set_screen(
+            window.0,
+            window.1,
+            (insets.left, insets.top, insets.right, insets.bottom),
+        );
+        controls.set_mode(if self.hud.netricsa_open() {
+            TouchMode::NetricsaOpen
+        } else {
+            TouchMode::Play
+        });
+        crate::touch_overlay::fill(&controls.overlay(), &mut self.touch_frame);
+        self.hud.add_overlay(&self.touch_frame, window);
     }
 
     /// Let go of everything the touch controls hold, as events (a menu opened, the focus left).
@@ -187,6 +294,104 @@ impl App {
 mod tests {
     use super::*;
     use ss2_platform::touch::TouchTracker;
+
+    fn bound_to_keys(action: &str) -> Option<Binding> {
+        match action {
+            FIRE => Some(Binding::Mouse(MouseButton::Left)),
+            JUMP => Some(Binding::Key(KeyCode::Space)),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn the_stick_is_a_left_stick_and_a_swipe_is_mouse_motion() {
+        let events = events_for(&TouchOutput::Move { x: 0.5, y: -1.0 }, &bound_to_keys);
+        assert_eq!(
+            events,
+            vec![
+                InputEvent::GamepadAxis {
+                    pad: TOUCH_PAD,
+                    axis: GamepadAxis::LeftStickX,
+                    value: 0.5
+                },
+                InputEvent::GamepadAxis {
+                    pad: TOUCH_PAD,
+                    axis: GamepadAxis::LeftStickY,
+                    value: -1.0
+                },
+            ]
+        );
+        assert_eq!(
+            events_for(&TouchOutput::Look { dx: 3.0, dy: -2.0 }, &bound_to_keys),
+            vec![InputEvent::MouseMotion { dx: 3.0, dy: -2.0 }]
+        );
+    }
+
+    #[test]
+    fn a_button_is_whatever_the_player_bound_to_its_action() {
+        let press =
+            |button, pressed| events_for(&TouchOutput::Button { button, pressed }, &bound_to_keys);
+        assert_eq!(
+            press(TouchButton::Fire, true),
+            vec![InputEvent::MouseButton {
+                button: MouseButton::Left,
+                pressed: true
+            }]
+        );
+        assert_eq!(
+            press(TouchButton::Jump, false),
+            vec![InputEvent::Key {
+                key: KeyCode::Space,
+                pressed: false,
+                repeat: false
+            }]
+        );
+        assert!(
+            press(TouchButton::Crouch, true).is_empty(),
+            "an unbound action does nothing"
+        );
+    }
+
+    #[test]
+    fn the_pause_button_is_escape_whatever_the_bindings_are() {
+        assert_eq!(
+            events_for(
+                &TouchOutput::Button {
+                    button: TouchButton::Pause,
+                    pressed: true
+                },
+                &|_| None
+            ),
+            vec![InputEvent::Key {
+                key: KeyCode::Escape,
+                pressed: true,
+                repeat: false
+            }]
+        );
+    }
+
+    #[test]
+    fn every_button_but_pause_has_an_action_of_the_binding_table() {
+        for button in [
+            TouchButton::Fire,
+            TouchButton::AltFire,
+            TouchButton::Jump,
+            TouchButton::Crouch,
+            TouchButton::Use,
+            TouchButton::Grenade,
+            TouchButton::Sprint,
+            TouchButton::PreviousWeapon,
+            TouchButton::NextWeapon,
+            TouchButton::Netricsa,
+        ] {
+            let action = action_of(button).expect("an action");
+            let keys = crate::controls::KeyMap::standard();
+            assert!(
+                !keys.bindings(action).is_empty(),
+                "{action} has no standard binding"
+            );
+        }
+    }
 
     fn feed(
         t: &mut TouchTracker<()>,

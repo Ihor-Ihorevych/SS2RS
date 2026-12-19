@@ -584,6 +584,13 @@ impl HudView {
         }
     }
 
+    /// Draw `overlay` (window pixels: the touch controls, T03-009) over this frame's HUD, after [`HudView::build`].
+    pub(crate) fn add_overlay(&mut self, overlay: &HudFrame, window: (u32, u32)) {
+        if let Some(canvas) = crate::window_canvas(window.0, window.1) {
+            ss2_render::push_hud_frame(overlay, &canvas, &|_| None, &mut self.ui);
+        }
+    }
+
     /// Keep the HUD out of the window's edges, `insets` deep, from the next [`HudView::build`] on.
     pub(crate) fn set_insets(&mut self, insets: Insets) {
         self.insets = insets;
