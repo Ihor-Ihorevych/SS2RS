@@ -2334,6 +2334,20 @@ impl PlaySession {
             && matches!(self.used_in_view(), Some(InView::Take(_)))
     }
 
+    /// How far the use key reaches from the eye (`CPlayerBrainEntity::GetUsageDistance`, T09-731): the
+    /// usage distance, and while the view is behind the player (`RendersIn3rdPerson`) 1.25 times the
+    /// distance between the camera and his eyes, because the original measures from the camera, which
+    /// is that far behind them; measured from the eye that is the usage distance plus a quarter of it.
+    /// (The original's term is not one of speed, as T09-731 first read it.)
+    #[must_use]
+    pub fn usage_reach(&self) -> f32 {
+        if !self.renders_in_third_person() {
+            return USAGE_DISTANCE;
+        }
+        let behind = (self.third_person_camera().position - self.camera.camera().position).length();
+        USAGE_DISTANCE + THIRD_PERSON_REACH_FACTOR * behind - behind
+    }
+
     /// Whether the player looks, from at most [`USAGE_DISTANCE`], at a door that answers "The
     /// door is locked" (T09-177, [`GameplayWorld::locked_door`]).
     #[must_use]
@@ -2346,7 +2360,7 @@ impl PlaySession {
             &self.physics,
             camera.position,
             camera.forward(),
-            USAGE_DISTANCE,
+            self.usage_reach(),
             &ss2_physics::query::QueryFilter::default(),
         )
         .is_some_and(|hit| hit.collider.is_some_and(|c| self.gameplay.locked_door(c)))
@@ -2357,6 +2371,7 @@ impl PlaySession {
     fn used_in_view(&self) -> Option<InView> {
         let camera = self.camera();
         let (eye, forward) = (camera.position, camera.forward());
+        let reach = self.usage_reach();
         let used = self
             .gameplay
             .usage_targets()
@@ -2364,11 +2379,11 @@ impl PlaySession {
             .filter_map(|target| {
                 let bounds = self.usage_bounds(&target);
                 let distance = ray_into_box(eye, forward, bounds)?;
-                (distance <= USAGE_DISTANCE && self.nothing_between(eye, forward, distance))
+                (distance <= reach && self.nothing_between(eye, forward, distance))
                     .then_some((distance, target.entity))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0));
-        if let Some((distance, prop)) = self.gameplay.takeable_prop(eye, forward, USAGE_DISTANCE)
+        if let Some((distance, prop)) = self.gameplay.takeable_prop(eye, forward, reach)
             && used.is_none_or(|(d, _)| distance < d)
             // Not through a wall.
             && ss2_physics::ballistics::ray_hit(
@@ -3216,6 +3231,10 @@ pub use scenery::add_destruction_substitutes;
 /// How far inside or outside the box round a usable object's drawn model a hit may be and still be the object's own
 /// hull and not something standing in front of it ([`PlaySession::nothing_between`]).
 const USE_SIGHT_SLACK: f32 = 0.25;
+
+/// The use reach's share of the distance between the camera and the eyes while the view is behind
+/// the player ([`PlaySession::usage_reach`]).
+const THIRD_PERSON_REACH_FACTOR: f32 = 1.25;
 
 /// What the use key works on in the player's view ([`PlaySession::use_object`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
