@@ -34,6 +34,7 @@ published · **3** binary, tool or xtask, never published · **4** undecided (de
 | `ss2-script` | mod scripting runtime | 4 | Runtime choice still open (spike T13-002) |
 | `ss2-app` | client and listen-server executable | 3 | Binary |
 | `ss2-android` | Android `NativeActivity` entry point of the client | 3 | Cdylib for the APK (T03-006); empty on other targets |
+| `ss2-import` | game-data import: copy the player's install into app storage (plan, resume, progress, picker trait) | 2 | Engine support for the Android first run (T03-007); no game content, tests use fakes |
 | `ss2-server` | headless dedicated server executable | 3 | Binary |
 | `tools/gro-tool` | list and extract files from a game install | 3 | Tool that reads a player's install; never published |
 | `tools/net-tool` | inspect replay files, run the network simulator | 3 | Development tool; reads no game data; not in the release archives |
