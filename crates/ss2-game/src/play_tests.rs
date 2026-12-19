@@ -3445,3 +3445,66 @@ fn invulnerability_blocks_every_hit_but_a_killer_and_an_abyss() {
     s.apply_damage_to_player(lethal(DamageType::Abyss));
     assert!(!s.vitals.is_alive() || s.deaths() > 0, "the abyss does not");
 }
+
+/// A static model with usage switched on, placed at `at`.
+fn usable_at(s: &mut PlaySession, id: u32, at: Vec3) -> ss2_sim::EntityId {
+    let record = Record {
+        placement: Some(Transform::from_translation(at.to_array())),
+        ..Record::new(id, "CStaticModelEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(id.into()));
+    let report = s.gameplay.spawn_records(&[record]);
+    let entity = report.entities[0].1.expect("spawned");
+    s.gameplay.action_for_test(
+        crate::macros::MacroValue::Entity(entity),
+        "EnableUsage",
+        &[],
+    );
+    entity
+}
+
+/// Walk forward until the wall ahead is about 2.4 m from the eye.
+fn at_the_far_wall(s: &mut PlaySession) {
+    for _ in 0..600 {
+        if s.view_ray_distance(&s.camera()).is_some_and(|d| d < 2.5) {
+            return;
+        }
+        s.update(&forward(), DT);
+    }
+    panic!("never reached the wall");
+}
+
+#[test]
+fn a_switch_in_view_is_used_and_prompted_but_not_through_a_wall() {
+    // T09-167: the use key and its prompt need the thing to be the first the view rests on.
+    let mut s = session();
+    at_the_far_wall(&mut s);
+    let z = s.camera().position.z;
+    let near = usable_at(&mut s, 1, Vec3::new(0.0, 0.0, z - 1.5));
+    assert!(s.usable_in_view(), "a switch two metres ahead is prompted");
+    assert_eq!(s.use_object(), Some(near));
+
+    // Another one behind the wall, within the usage distance, is neither prompted nor used.
+    let mut s = session();
+    at_the_far_wall(&mut s);
+    let z = s.camera().position.z;
+    usable_at(&mut s, 2, Vec3::new(0.0, 0.0, z - 4.0 - 0.5));
+    assert!(
+        s.view_ray_distance(&s.camera()).is_some_and(|d| d < 3.0),
+        "a wall in between"
+    );
+    assert!(!s.usable_in_view(), "no prompt through the wall");
+    assert_eq!(s.use_object(), None, "and nothing is used through it");
+}
+
+#[test]
+fn nothing_is_prompted_while_usage_is_off_or_the_thing_is_out_of_reach() {
+    let mut s = session();
+    assert!(!s.usable_in_view());
+    let id = usable_at(&mut s, 1, Vec3::new(0.0, 0.0, -9.0));
+    // Beyond the 4 m reach.
+    assert!(!s.usable_in_view());
+    s.gameplay
+        .action_for_test(crate::macros::MacroValue::Entity(id), "DisableUsage", &[]);
+    assert!(!s.usable_in_view());
+}
