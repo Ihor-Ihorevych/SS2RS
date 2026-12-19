@@ -1,6 +1,7 @@
 //! Process-wide `tracing` setup shared by the binaries and by tests.
 
 use tracing_subscriber::EnvFilter;
+#[cfg(not(target_os = "android"))]
 use tracing_subscriber::fmt::writer::MakeWriterExt;
 
 use crate::logfile::{FileLogConfig, RotatingFile};
@@ -13,6 +14,9 @@ pub const LOG_ENV: &str = "SS2_LOG";
 pub fn init_logging(default_filter: &str) -> bool {
     let filter =
         EnvFilter::try_from_env(LOG_ENV).unwrap_or_else(|_| EnvFilter::new(default_filter));
+    #[cfg(target_os = "android")]
+    return android::install(filter, None);
+    #[cfg(not(target_os = "android"))]
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .try_init()
@@ -31,12 +35,41 @@ pub fn init_logging_with_file(default_filter: &str, cfg: FileLogConfig) -> crate
     let file = std::sync::Mutex::new(RotatingFile::open(cfg)?);
     let filter =
         EnvFilter::try_from_env(LOG_ENV).unwrap_or_else(|_| EnvFilter::new(default_filter));
+    #[cfg(target_os = "android")]
+    return Ok(android::install(filter, Some(file)));
+    #[cfg(not(target_os = "android"))]
     Ok(tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_ansi(false)
         .with_writer(std::io::stdout.and(file))
         .try_init()
         .is_ok())
+}
+
+/// Android has no terminal: records go to `logcat` under the tag `SS2RS` and, when there is a log file, to it as well.
+#[cfg(target_os = "android")]
+mod android {
+    use std::sync::Mutex;
+
+    use tracing_subscriber::EnvFilter;
+    use tracing_subscriber::prelude::*;
+
+    use crate::logfile::RotatingFile;
+
+    pub(super) fn install(filter: EnvFilter, file: Option<Mutex<RotatingFile>>) -> bool {
+        let logcat = tracing_android::layer("SS2RS").ok();
+        let file = file.map(|file| {
+            tracing_subscriber::fmt::layer()
+                .with_ansi(false)
+                .with_writer(file)
+        });
+        tracing_subscriber::registry()
+            .with(filter)
+            .with(logcat)
+            .with(file)
+            .try_init()
+            .is_ok()
+    }
 }
 
 /// Logging for tests: `warn` by default, output captured by the test harness.

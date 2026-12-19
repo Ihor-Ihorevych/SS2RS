@@ -43,7 +43,7 @@ recorded, if their gate fails. Start after the kill slowdown fix has merged; use
 - Produces: `pub(crate) enum Stage { Logic, Particles, Pose, Upload, Render }`; `FrameStats::from_env() -> Option<FrameStats>` (`SS2_FRAME_STATS=1`); `record(&mut self, Stage, Duration)`; `end_frame(&mut self)`; `summary(&self) -> Vec<(Stage, Duration /* mean */, Duration /* p99 */, Duration /* worst */)>`.
 
 - [ ] Write failing test `summary_reports_mean_p99_and_worst_per_stage`: 100 frames with `Pose` = 1..=100 ms give mean 50.5 ms, p99 99 ms, worst 100 ms; a stage never recorded gives zeros.
-- [ ] Run `cargo test -p ss2-app --bin ss2-app frame_stats`; expect a compile failure.
+- [ ] Run `cargo test -p ss2-app --lib frame_stats`; expect a compile failure.
 - [ ] Implement; wrap each stage in `redraw`/`advance` with a `profile_scope!` of the stage name and a `record`; log the summary every 5 s and clear it.
 - [ ] Run the test; expect PASS.
 - [ ] Capture release numbers: `SS2_FRAME_STATS=1 ss2-app --level 1_1_jungle --frames 600` and the same for `6_5_bossarena`, vsync off in settings. Put the table in `docs/PROFILING.md` with each gate's verdict.
@@ -62,7 +62,7 @@ recorded, if their gate fails. Start after the kill slowdown fix has merged; use
 
 - [ ] Write failing test `worker_count_ignores_zero_and_garbage`: `init` input `Some("0")`, `Some("x")` and `None` resolve to the policy default; `Some("3")` to 3 (test the pure resolver, not the global pool).
 - [ ] Write failing test `posing_gives_the_same_palettes_on_one_and_four_workers`: 16 slots at distinct times, run step 2 inside `ThreadPoolBuilder::num_threads(1)` and `(4)` pools, assert the palettes are equal.
-- [ ] Run `cargo test -p ss2-app --bin ss2-app -- workers posing`; expect failure.
+- [ ] Run `cargo test -p ss2-app --lib -- workers posing`; expect failure.
 - [ ] Add `rayon` to `[workspace.dependencies]`, run `cargo deny check`, implement. If `GameplayWorld` is not `Sync`, pass step 2 only the per-slot data it reads.
 - [ ] Run the tests; expect PASS.
 - [ ] Re-capture Task 1's numbers. Merge only if `Pose` got faster.
@@ -100,7 +100,7 @@ recorded, if their gate fails. Start after the kill slowdown fix has merged; use
 - [ ] Write failing test `get_waits_for_the_job_in_flight`: `R = Vec<u32>`, the job blocks on a channel; `get` returns only after release, with the job's push visible.
 - [ ] Write failing test `a_panic_in_the_job_reaches_the_caller`: the next `get` panics with the job's message (`resume_unwind`), it does not hang.
 - [ ] Write failing test `take_during_a_job_returns_the_renderer` and `unthreaded_runs_inline`.
-- [ ] Run `cargo test -p ss2-app --bin ss2-app render_host`; expect failure.
+- [ ] Run `cargo test -p ss2-app --lib render_host`; expect failure.
 - [ ] Implement with one long-lived thread named `ss2-render`; `SS2_RENDER_THREAD=0` sets `threaded = false`. Add `const _: () = { fn send<T: Send>() {} fn check() { send::<Renderer>() } };`. If it does not compile, or presenting off the main thread fails on Windows, stop and write an RFC (spec, Stage B).
 - [ ] In `app.rs`, reach the renderer only through `host.get()`; move `set_render_scale` out of `App::frame`'s start to the upload step, so `advance` never waits.
 - [ ] Run the tests; expect PASS. Render one frame with the thread on and off and compare them.

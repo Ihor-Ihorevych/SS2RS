@@ -111,6 +111,7 @@
 - [Profiling](PROFILING.md)
 - [Releasing](RELEASING.md)
 - [PC packaging and distribution](PACKAGING.md)
+- [Android](ANDROID.md)
 - [Publishing crates](PUBLISHING.md)
 - [PC 1.0 release checklist](PC_1_0_CHECKLIST.md)
 - [Bug triage](TRIAGE.md)

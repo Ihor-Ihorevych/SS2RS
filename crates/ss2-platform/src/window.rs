@@ -253,8 +253,7 @@ pub trait PlatformApp: AppHandler {
 /// or the app's `window_ready` fails.
 pub fn run(config: &WindowConfig, app: &mut dyn PlatformApp) -> Result<(), PlatformError> {
     config.validate()?;
-    let event_loop =
-        EventLoop::new().map_err(|e| PlatformError::EventLoop(format!("cannot create it: {e}")))?;
+    let event_loop = new_event_loop()?;
     event_loop.set_control_flow(ControlFlow::Poll);
     // A machine without gamepad support (or one where the system library will not start) just has no pads.
     let mappings = std::env::var("SDL_GAMECONTROLLERCONFIG").ok();
@@ -279,6 +278,25 @@ pub fn run(config: &WindowConfig, app: &mut dyn PlatformApp) -> Result<(), Platf
         Some(failure) => Err(failure),
         None => Ok(()),
     }
+}
+
+/// The `winit` loop of this platform. Android's loop is tied to the `NativeActivity` the entry point registered
+/// ([`crate::android::set_app`]); everywhere else it is the plain one.
+#[cfg(not(target_os = "android"))]
+fn new_event_loop() -> Result<EventLoop<()>, PlatformError> {
+    EventLoop::new().map_err(|e| PlatformError::EventLoop(format!("cannot create it: {e}")))
+}
+
+#[cfg(target_os = "android")]
+fn new_event_loop() -> Result<EventLoop<()>, PlatformError> {
+    use winit::platform::android::EventLoopBuilderExtAndroid;
+    let app = crate::android::app().ok_or_else(|| {
+        PlatformError::EventLoop("the Android activity was not registered (`set_app`)".into())
+    })?;
+    EventLoop::builder()
+        .with_android_app(app)
+        .build()
+        .map_err(|e| PlatformError::EventLoop(format!("cannot create it: {e}")))
 }
 
 struct Driver<'a> {

@@ -114,6 +114,7 @@ Names are `ss2rs-<version>-<target>.<ext>` where `<target>` is the Rust target t
 | Windows (x64) | `ss2rs-0.2.0-x86_64-pc-windows-msvc.zip` |
 | Linux (x64) | `ss2rs-0.2.0-x86_64-unknown-linux-gnu.tar.gz` |
 | macOS (Apple Silicon) | `ss2rs-0.2.0-aarch64-apple-darwin.tar.gz` |
+| Android (arm64, debug-signed, not run on a device yet) | `ss2rs-0.2.0-android-arm64.apk` ([ANDROID.md](ANDROID.md)) |
 
 Each archive unpacks into a single folder of the same name containing exactly: `ss2-app` and
 `ss2-server` (`.exe` on Windows), `LICENSE`, `NOTICE`, `README.md`. **No game content, ever**: the
@@ -174,6 +175,6 @@ To check by hand: `scripts/repro-check.sh ss2-server ss2-app`.
 - **Code signing and notarization** (Windows SmartScreen, macOS Gatekeeper): until M8 the binaries
   are unsigned and the OS will warn; the release notes say so. Tracked with T03-035 and T03-010.
 - **Linux packaging** (AppImage/Flatpak, Steam Deck): T03-011.
-- **Android** (signed APK/AAB, store policies): Phase 2, T12-018.
+- **Android** (release key, AAB, store policies): the debug-signed APK ships with every release and nightly build (T03-006); a release key, an AAB and the store policies are T03-048, T03-024 and T12-018.
 - **Publishing crates to crates.io**: T00-025 decides which crates, if any; see [PUBLISHING.md](PUBLISHING.md).
 - **SBOM and license audit per release**: T12-010; `cargo deny check` already gates every PR.

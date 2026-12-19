@@ -1,0 +1,267 @@
+//! `ss2-app` — the SS2RS client: a placeholder-skin menu, the first-run data-location wizard and the level player.
+//!
+//! The program lives in this library so that two thin entry points can share it: `src/main.rs` (the desktop
+//! executable) and the `ss2-android` crate (the Android `NativeActivity` library, T03-006). Both call [`run`].
+
+mod anim_sound;
+mod app;
+mod audio_out;
+mod blob_shadow;
+mod burning_sound;
+mod cli;
+mod combat_particles;
+mod controls;
+mod crosshair;
+mod cutscene_view;
+mod data_location;
+#[cfg(test)]
+mod data_location_tests;
+mod debris_view;
+mod demo_compare;
+mod demo_pickups;
+mod demo_view;
+mod demo_view_model;
+mod demo_view_sim;
+mod demo_view_stage;
+mod diagnostics;
+mod display_ramp;
+mod door_render;
+mod door_sound;
+mod enemy_sound;
+mod frame_stats;
+mod game_sound;
+mod hud_assets;
+#[cfg(test)]
+mod hud_shot_tests;
+mod hud_text_fx;
+mod hud_view;
+mod input;
+mod item_particles;
+mod item_render;
+mod level_end;
+mod level_preload;
+mod level_session;
+mod loading_screen;
+mod menu_view;
+mod minigun_sound;
+mod model_sounds;
+mod mover_render;
+mod movie_screen;
+mod muzzle;
+mod options;
+mod particles_view;
+mod play;
+mod play_input;
+mod player_sound;
+mod profiles;
+mod profiling;
+mod projectile_render;
+mod puppet_effects;
+mod puppet_loops;
+mod puppet_render;
+mod save_writer;
+mod scenery_render;
+mod screenshot;
+mod script_anim;
+mod speech_sound;
+mod state;
+mod strings;
+#[cfg(test)]
+mod test_frames;
+mod tracers;
+mod viewmodel;
+mod weapon_keys;
+mod weapon_loops;
+mod wizard_scene;
+mod world_sound;
+
+use std::process::ExitCode;
+
+/// The canvas the screens and the pointer use in a window of `width` by `height` pixels (T10-017b): the
+/// 1920 by 1080 reference area centred, `ScreenMetrics::screen_canvas` (what the window shows beyond it is
+/// `ScreenMetrics::visible_area`). The renderer's own `Canvas::fit` is the same map.
+pub(crate) fn window_canvas(width: u32, height: u32) -> Option<ss2_ui::Canvas> {
+    ss2_ui::scale::ScreenMetrics::for_window(width, height).map(|m| m.screen_canvas())
+}
+
+/// Run the client with the command line `args` (without the program name) and report how it ended. The desktop
+/// executable passes `std::env::args().skip(1)`; the Android entry builds the arguments itself.
+pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
+    let mode = match cli::parse_args(args) {
+        Ok(mode) => mode,
+        Err(message) => {
+            eprintln!("ss2-app: {message}");
+            return ExitCode::from(2);
+        }
+    };
+    // An interactive run writes a log file and crash reports; --help and --version touch
+    // nothing; the developer modes only log to the terminal.
+    let paths = match &mode {
+        cli::Mode::Window { options, .. } => diagnostics::start(options),
+        cli::Mode::Help | cli::Mode::Version => None,
+        cli::Mode::Smoke { .. }
+        | cli::Mode::Screenshot { .. }
+        | cli::Mode::LevelScreenshot { .. }
+        | cli::Mode::PlaySound(_)
+        | cli::Mode::DemoCompare { .. }
+        | cli::Mode::DemoView(_) => {
+            ss2_core::logging::init_logging("warn");
+            None
+        }
+    };
+    // Only the modes that run frames can be profiled; the guard lives until `main` returns.
+    let _profiler = match &mode {
+        cli::Mode::Window { .. } | cli::Mode::Smoke { .. } => profiling::start(),
+        _ => None,
+    };
+    let result = match mode {
+        cli::Mode::Help => {
+            print!(
+                "{}{}",
+                ss2_core::cli::usage(ss2_core::cli::Role::Client, "ss2-app"),
+                cli::APP_HELP
+            );
+            Ok(())
+        }
+        cli::Mode::Version => {
+            println!("ss2-app {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        cli::Mode::Window {
+            options,
+            forget_data,
+            debug_shots,
+            combo_weapons,
+            chapter,
+        } => launch(
+            &options,
+            forget_data,
+            debug_shots,
+            combo_weapons,
+            chapter,
+            paths.as_ref(),
+        ),
+        cli::Mode::Smoke { frames } => {
+            // The engine runs on the headless device, so the smoke run covers the mixer thread too.
+            let audio = audio_out::start_headless(None);
+            app::run(app::RunOptions {
+                smoke_frames: Some(frames),
+                overrides: &[],
+                paths: None,
+                levels: play::Levels::new(None),
+                start_level: None,
+                start_chapter: None,
+                wizard: None,
+                data_store: None,
+                audio,
+                debug_shots: false,
+                combo_weapons: false,
+            })
+        }
+        cli::Mode::PlaySound(request) => {
+            audio_out::play_sound(&request).map(|report| print!("{report}"))
+        }
+        cli::Mode::Screenshot { screen, out, size } => screenshot::take(screen, &out, size),
+        cli::Mode::LevelScreenshot {
+            level,
+            out,
+            size,
+            data,
+            view,
+        } => level_session::take_level_screenshot(&level, &out, size, data.as_deref(), view),
+        cli::Mode::DemoView(args) => demo_view::run(&args),
+        cli::Mode::DemoCompare { demo, out, data } => {
+            demo_compare::run(&demo, out.as_deref(), data.as_deref())
+                .map(|report| print!("{report}"))
+        }
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("ss2-app: {message}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// Open the interactive window with the levels of the player's install: `--data`, then `SS2_DATA_DIR`, then the folder
+/// remembered from the first-run wizard, each checked again ([`data_location::startup`]); when none of them is usable the
+/// wizard shows first (T10-019b, `docs/FIRST_RUN.md`). `forget_data` (`--forget-data`) forgets the remembered folder first.
+/// Without the configuration folder (no home folder and not portable) nothing can be remembered, and the folder is found the
+/// old way (`--data`, `SS2_DATA_DIR`, the first install the search finds; without one only the test room is offered).
+/// The main menu's "Choose Game Folder..." shows the wizard again when there is a configuration folder (T10-035).
+/// The launch options that need features which do not exist yet are reported instead of being silently ignored.
+fn launch(
+    options: &ss2_core::cli::LaunchOptions,
+    forget_data: bool,
+    debug_shots: bool,
+    combo_weapons: bool,
+    chapter: Option<String>,
+    paths: Option<&ss2_platform_api::PlatformPaths>,
+) -> Result<(), String> {
+    if options.connect.is_some() || options.listen {
+        return Err("--connect and --listen need multiplayer, which is not implemented yet".into());
+    }
+    let store = paths.map(|p| data_location::store_path(&p.config_dir));
+    if forget_data {
+        match &store {
+            Some(store) => {
+                data_location::forget(store)?;
+                tracing::info!(
+                    "forgot the remembered game data folder ({})",
+                    store.display()
+                );
+            }
+            None => tracing::warn!("--forget-data: there is no configuration folder"),
+        }
+    }
+    let open = |dir: &std::path::Path| {
+        tracing::info!("game data folder {}", dir.display());
+        level_session::GameData::open(dir)
+            .inspect_err(|e| tracing::warn!("no game data: {e}"))
+            .ok()
+    };
+    let (game, wizard) = match &store {
+        Some(store) => match data_location::startup(
+            &ss2_vfs::SystemEnvironment,
+            options.data_dir.as_deref(),
+            store,
+        ) {
+            ss2_vfs::Startup::Ready { dir, source, .. } => {
+                tracing::info!(?source, "the game data folder passed the check");
+                (open(&dir), None)
+            }
+            ss2_vfs::Startup::NeedsWizard(reason) => {
+                tracing::info!(?reason, "showing the first-run wizard");
+                let wizard = wizard_scene::WizardScene::for_system(
+                    data_location::wizard_for(&reason),
+                    store.clone(),
+                );
+                (None, Some(wizard))
+            }
+        },
+        None => (
+            level_session::data_dir(options.data_dir.as_deref())
+                .inspect_err(|e| tracing::warn!("no game data: {e}"))
+                .ok()
+                .and_then(|dir| open(&dir)),
+            None,
+        ),
+    };
+    // The sound device opens before the window and closes (fading out) after it, with the app (`crate::game_sound`).
+    let audio =
+        audio_out::start_interactive(game.as_ref().map(level_session::GameData::shared_vfs));
+    app::run(app::RunOptions {
+        smoke_frames: None,
+        overrides: &options.set,
+        paths,
+        levels: play::Levels::new(game),
+        start_level: options.level.clone(),
+        start_chapter: chapter,
+        wizard,
+        data_store: store,
+        audio,
+        debug_shots,
+        combo_weapons,
+    })
+}
