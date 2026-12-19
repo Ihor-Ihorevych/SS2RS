@@ -635,3 +635,44 @@ fn the_left_hand_s_loops_are_heard_beside_the_right_hand_s() {
     );
     assert!(left.charge.playing(&audio));
 }
+
+#[test]
+fn a_sound_entity_that_a_mover_carries_is_heard_from_where_it_is_now() {
+    // T09-692: the loop plays from the placement the level gave it, then follows the entity; a
+    // sound that has not moved is left alone.
+    let mut audio = NullAudio::new();
+    let mut sounds =
+        LevelSounds::register(&mut audio, &[setup(ENTITY, 7, true), setup(OTHER, 7, true)]);
+    for _ in 0..10 {
+        step(&mut sounds, &mut audio, &[], 0.25);
+    }
+    assert_eq!(audio.playing_count(), 2);
+    let at = |entity: EntityId| (entity == ENTITY).then(|| Vec3::new(5.0, 21.0, -3.0));
+    sounds.follow(&mut audio, &at);
+    let position_of = |audio: &NullAudio, entity_index: usize| {
+        let AudioCall::Play { voice, .. } = audio.calls()[entity_index] else {
+            panic!("{:?}", audio.calls())
+        };
+        audio.voice(voice).unwrap().1.spatial.unwrap().position
+    };
+    let positions: Vec<Vec3> = (0..2).map(|i| position_of(&audio, i)).collect();
+    assert!(
+        positions.contains(&Vec3::new(5.0, 21.0, -3.0)),
+        "the carried one is 20 m up: {positions:?}"
+    );
+    assert!(
+        positions.contains(&Vec3::new(5.0, 1.0, -3.0)),
+        "the other stays: {positions:?}"
+    );
+    // A sound that starts later starts at the new place.
+    let mut later = LevelSounds::register(&mut audio, &[setup(ENTITY, 7, false)]);
+    later.follow(&mut audio, &at);
+    step(
+        &mut later,
+        &mut audio,
+        &[StaticSoundCommand::PlayLooping(ENTITY)],
+        0.0,
+    );
+    let last = audio.calls().len() - 1;
+    assert_eq!(position_of(&audio, last), Vec3::new(5.0, 21.0, -3.0));
+}

@@ -254,6 +254,30 @@ impl LevelSounds {
         }
     }
 
+    /// T09-692: a sound entity that hangs under something that moves (a lift, a machine, a prop)
+    /// is heard from where it is now: `at` gives an entity's live world position, and a voice that
+    /// plays is moved to it (a voice started later takes it from the setup, which follows too).
+    /// A sound whose position did not change by more than a centimetre costs nothing.
+    pub(crate) fn follow(&mut self, audio: &mut dyn Audio, at: &dyn Fn(EntityId) -> Option<Vec3>) {
+        for e in &mut self.emitters {
+            let Some(now) = at(e.setup.entity).filter(|p| p.is_finite()) else {
+                continue;
+            };
+            if now.distance_squared(e.setup.position) < 1e-4 {
+                continue;
+            }
+            e.setup.position = now;
+            if let Some(voice) = e.voice {
+                let update = VoiceUpdate {
+                    position: Some(now),
+                    ..VoiceUpdate::default()
+                };
+                // A voice that has just ended is not an error worth a line.
+                let _ = audio.update_voice(voice, &update);
+            }
+        }
+    }
+
     /// The volume of a `PlayOnceWait` at this moment: the entity's volume times
     /// `min(elapsed / fade_in, remaining / fade_out, 1)`.
     fn apply_fade(&mut self, audio: &mut dyn Audio, i: usize) {
@@ -1142,6 +1166,10 @@ impl AppAudio {
         sounds
             .level
             .update(audio, &commands, &|s| lengths.get(&s).copied(), dt);
+        sounds.level.follow(audio, &|entity| {
+            let t = session.gameplay().model().world_transform(entity).ok()?;
+            Some(Vec3::from_array(t.translation))
+        });
         sounds.weapons.update(audio, dt);
         if let Some(vfs) = vfs {
             for contact in &touched {
