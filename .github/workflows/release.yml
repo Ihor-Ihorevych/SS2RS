@@ -121,16 +121,17 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # The Android APK (T03-006, docs/ANDROID.md): ss2-android packed by `cargo apk`, arm64-v8a, signed with a throwaway debug
-  # key until the owner provides a release key (T03-048). Runs everywhere `package` does; it needs no game data.
+  # The Android APK (T03-006, T03-048, docs/ANDROID.md): ss2-android packed by `cargo apk`, one APK holding arm64-v8a (phones)
+  # and x86_64 (the emulator on a PC), signed with a throwaway debug key until the owner provides a release key. Runs
+  # everywhere `package` does; it needs no game data.
   package-android:
-    name: package (android arm64)
+    name: package (android arm64 + x86_64)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
-          target: aarch64-linux-android
+          target: aarch64-linux-android,x86_64-linux-android
       - name: Android SDK platform and build tools (the runner image has the SDK and the NDK)
         run: |
           yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
@@ -149,7 +150,7 @@ jobs:
           else
             version="${workspace_version}-dev.${GITHUB_SHA::7}"
           fi
-          echo "name=ss2rs-${version}-android-arm64" >> "${GITHUB_OUTPUT}"
+          echo "name=ss2rs-${version}-android" >> "${GITHUB_OUTPUT}"
       - name: Build the APK
         run: scripts/android-apk.sh
       - name: Stage it under its release name and check it
@@ -159,6 +160,10 @@ jobs:
           cp target/android/apk/ss2rs.apk "dist/${name}.apk"
           "${ANDROID_HOME}/build-tools/35.0.0/apksigner" verify --print-certs "dist/${name}.apk" | head -3
           "${ANDROID_HOME}/build-tools/35.0.0/aapt2" dump badging "dist/${name}.apk" | head -3
+          # Both ABIs must be inside: arm64-v8a for phones, x86_64 for the emulator on a PC.
+          abis=$("${ANDROID_HOME}/build-tools/35.0.0/aapt2" dump badging "dist/${name}.apk" | grep '^native-code:' || true)
+          echo "${abis}"
+          case "${abis}" in *arm64-v8a*x86_64* | *x86_64*arm64-v8a*) ;; *) echo "::error::the APK must hold arm64-v8a and x86_64"; exit 1 ;; esac
           (cd dist && sha256sum "${name}.apk" | tee -a "${GITHUB_STEP_SUMMARY}")
       - uses: actions/upload-artifact@v7
         with:
@@ -212,7 +217,7 @@ jobs:
           if [ ! -s notes.md ]; then
             echo "No CHANGELOG.md section for ${version}; see the commit history." > notes.md
           fi
-          printf '\nBinaries are unsigned until 1.0, so your OS may warn. No game data is included: point the app at your own install (SS2_DATA_DIR). The Android APK (arm64) is signed with a debug key and has not been run on a device yet; see docs/ANDROID.md.\n' >> notes.md
+          printf '\nBinaries are unsigned until 1.0, so your OS may warn. No game data is included: point the app at your own install (SS2_DATA_DIR). The Android APK (arm64-v8a and x86_64 in one file) is signed with a debug key and has not been run on a device yet; see docs/ANDROID.md.\n' >> notes.md
           cat notes.md
       - name: Create the draft release
         env:
@@ -248,7 +253,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           short="${GITHUB_SHA::7}"
-          printf 'Automatic build of `main` at %s (%s UTC).\n\nPlatforms: Windows x86-64, Linux x86-64, macOS (Apple silicon), and an Android arm64 APK (debug-signed, untried on a device: see docs/ANDROID.md). Unpack, then run `ss2-app` with `SS2_DATA_DIR` pointing at your own Serious Sam 2 install. No game data is included; the binaries are unsigned, so your OS may warn. Nightly builds can be broken: see the README for what works.\n' \
+          printf 'Automatic build of `main` at %s (%s UTC).\n\nPlatforms: Windows x86-64, Linux x86-64, macOS (Apple silicon), and an Android APK (arm64-v8a for phones and x86_64 for the emulator; debug-signed, untried on a device: see docs/ANDROID.md). Unpack, then run `ss2-app` with `SS2_DATA_DIR` pointing at your own Serious Sam 2 install. No game data is included; the binaries are unsigned, so your OS may warn. Nightly builds can be broken: see the README for what works.\n' \
             "${short}" "$(date -u +%Y-%m-%d\ %H:%M)" > notes.md
           gh release delete nightly --cleanup-tag --yes || true
           gh release create nightly assets/* \

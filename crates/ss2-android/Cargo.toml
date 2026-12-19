@@ -32,7 +32,9 @@ tracing.workspace = true
 [package.metadata.android]
 package = "io.github.ihorihorevych.ss2rs"
 apk_name = "ss2rs"
-build_targets = ["aarch64-linux-android"]
+# Two ABIs in one APK: arm64-v8a for phones, x86_64 for the Android Studio emulator on a PC (T03-048). Both need their
+# Rust target (`rustup target add aarch64-linux-android x86_64-linux-android`).
+build_targets = ["aarch64-linux-android", "x86_64-linux-android"]
 
 [package.metadata.android.sdk]
 min_sdk_version = 26
