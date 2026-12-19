@@ -15,6 +15,7 @@ use ss2_ui::{Canvas, Color, DrawList, Vec2};
 use wgpu::util::DeviceExt;
 
 use crate::batch::Vertex;
+use crate::bc::TextureMemory;
 use crate::gpu::{self, Gpu, GpuConfig, LostSignal, RecoveryTracker, Verdict};
 use crate::images::{GpuImage, ImageStore, Recipe, Source};
 use crate::plan::{BatchKind, Plan};
@@ -1461,10 +1462,26 @@ impl Renderer {
         Ok(())
     }
 
-    /// Whether textures in `format` can be uploaded ([`TexelFormat::Rgba8`] always; the BC formats when the
-    /// GPU supports them).
+    /// Whether textures in `format` can be uploaded: all can. A block-compressed one is sampled as it is where the GPU
+    /// supports that, and decoded to RGBA8 on upload where it does not (a phone's Mali) or `SS2_NO_BC=1` asks (T04-130).
     pub fn supports(&self, format: TexelFormat) -> bool {
         self.world.supports(format)
+    }
+
+    /// Whether the GPU samples block-compressed (DXT) textures itself.
+    pub fn native_block_compression(&self) -> bool {
+        self.world.native_bc()
+    }
+
+    /// Make the world decode block-compressed textures, as a GPU without them does (tests).
+    #[cfg(test)]
+    pub(crate) fn force_decoded_textures_for_tests(&mut self) {
+        self.world.force_decoded_textures();
+    }
+
+    /// What the world's textures take on the GPU so far (T04-130).
+    pub fn texture_memory(&self) -> TextureMemory {
+        self.world.texture_memory()
     }
 
     /// Upload a mesh for the world. The handle lasts until the world is dropped (see

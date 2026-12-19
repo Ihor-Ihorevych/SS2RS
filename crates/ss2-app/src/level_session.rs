@@ -1051,6 +1051,11 @@ pub(crate) fn upload_with(
         .set_refraction(refraction)
         .map_err(|e| e.to_string())?;
     report.crumbs = upload_crumbs(renderer, scene, &textures)?;
+    tracing::info!(
+        native_block_compression = renderer.native_block_compression(),
+        "world textures: {}",
+        renderer.texture_memory().summary()
+    );
     Ok(WorldUpload {
         report,
         static_batches: batches,
