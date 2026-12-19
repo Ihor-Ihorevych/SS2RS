@@ -350,6 +350,8 @@ fn an_aircraft_that_is_not_a_boss_meets_the_standing_breakables() {
     assert!(puppet.flies() && !puppet.flies_free());
     let (world, id) = world_with(Vec::new(), Vec::new(), 1, Some(walker()));
     assert!(!world.puppet(id).unwrap().flies());
+}
+
 /// The helicopter's record (`Helicopter.ep`): 500 a kick from a tenth of its speed, once a second.
 fn helicopter_kick() -> Kick {
     Kick {
