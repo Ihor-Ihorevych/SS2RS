@@ -1,0 +1,537 @@
+//! The **game-data import screens** (roadmap T03-007, `docs/ANDROID.md`): what a phone shows instead of the PC's
+//! data-location wizard when there is no install yet.
+//!
+//! A state machine like the wizard: it takes [`UiInput`], gives back [`ImportCommand`]s for the app, and draws into a
+//! [`DrawList`] in canvas units with the placeholder theme. It knows nothing of files or pickers: the app starts the picker and the
+//! copy, and tells the screen where things stand with [`ImportScreen::show`].
+//!
+//! Everything is made for a finger: the buttons are 120 to 140 canvas units tall (about a centimetre on a phone) and the first
+//! finger is already the mouse in the menus, so a tap is a click.
+//!
+//! ```text
+//!   Welcome --Choose game folder--> Picking --picked--> Reading --found--> Copying --copied--> Verifying --ok--> Done
+//!      ^                               |                    |                  |                   |
+//!      +------------ Back ------------ Failed <------------ errors, Cancel -----+-------------------+
+//! ```
+
+use ss2_core::input::NavInput;
+
+use crate::data_wizard::{shorten_middle, wrap};
+use crate::draw::{Color, DrawList, Quad, TextAlign, TextRun};
+use crate::geometry::{CANVAS_W, Rect, Vec2};
+use crate::menu::UiInput;
+use crate::theme;
+
+const GOOD: Color = Color([0.55, 0.90, 0.55, 1.0]);
+const BAD: Color = Color([1.00, 0.45, 0.40, 1.0]);
+const DIM: Color = Color([0.75, 0.77, 0.82, 1.0]);
+
+/// The width of a line of body text, in characters, at the body size (the renderer breaks a line wider than about 1400 canvas units itself, which
+/// would draw it over the next one).
+pub const BODY_WRAP: usize = 80;
+/// The most body lines drawn.
+pub const MAX_BODY_LINES: usize = 9;
+
+const BODY_SIZE: f32 = 32.0;
+const BODY_LINE: f32 = 42.0;
+const BIG_W: f32 = 1100.0;
+const BIG_H: f32 = 140.0;
+const HALF_W: f32 = 540.0;
+const HALF_H: f32 = 112.0;
+const GAP: f32 = 20.0;
+
+/// What the screen shows. The app sets it as the import moves on.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ImportView {
+    /// The explanation and the first choice.
+    Welcome {
+        /// The folder picked on an earlier run that the system still allows reading, by name.
+        remembered: Option<String>,
+    },
+    /// The system's folder picker is open.
+    Picking,
+    /// A folder was chosen and is being looked at.
+    Reading {
+        /// Its name.
+        folder: String,
+    },
+    /// Copying.
+    Copying(CopyView),
+    /// The copy is being checked as an install of the game.
+    Verifying,
+    /// It stopped.
+    Failed {
+        /// What happened.
+        message: String,
+        /// What to do about it.
+        hint: String,
+        /// Whether the same folder can be tried again (the copied files are kept).
+        can_retry: bool,
+    },
+    /// The copy is complete and was accepted.
+    Done,
+}
+
+/// The numbers of a copy as the screen shows them (formatted by the app).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CopyView {
+    /// The folder copied from.
+    pub folder: String,
+    /// How much is done, 0 to 1.
+    pub fraction: f32,
+    /// `Copying file 2 of 5`.
+    pub headline: String,
+    /// `1.2 GB of 3.1 GB`.
+    pub detail: String,
+    /// The file being copied.
+    pub current: String,
+    /// What is left behind, and why (one sentence), when something is.
+    pub note: Option<String>,
+}
+
+/// What the app must do after an input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImportCommand {
+    /// Show the system's folder picker.
+    Pick,
+    /// Import from the folder picked before.
+    UseRemembered,
+    /// Try the same folder again.
+    Retry,
+    /// Stop the copy (or the picker).
+    Cancel,
+    /// Go to the typed-path wizard of the PC.
+    TypePath,
+    /// Leave the application (or, from the menu, close the screen).
+    Quit,
+    /// Back to the welcome screen.
+    Back,
+}
+
+/// The buttons, in the order the focus visits them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Row {
+    Pick,
+    Remembered,
+    TypePath,
+    Quit,
+    Cancel,
+    Retry,
+    Back,
+}
+
+impl Row {
+    fn label(self) -> &'static str {
+        match self {
+            Row::Pick => "Choose game folder",
+            Row::Remembered => "Import again",
+            Row::TypePath => "Type a path",
+            Row::Quit => "Quit",
+            Row::Cancel => "Cancel",
+            Row::Retry => "Try again",
+            Row::Back => "Back",
+        }
+    }
+
+    fn command(self) -> ImportCommand {
+        match self {
+            Row::Pick => ImportCommand::Pick,
+            Row::Remembered => ImportCommand::UseRemembered,
+            Row::TypePath => ImportCommand::TypePath,
+            Row::Quit => ImportCommand::Quit,
+            Row::Cancel => ImportCommand::Cancel,
+            Row::Retry => ImportCommand::Retry,
+            Row::Back => ImportCommand::Back,
+        }
+    }
+}
+
+/// The import screens. See the module documentation.
+#[derive(Clone, Debug)]
+pub struct ImportScreen {
+    view: ImportView,
+    message: Option<String>,
+    can_type_path: bool,
+    quit_label: &'static str,
+    focus: usize,
+    pressed: Option<usize>,
+}
+
+impl ImportScreen {
+    /// The welcome screen. `message` is a sentence for the top (why the screen shows), `can_type_path` offers the PC wizard.
+    pub fn new(message: Option<String>, can_type_path: bool) -> Self {
+        Self {
+            view: ImportView::Welcome { remembered: None },
+            message,
+            can_type_path,
+            quit_label: "Quit",
+            focus: 0,
+            pressed: None,
+        }
+    }
+
+    /// Name the quit button (the menu's entry says "Back to Menu").
+    pub fn set_quit_label(&mut self, label: &'static str) {
+        self.quit_label = label;
+    }
+
+    /// Change the sentence at the top of the welcome screen.
+    pub fn set_message(&mut self, message: Option<String>) {
+        self.message = message;
+    }
+
+    /// What shows now.
+    pub fn view(&self) -> &ImportView {
+        &self.view
+    }
+
+    /// Show `view`. The focus goes to the first button when the screen changes kind, and stays when only numbers change.
+    pub fn show(&mut self, view: ImportView) {
+        let same_kind = std::mem::discriminant(&self.view) == std::mem::discriminant(&view);
+        self.view = view;
+        if !same_kind {
+            self.focus = 0;
+            self.pressed = None;
+        }
+        self.focus = self.focus.min(self.rows().len().saturating_sub(1));
+    }
+
+    /// The buttons of the screen that shows, with their places.
+    fn rows(&self) -> Vec<(Row, Rect)> {
+        let center = |w: f32| (CANVAS_W - w) / 2.0;
+        let big = |y: f32, h: f32| Rect {
+            x: center(BIG_W),
+            y,
+            w: BIG_W,
+            h,
+        };
+        let half = |y: f32, right: bool| Rect {
+            x: if right {
+                CANVAS_W / 2.0 + GAP / 2.0
+            } else {
+                CANVAS_W / 2.0 - GAP / 2.0 - HALF_W
+            },
+            y,
+            w: HALF_W,
+            h: HALF_H,
+        };
+        match &self.view {
+            ImportView::Welcome { remembered } => {
+                let mut out = vec![(Row::Pick, big(600.0, BIG_H))];
+                let mut y = 600.0 + BIG_H + GAP;
+                if remembered.is_some() {
+                    out.push((Row::Remembered, big(y, HALF_H)));
+                    y += HALF_H + GAP;
+                }
+                if self.can_type_path {
+                    out.push((Row::TypePath, half(y, false)));
+                    out.push((Row::Quit, half(y, true)));
+                } else {
+                    out.push((Row::Quit, big(y, HALF_H)));
+                }
+                out
+            }
+            ImportView::Picking | ImportView::Reading { .. } | ImportView::Copying(_) => {
+                vec![(Row::Cancel, big(870.0, BIG_H))]
+            }
+            ImportView::Failed { can_retry, .. } => {
+                let mut out = Vec::new();
+                if *can_retry {
+                    out.push((Row::Retry, half(820.0, false)));
+                    out.push((Row::Back, half(820.0, true)));
+                } else {
+                    out.push((Row::Back, big(820.0, BIG_H)));
+                }
+                out
+            }
+            ImportView::Verifying | ImportView::Done => Vec::new(),
+        }
+    }
+
+    /// The buttons and where they are, for a test or a hit test: (label, rectangle).
+    pub fn buttons(&self) -> Vec<(&'static str, Rect)> {
+        self.rows()
+            .into_iter()
+            .map(|(row, rect)| {
+                let label = if row == Row::Quit {
+                    self.quit_label
+                } else {
+                    row.label()
+                };
+                (label, rect)
+            })
+            .collect()
+    }
+
+    fn hit(&self, p: Vec2) -> Option<usize> {
+        self.rows().iter().position(|(_, r)| r.contains(p))
+    }
+
+    fn activate(&self, index: usize) -> Option<ImportCommand> {
+        self.rows().get(index).map(|(row, _)| row.command())
+    }
+
+    /// What Back (Escape, the phone's Back button) does here.
+    fn back(&mut self) -> Option<ImportCommand> {
+        match &self.view {
+            // Like the wizard: the first Back only points at Quit, so a stray Back does not close the app.
+            ImportView::Welcome { .. } => {
+                let rows = self.rows();
+                let quit = rows.iter().position(|(r, _)| *r == Row::Quit);
+                if quit == Some(self.focus) {
+                    Some(ImportCommand::Quit)
+                } else {
+                    self.focus = quit.unwrap_or(0);
+                    None
+                }
+            }
+            ImportView::Picking | ImportView::Reading { .. } | ImportView::Copying(_) => {
+                Some(ImportCommand::Cancel)
+            }
+            ImportView::Failed { .. } => Some(ImportCommand::Back),
+            ImportView::Verifying | ImportView::Done => None,
+        }
+    }
+
+    /// Feed one input.
+    pub fn handle(&mut self, input: UiInput) -> Option<ImportCommand> {
+        let n = self.rows().len();
+        match input {
+            UiInput::Nav(NavInput::Up | NavInput::Left) if n > 0 => {
+                self.focus = (self.focus + n - 1) % n;
+                None
+            }
+            UiInput::Nav(NavInput::Down | NavInput::Right) if n > 0 => {
+                self.focus = (self.focus + 1) % n;
+                None
+            }
+            UiInput::Nav(NavInput::Activate) => self.activate(self.focus),
+            UiInput::Nav(NavInput::Back) => self.back(),
+            UiInput::Nav(_) => None,
+            UiInput::PointerMoved(p) => {
+                if let Some(i) = self.hit(p) {
+                    self.focus = i;
+                }
+                None
+            }
+            UiInput::PointerPressed(p) => {
+                self.pressed = self.hit(p);
+                if let Some(i) = self.pressed {
+                    self.focus = i;
+                }
+                None
+            }
+            UiInput::PointerReleased(p) => match (self.pressed.take(), self.hit(p)) {
+                (Some(a), Some(b)) if a == b => self.activate(a),
+                _ => None,
+            },
+        }
+    }
+
+    // -----------------------------------------------------------------------------------------------------------------------------
+    // Drawing
+
+    fn text(
+        list: &mut DrawList,
+        pos: Vec2,
+        size: f32,
+        color: Color,
+        align: TextAlign,
+        text: impl Into<std::borrow::Cow<'static, str>>,
+    ) {
+        list.texts.push(TextRun {
+            pos,
+            text: text.into(),
+            size,
+            color,
+            align,
+        });
+    }
+
+    fn centered(
+        list: &mut DrawList,
+        y: f32,
+        size: f32,
+        color: Color,
+        text: impl Into<std::borrow::Cow<'static, str>>,
+    ) {
+        Self::text(
+            list,
+            Vec2 {
+                x: CANVAS_W / 2.0,
+                y,
+            },
+            size,
+            color,
+            TextAlign::Center,
+            text,
+        );
+    }
+
+    /// Wrapped body text, centred, starting at `y`; returns the y below it.
+    fn paragraph(list: &mut DrawList, y: f32, color: Color, text: &str, max_lines: usize) -> f32 {
+        let mut lines = wrap(text, BODY_WRAP);
+        let cut = lines.len() > max_lines;
+        lines.truncate(max_lines);
+        if cut && let Some(last) = lines.last_mut() {
+            last.push_str(" ...");
+        }
+        let mut y = y;
+        for line in lines {
+            Self::centered(list, y, BODY_SIZE, color, line.trim_end().to_owned());
+            y += BODY_LINE;
+        }
+        y
+    }
+
+    fn buttons_into(&self, list: &mut DrawList) {
+        for (i, (label, rect)) in self.buttons().into_iter().enumerate() {
+            list.quads.push(Quad {
+                rect,
+                color: if i == self.focus {
+                    theme::FOCUSED
+                } else {
+                    theme::IDLE
+                },
+            });
+            Self::text(
+                list,
+                Vec2 {
+                    x: rect.x + rect.w / 2.0,
+                    y: rect.y + rect.h / 2.0 - 25.0,
+                },
+                46.0,
+                theme::TEXT,
+                TextAlign::Center,
+                label,
+            );
+        }
+    }
+
+    /// Replace the contents of `list` with the screen.
+    pub fn draw_into(&self, list: &mut DrawList) {
+        list.clear();
+        match &self.view {
+            ImportView::Welcome { remembered } => {
+                Self::centered(
+                    list,
+                    40.0,
+                    68.0,
+                    theme::TEXT,
+                    "Serious Sam 2 needs your game files",
+                );
+                let mut y = 130.0;
+                if let Some(message) = &self.message {
+                    y = Self::paragraph(list, y, DIM, &shorten_middle(message, 190), 2) + 10.0;
+                }
+                let mut body = String::from(
+                    "SS2RS does not come with the game: it plays your own copy of Serious Sam 2 for the PC. \
+                     Put your install folder (the one that holds All_PC_01.gro and the other .gro files) on this device or on a memory card, \
+                     then tap Choose game folder and pick it. The archives the game reads (about 3 GB) are copied into the app once; \
+                     nothing leaves the device. You can leave and come back: files that are already copied are kept.",
+                );
+                if let Some(name) = remembered {
+                    body.push_str(&format!(
+                        " Last time you picked \"{}\": Import again uses it.",
+                        shorten_middle(name, 40)
+                    ));
+                }
+                Self::paragraph(list, y, theme::TEXT, &body, MAX_BODY_LINES);
+            }
+            ImportView::Picking => {
+                Self::centered(list, 300.0, 64.0, theme::TEXT, "Choose the folder");
+                Self::paragraph(
+                    list,
+                    420.0,
+                    DIM,
+                    "Pick the folder of your Serious Sam 2 install, the one that holds All_PC_01.gro, in the screen that opened. \
+                     If nothing opened, tap Cancel and try again.",
+                    4,
+                );
+            }
+            ImportView::Reading { folder } => {
+                Self::centered(list, 300.0, 64.0, theme::TEXT, "Looking at the folder...");
+                Self::centered(list, 400.0, 36.0, DIM, shorten_middle(folder, 70));
+            }
+            ImportView::Copying(copy) => self.draw_copying(list, copy),
+            ImportView::Verifying => {
+                Self::centered(list, 400.0, 64.0, theme::TEXT, "Checking the copy...");
+                Self::centered(
+                    list,
+                    500.0,
+                    32.0,
+                    DIM,
+                    "It reads every archive, which takes a moment.",
+                );
+            }
+            ImportView::Failed { message, hint, .. } => {
+                Self::centered(list, 120.0, 64.0, BAD, "The import stopped");
+                let y = Self::paragraph(list, 240.0, theme::TEXT, message, 6);
+                Self::paragraph(list, y + 30.0, DIM, hint, 4);
+            }
+            ImportView::Done => {
+                Self::centered(list, 420.0, 64.0, GOOD, "Saved. Starting...");
+            }
+        }
+        self.buttons_into(list);
+    }
+
+    fn draw_copying(&self, list: &mut DrawList, copy: &CopyView) {
+        Self::centered(list, 90.0, 68.0, theme::TEXT, "Copying your game");
+        Self::centered(list, 190.0, 34.0, DIM, shorten_middle(&copy.folder, 70));
+        // The bar.
+        let track = Rect {
+            x: 260.0,
+            y: 330.0,
+            w: CANVAS_W - 520.0,
+            h: 64.0,
+        };
+        list.quads.push(Quad {
+            rect: track,
+            color: theme::TRACK,
+        });
+        let fraction = copy.fraction.clamp(0.0, 1.0);
+        if fraction > 0.0 {
+            list.quads.push(Quad {
+                rect: Rect {
+                    w: track.w * fraction,
+                    ..track
+                },
+                color: theme::FOCUSED,
+            });
+        }
+        Self::centered(
+            list,
+            track.y + 8.0,
+            44.0,
+            theme::TEXT,
+            format!("{}%", (fraction * 100.0).floor() as u32),
+        );
+        Self::centered(list, 440.0, 44.0, theme::TEXT, copy.headline.clone());
+        Self::centered(list, 505.0, 38.0, DIM, copy.detail.clone());
+        if !copy.current.is_empty() {
+            Self::centered(list, 570.0, 32.0, DIM, shorten_middle(&copy.current, 70));
+        }
+        if let Some(note) = &copy.note {
+            Self::paragraph(list, 650.0, DIM, note, 3);
+        }
+        Self::centered(
+            list,
+            800.0,
+            30.0,
+            DIM,
+            "Keep the app open. Cancelling keeps the files already copied.",
+        );
+    }
+
+    /// The screen as a fresh draw list.
+    pub fn draw(&self) -> DrawList {
+        let mut list = DrawList::default();
+        self.draw_into(&mut list);
+        list
+    }
+}
+
+#[cfg(test)]
+#[path = "import_screen_tests.rs"]
+mod tests;

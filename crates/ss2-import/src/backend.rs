@@ -31,7 +31,8 @@ pub enum PickState {
 
 /// A way to choose a folder to import from.
 pub trait Backend: Send + Sync {
-    /// Show the picker. Returns at once; the answer comes through [`Backend::poll_pick`].
+    /// Show the picker. Returns at once; the answer comes through [`Backend::poll_pick`]. Starting a pick drops the
+    /// answer of an earlier one that nobody collected (the player left the screen before the picker closed).
     ///
     /// # Errors
     /// Why the picker could not be shown.

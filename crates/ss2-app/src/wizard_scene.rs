@@ -16,6 +16,7 @@ use ss2_ui::DrawList;
 use ss2_ui::data_wizard::{DataWizard, WizardCommand, WizardInput, WizardView};
 
 use crate::data_location::{Answer, Host, Step, unix_now};
+use crate::import_flow::{FlowEvent, ImportFlow, system_validator};
 use crate::level_session::GameData;
 use crate::play::Levels;
 
@@ -34,6 +35,36 @@ pub(crate) fn from_menu() -> DataWizard {
     ));
     wizard.set_quit_label("Back to Menu");
     wizard
+}
+
+/// What a scene needs to offer the game-data import (T03-007) in front of the typed-path wizard.
+#[derive(Clone)]
+pub(crate) struct ImportOffer {
+    /// The picker and the destination folder.
+    pub setup: ss2_import::Setup,
+    /// A sentence for the top of the welcome screen (why it shows).
+    pub message: Option<String>,
+    /// Whether the typed-path wizard is offered as a second way (a PC; a phone has no keyboard).
+    pub can_type_path: bool,
+    /// The label of the quit button.
+    pub quit_label: &'static str,
+}
+
+impl ImportOffer {
+    /// The offer for the real machine: `SS2_IMPORT_FROM` on a PC, the registered picker on Android; `None` when neither applies.
+    /// `default_dest` is where a PC copy goes without `SS2_IMPORT_TO`.
+    pub(crate) fn detect(
+        message: Option<String>,
+        default_dest: impl FnOnce() -> Option<PathBuf>,
+    ) -> Option<Self> {
+        let setup = ss2_import::backend::setup(|name| std::env::var(name).ok(), default_dest)?;
+        Some(Self {
+            setup,
+            message,
+            can_type_path: !cfg!(target_os = "android"),
+            quit_label: "Quit",
+        })
+    }
 }
 
 /// What the app does after a frame of the wizard.
@@ -60,6 +91,8 @@ pub(crate) struct WizardScene {
     opener: Opener,
     pending: Pending,
     quit: bool,
+    /// The game-data import, shown first while it is here and not set aside for the typed-path wizard.
+    import: Option<ImportFlow>,
 }
 
 impl WizardScene {
@@ -71,16 +104,38 @@ impl WizardScene {
             opener,
             pending: Pending::None,
             quit: false,
+            import: None,
         };
         let first = scene.wizard.start();
         scene.command(first);
         scene
     }
 
+    /// A scene that opens on the game-data import `flow`; the typed-path wizard starts searching only when the player asks for it.
+    pub(crate) fn with_import(
+        wizard: DataWizard,
+        answerer: Answerer,
+        opener: Opener,
+        flow: ImportFlow,
+    ) -> Self {
+        Self {
+            wizard,
+            answerer,
+            opener,
+            pending: Pending::None,
+            quit: false,
+            import: Some(flow),
+        }
+    }
+
     /// The scene for the real machine: the host searches with `ss2_vfs::SystemEnvironment` and remembers the choice in `store`;
     /// the chosen folder is mounted with [`GameData::open`] (when that fails, which the check makes unlikely, only the test room is
     /// offered and the reason is logged).
-    pub(crate) fn for_system(wizard: DataWizard, store: PathBuf) -> Self {
+    pub(crate) fn for_system(
+        wizard: DataWizard,
+        store: PathBuf,
+        import: Option<ImportOffer>,
+    ) -> Self {
         let answerer: Answerer = Arc::new(move |command| {
             Host::new(&ss2_vfs::SystemEnvironment, store.clone(), unix_now()).answer(command)
         });
@@ -92,7 +147,19 @@ impl WizardScene {
                     .ok(),
             )
         });
-        Self::new(wizard, answerer, opener)
+        match import {
+            Some(offer) => {
+                let mut flow = ImportFlow::new(
+                    &offer.setup,
+                    offer.message,
+                    offer.can_type_path,
+                    system_validator(),
+                );
+                flow.set_quit_label(offer.quit_label);
+                Self::with_import(wizard, answerer, opener, flow)
+            }
+            None => Self::new(wizard, answerer, opener),
+        }
     }
 
     /// The wizard (for tests).
@@ -101,9 +168,15 @@ impl WizardScene {
         &self.wizard
     }
 
+    /// Whether the import screens show (instead of the typed-path wizard).
+    #[cfg(test)]
+    pub(crate) fn importing(&self) -> bool {
+        self.import.is_some()
+    }
+
     /// Whether the player is typing a path (the keyboard then types instead of navigating).
     pub(crate) fn typing(&self) -> bool {
-        self.wizard.view() == WizardView::Manual
+        self.import.is_none() && self.wizard.view() == WizardView::Manual
     }
 
     /// Whether a worker is busy.
@@ -113,11 +186,34 @@ impl WizardScene {
 
     /// Feed one input event.
     pub(crate) fn handle(&mut self, input: WizardInput) {
+        if let Some(flow) = &mut self.import {
+            // The import screens take navigation and the pointer; the keyboard has nothing to type there.
+            if let WizardInput::Ui(ui) = input {
+                let event = flow.handle(ui);
+                self.flow_event(event);
+            }
+            return;
+        }
         if self.busy() {
             return;
         }
         if let Some(command) = self.wizard.handle(input) {
             self.command(command);
+        }
+    }
+
+    /// What the import flow asked for.
+    fn flow_event(&mut self, event: FlowEvent) {
+        match event {
+            FlowEvent::None => {}
+            // Remember the folder like the wizard does, then open it.
+            FlowEvent::Accepted(dir) => self.command(WizardCommand::Accept(dir)),
+            FlowEvent::Quit => self.quit = true,
+            FlowEvent::TypePath => {
+                self.import = None;
+                let first = self.wizard.start();
+                self.command(first);
+            }
         }
     }
 
@@ -164,6 +260,10 @@ impl WizardScene {
         if self.quit {
             return Outcome::Quit;
         }
+        if let Some(flow) = &mut self.import {
+            let event = flow.poll();
+            self.flow_event(event);
+        }
         match std::mem::replace(&mut self.pending, Pending::None) {
             Pending::None => {}
             Pending::Answer(rx) => match rx.try_recv() {
@@ -192,7 +292,10 @@ impl WizardScene {
 
     /// Replace the contents of `list` with the wizard's screen.
     pub(crate) fn draw_into(&self, list: &mut DrawList) {
-        self.wizard.draw_into(list);
+        match &self.import {
+            Some(flow) => flow.draw_into(list),
+            None => self.wizard.draw_into(list),
+        }
     }
 }
 

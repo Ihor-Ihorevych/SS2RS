@@ -12,6 +12,7 @@ pub mod draw;
 pub mod focus;
 pub mod geometry;
 pub mod hud;
+pub mod import_screen;
 pub mod l10n;
 pub mod lobby;
 

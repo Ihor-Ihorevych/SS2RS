@@ -39,20 +39,43 @@ CI builds the same APK in the `android` job of `ci.yml` and keeps it for 14 days
 `ss2rs-android-arm64-<commit>`; the release workflow attaches it to releases and nightly builds
 ([RELEASING.md](RELEASING.md)).
 
-## Game data
+## Game data and the import (T03-007)
 
-**No game data is in the APK** and none is ever bundled. Until the data import (T03-007) exists, put your own install
-in the app's folder on the shared storage:
+**No game data is in the APK** and none is ever bundled. The app needs the player's own PC install (the folder that holds
+`All_PC_01.gro`). Two ways to give it:
 
-```
-adb push "Serious Sam 2/." /sdcard/Android/data/io.github.ihorihorevych.ss2rs/files/game-data/
-```
+1. **The import screen** (the first run, and *Choose Game Folder...* on the main menu). It explains what is needed, and a
+   big button opens the system's folder picker; the engine then **copies** what it reads into the app's own
+   `game-data` folder (`Android/data/<package>/files/game-data`), with a progress screen (files, bytes, the file in
+   progress, **Cancel**), and checks the copy with the PC's install check (`ss2_vfs::check_install`) before it is
+   accepted and remembered. The picker half is Android's Storage Access Framework. **Status of this step: the screens, the
+   copy and the check are in; the Android picker itself is not registered yet, so on a phone the button reports that the
+   picker could not be opened** (it follows in the next step).
+2. **`adb push`**, as before: `adb push "Serious Sam 2/." /sdcard/Android/data/io.github.ihorihorevych.ss2rs/files/game-data/`.
+   When that folder holds files the app starts with `--data` on it and the import never shows.
 
-The folder is created when the app starts. When it holds files the app starts with `--data` on it; when it is empty the
-first-run wizard (`docs/FIRST_RUN.md`) shows its message instead (its folder search is a PC search and will not find
-anything useful on a phone, which is the reason for T03-007).
+**What is copied.** Only the `.gro` archives that lie directly in the install folder: the base archives, the patches and the
+two movie archives (the story movies need them). That is all the engine mounts (`ss2_vfs::mount_install`), about 3 GB for
+the full game, so **the phone needs that much free**; the import checks the free space first and says so. **Left behind** (and
+named on the progress screen): `Bin` (the original's Windows programs), `Content` (the PC installer's mods, the editor
+files and profiles, about 680 MB; mods are not loaded by this engine yet), `Help`, `Temp` and the logs. If the picked
+folder is one or two levels above the install (a `Games` folder holding `Serious Sam 2`), the install is found inside it.
 
-Settings, saves and logs live in the app's private storage (`files/config`, `files/data`, `files/state`).
+**Resuming.** A file is written as `name.gro.part` and renamed when whole, so a stop at any moment (cancel, an error, a
+killed app, a full storage) leaves only whole files and at most one unfinished piece. The next import skips every finished
+file whose size equals the source's and writes the others again. It resumes **by file, not inside a file**: a half-copied
+650 MB archive starts over (T03-060). A file that fails is tried twice before the import stops with the reason and a *Try
+again* button.
+
+**The pure logic** is the crate `ss2-import` (no platform code, unit-tested on in-memory fake trees and temporary folders):
+the plan, the resume decision, the chunked copy with progress, cancel and the free-space check, the worker job, and the
+`Backend` trait that the platform implements to show a picker. The screens are `ss2_ui::import_screen` (buttons 110 to 140
+canvas units tall, about a centimetre on a phone; a tap is a click) and `ss2-app`'s `import_flow.rs` joins them.
+
+**Trying it on a PC.** `SS2_IMPORT_FROM=<a folder holding an install>` makes the first-run screen (and *Choose Game Folder...*)
+show the import instead of the path wizard, and the "picker" answers with that folder at once; `SS2_IMPORT_TO=<folder>` names the
+destination (default: `game-data` beside the configuration folder). The whole screen, copy, check and remembering run exactly as
+on a phone, apart from the picker.
 
 ## Lifecycle, full screen and the Back button (T03-008)
 
