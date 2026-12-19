@@ -172,6 +172,7 @@ enum Command {
     BusVolume(Bus, f32),
     Suspend(bool),
     Environment(u8),
+    VoiceAttenuation(f32),
     Shutdown,
 }
 
@@ -441,6 +442,11 @@ impl AudioEngine {
         self.send(|_| Command::Environment(preset));
     }
 
+    /// How far speech lowers the effects ([`Mixer::set_voice_attenuation`]): 0.9 is the default, 0.6 the original's "low" voice setting.
+    pub fn set_voice_attenuation(&self, attenuation: f32) {
+        self.send(|_| Command::VoiceAttenuation(attenuation));
+    }
+
     /// What the engine is doing.
     pub fn status(&self) -> EngineStatus {
         let mut status = lock(&self.shared.status).clone();
@@ -600,6 +606,7 @@ impl Engine {
             Command::BusVolume(bus, volume) => self.mixer.set_bus_volume(bus, volume),
             Command::Suspend(on) => self.mixer.set_suspended(on),
             Command::Environment(preset) => self.mixer.set_environment(preset),
+            Command::VoiceAttenuation(a) => self.mixer.set_voice_attenuation(a),
             Command::Shutdown => return true,
         }
         false

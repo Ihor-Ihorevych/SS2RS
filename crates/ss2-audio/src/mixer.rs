@@ -493,6 +493,16 @@ impl Mixer {
         }
     }
 
+    /// Change how far speech lowers the effects ([`MixerConfig::voice_attenuation`]): the original's options screen switches it between
+    /// 0.6 (its low voice setting) and 0.9 (high). A value outside 0.1 to 1 (or not a number) is held to that range.
+    pub fn set_voice_attenuation(&mut self, attenuation: f32) {
+        self.cfg.voice_attenuation = if attenuation.is_finite() {
+            attenuation.clamp(0.1, 1.0)
+        } else {
+            MixerConfig::default().voice_attenuation
+        };
+    }
+
     /// What the mixer has done so far.
     pub fn stats(&self) -> MixerStats {
         self.stats

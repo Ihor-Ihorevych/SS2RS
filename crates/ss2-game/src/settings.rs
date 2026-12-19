@@ -25,6 +25,7 @@ use ss2_audio_api::{Audio, Bus};
 use ss2_core::settings::Settings;
 
 use crate::difficulty::Difficulty;
+use crate::entities::Speaker;
 use ss2_platform_api::{DisplayRequest, WindowMode};
 use ss2_render_api::quality::{OptionDesc, OptionKind, QualitySettings, QualityTier};
 use ss2_ui::accessibility::{AccessibilitySettings, OPTION_NAMES};
@@ -161,7 +162,17 @@ pub struct AudioSettings {
     /// The story movies' sound (the original's `snd_fMovieVolume`, T06-062). It is not a mixer bus: the movie player
     /// reads it ([`AudioSettings::movie`]) and sets its own voice from it.
     pub movie: f32,
+    /// The menus' music (the original's "Menu music" box, on by default): off leaves the main menu and the level list silent.
+    pub menu_music: bool,
+    /// The original's "Voice" box (LOW or HIGH, high by default): how far speech lowers the other effects, 0.9 for high and 0.6 for low
+    /// ([`VOICE_ATTENUATION_LOW`], [`VOICE_ATTENUATION_HIGH`]).
+    pub voice_high: bool,
 }
+
+/// How far speech lowers the effects at the original's "Voice: low" setting (`sfx_fAttenuationByVoice`).
+pub const VOICE_ATTENUATION_LOW: f32 = 0.6;
+/// How far speech lowers the effects at the original's "Voice: high" setting, which is also the start-up default.
+pub const VOICE_ATTENUATION_HIGH: f32 = 0.9;
 
 /// The movie volume of a fresh install: the original's default of its audio page (0.9; its restore-defaults button
 /// sets the same).
@@ -178,6 +189,8 @@ impl Default for AudioSettings {
             voice: 1.0,
             ui: 1.0,
             movie: DEFAULT_MOVIE_VOLUME,
+            menu_music: true,
+            voice_high: true,
         }
     }
 }
@@ -204,6 +217,15 @@ impl AudioSettings {
         }
     }
 
+    /// The gain speech leaves the effects at with this setting of the "Voice" box.
+    pub fn voice_attenuation(&self) -> f32 {
+        if self.voice_high {
+            VOICE_ATTENUATION_HIGH
+        } else {
+            VOICE_ATTENUATION_LOW
+        }
+    }
+
     /// The volume of the audio page's row `id` ([`AUDIO_ROWS`]; 1 for a name it does not have).
     fn volume_of_row(&self, id: &str) -> f32 {
         match id {
@@ -226,6 +248,59 @@ impl AudioSettings {
             voice: audio.bus_volume(Bus::Voice),
             ui: audio.bus_volume(Bus::Ui),
             movie: DEFAULT_MOVIE_VOLUME,
+            ..Self::default()
+        }
+    }
+}
+
+/// Who speaks in a level: the voice and the subtitle of each of the three kinds of speaker, as the original's Game options page has them (`sam_bNetricsaVoice`,
+/// `sam_bNetricsaSubtitles`, `sam_bSamVoice`, `sam_bSamSubtitles`, `sam_bNpcVoice`, `sam_bNpcSubtitles`). A level script's `SayNetricsa`, `SayPlayer` and
+/// `SayPuppet` lines are played and written only where their kind is on. All six are on by default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpeechSettings {
+    /// Netricsa's spoken lines are played.
+    pub netricsa_voice: bool,
+    /// Netricsa's lines are written on the HUD.
+    pub netricsa_subtitles: bool,
+    /// Sam's spoken lines are played.
+    pub sam_voice: bool,
+    /// Sam's lines are written on the HUD.
+    pub sam_subtitles: bool,
+    /// The other characters' spoken lines are played.
+    pub npc_voice: bool,
+    /// The other characters' lines are written on the HUD.
+    pub npc_subtitles: bool,
+}
+
+impl Default for SpeechSettings {
+    fn default() -> Self {
+        Self {
+            netricsa_voice: true,
+            netricsa_subtitles: true,
+            sam_voice: true,
+            sam_subtitles: true,
+            npc_voice: true,
+            npc_subtitles: true,
+        }
+    }
+}
+
+impl SpeechSettings {
+    /// Whether the voice of `speaker`'s lines is played.
+    pub fn voice_of(&self, speaker: Speaker) -> bool {
+        match speaker {
+            Speaker::Netricsa => self.netricsa_voice,
+            Speaker::Player => self.sam_voice,
+            Speaker::Puppet => self.npc_voice,
+        }
+    }
+
+    /// Whether the text of `speaker`'s lines is written on the HUD.
+    pub fn subtitles_of(&self, speaker: Speaker) -> bool {
+        match speaker {
+            Speaker::Netricsa => self.netricsa_subtitles,
+            Speaker::Player => self.sam_subtitles,
+            Speaker::Puppet => self.npc_subtitles,
         }
     }
 }
@@ -441,6 +516,8 @@ pub struct GameSettings {
     pub audio: AudioSettings,
     /// The campaign difficulty (T09-002).
     pub gameplay: GameplaySettings,
+    /// Which speakers are heard and written.
+    pub speech: SpeechSettings,
     /// Accessibility options.
     pub accessibility: AccessibilitySettings,
     /// The connection type and its limits.
@@ -496,6 +573,9 @@ const ASPECTS: [(&str, AspectMode); 2] = [
 /// The UI scale the screen offers (the smaller-UI range of `ss2_ui::scale`).
 const UI_SCALE_RANGE: (f32, f32) = (0.5, 1.0);
 
+/// The words of the "Voice" row, low first.
+pub const VOICE_WORDS: [&str; 2] = ["low", "high"];
+
 /// The names of the rows of the Video tab, in screen order.
 pub const VIDEO_ROWS: [&str; 11] = [
     "window_mode",
@@ -527,6 +607,9 @@ const TIER_AA_LEVEL: [u8; 4] = [0, 1, 2, 2];
 /// sliders (T04-107). Its gamma slider stands on the Video page, as in the original's video options.
 pub const GRAPHICS_EXTRA_ROWS: [&str; 2] = ["brightness", "contrast"];
 
+/// The two rows of the Audio page that are no volume: the original's "Menu music" and "Voice" boxes (T10-141).
+pub const AUDIO_EXTRA_ROWS: [&str; 2] = ["menu_music", "voice_level"];
+
 /// The names of the rows of the Audio tab (the bus order of `Bus::ALL`, then the movie volume, which is no bus).
 pub const AUDIO_ROWS: [&str; 6] = [
     "master_volume",
@@ -538,8 +621,14 @@ pub const AUDIO_ROWS: [&str; 6] = [
 ];
 
 /// The names of the rows of the Gameplay tab (T09-002, T09-192, T09-186, T04-052), in screen order.
-pub const GAMEPLAY_ROWS: [&str; 7] = [
+pub const GAMEPLAY_ROWS: [&str; 13] = [
     "difficulty",
+    "netricsa_voice",
+    "netricsa_subtitles",
+    "sam_voice",
+    "sam_subtitles",
+    "npc_voice",
+    "npc_subtitles",
     "combo_weapons",
     "sprinting",
     "vertical_weapons_list",
@@ -582,7 +671,7 @@ pub fn section_of(id: &str) -> Option<Section> {
         Some(Section::Graphics)
     } else if VIDEO_ROWS.contains(&id) {
         Some(Section::Video)
-    } else if AUDIO_ROWS.contains(&id) {
+    } else if AUDIO_ROWS.contains(&id) || AUDIO_EXTRA_ROWS.contains(&id) {
         Some(Section::Audio)
     } else if GAMEPLAY_ROWS.contains(&id) {
         Some(Section::Gameplay)
@@ -912,6 +1001,25 @@ fn audio_rows() -> Vec<RowSpec> {
     rows.swap(1, 2);
     let movie = rows.remove(5);
     rows.insert(3, movie);
+    // The original's two boxes after its four sliders.
+    rows.insert(
+        4,
+        RowSpec::new(
+            "menu_music",
+            "Menu music",
+            RowKind::Toggle,
+            on_off(defaults.menu_music),
+        ),
+    );
+    rows.insert(
+        5,
+        RowSpec::new(
+            "voice_level",
+            "Voice",
+            RowKind::Choice(VOICE_WORDS.iter().map(|w| (*w).to_owned()).collect()),
+            VOICE_WORDS[usize::from(defaults.voice_high)],
+        ),
+    );
     rows
 }
 
@@ -948,6 +1056,11 @@ fn network_rows() -> Vec<RowSpec> {
     ]
 }
 
+/// One of the six yes-or-no boxes of the Game page's speech options (all on by default).
+fn speech_row(id: &str, label: &str) -> RowSpec {
+    RowSpec::new(id, label, RowKind::Toggle, on_off(true))
+}
+
 fn gameplay_rows() -> Vec<RowSpec> {
     let defaults = GameplaySettings::default();
     vec![
@@ -962,6 +1075,13 @@ fn gameplay_rows() -> Vec<RowSpec> {
             ),
             defaults.difficulty.name(),
         ),
+        // The original's Game page starts with these six boxes, in this order.
+        speech_row("netricsa_voice", "Netricsa voice"),
+        speech_row("netricsa_subtitles", "Netricsa subtitles"),
+        speech_row("sam_voice", "Sam voice"),
+        speech_row("sam_subtitles", "Sam subtitles"),
+        speech_row("npc_voice", "NPC voice"),
+        speech_row("npc_subtitles", "NPC subtitles"),
         RowSpec::new(
             "combo_weapons",
             "Combo weapons",
@@ -1115,6 +1235,25 @@ fn values_of(settings: &GameSettings) -> Vec<(String, String)> {
     }
     for id in AUDIO_ROWS {
         out.push((id.to_owned(), settings.audio.volume_of_row(id).to_string()));
+    }
+    out.push((
+        "menu_music".to_owned(),
+        on_off(settings.audio.menu_music).to_owned(),
+    ));
+    out.push((
+        "voice_level".to_owned(),
+        VOICE_WORDS[usize::from(settings.audio.voice_high)].to_owned(),
+    ));
+    let sp = &settings.speech;
+    for (id, on) in [
+        ("netricsa_voice", sp.netricsa_voice),
+        ("netricsa_subtitles", sp.netricsa_subtitles),
+        ("sam_voice", sp.sam_voice),
+        ("sam_subtitles", sp.sam_subtitles),
+        ("npc_voice", sp.npc_voice),
+        ("npc_subtitles", sp.npc_subtitles),
+    ] {
+        out.push((id.to_owned(), on_off(on).to_owned()));
     }
     let g = &settings.gameplay;
     out.push(("difficulty".to_owned(), g.difficulty.name().to_owned()));
@@ -1422,6 +1561,16 @@ fn read_back(
     s.audio.voice = number(AUDIO_ROWS[3])?;
     s.audio.ui = number(AUDIO_ROWS[4])?;
     s.audio.movie = number(AUDIO_ROWS[5])?;
+    s.audio.menu_music = get("menu_music")? == "on";
+    s.audio.voice_high = get("voice_level")? == VOICE_WORDS[1];
+    s.speech = SpeechSettings {
+        netricsa_voice: get("netricsa_voice")? == "on",
+        netricsa_subtitles: get("netricsa_subtitles")? == "on",
+        sam_voice: get("sam_voice")? == "on",
+        sam_subtitles: get("sam_subtitles")? == "on",
+        npc_voice: get("npc_voice")? == "on",
+        npc_subtitles: get("npc_subtitles")? == "on",
+    };
     let difficulty = get("difficulty")?;
     s.gameplay.difficulty = Difficulty::from_name(&difficulty)
         .ok_or_else(|| format!("difficulty {difficulty:?} is not a difficulty level"))?;

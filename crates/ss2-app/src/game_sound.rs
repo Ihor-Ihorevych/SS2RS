@@ -787,6 +787,9 @@ pub(crate) struct AppAudio {
     /// The voice and interface volumes of the options screen (the settings file has no room for them), and whether the mixer has them yet.
     extra: [f32; 2],
     extra_sent: bool,
+    /// How far speech lowers the effects at the options screen's "Voice" setting, and whether the mixer has it yet.
+    voice_attenuation: f32,
+    attenuation_sent: bool,
     /// Seconds since the music's state was last logged.
     music_log: f32,
     /// The reverb preset the mixer has been given (`SfxEnvironment`, 0 for none), from the level's `CEnvSFXEntity` boxes at the listener.
@@ -803,6 +806,8 @@ impl AppAudio {
             menu_music: false,
             extra: [1.0, 1.0],
             extra_sent: false,
+            voice_attenuation: ss2_game::settings::VOICE_ATTENUATION_HIGH,
+            attenuation_sent: false,
             music_log: 0.0,
             environment: 0,
         }
@@ -813,6 +818,14 @@ impl AppAudio {
         if self.extra != [voice, ui] {
             self.extra = [voice, ui];
             self.extra_sent = false;
+        }
+    }
+
+    /// How far speech lowers the effects (0.9 at the options screen's high voice setting, 0.6 at low); given to the mixer by the next [`Self::sync`].
+    pub(crate) fn set_voice_attenuation(&mut self, attenuation: f32) {
+        if self.voice_attenuation != attenuation {
+            self.voice_attenuation = attenuation;
+            self.attenuation_sent = false;
         }
     }
 
@@ -928,6 +941,10 @@ impl AppAudio {
             audio.set_bus_volume(Bus::Music, volumes[1]);
             audio.set_bus_volume(Bus::Sfx, volumes[2]);
             self.volumes = Some(volumes);
+        }
+        if !self.attenuation_sent {
+            audio.set_voice_attenuation(self.voice_attenuation);
+            self.attenuation_sent = true;
         }
         if !self.extra_sent {
             audio.set_bus_volume(Bus::Voice, self.extra[0]);
