@@ -74,6 +74,14 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
                 &crate::options::resolutions(&[]),
                 &keys,
                 &keys,
+                // `SS2_TOUCH=1` shows the touch controls' rows (T03-052).
+                crate::touch_overlay::TouchPrefs::from(
+                    None,
+                    &|name| std::env::var(name).ok(),
+                    cfg!(target_os = "android"),
+                )
+                .enabled
+                .then(ss2_platform::touch_controls::TouchSettings::default),
             ) {
                 menu.set_options_panel(panel);
                 // A diagnostic: the hub of pages is drawn, unless `SS2_SHOT_OPTIONS_PAGE` says how many links down to open (0 is the

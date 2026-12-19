@@ -513,6 +513,8 @@ struct App {
     touch_menu: ss2_platform::touch::TouchTracker<()>,
     /// The on-screen controls in a level (T03-009, `app_touch`): whether they are on, and the controls once a level asked.
     touch_prefs: TouchPrefs,
+    /// `touch.toml`, where the touch settings are kept (beside the settings file).
+    touch_path: Option<PathBuf>,
     touch_controls: Option<TouchControls>,
     /// The frame the controls are drawn into each frame.
     touch_frame: ss2_ui::hud::HudFrame,
@@ -810,6 +812,10 @@ impl App {
             pending_end_movie: None,
             entry_movies: false,
             touch_menu: ss2_platform::touch::TouchTracker::default(),
+            touch_path: settings_path
+                .as_deref()
+                .and_then(Path::parent)
+                .map(|dir| dir.join("touch.toml")),
             touch_prefs: TouchPrefs::from(
                 settings_path
                     .as_deref()
@@ -1435,6 +1441,9 @@ impl App {
             &options::resolutions(&monitors),
             self.controls.keys(),
             &self.key_defaults,
+            self.touch_prefs
+                .enabled
+                .then_some(self.touch_prefs.settings),
         ) {
             self.menu.set_options_panel(panel);
         }
@@ -1463,6 +1472,8 @@ impl App {
             .keys()
             .clone()
             .with_rows(|id| screen.applied(id).map(str::to_owned));
+        // T03-052: the touch controls' rows (there only while the controls are on).
+        let touch = crate::touch_options::settings_over(screen, self.touch_prefs.settings);
         let shown = self.shown_settings();
         let new = match applied_settings_over(screen, &shown) {
             Ok(mut new) => {
@@ -1478,6 +1489,9 @@ impl App {
                 return;
             }
         };
+        if touch != self.touch_prefs.settings {
+            self.set_touch_settings(touch);
+        }
         if keys != *self.controls.keys() {
             if let Some(path) = &self.bindings_path
                 && let Err(e) = keys.save(path)
@@ -1531,6 +1545,20 @@ impl App {
             tracing::warn!("could not save the options: {e}");
         }
         self.run_effects(effects);
+    }
+
+    /// The touch controls' size, opacity, hand or look speed changed on the options screen: put it to work and keep it in `touch.toml`.
+    fn set_touch_settings(&mut self, settings: ss2_platform::touch_controls::TouchSettings) {
+        self.touch_prefs.settings = settings;
+        if let Some(controls) = &mut self.touch_controls {
+            controls.set_settings(settings);
+        }
+        let Some(path) = &self.touch_path else { return };
+        let existing = std::fs::read_to_string(path).ok();
+        let text = crate::touch_options::file_text(existing.as_deref(), settings);
+        if let Err(e) = std::fs::write(path, text) {
+            tracing::warn!("could not save {}: {e}", path.display());
+        }
     }
 
     /// Whatever the running level takes from the settings file's values: today the combo weapons option (T09-192).

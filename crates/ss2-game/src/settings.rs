@@ -1102,6 +1102,30 @@ pub fn build_screen_with_keys(
     hidden: &[&str],
     key_rows: Vec<RowSpec>,
 ) -> Result<SettingsScreen, SettingsError> {
+    build_screen_with_host_rows(
+        current,
+        resolutions,
+        confirm_secs,
+        hidden,
+        key_rows,
+        Vec::new(),
+    )
+}
+
+/// [`build_screen_with_keys`] with `host_rows` more rows of the host's own on the Controls tab, between the mouse rows and the key rows (the touch controls'
+/// size, opacity, hand and look speed on a phone, T03-052). Their values are the host's to [`SettingsScreen::load`] and to read back from
+/// [`SettingsScreen::applied`]; [`applied_settings_over`] does not read them, so their ids must not be one of the settings screen's own.
+///
+/// # Errors
+/// As [`build_screen_with_keys`]; also if a host row's id is one the screen already has.
+pub fn build_screen_with_host_rows(
+    current: &GameSettings,
+    resolutions: &[(u32, u32)],
+    confirm_secs: f32,
+    hidden: &[&str],
+    key_rows: Vec<RowSpec>,
+    host_rows: Vec<RowSpec>,
+) -> Result<SettingsScreen, SettingsError> {
     if let Some(bad) = key_rows.iter().find(|r| !r.id.starts_with(KEY_ROW_PREFIX)) {
         return Err(SettingsError::Build(format!(
             "key row {:?} must start with {KEY_ROW_PREFIX:?}",
@@ -1135,6 +1159,7 @@ pub fn build_screen_with_keys(
         TabSpec::new(Section::Gameplay.title(), visible(gameplay_rows())),
         TabSpec::new(Section::Controls.title(), {
             let mut rows = visible(controls_rows());
+            rows.extend(host_rows);
             rows.extend(key_rows);
             rows
         }),

@@ -69,6 +69,7 @@ mod state;
 mod strings;
 #[cfg(test)]
 mod test_frames;
+mod touch_options;
 mod touch_overlay;
 mod tracers;
 mod viewmodel;
