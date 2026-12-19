@@ -19,6 +19,33 @@ pub const MAX_SIDE_ENV: &str = "SS2_TEXTURE_MAX_SIDE";
 /// The largest side kept of a texture decoded to RGBA8 when `SS2_TEXTURE_MAX_SIDE` does not say.
 pub const DECODED_MAX_SIDE: u32 = 2048;
 
+/// The environment variable that sets the budget, in MiB, for decoded textures (see [`side_for_budget`]).
+pub const BUDGET_ENV: &str = "SS2_TEXTURE_BUDGET_MIB";
+/// The budget for decoded textures when `SS2_TEXTURE_BUDGET_MIB` does not say: a jungle level takes about 290 MiB.
+pub const DECODED_BUDGET_MIB: u64 = 384;
+
+/// The budget in bytes from a value of [`BUDGET_ENV`] (a number of MiB, 32 or more) or the default.
+pub(crate) fn budget_from(env: Option<&str>) -> u64 {
+    env.and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|v| *v >= 32)
+        .unwrap_or(DECODED_BUDGET_MIB)
+        << 20
+}
+
+/// The side cap for the next decoded texture when `used` bytes are taken of `budget`: `max_side` while the budget holds,
+/// then 512 and past one and a half times the budget 256, so that a big level gets blurrier textures instead of
+/// running the phone out of memory (T04-130). Never raises `max_side`.
+pub(crate) fn side_for_budget(max_side: u32, used: u64, budget: u64) -> u32 {
+    let cap = if used >= budget + budget / 2 {
+        256
+    } else if used >= budget {
+        512
+    } else {
+        max_side
+    };
+    cap.min(max_side)
+}
+
 /// What the textures uploaded to the world take on the GPU, by their sizes (an estimate: a driver may pad).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TextureMemory {
@@ -257,6 +284,20 @@ mod tests {
         assert!(!use_native_bc(true, Some("1")));
         assert!(!use_native_bc(true, Some("yes")));
         assert!(!use_native_bc(false, None));
+    }
+
+    #[test]
+    fn a_decoded_budget_lowers_the_side_cap_once_it_is_used_up() {
+        let mib = 1u64 << 20;
+        let budget = budget_from(None);
+        assert_eq!(budget, 384 * mib);
+        assert_eq!(budget_from(Some("512")), 512 * mib);
+        assert_eq!(budget_from(Some("8")), 384 * mib);
+        assert_eq!(side_for_budget(2048, 0, budget), 2048);
+        assert_eq!(side_for_budget(2048, budget - 1, budget), 2048);
+        assert_eq!(side_for_budget(2048, budget, budget), 512);
+        assert_eq!(side_for_budget(2048, budget * 3 / 2, budget), 256);
+        assert_eq!(side_for_budget(128, budget * 2, budget), 128);
     }
 
     #[test]

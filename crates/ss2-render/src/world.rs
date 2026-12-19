@@ -571,6 +571,8 @@ pub(crate) struct WorldGpu {
     bc: bool,
     /// The largest side kept of a texture decoded to RGBA8 (`SS2_TEXTURE_MAX_SIDE`).
     decoded_max_side: u32,
+    /// Bytes of decoded textures after which their side cap falls (`SS2_TEXTURE_BUDGET_MIB`).
+    decoded_budget: u64,
     /// What the uploaded textures take on the GPU (an estimate from their sizes).
     texture_memory: crate::bc::TextureMemory,
     /// The debug-line pass (T04-018b): drawn in this same render pass, after the world's own geometry, so
@@ -1095,6 +1097,9 @@ impl WorldGpu {
                 crate::bc::DECODED_MAX_SIDE,
             )
             .min(device.limits().max_texture_dimension_2d),
+            decoded_budget: crate::bc::budget_from(
+                std::env::var(crate::bc::BUDGET_ENV).ok().as_deref(),
+            ),
             texture_memory: crate::bc::TextureMemory::default(),
             debug_lines: DebugLinesGpu::new(device, format, samples),
             particles: ParticlesGpu::new(device, format, samples),
@@ -1231,7 +1236,12 @@ impl WorldGpu {
         let mut dropped_levels = 0;
         let was_decoded = texture.format != TexelFormat::Rgba8 && !self.bc;
         let texture = if was_decoded {
-            let made = crate::bc::to_rgba8(texture, self.decoded_max_side);
+            let side = crate::bc::side_for_budget(
+                self.decoded_max_side,
+                self.texture_memory.bytes,
+                self.decoded_budget,
+            );
+            let made = crate::bc::to_rgba8(texture, side);
             dropped_levels = made.dropped_levels;
             decoded = made.texture;
             &decoded

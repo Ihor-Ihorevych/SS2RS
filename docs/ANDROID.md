@@ -173,7 +173,7 @@ mip level, cube maps too) when the device lacks the feature, and `SS2_NO_BC=1` f
 the phone's). The cost is memory and upload time: on the desktop, `1_1_jungle` is 566 textures, 54.5 MiB native and 289.9 MiB decoded
 (upload 68 ms against 958 ms in a release build); `1_2_ApproachingVillage` 43.2 MiB against 268.6 MiB. The log line `world textures: ...`
 after each level upload says what it came to. `SS2_TEXTURE_MAX_SIDE=512` (a power of two, 64 or more; default 2048) drops the top mip levels of
-decoded textures (147.9 MiB in the jungle). A later step can transcode to ASTC or ETC2 instead (the phone has both), which would be
+decoded textures (147.9 MiB in the jungle), and past a budget of decoded textures (`SS2_TEXTURE_BUDGET_MIB`, default 384) the cap falls to 512 and then 256 for the rest, so a big level degrades instead of exhausting memory. The first phone log showed `textures_replaced: 342` for `1_2_ApproachingVillage` (the replaced ones were white); that count is 0 now. A later step can transcode to ASTC or ETC2 instead (the phone has both), which would be
 as small as BC again.
 
 ## What is left
