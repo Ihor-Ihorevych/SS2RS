@@ -1118,3 +1118,67 @@ fn a_multi_spawner_of_the_evil_limit_type_is_in_the_kills_total() {
     ]);
     assert_eq!(world.kills_total(), 5);
 }
+
+/// A markers formation (object 900) whose one marker is record 2, a child of the mover, record 1.
+fn marker_records() -> ([Record; 2], (u32, Record)) {
+    let mover = Record {
+        placement: Some(Transform::IDENTITY),
+        ..Record::new(1, "SAnimatedMoverEntity")
+    };
+    let marker = Record {
+        parent: Some(1),
+        placement: Some(Transform::from_translation([2.0, 0.0, 0.0])),
+        ..Record::new(2, "CFormationMarkerEntity")
+    };
+    let item = RecordValue::Struct(vec![
+        RecordMember::new("CWeightedFormationMarkers", "1", RecordValue::Ref(Some(2))),
+        RecordMember::new("CWeightedFormationMarkers", "3", RecordValue::Int(1)),
+    ]);
+    let list = RecordValue::Struct(vec![RecordMember::new(
+        "CWeightedFormationMarkers",
+        "1",
+        RecordValue::List(vec![item]),
+    )]);
+    let formation = object(
+        900,
+        "CMarkersFormation",
+        &[("CMarkersFormation", "1", list)],
+    );
+    ([mover, marker], (900, formation))
+}
+
+/// T09-691: where the one spawnee of a spawner with a markers formation appears when the mover its
+/// marker hangs under is at x = `mover_x`.
+fn spawnee_x_with_the_mover_at(mover_x: f32) -> f32 {
+    let (records, formation) = marker_records();
+    let mut world = GameplayWorld::new();
+    world.set_spawner_objects([formation].into());
+    let spawner = with_member(
+        spawner(100, 200, &Spec::new(1, 1)),
+        "SSpawnerEntity",
+        "54",
+        RecordValue::Ref(Some(900)),
+    );
+    let mut all = records.to_vec();
+    all.extend([spawner, puppet(200)]);
+    let report = world.spawn_records(&all);
+    let mover = report.entities[0].1.expect("the mover is spawned");
+    let spawner = report.entities[2].1.expect("the spawner is spawned");
+    world
+        .model
+        .set_local_transform(mover, Transform::from_translation([mover_x, 0.0, 0.0]))
+        .unwrap();
+    assert!(world.trigger_spawner_simple(spawner, &effective()));
+    let made = run_for(&mut world, 1.0);
+    assert_eq!(made.len(), 1);
+    x_of(&world, made[0].1)
+}
+
+#[test]
+fn a_marker_under_a_mover_places_the_spawnee_where_the_mover_has_taken_it() {
+    // The marker stands 2 m from its mover: at rest the spawnee appears at x = 2; with the mover
+    // carried 40 m on (the cable car of `2_4_woodstock`), at x = 42, not where the car began.
+    let rest = spawnee_x_with_the_mover_at(0.0);
+    assert!((rest - 2.0).abs() < 1e-4, "{rest}");
+    assert!((spawnee_x_with_the_mover_at(40.0) - 42.0).abs() < 1e-4);
+}

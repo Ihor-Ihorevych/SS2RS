@@ -160,6 +160,7 @@ fn markers_are_picked_by_their_weights_and_only_count_slots_are_reachable() {
     // Test vector 6: weights 1 and 2, count 6: items 0, 1, 1, 0, 1, 1.
     let list = MarkerList {
         items: vec![(marker(0.0), 1), (marker(1.0), 2)],
+        follow: Vec::new(),
         randomise: false,
         closest_to_player: false,
     };
@@ -172,6 +173,7 @@ fn markers_are_picked_by_their_weights_and_only_count_slots_are_reachable() {
     assert_eq!(list.pick(&table, 0.5, 3, 1), Some(0));
     let empty = MarkerList {
         items: vec![],
+        follow: Vec::new(),
         randomise: false,
         closest_to_player: false,
     };
@@ -183,6 +185,7 @@ fn a_markers_formation_with_no_marker_leaves_the_base_alone() {
     let table = SpawnTable::new(1);
     let f = plain(Shape::Markers(MarkerList {
         items: vec![],
+        follow: Vec::new(),
         randomise: false,
         closest_to_player: false,
     }));
@@ -197,6 +200,7 @@ fn a_closest_to_player_list_always_gives_the_marker_nearest_the_player() {
     let table = SpawnTable::new(1);
     let list = MarkerList {
         items: vec![(marker(0.0), 1), (marker(10.0), 1), (marker(20.0), 1)],
+        follow: Vec::new(),
         randomise: false,
         closest_to_player: true,
     };
@@ -268,6 +272,7 @@ fn a_markers_launcher_throws_to_the_marker_and_lands_on_it() {
         power: 1.0,
         list: MarkerList {
             items: vec![(Placement::at(Vec3::new(0.0, 0.0, -20.0)), 1)],
+            follow: Vec::new(),
             randomise: false,
             closest_to_player: false,
         },
@@ -283,6 +288,7 @@ fn a_markers_launcher_throws_to_the_marker_and_lands_on_it() {
         power: 1.0,
         list: MarkerList {
             items: vec![],
+            follow: Vec::new(),
             randomise: false,
             closest_to_player: false,
         },
@@ -311,4 +317,36 @@ fn upright_keeps_the_heading_and_drops_pitch_and_roll() {
         upright(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
         Quat::IDENTITY
     );
+}
+
+#[test]
+fn a_marker_that_follows_a_mover_is_read_where_the_mover_has_taken_it() {
+    // T09-691: the second marker hangs under a mover; `moved` puts it where the entity is now and
+    // leaves the first alone; a list with no follower has nothing to move.
+    let mover_child = EntityId::new(7, 0);
+    let list = MarkerList {
+        items: vec![(marker(0.0), 1), (marker(10.0), 1)],
+        follow: vec![None, Some(mover_child)],
+        randomise: false,
+        closest_to_player: false,
+    };
+    let now = |e: EntityId| (e == mover_child).then(|| marker(40.0));
+    let moved = list.moved(&now).expect("one marker follows");
+    assert_eq!(moved.items[0].0, marker(0.0));
+    assert_eq!(moved.items[1].0, marker(40.0));
+    let still = MarkerList {
+        follow: vec![None, None],
+        ..list.clone()
+    };
+    assert!(still.moved(&now).is_none());
+    assert!(MarkerList::default().moved(&now).is_none());
+    // A formation and a launcher carry it to the spawnee's placement.
+    let formation = plain(Shape::Markers(list.clone()));
+    let Shape::Markers(m) = formation.moved(&now).unwrap().shape else {
+        panic!("markers");
+    };
+    assert_eq!(m.items[1].0, marker(40.0));
+    assert!(plain(Shape::Line { length: 1.0 }).moved(&now).is_none());
+    let launcher = Launcher::Markers { power: 1.0, list };
+    assert!(launcher.moved(&now).is_some());
 }

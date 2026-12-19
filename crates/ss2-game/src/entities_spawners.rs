@@ -1557,9 +1557,14 @@ fn world_placement(records: &[Record], id: u32) -> Option<Placement> {
 }
 
 /// `CWeightedFormationMarkers`: its items that name a marker with a placement, in list order.
-fn marker_list(value: &RecordValue, records: &[Record]) -> MarkerList {
+fn marker_list(
+    value: &RecordValue,
+    records: &[Record],
+    follow: &dyn Fn(u32) -> Option<EntityId>,
+) -> MarkerList {
     let mut list = MarkerList {
         items: Vec::new(),
+        follow: Vec::new(),
         randomise: false,
         closest_to_player: false,
     };
@@ -1582,6 +1587,7 @@ fn marker_list(value: &RecordValue, records: &[Record]) -> MarkerList {
             };
             if let Some(at) = marker.and_then(|id| world_placement(records, id)) {
                 list.items.push((at, weight));
+                list.follow.push(marker.and_then(follow));
             }
         }
     }
@@ -1600,7 +1606,11 @@ fn first_struct(record: &Record) -> Option<&RecordValue> {
 }
 
 /// A formation object as a [`Formation`].
-fn formation_of(object: &Record, records: &[Record]) -> Option<Formation> {
+fn formation_of(
+    object: &Record,
+    records: &[Record],
+    follow: &dyn Fn(u32) -> Option<EntityId>,
+) -> Option<Formation> {
     let shape = match object.class.as_str() {
         "CLineFormation" => Shape::Line {
             length: float(object, "CLineFormation", "1"),
@@ -1625,6 +1635,7 @@ fn formation_of(object: &Record, records: &[Record]) -> Option<Formation> {
                 .find(&MemberKey::named("CMarkersFormation", "1"))
                 .or_else(|| first_struct(object))?,
             records,
+            follow,
         )),
         _ => return None,
     };
@@ -1637,7 +1648,11 @@ fn formation_of(object: &Record, records: &[Record]) -> Option<Formation> {
 }
 
 /// A launcher object as a [`Launcher`].
-fn launcher_of(object: &Record, records: &[Record]) -> Option<Launcher> {
+fn launcher_of(
+    object: &Record,
+    records: &[Record],
+    follow: &dyn Fn(u32) -> Option<EntityId>,
+) -> Option<Launcher> {
     match object.class.as_str() {
         "SRelativeRandomConeLauncher" => Some(Launcher::Cone {
             min_pitch: float(object, "SRelativeRandomConeLauncher", "1"),
@@ -1653,7 +1668,7 @@ fn launcher_of(object: &Record, records: &[Record]) -> Option<Launcher> {
             };
             Some(Launcher::Markers {
                 power,
-                list: marker_list(first_struct(object)?, records),
+                list: marker_list(first_struct(object)?, records, follow),
             })
         }
         _ => None,
@@ -1858,10 +1873,18 @@ impl GameplayWorld {
         records: &[Record],
     ) -> SpawnExtras {
         let object = |id: Option<u32>| id.and_then(|id| self.spawner_objects.get(&id));
+        // T09-691: a marker the data parents to a mover is read from its entity at each spawn.
+        let follow = |marker: u32| {
+            records
+                .iter()
+                .find(|r| r.id == marker)
+                .filter(|r| super::mover_parts::has_mover_ancestor(records, r))
+                .and_then(|_| self.record_entities.get(&marker).copied())
+        };
         let formation = object(reference(record, "SSpawnerEntity", "54"))
-            .and_then(|o| formation_of(o, records));
-        let launcher =
-            object(reference(record, "SSpawnerEntity", "32")).and_then(|o| launcher_of(o, records));
+            .and_then(|o| formation_of(o, records, &follow));
+        let launcher = object(reference(record, "SSpawnerEntity", "32"))
+            .and_then(|o| launcher_of(o, records, &follow));
         let multi = reference(template, "SMultiSpawnerProperties", "2")
             .and_then(|id| self.spawner_objects.get(&id))
             .map(|provider| {
@@ -2344,6 +2367,10 @@ impl GameplayWorld {
         total: usize,
         group: usize,
     ) -> (Arc<Record>, Placement, Vec3) {
+        // T09-691: the markers a mover carries are where it has taken them.
+        let now = |e: EntityId| self.marker_now(e);
+        let formation = extras.formation.as_ref().and_then(|f| f.moved(&now));
+        let launcher = extras.launcher.as_ref().and_then(|l| l.moved(&now));
         let closest = self
             .closest_player(base.position, f32::MAX)
             .and_then(|id| self.players.get(&id))
@@ -2355,7 +2382,7 @@ impl GameplayWorld {
             gravity: self.spawn_gravity,
         };
         let mut origin = base;
-        if let Some(formation) = &extras.formation {
+        if let Some(formation) = formation.as_ref().or(extras.formation.as_ref()) {
             let count = if extras.group_spawner { group } else { total };
             origin = formation.placement(&ctx, &mut self.spawn_fresh, base, k, count);
         }
@@ -2363,7 +2390,7 @@ impl GameplayWorld {
             origin.position.y += extras.add_to_y;
         }
         let mut velocity = Vec3::ZERO;
-        if let Some(launcher) = &extras.launcher {
+        if let Some(launcher) = launcher.as_ref().or(extras.launcher.as_ref()) {
             velocity = launcher.velocity(&ctx, origin, std::f32::consts::FRAC_PI_4, k, total);
             // A markers launcher also turns the spawnee to the marker's orientation.
             if let Launcher::Markers { list, .. } = launcher
@@ -2387,6 +2414,17 @@ impl GameplayWorld {
             .unwrap_or_else(|| Arc::clone(template));
         origin.rotation = upright(origin.rotation);
         (chosen, origin, velocity)
+    }
+
+    /// Where the marker entity `entity` is now (a marker a mover carries, T09-691): its live world
+    /// placement; `None` for an entity the model does not know.
+    fn marker_now(&self, entity: EntityId) -> Option<Placement> {
+        let t = self.model.world_transform(entity).ok()?;
+        let rotation = Quat::from_array(t.rotation);
+        (rotation.is_finite() && rotation.length_squared() > 1e-12).then(|| Placement {
+            rotation: rotation.normalize(),
+            position: Vec3::from_array(t.translation),
+        })
     }
 
     /// The velocity the launcher gave `spawnee` when it was made (zero without a launcher); an
