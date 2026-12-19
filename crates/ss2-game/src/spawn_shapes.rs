@@ -13,6 +13,7 @@
 //! formations the table does not feed (line, V, markers without the randomise flag) are exact.
 
 use ss2_core::math::{Quat, Vec3};
+use ss2_sim::EntityId;
 
 /// The seed of the world's [`SpawnTable`] (**Chosen**: any constant; the original's is the CPU time
 /// stamp).
@@ -185,11 +186,17 @@ pub enum Shape {
 }
 
 /// `CWeightedFormationMarkers`: the markers of a formation or markers launcher.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct MarkerList {
     /// The markers that exist, in list order, with their weights (a marker whose entity is missing
-    /// is not here: the original skips it too).
+    /// is not here: the original skips it too). The placement is where the level put the marker.
     pub items: Vec<(Placement, u32)>,
+    /// For each item, the marker entity when the data parents it to a mover (T09-691): the
+    /// marker goes where the mover carries it, so its placement is read from the entity when a
+    /// spawnee is placed ([`Self::moved`]). Empty (or shorter than `items`) for a list whose
+    /// markers stand still.
+    pub follow: Vec<Option<EntityId>>,
     /// `.2`: permute the slot order.
     pub randomise: bool,
     /// `wfm_bClosestToPlayer`.
@@ -197,6 +204,23 @@ pub struct MarkerList {
 }
 
 impl MarkerList {
+    /// This list with the markers a mover carries ([`Self::follow`]) at the placement `now` gives
+    /// for their entities (a marker that `now` does not know stays where it was), or `None` when
+    /// no marker of the list follows anything.
+    #[must_use]
+    pub fn moved(&self, now: &dyn Fn(EntityId) -> Option<Placement>) -> Option<Self> {
+        if self.follow.iter().all(Option::is_none) {
+            return None;
+        }
+        let mut list = self.clone();
+        for (item, entity) in list.items.iter_mut().zip(&self.follow) {
+            if let Some(at) = entity.and_then(now) {
+                item.0 = at;
+            }
+        }
+        Some(list)
+    }
+
     /// `PickItem(RND, index, count)`: the item for spawnee `index` of `count`, or `None` with no
     /// marker. The slots are the weights laid end to end, at most `count` of them: **with fewer
     /// than the total weight only the first `count` slots are reachable**.
@@ -260,6 +284,19 @@ pub struct Formation {
 }
 
 impl Formation {
+    /// This formation with its markers at the placements `now` gives ([`MarkerList::moved`]), or
+    /// `None` when it has no marker that follows a mover.
+    #[must_use]
+    pub fn moved(&self, now: &dyn Fn(EntityId) -> Option<Placement>) -> Option<Self> {
+        let Shape::Markers(list) = &self.shape else {
+            return None;
+        };
+        Some(Self {
+            shape: Shape::Markers(list.moved(now)?),
+            ..self.clone()
+        })
+    }
+
     /// The placement of spawnee `index` of `count` around `base` (the spawner's origin), for a
     /// spawner with random base `rnd`. `closest` is the position of the player nearest the
     /// spawner, `fresh` the generator behind the "random" flag. The orientation is always the
@@ -391,6 +428,19 @@ pub enum Launcher {
 }
 
 impl Launcher {
+    /// This launcher with its markers at the placements `now` gives ([`MarkerList::moved`]), or
+    /// `None` when it has no marker that follows a mover.
+    #[must_use]
+    pub fn moved(&self, now: &dyn Fn(EntityId) -> Option<Placement>) -> Option<Self> {
+        match self {
+            Self::Markers { power, list } => Some(Self::Markers {
+                power: *power,
+                list: list.moved(now)?,
+            }),
+            Self::Cone { .. } => None,
+        }
+    }
+
     /// The launch velocity of spawnee `index` of `count` from `origin`, at `pitch` radians for a
     /// markers launcher. Zero when a markers launcher has no marker
     /// or no throw reaches it.
