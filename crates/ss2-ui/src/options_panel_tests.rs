@@ -1035,3 +1035,72 @@ fn defaults_asks_first_and_no_keeps_what_waits() {
     assert_eq!(p.screen().pending("size"), Some("1280x720"));
     assert_eq!(p.screen().applied("size"), Some("800x600"));
 }
+
+/// The audio tab with the first row (the master volume, 0.8) focused.
+fn on_master(original: bool) -> OptionsPanel {
+    let mut p = panel();
+    p.set_original(original);
+    press(&mut p, NavInput::Right);
+    press(&mut p, NavInput::Down);
+    assert_eq!(p.screen().focused(), "master");
+    p
+}
+
+#[test]
+fn a_press_on_a_slider_sets_the_value_there_and_a_drag_follows_the_pointer() {
+    for original in [false, true] {
+        let mut p = on_master(original);
+        let rect = p.row_rect(0);
+        let track = p.track_rect(rect);
+        let y = rect.y + rect.h / 2.0;
+        let at = |share: f32| Vec2 {
+            x: track.x + track.w * share,
+            y,
+        };
+        let out = p.handle(UiInput::PointerPressed(at(0.5)));
+        assert!(out.applied, "a volume applies as it is set");
+        assert_eq!(p.screen().pending("master"), Some("0.5"), "{original}");
+        assert_eq!(p.screen().applied("master"), Some("0.5"));
+        // The pointer may leave the row sideways or up: the drag still follows its x.
+        p.handle(UiInput::PointerMoved(Vec2 {
+            x: at(0.9).x,
+            y: y - 300.0,
+        }));
+        assert_eq!(p.screen().pending("master"), Some("0.9"));
+        // Past the ends the value stops at them.
+        p.handle(UiInput::PointerMoved(at(2.0)));
+        assert_eq!(p.screen().pending("master"), Some("1"));
+        p.handle(UiInput::PointerMoved(at(-1.0)));
+        assert_eq!(p.screen().pending("master"), Some("0"));
+        // A move that stays on the same step changes nothing.
+        let out = p.handle(UiInput::PointerMoved(Vec2 {
+            x: at(0.0).x + 1.0,
+            y,
+        }));
+        assert!(!out.applied);
+        p.handle(UiInput::PointerReleased(at(0.0)));
+        // After the release a move is only a move.
+        p.handle(UiInput::PointerMoved(at(0.7)));
+        assert_eq!(p.screen().pending("master"), Some("0"));
+    }
+}
+
+#[test]
+fn in_the_originals_look_the_arrows_are_where_they_are_drawn() {
+    let mut p = on_master(true);
+    let rect = p.row_rect(0);
+    let y = rect.y + rect.h / 2.0;
+    let at = |share: f32| Vec2 {
+        x: rect.x + rect.w * share,
+        y,
+    };
+    // The skin draws "<" at 67 % of the row and ">" at 93 %.
+    p.handle(UiInput::PointerPressed(at(0.67)));
+    assert_eq!(p.screen().pending("master"), Some("0.7"));
+    p.handle(UiInput::PointerReleased(at(0.67)));
+    p.handle(UiInput::PointerPressed(at(0.93)));
+    assert_eq!(p.screen().pending("master"), Some("0.8"));
+    p.handle(UiInput::PointerReleased(at(0.93)));
+    p.handle(UiInput::PointerPressed(at(0.93)));
+    assert_eq!(p.screen().pending("master"), Some("0.9"));
+}

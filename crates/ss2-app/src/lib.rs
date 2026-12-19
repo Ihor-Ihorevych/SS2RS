@@ -30,6 +30,7 @@ mod display_ramp;
 mod door_render;
 mod door_sound;
 mod enemy_sound;
+mod frame_limit;
 mod frame_stats;
 mod game_sound;
 mod hud_assets;
