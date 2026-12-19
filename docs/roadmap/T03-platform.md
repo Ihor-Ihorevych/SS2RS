@@ -9,7 +9,7 @@ handle suspend/surface-loss in the lifecycle contract; no mouse-only assumptions
 - [x] **T03-001** · Window + event loop on `winit`, `ApplicationHandler`-style lifecycle; contract from T00-016 (suspend/resume/surface-lost/DPI change) · `M` · `P0`
 - [x] **T03-002** · Keyboard/mouse input: raw motion, cursor capture/release, key repeat, text input events for console/chat · `M` · `P0` · 🟢
 - [x] **T03-003** · Gamepad via `gilrs` (+ Android native pads): mapping DB, dead zones, triggers, rumble: `ss2_platform::gamepad` (`docs/GAMEPADS.md`): standard layout, radial dead zones, triggers, the `gilrs` mapping DB plus `SDL_GAMECONTROLLERCONFIG`, rumble; polled by the window loop; **no real pad has been tried** and Android's native pads are T03-021 · `M` · `P1` · 🟢
-- [ ] **T03-004** · Touch input layer: multi-touch tracking, gesture primitives, per-finger ownership (look vs move) · `M` · `P1`
+- [~] **T03-004** [INPRG @Ihor-Ihorevych/agent · branch `T03-004-touch-input-layer-multi` · 2026-12-19] · Touch input layer: multi-touch tracking, gesture primitives, per-finger ownership (look vs move) · `M` · `P1`
 - [x] **T03-005** · Input action system: data-driven action maps, contexts (menu/game/console), rebinding, serialization · `M` · `P0`
 - [x] **T03-012** · Platform paths: config/save/cache/data dirs per OS (`directories`), portable mode flag · `S` · `P0` · 🟢
 - [x] **T03-013** · Fixed-timestep driver + frame pacing: accumulator, max catch-up, interpolation alpha, vsync/uncapped, busy-wait policy · `M` · `P0`
