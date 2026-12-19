@@ -209,6 +209,14 @@ on a PC; on an sRGB target every pass draws into the stored (non-sRGB) view and 
 forces a format (a window only when its surface offers it; an offscreen capture always) and the start logs `colour target format`. All four
 give the same level screenshot on the desktop byte for byte, so the brightness was the white textures above and not the format.
 
+**Limits (T04-132).** The device is asked for wgpu's default limits first (the Mali gives them), the downlevel set second. The start logs every
+limit the renderer uses and a `GPU limits:` warning for anything below what it needs: nine sampled textures in one pass (the layered
+ground; the Mali has 16), 16 KiB of uniform binding (the 256 skin matrices; the Mali has 64 KiB, even the downlevel 16 KiB is enough),
+a 2048 texture side, and 2x multisampling (the Mali offers 4x and 8x only: a 2x option falls back to no multisampling, never an error).
+To hold a PC to a phone's numbers set `SS2_GPU_LIMITS=mali` (the phone's limits, no block compression, 4x and 8x only) or `downlevel`;
+`SS2_NO_BC=1` and `SS2_SURFACE_FORMAT` combine with it. A whole run of `1_1_jungle` and `1_2_ApproachingVillage` under both profiles gives no
+validation error and the same picture.
+
 ## What is left
 
 Roadmap track T03: a run on the emulator and a device, the AAB and a release key (T03-070); the data import on a device (T03-063) and its
