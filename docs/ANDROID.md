@@ -1,8 +1,8 @@
 # Android
 
-Status: **the build pipeline works (T03-006, T03-048); nothing has been run on a device or an emulator yet.** The APK is a
-stand-in for a product: it installs and starts the same client as the PC (`ss2_app::run`), without touch controls
-(T03-009), so it can only be played with a gamepad or an attached keyboard and mouse.
+Status: **the build pipeline works (T03-006, T03-048) and the app runs on a real phone** (a POCO X6 Pro, 2026-12-19): it reads the game
+from `/sdcard/SeriousSam2`, shows the touch controls and plays a level; see "Phone play notes" below for what was measured and what is still
+untried. The APK is debug-signed, a stand-in for a store product.
 
 ## How it is built
 
@@ -217,9 +217,45 @@ To hold a PC to a phone's numbers set `SS2_GPU_LIMITS=mali` (the phone's limits,
 `SS2_NO_BC=1` and `SS2_SURFACE_FORMAT` combine with it. A whole run of `1_1_jungle` and `1_2_ApproachingVillage` under both profiles gives no
 validation error and the same picture.
 
+## Phone play notes (T03-090 to T03-092, 2026-12-19)
+
+First measurements on a POCO X6 Pro (Dimensity 8300 class CPU with 4 big and 4 little cores, Mali-G615 MC6, Android 16, a 2712 by 1220
+screen at up to 120 Hz), the APK of the `android` profile, `1_2_ApproachingVillage` / M'Keke Village from the campaign start. Taken from
+`adb logcat -s SS2RS`; nothing was taken from the owner's play beyond reading the log.
+
+**Audio (T03-090).** The sound device is opened through `cpal` on AAudio: `Default Device at 48000 Hz, 2 channels`, the driver's own buffer,
+the engine mixing at 44.1 kHz and converting. The mixer thread (`ss2-audio-mixer`) renders ahead into a ring and the device callback only
+copies from it, so the callback itself was never the problem. What happened: the mixer thread ran at the default priority while the app
+loaded the game data and the first level on the other threads, and was kept away for longer than the mix-ahead lasted.
+Before: the device ran dry three times in the first ten seconds after opening (the log's `audio underrun: mix-ahead is now 50, 60, 70 ms`),
+every run, while the menu was still loading. After: the mixer thread asks for `nice -16` (Android's own audio priority) and the decoder
+thread for `-8` (`ss2-audio/src/priority.rs`; the log says `Mixer thread priority set to nice -16`, the phone accepted it), and a phone starts with
+120 ms of mix-ahead (growing to 400 ms) instead of 40 ms (growing to 200 ms). Result in the first 85 seconds of a run that included the level load and
+fighting: one dry callback out of 408 in the first ten seconds, none after, and no growth of the mix-ahead. The engine also logs
+`audio: the device ran dry in N of M callbacks in the last 10 s` whenever that happens, on every platform. Not measured: a full minute with the
+phone in the owner's hands for other apps, other Android versions, a Bluetooth output (a different latency).
+
+**Frame time (T03-091).** Every ten seconds of play the log gets one line, on every platform:
+`frame time: 719 frames in 10.0 s of play, 71.8 fps; ms avg 13.92, p95 16.30, max 25.30; render scale 0.65, 4x MSAA`.
+The numbers here are the state *before* the phone defaults below (Medium tier picked from the adapter, render scale ceiling 0.85 with
+dynamic resolution, 4x MSAA from the PC options): about 70 fps (avg 13.9 to 14.5 ms, p95 16.3 to 17.3 ms, worst 25 to 26 ms in steady
+state), dynamic resolution settled at a render scale of 0.60 to 0.65. Level entry costs one slow frame (237 ms, 214 of it uploading the
+textures that block compression decoding made 168 MiB); a second 78 ms frame follows a few seconds later. The 4x MSAA at 2712 by 1220 is the
+obvious cost, so a phone now starts with **no MSAA** (`ANDROID_DEFAULT_LEVEL`, the install's PC value is not followed; the player's choice on
+the options screen is) and a **render scale ceiling of 0.75** (`phone_default_quality`; dynamic resolution may go lower). **These two defaults were
+written and unit tested but not run on the phone**: there are no after numbers yet (T03-091).
+
+**Touch (T03-092, partly).** Seen on the screen: the controls are drawn inside the cut-out insets (stick, RUN, JUMP, DUCK, FIRE, ALT, NADE, USE,
+weapon arrows, NET, pause), a swipe on the right half turned the camera, a tap on FIRE fired (`weapon fired` in the log). `adb input` is
+single-touch only, so move plus look at once was left to the unit tests. Found: the pause button covered the lives icon and USE covered the
+grenade count; the pause button now sits left of NET at the top right and USE moved up beside the arc of buttons (the existing layout test, no two
+buttons overlap at any size, still passes). **Not done**: pause menu, new game from the main menu by touch, menu row hit areas (T03-071,
+T03-072) and killing an enemy in `1_1_jungle` by touch; a screenshot suggested the floating stick knob stayed drawn after the finger had gone,
+which was not looked into.
+
 ## What is left
 
 Roadmap track T03: a run on the emulator and a device, the AAB and a release key (T03-070); the data import on a device (T03-063) and its
 follow-ups (T03-060 to T03-062, T03-064); a run of the lifecycle work above on a device (T03-050); touch follow-ups (T03-071 to T03-073); input glue and `GameActivity` for the soft keyboard (T03-021); signing and policy notes (T03-024);
 thermal and memory behaviour (T03-022, T03-023). The renderer's Vulkan path, the audio device (`cpal`, AAudio) and the
-frame time on a phone have not been seen on a device.
+frame time on a phone are now seen ("Phone play notes" above).

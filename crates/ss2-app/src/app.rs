@@ -921,6 +921,16 @@ impl App {
             tracing::info!("{line}");
         }
         stats.end_frame();
+        if let Some(line) = stats.summary_line_if_due() {
+            match self.renderer.as_ref() {
+                Some(r) => tracing::info!(
+                    "{line}; render scale {:.2}, {}x MSAA",
+                    r.render_scale(),
+                    r.msaa()
+                ),
+                None => tracing::info!("{line}"),
+            }
+        }
         if let Some(report) = stats.report_if_due() {
             tracing::info!("frame stats: {report}");
         }
@@ -3755,7 +3765,9 @@ impl PlatformApp for App {
             // T04-020b: a player who has not chosen a quality starts from the tier the adapter suggests (software
             // or a weak device gets Low, an integrated GPU Medium, a discrete one High); a saved choice (T04-052) is kept.
             if !self.quality_chosen {
-                self.quality = QualitySettings::preset(renderer.report().default_quality_tier());
+                self.quality = phone_default_quality(QualitySettings::preset(
+                    renderer.report().default_quality_tier(),
+                ));
                 self.game.quality = self.quality.clone();
             }
             self.rebuild_dynamic_resolution();
@@ -3818,3 +3830,39 @@ mod save_round_trip_tests;
 #[cfg(test)]
 #[path = "campaign_tests.rs"]
 mod campaign_tests;
+
+/// The render scale a phone starts at when the player has chosen no quality (T03-091): its GPU draws 2712 by 1220 pixels, and the
+/// scale is the cheapest thing to give up (the UI is drawn at the screen's own resolution either way). Dynamic resolution may still
+/// go lower. Any other platform keeps the tier's own scale.
+pub(crate) const PHONE_RENDER_SCALE: f32 = 0.75;
+
+/// `tier` as a player on a phone starts with it: the render scale no higher than [`PHONE_RENDER_SCALE`].
+pub(crate) fn phone_default_quality(mut tier: QualitySettings) -> QualitySettings {
+    if cfg!(target_os = "android") {
+        tier.render_scale = tier.render_scale.min(PHONE_RENDER_SCALE);
+    }
+    tier
+}
+
+#[cfg(test)]
+mod phone_quality_tests {
+    use super::*;
+    use ss2_render_api::quality::QualityTier;
+
+    #[test]
+    fn a_phone_caps_the_render_scale_and_every_other_platform_keeps_the_tier() {
+        for tier in QualityTier::ALL {
+            let preset = QualitySettings::preset(tier);
+            let got = phone_default_quality(preset.clone());
+            if cfg!(target_os = "android") {
+                assert!(got.render_scale <= PHONE_RENDER_SCALE, "{tier:?}");
+                assert_eq!(
+                    got.render_scale,
+                    preset.render_scale.min(PHONE_RENDER_SCALE)
+                );
+            } else {
+                assert_eq!(got, preset, "{tier:?}");
+            }
+        }
+    }
+}

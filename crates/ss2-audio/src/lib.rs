@@ -16,6 +16,7 @@ pub mod engine;
 pub mod game_audio;
 pub mod mixer;
 pub mod music;
+mod priority;
 pub mod resample;
 pub mod reverb;
 pub mod ring;

@@ -496,7 +496,10 @@ impl StreamHub {
         let (tx, rx) = mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("ss2-audio-stream".to_owned())
-            .spawn(move || run(&rx, cfg))
+            .spawn(move || {
+                crate::priority::raise(crate::priority::ThreadRole::Decoder);
+                run(&rx, cfg);
+            })
             .map_err(|e| Error::invalid("audio stream", format!("cannot start the thread: {e}")))?;
         Ok(Self {
             tx,
