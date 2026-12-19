@@ -1255,3 +1255,111 @@ fn the_feelers_and_the_de_blocking_get_a_puppet_round_a_post_and_their_switches_
     assert!(at.x < 4.0, "it stays at the post: {at:?}");
     assert_eq!((deblocks, feelers), (0, 0));
 }
+
+/// A level whose only floor is far below, with `boxes` (centre, half extents) on the platform layer
+/// as parts a mover carries (part 0, 1, ...).
+fn world_with_parts(boxes: &[(Vec3, Vec3)]) -> QueryWorld {
+    world_with_boxes(boxes, |i| (1 << 62) + 256 * i as u64)
+}
+
+/// The same, each box's collider id given by `id` (a breakable's boxes all carry its entity id).
+fn world_with_boxes(boxes: &[(Vec3, Vec3)], id: impl Fn(usize) -> u64) -> QueryWorld {
+    let mut level = Level::default();
+    level.floor(-94.0, (-50.0, 50.0), (-50.0, 50.0));
+    let mut world = level.world();
+    let parts = boxes
+        .iter()
+        .enumerate()
+        .map(
+            |(i, &(position, half_extents))| ss2_physics::query::DynamicCollider {
+                id: ss2_physics::query::ColliderId(id(i)),
+                layers: Layers::PLATFORM,
+                shape: ss2_physics::query::Shape::Box { half_extents },
+                position,
+                material: PhysMaterialId(0),
+            },
+        )
+        .collect();
+    world.set_dynamic(parts);
+    world
+}
+
+/// Let a puppet whose feet are at `feet` start to fall at `x = 0` and run it for `seconds`.
+fn fall_in_parts(world: &QueryWorld, feet: f32, seconds: f32) -> (Ground, Vec3) {
+    let env = GroundEnv {
+        physics: world,
+        nav: None,
+        gravity: DEFAULT_GRAVITY,
+        platforms: true,
+    };
+    let mut ground = Ground::default();
+    let mut at = Vec3::new(0.0, feet, 0.0);
+    ground.leap(at, -1.0);
+    for _ in 0..(seconds / DT).round() as usize {
+        at = ground.resolve(&env, &LIMITS, at, at, DT);
+    }
+    (ground, at)
+}
+
+#[test]
+fn a_puppet_that_falls_into_a_box_of_a_part_stands_on_its_top() {
+    // T09-681 (`5_4_town_sewers`, `ellenier_sewer_08`): a ledge 0.55 m tall as one box on a floor
+    // slab 4 cm thick; a grunt that hopped at the thin edge ended its step with the feet 0.43 m
+    // under the ledge's top, found no floor, and fell through the box and the slab to y -94.
+    let ledge = (Vec3::new(0.0, -15.845, 0.0), Vec3::new(2.0, 0.275, 2.0));
+    let slab = (Vec3::new(0.0, -16.15, 0.0), Vec3::new(2.0, 0.02, 2.0));
+    let world = world_with_parts(&[ledge, slab]);
+    let (ground, at) = fall_in_parts(&world, -16.0, 2.0);
+    assert!((at.y + 15.57).abs() < 1e-3, "{at:?}");
+    assert_eq!(
+        ground.footing(),
+        Footing::Standing(Source::Platform { part: 0 })
+    );
+    assert!(ground.last_fall().is_some());
+}
+
+#[test]
+fn a_puppet_does_not_climb_a_box_taller_than_its_reach_nor_one_over_its_head() {
+    // A wall of a part 5 m tall that the feet are inside of is no step; a box over the head (a
+    // balcony) is not a floor to a body that is not inside it: both fall on to the floor below.
+    let wall = (Vec3::new(0.0, -13.5, 0.0), Vec3::new(2.0, 2.5, 2.0));
+    let world = world_with_parts(&[wall]);
+    let (_, at) = fall_in_parts(&world, -16.0, 4.0);
+    assert!(at.y < -90.0, "{at:?}");
+    let balcony = (Vec3::new(0.0, -14.5, 0.0), Vec3::new(2.0, 0.25, 2.0));
+    let world = world_with_parts(&[balcony]);
+    let (_, at) = fall_in_parts(&world, -16.0, 4.0);
+    assert!(at.y < -90.0, "{at:?}");
+}
+
+#[test]
+fn a_puppet_lands_on_a_box_of_breakable_scenery_and_on_its_floor_slab() {
+    // T09-681: the boxes of scenery that breaks all carry its entity's id (T09-163), and they are
+    // not parts of a mover: a puppet that hops into the ledge ends on top of it, and one that
+    // walks off it falls on the slab, where it stood on the mesh before.
+    let ledge = (Vec3::new(-1.0, -15.845, 0.0), Vec3::new(1.0, 0.275, 2.0));
+    let slab = (Vec3::new(0.0, -16.15, 0.0), Vec3::new(3.0, 0.02, 2.0));
+    let world = world_with_boxes(&[ledge, slab], |_| 4);
+    let (ground, at) = fall_in_parts(&world, -16.0, 2.0);
+    // x = 0 is the slab, at the ledge's edge: the feet are over the slab only.
+    assert!((at.y + 16.13).abs() < 1e-3, "{at:?}");
+    assert_eq!(ground.footing(), Footing::Standing(Source::Collision));
+    let inside = |x: f32| {
+        let env = GroundEnv {
+            physics: &world,
+            nav: None,
+            gravity: DEFAULT_GRAVITY,
+            platforms: true,
+        };
+        let mut ground = Ground::default();
+        let mut at = Vec3::new(x, -16.0, 0.0);
+        ground.leap(at, -1.0);
+        for _ in 0..120 {
+            at = ground.resolve(&env, &LIMITS, at, at, DT);
+        }
+        (ground, at)
+    };
+    let (ground, at) = inside(-1.0);
+    assert!((at.y + 15.57).abs() < 1e-3, "{at:?}");
+    assert_eq!(ground.footing(), Footing::Standing(Source::Collision));
+}
