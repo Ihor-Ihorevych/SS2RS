@@ -470,6 +470,40 @@ fn a_ceiling_over_the_puppet_stops_the_jump() {
     assert!((LIMITS.climb(DEFAULT_GRAVITY) - 10.0 * 10.0 / 60.0).abs() < 1e-5);
 }
 
+/// T09-622: what lies over the puppet's head (a walkway, a lintel, a roof slab) is not a floor it
+/// walks up to, however high its step-up is.
+#[test]
+fn a_puppet_walking_under_a_walkway_or_a_slab_is_not_put_on_top_of_it() {
+    let tall = Limits {
+        step_up: 9.0,
+        ..LIMITS
+    };
+    for slab in [false, true] {
+        let mut level = Level::default();
+        level.floor(0.0, (-50.0, 50.0), (-50.0, 50.0));
+        // A sheet 4 m up from x 0 on, or a slab 0.5 m thick.
+        if slab {
+            level.block(Vec3::new(0.0, 4.0, -50.0), Vec3::new(30.0, 4.5, 50.0));
+        } else {
+            level.floor(4.0, (0.0, 30.0), (-50.0, 50.0));
+        }
+        let (_, trace) = walk(
+            &level.world(),
+            None,
+            &tall,
+            Vec3::new(-2.0, 0.0, 0.0),
+            4.0,
+            3.0,
+        );
+        assert!(trace.end().x > 5.0, "{:?}", trace.end());
+        assert!(
+            trace.positions.iter().all(|p| p.y.abs() < 1e-3),
+            "climbed onto the roof (slab {slab}): {:?}",
+            trace.positions.iter().map(|p| p.y).fold(0.0f32, f32::max)
+        );
+    }
+}
+
 #[test]
 fn a_puppet_slides_along_a_wall_it_walks_into_at_an_angle() {
     let mut level = Level::default();

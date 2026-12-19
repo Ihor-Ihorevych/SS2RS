@@ -23,6 +23,9 @@ const HUNT_AFTER: f32 = 60.0;
 const FREE_ORDER_AFTER: f32 = 240.0;
 /// Game seconds of one leg of a walk, after which the enemies near are looked at again.
 const LEG_SECONDS: f32 = 6.0;
+/// Game seconds without a chapter event within which a goal that cannot be walked to is not
+/// teleported to while enemies are after the player.
+const CHASED_QUIET_SECONDS: f32 = 400.0;
 /// Metres within which the nearest enemy that is left is hunted on every round of a stall.
 const HUNT_NEAR: f32 = 120.0;
 /// Metres within which an enemy is fought before the walk goes on.
@@ -330,8 +333,16 @@ fn drive(level: &str, seconds: f32) -> (City, Report) {
                 format!("{label} {at} from {}", c.d.session().feet()),
             ));
             // Something to be used is a thing in the way (a toilet cabin): a teleport into it
-            // would shut the player in, so it is not visited.
+            // would shut the player in, so it is not visited. Nor is a goal teleported to while
+            // enemies are after the player and the quiet is not long (found by T09-622: `1_6`'s
+            // first fight opens `door_06` when all of its zombies are dead; the bot went past the
+            // locked door by teleport, left the fight and its neanderthals behind, and a fight
+            // the player had to win was left standing for 1500 s).
+            let chased = c.d.session().gameplay().alive_puppets().any(|p| {
+                p.alignment == ss2_game::entities::Alignment::Evil && p.blackboard.foe.is_some()
+            });
             if kind != Goal::Use
+                && !(chased && now - last_progress.0 < CHASED_QUIET_SECONDS)
                 && let Some(spot) = on_floor(&c, at)
             {
                 c.d.teleport(spot);
