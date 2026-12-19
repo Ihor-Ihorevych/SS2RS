@@ -402,7 +402,7 @@ fn a_point_on_a_stub_doorway_is_on_the_large_node_around_it_too() {
     assert!(graph.can_move(on_stub, goal, 8.0, 2.0));
     // The original's single lookups (what `find_path` keeps) take the detour through A.
     let detour = graph
-        .waypoints(on_stub, goal, 8.0, 2.0, false, &[])
+        .waypoints(on_stub, goal, 8.0, 2.0, Plan::Original, &[])
         .unwrap();
     assert_eq!(
         detour.len(),

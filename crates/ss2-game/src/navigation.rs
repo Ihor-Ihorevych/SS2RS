@@ -95,6 +95,20 @@
 //!   next waypoint only, so the puppet walks from link centre to link centre, each stretch inside
 //!   one node. It goes back to the original's six when the mover ends (the last waypoint, the foe
 //!   lost) or [`CAREFUL_WAYPOINTS`] waypoints have been reached.
+//! * **A crossing that does not lift the puppet is left out of its routes** (T09-673, a
+//!   **stand-in**, not the original's rule). The authored mesh has links whose two nodes lie
+//!   one over the other with nothing to climb between them: in `6_4_alliance_headquarters` the
+//!   spiral ramp is linked to the floor slab 1.9 m over it, a rise inside the 2 m step-up. The
+//!   original has the same link and no test of it (the path service reads the two link heights
+//!   only, and a goal point counts as reached when the puppet passes it on the ground plane), so
+//!   its puppet walks the ramp under the slab, "arrives" at each crossing of the slab's route,
+//!   comes to the end below its foe, and its next plan leads it into the same link again. Here a
+//!   puppet that reaches a crossing's waypoint with its feet more than [`FALSE_LINK_RISE`] under
+//!   the floor of the node the crossing enters remembers that pair of nodes for
+//!   [`FALSE_LINK_MEMORY`] seconds (at most [`FALSE_LINK_MAX`] of them): its next plans and its
+//!   look-ahead do not cross it, and it takes the route that goes up the ramp, if the mesh has
+//!   one. A kerb or ledge cannot trigger it: a wall in the way stops the puppet short of the
+//!   waypoint, so it is reached only when the puppet stands on the far side.
 //! * Off-mesh links and dynamic obstacles are T07-052 and T07-053: not here.
 
 use ss2_core::math::Vec3;
@@ -149,6 +163,14 @@ pub const GOAL_REACHED_RADIUS: f32 = 0.005;
 /// How many waypoints a puppet walks one by one after it lost its path before the look-ahead
 /// takes its six again (T09-509, module docs).
 pub const CAREFUL_WAYPOINTS: u32 = 4;
+
+/// How far under the floor of the node a crossing enters a puppet may stand when it reaches the
+/// crossing's waypoint before the crossing counts as one that does not lift it, metres (T09-673).
+pub const FALSE_LINK_RISE: f32 = 1.0;
+/// How long a puppet remembers such a crossing, seconds (T09-673).
+pub const FALSE_LINK_MEMORY: f32 = 30.0;
+/// How many such crossings a puppet remembers at a time (T09-673); the oldest is forgotten first.
+pub const FALSE_LINK_MAX: usize = 6;
 
 /// What the path service needs of the puppet: how high it steps up and how far it drops.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -412,6 +434,9 @@ pub struct Navigator {
     /// Waypoints still to be walked one at a time (no look-ahead past the next one), after a path
     /// was lost (T09-509, module docs).
     careful: u32,
+    /// The crossings that did not lift this puppet, each with the time it is forgotten
+    /// (T09-673, module docs).
+    false_links: Vec<(u32, u32, f32)>,
 }
 
 impl Navigator {
@@ -428,6 +453,12 @@ impl Navigator {
     }
 
     /// Why the last plan failed.
+    /// How many crossings that did not lift this puppet it remembers now (T09-673).
+    #[must_use]
+    pub fn false_links(&self) -> usize {
+        self.false_links.len()
+    }
+
     #[must_use]
     pub fn last_failure(&self) -> Option<FailureCause> {
         self.last_failure
@@ -471,6 +502,7 @@ impl Navigator {
             mode,
             wants_plan: false,
         };
+        self.false_links.retain(|&(_, _, until)| i.now < until);
         match &mut self.phase {
             Phase::Idle => {
                 // The base mover's request: the line to the last seen position is not free.
@@ -570,7 +602,21 @@ impl Navigator {
             if horizontal_distance(i.position, p.goal) <= GOAL_REACHED_RADIUS {
                 p.index += 1;
                 self.careful = self.careful.saturating_sub(1);
-                if p.index < p.waypoints.len() && !recheck(p, i, window) {
+                // T09-673: a crossing that left the puppet under the floor it enters.
+                let lifted = (p.index < p.waypoints.len())
+                    .then(|| i.graph.crossing_floor(p.goal))
+                    .flatten()
+                    .filter(|&(_, _, floor)| floor - i.position.y > FALSE_LINK_RISE);
+                if let Some((from, to, _)) = lifted {
+                    if self.false_links.len() >= FALSE_LINK_MAX {
+                        self.false_links.remove(0);
+                    }
+                    self.false_links.push((from, to, i.now + FALSE_LINK_MEMORY));
+                    *held_goal = None;
+                    *path = None;
+                } else if p.index < p.waypoints.len()
+                    && !recheck(p, i, window, &avoid_pairs(&self.false_links))
+                {
                     // A path that stops being walkable is planned again from where the puppet is.
                     *held_goal = None;
                     *path = None;
@@ -596,11 +642,12 @@ impl Navigator {
             if storm {
                 return self.fail(i, FailureCause::PlanStorm);
             }
-            let made = cache_path(i);
+            let avoid = avoid_pairs(&self.false_links);
+            let made = cache_path(i, &avoid);
             let Some(mut made) = made else {
                 return self.fail(i, FailureCause::NoRoute);
             };
-            if !recheck(&mut made, i, window) {
+            if !recheck(&mut made, i, window, &avoid) {
                 return self.fail(i, FailureCause::RefusedAtOnce);
             }
             *path = Some(made);
@@ -609,7 +656,7 @@ impl Navigator {
             unreachable!("a path was made above");
         };
         // `RecheckWaypoints` again (it runs twice in the call that made the path, and every call).
-        if !recheck(p, i, window) {
+        if !recheck(p, i, window, &avoid_pairs(&self.false_links)) {
             return self.fail(i, FailureCause::LostThePath);
         }
         // The last waypoint is the foe itself: the mover has done its part.
@@ -743,10 +790,19 @@ fn horizontal_distance(a: Vec3, b: Vec3) -> f32 {
 
 /// `CachePath`: the waypoints from the puppet to the destination; `None` when the path service
 /// finds no route or one shorter than 2 waypoints.
-fn cache_path(i: &NavInput<'_>) -> Option<Path> {
-    let waypoints =
-        i.graph
-            .find_waypoints(i.position, i.destination, i.limits.down, i.limits.up)?;
+fn cache_path(i: &NavInput<'_>, avoid: &[(u32, u32)]) -> Option<Path> {
+    let waypoints = i.graph.find_waypoints_avoiding_from_below(
+        i.position,
+        i.destination,
+        i.limits.down,
+        i.limits.up,
+        avoid,
+        if avoid.is_empty() {
+            f32::INFINITY
+        } else {
+            FALSE_LINK_RISE
+        },
+    )?;
     if waypoints.len() < 2 {
         return None;
     }
@@ -759,10 +815,15 @@ fn cache_path(i: &NavInput<'_>) -> Option<Path> {
     })
 }
 
+/// The node pairs a puppet remembers as crossings that did not lift it (T09-673).
+fn avoid_pairs(false_links: &[(u32, u32, f32)]) -> Vec<(u32, u32)> {
+    false_links.iter().map(|&(a, b, _)| (a, b)).collect()
+}
+
 /// `RecheckWaypoints`: the look-ahead. Heads for the farthest of the next `window` ([`LOOK_AHEAD`],
 /// or 1 for a puppet that lost its path, T09-509) consecutive waypoints that the straight-line test accepts; `false` when not even the waypoint
 /// at the index is accepted.
-fn recheck(path: &mut Path, i: &NavInput<'_>, window: usize) -> bool {
+fn recheck(path: &mut Path, i: &NavInput<'_>, window: usize, avoid: &[(u32, u32)]) -> bool {
     let n = path.waypoints.len();
     let mut last: Option<usize> = None;
     for j in 0..window {
@@ -770,10 +831,13 @@ fn recheck(path: &mut Path, i: &NavInput<'_>, window: usize) -> bool {
         if k >= n {
             break;
         }
-        if !i
-            .graph
-            .can_move(i.position, path.waypoints[k], i.limits.down, i.limits.up)
-        {
+        if !i.graph.can_move_avoiding(
+            i.position,
+            path.waypoints[k],
+            i.limits.down,
+            i.limits.up,
+            avoid,
+        ) {
             break;
         }
         last = Some(k);
