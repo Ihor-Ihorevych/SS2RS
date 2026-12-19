@@ -198,3 +198,17 @@ fn new_names_replace_the_list_and_close_what_is_open() {
     assert_eq!(screen.focus(), 1);
     assert_eq!(screen.names().len(), 2);
 }
+
+#[test]
+fn a_finger_dragging_the_list_moves_the_rows_with_it() {
+    let many: Vec<String> = (0..30).map(|i| format!("Player {i}")).collect();
+    let mut screen = ProfileScreen::new(many, 0);
+    let pitch = row_rect(1).y - row_rect(0).y;
+    assert!(!screen.view().more_above);
+    screen.pan(-4.0 * pitch);
+    assert!(screen.view().more_above);
+    screen.pan(4.0 * pitch);
+    assert!(!screen.view().more_above, "and back where it was");
+    screen.pan(-1.0e6);
+    assert!(!screen.view().more_below, "stops at the end");
+}

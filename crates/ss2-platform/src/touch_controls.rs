@@ -484,6 +484,12 @@ impl TouchControls {
         Some(Owner::Look)
     }
 
+    /// Whether a finger landing at `at` would belong to the controls (a button, the stick, the look pad): with Netricsa's
+    /// page open only its own button, so that the rest of the screen is the page's to scroll.
+    pub fn claims(&self, at: Point) -> bool {
+        self.claim(at).is_some()
+    }
+
     /// One report about a finger, at time `now` (seconds on any steady clock).
     pub fn event(&mut self, id: u64, phase: TouchPhase, at: Point, now: f32) {
         let claim = self.claim(at);

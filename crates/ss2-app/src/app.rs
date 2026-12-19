@@ -509,8 +509,11 @@ struct App {
     pending_end_movie: Option<String>,
     /// The level being loaded is a campaign start or a level change: its episode and intro movies play once it is in.
     entry_movies: bool,
-    /// The finger that stands for the mouse in the menus (T03-004, `app_touch`).
-    touch_menu: ss2_platform::touch::TouchTracker<()>,
+    /// The finger that stands for the mouse in the menus, scrolls a list and long-presses (T03-004, T03-051, `app_touch`).
+    touch_menu: ss2_platform::touch_menu::MenuTouch,
+    /// The finger that scrolls Netricsa's page in a level (it is no mouse), and what is left over of a line.
+    touch_page: ss2_platform::touch_menu::MenuTouch,
+    page_scroll: touch::PageScroll,
     /// The on-screen controls in a level (T03-009, `app_touch`): whether they are on, and the controls once a level asked.
     touch_prefs: TouchPrefs,
     /// `touch.toml`, where the touch settings are kept (beside the settings file).
@@ -811,11 +814,18 @@ impl App {
             boot_movies: false,
             pending_end_movie: None,
             entry_movies: false,
-            touch_menu: ss2_platform::touch::TouchTracker::default(),
             touch_path: settings_path
                 .as_deref()
                 .and_then(Path::parent)
                 .map(|dir| dir.join("touch.toml")),
+            touch_menu: ss2_platform::touch_menu::MenuTouch::default(),
+            touch_page: ss2_platform::touch_menu::MenuTouch::new(
+                ss2_platform::touch_menu::MenuTouchConfig {
+                    mouse: false,
+                    ..Default::default()
+                },
+            ),
+            page_scroll: touch::PageScroll::default(),
             touch_prefs: TouchPrefs::from(
                 settings_path
                     .as_deref()
@@ -3650,6 +3660,7 @@ impl AppHandler for App {
         self.start_boot_movies();
         let dt = frame.delta.as_secs_f32();
         self.clock += frame.delta;
+        self.touch_tick();
         // T04-052: a changed window mode or resolution the player has not kept is put back when its time is up.
         let commands = self.menu.tick(self.clock.as_secs_f32());
         if !commands.is_empty() {

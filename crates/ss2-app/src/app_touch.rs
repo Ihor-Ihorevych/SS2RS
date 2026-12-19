@@ -3,7 +3,10 @@
 //! The window loop reports every finger as [`InputEvent::Touch`]. Out of a level (the menus, the level list, the
 //! statistics, a movie, the pause menu) the **first** finger down is the mouse: landing presses the left button where it
 //! landed, moving drags (a slider follows the finger), lifting releases (a tap on a row or a button is a click). A second
-//! finger is ignored while the first is down. In a level the fingers are the touch controls' (T03-009): the stick, the
+//! finger is ignored while the first is down. On a screen with a list (the level list, the profile and save lists) a
+//! finger that drags up or down **scrolls the list** instead and coasts on when it lifts, and where the screen has a use for
+//! the right button (the Controls tab waiting for a button to bind) a **long press is a right click**
+//! (`ss2_platform::touch_menu`, T03-051). Netricsa's page in a level is scrolled by a finger anywhere off its button. In a level the fingers are the touch controls' (T03-009): the stick, the
 //! look pad and the buttons of `ss2_platform::touch_controls`, whose answers are turned into the events a gamepad and a
 //! mouse would have sent (the stick is a left stick, looking is mouse motion, a button is the key the player has bound to
 //! its action), so that everything downstream (sensitivity, weapon switching, Netricsa, pause) is the code that serves them.
@@ -13,15 +16,17 @@
 //! with a mouse (the cursor is not captured then).
 
 use ss2_platform::system_ui::SafeInsets;
-use ss2_platform::touch::{FingerEvent, Point};
+use ss2_platform::touch::Point;
 use ss2_platform::touch_controls::{TouchButton, TouchControls, TouchMode, TouchOutput};
+use ss2_platform::touch_menu::{MenuAction, MenuContext};
 use ss2_platform_api::{
     AppControl, AppHandler, Binding, GamepadAxis, GamepadId, InputEvent, KeyCode, MouseButton,
     PlatformEvent, TouchPhase,
 };
 
-use super::App;
+use super::{App, Phase, Scene};
 use crate::controls::{ALT_FIRE, CROUCH, DISPLAY_NETRICSA, FIRE, GRENADE, JUMP, SPRINT, USE};
+use ss2_ui::level_select::LevelPicker;
 
 /// The id the mouse's finger has when the mouse stands in for one.
 const MOUSE_FINGER: u64 = u64::MAX;
@@ -97,19 +102,58 @@ pub(crate) fn events_for(
     }
 }
 
-/// The mouse events a finger report comes to: the cursor goes where the finger is, and the left button follows its
-/// landing and lifting. Pure, so that the sequence of a drag can be tested without an app.
-pub(crate) fn mouse_for(event: &FingerEvent<()>) -> Vec<InputEvent> {
+/// Where the cursor is sent to take back a press: far outside every screen, so that the release that follows is over
+/// nothing and clicks nothing.
+const NOWHERE: f32 = -1.0e5;
+
+/// The mouse events an action of a menu finger comes to (a scroll is none: the list takes it). Pure, so that the sequence of
+/// a drag can be tested without an app.
+pub(crate) fn mouse_events(action: &MenuAction) -> Vec<InputEvent> {
     let at = |p: &Point| InputEvent::CursorMoved { x: p.x, y: p.y };
-    let button = |pressed| InputEvent::MouseButton {
-        button: MouseButton::Left,
-        pressed,
-    };
-    match event {
-        FingerEvent::Down { at: p, .. } => vec![at(p), button(true)],
-        FingerEvent::Moved { at: p, .. } => vec![at(p)],
-        FingerEvent::Up { at: p, .. } => vec![at(p), button(false)],
-        FingerEvent::Cancelled { .. } => vec![button(false)],
+    let button = |button, pressed| InputEvent::MouseButton { button, pressed };
+    match action {
+        MenuAction::Cursor(p) => vec![at(p)],
+        MenuAction::LeftDown => vec![button(MouseButton::Left, true)],
+        MenuAction::LeftUp => vec![button(MouseButton::Left, false)],
+        MenuAction::Cancel => vec![
+            InputEvent::CursorMoved {
+                x: NOWHERE,
+                y: NOWHERE,
+            },
+            button(MouseButton::Left, false),
+        ],
+        MenuAction::RightClick(p) => vec![
+            at(p),
+            button(MouseButton::Right, true),
+            button(MouseButton::Right, false),
+        ],
+        MenuAction::Scroll(_) => Vec::new(),
+    }
+}
+
+/// A line of Netricsa's page in window heights: the page's text is about this tall, so a finger that travels this far moves
+/// the page one line (**chosen**: the page lays its lines 20 of 480 units apart, and its panel fills the height).
+const PAGE_LINE: f32 = 1.0 / 24.0;
+
+/// What is left over of a drag of Netricsa's page between two reports, and which of its two boxes the finger is on.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct PageScroll {
+    rest: f32,
+    /// The finger landed on the right half of the screen (the objectives); the left half is the description.
+    right: bool,
+}
+
+impl PageScroll {
+    /// The whole lines a drag of `dy` window pixels on a window `height` pixels tall moves the page: a finger moving down
+    /// pulls the text down, which is back up the page (negative lines). Fractions are kept for the next report.
+    pub(super) fn lines(&mut self, dy: f32, height: f32) -> i32 {
+        if !dy.is_finite() || height <= 0.0 {
+            return 0;
+        }
+        self.rest -= dy / (height * PAGE_LINE);
+        let whole = self.rest.trunc();
+        self.rest -= whole;
+        whole as i32
     }
 }
 
@@ -136,17 +180,126 @@ impl App {
         }
         let now = self.clock.as_secs_f32();
         // Only the first finger is the mouse; a second one lands on nobody.
-        let free = self.touch_menu.is_empty();
-        let events = self
-            .touch_menu
-            .event_all(id, phase, Point::new(x, y), now, |_| free.then_some(()));
-        for event in &events {
-            for mouse in mouse_for(event) {
-                if self.event(PlatformEvent::Input(mouse)) == AppControl::Exit {
+        let ctx = self.menu_context();
+        let actions = self.touch_menu.event(id, phase, Point::new(x, y), now, ctx);
+        self.feed_menu_actions(&actions)
+    }
+
+    /// What the screen under a menu finger can do with it (T03-051).
+    fn menu_context(&self) -> MenuContext {
+        let picker = self.picker_shown();
+        MenuContext {
+            scrollable: self.profile_screen.is_some() || self.slots.is_some() || picker.is_some(),
+            // Only the level list has a scroll bar to grab (the others are scrolled by dragging alone).
+            bar_grabbed: self.profile_screen.is_none()
+                && self.slots.is_none()
+                && picker.is_some_and(LevelPicker::scrollbar_grabbed),
+            // The Controls tab waiting for a button takes a right click as a button to bind.
+            right_click: self.menu.options_capturing(),
+        }
+    }
+
+    /// The level list when it is what the wheel would scroll (the same test as the wheel's).
+    fn picker_shown(&self) -> Option<&LevelPicker> {
+        match &self.phase {
+            Some(Phase::Picking(picker))
+                if self.wizard.is_none() && matches!(self.state.scene, Scene::Playing) =>
+            {
+                Some(picker)
+            }
+            _ => None,
+        }
+    }
+
+    /// Feed what menu fingers came to: the mouse events, and the scrolls to the list under them.
+    fn feed_menu_actions(&mut self, actions: &[MenuAction]) -> AppControl {
+        for action in actions {
+            if let MenuAction::Scroll(dy) = *action {
+                self.pan_menu_list(dy);
+                continue;
+            }
+            for event in mouse_events(action) {
+                if self.event(PlatformEvent::Input(event)) == AppControl::Exit {
                     return AppControl::Exit;
                 }
             }
         }
+        self.control()
+    }
+
+    /// Drag the list on screen `dy` window pixels down (negative: up), the profile and save lists first, then the level list:
+    /// the order the wheel has.
+    fn pan_menu_list(&mut self, dy: f32) {
+        // (Without a window, as in a test, a pixel is a canvas unit.)
+        let dy = dy / self.canvas().map_or(1.0, |canvas| canvas.scale);
+        if let Some(profiles) = &mut self.profile_screen {
+            profiles.pan(dy);
+        } else if let Some(slots) = &mut self.slots {
+            slots.pan(dy);
+        } else if self.wizard.is_none()
+            && matches!(self.state.scene, Scene::Playing)
+            && let Some(Phase::Picking(picker)) = &mut self.phase
+        {
+            picker.pan(dy);
+        }
+    }
+
+    /// Once a frame: a long press goes off, a list that was flicked coasts on.
+    pub(super) fn touch_tick(&mut self) {
+        let now = self.clock.as_secs_f32();
+        let ctx = self.menu_context();
+        let actions = self.touch_menu.tick(now, ctx);
+        if !actions.is_empty() {
+            self.feed_menu_actions(&actions);
+        }
+        let page = self.touch_page.tick(
+            now,
+            MenuContext {
+                scrollable: self.netricsa_open(),
+                ..MenuContext::default()
+            },
+        );
+        self.feed_page_actions(&page);
+    }
+
+    /// Scroll Netricsa's page by what a finger dragged on it: the right half of the screen is the objectives, the left half
+    /// the description (when the left box shows it).
+    fn feed_page_actions(&mut self, actions: &[MenuAction]) {
+        let Some((_, height)) = self.window.as_ref().map(|w| w.size()) else {
+            return;
+        };
+        for action in actions {
+            let MenuAction::Scroll(dy) = *action else {
+                continue;
+            };
+            let lines = self.page_scroll.lines(dy, height as f32);
+            if lines == 0 || !self.netricsa_open() {
+                continue;
+            }
+            if self.page_scroll.right {
+                self.hud.scroll_netricsa(lines);
+            } else {
+                self.hud.scroll_netricsa_description(lines);
+            }
+        }
+    }
+
+    /// One finger report while Netricsa's page is open and the finger is not on its button: it scrolls the page.
+    fn page_finger(&mut self, id: u64, phase: TouchPhase, x: f32, y: f32) -> AppControl {
+        if phase == TouchPhase::Started {
+            let width = self.window.as_ref().map_or(0, |w| w.size().0) as f32;
+            self.page_scroll = PageScroll {
+                rest: 0.0,
+                right: x >= width / 2.0,
+            };
+        }
+        let now = self.clock.as_secs_f32();
+        let ctx = MenuContext {
+            scrollable: true,
+            ..MenuContext::default()
+        };
+        let actions = self.touch_page.event(id, phase, Point::new(x, y), now, ctx);
+        self.feed_page_actions(&actions);
         self.control()
     }
 
@@ -156,6 +309,10 @@ impl App {
         // A finger that came from a menu is not the controls'.
         if !self.touch_menu.is_empty() {
             self.release_touch();
+        }
+        // A finger that began on Netricsa's page goes on scrolling it.
+        if self.touch_page.tracks(id) {
+            return self.page_finger(id, phase, x, y);
         }
         let window = self.window.as_ref().map(|w| (w.size(), w.safe_insets()));
         let Some(((width, height), insets)) = window else {
@@ -177,6 +334,13 @@ impl App {
             (insets.left, insets.top, insets.right, insets.bottom),
         );
         controls.set_mode(mode);
+        // With Netricsa's page open a finger off its button scrolls the page.
+        if mode == TouchMode::NetricsaOpen
+            && phase == TouchPhase::Started
+            && !controls.claims(Point::new(x, y))
+        {
+            return self.page_finger(id, phase, x, y);
+        }
         controls.event(id, phase, Point::new(x, y), now);
         self.feed_touch_outputs()
     }
@@ -282,18 +446,19 @@ impl App {
 
     /// Let go of every finger that stands for the mouse (the app lost the focus, a level began).
     pub(super) fn release_touch(&mut self) {
-        for event in self.touch_menu.cancel_all() {
-            for mouse in mouse_for(&event) {
+        for action in self.touch_menu.cancel_all() {
+            for mouse in mouse_events(&action) {
                 self.event(PlatformEvent::Input(mouse));
             }
         }
+        // Netricsa's page is no mouse: there is nothing to put right.
+        self.touch_page.cancel_all();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ss2_platform::touch::TouchTracker;
 
     fn bound_to_keys(action: &str) -> Option<Binding> {
         match action {
@@ -393,17 +558,18 @@ mod tests {
         }
     }
 
-    fn feed(
-        t: &mut TouchTracker<()>,
-        id: u64,
-        phase: TouchPhase,
-        x: f32,
-        y: f32,
-    ) -> Vec<InputEvent> {
-        let free = t.is_empty();
-        t.event_all(id, phase, Point::new(x, y), 0.0, |_| free.then_some(()))
+    use ss2_platform::touch_menu::MenuTouch;
+
+    const LIST: MenuContext = MenuContext {
+        scrollable: true,
+        bar_grabbed: false,
+        right_click: false,
+    };
+
+    fn feed(t: &mut MenuTouch, id: u64, phase: TouchPhase, x: f32, y: f32) -> Vec<InputEvent> {
+        t.event(id, phase, Point::new(x, y), 0.0, LIST)
             .iter()
-            .flat_map(mouse_for)
+            .flat_map(mouse_events)
             .collect()
     }
 
@@ -411,19 +577,16 @@ mod tests {
         InputEvent::CursorMoved { x, y }
     }
 
-    fn left(pressed: bool) -> InputEvent {
-        InputEvent::MouseButton {
-            button: MouseButton::Left,
-            pressed,
-        }
+    fn button(button: MouseButton, pressed: bool) -> InputEvent {
+        InputEvent::MouseButton { button, pressed }
     }
 
     #[test]
     fn a_drag_of_one_finger_is_a_press_a_run_of_moves_and_a_release() {
-        let mut t = TouchTracker::default();
+        let mut t = MenuTouch::default();
         assert_eq!(
             feed(&mut t, 1, TouchPhase::Started, 100.0, 50.0),
-            vec![moved(100.0, 50.0), left(true)]
+            vec![moved(100.0, 50.0), button(MouseButton::Left, true)]
         );
         assert_eq!(
             feed(&mut t, 1, TouchPhase::Moved, 140.0, 50.0),
@@ -431,35 +594,69 @@ mod tests {
         );
         assert_eq!(
             feed(&mut t, 1, TouchPhase::Ended, 180.0, 50.0),
-            vec![moved(180.0, 50.0), left(false)]
+            vec![moved(180.0, 50.0), button(MouseButton::Left, false)]
         );
     }
 
     #[test]
     fn a_second_finger_is_not_a_second_mouse() {
-        let mut t = TouchTracker::default();
+        let mut t = MenuTouch::default();
         feed(&mut t, 1, TouchPhase::Started, 100.0, 50.0);
         assert!(feed(&mut t, 2, TouchPhase::Started, 400.0, 300.0).is_empty());
         assert!(feed(&mut t, 2, TouchPhase::Moved, 410.0, 300.0).is_empty());
         assert!(feed(&mut t, 2, TouchPhase::Ended, 410.0, 300.0).is_empty());
-        // The first finger carries on as if nothing happened, and a new one can land once it is up.
         assert_eq!(
             feed(&mut t, 1, TouchPhase::Ended, 100.0, 50.0),
-            vec![moved(100.0, 50.0), left(false)]
-        );
-        assert_eq!(
-            feed(&mut t, 3, TouchPhase::Started, 7.0, 8.0),
-            vec![moved(7.0, 8.0), left(true)]
+            vec![moved(100.0, 50.0), button(MouseButton::Left, false)]
         );
     }
 
     #[test]
     fn a_finger_the_system_takes_away_lets_go_of_the_button() {
-        let mut t = TouchTracker::default();
+        let mut t = MenuTouch::default();
         feed(&mut t, 1, TouchPhase::Started, 100.0, 50.0);
         assert_eq!(
             feed(&mut t, 1, TouchPhase::Cancelled, 0.0, 0.0),
-            vec![left(false)]
+            vec![button(MouseButton::Left, false)]
         );
+    }
+
+    #[test]
+    fn a_press_that_turns_into_a_scroll_is_taken_back_away_from_every_row() {
+        let mut t = MenuTouch::default();
+        feed(&mut t, 1, TouchPhase::Started, 400.0, 300.0);
+        let events = feed(&mut t, 1, TouchPhase::Moved, 400.0, 360.0);
+        // The scroll itself is the list's, not a mouse event; the release is over nothing.
+        assert_eq!(
+            events,
+            vec![moved(NOWHERE, NOWHERE), button(MouseButton::Left, false)]
+        );
+        assert!(feed(&mut t, 1, TouchPhase::Moved, 400.0, 400.0).is_empty());
+        assert!(feed(&mut t, 1, TouchPhase::Ended, 400.0, 400.0).is_empty());
+    }
+
+    #[test]
+    fn a_right_click_is_the_cursor_and_the_right_button_down_and_up() {
+        assert_eq!(
+            mouse_events(&MenuAction::RightClick(Point::new(5.0, 6.0))),
+            vec![
+                moved(5.0, 6.0),
+                button(MouseButton::Right, true),
+                button(MouseButton::Right, false)
+            ]
+        );
+    }
+
+    #[test]
+    fn netricsas_page_moves_a_line_for_every_line_of_finger_and_keeps_the_fractions() {
+        let mut p = PageScroll::default();
+        let line = 1080.0 * PAGE_LINE;
+        // A finger moving up the screen (negative) reads further down the page: positive lines.
+        assert_eq!(p.lines(-3.0 * line, 1080.0), 3);
+        assert_eq!(p.lines(-0.5 * line, 1080.0), 0);
+        assert_eq!(p.lines(-0.5 * line, 1080.0), 1);
+        assert_eq!(p.lines(2.0 * line, 1080.0), -2);
+        assert_eq!(p.lines(f32::NAN, 1080.0), 0);
+        assert_eq!(p.lines(10.0, 0.0), 0);
     }
 }
