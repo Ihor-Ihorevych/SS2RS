@@ -48,6 +48,7 @@ use ss2_render_api::scene_data::TextureData;
 use ss2_render_api::texture_sampling::WorldSampling;
 use ss2_render_api::{DebugCategory, DebugColor, DebugDraw, Projection};
 use ss2_ui::data_wizard::WizardInput;
+use ss2_ui::devconsole::LineKind;
 use ss2_ui::hud::{
     AmmoShown, CounterShown, CrosshairShown, HudState, ScopeShown, TimerShown, VehicleAmmoShown,
     VehicleShown,
@@ -63,6 +64,7 @@ use ss2_world::scene::LevelScene;
 use crate::controls::{self, KeyMap};
 use crate::crosshair::{CrosshairChoice, keep_unchosen};
 use crate::cutscene_view::CutsceneView;
+use crate::dev_console::{self, ConsoleRequest, DevConsole};
 use crate::door_render::{self, DoorDraws, DoorModelCache};
 use crate::frame_stats::{self, FrameStats, Stage};
 use crate::game_sound::{AppAudio, LevelAudio};
@@ -624,6 +626,8 @@ struct App {
     /// The stage times of the frames of play: for the hitches in the log, and with `SS2_FRAME_STATS=1` the whole report
     /// ([`FrameStats`]).
     stats: Option<FrameStats>,
+    /// T10-007b: the developer console and the frame-rate overlay (the back quote key).
+    dev: DevConsole,
 }
 
 /// The debug marks of shots (T09-039), drawn only when `switched_on` (T04-060): a yellow cross on every live
@@ -805,6 +809,7 @@ impl App {
             state: AppState::new(settings.clone()),
             menu: Menu::new(settings),
             draw_list: DrawList::default(),
+            dev: DevConsole::new(),
             loading_screen: LoadingScreen::default(),
             menu_view: MenuView::default(),
             level_end: None,
@@ -977,6 +982,32 @@ impl App {
 
     fn new_picker(&self) -> LevelPicker {
         LevelPicker::new(self.levels.entries())
+    }
+
+    /// T10-007b: what the developer console asked for (`map`, `quit`).
+    fn run_console_requests(&mut self) {
+        for request in self.dev.take_requests() {
+            match request {
+                ConsoleRequest::Quit => self.exit = true,
+                ConsoleRequest::Map(id) => {
+                    let known = self
+                        .levels
+                        .entries()
+                        .into_iter()
+                        .find(|entry| entry.id.eq_ignore_ascii_case(&id));
+                    match known {
+                        Some(entry) => {
+                            self.dev
+                                .print(format!("starting {}", entry.id), LineKind::Output);
+                            self.start_level = Some(entry.id);
+                        }
+                        None => self
+                            .dev
+                            .print(format!("no level with the id {id}"), LineKind::Error),
+                    }
+                }
+            }
+        }
     }
 
     fn start_loading(&mut self, id: &str) {
@@ -3470,24 +3501,42 @@ impl App {
         // T03-009: the touch controls over the picture, in a level in play.
         self.draw_touch_controls(window_px, insets);
         let rendering = Instant::now();
-        let rendered =
+        // T10-007b: the console and the frame-rate overlay, over whatever is drawn.
+        let dev_overlay = self.dev.overlay();
+        let rendered = {
+            profiling::profile_scope!("render");
+            let over = |frame| dev_console::with_overlay(frame, dev_overlay.as_ref());
+            if let Some(overlay) = &dev_overlay
+                && world.is_none()
+                && !skinned
+                && !movie_shown
+                && !loading_shown
             {
-                profiling::profile_scope!("render");
-                self.renderer.as_mut().map(|renderer| match &world {
-                    Some(camera) if !self.hud.frame().is_empty() => renderer
-                        .render_world_with_frame(camera, &self.draw_list, self.hud.frame(), clear),
-                    Some(camera) => renderer.render_world(camera, &self.draw_list, clear),
-                    None if movie_shown => match &self.movie {
-                        Some(movie) => renderer.render_frame(movie.frame(), clear),
-                        None => renderer.render(&self.draw_list, clear),
-                    },
-                    None if loading_shown => {
-                        renderer.render_frame(self.loading_screen.frame(), clear)
-                    }
-                    None if skinned => renderer.render_frame(self.menu_view.frame(), clear),
+                // The plain list is drawn as it is: the overlay goes into it.
+                self.draw_list.quads.extend(overlay.quads.iter().copied());
+                self.draw_list.texts.extend(overlay.texts.iter().cloned());
+                self.draw_list.titles.extend(overlay.titles.iter().cloned());
+            }
+            self.renderer.as_mut().map(|renderer| match &world {
+                Some(camera) if !self.hud.frame().is_empty() || dev_overlay.is_some() => renderer
+                    .render_world_with_frame(
+                        camera,
+                        &self.draw_list,
+                        &over(self.hud.frame()),
+                        clear,
+                    ),
+                Some(camera) => renderer.render_world(camera, &self.draw_list, clear),
+                None if movie_shown => match &self.movie {
+                    Some(movie) => renderer.render_frame(&over(movie.frame()), clear),
                     None => renderer.render(&self.draw_list, clear),
-                })
-            };
+                },
+                None if loading_shown => {
+                    renderer.render_frame(&over(self.loading_screen.frame()), clear)
+                }
+                None if skinned => renderer.render_frame(&over(self.menu_view.frame()), clear),
+                None => renderer.render(&self.draw_list, clear),
+            })
+        };
         frame_stats::lap(&mut self.stats, Stage::Render, rendering);
         if let Some(Err(e)) = rendered {
             self.failure = Some(format!("rendering failed: {e}"));
@@ -3541,6 +3590,20 @@ const STICK_NEUTRAL: f32 = 0.5;
 
 impl AppHandler for App {
     fn event(&mut self, event: PlatformEvent) -> AppControl {
+        // T10-007b: the developer console opens on the back quote and then takes the keyboard.
+        if let PlatformEvent::Input(input) = &event {
+            let text_field = self.wizard.is_some()
+                || self.slots.as_ref().is_some_and(SlotScreen::naming)
+                || self.profile_naming()
+                || self.menu.options_capturing();
+            if let Some(opened) = self.dev.event(input, text_field) {
+                if opened {
+                    // What the game holds when the console opens is let go, so a key does not stay down behind it.
+                    self.controls.release_all();
+                }
+                return self.control();
+            }
+        }
         // T03-004: a finger is a mouse in the menus (and, with T03-009, the touch controls in a level).
         if let PlatformEvent::Input(InputEvent::Touch { id, phase, x, y }) = event {
             return self.touch_event(id, phase, x, y);
@@ -3708,6 +3771,8 @@ impl AppHandler for App {
         self.start_boot_movies();
         let dt = frame.delta.as_secs_f32();
         self.clock += frame.delta;
+        self.dev.record_frame(frame.delta);
+        self.run_console_requests();
         self.touch_tick();
         // T04-052: a changed window mode or resolution the player has not kept is put back when its time is up.
         let commands = self.menu.tick(self.clock.as_secs_f32());

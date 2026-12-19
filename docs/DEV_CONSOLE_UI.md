@@ -48,10 +48,26 @@ scrolling past the oldest line, a backspace by byte, a 1 % low of one frame, no 
 backspace, the 1 % low with a longer window, and the frame cap: my tests used cases where both versions agree) and I added the cases and re-ran them to see them fail.
 One more is **equivalent**: the check that stops completion of arguments is redundant, because a line with a space in it matches no name anyway.
 
-## Not covered (follow-up T10-007b)
+## In the app (T10-007b)
 
-- **Nothing calls it yet.** The app has to map its key events onto `ConsoleKey` and its text events onto `handle_text`, toggle on the console key, draw `view.draw()` last,
-  and feed `FrameStats` the frame times; that is the app's input wiring (T03-033). I have **not seen it on a screen**: the draw list is checked by tests, not by a golden image.
+`ss2-app`'s `dev_console` module hosts it. The **back quote** key opens the console over any screen (a menu, a level, the loading screen, a movie) and closes it again; Esc
+closes it too. While it is open it takes every key, typed character, mouse movement and click and pad button (a key the game holds is let go as it opens), so nothing reaches
+the game behind it; the level goes on running underneath. Where a menu text field is open (the first-run wizard, a save or profile name, a key waiting to be bound) the back
+quote is typed, not taken. The text the opening key makes is dropped.
+
+- **Variables:** `r_show_fps` draws the frame rate, the average and worst frame time and the 1 % low in the top right corner (the window is the last 120 frames, the time of
+  each frame the platform's delta); `net_graph` shows a bottom right box that says there is no network session (the single-player game has none; the figures of
+  `ss2_net::netstats` need a session to read, T08-018b). Both are off at start.
+- **Commands:** `map <level id>` starts a level (a wrong id is answered in the console), `quit` leaves the program, plus the console's own `help`, `cvarlist`, `set`, `toggle`, `reset`.
+- **Drawing:** the overlay is a `DrawList` appended to whatever frame is rendered (`dev_console::with_overlay`), so it uses the plain placeholder font on top of the original's look.
+- **A diagnostic frame:** `SS2_SHOT_CONSOLE=1 ss2-app --screenshot main out.png` draws the console open with `r_show_fps` on and `help` run.
+- Tests: `dev_console` (7: closed console leaves events alone, open takes them, text fields keep the back quote, `r_show_fps`, `net_graph`, `map` and `quit` requests,
+  the overlay over a frame).
+
+## Not covered
+
+- Cheat commands (`ss2_game::cheats`) and `r_debug` are not registered: nothing in the app applies a cheat request or reads the debug categories yet.
 - **Text metrics.** The cursor is a bar character inside the text (the UI has no font metrics to place a caret exactly), so with a proportional font the line may shift slightly as the bar moves.
-- Selection, copy and paste, a mouse wheel, a **key to scroll to the end**, a log line filter, and **console variables** for the overlays (`r_show_fps`, `net_graph`).
-- The **network overlay** itself (T08-018b) and **GPU timing** (T04-019).
+- Selection, copy and paste, a mouse wheel, a **key to scroll to the end**, a log line filter.
+- The **network overlay** figures (T08-018b) and **GPU timing** (T04-019).
+- The overlay is not in an F12 screenshot of the running game.
