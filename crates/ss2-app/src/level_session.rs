@@ -1,7 +1,7 @@
 //! Game data for the app (T03-036): find and mount the player's install, list its levels, load one and put it on
 //! the GPU, and the offscreen `--level NAME --screenshot OUT` mode.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -22,7 +22,10 @@ use ss2_ui::Color;
 use ss2_vfs::levels::{LevelInfo, discover_levels};
 use ss2_vfs::{SystemEnvironment, Vfs};
 use ss2_world::load::{LoadOptions, ini_number, load_level};
-use ss2_world::scene::{LevelScene, LoadProgress, ModelPart, PlacementRef, SkinnedPart};
+use ss2_world::scene::{
+    AnimationPlayer, LevelScene, LoadProgress, ModelPart, PlacementRef, PlayMode, SkinnedModelData,
+    SkinnedPart,
+};
 
 use crate::scenery_render::{SceneryDraws, Tag};
 
@@ -1384,6 +1387,55 @@ fn upload_skinned(
     Ok(draws)
 }
 
+/// The animation time a pose is sampled at (T09-281): `time` seconds into `player`'s animation, as
+/// [`SkinnedModelData::palette_of`] wraps it (a loop) or clamps it (played once), so that two moments with the same
+/// result have the same bits. `0.0` for an animation that does not exist (the rest pose).
+fn sample_time(model: &SkinnedModelData, player: &AnimationPlayer, time: f32) -> f32 {
+    let Some(anim) = model.animations.get(player.animation as usize) else {
+        return 0.0;
+    };
+    let elapsed = time - player.start;
+    match player.mode {
+        PlayMode::Loop if elapsed.is_finite() && anim.duration > 0.0 => {
+            elapsed.rem_euclid(anim.duration)
+        }
+        PlayMode::Once if elapsed.is_finite() => elapsed.clamp(0.0, anim.duration.max(0.0)),
+        _ => 0.0,
+    }
+}
+
+/// What a placement's palette was made from: its model, its animation and the time into it ([`sample_time`]).
+/// The palette is a function of nothing else.
+type PoseKey = (u32, u32, u32);
+
+/// What [`pose_skinned_memo`] has put into the renderer's palettes, so that a placement whose pose has not changed
+/// since (one held at its first frame, one whose animation has ended) is not computed and sent again (T09-281).
+///
+/// It is only right while the palettes are the ones it wrote: [`Self::clear`] after the renderer's skinned pool is
+/// replaced (`Renderer::set_skinned` makes every palette new), and [`Self::forget`] for a placement something
+/// else posed (a script's clip, `crate::script_anim`).
+#[derive(Debug, Default)]
+pub(crate) struct PoseMemo {
+    /// By the placement's first draw: the pose last written to it.
+    written: Vec<Option<PoseKey>>,
+    /// The palettes made in this frame, by their key: placements of one model in the same pose share one.
+    frame: BTreeMap<PoseKey, Arc<[Mat4]>>,
+}
+
+impl PoseMemo {
+    /// Forget everything written: the next pose sends every palette.
+    pub(crate) fn clear(&mut self) {
+        self.written.clear();
+    }
+
+    /// Forget what was written to the placement whose first draw is `first`: something else changed its palette.
+    pub(crate) fn forget(&mut self, first: usize) {
+        if let Some(slot) = self.written.get_mut(first) {
+            *slot = None;
+        }
+    }
+}
+
 /// Pose every animated placement `time` seconds into its own player ([`ss2_world::scene::SkinnedInstance::animation`],
 /// RFC 0013 amendment 9, T04-048): each placement's palette is computed from its own player and given to its draws
 /// with `Renderer::set_bone_palette`, so two placements of the same model started at different times (or one held
@@ -1391,12 +1443,32 @@ fn upload_skinned(
 /// when every placement of a model shared the model's one default-animation clock. Returns how many draws were
 /// posed; none if the renderer's skinned draws are not (at least) the ones [`upload`] made for `scene`.
 ///
+/// Every palette is made and sent anew; the app keeps a [`PoseMemo`] and calls [`pose_skinned_memo`].
+///
 /// # Errors
 /// When the renderer refuses a palette (the scene was validated, so this means a GPU-side mismatch).
 pub(crate) fn pose_skinned(
     renderer: &mut Renderer,
     scene: &LevelScene,
     time: f32,
+) -> Result<usize, String> {
+    pose_skinned_memo(renderer, scene, time, &mut PoseMemo::default())
+}
+
+/// [`pose_skinned`], leaving out the placements whose pose is the one `memo` says is already in the renderer
+/// (T09-281): the picture is the same, but a level's palettes (hundreds of placements, most of them out of
+/// view, many of them held or in the same pose of one model) are not made and sent in every frame: placements of
+/// one model in one pose share a palette, and a placement that is not drawn in the frame gets its palette to the
+/// GPU only when it is (`Renderer::set_bone_palette_shared`). The count returned is the same too: the draws of the
+/// placements left out count as posed.
+///
+/// # Errors
+/// When the renderer refuses a palette.
+pub(crate) fn pose_skinned_memo(
+    renderer: &mut Renderer,
+    scene: &LevelScene,
+    time: f32,
+    memo: &mut PoseMemo,
 ) -> Result<usize, String> {
     let expected: usize = scene
         .skinned_instances
@@ -1409,16 +1481,36 @@ pub(crate) fn pose_skinned(
     if expected == 0 || renderer.skinned_count() < expected {
         return Ok(0);
     }
+    if memo.written.len() != expected {
+        memo.written.clear();
+        memo.written.resize(expected, None);
+    }
+    memo.frame.clear();
     let mut draw = 0;
     for inst in &scene.skinned_instances {
         let model = &scene.skinned_models[inst.model as usize];
-        let palette = model.palette_of(&inst.animation, time);
-        for _ in &model.parts {
-            renderer
-                .set_bone_palette(draw, &palette)
-                .map_err(|e| e.to_string())?;
-            draw += 1;
+        let parts = model.parts.len();
+        if parts == 0 {
+            continue;
         }
+        let key = (
+            inst.model,
+            inst.animation.animation,
+            sample_time(model, &inst.animation, time).to_bits(),
+        );
+        if memo.written[draw] != Some(key) {
+            let palette = memo
+                .frame
+                .entry(key)
+                .or_insert_with(|| model.palette_of(&inst.animation, time).into());
+            for part in 0..parts {
+                renderer
+                    .set_bone_palette_shared(draw + part, palette)
+                    .map_err(|e| e.to_string())?;
+            }
+            memo.written[draw] = Some(key);
+        }
+        draw += parts;
     }
     Ok(draw)
 }
@@ -1720,7 +1812,8 @@ pub(crate) fn take_level_screenshot(
                 gameplay.set_door_collision(true);
                 renderer.set_skinned(draws).map_err(|e| e.to_string())?;
                 // The animation clock of a shot is the script time (0 without `--script`), the materials' too.
-                pose_skinned(&mut renderer, &scene, view.script)?;
+                let mut memo = PoseMemo::default();
+                pose_skinned_memo(&mut renderer, &scene, view.script, &mut memo)?;
                 renderer.set_animation_time(f64::from(view.script));
                 crate::mover_render::pose(
                     &mut renderer,
@@ -1737,6 +1830,7 @@ pub(crate) fn take_level_screenshot(
                     &gameplay,
                     &uploaded.movers,
                     view.script,
+                    &mut memo,
                 )?;
                 if view.script > 0.0 {
                     for id in gameplay.script_animated() {
@@ -2392,6 +2486,123 @@ mod tests {
         assert_eq!(pose_skinned(&mut renderer, &plain, 1.0).unwrap(), 0);
         upload(&mut renderer, &plain).unwrap();
         assert_eq!(pose_skinned(&mut renderer, &room, 1.0).unwrap(), 0);
+    }
+
+    /// T09-281: the key a pose is left out by is exactly what the palette is made from, so that two moments with
+    /// the same key have the same palette (and a loop, a clip played once and a held placement are all told apart).
+    #[test]
+    fn placements_with_the_same_pose_key_have_the_same_palette() {
+        let room = LevelScene::test_room_animated();
+        let model = &room.skinned_models[0];
+        let duration = model.animations[0].duration;
+        assert!(duration > 0.0);
+        let players = [
+            AnimationPlayer::looping(0, 0.0),
+            AnimationPlayer::looping(0, 0.7),
+            AnimationPlayer::once(0, 0.3),
+            AnimationPlayer::held(0),
+            // An animation the model does not have: the rest pose.
+            AnimationPlayer::looping(9, 0.0),
+        ];
+        let times = [
+            0.0,
+            0.4,
+            1.0,
+            duration,
+            duration + 0.25,
+            2.0 * duration + 0.1,
+            17.3,
+        ];
+        for a in &players {
+            for b in &players {
+                for &ta in &times {
+                    for &tb in &times {
+                        let same = a.animation == b.animation
+                            && sample_time(model, a, ta).to_bits()
+                                == sample_time(model, b, tb).to_bits();
+                        if same {
+                            assert_eq!(
+                                model.palette_of(a, ta),
+                                model.palette_of(b, tb),
+                                "{a:?} at {ta} and {b:?} at {tb}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        // What it is for: a held placement keeps one key for ever, a clip played once keeps its last, a loop moves.
+        let held = AnimationPlayer::held(0);
+        let key = |p: &AnimationPlayer, t| sample_time(model, p, t).to_bits();
+        assert_eq!(key(&held, 0.0), key(&held, 100.0));
+        let once = AnimationPlayer::once(0, 1.0);
+        assert_eq!(key(&once, 1.0 + duration), key(&once, 50.0));
+        let looping = AnimationPlayer::looping(0, 0.0);
+        assert_ne!(key(&looping, 0.5), key(&looping, 1.0));
+        assert_eq!(key(&looping, 0.5), key(&looping, 0.5 + duration));
+    }
+
+    /// T09-281: posing through a memo shows what posing without one shows, whatever the order of the moments, after
+    /// the memo was cleared (the pool replaced) or told of a palette something else wrote.
+    #[test]
+    fn a_pose_left_out_by_the_memo_is_the_pose_that_was_there() {
+        let _gpu = crate::test_frames::gpu_guard();
+        let mut renderer = match Renderer::new_offscreen((160, 90)) {
+            Ok(r) => r,
+            Err(RenderError::NoAdapter(reason)) => {
+                eprintln!("SKIPPED (no GPU adapter): {reason}");
+                return;
+            }
+            Err(e) => panic!("{e}"),
+        };
+        let room = LevelScene::test_room_animated();
+        upload(&mut renderer, &room).unwrap();
+        let camera = start_camera(&room);
+        let mut memo = PoseMemo::default();
+        let mut plain = Renderer::new_offscreen((160, 90)).unwrap();
+        upload(&mut plain, &room).unwrap();
+        for time in [1.0, 1.0, 0.5, 1.0, 2.5, 2.5] {
+            assert_eq!(
+                pose_skinned_memo(&mut renderer, &room, time, &mut memo).unwrap(),
+                1
+            );
+            pose_skinned(&mut plain, &room, time).unwrap();
+            let a = renderer.render_world_to_image(&camera, None, SKY).unwrap();
+            let b = plain.render_world_to_image(&camera, None, SKY).unwrap();
+            assert_eq!(a.pixels, b.pixels, "at {time} s");
+        }
+        // Something else posed it (a script's clip): the memo is told, and the next pose puts it back.
+        let model = &room.skinned_models[0];
+        let bent = model.palette_of(&AnimationPlayer::looping(0, 0.0), 1.0);
+        renderer.set_bone_palette(0, &bent).unwrap();
+        memo.forget(0);
+        pose_skinned_memo(&mut renderer, &room, 2.0, &mut memo).unwrap();
+        pose_skinned(&mut plain, &room, 2.0).unwrap();
+        assert_eq!(
+            renderer
+                .render_world_to_image(&camera, None, SKY)
+                .unwrap()
+                .pixels,
+            plain
+                .render_world_to_image(&camera, None, SKY)
+                .unwrap()
+                .pixels
+        );
+        // The pool replaced: every palette is new, so the memo is cleared and sends them all again.
+        upload(&mut renderer, &room).unwrap();
+        memo.clear();
+        pose_skinned_memo(&mut renderer, &room, 1.0, &mut memo).unwrap();
+        pose_skinned(&mut plain, &room, 1.0).unwrap();
+        assert_eq!(
+            renderer
+                .render_world_to_image(&camera, None, SKY)
+                .unwrap()
+                .pixels,
+            plain
+                .render_world_to_image(&camera, None, SKY)
+                .unwrap()
+                .pixels
+        );
     }
 
     /// Data-gated, headless (an offscreen renderer, no window): the real `2_3_branchester`'s own

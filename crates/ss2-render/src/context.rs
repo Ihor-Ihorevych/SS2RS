@@ -1655,6 +1655,20 @@ impl Renderer {
         self.world.set_bone_palette(&self.queue, instance, palette)
     }
 
+    /// [`Self::set_bone_palette`] for a palette that is given to many instances (one model in one pose) and
+    /// that most of them need on the GPU in no frame: it is checked and kept, and written in the first frame its
+    /// instance is drawn. The picture is the one `set_bone_palette` gives (T09-281).
+    ///
+    /// # Errors
+    /// The ones of [`Self::set_bone_palette`]; nothing changes then.
+    pub fn set_bone_palette_shared(
+        &mut self,
+        instance: usize,
+        palette: &std::sync::Arc<[Mat4]>,
+    ) -> Result<(), RenderError> {
+        self.world.set_bone_palette_shared(instance, palette)
+    }
+
     /// Move skinned instance `instance` to the model-to-world `transform` from the next frame on.
     pub fn set_skinned_transform(
         &mut self,
