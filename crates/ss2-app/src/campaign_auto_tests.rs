@@ -80,6 +80,7 @@ fn drive(level: &str, seconds: f32) -> (City, Report) {
     let mut hunt_turn = false;
     let mut chase_skip: BTreeMap<EntityId, f32> = BTreeMap::new();
     let mut last_dump = -100.0f32;
+    let mut last_y: BTreeMap<EntityId, Vec3> = BTreeMap::new();
     let mut door_seen: BTreeMap<EntityId, (String, bool)> = BTreeMap::new();
     let mut ignore: BTreeMap<EntityId, f32> = BTreeMap::new();
     let mut shown = 0;
@@ -118,6 +119,28 @@ fn drive(level: &str, seconds: f32) -> (City, Report) {
                         door.locked
                     );
                     door_seen.insert(id, now_state);
+                }
+            }
+        }
+        // A puppet that drops more than a metre between two looks is reported: where it was,
+        // where it is, what it was doing (T09-662).
+        if std::env::var_os("SS2_AUTO_PROBE").is_some() {
+            for p in c.d.session().gameplay().alive_puppets() {
+                let at = p.position;
+                if let Some(before) = last_y.insert(p.entity, at)
+                    && before.y - at.y > 1.0
+                    && before.y - at.y < 400.0
+                {
+                    eprintln!(
+                        "[{level}] FALL t={now:.2} {:?} {before:?} -> {at:?} health {} ai {:?} ground {:?} foe {:?}",
+                        p.params_path
+                            .as_deref()
+                            .map(|s| s.rsplit('/').next().unwrap_or(s)),
+                        p.health,
+                        p.ai.phase,
+                        p.ground.footing(),
+                        p.blackboard.foe
+                    );
                 }
             }
         }
@@ -478,6 +501,97 @@ fn probe(level: &str, c: &City) {
                 c.nav.find_path(from, to).map(|p| p.len()),
                 on_floor(c, to)
             );
+        }
+    }
+    // `SS2_AUTO_FLOOR_AT` (`x,y,z`): what a ray down from `y` meets on a grid of 9 x 9 points
+    // half a metre apart round (x, z): the first surface's height (collision, as the walker meets
+    // it), and where the navigation mesh has its floor.
+    if let Ok(spot) = std::env::var("SS2_AUTO_FLOOR_AT") {
+        let n: Vec<f32> = spot
+            .split(',')
+            .filter_map(|v| v.trim().parse().ok())
+            .collect();
+        if let [x, y, z] = n[..] {
+            let world = c.d.session().collision_world();
+            let walk = ss2_physics::query::QueryFilter {
+                mask: ss2_physics::spatial::Layers::PLATFORM,
+                dynamics: std::env::var_os("SS2_AUTO_FLOOR_DYN").is_some(),
+                ..Default::default()
+            };
+            // The doors and their ids as colliders.
+            let g = c.d.session().gameplay();
+            for (id, door) in g.doors() {
+                let at = g.door_placement(id).map(|p| p.position);
+                if at.is_some_and(|a| (a.x - x).abs() < 40.0 && (a.z - z).abs() < 40.0) {
+                    eprintln!(
+                        "[{level}] DOORID {} collider {} at {at:?} {:?}",
+                        g.entity_name(id).unwrap_or("?"),
+                        id.to_u64(),
+                        door.state
+                    );
+                }
+            }
+            for b in g.static_breakables() {
+                if b.entity.to_u64() == 4 {
+                    eprintln!(
+                        "[{level}] BREAKABLE {} collider 4 at {:?} model {:?} phase {} gone {}",
+                        g.entity_name(b.entity).unwrap_or("?"),
+                        g.entity_position(b.entity),
+                        b.model(),
+                        b.phase(),
+                        b.gone()
+                    );
+                }
+            }
+            for prop in g.alive_props() {
+                if prop.entity.to_u64() == 4
+                    || ((prop.position.x - x).abs() < 12.0 && (prop.position.z - z).abs() < 12.0)
+                {
+                    eprintln!(
+                        "[{level}] PROP {} collider {} at {:?} model {:?} mechanism {:?} destroyed {}",
+                        g.entity_name(prop.entity).unwrap_or("?"),
+                        prop.entity.to_u64(),
+                        prop.position,
+                        prop.model_path,
+                        prop.mechanism,
+                        prop.destroyed
+                    );
+                }
+            }
+            // Every surface on the vertical through (x, z), down from `y`.
+            let mut from = y;
+            for _ in 0..8 {
+                let Some(hit) = ss2_physics::geometry::Ray::new(Vec3::new(x, from, z), Vec3::NEG_Y)
+                    .and_then(|ray| {
+                        ss2_physics::query::SpatialQuery::raycast(world, &ray, 300.0, &walk)
+                    })
+                else {
+                    break;
+                };
+                eprintln!(
+                    "[{level}] COLUMN at ({x}, {z}): y {:.2} normal {:?} collider {:?}",
+                    hit.point.y, hit.normal, hit.collider
+                );
+                from = hit.point.y - 0.02;
+            }
+            for row in -4..=4 {
+                let mut line = String::new();
+                for col in -4..=4 {
+                    let at = Vec3::new(x + col as f32 * 0.5, y, z + row as f32 * 0.5);
+                    let hit = ss2_physics::geometry::Ray::new(at, Vec3::NEG_Y)
+                        .and_then(|ray| {
+                            ss2_physics::query::SpatialQuery::raycast(world, &ray, 300.0, &walk)
+                        })
+                        .map(|h| h.point.y);
+                    let nav = c.nav.floor_within(at.x, at.z, y - 100.0, y + 3.0);
+                    line += &format!(
+                        " {}/{}",
+                        hit.map_or("none".to_string(), |h| format!("{h:.1}")),
+                        nav.map_or("-".to_string(), |h| format!("{h:.1}"))
+                    );
+                }
+                eprintln!("[{level}] FLOOR z {:.1}:{line}", z + row as f32 * 0.5);
+            }
         }
     }
     // `SS2_AUTO_AREAS`: detector areas whose name contains the text, with their state.

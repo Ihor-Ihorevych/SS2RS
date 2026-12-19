@@ -172,6 +172,28 @@ impl Driver {
             delta: DT,
         });
 
+        // `SS2_AUTO_WATCH`: every frame a puppet is in the air its place, fall speed and what it was doing (T09-662).
+        if std::env::var_os("SS2_AUTO_WATCH").is_some()
+            && let Some(p) = self.playing()
+        {
+            for puppet in p.session.gameplay().alive_puppets() {
+                if let ss2_game::ground::Footing::Falling { speed, peak } = puppet.ground.footing()
+                {
+                    eprintln!(
+                        "WATCH t={:.2} {:?} at {:?} speed {speed:.1} peak {peak:.1} ai {:?} health {} refusal {:?}",
+                        self.time(),
+                        puppet
+                            .params_path
+                            .as_deref()
+                            .map(|s| s.rsplit('/').next().unwrap_or(s)),
+                        puppet.position,
+                        puppet.ai.phase,
+                        puppet.health,
+                        puppet.ground.last_refusal()
+                    );
+                }
+            }
+        }
         // A hit can be bigger than the refill (a boss's rock: [`Self::refill_to_the_most`]): the
         // lives it costs are given back through the game-over screen's "Continue". Since T09-209
         // a death also puts the level back to the start of its chapter.
