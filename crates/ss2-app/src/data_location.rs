@@ -9,9 +9,9 @@ use std::path::{Path, PathBuf};
 
 use ss2_ui::data_wizard::{DataWizard, WizardCandidate, WizardCommand, WizardReport};
 use ss2_vfs::{
-    Discovery, Environment, LoadedChoice, RememberedChoice, Startup, ValidationSummary,
-    WizardReason, check_install, choice_file, discover, forget_choice, load_choice,
-    resolve_startup, save_choice, summarize,
+    CandidateSource, Discovery, Environment, LoadedChoice, Os, RememberedChoice, Startup,
+    ValidationSummary, WizardReason, check_install, choice_file, discover, forget_choice,
+    load_choice, resolve_startup, save_choice, summarize,
 };
 
 /// Where the remembered choice lives: next to `settings.toml`, in the config folder.
@@ -20,8 +20,56 @@ pub fn store_path(config_dir: &Path) -> PathBuf {
 }
 
 /// Decide at start-up whether the game data folder is known and still good (see [`ss2_vfs::resolve_startup`]). `explicit` is `--data`.
+///
+/// On a phone (T03-080) a start-up that would show the wizard first looks at the folders where a player puts the install in the main
+/// storage and in the app's own folder ([`phone_candidate`]); the first one that passes the check is used and remembered, so the
+/// player who copied `SeriousSam2` to the phone is not asked anything.
 pub fn startup(env: &dyn Environment, explicit: Option<&Path>, store: &Path) -> Startup {
-    resolve_startup(env, explicit, store)
+    let first = resolve_startup(env, explicit, store);
+    let Startup::NeedsWizard(reason) = &first else {
+        return first;
+    };
+    // A folder the player named (`--data`, `SS2_DATA_DIR`) that is not usable stays the answer: it was meant.
+    if env.os() != Os::Android || matches!(reason, WizardReason::GivenUnusable(..)) {
+        return first;
+    }
+    let remembered = match load_choice(store) {
+        LoadedChoice::Found(choice) => Some(choice.dir),
+        LoadedChoice::Missing | LoadedChoice::Damaged(_) => None,
+    };
+    let found = discover(env, remembered.as_deref());
+    let Some(dir) = phone_candidate(&found) else {
+        return first;
+    };
+    match resolve_startup(env, Some(&dir), store) {
+        ready @ Startup::Ready { .. } => {
+            let choice = RememberedChoice {
+                dir,
+                validated_at: unix_now(),
+            };
+            if let Err(e) = save_choice(store, &choice) {
+                tracing::warn!("the phone's game folder could not be remembered: {e}");
+            }
+            ready
+        }
+        Startup::NeedsWizard(_) => first,
+    }
+}
+
+/// The folder of a phone's usual places (the main storage, the app's folder) that discovery found first, if any.
+pub fn phone_candidate(found: &Discovery) -> Option<PathBuf> {
+    found
+        .candidates
+        .iter()
+        .find(|c| {
+            c.sources.iter().any(|s| {
+                matches!(
+                    s,
+                    CandidateSource::SharedStorage | CandidateSource::AppStorage
+                )
+            })
+        })
+        .map(|c| c.dir.clone())
 }
 
 /// Forget the remembered choice (`--forget-data`), so that the wizard is shown unless `--data` or `SS2_DATA_DIR` names a folder.

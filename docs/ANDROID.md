@@ -79,6 +79,34 @@ upload key that **the owner makes and keeps** (supplied to CI as a repository se
 read it from the secret and write it to a temporary file). The likely route is a second job that packs the same libraries with
 `bundletool` once the app has a `GameActivity` and Java parts (T03-021); until then the debug-signed APK is for testing only.
 
+## Playing from a folder in the main storage (T03-080)
+
+Android hides `Android/data/<package>` from file managers and the folder picker refuses `Download` and the top of the
+storage, so the plainest way for a player is a folder **in the root of the phone's storage, next to `DCIM` and `Download`**,
+read **in place** (no 3 GB copy):
+
+1. Copy your Serious Sam 2 folder (the one that holds `All_PC_01.gro`; only the `.gro` files are read) to the phone as
+   **`SeriousSam2`**. Looked for, in this order, in `/storage/emulated/0` and `/sdcard`: `SeriousSam2`, `Serious Sam 2`,
+   `SS2RS`, `Games/Serious Sam 2`, `Games/SeriousSam2`; then the app's own `Android/data/<package>/files/game-data`.
+2. **At the very first start the app asks for "all files access" first**, before it reads anything or shows any other
+   screen: a screen with a big *Allow access to all files* button (it opens the system's page for the app,
+   `ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION`, through the Java helper; switch it on and come back). The app checks the
+   permission twice a second while that screen shows (`Environment.isExternalStorageManager()`), and the moment it is
+   granted it looks for the folder, checks it like the PC does (`check_install`), remembers it and goes on. A permission
+   taken away later brings the same screen back: the player never sees a raw "permission denied".
+3. Declined, or no such folder: the other ways stay (*Choose game folder* copies through the system picker, `adb push` into
+   the app's folder). *Look for the folder again* looks again (after copying the folder while the app waits).
+
+The manifest declares `MANAGE_EXTERNAL_STORAGE` (a sideloaded app may; Google Play restricts it, which matters for a store
+release, T03-070) and, for Android 10 and older, `READ_EXTERNAL_STORAGE` (asked as a normal runtime permission). Testing
+without the settings page: `adb shell appops set io.github.ihorihorevych.ss2rs MANAGE_EXTERNAL_STORAGE allow`.
+
+Code: `ss2_vfs` (`Os::Android`, `CandidateSource::SharedStorage`/`AppStorage`, `ANDROID_FOLDER_NAMES`; unit tests with the fake
+environment), `ss2_app::data_location::startup` (on a phone a start that would show the wizard uses the first phone folder
+that passes the check and remembers it), `ss2_import::Backend::{all_files_access, request_all_files_access}`,
+`ss2_ui::import_screen` (`AccessState`), `ImportFlow` (the permission poll, the rescan, the in-place check), and
+`Importer.java` (`hasAllFilesAccess`, `requestAllFilesAccess`).
+
 ## Game data and the import (T03-007)
 
 **No game data is in the APK** and none is ever bundled. The app needs the player's own PC install (the folder that holds
@@ -158,6 +186,23 @@ Also **untried on a device**. The pure parts are in `ss2-platform` (`touch`, `to
 | In a level | The left half is a floating move stick (it appears where the finger lands, fed in as the left stick of a pad), the right half a look pad (fed in as mouse motion, so the look-sensitivity and invert options apply), plus buttons for fire, alt-fire, jump, duck, use, grenade, run, previous and next weapon, Netricsa and pause. A button sends the first binding the player has for its action; pause is Escape. The controls sit inside the display cut-out insets. |
 | Switch on | Always on Android. On a PC set `SS2_TOUCH=1`: the mouse then stands in for one finger in a level and the cursor is not captured. |
 | Look | `touch.toml` beside the settings file: `enabled`, `scale` (0.6 to 1.4), `opacity`, `left_handed`, `look_gain`; the environment (`SS2_TOUCH_SCALE`, `SS2_TOUCH_OPACITY`, `SS2_TOUCH_LEFT`, `SS2_TOUCH_LOOK`) wins over the file. The same four values are rows (size, opacity, left-handed layout, look speed) on the **Controls** page of the options screen, shown only while the touch controls are on; a change applies at once and is written to `touch.toml`. Layout presets, an edit mode and a haptic tick are T03-073. |
+
+## GPU notes (Mali)
+
+First run on a POCO X6 Pro (Mali-G615 MC6, Vulkan through wgpu): surface formats `Rgba8UnormSrgb`, `Rgba8Unorm`, `Rgba16Float`,
+`Rgb10a2Unorm`; the only feature the device gets is `TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES`; `max_texture_dimension_2d` 8192,
+`max_sampled_textures_per_shader_stage` 16, `max_uniform_buffer_binding_size` 65536, `max_storage_buffer_binding_size` 128 MiB; MSAA 4x
+and 8x only. The first picture was far too bright with junk on screen.
+
+**Block compression (T04-130, the cause).** The game's textures are BC1/BC2/BC3 (DXT). A Mali (like most phone GPUs) has no BC support,
+so `TEXTURE_COMPRESSION_BC` is absent. The app's upload paths used to replace every texture the GPU could not take by a white 1x1 one, so
+the whole level was white times the lightmaps (2x modulate): "super bright". The renderer now decodes BC1/2/3 to RGBA8 on upload (every
+mip level, cube maps too) when the device lacks the feature, and `SS2_NO_BC=1` forces that path on any machine (a PC run then looks like
+the phone's). The cost is memory and upload time: on the desktop, `1_1_jungle` is 566 textures, 54.5 MiB native and 289.9 MiB decoded
+(upload 68 ms against 958 ms in a release build); `1_2_ApproachingVillage` 43.2 MiB against 268.6 MiB. The log line `world textures: ...`
+after each level upload says what it came to. `SS2_TEXTURE_MAX_SIDE=512` (a power of two, 64 or more; default 2048) drops the top mip levels of
+decoded textures (147.9 MiB in the jungle), and past a budget of decoded textures (`SS2_TEXTURE_BUDGET_MIB`, default 384) the cap falls to 512 and then 256 for the rest, so a big level degrades instead of exhausting memory. The first phone log showed `textures_replaced: 342` for `1_2_ApproachingVillage` (the replaced ones were white); that count is 0 now. A later step can transcode to ASTC or ETC2 instead (the phone has both), which would be
+as small as BC again.
 
 ## What is left
 

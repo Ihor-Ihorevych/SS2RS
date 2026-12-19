@@ -2,6 +2,7 @@
 //! render-to-texture; `docs/UI_RENDERER.md`).
 
 mod batch;
+mod bc;
 mod bloom;
 mod context;
 mod debug_lines;
@@ -39,6 +40,7 @@ mod world;
 mod world_gpu_tests;
 
 pub use batch::*;
+pub use bc::{NO_BC_ENV, TextureMemory};
 pub use bloom::DEFAULT_BLOOM_BIAS;
 pub use context::*;
 pub use debug_lines::push_debug_labels;

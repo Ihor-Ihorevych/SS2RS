@@ -405,6 +405,43 @@ impl Backend for AndroidBackend {
         }
     }
 
+    fn all_files_access(&self) -> Option<bool> {
+        // A helper that cannot load answers "not allowed": the screen then offers the picker as before.
+        let shared = self.shared().ok()?;
+        shared
+            .call(|env, activity, class| {
+                helper!(
+                    env,
+                    class,
+                    "hasAllFilesAccess",
+                    "(Landroid/content/Context;)Z",
+                    &[JValue::Object(activity)]
+                )?
+                .z()
+            })
+            .map_err(|e| tracing::warn!("the storage permission could not be read: {e}"))
+            .ok()
+            .or(Some(false))
+    }
+
+    fn request_all_files_access(&self) -> Result<(), String> {
+        let shared = self.shared()?;
+        let answer = shared.text(|env, activity, class| {
+            helper_text!(
+                env,
+                class,
+                "requestAllFilesAccess",
+                "(Landroid/app/Activity;)Ljava/lang/String;",
+                &[JValue::Object(activity)]
+            )
+        })?;
+        if answer.is_empty() {
+            Ok(())
+        } else {
+            Err(answer)
+        }
+    }
+
     fn free_space(&self, dir: &Path) -> Option<u64> {
         let shared = self.shared().ok()?;
         let free = shared

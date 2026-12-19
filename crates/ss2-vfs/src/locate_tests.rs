@@ -1302,3 +1302,57 @@ fn the_real_install_is_found_from_the_variable_and_validates() {
         "{startup:?}"
     );
 }
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Android (T03-080)
+
+fn android() -> FakeEnvironment {
+    FakeEnvironment::new(Os::Android)
+}
+
+#[test]
+fn a_phone_with_nothing_gives_no_candidates() {
+    let d = discover(&android(), None);
+    assert!(d.candidates.is_empty() && d.rejected.is_empty());
+}
+
+#[test]
+fn the_folders_named_on_the_first_run_screen_are_found_in_the_main_storage() {
+    for name in ANDROID_FOLDER_NAMES {
+        for root in ANDROID_STORAGE_ROOTS {
+            let dir = format!("{root}/{name}");
+            let env = android().with_dir(&dir, &["All_PC_01.gro", "Patch_02_100_800000.gro"]);
+            let d = discover(&env, None);
+            assert_eq!(dirs_of(&d), [dir.as_str()], "{dir}");
+            assert_eq!(d.candidates[0].sources, [CandidateSource::SharedStorage]);
+            assert_eq!(d.candidates[0].archives, 2);
+        }
+    }
+}
+
+#[test]
+fn the_apps_own_game_data_folder_is_a_candidate_after_the_shared_ones() {
+    let app = format!("/storage/emulated/0/Android/data/{ANDROID_PACKAGE}/files/game-data");
+    let env = android()
+        .with_dir(&app, &["All_PC_01.gro"])
+        .with_dir("/sdcard/SeriousSam2", &["All_PC_01.gro"]);
+    let d = discover(&env, None);
+    assert_eq!(dirs_of(&d), ["/sdcard/SeriousSam2", app.as_str()]);
+    assert_eq!(d.candidates[1].sources, [CandidateSource::AppStorage]);
+}
+
+#[test]
+fn the_two_spellings_of_the_main_storage_are_two_folders_not_a_merge() {
+    // `/sdcard` is a link to the same place, but discovery does not resolve links: both are listed, in order.
+    let env = android()
+        .with_dir("/storage/emulated/0/SeriousSam2", &["All_PC_01.gro"])
+        .with_dir("/sdcard/SeriousSam2", &["All_PC_01.gro"]);
+    assert_eq!(dirs_of(&discover(&env, None)).len(), 2);
+}
+
+#[test]
+fn a_phone_looks_nowhere_else() {
+    // No Steam, GOG or Program Files guesses, and a PC's candidates are not offered on a phone.
+    let env = android().with_dir("D:/Serious Sam 2", &["All_PC_01.gro"]);
+    assert!(discover(&env, None).candidates.is_empty());
+}
