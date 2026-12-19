@@ -134,7 +134,7 @@ impl GameAudio {
         self.engine.set_environment(preset);
     }
 
-    /// How far speech lowers the effects: 0.9 (the default) or 0.6 (the original's low voice setting), see [`Mixer::set_voice_attenuation`].
+    /// How far speech lowers the effects: 0.9 (the default) or 0.6 (the original's low voice setting), see `Mixer::set_voice_attenuation`.
     pub fn set_voice_attenuation(&mut self, attenuation: f32) {
         self.engine.set_voice_attenuation(attenuation);
     }
