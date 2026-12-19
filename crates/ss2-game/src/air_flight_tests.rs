@@ -109,3 +109,46 @@ fn without_a_foe_the_mover_s_step_is_kept_at_the_flier_s_height() {
     };
     assert_eq!(step(&f), Vec3::new(0.5, 10.0, 0.0));
 }
+
+/// T09-208: the goal a flier that accelerates flies at: a marker it stops at, a point ahead of it
+/// it flies through, the mover's own step at its own speed, or nothing.
+#[test]
+fn a_flier_that_accelerates_aims_at_the_goal_of_the_original() {
+    let from = Vec3::new(0.0, 5.0, 0.0);
+    let foe = Vec3::new(30.0, 0.0, 0.0);
+    let marker = Flight {
+        marker: Some(Vec3::new(0.0, 5.0, 50.0)),
+        ..flight(from, Vec3::X, foe, false, Some(4.0))
+    };
+    let aim = aim_of(&marker);
+    assert_eq!(aim.point, Vec3::new(0.0, 5.0, 50.0));
+    assert!(!aim.pass, "stops at a marker");
+    assert_eq!(aim.speed, 10.0);
+    // Along its way to the foe, one move period ahead, at the height: flown through.
+    let chase = flight(from, Vec3::X, foe, false, Some(4.0));
+    let aim = aim_of(&chase);
+    assert!(aim.pass && (aim.point.y - 4.0).abs() < 1e-4, "{aim:?}");
+    assert!(
+        (aim.point.x - 1.0).abs() < 1e-4,
+        "10 m/s over 0.1 s: {aim:?}"
+    );
+    // No foe and no marker: the mover's step at the flier's height, at the speed it asked.
+    let own = Flight {
+        foe: None,
+        ..flight(from, Vec3::new(0.5, 0.0, 0.0), foe, false, None)
+    };
+    let aim = aim_of(&own);
+    assert!(aim.pass && (aim.speed - 5.0).abs() < 1e-4, "{aim:?}");
+    assert_eq!(aim.point, Vec3::new(0.5, 5.0, 0.0));
+    // A mover that stands: stop.
+    let stand = Flight {
+        step: Vec3::ZERO,
+        ..own
+    };
+    let aim = aim_of(&stand);
+    assert!(!aim.pass && aim.point == from, "{aim:?}");
+}
+
+fn aim_of(f: &Flight) -> Aim {
+    aim(f)
+}
