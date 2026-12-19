@@ -85,6 +85,16 @@
 //!   have passed and the ordinary stand and retry take over. A puppet that may not fall, an
 //!   island with no lower neighbour in reach, a failure that is not "no route", or a puppet on a
 //!   big part of the mesh (the foe is merely cut off) keep the original's stand.
+//! * **A puppet that lost its path takes the next one waypoint by waypoint** (T09-509, a
+//!   **stand-in**, not the original's rule). The look-ahead's straight-line test is decided by a
+//!   few centimetres where the line runs along a node's edge or through a stub node in a wall (the
+//!   village's houses): a puppet that heads for the sixth waypoint, brushes the wall and moves 5 cm
+//!   gets refused, stands 1 to 3 s, plans the same path, is accepted at its new spot, brushes the
+//!   wall again, and so for ever (an enemy frozen in sight of the player). After a plan that
+//!   failed while walking ([`FailureCause::LostThePath`]) the next path's look-ahead looks at the
+//!   next waypoint only, so the puppet walks from link centre to link centre, each stretch inside
+//!   one node. It goes back to the original's six when the mover ends (the last waypoint, the foe
+//!   lost) or [`CAREFUL_WAYPOINTS`] waypoints have been reached.
 //! * Off-mesh links and dynamic obstacles are T07-052 and T07-053: not here.
 
 use ss2_core::math::Vec3;
@@ -135,6 +145,10 @@ const DROP_GOAL_INSET: f32 = 0.25;
 /// there (a puppet "arriving" a quarter of a metre short, still in the first node, finds the line
 /// to the waypoint after a one metre doorway refused and plans again and again).
 pub const GOAL_REACHED_RADIUS: f32 = 0.005;
+
+/// How many waypoints a puppet walks one by one after it lost its path before the look-ahead
+/// takes its six again (T09-509, module docs).
+pub const CAREFUL_WAYPOINTS: u32 = 4;
 
 /// What the path service needs of the puppet: how high it steps up and how far it drops.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -395,6 +409,9 @@ pub struct Navigator {
     /// When the last [`PLAN_STORM_LIMIT`] paths were made, oldest first.
     recent_plans: [f32; PLAN_STORM_LIMIT],
     last_failure: Option<FailureCause>,
+    /// Waypoints still to be walked one at a time (no look-ahead past the next one), after a path
+    /// was lost (T09-509, module docs).
+    careful: u32,
 }
 
 impl Navigator {
@@ -443,6 +460,7 @@ impl Navigator {
     /// stopped): the brain's `DeleteCurrentMover`.
     pub fn reset(&mut self) {
         self.phase = Phase::Idle;
+        self.careful = 0;
     }
 
     /// One call of the brain's `MoveCharacter` as far as navigation is concerned (module docs).
@@ -507,6 +525,9 @@ impl Navigator {
     fn fail(&mut self, i: &NavInput<'_>, cause: FailureCause) -> NavOutput {
         self.failures += 1;
         self.last_failure = Some(cause);
+        if cause == FailureCause::LostThePath {
+            self.careful = CAREFUL_WAYPOINTS;
+        }
         let u = (mix(i.key ^ (u64::from(self.failures) << 48)) >> 40) as f32 / (1_u64 << 24) as f32;
         let stand = i.now + RETRY_MIN + RETRY_SPAN * u;
         // T09-304: no route and a drop to take: walk at it instead of standing.
@@ -543,11 +564,13 @@ impl Navigator {
             wants_plan,
         };
 
+        let window = if self.careful > 0 { 1 } else { LOOK_AHEAD };
         // The puppet's own report that it reached its goal point (`OnGoalPointReached`).
         if let Some(p) = path.as_mut() {
             if horizontal_distance(i.position, p.goal) <= GOAL_REACHED_RADIUS {
                 p.index += 1;
-                if p.index < p.waypoints.len() && !recheck(p, i) {
+                self.careful = self.careful.saturating_sub(1);
+                if p.index < p.waypoints.len() && !recheck(p, i, window) {
                     // A path that stops being walkable is planned again from where the puppet is.
                     *held_goal = None;
                     *path = None;
@@ -577,7 +600,7 @@ impl Navigator {
             let Some(mut made) = made else {
                 return self.fail(i, FailureCause::NoRoute);
             };
-            if !recheck(&mut made, i) {
+            if !recheck(&mut made, i, window) {
                 return self.fail(i, FailureCause::RefusedAtOnce);
             }
             *path = Some(made);
@@ -586,12 +609,13 @@ impl Navigator {
             unreachable!("a path was made above");
         };
         // `RecheckWaypoints` again (it runs twice in the call that made the path, and every call).
-        if !recheck(p, i) {
+        if !recheck(p, i, window) {
             return self.fail(i, FailureCause::LostThePath);
         }
         // The last waypoint is the foe itself: the mover has done its part.
         if p.index + 1 >= p.waypoints.len() {
             self.phase = Phase::Idle;
+            self.careful = 0;
             return NavOutput {
                 command: NavCommand::Stand,
                 mode: NavMode::Released,
@@ -735,13 +759,13 @@ fn cache_path(i: &NavInput<'_>) -> Option<Path> {
     })
 }
 
-/// `RecheckWaypoints`: the look-ahead. Heads for the farthest of the next [`LOOK_AHEAD`]
-/// consecutive waypoints that the straight-line test accepts; `false` when not even the waypoint
+/// `RecheckWaypoints`: the look-ahead. Heads for the farthest of the next `window` ([`LOOK_AHEAD`],
+/// or 1 for a puppet that lost its path, T09-509) consecutive waypoints that the straight-line test accepts; `false` when not even the waypoint
 /// at the index is accepted.
-fn recheck(path: &mut Path, i: &NavInput<'_>) -> bool {
+fn recheck(path: &mut Path, i: &NavInput<'_>, window: usize) -> bool {
     let n = path.waypoints.len();
     let mut last: Option<usize> = None;
-    for j in 0..LOOK_AHEAD {
+    for j in 0..window {
         let k = path.index + j;
         if k >= n {
             break;

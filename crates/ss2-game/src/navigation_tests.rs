@@ -192,6 +192,43 @@ fn the_look_ahead_takes_the_farthest_of_six_and_runs_twice_when_the_path_is_made
     assert_eq!(out.command, NavCommand::Goto(waypoints[6]));
 }
 
+/// T09-509: a puppet whose path was lost walks the next one from link centre to link centre (the
+/// look-ahead takes the next waypoint only), then goes back to the original's six.
+#[test]
+fn a_puppet_that_lost_its_path_takes_the_next_one_waypoint_by_waypoint() {
+    // The row of six rooms and the corridor of the test above, and a room of its own far away.
+    let mut rects: Vec<(i32, i32, u16, u16)> = (0..6).map(|i| (i * 10, 0, 10, 10)).collect();
+    rects.extend((0..4).map(|i| (50, 10 + i * 10, 10, 10)));
+    rects.push((100, 0, 10, 10));
+    let graph = NavGraph::new(mesh_of(&rects));
+    let (from, foe) = (Vec3::new(5.0, 0.0, 5.0), Vec3::new(55.0, 0.0, 45.0));
+    let apart = Vec3::new(105.0, 0.0, 5.0);
+    let mut nav = Navigator::default();
+    let _ = nav.drive(&input(&graph, from, foe, 0.0));
+    let _ = nav.drive(&input(&graph, from, foe, 0.02));
+    assert_eq!(
+        nav.path().expect("a path").1,
+        6,
+        "the six of the look-ahead"
+    );
+    // The puppet is put where none of the path is in reach: the path is lost.
+    let out = nav.drive(&input(&graph, apart, foe, 0.04));
+    assert_eq!(out.mode, NavMode::Failed);
+    assert_eq!(nav.last_failure(), Some(FailureCause::LostThePath));
+    // Back on the route, after the stand: the new path is walked one waypoint at a time.
+    let mut now = 4.0;
+    let _ = nav.drive(&input(&graph, from, foe, now));
+    now += 0.02;
+    let _ = nav.drive(&input(&graph, from, foe, now));
+    let (waypoints, index) = nav.path().expect("a new path");
+    assert!(index <= 1, "careful: index {index} of {}", waypoints.len());
+    // Walked to the end, it gets there and the look-ahead has its six again.
+    let (end, modes, _) = walk(&mut nav, &graph, from, foe, 20.0);
+    assert!(modes.contains(&NavMode::Released), "{modes:?}");
+    assert!((end - foe).length() < 0.5, "{end:?}");
+    assert_eq!(nav.careful, 0);
+}
+
 #[test]
 fn a_path_that_reaches_the_last_waypoint_ends_the_mover() {
     // Three rooms in an L: from the first the line to the foe in the third is blocked, but once on
