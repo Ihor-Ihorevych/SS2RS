@@ -68,6 +68,7 @@ mod state;
 mod strings;
 #[cfg(test)]
 mod test_frames;
+mod touch_overlay;
 mod tracers;
 mod viewmodel;
 mod weapon_keys;
