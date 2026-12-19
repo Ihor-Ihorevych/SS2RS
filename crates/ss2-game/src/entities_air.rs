@@ -30,10 +30,11 @@
 //!
 //! **Stand-ins**: a flying boss meets no scenery but the standing breakable things; its body
 //! rests no lower than on the floor its foe stands on; the throw's speed comes from the impulse
-//! by the factor of the melee blows, not from the player's mass; no puppet but a flying boss
-//! flies in three dimensions or kicks scenery (the other fliers move at their placement height
-//! and, like the walkers, kick only the player: T09-204); an aircraft with
-//! `ka_bExplodeWhenCantKick` does not die on what it touches (T09-740).
+//! by the factor of the melee blows, not from the player's mass; the flying boss keeps its own
+//! kick rule (no speed gate, a box test against the breakables) beside the contact kick the
+//! other kickers have (what they run into besides the player is `entities_ride_kicks`'s,
+//! T09-204); an aircraft with `ka_bExplodeWhenCantKick` does not die on what it touches
+//! (T09-740).
 
 use ss2_core::math::Vec3;
 
