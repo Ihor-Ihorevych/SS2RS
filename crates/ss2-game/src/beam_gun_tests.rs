@@ -18,6 +18,7 @@ fn retail() -> BeamParams {
         radius: 0.1,
         range: 100.0,
         drain_period: 0.1,
+        model: None,
         hit_event: "BeamHit".into(),
         miss_effect: None,
         loop_event: "Fire".into(),

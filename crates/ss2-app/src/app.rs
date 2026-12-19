@@ -2280,6 +2280,26 @@ impl App {
                             playing.bomb_glare = Some((SeriousBombGlare::read_or_retail(vfs), 0.0));
                             continue;
                         }
+                        // T09-156: the beam gun's beam on screen starts and stops with the beam.
+                        match event {
+                            InventoryEvent::Weapon {
+                                event: WeaponEvent::BeamStarted,
+                                ..
+                            } => playing.muzzle.beam_started(time),
+                            InventoryEvent::Left {
+                                event: WeaponEvent::BeamStarted,
+                                ..
+                            } => playing.left_muzzle.beam_started(time),
+                            InventoryEvent::Weapon {
+                                event: WeaponEvent::BeamStopped { .. },
+                                ..
+                            } => playing.muzzle.beam_stopped(),
+                            InventoryEvent::Left {
+                                event: WeaponEvent::BeamStopped { .. },
+                                ..
+                            } => playing.left_muzzle.beam_stopped(),
+                            _ => {}
+                        }
                         let shot = match event {
                             InventoryEvent::Weapon {
                                 weapon,
@@ -2335,6 +2355,15 @@ impl App {
                                 &mut [],
                             ) {
                                 Ok(outcome) => {
+                                    // T09-156: the beam on screen is as long as the damage ray.
+                                    if let Some(tick) = outcome.beams.last() {
+                                        match hand {
+                                            Hand::Right => playing.muzzle.beam_length(tick.length),
+                                            Hand::Left => {
+                                                playing.left_muzzle.beam_length(tick.length);
+                                            }
+                                        }
+                                    }
                                     for hit in &outcome.hitscan {
                                         tracing::debug!(
                                             weapon,

@@ -86,6 +86,7 @@ fn fake() -> Fake {
             effects,
             missing: Vec::new(),
             barrel: None,
+            beam: None,
         },
         at: Vec3::ZERO,
     }

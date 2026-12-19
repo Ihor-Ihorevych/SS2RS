@@ -22,7 +22,7 @@
 //! through while its model has a health of 0 or more (`GetPiercingProjectileResilience`, taken to
 //! be that number). The original also skips a puppet that takes no damage from the shooter.
 //!
-//! **Not modelled:** the beam's own model (the view's and the world's), the threat sound.
+//! **Not modelled:** the beam's own model in the world (the view's is `ss2-app`'s `beam_view`), the threat sound.
 
 use ss2_core::math::{Quat, Vec3};
 use ss2_format_ep::{EntityParams, ParamValue};
@@ -57,6 +57,8 @@ pub struct BeamParams {
     pub range: f32,
     /// `bwp_fDrainAmmoFrequency`: seconds between two units of plasma.
     pub drain_period: f32,
+    /// `bwp_pmcModel`: the model of the beam itself (`BeamLooping.mdl`), stretched along its length.
+    pub model: Option<String>,
     /// `bwp_idHitMaterialEffect`: the material event played on what the beam meets.
     pub hit_event: String,
     /// `bwp_pefEffect`: the effect at the end of a beam that meets nothing.
@@ -107,6 +109,7 @@ pub fn load_beam_params(vfs: &dyn Vfs, deathmatch: bool) -> Result<BeamParams, S
         radius: num(2, "damage radius")?,
         range: num(3, "range")?,
         drain_period: num(4, "drain frequency")?,
+        model: member(5).and_then(ParamValue::as_file).map(str::to_string),
         hit_event: ident(6, "BeamHit"),
         miss_effect: member(7).and_then(ParamValue::as_file).map(str::to_string),
         loop_event: ident(9, "Fire"),
