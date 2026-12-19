@@ -96,6 +96,7 @@ const LIMITS: Limits = Limits {
     fall: 2.5,
     jump: 10.0,
     jump_slope_cos: 0.5,
+    brake: DEFAULT_BRAKE,
 };
 
 /// What a walk along +x left behind.
@@ -1362,4 +1363,111 @@ fn a_puppet_lands_on_a_box_of_breakable_scenery_and_on_its_floor_slab() {
     let (ground, at) = inside(-1.0);
     assert!((at.y + 15.57).abs() < 1e-3, "{at:?}");
     assert_eq!(ground.footing(), Footing::Standing(Source::Collision));
+}
+
+/// A sheet rising along +x at `degrees` from x = 0 (over a floor at y = 0 that ends there, z -20 to 20), 40 m long.
+fn ramp_over_floor(degrees: f32) -> QueryWorld {
+    let tan = degrees.to_radians().tan();
+    let run = 40.0 / tan;
+    let mut level = Level::default();
+    level.floor(0.0, (-40.0, 0.0), (-20.0, 20.0));
+    level.quad(
+        Vec3::new(0.0, 0.0, -20.0),
+        Vec3::new(0.0, 0.0, 20.0),
+        Vec3::new(run, 40.0, 20.0),
+        Vec3::new(run, 40.0, -20.0),
+    );
+    level.world()
+}
+
+/// Drop a puppet from 1 m over the face at `x` and let it be for `seconds`.
+fn drop_on_ramp(world: &QueryWorld, degrees: f32, x: f32, seconds: f32) -> (Ground, Vec3) {
+    let env = GroundEnv {
+        physics: world,
+        nav: None,
+        gravity: DEFAULT_GRAVITY,
+        platforms: false,
+    };
+    let mut ground = Ground::default();
+    let mut at = Vec3::new(x, x * degrees.to_radians().tan() + 1.0, 0.0);
+    for _ in 0..(seconds / DT) as usize {
+        at = ground.resolve(&env, &LIMITS, at, at, DT);
+    }
+    (ground, at)
+}
+
+#[test]
+fn a_puppet_that_lands_on_a_face_steeper_than_its_jump_slope_slides_down_it_to_the_floor() {
+    // T09-760: the original's living body has no friction (and its motor holds it only along its heading), so a
+    // landing on a 73 degree face does not stay; one on a 50 degree face does.
+    let steep = ramp_over_floor(73.0);
+    for x in [0.5_f32, 1.5, 4.0] {
+        let (ground, at) = drop_on_ramp(&steep, 73.0, x, 6.0);
+        assert!(at.y.abs() < 1e-3, "from x {x}: ends at {at:?}");
+        assert!(at.x < 0.0, "from x {x}: it went down the face, to {at:?}");
+        assert!(matches!(ground.footing(), Footing::Standing(_)));
+    }
+    let gentle = ramp_over_floor(50.0);
+    for x in [0.5_f32, 1.5, 4.0] {
+        let (ground, at) = drop_on_ramp(&gentle, 50.0, x, 6.0);
+        let face = x * 50.0_f32.to_radians().tan();
+        assert!(
+            (at.y - face).abs() < 1e-3,
+            "stays on the 50 degree face at {at:?}"
+        );
+        assert!(matches!(ground.footing(), Footing::Standing(_)));
+    }
+    // A stronger brake (100 against gravity 30: up to 73 degrees) keeps a landing on a 65 degree face, a body without
+    // a motor (a corpse) keeps one on any, and a weak brake does not slide a puppet off a face under 45 degrees.
+    let sixty_five = ramp_over_floor(65.0);
+    let env = GroundEnv {
+        physics: &sixty_five,
+        nav: None,
+        gravity: DEFAULT_GRAVITY,
+        platforms: false,
+    };
+    for (brake, stays) in [(100.0_f32, true), (f32::INFINITY, true), (40.0, false)] {
+        let limits = Limits { brake, ..LIMITS };
+        let mut ground = Ground::default();
+        let mut at = Vec3::new(2.0, 2.0 * 65.0_f32.to_radians().tan() + 1.0, 0.0);
+        for _ in 0..(3.0 / DT) as usize {
+            at = ground.resolve(&env, &limits, at, at, DT);
+        }
+        assert_eq!(at.y > 4.0, stays, "brake {brake}: {at:?}");
+    }
+    let weak = Limits {
+        brake: 5.0,
+        ..LIMITS
+    };
+    assert!((weak.slide_cos(DEFAULT_GRAVITY) - CLIMBABLE_COS).abs() < 1e-6);
+    let usual = LIMITS.slide_cos(DEFAULT_GRAVITY);
+    assert!((usual.acos().to_degrees() - 53.13).abs() < 0.01, "{usual}");
+}
+
+#[test]
+fn a_puppet_sliding_down_a_steep_face_that_it_cannot_leave_stands_where_it_is() {
+    // T09-760's guard: a wall across the way down the face; the puppet stays on the face above it, not in the wall,
+    // and does not slide for ever.
+    let tan = 73.0_f32.to_radians().tan();
+    let mut level = Level::default();
+    level.floor(0.0, (-40.0, 0.0), (-20.0, 20.0));
+    level.quad(
+        Vec3::new(0.0, 0.0, -20.0),
+        Vec3::new(0.0, 0.0, 20.0),
+        Vec3::new(40.0 / tan, 40.0, 20.0),
+        Vec3::new(40.0 / tan, 40.0, -20.0),
+    );
+    level.block(Vec3::new(0.2, 1.0, -20.0), Vec3::new(1.2, 8.0, 20.0));
+    let world = level.world();
+    let (ground, at) = drop_on_ramp(&world, 73.0, 2.5, 8.0);
+    assert!(at.is_finite());
+    assert!(
+        (1.2..2.5).contains(&at.x) && at.y > 4.0,
+        "it slid to the wall and no further: {at:?}"
+    );
+    assert!(
+        matches!(ground.footing(), Footing::Standing(_)),
+        "{:?}",
+        ground.footing()
+    );
 }
