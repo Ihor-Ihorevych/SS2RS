@@ -34,6 +34,7 @@ use ss2_game::weapon_switch::{
 };
 use ss2_platform::clipboard::SystemClipboard;
 use ss2_platform::nav::StickNavigator;
+use ss2_platform::system_ui::SafeInsets;
 use ss2_platform::window::{PlatformApp, PlatformWindow, WindowConfig};
 use ss2_platform_api::{
     AppControl, AppHandler, Binding, FrameInfo, GamepadAxis, GamepadButton, InputEvent, KeyCode,
@@ -508,8 +509,13 @@ struct App {
     entry_movies: bool,
     /// The finger that stands for the mouse in the menus (T03-004, `app_touch`).
     touch_menu: ss2_platform::touch::TouchTracker<()>,
-    /// Whether the window has the focus (a movie stops while it has not).
+    /// Whether the window has the focus (a movie stops while it has not): the system's word, less the time the app
+    /// spends in the background.
     window_focused: bool,
+    /// What the system last said about the focus, and whether the app is in the background (Android takes the window
+    /// away, T03-008): `window_focused` is the one when the other is not.
+    os_focused: bool,
+    in_background: bool,
     /// The in-game HUD (T10-003): its assets, lines, flashes and the frame it draws over the world.
     hud: HudView,
     settings_path: Option<PathBuf>,
@@ -781,6 +787,8 @@ impl App {
             entry_movies: false,
             touch_menu: ss2_platform::touch::TouchTracker::default(),
             window_focused: true,
+            os_focused: true,
+            in_background: false,
             hud,
             settings_path,
             screenshot_dir,
@@ -1149,6 +1157,27 @@ impl App {
             .and_then(|end| end.loop_voice.take())
         {
             self.sound.stop_statistics_sound(voice);
+        }
+    }
+
+    /// The focus the game acts on: the window has it and the app is not in the background. A lost focus silences the
+    /// sound (the voices keep their places, T06-024) until it is back, at once and not at the next frame (a
+    /// backgrounded app draws none), and lets go of the held keys.
+    fn apply_focus(&mut self) {
+        let focused = self.os_focused && !self.in_background;
+        self.sound.set_focus(focused);
+        self.window_focused = focused;
+        if !focused {
+            self.controls.release_all();
+            self.release_touch();
+        }
+    }
+
+    /// Open the pause menu when a level is being played (a loss of the focus or the background must not leave the player
+    /// to be shot at).
+    fn pause_if_playing(&mut self) {
+        if self.is_playing() {
+            self.pause();
         }
     }
 
@@ -3289,6 +3318,17 @@ impl App {
         // T10-003: the HUD over the world while a level plays (hidden during a cutscene: `hud_state_of`);
         // nothing is built in any other scene, so the menu and the loading screen are as they were.
         let window_px = self.window.as_ref().map_or((1280, 720), |w| w.size());
+        // T03-008: a phone's notch and rounded corners are no place for the HUD.
+        let insets = self
+            .window
+            .as_ref()
+            .map_or_else(SafeInsets::default, PlatformWindow::safe_insets);
+        self.hud.set_insets(ss2_ui::hud::Insets {
+            left: insets.left,
+            top: insets.top,
+            right: insets.right,
+            bottom: insets.bottom,
+        });
         if let (Scene::Playing, Some(Phase::Playing(playing))) = (self.state.scene, &self.phase)
             && world.is_some()
         {
@@ -3351,6 +3391,17 @@ impl App {
                 }
             }
         }
+    }
+}
+
+/// Whether this lifecycle event holds the game (opens the pause menu): the app going to the background always does; a
+/// lost focus does on a phone, where it means the notification shade, a call or a split-screen app took the screen,
+/// and not on a PC, where the game goes on in a window behind another (as it always has).
+fn pauses_the_game(event: &LifecycleEvent, phone: bool) -> bool {
+    match event {
+        LifecycleEvent::Suspended => true,
+        LifecycleEvent::FocusChanged(false) => phone,
+        _ => false,
     }
 }
 
@@ -3422,14 +3473,25 @@ impl AppHandler for App {
         }
         match event {
             PlatformEvent::Lifecycle(LifecycleEvent::CloseRequested) => self.exit = true,
-            PlatformEvent::Lifecycle(LifecycleEvent::FocusChanged(focused)) => {
-                // T06-024: a lost focus silences the sound (the voices keep their places) until it is back.
-                self.sound.set_focus(focused);
-                self.window_focused = focused;
-                if !focused {
-                    self.controls.release_all();
-                    self.release_touch();
+            PlatformEvent::Lifecycle(event @ LifecycleEvent::FocusChanged(focused)) => {
+                self.os_focused = focused;
+                self.apply_focus();
+                if pauses_the_game(&event, cfg!(target_os = "android")) {
+                    self.pause_if_playing();
                 }
+            }
+            // T03-008: the app went to the background (Android) or came back: the sound is off and the game held
+            // meanwhile, as the pause menu holds it, and it stays held until the player resumes.
+            PlatformEvent::Lifecycle(event @ LifecycleEvent::Suspended) => {
+                self.in_background = true;
+                self.apply_focus();
+                if pauses_the_game(&event, cfg!(target_os = "android")) {
+                    self.pause_if_playing();
+                }
+            }
+            PlatformEvent::Lifecycle(LifecycleEvent::Resumed) => {
+                self.in_background = false;
+                self.apply_focus();
             }
             PlatformEvent::Lifecycle(
                 LifecycleEvent::Resized { width, height }
@@ -3584,6 +3646,15 @@ impl AppHandler for App {
 
 impl PlatformApp for App {
     fn window_ready(&mut self, window: &PlatformWindow) -> Result<(), String> {
+        // T03-008: back from the background (Android makes a new window) the renderer is still here, with its device,
+        // images and world: it only needs a surface on the new window.
+        if let Some(renderer) = self.renderer.as_mut()
+            && !renderer.has_surface()
+        {
+            renderer
+                .attach_surface(window.window().clone(), window.size())
+                .map_err(|e| format!("cannot use the new window: {e}"))?;
+        }
         if self.renderer.is_none() {
             let renderer = Renderer::new_windowed(
                 Box::new(window.display_handle()),
@@ -3628,11 +3699,12 @@ impl PlatformApp for App {
     }
 
     fn window_lost(&mut self) {
-        self.renderer = None;
-        self.window = None;
-        if let Some(Phase::Playing(playing)) = &mut self.phase {
-            playing.uploaded = None;
+        // T03-008: the surface goes (it holds the window), the device and everything uploaded to it stay for the
+        // window that comes next. A renderer that is dropped with the app takes its device with it.
+        if let Some(renderer) = self.renderer.as_mut() {
+            renderer.release_surface();
         }
+        self.window = None;
     }
 }
 
