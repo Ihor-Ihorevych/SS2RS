@@ -1015,7 +1015,7 @@ fn audio_rows() -> Vec<RowSpec> {
         5,
         RowSpec::new(
             "voice_level",
-            "Voice",
+            "Voice affects volume",
             RowKind::Choice(VOICE_WORDS.iter().map(|w| (*w).to_owned()).collect()),
             VOICE_WORDS[usize::from(defaults.voice_high)],
         ),
