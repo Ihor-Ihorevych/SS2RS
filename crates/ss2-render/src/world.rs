@@ -346,6 +346,9 @@ struct GpuSkinnedDraw {
     /// [`MAX_BONES`] skin matrices.
     palette: wgpu::Buffer,
     palette_group: wgpu::BindGroup,
+    /// A palette given with [`WorldGpu::set_bone_palette_shared`] that is not in `palette` yet: it is written the
+    /// first frame the draw is drawn (T09-281). `None`: `palette` is what the draw shows.
+    pending: Option<Arc<[Mat4]>>,
     /// A CPU copy of `instance`'s matrix, kept in step by [`WorldGpu::set_skinned`] and
     /// [`WorldGpu::set_skinned_transform`]: `wgpu::Buffer` cannot be read back, and culling (T04-048) needs it
     /// every frame without a GPU round trip.
@@ -1983,6 +1986,7 @@ impl WorldGpu {
             instance,
             palette,
             palette_group,
+            pending: None,
             transform: d.transform,
             bounds: d.bounds,
             sh,
@@ -2046,6 +2050,7 @@ impl WorldGpu {
                         unreachable!("held_for gives each held draw once");
                     };
                     queue.write_buffer(&g.palette, 0, bytemuck::cast_slice(&skin));
+                    g.pending = None;
                     if g.transform != transform {
                         g.transform = transform;
                         queue.write_buffer(
@@ -2142,8 +2147,60 @@ impl WorldGpu {
     ) -> Result<(), RenderError> {
         let draw = self.skinned_draw(instance)?;
         let skin = Self::skin_bytes(&self.skinned_meshes[draw.mesh as usize], palette)?;
+        let draw = self.skinned_draw_mut(instance)?;
         queue.write_buffer(&draw.palette, 0, bytemuck::cast_slice(&skin));
+        draw.pending = None;
         Ok(())
+    }
+
+    /// [`Self::set_bone_palette`] without the work of it: `palette` is checked and kept, and written to the GPU in
+    /// the first frame the draw is drawn (a draw outside the view, or one of a model too far, costs nothing until it
+    /// is seen), when the palette it holds then is the last one given (T09-281). What is drawn is what
+    /// `set_bone_palette` would have drawn.
+    pub(crate) fn set_bone_palette_shared(
+        &mut self,
+        instance: usize,
+        palette: &Arc<[Mat4]>,
+    ) -> Result<(), RenderError> {
+        let draw = self.skinned_draw(instance)?;
+        // The checks `skin_bytes` makes, without the matrices it multiplies.
+        let bones = self.skinned_meshes[draw.mesh as usize].inverse_bind.len();
+        if palette.len() != bones {
+            return Err(RenderError::World(format!(
+                "a palette of {} matrices for a mesh of {bones} bones",
+                palette.len()
+            )));
+        }
+        if !palette.iter().all(Mat4::is_finite) {
+            return Err(RenderError::World(
+                "the palette has a non-finite matrix".into(),
+            ));
+        }
+        self.skinned_draw_mut(instance)?.pending = Some(Arc::clone(palette));
+        Ok(())
+    }
+
+    /// Write the palettes given with [`Self::set_bone_palette_shared`] of the draws that are drawn in a view from
+    /// `frustum` (every draw that [`WorldGpu::encode`] draws in it, and the ones the refraction pass draws).
+    fn write_pending_palettes(
+        &mut self,
+        queue: &wgpu::Queue,
+        frustum: &Frustum,
+        view_limit: (Vec3, f32),
+    ) {
+        for d in &mut self.skinned {
+            let Some(palette) = &d.pending else { continue };
+            if d.refraction.is_none()
+                && !skinned_draw_drawn(frustum, view_limit, d.bounds, d.transform)
+            {
+                continue;
+            }
+            // Checked when it was given: it only fails if the draw's mesh changed since.
+            if let Ok(skin) = Self::skin_bytes(&self.skinned_meshes[d.mesh as usize], palette) {
+                queue.write_buffer(&d.palette, 0, bytemuck::cast_slice(&skin));
+            }
+            d.pending = None;
+        }
     }
 
     /// Move skinned instance `instance` to `transform` from the next frame on.
@@ -2365,6 +2422,7 @@ impl WorldGpu {
         // Culls the skinned draws below (T04-048); not the static batches, which have no per-instance bounds yet.
         let frustum = Frustum::from_camera(camera, aspect);
         let view_limit = (camera.position, self.view_distance);
+        self.write_pending_palettes(queue, &frustum, view_limit);
         let mut uniform = [0f32; 32];
         uniform[..16].copy_from_slice(&camera.view_projection(aspect).to_cols_array());
         uniform[16..19].copy_from_slice(&camera.forward().to_array());
