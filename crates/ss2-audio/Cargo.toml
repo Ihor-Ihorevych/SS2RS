@@ -19,5 +19,9 @@ lewton.workspace = true
 cpal.workspace = true
 tracing.workspace = true
 
+# Thread priorities of the audio threads on Android (`priority.rs`).
+[target.'cfg(target_os = "android")'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 ss2-testkit = { path = "../ss2-testkit" }

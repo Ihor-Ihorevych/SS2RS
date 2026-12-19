@@ -688,11 +688,18 @@ pub(crate) fn anti_aliasing_level(vfs: &dyn Vfs) -> u32 {
             .filter(|v| v.is_finite())
             .map(|v| v as i64)
     };
-    from_env
-        .or_else(from_file)
-        .unwrap_or(DEFAULT_LEVEL)
-        .clamp(0, 4) as u32
+    // A phone's GPU draws a 2712 by 1220 picture: 4x multisampling at that size is what the first run on one felt (T03-091), so there the
+    // install's value is not followed (it is a PC's choice); the player's own choice on the options screen still is.
+    let default = if cfg!(target_os = "android") {
+        ANDROID_DEFAULT_LEVEL
+    } else {
+        from_file().unwrap_or(DEFAULT_LEVEL)
+    };
+    from_env.unwrap_or(default).clamp(0, 4) as u32
 }
+
+/// The anti-aliasing level a phone starts with: none (the player can raise it on the options screen).
+const ANDROID_DEFAULT_LEVEL: i64 = 0;
 
 /// Make the renderer draw with the anti-aliasing level: the player's choice on the options screen when they have made
 /// one (`chosen`), else the original's option (see [`anti_aliasing_level`]). A level `n` means `1 << n` samples, which

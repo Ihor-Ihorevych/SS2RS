@@ -2936,6 +2936,7 @@ version = "0.0.0"
 dependencies = [
  "cpal",
  "lewton",
+ "libc",
  "ss2-audio-api",
  "ss2-core",
  "ss2-testkit",
