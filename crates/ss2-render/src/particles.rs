@@ -91,7 +91,14 @@ pub(crate) struct ParticlesGpu {
 }
 
 impl ParticlesGpu {
-    pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat, samples: u32) -> Self {
+    /// `repeat` makes a coordinate outside 0 to 1 wrap round the texture instead of holding its edge (the view
+    /// model's beam is a texture tiled along its length).
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        samples: u32,
+        repeat: bool,
+    ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("particles"),
             source: wgpu::ShaderSource::Wgsl(include_str!("particles.wgsl").into()),
@@ -200,10 +207,15 @@ impl ParticlesGpu {
                 })
             })
             .collect();
+        let address = if repeat {
+            wgpu::AddressMode::Repeat
+        } else {
+            wgpu::AddressMode::ClampToEdge
+        };
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("particles sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_u: address,
+            address_mode_v: address,
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             mipmap_filter: wgpu::MipmapFilterMode::Linear,

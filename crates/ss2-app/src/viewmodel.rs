@@ -63,6 +63,7 @@ use ss2_vfs::{Vfs, VfsPath};
 use ss2_world::load::{LoadOptions, load_standalone_model};
 use ss2_world::scene::{AnimationPlayer, PlayMode, SkinnedModelData};
 
+use crate::beam_view::BeamModel;
 use crate::level_session::{
     alpha_cutoff, create_skinned_part_mesh, pass_looks, shade_look, skinned_part_uvs,
 };
@@ -77,6 +78,20 @@ pub(crate) const DEFAULT_WEAPON: u16 = 12;
 const ZAP_GUN: u16 = 1;
 /// The minigun's weapon number.
 const MINIGUN: u16 = 5;
+
+/// The beam gun's beam model (`bwp_pmcModel` of its parameter file); `None` (logged) when it cannot be read.
+fn beam_model(vfs: &dyn Vfs) -> Option<BeamModel> {
+    let path = ss2_game::beam_gun::load_beam_params(vfs, false)
+        .ok()?
+        .model?;
+    match BeamModel::load(vfs, &path) {
+        Ok(model) => Some(model),
+        Err(e) => {
+            tracing::warn!(error = %e, "the beam gun's beam is not drawn");
+            None
+        }
+    }
+}
 
 /// A `Vector3f` member's three floats, in order (`docs/re/ep-schema.md` `Vector3f`: three `FLOAT` members, so it
 /// decodes as an owned object of three numbers).
@@ -673,6 +688,11 @@ pub(crate) fn load_hand_viewmodel(
             None
         })
         .unwrap_or_default();
+    let mut shots = shots;
+    if index == BEAM_GUN {
+        // T09-156: the beam's own model, drawn while the beam is on.
+        shots.beam = beam_model(vfs).map(std::sync::Arc::new);
+    }
     for what in &shots.missing {
         tracing::warn!(weapon = index, what, "muzzle effect not found");
     }
