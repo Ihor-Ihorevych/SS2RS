@@ -17,6 +17,10 @@ use ss2_render_api::quality::QualityTier;
 pub const BACKEND_ENV: &str = "SS2_GPU_BACKEND";
 /// The environment variable that picks which adapter to prefer: `high` (default) or `low` power.
 pub const POWER_ENV: &str = "SS2_GPU_POWER";
+/// The environment variable that forces the colour target's format: `rgba8unorm`, `rgba8unormsrgb`, `bgra8unorm` or
+/// `bgra8unormsrgb`. A window takes it when its surface offers it; an offscreen capture always. For trying a phone's
+/// choice on a PC (T04-131).
+pub const SURFACE_FORMAT_ENV: &str = "SS2_SURFACE_FORMAT";
 
 /// Which graphics API to ask wgpu for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -576,6 +580,49 @@ pub(crate) struct Gpu {
     pub surface_usage: wgpu::TextureUsages,
 }
 
+/// The format a word of [`SURFACE_FORMAT_ENV`] names (any case, with or without `_`/`-`).
+pub fn parse_surface_format(word: &str) -> Option<wgpu::TextureFormat> {
+    let word: String = word
+        .trim()
+        .chars()
+        .filter(|c| *c != '_' && *c != '-')
+        .collect::<String>()
+        .to_ascii_lowercase();
+    match word.as_str() {
+        "rgba8unorm" => Some(wgpu::TextureFormat::Rgba8Unorm),
+        "rgba8unormsrgb" => Some(wgpu::TextureFormat::Rgba8UnormSrgb),
+        "bgra8unorm" => Some(wgpu::TextureFormat::Bgra8Unorm),
+        "bgra8unormsrgb" => Some(wgpu::TextureFormat::Bgra8UnormSrgb),
+        _ => None,
+    }
+}
+
+/// The format of a window surface that offers `offered`: the first that is not sRGB (the renderer's shaders write
+/// values as they are stored, as the PC does), unless `forced` is one of `offered`. Returns the choice and a line to log
+/// when `forced` was ignored.
+pub fn choose_surface_format(
+    offered: &[wgpu::TextureFormat],
+    forced: Option<wgpu::TextureFormat>,
+) -> Option<(wgpu::TextureFormat, Option<String>)> {
+    if let Some(forced) = forced {
+        if offered.contains(&forced) {
+            return Some((forced, None));
+        }
+        let own = choose_surface_format(offered, None)?;
+        let note = format!(
+            "{SURFACE_FORMAT_ENV}={forced:?} is not offered by the surface ({offered:?}); using {:?}",
+            own.0
+        );
+        return Some((own.0, Some(note)));
+    }
+    offered
+        .iter()
+        .copied()
+        .find(|f| !f.is_srgb())
+        .or_else(|| offered.first().copied())
+        .map(|f| (f, None))
+}
+
 /// A new instance for `config`: with only the chosen backend if one was chosen.
 pub(crate) fn make_instance(
     config: &GpuConfig,
@@ -654,19 +701,29 @@ pub(crate) async fn request_gpu(
                 lost.set(format!("{reason:?}: {message}"));
             });
         }
+        let forced = std::env::var(SURFACE_FORMAT_ENV).ok().and_then(|word| {
+            let format = parse_surface_format(&word);
+            if format.is_none() {
+                tracing::warn!(
+                    "{SURFACE_FORMAT_ENV}={word:?} is not rgba8unorm, rgba8unormsrgb, bgra8unorm or bgra8unormsrgb; ignored"
+                );
+            }
+            format
+        });
         let format = match (format_override, surface) {
             (Some(f), _) => f,
             (None, Some(s)) => {
-                let caps = s.get_capabilities(&adapter);
-                caps.formats
-                    .iter()
-                    .copied()
-                    .find(|f| !f.is_srgb())
-                    .or_else(|| caps.formats.first().copied())
-                    .ok_or_else(|| RenderError::Surface("surface reports no formats".into()))?
+                let (format, note) =
+                    choose_surface_format(&s.get_capabilities(&adapter).formats, forced)
+                        .ok_or_else(|| RenderError::Surface("surface reports no formats".into()))?;
+                if let Some(note) = note {
+                    tracing::warn!("{note}");
+                }
+                format
             }
-            (None, None) => wgpu::TextureFormat::Rgba8Unorm,
+            (None, None) => forced.unwrap_or(wgpu::TextureFormat::Rgba8Unorm),
         };
+        tracing::info!("colour target format: {format:?}");
         let alpha_mode = surface
             .and_then(|s| s.get_capabilities(&adapter).alpha_modes.first().copied())
             .unwrap_or(wgpu::CompositeAlphaMode::Auto);
@@ -738,6 +795,46 @@ mod tests {
         assert_eq!(BackendChoice::Dx12.backends(), Some(wgpu::Backends::DX12));
         assert_eq!(BackendChoice::Metal.backends(), Some(wgpu::Backends::METAL));
         assert_eq!(BackendChoice::Gl.backends(), Some(wgpu::Backends::GL));
+    }
+
+    #[test]
+    fn surface_format_words_are_understood() {
+        use wgpu::TextureFormat as F;
+        assert_eq!(parse_surface_format("rgba8unorm"), Some(F::Rgba8Unorm));
+        assert_eq!(
+            parse_surface_format(" Rgba8_Unorm_Srgb "),
+            Some(F::Rgba8UnormSrgb)
+        );
+        assert_eq!(parse_surface_format("BGRA8-UNORM"), Some(F::Bgra8Unorm));
+        assert_eq!(
+            parse_surface_format("bgra8unormsrgb"),
+            Some(F::Bgra8UnormSrgb)
+        );
+        assert_eq!(parse_surface_format("rgba16float"), None);
+        assert_eq!(parse_surface_format(""), None);
+    }
+
+    #[test]
+    fn a_surface_takes_the_first_linear_format_unless_an_offered_one_is_forced() {
+        use wgpu::TextureFormat as F;
+        let phone = [F::Rgba8UnormSrgb, F::Rgba8Unorm, F::Rgba16Float];
+        assert_eq!(
+            choose_surface_format(&phone, None),
+            Some((F::Rgba8Unorm, None))
+        );
+        assert_eq!(
+            choose_surface_format(&phone, Some(F::Rgba8UnormSrgb)),
+            Some((F::Rgba8UnormSrgb, None))
+        );
+        let (format, note) = choose_surface_format(&phone, Some(F::Bgra8Unorm)).unwrap();
+        assert_eq!(format, F::Rgba8Unorm);
+        assert!(note.unwrap().contains(SURFACE_FORMAT_ENV));
+        // Only sRGB offered: it is taken, as before.
+        assert_eq!(
+            choose_surface_format(&[F::Bgra8UnormSrgb], None),
+            Some((F::Bgra8UnormSrgb, None))
+        );
+        assert_eq!(choose_surface_format(&[], None), None);
     }
 
     #[test]
