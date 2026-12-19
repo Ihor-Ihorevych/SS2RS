@@ -1,6 +1,6 @@
 # Android
 
-Status: **the build pipeline works (T03-006); nothing has been run on a device or an emulator yet.** The APK is a
+Status: **the build pipeline works (T03-006, T03-048); nothing has been run on a device or an emulator yet.** The APK is a
 stand-in for a product: it installs and starts the same client as the PC (`ss2_app::run`), without touch controls
 (T03-009), so it can only be played with a gamepad or an attached keyboard and mouse.
 
@@ -15,6 +15,7 @@ stand-in for a product: it installs and starts the same client as the PC (`ss2_a
 | `ss2-core` (`logging.rs`) | On Android every log record also goes to `logcat` under the tag `SS2RS` (`adb logcat -s SS2RS`). |
 | `crates/ss2-android/java` + `build.rs` | The game-data import's picker helper (T03-007): compiled to a DEX at build time, embedded and loaded at run time (see "Game data and the import"). Needs `javac` and the SDK's `d8` in the build. |
 | `scripts/android-apk.sh` | Builds the APK with [`cargo-apk`](https://crates.io/crates/cargo-apk) 0.10 (no Gradle, no Java code: `hasCode="false"`). The `[package.metadata.android]` tables of `crates/ss2-android/Cargo.toml` become the manifest. |
+| ABIs | One APK holds both `arm64-v8a` (phones) and `x86_64` (the Android Studio emulator on a PC): `build_targets` of `crates/ss2-android/Cargo.toml` lists both Rust targets and `cargo apk` packs a `libss2_android.so` for each. It is about twice the size of the arm64-only APK. |
 | `[profile.android]` | Optimised, no debug info, stripped. A plain debug APK is a gigabyte and far too slow to play. |
 
 The manifest asks for API 26 (Android 8) or newer, targets 35, locks the screen to sensor landscape with the full-screen
@@ -22,7 +23,7 @@ theme, makes Vulkan optional (wgpu falls back to GLES) and requests **no permiss
 
 ## Building it yourself
 
-You need the Rust target (`rustup target add aarch64-linux-android`), the Android SDK with a platform (35) and
+You need the Rust targets (`rustup target add aarch64-linux-android x86_64-linux-android`), the Android SDK with a platform (35) and
 build-tools, an NDK (27 or later) and a JDK:
 
 ```
@@ -37,8 +38,46 @@ uses). No key is in the repository. A store release needs a real key, supplied b
 T03-024).
 
 CI builds the same APK in the `android` job of `ci.yml` and keeps it for 14 days as the workflow artifact
-`ss2rs-android-arm64-<commit>`; the release workflow attaches it to releases and nightly builds
-([RELEASING.md](RELEASING.md)).
+`ss2rs-android-<commit>`; the release workflow attaches it to releases and nightly builds as
+`ss2rs-<version>-android.apk` ([RELEASING.md](RELEASING.md)), after checking that both ABIs are inside.
+
+## Trying it in the emulator on a PC (T03-048)
+
+The x86_64 library in the APK runs in the Android Studio emulator at close to native speed, so the app can be tried
+without a phone. **Not run by anyone yet**: this is the recipe, and the first run may show what is wrong with it.
+
+1. **Make a virtual device.** Android Studio, Device Manager, *Create Virtual Device*: a phone (a Pixel 8 will do) with a recent
+   **Google APIs x86_64** system image (Android 14, API 34, or 15, API 35; Android 8 is the oldest the app supports). Under
+   *Show Advanced Settings* set **Internal Storage to 12 GB or more** (the game data is about 3 GB and the default is smaller) and
+   **Graphics to Hardware**. The emulator needs hardware acceleration: Windows Hypervisor Platform or Hyper-V on Windows, KVM
+   on Linux. On an Apple-silicon Mac pick an **arm64** image instead (the APK holds that ABI too).
+2. **Start it** (from Android Studio, or `emulator -avd <name> -gpu host`) and install the APK, either by dragging the file onto
+   the emulator window or with `adb`:
+   ```
+   adb install -r ss2rs-<version>-android.apk
+   ```
+3. **Give it the game data**, either way of the next section. The quick one is `adb push` into the app's own folder, which the
+   app finds at start (no import screen):
+   ```
+   adb shell mkdir -p /sdcard/Android/data/io.github.ihorihorevych.ss2rs/files/game-data
+   adb push "C:/Games/Serious Sam 2/." /sdcard/Android/data/io.github.ihorihorevych.ss2rs/files/game-data/
+   ```
+   Only the `.gro` files in the install folder are needed. To try the import screen instead, push the install to a folder of its
+   own such as `/sdcard/Documents/SeriousSam2` (not `Download`: the picker refuses it), start the app and choose that folder
+   (it needs space twice then: the push and the copy).
+4. **Play.** The emulator passes the host keyboard through as a keyboard, so the PC controls work; the host mouse arrives as one
+   finger, so in a level the on-screen controls (stick, look pad, buttons) are what it drives. A gamepad attached to the host
+   works through the emulator's USB passthrough only on some setups.
+5. **Look at the log**: `adb logcat -s SS2RS` (the engine's own log), or all of it with `adb logcat`. A crash on start is the
+   first thing to report, with that log.
+
+The emulator's Vulkan is a translation layer over the host GPU; if the renderer does not start, the log shows the error
+`wgpu` gave (the manifest makes Vulkan optional, so the OpenGL ES path is the fallback). Report it with the log.
+
+**Store release (a plan, nothing built).** `cargo apk` makes only an APK. A Play Store upload needs an `.aab` signed with an
+upload key that **the owner makes and keeps** (supplied to CI as a repository secret, never committed; the workflows would
+read it from the secret and write it to a temporary file). The likely route is a second job that packs the same libraries with
+`bundletool` once the app has a `GameActivity` and Java parts (T03-021); until then the debug-signed APK is for testing only.
 
 ## Game data and the import (T03-007)
 
@@ -122,7 +161,7 @@ Also **untried on a device**. The pure parts are in `ss2-platform` (`touch`, `to
 
 ## What is left
 
-Roadmap track T03: x86_64 emulator ABI, AAB and a release key (T03-048); the data import on a device (T03-063) and its
+Roadmap track T03: a run on the emulator and a device, the AAB and a release key (T03-070); the data import on a device (T03-063) and its
 follow-ups (T03-060 to T03-062, T03-064); a run of the lifecycle work above on a device (T03-050); touch follow-ups (T03-051, T03-052); input glue and `GameActivity` for the soft keyboard (T03-021); signing and policy notes (T03-024);
 thermal and memory behaviour (T03-022, T03-023). The renderer's Vulkan path, the audio device (`cpal`, AAudio) and the
 frame time on a phone have not been seen on a device.

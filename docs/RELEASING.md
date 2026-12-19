@@ -114,7 +114,7 @@ Names are `ss2rs-<version>-<target>.<ext>` where `<target>` is the Rust target t
 | Windows (x64) | `ss2rs-0.2.0-x86_64-pc-windows-msvc.zip` |
 | Linux (x64) | `ss2rs-0.2.0-x86_64-unknown-linux-gnu.tar.gz` |
 | macOS (Apple Silicon) | `ss2rs-0.2.0-aarch64-apple-darwin.tar.gz` |
-| Android (arm64, debug-signed, not run on a device yet) | `ss2rs-0.2.0-android-arm64.apk` ([ANDROID.md](ANDROID.md)) |
+| Android (arm64-v8a + x86_64 in one APK, debug-signed, not run on a device yet) | `ss2rs-0.2.0-android.apk` ([ANDROID.md](ANDROID.md)) |
 
 Each archive unpacks into a single folder of the same name containing exactly: `ss2-app` and
 `ss2-server` (`.exe` on Windows), `LICENSE`, `NOTICE`, `README.md`. **No game content, ever**: the

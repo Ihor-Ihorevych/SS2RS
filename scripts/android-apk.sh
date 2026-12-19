@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Builds the Android APK (roadmap T03-006, docs/ANDROID.md): the `ss2-android` crate packed by `cargo apk` into
-# `target/android/apk/ss2rs.apk` (arm64-v8a, NativeActivity, optimised by the `android` profile).
+# `target/android/apk/ss2rs.apk` (arm64-v8a and x86_64, NativeActivity, optimised by the `android` profile).
 #
 #   scripts/android-apk.sh            # build it
 #   scripts/android-apk.sh --features x   # extra arguments go to `cargo apk build` (it does not know `--locked`)
 #
-# Needs: the Rust target `aarch64-linux-android`, an Android SDK (ANDROID_HOME) with a platform and build-tools
-# and an NDK (ANDROID_NDK_ROOT or ANDROID_NDK_HOME), a JDK 11 or newer (`keytool`, and `javac` for the folder picker's Java
+# Needs: the Rust targets `aarch64-linux-android` (phones) and `x86_64-linux-android` (the emulator on a PC), an Android
+# SDK (ANDROID_HOME) with a platform and build-tools and an NDK (ANDROID_NDK_ROOT or ANDROID_NDK_HOME), a JDK 11 or newer (`keytool`, and `javac` for the folder picker's Java
 # helper that `crates/ss2-android/build.rs` compiles with the SDK's `d8`). The APK is signed with a *debug* key that
 # is generated on this machine if it is missing (`~/.android/debug.keystore`): no key is ever kept in the repository.
 set -euo pipefail
@@ -34,4 +34,12 @@ export CARGO_APK_ANDROID_KEYSTORE_PASSWORD=android
 # `cargo apk` has no `--locked`: fail here instead when Cargo.lock is out of date.
 cargo metadata --locked --format-version 1 >/dev/null
 cargo apk build -p ss2-android --profile android "$@"
-ls -l "${CARGO_TARGET_DIR:-target}/android/apk/ss2rs.apk"
+apk="${CARGO_TARGET_DIR:-target}/android/apk/ss2rs.apk"
+ls -l "${apk}"
+# One APK, two ABIs (T03-048): say so, and fail if one is missing (`unzip` is not on every machine; CI checks with aapt2).
+if command -v unzip >/dev/null 2>&1; then
+  for abi in arm64-v8a x86_64; do
+    unzip -l "${apk}" | grep -q "lib/${abi}/libss2_android.so" || { echo "the APK has no ${abi} library" >&2; exit 1; }
+  done
+  echo "ABIs in the APK: arm64-v8a x86_64"
+fi
