@@ -4,13 +4,18 @@
 //! play, so that the cost of a frame can be read without a profiler or a viewer. Only frames of a running level are
 //! counted: menus, the pause screen and loading are not.
 //!
-//! Without the variable the stages are timed too, for one thing only: a frame of play longer than 50 ms is logged with
-//! its longest stages, at most one line per two seconds (T07-092), so that a hitch somebody felt is in their log.
+//! Without the variable the stages are timed too, for two things: a frame of play longer than 50 ms is logged with
+//! its longest stages, at most one line per two seconds (T07-092), so that a hitch somebody felt is in their log; and
+//! every ten seconds of play one line gives the frame rate and the average, 95th percentile and worst frame time
+//! (T03-091), on every platform, so a phone's log says how it ran.
 
 use std::time::{Duration, Instant};
 
 /// How much frame time one report covers.
 const REPORT_EVERY: Duration = Duration::from_secs(5);
+
+/// How much frame time one line of the always-on summary covers.
+const SUMMARY_EVERY: Duration = Duration::from_secs(10);
 
 /// A frame of play longer than this is a hitch.
 const SLOW_FRAME: Duration = Duration::from_millis(50);
@@ -66,6 +71,8 @@ pub(crate) struct FrameStats {
     samples: [Vec<Duration>; Stage::ALL.len()],
     /// Only hitches are logged: no frames are kept for the five-second report.
     hitches_only: bool,
+    /// The whole-frame times since the last line of the always-on summary.
+    window: Vec<Duration>,
     /// When the last hitch was logged.
     slow_logged: Option<Instant>,
     /// Hitches since then that the rate limit kept out of the log.
@@ -143,6 +150,7 @@ impl FrameStats {
 
     /// Keep the frame in progress; a stage it did not record counts as zero.
     pub(crate) fn end_frame(&mut self) {
+        self.window.push(self.current[Stage::Frame as usize]);
         if self.hitches_only {
             self.discard_frame();
             return;
@@ -173,6 +181,29 @@ impl FrameStats {
                 (stage, mean, p99, worst)
             })
             .collect()
+    }
+
+    /// The always-on summary line once the frames since the last one add up to [`SUMMARY_EVERY`]: how many, the frame rate, and the
+    /// average, 95th percentile (nearest rank) and worst frame time in milliseconds. Starts the next window.
+    pub(crate) fn summary_line_if_due(&mut self) -> Option<String> {
+        let time: Duration = self.window.iter().sum();
+        if time < SUMMARY_EVERY {
+            return None;
+        }
+        let mut times = std::mem::take(&mut self.window);
+        times.sort_unstable();
+        let count = times.len();
+        let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+        let p95 = times[(count * 95).div_ceil(100) - 1];
+        let worst = times[count - 1];
+        Some(format!(
+            "frame time: {count} frames in {:.1} s of play, {:.1} fps; ms avg {:.2}, p95 {:.2}, max {:.2}",
+            time.as_secs_f64(),
+            count as f64 / time.as_secs_f64(),
+            ms(time) / count as f64,
+            ms(p95),
+            ms(worst)
+        ))
     }
 
     /// The report line once the kept frames add up to [`REPORT_EVERY`], which starts the next five seconds.
@@ -294,6 +325,36 @@ mod tests {
             frame(&mut stats, 70, 2000).as_deref(),
             Some("slow frame: 70 ms (render 60, pose 12, logic 7 ms); 1 more since the last line")
         );
+    }
+
+    #[test]
+    fn the_summary_line_is_due_every_ten_seconds_even_without_the_full_report() {
+        let mut stats = FrameStats::from_value(None);
+        for _ in 0..99 {
+            stats.record(Stage::Frame, ms(100));
+            stats.end_frame();
+        }
+        assert_eq!(stats.summary_line_if_due(), None, "9.9 s so far");
+        stats.record(Stage::Frame, ms(100));
+        stats.end_frame();
+        let line = stats.summary_line_if_due().expect("ten seconds of frames");
+        assert_eq!(
+            line,
+            "frame time: 100 frames in 10.0 s of play, 10.0 fps; ms avg 100.00, p95 100.00, max 100.00"
+        );
+        assert_eq!(stats.summary_line_if_due(), None, "the window starts again");
+    }
+
+    #[test]
+    fn the_summary_names_the_slowest_five_percent_and_the_worst_frame() {
+        let mut stats = FrameStats::from_value(None);
+        for n in 1..=100u64 {
+            // 99 frames of 1 ms to 99 ms and one of 6 s, so that the window is long enough.
+            stats.record(Stage::Frame, if n == 100 { ms(6000) } else { ms(n) });
+            stats.end_frame();
+        }
+        let line = stats.summary_line_if_due().expect("a long enough window");
+        assert!(line.contains("p95 95.00, max 6000.00"), "{line}");
     }
 
     #[test]

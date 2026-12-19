@@ -220,7 +220,6 @@ impl Safe {
 enum Corner {
     BottomRight,
     BottomLeft,
-    TopLeft,
     TopRight,
     TopMiddle,
 }
@@ -252,7 +251,7 @@ const SLOTS: [Slot; 11] = [
     slot(TouchButton::AltFire, Corner::BottomRight, 0.37, 0.14, 0.08),
     slot(TouchButton::Jump, Corner::BottomRight, 0.12, 0.48, 0.08),
     slot(TouchButton::Crouch, Corner::BottomRight, 0.37, 0.40, 0.065),
-    slot(TouchButton::Use, Corner::BottomRight, 0.55, 0.12, 0.065),
+    slot(TouchButton::Use, Corner::BottomRight, 0.58, 0.52, 0.065),
     slot(TouchButton::Grenade, Corner::BottomRight, 0.56, 0.30, 0.055),
     slot(TouchButton::Sprint, Corner::BottomLeft, 0.10, 0.50, 0.06),
     slot(
@@ -270,7 +269,7 @@ const SLOTS: [Slot; 11] = [
         0.055,
     ),
     slot(TouchButton::Netricsa, Corner::TopRight, 0.07, 0.07, 0.05),
-    slot(TouchButton::Pause, Corner::TopLeft, 0.07, 0.07, 0.05),
+    slot(TouchButton::Pause, Corner::TopRight, 0.20, 0.07, 0.05),
 ];
 
 /// How much bigger than drawn a button is to the finger: a thumb is not precise.
@@ -408,7 +407,6 @@ impl TouchControls {
                 let (x, y) = match s.corner {
                     Corner::BottomRight => (safe.right - dx, safe.bottom - dy),
                     Corner::BottomLeft => (safe.left + dx, safe.bottom - dy),
-                    Corner::TopLeft => (safe.left + dx, safe.top + dy),
                     Corner::TopRight => (safe.right - dx, safe.top + dy),
                     Corner::TopMiddle => ((safe.left + safe.right) / 2.0 + dx, safe.top + dy),
                 };

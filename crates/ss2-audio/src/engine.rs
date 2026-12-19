@@ -50,6 +50,19 @@ pub const ORIGINAL_MIX_RATE: u32 = 44_100;
 pub const ORIGINAL_MAX_SOUNDS: usize = 25;
 /// The ring between the threads, in frames (1.5 s at 44.1 kHz): longer than any latency that the engine will ask for.
 const RING_FRAMES: usize = 65_536;
+/// The mix-ahead the engine starts with, in milliseconds. A phone's mixer thread shares few cores with the loader and the renderer
+/// and its audio path buffers more of its own, so it starts well ahead (T03-090); a PC keeps the original 40 ms.
+#[cfg(target_os = "android")]
+const DEFAULT_LATENCY_MS: f32 = 120.0;
+#[cfg(not(target_os = "android"))]
+const DEFAULT_LATENCY_MS: f32 = 40.0;
+/// The most the mix-ahead grows to when the device runs dry.
+#[cfg(target_os = "android")]
+const DEFAULT_MAX_LATENCY_MS: f32 = 400.0;
+#[cfg(not(target_os = "android"))]
+const DEFAULT_MAX_LATENCY_MS: f32 = 200.0;
+/// How often the log gets a line about the device running dry, in seconds.
+const UNDERRUN_REPORT_SECS: u64 = 10;
 /// At most this many blocks are rendered in one tick, so a stall cannot turn into a long burst of work.
 const MAX_BLOCKS_PER_TICK: usize = 32;
 
@@ -79,8 +92,8 @@ impl Default for EngineConfig {
                 ..MixerConfig::default()
             },
             block_frames: 256,
-            latency_ms: 40.0,
-            max_latency_ms: 200.0,
+            latency_ms: DEFAULT_LATENCY_MS,
+            max_latency_ms: DEFAULT_MAX_LATENCY_MS,
             device_buffer_frames: 256,
         }
     }
@@ -259,6 +272,7 @@ impl AudioEngine {
         let thread = std::thread::Builder::new()
             .name("ss2-audio-mixer".to_owned())
             .spawn(move || {
+                crate::priority::raise(crate::priority::ThreadRole::Mixer);
                 let mut engine = Engine::new(cfg, mixer, make_backend(), rx, thread_shared);
                 engine.try_open();
                 engine.publish();
@@ -465,6 +479,9 @@ struct OpenSink {
     fade_total: usize,
     underruns_seen: u64,
     last_bump: Instant,
+    /// When the device's counters were last written to the log, and what they were then (underruns, callbacks).
+    last_report: Instant,
+    reported: (u64, u64),
 }
 
 enum Sink {
@@ -634,6 +651,21 @@ impl Engine {
                 tracing::info!("audio underrun: mix-ahead is now {} ms", self.latency_ms);
             }
         }
+        // A line every ten seconds in which the device ran dry says how often, whatever the mix-ahead did about it.
+        if now.duration_since(sink.last_report) >= Duration::from_secs(UNDERRUN_REPORT_SECS) {
+            let callbacks = self.shared.counters.callbacks.load(Ordering::Relaxed);
+            let dry = underruns - sink.reported.0;
+            if dry > 0 {
+                tracing::info!(
+                    "audio: the device ran dry in {dry} of {} callbacks in the last {} s (mix-ahead {} ms)",
+                    callbacks - sink.reported.1,
+                    now.duration_since(sink.last_report).as_secs(),
+                    self.latency_ms
+                );
+            }
+            sink.last_report = now;
+            sink.reported = (underruns, callbacks);
+        }
     }
 
     /// Render blocks into the ring until it holds the target latency.
@@ -770,6 +802,8 @@ impl Engine {
                 fade_total,
                 underruns_seen: 0,
                 last_bump: now,
+                last_report: now,
+                reported: (0, 0),
             }));
             // Fill the ring, then let the device start: its first callbacks find audio.
             self.fill();
