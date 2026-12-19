@@ -135,9 +135,6 @@ const PUSH_REACH: f32 = 1.0;
 const PUSH_DIRECTIONS: u32 = 16;
 /// A puppet that moves less than this, metres, stands.
 const MOVE_EPSILON: f32 = 1e-5;
-/// How far over the feet the ray up of [`Ground::roofed`] starts and how far under the surface it
-/// ends, metres.
-const ROOF_PROBE_LIFT: f32 = 0.05;
 /// Ticks a puppet with no floor found waits before it looks again while it does not move.
 const LOOK_AGAIN_TICKS: u8 = 20;
 
@@ -902,23 +899,6 @@ impl Ground {
         Ok(limits.jump * share)
     }
 
-    /// Whether the level's static collision lies over the feet at `(x, z)` between `feet` and
-    /// `top` (T09-622): a slab, a lintel, an overhang.
-    fn roofed<S: SpatialQuery + ?Sized>(
-        env: &GroundEnv<'_, S>,
-        x: f32,
-        z: f32,
-        feet: f32,
-        top: f32,
-    ) -> bool {
-        let start = feet + ROOF_PROBE_LIFT;
-        let length = top - start - ROOF_PROBE_LIFT;
-        length > 0.0
-            && Ray::new(Vec3::new(x, start, z), Vec3::Y)
-                .and_then(|ray| env.physics.raycast(&ray, length, &statics_only()))
-                .is_some_and(|hit| !hit.started_overlapping)
-    }
-
     /// A move of a puppet on the ground or of one that has no floor yet.
     fn walk<S: SpatialQuery + ?Sized>(
         &mut self,
@@ -936,33 +916,29 @@ impl Ground {
         } else {
             SEARCH_DEPTH
         };
+        // T09-622: a puppet that stands on a floor looks for the next one only as high over its
+        // feet as a walk can climb: what its round bottom rides over ([`hull::RIDE`]) plus the
+        // slope of the move (a ramp or a stair of the allowance's slope), not from its whole
+        // step-up height. The original has no step-up (module docs): a face higher than the ride
+        // is climbed by the auto-jump or not at all. A probe from 10 m up (the neanderthals'
+        // number) found the upper side of a walkway, a lintel, a door frame or a roof slab over
+        // the puppet's head and stood it there, one probe at a time: the neanderthals of
+        // `1_6_inside_temple` climbed the temple's door frames and its roof, and the fight that
+        // waits for all of them never ended. A puppet with no floor yet (just placed) keeps the
+        // whole step-up.
+        let up = if standing {
+            limits.step_up.min(allowance + hull::RIDE)
+        } else {
+            limits.step_up
+        };
         let window = Window {
-            top: from.y + limits.step_up,
-            depth: limits.step_up + reach_down,
+            top: from.y + up,
+            depth: up + reach_down,
             feet: from.y,
             rise: allowance,
             trust_mesh: true,
         };
-        let mut floor = env.floor(target.x, target.z, &window);
-        // T09-622: a surface higher than the legs ride over (the auto-jump's height) with the
-        // level's own collision between it and the feet is not a floor the puppet walked to: it is
-        // the top of a lintel, a door frame or a roof slab over its head, which the probe from the
-        // step-up height (9 m for a neanderthal) found first. The floor under that is the puppet's
-        // own (the neanderthals of `1_6_inside_temple` climbed the temple's lintels one probe at a
-        // time, up to the roof, and the fight that waits for all of them never ended).
-        if let Some(found) = floor
-            && found.source == Source::Collision
-            && found.y > from.y + limits.climb(env.gravity)
-            && Self::roofed(env, target.x, target.z, from.y, found.y)
-        {
-            let low = Window {
-                top: from.y + limits.climb(env.gravity),
-                depth: limits.climb(env.gravity) + reach_down,
-                ..window
-            };
-            floor = env.floor(target.x, target.z, &low);
-        }
-        let Some(floor) = floor else {
+        let Some(floor) = env.floor(target.x, target.z, &window) else {
             // No floor in reach. A puppet that stood on collision has come to an edge deeper than
             // it walks off (or to a hole): it stays. One with no known floor goes on at its height.
             if matches!(
