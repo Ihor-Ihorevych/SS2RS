@@ -8,7 +8,7 @@
 //! [`GOAL_SECONDS`] is reached by a teleport, counted and printed; rides and puzzles are not
 //! understood, only what the scripts wait for is visited.
 
-use super::city::{City, navigation};
+use super::city::{City, flat, navigation};
 use super::*;
 use std::collections::BTreeMap;
 
@@ -297,7 +297,10 @@ fn drive(level: &str, seconds: f32) -> (City, Report) {
                         c.d.time(),
                         format!("hunt {at} from {}", c.d.session().feet()),
                     ));
-                    if let Some(spot) = on_floor(&c, at) {
+                    // Beside the enemy on the mesh's floor, or on the collision's where the mesh
+                    // has none (T09-671: the Fidos in `1_5`'s trench, four metres under a ledge
+                    // that no shot passes).
+                    if let Some(spot) = on_floor(&c, at).or_else(|| floor_beside(&c, at)) {
                         c.d.teleport(spot);
                         c.d.wait(0.5);
                     }
@@ -410,6 +413,19 @@ fn drive(level: &str, seconds: f32) -> (City, Report) {
                 c.d.wait(0.5);
             }
         }
+        // A switch the walk did not reach (the bot is on a roof or a floor it cannot come down
+        // from: T09-672, `3_1`'s first chapter waits for a switch that stands on the street the bot
+        // had left by teleport): beside it, never on it, on a floor of the mesh.
+        let mut arrived = arrived;
+        if kind == Goal::Use
+            && !arrived
+            && c.d.on_level()
+            && let Some(spot) = beside(&c, at)
+        {
+            c.d.teleport(spot);
+            c.d.wait(0.5);
+            arrived = true;
+        }
         if kind == Goal::Use && arrived && c.d.on_level() {
             c.d.playing_mut().session.look_at(at);
             let key = c.d.use_key();
@@ -443,6 +459,7 @@ fn walk_and_fight(
     ignore: &mut BTreeMap<EntityId, f32>,
 ) -> bool {
     let end = c.d.time() + seconds;
+    let mut stuck = 0;
     while c.d.on_level() && c.d.time() < end {
         let now = c.d.time();
         let near = c.near_enemies(ESCORT_RANGE);
@@ -460,11 +477,78 @@ fn walk_and_fight(
             // falls back on would end in the pit, three throws back and then for good.
             return false;
         }
+        let before = flat(c.d.session().feet(), to);
         if c.travel(to, reach, LEG_SECONDS.min(end - now)) {
             return true;
         }
+        // Off the mesh and not getting nearer (T09-671: the ledge over `1_5`'s trench, where the
+        // mesh ends and the straight line to a goal runs into a wall for the whole 90 s): go back
+        // to the mesh, from where its routes lead on.
+        if c.d.on_level() && before - flat(c.d.session().feet(), to) < 0.5 {
+            stuck += 1;
+            if stuck >= 2 {
+                stuck = 0;
+                back_to_mesh(c);
+            }
+        } else {
+            stuck = 0;
+        }
     }
     !c.d.on_level()
+}
+
+/// Walk to the nearest part of the navigation mesh when the player stands off it (within 25 m and
+/// 4 m of height); a player who has wandered onto a ledge the mesh does not cover goes back the way
+/// he came.
+fn back_to_mesh(c: &mut City) {
+    let feet = c.d.session().feet();
+    if c.nav
+        .floor_within(feet.x, feet.z, feet.y - 3.0, feet.y + 3.0)
+        .is_some()
+    {
+        return;
+    }
+    let nearest = c
+        .nav
+        .mesh()
+        .nodes
+        .iter()
+        .map(|n| n.center())
+        .filter(|p| (p.y - feet.y).abs() < 4.0 && flat(*p, feet) < 25.0)
+        .min_by(|a, b| flat(*a, feet).total_cmp(&flat(*b, feet)));
+    if let Some(spot) = nearest {
+        eprintln!("[auto] off the mesh at {feet}: back to {spot}");
+        c.travel(spot, 1.5, 15.0);
+    }
+}
+
+/// A spot beside `at` where the player can stand on the level's collision (no mesh floor there, as
+/// in `1_5`'s trench, T09-671): 3 m off in the first of eight directions whose floor is within
+/// 0.6 m of `at`'s height and whose line to `at` is free.
+fn floor_beside(c: &City, at: Vec3) -> Option<Vec3> {
+    let world = c.d.session().collision_world();
+    let walk = ss2_physics::query::QueryFilter {
+        mask: ss2_physics::spatial::Layers::PLATFORM,
+        ..Default::default()
+    };
+    (0..8).find_map(|k| {
+        let a = k as f32 * std::f32::consts::FRAC_PI_4;
+        let spot = Vec3::new(at.x + 3.0 * a.cos(), at.y + 1.5, at.z + 3.0 * a.sin());
+        let ray = ss2_physics::geometry::Ray::new(spot, Vec3::NEG_Y)?;
+        let hit = ss2_physics::query::SpatialQuery::raycast(world, &ray, 4.0, &walk)?;
+        if (hit.point.y - at.y).abs() > 0.6 {
+            return None;
+        }
+        // The eyes see the enemy from there.
+        let eyes = Vec3::new(spot.x, hit.point.y + 1.5, spot.z);
+        let target = at + Vec3::Y * 0.6;
+        let line = target - eyes;
+        let sight = ss2_physics::geometry::Ray::new(eyes, line)?;
+        let blocked =
+            ss2_physics::query::SpatialQuery::raycast(world, &sight, line.length(), &walk)
+                .is_some();
+        (!blocked).then(|| Vec3::new(spot.x, hit.point.y + 0.3, spot.z))
+    })
 }
 
 /// Whether the player stands on the navigation mesh and `to` is on it too, and no route of the
@@ -486,6 +570,29 @@ fn on_floor(c: &City, at: Vec3) -> Option<Vec3> {
     c.nav
         .floor_within(at.x, at.z, at.y - 6.0, at.y + 3.0)
         .map(|y| Vec3::new(at.x, y + 0.3, at.z))
+}
+
+/// A spot on the navigation mesh's floor 1.6 to 3 m from `at` (a switch is a thing to stand
+/// beside, not on), nearest the goal's height.
+fn beside(c: &City, at: Vec3) -> Option<Vec3> {
+    let mut best: Option<(f32, Vec3)> = None;
+    for radius in [1.6_f32, 2.2, 3.0] {
+        for step in 0..8 {
+            let angle = step as f32 * std::f32::consts::FRAC_PI_4;
+            let (x, z) = (at.x + radius * angle.cos(), at.z + radius * angle.sin());
+            if let Some(y) = c.nav.floor_within(x, z, at.y - 3.0, at.y + 3.0) {
+                let spot = Vec3::new(x, y + 0.3, z);
+                let score = (y - at.y).abs() + radius * 0.1;
+                if best.is_none_or(|(s, _)| score < s) {
+                    best = Some((score, spot));
+                }
+            }
+        }
+        if best.is_some() {
+            break;
+        }
+    }
+    best.map(|(_, spot)| spot)
 }
 
 /// `SS2_AUTO_PROBE`: where every enemy stands and whether the navigation mesh leads to it.
@@ -617,6 +724,45 @@ fn probe(level: &str, c: &City) {
             }
         }
     }
+    // `SS2_AUTO_MAP` (`x0,x1,z0,z1,y`): the first surface under `y` on a grid one metre apart, as the
+    // tenths of a metre above the level's own zero (T09-671: the trench of `1_5` chapter 4).
+    if let Ok(spec) = std::env::var("SS2_AUTO_MAP") {
+        let n: Vec<f32> = spec
+            .split(',')
+            .filter_map(|v| v.trim().parse().ok())
+            .collect();
+        if let [x0, x1, z0, z1, y] = n[..] {
+            let world = c.d.session().collision_world();
+            let walk = ss2_physics::query::QueryFilter {
+                mask: ss2_physics::spatial::Layers::PLATFORM,
+                ..Default::default()
+            };
+            let mut z = z0;
+            while z <= z1 {
+                let mut line = format!("z {z:6.1}:");
+                let mut x = x0;
+                while x <= x1 {
+                    let hit = ss2_physics::geometry::Ray::new(Vec3::new(x, y, z), Vec3::NEG_Y)
+                        .and_then(|ray| {
+                            ss2_physics::query::SpatialQuery::raycast(world, &ray, 300.0, &walk)
+                        })
+                        .map(|h| h.point.y);
+                    line += &hit.map_or("  .. ".to_string(), |h| format!("{h:5.1}"));
+                    x += 1.0;
+                }
+                eprintln!("[{level}] MAP {line}");
+                let mut line = format!("z {z:6.1}:");
+                let mut x = x0;
+                while x <= x1 {
+                    let nav = c.nav.floor_within(x, z, y - 100.0, y + 3.0);
+                    line += &nav.map_or("  .. ".to_string(), |h| format!("{h:5.1}"));
+                    x += 1.0;
+                }
+                eprintln!("[{level}] NAV {line}");
+                z += 1.0;
+            }
+        }
+    }
     // `SS2_AUTO_AREAS`: detector areas whose name contains the text, with their state.
     if let Ok(text) = std::env::var("SS2_AUTO_AREAS") {
         for (id, area) in g.trigger_areas() {
@@ -694,10 +840,62 @@ fn stall(c: &City, report: &mut Report, now: f32) {
             p.ground.jumps()
         );
     }
+    // Where the mesh leads from each enemy to the player (T09-671): the nodes under both, the
+    // route within the enemy's own step limits, and how many nodes the enemy's island has.
+    for p in g
+        .alive_puppets()
+        .filter(|p| p.alignment == ss2_game::entities::Alignment::Evil)
+    {
+        let lim = p.nav.settings.limits(p.motion.as_ref());
+        let island = island_size(&c.nav, p.position, lim.up, lim.down);
+        eprintln!(
+            "  STALL route {:?} at {:?}: node {:?} (player's {:?}) route {:?} back {:?} step {:?} island {island:?} fall {:?}",
+            p.params_path
+                .as_deref()
+                .map(|s| s.rsplit('/').next().unwrap_or(s)),
+            p.position,
+            c.nav.node_at(p.position),
+            c.nav.node_at(feet),
+            c.nav
+                .find_waypoints(p.position, feet, lim.down, lim.up)
+                .map(|w| w.len()),
+            c.nav
+                .find_waypoints(feet, p.position, lim.down, lim.up)
+                .map(|w| w.len()),
+            lim,
+            p.nav.settings.ground_limits(p.motion.as_ref()).fall,
+        );
+    }
     report.stalls.push((
         now,
         format!("no chapter event for {QUIET_SECONDS} s at {feet}"),
     ));
+}
+
+/// How many nodes of the mesh a body at `at` reaches over the links of its step limits (counted up
+/// to 5000), `None` with no node under it.
+fn island_size(nav: &ss2_world::nav::NavGraph, at: Vec3, up: f32, down: f32) -> Option<usize> {
+    let nodes = &nav.mesh().nodes;
+    let start = nav.node_at(at)?;
+    let mut seen = vec![false; nodes.len()];
+    let mut queue = vec![start];
+    seen[start] = true;
+    let mut next = 0;
+    while next < queue.len() && queue.len() < 5000 {
+        let owner = queue[next];
+        next += 1;
+        for link in &nodes[owner].links {
+            let t = link.target as usize;
+            let (x, z) = (link.point.x, link.point.z);
+            let change = nodes[t].height_at(x, z) - nodes[owner].height_at(x, z);
+            if seen[t] || change > up || -change > down {
+                continue;
+            }
+            seen[t] = true;
+            queue.push(t);
+        }
+    }
+    Some(queue.len())
 }
 
 fn print_report(level: &str, c: &City, r: &Report) {
@@ -848,6 +1046,57 @@ fn auto_5_4() {
 #[ignore = "long, run by hand"]
 fn auto_5_6() {
     auto_stuck("5_6_skyislands");
+}
+
+/// T09-672: the switch of `3_1`'s first chapter (`StaticModel086`), used from a spot beside it,
+/// ends the chapter and starts the next.
+#[test]
+#[ignore = "T09-672: data-gated, a minute"]
+fn the_switch_of_3_1_ends_the_first_chapter() {
+    let _ = ss2_testkit::require_game_data!();
+    let mut c = {
+        let d = Driver::start_at("3_1_chifang_suburbs", None).expect("game data");
+        City {
+            d,
+            nav: navigation("3_1_chifang_suburbs"),
+            side: false,
+        }
+    };
+    c.d.wait(3.0);
+    let g = c.d.session().gameplay();
+    let switch = g
+        .macros()
+        .awaited_events()
+        .into_iter()
+        .find(|(e, n)| n == "Used" && g.entity_name(*e) == Some("StaticModel086"))
+        .map(|(e, _)| e)
+        .expect("a script waits for the switch to be used");
+    let at = g.entity_position(switch).expect("the switch is placed");
+    eprintln!("switch at {at:?}");
+    let spot = std::env::var("SS2_AUTO_FROM")
+        .ok()
+        .map(|v| {
+            let n: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            Vec3::new(n[0], n[1], n[2])
+        })
+        .unwrap_or(at + Vec3::new(1.5, 0.3, 0.0));
+    c.d.teleport(spot);
+    c.d.wait(1.0);
+    eprintln!("player at {:?}", c.d.session().feet());
+    c.d.playing_mut().session.look_at(at);
+    let key = c.d.use_key();
+    c.press(key);
+    c.d.wait(2.0);
+    let ended = c.d.run_until(60.0, |d| d.seen("Started@ChapterInfo001_b"));
+    for (t, e) in
+        c.d.events
+            .iter()
+            .filter(|(_, e)| e.contains("Chapter") || e.contains("Used@"))
+    {
+        eprintln!("  t={t:.1} {e}");
+    }
+    eprintln!("unsupported: {}", c.d.unsupported());
+    assert!(ended, "the switch did not start the next chapter");
 }
 
 /// `1_6_inside_temple`, chapter 7: the explosive switch lights a fuze, the fuze's clips raise
