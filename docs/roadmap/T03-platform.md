@@ -34,7 +34,7 @@ handle suspend/surface-loss in the lifecycle contract; no mouse-only assumptions
 - [ ] **T03-022** · Android perf: thermal state API hooks, Adaptive Performance/frame-pacing (Swappy), sustained-perf mode, battery saver detection · `M` · `PHASE 2`
 - [ ] **T03-023** · Android storage/memory: low-memory callbacks → asset cache shrink; large-file mmap behavior on content URIs · `M` · `PHASE 2`
 - [ ] **T03-024** · Android packaging: signing, versioning, permissions minimal, Play/F-Droid policy notes (data supplied by user). Now: the APK is signed with a throwaway debug key and has version 0.0.0 / code 16777216 from the crate version, no permissions · `M` · `P1`
-- [ ] **T03-009** · Touch controls framework: virtual stick, look-pad, fire/jump/crouch/reload/weapon-switch buttons, layout presets, per-button scale/opacity, left/right-handed, edit mode (UI side in T10-006); without it the app cannot be played on a phone yet (only with a pad or keyboard and mouse attached) · `L` · `P1`
+- [~] **T03-009** [INPRG @Ihor-Ihorevych/agent · branch `T03-009-touch-controls-framework-virtual` · 2026-12-19] · Touch controls framework: virtual stick, look-pad, fire/jump/crouch/reload/weapon-switch buttons, layout presets, per-button scale/opacity, left/right-handed, edit mode (UI side in T10-006); without it the app cannot be played on a phone yet (only with a pad or keyboard and mouse attached) · `L` · `P1`
 - [ ] **T03-025** · Aim assist & gyro aiming (optional), sensitivity curves, auto-fire option · `M` · `PHASE 2`
 
 ## PHASE 2 — Other platforms (M10)
