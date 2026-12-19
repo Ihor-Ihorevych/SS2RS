@@ -413,6 +413,19 @@ fn drive(level: &str, seconds: f32) -> (City, Report) {
                 c.d.wait(0.5);
             }
         }
+        // A switch the walk did not reach (the bot is on a roof or a floor it cannot come down
+        // from: T09-672, `3_1`'s first chapter waits for a switch that stands on the street the bot
+        // had left by teleport): beside it, never on it, on a floor of the mesh.
+        let mut arrived = arrived;
+        if kind == Goal::Use
+            && !arrived
+            && c.d.on_level()
+            && let Some(spot) = beside(&c, at)
+        {
+            c.d.teleport(spot);
+            c.d.wait(0.5);
+            arrived = true;
+        }
         if kind == Goal::Use && arrived && c.d.on_level() {
             c.d.playing_mut().session.look_at(at);
             let key = c.d.use_key();
@@ -557,6 +570,29 @@ fn on_floor(c: &City, at: Vec3) -> Option<Vec3> {
     c.nav
         .floor_within(at.x, at.z, at.y - 6.0, at.y + 3.0)
         .map(|y| Vec3::new(at.x, y + 0.3, at.z))
+}
+
+/// A spot on the navigation mesh's floor 1.6 to 3 m from `at` (a switch is a thing to stand
+/// beside, not on), nearest the goal's height.
+fn beside(c: &City, at: Vec3) -> Option<Vec3> {
+    let mut best: Option<(f32, Vec3)> = None;
+    for radius in [1.6_f32, 2.2, 3.0] {
+        for step in 0..8 {
+            let angle = step as f32 * std::f32::consts::FRAC_PI_4;
+            let (x, z) = (at.x + radius * angle.cos(), at.z + radius * angle.sin());
+            if let Some(y) = c.nav.floor_within(x, z, at.y - 3.0, at.y + 3.0) {
+                let spot = Vec3::new(x, y + 0.3, z);
+                let score = (y - at.y).abs() + radius * 0.1;
+                if best.is_none_or(|(s, _)| score < s) {
+                    best = Some((score, spot));
+                }
+            }
+        }
+        if best.is_some() {
+            break;
+        }
+    }
+    best.map(|(_, spot)| spot)
 }
 
 /// `SS2_AUTO_PROBE`: where every enemy stands and whether the navigation mesh leads to it.
@@ -1010,6 +1046,57 @@ fn auto_5_4() {
 #[ignore = "long, run by hand"]
 fn auto_5_6() {
     auto_stuck("5_6_skyislands");
+}
+
+/// T09-672: the switch of `3_1`'s first chapter (`StaticModel086`), used from a spot beside it,
+/// ends the chapter and starts the next.
+#[test]
+#[ignore = "T09-672: data-gated, a minute"]
+fn the_switch_of_3_1_ends_the_first_chapter() {
+    let _ = ss2_testkit::require_game_data!();
+    let mut c = {
+        let d = Driver::start_at("3_1_chifang_suburbs", None).expect("game data");
+        City {
+            d,
+            nav: navigation("3_1_chifang_suburbs"),
+            side: false,
+        }
+    };
+    c.d.wait(3.0);
+    let g = c.d.session().gameplay();
+    let switch = g
+        .macros()
+        .awaited_events()
+        .into_iter()
+        .find(|(e, n)| n == "Used" && g.entity_name(*e) == Some("StaticModel086"))
+        .map(|(e, _)| e)
+        .expect("a script waits for the switch to be used");
+    let at = g.entity_position(switch).expect("the switch is placed");
+    eprintln!("switch at {at:?}");
+    let spot = std::env::var("SS2_AUTO_FROM")
+        .ok()
+        .map(|v| {
+            let n: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            Vec3::new(n[0], n[1], n[2])
+        })
+        .unwrap_or(at + Vec3::new(1.5, 0.3, 0.0));
+    c.d.teleport(spot);
+    c.d.wait(1.0);
+    eprintln!("player at {:?}", c.d.session().feet());
+    c.d.playing_mut().session.look_at(at);
+    let key = c.d.use_key();
+    c.press(key);
+    c.d.wait(2.0);
+    let ended = c.d.run_until(60.0, |d| d.seen("Started@ChapterInfo001_b"));
+    for (t, e) in
+        c.d.events
+            .iter()
+            .filter(|(_, e)| e.contains("Chapter") || e.contains("Used@"))
+    {
+        eprintln!("  t={t:.1} {e}");
+    }
+    eprintln!("unsupported: {}", c.d.unsupported());
+    assert!(ended, "the switch did not start the next chapter");
 }
 
 /// `1_6_inside_temple`, chapter 7: the explosive switch lights a fuze, the fuze's clips raise
