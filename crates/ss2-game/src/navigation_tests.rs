@@ -589,3 +589,103 @@ fn only_a_small_island_with_no_route_looks_for_a_drop() {
     };
     assert!(find_drop(&i).is_none());
 }
+
+/// A ramp under a slab (T09-673): `0` the foot of the ramp (floor 0), `1` and `2` the slab one
+/// storey up (floor 1.9, linked to `0` across a flat edge: a rise inside the 2 m step-up with
+/// nothing to climb), `5` the ramp's own floor under the slab, and the ramp's real way up, `3`
+/// (floor 0.95) and `4` (floor 1.9) beside it.
+fn ramp_under_a_slab() -> NavGraph {
+    let rects = [
+        (0, 0, 10, 10),   // 0: the foot of the ramp
+        (10, 0, 10, 10),  // 1: the slab over the ramp
+        (20, 0, 10, 10),  // 2: the slab, where the foe stands
+        (0, 10, 10, 10),  // 3: the ramp, half way
+        (10, 10, 10, 10), // 4: the ramp's top, level with the slab
+        (10, 0, 10, 10),  // 5: the ramp's floor under the slab
+    ];
+    let floors = [0.0_f32, 1.9, 1.9, 0.95, 1.9, 0.0];
+    let mut mesh = mesh_of(&rects);
+    for (node, floor) in mesh.nodes.iter_mut().zip(floors) {
+        node.plane = [floor, 0.0, 0.0];
+        for link in &mut node.links {
+            link.height = floor;
+            link.point.y = floor;
+        }
+    }
+    NavGraph::new(mesh)
+}
+
+/// A navigator that walks the route the mesh gives from `start` to `foe`, on its first crossing.
+fn on_the_way(graph: &NavGraph, start: Vec3, foe: Vec3) -> (Navigator, Vec3) {
+    let waypoints = graph.find_waypoints(start, foe, 8.0, 2.0).expect("a route");
+    let goal = waypoints[1];
+    let nav = Navigator {
+        phase: Phase::Navigating {
+            path: Some(Path {
+                goal,
+                waypoints,
+                index: 1,
+                destination: foe,
+                made_at: 0.0,
+            }),
+            held_goal: None,
+        },
+        ..Navigator::default()
+    };
+    (nav, goal)
+}
+
+/// The nodes the route from `from` to `foe` crosses between, for the crossings `nav` remembers.
+fn crossings_of(graph: &NavGraph, nav: &Navigator, from: Vec3, foe: Vec3) -> Vec<(u32, u32)> {
+    let i = input(graph, from, foe, 0.0);
+    let path = cache_path(&i, &avoid_pairs(&nav.false_links)).expect("a route");
+    path.waypoints
+        .iter()
+        .skip(1)
+        .filter_map(|&w| graph.crossing_floor(w).map(|(a, b, _)| (a, b)))
+        .collect()
+}
+
+#[test]
+fn a_crossing_that_leaves_the_puppet_under_the_floor_it_enters_is_not_taken_again() {
+    let graph = ramp_under_a_slab();
+    let foe = Vec3::new(25.0, 1.9, 5.0);
+    let start = Vec3::new(5.0, 0.0, 5.0);
+    let (mut nav, goal) = on_the_way(&graph, start, foe);
+    // The mesh's shortest route is the flat link between the ramp's foot and the slab.
+    assert_eq!(crossings_of(&graph, &nav, start, foe)[0], (0, 1));
+    assert_eq!(graph.crossing_floor(goal), Some((0, 1, 1.9)));
+
+    // The puppet reaches that crossing's waypoint, still on the ramp's floor.
+    let under = Vec3::new(goal.x, 0.0, goal.z);
+    let _ = nav.drive(&input(&graph, under, foe, 0.04));
+    assert_eq!(nav.false_links.len(), 1);
+    assert_eq!((nav.false_links[0].0, nav.false_links[0].1), (0, 1));
+    assert!(nav.path().is_none(), "the path is dropped");
+
+    // The next plan starts on the ramp's floor under the slab, not on the slab, and does not take
+    // the crossing again.
+    let crossings = crossings_of(&graph, &nav, under, foe);
+    assert!(!crossings.contains(&(0, 1)), "{crossings:?}");
+    assert_eq!(crossings[0].0, 5, "{crossings:?}");
+}
+
+#[test]
+fn a_crossing_the_puppet_climbs_is_not_remembered_and_a_remembered_one_is_forgotten() {
+    let graph = ramp_under_a_slab();
+    let foe = Vec3::new(25.0, 1.9, 5.0);
+    // Standing on the ramp's half-way floor and reaching the crossing to its top: 0.95 m to climb
+    // is a ramp, not a slab over the head.
+    let start = Vec3::new(5.0, 0.95, 15.0);
+    let (mut nav, goal) = on_the_way(&graph, start, foe);
+    assert_eq!(graph.crossing_floor(goal), Some((3, 4, 1.9)));
+    let _ = nav.drive(&input(&graph, Vec3::new(goal.x, 0.95, goal.z), foe, 0.04));
+    assert!(nav.false_links.is_empty());
+
+    // A remembered crossing goes after its time.
+    nav.false_links.push((0, 1, 5.0));
+    let _ = nav.drive(&input(&graph, start, foe, 4.0));
+    assert_eq!(nav.false_links.len(), 1);
+    let _ = nav.drive(&input(&graph, start, foe, 6.0));
+    assert!(nav.false_links.is_empty());
+}

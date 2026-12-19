@@ -183,6 +183,16 @@ impl Grid {
     }
 }
 
+/// How [`NavGraph::waypoints`] finds the nodes under its end points.
+#[derive(Clone, Copy)]
+enum Plan {
+    /// The original's own single node under each point.
+    Original,
+    /// All of [`NavGraph::candidates`] (T09-126); a start whose floor is more than this over the
+    /// first point is left out unless that leaves none (T09-673).
+    Tolerant(f32),
+}
+
 /// The most nodes [`NavGraph::candidates`] returns for a point.
 const MAX_CANDIDATES: usize = 4;
 
@@ -514,7 +524,8 @@ impl NavGraph {
     /// points are on the mesh but no route connects them.
     #[must_use]
     pub fn find_path(&self, from: Vec3, to: Vec3) -> Option<Vec<Vec3>> {
-        let waypoints = self.waypoints(from, to, f32::INFINITY, f32::INFINITY, false, &[])?;
+        let waypoints =
+            self.waypoints(from, to, f32::INFINITY, f32::INFINITY, Plan::Original, &[])?;
         Some(self.smooth(waypoints))
     }
 
@@ -538,7 +549,14 @@ impl NavGraph {
         step_down: f32,
         step_up: f32,
     ) -> Option<Vec<Vec3>> {
-        self.waypoints(from, to, step_down, step_up, true, &[])
+        self.waypoints(
+            from,
+            to,
+            step_down,
+            step_up,
+            Plan::Tolerant(f32::INFINITY),
+            &[],
+        )
     }
 
     /// [`Self::find_waypoints`] that does not cross the node pairs in `avoid` (either way): the
@@ -555,7 +573,39 @@ impl NavGraph {
         step_up: f32,
         avoid: &[(u32, u32)],
     ) -> Option<Vec<Vec3>> {
-        self.waypoints(from, to, step_down, step_up, true, avoid)
+        self.waypoints(
+            from,
+            to,
+            step_down,
+            step_up,
+            Plan::Tolerant(f32::INFINITY),
+            avoid,
+        )
+    }
+
+    /// [`Self::find_waypoints_avoiding`] for a body whose feet are known to be on a floor under
+    /// the one the mesh puts it on: the search does not start from a node whose floor at `from`
+    /// is more than `max_floor_above` over `from` (a slab over a ramp, T09-673: the puppet that
+    /// walked through a crossing under the slab is on the ramp, not on the slab it overlaps),
+    /// unless that leaves it no start at all.
+    #[must_use]
+    pub fn find_waypoints_avoiding_from_below(
+        &self,
+        from: Vec3,
+        to: Vec3,
+        step_down: f32,
+        step_up: f32,
+        avoid: &[(u32, u32)],
+        max_floor_above: f32,
+    ) -> Option<Vec<Vec3>> {
+        self.waypoints(
+            from,
+            to,
+            step_down,
+            step_up,
+            Plan::Tolerant(max_floor_above),
+            avoid,
+        )
     }
 
     /// The two nodes a route's waypoint crosses between: `waypoint` is one of the points
@@ -577,8 +627,45 @@ impl NavGraph {
             .map(|l| (l.target, entered as u32))
     }
 
+    /// The link that `waypoint` (a point [`Self::find_waypoints`] returns for a crossing) was made
+    /// from: `(node it leaves, node it enters, the height of the entered node's floor at the
+    /// point)`; `None` for a point that is not one. Unlike [`Self::crossing_at`] it does not take
+    /// "the node under the point" (two floors over one another, a ramp under a slab, give the
+    /// wrong one) but the link whose own point, direction and height make the waypoint (T09-673).
+    #[must_use]
+    pub fn crossing_floor(&self, waypoint: Vec3) -> Option<(u32, u32, f32)> {
+        for &entered in self.grid.candidates(waypoint.x, waypoint.z) {
+            let target = &self.mesh.nodes[entered as usize];
+            for back in &target.links {
+                // The way back leaves the entered node against the way in: the waypoint is the
+                // link's point moved 0.01 m in the way in.
+                let d = back.direction.push();
+                if (back.point.x - d.x - waypoint.x).abs() > 0.02
+                    || (back.point.z - d.z - waypoint.z).abs() > 0.02
+                {
+                    continue;
+                }
+                let owner = &self.mesh.nodes[back.target as usize];
+                let forward = owner.links.iter().any(|l| {
+                    l.target == entered
+                        && (l.point.x - back.point.x).abs() < 1e-3
+                        && (l.point.z - back.point.z).abs() < 1e-3
+                        && (l.height - waypoint.y).abs() < 0.01
+                });
+                if forward {
+                    return Some((
+                        back.target,
+                        entered,
+                        target.height_at(waypoint.x, waypoint.z),
+                    ));
+                }
+            }
+        }
+        None
+    }
+
     /// [`Self::find_waypoints`], with the nodes under the end points either the original's own
-    /// (`tolerant` false) or all of [`Self::candidates`] (T09-126: a point on a stub doorway is on
+    /// (`Plan::Original`) or all of [`Self::candidates`] (T09-126: a point on a stub doorway is on
     /// the large node it overlaps too; the search starts from every candidate of `from` at once and
     /// ends on the first candidate of `to` it reaches, and two points that share a candidate need
     /// no route).
@@ -588,14 +675,24 @@ impl NavGraph {
         to: Vec3,
         step_down: f32,
         step_up: f32,
-        tolerant: bool,
+        plan: Plan,
         avoid: &[(u32, u32)],
     ) -> Option<Vec<Vec3>> {
-        let (starts, ends) = if tolerant {
-            (
-                self.candidates(from, step_down, step_up),
-                self.candidates(to, step_down, step_up),
-            )
+        let (starts, ends) = if let Plan::Tolerant(max_floor_above) = plan {
+            let mut starts = self.candidates(from, step_down, step_up);
+            if max_floor_above.is_finite() {
+                let mut below = Candidates::default();
+                for &n in starts.as_slice() {
+                    let floor = self.mesh.nodes[n as usize].height_at(from.x, from.z);
+                    if floor - from.y <= max_floor_above {
+                        below.push(n);
+                    }
+                }
+                if below.len > 0 {
+                    starts = below;
+                }
+            }
+            (starts, self.candidates(to, step_down, step_up))
         } else {
             let single = |p: Vec3| {
                 let mut c = Candidates::default();
