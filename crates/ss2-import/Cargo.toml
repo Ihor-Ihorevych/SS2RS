@@ -1,0 +1,17 @@
+[package]
+name = "ss2-import"
+description = "game-data import: copy the player's install into app storage with progress, resume and a folder-picker backend (T03-007)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+tempfile.workspace = true
