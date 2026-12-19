@@ -1121,3 +1121,156 @@ fn the_last_row_of_a_tab_counts_in_its_badge() {
     assert_eq!(s.changed_in_tab(2), 1);
     assert_eq!(s.view(0).iter().filter(|r| r.changed).count(), 1);
 }
+
+/// A page with a selector (`preset`: low, high, custom) over two member rows, and one row that is not a member.
+fn preset_screen() -> SettingsScreen {
+    let rows = vec![
+        RowSpec::new(
+            "preset",
+            "Preset",
+            words(&["low", "high", "custom"]),
+            "high",
+        ),
+        RowSpec::new("detail", "Detail", words(&["half", "full"]), "full"),
+        RowSpec::new(
+            "decals",
+            "Decals",
+            RowKind::Count {
+                min: 0,
+                max: 400,
+                step: 50,
+            },
+            "400",
+        ),
+        RowSpec::new("vsync", "Vsync", RowKind::Toggle, "on"),
+    ];
+    let mut s = SettingsScreen::new(vec![TabSpec::new("Video", rows)], 15.0).unwrap();
+    s.link_preset(PresetSpec {
+        row: "preset".into(),
+        custom: "custom".into(),
+        presets: vec![
+            (
+                "low".into(),
+                vec![
+                    ("detail".into(), "half".into()),
+                    ("decals".into(), "50".into()),
+                ],
+            ),
+            (
+                "high".into(),
+                vec![
+                    ("detail".into(), "full".into()),
+                    ("decals".into(), "400".into()),
+                ],
+            ),
+        ],
+    })
+    .unwrap();
+    s
+}
+
+#[test]
+fn choosing_a_preset_sets_its_member_rows_and_changing_a_member_names_the_preset_again() {
+    let mut s = preset_screen();
+    assert_eq!(s.pending("preset"), Some("high"));
+    assert_eq!(s.default_of("preset"), Some("high"));
+    s.set_text("preset", "low").unwrap();
+    assert_eq!(s.pending("detail"), Some("half"));
+    assert_eq!(s.pending("decals"), Some("50"));
+    assert_eq!(s.pending("vsync"), Some("on"));
+    assert_eq!(
+        s.applied("detail"),
+        Some("full"),
+        "nothing is applied before Apply"
+    );
+    // one member off the preset: custom, and the other member keeps its value
+    s.step("decals", Step::Increase).unwrap();
+    assert_eq!(s.pending("preset"), Some("custom"));
+    assert_eq!(s.pending("detail"), Some("half"));
+    // back on a preset's values: its name again
+    s.set_text("decals", "400").unwrap();
+    s.set_text("detail", "full").unwrap();
+    assert_eq!(s.pending("preset"), Some("high"));
+    // stepping the selector goes to the next preset and sets the members
+    s.step("preset", Step::Decrease).unwrap();
+    assert_eq!(s.pending("preset"), Some("low"));
+    assert_eq!(s.pending("decals"), Some("50"));
+    // choosing custom changes no member
+    s.set_text("decals", "100").unwrap();
+    s.set_text("preset", "custom").unwrap();
+    assert_eq!(s.pending("preset"), Some("custom"));
+    assert_eq!(s.pending("decals"), Some("100"));
+}
+
+#[test]
+fn a_preset_is_one_apply_and_the_selector_follows_what_is_applied() {
+    let mut s = preset_screen();
+    s.set_text("preset", "low").unwrap();
+    let outcome = s.apply(0.0).unwrap();
+    let ids: Vec<&str> = outcome.changes.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(ids, ["preset", "detail", "decals"]);
+    assert_eq!(s.applied("preset"), Some("low"));
+    // a load of a member (the host showing its settings) moves the applied selector too, and a load of the selector itself changes nothing
+    s.load("decals", "400").unwrap();
+    assert_eq!(s.applied("preset"), Some("custom"));
+    assert_eq!(s.pending("preset"), Some("custom"));
+    s.load("preset", "low").unwrap();
+    assert_eq!(s.applied("preset"), Some("custom"));
+    // revert and reset
+    s.set_text("preset", "low").unwrap();
+    s.revert();
+    assert_eq!(s.pending("preset"), Some("custom"));
+    s.reset_row("preset").unwrap();
+    assert_eq!(s.pending("detail"), Some("full"));
+    assert_eq!(s.pending("preset"), Some("high"));
+    s.set_text("vsync", "off").unwrap();
+    s.set_text("preset", "low").unwrap();
+    s.reset_all().unwrap();
+    assert_eq!(s.pending("preset"), Some("high"));
+    assert_eq!(s.pending("decals"), Some("400"));
+}
+
+#[test]
+fn a_bad_preset_description_is_refused_at_build_time() {
+    let base = |s: &mut SettingsScreen, spec: PresetSpec| s.link_preset(spec);
+    let mut s = preset_screen();
+    let spec = |row: &str, custom: &str, member: &str, value: &str| PresetSpec {
+        row: row.into(),
+        custom: custom.into(),
+        presets: vec![("low".into(), vec![(member.into(), value.into())])],
+    };
+    // already linked, unknown row, not a choice, unknown member, a value its row refuses, the selector as its own member, a missing custom word
+    for bad in [
+        spec("preset", "custom", "detail", "half"),
+        spec("nope", "custom", "detail", "half"),
+        spec("vsync", "custom", "detail", "half"),
+        spec("detail", "full", "nope", "half"),
+        spec("detail", "full", "decals", "9999"),
+        spec("detail", "full", "detail", "half"),
+        spec("detail", "huge", "decals", "50"),
+    ] {
+        assert!(matches!(base(&mut s, bad), Err(SettingsError::Build(_))));
+    }
+    // presets that name different members
+    let mut s2 = SettingsScreen::new(
+        vec![TabSpec::new(
+            "T",
+            vec![
+                RowSpec::new("p", "P", words(&["a", "b", "x"]), "x"),
+                RowSpec::new("m", "M", RowKind::Toggle, "on"),
+                RowSpec::new("n", "N", RowKind::Toggle, "on"),
+            ],
+        )],
+        15.0,
+    )
+    .unwrap();
+    let err = s2.link_preset(PresetSpec {
+        row: "p".into(),
+        custom: "x".into(),
+        presets: vec![
+            ("a".into(), vec![("m".into(), "on".into())]),
+            ("b".into(), vec![("n".into(), "on".into())]),
+        ],
+    });
+    assert!(matches!(err, Err(SettingsError::Build(_))));
+}
