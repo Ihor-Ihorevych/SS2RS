@@ -730,6 +730,8 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
     app.sound = AppAudio::new(options.audio);
     app.sound
         .set_extra_volumes(app.game.audio.voice, app.game.audio.ui);
+    app.sound
+        .set_voice_attenuation(app.game.audio.voice_attenuation());
     app.start_level = options.start_level;
     app.start_chapter = options.start_chapter;
     app.debug_shots = options.debug_shots;
@@ -1602,6 +1604,10 @@ impl App {
             self.sound
                 .set_extra_volumes(self.game.audio.voice, self.game.audio.ui);
         }
+        if old.audio.voice_high != self.game.audio.voice_high {
+            self.sound
+                .set_voice_attenuation(self.game.audio.voice_attenuation());
+        }
         if old.gameplay.difficulty != self.game.gameplay.difficulty
             && let Some(Phase::Playing(playing)) = &mut self.phase
         {
@@ -2156,10 +2162,15 @@ impl App {
                         stay = line.stay,
                         "script message"
                     );
-                    self.hud
-                        .say(hud_view::talker_of(line.speaker), &line.text, line.stay);
+                    // T10-141: the Game options' boxes say which speakers are written and which are heard.
+                    if self.game.speech.subtitles_of(line.speaker) {
+                        self.hud
+                            .say(hud_view::talker_of(line.speaker), &line.text, line.stay);
+                    }
                     // T06-030: and heard.
-                    if let Some(sound) = &line.sound {
+                    if let Some(sound) = &line.sound
+                        && self.game.speech.voice_of(line.speaker)
+                    {
                         self.sound.say(&mut playing.sounds, line.speaker, sound);
                     }
                     // T09-286: a found secret's jingle.
@@ -3896,7 +3907,9 @@ impl AppHandler for App {
                 menu_view::SELECT_SOUND,
                 menu_view::BACK_SOUND,
             ]);
-            self.sound.menu_music(menu_view::MUSIC, menu);
+            // The options screen's "Menu music" box: off leaves the menus silent.
+            self.sound
+                .menu_music(menu_view::MUSIC, menu && self.game.audio.menu_music);
         }
         self.sound.sync(
             &self.state.settings,

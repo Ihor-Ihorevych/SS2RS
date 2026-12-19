@@ -40,6 +40,16 @@ fn everything_different() -> GameSettings {
         voice: 0.55,
         ui: 0.1,
         movie: 0.35,
+        menu_music: false,
+        voice_high: false,
+    };
+    s.speech = SpeechSettings {
+        netricsa_voice: false,
+        netricsa_subtitles: false,
+        sam_voice: true,
+        sam_subtitles: false,
+        npc_voice: false,
+        npc_subtitles: true,
     };
     s.gameplay = GameplaySettings {
         difficulty: Difficulty::Serious,
@@ -102,7 +112,10 @@ fn the_screen_has_seven_tabs_and_a_row_for_every_option_the_game_has() {
         QualitySettings::options().len() + GRAPHICS_EXTRA_ROWS.len() - 1,
         "the texture detail row stands on the Video page, as in the original"
     );
-    assert_eq!(screen.rows_in(2).len(), AUDIO_ROWS.len());
+    assert_eq!(
+        screen.rows_in(2).len(),
+        AUDIO_ROWS.len() + AUDIO_EXTRA_ROWS.len()
+    );
     assert_eq!(screen.rows_in(3).len(), GAMEPLAY_ROWS.len());
     assert_eq!(screen.rows_in(4).len(), CONTROLS_ROWS.len());
     assert_eq!(screen.rows_in(5).len(), OPTION_NAMES.len());
@@ -731,6 +744,7 @@ fn the_volumes_reach_the_mixer_and_come_back() {
             voice: 1.0,
             ui: 1.0,
             movie: DEFAULT_MOVIE_VOLUME,
+            ..AudioSettings::default()
         }
     );
     let v = AudioSettings {
@@ -740,6 +754,7 @@ fn the_volumes_reach_the_mixer_and_come_back() {
         voice: 0.9,
         ui: 0.1,
         movie: DEFAULT_MOVIE_VOLUME,
+        ..AudioSettings::default()
     };
     v.apply(&mut audio);
     assert_eq!(AudioSettings::read(&audio), v);
@@ -1646,4 +1661,103 @@ fn the_default_settings_button_of_the_video_page_puts_the_quality_back_to_the_de
         QualitySettings::default()
     );
     assert_eq!(screen.pending("quality_preset"), Some("high"));
+}
+
+#[test]
+fn the_audio_page_has_the_menu_music_and_voice_boxes_after_its_four_sliders() {
+    let mut screen = default_screen();
+    let ids: Vec<String> = screen.rows_in(2).iter().map(|r| r.id.clone()).collect();
+    assert_eq!(
+        &ids[..6],
+        [
+            "master_volume",
+            "sfx_volume",
+            "music_volume",
+            "movie_volume",
+            "menu_music",
+            "voice_level"
+        ]
+    );
+    // on and high as the original starts
+    assert_eq!(screen.pending("menu_music"), Some("on"));
+    assert_eq!(screen.pending("voice_level"), Some("high"));
+    assert_eq!(screen.display_value("voice_level").as_deref(), Some("High"));
+    screen.set_text("menu_music", "off").unwrap();
+    screen.set_text("voice_level", "low").unwrap();
+    // each is one change, applied at once, and neither asks for a confirmation
+    let out = screen.apply(0.0).unwrap();
+    assert_eq!(out.changes.len(), 2);
+    assert_eq!(out.confirm_until, None);
+    let audio = applied_settings(&screen).unwrap().audio;
+    assert!(!audio.menu_music && !audio.voice_high);
+    assert_eq!(audio.voice_attenuation(), VOICE_ATTENUATION_LOW);
+    assert_eq!(
+        AudioSettings::default().voice_attenuation(),
+        VOICE_ATTENUATION_HIGH
+    );
+    assert_eq!(section_of("menu_music"), Some(Section::Audio));
+    assert_eq!(section_of("voice_level"), Some(Section::Audio));
+}
+
+#[test]
+fn the_game_page_has_the_six_speech_boxes_and_each_reads_back() {
+    let mut screen = default_screen();
+    let ids: Vec<String> = screen.rows_in(3).iter().map(|r| r.id.clone()).collect();
+    assert_eq!(
+        &ids[1..7],
+        [
+            "netricsa_voice",
+            "netricsa_subtitles",
+            "sam_voice",
+            "sam_subtitles",
+            "npc_voice",
+            "npc_subtitles"
+        ]
+    );
+    for id in &ids[1..7] {
+        assert_eq!(screen.pending(id), Some("on"), "{id}");
+        assert_eq!(section_of(id), Some(Section::Gameplay));
+    }
+    screen.set_text("sam_voice", "off").unwrap();
+    screen.set_text("npc_subtitles", "off").unwrap();
+    screen.apply(0.0).unwrap();
+    let speech = applied_settings(&screen).unwrap().speech;
+    assert_eq!(
+        speech,
+        SpeechSettings {
+            sam_voice: false,
+            npc_subtitles: false,
+            ..SpeechSettings::default()
+        }
+    );
+    // each speaker has its own pair
+    assert!(!speech.voice_of(Speaker::Player) && speech.subtitles_of(Speaker::Player));
+    assert!(speech.voice_of(Speaker::Puppet) && !speech.subtitles_of(Speaker::Puppet));
+    assert!(speech.voice_of(Speaker::Netricsa) && speech.subtitles_of(Speaker::Netricsa));
+}
+
+#[test]
+fn the_audio_and_speech_choices_are_saved_and_an_older_file_has_the_defaults() {
+    let mut chosen = GameSettings::default();
+    chosen.audio.menu_music = false;
+    chosen.audio.voice_high = false;
+    chosen.speech.netricsa_subtitles = false;
+    chosen.speech.npc_voice = false;
+    let text = chosen.options_text();
+    for line in [
+        "menu_music = \"off\"",
+        "voice_level = \"low\"",
+        "netricsa_subtitles = \"off\"",
+        "npc_voice = \"off\"",
+        "sam_voice = \"on\"",
+    ] {
+        assert!(text.contains(line), "{line}\n{text}");
+    }
+    let back = GameSettings::default().with_options_text(&text);
+    assert_eq!((back.audio, back.speech), (chosen.audio, chosen.speech));
+    // a file from before these rows: everything stays as it was (on, high)
+    let old = GameSettings::default().with_options_text("fov = \"90\"\n");
+    assert_eq!(old.speech, SpeechSettings::default());
+    assert!(old.audio.menu_music && old.audio.voice_high);
+    assert_eq!(old.video.fov, 90.0);
 }

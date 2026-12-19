@@ -1331,6 +1331,30 @@ fn speech_lowers_the_effects_but_not_itself() {
 }
 
 #[test]
+fn the_voice_setting_changes_how_far_speech_lowers_the_effects() {
+    for (attenuation, expected) in [(0.6, 0.6), (0.9, 0.9), (5.0, 1.0), (f32::NAN, 0.9)] {
+        let mut m = mixer_with(8);
+        m.set_voice_attenuation(attenuation);
+        m.add_sound(id(1), constant(0.5, 480_000));
+        m.add_sound(id(2), constant(0.5, 480_000));
+        m.play(id(1), &PlayParams::sfx()).unwrap();
+        m.play(
+            id(2),
+            &PlayParams::sfx()
+                .on_bus(Bus::Voice)
+                .with_priority(Priority::CRITICAL),
+        )
+        .unwrap();
+        render(&mut m, 480);
+        let out = render(&mut m, 480)[0];
+        assert!(
+            near(out, (0.5 * expected + 0.5) * CENTRE, 1e-3),
+            "{attenuation}: {out}"
+        );
+    }
+}
+
+#[test]
 fn a_quiet_voice_does_not_lower_the_effects() {
     let mut m = mixer_with(8);
     m.add_sound(id(1), constant(0.5, 480_000));

@@ -134,6 +134,11 @@ impl GameAudio {
         self.engine.set_environment(preset);
     }
 
+    /// How far speech lowers the effects: 0.9 (the default) or 0.6 (the original's low voice setting), see `Mixer::set_voice_attenuation`.
+    pub fn set_voice_attenuation(&mut self, attenuation: f32) {
+        self.engine.set_voice_attenuation(attenuation);
+    }
+
     /// Bring the dynamic music in step with the game's slots (`ss2_game::music::MusicView`, mapped by the app): streamed voices on the
     /// music bus, started, held, resumed and set to their volume as the slots say (`crate::music`). Returns the slots whose track (one
     /// that does not loop) has played to its end.

@@ -91,8 +91,12 @@ fn a_crosshair_pick_overrides_the_profile_and_is_kept_over_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let mut a = app_in(dir.path());
     assert_eq!(a.crosshair.index, 0);
-    // Options, the Game page, down past the difficulty, the combo weapons, the sprinting and the weapons list rows to the crosshair picture, one step on.
-    taps(&mut a, &[Down, Enter, Enter, Down, Down, Down, Down, Right]);
+    // Options, the Game page, down past the difficulty, the six speech boxes, the combo weapons, the sprinting and the weapons list rows to the
+    // crosshair picture, one step on.
+    let mut keys = vec![Down, Enter, Enter];
+    keys.extend([Down; 10]);
+    keys.push(Right);
+    taps(&mut a, &keys);
     assert_eq!(a.game.crosshair.picture, Some(1));
     assert_eq!(a.crosshair.index, 1, "the crosshair drawn follows the pick");
     // Only the picked value is chosen: the colour and the size still belong to the profile.
@@ -110,8 +114,11 @@ fn a_crosshair_pick_overrides_the_profile_and_is_kept_over_a_restart() {
 fn an_edit_reaches_the_settings_the_game_reads_and_both_files() {
     let dir = tempfile::tempdir().unwrap();
     let mut a = app_in(dir.path());
-    // Options, the Game page, its first row, then down to "Combo weapons" and flip it
-    taps(&mut a, &[Down, Enter, Enter, Down, Enter]);
+    // Options, the Game page, its first row, then down past the six speech boxes to "Combo weapons" and flip it
+    let mut keys = vec![Down, Enter, Enter];
+    keys.extend([Down; 7]);
+    keys.push(Enter);
+    taps(&mut a, &keys);
     assert!(a.state.settings.combo_weapons, "the settings file's value");
     assert!(a.game.gameplay.combo_weapons);
     assert!(combo_option(false, &a.state.settings));
