@@ -30,6 +30,8 @@ const CHASED_QUIET_SECONDS: f32 = 400.0;
 const HUNT_NEAR: f32 = 120.0;
 /// Metres within which an enemy is fought before the walk goes on.
 const ESCORT_RANGE: f32 = 25.0;
+/// Metres under the bot's feet from which a goal with no floor under it is a pit, not a place to go.
+const PIT_DEPTH: f32 = 15.0;
 
 /// What the bot goes to for an awaited event, if anything.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -277,6 +279,12 @@ fn drive(level: &str, seconds: f32) -> (City, Report) {
             .filter_map(|(e, name)| {
                 let kind = goal_of(&name)?;
                 let at = g.entity_position(e)?;
+                // A trap's detector far under the floor the bot walks on, where the mesh has
+                // no floor (the pit of `1_6`'s hall, T09-661): a player does not go there, and
+                // the bot would fall in, be thrown back three times and then be left in it.
+                if at.y < feet.y - PIT_DEPTH && on_floor(&c, at).is_none() {
+                    return None;
+                }
                 if visited
                     .get(&(e, name.clone()))
                     .is_some_and(|t| now - t < 300.0)
@@ -401,11 +409,27 @@ fn walk_and_fight(
             }
             continue;
         }
+        if cut_off(c, to) {
+            // Nothing walks there (a pit across the way, T09-661): the straight line the walker
+            // falls back on would end in the pit, three throws back and then for good.
+            return false;
+        }
         if c.travel(to, reach, LEG_SECONDS.min(end - now)) {
             return true;
         }
     }
     !c.d.on_level()
+}
+
+/// Whether the player stands on the navigation mesh and `to` is on it too, and no route of the
+/// mesh joins them (the two halves of a level that a pit divides).
+fn cut_off(c: &City, to: Vec3) -> bool {
+    let feet = c.d.session().feet();
+    c.nav
+        .floor_within(feet.x, feet.z, feet.y - 3.0, feet.y + 3.0)
+        .is_some()
+        && on_floor(c, to).is_some()
+        && c.nav.find_path(feet, to).is_none()
 }
 
 /// A spot to teleport to near `at`: on the navigation mesh's floor under it. A detector hangs a
@@ -552,6 +576,17 @@ fn print_report(level: &str, c: &City, r: &Report) {
             .filter(|(_, e)| e.starts_with("Started@Chapter") || e.starts_with("Finished@Chapter"))
             .collect();
     eprintln!("chapter events: {chapters:?}");
+    // `SS2_AUTO_TRACE=Part,Part`: every event whose name contains one of the parts, with its time.
+    if let Ok(parts) = std::env::var("SS2_AUTO_TRACE") {
+        let parts: Vec<&str> = parts.split(',').collect();
+        for (t, e) in
+            c.d.events
+                .iter()
+                .filter(|(_, e)| parts.iter().any(|p| e.contains(p)))
+        {
+            eprintln!("  traced event {t:.1} {e}");
+        }
+    }
 }
 
 fn run(level: &str, seconds: f32) {
@@ -809,4 +844,62 @@ fn the_player_stands_on_the_cable_car_when_chapter_2_of_2_4_begins() {
         "the player stands at {feet}, the car at {car}"
     );
     assert!(feet.y > car.y - 22.0, "the player fell: {feet}");
+}
+
+/// `1_6_inside_temple`: the pit of `DetectorArea034` (y -54, under the hall) throws a player that
+/// falls in back to a marker, three times; the navigation mesh does not lead across it to the cave
+/// of chapter 6's end, and the bot does not take the trap's detector for a place to go (T09-661).
+#[test]
+#[ignore = "T09-661: data-gated, seconds"]
+fn the_pit_of_1_6_throws_the_player_back_and_the_bot_keeps_out_of_it() {
+    let _ = ss2_testkit::require_game_data!();
+    let mut d = Driver::start_at("1_6_inside_temple", Some("Chapter006")).expect("game data");
+    d.wait(3.0);
+    let (pit, marker, cave) = {
+        let g = d.session().gameplay();
+        let place = |name: &str| {
+            g.named_entities()
+                .find(|(_, n)| *n == name)
+                .and_then(|(id, _)| g.entity_position(id))
+                .unwrap_or_else(|| panic!("{name} is placed"))
+        };
+        (
+            place("DetectorArea034"),
+            place("PathMarker028"),
+            place("DetectorArea025"),
+        )
+    };
+    let nav = navigation("1_6_inside_temple");
+    let city = City {
+        d,
+        nav,
+        side: false,
+    };
+
+    // The mesh has no floor under the trap's detector, and the two halves of the hall are not
+    // joined: a walk straight on ends in the pit.
+    assert!(on_floor(&city, pit).is_none(), "no floor under the pit");
+    let south = Vec3::new(94.6, -24.94, 34.8);
+    let north = Vec3::new(93.4, -24.97, 8.15);
+    assert!(city.nav.find_path(south, cave).is_none());
+    assert!(city.nav.find_path(north, cave).is_some());
+    assert!(on_floor(&city, cave).is_some());
+
+    // Three falls are thrown back to the marker, each with an `Activated`.
+    let mut d = city.d;
+    for fall in 1..=3 {
+        d.teleport(pit + Vec3::new(0.0, 0.5, 0.0));
+        d.wait(3.0);
+        let seen = d
+            .events
+            .iter()
+            .filter(|(_, e)| e == "Activated@DetectorArea034")
+            .count();
+        assert_eq!(seen, fall, "fall {fall} fires the detector once");
+        let feet = d.session().feet();
+        assert!(
+            feet.y > marker.y - 2.0,
+            "fall {fall} is thrown back to the marker, not left in the pit: {feet}"
+        );
+    }
 }
