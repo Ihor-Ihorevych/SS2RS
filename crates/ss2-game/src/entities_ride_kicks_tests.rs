@@ -444,3 +444,189 @@ fn a_ball_that_may_not_trample_or_that_does_not_fall_spares_the_foe_under_it() {
     assert_eq!(fall_on(&mut world, ball, 0.0).kicked, 0, "at rest on it");
     assert_eq!(fall_on(&mut world, ball, -8.0).kicked, 0, "rising off it");
 }
+
+/// The tank's record in short (T09-204): a kick of 50, 4000 of impulse, from a quarter of its
+/// speed, once a second.
+fn walker_kick() -> Kick {
+    Kick {
+        damage: 50.0,
+        min_damage: 50.0,
+        env_multiplier: 10.0,
+        period: 1.0,
+        period_non_puppets: 1.0,
+        impulse: 4000.0,
+        trampling: false,
+        kicked_multiplier: 1.0,
+        min_speed_ratio: 0.25,
+        max_speed_ratio: 1.0,
+        ..ball_kick()
+    }
+}
+
+fn kicking_body(kick: Kick) -> PuppetBody {
+    PuppetBody {
+        stretch: 1.0,
+        view_origin: Vec3::ZERO,
+        shoot_target: Vec3::ZERO,
+        forces_piercing_to_explode: false,
+        bones_move_hulls: false,
+        max_health: None,
+        healing: None,
+        kick: Some(kick),
+    }
+}
+
+/// An evil walker with `kick` at the origin and a character of `health` 1.2 m ahead of it along
+/// -Z, touching.
+fn walker_and_victim(kick: Kick, health: i64) -> (GameplayWorld, EntityId, EntityId) {
+    let mut world = GameplayWorld::new();
+    let (evil, good) = (1, 0);
+    let report = world.spawn_records(&[
+        record(1, "SLeggedCharacterEntity", Vec3::ZERO, 500).member(
+            "SPuppetEntity",
+            "en_baAlignment",
+            RecordValue::Int(evil),
+        ),
+        record(
+            2,
+            "SLeggedCharacterEntity",
+            Vec3::new(0.0, 0.0, -1.2),
+            health,
+        )
+        .member("SPuppetEntity", "en_baAlignment", RecordValue::Int(good)),
+    ]);
+    let walker = report.entities[0].1.unwrap();
+    let victim = report.entities[1].1.unwrap();
+    let puppet = world.puppets.get_mut(&walker).unwrap();
+    assert_eq!(puppet.alignment, Alignment::Evil);
+    puppet.hull = Hull {
+        radius: 0.6,
+        bottom: 0.0,
+        top: 1.8,
+        reach: 0.6,
+    };
+    puppet.body = Some(kicking_body(kick));
+    assert_eq!(world.puppets[&victim].alignment, Alignment::Good);
+    (world, walker, victim)
+}
+
+/// The walker's step of this tick: `speed` metres a second along -Z, its nominal speed 10.
+fn walk(world: &mut GameplayWorld, walker: EntityId, speed: f32) {
+    let dt = 1.0 / 60.0;
+    world.puppets.get_mut(&walker).unwrap().vigour.note_charge(
+        Vec3::new(0.0, 0.0, -speed * dt),
+        dt,
+        10.0,
+    );
+    world.step_vigour(dt);
+}
+
+/// T09-204: what an evil walking kicker runs into besides the player takes its kick too: a
+/// character of the other side, hurt and thrown, once in the period.
+#[test]
+fn a_walker_that_runs_into_a_character_of_the_other_side_kicks_him() {
+    let (mut world, walker, victim) = walker_and_victim(walker_kick(), 500);
+    walk(&mut world, walker, 1.0);
+    assert_eq!(world.puppet(victim).unwrap().health, 500.0, "too slow");
+    walk(&mut world, walker, 6.0);
+    // 50 to 50, below 51 at 0.6 of the nominal speed.
+    assert_eq!(world.puppet(victim).unwrap().health, 450.0);
+    assert!(world.flights.contains_key(&victim), "thrown off");
+    walk(&mut world, walker, 6.0);
+    assert_eq!(world.puppet(victim).unwrap().health, 450.0, "once a period");
+}
+
+#[test]
+fn a_walker_spares_its_own_side_unless_it_kicks_everybody_and_a_kicker_takes_a_share() {
+    let (mut world, walker, victim) = walker_and_victim(walker_kick(), 500);
+    world.puppets.get_mut(&victim).unwrap().alignment = Alignment::Evil;
+    walk(&mut world, walker, 6.0);
+    assert_eq!(world.puppet(victim).unwrap().health, 500.0);
+    // With `ka_bKickAllPuppets` it kicks its own side too: an evil victim takes an evil
+    // dealer's hit six times over (`gpp_bEnemiesCanFightEachother`).
+    let all = Kick {
+        kick_all: true,
+        ..walker_kick()
+    };
+    let (mut world, walker, victim) = walker_and_victim(all, 500);
+    world.puppets.get_mut(&victim).unwrap().alignment = Alignment::Evil;
+    walk(&mut world, walker, 6.0);
+    assert_eq!(world.puppet(victim).unwrap().health, 500.0 - 6.0 * 50.0);
+    // A victim that is a kicker itself takes the share its record says.
+    let (mut world, walker, victim) = walker_and_victim(walker_kick(), 500);
+    world.puppets.get_mut(&victim).unwrap().body = Some(kicking_body(Kick {
+        kicked_multiplier: 0.1,
+        ..walker_kick()
+    }));
+    walk(&mut world, walker, 6.0);
+    assert_eq!(world.puppet(victim).unwrap().health, 495.0);
+}
+
+/// A kicker nobody runs into hurts nobody: a puppet beside it is left alone while it stands.
+#[test]
+fn a_kicker_that_stands_or_runs_away_kicks_nobody() {
+    let (mut world, walker, victim) = walker_and_victim(walker_kick(), 500);
+    walk(&mut world, walker, 0.0);
+    walk(&mut world, walker, -6.0);
+    assert_eq!(world.puppet(victim).unwrap().health, 500.0);
+}
+
+/// T09-204: a crate in the way of a kicker is kicked too, once in the period for things that are
+/// not characters, by the environment's multiple of the damage.
+#[test]
+fn a_walker_that_runs_into_a_crate_breaks_it_with_its_environment_damage() {
+    use crate::prop_hulls::{DEFAULT_MECHANISM, HullKind, PropMechanism, TemplateHull};
+    use crate::props::{Custom, ModelDestruction, Substitute};
+    const CRATE: &str = "Models/Crate.mdl";
+    let (mut world, walker, victim) = walker_and_victim(walker_kick(), 500);
+    // The victim is out of the way: nobody to kick but the crate, 1.2 m ahead.
+    world.puppets.get_mut(&victim).unwrap().position = Vec3::new(30.0, 0.0, 0.0);
+    let record = Record {
+        placement: Some(Transform::from_translation([0.0, 0.0, -1.2])),
+        ..Record::new(9, "SPropEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(1009))
+    .member("SPropEntity", "200", RecordValue::File(CRATE.into()))
+    .member("SPropEntity", "en_fStretch", RecordValue::Float(1.0))
+    .member("SPropEntity", "50", RecordValue::Ref(None))
+    .member("SPropEntity", "52", RecordValue::Int(0));
+    let crate_id = world.spawn_records(&[record]).entities[0].1.unwrap();
+    let data = ModelDestruction {
+        breakable: true,
+        min: Vec3::new(-0.5, 0.0, -0.5),
+        max: Vec3::new(0.5, 1.0, 0.5),
+        custom: Some(Custom {
+            range: None,
+            health: 400,
+            body_type: 0,
+        }),
+        substitute: Substitute::None,
+    };
+    world.prop_models.insert(CRATE.into(), Some(data.clone()));
+    world.prop_mechanisms.insert(
+        (CRATE.into(), DEFAULT_MECHANISM.into()),
+        Ok(PropMechanism {
+            hulls: vec![TemplateHull {
+                kind: HullKind::Box {
+                    half: (data.max - data.min) * 0.5,
+                },
+                position: (data.max + data.min) * 0.5,
+                rotation: Quat::IDENTITY,
+                part: "Main".to_string(),
+                body: true,
+                hinged: false,
+            }],
+            hinge: None,
+            ..PropMechanism::default()
+        }),
+    );
+    let mut prop = world.props.remove(&crate_id).unwrap();
+    world.fit_prop(&mut prop);
+    world.props.insert(crate_id, prop);
+    walk(&mut world, walker, 1.0);
+    assert_eq!(world.sync_deaths(), 0, "too slow");
+    // 50 times the environment's 10: 500 of the crate's 400.
+    walk(&mut world, walker, 6.0);
+    assert_eq!(world.sync_deaths(), 1, "broken");
+    assert_eq!(world.prop_count(), 0);
+}

@@ -423,6 +423,9 @@ impl GameplayWorld {
             .map(|h| (h.feet, h.height))
             .collect();
         let mut hits = Vec::new();
+        // The kickers that moved this step, for what else they run into (T09-204).
+        let mut moved = Vec::new();
+        let ridden = self.player_ridden();
         for puppet in self.puppets.values_mut() {
             // What it asked of its last step is for one look only.
             let (velocity, nominal) = (
@@ -430,17 +433,21 @@ impl GameplayWorld {
                 puppet.vigour.charge_nominal,
             );
             // A rolling ball notes the speed it rolled at too (T09-238).
-            if victims.is_empty()
-                || !puppet.present()
-                || !(puppet.walks_on_ground() || nominal > 0.0)
-            {
+            if !puppet.present() || !(puppet.walks_on_ground() || nominal > 0.0) {
                 continue;
             }
             let Some(kick) = puppet.body.and_then(|b| b.kick) else {
                 continue;
             };
-            if puppet.vigour.kick_wait > 0.0
-                || nominal <= 0.0
+            if nominal <= 0.0 {
+                continue;
+            }
+            // The ride the player drives kicks by its own rule (`kick_from_ride`).
+            if !ridden.contains(&puppet.entity) {
+                moved.push((puppet.entity, puppet.target_id(), velocity, nominal));
+            }
+            if victims.is_empty()
+                || puppet.vigour.kick_wait > 0.0
                 || !(kick.kick_all || puppet.alignment == super::Alignment::Evil)
             {
                 continue;
@@ -473,6 +480,17 @@ impl GameplayWorld {
         }
         for (amount, push) in hits {
             self.boss_kicks_player(amount, push);
+        }
+        // What it runs into besides the player: characters of the other side and the things
+        // that break.
+        for (id, dealer, velocity, nominal) in moved {
+            self.kick_around(
+                id,
+                [velocity, velocity],
+                nominal,
+                dealer,
+                super::ride_kicks::Kicker::Puppet,
+            );
         }
     }
 

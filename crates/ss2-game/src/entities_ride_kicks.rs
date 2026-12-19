@@ -20,7 +20,23 @@
 //! never its own riders. With `ka_bAllowTrampling` it also kicks a character it lands on. A character that lives through the kick and walks is thrown on the arc
 //! of a launched spawnee (`GameplayWorld::launch_puppet`).
 //!
-//! **Stand-ins, labelled:** the touch is measured to the capsule and the blast points, not to the
+//! **Every other kicker** (T09-204: a walking kicker, an aircraft; the player's own ride keeps
+//! the rule above) kicks the same way, on the side of its own alignment, at the speed its mover
+//! asked of the step ([`GameplayWorld::kick_around`], called by the contact kicks of
+//! `entities_air`): the characters on the other side (or all, with `ka_bKickAllPuppets`), the
+//! props and the breakable scenery, each once in its period, the dead spared. A character that
+//! is a kicker itself takes `ka_fKickedDamageMultiplier` of the damage. The damage is credited
+//! to the kicker.
+//!
+//! **Every other kicker** (T09-204: a walking kicker, an aircraft; the player's own ride keeps
+//! the rule above) kicks the same way, on the side of its own alignment, at the speed its mover
+//! asked of the step ([`GameplayWorld::kick_around`], called by the contact kicks of
+//! `entities_air`): the characters on the other side (or all, with `ka_bKickAllPuppets`), the
+//! props and the breakable scenery, each once in its period, the dead spared. A character that
+//! is a kicker itself takes `ka_fKickedDamageMultiplier` of the damage. The damage is credited
+//! to the kicker.
+//!
+//! **Stand-ins, labelled:** the touch is measured to the capsule, the hulls' box of a prop and the blast points, not to the
 //! collision shapes; the speed is the ride's speed before or after its step, whichever runs more
 //! into the thing (the walker the ride moves as stops at a body, which the original's physics
 //! would have pushed); trampling (T09-244) counts a character whose head is no higher than half a
@@ -51,6 +67,15 @@ pub struct RideKicks {
     pub kicked: usize,
 }
 
+/// Whose side a kicker is on, for [`GameplayWorld::kick_around`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Kicker {
+    /// A ride the player drives: the player's side; it also rolls over the dead.
+    PlayersRide,
+    /// Any other puppet, on its own alignment's side.
+    Puppet,
+}
+
 impl GameplayWorld {
     /// The kicks of `ride`, which the player drives at `velocities` (its speed before and after
     /// this tick's step) and whose declared nominal speed is `nominal`; `dealer` is who the
@@ -62,6 +87,21 @@ impl GameplayWorld {
         nominal: f32,
         dealer: TargetId,
     ) -> RideKicks {
+        self.kick_around(ride, velocities, nominal, dealer, Kicker::PlayersRide)
+    }
+
+    /// What the kicker `ride` (a puppet with a kick record) runs into at `velocities`, whose
+    /// declared nominal speed is `nominal`, takes its kick: a character on the other side, or any
+    /// with `ka_bKickAllPuppets`, and the props and breakable scenery (module docs). `dealer` is
+    /// who the damage is credited to; `side` is the kicker's.
+    pub(super) fn kick_around(
+        &mut self,
+        ride: EntityId,
+        velocities: [Vec3; 2],
+        nominal: f32,
+        dealer: TargetId,
+        side: Kicker,
+    ) -> RideKicks {
         let mut out = RideKicks::default();
         let Some(kicker) = self.puppets.get(&ride).filter(|p| p.present()) else {
             return out;
@@ -72,6 +112,20 @@ impl GameplayWorld {
         if nominal <= 0.0 || !nominal.is_finite() {
             return out;
         }
+        // A kicker that is not driven by the player is moved all the time and kicks only what
+        // it runs into: nothing is looked at while its speed is under the least a kick needs
+        // (the speed along any way is no more than its length).
+        if side != Kicker::PlayersRide
+            && !kick.kicks_at(
+                velocities
+                    .iter()
+                    .map(|v| Vec3::new(v.x, 0.0, v.z).length() / nominal)
+                    .fold(f32::MIN, f32::max),
+            )
+        {
+            return out;
+        }
+        let kicker_evil = side == Kicker::Puppet && kicker.alignment == Alignment::Evil;
         let hull = kicker.hull;
         let centre = kicker.position + Vec3::Y * ((hull.bottom + hull.top) * 0.5);
         let forward = super::puppet_forward(kicker);
@@ -104,7 +158,7 @@ impl GameplayWorld {
                 || victim.is_some()
                 || puppet.entity == ride
                 || riders.contains(&puppet.entity)
-                || !(kick.kick_all || puppet.alignment == Alignment::Evil)
+                || !(kick.kick_all || (puppet.alignment == Alignment::Evil) != kicker_evil)
             {
                 continue;
             }
@@ -128,7 +182,12 @@ impl GameplayWorld {
                 ratio = ratio.max(fall);
             }
             if kick.kicks_at(ratio) {
-                victim = Some((puppet.entity, out, kick.damage_at(ratio)));
+                // A kicker that is kicked itself takes its share of the damage.
+                let share = puppet
+                    .body
+                    .and_then(|b| b.kick)
+                    .map_or(1.0, |k| k.kicked_multiplier);
+                victim = Some((puppet.entity, out, kick.damage_at(ratio) * share));
             }
         }
         if let Some((id, way, amount)) = victim
@@ -159,18 +218,18 @@ impl GameplayWorld {
             return out;
         }
         let mut struck = false;
+        // The bodies of the dead are passed through by the living, but a ride rolls over them.
+        let corpses: BTreeSet<TargetId> = if side == Kicker::PlayersRide {
+            BTreeSet::new()
+        } else {
+            self.corpses.iter().map(|c| c.target_id()).collect()
+        };
         for target in self.damage_targets_mut() {
             let id = target.target_id();
-            if struck || id == ride_target || characters.contains(&id) {
+            if struck || id == ride_target || characters.contains(&id) || corpses.contains(&id) {
                 continue;
             }
-            let Some(near) = target
-                .blast_points_at(centre)
-                .into_iter()
-                .min_by(|a, b| a.distance(centre).total_cmp(&b.distance(centre)))
-            else {
-                continue;
-            };
+            let near = target.kick_point_at(centre);
             if near.distance(centre) - hull.radius > REACH {
                 continue;
             }

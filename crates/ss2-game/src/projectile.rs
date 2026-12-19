@@ -505,6 +505,14 @@ pub trait DamageTarget {
     fn blast_points_at(&self, _centre: Vec3) -> [Vec3; 3] {
         self.blast_points()
     }
+    /// The point of this target a kicker at `centre` touches (T09-204): the nearest of
+    /// [`Self::blast_points_at`] unless the target has a body to measure to.
+    fn kick_point_at(&self, centre: Vec3) -> Vec3 {
+        self.blast_points_at(centre)
+            .into_iter()
+            .min_by(|a, b| a.distance(centre).total_cmp(&b.distance(centre)))
+            .unwrap_or_else(|| self.position())
+    }
     /// Whether `triangle` of the static world is this target's (scenery that breaks, T09-163).
     fn owns_triangle(&self, _triangle: u32) -> bool {
         false

@@ -1128,6 +1128,12 @@ impl DamageTarget for PropRuntime {
         prop_hulls::bounds_of(&self.hulls).map_or(self.position, |b| b.center())
     }
 
+    /// A kicker touches the nearest point of the prop's hulls (T09-204); a blast keeps to the
+    /// middle.
+    fn kick_point_at(&self, centre: Vec3) -> Vec3 {
+        prop_hulls::bounds_of(&self.hulls).map_or(self.position, |b| b.closest_point(centre))
+    }
+
     /// A prop lets the beam through while its model has a health of 0 or more to break
     /// ([`crate::beam_gun`]).
     fn stops_beam(&self) -> bool {
