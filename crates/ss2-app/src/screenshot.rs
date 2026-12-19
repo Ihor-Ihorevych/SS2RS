@@ -136,11 +136,21 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
         menu.handle(UiInput::Nav(NavInput::Up));
         menu.handle(UiInput::Nav(NavInput::Activate));
     }
-    let list = menu.draw();
+    let mut list = menu.draw();
+    // A diagnostic: `SS2_SHOT_CONSOLE=1` opens the developer console over the screen, with the frame-rate overlay on and
+    // `help` run (T10-007b).
+    let overlay = std::env::var("SS2_SHOT_CONSOLE")
+        .is_ok()
+        .then(crate::dev_console::sample_overlay);
     // A quarter of a second: the focused item at its brightest.
     let image = if view.build_menu(&menu, &list, 0.25) {
-        renderer.render_frame_to_image(view.frame(), theme::BACKGROUND)
+        let frame = crate::dev_console::with_overlay(view.frame(), overlay.as_ref());
+        renderer.render_frame_to_image(&frame, theme::BACKGROUND)
     } else {
+        if let Some(overlay) = &overlay {
+            list.quads.extend(overlay.quads.iter().copied());
+            list.texts.extend(overlay.texts.iter().cloned());
+        }
         renderer.render_to_image(&list, theme::BACKGROUND)
     };
     save_png(out, &image.map_err(|e| e.to_string())?)

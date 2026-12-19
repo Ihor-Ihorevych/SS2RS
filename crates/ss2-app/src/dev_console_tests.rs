@@ -1,0 +1,143 @@
+use super::*;
+
+fn key(key: KeyCode) -> InputEvent {
+    InputEvent::Key {
+        key,
+        pressed: true,
+        repeat: false,
+    }
+}
+
+fn type_line(dev: &mut DevConsole, line: &str) {
+    assert_eq!(
+        dev.event(&InputEvent::Text(line.into()), false),
+        Some(false)
+    );
+    assert_eq!(dev.event(&key(KeyCode::Enter), false), Some(false));
+}
+
+fn open(dev: &mut DevConsole) {
+    assert_eq!(dev.event(&key(KeyCode::Backquote), false), Some(true));
+    // The text the key makes after it is not typed.
+    assert_eq!(dev.event(&InputEvent::Text("`".into()), false), Some(false));
+}
+
+#[test]
+fn a_closed_console_leaves_every_event_to_the_game_and_draws_nothing() {
+    let mut dev = DevConsole::new();
+    for event in [
+        key(KeyCode::W),
+        key(KeyCode::Escape),
+        InputEvent::Text("w".into()),
+        InputEvent::MouseMotion { dx: 1.0, dy: 1.0 },
+    ] {
+        assert_eq!(dev.event(&event, false), None, "{event:?}");
+    }
+    assert!(!dev.is_open());
+    assert!(dev.overlay().is_none());
+}
+
+#[test]
+fn the_back_quote_opens_it_and_it_then_takes_the_keyboard_and_the_mouse() {
+    let mut dev = DevConsole::new();
+    open(&mut dev);
+    assert!(dev.is_open());
+    assert!(dev.overlay().is_some());
+    for event in [
+        key(KeyCode::W),
+        InputEvent::Key {
+            key: KeyCode::W,
+            pressed: false,
+            repeat: false,
+        },
+        InputEvent::MouseMotion { dx: 3.0, dy: 0.0 },
+        InputEvent::CursorMoved { x: 1.0, y: 2.0 },
+    ] {
+        assert_eq!(dev.event(&event, false), Some(false), "{event:?}");
+    }
+    // Escape closes it.
+    assert_eq!(dev.event(&key(KeyCode::Escape), false), Some(false));
+    assert!(!dev.is_open());
+    assert_eq!(dev.event(&key(KeyCode::Escape), false), None);
+}
+
+#[test]
+fn a_text_field_keeps_the_back_quote_to_itself() {
+    let mut dev = DevConsole::new();
+    assert_eq!(dev.event(&key(KeyCode::Backquote), true), None);
+    assert!(!dev.is_open());
+}
+
+#[test]
+fn r_show_fps_draws_the_frame_rate_in_a_corner() {
+    let mut dev = DevConsole::new();
+    for _ in 0..30 {
+        dev.record_frame(Duration::from_millis(10));
+    }
+    assert!(dev.overlay().is_none());
+    open(&mut dev);
+    type_line(&mut dev, "r_show_fps 1");
+    // Closed again, the overlay stays.
+    assert_eq!(dev.event(&key(KeyCode::Backquote), false), Some(false));
+    assert!(!dev.is_open());
+    let list = dev.overlay().expect("the fps overlay");
+    let text: Vec<&str> = list.texts.iter().map(|t| &*t.text).collect();
+    assert_eq!(text[0], "100 fps", "{text:?}");
+    assert!(!list.quads.is_empty());
+    // And off again.
+    open(&mut dev);
+    type_line(&mut dev, "toggle r_show_fps");
+    assert_eq!(dev.event(&key(KeyCode::Escape), false), Some(false));
+    assert!(dev.overlay().is_none());
+}
+
+#[test]
+fn net_graph_says_there_is_no_session() {
+    let mut dev = DevConsole::new();
+    open(&mut dev);
+    type_line(&mut dev, "net_graph 1");
+    assert_eq!(dev.event(&key(KeyCode::Escape), false), Some(false));
+    let list = dev.overlay().expect("the net overlay");
+    assert!(list.texts.iter().any(|t| t.text.contains("no network")));
+}
+
+#[test]
+fn map_and_quit_ask_the_app() {
+    let mut dev = DevConsole::new();
+    open(&mut dev);
+    type_line(&mut dev, "map 1_1_jungle");
+    type_line(&mut dev, "quit");
+    type_line(&mut dev, "map");
+    assert_eq!(
+        dev.take_requests(),
+        vec![
+            ConsoleRequest::Map("1_1_jungle".into()),
+            ConsoleRequest::Quit
+        ]
+    );
+    assert!(dev.take_requests().is_empty());
+}
+
+#[test]
+fn the_overlay_goes_over_a_frame() {
+    let mut dev = DevConsole::new();
+    open(&mut dev);
+    let overlay = dev.overlay().unwrap();
+    let mut base = UiFrame::new();
+    base.quad(
+        ss2_ui::Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 10.0,
+            h: 10.0,
+        },
+        ss2_ui::Color([1.0; 4]),
+    );
+    let both = over(&base, &overlay);
+    assert_eq!(
+        both.commands().len(),
+        1 + overlay.quads.len() + overlay.texts.len() + overlay.titles.len()
+    );
+    // The picture underneath is first.
+    assert_eq!(both.commands()[0], base.commands()[0]);
+}
