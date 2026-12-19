@@ -302,6 +302,12 @@ impl SlotScreen {
             (self.scroll as isize + rows as isize).clamp(0, self.max_scroll() as isize) as usize;
     }
 
+    /// Scroll by a finger dragging the list (T03-051): the rows follow it, `canvas_dy` canvas units down when positive.
+    pub fn pan(&mut self, canvas_dy: f32) {
+        let pitch = row_rect(1).y - row_rect(0).y;
+        self.wheel(canvas_dy / (pitch * ROWS_PER_NOTCH));
+    }
+
     fn row_at(&self, p: Vec2) -> Option<usize> {
         (self.scroll..self.rows().min(self.scroll + VISIBLE_ROWS))
             .find(|&r| row_rect(r - self.scroll).contains(p))

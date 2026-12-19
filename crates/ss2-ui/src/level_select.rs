@@ -211,6 +211,16 @@ impl LevelPicker {
         self.scroll_to(self.scroll as isize + rows as isize);
     }
 
+    /// Scroll by a finger dragging the list (T03-051): the rows follow it, `canvas_dy` canvas units down when positive.
+    pub fn pan(&mut self, canvas_dy: f32) {
+        self.wheel(canvas_dy / ((ROW_H + ROW_GAP) * ROWS_PER_NOTCH));
+    }
+
+    /// Whether the last press took the scroll bar's thumb (a finger on it drags the bar, it does not pan the list).
+    pub fn scrollbar_grabbed(&self) -> bool {
+        self.dragging.is_some()
+    }
+
     /// The largest first visible row.
     fn max_scroll(&self) -> usize {
         self.rows.len().saturating_sub(VISIBLE_ROWS)
@@ -500,6 +510,31 @@ mod tests {
         let mut short = LevelPicker::new(entries(3));
         short.wheel(-5.0);
         assert_eq!(short.scroll(), 0);
+    }
+
+    #[test]
+    fn a_finger_dragging_the_list_moves_the_rows_with_it() {
+        let mut p = LevelPicker::new(entries(40));
+        let pitch = ROW_H + ROW_GAP;
+        // The finger moves up the screen (negative): the content goes up, the list scrolls down, one row a pitch.
+        p.pan(-3.0 * pitch);
+        assert_eq!(p.scroll(), 3);
+        // Small moves add up instead of being lost.
+        for _ in 0..4 {
+            p.pan(-pitch / 4.0);
+        }
+        assert_eq!(p.scroll(), 4);
+        p.pan(2.0 * pitch);
+        assert_eq!(p.scroll(), 2, "down again");
+        p.pan(1.0e6);
+        assert_eq!(p.scroll(), 0, "stops at the top");
+        assert!(!p.scrollbar_grabbed());
+        let track = p.track().unwrap();
+        p.handle(UiInput::PointerPressed(Vec2 {
+            x: track.x + track.w / 2.0,
+            y: track.y + 5.0,
+        }));
+        assert!(p.scrollbar_grabbed(), "a press on the bar is the bar's");
     }
 
     #[test]
