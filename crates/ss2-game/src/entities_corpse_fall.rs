@@ -191,6 +191,8 @@ impl CorpseFall {
             fall: 1000.0,
             jump: 0.0,
             jump_slope_cos: 1.0,
+            // A dead body has its friction back: it stands where it lands.
+            brake: f32::INFINITY,
         };
         if !self.started {
             self.started = true;

@@ -77,6 +77,17 @@
 //!   therefore reaches as far above the feet as the step is long (a 45 degree slope climbs that
 //!   much), besides the 5 cm it always had. **Stand-in** for the solver keeping the hull on the
 //!   ramp; the original's puppets cannot get under a surface at all.
+//! - **A landing on a face too steep to stand on** (T09-760). A living puppet's rigid body has no friction (the
+//!   friction multiplier of its body is set to 0, and to 1 only while it is knocked out or dead) and its motion
+//!   joint holds it with a brake force of `mass * pep_fDecceleration` along the heading only. A body on a face of
+//!   slope `a` asks a horizontal force of `mass * gravity * tan(a)` of it: the usual 40 against a gravity of 30
+//!   holds 53 degrees, so a puppet that lands on a steeper face is carried down it by the solver, where one that
+//!   lands on a gentler face stands. Here it rests on the face for the tick and slides down along its lean at
+//!   [`SLIDE_SPEED`], on the face, until the face is one it stands on, ends (it falls on), or the hull would be in a
+//!   wall (it stands where it is); [`SLIDE_GIVE_UP`] bounds it. The slope comes from [`Limits::slide_cos`]; a
+//!   corpse, whose friction is back, never slides. A **stand-in**: the balance of two forces for the solver, with
+//!   the heading and the lateral drift of the motor left out. Read in the decompiled game code (the friction
+//!   switch of the knock-out states and the motion joint's forces), the record's brake from `docs/re`.
 //! - **A mover's part** (T07-061). A lift's platform, a gondola: what the data parents to a mover
 //!   left the static collision (T07-059) and is a moving collider of its own. It is a floor like
 //!   the static world's ([`Source::Platform`], the higher of the two under the puppet), and the
@@ -178,6 +189,9 @@ pub struct Limits {
     pub jump: f32,
     /// The cosine of `lpbp_fMaxValidSlopeForJump`: the steepest surface the auto-jump lands on.
     pub jump_slope_cos: f32,
+    /// `pep_fDecceleration` of the land record: what the motor's brake force holds a body with, per unit of mass,
+    /// metres per second squared (T09-760); infinite for a body without a motor (a corpse), which never slides.
+    pub brake: f32,
 }
 
 impl Limits {
@@ -185,6 +199,22 @@ impl Limits {
     #[must_use]
     pub fn walk_off(&self) -> f32 {
         self.step_down.max(self.fall).clamp(0.0, SEARCH_DEPTH)
+    }
+
+    /// The cosine of the steepest face a puppet stays on when it lands on it, under gravity `gravity` (T09-760,
+    /// **stand-in** for the solver). A living body has no friction, and its motor holds it against the horizontal
+    /// force `mass * gravity * tan(slope)` a face of that slope asks, with a brake force of `mass * brake`: it
+    /// stands on a face up to the slope whose tangent is `brake / gravity` (53 degrees for the usual 40 in a gravity of
+    /// 30) and goes down a steeper one. Not below the walker's own 45 degrees, so that a record with a weak brake does
+    /// not slide off a ramp it walks.
+    #[must_use]
+    pub fn slide_cos(&self, gravity: f32) -> f32 {
+        let g = gravity.max(1.0);
+        if !self.brake.is_finite() {
+            return -1.0;
+        }
+        let brake = self.brake.max(0.0);
+        (g / g.hypot(brake)).min(CLIMBABLE_COS)
     }
 
     /// The highest the puppet climbs under gravity `gravity` (m/s2): the top of its full
@@ -207,9 +237,13 @@ impl Default for Limits {
             fall: DEFAULT_FALL_HEIGHT,
             jump: crate::motion::DEFAULT_JUMP_SPEED,
             jump_slope_cos: DEFAULT_JUMP_SLOPE_COS,
+            brake: DEFAULT_BRAKE,
         }
     }
 }
+
+/// `pep_fDecceleration` of most legged records (238 of 258), metres per second squared.
+pub const DEFAULT_BRAKE: f32 = 40.0;
 
 /// The cosine of the jump slope of a puppet without a record (60 degrees).
 pub const DEFAULT_JUMP_SLOPE_COS: f32 = 0.5;
@@ -231,6 +265,17 @@ pub const CLIMB_RETRY: f32 = 0.25;
 /// feet, and the ray down ends at their height, so the ground the puppet stands on is found when
 /// it lies beyond a thin fence; a ray from exactly the floor may or may not meet it).
 const JUMP_RAY_LIFT: f32 = 0.02;
+
+/// The horizontal speed, metres per second, of a puppet that lands on a face steeper than its motor holds and
+/// slides down it (T09-760, **stand-in**: the original's body has no friction and a motor that holds it only along
+/// its heading, so the solver carries it down; the speed is the one a body gains in a few tenths of a second).
+pub const SLIDE_SPEED: f32 = 4.0;
+/// How steep, as a drop per metre of the slide's step, the floor under the step is looked for (T09-760): the faces
+/// that are too steep to stand on lean at 60 degrees or more, which drop 1.7 m or more per metre.
+const SLIDE_FOLLOW: f32 = 12.0;
+/// A puppet that has slid for this long, seconds, without coming to a floor it can stand on stands where it is
+/// (T09-760, **stand-in**: a guard against a face that never ends or a pocket the slide cannot leave).
+pub const SLIDE_GIVE_UP: f32 = 3.0;
 
 /// The gravity of the retail levels, metres per second squared (`(0, -30, 0)`, `wld-root.md`).
 pub const DEFAULT_GRAVITY: f32 = 30.0;
@@ -317,6 +362,8 @@ pub struct FloorProbe {
     pub y: f32,
     /// The vertical part of its unit normal (1: flat).
     pub normal_y: f32,
+    /// The horizontal part of its unit normal (x, z): the way down the face (T09-760).
+    pub lean: [f32; 2],
     /// Where it was found.
     pub source: Source,
 }
@@ -395,6 +442,7 @@ impl<S: SpatialQuery + ?Sized> GroundEnv<'_, S> {
                     return Some(FloorProbe {
                         y: hit.point.y,
                         normal_y: hit.normal.y,
+                        lean: [hit.normal.x, hit.normal.z],
                         source: Source::Platform { part },
                     });
                 }
@@ -405,6 +453,7 @@ impl<S: SpatialQuery + ?Sized> GroundEnv<'_, S> {
                     return Some(FloorProbe {
                         y: hit.point.y,
                         normal_y: hit.normal.y,
+                        lean: [hit.normal.x, hit.normal.z],
                         source: Source::Collision,
                     });
                 }
@@ -457,6 +506,7 @@ impl<S: SpatialQuery + ?Sized> GroundEnv<'_, S> {
                 return Some(FloorProbe {
                     y: down.point.y,
                     normal_y: down.normal.y,
+                    lean: [down.normal.x, down.normal.z],
                     source: crate::entities::mover_part_of_collider(part)
                         .map_or(Source::Collision, |part| Source::Platform { part }),
                 });
@@ -494,6 +544,7 @@ impl<S: SpatialQuery + ?Sized> GroundEnv<'_, S> {
             return Some(FloorProbe {
                 y: hit.point.y,
                 normal_y: hit.normal.y,
+                lean: [hit.normal.x, hit.normal.z],
                 source: Source::Collision,
             });
         }
@@ -505,6 +556,7 @@ impl<S: SpatialQuery + ?Sized> GroundEnv<'_, S> {
             .map(|y| FloorProbe {
                 y,
                 normal_y: 1.0,
+                lean: [0.0, 0.0],
                 source: Source::Mesh,
             })
     }
@@ -536,6 +588,11 @@ pub struct Ground {
     jumps: u32,
     /// Why the last auto-jump test failed (diagnostics).
     no_climb: Option<NoClimb>,
+    /// The way down the face a fall landed on that is too steep to stand on, until this tick's step has moved the
+    /// puppet along it (T09-760).
+    sliding: Option<[f32; 2]>,
+    /// Seconds the puppet has slid down faces since it last stood (T09-760).
+    slid: f32,
 }
 
 impl Default for Ground {
@@ -552,6 +609,8 @@ impl Default for Ground {
             climb_wait: 0.0,
             jumps: 0,
             no_climb: None,
+            sliding: None,
+            slid: 0.0,
         }
     }
 }
@@ -670,6 +729,8 @@ impl Ground {
             // Placed, teleported or moved by a script: the floor is not the one remembered.
             self.footing = Footing::Unknown;
             self.wait = 0;
+            self.sliding = None;
+            self.slid = 0.0;
         }
         // T09-149: a hull that stands inside the level's walls (placed there, teleported, or put
         // there by a step) is pushed out first, as the original's solver does; the move then goes
@@ -823,7 +884,7 @@ impl Ground {
                     && (landed.x != from.x || landed.z != from.z)
                     && overlaps(landed)
                     && !overlaps(from);
-                if inside {
+                let landed = if inside {
                     *self = before;
                     let below = Vec3::new(from.x, target.y, from.z);
                     self.fall(env, limits, from, below, (speed, peak), dt)
@@ -834,9 +895,59 @@ impl Ground {
                     self.rise_under(env, w.hull, limits, from, landed, peak)
                 } else {
                     landed
+                };
+                match self.sliding.take() {
+                    // T09-760: the face it landed on is too steep to stand on.
+                    Some(lean) => self.slide(env, limits, landed, lean, dt, overlaps),
+                    None => landed,
                 }
             }
             Footing::Standing(_) | Footing::Unknown => self.walk(env, limits, from, target, dt),
+        }
+    }
+
+    /// A puppet that landed on a face too steep to stand on (T09-760) goes down it: a small move along the face's
+    /// lean, put on the face again where that leads (it rests on the face while it slides, it does not fall from
+    /// step to step). It stands where the face is one it can stand on, falls where the face ends, and when the hull
+    /// would not be free where it leads (`blocked`: a wall, a pocket at the foot of the face) it cannot go on: it
+    /// stands where it is.
+    fn slide<S: SpatialQuery + ?Sized>(
+        &mut self,
+        env: &GroundEnv<'_, S>,
+        limits: &Limits,
+        at: Vec3,
+        lean: [f32; 2],
+        dt: f32,
+        blocked: impl Fn(Vec3) -> bool,
+    ) -> Vec3 {
+        let step = SLIDE_SPEED * dt;
+        let to = Vec3::new(at.x + lean[0] * step, at.y, at.z + lean[1] * step);
+        if blocked(to) {
+            self.footing = Footing::Standing(Source::Collision);
+            self.slid = 0.0;
+            return at;
+        }
+        // The face where the puppet goes: at most as far under the old height as the face drops over the step.
+        let drop = (step * SLIDE_FOLLOW).min(1.0) + FALL_LIFT;
+        let window = Window {
+            top: at.y + FALL_LIFT,
+            depth: drop + FALL_LIFT,
+            feet: at.y,
+            rise: FALL_LIFT,
+            trust_mesh: false,
+            solid_tops: true,
+        };
+        match env.floor(to.x, to.z, &window) {
+            Some(floor) if floor.source == Source::Collision => {
+                if floor.normal_y >= limits.slide_cos(env.gravity) {
+                    // Down at a face it can stand on: it has landed.
+                    self.footing = Footing::Standing(Source::Collision);
+                    self.slid = 0.0;
+                }
+                Vec3::new(to.x, floor.y, to.z)
+            }
+            // The face ends: the puppet is in the air again, from where it is.
+            _ => to,
         }
     }
 
@@ -1091,6 +1202,7 @@ impl Ground {
         {
             self.last_fall = Some((peak - floor.y).max(0.0));
             self.footing = Footing::Standing(floor.source);
+            self.slid = 0.0;
             return Vec3::new(target.x, floor.y, target.z);
         }
         // The floor between the puppet's old height and its new one: a puppet in the air lands,
@@ -1112,8 +1224,22 @@ impl Ground {
         if let Some(floor) = env.floor(target.x, target.z, &window)
             && floor.y >= y - f32::EPSILON
         {
+            // T09-760: a face steeper than the motor's brake holds is no place to stand: a living puppet's body has
+            // no friction, so it rests on the face for this tick and `step` carries it down along it.
+            let lean = f32::hypot(floor.lean[0], floor.lean[1]);
+            if floor.source == Source::Collision
+                && floor.normal_y < limits.slide_cos(env.gravity)
+                && lean > f32::EPSILON
+                && self.slid < SLIDE_GIVE_UP
+            {
+                self.slid += dt;
+                self.sliding = Some([floor.lean[0] / lean, floor.lean[1] / lean]);
+                self.footing = Footing::Falling { speed: 0.0, peak };
+                return Vec3::new(target.x, floor.y, target.z);
+            }
             self.last_fall = Some((peak - floor.y).max(0.0));
             self.footing = Footing::Standing(floor.source);
+            self.slid = 0.0;
             return Vec3::new(target.x, floor.y, target.z);
         }
         if peak - y > FALL_GIVE_UP {

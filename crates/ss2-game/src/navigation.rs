@@ -280,6 +280,9 @@ impl NavSettings {
             jump_slope_cos: motion.map_or(crate::ground::DEFAULT_JUMP_SLOPE_COS, |m| {
                 m.jump_slope.to_radians().cos()
             }),
+            brake: motion
+                .and_then(|m| m.environments[0])
+                .map_or(crate::ground::DEFAULT_BRAKE, |e| e.deceleration),
         }
     }
 }
