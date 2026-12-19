@@ -1761,3 +1761,41 @@ fn the_audio_and_speech_choices_are_saved_and_an_older_file_has_the_defaults() {
     assert!(old.audio.menu_music && old.audio.voice_high);
     assert_eq!(old.video.fov, 90.0);
 }
+
+#[test]
+fn every_row_with_a_key_has_the_originals_key_shape_and_pages_translate_by_title() {
+    use super::labels::{localize, page_key, row_key};
+    let screen = default_screen();
+    let mut with_key = 0;
+    for tab in 0..screen.tab_names().len() {
+        for row in screen.rows_in(tab) {
+            if let Some(key) = row_key(&row.id) {
+                with_key += 1;
+                let parts: Vec<&str> = key.split('.').collect();
+                assert_eq!(parts.len(), 3, "{key}");
+                assert_eq!(parts[2], "Name", "{key}");
+                assert!(parts[1].starts_with(['o', 's', 'i']), "{key}");
+            }
+        }
+    }
+    assert!(with_key >= 30, "{with_key} rows have a key");
+    // rows of ours that the original has no box for keep their words
+    assert_eq!(row_key("fov"), None);
+    assert_eq!(row_key("ui_volume"), None);
+    // every page the hub names has a key except the two that open from the game page
+    let mut screen = default_screen();
+    let mut hub = options_hub(&screen).unwrap();
+    let titled: Vec<String> = hub.pages.iter().map(|p| p.title.clone()).collect();
+    assert_eq!(
+        titled.iter().filter(|t| page_key(t).is_some()).count(),
+        5,
+        "{titled:?}"
+    );
+    // a lookup that upper-cases the English text shows up on the rows with a key only, and on the pages with one
+    localize(&mut screen, Some(&mut hub), &|t| {
+        t.split_once('=').map_or(t, |(_, e)| e).to_uppercase()
+    });
+    assert_eq!(screen.row("quality_preset").unwrap().label, "QUALITY");
+    assert_eq!(screen.row("fov").unwrap().label, "Field of view");
+    assert!(hub.pages.iter().any(|p| p.title == "VIDEO OPTIONS"));
+}

@@ -2,6 +2,7 @@ use super::*;
 use ss2_game::settings::{GameSettings, applied_settings_over};
 use ss2_platform_api::VideoMode;
 use ss2_render_api::quality::{QualitySettings, QualityTier};
+use ss2_ui::l10n::StringTable;
 
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("ss2rs-options-{}-{name}", std::process::id()));
@@ -122,6 +123,8 @@ fn the_panel_hides_what_the_app_cannot_use_and_reads_back_with_it_intact() {
         &KeyMap::standard(),
         &KeyMap::standard(),
         None,
+        None,
+        &StringTable::new(),
     )
     .unwrap();
     let screen = panel.screen();
@@ -204,6 +207,8 @@ fn the_touch_rows_are_on_the_controls_tab_only_while_the_touch_controls_are_on()
             &KeyMap::standard(),
             &KeyMap::standard(),
             touch,
+            None,
+            &StringTable::new(),
         )
         .unwrap();
         let screen = panel.screen();
@@ -233,4 +238,99 @@ fn the_touch_rows_are_on_the_controls_tab_only_while_the_touch_controls_are_on()
         .position(|id| id.starts_with(ss2_game::settings::KEY_ROW_PREFIX))
         .unwrap();
     assert!(mouse < first && first < key);
+}
+
+#[test]
+fn the_video_page_has_an_auto_detect_button_that_chooses_the_detected_tier() {
+    use ss2_ui::menu::UiInput;
+    let build = |detected| {
+        panel(
+            &GameSettings::default(),
+            &[(1920, 1080)],
+            &KeyMap::standard(),
+            &KeyMap::standard(),
+            None,
+            detected,
+            &StringTable::new(),
+        )
+        .unwrap()
+    };
+    let press = |p: &mut OptionsPanel, n: ss2_core::input::NavInput| p.handle(UiInput::Nav(n));
+    use ss2_core::input::NavInput::{Activate, Down, Left, Up};
+    // Game, then Video: the second link
+    let mut p = build(Some(QualityTier::Low));
+    press(&mut p, Down);
+    press(&mut p, Activate);
+    let labels: Vec<_> = p.view().buttons.into_iter().map(|b| b.label).collect();
+    assert!(
+        labels.iter().any(|l| l == "AUTO DETECT QUALITY"),
+        "{labels:?}"
+    );
+    // up goes to the last button, left back to the first, then right to the second of the four (Auto detect)
+    press(&mut p, Up);
+    for _ in 0..6 {
+        press(&mut p, Left);
+    }
+    press(&mut p, ss2_core::input::NavInput::Right);
+    let out = press(&mut p, Activate);
+    assert!(out.applied);
+    assert_eq!(p.screen().applied("quality_preset"), Some("low"));
+    assert_eq!(
+        ss2_game::settings::applied_settings(p.screen())
+            .unwrap()
+            .quality,
+        ss2_render_api::quality::QualitySettings::preset(QualityTier::Low)
+    );
+    // without a renderer's report there is no button
+    let mut p = build(None);
+    press(&mut p, Down);
+    press(&mut p, Activate);
+    let labels: Vec<_> = p.view().buttons.into_iter().map(|b| b.label).collect();
+    assert!(!labels.iter().any(|l| l.contains("AUTO")), "{labels:?}");
+}
+
+#[test]
+fn the_captions_come_from_the_installs_text_tables_where_it_has_them() {
+    let build = |strings: &StringTable| {
+        panel(
+            &GameSettings::default(),
+            &[(1920, 1080)],
+            &KeyMap::standard(),
+            &KeyMap::standard(),
+            None,
+            None,
+            strings,
+        )
+        .unwrap()
+    };
+    let caption = |p: &OptionsPanel, id: &str| {
+        (0..p.screen().tab_names().len())
+            .flat_map(|t| p.screen().rows_in(t).iter())
+            .find(|r| r.id == id)
+            .map(|r| r.label.clone())
+            .unwrap()
+    };
+    // no table: the captions as written
+    let plain = build(&StringTable::new());
+    assert_eq!(caption(&plain, "quality_preset"), "Quality");
+    assert_eq!(caption(&plain, "fov"), "Field of view");
+    // a table with the original's keys: those captions change, the rows without a key and the pages without one do not
+    let mut german = StringTable::new();
+    german.add_table(
+        "2\nVideoOptions.opslQuality.Name=Qualitaet\nGameOptions.opslSamVoice.Name=Sam-Stimme\nVideoOptions.lblCaption.Name=VIDEOOPTIONEN\n",
+    );
+    let p = build(&german);
+    assert_eq!(caption(&p, "quality_preset"), "Qualitaet");
+    assert_eq!(caption(&p, "sam_voice"), "Sam-Stimme");
+    assert_eq!(caption(&p, "fov"), "Field of view");
+    assert_eq!(caption(&p, "sam_subtitles"), "Sam subtitles");
+    let titles: Vec<_> = p
+        .hub()
+        .unwrap()
+        .pages
+        .iter()
+        .map(|page| page.title.clone())
+        .collect();
+    assert!(titles.contains(&"VIDEOOPTIONEN".to_owned()), "{titles:?}");
+    assert!(titles.contains(&"AUDIO OPTIONS".to_owned()));
 }

@@ -1104,3 +1104,37 @@ fn in_the_originals_look_the_arrows_are_where_they_are_drawn() {
     p.handle(UiInput::PointerPressed(at(0.93)));
     assert_eq!(p.screen().pending("master"), Some("0.9"));
 }
+
+#[test]
+fn the_auto_detect_button_is_on_the_page_with_the_row_and_applies_the_detected_value() {
+    // the page of the video tab has "vsync"; the host's detection says it should be off
+    let mut p = hub_panel().with_auto_detect("vsync", "off");
+    // the audio page has no such row: no button
+    press(&mut p, NavInput::Activate);
+    assert_eq!(button_labels(&p), ["DEFAULT SETTINGS"]);
+    press(&mut p, NavInput::Back);
+    // the video page: its link, then the new button before Defaults and Apply
+    press(&mut p, NavInput::Down);
+    press(&mut p, NavInput::Activate);
+    assert_eq!(
+        button_labels(&p),
+        ["EXTRA", "AUTO DETECT QUALITY", "DEFAULT SETTINGS", "APPLY"]
+    );
+    assert_eq!(p.screen().applied("vsync"), Some("on"));
+    let out = press_button(&mut p, "AUTO DETECT QUALITY");
+    assert_eq!(out, PanelOutcome::APPLIED);
+    assert_eq!(p.screen().applied("vsync"), Some("off"));
+    // pressing it again changes nothing
+    assert_eq!(
+        press_button(&mut p, "AUTO DETECT QUALITY"),
+        PanelOutcome::NONE
+    );
+}
+
+#[test]
+fn a_panel_without_a_detection_has_no_such_button() {
+    let mut p = hub_panel();
+    press(&mut p, NavInput::Down);
+    press(&mut p, NavInput::Activate);
+    assert!(!button_labels(&p).iter().any(|l| l.contains("AUTO")));
+}

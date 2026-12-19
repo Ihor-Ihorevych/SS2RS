@@ -130,6 +130,8 @@ pub struct OptionsPanel {
     after_confirm: Option<hub::Then>,
     /// The slider row the pointer is dragging along (set by a press on its track, ended by the release).
     dragging: Option<String>,
+    /// The "Auto-detect quality" button of the page that has the row: the row and the value the host's detection chose for it (T10-142).
+    auto_detect: Option<(String, String)>,
 }
 
 impl OptionsPanel {
@@ -147,6 +149,7 @@ impl OptionsPanel {
             asking: None,
             after_confirm: None,
             dragging: None,
+            auto_detect: None,
         }
     }
 

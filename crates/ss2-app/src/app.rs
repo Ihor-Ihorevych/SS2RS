@@ -1514,6 +1514,11 @@ impl App {
             self.touch_prefs
                 .enabled
                 .then_some(self.touch_prefs.settings),
+            // The original's "Auto-Detect Quality" runs a performance test; ours takes the tier the adapter suggests (as the first start does).
+            self.renderer
+                .as_ref()
+                .map(|r| r.report().default_quality_tier()),
+            self.hud.strings(),
         ) {
             self.menu.set_options_panel(panel);
         }

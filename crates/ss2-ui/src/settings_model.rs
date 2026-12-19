@@ -575,6 +575,17 @@ impl SettingsScreen {
         self.rows.iter().find(|r| r.id == id)
     }
 
+    /// Change what a row's caption says (a host that translates its texts). Returns whether there is such a row; nothing else about the row changes.
+    pub fn set_label(&mut self, id: &str, label: &str) -> bool {
+        match self.rows.iter_mut().find(|r| r.id == id) {
+            Some(row) => {
+                label.clone_into(&mut row.label);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// The pending value of a row (what the screen shows), in canonical spelling.
     pub fn pending(&self, id: &str) -> Option<&str> {
         self.index(id).ok().map(|i| self.pending[i].as_str())
