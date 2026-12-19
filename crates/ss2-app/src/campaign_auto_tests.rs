@@ -433,6 +433,22 @@ fn probe(level: &str, c: &City) {
             }
         }
     }
+    // `SS2_AUTO_PATH_TO` (`x,y,z`): whether the navigation mesh leads from the player to a spot,
+    // and the floor it has under the spot.
+    if let Ok(spot) = std::env::var("SS2_AUTO_PATH_TO") {
+        let n: Vec<f32> = spot
+            .split(',')
+            .filter_map(|v| v.trim().parse().ok())
+            .collect();
+        if let [x, y, z] = n[..] {
+            let to = Vec3::new(x, y, z);
+            eprintln!(
+                "[{level}] PATH from {from} to {to}: {:?}, floor under it {:?}",
+                c.nav.find_path(from, to).map(|p| p.len()),
+                on_floor(c, to)
+            );
+        }
+    }
     // `SS2_AUTO_AREAS`: detector areas whose name contains the text, with their state.
     if let Ok(text) = std::env::var("SS2_AUTO_AREAS") {
         for (id, area) in g.trigger_areas() {
