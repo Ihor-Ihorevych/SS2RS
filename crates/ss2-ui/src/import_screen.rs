@@ -89,9 +89,28 @@ pub struct CopyView {
     pub note: Option<String>,
 }
 
+/// Whether the phone lets the app read the game folder in the main storage ("all files access", T03-080).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AccessState {
+    /// Not a phone, or an Android that needs no permission: the screen has no such button.
+    #[default]
+    NotApplicable,
+    /// Not allowed yet: the screen offers *Allow access to all files*.
+    Needed,
+    /// Allowed: the screen offers *Look for the folder again*.
+    Granted,
+}
+
+/// The folder name the welcome screen asks the player to copy the install to.
+pub const PHONE_FOLDER: &str = "SeriousSam2";
+
 /// What the app must do after an input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImportCommand {
+    /// Open the system's "all files access" settings for the app.
+    AllowAccess,
+    /// Look in the usual folders of the main storage again.
+    Rescan,
     /// Show the system's folder picker.
     Pick,
     /// Import from the folder picked before.
@@ -111,6 +130,8 @@ pub enum ImportCommand {
 /// The buttons, in the order the focus visits them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Row {
+    Allow,
+    Rescan,
     Pick,
     Remembered,
     TypePath,
@@ -123,6 +144,8 @@ enum Row {
 impl Row {
     fn label(self) -> &'static str {
         match self {
+            Row::Allow => "Allow access to all files",
+            Row::Rescan => "Look for the folder again",
             Row::Pick => "Choose game folder",
             Row::Remembered => "Import again",
             Row::TypePath => "Type a path",
@@ -135,6 +158,8 @@ impl Row {
 
     fn command(self) -> ImportCommand {
         match self {
+            Row::Allow => ImportCommand::AllowAccess,
+            Row::Rescan => ImportCommand::Rescan,
             Row::Pick => ImportCommand::Pick,
             Row::Remembered => ImportCommand::UseRemembered,
             Row::TypePath => ImportCommand::TypePath,
@@ -153,6 +178,7 @@ pub struct ImportScreen {
     message: Option<String>,
     can_type_path: bool,
     quit_label: &'static str,
+    access: AccessState,
     focus: usize,
     pressed: Option<usize>,
 }
@@ -165,6 +191,7 @@ impl ImportScreen {
             message,
             can_type_path,
             quit_label: "Quit",
+            access: AccessState::NotApplicable,
             focus: 0,
             pressed: None,
         }
@@ -173,6 +200,19 @@ impl ImportScreen {
     /// Name the quit button (the menu's entry says "Back to Menu").
     pub fn set_quit_label(&mut self, label: &'static str) {
         self.quit_label = label;
+    }
+
+    /// Say whether the app may read the main storage (adds the *Allow access* or *Look again* button to the welcome screen).
+    pub fn set_access(&mut self, access: AccessState) {
+        if self.access != access {
+            self.access = access;
+            self.focus = self.focus.min(self.rows().len().saturating_sub(1));
+        }
+    }
+
+    /// Whether the app may read the main storage, as last set.
+    pub fn access(&self) -> AccessState {
+        self.access
     }
 
     /// Change the sentence at the top of the welcome screen.
@@ -216,6 +256,30 @@ impl ImportScreen {
             h: HALF_H,
         };
         match &self.view {
+            ImportView::Welcome { remembered } if self.access != AccessState::NotApplicable => {
+                // The phone's first choice is the folder in the main storage; the picker's copy is the second way.
+                let first = if self.access == AccessState::Needed {
+                    Row::Allow
+                } else {
+                    Row::Rescan
+                };
+                let mut out = vec![(first, big(600.0, BIG_H))];
+                let y = 600.0 + BIG_H + GAP;
+                if remembered.is_some() {
+                    out.push((Row::Pick, half(y, false)));
+                    out.push((Row::Remembered, half(y, true)));
+                } else {
+                    out.push((Row::Pick, big(y, HALF_H)));
+                }
+                let y = y + HALF_H + GAP;
+                if self.can_type_path {
+                    out.push((Row::TypePath, half(y, false)));
+                    out.push((Row::Quit, half(y, true)));
+                } else {
+                    out.push((Row::Quit, big(y, HALF_H)));
+                }
+                out
+            }
             ImportView::Welcome { remembered } => {
                 let mut out = vec![(Row::Pick, big(600.0, BIG_H))];
                 let mut y = 600.0 + BIG_H + GAP;
@@ -424,12 +488,22 @@ impl ImportScreen {
                 if let Some(message) = &self.message {
                     y = Self::paragraph(list, y, DIM, &shorten_middle(message, 190), 2) + 10.0;
                 }
-                let mut body = String::from(
-                    "SS2RS does not come with the game: it plays your own copy of Serious Sam 2 for the PC. \
-                     Put your install folder (the one that holds All_PC_01.gro and the other .gro files) on this device or on a memory card, \
-                     then tap Choose game folder and pick it. The archives the game reads (about 3 GB) are copied into the app once; \
-                     nothing leaves the device. You can leave and come back: files that are already copied are kept.",
-                );
+                let mut body = if self.access == AccessState::NotApplicable {
+                    String::from(
+                        "SS2RS does not come with the game: it plays your own copy of Serious Sam 2 for the PC. \
+                         Put your install folder (the one that holds All_PC_01.gro and the other .gro files) on this device or on a memory card, \
+                         then tap Choose game folder and pick it. The archives the game reads (about 3 GB) are copied into the app once; \
+                         nothing leaves the device. You can leave and come back: files that are already copied are kept.",
+                    )
+                } else {
+                    format!(
+                        "SS2RS plays your own copy of Serious Sam 2 for the PC. Copy your Serious Sam 2 folder (the one that holds \
+                         All_PC_01.gro) to this phone as {PHONE_FOLDER}, in the main storage next to DCIM and Download, then tap \
+                         Allow access and switch it on. The game is played from that folder, nothing is copied. \
+                         Folder names it looks for: SeriousSam2, Serious Sam 2, SS2RS, Games/Serious Sam 2. \
+                         Not on the phone yet? Choose game folder copies the archives (about 3 GB) into the app instead."
+                    )
+                };
                 if let Some(name) = remembered {
                     body.push_str(&format!(
                         " Last time you picked \"{}\": Import again uses it.",

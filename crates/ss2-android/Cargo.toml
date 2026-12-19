@@ -26,8 +26,10 @@ ss2-platform = { path = "../ss2-platform" }
 ss2-platform-api = { path = "../ss2-platform-api" }
 tracing.workspace = true
 
-# What `cargo apk` writes into AndroidManifest.xml. No permissions: the game data is read from the app's own folder on
-# the shared storage (`Android/data/<package>/files`), which needs none. The activity is the stock `NativeActivity`
+# What `cargo apk` writes into AndroidManifest.xml. The game data is read in place from a folder of the main storage
+# (`SeriousSam2`), which needs "all files access" (MANAGE_EXTERNAL_STORAGE: a sideloaded app may ask for it; the player
+# allows it on a settings page the first-run screen opens, T03-080) and, before Android 11, the read permission. Without
+# either the app still works through the app's own folder and the copy import. The activity is the stock `NativeActivity`
 # (no Java code, no Gradle); GameActivity, for the soft keyboard, is a later step (T03-021).
 [package.metadata.android]
 package = "io.github.ihorihorevych.ss2rs"
@@ -47,6 +49,13 @@ theme = "@android:style/Theme.NoTitleBar.Fullscreen"
 [package.metadata.android.application.activity]
 orientation = "sensorLandscape"
 config_changes = "orientation|keyboardHidden|screenSize|screenLayout|uiMode|smallestScreenSize|density|keyboard|navigation"
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.MANAGE_EXTERNAL_STORAGE"
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.READ_EXTERNAL_STORAGE"
+max_sdk_version = 29
 
 # Vulkan is what the renderer wants; the GLES path of wgpu is the fallback, so neither is required.
 [[package.metadata.android.uses_feature]]

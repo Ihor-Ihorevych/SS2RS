@@ -10,7 +10,9 @@ use ss2_ui::UiInput;
 use ss2_ui::data_wizard::{DataWizard, WizardCommand, WizardInput, WizardView};
 use ss2_vfs::{Environment, LoadedChoice, Os, Startup, StartupSource, WizardReason, load_choice};
 
-use crate::data_location::{Host, Step, forget, startup, store_path, unix_now, wizard_for};
+use crate::data_location::{
+    Host, Step, forget, phone_candidate, startup, store_path, unix_now, wizard_for,
+};
 
 const COMPLETE: [&str; 9] = [
     "All_PC_01.gro",
@@ -584,4 +586,32 @@ fn answer_then_apply_is_what_run_does() {
     assert_eq!(found.apply(&mut w), Step::Continue);
     assert_eq!(w.view(), WizardView::Candidates);
     assert_eq!(host.answer(WizardCommand::Quit).apply(&mut w), Step::Quit);
+}
+
+#[test]
+fn a_phone_prefers_the_main_storage_folder_and_a_pc_folder_is_not_a_phone_folder() {
+    use ss2_vfs::{FakeEnvironment, Os, discover};
+    let none = FakeEnvironment::new(Os::Android);
+    assert_eq!(phone_candidate(&discover(&none, None)), None);
+    let env = FakeEnvironment::new(Os::Android)
+        .with_dir("/storage/emulated/0/Serious Sam 2", &["All_PC_01.gro"])
+        .with_dir("/sdcard/SeriousSam2", &["All_PC_01.gro"]);
+    assert_eq!(
+        phone_candidate(&discover(&env, None)),
+        Some(PathBuf::from("/storage/emulated/0/Serious Sam 2"))
+    );
+    // A folder that is only the current folder is not a phone place.
+    let mut cwd = FakeEnvironment::new(Os::Android).with_dir("/work", &["All_PC_01.gro"]);
+    cwd.current_dir = Some(PathBuf::from("/work"));
+    assert_eq!(phone_candidate(&discover(&cwd, None)), None);
+}
+
+#[test]
+fn a_pc_start_does_not_look_at_phone_folders() {
+    let rig = Rig::new();
+    // `TestEnv` is the PC's: no remembered choice, nothing given: the wizard, as before.
+    assert!(matches!(
+        startup(&TestEnv::none(), None, &rig.store()),
+        Startup::NeedsWizard(WizardReason::FirstRun)
+    ));
 }

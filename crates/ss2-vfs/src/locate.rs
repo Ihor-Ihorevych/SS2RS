@@ -47,6 +47,8 @@ pub enum Os {
     Linux,
     /// macOS.
     MacOs,
+    /// Android: no home folder, the player's files live on the shared storage (`/storage/emulated/0`).
+    Android,
 }
 
 impl Os {
@@ -54,6 +56,8 @@ impl Os {
     pub fn current() -> Self {
         if cfg!(windows) {
             Self::Windows
+        } else if cfg!(target_os = "android") {
+            Self::Android
         } else if cfg!(target_os = "macos") {
             Self::MacOs
         } else {
@@ -399,6 +403,11 @@ pub enum CandidateSource {
     Gog,
     /// The usual places of a disc install.
     Retail,
+    /// A folder in the main shared storage of a phone (`SeriousSam2` next to `DCIM` and `Download`), which the app reads in place
+    /// once it has "all files access" (T03-080).
+    SharedStorage,
+    /// The app's own game-data folder (`Android/data/<package>/files/game-data`), where `adb push` and the import put the install.
+    AppStorage,
 }
 
 impl CandidateSource {
@@ -412,6 +421,8 @@ impl CandidateSource {
             Self::Steam => "Steam library",
             Self::Gog => "usual GOG place",
             Self::Retail => "usual install place",
+            Self::SharedStorage => "phone storage folder",
+            Self::AppStorage => "the app's game-data folder",
         }
     }
 }
@@ -508,6 +519,7 @@ fn steam_roots(env: &dyn Environment) -> Vec<PathBuf> {
                 roots.push(home.join("Library/Application Support/Steam"));
             }
         }
+        Os::Android => {}
     }
     roots
 }
@@ -541,6 +553,39 @@ fn steam_candidates(env: &dyn Environment, out: &mut Vec<(CandidateSource, PathB
                 out.push((CandidateSource::Steam, common.join(entry)));
             }
         }
+    }
+}
+
+/// The package name of the Android app, which names its folder on the shared storage.
+pub const ANDROID_PACKAGE: &str = "io.github.ihorihorevych.ss2rs";
+/// The names of the folders in the main shared storage that discovery looks in on Android, in order (`SeriousSam2` is the one the
+/// first-run screen asks for).
+pub const ANDROID_FOLDER_NAMES: [&str; 5] = [
+    "SeriousSam2",
+    "Serious Sam 2",
+    "SS2RS",
+    "Games/Serious Sam 2",
+    "Games/SeriousSam2",
+];
+/// The two spellings of the main shared storage (the first is the real one, the second a link to it on most phones).
+pub const ANDROID_STORAGE_ROOTS: [&str; 2] = ["/storage/emulated/0", "/sdcard"];
+
+/// The places an install may be on a phone: the folders of [`ANDROID_FOLDER_NAMES`] in the main storage (read in place, needs the
+/// "all files access" permission) and the app's own `game-data` folder.
+fn android_candidates(out: &mut Vec<(CandidateSource, PathBuf)>) {
+    for root in ANDROID_STORAGE_ROOTS {
+        for name in ANDROID_FOLDER_NAMES {
+            out.push((CandidateSource::SharedStorage, Path::new(root).join(name)));
+        }
+    }
+    for root in ANDROID_STORAGE_ROOTS {
+        out.push((
+            CandidateSource::AppStorage,
+            Path::new(root)
+                .join("Android/data")
+                .join(ANDROID_PACKAGE)
+                .join("files/game-data"),
+        ));
     }
 }
 
@@ -591,6 +636,7 @@ fn store_candidates(env: &dyn Environment, out: &mut Vec<(CandidateSource, PathB
                 out.push((CandidateSource::Retail, drive.join("Serious Sam 2")));
             }
         }
+        Os::Android => android_candidates(out),
         Os::Linux | Os::MacOs => {
             if let Some(home) = env.home_dir() {
                 out.push((

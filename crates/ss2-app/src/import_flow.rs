@@ -15,12 +15,26 @@ use ss2_import::plan::Plan;
 use ss2_import::{Backend, ImportError, PickState, Setup, SourceTree, format_bytes};
 use ss2_ui::DrawList;
 use ss2_ui::UiInput;
-use ss2_ui::import_screen::{CopyView, ImportCommand, ImportScreen, ImportView};
+use ss2_ui::import_screen::{AccessState, CopyView, ImportCommand, ImportScreen, ImportView};
 
 /// Where a PC import copies to when `SS2_IMPORT_TO` is not set: `game-data` beside the configuration folder.
 pub(crate) fn default_destination(paths: &ss2_platform_api::PlatformPaths) -> PathBuf {
     paths.config_dir.with_file_name("game-data")
 }
+
+/// Looks in the usual folders of a phone's main storage for an install (a worker-free, quick look; see
+/// [`crate::data_location::phone_candidate`]).
+pub(crate) type Finder = Arc<dyn Fn() -> Option<PathBuf> + Send + Sync>;
+
+/// The finder of the real machine: discovery's phone folders.
+pub(crate) fn system_finder() -> Finder {
+    Arc::new(|| {
+        crate::data_location::phone_candidate(&ss2_vfs::discover(&ss2_vfs::SystemEnvironment, None))
+    })
+}
+
+/// How often the flow asks the system whether the player came back from the settings page with the permission, in seconds.
+const ACCESS_POLL_SECS: f32 = 0.5;
 
 /// What the check of a finished copy says.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,6 +94,13 @@ pub(crate) struct ImportFlow {
     validator: Validator,
     stage: Stage,
     source: Option<Arc<dyn SourceTree>>,
+    /// Where an install is looked for in the main storage (T03-080); `None` when there is no such place.
+    finder: Option<Finder>,
+    /// The folder under check that the flow accepts when the check passes (the copy, or a folder found in place).
+    check_dir: PathBuf,
+    /// The time since the system was last asked about the permission.
+    since_access_poll: f32,
+    last_poll: Option<std::time::Instant>,
 }
 
 /// The sentence that says what a plan leaves behind: `Not copied, the engine does not read them: Bin (...), ...`.
@@ -148,9 +169,28 @@ impl ImportFlow {
             validator,
             stage: Stage::Welcome,
             source: None,
+            finder: None,
+            check_dir: setup.dest.clone(),
+            since_access_poll: 0.0,
+            last_poll: None,
         };
         flow.show_welcome();
         flow
+    }
+
+    /// Let the flow find an install in the main storage (a phone) when the player allows access or taps *Look again*.
+    pub(crate) fn set_finder(&mut self, finder: Finder) {
+        self.finder = Some(finder);
+        self.show_welcome();
+    }
+
+    /// Where the permission stands, as the screen shows it.
+    fn access_state(&self) -> AccessState {
+        match self.backend.all_files_access() {
+            None => AccessState::NotApplicable,
+            Some(false) => AccessState::Needed,
+            Some(true) => AccessState::Granted,
+        }
     }
 
     /// Name the quit button.
@@ -167,7 +207,30 @@ impl ImportFlow {
     fn show_welcome(&mut self) {
         let remembered = self.backend.remembered().map(|tree| tree.label());
         self.stage = Stage::Welcome;
+        let access = self.access_state();
+        self.screen.set_access(access);
+        if access == AccessState::Needed {
+            // The permission comes first: no other sentence (an old error about a folder that cannot be read, say) above it.
+            self.screen.set_message(None);
+        }
         self.screen.show(ImportView::Welcome { remembered });
+    }
+
+    /// Look in the main storage for the install and, when there is one, check it where it is (T03-080).
+    fn rescan(&mut self) {
+        match self.finder.clone().and_then(|find| find()) {
+            Some(dir) => {
+                tracing::info!("an install was found in place at {}", dir.display());
+                self.screen.set_message(None);
+                self.verify_in(dir);
+            }
+            None => {
+                self.show_welcome();
+                self.screen.set_message(Some(
+                    "No Serious Sam 2 folder found yet. Copy it to the phone as SeriousSam2, then tap Look for the folder again.".into(),
+                ));
+            }
+        }
     }
 
     fn fail(&mut self, message: String, hint: String, can_retry: bool) {
@@ -233,6 +296,17 @@ impl ImportFlow {
                     false,
                 ),
             },
+            ImportCommand::AllowAccess => match self.backend.request_all_files_access() {
+                // The player is in the system's settings; `poll` sees the permission arrive.
+                Ok(()) => self.since_access_poll = 0.0,
+                Err(reason) => {
+                    tracing::warn!("the all-files-access page did not open: {reason}");
+                    self.screen.set_message(Some(
+                        "The settings page did not open. Open Settings, Apps, this app, Permissions, Files and media, and allow all files; or choose a game folder below.".into(),
+                    ));
+                }
+            },
+            ImportCommand::Rescan => self.rescan(),
             ImportCommand::Retry => match self.source.clone() {
                 Some(source) => self.start_job(source),
                 None => self.show_welcome(),
@@ -261,6 +335,29 @@ impl ImportFlow {
             Verify,
             Accept,
         }
+        // The player comes back from the settings page with the permission: look for the folder at once.
+        if matches!(self.stage, Stage::Welcome)
+            && self.screen.access() != AccessState::NotApplicable
+        {
+            let now = std::time::Instant::now();
+            let dt = self
+                .last_poll
+                .replace(now)
+                .map_or(0.0, |t| (now - t).as_secs_f32());
+            self.since_access_poll += dt;
+            if self.since_access_poll >= ACCESS_POLL_SECS {
+                self.since_access_poll = 0.0;
+                let state = self.access_state();
+                if state != self.screen.access() {
+                    self.screen.set_access(state);
+                    if state == AccessState::Granted {
+                        self.rescan();
+                    }
+                }
+            }
+        } else {
+            self.last_poll = None;
+        }
         let next = match &mut self.stage {
             Stage::Welcome | Stage::Accepted => Next::Nothing,
             Stage::Picking => match self.backend.poll_pick() {
@@ -288,6 +385,8 @@ impl ImportFlow {
             },
             Stage::Verifying(rx) => match rx.try_recv() {
                 Ok(verdict) if verdict.usable => Next::Accept,
+                // The permission was taken away while the folder was read: ask for it again, not an I/O error.
+                Ok(_) if self.backend.all_files_access() == Some(false) => Next::Welcome,
                 Ok(verdict) => {
                     let mut message = verdict.headline;
                     for line in verdict.lines.iter().take(3) {
@@ -296,7 +395,7 @@ impl ImportFlow {
                     }
                     Next::Fail(
                         message,
-                        "The copy is not a complete install of the game. Choose the folder of your own Serious Sam 2 install again.".into(),
+                        "This is not a complete install of the game. Check that every .gro file of your own Serious Sam 2 install is in the folder, and choose it again.".into(),
                         false,
                     )
                 }
@@ -326,7 +425,7 @@ impl ImportFlow {
             Next::Accept => {
                 self.stage = Stage::Accepted;
                 self.screen.show(ImportView::Done);
-                return FlowEvent::Accepted(self.dest_dir.clone());
+                return FlowEvent::Accepted(self.check_dir.clone());
             }
         }
         FlowEvent::None
@@ -334,9 +433,14 @@ impl ImportFlow {
 
     /// The copy is whole: check it on a worker thread.
     fn verify(&mut self) {
+        self.verify_in(self.dest_dir.clone());
+    }
+
+    /// Check the folder `dir` as an install on a worker thread; when it passes the flow accepts that folder.
+    fn verify_in(&mut self, dir: PathBuf) {
         let (tx, rx) = channel();
         let validator = self.validator.clone();
-        let dir = self.dest_dir.clone();
+        self.check_dir = dir.clone();
         let spawned = std::thread::Builder::new()
             .name("ss2-import-check".into())
             .spawn(move || {

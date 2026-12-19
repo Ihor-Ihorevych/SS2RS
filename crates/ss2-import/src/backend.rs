@@ -46,6 +46,21 @@ pub trait Backend: Send + Sync {
 
     /// Free bytes at `dir`, when the platform can say.
     fn free_space(&self, dir: &Path) -> Option<u64>;
+
+    /// Whether the app may read the folders of the main storage ("all files access" on Android, T03-080): `None` where
+    /// there is no such permission to ask for (a PC), `Some(false)` before the player allowed it.
+    fn all_files_access(&self) -> Option<bool> {
+        None
+    }
+
+    /// Open the system's settings page where the player allows the app to read all files. Returns at once;
+    /// [`Backend::all_files_access`] turns `true` when the player came back with it allowed.
+    ///
+    /// # Errors
+    /// Why the page could not be opened.
+    fn request_all_files_access(&self) -> Result<(), String> {
+        Err("this device has no such permission to ask for".into())
+    }
 }
 
 static BACKEND: OnceLock<Arc<dyn Backend>> = OnceLock::new();

@@ -360,6 +360,61 @@ public final class Importer {
         }
     }
 
+    // ------------------------------------------------------------------------------------------------------------------
+    // All files access (T03-080)
+
+    /**
+     * Whether the app may read the folders of the main storage: Environment.isExternalStorageManager() on Android 11 and newer,
+     * the read permission before that. Never throws; an answer that cannot be had counts as "no".
+     */
+    public static boolean hasAllFilesAccess(Context context) {
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                return android.os.Environment.isExternalStorageManager();
+            }
+            return context.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+                    == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        } catch (Throwable t) {
+            Log.w(TAG, "the storage permission could not be read", t);
+            return false;
+        }
+    }
+
+    /**
+     * Open the system page where the player allows this app to read all files (Android 11 and newer: the app's own page, else the
+     * list of apps), or ask for the read permission (older). Returns "" when something was shown, else why not.
+     */
+    public static String requestAllFilesAccess(final Activity activity) {
+        try {
+            activity.runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        if (android.os.Build.VERSION.SDK_INT >= 30) {
+                            try {
+                                Intent own = new Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                        Uri.parse("package:" + activity.getPackageName()));
+                                activity.startActivity(own);
+                            } catch (Throwable first) {
+                                Log.w(TAG, "the app's all-files page did not open, trying the list", first);
+                                activity.startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+                            }
+                        } else {
+                            activity.requestPermissions(
+                                    new String[] {android.Manifest.permission.READ_EXTERNAL_STORAGE}, 0x55A3);
+                        }
+                    } catch (Throwable t) {
+                        Log.w(TAG, "the storage permission page could not be shown", t);
+                    }
+                }
+            });
+            return "";
+        } catch (Throwable t) {
+            Log.w(TAG, "the storage permission page could not be shown", t);
+            return describe(t);
+        }
+    }
+
     /** Free bytes where path is (or where its nearest existing parent is), or -1 when unknown. */
     public static long freeSpace(String path) {
         try {
