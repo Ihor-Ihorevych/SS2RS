@@ -13,8 +13,7 @@ pub struct SurfaceInfo {
     pub scale_factor: f32,
 }
 
-/// Phase of a touch (Phase 2: never produced before milestone M9, listed so UI code is written
-/// without assuming a mouse).
+/// Phase of a touch: what a finger did (the window loop reports touch screens as [`InputEvent::Touch`], T03-004).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TouchPhase {
     /// Finger down.
@@ -92,7 +91,7 @@ pub enum InputEvent {
         /// New value (sticks `-1..=1`, triggers `0..=1`).
         value: f32,
     },
-    /// A touch (Phase 2).
+    /// A finger on a touch screen (T03-004). Several can be down at once, each with its own `id`.
     Touch {
         /// Identifies the finger for the duration of the touch.
         id: u64,

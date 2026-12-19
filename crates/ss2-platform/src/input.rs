@@ -7,8 +7,10 @@
 
 use std::collections::BTreeSet;
 
-use ss2_platform_api::{InputEvent, KeyCode, MouseButton};
-use winit::event::{ElementState, MouseButton as WinitButton, MouseScrollDelta};
+use ss2_platform_api::{InputEvent, KeyCode, MouseButton, TouchPhase};
+use winit::event::{
+    ElementState, MouseButton as WinitButton, MouseScrollDelta, TouchPhase as WinitPhase,
+};
 use winit::keyboard::KeyCode as W;
 
 /// How many device pixels one "line" of scrolling is, for devices (touchpads) that report pixels.
@@ -126,6 +128,21 @@ pub fn key_event(code: W, state: ElementState, repeat: bool) -> Option<InputEven
         pressed,
         repeat: pressed && repeat,
     })
+}
+
+/// A finger report: `id` identifies the finger for as long as it is down, `x` and `y` are window pixels (T03-004).
+pub fn touch_event(id: u64, phase: WinitPhase, x: f64, y: f64) -> InputEvent {
+    InputEvent::Touch {
+        id,
+        phase: match phase {
+            WinitPhase::Started => TouchPhase::Started,
+            WinitPhase::Moved => TouchPhase::Moved,
+            WinitPhase::Ended => TouchPhase::Ended,
+            WinitPhase::Cancelled => TouchPhase::Cancelled,
+        },
+        x: x as f32,
+        y: y as f32,
+    }
 }
 
 /// A mouse button press or release.
@@ -557,5 +574,27 @@ mod tests {
         let mut held = HeldInputs::default();
         held.observe(&release(KeyCode::Q));
         assert!(held.is_empty());
+    }
+
+    #[test]
+    fn finger_reports_keep_their_id_phase_and_place() {
+        let event = |phase| touch_event(3, phase, 120.5, 40.0);
+        let cases = [
+            (WinitPhase::Started, TouchPhase::Started),
+            (WinitPhase::Moved, TouchPhase::Moved),
+            (WinitPhase::Ended, TouchPhase::Ended),
+            (WinitPhase::Cancelled, TouchPhase::Cancelled),
+        ];
+        for (winit, ours) in cases {
+            assert_eq!(
+                event(winit),
+                InputEvent::Touch {
+                    id: 3,
+                    phase: ours,
+                    x: 120.5,
+                    y: 40.0
+                }
+            );
+        }
     }
 }
