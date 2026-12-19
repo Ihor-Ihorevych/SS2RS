@@ -455,6 +455,60 @@ fn escape_pauses_resume_continues_and_quit_to_menu_drops_the_level() {
     assert!(a.phase.is_none());
 }
 
+#[test]
+fn the_app_going_to_the_background_pauses_the_game_and_the_return_leaves_it_paused() {
+    let mut a = app();
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    run_script(&mut a, [key(KeyCode::W, true)]);
+    // The PC's lost focus (another window in front) does not stop the game: it never did.
+    run_script(&mut a, [LifecycleEvent::FocusChanged(false).into()]);
+    assert!(a.is_playing(), "a lost focus alone holds nothing on a PC");
+    run_script(&mut a, [LifecycleEvent::FocusChanged(true).into()]);
+    // Android takes the surface away: the surface is lost, then the app suspended.
+    run_script(
+        &mut a,
+        [
+            LifecycleEvent::SurfaceLost.into(),
+            LifecycleEvent::Suspended.into(),
+        ],
+    );
+    assert_eq!(a.state.scene, Scene::Menu);
+    assert_eq!(
+        a.menu.screen(),
+        ScreenId::Pause,
+        "the pause menu holds the game"
+    );
+    assert!(!a.window_focused, "the sound is off and the movies wait");
+    let at = session(&a).feet();
+    run_script(&mut a, std::iter::repeat_n(ScriptStep::Frame, 10));
+    assert_eq!(session(&a).feet(), at, "no step is taken in the background");
+    // The way back: the window returns and so does the focus; the player still has to resume.
+    run_script(
+        &mut a,
+        [
+            LifecycleEvent::Resumed.into(),
+            LifecycleEvent::FocusChanged(true).into(),
+        ],
+    );
+    assert!(a.window_focused);
+    assert_eq!(a.menu.screen(), ScreenId::Pause);
+    assert!(!a.is_playing());
+}
+
+#[test]
+fn only_the_background_and_on_a_phone_a_lost_focus_hold_the_game() {
+    assert!(pauses_the_game(&LifecycleEvent::Suspended, false));
+    assert!(pauses_the_game(&LifecycleEvent::Suspended, true));
+    assert!(pauses_the_game(&LifecycleEvent::FocusChanged(false), true));
+    assert!(!pauses_the_game(
+        &LifecycleEvent::FocusChanged(false),
+        false
+    ));
+    assert!(!pauses_the_game(&LifecycleEvent::FocusChanged(true), true));
+    assert!(!pauses_the_game(&LifecycleEvent::Resumed, true));
+}
+
 /// Spend every life the session starts with through the real rules
 /// (`SinglePlayerCampaign::on_player_death`, `ss2_game::rules::GameMode`) — the same path a fatal
 /// hit takes (`ss2_game::play::PlaySession::update`) — without needing a real enemy attack, and

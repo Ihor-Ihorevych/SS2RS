@@ -2871,9 +2871,11 @@ name = "ss2-android"
 version = "0.0.0"
 dependencies = [
  "android-activity",
+ "jni",
  "ss2-app",
  "ss2-platform",
  "ss2-platform-api",
+ "tracing",
 ]
 
 [[package]]
