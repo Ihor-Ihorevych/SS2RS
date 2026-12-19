@@ -610,6 +610,21 @@ impl TriggerRouter {
         self.areas.get(&id)
     }
 
+    /// Move the area spawned as `id` to `position`, turned to `rotation` (a box or a cylinder turns; a
+    /// sphere only moves): an area that a mover carries (T09-641). Nothing for an unknown id.
+    pub fn place_area(&mut self, id: EntityId, position: Vec3, rotation: Quat) {
+        let Some(area) = self.areas.get_mut(&id) else {
+            return;
+        };
+        area.position = position;
+        match &mut area.shape {
+            AreaShape::Sphere => {}
+            AreaShape::Box { rotation: r, .. } | AreaShape::Cylinder { rotation: r, .. } => {
+                *r = rotation;
+            }
+        }
+    }
+
     /// Every spawned area, by entity.
     pub fn areas(&self) -> impl Iterator<Item = (EntityId, &TriggerArea)> + '_ {
         self.areas.iter().map(|(&id, a)| (id, a))

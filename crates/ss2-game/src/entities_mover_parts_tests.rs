@@ -622,3 +622,49 @@ fn a_platform_that_slides_carries_a_puppet_and_an_item_sideways() {
         "{item:?} from {item_rest:?}"
     );
 }
+
+/// T09-641: a detector area the data parents to a mover goes up with it (the bird platform of
+/// `5_6_skyislands`' last arena carries the area that takes the player off), and one parented to
+/// nothing stays.
+#[test]
+fn a_detector_area_that_a_mover_carries_goes_up_with_it() {
+    let mut records = records();
+    for (id, parent) in [(10, Some(2)), (11, None)] {
+        records.push(Record {
+            parent,
+            placement: Some(Transform::from_translation([0.0, 1.0, 0.0])),
+            ..Record::new(id, "CDetectorAreaEntity")
+        });
+    }
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&records);
+    let mover = report.entities[0].1.unwrap();
+    world.set_mover_envelope(mover, lift_animation());
+    let areas: Vec<_> = report
+        .entities
+        .iter()
+        .filter_map(|(_, e)| e.filter(|e| world.trigger_areas().any(|(a, _)| a == *e)))
+        .collect();
+    assert_eq!(areas.len(), 2);
+    let y = |world: &GameplayWorld, id| {
+        world
+            .trigger_areas()
+            .find(|(a, _)| *a == id)
+            .unwrap()
+            .1
+            .position
+            .y
+    };
+    let before = (y(&world, areas[0]), y(&world, areas[1]));
+    world.mover_play(mover, 1.0);
+    for _ in 0..180 {
+        world.think_mechanisms(1.0 / 60.0);
+        world.think_triggers(1.0 / 60.0, Vec3::new(50.0, 0.0, 50.0));
+    }
+    let after = (y(&world, areas[0]), y(&world, areas[1]));
+    assert!(
+        (after.0 - before.0 - 4.0).abs() < 0.05,
+        "{before:?} {after:?}"
+    );
+    assert!((after.1 - before.1).abs() < 1e-4, "{before:?} {after:?}");
+}

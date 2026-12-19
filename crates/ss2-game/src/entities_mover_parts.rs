@@ -75,6 +75,23 @@ pub(super) fn serial_of(record: &Record) -> Option<u32> {
         })
 }
 
+/// Whether the parents of `record` lead to a mover (the bound keeps a malformed parent cycle from looping).
+pub(super) fn has_mover_ancestor(records: &[Record], record: &Record) -> bool {
+    let by_id: std::collections::BTreeMap<u32, &Record> =
+        records.iter().map(|r| (r.id, r)).collect();
+    let mut up = record.parent;
+    for _ in 0..=records.len() {
+        let Some(parent) = up.and_then(|p| by_id.get(&p)) else {
+            return false;
+        };
+        if parent.class == MOVER_CLASS {
+            return true;
+        }
+        up = parent.parent;
+    }
+    false
+}
+
 /// For every static model record whose parents lead to a mover: its index in `records` and its serial.
 fn carried_static_models(records: &[Record]) -> Vec<(usize, u32)> {
     let by_id: std::collections::BTreeMap<u32, &Record> =
@@ -185,6 +202,9 @@ pub(super) struct MoverParts {
     /// The detached placements, in the order [`GameplayWorld::register_mover_parts`] got them: the
     /// scene's static ones, then its animated ones.
     pub(super) parts: Vec<MoverPart>,
+    /// The trigger areas the level's data parents to a mover (directly or through other parents): they
+    /// move with it (T09-641, [`GameplayWorld::carry_trigger_areas`]).
+    pub(super) areas: Vec<EntityId>,
 }
 
 impl MoverParts {
@@ -216,6 +236,24 @@ pub(super) fn matrix_of(t: &Transform) -> Mat4 {
 }
 
 impl GameplayWorld {
+    /// T09-641: a detector area the data parents to a mover goes where the mover carries it, as
+    /// the static models do (the bird platform of the last arena of `5_6_skyislands` flies up out
+    /// of the abyss to the arena and its detector, one of its children, is what takes the player
+    /// off: it stayed 60 m below, where the platform began). Called every tick before the areas are tested.
+    pub(super) fn carry_trigger_areas(&mut self) {
+        for index in 0..self.mover_parts.areas.len() {
+            let id = self.mover_parts.areas[index];
+            let Ok(live) = self.model.world_transform(id) else {
+                continue;
+            };
+            let at = Vec3::from_array(live.translation);
+            let turn = Quat::from_array(live.rotation);
+            if at.is_finite() && turn.is_finite() && turn.length_squared() > 1e-12 {
+                self.triggers.place_area(id, at, turn.normalize());
+            }
+        }
+    }
+
     /// Record which spawned static model entities a mover carries and where each one stands now (their
     /// rest placement; module docs). Called at the end of [`Self::spawn_records`].
     pub(super) fn collect_mover_children(&mut self, records: &[Record], report: &SpawnReport) {

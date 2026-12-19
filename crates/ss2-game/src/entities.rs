@@ -3387,6 +3387,9 @@ impl GameplayWorld {
             area.players_only = players_only;
             area.custom = custom;
             self.triggers.add_area(id, area);
+            if mover_parts::has_mover_ancestor(records, record) {
+                self.mover_parts.areas.push(id);
+            }
         }
         // T09-071 (`docs/re/mechanism-classes-triggers.md`): collect every spawned
         // `SLocatorEntity` into [`Self::locators`] — `IsInside`'s own real target (module docs on
@@ -4112,6 +4115,7 @@ impl GameplayWorld {
                 .filter(|p| p.present())
                 .map(|p| Toucher::puppet(p.entity, &p.hull, p.position)),
         );
+        self.carry_trigger_areas();
         let report = self.triggers.think(dt, TRIGGER_TICK_HZ, &touchers);
         self.classify_delivered(&report.delivered);
         self.props_touch_detectors();
