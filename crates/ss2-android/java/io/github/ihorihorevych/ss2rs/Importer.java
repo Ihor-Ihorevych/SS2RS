@@ -1,0 +1,379 @@
+package io.github.ihorihorevych.ss2rs;
+
+import android.app.Activity;
+import android.app.Fragment;
+import android.content.ContentResolver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.UriPermission;
+import android.database.Cursor;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.StatFs;
+import android.provider.DocumentsContract;
+import android.util.Log;
+
+import java.io.File;
+import java.io.InputStream;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * The Java half of the game-data import (roadmap T03-007, docs/ANDROID.md).
+ *
+ * The app has no Java code of its own (a plain NativeActivity), and NativeActivity cannot receive the result of the
+ * system's folder picker. So the Rust side (crates/ss2-android/src/import.rs) loads this class from a DEX that is
+ * compiled by build.rs and embedded in libss2_android.so (dalvik.system.InMemoryDexClassLoader, API 26), and calls these
+ * static methods through JNI.
+ *
+ * Rules that keep the JNI side simple: every method catches every Throwable and answers with a string or a number
+ * (never throws); answers are plain text ("ok" / "err" first, fields separated by tabs, see ss2-import's saf module).
+ */
+public final class Importer {
+    private static final String TAG = "SS2RS";
+    private static final int REQUEST_TREE = 0x55A2;
+    private static final String FRAGMENT_TAG = "ss2rs-folder-picker";
+
+    /** idle | waiting | picked\t<uri> | cancelled | error\t<message>. */
+    private static String pick = "idle";
+    private static final Object LOCK = new Object();
+    private static final Map<Long, InputStream> OPEN = new HashMap<Long, InputStream>();
+    private static long nextHandle = 1;
+    private static String lastError = "";
+
+    private Importer() {
+    }
+
+    // ------------------------------------------------------------------------------------------------------------------
+    // The picker
+
+    private static void setPick(String state) {
+        synchronized (LOCK) {
+            pick = state;
+        }
+    }
+
+    /** The picker's state; a finished answer is given once, then the state is "idle". */
+    public static String pollPick() {
+        synchronized (LOCK) {
+            String now = pick;
+            if (!now.equals("idle") && !now.equals("waiting")) {
+                pick = "idle";
+            }
+            return now;
+        }
+    }
+
+    /**
+     * Show the system's folder picker. Returns "" when it was asked for (the answer comes through pollPick), else why not.
+     * Starting a pick drops an answer nobody collected.
+     */
+    public static String startPick(final Activity activity) {
+        try {
+            setPick("waiting");
+            activity.runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        activity.getFragmentManager().beginTransaction()
+                                .add(new PickFragment(), FRAGMENT_TAG)
+                                .commitAllowingStateLoss();
+                    } catch (Throwable t) {
+                        Log.w(TAG, "the folder picker could not be started", t);
+                        setPick("error\t" + describe(t));
+                    }
+                }
+            });
+            return "";
+        } catch (Throwable t) {
+            Log.w(TAG, "the folder picker could not be started", t);
+            setPick("idle");
+            return describe(t);
+        }
+    }
+
+    /**
+     * An invisible fragment: it starts the picker and receives its result, which NativeActivity cannot. Fragments of a
+     * dead activity are not restored from our DEX, so the rare case (the system killed the app while the picker was open)
+     * costs a restart of the app and nothing else.
+     */
+    public static final class PickFragment extends Fragment {
+        @Override
+        public void onCreate(Bundle state) {
+            super.onCreate(state);
+            try {
+                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                        | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+                startActivityForResult(intent, REQUEST_TREE);
+            } catch (Throwable t) {
+                Log.w(TAG, "the folder picker did not open", t);
+                setPick("error\t" + describe(t));
+                finish();
+            }
+        }
+
+        @Override
+        public void onActivityResult(int requestCode, int resultCode, Intent data) {
+            if (requestCode != REQUEST_TREE) {
+                return;
+            }
+            try {
+                Uri uri = data == null ? null : data.getData();
+                if (resultCode == Activity.RESULT_OK && uri != null) {
+                    try {
+                        // Keep the grant across restarts, for "Import again".
+                        getActivity().getContentResolver().takePersistableUriPermission(
+                                uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    } catch (Throwable t) {
+                        Log.w(TAG, "the folder grant could not be kept", t);
+                    }
+                    setPick("picked\t" + uri.toString());
+                } else {
+                    setPick("cancelled");
+                }
+            } catch (Throwable t) {
+                setPick("error\t" + describe(t));
+            }
+            finish();
+        }
+
+        private void finish() {
+            try {
+                getFragmentManager().beginTransaction().remove(this).commitAllowingStateLoss();
+            } catch (Throwable ignored) {
+                // The fragment may already be gone with its activity.
+            }
+        }
+    }
+
+    /** The newest folder grant the app still holds, or null. */
+    public static String persistedTree(Context context) {
+        try {
+            List<UriPermission> grants = context.getContentResolver().getPersistedUriPermissions();
+            UriPermission best = null;
+            for (UriPermission grant : grants) {
+                if (grant.isReadPermission() && DocumentsContract.isTreeUri(grant.getUri())
+                        && (best == null || grant.getPersistedTime() > best.getPersistedTime())) {
+                    best = grant;
+                }
+            }
+            return best == null ? null : best.getUri().toString();
+        } catch (Throwable t) {
+            Log.w(TAG, "the folder grants could not be read", t);
+            return null;
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------------------------------
+    // The document tree
+
+    private static String describe(Throwable t) {
+        String message = t.getMessage();
+        String text = t.getClass().getSimpleName() + (message == null ? "" : ": " + message);
+        return text.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ');
+    }
+
+    private static String escape(String text) {
+        StringBuilder out = new StringBuilder(text.length() + 8);
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            switch (c) {
+                case '\\':
+                    out.append("\\\\");
+                    break;
+                case '\t':
+                    out.append("\\t");
+                    break;
+                case '\n':
+                    out.append("\\n");
+                    break;
+                case '\r':
+                    out.append("\\r");
+                    break;
+                default:
+                    out.append(c);
+            }
+        }
+        return out.toString();
+    }
+
+    private static String stringOf(Cursor cursor, int column) {
+        return cursor.isNull(column) ? "" : cursor.getString(column);
+    }
+
+    /** "ok\t<root document id>\t<its name>" or "err\t<message>". */
+    public static String rootInfo(Context context, String tree) {
+        try {
+            Uri treeUri = Uri.parse(tree);
+            String rootId = DocumentsContract.getTreeDocumentId(treeUri);
+            String name = rootId;
+            int colon = name.lastIndexOf(':');
+            if (colon >= 0 && colon + 1 < name.length()) {
+                name = name.substring(colon + 1);
+            }
+            int slash = name.lastIndexOf('/');
+            if (slash >= 0 && slash + 1 < name.length()) {
+                name = name.substring(slash + 1);
+            }
+            Uri docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootId);
+            Cursor cursor = context.getContentResolver().query(
+                    docUri, new String[] {DocumentsContract.Document.COLUMN_DISPLAY_NAME}, null, null, null);
+            if (cursor != null) {
+                try {
+                    if (cursor.moveToFirst() && !cursor.isNull(0) && cursor.getString(0).length() > 0) {
+                        name = cursor.getString(0);
+                    }
+                } finally {
+                    cursor.close();
+                }
+            }
+            return "ok\t" + escape(rootId) + "\t" + escape(name);
+        } catch (Throwable t) {
+            Log.w(TAG, "the folder could not be read", t);
+            return "err\t" + describe(t);
+        }
+    }
+
+    /**
+     * The children of a folder of the tree: "ok\n" and one line per child, "id\tname\tdir(1/0)\tsize(-1 unknown)", with
+     * backslash, tab, new line and return escaped as \\ \t \n \r; or "err\n<message>".
+     */
+    public static String list(Context context, String tree, String parentId) {
+        Cursor cursor = null;
+        try {
+            Uri treeUri = Uri.parse(tree);
+            Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentId);
+            cursor = context.getContentResolver().query(children, new String[] {
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE,
+                    DocumentsContract.Document.COLUMN_SIZE}, null, null, null);
+            if (cursor == null) {
+                return "err\nthe folder could not be listed (no answer from its provider)";
+            }
+            StringBuilder out = new StringBuilder("ok\n");
+            while (cursor.moveToNext()) {
+                String id = stringOf(cursor, 0);
+                String name = stringOf(cursor, 1);
+                boolean dir = DocumentsContract.Document.MIME_TYPE_DIR.equals(stringOf(cursor, 2));
+                long size = cursor.isNull(3) ? -1 : cursor.getLong(3);
+                if (id.length() == 0 || name.length() == 0) {
+                    continue;
+                }
+                out.append(escape(id)).append('\t').append(escape(name)).append('\t')
+                        .append(dir ? '1' : '0').append('\t').append(dir ? -1 : size).append('\n');
+            }
+            return out.toString();
+        } catch (Throwable t) {
+            Log.w(TAG, "a folder could not be listed", t);
+            return "err\n" + describe(t);
+        } finally {
+            if (cursor != null) {
+                try {
+                    cursor.close();
+                } catch (Throwable ignored) {
+                    // Nothing to do.
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------------------------------
+    // Reading files
+
+    /** Open a document of the tree for reading: a handle (1 or more), or -1 (see lastError). */
+    public static long open(Context context, String tree, String documentId) {
+        try {
+            Uri docUri = DocumentsContract.buildDocumentUriUsingTree(Uri.parse(tree), documentId);
+            InputStream stream = context.getContentResolver().openInputStream(docUri);
+            if (stream == null) {
+                throw new java.io.IOException("the provider gave no stream");
+            }
+            synchronized (LOCK) {
+                long handle = nextHandle++;
+                OPEN.put(handle, stream);
+                return handle;
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "a file could not be opened", t);
+            synchronized (LOCK) {
+                lastError = describe(t);
+            }
+            return -1;
+        }
+    }
+
+    /** Read at most max bytes into buf from its start: the count (1 or more), -1 at the end, -2 on an error (see lastError). */
+    public static int read(long handle, byte[] buf, int max) {
+        InputStream stream;
+        synchronized (LOCK) {
+            stream = OPEN.get(handle);
+        }
+        if (stream == null) {
+            synchronized (LOCK) {
+                lastError = "the file is not open";
+            }
+            return -2;
+        }
+        try {
+            int want = Math.min(max, buf.length);
+            if (want <= 0) {
+                return -2;
+            }
+            while (true) {
+                int n = stream.read(buf, 0, want);
+                if (n != 0) {
+                    return n;
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "a file could not be read", t);
+            synchronized (LOCK) {
+                lastError = describe(t);
+            }
+            return -2;
+        }
+    }
+
+    /** Close a handle from open. */
+    public static void close(long handle) {
+        InputStream stream;
+        synchronized (LOCK) {
+            stream = OPEN.remove(handle);
+        }
+        if (stream != null) {
+            try {
+                stream.close();
+            } catch (Throwable ignored) {
+                // Nothing to do.
+            }
+        }
+    }
+
+    /** What went wrong in the last failed open or read. */
+    public static String lastError() {
+        synchronized (LOCK) {
+            return lastError;
+        }
+    }
+
+    /** Free bytes where path is (or where its nearest existing parent is), or -1 when unknown. */
+    public static long freeSpace(String path) {
+        try {
+            File dir = new File(path);
+            while (dir != null && !dir.exists()) {
+                dir = dir.getParentFile();
+            }
+            if (dir == null) {
+                return -1;
+            }
+            return new StatFs(dir.getAbsolutePath()).getAvailableBytes();
+        } catch (Throwable t) {
+            Log.w(TAG, "the free space could not be read", t);
+            return -1;
+        }
+    }
+}

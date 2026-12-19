@@ -101,7 +101,7 @@ Numbers are from the player's own install (`C:\Games\SS2Rewrite\Serious Sam 2`, 
 
 ## Not covered (follow-ups T10-036, T10-037)
 
-- **No folder-picker dialog**: the player types or pastes the path. A native picker (and on Linux the file-chooser portal, `docs/PACKAGING.md`) needs the platform layer (T10-037); Android's import wizard is T10-024 (Phase 2).
+- **No folder-picker dialog**: the player types or pastes the path. A native picker (and on Linux the file-chooser portal, `docs/PACKAGING.md`) needs the platform layer (T10-037); on Android the first run is the game-data import with the system's folder picker instead (`docs/ANDROID.md`, T03-007); with `SS2_IMPORT_FROM=<folder>` a PC shows the same screens.
 - **The Windows registry is read by running `reg query`**, not through a registry API (the workspace forbids `unsafe` and has no registry crate): its output is in the OEM code page, so a Steam folder with non-ASCII letters in its name may not be found that way (the default places and the library list still are). It was not run against a real Steam install on this machine.
 - **The GOG, disc and Steam folder names are unverified guesses** (see Discovery). Linux and macOS were tested only against a fake machine, not run on those systems, and macOS's own places (apart from Steam's) are not searched.
 - **Only file names tell the version.** An install whose archives were renamed or replaced can pass; the contents are not compared.

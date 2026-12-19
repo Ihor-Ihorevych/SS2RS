@@ -6,7 +6,8 @@
 #   scripts/android-apk.sh --features x   # extra arguments go to `cargo apk build` (it does not know `--locked`)
 #
 # Needs: the Rust target `aarch64-linux-android`, an Android SDK (ANDROID_HOME) with a platform and build-tools
-# and an NDK (ANDROID_NDK_ROOT or ANDROID_NDK_HOME), a JDK (`keytool`). The APK is signed with a *debug* key that
+# and an NDK (ANDROID_NDK_ROOT or ANDROID_NDK_HOME), a JDK 11 or newer (`keytool`, and `javac` for the folder picker's Java
+# helper that `crates/ss2-android/build.rs` compiles with the SDK's `d8`). The APK is signed with a *debug* key that
 # is generated on this machine if it is missing (`~/.android/debug.keystore`): no key is ever kept in the repository.
 set -euo pipefail
 

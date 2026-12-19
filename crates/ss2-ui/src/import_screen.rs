@@ -445,8 +445,9 @@ impl ImportScreen {
                     420.0,
                     DIM,
                     "Pick the folder of your Serious Sam 2 install, the one that holds All_PC_01.gro, in the screen that opened. \
-                     If nothing opened, tap Cancel and try again.",
-                    4,
+                     Android 11 and newer do not let an app use the top of the storage or the Download folder itself: \
+                     put the install in a folder of its own first. If nothing opened, tap Cancel and try again.",
+                    6,
                 );
             }
             ImportView::Reading { folder } => {

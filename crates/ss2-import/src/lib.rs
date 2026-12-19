@@ -11,7 +11,8 @@
 //! - [`copy`]: the resume decision (a finished file of the same size is skipped), the chunked copy with progress, cancel,
 //!   a second try per file, a free-space check, and whole-file-or-nothing writes (`name.part`, renamed when complete);
 //! - [`job`]: all of it on a worker thread, polled once a frame;
-//! - [`backend`]: the platform's folder picker as a trait, and the PC test path (`SS2_IMPORT_FROM`).
+//! - [`backend`]: the platform's folder picker as a trait, and the PC test path (`SS2_IMPORT_FROM`);
+//! - [`saf`]: how Android's Java helper's text answers are read (tested here, on a PC).
 //!
 //! The check that the copy is the expected game is the PC's own (`ss2_vfs::check_install`), run by the app on the result.
 //! See `docs/ANDROID.md`.
@@ -24,6 +25,7 @@ pub mod fs;
 pub mod job;
 pub mod plan;
 pub mod progress;
+pub mod saf;
 pub mod tree;
 
 pub use backend::{Backend, PickState, Setup};
