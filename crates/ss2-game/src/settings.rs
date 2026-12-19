@@ -31,7 +31,7 @@ use ss2_ui::accessibility::{AccessibilitySettings, OPTION_NAMES};
 use ss2_ui::options_hub::{OptionsHub, OptionsPage};
 use ss2_ui::scale::{AspectMode, ScaleSettings};
 use ss2_ui::settings_model::{
-    Change, RowKind, RowSpec, SettingsError, SettingsScreen, TabSpec, ValueFormat,
+    Change, PresetSpec, RowKind, RowSpec, SettingsError, SettingsScreen, TabSpec, ValueFormat,
 };
 
 /// The smallest and largest field of view the screen offers, in degrees (the range of the `r_fov` console variable).
@@ -497,10 +497,12 @@ const ASPECTS: [(&str, AspectMode); 2] = [
 const UI_SCALE_RANGE: (f32, f32) = (0.5, 1.0);
 
 /// The names of the rows of the Video tab, in screen order.
-pub const VIDEO_ROWS: [&str; 9] = [
+pub const VIDEO_ROWS: [&str; 11] = [
     "window_mode",
     "resolution",
     "msaa",
+    "texture_detail",
+    "quality_preset",
     "vsync",
     "max_fps",
     "fov",
@@ -508,6 +510,18 @@ pub const VIDEO_ROWS: [&str; 9] = [
     "aspect",
     "ui_scale",
 ];
+
+/// The two rows of the Video page that belong to the graphics quality: the original's texture size box and its quality preset box (T10-140). Their
+/// section is [`Section::Graphics`] although they stand on the Video page.
+pub const VIDEO_PAGE_QUALITY_ROWS: [&str; 2] = ["texture_detail", "quality_preset"];
+
+/// The id of the quality preset selector: a row of the Video page whose words are the preset names of [`QualityTier`] and `custom`. It has no value of its
+/// own: it shows the preset the graphics rows equal (see [`quality_link`]), so it is not saved.
+pub const QUALITY_PRESET_ROW: &str = "quality_preset";
+
+/// The anti-aliasing level (an index of [`AA_LEVEL_WORDS`]) each quality preset sets with the graphics rows, as the original's presets set `gfx_iAntiAliasing`
+/// (0, 0, 1, 2, 2 over its five levels): off for the lowest preset, 2x for the middle one, 4x for the two best.
+const TIER_AA_LEVEL: [u8; 4] = [0, 1, 2, 2];
 
 /// The rows the Graphics tab (the original's advanced video options) has besides every quality option, after them: the original's brightness and contrast
 /// sliders (T04-107). Its gamma slider stands on the Video page, as in the original's video options.
@@ -564,7 +578,9 @@ fn parse_size(text: &str) -> Option<(u32, u32)> {
 
 /// Which part of the game a row belongs to, or `None` for a name the screen does not have.
 pub fn section_of(id: &str) -> Option<Section> {
-    if VIDEO_ROWS.contains(&id) {
+    if VIDEO_PAGE_QUALITY_ROWS.contains(&id) {
+        Some(Section::Graphics)
+    } else if VIDEO_ROWS.contains(&id) {
         Some(Section::Video)
     } else if AUDIO_ROWS.contains(&id) {
         Some(Section::Audio)
@@ -755,6 +771,19 @@ fn video_rows(resolutions: &[(u32, u32)], current: (u32, u32)) -> Vec<RowSpec> {
             RowKind::Choice(AA_LEVEL_WORDS.iter().map(|w| (*w).to_owned()).collect()),
             AA_LEVEL_WORDS[usize::from(DEFAULT_AA_LEVEL)],
         ),
+        // The original's texture size and quality boxes (its Video page lists them after the anti-aliasing box); the texture row is the same setting the
+        // advanced page used to list (T10-103).
+        QualitySettings::options()
+            .iter()
+            .find(|o| o.name == "texture_detail")
+            .map(quality_row)
+            .expect("the quality options have the texture detail"),
+        RowSpec::new(
+            QUALITY_PRESET_ROW,
+            "Quality",
+            RowKind::Choice(quality_preset_words()),
+            &default_quality_word(),
+        ),
         RowSpec::new(
             "vsync",
             "Vertical sync",
@@ -797,6 +826,48 @@ fn video_rows(resolutions: &[(u32, u32)], current: (u32, u32)) -> Vec<RowSpec> {
         )
         .format(ValueFormat::Percent),
     ]
+}
+
+/// The words of the quality row: the preset names, lowest first, then `custom`.
+fn quality_preset_words() -> Vec<String> {
+    QualityTier::ALL
+        .iter()
+        .map(|t| t.name().to_owned())
+        .chain(["custom".to_owned()])
+        .collect()
+}
+
+/// The word the quality row shows for the default settings (the default quality is a preset's).
+fn default_quality_word() -> String {
+    QualitySettings::default()
+        .tier_matching()
+        .map_or_else(|| "custom".to_owned(), |t| t.name().to_owned())
+}
+
+/// What each quality preset stands for: every graphics row of the preset ([`QualitySettings::preset`]) and the anti-aliasing level of the Video page. The
+/// original's quality box sets the same kind of list (texture size, anti-aliasing, anisotropy, shadows, crumbs, effects, ...) through its 28 variables
+/// (`docs/re/menu-classes-options.md`, section 3.1); ours has the four tiers of `ss2-render-api` rather than the original's five levels.
+fn quality_link() -> PresetSpec {
+    PresetSpec {
+        row: QUALITY_PRESET_ROW.to_owned(),
+        custom: "custom".to_owned(),
+        presets: QualityTier::ALL
+            .iter()
+            .zip(TIER_AA_LEVEL)
+            .map(|(tier, aa)| {
+                let preset = QualitySettings::preset(*tier);
+                let mut values: Vec<(String, String)> = QualitySettings::options()
+                    .iter()
+                    .map(|o| (o.name.to_owned(), preset.get(o.name).unwrap_or_default()))
+                    .collect();
+                values.push((
+                    "msaa".to_owned(),
+                    AA_LEVEL_WORDS[usize::from(aa)].to_owned(),
+                ));
+                (tier.name().to_owned(), values)
+            })
+            .collect(),
+    }
 }
 
 /// One of the display sliders: the original's 0 to 100 in steps of 2, starting in the middle.
@@ -1175,9 +1246,16 @@ pub fn build_screen_with_host_rows(
             bad.id
         )));
     }
+    // The quality row stands for the graphics rows: without one of them (a host left it out) it would show a value it cannot set.
+    let link = quality_link();
+    let quality_row_fits = link
+        .presets
+        .iter()
+        .all(|(_, values)| values.iter().all(|(id, _)| !hidden.contains(&id.as_str())));
     let visible = |rows: Vec<RowSpec>| -> Vec<RowSpec> {
         rows.into_iter()
             .filter(|r| !hidden.contains(&r.id.as_str()))
+            .filter(|r| quality_row_fits || r.id != QUALITY_PRESET_ROW)
             .collect()
     };
     let tabs = vec![
@@ -1190,6 +1268,7 @@ pub fn build_screen_with_host_rows(
             visible(
                 QualitySettings::options()
                     .iter()
+                    .filter(|o| !VIDEO_PAGE_QUALITY_ROWS.contains(&o.name))
                     .map(quality_row)
                     .chain([
                         slider_row("brightness", "Brightness"),
@@ -1222,6 +1301,10 @@ pub fn build_screen_with_host_rows(
         if screen.row(&id).is_some() {
             screen.load(&id, &text)?;
         }
+    }
+    // The quality row follows the graphics rows and sets them when chosen.
+    if quality_row_fits && screen.row(QUALITY_PRESET_ROW).is_some() {
+        screen.link_preset(link)?;
     }
     Ok(screen)
 }
@@ -1556,6 +1639,10 @@ pub fn set_quality_preset(
     screen: &mut SettingsScreen,
     tier: QualityTier,
 ) -> Result<(), SettingsError> {
+    // The screen's quality row sets the graphics rows and the anti-aliasing level together.
+    if screen.row(QUALITY_PRESET_ROW).is_some() {
+        return screen.set_text(QUALITY_PRESET_ROW, tier.name()).map(drop);
+    }
     let preset = QualitySettings::preset(tier);
     for desc in QualitySettings::options() {
         let text = preset.get(desc.name).unwrap_or_default();

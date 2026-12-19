@@ -307,6 +307,26 @@ struct TabInfo {
     len: usize,
 }
 
+/// A choice row that **names a set of values of other rows**, as the original's quality box does: picking a word sets those rows, and whenever they
+/// are changed by other means the row shows the word whose values they all equal, or the `custom` word when none does. See
+/// [`SettingsScreen::link_preset`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct PresetSpec {
+    /// The choice row (its words must be every preset name and `custom`).
+    pub row: String,
+    /// The word shown when the rows match no preset; picking it changes nothing.
+    pub custom: String,
+    /// Each preset: its word, and the value of every member row it stands for (the same rows in each preset).
+    pub presets: Vec<(String, Vec<(String, String)>)>,
+}
+
+#[derive(Clone, Debug)]
+struct Preset {
+    row: usize,
+    custom: String,
+    tables: Vec<(String, Vec<(usize, String)>)>,
+}
+
 #[derive(Clone, Debug)]
 struct Confirming {
     before: Vec<String>,
@@ -341,6 +361,7 @@ pub struct SettingsScreen {
     focus: usize,
     confirm_secs: f32,
     confirming: Option<Confirming>,
+    presets: Vec<Preset>,
 }
 
 impl SettingsScreen {
@@ -405,7 +426,98 @@ impl SettingsScreen {
             focus: 0,
             confirm_secs,
             confirming: None,
+            presets: Vec::new(),
         })
+    }
+
+    /// Make a choice row a **preset selector** ([`PresetSpec`]): its applied, pending and default values are from now on derived from the member rows
+    /// (a [`load`](Self::load) of the row itself changes nothing), and choosing a preset word sets the pending value of every member row.
+    ///
+    /// # Errors
+    /// [`SettingsError::Build`] if the row or a member is unknown, the row is not a choice with every preset word and the custom word, a member value is not
+    /// valid for its row, the presets do not all name the same members, or the row is a member itself or already linked.
+    pub fn link_preset(&mut self, spec: PresetSpec) -> Result<(), SettingsError> {
+        let bad = |m: String| Err(SettingsError::Build(m));
+        let Ok(row) = self.index(&spec.row) else {
+            return bad(format!("preset row {:?} does not exist", spec.row));
+        };
+        if self.presets.iter().any(|p| p.row == row) {
+            return bad(format!("row {:?} is already a preset selector", spec.row));
+        }
+        let RowKind::Choice(words) = &self.rows[row].kind else {
+            return bad(format!("preset row {:?} is not a choice", spec.row));
+        };
+        let has = |w: &str| words.iter().any(|x| x == w);
+        if !has(&spec.custom) || spec.presets.iter().any(|(w, _)| !has(w)) {
+            return bad(format!(
+                "preset row {:?} lacks one of the preset words or the custom word",
+                spec.row
+            ));
+        }
+        let mut tables = Vec::new();
+        let mut members: Option<Vec<usize>> = None;
+        for (word, values) in &spec.presets {
+            let mut table = Vec::new();
+            for (id, text) in values {
+                let Ok(i) = self.index(id) else {
+                    return bad(format!("preset {word:?} names the unknown row {id:?}"));
+                };
+                let Some(value) = (i != row)
+                    .then(|| self.rows[i].kind.canonical(text))
+                    .flatten()
+                else {
+                    return bad(format!("preset {word:?}: {text:?} does not fit row {id:?}"));
+                };
+                table.push((i, value));
+            }
+            let ids: Vec<usize> = table.iter().map(|(i, _)| *i).collect();
+            if members.as_ref().is_some_and(|m| *m != ids) {
+                return bad(format!(
+                    "preset {word:?} does not name the same rows as the others"
+                ));
+            }
+            members = Some(ids);
+            tables.push((word.clone(), table));
+        }
+        self.presets.push(Preset {
+            row,
+            custom: spec.custom,
+            tables,
+        });
+        self.sync_presets(None);
+        let k = self.presets.len() - 1;
+        self.applied[row] = self.preset_word(k, &self.applied);
+        self.defaults[row] = self.preset_word(k, &self.defaults);
+        Ok(())
+    }
+
+    /// The word of preset selector `k` for these values: the first preset all of whose member values are equal, else the custom word.
+    fn preset_word(&self, k: usize, values: &[String]) -> String {
+        let p = &self.presets[k];
+        p.tables
+            .iter()
+            .find(|(_, table)| table.iter().all(|(i, v)| values[*i] == *v))
+            .map_or_else(|| p.custom.clone(), |(w, _)| w.clone())
+    }
+
+    /// Keep the pending value of every preset selector in step with its member rows; `edited` is the row the player just changed: when it is a selector,
+    /// its preset word is first written to the members.
+    fn sync_presets(&mut self, edited: Option<usize>) {
+        for k in 0..self.presets.len() {
+            let row = self.presets[k].row;
+            if edited == Some(row) {
+                let word = self.pending[row].clone();
+                let table = self.presets[k]
+                    .tables
+                    .iter()
+                    .find(|(w, _)| *w == word)
+                    .map(|(_, t)| t.clone());
+                for (i, v) in table.into_iter().flatten() {
+                    self.pending[i] = v;
+                }
+            }
+            self.pending[row] = self.preset_word(k, &self.pending);
+        }
     }
 
     fn index(&self, id: &str) -> Result<usize, SettingsError> {
@@ -564,6 +676,11 @@ impl SettingsScreen {
             .ok_or_else(|| self.refuse(i))?;
         self.applied[i].clone_from(&value);
         self.pending[i] = value;
+        for k in 0..self.presets.len() {
+            let row = self.presets[k].row;
+            self.applied[row] = self.preset_word(k, &self.applied);
+        }
+        self.sync_presets(None);
         Ok(())
     }
 
@@ -580,7 +697,8 @@ impl SettingsScreen {
             .canonical(text)
             .ok_or_else(|| self.refuse(i))?;
         self.pending[i].clone_from(&value);
-        Ok(value)
+        self.sync_presets(Some(i));
+        Ok(self.pending[i].clone())
     }
 
     /// Step the pending value of a row: a choice cycles (and wraps), a range or count moves by its step and **stops at the ends**, a toggle flips.
@@ -593,7 +711,8 @@ impl SettingsScreen {
         let i = self.index(id)?;
         let value = step_value(&self.rows[i].kind, &self.pending[i], step);
         self.pending[i].clone_from(&value);
-        Ok(value)
+        self.sync_presets(Some(i));
+        Ok(self.pending[i].clone())
     }
 
     /// Put one row's pending value back to its default (it still needs Apply).
@@ -604,6 +723,7 @@ impl SettingsScreen {
         self.editable()?;
         let i = self.index(id)?;
         self.pending[i].clone_from(&self.defaults[i]);
+        self.sync_presets(Some(i));
         Ok(())
     }
 
