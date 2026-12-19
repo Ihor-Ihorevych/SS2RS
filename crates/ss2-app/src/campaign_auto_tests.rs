@@ -88,6 +88,8 @@ fn drive(level: &str, seconds: f32) -> (City, Report) {
     let mut hunt_turn = false;
     let mut chase_skip: BTreeMap<EntityId, f32> = BTreeMap::new();
     let mut last_dump = -100.0f32;
+    // The player's last places (T09-694: where he was before the chapter began again).
+    let mut trail: std::collections::VecDeque<(f32, Vec3)> = std::collections::VecDeque::new();
     let mut last_y: BTreeMap<EntityId, Vec3> = BTreeMap::new();
     let mut door_seen: BTreeMap<EntityId, (String, bool)> = BTreeMap::new();
     let mut ignore: BTreeMap<EntityId, f32> = BTreeMap::new();
@@ -169,6 +171,48 @@ fn drive(level: &str, seconds: f32) -> (City, Report) {
                     p.health,
                     p.ai.phase,
                     p.script
+                );
+            }
+        }
+        if std::env::var_os("SS2_AUTO_PROBE").is_some() {
+            if trail.back().is_none_or(|(t, _)| now - t >= 0.5) {
+                trail.push_back((now, feet));
+                if trail.len() > 24 {
+                    trail.pop_front();
+                }
+            }
+            if c.d
+                .events
+                .iter()
+                .skip(shown)
+                .any(|(_, e)| e.starts_with("PlayerBorn"))
+                && now > 5.0
+            {
+                eprintln!("[{level}] PLAYER BORN again at t={now:.1}; last places {trail:?}");
+                let s = c.d.session();
+                if let Some(&(_, last)) = trail.back() {
+                    let g = s.gameplay();
+                    for (id, killer, placement) in g.killers() {
+                        let centre = (placement * killer.offset).w_axis.truncate();
+                        if centre.distance(last) < 40.0 {
+                            eprintln!(
+                                "[{level}]   killer {} at {centre:?} kind {} sizes {:?} instant {} period {} amount {} abyss {}",
+                                g.entity_name(id).unwrap_or("?"),
+                                killer.kind,
+                                killer.sizes,
+                                killer.instant,
+                                killer.period,
+                                killer.amount,
+                                killer.abyss
+                            );
+                        }
+                    }
+                }
+                eprintln!(
+                    "[{level}]   respawns {} deaths {} health {}",
+                    s.respawns(),
+                    s.deaths(),
+                    s.health()
                 );
             }
         }
@@ -789,6 +833,19 @@ fn probe(level: &str, c: &City) {
                 }
                 eprintln!("[{level}] NAV {line}");
                 z += 1.0;
+            }
+        }
+    }
+    // `SS2_AUTO_NAMES`: entities whose name contains the text, where they are now.
+    if let Ok(text) = std::env::var("SS2_AUTO_NAMES") {
+        for (id, name) in g.named_entities() {
+            if name.contains(&text) {
+                eprintln!(
+                    "[{level}] NAME {name} #{} at {:?} mover {:?}",
+                    id.to_u64(),
+                    g.entity_position(id),
+                    g.mover(id).map(|m| format!("{m:?}"))
+                );
             }
         }
     }
