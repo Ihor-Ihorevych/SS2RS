@@ -604,6 +604,14 @@ pub struct PuppetRuntime {
     /// Where the puppet is (world placement at spawn; this slice has no AI to move it).
     #[serde(default)]
     pub position: Vec3,
+    /// How fast the puppet moved over the last tick, metres per second (`GetVelocity` of the
+    /// original's puppet: what a shooter leads it by, T09-174); not saved, a loaded game starts
+    /// from rest.
+    #[serde(skip)]
+    pub velocity: Vec3,
+    /// Where the puppet stood when [`Self::velocity`] was last worked out.
+    #[serde(skip)]
+    velocity_from: Vec3,
     /// The same spawn placement as [`Self::position`], as a model-to-world matrix (T09-040): a
     /// model draw needs the rotation too, which a bare point does not carry.
     #[serde(default)]
@@ -916,7 +924,23 @@ pub const KILL_ACCUMULATED_DAMAGE: i32 = 1_000_000;
 /// the last hit (`docs/re/puppet-damage.md` section 1).
 pub const ACCUMULATED_DAMAGE_SECONDS: f32 = 0.25;
 
+/// The fastest a puppet's own motion is counted as (m/s): a bigger jump between two ticks is a
+/// script's teleport and leaves it at rest.
+const MAX_TRACKED_SPEED: f32 = 80.0;
+
 impl PuppetRuntime {
+    /// Work out how fast the puppet moved since the last tick ([`Self::velocity`]); a jump of
+    /// more than [`MAX_TRACKED_SPEED`] is no motion.
+    fn note_velocity(&mut self, dt: f32) {
+        let moved = (self.position - self.velocity_from) / dt;
+        self.velocity = if moved.length() > MAX_TRACKED_SPEED {
+            Vec3::ZERO
+        } else {
+            moved
+        };
+        self.velocity_from = self.position;
+    }
+
     /// `OnReceiveDamage`'s accumulation: a positive hit adds its amount, a kill amount sets
     /// [`KILL_ACCUMULATED_DAMAGE`], and a bullet kind does not count when the death record says so.
     pub(crate) fn note_damage(&mut self, amount: f32, damage_type: DamageType) {
@@ -3038,6 +3062,8 @@ impl GameplayWorld {
             target_id: TargetId(id.to_u64() + 1),
             collider_id: ColliderId(id.to_u64()),
             position,
+            velocity: Vec3::ZERO,
+            velocity_from: position,
             model_transform,
             params_path,
             health,
@@ -5280,6 +5306,9 @@ impl GameplayWorld {
         }
         self.ai_time += dt;
         let now = self.ai_time;
+        for puppet in self.puppets.values_mut() {
+            puppet.note_velocity(dt);
+        }
         self.vanish_due(now);
         // T07-061: a mover's part carries whoever stands on it, before they move on their own.
         self.carry_puppet_riders();

@@ -34,8 +34,8 @@
 //! 5. **The barrel clamp** ([`crate::enemy_bullets::clamp_to_barrel`]) turns the direction at most
 //!    the blast's declines from where the puppet looks.
 //!
-//! Not modelled: the shooter adding its own velocity to a projectile that asks for it (puppets
-//! carry no velocity here); the "operator" of a ridden puppet (the aim of whoever drives it).
+//! Not modelled: the shooter adding its own velocity to a projectile that asks for it (a
+//! puppet's velocity is only what it moved over the last tick, for leading a character foe); the "operator" of a ridden puppet (the aim of whoever drives it).
 
 use ss2_core::math::{Quat, Vec3};
 use ss2_format_ep::{ParamObject, ParamValue};

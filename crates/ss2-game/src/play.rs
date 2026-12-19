@@ -1405,6 +1405,7 @@ impl PlaySession {
                 target,
                 aim,
                 position,
+                ..
             } => {
                 let (damage_type, direction) = match geometry {
                     AttackGeometry::Blow(blow) => {
@@ -1457,9 +1458,10 @@ impl PlaySession {
         };
         // T09-118: the shot is a threat sound the puppets around hear.
         self.gameplay.emit_puppet_shot(attacker);
-        // A puppet's own velocity is not tracked: a shot does not lead it.
+        // T09-174: a character foe is led by how it moved over the last tick, as the player is.
         let foe_velocity = match (foe, self.mode) {
             (AttackTarget::Player, Mode::Walk) => self.walker.velocity,
+            (AttackTarget::Puppet { velocity, .. }, _) => velocity,
             _ => Vec3::ZERO,
         };
         // T09-116: the shooter's bullets pass its ride and its riders.

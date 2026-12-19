@@ -28,6 +28,8 @@ pub enum AttackTarget {
         aim: Vec3,
         /// Its feet.
         position: Vec3,
+        /// How fast it moves (what a shot leads it by).
+        velocity: Vec3,
     },
     /// Nobody: the foe is gone, or the attacker has none and is not against the player.
     Nobody,
@@ -477,6 +479,7 @@ impl GameplayWorld {
                             foe.position + Vec3::Y * ((foe.hull.bottom + foe.hull.top) * 0.5)
                         },
                         position: foe.position,
+                        velocity: foe.velocity,
                     })
             }
             Some(Foe::Player(_)) => AttackTarget::Player,
