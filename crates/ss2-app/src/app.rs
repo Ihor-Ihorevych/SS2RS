@@ -74,7 +74,7 @@ use crate::input::{WizardKeys, nav_for_button, nav_for_key};
 use crate::item_render::{self, ItemDraws, ItemModelCache};
 use crate::level_end::LevelEnd;
 use crate::level_session::{
-    SKY, WorldUpload, pose_attachments, pose_skinned, send_static_world, upload_with,
+    PoseMemo, SKY, WorldUpload, pose_attachments, pose_skinned_memo, send_static_world, upload_with,
 };
 use crate::loading_screen::LoadingScreen;
 use crate::menu_view::{self, MenuView, Place};
@@ -226,6 +226,8 @@ struct Playing {
     door_built: bool,
     /// The clips level scripts started on static models and characters (T09-106, `script_anim`).
     script_draw: ScriptDraw,
+    /// The palettes `pose_skinned_memo` has put into the renderer (T09-281): cleared whenever the skinned pool is.
+    pose_memo: PoseMemo,
     /// The view of a cutscene camera while one plays (T09-107, `cutscene_view`).
     cutscene: CutsceneView,
     /// What a cutscene leaves of the player's controls (T09-580, T09-581).
@@ -452,6 +454,7 @@ fn drop_what_was_restored(playing: &mut Playing) -> bool {
     let restored = playing.session.take_restored();
     if restored {
         playing.script_draw = Default::default();
+        playing.pose_memo.clear();
         playing.sniper_zoom = None;
         playing.debris = Default::default();
         playing.tracers = Default::default();
@@ -1206,6 +1209,7 @@ impl App {
             door_draws: DoorDraws::default(),
             door_built: false,
             script_draw: ScriptDraw::default(),
+            pose_memo: PoseMemo::default(),
             cutscene: CutsceneView::default(),
             cutscene_lock: Default::default(),
             hud_state: HudState::default(),
@@ -2701,6 +2705,7 @@ impl App {
                             playing.door_draws = DoorDraws::default();
                             playing.door_built = false;
                             playing.script_draw.reset();
+                            playing.pose_memo.clear();
                             playing.viewmodels = ViewModelCache::default();
                             // T09-282: what can fly is read now, not in the frame it appears.
                             if let Some(vfs) = self.levels.vfs() {
@@ -2807,6 +2812,8 @@ impl App {
                                 );
                             match renderer.set_skinned(draws) {
                                 Ok(()) => {
+                                    // Every palette is new again (the level's own at their first frame).
+                                    playing.pose_memo.clear();
                                     if let Some(world) = playing.world.as_mut() {
                                         world.movers.resent();
                                     }
@@ -2891,10 +2898,11 @@ impl App {
                     }
                 }
                 if let Some(renderer) = self.renderer.as_mut()
-                    && let Err(e) = pose_skinned(
+                    && let Err(e) = pose_skinned_memo(
                         renderer,
                         playing.session.scene(),
                         playing.animation_time as f32,
+                        &mut playing.pose_memo,
                     )
                 {
                     tracing::warn!(error = %e, "animated placements not posed");
@@ -2921,6 +2929,7 @@ impl App {
                         playing.session.gameplay(),
                         &world.movers,
                         playing.animation_time as f32,
+                        &mut playing.pose_memo,
                     )
                 {
                     tracing::warn!(error = %e, "script clips not posed");

@@ -99,7 +99,8 @@ fn the_screen_has_seven_tabs_and_a_row_for_every_option_the_game_has() {
     assert_eq!(screen.rows_in(0).len(), VIDEO_ROWS.len());
     assert_eq!(
         screen.rows_in(1).len(),
-        QualitySettings::options().len() + GRAPHICS_EXTRA_ROWS.len()
+        QualitySettings::options().len() + GRAPHICS_EXTRA_ROWS.len() - 1,
+        "the texture detail row stands on the Video page, as in the original"
     );
     assert_eq!(screen.rows_in(2).len(), AUDIO_ROWS.len());
     assert_eq!(screen.rows_in(3).len(), GAMEPLAY_ROWS.len());
@@ -139,7 +140,13 @@ fn the_screen_has_seven_tabs_and_a_row_for_every_option_the_game_has() {
     {
         assert_eq!(screen.tab_names()[tab], section.title());
         for row in screen.rows_in(tab) {
-            assert_eq!(section_of(&row.id), Some(section), "{}", row.id);
+            // the original's texture size and quality boxes are on the Video page and are graphics settings
+            let expected = if VIDEO_PAGE_QUALITY_ROWS.contains(&row.id.as_str()) {
+                Section::Graphics
+            } else {
+                section
+            };
+            assert_eq!(section_of(&row.id), Some(expected), "{}", row.id);
         }
     }
     assert_eq!(section_of("nope"), None);
@@ -196,7 +203,8 @@ fn edits_are_pending_until_apply_and_then_become_the_game_settings() {
     assert_eq!(pending.video.resolution, (2560, 1440));
 
     let out = screen.apply(10.0).unwrap();
-    assert_eq!(out.changes.len(), 10);
+    // ten edits, and the quality row that follows the shadows and the render scale
+    assert_eq!(out.changes.len(), 11);
     let now = applied_settings(&screen).unwrap();
     assert_eq!(now, pending);
     assert_eq!(now.audio.music, 0.2);
@@ -494,7 +502,13 @@ fn changing_the_window_or_the_resolution_asks_first_and_other_changes_do_not() {
         let mut screen = default_screen();
         screen.set_text(id, text).unwrap();
         let out = screen.apply(50.0).unwrap();
-        assert_eq!(out.changes.len(), 1, "{id}");
+        // a graphics row also moves the quality row (it now reads `custom`)
+        let expected = if QualitySettings::options().iter().any(|o| o.name == id) {
+            2
+        } else {
+            1
+        };
+        assert_eq!(out.changes.len(), expected, "{id}");
         assert_eq!(out.confirm_until, None, "{id}");
     }
 }
@@ -645,7 +659,7 @@ fn rows_read_the_way_a_player_expects() {
     assert_eq!(show("reduce_motion"), "Off");
     let labels: Vec<_> = screen.rows_in(1).iter().map(|r| r.label.as_str()).collect();
     assert_eq!(labels[0], "Shadows");
-    assert_eq!(labels[2], "Anisotropic filtering");
+    assert_eq!(labels[1], "Anisotropic filtering");
     assert_eq!(humanize_id("some_new_option"), "Some new option");
     assert_eq!(quality_label("some_new_option"), "Some new option");
 }
@@ -815,8 +829,8 @@ fn the_window_request_carries_the_mode_and_the_resolution() {
 fn the_screen_can_be_driven_with_navigation_inputs_alone() {
     use ss2_core::input::NavInput;
     let mut screen = default_screen();
-    // Video tab: focus the vsync row (fourth) and flip it, then change the tab and lower the music volume
-    for _ in 0..3 {
+    // Video tab: focus the vsync row (sixth) and flip it, then change the tab and lower the music volume
+    for _ in 0..5 {
         screen.press(NavInput::Down).unwrap();
     }
     assert_eq!(screen.focused(), "vsync");
@@ -1549,4 +1563,87 @@ fn a_frame_rate_limit_and_sprinting_are_kept_in_the_options_text_and_an_older_fi
     // A file from before the rows keeps the defaults; a limit the row does not list is refused.
     let old = GameSettings::default().with_options_text("fov = \"90\"\nmax_fps = \"75\"\n");
     assert_eq!((old.video.max_fps, old.gameplay.sprinting), (0, false));
+}
+
+#[test]
+fn the_quality_row_on_the_video_page_sets_the_graphics_rows_and_the_anti_aliasing() {
+    let mut screen = default_screen();
+    // it stands after the texture size, after the anti-aliasing, as on the original's Video page
+    let ids: Vec<String> = screen.rows_in(0).iter().map(|r| r.id.clone()).collect();
+    assert_eq!(
+        &ids[2..5],
+        ["msaa", "texture_detail", "quality_preset"],
+        "{ids:?}"
+    );
+    assert_eq!(screen.pending("quality_preset"), Some("high"));
+    for tier in QualityTier::ALL {
+        screen.set_text("quality_preset", tier.name()).unwrap();
+        let pending = pending_settings(&screen).unwrap();
+        assert_eq!(pending.quality, QualitySettings::preset(tier), "{tier:?}");
+        // the texture size is one of the graphics rows
+        assert_eq!(
+            screen.pending("texture_detail"),
+            QualitySettings::preset(tier)
+                .get("texture_detail")
+                .as_deref()
+        );
+    }
+    // the anti-aliasing follows the preset: the lowest has none, the best has 4x
+    screen.set_text("quality_preset", "low").unwrap();
+    assert_eq!(screen.pending("msaa"), Some("off"));
+    screen.set_text("quality_preset", "ultra").unwrap();
+    assert_eq!(screen.pending("msaa"), Some("4x"));
+    // 4x is the level the row shows when nothing was chosen, so it stays unchosen (the install's own level applies)
+    assert_eq!(pending_settings(&screen).unwrap().video.anti_aliasing, None);
+    screen.set_text("quality_preset", "medium").unwrap();
+    assert_eq!(screen.pending("msaa"), Some("2x"));
+    assert_eq!(
+        pending_settings(&screen).unwrap().video.anti_aliasing,
+        Some(1)
+    );
+    screen.set_text("quality_preset", "ultra").unwrap();
+    // one row off the preset reads `custom`; the Video page's own texture row counts too
+    screen.set_text("texture_detail", "half").unwrap();
+    assert_eq!(screen.pending("quality_preset"), Some("custom"));
+    screen.set_text("texture_detail", "full").unwrap();
+    assert_eq!(screen.pending("quality_preset"), Some("ultra"));
+    // nothing was applied by choosing
+    assert_eq!(applied_settings(&screen).unwrap(), GameSettings::default());
+}
+
+#[test]
+fn the_quality_row_is_not_saved_but_its_rows_are_and_it_reads_back_as_the_preset() {
+    let mut chosen = GameSettings {
+        quality: QualitySettings::preset(QualityTier::Low),
+        ..GameSettings::default()
+    };
+    chosen.video.anti_aliasing = Some(0);
+    let text = chosen.options_text();
+    assert!(!options_text_has_row(&text, "quality_preset"), "{text}");
+    assert!(options_text_has_row(&text, "texture_detail"));
+    let back = GameSettings::default().with_options_text(&text);
+    assert_eq!(back.quality, chosen.quality);
+    assert_eq!(back.video.anti_aliasing, Some(0));
+    assert_eq!(screen_for(&back).applied("quality_preset"), Some("low"));
+    // a hand-written line for the row is ignored
+    let back = GameSettings::default().with_options_text("quality_preset = \"low\"\n");
+    assert_eq!(back, GameSettings::default());
+    // a screen without a graphics row has no quality row (it could not set it) and still builds
+    let screen = build_screen_without(&chosen, &SIZES, 15.0, &["bloom"]).unwrap();
+    assert!(screen.row("bloom").is_none() && screen.row("quality_preset").is_none());
+}
+
+#[test]
+fn the_default_settings_button_of_the_video_page_puts_the_quality_back_to_the_default() {
+    let mut screen = screen_for(&GameSettings {
+        quality: QualitySettings::preset(QualityTier::Low),
+        ..GameSettings::default()
+    });
+    assert_eq!(screen.applied("quality_preset"), Some("custom")); // low graphics rows with the default 4x anti-aliasing
+    screen.reset_row("quality_preset").unwrap();
+    assert_eq!(
+        pending_settings(&screen).unwrap().quality,
+        QualitySettings::default()
+    );
+    assert_eq!(screen.pending("quality_preset"), Some("high"));
 }
