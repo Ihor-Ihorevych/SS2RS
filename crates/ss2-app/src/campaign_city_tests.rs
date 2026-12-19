@@ -100,19 +100,28 @@ impl City {
         let mut check = self.d.time() + 1.5;
         loop {
             // At the middle of the body: a big spider's is far over its feet.
-            let Some((at, now)) = self
+            let Some((at, now, airborne)) = self
                 .d
                 .session()
                 .gameplay()
                 .puppet(id)
                 .filter(|p| p.alive && p.present())
-                .map(|p| (p.position + Vec3::Y * (p.hull.top * 0.6).max(1.0), p.health))
+                .map(|p| {
+                    (
+                        p.position + Vec3::Y * (p.hull.top * 0.6).max(1.0),
+                        p.health,
+                        matches!(p.ground.footing(), ss2_game::ground::Footing::Unknown),
+                    )
+                })
             else {
                 self.d.set_firing(false);
                 return true;
             };
             if health == f32::MAX {
                 health = now;
+                if airborne {
+                    check = self.d.time() + 5.0;
+                }
             }
             if self.d.time() >= check {
                 if now >= health {
@@ -120,7 +129,8 @@ impl City {
                     return false;
                 }
                 health = now;
-                check = self.d.time() + 1.5;
+                // A flier that dodges takes longer to hit (T09-674: the jet packers of `1_6`).
+                check = self.d.time() + if airborne { 5.0 } else { 1.5 };
             }
             self.d.playing_mut().session.look_at(at);
             self.d.set_firing(true);

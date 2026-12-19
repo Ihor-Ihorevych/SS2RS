@@ -38,6 +38,9 @@ const ESCORT_RANGE: f32 = 25.0;
 /// Metres under the bot's feet from which a goal with no floor under it is a pit, not a place to go.
 const PIT_DEPTH: f32 = 15.0;
 
+/// Metres under a flying enemy within which the bot looks for a floor to stand on.
+const AIR_DEPTH: f32 = 40.0;
+
 /// What the bot goes to for an awaited event, if anything.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Goal {
@@ -297,7 +300,7 @@ fn drive(level: &str, seconds: f32) -> (City, Report) {
                         c.d.time(),
                         format!("hunt {at} from {}", c.d.session().feet()),
                     ));
-                    if let Some(spot) = on_floor(&c, at) {
+                    if let Some(spot) = on_floor(&c, at).or_else(|| floor_below(&c, at)) {
                         c.d.teleport(spot);
                         c.d.wait(0.5);
                     }
@@ -499,6 +502,29 @@ fn on_floor(c: &City, at: Vec3) -> Option<Vec3> {
     c.nav
         .floor_within(at.x, at.z, at.y - 6.0, at.y + 3.0)
         .map(|y| Vec3::new(at.x, y + 0.3, at.z))
+}
+
+/// A spot to stand under an enemy that hovers high above every floor (T09-674: the jet packers
+/// and the helicopter of `1_6`'s chapter 7 wait 12 to 20 m over the plateau, where `on_floor`
+/// finds nothing): the highest floor of the mesh under it, nearest first, within [`AIR_DEPTH`].
+fn floor_below(c: &City, at: Vec3) -> Option<Vec3> {
+    for radius in [0.0_f32, 4.0, 8.0, 15.0] {
+        let steps = if radius == 0.0 { 1 } else { 8 };
+        let mut best: Option<Vec3> = None;
+        for step in 0..steps {
+            let angle = step as f32 * std::f32::consts::FRAC_PI_4;
+            let (x, z) = (at.x + radius * angle.cos(), at.z + radius * angle.sin());
+            if let Some(y) = c.nav.floor_within(x, z, at.y - AIR_DEPTH, at.y)
+                && best.is_none_or(|b| y > b.y - 0.3)
+            {
+                best = Some(Vec3::new(x, y + 0.3, z));
+            }
+        }
+        if best.is_some() {
+            return best;
+        }
+    }
+    None
 }
 
 /// A spot on the navigation mesh's floor 1.6 to 3 m from `at` (a switch is a thing to stand
@@ -989,6 +1015,74 @@ fn the_blocker_stone_of_1_6_breaks_after_the_switch() {
     }
     eprintln!("unsupported: {}", c.d.unsupported());
     assert!(broke, "the blocker stone did not break");
+}
+
+/// T09-674: after the blocker stone of `1_6`'s chapter 7 breaks, its jet packers and helicopter
+/// hover far above the plateau; can the player hurt them from the floor under them?
+#[test]
+#[ignore = "T09-674: data-gated, a minute"]
+fn the_flyers_of_1_6_chapter_7_can_be_shot() {
+    let _ = ss2_testkit::require_game_data!();
+    let mut c = {
+        let d = Driver::start_at("1_6_inside_temple", Some("Chapter007")).expect("game data");
+        City {
+            d,
+            nav: navigation("1_6_inside_temple"),
+            side: false,
+        }
+    };
+    c.d.wait(3.0);
+    let g = c.d.session().gameplay();
+    let switch = g
+        .macros()
+        .awaited_events()
+        .into_iter()
+        .find(|(e, n)| n == "Used" && g.entity_name(*e) == Some("StaticModel089"))
+        .map(|(e, _)| e)
+        .expect("a script waits for the switch to be used");
+    let at = g.entity_position(switch).expect("the switch is placed");
+    c.d.teleport(at + Vec3::new(1.5, 0.3, 0.0));
+    c.d.wait(1.0);
+    c.d.playing_mut().session.look_at(at);
+    let key = c.d.use_key();
+    c.press(key);
+    let broke = c.d.run_until(120.0, |d| d.seen("Destroyed@StaticModel090"));
+    assert!(broke, "the blocker stone did not break");
+    c.d.wait(40.0);
+    let foes = c.d.enemies();
+    for (id, at) in &foes {
+        let g = c.d.session().gameplay();
+        let p = g.puppet(*id).expect("puppet");
+        eprintln!(
+            "  foe {:?} at {at:?} health {} ai {:?} foe {:?}",
+            p.params_path
+                .as_deref()
+                .map(|s| s.rsplit('/').next().unwrap_or(s)),
+            p.health,
+            p.ai.phase,
+            p.blackboard.foe
+        );
+    }
+    for (id, at) in foes.into_iter().filter(|(_, at)| at.y > 40.0) {
+        let Some(spot) = on_floor(&c, at - Vec3::new(0.0, 8.0, 0.0)) else {
+            eprintln!("  no floor under {at:?}");
+            continue;
+        };
+        c.d.teleport(spot);
+        c.d.wait(0.5);
+        let before =
+            c.d.session()
+                .gameplay()
+                .puppet(id)
+                .map(|p| (p.health, p.ground.footing(), p.invulnerable, p.hidden));
+        let killed = c.shoot(id);
+        let after =
+            c.d.session()
+                .gameplay()
+                .puppet(id)
+                .map(|p| (p.health, p.position));
+        eprintln!("  shot {at:?} from {spot:?}: before {before:?} after {after:?} killed {killed}");
+    }
 }
 
 /// Can the bot walk the plateau of `1_6`'s chapter 7 to the explosive switch? (A drive of the
