@@ -104,6 +104,8 @@ mod profile_flow;
 mod saves;
 #[path = "app_slots.rs"]
 mod slots_screen;
+#[path = "app_touch.rs"]
+mod touch;
 
 /// What the game scene is doing.
 enum Phase {
@@ -505,6 +507,8 @@ struct App {
     pending_end_movie: Option<String>,
     /// The level being loaded is a campaign start or a level change: its episode and intro movies play once it is in.
     entry_movies: bool,
+    /// The finger that stands for the mouse in the menus (T03-004, `app_touch`).
+    touch_menu: ss2_platform::touch::TouchTracker<()>,
     /// Whether the window has the focus (a movie stops while it has not): the system's word, less the time the app
     /// spends in the background.
     window_focused: bool,
@@ -781,6 +785,7 @@ impl App {
             boot_movies: false,
             pending_end_movie: None,
             entry_movies: false,
+            touch_menu: ss2_platform::touch::TouchTracker::default(),
             window_focused: true,
             os_focused: true,
             in_background: false,
@@ -1164,6 +1169,7 @@ impl App {
         self.window_focused = focused;
         if !focused {
             self.controls.release_all();
+            self.release_touch();
         }
     }
 
@@ -3404,6 +3410,10 @@ const STICK_NEUTRAL: f32 = 0.5;
 
 impl AppHandler for App {
     fn event(&mut self, event: PlatformEvent) -> AppControl {
+        // T03-004: a finger is a mouse in the menus (and, with T03-009, the touch controls in a level).
+        if let PlatformEvent::Input(InputEvent::Touch { id, phase, x, y }) = event {
+            return self.touch_event(id, phase, x, y);
+        }
         // A story movie takes the keys, the mouse and the pad: they skip it, and nothing else hears them.
         if self.movie.is_some() && self.movie_event(&event) {
             return self.control();

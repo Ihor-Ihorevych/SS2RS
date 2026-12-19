@@ -556,6 +556,13 @@ impl ApplicationHandler for Driver<'_> {
                 self.deliver_input(event_loop, vec![event]);
                 return;
             }
+            WindowEvent::Touch(touch) => {
+                // T03-004: a finger, in window pixels with its own id. The window loop does not interpret it.
+                let event =
+                    input::touch_event(touch.id, touch.phase, touch.location.x, touch.location.y);
+                self.deliver_input(event_loop, vec![event]);
+                return;
+            }
             WindowEvent::MouseWheel { delta, .. } => {
                 self.deliver_input(event_loop, vec![input::scroll_event(delta)]);
                 return;
