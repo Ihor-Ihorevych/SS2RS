@@ -65,13 +65,25 @@ by unit tests on a PC and a compile for `aarch64-linux-android`.
 | The app comes back | A new window: `window_ready` puts a new surface on the same renderer (`attach_surface`); a device lost meanwhile is rebuilt by the existing recovery (the level is uploaded again from its generation number). The game stays paused until the player resumes. A **lost focus** alone (notification shade, a call, split screen) also opens the pause menu on a phone; on a PC it still changes nothing. |
 | Back | The Back key and gesture arrive as `BrowserBack`; `ss2_platform::input::back_button_event` turns them into the **Escape key**: the pause menu in play, one step back in the menus. |
 | Full screen | `ss2-android/src/system_ui.rs` hides the status and navigation bars (sticky immersive: a swipe shows them for a moment) and asks for the picture to run under the display cut-out (`layoutInDisplayCutoutMode` short edges). Both are JNI calls posted to the Java UI thread (`AndroidApp::run_on_java_main_thread`), repeated whenever the focus returns, since the system shows its bars again after a dialog. A refused call is logged (`adb logcat -s SS2RS`) and ignored. |
-| Safe insets | The cut-out's safe insets are read through `WindowInsets.getDisplayCutout()` (cached for half a second) and reach the window as `PlatformWindow::safe_insets()`. The HUD is laid out inside them (`HudMetrics::with_insets`); the touch controls will be (T03-009). The menus sit on the centred 16:9 area and have no insets of their own (T03-050). On a PC, `SS2_SAFE_INSETS=left,top,right,bottom` (pixels) pretends a cut-out, for a look at the HUD. |
+| Safe insets | The cut-out's safe insets are read through `WindowInsets.getDisplayCutout()` (cached for half a second) and reach the window as `PlatformWindow::safe_insets()`. The HUD is laid out inside them (`HudMetrics::with_insets`); the touch controls are too (T03-009). The menus sit on the centred 16:9 area and have no insets of their own (T03-050). On a PC, `SS2_SAFE_INSETS=left,top,right,bottom` (pixels) pretends a cut-out, for a look at the HUD. |
 | Landscape | The manifest locks `sensorLandscape` (unchanged). |
+
+## Touch (T03-004, T03-009)
+
+Also **untried on a device**. The pure parts are in `ss2-platform` (`touch`, `touch_controls`), the glue in `ss2-app`
+(`app_touch.rs`, `touch_overlay.rs`).
+
+| What | How |
+|---|---|
+| Fingers | `winit` touches become `InputEvent::Touch`; `TouchTracker` follows each finger by id (slop, tap and long-press timing) and says who owns it. |
+| Menus | The first finger is the mouse: landing presses the left button, moving drags (sliders), lifting releases (a tap is a click). Lists do not scroll by drag yet (T03-051). |
+| In a level | The left half is a floating move stick (it appears where the finger lands, fed in as the left stick of a pad), the right half a look pad (fed in as mouse motion, so the look-sensitivity and invert options apply), plus buttons for fire, alt-fire, jump, duck, use, grenade, run, previous and next weapon, Netricsa and pause. A button sends the first binding the player has for its action; pause is Escape. The controls sit inside the display cut-out insets. |
+| Switch on | Always on Android. On a PC set `SS2_TOUCH=1`: the mouse then stands in for one finger in a level and the cursor is not captured. |
+| Look | `touch.toml` beside the settings file: `enabled`, `scale` (0.6 to 1.4), `opacity`, `left_handed`, `look_gain`; the environment (`SS2_TOUCH_SCALE`, `SS2_TOUCH_OPACITY`, `SS2_TOUCH_LEFT`, `SS2_TOUCH_LOOK`) wins over the file. Options-screen rows and an edit mode are T03-052. |
 
 ## What is left
 
 Roadmap track T03: x86_64 emulator ABI, AAB and a release key (T03-048); the data import with a folder picker
-(T03-007); a run of the lifecycle work above on a device (T03-050); touch controls (T03-009) with the touch
-layer (T03-004); input glue and `GameActivity` for the soft keyboard (T03-021); signing and policy notes (T03-024);
+(T03-007); a run of the lifecycle work above on a device (T03-050); touch follow-ups (T03-051, T03-052); input glue and `GameActivity` for the soft keyboard (T03-021); signing and policy notes (T03-024);
 thermal and memory behaviour (T03-022, T03-023). The renderer's Vulkan path, the audio device (`cpal`, AAudio) and the
 frame time on a phone have not been seen on a device.

@@ -9,5 +9,6 @@ pub mod input;
 pub mod nav;
 pub mod system_ui;
 pub mod touch;
+pub mod touch_controls;
 pub mod translate;
 pub mod window;
