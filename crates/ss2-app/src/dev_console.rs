@@ -1,0 +1,266 @@
+//! The developer console and the frame-rate overlay in the running app (T10-007b).
+//!
+//! The back quote key opens the drop-down console of `ss2_ui::devconsole` over whatever is on screen (a menu, a level,
+//! the loading screen); while it is open it takes every key and every typed character, so nothing reaches the game
+//! behind it. Console variables: `r_show_fps` (a corner overlay with the frame rate and frame times) and `net_graph`
+//! (the network figures; there is no network session in the single-player game, so the overlay says so). Commands:
+//! `map <level>` starts a level by its id, `quit` leaves the program; the console's own `help`, `cvarlist`, `set`
+//! and `toggle` work as in any console.
+//!
+//! The model is [`DevConsole`]; `App` feeds it the platform's input events and each frame's time, and draws
+//! [`DevConsole::overlay`] over the frame that is rendered (`over`).
+
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Duration;
+
+use ss2_core::Error;
+use ss2_core::console::{CVarSpec, CVarValue, Console};
+use ss2_platform_api::{InputEvent, KeyCode};
+use ss2_render::UiFrame;
+use ss2_ui::DrawList;
+use ss2_ui::devconsole::{
+    ConsoleKey, ConsoleView, Corner, FrameStats, LineKind, draw_overlay, stats_lines,
+};
+
+/// The lines of scrollback the console remembers.
+const SCROLLBACK: usize = 200;
+/// The frames the overlay's numbers are taken over (a second or two of play).
+const STATS_WINDOW: usize = 120;
+
+/// What the console asks the app to do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ConsoleRequest {
+    /// Start the level with this id.
+    Map(String),
+    /// Leave the program.
+    Quit,
+}
+
+/// The console, its view and the frame-time window of the overlay.
+pub(crate) struct DevConsole {
+    console: Console,
+    view: ConsoleView,
+    stats: FrameStats,
+    requests: Rc<RefCell<Vec<ConsoleRequest>>>,
+    /// The key that opened the console also sends its text right after it: drop that text.
+    swallow_text: bool,
+}
+
+impl DevConsole {
+    /// A closed console with the app's variables and commands.
+    pub(crate) fn new() -> Self {
+        let mut console = Console::new();
+        let requests = Rc::new(RefCell::new(Vec::new()));
+        // Every name is new on a fresh console, so none of these can fail.
+        let registered = Self::register(&mut console, &requests);
+        debug_assert!(registered.is_ok(), "{registered:?}");
+        let mut view = ConsoleView::new(SCROLLBACK);
+        view.print(
+            "Developer console. help lists the commands, cvarlist the variables.".to_owned(),
+            LineKind::Output,
+        );
+        Self {
+            console,
+            view,
+            stats: FrameStats::new(STATS_WINDOW),
+            requests,
+            swallow_text: false,
+        }
+    }
+
+    fn register(
+        console: &mut Console,
+        requests: &Rc<RefCell<Vec<ConsoleRequest>>>,
+    ) -> ss2_core::Result<()> {
+        console.register_cvar(CVarSpec::new(
+            "r_show_fps",
+            CVarValue::Bool(false),
+            "show the frame rate and frame times in a corner of the screen",
+        ))?;
+        console.register_cvar(CVarSpec::new(
+            "net_graph",
+            CVarValue::Bool(false),
+            "show the network figures (needs a network session)",
+        ))?;
+        let queue = Rc::clone(requests);
+        console.register_command(
+            "map",
+            "map <level id>: start a level (the ids are those of the level list)",
+            move |_, args| match args {
+                [id] => {
+                    queue.borrow_mut().push(ConsoleRequest::Map(id.clone()));
+                    Ok(format!("loading {id}"))
+                }
+                _ => Err(Error::invalid("console command", "usage: map <level id>")),
+            },
+        )?;
+        let queue = Rc::clone(requests);
+        console.register_command("quit", "leave the program", move |_, _| {
+            queue.borrow_mut().push(ConsoleRequest::Quit);
+            Ok("bye".to_owned())
+        })?;
+        Ok(())
+    }
+
+    /// Whether the console is showing (it then takes the keyboard).
+    pub(crate) fn is_open(&self) -> bool {
+        self.view.is_open()
+    }
+
+    /// Put a line in the scrollback (the app's answer to a request).
+    pub(crate) fn print(&mut self, text: String, kind: LineKind) {
+        self.view.print(text, kind);
+    }
+
+    /// What the console asked for since the last call.
+    pub(crate) fn take_requests(&mut self) -> Vec<ConsoleRequest> {
+        std::mem::take(&mut *self.requests.borrow_mut())
+    }
+
+    /// The time the last frame took.
+    pub(crate) fn record_frame(&mut self, delta: Duration) {
+        self.stats
+            .record_micros(u64::try_from(delta.as_micros()).unwrap_or(u64::MAX));
+    }
+
+    fn flag(&self, name: &str) -> bool {
+        self.console.get_bool(name).unwrap_or(false)
+    }
+
+    /// Take `event` if the console wants it. `text_field` is whether a text field of a menu is open: the back quote
+    /// then types a back quote and does not open the console. Returns `Some(opened)` when the event was taken, `opened`
+    /// being whether this event opened the console (the app lets go of the keys the game holds); `None` leaves the
+    /// event to the app.
+    pub(crate) fn event(&mut self, event: &InputEvent, text_field: bool) -> Option<bool> {
+        match event {
+            InputEvent::Key {
+                key: KeyCode::Backquote,
+                pressed: true,
+                repeat,
+            } if !text_field || self.is_open() => {
+                if !*repeat {
+                    self.view.toggle();
+                    self.swallow_text = true;
+                }
+                Some(self.is_open())
+            }
+            InputEvent::Text(text) => {
+                let swallowed = std::mem::take(&mut self.swallow_text);
+                if swallowed {
+                    Some(false)
+                } else if self.is_open() {
+                    self.view.handle_text(text);
+                    Some(false)
+                } else {
+                    None
+                }
+            }
+            _ if !self.is_open() => None,
+            InputEvent::Key {
+                key, pressed: true, ..
+            } => {
+                if let Some(key) = console_key(*key) {
+                    self.view.handle_key(key, &mut self.console);
+                }
+                Some(false)
+            }
+            // The rest of the keyboard and the mouse and pad buttons belong to the console while it shows; the
+            // sticks and touches go on to the app.
+            InputEvent::Key { .. }
+            | InputEvent::MouseMotion { .. }
+            | InputEvent::CursorMoved { .. }
+            | InputEvent::MouseButton { .. }
+            | InputEvent::Scroll { .. }
+            | InputEvent::GamepadButton { .. } => Some(false),
+            _ => None,
+        }
+    }
+
+    /// What the console and the overlays draw this frame (canvas units); `None` when there is nothing to draw.
+    pub(crate) fn overlay(&self) -> Option<DrawList> {
+        let mut list = DrawList::default();
+        if self.flag("r_show_fps") {
+            append(
+                &mut list,
+                draw_overlay(&stats_lines(&self.stats), Corner::TopRight),
+            );
+        }
+        if self.flag("net_graph") {
+            let lines = ["net_graph".to_owned(), "no network session".to_owned()];
+            append(&mut list, draw_overlay(&lines, Corner::BottomRight));
+        }
+        append(&mut list, self.view.draw());
+        let empty = list.quads.is_empty() && list.texts.is_empty() && list.titles.is_empty();
+        (!empty).then_some(list)
+    }
+}
+
+/// The console open with `help` run and the frame-rate overlay on, over a steady 60 frames a second: what the screenshot
+/// diagnostic `SS2_SHOT_CONSOLE` draws.
+pub(crate) fn sample_overlay() -> DrawList {
+    let mut dev = DevConsole::new();
+    for _ in 0..STATS_WINDOW {
+        dev.record_frame(Duration::from_micros(16_667));
+    }
+    let key = |key| InputEvent::Key {
+        key,
+        pressed: true,
+        repeat: false,
+    };
+    let line = |dev: &mut DevConsole, text: &str| {
+        dev.event(&InputEvent::Text(text.into()), false);
+        dev.event(&key(KeyCode::Enter), false);
+    };
+    dev.event(&key(KeyCode::Backquote), false);
+    dev.event(&InputEvent::Text("`".into()), false);
+    line(&mut dev, "r_show_fps 1");
+    line(&mut dev, "help");
+    dev.event(&InputEvent::Text("cvarl".into()), false);
+    dev.overlay().unwrap_or_default()
+}
+
+fn append(into: &mut DrawList, from: DrawList) {
+    into.quads.extend(from.quads);
+    into.texts.extend(from.texts);
+    into.titles.extend(from.titles);
+}
+
+/// `frame`, with `overlay` drawn over it when there is one (borrowed when there is not).
+pub(crate) fn with_overlay<'a>(frame: &'a UiFrame, overlay: Option<&DrawList>) -> Cow<'a, UiFrame> {
+    match overlay {
+        Some(overlay) => Cow::Owned(over(frame, overlay)),
+        None => Cow::Borrowed(frame),
+    }
+}
+
+/// `frame` with `overlay` drawn over it.
+pub(crate) fn over(frame: &UiFrame, overlay: &DrawList) -> UiFrame {
+    let mut combined = frame.clone();
+    combined.push_draw_list(overlay);
+    combined
+}
+
+fn console_key(key: KeyCode) -> Option<ConsoleKey> {
+    Some(match key {
+        KeyCode::Backspace => ConsoleKey::Backspace,
+        KeyCode::Delete => ConsoleKey::Delete,
+        KeyCode::ArrowLeft => ConsoleKey::Left,
+        KeyCode::ArrowRight => ConsoleKey::Right,
+        KeyCode::ArrowUp => ConsoleKey::Up,
+        KeyCode::ArrowDown => ConsoleKey::Down,
+        KeyCode::Home => ConsoleKey::Home,
+        KeyCode::End => ConsoleKey::End,
+        KeyCode::Tab => ConsoleKey::Tab,
+        KeyCode::Enter => ConsoleKey::Enter,
+        KeyCode::PageUp => ConsoleKey::PageUp,
+        KeyCode::PageDown => ConsoleKey::PageDown,
+        KeyCode::Escape => ConsoleKey::Escape,
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+#[path = "dev_console_tests.rs"]
+mod tests;

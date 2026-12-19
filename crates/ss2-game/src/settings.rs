@@ -89,6 +89,9 @@ pub struct VideoSettings {
     /// The multisampling level of the original's `gfx_iAntiAliasing` (0 to 4, `1 << level` samples), or `None` when the player has not chosen one: the level
     /// then comes from the install's `Sam2.ini`, as the original reads it. Applied when the next level loads.
     pub anti_aliasing: Option<u8>,
+    /// The most frames a second the game draws (the original's "Maximum FPS" box: 30, 60, 90, 120, 144 or 240), or `0` for no limit. The game waits out
+    /// the rest of a frame's time (T10-130).
+    pub max_fps: u32,
 }
 
 impl Default for VideoSettings {
@@ -100,8 +103,29 @@ impl Default for VideoSettings {
             fov: DEFAULT_FOV,
             ui: ScaleSettings::default(),
             anti_aliasing: None,
+            max_fps: 0,
         }
     }
+}
+
+/// The values of the "Maximum FPS" row, as the original's box lists them: no limit, then the frame rates it offers.
+pub const MAX_FPS_WORDS: [&str; 7] = ["no limit", "30", "60", "90", "120", "144", "240"];
+
+/// The row text of a frame-rate limit (`0` is no limit); a number the row does not list reads as no limit.
+fn max_fps_text(max_fps: u32) -> &'static str {
+    MAX_FPS_WORDS
+        .iter()
+        .skip(1)
+        .find(|w| w.parse() == Ok(max_fps))
+        .copied()
+        .unwrap_or(MAX_FPS_WORDS[0])
+}
+
+fn max_fps_of(text: &str) -> Option<u32> {
+    let word = MAX_FPS_WORDS
+        .iter()
+        .find(|w| w.eq_ignore_ascii_case(text.trim()))?;
+    Some(word.parse().unwrap_or(0))
 }
 
 /// The words of the anti-aliasing row, by level: level `n` is `1 << n` samples, the original's own levels (the device may still lower them).
@@ -221,6 +245,8 @@ pub struct GameplaySettings {
     pub difficulty: Difficulty,
     /// `sgp_bUseComboWeapons`: a different weapon in each hand (T09-192). Off, as in the original.
     pub combo_weapons: bool,
+    /// `sgp_bEnableSprinting`: the sprint key works (the original's "Enable sprinting" option of the game page, off unless chosen; T10-130).
+    pub sprinting: bool,
     /// The profile option "weapons list": `false` is the list across the top of the screen (the original's default), `true` the list at the right edge
     /// (T09-186).
     pub vertical_weapons_list: bool,
@@ -241,6 +267,7 @@ impl Default for GameplaySettings {
         Self {
             difficulty: Difficulty::default(),
             combo_weapons: false,
+            sprinting: false,
             vertical_weapons_list: false,
             mouse_sensitivity: 1.0,
             invert_mouse: false,
@@ -470,11 +497,12 @@ const ASPECTS: [(&str, AspectMode); 2] = [
 const UI_SCALE_RANGE: (f32, f32) = (0.5, 1.0);
 
 /// The names of the rows of the Video tab, in screen order.
-pub const VIDEO_ROWS: [&str; 8] = [
+pub const VIDEO_ROWS: [&str; 9] = [
     "window_mode",
     "resolution",
     "msaa",
     "vsync",
+    "max_fps",
     "fov",
     "gamma",
     "aspect",
@@ -496,9 +524,10 @@ pub const AUDIO_ROWS: [&str; 6] = [
 ];
 
 /// The names of the rows of the Gameplay tab (T09-002, T09-192, T09-186, T04-052), in screen order.
-pub const GAMEPLAY_ROWS: [&str; 6] = [
+pub const GAMEPLAY_ROWS: [&str; 7] = [
     "difficulty",
     "combo_weapons",
+    "sprinting",
     "vertical_weapons_list",
     "crosshair_picture",
     "crosshair_color",
@@ -733,6 +762,12 @@ fn video_rows(resolutions: &[(u32, u32)], current: (u32, u32)) -> Vec<RowSpec> {
             on_off(defaults.vsync),
         ),
         RowSpec::new(
+            "max_fps",
+            "Maximum FPS",
+            RowKind::Choice(MAX_FPS_WORDS.iter().map(|w| (*w).to_owned()).collect()),
+            MAX_FPS_WORDS[0],
+        ),
+        RowSpec::new(
             "fov",
             "Field of view",
             RowKind::Range {
@@ -863,6 +898,12 @@ fn gameplay_rows() -> Vec<RowSpec> {
             on_off(defaults.combo_weapons),
         ),
         RowSpec::new(
+            "sprinting",
+            "Enable sprinting",
+            RowKind::Toggle,
+            on_off(defaults.sprinting),
+        ),
+        RowSpec::new(
             "vertical_weapons_list",
             "Vertical weapons list",
             RowKind::Toggle,
@@ -971,6 +1012,7 @@ fn values_of(settings: &GameSettings) -> Vec<(String, String)> {
         ),
         ("resolution".to_owned(), size_text(v.resolution)),
         ("vsync".to_owned(), on_off(v.vsync).to_owned()),
+        ("max_fps".to_owned(), max_fps_text(v.max_fps).to_owned()),
         (
             "msaa".to_owned(),
             AA_LEVEL_WORDS[usize::from(v.anti_aliasing.unwrap_or(DEFAULT_AA_LEVEL))].to_owned(),
@@ -1009,6 +1051,7 @@ fn values_of(settings: &GameSettings) -> Vec<(String, String)> {
         "combo_weapons".to_owned(),
         on_off(g.combo_weapons).to_owned(),
     ));
+    out.push(("sprinting".to_owned(), on_off(g.sprinting).to_owned()));
     out.push((
         "vertical_weapons_list".to_owned(),
         on_off(g.vertical_weapons_list).to_owned(),
@@ -1251,6 +1294,9 @@ fn read_back(
     s.video.resolution =
         parse_size(&size).ok_or_else(|| format!("resolution {size:?} is not WIDTHxHEIGHT"))?;
     s.video.vsync = get("vsync")? == "on";
+    let max_fps = get("max_fps")?;
+    s.video.max_fps =
+        max_fps_of(&max_fps).ok_or_else(|| format!("max_fps {max_fps:?} is not a frame rate"))?;
     s.video.fov = number("fov")?;
     let slider = |id: &str| -> Result<u32, String> {
         get(id)?
@@ -1297,6 +1343,7 @@ fn read_back(
     s.gameplay.difficulty = Difficulty::from_name(&difficulty)
         .ok_or_else(|| format!("difficulty {difficulty:?} is not a difficulty level"))?;
     s.gameplay.combo_weapons = get("combo_weapons")? == "on";
+    s.gameplay.sprinting = get("sprinting")? == "on";
     s.gameplay.vertical_weapons_list = get("vertical_weapons_list")? == "on";
     s.gameplay.mouse_sensitivity = number("mouse_sensitivity")?;
     s.gameplay.invert_mouse = get("invert_mouse")? == "on";

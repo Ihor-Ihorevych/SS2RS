@@ -48,6 +48,7 @@ use ss2_render_api::scene_data::TextureData;
 use ss2_render_api::texture_sampling::WorldSampling;
 use ss2_render_api::{DebugCategory, DebugColor, DebugDraw, Projection};
 use ss2_ui::data_wizard::WizardInput;
+use ss2_ui::devconsole::LineKind;
 use ss2_ui::hud::{
     AmmoShown, CounterShown, CrosshairShown, HudState, ScopeShown, TimerShown, VehicleAmmoShown,
     VehicleShown,
@@ -63,7 +64,9 @@ use ss2_world::scene::LevelScene;
 use crate::controls::{self, KeyMap};
 use crate::crosshair::{CrosshairChoice, keep_unchosen};
 use crate::cutscene_view::CutsceneView;
+use crate::dev_console::{self, ConsoleRequest, DevConsole};
 use crate::door_render::{self, DoorDraws, DoorModelCache};
+use crate::frame_limit::FrameLimiter;
 use crate::frame_stats::{self, FrameStats, Stage};
 use crate::game_sound::{AppAudio, LevelAudio};
 use crate::hud_view::{self, HudView};
@@ -545,6 +548,11 @@ struct App {
     /// The left stick, for menu navigation with key-repeat.
     stick: StickNavigator,
     stick_xy: (f32, f32),
+    /// T10-005b: the D-pad as a stick (`x` right, `y` up, each -1, 0 or 1) and its key repeat: a held direction steps a menu again and again.
+    dpad_xy: (f32, f32),
+    dpad: StickNavigator,
+    /// The mouse wheel's notches not yet spent moving a menu's focus.
+    menu_wheel: f32,
     /// Whether the stick has been neutral since play last held it: a stick already pushed when a menu opens (strafing) steps nothing until it is let go once.
     stick_armed: bool,
     /// The keys whose fresh press came while a menu had the keyboard. A repeat of any other key was held down before (the strafe key of the moment the
@@ -627,6 +635,10 @@ struct App {
     /// The stage times of the frames of play: for the hitches in the log, and with `SS2_FRAME_STATS=1` the whole report
     /// ([`FrameStats`]).
     stats: Option<FrameStats>,
+    /// T10-007b: the developer console and the frame-rate overlay (the back quote key).
+    dev: DevConsole,
+    /// T10-130: the options' "Maximum FPS".
+    frame_limiter: FrameLimiter,
 }
 
 /// The debug marks of shots (T09-039), drawn only when `switched_on` (T04-060): a yellow cross on every live
@@ -808,6 +820,8 @@ impl App {
             state: AppState::new(settings.clone()),
             menu: Menu::new(settings),
             draw_list: DrawList::default(),
+            dev: DevConsole::new(),
+            frame_limiter: FrameLimiter::default(),
             loading_screen: LoadingScreen::default(),
             menu_view: MenuView::default(),
             level_end: None,
@@ -853,6 +867,9 @@ impl App {
             renderer: None,
             stick: StickNavigator::new(),
             stick_xy: (0.0, 0.0),
+            dpad_xy: (0.0, 0.0),
+            dpad: StickNavigator::new(),
+            menu_wheel: 0.0,
             stick_armed: true,
             menu_keys: std::collections::HashSet::new(),
             clock: Duration::ZERO,
@@ -980,6 +997,32 @@ impl App {
 
     fn new_picker(&self) -> LevelPicker {
         LevelPicker::new(self.levels.entries())
+    }
+
+    /// T10-007b: what the developer console asked for (`map`, `quit`).
+    fn run_console_requests(&mut self) {
+        for request in self.dev.take_requests() {
+            match request {
+                ConsoleRequest::Quit => self.exit = true,
+                ConsoleRequest::Map(id) => {
+                    let known = self
+                        .levels
+                        .entries()
+                        .into_iter()
+                        .find(|entry| entry.id.eq_ignore_ascii_case(&id));
+                    match known {
+                        Some(entry) => {
+                            self.dev
+                                .print(format!("starting {}", entry.id), LineKind::Output);
+                            self.start_level = Some(entry.id);
+                        }
+                        None => self
+                            .dev
+                            .print(format!("no level with the id {id}"), LineKind::Error),
+                    }
+                }
+            }
+        }
     }
 
     fn start_loading(&mut self, id: &str) {
@@ -1110,6 +1153,11 @@ impl App {
                 }
             }
         }
+        // T10-130: the options' "Enable sprinting" (a saved game's own rules do not decide it).
+        session
+            .game_mode_mut()
+            .rules_mut()
+            .set_sprint_enabled(self.game.gameplay.sprinting);
         // T06-024: the level's sound entities and the weapon's sounds, registered with the audio (the loads run in the background; a moment is
         // given them here so that the first sound of the level is not lost to a file still being read).
         let sounds = self.sound.begin_level(
@@ -1560,6 +1608,15 @@ impl App {
             playing
                 .session
                 .set_difficulty(self.game.gameplay.difficulty);
+        }
+        if old.gameplay.sprinting != self.game.gameplay.sprinting
+            && let Some(Phase::Playing(playing)) = &mut self.phase
+        {
+            playing
+                .session
+                .game_mode_mut()
+                .rules_mut()
+                .set_sprint_enabled(self.game.gameplay.sprinting);
         }
         self.settings_in_force();
         effects.save_settings = true;
@@ -3479,24 +3536,42 @@ impl App {
         // T03-009: the touch controls over the picture, in a level in play.
         self.draw_touch_controls(window_px, insets);
         let rendering = Instant::now();
-        let rendered =
+        // T10-007b: the console and the frame-rate overlay, over whatever is drawn.
+        let dev_overlay = self.dev.overlay();
+        let rendered = {
+            profiling::profile_scope!("render");
+            let over = |frame| dev_console::with_overlay(frame, dev_overlay.as_ref());
+            if let Some(overlay) = &dev_overlay
+                && world.is_none()
+                && !skinned
+                && !movie_shown
+                && !loading_shown
             {
-                profiling::profile_scope!("render");
-                self.renderer.as_mut().map(|renderer| match &world {
-                    Some(camera) if !self.hud.frame().is_empty() => renderer
-                        .render_world_with_frame(camera, &self.draw_list, self.hud.frame(), clear),
-                    Some(camera) => renderer.render_world(camera, &self.draw_list, clear),
-                    None if movie_shown => match &self.movie {
-                        Some(movie) => renderer.render_frame(movie.frame(), clear),
-                        None => renderer.render(&self.draw_list, clear),
-                    },
-                    None if loading_shown => {
-                        renderer.render_frame(self.loading_screen.frame(), clear)
-                    }
-                    None if skinned => renderer.render_frame(self.menu_view.frame(), clear),
+                // The plain list is drawn as it is: the overlay goes into it.
+                self.draw_list.quads.extend(overlay.quads.iter().copied());
+                self.draw_list.texts.extend(overlay.texts.iter().cloned());
+                self.draw_list.titles.extend(overlay.titles.iter().cloned());
+            }
+            self.renderer.as_mut().map(|renderer| match &world {
+                Some(camera) if !self.hud.frame().is_empty() || dev_overlay.is_some() => renderer
+                    .render_world_with_frame(
+                        camera,
+                        &self.draw_list,
+                        &over(self.hud.frame()),
+                        clear,
+                    ),
+                Some(camera) => renderer.render_world(camera, &self.draw_list, clear),
+                None if movie_shown => match &self.movie {
+                    Some(movie) => renderer.render_frame(&over(movie.frame()), clear),
                     None => renderer.render(&self.draw_list, clear),
-                })
-            };
+                },
+                None if loading_shown => {
+                    renderer.render_frame(&over(self.loading_screen.frame()), clear)
+                }
+                None if skinned => renderer.render_frame(&over(self.menu_view.frame()), clear),
+                None => renderer.render(&self.draw_list, clear),
+            })
+        };
         frame_stats::lap(&mut self.stats, Stage::Render, rendering);
         if let Some(Err(e)) = rendered {
             self.failure = Some(format!("rendering failed: {e}"));
@@ -3550,6 +3625,20 @@ const STICK_NEUTRAL: f32 = 0.5;
 
 impl AppHandler for App {
     fn event(&mut self, event: PlatformEvent) -> AppControl {
+        // T10-007b: the developer console opens on the back quote and then takes the keyboard.
+        if let PlatformEvent::Input(input) = &event {
+            let text_field = self.wizard.is_some()
+                || self.slots.as_ref().is_some_and(SlotScreen::naming)
+                || self.profile_naming()
+                || self.menu.options_capturing();
+            if let Some(opened) = self.dev.event(input, text_field) {
+                if opened {
+                    // What the game holds when the console opens is let go, so a key does not stay down behind it.
+                    self.controls.release_all();
+                }
+                return self.control();
+            }
+        }
         // T03-004: a finger is a mouse in the menus (and, with T03-009, the touch controls in a level).
         if let PlatformEvent::Input(InputEvent::Touch { id, phase, x, y }) = event {
             return self.touch_event(id, phase, x, y);
@@ -3560,6 +3649,20 @@ impl AppHandler for App {
         // A story movie takes the keys, the mouse and the pad: they skip it, and nothing else hears them.
         if self.movie.is_some() && self.movie_event(&event) {
             return self.control();
+        }
+        // T10-005b: the D-pad is followed in play too, so that a direction let go in a level does not stay held for the next menu.
+        if let PlatformEvent::Input(InputEvent::GamepadButton {
+            button, pressed, ..
+        }) = &event
+        {
+            let held = if *pressed { 1.0 } else { 0.0 };
+            match button {
+                GamepadButton::DPadUp => self.dpad_xy.1 = held,
+                GamepadButton::DPadDown => self.dpad_xy.1 = -held,
+                GamepadButton::DPadLeft => self.dpad_xy.0 = -held,
+                GamepadButton::DPadRight => self.dpad_xy.0 = held,
+                _ => {}
+            }
         }
         // The stick is followed in play too: a menu that opens over a pushed stick has to know it is pushed.
         if let PlatformEvent::Input(InputEvent::GamepadAxis { axis, value, .. }) = &event {
@@ -3661,6 +3764,18 @@ impl AppHandler for App {
                     && let Some(Phase::Picking(picker)) = &mut self.phase
                 {
                     picker.wheel(dy);
+                } else if matches!(self.state.scene, Scene::Menu) && self.wizard.is_none() {
+                    // T10-005b: on the other menu screens the wheel moves the focus a row a notch (a list scrolls with it).
+                    self.menu_wheel += dy;
+                    while self.menu_wheel.abs() >= 1.0 {
+                        let nav = if self.menu_wheel > 0.0 {
+                            NavInput::Up
+                        } else {
+                            NavInput::Down
+                        };
+                        self.menu_wheel -= self.menu_wheel.signum();
+                        self.dispatch(UiInput::Nav(nav));
+                    }
                 }
             }
             PlatformEvent::Input(InputEvent::CursorMoved { x, y }) => {
@@ -3683,7 +3798,15 @@ impl AppHandler for App {
                 pressed: true,
                 ..
             }) => {
-                if let Some(nav) = nav_for_button(button) {
+                // The D-pad's directions come from `frame`, which repeats them while held.
+                if !matches!(
+                    button,
+                    GamepadButton::DPadUp
+                        | GamepadButton::DPadDown
+                        | GamepadButton::DPadLeft
+                        | GamepadButton::DPadRight
+                ) && let Some(nav) = nav_for_button(button)
+                {
                     self.dispatch(UiInput::Nav(nav));
                 }
             }
@@ -3717,6 +3840,8 @@ impl AppHandler for App {
         self.start_boot_movies();
         let dt = frame.delta.as_secs_f32();
         self.clock += frame.delta;
+        self.dev.record_frame(frame.delta);
+        self.run_console_requests();
         self.touch_tick();
         // T04-052: a changed window mode or resolution the player has not kept is put back when its time is up.
         let commands = self.menu.tick(self.clock.as_secs_f32());
@@ -3753,6 +3878,15 @@ impl AppHandler for App {
         {
             self.dispatch(UiInput::Nav(nav));
         }
+        // T10-005b: a held D-pad direction steps the menu, then repeats as the stick does.
+        let dpad = if self.is_playing() {
+            (0.0, 0.0)
+        } else {
+            self.dpad_xy
+        };
+        if let Some(nav) = self.dpad.update(dpad.0, dpad.1, now_ms) {
+            self.dispatch(UiInput::Nav(nav));
+        }
         let menu = (self.menu_view.ready() && self.phase.is_none()
             || matches!(self.phase, Some(Phase::Picking(_))))
             && self.movie.is_none();
@@ -3778,6 +3912,8 @@ impl AppHandler for App {
         let drawing = Instant::now();
         self.redraw();
         self.end_stats_frame(was_playing, drawing.elapsed(), started.elapsed());
+        // T10-130: the options' maximum frame rate.
+        self.frame_limiter.wait(self.game.video.max_fps);
         if let Some(left) = self.frames_left.as_mut() {
             *left = left.saturating_sub(1);
             if *left == 0 {
