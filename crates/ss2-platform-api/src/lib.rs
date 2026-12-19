@@ -74,4 +74,6 @@ pub use event::{InputEvent, LifecycleEvent, PlatformEvent, SurfaceInfo, TouchPha
 pub use input_state::{BindingSet, InputState};
 pub use keys::{GamepadAxis, GamepadButton, GamepadId, KeyCode, MouseButton};
 pub use lifecycle::LifecycleTracker;
+#[cfg(target_os = "android")]
+pub use paths::set_android_dirs;
 pub use paths::{PORTABLE_DIR, PORTABLE_MARKER, PlatformPaths, PortableMode, UserDirs};

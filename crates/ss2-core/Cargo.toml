@@ -22,3 +22,7 @@ glam = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
 tempfile.workspace = true
+
+# Android (T03-006, T03-034): records also go to `logcat` (`adb logcat -s SS2RS`).
+[target.'cfg(target_os = "android")'.dependencies]
+tracing-android.workspace = true
