@@ -187,6 +187,23 @@ Also **untried on a device**. The pure parts are in `ss2-platform` (`touch`, `to
 | Switch on | Always on Android. On a PC set `SS2_TOUCH=1`: the mouse then stands in for one finger in a level and the cursor is not captured. |
 | Look | `touch.toml` beside the settings file: `enabled`, `scale` (0.6 to 1.4), `opacity`, `left_handed`, `look_gain`; the environment (`SS2_TOUCH_SCALE`, `SS2_TOUCH_OPACITY`, `SS2_TOUCH_LEFT`, `SS2_TOUCH_LOOK`) wins over the file. The same four values are rows (size, opacity, left-handed layout, look speed) on the **Controls** page of the options screen, shown only while the touch controls are on; a change applies at once and is written to `touch.toml`. Layout presets, an edit mode and a haptic tick are T03-073. |
 
+## GPU notes (Mali)
+
+First run on a POCO X6 Pro (Mali-G615 MC6, Vulkan through wgpu): surface formats `Rgba8UnormSrgb`, `Rgba8Unorm`, `Rgba16Float`,
+`Rgb10a2Unorm`; the only feature the device gets is `TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES`; `max_texture_dimension_2d` 8192,
+`max_sampled_textures_per_shader_stage` 16, `max_uniform_buffer_binding_size` 65536, `max_storage_buffer_binding_size` 128 MiB; MSAA 4x
+and 8x only. The first picture was far too bright with junk on screen.
+
+**Block compression (T04-130, the cause).** The game's textures are BC1/BC2/BC3 (DXT). A Mali (like most phone GPUs) has no BC support,
+so `TEXTURE_COMPRESSION_BC` is absent. The app's upload paths used to replace every texture the GPU could not take by a white 1x1 one, so
+the whole level was white times the lightmaps (2x modulate): "super bright". The renderer now decodes BC1/2/3 to RGBA8 on upload (every
+mip level, cube maps too) when the device lacks the feature, and `SS2_NO_BC=1` forces that path on any machine (a PC run then looks like
+the phone's). The cost is memory and upload time: on the desktop, `1_1_jungle` is 566 textures, 54.5 MiB native and 289.9 MiB decoded
+(upload 68 ms against 958 ms in a release build); `1_2_ApproachingVillage` 43.2 MiB against 268.6 MiB. The log line `world textures: ...`
+after each level upload says what it came to. `SS2_TEXTURE_MAX_SIDE=512` (a power of two, 64 or more; default 2048) drops the top mip levels of
+decoded textures (147.9 MiB in the jungle), and past a budget of decoded textures (`SS2_TEXTURE_BUDGET_MIB`, default 384) the cap falls to 512 and then 256 for the rest, so a big level degrades instead of exhausting memory. The first phone log showed `textures_replaced: 342` for `1_2_ApproachingVillage` (the replaced ones were white); that count is 0 now. A later step can transcode to ASTC or ETC2 instead (the phone has both), which would be
+as small as BC again.
+
 ## What is left
 
 Roadmap track T03: a run on the emulator and a device, the AAB and a release key (T03-070); the data import on a device (T03-063) and its

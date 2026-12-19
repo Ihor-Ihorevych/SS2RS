@@ -566,7 +566,15 @@ pub(crate) struct WorldGpu {
     srgb: bool,
     /// The view-distance option, a scale (1.0 = today's picture): see [`within_view_distance`].
     view_distance: f32,
+    /// The device samples block-compressed textures itself (and `SS2_NO_BC` does not forbid it); when not, they are
+    /// decoded to RGBA8 on upload (T04-130).
     bc: bool,
+    /// The largest side kept of a texture decoded to RGBA8 (`SS2_TEXTURE_MAX_SIDE`).
+    decoded_max_side: u32,
+    /// Bytes of decoded textures after which their side cap falls (`SS2_TEXTURE_BUDGET_MIB`).
+    decoded_budget: u64,
+    /// What the uploaded textures take on the GPU (an estimate from their sizes).
+    texture_memory: crate::bc::TextureMemory,
     /// The debug-line pass (T04-018b): drawn in this same render pass, after the world's own geometry, so
     /// depth-tested lines are hidden behind whatever this frame drew.
     debug_lines: DebugLinesGpu,
@@ -1078,9 +1086,21 @@ impl WorldGpu {
             generation,
             srgb: format.is_srgb(),
             view_distance: 1.0,
-            bc: device
-                .features()
-                .contains(wgpu::Features::TEXTURE_COMPRESSION_BC),
+            bc: crate::bc::use_native_bc(
+                device
+                    .features()
+                    .contains(wgpu::Features::TEXTURE_COMPRESSION_BC),
+                std::env::var(crate::bc::NO_BC_ENV).ok().as_deref(),
+            ),
+            decoded_max_side: crate::bc::max_side_from(
+                std::env::var(crate::bc::MAX_SIDE_ENV).ok().as_deref(),
+                crate::bc::DECODED_MAX_SIDE,
+            )
+            .min(device.limits().max_texture_dimension_2d),
+            decoded_budget: crate::bc::budget_from(
+                std::env::var(crate::bc::BUDGET_ENV).ok().as_deref(),
+            ),
+            texture_memory: crate::bc::TextureMemory::default(),
             debug_lines: DebugLinesGpu::new(device, format, samples),
             particles: ParticlesGpu::new(device, format, samples),
             flares: FlaresGpu::new(device, format, samples),
@@ -1106,17 +1126,33 @@ impl WorldGpu {
         self.generation
     }
 
-    pub(crate) fn supports(&self, format: TexelFormat) -> bool {
-        match format {
-            TexelFormat::Rgba8 => true,
-            TexelFormat::Bc1 | TexelFormat::Bc2 | TexelFormat::Bc3 => self.bc,
-        }
+    /// Whether a texture in `format` can be uploaded: every format can, a block-compressed one is decoded to RGBA8 on a
+    /// GPU without block-compression support (T04-130).
+    pub(crate) fn supports(&self, _format: TexelFormat) -> bool {
+        true
+    }
+
+    /// Whether block-compressed textures are sampled as they are (`false`: decoded to RGBA8 on upload).
+    pub(crate) fn native_bc(&self) -> bool {
+        self.bc
+    }
+
+    /// Act as a GPU without block compression (a test cannot set the environment safely).
+    #[cfg(test)]
+    pub(crate) fn force_decoded_textures(&mut self) {
+        self.bc = false;
+    }
+
+    /// What the textures uploaded since the last [`Self::clear`] take.
+    pub(crate) fn texture_memory(&self) -> crate::bc::TextureMemory {
+        self.texture_memory
     }
 
     /// Drop every mesh, texture and batch; older handles stop working.
     pub(crate) fn clear(&mut self) {
         self.meshes.clear();
         self.textures.clear();
+        self.texture_memory = crate::bc::TextureMemory::default();
         self.batches.clear();
         self.instances = None;
         self.sky = None;
@@ -1195,12 +1231,23 @@ impl WorldGpu {
         texture
             .validate()
             .map_err(|e| RenderError::World(e.to_string()))?;
-        if !self.supports(texture.format) {
-            return Err(RenderError::World(format!(
-                "{:?} textures are not supported by this GPU",
-                texture.format
-            )));
-        }
+        // A GPU without block compression (a phone's Mali) gets the decoded levels (T04-130).
+        let decoded;
+        let mut dropped_levels = 0;
+        let was_decoded = texture.format != TexelFormat::Rgba8 && !self.bc;
+        let texture = if was_decoded {
+            let side = crate::bc::side_for_budget(
+                self.decoded_max_side,
+                self.texture_memory.bytes,
+                self.decoded_budget,
+            );
+            let made = crate::bc::to_rgba8(texture, side);
+            dropped_levels = made.dropped_levels;
+            decoded = made.texture;
+            &decoded
+        } else {
+            texture
+        };
         let (w, h) = (texture.width, texture.height);
         let limit = device.limits().max_texture_dimension_2d;
         if w > limit || h > limit {
@@ -1234,6 +1281,11 @@ impl WorldGpu {
         let mip_level_count = u32::try_from(mip_data.len())
             .map_err(|_| RenderError::World("too many mip levels".into()))?;
         let layers = if texture.cube { 6 } else { 1 };
+        self.texture_memory.add(
+            mip_data.iter().map(|l| l.len() as u64).sum(),
+            was_decoded,
+            dropped_levels,
+        );
         // Each level holds a cube map's six faces; the upload wants each face's levels together.
         let data: Vec<u8> = if texture.cube {
             (0..6)

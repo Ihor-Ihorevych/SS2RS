@@ -763,18 +763,12 @@ fn textures_are_sampled_and_tinted_and_cut_out() {
     assert_eq!(px(&img, 40, 32), SKY_PX, "cut out");
 }
 
-#[test]
-fn bc1_textures_upload_when_the_adapter_supports_them() {
-    let _gpu = gpu_test_guard();
-    let Some(mut r) = offscreen((64, 64)) else {
-        return;
-    };
-    let red_block = {
-        // Both end colours pure red in RGB565, every index 0.
-        let c = 0xF800u16.to_le_bytes();
-        vec![c[0], c[1], c[0], c[1], 0, 0, 0, 0]
-    };
-    let data = TextureData {
+/// A 4x4 BC1 texture of pure red with a three-level chain.
+fn red_bc1() -> TextureData {
+    // Both end colours pure red in RGB565, every index 0.
+    let c = 0xF800u16.to_le_bytes();
+    let red_block = vec![c[0], c[1], c[0], c[1], 0, 0, 0, 0];
+    TextureData {
         width: 4,
         height: 4,
         format: TexelFormat::Bc1,
@@ -782,13 +776,11 @@ fn bc1_textures_upload_when_the_adapter_supports_them() {
         repeat_u: true,
         repeat_v: true,
         cube: false,
-    };
-    if !r.supports(TexelFormat::Bc1) {
-        assert!(r.create_texture(&data).is_err());
-        eprintln!("SKIPPED (no BC texture support on this adapter)");
-        return;
     }
-    let tex = r.create_texture(&data).unwrap();
+}
+
+fn draws_red_with(r: &mut Renderer) {
+    let tex = r.create_texture(&red_bc1()).unwrap();
     let mesh = r.create_mesh(&square()).unwrap();
     r.set_world(vec![WorldBatch {
         texture: Some(tex),
@@ -801,6 +793,31 @@ fn bc1_textures_upload_when_the_adapter_supports_them() {
         "{:?}",
         px(&img, 32, 32)
     );
+}
+
+#[test]
+fn bc1_textures_upload_whether_or_not_the_adapter_samples_them() {
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((64, 64)) else {
+        return;
+    };
+    assert!(r.supports(TexelFormat::Bc1));
+    draws_red_with(&mut r);
+}
+
+#[test]
+fn bc1_textures_are_decoded_when_the_gpu_has_no_block_compression() {
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((64, 64)) else {
+        return;
+    };
+    r.force_decoded_textures_for_tests();
+    assert!(!r.native_block_compression());
+    draws_red_with(&mut r);
+    let memory = r.texture_memory();
+    assert_eq!(memory.decoded, 1);
+    // 4x4 + 2x2 + 1x1 texels of 4 bytes.
+    assert_eq!(memory.bytes, (16 + 4 + 1) * 4);
 }
 
 #[test]
