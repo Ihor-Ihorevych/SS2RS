@@ -62,6 +62,13 @@ pub const TURN_RATE: f32 = 3.0;
 /// Feelers: the widest turn away from the wanted heading, radians (**stand-in**).
 pub const MAX_TURN: f32 = 1.6;
 
+/// A puppet stands when, over [`PROGRESS_WINDOW`], it gains under this share of what it asked for (**stand-in**, T09-732).
+pub const STANDS_BELOW: f32 = 0.25;
+/// The time over which a puppet's way gained is compared with what it asked for, seconds (**stand-in**, T09-732).
+pub const PROGRESS_WINDOW: f32 = 0.3;
+/// A standing puppet moves again when it gains this share of what it asked for (**stand-in**, T09-732).
+pub const MOVES_AGAIN: f32 = 0.5;
+
 /// The two record switches (`en_bDisableFeelers`, `en_bDisableDeblocking`), as "enabled".
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -110,6 +117,12 @@ pub struct Steering {
     random: u32,
     /// The last move was held.
     held: bool,
+    /// Where the progress window began, and how long ago, seconds (T09-732).
+    anchor: Option<(Vec3, f32)>,
+    /// What it asked for since, metres.
+    asked: f32,
+    /// It is standing in the queue now ([`Steering::note_progress`]).
+    standing: bool,
     /// How often each behaviour engaged (diagnostics).
     deblocked: u32,
     steered: u32,
@@ -128,6 +141,9 @@ impl Steering {
             heading: 0.0,
             random: ((mixed >> 32) as u32) | 1,
             held: false,
+            anchor: None,
+            asked: 0.0,
+            standing: false,
             deblocked: 0,
             steered: 0,
         }
@@ -165,6 +181,42 @@ impl Steering {
     /// spent turning or waiting).
     pub fn note_move(&mut self, held: bool) {
         self.held = held;
+    }
+
+    /// Note, for the animation (T09-732), where the puppet stands after a move for which it asked `want`
+    /// metres (horizontal). Every [`PROGRESS_WINDOW`] seconds the distance it got from where it was is
+    /// compared with what it asked for over that time: under [`STANDS_BELOW`] of it and it stands in the
+    /// queue ([`Self::stands`]) until it gets [`MOVES_AGAIN`] of it, so that a character wedged in a crowd, or
+    /// shaking against a body, does not run on the spot while it makes no way.
+    pub fn note_progress(&mut self, at: Vec3, want: f32, dt: f32) {
+        if want <= 1e-4 {
+            self.anchor = None;
+            self.asked = 0.0;
+            self.standing = false;
+            return;
+        }
+        let (from, since) = self.anchor.get_or_insert((at, 0.0));
+        *since += dt.max(0.0);
+        self.asked += want;
+        if *since < PROGRESS_WINDOW {
+            return;
+        }
+        let got = Vec3::new(at.x - from.x, 0.0, at.z - from.z).length();
+        let share = got / self.asked.max(1e-4);
+        if share < STANDS_BELOW {
+            self.standing = true;
+        } else if share >= MOVES_AGAIN {
+            self.standing = false;
+        }
+        self.anchor = Some((at, 0.0));
+        self.asked = 0.0;
+    }
+
+    /// Whether the puppet is held in a crowd or against a wall and should stand instead of running
+    /// ([`Self::note_progress`]).
+    #[must_use]
+    pub fn stands(&self) -> bool {
+        self.standing
     }
 
     /// The move to try this tick instead of `wanted` (the horizontal step of the mover) for a puppet
