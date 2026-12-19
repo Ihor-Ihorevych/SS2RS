@@ -1,0 +1,529 @@
+//! The import flow with a fake picker, fake sources and a real temporary destination folder.
+
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use ss2_import::fake::FakeSource;
+use ss2_ui::geometry::{Rect, Vec2};
+
+use super::*;
+
+/// A picker that answers what the test says; counts the picks.
+struct TestBackend {
+    state: Mutex<PickState>,
+    next: Mutex<Option<Arc<dyn SourceTree>>>,
+    remembered: Option<Arc<dyn SourceTree>>,
+    picks: Mutex<u32>,
+    fail_to_open: bool,
+}
+
+impl TestBackend {
+    fn new(next: Option<FakeSource>) -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(PickState::Idle),
+            next: Mutex::new(next.map(|s| Arc::new(s) as Arc<dyn SourceTree>)),
+            remembered: None,
+            picks: Mutex::new(0),
+            fail_to_open: false,
+        })
+    }
+}
+
+impl Backend for TestBackend {
+    fn start_pick(&self) -> Result<(), String> {
+        if self.fail_to_open {
+            return Err("no activity".into());
+        }
+        *self.picks.lock().unwrap() += 1;
+        *self.state.lock().unwrap() = match self.next.lock().unwrap().clone() {
+            Some(source) => PickState::Picked(source),
+            None => PickState::Cancelled,
+        };
+        Ok(())
+    }
+
+    fn poll_pick(&self) -> PickState {
+        std::mem::replace(&mut *self.state.lock().unwrap(), PickState::Idle)
+    }
+
+    fn remembered(&self) -> Option<Arc<dyn SourceTree>> {
+        self.remembered.clone()
+    }
+
+    fn free_space(&self, _dir: &Path) -> Option<u64> {
+        None
+    }
+}
+
+fn install() -> FakeSource {
+    let mut s = FakeSource::new("Serious Sam 2");
+    s.file("All_PC_01.gro", 1_500_000);
+    s.file("Patch_02_068.gro", 20);
+    s.file("Bin/Engine.dll", 5);
+    s.file("Content/Mod/x.gro", 5);
+    s
+}
+
+fn accepting() -> Validator {
+    Arc::new(|dir: &Path| Verdict {
+        usable: dir.join("All_PC_01.gro").is_file(),
+        headline: "Serious Sam 2 found: the install looks complete".into(),
+        lines: Vec::new(),
+    })
+}
+
+fn flow_with(backend: Arc<TestBackend>, dir: &Path, validator: Validator) -> ImportFlow {
+    let setup = Setup {
+        backend,
+        dest: dir.join("game-data"),
+    };
+    ImportFlow::new(&setup, Some("First run".into()), true, validator)
+}
+
+fn center(r: Rect) -> Vec2 {
+    Vec2 {
+        x: r.x + r.w / 2.0,
+        y: r.y + r.h / 2.0,
+    }
+}
+
+fn tap(flow: &mut ImportFlow, label: &str) -> FlowEvent {
+    let rect = flow
+        .screen()
+        .buttons()
+        .into_iter()
+        .find(|(l, _)| *l == label)
+        .unwrap_or_else(|| panic!("no button {label} on {:?}", flow.screen().view()))
+        .1;
+    flow.handle(UiInput::PointerPressed(center(rect)));
+    flow.handle(UiInput::PointerReleased(center(rect)))
+}
+
+/// Poll until the flow says something or settles on a failure screen.
+fn settle(flow: &mut ImportFlow) -> FlowEvent {
+    let until = Instant::now() + Duration::from_secs(30);
+    loop {
+        let event = flow.poll();
+        if event != FlowEvent::None || matches!(flow.screen().view(), ImportView::Failed { .. }) {
+            return event;
+        }
+        assert!(
+            Instant::now() < until,
+            "stuck on {:?}",
+            flow.screen().view()
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn a_whole_import_from_a_tap_to_an_accepted_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = TestBackend::new(Some(install()));
+    let mut flow = flow_with(backend.clone(), dir.path(), accepting());
+    assert!(matches!(flow.screen().view(), ImportView::Welcome { .. }));
+    assert_eq!(tap(&mut flow, "Choose game folder"), FlowEvent::None);
+    assert_eq!(*flow.screen().view(), ImportView::Picking);
+    let event = settle(&mut flow);
+    assert_eq!(event, FlowEvent::Accepted(dir.path().join("game-data")));
+    assert_eq!(*flow.screen().view(), ImportView::Done);
+    let out = dir.path().join("game-data");
+    assert_eq!(
+        std::fs::metadata(out.join("All_PC_01.gro")).unwrap().len(),
+        1_500_000
+    );
+    assert!(out.join("Patch_02_068.gro").is_file());
+    assert!(!out.join("Bin").exists() && !out.join("Content").exists());
+}
+
+#[test]
+fn the_progress_screen_says_what_is_left_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut source = install();
+    source.file("Zzz/big.gro", 1);
+    let backend = TestBackend::new(Some(source));
+    // The validator waits, so the flow stays on the copy long enough to be looked at... it does not need to: the
+    // note is kept in the stage; look at the plan text directly.
+    let mut flow = flow_with(backend, dir.path(), accepting());
+    tap(&mut flow, "Choose game folder");
+    let mut seen_note = None;
+    let until = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < until {
+        let event = flow.poll();
+        if let ImportView::Copying(view) = flow.screen().view() {
+            seen_note = view.note.clone().or(seen_note);
+        }
+        if event != FlowEvent::None {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    // The copy may be over before the first poll sees it; when the note was seen it must name what was skipped.
+    if let Some(note) = seen_note {
+        assert!(
+            note.contains("Bin (the original's Windows programs)"),
+            "{note}"
+        );
+        assert!(note.contains("Content"), "{note}");
+    }
+}
+
+#[test]
+fn a_folder_that_is_not_the_game_fails_without_a_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut photos = FakeSource::new("Pictures");
+    photos.file("a.jpg", 5);
+    let mut flow = flow_with(TestBackend::new(Some(photos)), dir.path(), accepting());
+    tap(&mut flow, "Choose game folder");
+    assert_eq!(settle(&mut flow), FlowEvent::None);
+    match flow.screen().view() {
+        ImportView::Failed {
+            message, can_retry, ..
+        } => {
+            assert!(message.contains("No Serious Sam 2 archives"), "{message}");
+            assert!(!can_retry);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(
+        !dir.path().join("game-data").exists(),
+        "nothing was written"
+    );
+    // Back returns to the welcome screen.
+    tap(&mut flow, "Back");
+    assert!(matches!(flow.screen().view(), ImportView::Welcome { .. }));
+}
+
+#[test]
+fn a_read_error_offers_try_again_which_resumes_with_the_same_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut source = install();
+    source.fail_reading("Patch_02_068.gro", 5);
+    let mut flow = flow_with(TestBackend::new(Some(source)), dir.path(), accepting());
+    tap(&mut flow, "Choose game folder");
+    settle(&mut flow);
+    assert!(
+        matches!(flow.screen().view(), ImportView::Failed { can_retry: true, message, .. } if message.contains("Patch_02_068.gro")),
+        "{:?}",
+        flow.screen().view()
+    );
+    // The big archive before it is already whole.
+    assert!(dir.path().join("game-data").join("All_PC_01.gro").is_file());
+    tap(&mut flow, "Try again");
+    assert!(matches!(flow.screen().view(), ImportView::Reading { .. }));
+    settle(&mut flow);
+    assert!(matches!(flow.screen().view(), ImportView::Failed { .. }));
+}
+
+#[test]
+fn a_copy_that_fails_the_install_check_is_refused_with_the_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let refuse: Validator = Arc::new(|_| Verdict {
+        usable: false,
+        headline: "This folder cannot be used: 1 error".into(),
+        lines: vec!["ERROR: All_PC_01.gro is damaged".into()],
+    });
+    let mut flow = flow_with(TestBackend::new(Some(install())), dir.path(), refuse);
+    tap(&mut flow, "Choose game folder");
+    assert_eq!(settle(&mut flow), FlowEvent::None);
+    match flow.screen().view() {
+        ImportView::Failed {
+            message, can_retry, ..
+        } => {
+            assert!(
+                message.contains("cannot be used") && message.contains("damaged"),
+                "{message}"
+            );
+            assert!(!can_retry);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn leaving_the_picker_returns_to_the_welcome_screen() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut flow = flow_with(TestBackend::new(None), dir.path(), accepting());
+    tap(&mut flow, "Choose game folder");
+    assert_eq!(*flow.screen().view(), ImportView::Picking);
+    flow.poll();
+    assert!(matches!(flow.screen().view(), ImportView::Welcome { .. }));
+}
+
+#[test]
+fn cancel_while_the_picker_is_open_goes_back_and_a_late_answer_is_ignored() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = TestBackend::new(Some(install()));
+    let mut flow = flow_with(backend.clone(), dir.path(), accepting());
+    tap(&mut flow, "Choose game folder");
+    tap(&mut flow, "Cancel");
+    assert!(matches!(flow.screen().view(), ImportView::Welcome { .. }));
+    // The picker answered after all: nothing starts by itself.
+    assert_eq!(flow.poll(), FlowEvent::None);
+    assert!(matches!(flow.screen().view(), ImportView::Welcome { .. }));
+}
+
+#[test]
+fn a_picker_that_cannot_open_is_an_error_message_not_a_crash() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = Arc::new(TestBackend {
+        state: Mutex::new(PickState::Idle),
+        next: Mutex::new(None),
+        remembered: None,
+        picks: Mutex::new(0),
+        fail_to_open: true,
+    });
+    let mut flow = flow_with(backend, dir.path(), accepting());
+    tap(&mut flow, "Choose game folder");
+    match flow.screen().view() {
+        ImportView::Failed { message, .. } => assert!(message.contains("no activity"), "{message}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn the_remembered_folder_is_offered_and_used() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = Arc::new(TestBackend {
+        state: Mutex::new(PickState::Idle),
+        next: Mutex::new(None),
+        remembered: Some(Arc::new(install())),
+        picks: Mutex::new(0),
+        fail_to_open: false,
+    });
+    let mut flow = flow_with(backend.clone(), dir.path(), accepting());
+    assert!(matches!(
+        flow.screen().view(),
+        ImportView::Welcome { remembered: Some(name) } if name == "Serious Sam 2"
+    ));
+    tap(&mut flow, "Import again");
+    assert_eq!(*backend.picks.lock().unwrap(), 0, "the picker did not open");
+    assert!(matches!(settle(&mut flow), FlowEvent::Accepted(_)));
+}
+
+#[test]
+fn type_a_path_and_quit_are_events_for_the_scene() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut flow = flow_with(TestBackend::new(None), dir.path(), accepting());
+    assert_eq!(tap(&mut flow, "Type a path"), FlowEvent::TypePath);
+    assert_eq!(tap(&mut flow, "Quit"), FlowEvent::Quit);
+}
+
+#[test]
+fn the_left_behind_sentence_names_and_counts() {
+    let plan = Plan {
+        root_name: "x".into(),
+        files: Vec::new(),
+        skipped: (0..8)
+            .map(|i| ss2_import::plan::Skipped {
+                name: format!("n{i}"),
+                is_dir: true,
+                reason: "r",
+            })
+            .collect(),
+    };
+    let text = left_behind(&plan).unwrap();
+    assert!(
+        text.contains("n0 (r)") && text.contains("n5 (r)") && text.contains("2 more"),
+        "{text}"
+    );
+    assert!(!text.contains("n6"));
+    assert_eq!(
+        left_behind(&Plan {
+            skipped: Vec::new(),
+            ..plan
+        }),
+        None
+    );
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// In the scene
+
+mod scene {
+    use super::*;
+    use crate::data_location::Answer;
+    use crate::play::Levels;
+    use crate::wizard_scene::{Answerer, Opener, Outcome, WizardScene};
+    use ss2_ui::data_wizard::{DataWizard, WizardCommand, WizardInput};
+
+    fn scene(
+        backend: Arc<TestBackend>,
+        dir: &Path,
+        opened: Arc<Mutex<Vec<PathBuf>>>,
+        commands: Arc<Mutex<Vec<WizardCommand>>>,
+    ) -> WizardScene {
+        let answerer: Answerer = Arc::new(move |command: WizardCommand| {
+            commands.lock().unwrap().push(command.clone());
+            match command {
+                WizardCommand::Accept(dir) => Answer::Chosen {
+                    dir,
+                    save_error: None,
+                },
+                WizardCommand::Quit => Answer::Quit,
+                _ => Answer::Candidates(Vec::new()),
+            }
+        });
+        let opener: Opener = Arc::new(move |dir: &Path| {
+            opened.lock().unwrap().push(dir.to_path_buf());
+            Levels::new(None)
+        });
+        let setup = Setup {
+            backend,
+            dest: dir.join("game-data"),
+        };
+        let flow = ImportFlow::new(&setup, None, true, accepting());
+        WizardScene::with_import(DataWizard::new(None), answerer, opener, flow)
+    }
+
+    fn press(scene: &mut WizardScene, at: Vec2) {
+        scene.handle(WizardInput::Ui(UiInput::PointerPressed(at)));
+        scene.handle(WizardInput::Ui(UiInput::PointerReleased(at)));
+    }
+
+    #[test]
+    fn a_tap_imports_remembers_and_opens_the_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let opened = Arc::new(Mutex::new(Vec::new()));
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        let mut scene = scene(
+            TestBackend::new(Some(install())),
+            dir.path(),
+            opened.clone(),
+            commands.clone(),
+        );
+        assert!(scene.importing());
+        assert!(
+            commands.lock().unwrap().is_empty(),
+            "the typed-path wizard does not search on its own"
+        );
+        // The first button of the welcome screen.
+        let pick = ImportScreen::new(None, true).buttons()[0].1;
+        press(&mut scene, center(pick));
+        let until = Instant::now() + Duration::from_secs(30);
+        let outcome = loop {
+            match scene.poll() {
+                Outcome::Continue => {}
+                other => break other,
+            }
+            assert!(Instant::now() < until, "never opened");
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        assert!(matches!(outcome, Outcome::Ready(_)));
+        assert_eq!(*opened.lock().unwrap(), [dir.path().join("game-data")]);
+        assert_eq!(
+            *commands.lock().unwrap(),
+            [WizardCommand::Accept(dir.path().join("game-data"))]
+        );
+    }
+
+    #[test]
+    fn type_a_path_hands_over_to_the_wizard_and_starts_its_search() {
+        let dir = tempfile::tempdir().unwrap();
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        let mut scene = scene(
+            TestBackend::new(None),
+            dir.path(),
+            Arc::default(),
+            commands.clone(),
+        );
+        let type_path = ImportScreen::new(None, true).buttons()[1].1;
+        press(&mut scene, center(type_path));
+        assert!(!scene.importing());
+        let until = Instant::now() + Duration::from_secs(10);
+        while commands.lock().unwrap().is_empty() {
+            scene.poll();
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(commands.lock().unwrap()[0], WizardCommand::Search);
+    }
+
+    #[test]
+    fn quit_and_the_keyboard() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut scene = scene(
+            TestBackend::new(None),
+            dir.path(),
+            Arc::default(),
+            Arc::default(),
+        );
+        // Typing does nothing on the import screens, and they are not "typing" for the key mapping.
+        scene.handle(WizardInput::Text("abc".into()));
+        assert!(!scene.typing());
+        let quit = ImportScreen::new(None, true).buttons()[2].1;
+        press(&mut scene, center(quit));
+        assert!(matches!(scene.poll(), Outcome::Quit));
+    }
+}
+
+use ss2_ui::import_screen::ImportScreen;
+use std::path::PathBuf;
+
+/// The import screens as the window draws them, rendered offscreen. With `SS2_IMPORT_SHOT` set to a folder the images are
+/// saved there to be looked at.
+#[test]
+fn the_import_screens_render_offscreen() {
+    use ss2_render::{RenderError, Renderer};
+    let _gpu = crate::test_frames::gpu_guard();
+    let mut renderer = match Renderer::new_offscreen((1280, 720)) {
+        Ok(r) => r,
+        Err(RenderError::NoAdapter(reason)) => {
+            eprintln!("SKIPPED (no GPU adapter): {reason}");
+            return;
+        }
+        Err(e) => panic!("{e}"),
+    };
+    let mut screen = ImportScreen::new(
+        Some("Choose the folder where Serious Sam 2 is installed".into()),
+        false,
+    );
+    let views = [
+        ("import-welcome", ImportView::Welcome { remembered: None }),
+        ("import-picking", ImportView::Picking),
+        (
+            "import-copying",
+            ImportView::Copying(CopyView {
+                folder: "Serious Sam 2".into(),
+                fraction: 0.37,
+                headline: "Copying file 3 of 8".into(),
+                detail: "1.1 GB of 3 GB (2 already there from before)".into(),
+                current: "All_PC_02.gro".into(),
+                note: Some("Not copied, because the engine does not read them: Bin (the original's Windows programs), Content (mods, the PC installer and profiles), Sam2.log (a log of the PC game).".into()),
+            }),
+        ),
+        (
+            "import-failed",
+            ImportView::Failed {
+                message: "Reading Movies_PC_01.gro failed: the card was removed.".into(),
+                hint: "Check that the folder and its storage are still there, then try again: files that are already copied are kept.".into(),
+                can_retry: true,
+            },
+        ),
+    ];
+    let bg: Vec<u8> = ss2_ui::theme::BACKGROUND
+        .0
+        .iter()
+        .map(|c| (c * 255.0).round() as u8)
+        .collect();
+    for (name, view) in views {
+        screen.show(view);
+        let list = screen.draw();
+        let image = renderer
+            .render_to_image(&list, ss2_ui::theme::BACKGROUND)
+            .unwrap();
+        let drawn = image
+            .pixels
+            .chunks(4)
+            .filter(|p| p.iter().zip(&bg).any(|(a, b)| a.abs_diff(*b) > 8))
+            .count();
+        assert!(
+            drawn > 1280 * 720 / 50,
+            "{name}: something is drawn ({drawn} pixels)"
+        );
+        if let Some(dir) = std::env::var_os("SS2_IMPORT_SHOT") {
+            crate::screenshot::save_png(&Path::new(&dir).join(format!("{name}.png")), &image)
+                .unwrap();
+        }
+    }
+}

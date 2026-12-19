@@ -85,7 +85,11 @@ impl SourceTree for FsSource {
 /// The game data folder as a [`DestTree`]: files are written as `<name>.part` and renamed when whole.
 pub struct FsDest {
     dir: PathBuf,
+    free: Option<FreeSpace>,
 }
+
+/// Answers how many bytes are free where the copy goes.
+pub type FreeSpace = Box<dyn Fn() -> Option<u64> + Send + Sync>;
 
 /// The suffix of an unfinished file.
 pub const PART_SUFFIX: &str = ".part";
@@ -93,7 +97,17 @@ pub const PART_SUFFIX: &str = ".part";
 impl FsDest {
     /// The folder `dir` (made when the first file is created).
     pub fn new(dir: impl Into<PathBuf>) -> Self {
-        Self { dir: dir.into() }
+        Self {
+            dir: dir.into(),
+            free: None,
+        }
+    }
+
+    /// Ask `free` for the free space (the platform knows; the standard library does not).
+    #[must_use]
+    pub fn with_free_space(mut self, free: FreeSpace) -> Self {
+        self.free = Some(free);
+        self
     }
 
     /// The folder.
@@ -140,7 +154,7 @@ impl DestTree for FsDest {
     }
 
     fn free_space(&self) -> Option<u64> {
-        None
+        self.free.as_ref().and_then(|f| f())
     }
 }
 

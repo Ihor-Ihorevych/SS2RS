@@ -35,6 +35,7 @@ mod hud_assets;
 mod hud_shot_tests;
 mod hud_text_fx;
 mod hud_view;
+mod import_flow;
 mod input;
 mod item_particles;
 mod item_render;
@@ -234,9 +235,14 @@ fn launch(
             }
             ss2_vfs::Startup::NeedsWizard(reason) => {
                 tracing::info!(?reason, "showing the first-run wizard");
+                // On a phone (or with `SS2_IMPORT_FROM`) the game-data import comes first (T03-007).
+                let offer = wizard_scene::ImportOffer::detect(Some(reason.message()), || {
+                    paths.map(import_flow::default_destination)
+                });
                 let wizard = wizard_scene::WizardScene::for_system(
                     data_location::wizard_for(&reason),
                     store.clone(),
+                    offer,
                 );
                 (None, Some(wizard))
             }

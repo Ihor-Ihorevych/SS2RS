@@ -88,7 +88,7 @@ use crate::scenery_render;
 use crate::script_anim::ScriptDraw;
 use crate::state::{AppState, Effects, Scene};
 use crate::viewmodel::{self, Posed, ViewModelCache, WeaponViewModel};
-use crate::wizard_scene::{Outcome, SceneMaker, WizardScene};
+use crate::wizard_scene::{ImportOffer, Outcome, SceneMaker, WizardScene};
 use crate::{profiling, screenshot};
 use ss2_game::save_game::SaveGame;
 use ss2_ui::hud::messages::Talker;
@@ -727,7 +727,20 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
     // at once.
     app.boot_movies = app.movies_on && app.start_level.is_none() && app.wizard.is_none();
     app.choose_folder = options.data_store.map(|store| -> SceneMaker {
-        Box::new(move || WizardScene::for_system(crate::wizard_scene::from_menu(), store.clone()))
+        let default_dest = options.paths.map(crate::import_flow::default_destination);
+        Box::new(move || {
+            let mut offer = ImportOffer::detect(
+                Some(
+                    "Choose the folder of your Serious Sam 2 install to copy it into the app."
+                        .into(),
+                ),
+                || default_dest.clone(),
+            );
+            if let Some(offer) = &mut offer {
+                offer.quit_label = "Back to Menu";
+            }
+            WizardScene::for_system(crate::wizard_scene::from_menu(), store.clone(), offer)
+        })
     });
     ss2_platform::window::run(&config, &mut app).map_err(|e| e.to_string())?;
     match app.failure {
