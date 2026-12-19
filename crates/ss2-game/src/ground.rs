@@ -916,9 +916,24 @@ impl Ground {
         } else {
             SEARCH_DEPTH
         };
+        // T09-622: a puppet that stands on a floor looks for the next one only as high over its
+        // feet as a walk can climb: what its round bottom rides over ([`hull::RIDE`]) plus the
+        // slope of the move (a ramp or a stair of the allowance's slope), not from its whole
+        // step-up height. The original has no step-up (module docs): a face higher than the ride
+        // is climbed by the auto-jump or not at all. A probe from 10 m up (the neanderthals'
+        // number) found the upper side of a walkway, a lintel, a door frame or a roof slab over
+        // the puppet's head and stood it there, one probe at a time: the neanderthals of
+        // `1_6_inside_temple` climbed the temple's door frames and its roof, and the fight that
+        // waits for all of them never ended. A puppet with no floor yet (just placed) keeps the
+        // whole step-up.
+        let up = if standing {
+            limits.step_up.min(allowance + hull::RIDE)
+        } else {
+            limits.step_up
+        };
         let window = Window {
-            top: from.y + limits.step_up,
-            depth: limits.step_up + reach_down,
+            top: from.y + up,
+            depth: up + reach_down,
             feet: from.y,
             rise: allowance,
             trust_mesh: true,
