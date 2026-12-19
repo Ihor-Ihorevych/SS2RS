@@ -7,5 +7,6 @@ pub mod display;
 pub mod gamepad;
 pub mod input;
 pub mod nav;
+pub mod system_ui;
 pub mod translate;
 pub mod window;

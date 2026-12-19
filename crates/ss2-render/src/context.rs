@@ -80,6 +80,12 @@ enum Target {
     Offscreen {
         texture: wgpu::Texture,
     },
+    /// A window whose surface has been given up (Android destroys it when the app goes to the background and makes a
+    /// new one when it comes back, T03-008): the device, the images and the world stay, nothing is drawn, and
+    /// [`Renderer::attach_surface`] puts a new surface on the configuration kept here.
+    Parked {
+        config: wgpu::SurfaceConfiguration,
+    },
     /// Only while the device is being rebuilt.
     Detached,
 }
@@ -494,6 +500,12 @@ impl Renderer {
                 None => other,
             },
         };
+        let mut target = target;
+        if let Target::Parked { config } = &mut target {
+            // No surface to ask about: the format is the device's own choice; `attach_surface` sees to a mismatch.
+            config.format = gpu.format;
+            config.usage = gpu.surface_usage;
+        }
         let mut fresh = Self::build(gpu, target, self.size);
         // Every image is uploaded again, and every render target drawn again from its recipe.
         fresh.images = self.images.clone_cpu();
@@ -517,6 +529,77 @@ impl Renderer {
         fresh.world.set_view_distance(self.world.view_distance());
         *self = fresh;
         Ok(())
+    }
+
+    /// Whether a window surface is there to draw on (`false` for an offscreen renderer and while the surface is
+    /// given up, see [`Renderer::release_surface`]).
+    pub fn has_surface(&self) -> bool {
+        matches!(self.target, Target::Window { .. })
+    }
+
+    /// Give up the window surface and keep everything else: the device, every image, the world and the settings
+    /// stay, [`Renderer::render`] and its siblings draw nothing (and succeed) until [`Renderer::attach_surface`] is
+    /// called. The window the surface was made from can be dropped now. Android takes the window away when the app
+    /// goes to the background and hands out a new one on its return (T03-008); a renderer with no window surface
+    /// is left as it is.
+    pub fn release_surface(&mut self) {
+        self.target = match std::mem::replace(&mut self.target, Target::Detached) {
+            Target::Window { config, .. } => {
+                tracing::info!("the window surface was released");
+                Target::Parked { config }
+            }
+            other => other,
+        };
+    }
+
+    /// Draw into `target`, a new window, after [`Renderer::release_surface`]: the surface is made on the instance the
+    /// device came from and configured as the old one was, at `size`. A device that was lost in the meantime is
+    /// rebuilt on the new surface at once (the world is then dropped, see [`Renderer::world_generation`]).
+    ///
+    /// # Errors
+    /// [`RenderError::Surface`] when the surface cannot be made, or the renderer has no parked surface to replace
+    /// (the renderer is left as it was); a rebuild's errors.
+    pub fn attach_surface(
+        &mut self,
+        target: impl Into<wgpu::SurfaceTarget<'static>>,
+        size: (u32, u32),
+    ) -> Result<(), RenderError> {
+        let Target::Parked { config } = &self.target else {
+            return Err(RenderError::Surface(
+                "there is no released surface to replace".into(),
+            ));
+        };
+        let mut config = config.clone();
+        let surface = self
+            .instance
+            .create_surface(target)
+            .map_err(|e| RenderError::Surface(e.to_string()))?;
+        self.size = size;
+        config.width = size.0.max(1);
+        config.height = size.1.max(1);
+        self.target = Target::Window { surface, config };
+        // A device that was lost while there was no surface is made again on the new one (this also picks the
+        // surface's format); a healthy one only has the surface configured.
+        let _ = self.device.poll(wgpu::PollType::Poll);
+        if let Some(reason) = self.lost.take() {
+            return self.rebuild_device(&reason);
+        }
+        self.reconfigure_surface_if_sized();
+        tracing::info!(
+            "a window surface was attached again at {}x{}",
+            size.0,
+            size.1
+        );
+        Ok(())
+    }
+
+    fn reconfigure_surface_if_sized(&mut self) {
+        if self.size.0 > 0
+            && self.size.1 > 0
+            && let Target::Window { surface, config } = &self.target
+        {
+            surface.configure(&self.device, config);
+        }
     }
 
     fn reconfigure_surface(&mut self) {
@@ -548,10 +631,17 @@ impl Renderer {
         if width == 0 || height == 0 {
             return;
         }
-        if let Target::Window { surface, config } = &mut self.target {
-            config.width = width;
-            config.height = height;
-            surface.configure(&self.device, config);
+        match &mut self.target {
+            Target::Window { surface, config } => {
+                config.width = width;
+                config.height = height;
+                surface.configure(&self.device, config);
+            }
+            Target::Parked { config } => {
+                config.width = width;
+                config.height = height;
+            }
+            _ => {}
         }
     }
 
@@ -661,11 +751,15 @@ impl Renderer {
 
     /// Switch vsync on or off (windowed only).
     pub fn set_vsync(&mut self, vsync: bool) {
-        if let Target::Window { surface, config } = &mut self.target {
-            config.present_mode = present_mode(vsync);
-            if self.size.0 > 0 && self.size.1 > 0 {
-                surface.configure(&self.device, config);
+        match &mut self.target {
+            Target::Window { surface, config } => {
+                config.present_mode = present_mode(vsync);
+                if self.size.0 > 0 && self.size.1 > 0 {
+                    surface.configure(&self.device, config);
+                }
             }
+            Target::Parked { config } => config.present_mode = present_mode(vsync),
+            _ => {}
         }
     }
 
@@ -710,6 +804,10 @@ impl Renderer {
         clear: Color,
         world: Option<&Camera>,
     ) -> Result<(), RenderError> {
+        // No surface (the app is in the background): nothing to draw on, nothing wrong either.
+        if matches!(self.target, Target::Parked { .. }) {
+            return Ok(());
+        }
         self.check_device()?;
         if self.size.0 == 0 || self.size.1 == 0 {
             return Ok(());
@@ -881,7 +979,7 @@ impl Renderer {
         let format = match &self.target {
             Target::Window { config, .. } => config.format,
             Target::Offscreen { texture } => texture.format(),
-            Target::Detached => {
+            Target::Parked { .. } | Target::Detached => {
                 return Err(RenderError::Device("the renderer has no target".into()));
             }
         };
@@ -2271,6 +2369,45 @@ mod tests {
         let result = renderer.render(&DrawList::default(), Color([0.0, 0.0, 0.0, 1.0]));
         assert!(matches!(result, Err(RenderError::Surface(_))), "{result:?}");
         assert_eq!(renderer.stats().device_rebuilds, 1);
+    }
+
+    #[test]
+    fn a_renderer_whose_surface_was_released_draws_nothing_and_keeps_what_it_holds() {
+        let _gpu = crate::gpu::gpu_test_guard();
+        let Some(mut renderer) = offscreen_or_skip((32, 32)) else {
+            return;
+        };
+        // An offscreen renderer has no window surface to give up.
+        renderer.release_surface();
+        assert!(!renderer.has_surface());
+        assert!(matches!(renderer.target, Target::Offscreen { .. }));
+        // Put a window's parked state on it, as a released surface leaves it.
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format: renderer.format,
+            width: 32,
+            height: 32,
+            present_mode: wgpu::PresentMode::Fifo,
+            alpha_mode: wgpu::CompositeAlphaMode::Auto,
+            view_formats: vec![],
+            desired_maximum_frame_latency: 2,
+            color_space: wgpu::SurfaceColorSpace::Auto,
+        };
+        renderer.target = Target::Parked { config };
+        let clear = Color([0.0, 0.0, 0.0, 1.0]);
+        assert!(renderer.render(&DrawList::default(), clear).is_ok());
+        renderer.resize(64, 48);
+        renderer.set_vsync(false);
+        let Target::Parked { config } = &renderer.target else {
+            panic!("still parked");
+        };
+        assert_eq!(
+            (config.width, config.height),
+            (64, 48),
+            "the size is kept for the new surface"
+        );
+        assert_eq!(config.present_mode, present_mode(false));
+        assert_eq!(renderer.stats(), RenderStats::default());
     }
 
     #[test]

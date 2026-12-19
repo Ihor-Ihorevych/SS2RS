@@ -29,7 +29,7 @@ pub mod weapons;
 pub use damage::{DamageFlashes, Edge, edge_for};
 pub use frame::{AmmoIcon, HudCmd, HudFrame, HudImage};
 pub use messages::{MessageLog, PickupLine, Talker};
-pub use metrics::{HUD_H, HUD_W, HudMetrics};
+pub use metrics::{HUD_H, HUD_W, HudMetrics, Insets};
 pub use netricsa::{NetricsaLevel, NetricsaPage, ObjectiveLine};
 pub use overlays::PowerUpShown;
 pub use scope::ScopeShown;
@@ -649,6 +649,19 @@ impl Hud {
         let Some(m) = HudMetrics::new(window.0, window.1) else {
             return;
         };
+        self.draw_in(&m, state, res, out);
+    }
+
+    /// Like [`Hud::draw`], on metrics the caller made (one that keeps the HUD out of a phone's notch, T03-008).
+    pub fn draw_in(
+        &self,
+        m: &HudMetrics,
+        state: &HudState,
+        res: &HudResources<'_>,
+        out: &mut HudFrame,
+    ) {
+        out.clear();
+        let m = *m;
         if !state.visible {
             if state.on_camera {
                 self.conversation_line(&m, res, out);

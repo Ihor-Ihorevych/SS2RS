@@ -21,6 +21,20 @@ pub const HUD_H: f32 = 480.0;
 /// The widest region the HUD spreads over, as width over height (21:9).
 const MAX_ASPECT: f32 = 21.0 / 9.0;
 
+/// Strips along the window's edges, in window pixels, that the HUD keeps out of: a phone's notch, rounded corners and
+/// gesture bar (T03-008).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Insets {
+    /// From the left edge.
+    pub left: f32,
+    /// From the top edge.
+    pub top: f32,
+    /// From the right edge.
+    pub right: f32,
+    /// From the bottom edge.
+    pub bottom: f32,
+}
+
 /// How the 640 x 480 HUD canvas lies in a window.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HudMetrics {
@@ -35,16 +49,36 @@ pub struct HudMetrics {
 impl HudMetrics {
     /// The metrics for a window of `width` by `height` pixels; `None` for a window with no area.
     pub fn new(width: u32, height: u32) -> Option<Self> {
+        Self::with_insets(width, height, Insets::default())
+    }
+
+    /// The metrics for a window of `width` by `height` pixels whose edges, `insets` deep, the HUD stays out of: the
+    /// canvas is stretched over what is left, at most 21:9 and centred in it. `None` for a window with no area, or one
+    /// the insets leave none of.
+    pub fn with_insets(width: u32, height: u32, insets: Insets) -> Option<Self> {
         if width == 0 || height == 0 {
             return None;
         }
         let (w, h) = (width as f32, height as f32);
-        let area_w = w.min(h * MAX_ASPECT);
+        let side = |inset: f32| {
+            if inset.is_finite() {
+                inset.max(0.0)
+            } else {
+                0.0
+            }
+        };
+        let (left, top) = (side(insets.left), side(insets.top));
+        let safe_w = w - left - side(insets.right);
+        let safe_h = h - top - side(insets.bottom);
+        if safe_w < 1.0 || safe_h < 1.0 {
+            return None;
+        }
+        let area_w = safe_w.min(safe_h * MAX_ASPECT);
         let area = Rect {
-            x: (w - area_w) / 2.0,
-            y: 0.0,
+            x: left + (safe_w - area_w) / 2.0,
+            y: top,
             w: area_w,
-            h,
+            h: safe_h,
         };
         Some(Self {
             window: (w, h),
@@ -83,5 +117,79 @@ impl HudMetrics {
             x: self.window.0 / 2.0,
             y: self.window.1 / 2.0,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_insets_is_the_whole_window_as_before() {
+        let plain = HudMetrics::new(2400, 1080).unwrap();
+        assert_eq!(
+            HudMetrics::with_insets(2400, 1080, Insets::default()),
+            Some(plain)
+        );
+        assert_eq!(plain.area.x, 0.0);
+        assert_eq!(plain.area.w, 2400.0);
+    }
+
+    #[test]
+    fn the_hud_stays_inside_a_notch_and_a_gesture_bar() {
+        // A phone in landscape: a notch on the left, rounded corners on the right, a bar at the bottom.
+        let insets = Insets {
+            left: 120.0,
+            top: 0.0,
+            right: 40.0,
+            bottom: 30.0,
+        };
+        let m = HudMetrics::with_insets(2400, 1080, insets).unwrap();
+        assert_eq!(m.area.x, 120.0, "the left edge of the HUD clears the notch");
+        assert_eq!(
+            m.area.x + m.area.w,
+            2360.0,
+            "the right edge clears the corner"
+        );
+        assert_eq!(m.area.y + m.area.h, 1050.0, "the bottom clears the bar");
+        // The health in the bottom-left corner of the HUD canvas lies inside the safe area.
+        let corner = m.point(0.0, HUD_H);
+        assert_eq!((corner.x, corner.y), (120.0, 1050.0));
+        // Sizes follow the smaller safe side, so nothing is stretched.
+        assert_eq!(m.scale, (2240.0f32 / HUD_W).min(1050.0 / HUD_H));
+    }
+
+    #[test]
+    fn a_very_wide_safe_area_is_still_capped_at_21_by_9_and_centred_in_it() {
+        let insets = Insets {
+            left: 100.0,
+            ..Insets::default()
+        };
+        let m = HudMetrics::with_insets(4000, 1000, insets).unwrap();
+        let capped = 1000.0 * MAX_ASPECT;
+        assert!((m.area.w - capped).abs() < 0.01);
+        let free = 3900.0 - capped;
+        assert!((m.area.x - (100.0 + free / 2.0)).abs() < 0.01);
+    }
+
+    #[test]
+    fn insets_that_leave_no_room_or_make_no_sense_do_no_harm() {
+        let all = Insets {
+            left: 1000.0,
+            right: 1000.0,
+            ..Insets::default()
+        };
+        assert_eq!(HudMetrics::with_insets(1920, 1080, all), None);
+        let junk = Insets {
+            left: f32::NAN,
+            top: -50.0,
+            right: f32::INFINITY,
+            bottom: 0.0,
+        };
+        assert_eq!(
+            HudMetrics::with_insets(1920, 1080, junk),
+            HudMetrics::new(1920, 1080),
+            "not a number, negative or infinite: no inset"
+        );
     }
 }
