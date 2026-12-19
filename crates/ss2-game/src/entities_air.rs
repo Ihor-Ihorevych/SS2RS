@@ -23,11 +23,18 @@
 //!   minimum and maximum (the faster, the more: [`Kick::damage_at`]) and throws him off
 //!   ([`Kick::push`]), at most once in its period (`ka_fMinKickPeriod`). Its own side is spared
 //!   unless `ka_bKickAllPuppets`; the player's side is the good one.
+//! * **Aircraft** (T09-514, the helicopter and the fighters, which are not bosses): the same
+//!   contact kick, by the velocity their mover asked of the step (`entities` notes it before the
+//!   players' bodies cut it): the helicopter kicks from a tenth of its speed, once a second; the
+//!   mental fighter at any speed, at every step.
 //!
 //! **Stand-ins**: a flying boss meets no scenery but the standing breakable things; its body
 //! rests no lower than on the floor its foe stands on; the throw's speed comes from the impulse
-//! by the factor of the melee blows, not from the player's mass; no puppet but a flying boss
-//! flies in three dimensions or kicks (the others move at their placement height).
+//! by the factor of the melee blows, not from the player's mass; the flying boss keeps its own
+//! kick rule (no speed gate, a box test against the breakables) beside the contact kick the
+//! other kickers have (what they run into besides the player is `entities_ride_kicks`'s,
+//! T09-204); an aircraft with `ka_bExplodeWhenCantKick` does not die on what it touches
+//! (T09-740).
 
 use ss2_core::math::Vec3;
 
@@ -428,6 +435,9 @@ impl GameplayWorld {
             .map(|h| (h.feet, h.height))
             .collect();
         let mut hits = Vec::new();
+        // The kickers that moved this step, for what else they run into (T09-204).
+        let mut moved = Vec::new();
+        let ridden = self.player_ridden();
         for puppet in self.puppets.values_mut() {
             // What it asked of its last step is for one look only.
             let (velocity, nominal) = (
@@ -435,17 +445,21 @@ impl GameplayWorld {
                 puppet.vigour.charge_nominal,
             );
             // A rolling ball notes the speed it rolled at too (T09-238).
-            if victims.is_empty()
-                || !puppet.present()
-                || !(puppet.walks_on_ground() || nominal > 0.0)
-            {
+            if !puppet.present() || !(puppet.walks_on_ground() || nominal > 0.0) {
                 continue;
             }
             let Some(kick) = puppet.body.and_then(|b| b.kick) else {
                 continue;
             };
-            if puppet.vigour.kick_wait > 0.0
-                || nominal <= 0.0
+            if nominal <= 0.0 {
+                continue;
+            }
+            // The ride the player drives kicks by its own rule (`kick_from_ride`).
+            if !ridden.contains(&puppet.entity) {
+                moved.push((puppet.entity, puppet.target_id(), velocity, nominal));
+            }
+            if victims.is_empty()
+                || puppet.vigour.kick_wait > 0.0
                 || !(kick.kick_all || puppet.alignment == super::Alignment::Evil)
             {
                 continue;
@@ -478,6 +492,17 @@ impl GameplayWorld {
         }
         for (amount, push) in hits {
             self.boss_kicks_player(amount, push);
+        }
+        // What it runs into besides the player: characters of the other side and the things
+        // that break.
+        for (id, dealer, velocity, nominal) in moved {
+            self.kick_around(
+                id,
+                [velocity, velocity],
+                nominal,
+                dealer,
+                super::ride_kicks::Kicker::Puppet,
+            );
         }
     }
 

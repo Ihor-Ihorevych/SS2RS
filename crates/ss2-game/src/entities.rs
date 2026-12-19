@@ -6586,6 +6586,12 @@ impl GameplayWorld {
                         puppet.vigour.stop_flying();
                         new_position
                     };
+                    // T09-514: what an aircraft asked of this step, before the players' bodies
+                    // cut it, is the speed its contact kick goes by (a flying boss kicks by
+                    // `entities_air`'s own rule).
+                    if !puppet.flies_free() {
+                        puppet.vigour.note_charge(flown - from, dt, nominal);
+                    }
                     let me = crate::hull::Body {
                         feet: from,
                         radius: puppet.hull.radius,

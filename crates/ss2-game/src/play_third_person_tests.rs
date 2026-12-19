@@ -95,3 +95,19 @@ fn the_shots_go_from_the_eye_to_what_the_crosshair_is_on() {
     toggle(&mut s);
     assert_eq!(s.aim_camera().rotation, s.camera().rotation);
 }
+
+#[test]
+fn the_use_reach_is_longer_by_a_quarter_of_the_camera_distance_behind_the_player() {
+    let mut s = session_at(Vec3::ZERO);
+    assert_eq!(s.usage_reach(), crate::entities::USAGE_DISTANCE);
+    toggle(&mut s);
+    let behind = (s.third_person_camera().position - s.camera().position).length();
+    assert!(behind > 3.0, "{behind}");
+    let reach = s.usage_reach();
+    assert!(
+        (reach - (crate::entities::USAGE_DISTANCE + 0.25 * behind)).abs() < 1e-4,
+        "{reach}"
+    );
+    toggle(&mut s);
+    assert_eq!(s.usage_reach(), crate::entities::USAGE_DISTANCE);
+}

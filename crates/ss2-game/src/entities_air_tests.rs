@@ -350,4 +350,103 @@ fn an_aircraft_that_is_not_a_boss_meets_the_standing_breakables() {
     assert!(puppet.flies() && !puppet.flies_free());
     let (world, id) = world_with(Vec::new(), Vec::new(), 1, Some(walker()));
     assert!(!world.puppet(id).unwrap().flies());
+/// The helicopter's record (`Helicopter.ep`): 500 a kick from a tenth of its speed, once a second.
+fn helicopter_kick() -> Kick {
+    Kick {
+        damage: 500.0,
+        min_damage: 500.0,
+        env_multiplier: 1.0,
+        period: 1.0,
+        period_non_puppets: 1.0,
+        impulse: 2000.0,
+        launch_pitch: 20.0,
+        launch_heading: 30.0,
+        trampling: false,
+        kick_all: false,
+        kicked_multiplier: 1.0,
+        min_speed_ratio: 0.1,
+        max_speed_ratio: 1.0,
+    }
+}
+
+/// An evil aircraft that is not a boss, 0.85 m from a player on the flat in -Z.
+fn aircraft_at_the_player(kick: Kick) -> (GameplayWorld, EntityId) {
+    let mut world = GameplayWorld::new();
+    let record = Record {
+        placement: Some(Transform::from_translation([0.0; 3])),
+        ..Record::new(1, "SAircraftCharacterEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(1))
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(100))
+    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(100));
+    let id = world.spawn_records(&[record]).entities[0].1.unwrap();
+    let puppet = world.puppets.get_mut(&id).unwrap();
+    puppet.alignment = Alignment::Evil;
+    puppet.body = Some(PuppetBody {
+        stretch: 1.0,
+        view_origin: Vec3::ZERO,
+        shoot_target: Vec3::ZERO,
+        forces_piercing_to_explode: false,
+        bones_move_hulls: false,
+        max_health: None,
+        healing: None,
+        kick: Some(kick),
+    });
+    assert!(!puppet.flies_free(), "not a boss");
+    world.sync_player(0, Vec3::new(0.0, 0.0, -0.85), true, 100.0);
+    (world, id)
+}
+
+/// T09-514: a helicopter that is not a boss kicks the player it flies into, by the same rule as
+/// any kicker: from a tenth of its speed on, once in its period.
+#[test]
+fn an_aircraft_that_flies_into_the_player_kicks_him() {
+    let (mut world, id) = aircraft_at_the_player(helicopter_kick());
+    // Hovering: no speed towards him.
+    charge(&mut world, id, 0.0);
+    world.step_vigour(1.0 / 60.0);
+    assert!(world.take_script_player_damage().is_empty());
+    // Flying away.
+    charge(&mut world, id, -3.0);
+    world.step_vigour(1.0 / 60.0);
+    assert!(world.take_script_player_damage().is_empty());
+    // Under a tenth of its (10 m/s) speed.
+    charge(&mut world, id, 0.5);
+    world.step_vigour(1.0 / 60.0);
+    assert!(world.take_script_player_damage().is_empty());
+    // At him.
+    charge(&mut world, id, 6.0);
+    world.step_vigour(1.0 / 60.0);
+    assert_eq!(world.take_script_player_damage(), vec![500.0]);
+    let push = world.take_player_push();
+    assert!(push.y > 0.5 && push.z < -3.0, "{push}");
+    // Not again within the period.
+    charge(&mut world, id, 6.0);
+    world.step_vigour(1.0 / 60.0);
+    assert!(world.take_script_player_damage().is_empty());
+}
+
+/// A fighter's record (`Fighter01_Mental.ep`): any speed, no period.
+#[test]
+fn a_fighter_kicks_at_any_speed_every_step() {
+    let kick = Kick {
+        damage: 1000.0,
+        min_damage: 1000.0,
+        impulse: 3000.0,
+        period: 0.0,
+        min_speed_ratio: -1.0,
+        ..helicopter_kick()
+    };
+    let (mut world, id) = aircraft_at_the_player(kick);
+    for _ in 0..3 {
+        charge(&mut world, id, 0.0);
+        world.step_vigour(1.0 / 60.0);
+        assert_eq!(world.take_script_player_damage().len(), 1);
+    }
+    // One of the player's side hurts nobody.
+    let (mut friend, fid) = aircraft_at_the_player(kick);
+    friend.puppets.get_mut(&fid).unwrap().alignment = Alignment::Good;
+    charge(&mut friend, fid, 5.0);
+    friend.step_vigour(1.0 / 60.0);
+    assert!(friend.take_script_player_damage().is_empty());
 }
