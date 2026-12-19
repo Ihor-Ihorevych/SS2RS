@@ -128,6 +128,8 @@ pub struct OptionsPanel {
     asking: Option<(Asked, hub::Asking)>,
     /// After a "yes" that opened the keep-these-settings countdown: what to do once it is answered.
     after_confirm: Option<hub::Then>,
+    /// The slider row the pointer is dragging along (set by a press on its track, ended by the release).
+    dragging: Option<String>,
 }
 
 impl OptionsPanel {
@@ -144,6 +146,7 @@ impl OptionsPanel {
             page: 0,
             asking: None,
             after_confirm: None,
+            dragging: None,
         }
     }
 
@@ -286,6 +289,7 @@ impl OptionsPanel {
         }
         match input {
             UiInput::Nav(n) => self.handle_nav(n),
+            UiInput::PointerMoved(p) if self.dragging.is_some() => self.drag_to(p.x),
             UiInput::PointerMoved(p) => {
                 if let Some(slot) = self.slot_at(p) {
                     self.slot = slot;
@@ -293,7 +297,10 @@ impl OptionsPanel {
                 PanelOutcome::NONE
             }
             UiInput::PointerPressed(p) => self.click(p),
-            UiInput::PointerReleased(_) => PanelOutcome::NONE,
+            UiInput::PointerReleased(_) => {
+                self.dragging = None;
+                PanelOutcome::NONE
+            }
         }
     }
 
@@ -479,20 +486,101 @@ impl OptionsPanel {
         }
     }
 
-    /// A click on the focused row: a step down left of the value, up right of it, else a flip (a key row waits for a key).
+    /// A click on the focused row. On a slider's track it sets the value where the pointer is and starts a drag (the moves that follow keep setting it, the
+    /// release ends it). Elsewhere: a step down on the left arrow, up on the right one, else a flip (a key row waits for a key). The places are those the
+    /// skin draws: the original's look puts the track, the arrows and the value at fixed shares of the row's width.
     fn click_row(&mut self, p: Vec2) -> PanelOutcome {
-        let left = self
-            .row_rect(self.row_index().saturating_sub(self.scroll))
-            .x;
-        let dx = p.x - left;
-        let input = if dx < CLICK_DOWN_FROM || self.focused_is_key() {
-            NavInput::Activate
-        } else if dx < CLICK_UP_FROM {
-            NavInput::Left
+        let rect = self.row_rect(self.row_index().saturating_sub(self.scroll));
+        if !self.focused_is_key() {
+            let track = self.track_rect(rect);
+            let slider = self
+                .screen
+                .row(self.screen.focused())
+                .is_some_and(|r| Self::slider_of(&r.kind).is_some());
+            // A little beyond the ends, so that a finger can set the lowest and highest values.
+            if slider && p.x >= track.x - 24.0 && p.x <= track.x + track.w + 24.0 {
+                self.dragging = Some(self.screen.focused().to_owned());
+                return self.drag_to(p.x);
+            }
+        }
+        let dx = p.x - rect.x;
+        let (down_from, up_from) = if self.original {
+            // After the track (a fifth of the row, from 42 %): the left arrow's share, then the value's, then the right arrow's.
+            (rect.w * 0.62, rect.w * 0.87)
         } else {
+            (CLICK_DOWN_FROM, CLICK_UP_FROM)
+        };
+        let input = if dx < down_from || self.focused_is_key() {
+            NavInput::Activate
+        } else if self.original && dx < rect.w * 0.735 {
+            NavInput::Left
+        } else if self.original && dx < up_from {
+            NavInput::Activate
+        } else if self.original || dx >= up_from {
             NavInput::Right
+        } else {
+            NavInput::Left
         };
         self.edit_row(input)
+    }
+
+    /// Where the slider's track is within the row at `rect`.
+    fn track_rect(&self, rect: Rect) -> Rect {
+        if self.original {
+            Rect {
+                x: rect.x + rect.w * 0.42,
+                w: rect.w * 0.2,
+                ..rect
+            }
+        } else {
+            Rect {
+                x: rect.x + TRACK_X,
+                w: TRACK_W,
+                ..rect
+            }
+        }
+    }
+
+    /// The smallest, largest and step of a kind of row that has a track.
+    fn slider_of(kind: &RowKind) -> Option<(f32, f32, f32)> {
+        match kind {
+            RowKind::Range { min, max, step } => Some((*min, *max, *step)),
+            RowKind::Count { min, max, step } => Some((*min as f32, *max as f32, *step as f32)),
+            _ => None,
+        }
+    }
+
+    /// The pointer at window x `x` while dragging: the dragged slider takes the value of that place on its track, on the row's grid.
+    fn drag_to(&mut self, x: f32) -> PanelOutcome {
+        let Some(id) = self.dragging.clone() else {
+            return PanelOutcome::NONE;
+        };
+        let Some((min, max, step)) = self.screen.row(&id).and_then(|r| Self::slider_of(&r.kind))
+        else {
+            return PanelOutcome::NONE;
+        };
+        let Some(at) = self
+            .screen
+            .rows_in(self.screen.tab())
+            .iter()
+            .position(|r| r.id == id)
+            .and_then(|i| i.checked_sub(self.scroll))
+        else {
+            return PanelOutcome::NONE;
+        };
+        let track = self.track_rect(self.row_rect(at));
+        let share = ((x - track.x) / track.w).clamp(0.0, 1.0);
+        let steps = ((share * (max - min)) / step.max(f32::EPSILON)).round();
+        let value = (min + steps * step).clamp(min, max);
+        // Four decimals, as the model's own steps are, with no trailing zeros ("0.5", not "0.5000").
+        let text = format!("{value:.4}");
+        let text = text.trim_end_matches('0').trim_end_matches('.');
+        let before = self.screen.pending(&id).map(str::to_owned);
+        if self.screen.set_text(&id, text).is_err() || self.screen.pending(&id) == before.as_deref()
+        {
+            return PanelOutcome::NONE;
+        }
+        self.apply_ordinary()
     }
 
     // ------------------------------------------------------------------ focus
@@ -844,8 +932,17 @@ impl OptionsPanel {
             "Enter then a key rebinds it: the new key goes first, the one before stays second, and no other action keeps it."
         } else if self.screen.has_changes() {
             "* Marked values wait for Apply; the display mode and the resolution ask before they stay."
-        } else {
+        } else if self.screen.tab_names().get(self.screen.tab()) == Some(&"Video") {
             "Left and right change a value. Most take effect at once; the display mode and the resolution wait for Apply; anti-aliasing applies on the next level load."
+        } else if self.slot == Slot::Row
+            && self
+                .screen
+                .row(self.screen.focused())
+                .is_some_and(|r| Self::slider_of(&r.kind).is_some())
+        {
+            "Left and right move the slider; a press or a drag along its bar sets it. It takes effect at once."
+        } else {
+            "Left and right change a value; it takes effect at once."
         }
     }
 

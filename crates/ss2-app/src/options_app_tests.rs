@@ -91,8 +91,8 @@ fn a_crosshair_pick_overrides_the_profile_and_is_kept_over_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let mut a = app_in(dir.path());
     assert_eq!(a.crosshair.index, 0);
-    // Options, the Game page, down past the difficulty and the two weapon rows to the crosshair picture, one step on.
-    taps(&mut a, &[Down, Enter, Enter, Down, Down, Down, Right]);
+    // Options, the Game page, down past the difficulty, the combo weapons, the sprinting and the weapons list rows to the crosshair picture, one step on.
+    taps(&mut a, &[Down, Enter, Enter, Down, Down, Down, Down, Right]);
     assert_eq!(a.game.crosshair.picture, Some(1));
     assert_eq!(a.crosshair.index, 1, "the crosshair drawn follows the pick");
     // Only the picked value is chosen: the colour and the size still belong to the profile.
@@ -402,4 +402,44 @@ fn a_stick_pushed_when_the_menu_opens_does_not_walk_a_volume_until_it_is_let_go(
         [axis(0.0), ScriptStep::Frame, axis(-1.0), ScriptStep::Frame],
     );
     assert!(volumes(&a).0 < start.0, "a fresh push steps");
+}
+
+fn dpad(button: GamepadButton, pressed: bool) -> ScriptStep {
+    InputEvent::GamepadButton {
+        pad: ss2_platform_api::GamepadId(0),
+        button,
+        pressed,
+    }
+    .into()
+}
+
+#[test]
+fn a_held_dpad_direction_steps_a_slider_again_and_again_until_it_is_let_go() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = app_in(dir.path());
+    // Options, the Audio page (the hub lists Game, Video, Audio, Network), its first row: the master volume.
+    taps(&mut a, &[Down, Enter, Down, Down, Enter]);
+    let start = a.game.audio.master;
+    // A short tap is one step.
+    run_script(
+        &mut a,
+        [
+            dpad(GamepadButton::DPadLeft, true),
+            ScriptStep::Frame,
+            dpad(GamepadButton::DPadLeft, false),
+        ],
+    );
+    let one = a.game.audio.master;
+    assert!((start - one - 0.1).abs() < 1e-3, "{start} then {one}");
+    // Held for most of a second it repeats: the first repeat after 350 ms, then one every 120 ms.
+    let mut steps = vec![dpad(GamepadButton::DPadLeft, true)];
+    steps.extend(std::iter::repeat_n(ScriptStep::Frame, 50));
+    run_script(&mut a, steps);
+    let held = a.game.audio.master;
+    assert!(one - held > 0.25, "{one} then {held}");
+    // Let go: no more steps.
+    let mut steps = vec![dpad(GamepadButton::DPadLeft, false)];
+    steps.extend(std::iter::repeat_n(ScriptStep::Frame, 60));
+    run_script(&mut a, steps);
+    assert_eq!(a.game.audio.master, held);
 }

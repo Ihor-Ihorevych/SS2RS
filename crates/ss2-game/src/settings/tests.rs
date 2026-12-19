@@ -24,6 +24,7 @@ fn everything_different() -> GameSettings {
     s.video.window_mode = WindowMode::Exclusive;
     s.video.resolution = (2560, 1440);
     s.video.vsync = false;
+    s.video.max_fps = 144;
     s.video.fov = 105.0;
     s.video.ui = ScaleSettings {
         aspect: AspectMode::Letterbox,
@@ -43,6 +44,7 @@ fn everything_different() -> GameSettings {
     s.gameplay = GameplaySettings {
         difficulty: Difficulty::Serious,
         combo_weapons: true,
+        sprinting: true,
         vertical_weapons_list: true,
         mouse_sensitivity: 2.5,
         invert_mouse: true,
@@ -1515,4 +1517,36 @@ fn the_movie_volume_is_a_row_after_the_music_that_is_saved_and_read_back() {
     let old = GameSettings::default().with_options_text("voice_volume = \"0.5\"\n");
     assert_eq!(old.audio.movie, DEFAULT_MOVIE_VOLUME);
     assert_eq!(old.audio.voice, 0.5);
+}
+
+#[test]
+fn the_sprinting_and_maximum_fps_rows_start_off_and_step_through_the_original_values() {
+    let mut screen = default_screen();
+    assert_eq!(screen.row("sprinting").unwrap().default, "off");
+    assert_eq!(screen.row("max_fps").unwrap().default, "no limit");
+    for want in ["30", "60", "90", "120", "144", "240", "no limit"] {
+        screen.set_text("max_fps", want).unwrap();
+        assert_eq!(
+            pending_settings(&screen).unwrap().video.max_fps,
+            want.parse().unwrap_or(0)
+        );
+    }
+    assert!(screen.set_text("max_fps", "75").is_err());
+    screen.set_text("sprinting", "on").unwrap();
+    assert!(pending_settings(&screen).unwrap().gameplay.sprinting);
+}
+
+#[test]
+fn a_frame_rate_limit_and_sprinting_are_kept_in_the_options_text_and_an_older_file_has_neither() {
+    let mut s = GameSettings::default();
+    s.video.max_fps = 90;
+    s.gameplay.sprinting = true;
+    let text = s.options_text();
+    assert!(options_text_has_row(&text, "max_fps"));
+    assert!(options_text_has_row(&text, "sprinting"));
+    let back = GameSettings::default().with_options_text(&text);
+    assert_eq!((back.video.max_fps, back.gameplay.sprinting), (90, true));
+    // A file from before the rows keeps the defaults; a limit the row does not list is refused.
+    let old = GameSettings::default().with_options_text("fov = \"90\"\nmax_fps = \"75\"\n");
+    assert_eq!((old.video.max_fps, old.gameplay.sprinting), (0, false));
 }
