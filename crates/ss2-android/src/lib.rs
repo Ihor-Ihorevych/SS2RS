@@ -1,6 +1,6 @@
 //! `ss2-android` — the Android entry point of the SS2RS client (T03-006).
 //!
-//! The Android system loads `libss2_android.so` into a `NativeActivity` and calls [`android_main`]; this crate
+//! The Android system loads `libss2_android.so` into a `NativeActivity` and calls `android_main`; this crate
 //! hands the activity to the window loop (`ss2_platform::android`), names the app's own storage for settings, saves and
 //! logs, points the client at the game data folder and runs it (`ss2_app::run`), the same program as on a PC.
 //!
