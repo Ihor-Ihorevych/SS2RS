@@ -764,6 +764,8 @@ impl OptionsPanel {
             } else {
                 (96.0 * SX, 12.0 * SX)
             };
+            // Four buttons (the Video page with Auto detect) do not fit at the usual width: they share what the screen has.
+            let w = w.min((CANVAS_W - 16.0 * SX - (n - 1.0) * gap) / n);
             let total = n * w + (n - 1.0) * gap;
             return Rect {
                 x: (CANVAS_W - total) / 2.0 + i as f32 * (w + gap),
