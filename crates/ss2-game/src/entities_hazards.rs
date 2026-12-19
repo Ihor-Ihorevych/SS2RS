@@ -305,6 +305,30 @@ impl GameplayWorld {
         is_freezing(&self.zones, player.feet + Vec3::Y * (player.height * 0.5))
     }
 
+    /// Kill the puppets that fell out of the level: every one whose feet are below `floor` dies of
+    /// the abyss, as the player does at the same depth ([`crate::play::FALL_LIMIT`] under the
+    /// level), and the caller settles the dead ([`Self::sync_deaths`]) so that the scripts that wait
+    /// for a group to be killed get their event (T09-660: a zombie that fell through a gap in the
+    /// collision kept `AllKilled` from ever coming). Returns how many it killed. **Stand-in**: the
+    /// original's rigid bodies leave the world's box and its fate there was not read; the player's
+    /// rule is applied to them.
+    pub fn kill_fallen_puppets(&mut self, floor: f32) -> usize {
+        let mut killed = 0;
+        for puppet in self.puppets.values_mut().filter(|p| p.present()) {
+            if puppet.position.y < floor || !puppet.position.is_finite() {
+                let hit = DamageHit {
+                    amount: KILL_SENTINEL,
+                    damage_type: DamageType::Abyss,
+                    dealer: puppet.target_id(),
+                    direction: Vec3::ZERO,
+                    point: puppet.position,
+                };
+                killed += usize::from(puppet.receive_damage(hit));
+            }
+        }
+        killed
+    }
+
     /// Run the killers for `dt` seconds against every puppet's hull and, when given, the
     /// player's. Puppets are damaged here (the caller settles the dead, [`Self::sync_deaths`]);
     /// what the player took is returned for the caller's damage pipeline.

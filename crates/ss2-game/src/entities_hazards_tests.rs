@@ -58,6 +58,20 @@ fn a_killer_kills_the_puppet_whose_hull_reaches_it_and_hurts_the_player() {
 }
 
 #[test]
+fn a_puppet_that_fell_out_of_the_level_dies_of_the_abyss() {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[
+        puppet(1, [0.0, -500.0, 0.0], 100_000),
+        puppet(2, [0.0, 0.0, 0.0], 100),
+    ]);
+    let id = |i: usize| report.entities[i].1.expect("spawned");
+    assert_eq!(world.kill_fallen_puppets(-100.0), 1);
+    assert_eq!(world.sync_deaths(), 1);
+    assert_eq!(world.kill_fallen_puppets(-100.0), 0);
+    assert!(world.puppet(id(1)).is_some(), "the one on the floor lives");
+}
+
+#[test]
 fn a_periodic_killer_takes_its_amount_once_a_period() {
     let mut world = GameplayWorld::new();
     let report = world.spawn_records(&[carrier(1, [0.0, 0.0, 0.0])]);
