@@ -9,13 +9,16 @@ use std::path::{Path, PathBuf};
 use ss2_core::math::Vec2;
 use ss2_core::settings::Settings;
 use ss2_game::player_view::{MAIN_FOV_X_AT_4_3_DEG, main_view_fov_y, main_view_fov_y_for};
+use ss2_game::settings::labels;
 use ss2_game::settings::{
-    GameSettings, GameplaySettings, build_screen_with_host_rows, options_hub,
+    GameSettings, GameplaySettings, QUALITY_PRESET_ROW, build_screen_with_host_rows, options_hub,
     options_text_has_quality, options_text_has_row,
 };
 use ss2_platform::touch_controls::TouchSettings;
 use ss2_platform_api::{MonitorInfo, resolution_list, select_monitor};
+use ss2_render_api::quality::QualityTier;
 use ss2_render_api::{Camera, Projection};
+use ss2_ui::l10n::StringTable;
 use ss2_ui::options_panel::OptionsPanel;
 
 use crate::controls::KeyMap;
@@ -120,6 +123,8 @@ pub(crate) fn panel(
     keys: &KeyMap,
     key_defaults: &KeyMap,
     touch: Option<TouchSettings>,
+    detected: Option<QualityTier>,
+    strings: &StringTable,
 ) -> Option<OptionsPanel> {
     let built = build_screen_with_host_rows(
         game,
@@ -140,10 +145,22 @@ pub(crate) fn panel(
         }
         Ok(screen)
     }) {
-        Ok(screen) => match options_hub(&screen) {
-            Ok(hub) => Some(OptionsPanel::new(screen).with_hub(hub)),
+        Ok(mut screen) => match options_hub(&screen) {
+            Ok(mut hub) => {
+                // T10-142: the captions through the install's text tables (the retail install has none, so they read as written).
+                labels::localize(&mut screen, Some(&mut hub), &|t| {
+                    strings.translate(t).into_owned()
+                });
+                let panel = OptionsPanel::new(screen).with_hub(hub);
+                // The Video page's "Auto detect quality" button chooses the preset the machine's test gave (T10-142).
+                Some(match detected {
+                    Some(tier) => panel.with_auto_detect(QUALITY_PRESET_ROW, tier.name()),
+                    None => panel,
+                })
+            }
             Err(e) => {
                 tracing::warn!("cannot build the options hub: {e}");
+                labels::localize(&mut screen, None, &|t| strings.translate(t).into_owned());
                 Some(OptionsPanel::new(screen))
             }
         },

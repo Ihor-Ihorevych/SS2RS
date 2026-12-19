@@ -82,6 +82,9 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
                 )
                 .enabled
                 .then(ss2_platform::touch_controls::TouchSettings::default),
+                // The button is shown as on a machine whose test says High.
+                Some(ss2_render_api::quality::QualityTier::High),
+                &ss2_ui::l10n::StringTable::new(),
             ) {
                 menu.set_options_panel(panel);
                 // A diagnostic: the hub of pages is drawn, unless `SS2_SHOT_OPTIONS_PAGE` says how many links down to open (0 is the

@@ -1808,5 +1808,7 @@ pub fn quality_label_of(screen: &SettingsScreen) -> String {
         .map_or_else(|| "Custom".to_owned(), |t| t.name().to_owned())
 }
 
+pub mod labels;
+
 #[cfg(test)]
 mod tests;

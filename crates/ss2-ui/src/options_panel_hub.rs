@@ -37,6 +37,8 @@ pub(super) enum Asking {
 enum Action {
     /// Open the page `.0` (the original's "Advanced Video Options" button).
     Link(usize),
+    /// Choose the value the host's detection suggested for the page's quality row and apply it (the original's "Auto-Detect Quality" button).
+    AutoDetect,
     /// Put the rows of this page at their defaults and apply them.
     Defaults,
     /// Apply what waits (the display mode and the resolution, which ask before they stay).
@@ -62,6 +64,20 @@ impl OptionsPanel {
         self.slot = Slot::Hub(0);
         self.scroll = 0;
         self
+    }
+
+    /// Give the page that has the row `row` the original's **Auto-Detect Quality** button: pressing it sets the row to `value` (what the host's test of the
+    /// machine chose, for example the quality preset the adapter suggests) and applies it at once, as the original selects the preset its performance test
+    /// returns and runs it. Without a hub, or with a `row` no page has, there is no button.
+    #[must_use]
+    pub fn with_auto_detect(mut self, row: &str, value: &str) -> Self {
+        self.auto_detect = Some((row.to_owned(), value.to_owned()));
+        self
+    }
+
+    /// The hub of pages, if the panel has one.
+    pub fn hub(&self) -> Option<&OptionsHub> {
+        self.hub.as_ref()
     }
 
     /// Whether the panel shows the hub's own page of links.
@@ -155,6 +171,11 @@ impl OptionsPanel {
             return Vec::new();
         };
         let mut out: Vec<Action> = page.links.iter().map(|&p| Action::Link(p)).collect();
+        if let Some((row, _)) = &self.auto_detect
+            && self.screen.rows_in(page.tab).iter().any(|r| r.id == *row)
+        {
+            out.push(Action::AutoDetect);
+        }
         out.push(Action::Defaults);
         if self.screen.rows_in(page.tab).iter().any(|r| r.risky) {
             out.push(Action::Apply);
@@ -186,6 +207,7 @@ impl OptionsPanel {
         };
         match self.actions().get(i) {
             Some(Action::Link(page)) => hub.pages[*page].title.clone(),
+            Some(Action::AutoDetect) => "AUTO DETECT QUALITY".to_owned(),
             Some(Action::Defaults) => "DEFAULT SETTINGS".to_owned(),
             Some(Action::Apply) if self.screen.has_changes() => {
                 format!("APPLY ({})", self.screen.changed().len())
@@ -203,6 +225,14 @@ impl OptionsPanel {
                     self.ask(Asking::Leave(Then::Open(page)));
                 } else {
                     self.open_page(page);
+                }
+                PanelOutcome::NONE
+            }
+            Some(Action::AutoDetect) => {
+                if let Some((row, value)) = self.auto_detect.clone()
+                    && self.screen.set_text(&row, &value).is_ok()
+                {
+                    return self.apply_ordinary();
                 }
                 PanelOutcome::NONE
             }
