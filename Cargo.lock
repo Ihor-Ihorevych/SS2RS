@@ -2873,6 +2873,7 @@ dependencies = [
  "android-activity",
  "jni",
  "ss2-app",
+ "ss2-import",
  "ss2-platform",
  "ss2-platform-api",
  "tracing",

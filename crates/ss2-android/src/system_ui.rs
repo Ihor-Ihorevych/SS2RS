@@ -48,7 +48,7 @@ impl AndroidSystemUi {
 }
 
 /// Run `f` on the current thread with the JNI environment and the activity.
-fn with_activity<T>(
+pub(crate) fn with_activity<T>(
     app: &AndroidApp,
     f: impl FnOnce(&mut Env, &JObject) -> JniResult<T>,
 ) -> JniResult<T> {

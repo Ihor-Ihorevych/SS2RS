@@ -13,6 +13,7 @@ stand-in for a product: it installs and starts the same client as the PC (`ss2_a
 | `ss2-platform` (`android.rs`, `window.rs`) | The window loop builds its `winit` event loop from the activity the entry point registered; `winit` uses its `android-native-activity` feature (Android only). |
 | `ss2-platform-api` (`paths.rs`) | `UserDirs::detect` answers with the app's own storage (`getFilesDir()`), which Android has instead of a home folder. |
 | `ss2-core` (`logging.rs`) | On Android every log record also goes to `logcat` under the tag `SS2RS` (`adb logcat -s SS2RS`). |
+| `crates/ss2-android/java` + `build.rs` | The game-data import's picker helper (T03-007): compiled to a DEX at build time, embedded and loaded at run time (see "Game data and the import"). Needs `javac` and the SDK's `d8` in the build. |
 | `scripts/android-apk.sh` | Builds the APK with [`cargo-apk`](https://crates.io/crates/cargo-apk) 0.10 (no Gradle, no Java code: `hasCode="false"`). The `[package.metadata.android]` tables of `crates/ss2-android/Cargo.toml` become the manifest. |
 | `[profile.android]` | Optimised, no debug info, stripped. A plain debug APK is a gigabyte and far too slow to play. |
 
@@ -48,9 +49,7 @@ CI builds the same APK in the `android` job of `ci.yml` and keeps it for 14 days
    big button opens the system's folder picker; the engine then **copies** what it reads into the app's own
    `game-data` folder (`Android/data/<package>/files/game-data`), with a progress screen (files, bytes, the file in
    progress, **Cancel**), and checks the copy with the PC's install check (`ss2_vfs::check_install`) before it is
-   accepted and remembered. The picker half is Android's Storage Access Framework. **Status of this step: the screens, the
-   copy and the check are in; the Android picker itself is not registered yet, so on a phone the button reports that the
-   picker could not be opened** (it follows in the next step).
+   accepted and remembered. The picker half is Android's Storage Access Framework (see "The picker" below).
 2. **`adb push`**, as before: `adb push "Serious Sam 2/." /sdcard/Android/data/io.github.ihorihorevych.ss2rs/files/game-data/`.
    When that folder holds files the app starts with `--data` on it and the import never shows.
 
@@ -71,6 +70,23 @@ again* button.
 the plan, the resume decision, the chunked copy with progress, cancel and the free-space check, the worker job, and the
 `Backend` trait that the platform implements to show a picker. The screens are `ss2_ui::import_screen` (buttons 110 to 140
 canvas units tall, about a centimetre on a phone; a tap is a click) and `ss2-app`'s `import_flow.rs` joins them.
+
+**The picker (untried on a device).** `NativeActivity` cannot receive the result of `ACTION_OPEN_DOCUMENT_TREE`, and the app
+has no Java code of its own, so `crates/ss2-android/java/.../Importer.java` is a small helper class that `build.rs` compiles
+with `javac` (against the SDK's `android.jar`) and `d8` into a DEX; the DEX is embedded in `libss2_android.so` and loaded at run
+time with `InMemoryDexClassLoader` (Android 8, our minimum), so the APK stays free of Java build steps. The class shows the
+picker through an invisible `Fragment` (which does receive the result), keeps the grant with `takePersistableUriPermission` (the
+welcome screen then offers *Import again* with that folder), lists folders and reads files through `ContentResolver` and
+`DocumentsContract`, and catches every exception: it answers with plain text that `ss2-android/src/import.rs` reads through
+JNI (`ss2_import::saf` parses it; the format is documented and tested there). A failure is a message on the import screen and a
+line in `adb logcat -s SS2RS`, never a crash. `build.rs` needs a JDK (11 or newer) and the SDK (`ANDROID_HOME`, a platform
+and build-tools), as `scripts/android-apk.sh` does; it checks with `javap` that the compiled class has every method the Rust side
+calls. `SS2_NO_JAVA=1` builds without the picker (a compile check on a machine with no SDK). No permission is needed: the
+picker grants access to the one folder.
+Known limits: Android 11 and newer refuse the top of the storage and `Download` in the picker (the screen says to put the install in a
+folder of its own); the picker fragment is not restored if the system kills the app while the picker is open (a restart);
+a copy runs on a worker thread and continues while the app is in the background but is not protected from the system
+killing the process (T03-064).
 
 **Trying it on a PC.** `SS2_IMPORT_FROM=<a folder holding an install>` makes the first-run screen (and *Choose Game Folder...*)
 show the import instead of the path wizard, and the "picker" answers with that folder at once; `SS2_IMPORT_TO=<folder>` names the
@@ -106,7 +122,7 @@ Also **untried on a device**. The pure parts are in `ss2-platform` (`touch`, `to
 
 ## What is left
 
-Roadmap track T03: x86_64 emulator ABI, AAB and a release key (T03-048); the data import with a folder picker
-(T03-007); a run of the lifecycle work above on a device (T03-050); touch follow-ups (T03-051, T03-052); input glue and `GameActivity` for the soft keyboard (T03-021); signing and policy notes (T03-024);
+Roadmap track T03: x86_64 emulator ABI, AAB and a release key (T03-048); the data import on a device (T03-063) and its
+follow-ups (T03-060 to T03-062, T03-064); a run of the lifecycle work above on a device (T03-050); touch follow-ups (T03-051, T03-052); input glue and `GameActivity` for the soft keyboard (T03-021); signing and policy notes (T03-024);
 thermal and memory behaviour (T03-022, T03-023). The renderer's Vulkan path, the audio device (`cpal`, AAudio) and the
 frame time on a phone have not been seen on a device.

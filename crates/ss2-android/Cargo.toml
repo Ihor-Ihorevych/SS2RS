@@ -21,6 +21,7 @@ workspace = true
 android-activity = { workspace = true, features = ["native-activity"] }
 jni.workspace = true
 ss2-app = { path = "../ss2-app" }
+ss2-import = { path = "../ss2-import" }
 ss2-platform = { path = "../ss2-platform" }
 ss2-platform-api = { path = "../ss2-platform-api" }
 tracing.workspace = true
