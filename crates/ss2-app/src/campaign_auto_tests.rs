@@ -494,7 +494,7 @@ fn stall(c: &City, report: &mut Report, now: f32) {
         .filter(|p| p.alignment == ss2_game::entities::Alignment::Evil)
     {
         eprintln!(
-            "  STALL enemy {:?} at {:?} health {} ai {:?} foe {:?} hidden {} invulnerable {} name {:?}",
+            "  STALL enemy {:?} at {:?} health {} ai {:?} foe {:?} hidden {} invulnerable {} name {:?} ground {:?} refusal {:?} climb {:?} refused {} jumps {}",
             p.params_path,
             p.position,
             p.health,
@@ -502,7 +502,12 @@ fn stall(c: &City, report: &mut Report, now: f32) {
             p.blackboard.foe,
             p.hidden,
             p.invulnerable,
-            g.entity_name(p.entity)
+            g.entity_name(p.entity),
+            p.ground.footing(),
+            p.ground.last_refusal(),
+            p.ground.last_no_climb(),
+            p.ground.refused(),
+            p.ground.jumps()
         );
     }
     report.stalls.push((
@@ -579,6 +584,20 @@ fn auto_1_5() {
 #[ignore = "T09-600: long, run by hand"]
 fn auto_2_1() {
     run("2_1_swamp", 1500.0);
+}
+
+/// T09-670: the Chifang suburbs, a level of many stairs, played by the generic bot (to compare the floor
+/// probe's rules: `SS2_AUTO_MAX` is the game seconds).
+#[test]
+#[ignore = "T09-670: long, run by hand"]
+fn auto_3_1() {
+    run(
+        "3_1_chifang_suburbs",
+        std::env::var("SS2_AUTO_MAX")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1500.0),
+    );
 }
 
 /// T09-633: Prince Chan's arena from its start, on foot, with what the scripts wait for.
