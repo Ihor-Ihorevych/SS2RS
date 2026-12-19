@@ -166,6 +166,9 @@ impl Driver {
         }
         let (health, armor) = self.refill;
         self.playing_mut().session.set_vitals(health, armor);
+        let before = self
+            .playing()
+            .map(|p| (p.session.deaths(), p.session.feet()));
         self.frames += 1;
         let _ = self.a.frame(&FrameInfo {
             index: self.frames,
@@ -190,6 +193,60 @@ impl Driver {
                         puppet.ai.phase,
                         puppet.health,
                         puppet.ground.last_refusal()
+                    );
+                }
+            }
+        }
+        // `SS2_AUTO_DEATHS` (T09-694): where the player stood, and every killer in reach of him
+        // and the player's place in its own box, when a frame killed him.
+        if std::env::var_os("SS2_AUTO_DEATHS").is_some()
+            && let (Some((deaths, feet)), Some(p)) = (before, self.playing())
+            && p.session.deaths() > deaths
+        {
+            eprintln!(
+                "DEATH t={:.2} from {feet:?}, respawned at {:?}",
+                self.time(),
+                p.session.feet()
+            );
+            let g = p.session.gameplay();
+            for (id, killer, placement) in g.killers() {
+                let local = (placement * killer.offset).inverse().transform_point3(feet);
+                if local.abs().max_element() < 60.0 {
+                    eprintln!(
+                        "  killer {} #{} sizes {:?} instant {} abyss {} player in its box at {local:?}",
+                        g.entity_name(id).unwrap_or("?"),
+                        id.to_u64(),
+                        killer.sizes,
+                        killer.instant,
+                        killer.abyss
+                    );
+                }
+            }
+        }
+        // `SS2_AUTO_HURT`: what stood near the player when a frame cost him this much health
+        // (T09-694: what kills the bot on `5_6`'s second island).
+        if let Some(limit) = std::env::var("SS2_AUTO_HURT")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+            && let Some(p) = self.playing()
+            && p.session.health() < limit
+        {
+            let feet = p.session.feet();
+            eprintln!(
+                "HURT t={:.2} health {} at {feet:?}",
+                self.time(),
+                p.session.health()
+            );
+            for e in p.session.gameplay().alive_puppets() {
+                if e.position.distance(feet) < 20.0 {
+                    eprintln!(
+                        "  near {:?} at {:?} ai {:?} health {}",
+                        e.params_path
+                            .as_deref()
+                            .map(|s| s.rsplit('/').next().unwrap_or(s)),
+                        e.position,
+                        e.ai.phase,
+                        e.health
                     );
                 }
             }
