@@ -32,7 +32,7 @@ android-activity = "0.6"
 jni = "0.22"
 tracing-android = "0.2"
 gilrs = "0.11"
-wgpu = "30"
+wgpu = "31"
 glyphon = "0.12"
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "1"
