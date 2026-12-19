@@ -628,6 +628,141 @@ fn a_crowd_held_on_the_way_to_its_foe_does_not_run_on_the_spot() {
     );
 }
 
+/// How many ticks each of `count` characters that run at a player along a corridor of free width
+/// `width` (walls of the level on both sides, `None`: open ground) is shown running on the spot, over
+/// `seconds`: the move of `Entities::think_ai` without the floor (the steering, the level's walls and the
+/// crowd), `reach` the distance at which they stop to strike.
+fn chase_along(count: usize, width: Option<f32>, reach: f32, seconds: f32) -> Vec<u32> {
+    let dt = 1.0 / 60.0;
+    let speed = 5.0;
+    let world = {
+        let mut level = Boxes::default();
+        if let Some(width) = width {
+            let half = width * 0.5;
+            level.block(
+                Vec3::new(half, -1.0, -3.0),
+                Vec3::new(half + 1.0, 4.0, 60.0),
+            );
+            level.block(
+                Vec3::new(-half - 1.0, -1.0, -3.0),
+                Vec3::new(-half, 4.0, 60.0),
+            );
+        } else {
+            level.block(Vec3::new(40.0, -1.0, 80.0), Vec3::new(41.0, 4.0, 81.0));
+        }
+        level.world()
+    };
+    let mut at: Vec<Vec3> = (0..count)
+        .map(|i| {
+            let x = ((i * 37) % 7) as f32 * 0.03 - 0.1;
+            Vec3::new(x, 0.0, 6.0 + 1.2 * i as f32)
+        })
+        .collect();
+    let mut steer: Vec<crate::steer::Steering> = (0..count)
+        .map(|i| crate::steer::Steering::for_key(100 + i as u64))
+        .collect();
+    let mut trail: Vec<Vec<Vec3>> = vec![Vec::new(); count];
+    let mut on_the_spot = vec![0u32; count];
+    let mut last_block: Vec<Option<Vec3>> = vec![None; count];
+    for _ in 0..(seconds / dt) as usize {
+        let mut crowd = Crowd::new();
+        for (i, p) in at.iter().enumerate() {
+            crowd.add_puppet(i as u64 + 1, body(*p));
+        }
+        crowd.add_player(Vec3::ZERO);
+        for i in 0..count {
+            let from = at[i];
+            let key = i as u64 + 1;
+            let me = body(from);
+            let to_foe = Vec3::new(-from.x, 0.0, -from.z);
+            let wanted = if to_foe.length() > reach {
+                to_foe.normalize() * speed * dt
+            } else {
+                Vec3::ZERO
+            };
+            let crowd_now = &crowd;
+            let world_now = &world;
+            let mut clear = |direction: Vec3, length: f32| {
+                let swept = slide(world_now, &HULL, STEP, from, direction * length, true);
+                if swept.delta.length() + 0.05 < length {
+                    return false;
+                }
+                let goes = from + direction * length;
+                (crowd_now.constrain(key, &me, from, goes) - goes).length() < 0.05
+            };
+            let steered = steer[i].adjust(
+                crate::steer::Switches::default(),
+                from,
+                wanted,
+                dt,
+                last_block[i],
+                &mut clear,
+            );
+            let kept = crowd.constrain(key, &me, from, from + steered);
+            let swept = slide(&world, &HULL, STEP, from, kept - from, true);
+            last_block[i] = swept.normal.filter(|_| swept.blocked);
+            let landed = from + swept.delta;
+            crowd.moved(key, landed);
+            let (want, got) = (wanted.length(), (landed - from).length());
+            steer[i].note_move(want > 1e-4 && got < 0.5 * want);
+            steer[i].note_progress(landed, want, dt);
+            trail[i].push(landed);
+            let runs =
+                want > 0.0 && got / dt > crate::facing::MIN_WANTED_SPEED && !steer[i].stands();
+            let n = trail[i].len();
+            if runs && n > 30 && (landed - trail[i][n - 31]).length() < 0.25 {
+                on_the_spot[i] += 1;
+            }
+            at[i] = landed;
+        }
+    }
+    on_the_spot
+}
+
+/// T09-732: characters queueing in a corridor behind those that stopped at reach are shown standing, not
+/// running on the spot (before: up to 7 of 12 seconds, whatever the width of the corridor).
+#[test]
+fn a_crowd_queueing_in_a_corridor_does_not_run_on_the_spot() {
+    for (count, width) in [(9, 3.2), (12, 2.0), (16, 2.6), (16, 4.0)] {
+        let on_the_spot = chase_along(count, Some(width), 1.6, 12.0);
+        let worst = on_the_spot.iter().copied().max().unwrap_or(0);
+        assert!(
+            worst < 30,
+            "{count} in {width} m: ticks shown running on the spot: {on_the_spot:?}"
+        );
+    }
+}
+
+/// T09-732: a character that makes no way for a third of a second stands, shaking in place included, and
+/// moves again once it gets half of what it asks.
+#[test]
+fn a_held_character_stands_and_a_freed_one_moves_again() {
+    let dt = 1.0 / 60.0;
+    let mut steer = crate::steer::Steering::for_key(1);
+    let mut at = Vec3::ZERO;
+    // Held: it shakes a few centimetres either way and gets nowhere.
+    for tick in 0..30 {
+        at.z = if tick % 2 == 0 { 0.03 } else { -0.03 };
+        steer.note_progress(at, 0.08, dt);
+    }
+    assert!(steer.stands());
+    // Creeping at a fifth of what it asks keeps it standing.
+    for _ in 0..30 {
+        at.z += 0.016;
+        steer.note_progress(at, 0.08, dt);
+    }
+    assert!(steer.stands());
+    // Free: it gets all of it.
+    for _ in 0..40 {
+        at.z += 0.08;
+        steer.note_progress(at, 0.08, dt);
+    }
+    assert!(!steer.stands());
+    // A puppet that asks for nothing is not held.
+    steer.note_progress(at, 0.0, dt);
+    assert!(!steer.stands());
+}
+
 /// T09-624: a spawnee that a carrying projectile brought to a ceiling has its head in the slab; it
 /// is put under it (and not into the floor), and left alone where there is room.
 #[test]

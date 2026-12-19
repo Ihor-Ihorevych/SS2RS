@@ -6521,6 +6521,7 @@ impl GameplayWorld {
                 let got = Vec3::new(landed.x - from.x, 0.0, landed.z - from.z).length();
                 let held = want > 1e-4 && got < 0.5 * want;
                 puppet.steer.note_move(held);
+                puppet.steer.note_progress(landed, want, dt);
                 // T09-064: a circling puppet that a wall stopped turns round (`OnWallHit`;
                 // stand-in: the wall the ground step met, `Ground::last_block`).
                 if puppet.ground.last_block().is_some() {
@@ -6601,8 +6602,15 @@ impl GameplayWorld {
                 0.0
             };
             let run_threshold = puppet_anim::run_threshold_of(puppet, profile.chase_speed);
+            // T09-732: a puppet wedged in a crowd stands.
+            let stands = puppet.walks_on_ground() && puppet.steer.stands();
             puppet.anim = puppet_anim::with_turn(
-                puppet_anim::resolve_intent(false, fire_kind, speed, run_threshold),
+                puppet_anim::resolve_intent(
+                    false,
+                    fire_kind,
+                    if stands { 0.0 } else { speed },
+                    run_threshold,
+                ),
                 turned,
             );
             if puppet.actions.animation().is_some() {
@@ -6644,7 +6652,10 @@ impl GameplayWorld {
             }
             if !puppet.fixed_mount {
                 // A puppet that wants to walk and gets nowhere at all stands.
-                let walking = speed > facing::MIN_WANTED_SPEED && asked.length_squared() > 0.0;
+                // T09-732: nor does one that is wedged in a crowd or against a wall, which gets next to
+                // nothing of what it asks for, run on the spot.
+                let walking =
+                    speed > facing::MIN_WANTED_SPEED && asked.length_squared() > 0.0 && !stands;
                 let step = Movement {
                     speed: if walking { asked.length() / dt } else { 0.0 },
                     relative: facing::wrap(
