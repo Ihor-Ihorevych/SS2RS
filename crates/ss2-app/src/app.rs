@@ -1197,6 +1197,7 @@ impl App {
         self.window_focused = focused;
         if !focused {
             self.controls.release_all();
+            self.release_touch();
             self.release_play_touch();
         }
     }
