@@ -2364,7 +2364,8 @@ impl PlaySession {
             .filter_map(|target| {
                 let bounds = self.usage_bounds(&target);
                 let distance = ray_into_box(eye, forward, bounds)?;
-                (distance <= USAGE_DISTANCE).then_some((distance, target.entity))
+                (distance <= USAGE_DISTANCE && self.nothing_between(eye, forward, distance))
+                    .then_some((distance, target.entity))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0));
         if let Some((distance, prop)) = self.gameplay.takeable_prop(eye, forward, USAGE_DISTANCE)
@@ -2382,6 +2383,34 @@ impl PlaySession {
             return Some(InView::Take(prop));
         }
         used.map(|(_, entity)| InView::Use(entity))
+    }
+
+    /// Whether the view ray reaches `distance` along `forward` from `eye` without meeting a wall, a door or any other
+    /// collider first (T09-167). The original takes as the use target the first thing the view ray hits, and only
+    /// when it is within the usage distance, so nothing can be used through anything. Here the target is a box
+    /// round the drawn model, and its own hull may lie a little inside or outside that box: a hit within
+    /// [`USE_SIGHT_SLACK`] of the box's face is the object itself.
+    fn nothing_between(&self, eye: Vec3, forward: Vec3, distance: f32) -> bool {
+        ss2_physics::ballistics::ray_hit(
+            &self.physics,
+            eye,
+            forward,
+            distance,
+            &ss2_physics::query::QueryFilter::default(),
+        )
+        .is_none_or(|hit| hit.distance >= distance - USE_SIGHT_SLACK)
+    }
+
+    /// Whether the use key would use something now (the prompt "press to use", T09-167): the view rests, within
+    /// reach and with nothing in between, on something usage is on for (a switch, a door that can be used, a
+    /// person). The original shows the same prompt (`ETRSObjectActionMessage.UseButtonToUse`) for every object
+    /// whose manipulation flags say it can be used.
+    #[must_use]
+    pub fn usable_in_view(&self) -> bool {
+        self.riding().is_none()
+            && self.vitals.is_alive()
+            && self.gameplay.carried_prop().is_none()
+            && matches!(self.used_in_view(), Some(InView::Use(_)))
     }
 
     /// The box the use ray tests for `target`: a static model's drawn bounds, else a box of a
@@ -3183,6 +3212,10 @@ pub use death::DEATH_VIEW_SECONDS;
 #[path = "play_bodies.rs"]
 mod bodies;
 pub use scenery::add_destruction_substitutes;
+
+/// How far inside or outside the box round a usable object's drawn model a hit may be and still be the object's own
+/// hull and not something standing in front of it ([`PlaySession::nothing_between`]).
+const USE_SIGHT_SLACK: f32 = 0.25;
 
 /// What the use key works on in the player's view ([`PlaySession::use_object`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
