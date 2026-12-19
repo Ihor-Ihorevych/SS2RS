@@ -156,6 +156,7 @@ impl WizardScene {
                     system_validator(),
                 );
                 flow.set_quit_label(offer.quit_label);
+                flow.set_finder(crate::import_flow::system_finder());
                 Self::with_import(wizard, answerer, opener, flow)
             }
             None => Self::new(wizard, answerer, opener),

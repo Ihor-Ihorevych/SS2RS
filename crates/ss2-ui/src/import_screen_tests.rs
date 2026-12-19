@@ -196,19 +196,86 @@ fn the_quit_button_can_be_renamed() {
 
 #[test]
 fn every_screen_draws_inside_the_canvas_and_never_too_much_text() {
-    for view in every_view() {
-        let mut s = ImportScreen::new(Some("m".repeat(500)), true);
-        s.show(view);
-        let list = s.draw();
-        for run in &list.texts {
-            assert!(
-                run.pos.y >= 0.0 && run.pos.y + run.size <= CANVAS_H,
-                "{:?}",
-                run.text
-            );
-            assert!(run.text.chars().count() <= 200, "{:?}", run.text);
+    for access in [
+        AccessState::NotApplicable,
+        AccessState::Needed,
+        AccessState::Granted,
+    ] {
+        for view in every_view() {
+            for can_type in [true, false] {
+                let mut s = ImportScreen::new(Some("m".repeat(500)), can_type);
+                s.set_access(access);
+                s.show(view.clone());
+                let list = s.draw();
+                for run in &list.texts {
+                    assert!(
+                        run.pos.y >= 0.0 && run.pos.y + run.size <= CANVAS_H,
+                        "{:?}",
+                        run.text
+                    );
+                    assert!(run.text.chars().count() <= 200, "{:?}", run.text);
+                }
+                for (label, r) in s.buttons() {
+                    assert!(r.y >= 0.0 && r.y + r.h <= CANVAS_H, "{label} {r:?}");
+                }
+            }
         }
     }
+}
+
+#[test]
+fn the_phone_welcome_asks_for_access_first_and_names_the_folder() {
+    let mut s = ImportScreen::new(None, false);
+    s.set_access(AccessState::Needed);
+    let labels: Vec<_> = s.buttons().iter().map(|(l, _)| *l).collect();
+    assert_eq!(
+        labels,
+        ["Allow access to all files", "Choose game folder", "Quit"]
+    );
+    let allow = button(&s, "Allow access to all files");
+    assert_eq!(tap(&mut s, center(allow)), Some(ImportCommand::AllowAccess));
+    let text: String = s.draw().texts.iter().map(|t| t.text.to_string()).collect();
+    assert!(text.contains(PHONE_FOLDER), "{text}");
+    assert!(text.contains("Allow access"), "{text}");
+
+    s.set_access(AccessState::Granted);
+    let labels: Vec<_> = s.buttons().iter().map(|(l, _)| *l).collect();
+    assert_eq!(
+        labels,
+        ["Look for the folder again", "Choose game folder", "Quit"]
+    );
+    let again = button(&s, "Look for the folder again");
+    assert_eq!(tap(&mut s, center(again)), Some(ImportCommand::Rescan));
+}
+
+#[test]
+fn the_phone_welcome_keeps_import_again_beside_the_picker() {
+    let mut s = ImportScreen::new(None, false);
+    s.set_access(AccessState::Needed);
+    s.show(ImportView::Welcome {
+        remembered: Some("Sam".into()),
+    });
+    let labels: Vec<_> = s.buttons().iter().map(|(l, _)| *l).collect();
+    assert_eq!(
+        labels,
+        [
+            "Allow access to all files",
+            "Choose game folder",
+            "Import again",
+            "Quit"
+        ]
+    );
+}
+
+#[test]
+fn without_a_phone_there_is_no_access_button() {
+    let s = ImportScreen::new(None, true);
+    assert_eq!(s.access(), AccessState::NotApplicable);
+    assert!(
+        s.buttons()
+            .iter()
+            .all(|(l, _)| !l.contains("access") && !l.contains("again"))
+    );
 }
 
 #[test]

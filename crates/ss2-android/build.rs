@@ -48,7 +48,7 @@ fn main() {
 
 /// The static methods `src/import.rs` calls, as (name, JNI descriptor). The build checks the compiled class against this
 /// list with `javap`, so a change on one side only fails here and not on a phone. Keep it in step with the `helper!` calls.
-const EXPECTED: [(&str, &str); 10] = [
+const EXPECTED: [(&str, &str); 12] = [
     ("startPick", "(Landroid/app/Activity;)Ljava/lang/String;"),
     ("pollPick", "()Ljava/lang/String;"),
     (
@@ -71,6 +71,11 @@ const EXPECTED: [(&str, &str); 10] = [
     ("close", "(J)V"),
     ("lastError", "()Ljava/lang/String;"),
     ("freeSpace", "(Ljava/lang/String;)J"),
+    ("hasAllFilesAccess", "(Landroid/content/Context;)Z"),
+    (
+        "requestAllFilesAccess",
+        "(Landroid/app/Activity;)Ljava/lang/String;",
+    ),
 ];
 
 /// The class `src/import.rs` loads (`HELPER_CLASS` there).

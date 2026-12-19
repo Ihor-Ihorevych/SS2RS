@@ -527,3 +527,148 @@ fn the_import_screens_render_offscreen() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// All files access on a phone (T03-080)
+
+/// A phone: the permission is `access`, asking opens "settings" (counted), the picker is the plain test one.
+struct PhoneBackend {
+    inner: Arc<TestBackend>,
+    access: Mutex<bool>,
+    asked: Mutex<u32>,
+    settings_fail: bool,
+}
+
+impl Backend for PhoneBackend {
+    fn start_pick(&self) -> Result<(), String> {
+        self.inner.start_pick()
+    }
+    fn poll_pick(&self) -> PickState {
+        self.inner.poll_pick()
+    }
+    fn remembered(&self) -> Option<Arc<dyn SourceTree>> {
+        None
+    }
+    fn free_space(&self, _dir: &Path) -> Option<u64> {
+        None
+    }
+    fn all_files_access(&self) -> Option<bool> {
+        Some(*self.access.lock().unwrap())
+    }
+    fn request_all_files_access(&self) -> Result<(), String> {
+        *self.asked.lock().unwrap() += 1;
+        if self.settings_fail {
+            Err("no settings".into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+fn phone(access: bool, settings_fail: bool) -> Arc<PhoneBackend> {
+    Arc::new(PhoneBackend {
+        inner: TestBackend::new(None),
+        access: Mutex::new(access),
+        asked: Mutex::new(0),
+        settings_fail,
+    })
+}
+
+fn phone_flow(backend: Arc<PhoneBackend>, found: Option<PathBuf>) -> ImportFlow {
+    let setup = Setup {
+        backend,
+        dest: PathBuf::from("unused-game-data"),
+    };
+    let mut flow = ImportFlow::new(&setup, None, false, accepting());
+    flow.set_finder(Arc::new(move || found.clone()));
+    flow
+}
+
+#[test]
+fn without_the_permission_the_first_button_asks_for_it_and_nothing_is_read() {
+    let backend = phone(false, false);
+    let mut flow = phone_flow(backend.clone(), None);
+    assert_eq!(flow.screen().access(), AccessState::Needed);
+    assert_eq!(flow.screen().buttons()[0].0, "Allow access to all files");
+    assert_eq!(tap(&mut flow, "Allow access to all files"), FlowEvent::None);
+    assert_eq!(*backend.asked.lock().unwrap(), 1);
+    assert!(matches!(flow.screen().view(), ImportView::Welcome { .. }));
+}
+
+#[test]
+fn coming_back_with_the_permission_finds_the_folder_checks_it_in_place_and_accepts_it() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("All_PC_01.gro"), b"x").unwrap();
+    let backend = phone(false, false);
+    let mut flow = phone_flow(backend.clone(), Some(dir.path().to_path_buf()));
+    tap(&mut flow, "Allow access to all files");
+    *backend.access.lock().unwrap() = true;
+    let until = Instant::now() + Duration::from_secs(10);
+    let accepted = loop {
+        match flow.poll() {
+            FlowEvent::None => {}
+            other => break other,
+        }
+        assert!(
+            Instant::now() < until,
+            "stuck on {:?}",
+            flow.screen().view()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    // Nothing was copied: the folder found is the one accepted.
+    assert_eq!(accepted, FlowEvent::Accepted(dir.path().to_path_buf()));
+}
+
+#[test]
+fn with_the_permission_and_no_folder_the_screen_says_what_to_copy() {
+    let backend = phone(true, false);
+    let mut flow = phone_flow(backend, None);
+    assert_eq!(flow.screen().access(), AccessState::Granted);
+    assert_eq!(tap(&mut flow, "Look for the folder again"), FlowEvent::None);
+    assert!(matches!(flow.screen().view(), ImportView::Welcome { .. }));
+    let text: String = flow
+        .screen()
+        .draw()
+        .texts
+        .iter()
+        .map(|t| t.text.to_string())
+        .collect();
+    assert!(text.contains("SeriousSam2"), "{text}");
+    assert!(text.contains("No Serious Sam 2 folder found"), "{text}");
+}
+
+#[test]
+fn a_settings_page_that_does_not_open_is_a_sentence_not_an_error_screen() {
+    let backend = phone(false, true);
+    let mut flow = phone_flow(backend, None);
+    tap(&mut flow, "Allow access to all files");
+    assert!(matches!(flow.screen().view(), ImportView::Welcome { .. }));
+    let text: String = flow
+        .screen()
+        .draw()
+        .texts
+        .iter()
+        .map(|t| t.text.to_string())
+        .collect();
+    assert!(text.contains("did not open"), "{text}");
+}
+
+#[test]
+fn a_permission_taken_away_during_the_check_goes_back_to_the_permission_screen() {
+    let dir = tempfile::tempdir().unwrap();
+    // The folder is unreadable (no archive): the check fails, but the permission is what is missing.
+    let backend = phone(true, false);
+    let mut flow = phone_flow(backend.clone(), Some(dir.path().to_path_buf()));
+    tap(&mut flow, "Look for the folder again");
+    *backend.access.lock().unwrap() = false;
+    let until = Instant::now() + Duration::from_secs(10);
+    while !matches!(flow.screen().view(), ImportView::Welcome { .. })
+        || matches!(flow.screen().view(), ImportView::Verifying)
+    {
+        flow.poll();
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!matches!(flow.screen().view(), ImportView::Failed { .. }));
+}

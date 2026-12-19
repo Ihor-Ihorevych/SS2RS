@@ -48,11 +48,12 @@ pub use directory::DirectoryVfs;
 pub use install::{archive_load_order, mount_install};
 pub use layered::LayeredVfs;
 pub use locate::{
-    ANCHOR_ARCHIVE, CHOICE_FILE_NAME, Candidate, CandidateSource, DATA_DIR_ENV, Discovery,
-    Environment, FakeEnvironment, LoadedChoice, NEWEST_KNOWN_PATCH, Os, Rejected, RememberedChoice,
-    Startup, StartupSource, SystemEnvironment, ValidationSummary, WizardReason, choice_file,
-    dedupe_key, discover, forget_choice, load_choice, parse_library_folders, parse_reg_query,
-    resolve_startup, save_choice, summarize,
+    ANCHOR_ARCHIVE, ANDROID_FOLDER_NAMES, ANDROID_PACKAGE, ANDROID_STORAGE_ROOTS, CHOICE_FILE_NAME,
+    Candidate, CandidateSource, DATA_DIR_ENV, Discovery, Environment, FakeEnvironment,
+    LoadedChoice, NEWEST_KNOWN_PATCH, Os, Rejected, RememberedChoice, Startup, StartupSource,
+    SystemEnvironment, ValidationSummary, WizardReason, choice_file, dedupe_key, discover,
+    forget_choice, load_choice, parse_library_folders, parse_reg_query, resolve_startup,
+    save_choice, summarize,
 };
 pub use memory::MemoryVfs;
 pub use modcheck::{
