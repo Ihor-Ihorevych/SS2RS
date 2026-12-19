@@ -1688,6 +1688,8 @@ impl PlaySession {
         let mut hits = self.gameplay.step_killers(player, dt);
         // T09-020a: what the boss scripts did to the fight.
         hits.puppets_killed += self.gameplay.take_script_kills();
+        // T09-660: a puppet that fell out of the level dies like the player does there.
+        hits.puppets_killed += self.gameplay.kill_fallen_puppets(self.floor_limit);
         // T09-172: the world info's `macAddScore` (no multiplier, no kill counted).
         let points = self.gameplay.take_script_score();
         if points != 0 {
