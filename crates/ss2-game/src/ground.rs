@@ -121,6 +121,8 @@ pub const SNAP_DROP: f32 = 0.35;
 pub const SEARCH_DEPTH: f32 = 1_000.0;
 /// A fall starts this far above the floor it was found over, metres.
 const FALL_LIFT: f32 = 0.05;
+/// The ray that asks whether the feet are inside a part starts this far over them, metres (T09-681).
+const INSIDE_LIFT: f32 = 0.01;
 /// A fall longer than this is given up (the puppet keeps its height), metres.
 pub const FALL_GIVE_UP: f32 = 1_000.0;
 /// How many steep surfaces in a column a floor probe sees through.
@@ -349,6 +351,9 @@ struct Window {
     /// A walking puppet goes by the mesh's floor where the collision has none in reach; a falling
     /// one only where the collision has no surface at all.
     trust_mesh: bool,
+    /// A falling puppet lands on the top of any box of the moving colliders, whatever the box
+    /// belongs to (T09-681); a walking one stands only on a mover's part.
+    solid_tops: bool,
 }
 
 impl<S: SpatialQuery + ?Sized> GroundEnv<'_, S> {
@@ -383,16 +388,24 @@ impl<S: SpatialQuery + ?Sized> GroundEnv<'_, S> {
             let part = hit
                 .collider
                 .and_then(crate::entities::mover_part_of_collider);
+            let up =
+                !hit.started_overlapping && hit.point.y >= bottom && hit.normal.y >= CLIMBABLE_COS;
             match part {
-                Some(part)
-                    if !hit.started_overlapping
-                        && hit.point.y >= bottom
-                        && hit.normal.y >= CLIMBABLE_COS =>
-                {
+                Some(part) if up => {
                     return Some(FloorProbe {
                         y: hit.point.y,
                         normal_y: hit.normal.y,
                         source: Source::Platform { part },
+                    });
+                }
+                // T09-681: a box of the scenery that breaks (its collision is not the static
+                // level's, T09-163), of a prop or of a door is no floor to walk on but a falling
+                // body lands on it.
+                None if up && window.solid_tops => {
+                    return Some(FloorProbe {
+                        y: hit.point.y,
+                        normal_y: hit.normal.y,
+                        source: Source::Collision,
                     });
                 }
                 _ => {
@@ -404,6 +417,53 @@ impl<S: SpatialQuery + ?Sized> GroundEnv<'_, S> {
                     }
                 }
             }
+        }
+        None
+    }
+
+    /// T09-681: the top face of the part the feet at `(x, feet, z)` stand inside of, when it is no
+    /// more than `rise` over them. A falling puppet can end a step inside a box of detached
+    /// scenery (a thin box that stands for a breakable model: a ledge, a floor slab), and a floor
+    /// probe that starts inside the box sees only its inside and looks under it: the puppet then
+    /// falls through the box and on. The original's rigid body is pushed out of what it overlaps
+    /// by the solver; here the feet are put on the top face (**stand-in**: the nearest way out is
+    /// not looked for, only the way up that a step takes, and a box taller than `rise` is a wall).
+    fn part_top_over(&self, x: f32, z: f32, feet: f32, rise: f32) -> Option<FloorProbe> {
+        if !self.platforms || !rise.is_finite() || rise <= 0.0 {
+            return None;
+        }
+        // Inside: a ray down from just over the feet starts inside a part.
+        let inside = Ray::new(Vec3::new(x, feet + INSIDE_LIFT, z), Vec3::NEG_Y)?;
+        let hit = self
+            .physics
+            .raycast(&inside, 2.0 * INSIDE_LIFT, &platforms_only())?;
+        if !hit.started_overlapping {
+            return None;
+        }
+        let part = hit.collider?;
+        // The same part's top: the first face a ray down from the top of the reach meets.
+        let mut filter = platforms_only();
+        let mut start = feet + rise;
+        for _ in 0..MAX_SEE_THROUGH {
+            let ray = Ray::new(Vec3::new(x, start, z), Vec3::NEG_Y)?;
+            let down = self.physics.raycast(&ray, start - feet, &filter)?;
+            if down.started_overlapping || down.point.y < feet {
+                return None;
+            }
+            if down.collider == Some(part) {
+                if down.normal.y < CLIMBABLE_COS {
+                    return None;
+                }
+                return Some(FloorProbe {
+                    y: down.point.y,
+                    normal_y: down.normal.y,
+                    source: crate::entities::mover_part_of_collider(part)
+                        .map_or(Source::Collision, |part| Source::Platform { part }),
+                });
+            }
+            // Another part's top over the feet: look under it.
+            filter.exclude = down.collider;
+            start = down.point.y - 0.02;
         }
         None
     }
@@ -743,7 +803,7 @@ impl Ground {
         match self.footing {
             Footing::Falling { speed, peak } => {
                 let before = *self;
-                let landed = self.fall(env, from, target, speed, peak, dt);
+                let landed = self.fall(env, limits, from, target, (speed, peak), dt);
                 // A step in the air that would put the hull inside a wall (a jump over the low part
                 // of a face into a niche under a higher one, a fall past a ledge's lip) goes
                 // straight up or down instead (**stand-in** for the solver pushing the body out).
@@ -766,7 +826,7 @@ impl Ground {
                 if inside {
                     *self = before;
                     let below = Vec3::new(from.x, target.y, from.z);
-                    self.fall(env, from, below, speed, peak, dt)
+                    self.fall(env, limits, from, below, (speed, peak), dt)
                 } else if let (Some(w), Footing::Falling { peak, .. }) = (walls, self.footing)
                     && landed.y > from.y
                 {
@@ -937,6 +997,7 @@ impl Ground {
             feet: from.y,
             rise: allowance,
             trust_mesh: true,
+            solid_tops: false,
         };
         let Some(floor) = env.floor(target.x, target.z, &window) else {
             // No floor in reach. A puppet that stood on collision has come to an edge deeper than
@@ -969,7 +1030,7 @@ impl Ground {
             speed: 0.0,
             peak: from.y,
         };
-        self.fall(env, from, target, 0.0, from.y, dt)
+        self.fall(env, limits, from, target, (0.0, from.y), dt)
     }
 
     /// A puppet rising from `from` to `to` (a jump) with `hull`: the move up is swept with the
@@ -1015,14 +1076,23 @@ impl Ground {
     fn fall<S: SpatialQuery + ?Sized>(
         &mut self,
         env: &GroundEnv<'_, S>,
+        limits: &Limits,
         from: Vec3,
         target: Vec3,
-        speed: f32,
-        peak: f32,
+        (speed, peak): (f32, f32),
         dt: f32,
     ) -> Vec3 {
         let speed = speed - env.gravity * dt;
         let y = from.y + speed * dt;
+        // T09-681: feet that are inside a mover's part (a box of detached scenery) stand on its top.
+        if speed <= 0.0
+            && let Some(floor) =
+                env.part_top_over(target.x, target.z, from.y, limits.climb(env.gravity))
+        {
+            self.last_fall = Some((peak - floor.y).max(0.0));
+            self.footing = Footing::Standing(floor.source);
+            return Vec3::new(target.x, floor.y, target.z);
+        }
         // The floor between the puppet's old height and its new one: a puppet in the air lands,
         // it does not climb (a balcony above it is not a step). A slope that rises under the
         // move meets the feet that far higher (T09-180): a puppet that leaps or falls along a
@@ -1037,6 +1107,7 @@ impl Ground {
             feet: from.y,
             rise: lift,
             trust_mesh: false,
+            solid_tops: true,
         };
         if let Some(floor) = env.floor(target.x, target.z, &window)
             && floor.y >= y - f32::EPSILON
