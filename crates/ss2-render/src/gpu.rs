@@ -21,6 +21,117 @@ pub const POWER_ENV: &str = "SS2_GPU_POWER";
 /// `bgra8unormsrgb`. A window takes it when its surface offers it; an offscreen capture always. For trying a phone's
 /// choice on a PC (T04-131).
 pub const SURFACE_FORMAT_ENV: &str = "SS2_SURFACE_FORMAT";
+/// The environment variable that makes a PC behave like a phone GPU: `mali` (no block-compressed textures, the limits a
+/// Mali-G615 reports, MSAA of 4 and 8 only), `downlevel` (the least a GLES 3.0 device offers) or `default` (T04-132).
+pub const LIMITS_ENV: &str = "SS2_GPU_LIMITS";
+
+/// A device to pretend to be ([`LIMITS_ENV`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LimitsProfile {
+    /// What the adapter is.
+    #[default]
+    Native,
+    /// A Mali-G615 as the first phone log showed it: texture size 8192, 16 sampled textures per stage, 64 KiB uniform
+    /// bindings, 128 MiB storage bindings, no `TEXTURE_COMPRESSION_BC`, multisampling of 4 and 8 only.
+    Mali,
+    /// wgpu's downlevel limits.
+    Downlevel,
+}
+
+impl LimitsProfile {
+    /// Parse the word of [`LIMITS_ENV`]; `None` for one that is not understood.
+    pub fn parse(word: &str) -> Option<Self> {
+        match word.trim().to_ascii_lowercase().as_str() {
+            "" | "default" | "native" | "off" => Some(Self::Native),
+            "mali" | "phone" => Some(Self::Mali),
+            "downlevel" | "gles" => Some(Self::Downlevel),
+            _ => None,
+        }
+    }
+
+    fn from_env() -> Self {
+        match std::env::var(LIMITS_ENV) {
+            Ok(word) => Self::parse(&word).unwrap_or_else(|| {
+                tracing::warn!("{LIMITS_ENV}={word:?} is not default, mali or downlevel; ignored");
+                Self::Native
+            }),
+            Err(_) => Self::Native,
+        }
+    }
+
+    /// The features to ask for on a device that offers `offered`.
+    fn features(self, offered: wgpu::Features) -> wgpu::Features {
+        let mut wanted = wgpu::Features::TEXTURE_COMPRESSION_BC
+            | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
+        if self != Self::Native {
+            wanted.remove(wgpu::Features::TEXTURE_COMPRESSION_BC);
+        }
+        offered & wanted
+    }
+
+    /// The limits to ask for: `tier`'s, and for a pretended phone no more than it has.
+    fn limits(self, tier: LimitTier, adapter: &wgpu::Limits) -> wgpu::Limits {
+        match self {
+            Self::Native => tier.limits(adapter),
+            Self::Mali => wgpu::Limits {
+                max_texture_dimension_2d: 8192,
+                max_sampled_textures_per_shader_stage: 16,
+                max_uniform_buffer_binding_size: 65536,
+                max_storage_buffer_binding_size: 128 << 20,
+                ..wgpu::Limits::default()
+            },
+            Self::Downlevel => wgpu::Limits::downlevel_defaults().using_resolution(adapter.clone()),
+        }
+    }
+
+    /// The multisample counts a pretended phone offers out of `counts`.
+    fn msaa(self, counts: Vec<u32>) -> Vec<u32> {
+        match self {
+            Self::Mali => counts.into_iter().filter(|n| *n >= 4).collect(),
+            _ => counts,
+        }
+    }
+}
+
+/// What the renderer's own shaders and buffers need from the device, as limits: the most sampled textures one pass
+/// binds (the layered ground: nine), the biggest uniform binding (the 256 skin matrices of a skinned model) and the
+/// texture side the largest decoded texture and lightmap atlas use.
+pub const NEEDED_SAMPLED_TEXTURES: u32 = 9;
+/// See [`NEEDED_SAMPLED_TEXTURES`]: 256 matrices of 64 bytes.
+pub const NEEDED_UNIFORM_BINDING: u64 = 256 * 64;
+/// See [`NEEDED_SAMPLED_TEXTURES`].
+pub const NEEDED_TEXTURE_SIDE: u32 = 2048;
+
+/// What a device with `limits` and `msaa` counts (of the colour target) falls short of, one line each, and what the
+/// renderer does about it. Empty when nothing is missing. Logged once at start (T04-132).
+pub fn limit_problems(limits: &wgpu::Limits, msaa: &[u32]) -> Vec<String> {
+    let mut problems = Vec::new();
+    if limits.max_sampled_textures_per_shader_stage < NEEDED_SAMPLED_TEXTURES {
+        problems.push(format!(
+            "max_sampled_textures_per_shader_stage is {}, the layered ground needs {NEEDED_SAMPLED_TEXTURES}",
+            limits.max_sampled_textures_per_shader_stage
+        ));
+    }
+    if limits.max_uniform_buffer_binding_size < NEEDED_UNIFORM_BINDING {
+        problems.push(format!(
+            "max_uniform_buffer_binding_size is {}, a skinned model needs {NEEDED_UNIFORM_BINDING}",
+            limits.max_uniform_buffer_binding_size
+        ));
+    }
+    if limits.max_texture_dimension_2d < NEEDED_TEXTURE_SIDE {
+        problems.push(format!(
+            "max_texture_dimension_2d is {}: bigger textures are refused and drawn white",
+            limits.max_texture_dimension_2d
+        ));
+    }
+    if !msaa.contains(&2) {
+        problems.push(
+            "2x multisampling is not offered: an anti-aliasing option of 2x falls back to the nearest lower count the device has, which is none"
+                .to_string(),
+        );
+    }
+    problems
+}
 
 /// Which graphics API to ask wgpu for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -647,6 +758,10 @@ pub(crate) async fn request_gpu(
     config: &GpuConfig,
 ) -> Result<Gpu, RenderError> {
     let mut last_error = String::from("no adapter returned");
+    let profile = LimitsProfile::from_env();
+    if profile != LimitsProfile::Native {
+        tracing::info!("{LIMITS_ENV}: pretending to be a {profile:?} GPU");
+    }
     for &fallback in crate::golden::adapter_modes(config.force_software) {
         let options = wgpu::RequestAdapterOptions {
             power_preference: config.power.to_wgpu(),
@@ -670,10 +785,8 @@ pub(crate) async fn request_gpu(
                 // Block-compressed textures (the game's DXT data) when the adapter has them.
                 // The adapter-specific format features let the multisample counts beyond the guaranteed 1 and 4 (2 and 8)
                 // be used where the adapter has them (the report lists them).
-                required_features: adapter.features()
-                    & (wgpu::Features::TEXTURE_COMPRESSION_BC
-                        | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES),
-                required_limits: tier.limits(&adapter_limits),
+                required_features: profile.features(adapter.features()),
+                required_limits: profile.limits(tier, &adapter_limits),
                 ..Default::default()
             };
             match adapter.request_device(&descriptor).await {
@@ -731,9 +844,21 @@ pub(crate) async fn request_gpu(
             wgpu::TextureUsages::RENDER_ATTACHMENT
                 | (s.get_capabilities(&adapter).usages & wgpu::TextureUsages::COPY_SRC)
         });
-        let report = DeviceReport::collect(&adapter, &device, tier, surface);
+        let mut report = DeviceReport::collect(&adapter, &device, tier, surface);
+        for (_, counts) in &mut report.msaa {
+            *counts = profile.msaa(std::mem::take(counts));
+        }
         for line in report.lines() {
             tracing::info!("{line}");
+        }
+        let colour_counts = report
+            .msaa
+            .iter()
+            .find(|(f, _)| f.as_str() == format!("{:?}", format.remove_srgb_suffix()))
+            .map(|(_, counts)| counts.clone())
+            .unwrap_or_default();
+        for problem in limit_problems(&device.limits(), &colour_counts) {
+            tracing::warn!("GPU limits: {problem}");
         }
         return Ok(Gpu {
             instance: instance.clone(),
@@ -835,6 +960,57 @@ mod tests {
             Some((F::Bgra8UnormSrgb, None))
         );
         assert_eq!(choose_surface_format(&[], None), None);
+    }
+
+    #[test]
+    fn limit_profile_words_are_understood_and_a_pretended_phone_keeps_four_and_eight_samples() {
+        assert_eq!(LimitsProfile::parse("MALI"), Some(LimitsProfile::Mali));
+        assert_eq!(
+            LimitsProfile::parse("downlevel"),
+            Some(LimitsProfile::Downlevel)
+        );
+        assert_eq!(LimitsProfile::parse(""), Some(LimitsProfile::Native));
+        assert_eq!(LimitsProfile::parse("adreno"), None);
+        assert_eq!(LimitsProfile::Mali.msaa(vec![2, 4, 8]), vec![4, 8]);
+        assert_eq!(LimitsProfile::Native.msaa(vec![2, 4, 8]), vec![2, 4, 8]);
+        let mali = LimitsProfile::Mali.limits(LimitTier::Default, &wgpu::Limits::default());
+        assert_eq!(mali.max_texture_dimension_2d, 8192);
+        assert_eq!(mali.max_uniform_buffer_binding_size, 65536);
+        assert_eq!(mali.max_storage_buffer_binding_size, 128 << 20);
+        let features = wgpu::Features::all();
+        assert!(
+            !LimitsProfile::Mali
+                .features(features)
+                .contains(wgpu::Features::TEXTURE_COMPRESSION_BC)
+        );
+        assert!(
+            LimitsProfile::Native
+                .features(features)
+                .contains(wgpu::Features::TEXTURE_COMPRESSION_BC)
+        );
+    }
+
+    #[test]
+    fn what_the_renderer_needs_is_found_missing_or_fine() {
+        // The Mali's numbers from the first phone log: nothing missing, a lack of 2x is only a note.
+        let mali = LimitsProfile::Mali.limits(LimitTier::Default, &wgpu::Limits::default());
+        assert!(limit_problems(&mali, &[4, 8]).len() == 1);
+        assert!(limit_problems(&mali, &[2, 4, 8]).is_empty());
+        let poor = wgpu::Limits {
+            max_sampled_textures_per_shader_stage: 8,
+            max_uniform_buffer_binding_size: 4096,
+            max_texture_dimension_2d: 1024,
+            ..wgpu::Limits::downlevel_defaults()
+        };
+        assert_eq!(limit_problems(&poor, &[2]).len(), 3);
+        assert!(
+            NEEDED_UNIFORM_BINDING
+                <= wgpu::Limits::downlevel_defaults().max_uniform_buffer_binding_size
+        );
+        assert!(
+            NEEDED_SAMPLED_TEXTURES
+                <= wgpu::Limits::downlevel_defaults().max_sampled_textures_per_shader_stage
+        );
     }
 
     #[test]
