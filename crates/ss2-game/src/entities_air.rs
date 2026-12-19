@@ -23,11 +23,17 @@
 //!   minimum and maximum (the faster, the more: [`Kick::damage_at`]) and throws him off
 //!   ([`Kick::push`]), at most once in its period (`ka_fMinKickPeriod`). Its own side is spared
 //!   unless `ka_bKickAllPuppets`; the player's side is the good one.
+//! * **Aircraft** (T09-514, the helicopter and the fighters, which are not bosses): the same
+//!   contact kick, by the velocity their mover asked of the step (`entities` notes it before the
+//!   players' bodies cut it): the helicopter kicks from a tenth of its speed, once a second; the
+//!   mental fighter at any speed, at every step.
 //!
 //! **Stand-ins**: a flying boss meets no scenery but the standing breakable things; its body
 //! rests no lower than on the floor its foe stands on; the throw's speed comes from the impulse
 //! by the factor of the melee blows, not from the player's mass; no puppet but a flying boss
-//! flies in three dimensions or kicks (the others move at their placement height).
+//! flies in three dimensions or kicks scenery (the other fliers move at their placement height
+//! and, like the walkers, kick only the player: T09-204); an aircraft with
+//! `ka_bExplodeWhenCantKick` does not die on what it touches (T09-740).
 
 use ss2_core::math::Vec3;
 
