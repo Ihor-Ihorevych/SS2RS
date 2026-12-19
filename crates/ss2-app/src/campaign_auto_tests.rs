@@ -28,6 +28,11 @@ const LEG_SECONDS: f32 = 6.0;
 const CHASED_QUIET_SECONDS: f32 = 400.0;
 /// Metres within which the nearest enemy that is left is hunted on every round of a stall.
 const HUNT_NEAR: f32 = 120.0;
+/// Metres beyond which the nearest enemy that is left is hunted only when no goal of the scripts is
+/// within the same distance (T09-680: `5_6_skyislands` chapter 4, where the last enemy of the
+/// level stood on the first island 330 m away while the area that starts the chapter's timer was
+/// 17 m from the bot: the hunt teleported it off the chapter's island for good).
+const HUNT_FAR: f32 = 150.0;
 /// Metres within which an enemy is fought before the walk goes on.
 const ESCORT_RANGE: f32 = 25.0;
 /// Metres under the bot's feet from which a goal with no floor under it is a pit, not a place to go.
@@ -259,7 +264,25 @@ fn drive(level: &str, seconds: f32) -> (City, Report) {
             let near = all
                 .first()
                 .is_some_and(|(_, at)| at.distance(feet) < HUNT_NEAR);
+            // A goal of the scripts close by comes before an enemy that is far away.
+            let far_and_goal_near = all
+                .first()
+                .is_some_and(|(_, at)| at.distance(feet) > HUNT_FAR)
+                && c.d
+                    .session()
+                    .gameplay()
+                    .macros()
+                    .awaited_events()
+                    .into_iter()
+                    .any(|(e, name)| {
+                        let g = c.d.session().gameplay();
+                        goal_of(&name).is_some()
+                            && g.entity_position(e)
+                                .is_some_and(|at| at.distance(feet) < HUNT_FAR)
+                            && visited.get(&(e, name)).is_none_or(|t| now - t >= 300.0)
+                    });
             if (hunt_turn || near || chased)
+                && !far_and_goal_near
                 && let Some(&(id, at)) = all.first()
             {
                 eprintln!(
