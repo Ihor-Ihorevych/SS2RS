@@ -18,8 +18,12 @@
 //! and walked the horizontal plane, so a mover that runs at the foe ended straight over his head
 //! or, placed low, inside him.
 //!
-//! **Stand-ins, labelled:** no acceleration or deceleration of the flight (the speed is the
-//! nominal one at once); no flight model of aircraft (a plane can hover and turn on the spot like
+//! **Acceleration** (T09-208): the flight builds up and gives up its speed at the acceleration and
+//! deceleration of the puppet's air record, as a flying boss does ([`aim`] says where to and
+//! whether through it; the body is flown by `entities::air`). The standing breakable things stop
+//! every flier, not the boss alone.
+//!
+//! **Stand-ins, labelled:** no flight model of aircraft (a plane can hover and turn on the spot like
 //! any flier; the straight passes of the flying enemies' shooting processes are
 //! [`crate::air_pass`]'s); the level's solid geometry does not stop a flier (as
 //! before); fliers pass through each other and the walking characters; a flier that comes down on
@@ -100,10 +104,9 @@ pub struct Flight {
     pub dt: f32,
 }
 
-/// Where the flier is after the tick ([`Flight`]): towards the goal point of the original, by at
-/// most its speed times the tick.
-#[must_use]
-pub fn step(flight: &Flight) -> Vec3 {
+/// The goal point of the original's mover for this tick (module docs), `None` when the mover has
+/// nothing to change the height for.
+fn target(flight: &Flight) -> Option<Vec3> {
     let Flight {
         from,
         step,
@@ -112,11 +115,10 @@ pub fn step(flight: &Flight) -> Vec3 {
         towards_foe,
         altitude,
         speed,
-        dt,
+        ..
     } = *flight;
-    let travel = (speed * dt).max(0.0);
     let way = Vec3::new(step.x, 0.0, step.z).try_normalize();
-    let goal = match (marker, foe) {
+    match (marker, foe) {
         (Some(marker), _) => Some(marker),
         (None, Some(foe)) => {
             let to_foe = foe - from;
@@ -146,8 +148,22 @@ pub fn step(flight: &Flight) -> Vec3 {
             }
         }
         (None, None) => None,
-    };
-    let Some(goal) = goal else {
+    }
+}
+
+/// Where the flier is after the tick ([`Flight`]): towards the goal point of the original, by at
+/// most its speed times the tick.
+#[must_use]
+pub fn step(flight: &Flight) -> Vec3 {
+    let Flight {
+        from,
+        step,
+        speed,
+        dt,
+        ..
+    } = *flight;
+    let travel = (speed * dt).max(0.0);
+    let Some(goal) = target(flight) else {
         // Nothing to change the height for: the mover's own step at the flier's height.
         return Vec3::new(from.x + step.x, from.y, from.z + step.z);
     };
@@ -157,6 +173,50 @@ pub fn step(flight: &Flight) -> Vec3 {
         goal
     } else {
         from + to_goal * (travel / distance)
+    }
+}
+
+/// What the body flies at this tick, for a flier that accelerates ([`aim`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Aim {
+    /// The point to fly to.
+    pub point: Vec3,
+    /// The flier goes on through it at its speed (the goal is always one move period ahead, or the
+    /// foe itself) instead of slowing to stop there (a marker).
+    pub pass: bool,
+    /// The speed it wants, metres per second.
+    pub speed: f32,
+}
+
+/// The same goal as [`step`], for a flier that has an acceleration and a deceleration of its own
+/// (T09-208): the point, whether it flies through it, and the speed it wants on the way. A
+/// mover that only takes a step at the flier's own height wants that step's speed; one that
+/// stands wants to stop.
+#[must_use]
+pub fn aim(flight: &Flight) -> Aim {
+    let Flight {
+        from,
+        step,
+        speed,
+        dt,
+        marker,
+        ..
+    } = *flight;
+    match target(flight) {
+        Some(point) => Aim {
+            point,
+            pass: marker.is_none(),
+            speed,
+        },
+        None => {
+            let own = Vec3::new(step.x, 0.0, step.z);
+            let wanted = if dt > 0.0 { own.length() / dt } else { 0.0 };
+            Aim {
+                point: from + own,
+                pass: wanted > 1e-3,
+                speed: wanted,
+            }
+        }
     }
 }
 

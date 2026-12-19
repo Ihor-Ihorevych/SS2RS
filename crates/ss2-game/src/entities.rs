@@ -6594,9 +6594,25 @@ impl GameplayWorld {
                         speed: engagement.chase_speed,
                         dt,
                     };
+                    // T09-208: the flight accelerates and brakes as the air record says.
+                    let thrust = puppet
+                        .motion
+                        .as_ref()
+                        .and_then(|m| m.environment(Medium::Air))
+                        .map_or((0.0, 0.0), |env| (env.acceleration, env.deceleration));
                     let flown = if steered {
-                        crate::air_flight::step(&flight)
+                        let aim = crate::air_flight::aim(&flight);
+                        air::fly(
+                            &mut puppet.vigour,
+                            from,
+                            aim.point,
+                            aim.pass,
+                            aim.speed,
+                            thrust,
+                            dt,
+                        )
                     } else {
+                        puppet.vigour.stop_flying();
                         new_position
                     };
                     // T09-514: what an aircraft asked of this step, before the players' bodies
@@ -6611,7 +6627,14 @@ impl GameplayWorld {
                         bottom: puppet.hull.bottom,
                         top: puppet.hull.top,
                     };
-                    crowd.keep_flier_out(puppet.entity.to_u64(), &me, from, flown)
+                    let clear = crowd.keep_flier_out(puppet.entity.to_u64(), &me, from, flown);
+                    // T09-208: the standing breakable things stop an aircraft as they stop a
+                    // flying boss.
+                    let kept = air::keep_out(from, clear, &puppet.hull, &breakables);
+                    if kept != clear {
+                        puppet.vigour.stop_flying();
+                    }
+                    kept
                 } else {
                     new_position
                 };

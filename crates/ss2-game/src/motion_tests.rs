@@ -413,6 +413,21 @@ fn the_band_s_velocity_adjuster_and_the_mover_multiply_the_walking_speed() {
     assert!((x - 8.0).abs() < 0.2, "{x}");
 }
 
+/// T09-208: a flier that is not a boss builds up its speed at the air record's acceleration
+/// (here 40 m/s^2 up to 9 m/s) instead of flying at it at once.
+#[test]
+fn a_flier_that_is_not_a_boss_accelerates() {
+    let far = |s| cb_band("Far", 500.0, s, 1.0);
+    let flyer = Motion {
+        abilities: MA_WALK | MA_FLY | MA_CAN_STRAFE_H,
+        ..walker()
+    };
+    let (mut w, id) = world_with(vec![far(1.0)], vec![far(1.0)], 1, Some(flyer));
+    let x = walked(&mut w, id, 0.1);
+    // 40 m/s^2 for 0.1 s is 0.2 m; at once it would be 0.9 m.
+    assert!(x > 0.05 && x < 0.5, "run-up: {x}");
+}
+
 #[test]
 fn a_puppet_in_the_fly_pose_looks_its_bands_up_in_the_air_list_and_walks_its_air_speed() {
     let far = |s| cb_band("Far", 500.0, s, 1.0);
@@ -425,7 +440,8 @@ fn a_puppet_in_the_fly_pose_looks_its_bands_up_in_the_air_list_and_walks_its_air
     let (mut w, id) = world_with(vec![far(2.0)], vec![far(1.0)], 1, Some(flyer));
     assert_eq!(w.puppet(id).unwrap().medium(), Medium::Air);
     let x = walked(&mut w, id, 2.0);
-    assert!((x - 18.0).abs() < 0.3, "air: {x}");
+    // Less the run-up of the air record's acceleration (T09-208).
+    assert!((x - 18.0).abs() < 1.2 && x < 17.9, "air: {x}");
     let (mut w, id) = world_with(vec![far(2.0)], vec![far(1.0)], 1, Some(walker()));
     assert_eq!(w.puppet(id).unwrap().medium(), Medium::Land);
     let x = walked(&mut w, id, 2.0);
