@@ -516,7 +516,7 @@ pub const VIDEO_ROWS: [&str; 11] = [
 pub const VIDEO_PAGE_QUALITY_ROWS: [&str; 2] = ["texture_detail", "quality_preset"];
 
 /// The id of the quality preset selector: a row of the Video page whose words are the preset names of [`QualityTier`] and `custom`. It has no value of its
-/// own: it shows the preset the graphics rows equal (see [`quality_link`]), so it is not saved.
+/// own: it shows the preset the graphics rows equal (see `quality_link`), so it is not saved.
 pub const QUALITY_PRESET_ROW: &str = "quality_preset";
 
 /// The anti-aliasing level (an index of [`AA_LEVEL_WORDS`]) each quality preset sets with the graphics rows, as the original's presets set `gfx_iAntiAliasing`
