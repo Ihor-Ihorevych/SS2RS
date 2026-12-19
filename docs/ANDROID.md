@@ -204,6 +204,11 @@ after each level upload says what it came to. `SS2_TEXTURE_MAX_SIDE=512` (a powe
 decoded textures (147.9 MiB in the jungle), and past a budget of decoded textures (`SS2_TEXTURE_BUDGET_MIB`, default 384) the cap falls to 512 and then 256 for the rest, so a big level degrades instead of exhausting memory. The first phone log showed `textures_replaced: 342` for `1_2_ApproachingVillage` (the replaced ones were white); that count is 0 now. A later step can transcode to ASTC or ETC2 instead (the phone has both), which would be
 as small as BC again.
 
+**Colour space (T04-131, not a cause).** The surface rule takes the first non-sRGB format, which is `Rgba8Unorm` on the phone and `Bgra8Unorm`
+on a PC; on an sRGB target every pass draws into the stored (non-sRGB) view and the shaders convert themselves. `SS2_SURFACE_FORMAT=rgba8unorm|rgba8unormsrgb|bgra8unorm|bgra8unormsrgb`
+forces a format (a window only when its surface offers it; an offscreen capture always) and the start logs `colour target format`. All four
+give the same level screenshot on the desktop byte for byte, so the brightness was the white textures above and not the format.
+
 ## What is left
 
 Roadmap track T03: a run on the emulator and a device, the AAB and a release key (T03-070); the data import on a device (T03-063) and its
