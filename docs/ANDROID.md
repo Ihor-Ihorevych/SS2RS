@@ -79,6 +79,34 @@ upload key that **the owner makes and keeps** (supplied to CI as a repository se
 read it from the secret and write it to a temporary file). The likely route is a second job that packs the same libraries with
 `bundletool` once the app has a `GameActivity` and Java parts (T03-021); until then the debug-signed APK is for testing only.
 
+## Playing from a folder in the main storage (T03-080)
+
+Android hides `Android/data/<package>` from file managers and the folder picker refuses `Download` and the top of the
+storage, so the plainest way for a player is a folder **in the root of the phone's storage, next to `DCIM` and `Download`**,
+read **in place** (no 3 GB copy):
+
+1. Copy your Serious Sam 2 folder (the one that holds `All_PC_01.gro`; only the `.gro` files are read) to the phone as
+   **`SeriousSam2`**. Looked for, in this order, in `/storage/emulated/0` and `/sdcard`: `SeriousSam2`, `Serious Sam 2`,
+   `SS2RS`, `Games/Serious Sam 2`, `Games/SeriousSam2`; then the app's own `Android/data/<package>/files/game-data`.
+2. **At the very first start the app asks for "all files access" first**, before it reads anything or shows any other
+   screen: a screen with a big *Allow access to all files* button (it opens the system's page for the app,
+   `ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION`, through the Java helper; switch it on and come back). The app checks the
+   permission twice a second while that screen shows (`Environment.isExternalStorageManager()`), and the moment it is
+   granted it looks for the folder, checks it like the PC does (`check_install`), remembers it and goes on. A permission
+   taken away later brings the same screen back: the player never sees a raw "permission denied".
+3. Declined, or no such folder: the other ways stay (*Choose game folder* copies through the system picker, `adb push` into
+   the app's folder). *Look for the folder again* looks again (after copying the folder while the app waits).
+
+The manifest declares `MANAGE_EXTERNAL_STORAGE` (a sideloaded app may; Google Play restricts it, which matters for a store
+release, T03-070) and, for Android 10 and older, `READ_EXTERNAL_STORAGE` (asked as a normal runtime permission). Testing
+without the settings page: `adb shell appops set io.github.ihorihorevych.ss2rs MANAGE_EXTERNAL_STORAGE allow`.
+
+Code: `ss2_vfs` (`Os::Android`, `CandidateSource::SharedStorage`/`AppStorage`, `ANDROID_FOLDER_NAMES`; unit tests with the fake
+environment), `ss2_app::data_location::startup` (on a phone a start that would show the wizard uses the first phone folder
+that passes the check and remembers it), `ss2_import::Backend::{all_files_access, request_all_files_access}`,
+`ss2_ui::import_screen` (`AccessState`), `ImportFlow` (the permission poll, the rescan, the in-place check), and
+`Importer.java` (`hasAllFilesAccess`, `requestAllFilesAccess`).
+
 ## Game data and the import (T03-007)
 
 **No game data is in the APK** and none is ever bundled. The app needs the player's own PC install (the folder that holds
