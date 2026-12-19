@@ -30,6 +30,7 @@ use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 use crate::display;
 use crate::gamepad::{GamepadConfig, GamepadSource};
 use crate::input::{self, HeldInputs};
+use crate::system_ui::{self, SafeInsets};
 use crate::translate::{self, Observed, ResizeFilter};
 
 /// Largest logical window size we accept (a typo guard, not a real limit).
@@ -137,6 +138,14 @@ impl PlatformWindow {
     /// Physical pixels per logical pixel.
     pub fn scale_factor(&self) -> f32 {
         translate::sanitize_scale(self.window.scale_factor())
+    }
+
+    /// The strips along the edges the system covers (a notch, rounded corners, a gesture bar), in physical pixels of
+    /// this window (T03-008). Nothing on a PC, unless `SS2_SAFE_INSETS` says otherwise; the HUD and the touch controls
+    /// stay inside the rest. Asked every frame: it is cheap, and it changes with the orientation.
+    pub fn safe_insets(&self) -> SafeInsets {
+        let (width, height) = self.size();
+        system_ui::current_insets(width, height)
     }
 
     /// Switch between windowed and borderless fullscreen.
@@ -355,6 +364,10 @@ impl Driver<'_> {
     /// key-ups) and gives the cursor back, then the app hears `FocusChanged`.
     fn focus_changed(&mut self, event_loop: &ActiveEventLoop, focused: bool) {
         self.focused = focused;
+        if focused && let Some(ui) = system_ui::system_ui() {
+            // The system shows its bars again after a dialog or the notification shade.
+            ui.enter_immersive();
+        }
         if !focused {
             let releases = self.held.release_all();
             self.deliver_input_unfiltered(event_loop, releases);
@@ -369,6 +382,14 @@ impl Driver<'_> {
 
     fn keyboard(&mut self, event_loop: &ActiveEventLoop, event: &KeyEvent) {
         let mut out = Vec::new();
+        // Android's Back key has no physical key: it is named by what it does, and does what Escape does.
+        if cfg!(target_os = "android")
+            && let Some(back) =
+                input::back_button_event(&event.logical_key, event.state, event.repeat)
+        {
+            self.deliver_input(event_loop, vec![back]);
+            return;
+        }
         if let PhysicalKey::Code(code) = event.physical_key
             && let Some(key) = input::key_event(code, event.state, event.repeat)
         {
@@ -448,6 +469,9 @@ impl ApplicationHandler for Driver<'_> {
         {
             self.fail(event_loop, e);
             return;
+        }
+        if let Some(ui) = system_ui::system_ui() {
+            ui.enter_immersive();
         }
         self.deliver(event_loop, vec![LifecycleEvent::Resumed]);
         let Some(window) = self.window.clone() else {
@@ -529,6 +553,13 @@ impl ApplicationHandler for Driver<'_> {
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let event = input::mouse_button_event(button, state);
+                self.deliver_input(event_loop, vec![event]);
+                return;
+            }
+            WindowEvent::Touch(touch) => {
+                // T03-004: a finger, in window pixels with its own id. The window loop does not interpret it.
+                let event =
+                    input::touch_event(touch.id, touch.phase, touch.location.x, touch.location.y);
                 self.deliver_input(event_loop, vec![event]);
                 return;
             }

@@ -830,6 +830,15 @@ impl AppAudio {
     /// The window gained or lost focus: a lost focus silences everything (voices keep their places).
     pub(crate) fn set_focus(&mut self, focused: bool) {
         self.focused = focused;
+        // Silence now: an app in the background draws no frames, and `sync` runs in one (T03-008). Coming back is
+        // left to `sync`, which knows whether a level or a menu wants to be heard.
+        if !focused
+            && !self.suspended
+            && let Some(audio) = &mut self.audio
+        {
+            audio.set_suspended(true);
+            self.suspended = true;
+        }
     }
 
     /// The game data folder changed: sounds come from `vfs` now.

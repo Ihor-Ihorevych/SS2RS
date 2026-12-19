@@ -7,9 +7,11 @@
 
 use std::collections::BTreeSet;
 
-use ss2_platform_api::{InputEvent, KeyCode, MouseButton};
-use winit::event::{ElementState, MouseButton as WinitButton, MouseScrollDelta};
-use winit::keyboard::KeyCode as W;
+use ss2_platform_api::{InputEvent, KeyCode, MouseButton, TouchPhase};
+use winit::event::{
+    ElementState, MouseButton as WinitButton, MouseScrollDelta, TouchPhase as WinitPhase,
+};
+use winit::keyboard::{Key, KeyCode as W, NamedKey};
 
 /// How many device pixels one "line" of scrolling is, for devices (touchpads) that report pixels.
 /// The contract's `Scroll` is in lines (one wheel notch = 1.0).
@@ -125,6 +127,36 @@ pub fn key_event(code: W, state: ElementState, repeat: bool) -> Option<InputEven
         key,
         pressed,
         repeat: pressed && repeat,
+    })
+}
+
+/// A finger report: `id` identifies the finger for as long as it is down, `x` and `y` are window pixels (T03-004).
+pub fn touch_event(id: u64, phase: WinitPhase, x: f64, y: f64) -> InputEvent {
+    InputEvent::Touch {
+        id,
+        phase: match phase {
+            WinitPhase::Started => TouchPhase::Started,
+            WinitPhase::Moved => TouchPhase::Moved,
+            WinitPhase::Ended => TouchPhase::Ended,
+            WinitPhase::Cancelled => TouchPhase::Cancelled,
+        },
+        x: x as f32,
+        y: y as f32,
+    }
+}
+
+/// The system's **Back** button (Android's back key and gesture, a browser-back key elsewhere) as the Escape key: in
+/// the game it opens the pause menu and steps back through the menus, as Escape does (T03-008). `None` for every other
+/// key. The window loop only uses it on Android, where `winit` names the key by its logical meaning and has no
+/// physical key for it.
+pub fn back_button_event(logical: &Key, state: ElementState, repeat: bool) -> Option<InputEvent> {
+    (*logical == Key::Named(NamedKey::BrowserBack)).then(|| {
+        let pressed = state == ElementState::Pressed;
+        InputEvent::Key {
+            key: KeyCode::Escape,
+            pressed,
+            repeat: pressed && repeat,
+        }
     })
 }
 
@@ -557,5 +589,54 @@ mod tests {
         let mut held = HeldInputs::default();
         held.observe(&release(KeyCode::Q));
         assert!(held.is_empty());
+    }
+
+    #[test]
+    fn finger_reports_keep_their_id_phase_and_place() {
+        let event = |phase| touch_event(3, phase, 120.5, 40.0);
+        let cases = [
+            (WinitPhase::Started, TouchPhase::Started),
+            (WinitPhase::Moved, TouchPhase::Moved),
+            (WinitPhase::Ended, TouchPhase::Ended),
+            (WinitPhase::Cancelled, TouchPhase::Cancelled),
+        ];
+        for (winit, ours) in cases {
+            assert_eq!(
+                event(winit),
+                InputEvent::Touch {
+                    id: 3,
+                    phase: ours,
+                    x: 120.5,
+                    y: 40.0
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn the_back_button_is_the_escape_key() {
+        let back = Key::Named(NamedKey::BrowserBack);
+        assert_eq!(
+            back_button_event(&back, ElementState::Pressed, false),
+            Some(InputEvent::Key {
+                key: KeyCode::Escape,
+                pressed: true,
+                repeat: false
+            })
+        );
+        assert_eq!(
+            back_button_event(&back, ElementState::Released, true),
+            Some(InputEvent::Key {
+                key: KeyCode::Escape,
+                pressed: false,
+                repeat: false
+            }),
+            "a release is never a repeat"
+        );
+        let other = Key::Named(NamedKey::Enter);
+        assert_eq!(
+            back_button_event(&other, ElementState::Pressed, false),
+            None
+        );
     }
 }
