@@ -638,6 +638,14 @@ pub(crate) fn take_prompt(strings: &StringTable, use_key: &str) -> String {
         &[("plcmdUse", use_key)],
     )
 }
+/// The prompt over anything else the player can use (`ETRSObjectActionMessage.UseButtonToUse`: a switch, a door that
+/// can be used, a person).
+pub(crate) fn use_prompt(strings: &StringTable, use_key: &str) -> String {
+    strings.translate_with(
+        "ETRSObjectActionMessage.UseButtonToUse=Press {plcmdUse} to use",
+        &[("plcmdUse", use_key)],
+    )
+}
 /// The prompt over a locked door (`ETRSObjectActionMessage.TheDoorIsLocked`).
 pub(crate) fn door_locked_prompt(strings: &StringTable) -> String {
     strings

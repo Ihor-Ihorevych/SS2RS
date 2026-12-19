@@ -2498,7 +2498,16 @@ impl App {
                         .prop_to_take_in_view()
                         .then(|| hud_view::take_prompt(self.hud.strings(), &use_key))
                 };
-                self.hud.set_prompt(ride.or_else(take).or_else(locked));
+                // T09-167: "press to use" over anything else usable, before the locked door's message (a door
+                // that can be used says so, `GetObjectManipulationMessage`).
+                let usable = || {
+                    playing
+                        .session
+                        .usable_in_view()
+                        .then(|| hud_view::use_prompt(self.hud.strings(), &use_key))
+                };
+                self.hud
+                    .set_prompt(ride.or_else(take).or_else(usable).or_else(locked));
                 playing.hud_state = state;
             }
             _ => {}
