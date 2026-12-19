@@ -121,6 +121,7 @@ fn the_panel_hides_what_the_app_cannot_use_and_reads_back_with_it_intact() {
         &[(1920, 1080), (1280, 720)],
         &KeyMap::standard(),
         &KeyMap::standard(),
+        None,
     )
     .unwrap();
     let screen = panel.screen();
@@ -192,4 +193,44 @@ fn the_field_of_view_setting_widens_and_narrows_the_view_and_the_default_changes
     assert!((fov(&zoomed) * 2.0 - fov(&unzoomed)).abs() < 1e-6);
     // the chosen value is what the game's own function gives
     assert!((fov(&unzoomed) - main_view_fov_y_for(110.0, aspect)).abs() < 1e-6);
+}
+
+#[test]
+fn the_touch_rows_are_on_the_controls_tab_only_while_the_touch_controls_are_on() {
+    let rows_of = |touch| {
+        let panel = panel(
+            &GameSettings::default(),
+            &[(1920, 1080)],
+            &KeyMap::standard(),
+            &KeyMap::standard(),
+            touch,
+        )
+        .unwrap();
+        let screen = panel.screen();
+        let controls = screen
+            .tab_names()
+            .iter()
+            .position(|t| *t == "Controls")
+            .unwrap();
+        screen
+            .rows_in(controls)
+            .iter()
+            .map(|r| r.id.clone())
+            .collect::<Vec<_>>()
+    };
+    assert!(!rows_of(None).iter().any(|id| id.starts_with("touch_")));
+    let with = rows_of(Some(ss2_platform::touch_controls::TouchSettings::default()));
+    let touch: Vec<_> = with.iter().filter(|id| id.starts_with("touch_")).collect();
+    assert_eq!(touch.len(), 4, "{with:?}");
+    // After the mouse rows and before the keys.
+    let first = with.iter().position(|id| id.starts_with("touch_")).unwrap();
+    let mouse = with
+        .iter()
+        .position(|id| id == "mouse_sensitivity")
+        .unwrap();
+    let key = with
+        .iter()
+        .position(|id| id.starts_with(ss2_game::settings::KEY_ROW_PREFIX))
+        .unwrap();
+    assert!(mouse < first && first < key);
 }

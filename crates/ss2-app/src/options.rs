@@ -10,9 +10,10 @@ use ss2_core::math::Vec2;
 use ss2_core::settings::Settings;
 use ss2_game::player_view::{MAIN_FOV_X_AT_4_3_DEG, main_view_fov_y, main_view_fov_y_for};
 use ss2_game::settings::{
-    GameSettings, GameplaySettings, build_screen_with_keys, options_hub, options_text_has_quality,
-    options_text_has_row,
+    GameSettings, GameplaySettings, build_screen_with_host_rows, options_hub,
+    options_text_has_quality, options_text_has_row,
 };
+use ss2_platform::touch_controls::TouchSettings;
 use ss2_platform_api::{MonitorInfo, resolution_list, select_monitor};
 use ss2_render_api::{Camera, Projection};
 use ss2_ui::options_panel::OptionsPanel;
@@ -111,22 +112,31 @@ pub(crate) fn resolutions(monitors: &[MonitorInfo]) -> Vec<(u32, u32)> {
 }
 
 /// The options screen showing `game`; `None` (and a warning) if it cannot be built, which leaves the menu on its built-in rows.
+/// `touch` is the touch controls' settings in force when they are on (a phone, or `SS2_TOUCH=1`): the Controls tab then has their rows
+/// (T03-052); `None` leaves them out.
 pub(crate) fn panel(
     game: &GameSettings,
     resolutions: &[(u32, u32)],
     keys: &KeyMap,
     key_defaults: &KeyMap,
+    touch: Option<TouchSettings>,
 ) -> Option<OptionsPanel> {
-    let built = build_screen_with_keys(
+    let built = build_screen_with_host_rows(
         game,
         resolutions,
         CONFIRM_SECS,
         &HIDDEN_ROWS,
         key_defaults.rows(),
+        touch
+            .map(|_| crate::touch_options::rows())
+            .unwrap_or_default(),
     );
     match built.and_then(|mut screen| {
         for info in &crate::controls::ACTIONS {
             screen.load(&crate::controls::row_id(info.id), &keys.row_text(info.id))?;
+        }
+        if let Some(touch) = touch {
+            crate::touch_options::load(&mut screen, touch);
         }
         Ok(screen)
     }) {
