@@ -349,7 +349,14 @@ fn script_animated_placements_are_found_and_posed_including_the_movers() {
         assert!(!animated.is_empty(), "{level}: no script clip started");
         let mut draw = ScriptDraw::default();
         let posed = draw
-            .pose_static(&mut renderer, &scene, &world, &uploaded.movers, 2.0)
+            .pose_static(
+                &mut renderer,
+                &scene,
+                &world,
+                &uploaded.movers,
+                2.0,
+                &mut crate::level_session::PoseMemo::default(),
+            )
             .unwrap();
         let placed = animated
             .iter()

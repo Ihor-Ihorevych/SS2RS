@@ -536,3 +536,73 @@ fn a_draw_held_from_the_last_set_is_not_built_again() {
         .unwrap();
     assert!(before.pixels == after.pixels && r.skinned_count() == 2);
 }
+
+/// T09-281: a palette given with `set_bone_palette_shared` shows exactly what `set_bone_palette` shows, also for a
+/// draw that was out of the view when it was given and is brought into it later, and an immediate palette given after
+/// a shared one wins.
+#[test]
+fn a_shared_palette_is_written_when_its_draw_is_seen() {
+    use std::sync::Arc;
+    let _gpu = gpu_test_guard();
+    let (Some(mut lazy), Some(mut plain)) = (offscreen(), offscreen()) else {
+        return;
+    };
+    let s = skeleton();
+    let rest = s.model_transforms(&s.rest_pose()).unwrap();
+    let bent = s
+        .model_transforms(
+            &s.pose_from_tracks([], [(2, Quat::from_rotation_z(FRAC_PI_2).to_array())]),
+        )
+        .unwrap();
+    let far = Mat4::from_translation(Vec3::new(40.0, 0.0, DEPTH));
+    for r in [&mut lazy, &mut plain] {
+        let mesh = r.create_skinned_mesh(&skinned_bar(&s)).unwrap();
+        // The first is in view, the second is far off to the side, out of the frustum.
+        r.set_skinned(vec![
+            draw(mesh, rest.clone()),
+            SkinnedDraw {
+                transform: far,
+                bounds: Aabb::new(Vec3::splat(-2.0), Vec3::splat(2.0)),
+                ..draw(mesh, rest.clone())
+            },
+        ])
+        .unwrap();
+    }
+    let shared: Arc<[Mat4]> = bent.clone().into();
+    for i in 0..2 {
+        lazy.set_bone_palette_shared(i, &shared).unwrap();
+        plain.set_bone_palette(i, &bent).unwrap();
+    }
+    let camera = Camera::default();
+    let same = |a: &mut Renderer, b: &mut Renderer, what: &str| {
+        let (a, b) = (
+            a.render_world_to_image(&camera, None, SKY).unwrap(),
+            b.render_world_to_image(&camera, None, SKY).unwrap(),
+        );
+        assert!(a.pixels == b.pixels, "{what}");
+        a
+    };
+    let img = same(&mut lazy, &mut plain, "bent, one out of view");
+    assert_eq!(at(&img, point(0.0, 0.6)), SKY_PX, "the near bar is bent");
+    // The far bar comes into the view: it must show the palette it was given while it was out of it.
+    for r in [&mut lazy, &mut plain] {
+        r.set_skinned_transform(1, Mat4::from_translation(Vec3::new(1.0, 0.0, DEPTH)))
+            .unwrap();
+    }
+    let img = same(&mut lazy, &mut plain, "bent, both in view");
+    assert!(
+        close(at(&img, point(0.4, 0.1)), RED_PX),
+        "the far bar is bent too"
+    );
+    // A palette given right after the shared one is the one shown.
+    lazy.set_bone_palette_shared(0, &shared).unwrap();
+    lazy.set_bone_palette(0, &rest).unwrap();
+    plain.set_bone_palette(0, &rest).unwrap();
+    same(&mut lazy, &mut plain, "upright again");
+    // Refused as `set_bone_palette` refuses.
+    let short: Arc<[Mat4]> = rest[..1].to_vec().into();
+    assert!(lazy.set_bone_palette_shared(0, &short).is_err());
+    let nan: Arc<[Mat4]> = vec![Mat4::from_cols_array(&[f32::NAN; 16]); rest.len()].into();
+    assert!(lazy.set_bone_palette_shared(0, &nan).is_err());
+    assert!(lazy.set_bone_palette_shared(7, &shared).is_err());
+}

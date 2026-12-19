@@ -562,7 +562,7 @@ impl StaticTargets {
     }
 
     /// Pose every script-animated placement at `now` over its own player; returns how many were
-    /// given a script pose. Run **after** `crate::level_session::pose_skinned` and
+    /// given a script pose, and tells `memo` of each. Run **after** `crate::level_session::pose_skinned` and
     /// `crate::mover_render::pose`, which pose every placement by its own player.
     ///
     /// # Errors
@@ -574,6 +574,7 @@ impl StaticTargets {
         scene: &LevelScene,
         world: &GameplayWorld,
         now: f32,
+        memo: &mut crate::level_session::PoseMemo,
     ) -> Result<usize, String> {
         let mut posed = 0;
         if scripts.disabled {
@@ -605,8 +606,12 @@ impl StaticTargets {
             else {
                 continue;
             };
+            // The palette is the script's now, not the one `pose_skinned_memo` wrote.
+            memo.forget(target.first);
+            // One palette for the parts, written when (and only if) they are drawn.
+            let palette: std::sync::Arc<[Mat4]> = palette.into();
             for draw in target.first..target.first + target.parts {
-                if let Err(e) = renderer.set_bone_palette(draw, &palette) {
+                if let Err(e) = renderer.set_bone_palette_shared(draw, &palette) {
                     result = Err(e.to_string());
                     break;
                 }
@@ -648,11 +653,12 @@ impl ScriptDraw {
         world: &GameplayWorld,
         movers: &crate::mover_render::MoverDraws,
         now: f32,
+        memo: &mut crate::level_session::PoseMemo,
     ) -> Result<usize, String> {
         let targets = self
             .targets
             .get_or_insert_with(|| StaticTargets::build(scene, world, movers));
-        targets.pose(&mut self.anims, renderer, scene, world, now)
+        targets.pose(&mut self.anims, renderer, scene, world, now, memo)
     }
 }
 
