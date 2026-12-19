@@ -19,9 +19,11 @@ workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
 android-activity = { workspace = true, features = ["native-activity"] }
+jni.workspace = true
 ss2-app = { path = "../ss2-app" }
 ss2-platform = { path = "../ss2-platform" }
 ss2-platform-api = { path = "../ss2-platform-api" }
+tracing.workspace = true
 
 # What `cargo apk` writes into AndroidManifest.xml. No permissions: the game data is read from the app's own folder on
 # the shared storage (`Android/data/<package>/files`), which needs none. The activity is the stock `NativeActivity`

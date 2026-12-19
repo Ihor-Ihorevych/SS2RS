@@ -18,7 +18,7 @@ use ss2_render::{Renderer, UiFrame};
 use ss2_render_api::{Camera, Projection};
 use ss2_sim::EntityId;
 use ss2_ui::hud::{
-    AmmoIcon, Edge, Hud, HudCmd, HudFrame, HudImage, HudMetrics, HudResources, HudState,
+    AmmoIcon, Edge, Hud, HudCmd, HudFrame, HudImage, HudMetrics, HudResources, HudState, Insets,
     ListedWeapon, NetricsaLevel, NetricsaPage, ObjectiveLine, PowerUpShown, ScopeShown, Talker,
     VERTICAL_ROWS, WeaponListShown, edge_for, overlays, scope,
 };
@@ -35,6 +35,8 @@ pub(crate) struct HudView {
     effects_set: bool,
     assets: Option<HudAssets>,
     frame: HudFrame,
+    /// The strips of the window a notch or rounded corners cover, which the HUD stays out of (T03-008).
+    insets: Insets,
     ui: UiFrame,
     /// The registered boss's name and its health from 0 to 1 (T09-020a).
     boss: Option<(String, f32)>,
@@ -177,6 +179,7 @@ impl HudView {
             effects_set: false,
             assets: None,
             frame: HudFrame::default(),
+            insets: Insets::default(),
             ui: UiFrame::new(),
             boss: None,
             boss_icon: None,
@@ -469,8 +472,11 @@ impl HudView {
         }
         let size_of = |image| assets.image_size(image);
         let res = assets.resources(&size_of);
-        self.hud.draw(window, state, &res, &mut self.frame);
-        let metrics = HudMetrics::new(window.0, window.1);
+        // T03-008: the HUD lies inside the window less the strips a notch or rounded corners cover.
+        let metrics = HudMetrics::with_insets(window.0, window.1, self.insets);
+        if let Some(m) = &metrics {
+            self.hud.draw_in(m, state, &res, &mut self.frame);
+        }
         if state.visible
             && let Some(m) = &metrics
         {
@@ -505,7 +511,7 @@ impl HudView {
         if state.visible
             && let Some(t) = self.target
             && assets.image_size(HudImage::AutoAimTarget).is_some()
-            && let Some(m) = HudMetrics::new(window.0, window.1)
+            && let Some(m) = &metrics
         {
             let diagonal = t.diagonal * m.window.1 / m.scale;
             let side = m.len(marker_side(diagonal, self.target_age));
@@ -576,6 +582,11 @@ impl HudView {
         if let Some(canvas) = crate::window_canvas(window.0, window.1) {
             assets.fill_frame(&self.frame, &canvas, &mut self.ui);
         }
+    }
+
+    /// Keep the HUD out of the window's edges, `insets` deep, from the next [`HudView::build`] on.
+    pub(crate) fn set_insets(&mut self, insets: Insets) {
+        self.insets = insets;
     }
 
     /// The renderer's commands for this frame (empty when the HUD is hidden).

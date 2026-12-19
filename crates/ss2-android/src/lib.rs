@@ -11,6 +11,8 @@
 
 use android_activity::AndroidApp;
 
+mod system_ui;
+
 /// The folder (inside the app's folder on the shared storage, `Android/data/<package>/files`) where the player puts the
 /// game install. It is created when missing, so a file manager or `adb push` finds it. Importing the data from anywhere
 /// else, with a picker, is T03-007.
@@ -40,6 +42,7 @@ fn android_main(app: AndroidApp) {
         ss2_platform_api::set_android_dirs(ss2_platform_api::UserDirs::under_app_files(files));
     }
     let args = client_args(&app);
+    ss2_platform::system_ui::set_system_ui(Box::new(system_ui::AndroidSystemUi::new(app.clone())));
     ss2_platform::android::set_app(app);
     let _ = ss2_app::run(args.into_iter());
 }

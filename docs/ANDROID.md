@@ -54,10 +54,24 @@ anything useful on a phone, which is the reason for T03-007).
 
 Settings, saves and logs live in the app's private storage (`files/config`, `files/data`, `files/state`).
 
+## Lifecycle, full screen and the Back button (T03-008)
+
+All of this is **untried on a device**; it was written against the Android framework's documentation and checked only
+by unit tests on a PC and a compile for `aarch64-linux-android`.
+
+| What | How |
+|---|---|
+| The app goes to the background | `winit` reports the surface destroyed as `Suspended`. The window loop sends `SurfaceLost` and `Suspended`, then `window_lost`: the renderer **gives up its surface** (`Renderer::release_surface`) and keeps the GPU device, every image and the uploaded level. The app opens the **pause menu**, silences the sound at once (the background draws no frames) and lets go of the held keys. |
+| The app comes back | A new window: `window_ready` puts a new surface on the same renderer (`attach_surface`); a device lost meanwhile is rebuilt by the existing recovery (the level is uploaded again from its generation number). The game stays paused until the player resumes. A **lost focus** alone (notification shade, a call, split screen) also opens the pause menu on a phone; on a PC it still changes nothing. |
+| Back | The Back key and gesture arrive as `BrowserBack`; `ss2_platform::input::back_button_event` turns them into the **Escape key**: the pause menu in play, one step back in the menus. |
+| Full screen | `ss2-android/src/system_ui.rs` hides the status and navigation bars (sticky immersive: a swipe shows them for a moment) and asks for the picture to run under the display cut-out (`layoutInDisplayCutoutMode` short edges). Both are JNI calls posted to the Java UI thread (`AndroidApp::run_on_java_main_thread`), repeated whenever the focus returns, since the system shows its bars again after a dialog. A refused call is logged (`adb logcat -s SS2RS`) and ignored. |
+| Safe insets | The cut-out's safe insets are read through `WindowInsets.getDisplayCutout()` (cached for half a second) and reach the window as `PlatformWindow::safe_insets()`. The HUD is laid out inside them (`HudMetrics::with_insets`); the touch controls will be (T03-009). The menus sit on the centred 16:9 area and have no insets of their own (T03-050). On a PC, `SS2_SAFE_INSETS=left,top,right,bottom` (pixels) pretends a cut-out, for a look at the HUD. |
+| Landscape | The manifest locks `sensorLandscape` (unchanged). |
+
 ## What is left
 
 Roadmap track T03: x86_64 emulator ABI, AAB and a release key (T03-048); the data import with a folder picker
-(T03-007); immersive mode, insets, back button and a check of surface loss (T03-008); touch controls (T03-009) with the touch
+(T03-007); a run of the lifecycle work above on a device (T03-050); touch controls (T03-009) with the touch
 layer (T03-004); input glue and `GameActivity` for the soft keyboard (T03-021); signing and policy notes (T03-024);
 thermal and memory behaviour (T03-022, T03-023). The renderer's Vulkan path, the audio device (`cpal`, AAudio) and the
 frame time on a phone have not been seen on a device.
