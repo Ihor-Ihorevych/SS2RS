@@ -636,6 +636,8 @@ struct App {
     name_tags: Vec<crate::name_tags::NameTag>,
     /// T08-048: the co-op scoreboard's rows while its key is held (else empty).
     scoreboard: Vec<crate::scoreboard::Row>,
+    /// T08-061: the lines of a dead co-op player watching a teammate (else `None`).
+    spectating: Option<[String; 2]>,
     levels: Arc<Levels>,
     /// The sound system and what keeps it in step with the game (T06-024, `crate::game_sound`).
     sound: AppAudio,
@@ -966,6 +968,7 @@ impl App {
             coop_from_menu: false,
             coop_wait: false,
             name_tags: Vec::new(),
+            spectating: None,
             scoreboard: Vec::new(),
             levels: Arc::new(levels),
             sound: AppAudio::none(),
@@ -2872,6 +2875,20 @@ impl App {
                         .collect();
                     self.name_tags = crate::name_tags::name_tags(&camera, aspect, &others);
                 }
+                // T08-061 begin: whom a dead co-op player watches, and the keys that switch.
+                self.spectating = playing
+                    .session
+                    .spectated_slot()
+                    .filter(|_| self.coop.is_some())
+                    .and_then(|slot| {
+                        let keys = self.controls.keys();
+                        crate::spectate_hud::lines(
+                            playing.session.player_name(slot),
+                            &keys.first_name(controls::ALT_FIRE, "Mouse Button 2"),
+                            &keys.first_name(controls::JUMP, "Space"),
+                        )
+                    });
+                // T08-061 end.
                 // T08-048: the scoreboard, while its key is held in a co-op run.
                 self.scoreboard.clear();
                 if let Some(coop) = self.coop.as_ref()
@@ -4016,6 +4033,15 @@ impl App {
                 });
             }
         }
+        // T08-061 begin: the watched teammate's name and the switch keys.
+        if self.state.scene == Scene::Playing
+            && let Some(lines) = &self.spectating
+            && let Some(metrics) =
+                ss2_ui::scale::ScreenMetrics::for_window(window_px.0, window_px.1)
+        {
+            crate::spectate_hud::draw(&mut self.draw_list, metrics.visible_area(), lines);
+        }
+        // T08-061 end.
         // T08-048: the co-op scoreboard.
         if self.state.scene == Scene::Playing
             && !self.scoreboard.is_empty()

@@ -337,6 +337,9 @@ pub struct PlaySession {
     /// Where the player stood when an abyss killed him: the view of that death stays there
     /// (module `death`).
     abyss_fall: Option<Vec3>,
+    /// T08-061: the teammate a dead local player chose to watch, and the secondary-fire and jump
+    /// keys of the last tick (the next/previous presses); not saved.
+    spectate: crate::play::death::SpectateChoice,
     /// Hits the player took that no HUD has taken yet (T10-003, [`PlaySession::take_player_hits`]).
     player_hits: Vec<PlayerHit>,
     /// When the player cries out (T06-030).
@@ -511,6 +514,7 @@ impl PlaySession {
             respawn_on_fire: false,
             dying: None,
             abyss_fall: None,
+            spectate: Default::default(),
             player_hits: Vec::new(),
             voice: Default::default(),
             breath: crate::fluids::Breath::default(),
@@ -796,6 +800,8 @@ impl PlaySession {
         // `GetAllPlayersInRange`, `GetCharacters`, `IsInside`) must see this frame's position, not
         // last frame's.
         self.sync_player_record();
+        // T08-061: a dead player of a team picks whom to watch.
+        self.step_spectate(input);
         // T10-020b: a dead player keeps nothing of the input but the key that respawns him.
         let input = &if host {
             self.step_death(input, dt)

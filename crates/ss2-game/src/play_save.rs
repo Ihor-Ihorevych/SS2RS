@@ -151,6 +151,7 @@ session_state! {
         coop_host,
         coop_views,
         spawn_protection,
+        spectate,
         scene,
         physics,
         zoom_fov_multiplier,
