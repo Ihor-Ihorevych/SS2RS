@@ -9,9 +9,13 @@ Design: [`../superpowers/specs/2026-11-21-ss2rs-design.md`](../superpowers/specs
 
 ## Current focus (updated 2026-12-09)
 
+**Co-op, as soon as possible (owner, 2026-12-20):** lanes `T08-035` to `T08-042` in
+[T08-sim-netcode.md](T08-sim-netcode.md), up to four agents at once. First playable co-op is `T08-035`, `T08-036`,
+`T08-038` and `T08-040` merged. Faults the owner reports from live play still come first.
+
 **Polish `1_1_jungle` and `1_2_ApproachingVillage`**, fixing what the owner reports from live play first. Work
 follows the behaviour port rules in [`AGENTS.md`](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/AGENTS.md) §0:
-no spec step, no long in-game tests, at most two agents at once. The milestones below are unchanged.
+no spec step, no long in-game tests. The milestones below are unchanged.
 
 **Delivered for these levels, mostly not yet confirmed by play:** weapons (keys, dual pistols, charged zap gun,
 hand model, level-start gear, hand grenades); enemies (movement, hit and death animation, walk speed, leap and

@@ -1,0 +1,16 @@
+[package]
+name = "ss2-transport"
+description = "datagram transports for co-op: UDP sockets and an in-memory loopback (track T08, RFC 0006)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+ss2-net = { path = "../ss2-net" }
+thiserror.workspace = true

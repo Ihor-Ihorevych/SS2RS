@@ -3,20 +3,22 @@
 Project: SS2RS — open-source Rust engine that plays *Serious Sam 2* from the player's own data.
 Read first: `docs/superpowers/specs/2026-11-21-ss2rs-design.md`, `docs/roadmap/README.md`, `docs/DEV_TOOLS.md`.
 
-## 0. What we are doing now (updated 2026-12-08)
+## 0. What we are doing now (updated 2026-12-20)
 
 These are the owner's current decisions. Where they differ from older text elsewhere, they win.
 
-- **Goal:** polish campaign levels `1_1_jungle` and `1_2_ApproachingVillage`, so that most game-wide faults are
-  found and fixed there. What the owner reports from live play comes first. The list is in
-  `docs/roadmap/README.md`, "Current focus".
+- **Goal (owner, 2026-12-20): a playable game with co-op as soon as possible.** The co-op lanes are
+  `T08-035` to `T08-042` in `docs/roadmap/T08-sim-netcode.md`: the host decides everything, a client is a
+  replica, plain UDP first; the contract is `ss2_game::coop` and `ss2_transport`. Co-op must sync better than
+  the original, so its netcode is our own design. What the owner reports from live play still comes first, and
+  single player must keep working at every merge.
 - **Behaviour port:** make the engine behave as the original does. An implementation task does not need a
   `docs/re/` spec first; see `CLEANROOM.md` for what may be read and what may never be committed.
 - **The owner is the play tester.** Do not write or run long in-game tests (headless playthroughs, level
   censuses, whole data-gated test binaries). Run fmt, clippy, guard and the quick unit tests of what you changed,
   look at one rendered frame if something should be visible, push, and say what to try in the game.
 - **Android has started (owner's decision, 2026-12-19).** The core Android lines of `T03-platform.md` (T03-004, T03-006 to T03-009, T03-021, T03-024) are no longer `PHASE 2`; PC stays the main target, and PC behaviour and CI must not break. Other `PHASE 2` lines (iOS, other platforms, mobile perf) stay off-limits.
-- **At most 2 agents at once.** Ask the owner before raising it.
+- **At most 4 agents at once** (raised by the owner on 2026-12-20). Ask the owner before raising it.
 - **Keep the owner's machine usable:** test one crate at a time, filtered; limit build jobs; never stop or touch
   a running `ss2-app`.
 - A report must say what was verified and what was not, and which behaviour is a stand-in.

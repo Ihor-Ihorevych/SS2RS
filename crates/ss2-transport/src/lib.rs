@@ -1,0 +1,42 @@
+//! ss2-transport — how co-op datagrams leave and reach this process (track T08, RFC 0006).
+//!
+//! `ss2-net` is pure: it reads no clock and opens no socket. This crate is the other half. A
+//! [`Transport`] is an **unreliable, unordered datagram pipe** between peers; everything above it
+//! (`ss2_net::session`, the input stream, snapshots, join chunks) already resends what was not
+//! confirmed, so a transport does not have to.
+//!
+//! Chosen for the first playable co-op (owner, 2026-12-20): plain UDP, with QUIC, encryption and
+//! NAT traversal to follow behind the same trait.
+
+use ss2_net::session::PeerId;
+
+/// The largest datagram a transport must carry whole. Larger data is split by the caller
+/// (`ss2_net::join` chunks).
+pub const MAX_DATAGRAM: usize = 1200;
+
+/// Why a datagram was not sent.
+#[derive(Debug, thiserror::Error)]
+pub enum TransportError {
+    /// The datagram is larger than [`MAX_DATAGRAM`].
+    #[error("datagram of {0} bytes is larger than {MAX_DATAGRAM}")]
+    TooLarge(usize),
+    /// The peer is not known to this transport.
+    #[error("unknown peer {0:?}")]
+    UnknownPeer(PeerId),
+    /// The socket refused.
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
+
+/// An unreliable datagram pipe. Never blocks.
+pub trait Transport {
+    /// Sends one datagram to `to`. It may be lost, repeated or arrive out of order.
+    fn send(&mut self, to: PeerId, bytes: &[u8]) -> Result<(), TransportError>;
+
+    /// The next datagram that arrived, with who sent it; `None` when there is none right now. A
+    /// sender seen for the first time gets a new [`PeerId`].
+    fn recv(&mut self) -> Option<(PeerId, Vec<u8>)>;
+
+    /// Forgets a peer (it left or was refused), so its address can be given a new id later.
+    fn forget(&mut self, peer: PeerId);
+}

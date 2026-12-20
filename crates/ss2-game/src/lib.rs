@@ -26,6 +26,7 @@ pub mod cheats;
 pub mod circular_saw;
 pub mod combat_fx;
 pub mod combat_fx_data;
+pub mod coop;
 pub mod damage;
 pub mod debris;
 pub mod debug_viz;
