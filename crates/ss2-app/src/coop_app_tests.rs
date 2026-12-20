@@ -101,3 +101,272 @@ fn a_banner_covers_the_screen_or_a_strip() {
     super::draw_banner(&mut strip, "x", false);
     assert!(strip.quads[0].rect.h < ss2_ui::CANVAS_H);
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// T08-058: `CoopApp` over real UDP sockets on 127.0.0.1, with the follow logic the app runs around it.
+// ---------------------------------------------------------------------------------------------------------------
+
+use std::time::{Duration, Instant};
+
+use super::{CoopApp, Live};
+use crate::coop_runtime::{CoopArgs, CoopRole};
+
+use ss2_game::play::coop_debug::first_difference;
+
+const DT: f32 = 1.0 / 60.0;
+
+fn host_app(level: &str) -> CoopApp {
+    let args = CoopArgs {
+        role: CoopRole::Host { port: 0 },
+        name: "Host".into(),
+    };
+    CoopApp::start(&args, level).unwrap()
+}
+
+fn host_port(app: &CoopApp) -> u16 {
+    let Live::Host { rt, .. } = &app.live else {
+        panic!("not a host")
+    };
+    match rt.link().endpoint().transport() {
+        crate::coop_impair::AppTransport::Plain(t) => t.local_addr().unwrap().port(),
+        crate::coop_impair::AppTransport::Impaired(_) => panic!("impaired"),
+    }
+}
+
+fn client_app(port: u16) -> CoopApp {
+    let args = CoopArgs {
+        role: CoopRole::Client {
+            addr: format!("127.0.0.1:{port}"),
+        },
+        name: "Ann".into(),
+    };
+    CoopApp::start(&args, "").unwrap()
+}
+
+/// What `App` does around a client's `CoopApp`: waits without a level, loads the level it is told (taking `load` of
+/// real time), builds the session, and plays.
+struct ClientSide {
+    app: Option<CoopApp>,
+    session: Option<PlaySession>,
+    /// (level, ready at)
+    loading: Option<(String, Instant)>,
+    load: Duration,
+    /// The levels it was told to load, in order.
+    loaded: Vec<String>,
+}
+
+impl ClientSide {
+    fn new(port: u16, load: Duration) -> Self {
+        Self {
+            app: Some(client_app(port)),
+            session: None,
+            loading: None,
+            load,
+            loaded: Vec::new(),
+        }
+    }
+
+    fn app(&self) -> &CoopApp {
+        self.app.as_ref().unwrap()
+    }
+
+    fn step(&mut self) {
+        let Some(app) = &mut self.app else { return };
+        if let Some((level, ready)) = &self.loading {
+            app.idle();
+            if Instant::now() >= *ready {
+                let level = level.clone();
+                let mut s = session();
+                app.level_started(&mut s, &level);
+                self.session = Some(s);
+                self.loading = None;
+            }
+            return;
+        }
+        let follow = match &mut self.session {
+            None => {
+                app.idle();
+                app.level_to_follow()
+            }
+            Some(s) => {
+                app.frame(s, &PlayInput::default(), DT);
+                app.level_to_follow()
+            }
+        };
+        if let Some(level) = follow {
+            self.loaded.push(level.clone());
+            self.loading = Some((level, Instant::now() + self.load));
+        }
+    }
+}
+
+fn pace() {
+    std::thread::sleep(Duration::from_millis(4));
+}
+
+/// Runs both sides until `done` or `secs` of real time.
+fn run_until(
+    host: &mut Option<(CoopApp, PlaySession)>,
+    client: &mut ClientSide,
+    secs: u64,
+    done: impl Fn(&Option<(CoopApp, PlaySession)>, &ClientSide) -> bool,
+) -> bool {
+    let end = Instant::now() + Duration::from_secs(secs);
+    while Instant::now() < end {
+        if done(host, client) {
+            return true;
+        }
+        if let Some((app, s)) = host {
+            app.frame(s, &PlayInput::default(), DT);
+        }
+        client.step();
+        pace();
+    }
+    done(host, client)
+}
+
+fn in_sync(host: &Option<(CoopApp, PlaySession)>, client: &ClientSide) -> bool {
+    match (host, &client.session) {
+        (Some((_, h)), Some(c)) if c.is_replica() => first_difference(h, c).is_none(),
+        _ => false,
+    }
+}
+
+/// (e) `--connect` without `--level` and the menu's Join: the client connects first, says it is waiting, and loads the
+/// level the host names; (c) the host is still on its loading screen when the client arrives.
+#[test]
+fn a_client_without_a_level_waits_for_a_host_that_is_still_loading() {
+    let mut host_app0 = host_app("");
+    let port = host_port(&host_app0);
+    let mut client = ClientSide::new(port, Duration::from_millis(50));
+    // The host is loading (idle only) for two seconds while the client connects.
+    let end = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < end {
+        host_app0.idle();
+        client.step();
+        pace();
+    }
+    assert!(client.app().ended().is_none());
+    // Connected, and says so on the screen while it waits for a level to load.
+    assert_eq!(client.app().client_slot(), Some(PlayerSlot(1)));
+    assert!(
+        client
+            .app()
+            .banner()
+            .unwrap()
+            .0
+            .contains("Waiting for the host")
+    );
+    assert!(client.session.is_none() && client.loaded.is_empty());
+    // The host's game is built: the level is announced.
+    let mut hs = session();
+    host_app0.level_started(&mut hs, "1_1_jungle");
+    let mut host = Some((host_app0, hs));
+    let ok = run_until(&mut host, &mut client, 20, |_, c| {
+        c.session.as_ref().is_some_and(PlaySession::is_replica)
+    });
+    assert!(ok, "the client never got into the host's level");
+    assert_eq!(client.loaded, ["1_1_jungle"]);
+    assert_eq!(client.app().client_slot(), Some(PlayerSlot(1)));
+    assert!(run_until(&mut host, &mut client, 10, in_sync));
+}
+
+/// (d) and (f) and (c): the client's load is slow and the host changes level twice and restarts while it loads; the
+/// client ends in the host's newest level, is never dropped, and agrees with the host.
+#[test]
+fn a_slow_client_follows_a_host_that_changes_level_and_restarts() {
+    let host_app0 = host_app("1_1_jungle");
+    let port = host_port(&host_app0);
+    let mut hs = session();
+    let mut host_app0 = host_app0;
+    host_app0.level_started(&mut hs, "1_1_jungle");
+    let mut host = Some((host_app0, hs));
+    // The first level is named by the player: no reload.
+    let mut client = ClientSide::new(port, Duration::from_millis(1500));
+    assert!(run_until(&mut host, &mut client, 20, |_, c| c.loaded.len() == 1));
+    assert!(run_until(&mut host, &mut client, 20, in_sync));
+
+    // The host moves on, and again right away; the client needs 1.5 s for each load it starts.
+    for level in ["1_2_ApproachingVillage", "1_3_next"] {
+        let (app, s) = host.as_mut().unwrap();
+        *s = session();
+        app.level_started(s, level);
+        run_until(&mut host, &mut client, 1, |_, _| false);
+    }
+    assert!(run_until(&mut host, &mut client, 30, |_, c| c
+        .loading
+        .is_none()
+        && c.loaded.last().map(String::as_str) == Some("1_3_next")
+        && c.session.as_ref().is_some_and(PlaySession::is_replica)));
+    assert!(run_until(&mut host, &mut client, 20, in_sync));
+    assert!(client.app().ended().is_none());
+    assert_eq!(client.app().client_slot(), Some(PlayerSlot(1)));
+
+    // A restart of the same level (the team died).
+    let before = client.loaded.len();
+    let (app, s) = host.as_mut().unwrap();
+    *s = session();
+    app.level_started(s, "1_3_next");
+    assert!(run_until(&mut host, &mut client, 30, |_, c| c.loaded.len()
+        == before + 1
+        && c.loading.is_none()
+        && c.session.as_ref().is_some_and(PlaySession::is_replica)));
+    assert!(run_until(&mut host, &mut client, 20, in_sync));
+    assert_eq!(client.loaded.last().unwrap(), "1_3_next");
+}
+
+/// (g) The host quits to the menu: the client learns it at once (not after a timeout) and ends its run after the grace
+/// time; the host's seat for it is freed when the client leaves.
+#[test]
+fn the_host_quitting_sends_the_client_back_to_its_menu() {
+    let mut host_app0 = host_app("1_1_jungle");
+    let port = host_port(&host_app0);
+    let mut hs = session();
+    host_app0.level_started(&mut hs, "1_1_jungle");
+    let mut host = Some((host_app0, hs));
+    let mut client = ClientSide::new(port, Duration::from_millis(10));
+    assert!(run_until(&mut host, &mut client, 20, |_, c| c.loaded.len() == 1));
+    assert!(run_until(&mut host, &mut client, 20, in_sync));
+
+    drop(host.take()); // the host's `coop = None` on the way to the menu
+    let started = Instant::now();
+    let lost = run_until(&mut host, &mut client, 5, |_, c| {
+        matches!(c.app().live_state(), ConnState::Lost(_))
+    });
+    assert!(lost, "the client was not told");
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert!(matches!(client.app().live_state(), ConnState::Lost(r) if r.contains("host stopped")));
+    // The screen says so, and after the grace time the app leaves.
+    assert!(client.app().banner().unwrap().0.contains("host stopped"));
+    for _ in 0..5 {
+        client.step();
+        let Some(app) = &mut client.app else { break };
+        let s = client.session.as_mut().unwrap();
+        app.frame(s, &PlayInput::default(), 1.0);
+    }
+    assert!(client.app().ended().is_some());
+}
+
+/// A client that quits tells the host, which frees the seat at once.
+#[test]
+fn a_client_that_quits_frees_its_seat_on_the_host() {
+    let mut host_app0 = host_app("1_1_jungle");
+    let port = host_port(&host_app0);
+    let mut hs = session();
+    host_app0.level_started(&mut hs, "1_1_jungle");
+    let mut host = Some((host_app0, hs));
+    let mut client = ClientSide::new(port, Duration::from_millis(10));
+    assert!(run_until(&mut host, &mut client, 20, in_sync));
+    assert_eq!(host.as_ref().unwrap().1.seat_count(), 2);
+    client.app = None;
+    let mut none = ClientSide {
+        app: None,
+        session: None,
+        loading: None,
+        load: Duration::ZERO,
+        loaded: Vec::new(),
+    };
+    assert!(run_until(&mut host, &mut none, 5, |h, _| h
+        .as_ref()
+        .is_some_and(|(_, s)| s.seat_count() == 1)));
+}
