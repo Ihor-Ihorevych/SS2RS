@@ -3414,6 +3414,9 @@ pub mod coop_replication;
 #[path = "coop_predict.rs"]
 pub mod coop_predict;
 
+#[path = "coop_debug.rs"]
+pub mod coop_debug;
+
 #[path = "play_checkpoint.rs"]
 mod checkpoint;
 

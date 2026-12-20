@@ -267,20 +267,23 @@ impl<T: Transport> ClientLink for NetClientLink<T> {
 // Construction and the per-frame drivers.
 // ---------------------------------------------------------------------------------------------------------------
 
-/// The host's runtime over UDP on `0.0.0.0:port`, refusing clients on another level.
+/// The host's runtime over UDP on `0.0.0.0:port` (`0` picks a free port), refusing clients on another level.
 ///
 /// # Errors
 /// The port could not be bound.
 pub fn udp_host(port: u16, level: &str) -> Result<HostRuntime<NetHostLink<UdpTransport>>, String> {
     let transport = UdpTransport::bind(("0.0.0.0", port))
         .map_err(|e| format!("--host: cannot listen on UDP port {port}: {e}"))?;
+    Ok(host_over(transport, level))
+}
+
+/// A host runtime over any transport (the tests use the loopback and impaired sockets).
+pub fn host_over<T: Transport>(transport: T, level: &str) -> HostRuntime<NetHostLink<T>> {
     let mut cfg = HostConfig::new(handshake());
     cfg.max_players = MAX_PLAYERS;
     cfg.tick_hz = TICK_HZ;
     cfg.mod_hash = level_hash(level);
-    Ok(HostRuntime::new(NetHostLink::new(HostEndpoint::new(
-        transport, cfg,
-    ))))
+    HostRuntime::new(NetHostLink::new(HostEndpoint::new(transport, cfg)))
 }
 
 /// The client's runtime joining the host at `addr` (`HOST:PORT`).
@@ -293,10 +296,16 @@ pub fn udp_client(
     level: &str,
     now_us: u64,
 ) -> Result<ClientRuntime<NetClientLink<UdpTransport>>, String> {
-    let remote: SocketAddr = addr
+    let found: Vec<SocketAddr> = addr
         .to_socket_addrs()
         .map_err(|e| format!("--connect: cannot resolve {addr:?}: {e}"))?
-        .next()
+        .collect();
+    // A host listens on IPv4 (`0.0.0.0`), and `localhost` may resolve to `::1` first: IPv4 wins.
+    let remote = found
+        .iter()
+        .find(|a| a.is_ipv4())
+        .or(found.first())
+        .copied()
         .ok_or_else(|| format!("--connect: {addr:?} has no address"))?;
     let mut transport = UdpTransport::bind_for(remote)
         .map_err(|e| format!("--connect: cannot open a UDP socket: {e}"))?;
@@ -344,3 +353,11 @@ pub fn client_frame<T: Transport, G: CoopReplica>(
 #[cfg(test)]
 #[path = "coop_net_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "coop_net_udp_tests.rs"]
+mod udp_tests;
+
+#[cfg(test)]
+#[path = "coop_desync_tests.rs"]
+mod desync_tests;
