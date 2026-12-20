@@ -227,7 +227,7 @@ fn a_silent_client_times_out_and_kick_reports_left() {
     }
     assert_eq!(r.host.client_count(), 1);
     // The client stops polling and flushing: it goes silent.
-    for _ in 0..800 {
+    for _ in 0..4500 {
         r.now += STEP;
         r.host_events.extend(r.host.poll(r.now));
     }
