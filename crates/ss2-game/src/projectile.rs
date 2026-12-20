@@ -780,6 +780,9 @@ pub struct ProjectileWorld {
     live: Vec<Projectile>,
     /// The player, as a homing candidate/target ([`Self::set_player`]).
     player: Option<SeekPoint>,
+    /// The other players of a team ([`Self::set_other_players`]).
+    #[serde(skip)]
+    others: Vec<SeekPoint>,
     /// The projectiles that burst and were not yet taken ([`Self::take_bursts`]), for the presentation only; at
     /// most [`crate::combat_fx::MAX_QUEUED`], the oldest dropped.
     bursts: std::collections::VecDeque<ProjectileBurst>,
@@ -801,6 +804,7 @@ impl ProjectileWorld {
             next_id: 0,
             live: Vec::new(),
             player: None,
+            others: Vec::new(),
             bursts: std::collections::VecDeque::new(),
             surfaces: SurfaceTable::default(),
             deliveries: Vec::new(),
@@ -916,6 +920,30 @@ impl ProjectileWorld {
             .max(live.iter().map(|p| p.id.0 + 1).max().unwrap_or(0));
         self.live = live;
         true
+    }
+
+    /// The other players of a team as homing targets of puppets' shots (T08-041), each with an id of
+    /// its own; a shot keeps the one it found and otherwise takes the nearest of them and
+    /// [`Self::set_player`]'s.
+    pub fn set_other_players(&mut self, others: Vec<SeekPoint>) {
+        self.others = others;
+    }
+
+    /// The player a shot at `at` that already follows `current` homes on.
+    fn seek_player(&self, at: Vec3, current: Option<TargetId>) -> Option<SeekPoint> {
+        let all = || self.player.iter().chain(self.others.iter());
+        if let Some(id) = current
+            && let Some(pl) = all().find(|pl| pl.id == id)
+        {
+            return Some(*pl);
+        }
+        all()
+            .min_by(|a, b| {
+                (a.position - at)
+                    .length_squared()
+                    .total_cmp(&(b.position - at).length_squared())
+            })
+            .copied()
     }
 
     /// How many projectiles are currently flying.
@@ -1341,13 +1369,18 @@ impl ProjectileWorld {
         let mut explosions = Vec::new();
         let mut i = 0;
         while i < self.live.len() {
+            // A player's own shot looks for puppets (it needs the player's id, as its owner).
+            let seek = match self.player {
+                Some(pl) if pl.id == self.live[i].owner => self.player,
+                _ => self.seek_player(self.live[i].position, self.live[i].homing_target),
+            };
             let outcome = Self::step_one(
                 &mut self.live[i],
                 dt,
                 world,
                 gravity,
                 targets,
-                self.player,
+                seek,
                 &self.surfaces,
             );
             match outcome {

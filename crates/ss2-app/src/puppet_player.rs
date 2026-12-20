@@ -112,6 +112,8 @@ pub(crate) struct PlayerBody {
     textures: BTreeMap<String, Option<TextureHandle>>,
     textures_for: Option<u64>,
     rolls: u64,
+    /// The body of another player (T08-041): drawn whenever that player lives, whatever the view.
+    other_player: bool,
 }
 
 /// The tool a weapon puts in one hand: its right-hand tool in the right, its left-hand tool in the left.
@@ -183,6 +185,14 @@ fn read_flash_slots(vfs: &dyn Vfs, ctl_path: &str) -> Option<Vec<FlashSlot>> {
 }
 
 impl PlayerBody {
+    /// The body of another seat of a hosted session.
+    pub(crate) fn for_other_player() -> Self {
+        Self {
+            other_player: true,
+            ..Self::default()
+        }
+    }
+
     /// Add Sam's draws (hidden) to `draws`: call whenever the puppets' part of the skinned pool is rebuilt.
     pub(crate) fn add(
         &mut self,
@@ -281,7 +291,11 @@ impl PlayerBody {
             self.looked = true;
             self.animation = BodyAnimation::load(vfs, PLAYER_MODEL, PLAYER_PARAMS);
         }
-        let behind = session.renders_in_third_person() || session.shows_dead_body();
+        let behind = if self.other_player {
+            session.vitals().is_alive()
+        } else {
+            session.renders_in_third_person() || session.shows_dead_body()
+        };
         self.follow_hands(renderer, vfs, cache, hands, session.hands_busy(), behind);
         if !behind {
             self.pending.clear();
