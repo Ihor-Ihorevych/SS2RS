@@ -18,7 +18,7 @@
 //! blob, so that one changing size moves nothing before it.
 //!
 //! ```text
-//! u8 version | u8 viewer | u8 players | players * PLAYER (41 bytes)
+//! u8 version | u8 viewer | u8 partial | u8 players | players * PLAYER (41 bytes)
 //! PROGRESS (fixed) | u16 n | n * PUPPET (64) | u16 n | n * BODY (55) items | u16 n | n * BODY props
 //! u16 n | n * (u64 id, u16 phase) | blobs: puppet animation (per puppet), doors, movers,
 //! projectiles, corpses, level exit
@@ -34,7 +34,12 @@
 //! message) goes as [`NetEvent`]s, reliably and in order. A replica turns them into the queues the
 //! app already reads, or into [`PlaySession::take_replica_events`].
 //!
-//! **Not yet:** per-viewer interest filtering, the hulls of moved props and doors on the replica.
+//! **Relevancy and budget** (T08-051, [`relevancy`]): a viewer's first snapshot is whole (a flag
+//! byte after the viewer says whether a snapshot is partial); later ones carry only the puppets,
+//! items and props that changed and matter to that viewer within a byte cap, and a destroyed-ids
+//! list after the blobs. What is not listed on a partial snapshot stays as it is.
+//!
+//! **Not yet:** the hulls of moved props and doors on the replica.
 
 use std::collections::BTreeMap;
 
@@ -48,7 +53,7 @@ use crate::mechanisms::{DoorRuntime, MoverRuntime};
 use crate::puppet_anim::AnimIntent;
 
 /// The first byte of every snapshot; a snapshot of another version is ignored.
-pub const VERSION: u8 = 1;
+pub const VERSION: u8 = 2;
 
 /// Positions are sent in units of this many metres.
 pub const POSITION_UNIT: f32 = 1.0 / 64.0;
@@ -148,6 +153,8 @@ pub struct PlayerNet {
 
 #[path = "coop_events.rs"]
 pub mod events;
+#[path = "coop_relevancy.rs"]
+pub mod relevancy;
 pub use events::{
     FIRE_REPEAT, HEAVY_HIT, MAX_EVENT_BYTES, MAX_EVENTS_PER_TICK, NetEvent, NetSurface,
     ReplicaEvent,
@@ -175,21 +182,70 @@ pub fn take_events(session: &mut PlaySession) -> Vec<Vec<u8>> {
     out
 }
 
-/// The host's world as `viewer` needs it, whole. Every viewer gets the same world today.
+/// The host's world as `viewer` needs it, whole: every entity, and a replica removes what is
+/// absent. This is the join snapshot; [`encode_snapshot_budgeted`] is the steady one.
 #[must_use]
 pub fn encode_snapshot(session: &PlaySession, viewer: PlayerSlot) -> Vec<u8> {
     let net = session.gameplay().replica_capture();
-    let players: Vec<PlayerNet> = session
+    let players = session_players(session);
+    write_snapshot(session, viewer, &net, &players, None)
+}
+
+/// The host's world as `viewer` needs it within the byte budget (T08-051, [`relevancy`]): whole
+/// for a viewer's first snapshot, partial afterwards. Per-viewer memory lives in the session.
+#[must_use]
+pub fn encode_snapshot_budgeted(session: &PlaySession, viewer: PlayerSlot) -> Vec<u8> {
+    let mut net = session.gameplay().replica_capture();
+    let players = session_players(session);
+    let mut views = session
+        .coop_views
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (cfg, st) = views.viewer(viewer.0);
+    if st.is_new() {
+        st.begin(&net);
+        let bytes = write_snapshot(session, viewer, &net, &players, None);
+        st.note_bytes(bytes.len());
+        return bytes;
+    }
+    net.partial = true;
+    let destroyed = st.advance(&net);
+    // What the rest of the snapshot takes, to know what is left for the entities.
+    let bare = relevancy::Selected {
+        destroyed: destroyed.clone(),
+        ..relevancy::Selected::default()
+    };
+    let overhead = write_snapshot(session, viewer, &net, &players, Some(&bare)).len();
+    let pool = cfg.cap_bytes.saturating_sub(overhead);
+    let sel = st.select(&cfg, &net, &players, pool, destroyed);
+    let bytes = write_snapshot(session, viewer, &net, &players, Some(&sel));
+    st.note_bytes(bytes.len());
+    bytes
+}
+
+fn session_players(session: &PlaySession) -> Vec<PlayerNet> {
+    session
         .seated()
         .into_iter()
         .filter_map(|slot| session.player_net(slot))
-        .collect();
+        .collect()
+}
+
+/// Writes a snapshot; `sel` `None` is a whole one.
+fn write_snapshot(
+    session: &PlaySession,
+    viewer: PlayerSlot,
+    net: &WorldNet,
+    players: &[PlayerNet],
+    sel: Option<&relevancy::Selected>,
+) -> Vec<u8> {
     let projectiles = session.projectiles().replicate();
     let mut w = Writer::default();
     w.u8(VERSION);
     w.u8(viewer.0);
+    w.u8(u8::from(sel.is_some()));
     w.u8(players.len() as u8);
-    for p in &players {
+    for p in players {
         w.player(p);
     }
     // Progress.
@@ -206,14 +262,28 @@ pub fn encode_snapshot(session: &PlaySession, viewer: PlayerSlot) -> Vec<u8> {
     let (left, total) = net.progress.timer.unwrap_or((0.0, 0.0));
     w.u32((left.max(0.0) * 1000.0) as u32);
     w.u32((total.max(0.0) * 1000.0) as u32);
-    // Fixed sections.
-    w.u16(net.puppets.len().min(MAX_SECTION) as u16);
-    for p in net.puppets.iter().take(MAX_SECTION) {
+    // Fixed sections: the chosen records, by id.
+    let pick = |all: &'_ [BodyNet], which: Option<&[usize]>| -> Vec<BodyNet> {
+        match which {
+            None => all.iter().take(MAX_SECTION).cloned().collect(),
+            Some(ix) => ix.iter().map(|&i| all[i].clone()).collect(),
+        }
+    };
+    let puppets: Vec<&PuppetNet> = match sel {
+        None => net.puppets.iter().take(MAX_SECTION).collect(),
+        Some(s) => s.puppets.iter().map(|&i| &net.puppets[i]).collect(),
+    };
+    w.u16(puppets.len() as u16);
+    for p in &puppets {
         w.puppet(p);
     }
-    for bodies in [&net.items, &net.props] {
-        w.u16(bodies.len().min(MAX_SECTION) as u16);
-        for b in bodies.iter().take(MAX_SECTION) {
+    for (all, which) in [
+        (&net.items, sel.map(|s| s.items.as_slice())),
+        (&net.props, sel.map(|s| s.props.as_slice())),
+    ] {
+        let bodies = pick(all, which);
+        w.u16(bodies.len() as u16);
+        for b in &bodies {
             w.body(b);
         }
     }
@@ -223,7 +293,7 @@ pub fn encode_snapshot(session: &PlaySession, viewer: PlayerSlot) -> Vec<u8> {
         w.u16(*phase);
     }
     // Blobs.
-    for p in net.puppets.iter().take(MAX_SECTION) {
+    for p in &puppets {
         w.blob(&rmp_serde::to_vec(&(p.intent, &p.locomotion)).unwrap_or_default());
     }
     w.blob(&rmp_serde::to_vec(&net.doors).unwrap_or_default());
@@ -231,6 +301,12 @@ pub fn encode_snapshot(session: &PlaySession, viewer: PlayerSlot) -> Vec<u8> {
     w.blob(&projectiles);
     w.blob(&rmp_serde::to_vec(&net.corpses).unwrap_or_default());
     w.string(net.progress.level_exit.as_deref().unwrap_or(""));
+    // Destroyed ids (partial snapshots only), after everything else so a death moves nothing.
+    let gone = sel.map_or(&[][..], |s| s.destroyed.as_slice());
+    w.u16(gone.len().min(MAX_SECTION) as u16);
+    for id in gone.iter().take(MAX_SECTION) {
+        w.u64(id.to_u64());
+    }
     w.0
 }
 
@@ -309,7 +385,19 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
             transform: p.transform,
         })
         .collect();
-    session.remote_push(tick, &decoded.players, &puppets);
+    let destroyed: Vec<u64> = decoded
+        .world
+        .destroyed
+        .iter()
+        .map(|id| id.to_u64())
+        .collect();
+    session.remote_push(
+        tick,
+        &decoded.players,
+        &puppets,
+        decoded.world.partial,
+        &destroyed,
+    );
     session.place_remote();
 }
 
@@ -387,12 +475,16 @@ fn decode_snapshot(bytes: &[u8]) -> Option<Decoded> {
         return None;
     }
     let _viewer = r.u8()?;
+    let partial = r.u8()? != 0;
     let count = usize::from(r.u8()?);
     let players = (0..count).map(|_| r.player()).collect::<Option<Vec<_>>>()?;
     let kills = r.u32()?;
     let score = r.i64()?;
     let play_time = r.u32()? as f32 / 1000.0;
-    let mut world = WorldNet::default();
+    let mut world = WorldNet {
+        partial,
+        ..WorldNet::default()
+    };
     world.progress.chapter = EntityId::from_u64(r.u64()?);
     let has_counter = r.u8()? != 0;
     let counter = (r.i32()?, r.i32()?);
@@ -434,6 +526,10 @@ fn decode_snapshot(bytes: &[u8]) -> Option<Decoded> {
     world.corpses = rmp_serde::from_slice(r.blob()?).ok()?;
     let exit = r.string()?;
     world.progress.level_exit = (!exit.is_empty()).then_some(exit);
+    let n = usize::from(r.u16()?);
+    for _ in 0..n {
+        world.destroyed.push(EntityId::from_u64(r.u64()?));
+    }
     Some(Decoded {
         players,
         kills,
@@ -462,6 +558,31 @@ impl PlaySession {
             crouched: i.crouched,
             inventory: i.inventory,
         })
+    }
+
+    /// The next snapshot for `slot` is a whole one (a client came or went).
+    pub fn coop_resync(&self, slot: PlayerSlot) {
+        self.coop_views
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .resync(slot.0);
+    }
+
+    /// Sets the relevancy and byte-budget knobs for every client (T08-051).
+    pub fn set_coop_budget(&self, budget: relevancy::Budget) {
+        self.coop_views
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .config = budget;
+    }
+
+    /// What the last snapshot for `slot` cost and left out (T08-051).
+    #[must_use]
+    pub fn coop_budget_stats(&self, slot: PlayerSlot) -> Option<relevancy::BudgetStats> {
+        self.coop_views
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .stats(slot.0)
     }
 
     /// Whether this session is a co-op replica.
@@ -794,7 +915,8 @@ impl Writer {
         self.transform(&p.transform);
         self.f32(p.health);
         self.u8(u8::from(p.alive) | (u8::from(p.hidden) << 1));
-        self.u8(0);
+        // What its animation is about: the host's relevancy filter sees a change of it.
+        self.u8(p.intent as u8);
     }
     fn body(&mut self, b: &BodyNet) {
         self.u64(b.id.to_u64());
@@ -946,6 +1068,7 @@ impl<'a> Reader<'a> {
             hidden: flags & 2 != 0,
             intent: AnimIntent::default(),
             locomotion: crate::moving_anim::Locomotion::default(),
+            urgent: false,
         })
     }
     fn body(&mut self) -> Option<BodyNet> {

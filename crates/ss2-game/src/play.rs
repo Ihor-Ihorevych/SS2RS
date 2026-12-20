@@ -387,6 +387,9 @@ pub struct PlaySession {
     coop_events: Vec<Vec<u8>>,
     /// What a co-op host watches to make its events (T08-037, module `coop_replication`).
     coop_host: coop_replication::HostEvents,
+    /// What a co-op host remembers of what it sent each client, for the relevancy filter and the
+    /// byte budget (T08-051); behind a lock because the snapshot is made from `&self`.
+    coop_views: std::sync::Mutex<coop_replication::relevancy::CoopViews>,
     /// Seconds a player just seated takes no damage (T08-037); per player.
     spawn_protection: f32,
     /// The auto-aim's capture angle over the distance (T09-236, [`crate::auto_aim`]).
@@ -523,6 +526,7 @@ impl PlaySession {
             rewound: None,
             coop_events: Vec::new(),
             coop_host: Default::default(),
+            coop_views: Default::default(),
             spawn_protection: 0.0,
             auto_aim_angle: AutoAimAngle::retail(),
             auto_aiming: true,
