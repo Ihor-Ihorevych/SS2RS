@@ -2779,11 +2779,8 @@ impl App {
                     // T08-043: the host hears the shots of the other seats where they stand.
                     // T08-048: another seat's Serious Bomb whites the host's view out too, but weaker.
                     if !playing.seat_weapons.take_bombed().is_empty() {
-                        playing.bomb_glare = Some((
-                            SeriousBombGlare::read_or_retail(vfs),
-                            0.0,
-                            OTHER_BOMB_GLARE,
-                        ));
+                        playing.bomb_glare =
+                            Some((SeriousBombGlare::read_or_retail(vfs), 0.0, OTHER_BOMB_GLARE));
                     }
                     for (slot, weapon, _) in playing.seat_weapons.take_fired() {
                         if let Some(info) = playing.session.player_info(slot) {
@@ -4023,7 +4020,11 @@ impl App {
             && let Some(metrics) =
                 ss2_ui::scale::ScreenMetrics::for_window(window_px.0, window_px.1)
         {
-            crate::scoreboard::draw(&mut self.draw_list, metrics.visible_area(), &self.scoreboard);
+            crate::scoreboard::draw(
+                &mut self.draw_list,
+                metrics.visible_area(),
+                &self.scoreboard,
+            );
         }
         let rendering = Instant::now();
         // T10-007b: the console and the frame-rate overlay, over whatever is drawn.
