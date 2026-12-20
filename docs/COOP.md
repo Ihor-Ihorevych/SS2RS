@@ -1,0 +1,171 @@
+# Co-op player guide
+
+How to play SS2RS together over a network. Written from the code of 2026-12-20; where a point could not be checked in
+code it says so ("not verified"). Architecture is in [`NETCODE.md`](NETCODE.md), the wire format in [`PROTOCOL.md`](PROTOCOL.md).
+
+## 1. What co-op is here
+
+- **The host decides everything.** One player runs the real game (enemies, scripts, damage, pickups, level changes). The
+  others are clients: they send their keys and mouse, and the host sends back the state of the world.
+- **Your own movement feels immediate.** A client predicts its own player and is corrected when the host disagrees.
+  Other players and enemies are drawn a little in the past, blended between snapshots.
+- **Same build on every machine.** The handshake compares a protocol version and a hash of the message layout. A different
+  build is refused (section 6).
+- **Everyone needs the game.** The game data is each player's own copy; nothing of it travels over the network.
+- Over the network the host runs at 60 ticks per second and sends 30 snapshots per second.
+
+## 2. Start a game
+
+**From the menu.** Main menu, CO-OP. One form: Mode (Host or Join, change with Left and Right), Level (host only; Left and
+Right), Port (host) or Address (join, `HOST` or `HOST:PORT`), Name, Start, Back. The host form shows where the others can
+reach this machine. A joining player does not pick a level: the host announces its level and the client loads it, and when
+the host changes level (exit, chapter change, restart) the clients follow with their seats (T08-049). If you join before the
+host has chosen, you see "Waiting for the host to choose the level...".
+
+**From the command line.**
+
+```
+ss2-app --level 1_1_jungle --host              # listens on UDP 25600, you are player 0
+ss2-app --level 1_1_jungle --host 27000        # another port
+ss2-app --connect 192.168.1.20 --name Ann      # joins port 25600
+ss2-app --connect 192.168.1.20:27000 --name Bo
+```
+
+`--name` defaults to `Sam`. `--host` and `--connect` cannot be combined. The host needs `--level`; whether a client may omit
+`--level` on the command line is covered by T08-058 (a test task); not verified here, use the menu if it does not work.
+
+## 3. Network setup
+
+Co-op uses **plain UDP**, one port, default **25600**. Only the host needs to be reachable; clients just send to it.
+
+- **Same room (LAN).** Give the others the host's local address (for example `192.168.1.20`). Windows asks once whether
+  `ss2-app` may use the network: allow it on private networks, or the clients see "Connecting..." forever.
+- **Over the internet.** The host forwards **UDP** port 25600 (or the chosen one) on the router to its PC, allows the port in
+  the firewall, and gives the others its public IP address. Some providers share one address between many customers
+  (carrier-grade NAT); forwarding does not work there.
+- **VPN tools** (Hamachi, ZeroTier, Tailscale and the like) work because they carry plain UDP: everyone joins the same
+  virtual network, and the clients use the host's virtual address. Often the easiest way.
+- **Not available yet:** NAT traversal (hole punching), a relay, invite codes, a server list, LAN discovery. The host's
+  address must be given to the others by hand.
+- **Traffic:** a few kB per second per player. A snapshot is capped at about 6 kB per client; far enemies are sent less often.
+  Read `net_graph 1` (section 5) for the real figures.
+- **Player limit:** 4 players (the app sets it, `MAX_PLAYERS` in `coop_net.rs`). The game layer allows up to 8 seats
+  (`ss2_game::coop::MAX_PLAYERS`), but the app does not offer more. A fifth player is refused with "server full".
+
+## 4. In the game
+
+- **F2** (held) shows the scoreboard: name, kills, deaths, ping. Your own row says "(you)". A kill count that this machine does
+  not know shows "-". The key can be rebound in the controls menu (it is the scoreboard action).
+- **Names** of the other players float above their heads.
+- **Friendly fire is off**: players do not hurt each other (an option in the game layer, `set_coop_friendly_fire`; no
+  menu entry for it yet).
+- **Enemies** pick the nearest living player; their toughness scales with the number of players.
+- **Dying.** Lives are per seat and a team rule applies: a seat should not stay dead for good while a teammate lives
+  (T08-055). A respawn at a checkpoint gives a short protection of 1.5 s (the value is a guess, not measured against the
+  original). A dead player watches a living teammate. When the whole team is dead the chapter restarts and everyone comes
+  back with a full set of lives (a stand-in: the original restores each player's saved lives).
+- **Weapons and ammo belong to the host's copy of your seat.** What you pick up and which weapon you hold is decided by the
+  host and shown to you; your weapon keys are requests.
+- **Host changes level:** the clients load the new level and keep their seats. While the host reads its statistics screen the
+  snapshots stop and clients show "Waiting for the host...".
+- **A player freezes or drops.** The host forgets a silent client after 10 s but **holds the seat for 60 s**. The client reconnects
+  by itself with its seat token and gets the same seat back. If it comes back later than that, the seat is free and it joins as a new
+  player.
+- **Joining a running game** works at any time while there is a free seat: the new player gets the whole world in one go
+  (about half a second on a good link).
+
+## 5. Diagnostics
+
+**`net_graph 1`** in the console (back quote key, then `net_graph 1`; `0` switches it off). A client shows:
+
+- `ping` and `loss`: round trip to the host and the share of lost packets, measured over a short window.
+- `in` and `out` bytes per second.
+- `snapshot full N B, delta N B (x full, y delta)`: size of the last whole and the last delta snapshot, and how many of each
+  arrived. A healthy game shows mostly deltas.
+- `prediction: corrections/s, snaps, max error, unacked`: how often your predicted movement had to be corrected, how many
+  times it jumped (a snap), the biggest error in metres and how many of your inputs the host has not yet confirmed.
+  Corrections now and then are normal; many per second on a quiet link is a bug (report the level).
+- `jitter`: spread of the snapshot arrival times in ms.
+
+The host shows its port, the number of clients, bytes in and out per second and the count of full and delta snapshots sent.
+
+**`--bad-network <preset>`** puts a simulated bad link in front of the socket, on either side; each direction gets the
+preset, so the round trip is twice the delay. Presets (delay, jitter, loss): `lan` (0.5 ms, 0.2 ms, none), `broadband`
+(15 ms, 5 ms, 0.1 %), `lte` or `mobile` (50 ms, 20 ms, 1 %), `wifi` (30 ms, 40 ms, 5 %, some reordering), `satellite` (300 ms,
+30 ms, 0.5 %), `bad` (100 ms, no jitter, 2 %; the acceptance profile of the roadmap).
+
+**Test on one PC** with two instances:
+
+```
+ss2-app --level 1_1_jungle --host 25600 --bad-network bad
+ss2-app --level 1_1_jungle --connect 127.0.0.1:25600 --name Ann --bad-network bad
+```
+
+**Log lines** (the log or the console you started the app from): `co-op: player joined`, `co-op: player left`,
+`co-op: connected to the host`, `co-op: the host refused us` (with the reason), `co-op: connection lost`,
+`co-op: level announced`, `co-op: the host announced a level`, `co-op: no room for the joining player`,
+`co-op: a broken input was dropped`, `co-op: simulated bad network`.
+
+**On the screen** a client shows a banner: "Connecting to ADDRESS...", "Waiting for the host to choose the level...",
+"Waiting for the host's first snapshot...", "Connection interrupted, trying to reach the host...", "Waiting for the host...",
+"The host refused: REASON", "Connection lost: REASON". About 3 s after a refusal or a loss the client returns to the menu.
+The window title states: not verified.
+
+## 6. Troubleshooting by symptom
+
+- **"Connecting..." forever.** The packets do not arrive: a firewall (allow `ss2-app`, UDP), a wrong address or port, the router
+  not forwarding UDP, or the host not running yet. On one PC try `127.0.0.1`. A different build usually gives a refusal, but a
+  very old build that does not know the handshake may only time out.
+- **"The host refused: ..."** The reasons the code knows: version mismatch (the message says the host's version: update the
+  older side), schema mismatch (same version, different message layout: use the same build), mod mismatch, bad password, server
+  full, banned, invalid name (empty, too long, control characters), name taken (another player has it: use `--name`), auth
+  failed, rate limited (too many wrong tries: wait). The app sets no password and has no mods today, so the ones you will see
+  are version, schema, full and name taken.
+- **Rubber-banding.** Look at `loss` and `ping` and at `corrections/s` and `snaps`. Loss above a few percent or a ping above
+  about 150 ms is felt. Try a wired link or a VPN with a better route. Test whether it is the link with `--bad-network`.
+- **Enemy positions jump.** By design far enemies (more than about 80 m from every player) are updated every fourth snapshot,
+  and ones out of reach are left out; they refresh when someone comes near. Near enemies should be smooth: if not, check jitter.
+- **No sound or flash of other players' shots.** Muzzle flashes, tracers, grenades and the Serious Bomb of others come as events
+  from the host; one lost on the way is not repeated. If it is always missing for one weapon, report the weapon.
+- **Cannot pick up or switch a weapon.** The host's copy of your seat is the truth. A pickup is given by the host; a switch is a
+  request that the host may refuse (no ammo, weapon not owned). Check that `ping` is not very high.
+- **The client goes back to the menu after the host's level change.** It should follow. Report it with the host's log; T08-058
+  tests this path.
+
+## 7. Known gaps
+
+- No text chat (the event type exists in the roadmap, no UI).
+- No internet relay, NAT traversal, invite codes or LAN discovery; the app has no server list.
+- No encryption or authentication (T08-027 is not done): everything is plain UDP, a person who can see the traffic can read it and
+  a forged packet is only checked for sanity. Do not host for strangers on a network you do not trust.
+- The dedicated server `ss2-server` does not yet serve a co-op game over the network (T08-020b); the host is always a player.
+- The spawn protection value (1.5 s) and several co-op rules are stand-ins; see the roadmap lines T08-052, T08-055 and later.
+- Prediction on rough geometry may still correct more often than it should (T08-053). A level reset after a team wipe may leave
+  level-placed enemies missing on a client (T08-057). Hardening against hostile packets is in progress (T08-059).
+- The snapshot cap and relevancy distances are tuned by test, not by play on real internet links.
+
+## 8. For developers
+
+- `crates/ss2-app/src/coop_runtime.rs`: command-line flags, the host and client loops, the input encoding.
+- `crates/ss2-app/src/coop_net.rs`: UDP host and client runtimes, the handshake, player limit. `coop_impair.rs`: `--bad-network`.
+- `crates/ss2-app/src/coop_app.rs`: the app side (banner, `net_graph` lines). `coop_keys.rs`: weapon and grenade keys.
+  `scoreboard.rs`, `name_tags.rs`, `app_coop_menu.rs`; the menu form is `crates/ss2-ui/src/coop_menu.rs`.
+- `crates/ss2-game/src/coop.rs` (traits, `NetInput`, tick and snapshot rates), `coop_replication.rs` (snapshots, relevancy),
+  `coop_events.rs` (one-shot events), `coop_debug.rs` (the desync detector), `play_seats.rs` (several players in one session).
+- `crates/ss2-transport` (`endpoint.rs`: host and client endpoints, deltas, seat hold, rejoin; UDP and loopback transports,
+  `Impaired`) and `crates/ss2-net` (session handshake, time sync, netsim presets).
+
+Quick tests, one crate at a time and filtered, for example:
+
+```
+cargo test -p ss2-app coop_ -- --test-threads=2
+cargo test -p ss2-transport
+cargo test -p ss2-game coop
+```
+
+Data-gated tests on real levels need the game: set `SS2_DATA_DIR` to the game folder and run for example
+`cargo test -p ss2-app coop_real_level -- --test-threads=1` (they skip without the variable, and take minutes).
+
+**Desync detector:** `ss2_game::coop_debug::first_difference(&host, &replica)` compares a host session with a replica session
+(players, puppets, items, props, doors, corpses, progress) and returns the first differing field with both values, or `None`.
+The tests in `coop_desync_tests.rs`, `coop_coverage_tests.rs` and `coop_real_level_tests.rs` call it after scripted runs.
