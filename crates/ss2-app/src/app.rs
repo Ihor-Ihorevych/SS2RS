@@ -2443,7 +2443,12 @@ impl App {
                 );
                 // T09-073: lines a level script made the player say (`SayNetricsa`/`SayPlayer`):
                 // queued on the HUD (T10-003), which shows each for its stay.
+                let me = playing.session.local_slot();
                 for line in playing.session.gameplay_mut().take_script_messages() {
+                    // T08-055: a line to another seat is not for this screen.
+                    if !line.clear && !line.is_for(me) {
+                        continue;
+                    }
                     // T09-538: `ClearConversation`.
                     if line.clear {
                         self.hud.clear_conversation();

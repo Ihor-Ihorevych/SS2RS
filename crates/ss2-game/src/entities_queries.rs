@@ -197,11 +197,12 @@ impl GameplayWorld {
     ) -> Option<MacroValue> {
         let arg = |i: usize| args.get(i).cloned().unwrap_or_default();
         match name {
-            // T09-195: who took the item. There is one player, so it is the first one.
+            // T09-195: who took the item (T08-055: the seat that did).
             "GetPicker" => {
                 let item = target.entity()?;
                 if self.picked_items.contains(&item) {
-                    Some(MacroValue::Entity(super::player_entity_id(0)))
+                    let slot = self.picked_by.get(&item).copied().unwrap_or(0);
+                    Some(MacroValue::Entity(super::player_entity_id(slot)))
                 } else {
                     self.items.contains_key(&item).then_some(MacroValue::Null)
                 }

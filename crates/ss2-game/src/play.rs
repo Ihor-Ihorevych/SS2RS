@@ -813,8 +813,9 @@ impl PlaySession {
             // and ticks the level's macro scripts (`crate::macros` module docs).
             self.gameplay.think_triggers(dt, self.feet());
             // T09-195: a script moved the player (applied before the areas are tested again).
-            if let Some((feet, forward)) = self.gameplay.take_script_teleport() {
-                self.for_each_player(|s| {
+            // T08-055: only the seat the script named is moved.
+            for (slot, feet, forward) in self.gameplay.take_script_teleports() {
+                self.as_player(crate::coop::PlayerSlot(slot as u8), |s| {
                     s.teleport(feet);
                     s.look_at(s.camera.position() + forward);
                 });
@@ -1299,9 +1300,13 @@ impl PlaySession {
             self.return_to_chapter(true);
             // The team starts the chapter again together.
             if self.is_coop() {
+                self.revive_if_out();
                 for slot in self.seated() {
                     if slot != self.active {
-                        self.as_player(slot, |s| s.respawn_in_team());
+                        self.as_player(slot, |s| {
+                            s.revive_if_out();
+                            s.respawn_in_team();
+                        });
                     }
                 }
             }
@@ -1899,11 +1904,8 @@ impl PlaySession {
                 self.game_mode.add_score(points);
             }
         }
-        let push = if world {
-            self.gameplay.take_player_push()
-        } else {
-            Vec3::ZERO
-        };
+        // T08-055: each seat takes the kicks aimed at it.
+        let push = self.gameplay.take_player_push_for(self.active_slot());
         self.walker.velocity += push;
         // A kick's throw lifts him off the ground, or its friction would eat it (T09-287).
         if push.y > 0.0 {
@@ -1938,7 +1940,10 @@ impl PlaySession {
             }
             self.walker.velocity = velocity;
         }
-        for amount in self.gameplay.take_script_player_damage() {
+        for amount in self
+            .gameplay
+            .take_script_player_damage_for(self.active_slot())
+        {
             hits.player.push((amount, DamageType::Unset));
         }
         for throw in self.gameplay.take_tool_throws() {
@@ -3093,7 +3098,22 @@ impl PlaySession {
     /// once this is true.
     #[must_use]
     pub fn game_over(&self) -> bool {
-        self.game_mode.is_game_over()
+        if !self.is_coop() {
+            return self.game_mode.is_game_over();
+        }
+        // T08-055: a team is over when every seat is out of lives (the active one's are in
+        // the game mode, the others' with the seat).
+        self.seat_info
+            .iter()
+            .enumerate()
+            .all(|(i, seat)| match seat {
+                None => true,
+                Some(info) if i == self.active.index() => {
+                    let _ = info;
+                    self.game_mode.is_game_over()
+                }
+                Some(info) => info.lives.is_some_and(|(_, over)| over),
+            })
     }
 
     /// "Continue Playing" from the game-over screen (boot type 4,
@@ -3106,8 +3126,18 @@ impl PlaySession {
     /// [`PlaySession`].
     pub fn continue_after_game_over(&mut self) {
         self.game_mode.continue_after_game_over();
+        for info in self.seat_info.iter_mut().flatten() {
+            info.lives = None;
+        }
         self.return_to_chapter(false);
         self.boot = Some(PlayerBoot::Continue);
+        if self.is_coop() {
+            for slot in self.seated() {
+                if slot != self.active {
+                    self.as_player(slot, |s| s.respawn_in_team());
+                }
+            }
+        }
     }
 
     /// The death or continue since the last call, whose weapons and ammunition the owner of the

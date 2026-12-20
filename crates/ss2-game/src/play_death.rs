@@ -41,14 +41,21 @@ impl PlaySession {
     /// lives left nothing does ([`PlaySession::game_over`]).
     #[must_use]
     pub fn waiting_to_respawn(&self) -> bool {
-        self.dying.is_some() && !self.game_over()
+        self.dying.is_some() && !self.seat_out()
+    }
+
+    /// Whether this seat lies dead: the death the session went through, or, on a client's
+    /// replica (which never runs the death itself), the host's word that the seat is dead
+    /// (T08-055).
+    pub(super) fn lies_dead(&self) -> bool {
+        self.dying.is_some() || (self.replica.is_some() && !self.vitals.is_alive())
     }
 
     /// The living teammate a dead player of a team watches: the next living seat after this one
     /// in slot order (T08-052). `None` for a lone player, a living one, or when nobody lives.
     #[must_use]
     pub fn spectated_slot(&self) -> Option<crate::coop::PlayerSlot> {
-        if !self.is_coop() || self.dying.is_none() {
+        if !self.is_coop() || !self.lies_dead() {
             return None;
         }
         let me = self.active.index();
@@ -110,7 +117,7 @@ impl PlaySession {
         };
         let seconds = seconds + dt;
         self.dying = Some(seconds);
-        if seconds >= DEATH_VIEW_SECONDS && input.fire && !self.fire_before && !self.game_over() {
+        if seconds >= DEATH_VIEW_SECONDS && input.fire && !self.fire_before && !self.seat_out() {
             // The press is spent on the respawn: the new player's weapon waits for the next.
             self.fire_taken = true;
             self.ask_respawn();
@@ -179,7 +186,10 @@ impl PlaySession {
 
     /// The view of a player lying dead, on foot; `None` alive (or in a ride).
     pub(super) fn death_camera(&self) -> Option<Camera> {
-        let seconds = self.dying?;
+        let seconds = self.dying.or_else(|| {
+            // A replica's seat has been dead as long as the view needs.
+            (self.replica.is_some() && !self.vitals.is_alive()).then_some(DEATH_VIEW_SECONDS)
+        })?;
         if seconds >= DEATH_VIEW_SECONDS
             && let Some(slot) = self.spectated_slot()
             && let Some(Some(mate)) = self.parked.get(slot.index())

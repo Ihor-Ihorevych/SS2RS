@@ -288,6 +288,9 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
             let now = s.play_time;
             s.power_ups.set_centis_left(now, &p.inventory.power_ups);
             s.vitals.set_replicated(p.health, p.armor, p.alive);
+            // T08-055: the record the scripts and the hunt read follows at once, not at the
+            // seat's next step.
+            s.sync_player_record();
             // The local player is predicted: reconciled with what the host did with the input
             // it acknowledges (T08-042). The others are placed from the interpolators below.
             if !slot_is_remote(p.slot, local) {
