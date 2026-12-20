@@ -243,6 +243,11 @@ impl PlayControls {
         std::mem::take(&mut self.throw_grenade)
     }
 
+    /// The co-op scoreboard key, held (T08-048).
+    pub(crate) fn scoreboard_held(&self) -> bool {
+        self.action_held(crate::controls::SCOREBOARD)
+    }
+
     /// The choose-left-weapon key, held.
     pub(crate) fn choose_left_held(&self) -> bool {
         self.action_held(CHOOSE_LEFT)

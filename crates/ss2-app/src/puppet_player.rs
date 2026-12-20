@@ -116,6 +116,8 @@ pub(crate) struct PlayerBody {
     other_player: bool,
     /// The clock of the last flash another player's shot was given (T08-048), for the rate limit.
     last_remote_flash: Option<f32>,
+    /// The next flash of another player's shot is on the left-hand weapon (dual weapons alternate; T08-048).
+    next_flash_left: bool,
 }
 
 /// The least time between two flashes shown for another player's shots: a held minigun sends an event every
@@ -478,7 +480,20 @@ impl PlayerBody {
             return;
         }
         self.last_remote_flash = Some(time);
-        self.fired(false, vec![(0.0, "Muzzle".to_string())], time);
+        // A dual weapon holds a tool in the left hand too: its shots flash the two hands in turn.
+        let left = self.hand_flash_left();
+        self.fired(left, vec![(0.0, "Muzzle".to_string())], time);
+    }
+
+    /// The hand the next remote flash is on: alternates between the hands when both hold a weapon.
+    fn hand_flash_left(&mut self) -> bool {
+        if self.hands[1].is_none() {
+            self.next_flash_left = false;
+            return false;
+        }
+        let left = self.next_flash_left;
+        self.next_flash_left = !left;
+        left
     }
 
     /// The flare's texture at `path` on the GPU, loaded the first time (drawn white when it cannot be).
@@ -622,6 +637,24 @@ mod remote_flash_tests {
     #[test]
     fn a_clock_that_went_back_flashes_again() {
         assert!(remote_flash_due(Some(5.0), 1.0));
+    }
+
+    #[test]
+    fn dual_weapon_flashes_alternate_between_the_hands() {
+        let mut body = PlayerBody::for_other_player();
+        body.shown = true;
+        body.hands = [Some("a.ctl".into()), Some("b.ctl".into())];
+        body.remote_fired(1.0);
+        body.remote_fired(2.0);
+        body.remote_fired(3.0);
+        let hands: Vec<bool> = body.pending.iter().map(|p| p.left).collect();
+        assert_eq!(hands, [false, true, false]);
+        let mut single = PlayerBody::for_other_player();
+        single.shown = true;
+        single.hands = [Some("a.ctl".into()), None];
+        single.remote_fired(1.0);
+        single.remote_fired(2.0);
+        assert!(single.pending.iter().all(|p| !p.left));
     }
 
     #[test]

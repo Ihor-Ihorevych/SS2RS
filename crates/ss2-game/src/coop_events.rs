@@ -234,6 +234,11 @@ pub enum NetEvent {
         /// The weapon in hand.
         weapon: u16,
     },
+    /// A player's Serious Bomb went off: the white-out and its sound (T08-048).
+    BombExploded {
+        /// Who threw it.
+        slot: PlayerSlot,
+    },
     /// A chapter began: the team's checkpoint.
     Checkpoint,
     /// The level is over: the next one's path.
@@ -476,6 +481,10 @@ impl NetEvent {
                 w.u8(slot.0);
                 w.u16(*weapon);
             }
+            Self::BombExploded { slot } => {
+                w.u8(26);
+                w.u8(slot.0);
+            }
             Self::Checkpoint => w.u8(22),
             Self::LevelExit(path) => {
                 w.u8(23);
@@ -634,6 +643,9 @@ impl NetEvent {
             21 => Self::WeaponFired {
                 slot: slot(&mut r)?,
                 weapon: r.u16()?,
+            },
+            26 => Self::BombExploded {
+                slot: slot(&mut r)?,
             },
             22 => Self::Checkpoint,
             23 => Self::LevelExit(r.string()?),

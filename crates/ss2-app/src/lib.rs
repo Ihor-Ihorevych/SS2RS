@@ -74,6 +74,7 @@ mod puppet_loops;
 mod puppet_render;
 mod save_writer;
 mod scenery_render;
+mod scoreboard;
 mod screenshot;
 mod script_anim;
 mod seat_weapons;

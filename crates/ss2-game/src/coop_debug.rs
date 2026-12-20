@@ -271,7 +271,8 @@ fn puppet_difference(h: &PuppetNet, r: &PuppetNet) -> Option<String> {
             h.intent, r.intent
         ));
     }
-    if h.locomotion != r.locomotion {
+    // The replica plays the clips on between two snapshots, so how far they have played is not compared.
+    if h.locomotion.without_phase() != r.locomotion.without_phase() {
         return Some(format!(
             "movement animation: host {:?} replica {:?}",
             h.locomotion, r.locomotion
