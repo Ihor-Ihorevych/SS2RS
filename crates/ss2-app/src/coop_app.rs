@@ -214,6 +214,12 @@ impl CoopApp {
         }
     }
 
+    /// A screen is over the game (Netricsa, a menu, the console, the scoreboard): the connection and the world go on
+    /// behind it with no input of the local player (T08-069).
+    pub(crate) fn modal_frame(&mut self, session: &mut PlaySession, dt: f32) {
+        self.frame(session, &PlayInput::default(), dt);
+    }
+
     /// Round trip (microseconds) and loss (tenths of a percent) of the link of `slot`, as this machine knows them (T08-062): a
     /// host for each client (an estimate from the snapshot confirmations), a client for its own link. `None` where unknown.
     pub(crate) fn link_of(
