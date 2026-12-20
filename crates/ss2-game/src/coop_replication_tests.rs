@@ -277,6 +277,14 @@ fn every_kind() -> Vec<NetEvent> {
             slot: PlayerSlot(1),
             model: "i.mdl".into(),
         },
+        NetEvent::ItemTaken {
+            slot: PlayerSlot(1),
+            effect: crate::items::ItemEffect::Ammo {
+                kind: crate::weapon_data::AmmoKind::Shells,
+                amount: 8,
+            },
+            full: true,
+        },
         NetEvent::PlayerDied {
             slot: PlayerSlot(1),
         },
@@ -502,4 +510,63 @@ fn the_local_player_is_moved_by_a_snapshot_only_when_far_off() {
         far.feet(),
         local
     );
+}
+
+// ---- the inventory of a seat (T08-045) ----------------------------------------------------------
+
+#[test]
+fn a_seats_inventory_goes_through_the_snapshot_and_follows_a_pickup() {
+    use crate::items::{ItemEffect, try_apply};
+    use crate::weapon_data::{AmmoKind, WeaponDataCache};
+    use crate::weapon_switch::{AutoChangeWeapon, OwnedWeapons, PlayerWeapons};
+
+    let (mut host, mut replica) = pair();
+    assert!(host.seat_player(PlayerSlot(1), "Two"));
+    run(&mut host, 2);
+    let mut cache = WeaponDataCache::new(false);
+    let vfs = ss2_vfs::MemoryVfs::new();
+    let mut owned = OwnedWeapons::EMPTY;
+    owned.insert(3);
+    let mut weapons = PlayerWeapons::new(owned, AutoChangeWeapon::Off, 12, &mut cache, &vfs);
+    host.set_seat_inventory(PlayerSlot(1), weapons.inventory_net());
+    let bytes = encode_snapshot(&host, PlayerSlot(1));
+    apply_snapshot(&mut replica, 3, 0, &bytes);
+    let seen = |r: &PlaySession| {
+        r.replica_players()
+            .iter()
+            .find(|p| p.slot == PlayerSlot(1))
+            .map(|p| p.inventory)
+            .expect("the seat is in the snapshot")
+    };
+    let first = seen(&replica);
+    assert_eq!(first.owned, (1 << 3) | (1 << 12));
+    assert_eq!(first.ammo[AmmoKind::Shells.index()], 0);
+
+    // The seat takes ammunition on the host: the next snapshot says so.
+    let mut vitals = crate::player::PlayerVitals::spawn(100.0, 0.0);
+    let mut pickups = crate::items::PlayerPickups::new();
+    let effect = ItemEffect::Ammo {
+        kind: AmmoKind::Shells,
+        amount: 12,
+    };
+    assert!(try_apply(effect, &mut vitals, &mut pickups, Some(&mut weapons)).is_some());
+    host.set_seat_inventory(PlayerSlot(1), weapons.inventory_net());
+    let bytes = encode_snapshot(&host, PlayerSlot(1));
+    apply_snapshot(&mut replica, 4, 0, &bytes);
+    assert_eq!(seen(&replica).ammo[AmmoKind::Shells.index()], 12);
+}
+
+#[test]
+fn the_power_up_timers_of_a_seat_go_through_the_snapshot() {
+    let mut timers = crate::power_ups::PowerUpTimers::new();
+    timers.receive(crate::items::PowerUpIndex::Speed, 5.0, false);
+    let left = timers.centis_left(5.0);
+    assert_eq!(left[crate::items::PowerUpIndex::Speed.slot()], 6000);
+    let mut client = crate::power_ups::PowerUpTimers::new();
+    client.set_centis_left(20.0, &left);
+    let seconds = client
+        .seconds_left(crate::items::PowerUpIndex::Speed, 20.0)
+        .unwrap();
+    assert!((seconds - 60.0).abs() < 0.01);
+    assert!(!client.is_active(crate::items::PowerUpIndex::Jump, 20.0));
 }

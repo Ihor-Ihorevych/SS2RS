@@ -184,6 +184,34 @@ impl PowerUpTimers {
         (left > 0.0).then_some(left)
     }
 
+    /// Seconds left of each power-up at `now`, in hundredths, `0` for an inactive one (T08-045: what a
+    /// co-op host tells its clients).
+    #[must_use]
+    pub fn centis_left(&self, now: f32) -> [u16; POWERUP_COUNT] {
+        let mut out = [0; POWERUP_COUNT];
+        for index in PowerUpIndex::ALL {
+            if let Some(left) = self.seconds_left(index, now) {
+                out[index.slot()] = (left * 100.0).round().clamp(1.0, 65535.0) as u16;
+            }
+        }
+        out
+    }
+
+    /// Make every timer read as the host says at `now` (hundredths of a second left, `0` for none).
+    pub fn set_centis_left(&mut self, now: f32, left: &[u16; POWERUP_COUNT]) {
+        if !now.is_finite() {
+            return;
+        }
+        for index in PowerUpIndex::ALL {
+            let centis = left[index.slot()];
+            self.end[index.slot()] = if centis == 0 {
+                NEVER
+            } else {
+                now + f32::from(centis) / 100.0
+            };
+        }
+    }
+
     /// Every active power-up at sim time `now`, in `PowerUpIndex::ALL` order, with its own
     /// seconds left — for a HUD that lists all of them at once
     /// (`docs/re/hud-classes-simple.md`'s `CPowerUpHudElement` family, one element per index).

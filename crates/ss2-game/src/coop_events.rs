@@ -201,6 +201,15 @@ pub enum NetEvent {
         /// The item's `.mdl` (its sound scheme's `Pickup`).
         model: String,
     },
+    /// A seat's pickup, with what it gave: the HUD line of the client that owns the seat (T08-045).
+    ItemTaken {
+        /// Who.
+        slot: PlayerSlot,
+        /// What the item did.
+        effect: crate::items::ItemEffect,
+        /// The player can take no more of it now (the line says "full").
+        full: bool,
+    },
     /// A player died.
     PlayerDied {
         /// Who.
@@ -443,6 +452,12 @@ impl NetEvent {
                 w.u8(slot.0);
                 w.string(clip(model));
             }
+            Self::ItemTaken { slot, effect, full } => {
+                w.u8(25);
+                w.u8(slot.0);
+                w.u8(u8::from(*full));
+                w.blob(&rmp_serde::to_vec(effect).unwrap_or_default());
+            }
             Self::PlayerDied { slot } => {
                 w.u8(18);
                 w.u8(slot.0);
@@ -600,6 +615,11 @@ impl NetEvent {
             17 => Self::PickedUp {
                 slot: slot(&mut r)?,
                 model: r.string()?,
+            },
+            25 => Self::ItemTaken {
+                slot: slot(&mut r)?,
+                full: r.u8()? != 0,
+                effect: rmp_serde::from_slice(r.blob()?).ok()?,
             },
             18 => Self::PlayerDied {
                 slot: slot(&mut r)?,

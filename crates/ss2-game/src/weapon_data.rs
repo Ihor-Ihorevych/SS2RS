@@ -172,7 +172,7 @@ pub enum AmmoKind {
 
 /// How many [`AmmoKind`] variants exist, for a fixed-size [`Inventory`] (no `HashMap`: the set is
 /// small and known at compile time).
-const AMMO_KIND_COUNT: usize = 11;
+pub const AMMO_KIND_COUNT: usize = 11;
 
 impl AmmoKind {
     /// Every kind, for a caller that must enumerate them all (T09-025b carry-over; the existing
@@ -191,7 +191,7 @@ impl AmmoKind {
         AmmoKind::HandGrenades,
     ];
 
-    fn index(self) -> usize {
+    pub(crate) fn index(self) -> usize {
         Self::ALL
             .iter()
             .position(|k| *k == self)
@@ -253,6 +253,14 @@ impl Inventory {
         if *c > cap {
             *c = cap;
         }
+    }
+
+    /// Set this kind's count to `count` exactly, raising the cap to fit it (T08-045: a co-op client
+    /// takes the host seat's count as it is).
+    pub fn set_count(&mut self, kind: AmmoKind, count: u32) {
+        let i = kind.index();
+        self.caps[i] = self.caps[i].max(count);
+        self.counts[i] = count;
     }
 
     /// Add `amount`, clamped at the cap (a pickup, `docs/re/weapon-pickups.md`'s

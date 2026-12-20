@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 use ss2_game::chapter_start;
 use ss2_game::coop::{NetInput, PlayerSlot, held, pressed};
 use ss2_game::play::PlaySession;
+use ss2_game::play::coop_replication::{self, NetEvent};
 use ss2_game::weapon_data::WeaponDataCache;
 use ss2_game::weapon_state::WeaponEvent;
 use ss2_game::weapon_switch::{AutoChangeWeapon, InventoryEvent, PlayerWeapons, SwitchRequest};
@@ -175,8 +176,21 @@ impl SeatWeapons {
             }
         }
         // Ammunition and weapons lying around are the seat's to pick up too.
-        let _ = session.as_seat(slot, |s| s.collect_pickups(Some(&mut *weapons)));
+        // T08-045: and the client of the seat is told what each one gave, for its HUD line.
+        let picked = session
+            .as_seat(slot, |s| s.collect_pickups(Some(&mut *weapons)))
+            .unwrap_or_default();
+        for p in picked {
+            let event = NetEvent::ItemTaken {
+                slot,
+                effect: p.effect,
+                full: p.full,
+            };
+            coop_replication::queue_event(session, &event);
+        }
         session.set_held_weapon(slot, weapons.current());
+        // T08-045: the seat's weapons and ammunition are what its client shows.
+        session.set_seat_inventory(slot, weapons.inventory_net());
     }
 }
 

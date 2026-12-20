@@ -25,6 +25,7 @@ use super::{Mode, PlayInput, PlaySession};
 use crate::coop::{self, NetInput, PlayerSlot, held, pressed};
 use crate::freefly::{FreeFlyCamera, FreeFlyConfig};
 use crate::items::PlayerPickups;
+use crate::play::coop_replication::InventoryNet;
 use crate::player::{self, PlayerVitals};
 use crate::player_view::PlayerView;
 use crate::power_ups::PowerUpTimers;
@@ -252,6 +253,14 @@ impl PlaySession {
         }
     }
 
+    /// Tell the session what the app's inventory of `slot` owns, for the snapshot (T08-045); only the
+    /// weapons and ammunition count, the power-ups are the session's own.
+    pub fn set_seat_inventory(&mut self, slot: PlayerSlot, inventory: InventoryNet) {
+        if let Some(Some(seat)) = self.seat_info.get_mut(slot.index()) {
+            seat.inventory = inventory;
+        }
+    }
+
     /// The last input the host used for `slot` (what the app steps that seat's weapons with).
     #[must_use]
     pub fn last_input(&self, slot: PlayerSlot) -> Option<NetInput> {
@@ -266,8 +275,10 @@ impl PlaySession {
     pub fn player_info(&self, slot: PlayerSlot) -> Option<PlayerInfo> {
         let seat = self.seat_info.get(slot.index())?.as_ref()?;
         let held_weapon = seat.held_weapon;
+        let mut inventory = seat.inventory;
         if slot == self.active {
-            return Some(PlayerInfo::of(self, held_weapon));
+            inventory.power_ups = self.power_ups.centis_left(self.play_time);
+            return Some(PlayerInfo::of(self, held_weapon, inventory));
         }
         let p = self.parked.get(slot.index())?.as_deref()?;
         Some(PlayerInfo {
@@ -283,6 +294,10 @@ impl PlaySession {
             flying: p.mode == Mode::Fly,
             held_weapon,
             deaths: p.deaths,
+            inventory: InventoryNet {
+                power_ups: p.power_ups.centis_left(self.play_time),
+                ..inventory
+            },
         })
     }
 
@@ -431,6 +446,8 @@ pub(super) struct SeatInfo {
     pub(super) name: String,
     pub(super) last_input: NetInput,
     pub(super) held_weapon: Option<u16>,
+    /// The owned weapons and ammunition the app said (T08-045).
+    pub(super) inventory: InventoryNet,
 }
 
 impl SeatInfo {
@@ -439,6 +456,7 @@ impl SeatInfo {
             name: name.chars().take(32).collect(),
             last_input: NetInput::default(),
             held_weapon: None,
+            inventory: InventoryNet::default(),
         }
     }
 }
@@ -470,10 +488,12 @@ pub struct PlayerInfo {
     pub held_weapon: Option<u16>,
     /// How many times the player died.
     pub deaths: u32,
+    /// What the seat owns (T08-045).
+    pub inventory: InventoryNet,
 }
 
 impl PlayerInfo {
-    fn of(s: &PlaySession, held_weapon: Option<u16>) -> Self {
+    fn of(s: &PlaySession, held_weapon: Option<u16>, inventory: InventoryNet) -> Self {
         Self {
             feet: s.walker.position,
             yaw: s.camera.yaw(),
@@ -487,6 +507,7 @@ impl PlayerInfo {
             flying: s.mode == Mode::Fly,
             held_weapon,
             deaths: s.deaths,
+            inventory,
         }
     }
 }
@@ -526,9 +547,20 @@ impl coop::CoopHost for PlaySession {
         for slot in self.seated() {
             if slot != local {
                 self.gameplay.net_tap_slot(slot.0);
-                self.as_player(slot, |s| {
-                    s.collect_pickups(None);
-                });
+                let picked = self
+                    .as_player(slot, |s| s.collect_pickups(None))
+                    .unwrap_or_default();
+                // T08-045: the seat's client is told what each one gave, for its HUD line.
+                for p in picked {
+                    super::coop_replication::queue_event(
+                        self,
+                        &super::coop_replication::NetEvent::ItemTaken {
+                            slot,
+                            effect: p.effect,
+                            full: p.full,
+                        },
+                    );
+                }
             }
         }
     }

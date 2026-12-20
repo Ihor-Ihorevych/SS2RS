@@ -47,7 +47,8 @@
 //! "which weapon does a returning player hold" rule (`docs/re/chapter-restore-players.md`, also
 //! T01-114).
 
-use crate::weapon_data::{Inventory, SERIOUS_BOMB_INDEX, WeaponDataCache, ammo_cap};
+use crate::play::coop_replication::InventoryNet;
+use crate::weapon_data::{AmmoKind, Inventory, SERIOUS_BOMB_INDEX, WeaponDataCache, ammo_cap};
 use crate::weapon_slots::{SLOT_COUNT, SlotWeapon, WeaponSelection, slot_weapons};
 use crate::weapon_state::{ChargeClock, WeaponEvent, WeaponMachine, WeaponState};
 use ss2_vfs::Vfs;
@@ -145,6 +146,18 @@ impl OwnedWeapons {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.0 == 0
+    }
+
+    /// The set as bits, one per weapon index (T08-045: what a co-op host sends).
+    #[must_use]
+    pub const fn bits(&self) -> u32 {
+        self.0
+    }
+
+    /// The set of `bits` ([`Self::bits`]).
+    #[must_use]
+    pub const fn from_bits(bits: u32) -> Self {
+        Self(bits)
     }
 
     /// Owned indices, ascending.
@@ -504,6 +517,49 @@ impl PlayerWeapons {
             }
             self.left = Some(LeftHand { weapon, machine });
             self.last_shot[1] = None;
+        }
+    }
+
+    /// What a co-op host tells the player's client of this inventory (T08-045): the owned weapons and the
+    /// ammunition. The power-ups are the session's and are filled in by it.
+    #[must_use]
+    pub fn inventory_net(&self) -> InventoryNet {
+        let mut net = InventoryNet {
+            owned: self.owned.bits(),
+            ..InventoryNet::default()
+        };
+        for kind in AmmoKind::ALL {
+            net.ammo[kind.index()] = self.ammo.count(kind).min(u32::from(u16::MAX)) as u16;
+        }
+        net
+    }
+
+    /// A co-op client's inventory takes what the host says (T08-045): the owned weapons always, the
+    /// ammunition when `with_ammo` (not while the client is firing and its own count runs ahead of the
+    /// snapshot). A held weapon the host seat does not own is put down for `host_weapon` or the best one.
+    /// An empty `net` (the host has not said yet) changes nothing.
+    pub fn apply_replicated(
+        &mut self,
+        net: &InventoryNet,
+        host_weapon: Option<u16>,
+        with_ammo: bool,
+        cache: &mut WeaponDataCache,
+        vfs: &dyn Vfs,
+    ) {
+        if net.owned == 0 {
+            return;
+        }
+        self.owned = OwnedWeapons::from_bits(net.owned);
+        if with_ammo {
+            for kind in AmmoKind::ALL {
+                self.ammo.set_count(kind, u32::from(net.ammo[kind.index()]));
+            }
+        }
+        if self.heading().is_some_and(|w| !self.owned.contains(w)) {
+            let req = host_weapon
+                .filter(|w| self.owned.contains(*w))
+                .map_or(SwitchRequest::Best, SwitchRequest::Index);
+            let _ = self.request_switch(req, cache, vfs);
         }
     }
 
