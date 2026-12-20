@@ -5,16 +5,16 @@
 //! the session copies what it already makes for its own presentation: the world's sounds, the
 //! voices of puppets, the fight's effects, the lines scripts make players say. It also notices
 //! what changed between two ticks: a puppet hurt or dead, a player hurt, dead or back, a weapon
-//! of a player that fires, a checkpoint, the exit of the level. [`take_events`] hands them out as
+//! of a player that fires, a checkpoint, the exit of the level. [`super::take_events`] hands them out as
 //! bytes, merged (the same event at the same place in one tick is sent once) and capped
 //! ([`MAX_EVENTS_PER_TICK`], the cosmetic ones dropped first, [`MAX_EVENT_BYTES`] each).
 //!
-//! **Replica.** [`apply_event`] turns each event into what the app already reads. The sounds,
+//! **Replica.** [`super::apply_event`] turns each event into what the app already reads. The sounds,
 //! the voices, the effects and the script lines go **into the queues of the session itself**
 //! (`GameplayWorld::take_world_sounds`, `drain_sound_requests`, `take_script_messages`,
 //! `PlaySession::take_combat_fx`), so the app plays them with no new code. What has no such queue
 //! (a player hurt, a pickup that someone took, a message, ...) waits in
-//! [`PlaySession::take_replica_events`], for the app to turn into HUD and sound.
+//! [`super::PlaySession::take_replica_events`], for the app to turn into HUD and sound.
 //!
 //! **Stand-ins.** A puppet's "hit" has no kind in the data: it is a loss of health, heavy from
 //! [`HEAVY_HIT`]. A remote player's weapon is reported on the first tick the fire key is down and
