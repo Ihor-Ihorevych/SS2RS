@@ -281,6 +281,8 @@ pub trait HostLink {
     fn kick(&mut self, slot: u8, reason: &str);
     /// Pushes out what was queued.
     fn flush(&mut self, now_us: u64);
+    /// Tells the link the next host tick the game will simulate (inputs are handed out up to it).
+    fn set_tick(&mut self, _next_tick: u32) {}
 }
 
 /// What a client link reports.
@@ -383,6 +385,7 @@ impl<L: HostLink> HostRuntime<L> {
 
     /// One app frame: `dt` seconds passed, `local` is the host player's input of this frame.
     pub fn frame<G: CoopHost>(&mut self, game: &mut G, local: &NetInput, dt: f32, now_us: u64) {
+        self.link.set_tick(self.tick);
         for event in self.link.poll(now_us) {
             match event {
                 HostLinkEvent::Joined { slot, name } => {

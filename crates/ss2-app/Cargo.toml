@@ -36,6 +36,8 @@ ss2-physics = { path = "../ss2-physics" }
 ss2-sim = { path = "../ss2-sim" }
 ss2-game = { path = "../ss2-game" }
 ss2-world = { path = "../ss2-world" }
+ss2-net = { path = "../ss2-net" }
+ss2-transport = { path = "../ss2-transport" }
 ss2-platform = { path = "../ss2-platform" }
 ss2-platform-api = { path = "../ss2-platform-api" }
 ss2-vfs = { path = "../ss2-vfs" }
