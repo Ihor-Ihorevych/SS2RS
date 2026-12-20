@@ -43,7 +43,7 @@ use crate::difficulty::{CoopScaling, Difficulty, DifficultyTable, Effective, Mod
 use crate::enemy_bullets::{self, BulletShot, DrawnPairs, PlayerBody, RayContext, RayEnd};
 use crate::entities::{
     AttackTarget, BarrierMover, EffectEvent, GameplayError, GameplayWorld, USAGE_DISTANCE,
-    UsageTarget, player_entity_id,
+    UsageTarget,
 };
 use crate::flames::Flames;
 use crate::freefly::{FreeFlyCamera, FreeFlyConfig, FreeFlyInput};
@@ -381,6 +381,22 @@ pub struct PlaySession {
     auto_aiming: bool,
     /// Whether the weapons in the two hands allow auto-aim ([`PlaySession::set_auto_aim_hands`]).
     auto_aim_hands: bool,
+    /// The seat whose state the fields above hold right now, and the local player (module
+    /// `seats`; they are the same between two public calls).
+    active: crate::coop::PlayerSlot,
+    local: crate::coop::PlayerSlot,
+    /// The other seats' states, by slot, and who sits where.
+    parked: Vec<Option<Box<seats::PlayerState>>>,
+    seat_info: Vec<Option<seats::SeatInfo>>,
+    /// Whether this call of [`Self::update_inner`] runs the world (false for the later seats
+    /// of one tick).
+    world_phase: bool,
+    /// The slots the AI's player list of this tick stands for, by index.
+    foe_slots: Vec<crate::coop::PlayerSlot>,
+    /// A seat is due to come back in a team (no world reset).
+    respawn_due: bool,
+    /// What the level's killers did to the seats this tick, not yet taken by the seat.
+    killer_hits: Vec<(crate::coop::PlayerSlot, f32, DamageType)>,
 }
 
 /// A level's gameplay entities and navigation mesh, made from the `.wld` bytes alone (T07-091):
@@ -488,6 +504,16 @@ impl PlaySession {
             auto_aim_angle: AutoAimAngle::retail(),
             auto_aiming: true,
             auto_aim_hands: false,
+            active: crate::coop::PlayerSlot::HOST,
+            local: crate::coop::PlayerSlot::HOST,
+            parked: (0..crate::coop::MAX_PLAYERS).map(|_| None).collect(),
+            seat_info: (0..crate::coop::MAX_PLAYERS)
+                .map(|i| (i == 0).then(|| seats::SeatInfo::new("Player")))
+                .collect(),
+            world_phase: true,
+            foe_slots: Vec::new(),
+            respawn_due: false,
+            killer_hits: Vec::new(),
         };
         // T09-125: a puppet without a floor falls by the level's own gravity.
         session.gameplay.set_gravity(session.scene.gravity);
@@ -687,9 +713,17 @@ impl PlaySession {
 
     /// Advance by `dt` seconds.
     pub fn update(&mut self, input: &PlayInput, dt: f32) {
+        self.world_phase = true;
+        self.update_inner(input, dt);
+    }
+
+    /// One tick of the active seat; the world too unless a later seat of the same tick
+    /// ([`Self::world_phase`]).
+    fn update_inner(&mut self, input: &PlayInput, dt: f32) {
         if !dt.is_finite() || dt < 0.0 {
             return;
         }
+        let world = self.world_phase;
         // T10-096: the original multiplies the turn of the view by the field-of-view multiplier, so the mouse slows down by the zoom factor in the sniper
         // scope (a quarter at the 4x zoom).
         let zoomed_look = PlayInput {
@@ -699,10 +733,12 @@ impl PlaySession {
         let input = &zoomed_look;
         // T09-210: the copy a reset to a chapter boots from, before the first update boots the
         // scripts.
-        self.keep_level_boot();
+        if world {
+            self.keep_level_boot();
+            // T09-050: sim seconds played so far (`Self::stats`) — not wall-clock time.
+            self.play_time += dt;
+        }
         self.voice.tick(dt);
-        // T09-050: sim seconds played so far (`Self::stats`) — not wall-clock time.
-        self.play_time += dt;
         self.saw_shake.advance(dt);
         self.grenade.step(dt);
         // T09-072: keep the level's own spawn-count scaling fresh for whatever a script's
@@ -710,8 +746,10 @@ impl PlaySession {
         // (`Self::effective_difficulty`'s own doc: a later difficulty/player-count/co-op change
         // must not be missed) — set before `think_triggers` below, which is what actually runs
         // the scripts (and, on the very first call, the chapter boot).
-        self.gameplay
-            .set_spawn_effective(self.effective_difficulty());
+        if world {
+            self.gameplay
+                .set_spawn_effective(self.effective_difficulty());
+        }
         // T09-031b: Tourist's health recharging.
         let recharging = self.game_mode.rules().modifiers().health_recharging();
         self.recharge.step(recharging, &mut self.vitals, dt);
@@ -720,9 +758,7 @@ impl PlaySession {
         // the macro queries a script runs this same tick (`GetClosestPlayer`,
         // `GetAllPlayersInRange`, `GetCharacters`, `IsInside`) must see this frame's position, not
         // last frame's.
-        self.gameplay.set_player_hull(0, self.player_hull());
-        self.gameplay
-            .sync_player(0, self.feet(), self.vitals.is_alive(), self.health());
+        self.sync_player_record();
         // T10-020b: a dead player keeps nothing of the input but the key that respawns him.
         let input = &self.step_death(input, dt);
         // T09-158: the fire key winds up and lets go a carried prop.
@@ -733,371 +769,289 @@ impl PlaySession {
             self.since_use = 0.0;
             self.use_object();
         }
-        // T09-021: the level's own trigger areas and delayed event sends (`crate::triggers`
-        // module docs) — the player's feet are the only activator this engine can offer them
-        // today, same as the level-exit check just above. T09-070: this also boots (first call)
-        // and ticks the level's macro scripts (`crate::macros` module docs).
-        self.gameplay.think_triggers(dt, self.feet());
-        // T09-195: a script moved the player (applied before the areas are tested again).
-        if let Some((feet, forward)) = self.gameplay.take_script_teleport() {
-            self.teleport(feet);
-            self.look_at(self.camera.position() + forward);
-        }
-        // T09-534: `TeleportPlayersToCurentChapter` puts the player where the chapter starts him.
-        if self.gameplay.take_chapter_teleport() {
-            // The chapter's marker may ride a mover (the cable car of `2_4`) that the same script
-            // has just sent to its place: the placement is where the mover is now, not where it
-            // stood before this tick's mechanisms (T09-623).
-            self.gameplay.place_movers();
-            let (feet, yaw) = self.start_place();
-            self.teleport(feet);
-            let (sin, cos) = yaw.sin_cos();
-            self.look_at(self.camera.position() + Vec3::new(-sin, 0.0, -cos));
-        }
-        // T06-005: the world's music follows the fights (after the scripts, which may force a track).
-        self.gameplay.step_music(dt);
-        // T07-012: advance every door's and animated mover's own state machine
-        // (`crate::mechanisms` module docs) — before the collider rebuild just below, so a door
-        // that just finished opening this frame already shows as non-blocking to this frame's own
-        // walker move and hitscan/explosion sweep.
-        self.gameplay.think_mechanisms(dt);
-        // T09-018/T07-012: advance every running spawner's Simple procedure and register any new
-        // puppet's collider at once — otherwise a spawnee made mid-tick would miss this frame's
-        // own hitscan/explosion sweep (`Self::fire_weapon_shot`/the explosion step just below
-        // both read `self.physics`'s dynamic colliders, rebuilt from the whole roster here).
-        // Always rebuilt now (not only on a new spawn): a door's own box collider
-        // (`GameplayWorld::colliders`) moves between blocking and clear every tick it is active.
-        // T09-311: a spawner's carrying projectile (capsule, comet, sphere) flies in the world; the
-        // spawnee appears where it ends (below, after every way a projectile can end).
-        self.gameplay.set_carriers_flown(true);
-        let _ = self.gameplay.think_spawners(dt);
-        for launch in self.gameplay.take_carrier_launches() {
-            let id = self.projectiles.spawn(ProjectileSpawn {
-                class: launch.class,
-                position: launch.position,
-                direction: launch.direction,
-                launch_velocity: Some(launch.speed),
-                shooter_velocity: Vec3::ZERO,
-                fire_power: 1.0,
-                owner: TargetId(launch.owner.to_u64() + 1),
-                damage_multiplier: 1.0,
-                homing_target: None,
-                max_bounces: ENEMY_SHOT_MAX_BOUNCES,
-            });
-            self.projectiles
-                .set_life_after_touch(id, launch.life_after_touch);
-            self.projectiles.set_delivery(id, launch.token);
-        }
-        // T09-163: what has broken leaves the static world, and its next phase comes.
-        self.settle_scenery();
-        self.physics.set_dynamic(self.gameplay.colliders());
-        // T09-115: the items fall to the floor and a spawner's throw carries them.
-        self.gameplay.step_items(&self.physics, dt);
-        // T09-158: and so do the props that have been put down or thrown.
-        // T07-064: and those that go into water throw up a splash.
-        for splash in self.gameplay.step_props(&self.physics, dt) {
-            self.fx.push(CombatFx::PropSplash {
-                point: splash.point,
-                stretch: splash.stretch,
-            });
-        }
-        for landing in self.gameplay.take_prop_landings() {
-            self.fx.push(CombatFx::PropLand(landing));
-        }
-        self.hold_carried(dt);
-        // T09-039: age last frame's marks by this frame's own sim `dt` *before* this frame's own
-        // explosions (below) add fresh ones at age 0 — otherwise a mark recorded this frame would
-        // immediately lose part of its own first second.
-        self.impact_marks.advance(dt);
-        // T09-004: age every corpse's own cleanup budget every frame, unconditionally (module
-        // docs on `GameplayWorld::tick_corpses`: not gated on `puppet_count() > 0` the way
-        // `think_ai` below is, so the very last corpse still gets cleaned up).
-        // T09-585: the bodies that have not come to rest fall and slide.
-        self.gameplay.step_corpses(&self.physics, dt);
-        self.gameplay.tick_corpses(dt);
         // T09-006: count down the cosmetic "you died" state.
         self.death_message = (self.death_message - dt).max(0.0);
-        // T09-035/T09-001: every live projectile flies regardless of walk/fly mode, reading the
-        // level's own puppets (if any have been spawned, `spawn_gameplay_entities`) for homing
-        // and the owner's own collider; the explosions it returns are then applied to those same
-        // puppets (`projectile::apply_explosion`) once the read-only borrow above has ended.
-        self.last_explosions = if dt > 0.0 {
-            // T09-395: a force field in the level pushes the grenades in the air.
-            self.gameplay.push_projectiles(&mut self.projectiles, dt);
-            let targets = self.gameplay.damage_target_refs();
-            // T09-015: a homing projectile of a puppet finds the player, one of the player's does not.
-            self.projectiles.set_player(Some(projectile::SeekPoint {
-                id: PLAYER_TARGET,
-                position: self.camera.position(),
-                velocity: self.player_velocity(),
-            }));
-            // The level's materials, for the bounces (read with the level's items).
-            if self.projectiles.surface_count() != self.gameplay.surfaces().len() {
+        if world {
+            // T09-021: the level's own trigger areas and delayed event sends (`crate::triggers`
+            // module docs) — the player's feet are the only activator this engine can offer them
+            // today, same as the level-exit check just above. T09-070: this also boots (first call)
+            // and ticks the level's macro scripts (`crate::macros` module docs).
+            self.gameplay.think_triggers(dt, self.feet());
+            // T09-195: a script moved the player (applied before the areas are tested again).
+            if let Some((feet, forward)) = self.gameplay.take_script_teleport() {
+                self.for_each_player(|s| {
+                    s.teleport(feet);
+                    s.look_at(s.camera.position() + forward);
+                });
+            }
+            // T09-534: `TeleportPlayersToCurentChapter` puts the player where the chapter starts him.
+            if self.gameplay.take_chapter_teleport() {
+                // The chapter's marker may ride a mover (the cable car of `2_4`) that the same script
+                // has just sent to its place: the placement is where the mover is now, not where it
+                // stood before this tick's mechanisms (T09-623).
+                self.gameplay.place_movers();
+                self.for_each_player(|s| {
+                    let (feet, yaw) = s.start_place();
+                    s.teleport(feet);
+                    let (sin, cos) = yaw.sin_cos();
+                    s.look_at(s.camera.position() + Vec3::new(-sin, 0.0, -cos));
+                });
+            }
+            // T06-005: the world's music follows the fights (after the scripts, which may force a track).
+            self.gameplay.step_music(dt);
+            // T07-012: advance every door's and animated mover's own state machine
+            // (`crate::mechanisms` module docs) — before the collider rebuild just below, so a door
+            // that just finished opening this frame already shows as non-blocking to this frame's own
+            // walker move and hitscan/explosion sweep.
+            self.gameplay.think_mechanisms(dt);
+            // T09-018/T07-012: advance every running spawner's Simple procedure and register any new
+            // puppet's collider at once — otherwise a spawnee made mid-tick would miss this frame's
+            // own hitscan/explosion sweep (`Self::fire_weapon_shot`/the explosion step just below
+            // both read `self.physics`'s dynamic colliders, rebuilt from the whole roster here).
+            // Always rebuilt now (not only on a new spawn): a door's own box collider
+            // (`GameplayWorld::colliders`) moves between blocking and clear every tick it is active.
+            // T09-311: a spawner's carrying projectile (capsule, comet, sphere) flies in the world; the
+            // spawnee appears where it ends (below, after every way a projectile can end).
+            self.gameplay.set_carriers_flown(true);
+            let _ = self.gameplay.think_spawners(dt);
+            for launch in self.gameplay.take_carrier_launches() {
+                let id = self.projectiles.spawn(ProjectileSpawn {
+                    class: launch.class,
+                    position: launch.position,
+                    direction: launch.direction,
+                    launch_velocity: Some(launch.speed),
+                    shooter_velocity: Vec3::ZERO,
+                    fire_power: 1.0,
+                    owner: TargetId(launch.owner.to_u64() + 1),
+                    damage_multiplier: 1.0,
+                    homing_target: None,
+                    max_bounces: ENEMY_SHOT_MAX_BOUNCES,
+                });
                 self.projectiles
-                    .set_surfaces(self.gameplay.surfaces().clone());
+                    .set_life_after_touch(id, launch.life_after_touch);
+                self.projectiles.set_delivery(id, launch.token);
             }
-            let exploded = self
-                .projectiles
-                .step(dt, &self.physics, self.scene.gravity, &targets);
-            // T07-065: the flamer's flame goes out on touching water, without a burst or damage
-            // (only the flamer's file deals `DMT_HEAT`, as below).
-            let water = &self.gameplay;
-            self.projectiles.remove_where(|class, at| {
-                class.damage_type == projectile::DamageType::Heat
-                    && water.fluid_at(at, 0.0).is_some()
-            });
-            exploded
-        } else {
-            Vec::new()
-        };
-        for explosion in &self.last_explosions {
-            self.impact_marks.record(explosion.position);
-        }
-        self.last_kills.clear();
-        // T09-328: a flame that flew on through puppets deals its direct damage and sets them on
-        // fire like a burst would, but leaves no mark and no burst.
-        let touches = self.projectiles.take_touches();
-        let applied: Vec<projectile::Explosion> = touches
-            .iter()
-            .chain(self.last_explosions.iter())
-            .copied()
-            .collect();
-        if !applied.is_empty() {
-            let mut targets = self.gameplay.damage_targets_mut();
-            for explosion in &applied {
-                self.last_kills.extend(projectile::apply_explosion(
-                    explosion,
-                    &self.physics,
-                    &mut targets,
-                ));
-            }
-            drop(targets);
-            // T09-050: credit each kill's own `GetKillScore` (`crate::kill_score` module docs)
-            // *before* `sync_deaths` destroys the puppet below — `kill_score_of` needs it still
-            // here to look up. T09-049: `Self::scored` applies "serious score" on top.
-            for kill in &self.last_kills {
-                let score = self.gameplay.kill_score_of(kill.victim);
-                self.game_mode.add_score(self.scored(score));
-                self.kills += 1;
-            }
-            if self.gameplay.sync_deaths() > 0 {
-                self.physics.set_dynamic(self.gameplay.colliders());
-            }
-            self.hurt_player_with_explosions();
-            // T09-015: a flamer projectile that touched a puppet leaves it burning (only the
-            // flamer's file deals `DMT_HEAT`, `docs/re/weapon-runtime-behaviour.md` section 3).
-            for explosion in &applied {
-                if explosion.damage_type == projectile::DamageType::Heat
-                    && let Some(hit) = explosion.direct_hit
-                {
-                    // T09-328: what is not a puppet shows the flame of a model at the touch.
-                    if self.gameplay.puppet_of_target(hit.target).is_none() {
-                        self.fx.push(CombatFx::ModelFlame {
-                            point: explosion.position,
-                        });
-                        continue;
-                    }
-                    // T09-015l: only a puppet that takes damage from the shooter burns.
-                    let Some((feet, burns)) = self.gameplay.burn_facts(hit.target, PLAYER_TARGET)
-                    else {
-                        continue;
-                    };
-                    if !burns {
-                        continue;
-                    }
-                    self.flames.ignite(hit.target, explosion.position - feet);
-                    if let Some(entity) = self.gameplay.puppet_of_target(hit.target) {
-                        let point = explosion.position;
-                        self.fx.push(CombatFx::Ignite { entity, point });
-                    }
-                }
-            }
-        }
-        if !self.flames.is_empty() && dt > 0.0 {
-            // T09-015l: a puppet in water (above 30 per cent under) puts its fire out.
-            let wet: std::collections::BTreeMap<TargetId, f32> = self
-                .flames
-                .burning()
-                .map(|(id, _)| (id, self.gameplay.target_wading(id)))
-                .collect();
-            let mut targets = self.gameplay.damage_targets_mut();
-            let burned = self.flames.step(dt, PLAYER_TARGET, &mut targets, &|id| {
-                wet.get(&id).copied().unwrap_or(0.0)
-            });
-            drop(targets);
-            for victim in &burned {
-                let score = self.gameplay.kill_score_of(*victim);
-                self.game_mode.add_score(self.scored(score));
-                self.kills += 1;
-            }
-            if self.gameplay.sync_deaths() > 0 {
-                self.physics.set_dynamic(self.gameplay.colliders());
-            }
-        }
-        // T09-048: a puppet-owned projectile (an AI's own ranged shot, spawned into
-        // `self.projectiles` below on some earlier tick) that has now arrived at the player.
-        // `ProjectileWorld::step` above already swept it against every `DamageTarget` it knows
-        // (every puppet) — but the player is not one (`PlaySession::fire_weapon_shot`'s own
-        // docs: "the player is not a `DynamicCollider` of this session's own collision world"),
-        // so arrival here is a proximity check instead (`ProjectileWorld::detonate_near`'s own
-        // module docs), not a second physics sweep.
-        let hull = self.player_hull();
-        while let Some(explosion) = self.projectiles.detonate_where(PLAYER_TARGET, |at| {
-            (hull.axis_distance(at) <= ENEMY_SHOT_HIT_RADIUS).then_some(at)
-        }) {
-            self.impact_marks.record(explosion.position);
-            // A touch: the direct damage and the whole range damage, as what a projectile
-            // touched takes in [`projectile::apply_explosion`] (T09-306).
-            let amount = explosion.direct_damage + explosion.area_damage;
-            if amount > 0.0 {
-                // Not modelled: the projectile's own travel direction at impact (module docs on
-                // `detonate_near`: it does not hand that back) — so, unlike a melee hit, this
-                // knockback direction is zero (no push) rather than guessed.
-                self.apply_damage_to_player(Damage {
-                    amount,
-                    damage_type: explosion.damage_type,
-                    dealer: Dealer::Puppet(explosion.owner),
-                    direction: Vec3::ZERO,
-                    point: explosion.position,
-                });
-            }
-        }
-        // T09-311: the spawnees that carrying projectiles brought appear where those ended.
-        let mut delivered = false;
-        for (token, at) in self.projectiles.take_deliveries() {
-            let Some(id) = self.gameplay.deliver_carried(token, at) else {
-                continue;
-            };
-            delivered = true;
-            // T09-624: a carrier that ended against a ceiling brings its spawnee with its head in
-            // the slab, which the floor probe would stand on the roof.
-            let ducked = self
-                .gameplay
-                .puppet(id)
-                .filter(|p| p.walks_on_ground())
-                .map(|p| {
-                    (
-                        p.position,
-                        crate::hull::duck_under_ceiling(&self.physics, p.position, p.hull.top),
-                    )
-                });
-            if let Some((from, to)) = ducked
-                && to != from
-                && let Some(puppet) = self.gameplay.puppet_mut(id)
-            {
-                puppet.position = to;
-            }
-        }
-        if delivered {
+            // T09-163: what has broken leaves the static world, and its next phase comes.
+            self.settle_scenery();
             self.physics.set_dynamic(self.gameplay.colliders());
-        }
-        // T09-041/T09-048: a minimal AI tick — perceive the player, chase, and attack at range
-        // (T09-041), each puppet's own melee/shoot record (T09-048, `crate::enemy_attacks`
-        // module docs). Runs before this tick's own camera/walker update below, so a puppet
-        // reacts to where the player was at the *start* of the tick (`brain-movement.md`'s own
-        // "foe's last seen position" model, not a same-tick lookahead). The player's own
-        // position is the camera's (the eye, in both walk and fly mode), not the walker's feet.
-        if self.gameplay.puppet_count() > 0 {
-            // T09-049: "invisibility" (`crate::power_ups` module docs' own "inferred mechanism" —
-            // `foe-manager-numbers.md`'s cheat of the same name refuses the player as a target
-            // entirely) — no position at all is handed to `think_ai`, so no puppet can ever
-            // choose the player this tick, not even one already in `AiPhase::Chase`/`Attack`
-            // from an earlier tick (its own target position is simply not refreshed).
-            let player_positions: Vec<Vec3> = if self.is_power_up_active(PowerUpIndex::Invisibility)
-            {
-                Vec::new()
+            // T09-115: the items fall to the floor and a spawner's throw carries them.
+            self.gameplay.step_items(&self.physics, dt);
+            // T09-158: and so do the props that have been put down or thrown.
+            // T07-064: and those that go into water throw up a splash.
+            for splash in self.gameplay.step_props(&self.physics, dt) {
+                self.fx.push(CombatFx::PropSplash {
+                    point: splash.point,
+                    stretch: splash.stretch,
+                });
+            }
+            for landing in self.gameplay.take_prop_landings() {
+                self.fx.push(CombatFx::PropLand(landing));
+            }
+            self.hold_carried(dt);
+            // T09-039: age last frame's marks by this frame's own sim `dt` *before* this frame's own
+            // explosions (below) add fresh ones at age 0 — otherwise a mark recorded this frame would
+            // immediately lose part of its own first second.
+            self.impact_marks.advance(dt);
+            // T09-004: age every corpse's own cleanup budget every frame, unconditionally (module
+            // docs on `GameplayWorld::tick_corpses`: not gated on `puppet_count() > 0` the way
+            // `think_ai` below is, so the very last corpse still gets cleaned up).
+            // T09-585: the bodies that have not come to rest fall and slide.
+            self.gameplay.step_corpses(&self.physics, dt);
+            self.gameplay.tick_corpses(dt);
+            // T09-035/T09-001: every live projectile flies regardless of walk/fly mode, reading the
+            // level's own puppets (if any have been spawned, `spawn_gameplay_entities`) for homing
+            // and the owner's own collider; the explosions it returns are then applied to those same
+            // puppets (`projectile::apply_explosion`) once the read-only borrow above has ended.
+            self.last_explosions = if dt > 0.0 {
+                // T09-395: a force field in the level pushes the grenades in the air.
+                self.gameplay.push_projectiles(&mut self.projectiles, dt);
+                let targets = self.gameplay.damage_target_refs();
+                // T09-015: a homing projectile of a puppet finds the player, one of the player's does not.
+                self.projectiles.set_player(Some(projectile::SeekPoint {
+                    id: PLAYER_TARGET,
+                    position: self.camera.position(),
+                    velocity: self.player_velocity(),
+                }));
+                // The level's materials, for the bounces (read with the level's items).
+                if self.projectiles.surface_count() != self.gameplay.surfaces().len() {
+                    self.projectiles
+                        .set_surfaces(self.gameplay.surfaces().clone());
+                }
+                let exploded =
+                    self.projectiles
+                        .step(dt, &self.physics, self.scene.gravity, &targets);
+                // T07-065: the flamer's flame goes out on touching water, without a burst or damage
+                // (only the flamer's file deals `DMT_HEAT`, as below).
+                let water = &self.gameplay;
+                self.projectiles.remove_where(|class, at| {
+                    class.damage_type == projectile::DamageType::Heat
+                        && water.fluid_at(at, 0.0).is_some()
+                });
+                exploded
             } else {
-                vec![self.camera.position()]
+                Vec::new()
             };
-            let attacks =
-                self.gameplay
-                    .think_ai(&self.physics, &player_positions, &self.ai_profile, dt);
-            // T09-006: an attack that kills the player respawns them at once, with fresh start
-            // values (`PlaySession::respawn`); any attack later in the same tick's `attacks` then
-            // lands on that fresh, already-alive player — the spec gives no rule for "two hits in
-            // one tick, one of them fatal", so this is a **Chosen** simplification, not a reading.
-            for attack in &attacks {
-                match attack.kind {
-                    AttackKind::Melee { damage } => {
-                        tracing::debug!(
-                            attacker = ?attack.attacker,
-                            damage,
-                            "T09-041/T09-006: enemy melee attack"
-                        );
-                        self.land_enemy_blow(attack.attacker, damage, attack.geometry);
-                    }
-                    AttackKind::Bullets { shot } => {
-                        let aim = match attack.geometry {
-                            AttackGeometry::Shot(aim) => aim,
-                            _ => ShotAim::STAND_IN,
-                        };
-                        self.fire_enemy_shot(attack.attacker, EnemyShot::Bullets(shot), aim);
-                    }
-                    AttackKind::Shoot {
-                        projectile,
-                        blast_count,
-                    } => {
-                        tracing::debug!(
-                            attacker = ?attack.attacker,
-                            ?projectile,
-                            blast_count,
-                            "T09-048: enemy ranged attack"
-                        );
-                        // `enemy-runtime-behavior.md` section 5: a puppet's own shooting chain
-                        // always launches at fire power 0. `CGenericProjectileProperties`'s own
-                        // owner is the puppet (`puppet-attacks.md` section 5.3) — its `TargetId`,
-                        // not the player's — so a kill through this path (T09-003's own path via
-                        // `detonate_near`, above) can name the real attacker.
-                        let Some(attacker) = self.gameplay.puppet(attack.attacker) else {
-                            continue;
-                        };
-                        // T09-113: a shot of a real blast leaves from its attachment and is
-                        // aimed by the blast's own rules.
-                        if let AttackGeometry::Shot(aim) = attack.geometry {
-                            self.fire_enemy_shot(
-                                attack.attacker,
-                                EnemyShot::Projectile(projectile, blast_count),
-                                aim,
-                            );
+            for explosion in &self.last_explosions {
+                self.impact_marks.record(explosion.position);
+            }
+            self.last_kills.clear();
+            // T09-328: a flame that flew on through puppets deals its direct damage and sets them on
+            // fire like a burst would, but leaves no mark and no burst.
+            let touches = self.projectiles.take_touches();
+            let applied: Vec<projectile::Explosion> = touches
+                .iter()
+                .chain(self.last_explosions.iter())
+                .copied()
+                .collect();
+            if !applied.is_empty() {
+                let mut targets = self.gameplay.damage_targets_mut();
+                for explosion in &applied {
+                    self.last_kills.extend(projectile::apply_explosion(
+                        explosion,
+                        &self.physics,
+                        &mut targets,
+                    ));
+                }
+                drop(targets);
+                // T09-050: credit each kill's own `GetKillScore` (`crate::kill_score` module docs)
+                // *before* `sync_deaths` destroys the puppet below — `kill_score_of` needs it still
+                // here to look up. T09-049: `Self::scored` applies "serious score" on top.
+                for kill in &self.last_kills {
+                    let score = self.gameplay.kill_score_of(kill.victim);
+                    self.game_mode.add_score(self.scored(score));
+                    self.kills += 1;
+                }
+                if self.gameplay.sync_deaths() > 0 {
+                    self.physics.set_dynamic(self.gameplay.colliders());
+                }
+                self.for_each_player(Self::hurt_player_with_explosions);
+                // T09-015: a flamer projectile that touched a puppet leaves it burning (only the
+                // flamer's file deals `DMT_HEAT`, `docs/re/weapon-runtime-behaviour.md` section 3).
+                for explosion in &applied {
+                    if explosion.damage_type == projectile::DamageType::Heat
+                        && let Some(hit) = explosion.direct_hit
+                    {
+                        // T09-328: what is not a puppet shows the flame of a model at the touch.
+                        if self.gameplay.puppet_of_target(hit.target).is_none() {
+                            self.fx.push(CombatFx::ModelFlame {
+                                point: explosion.position,
+                            });
                             continue;
                         }
-                        let owner = attacker.target_id();
-                        let origin = attacker.position;
-                        let (aim_at, hunted) = match self.gameplay.attack_target(attack.attacker) {
-                            AttackTarget::Player => (self.camera.position(), PLAYER_TARGET),
-                            AttackTarget::Puppet { target, aim, .. } => (aim, target),
-                            AttackTarget::Nobody => continue,
+                        // T09-015l: only a puppet that takes damage from the shooter burns.
+                        let Some((feet, burns)) =
+                            self.gameplay.burn_facts(hit.target, PLAYER_TARGET)
+                        else {
+                            continue;
                         };
-                        let direction = (aim_at - origin).try_normalize().unwrap_or(Vec3::NEG_Z);
-                        for _ in 0..blast_count.max(1) {
-                            self.projectiles.spawn(ProjectileSpawn {
-                                class: projectile,
-                                position: origin,
-                                direction,
-                                launch_velocity: None,
-                                shooter_velocity: Vec3::ZERO,
-                                fire_power: 0.0,
-                                owner,
-                                damage_multiplier: 1.0,
-                                homing_target: projectile.homing.then_some(hunted),
-                                max_bounces: ENEMY_SHOT_MAX_BOUNCES,
-                            });
+                        if !burns {
+                            continue;
+                        }
+                        self.flames.ignite(hit.target, explosion.position - feet);
+                        if let Some(entity) = self.gameplay.puppet_of_target(hit.target) {
+                            let point = explosion.position;
+                            self.fx.push(CombatFx::Ignite { entity, point });
                         }
                     }
                 }
             }
-            // T09-083: a puppet the AI itself killed this tick (a `Die` action: the kamikaze's blast,
-            // `crate::action_run::apply_effects`) leaves the roster and is credited to its spawner
-            // and its level script now, not at the next explosion or weapon shot, the only other
-            // places that settled deaths: a maintain-group spawner refilled, and a script
-            // counting `OneKilled`, only after the player happened to fire.
-            let _ = self.gameplay.sync_deaths();
-            // T09-115: a thrown puppet follows its arc, whatever its legs just did.
-            self.gameplay.step_flights(&self.physics, dt);
-            self.physics.set_dynamic(self.gameplay.colliders());
+            if !self.flames.is_empty() && dt > 0.0 {
+                // T09-015l: a puppet in water (above 30 per cent under) puts its fire out.
+                let wet: std::collections::BTreeMap<TargetId, f32> = self
+                    .flames
+                    .burning()
+                    .map(|(id, _)| (id, self.gameplay.target_wading(id)))
+                    .collect();
+                let mut targets = self.gameplay.damage_targets_mut();
+                let burned = self.flames.step(dt, PLAYER_TARGET, &mut targets, &|id| {
+                    wet.get(&id).copied().unwrap_or(0.0)
+                });
+                drop(targets);
+                for victim in &burned {
+                    let score = self.gameplay.kill_score_of(*victim);
+                    self.game_mode.add_score(self.scored(score));
+                    self.kills += 1;
+                }
+                if self.gameplay.sync_deaths() > 0 {
+                    self.physics.set_dynamic(self.gameplay.colliders());
+                }
+            }
+            // T09-048: a puppet-owned projectile (an AI's own ranged shot, spawned into
+            // `self.projectiles` below on some earlier tick) that has now arrived at the player.
+            // `ProjectileWorld::step` above already swept it against every `DamageTarget` it knows
+            // (every puppet) — but the player is not one (`PlaySession::fire_weapon_shot`'s own
+            // docs: "the player is not a `DynamicCollider` of this session's own collision world"),
+            // so arrival here is a proximity check instead (`ProjectileWorld::detonate_near`'s own
+            // module docs), not a second physics sweep.
+            self.for_each_player(Self::catch_enemy_shots);
+            // T09-311: the spawnees that carrying projectiles brought appear where those ended.
+            let mut delivered = false;
+            for (token, at) in self.projectiles.take_deliveries() {
+                let Some(id) = self.gameplay.deliver_carried(token, at) else {
+                    continue;
+                };
+                delivered = true;
+                // T09-624: a carrier that ended against a ceiling brings its spawnee with its head in
+                // the slab, which the floor probe would stand on the roof.
+                let ducked = self
+                    .gameplay
+                    .puppet(id)
+                    .filter(|p| p.walks_on_ground())
+                    .map(|p| {
+                        (
+                            p.position,
+                            crate::hull::duck_under_ceiling(&self.physics, p.position, p.hull.top),
+                        )
+                    });
+                if let Some((from, to)) = ducked
+                    && to != from
+                    && let Some(puppet) = self.gameplay.puppet_mut(id)
+                {
+                    puppet.position = to;
+                }
+            }
+            if delivered {
+                self.physics.set_dynamic(self.gameplay.colliders());
+            }
+            // T09-041/T09-048: a minimal AI tick — perceive the player, chase, and attack at range
+            // (T09-041), each puppet's own melee/shoot record (T09-048, `crate::enemy_attacks`
+            // module docs). Runs before this tick's own camera/walker update below, so a puppet
+            // reacts to where the player was at the *start* of the tick (`brain-movement.md`'s own
+            // "foe's last seen position" model, not a same-tick lookahead). The player's own
+            // position is the camera's (the eye, in both walk and fly mode), not the walker's feet.
+            if self.gameplay.puppet_count() > 0 {
+                // T09-049: "invisibility" (`crate::power_ups` module docs' own "inferred mechanism" —
+                // `foe-manager-numbers.md`'s cheat of the same name refuses the player as a target
+                // entirely) — no position at all is handed to `think_ai`, so no puppet can ever
+                // choose the player this tick, not even one already in `AiPhase::Chase`/`Attack`
+                // from an earlier tick (its own target position is simply not refreshed).
+                let hunted = self.huntable_players();
+                self.foe_slots = hunted.iter().map(|(slot, _)| *slot).collect();
+                let player_positions: Vec<Vec3> = hunted.iter().map(|(_, at)| *at).collect();
+                let attacks =
+                    self.gameplay
+                        .think_ai(&self.physics, &player_positions, &self.ai_profile, dt);
+                // T09-006: an attack that kills the player respawns them at once, with fresh start
+                // values (`PlaySession::respawn`); any attack later in the same tick's `attacks` then
+                // lands on that fresh, already-alive player — the spec gives no rule for "two hits in
+                // one tick, one of them fatal", so this is a **Chosen** simplification, not a reading.
+                for attack in &attacks {
+                    let slot = self.attack_slot(attack.attacker);
+                    self.as_player(slot, |s| s.handle_enemy_attack(attack));
+                }
+                // T09-083: a puppet the AI itself killed this tick (a `Die` action: the kamikaze's blast,
+                // `crate::action_run::apply_effects`) leaves the roster and is credited to its spawner
+                // and its level script now, not at the next explosion or weapon shot, the only other
+                // places that settled deaths: a maintain-group spawner refilled, and a script
+                // counting `OneKilled`, only after the player happened to fire.
+                let _ = self.gameplay.sync_deaths();
+                // T09-115: a thrown puppet follows its arc, whatever its legs just did.
+                self.gameplay.step_flights(&self.physics, dt);
+                self.physics.set_dynamic(self.gameplay.colliders());
+            }
+            // T09-162: who sits where, the riders carried along and the vehicles on patrol.
+            self.gameplay.think_rides(&self.physics, dt);
         }
-        // T09-162: who sits where, the riders carried along and the vehicles on patrol.
-        self.gameplay.think_rides(&self.physics, dt);
         if self.drive.is_none()
             && let Some(ride) = self.riding()
         {
@@ -1105,7 +1059,9 @@ impl PlaySession {
         }
         // T09-087: what the puppets that died by now blow up in (a Kamikaze that reached the
         // player, or any enemy a weapon just killed).
-        self.apply_death_explosions();
+        if world {
+            self.apply_death_explosions();
+        }
         // T09-222: the view key.
         if input.toggle_view {
             self.toggle_third_person();
@@ -1255,11 +1211,131 @@ impl PlaySession {
         }
         self.step_third_person(dt);
         self.step_hazards(dt);
+        // T08-035: a player of a team comes back alone, the world goes on.
+        if self.respawn_due {
+            self.respawn_in_team();
+        }
         // T09-209: only here, with nothing of the old world still being worked on.
+        if !world {
+            return;
+        }
         if self.return_pending {
             self.return_to_chapter(true);
+            // The team starts the chapter again together.
+            if self.is_coop() {
+                for slot in self.seated() {
+                    if slot != self.active {
+                        self.as_player(slot, |s| s.respawn_in_team());
+                    }
+                }
+            }
         } else {
             self.mark_checkpoint();
+        }
+    }
+
+    /// A puppet-owned projectile that has arrived at this player's hull hits it (T09-048).
+    fn catch_enemy_shots(&mut self) {
+        let hull = self.player_hull();
+        while let Some(explosion) = self.projectiles.detonate_where(PLAYER_TARGET, |at| {
+            (hull.axis_distance(at) <= ENEMY_SHOT_HIT_RADIUS).then_some(at)
+        }) {
+            self.impact_marks.record(explosion.position);
+            // A touch: the direct damage and the whole range damage, as what a projectile
+            // touched takes in [`projectile::apply_explosion`] (T09-306).
+            let amount = explosion.direct_damage + explosion.area_damage;
+            if amount > 0.0 {
+                // Not modelled: the projectile's own travel direction at impact (module docs on
+                // `detonate_near`: it does not hand that back) — so, unlike a melee hit, this
+                // knockback direction is zero (no push) rather than guessed.
+                self.apply_damage_to_player(Damage {
+                    amount,
+                    damage_type: explosion.damage_type,
+                    dealer: Dealer::Puppet(explosion.owner),
+                    direction: Vec3::ZERO,
+                    point: explosion.position,
+                });
+            }
+        }
+    }
+
+    /// Which seat an attack of `attacker` is meant for: the player its brain hunts.
+    fn attack_slot(&self, attacker: ss2_sim::EntityId) -> crate::coop::PlayerSlot {
+        self.gameplay
+            .attack_foe_player(attacker)
+            .and_then(|i| self.foe_slots.get(i).copied())
+            .unwrap_or(self.active)
+    }
+
+    /// One attack of a puppet at the active player (T09-041/T09-048/T09-113).
+    fn handle_enemy_attack(&mut self, attack: &crate::ai::AttackEvent) {
+        match attack.kind {
+            AttackKind::Melee { damage } => {
+                tracing::debug!(
+                    attacker = ?attack.attacker,
+                    damage,
+                    "T09-041/T09-006: enemy melee attack"
+                );
+                self.land_enemy_blow(attack.attacker, damage, attack.geometry);
+            }
+            AttackKind::Bullets { shot } => {
+                let aim = match attack.geometry {
+                    AttackGeometry::Shot(aim) => aim,
+                    _ => ShotAim::STAND_IN,
+                };
+                self.fire_enemy_shot(attack.attacker, EnemyShot::Bullets(shot), aim);
+            }
+            AttackKind::Shoot {
+                projectile,
+                blast_count,
+            } => {
+                tracing::debug!(
+                    attacker = ?attack.attacker,
+                    ?projectile,
+                    blast_count,
+                    "T09-048: enemy ranged attack"
+                );
+                // `enemy-runtime-behavior.md` section 5: a puppet's own shooting chain
+                // always launches at fire power 0. `CGenericProjectileProperties`'s own
+                // owner is the puppet (`puppet-attacks.md` section 5.3) — its `TargetId`,
+                // not the player's — so a kill through this path (T09-003's own path via
+                // `detonate_near`, above) can name the real attacker.
+                let Some(attacker) = self.gameplay.puppet(attack.attacker) else {
+                    return;
+                };
+                // T09-113: a shot of a real blast leaves from its attachment and is
+                // aimed by the blast's own rules.
+                if let AttackGeometry::Shot(aim) = attack.geometry {
+                    self.fire_enemy_shot(
+                        attack.attacker,
+                        EnemyShot::Projectile(projectile, blast_count),
+                        aim,
+                    );
+                    return;
+                }
+                let owner = attacker.target_id();
+                let origin = attacker.position;
+                let (aim_at, hunted) = match self.gameplay.attack_target(attack.attacker) {
+                    AttackTarget::Player => (self.camera.position(), PLAYER_TARGET),
+                    AttackTarget::Puppet { target, aim, .. } => (aim, target),
+                    AttackTarget::Nobody => return,
+                };
+                let direction = (aim_at - origin).try_normalize().unwrap_or(Vec3::NEG_Z);
+                for _ in 0..blast_count.max(1) {
+                    self.projectiles.spawn(ProjectileSpawn {
+                        class: projectile,
+                        position: origin,
+                        direction,
+                        launch_velocity: None,
+                        shooter_velocity: Vec3::ZERO,
+                        fire_power: 0.0,
+                        owner,
+                        damage_multiplier: 1.0,
+                        homing_target: projectile.homing.then_some(hunted),
+                        max_bounces: ENEMY_SHOT_MAX_BOUNCES,
+                    });
+                }
+            }
         }
     }
 
@@ -1318,26 +1394,31 @@ impl PlaySession {
                         Some(hit) => victim.is_some_and(|v| projectile::met(v, &hit)),
                     }
                 };
-            // The player: the nearest of its hull's three points that the blast reaches.
-            let nearest = self
-                .player_hull()
-                .blast_points()
-                .into_iter()
-                .filter(|p| (*p - centre).length() <= e.falloff)
-                .filter(|p| reaches(&self.physics, *p, None))
-                .map(|p| ((p - centre).length(), p))
-                .min_by(|a, b| a.0.total_cmp(&b.0));
-            if let Some((distance, point)) = nearest {
-                let amount = (e.damage * e.scale_at(distance)).trunc();
-                if amount >= 1.0 {
-                    self.apply_damage_to_player(Damage {
-                        amount,
-                        damage_type: DamageType::Explosion,
-                        dealer: Dealer::Puppet(blast.dealer),
-                        direction: (point - centre).try_normalize().unwrap_or(Vec3::ZERO),
-                        point: centre,
-                    });
-                }
+            // The players: for each, the nearest of its hull's three points that the blast reaches.
+            for slot in self.seated() {
+                self.as_player(slot, |s| {
+                    // The player: the nearest of its hull's three points that the blast reaches.
+                    let nearest = s
+                        .player_hull()
+                        .blast_points()
+                        .into_iter()
+                        .filter(|p| (*p - centre).length() <= e.falloff)
+                        .filter(|p| reaches(&s.physics, *p, None))
+                        .map(|p| ((p - centre).length(), p))
+                        .min_by(|a, b| a.0.total_cmp(&b.0));
+                    if let Some((distance, point)) = nearest {
+                        let amount = (e.damage * e.scale_at(distance)).trunc();
+                        if amount >= 1.0 {
+                            s.apply_damage_to_player(Damage {
+                                amount,
+                                damage_type: DamageType::Explosion,
+                                dealer: Dealer::Puppet(blast.dealer),
+                                direction: (point - centre).try_normalize().unwrap_or(Vec3::ZERO),
+                                point: centre,
+                            });
+                        }
+                    }
+                });
             }
             // The other puppets in range.
             let physics = &self.physics;
@@ -1623,7 +1704,7 @@ impl PlaySession {
             && self.vitals.is_alive()
             && !self.is_power_up_active(PowerUpIndex::Invulnerability)
             && self.gameplay.current_camera().is_none()
-            && self.gameplay.ride_of(player_entity_id(0)).is_none()
+            && self.gameplay.ride_of(self.me()).is_none()
         {
             self.walker.velocity += enemy_bullets::player_push(direction);
         }
@@ -1687,17 +1768,60 @@ impl PlaySession {
     fn step_hazards(&mut self, dt: f32) {
         let player = (self.mode == Mode::Walk && self.vitals.is_alive() && dt > 0.0)
             .then(|| self.player_hull());
-        let mut hits = self.gameplay.step_killers(player, dt);
-        // T09-020a: what the boss scripts did to the fight.
-        hits.puppets_killed += self.gameplay.take_script_kills();
-        // T09-660: a puppet that fell out of the level dies like the player does there.
-        hits.puppets_killed += self.gameplay.kill_fallen_puppets(self.floor_limit);
-        // T09-172: the world info's `macAddScore` (no multiplier, no kill counted).
-        let points = self.gameplay.take_script_score();
-        if points != 0 {
-            self.game_mode.add_score(points);
+        let mut hits = self.gameplay.step_killers(None, 0.0);
+        let world = self.world_phase;
+        if world {
+            // T08-035: the killers look at every seat at once; what the others took waits for
+            // their own step.
+            let mut team: Vec<(u32, PlayerHull)> = Vec::new();
+            for slot in self.seated() {
+                let hull = self.as_player(slot, |s| {
+                    (s.mode == Mode::Walk && s.vitals.is_alive() && dt > 0.0)
+                        .then(|| s.player_hull())
+                });
+                if let Some(Some(hull)) = hull {
+                    team.push((slot.0.into(), hull));
+                }
+            }
+            let (hurt, killed) = self.gameplay.step_killers_team(&team, dt);
+            hits.puppets_killed = killed;
+            let me = self.active;
+            self.killer_hits.clear();
+            for (slot, amount, damage_type) in hurt {
+                let slot = crate::coop::PlayerSlot(slot as u8);
+                if slot == me {
+                    hits.player.push((amount, damage_type));
+                } else {
+                    self.killer_hits.push((slot, amount, damage_type));
+                }
+            }
+        } else {
+            let me = self.active;
+            let mine: Vec<_> = self
+                .killer_hits
+                .iter()
+                .filter(|(slot, _, _)| *slot == me)
+                .map(|&(_, a, t)| (a, t))
+                .collect();
+            self.killer_hits.retain(|(slot, _, _)| *slot != me);
+            hits.player = mine;
         }
-        let push = self.gameplay.take_player_push();
+        if world {
+            // T09-660: a puppet that fell out of the level dies like the player does there.
+            hits.puppets_killed += self.gameplay.kill_fallen_puppets(self.floor_limit);
+            // T09-020a: what the boss scripts did to the fight.
+            hits.puppets_killed += self.gameplay.take_script_kills();
+            // T09-172: the world info's `macAddScore` (no multiplier, no kill counted).
+            let points = self.gameplay.take_script_score();
+            if points != 0 {
+                self.game_mode.add_score(points);
+            }
+        }
+        let push = if world {
+            self.gameplay.take_player_push()
+        } else {
+            Vec3::ZERO
+        };
         self.walker.velocity += push;
         // A kick's throw lifts him off the ground, or its friction would eat it (T09-287).
         if push.y > 0.0 {
@@ -1706,7 +1830,7 @@ impl PlaySession {
         // T09-166: a launch pad throws the player (and the puppets that walk onto it).
         let on_foot = player.map(|hull| (hull, self.walker.velocity));
         // T07-089: the pad's own air-control window goes with the throw.
-        if let Some((velocity, air_control)) = self.gameplay.step_bouncers(on_foot, dt) {
+        if world && let Some((velocity, air_control)) = self.gameplay.step_bouncers(on_foot, dt) {
             self.walker.launch(velocity, air_control);
         }
         // T09-346: a force field (a river's current, an updraught) pushes the player along it.
@@ -3203,6 +3327,10 @@ fn ray_into_box(from: Vec3, along: Vec3, target: Aabb) -> Option<f32> {
 
 #[path = "play_checkpoint.rs"]
 mod checkpoint;
+
+#[path = "play_seats.rs"]
+mod seats;
+pub use seats::PlayerInfo;
 
 #[path = "play_save.rs"]
 mod save;

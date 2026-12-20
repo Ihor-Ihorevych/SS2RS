@@ -25,7 +25,7 @@ use ss2_physics::query::QueryFilter;
 
 use super::PlaySession;
 use crate::campaign::PlayerCarry;
-use crate::entities::{ChapterPlacement, ChapterSave, player_entity_id};
+use crate::entities::{ChapterPlacement, ChapterSave};
 use crate::flames::Flames;
 use crate::items::PlayerPickups;
 
@@ -124,7 +124,7 @@ impl PlaySession {
         self.pickups = checkpoint.pickups.clone();
         self.kills = checkpoint.kills;
         // Nothing the player rode or held is left of the world before.
-        let _ = self.gameplay.leave_ride(player_entity_id(0));
+        let _ = self.gameplay.leave_ride(self.me());
         self.gameplay.release_prop(Vec3::ZERO);
         let solidity = self.gameplay.static_solidity();
         self.physics.set_static_solid(&solidity);

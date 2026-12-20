@@ -6,7 +6,7 @@ use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_meta::{Decoded, Value};
 use ss2_sim::{EntityId, MemberKey, Record, RecordValue, SpawnReport};
 
-use super::{GameplayWorld, KILL_SENTINEL, player_entity_id, transform_matrix};
+use super::{GameplayWorld, KILL_SENTINEL, player_entity_id, player_slot_of, transform_matrix};
 use crate::fluids::{self, Fluid};
 use crate::hazards::{Killer, Zone, is_freezing};
 use crate::player_hull::PlayerHull;
@@ -333,16 +333,31 @@ impl GameplayWorld {
     /// player's. Puppets are damaged here (the caller settles the dead, [`Self::sync_deaths`]);
     /// what the player took is returned for the caller's damage pipeline.
     pub fn step_killers(&mut self, player: Option<PlayerHull>, dt: f32) -> KillerHits {
+        let players: Vec<(u32, PlayerHull)> = player.into_iter().map(|h| (0, h)).collect();
+        let (hurt, puppets_killed) = self.step_killers_team(&players, dt);
+        KillerHits {
+            player: hurt.into_iter().map(|(_, a, t)| (a, t)).collect(),
+            puppets_killed,
+        }
+    }
+
+    /// [`Self::step_killers`] for several players (T08-035): `players` are the slots and hulls
+    /// that can be hurt; what each took comes back with its slot, with how many puppets died.
+    pub fn step_killers_team(
+        &mut self,
+        players: &[(u32, PlayerHull)],
+        dt: f32,
+    ) -> (Vec<(u32, f32, DamageType)>, usize) {
         let mut hits = KillerHits::default();
+        let mut hurt: Vec<(u32, f32, DamageType)> = Vec::new();
         if self.killers.is_empty() || !(dt.is_finite() && dt > 0.0) {
-            return hits;
+            return (hurt, 0);
         }
         self.hazard_clock += f64::from(dt);
         let now = self.hazard_clock;
-        let player_id = player_entity_id(0);
-        let mut touchers: Vec<Toucher> = player
+        let mut touchers: Vec<Toucher> = players
             .iter()
-            .map(|hull| Toucher::player(player_id, hull))
+            .map(|(slot, hull)| Toucher::player(player_entity_id(*slot), hull))
             .collect();
         touchers.extend(
             self.puppets
@@ -385,7 +400,9 @@ impl GameplayWorld {
                     (KILL_SENTINEL, killer.lethal_type())
                 };
                 if toucher.is_player {
-                    hits.player.push((amount, damage_type));
+                    if let Some(slot) = player_slot_of(toucher.entity) {
+                        hurt.push((slot, amount, damage_type));
+                    }
                 } else if let Some(prop) = self.props.get_mut(&toucher.entity) {
                     let hit = DamageHit {
                         amount,
@@ -414,10 +431,10 @@ impl GameplayWorld {
         let (puppets, props) = (&self.puppets, &self.props);
         for killer in self.killers.values_mut() {
             killer.forget(|id| {
-                id == player_id || puppets.contains_key(&id) || props.contains_key(&id)
+                player_slot_of(id).is_some() || puppets.contains_key(&id) || props.contains_key(&id)
             });
         }
-        hits
+        (hurt, hits.puppets_killed)
     }
 }
 

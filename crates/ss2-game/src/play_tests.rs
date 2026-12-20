@@ -3508,3 +3508,143 @@ fn nothing_is_prompted_while_usage_is_off_or_the_thing_is_out_of_reach() {
         .action_for_test(crate::macros::MacroValue::Entity(id), "DisableUsage", &[]);
     assert!(!s.usable_in_view());
 }
+
+// ---- T08-035: several players in one session ----------------------------------------------
+
+use crate::coop::{CoopHost, NetInput, PlayerSlot, held};
+
+fn forward_input(yaw: f32) -> NetInput {
+    NetInput {
+        movement: [0, 0, 127],
+        yaw,
+        ..NetInput::default()
+    }
+}
+
+#[test]
+fn two_players_walk_independently_and_one_seat_matches_the_old_update() {
+    // One seat through `step` walks as `update` does with the same view.
+    let mut old = session();
+    let mut new = session();
+    let input = NetInput {
+        movement: [0, 0, 127],
+        ..NetInput::default()
+    };
+    for _ in 0..60 {
+        old.update(
+            &PlayInput {
+                movement: Vec3::new(0.0, 0.0, 1.0),
+                ..PlayInput::default()
+            },
+            DT,
+        );
+        new.step(&[(PlayerSlot::HOST, input)], DT);
+    }
+    assert!(
+        (old.feet() - new.feet()).length() < 1e-3,
+        "one seat is the old session"
+    );
+
+    // Two seats: the second one stands still while the first walks.
+    let mut s = session();
+    assert!(s.add_player(PlayerSlot(1), "Second"));
+    assert!(!s.add_player(PlayerSlot(1), "Again"), "the seat is taken");
+    let start = s.player_info(PlayerSlot(1)).unwrap().feet;
+    let host_start = s.feet();
+    for _ in 0..60 {
+        s.step(
+            &[
+                (PlayerSlot::HOST, forward_input(0.0)),
+                (PlayerSlot(1), NetInput::default()),
+            ],
+            DT,
+        );
+    }
+    assert!((s.feet() - host_start).length() > 1.0, "the host walked");
+    let second = s.player_info(PlayerSlot(1)).unwrap();
+    assert!(
+        (second.feet - start).length() < 0.2,
+        "the second player stayed: {second:?}"
+    );
+    assert_eq!(s.local_player(), PlayerSlot::HOST);
+    s.remove_player(PlayerSlot(1));
+    assert!(s.player_info(PlayerSlot(1)).is_none());
+}
+
+#[test]
+fn an_enemy_hunts_a_living_player_and_its_blow_lands_on_that_seat() {
+    let mut s = session();
+    s.set_respawn_on_fire(true);
+    assert!(s.add_player(PlayerSlot(1), "Second"));
+    let near = s.feet();
+    let second_at = near + Vec3::new(0.8, 0.0, 1.0);
+    s.as_player(PlayerSlot(1), |p| p.teleport(second_at));
+    // The host lies dead where he stands.
+    s.apply_damage_to_player(crate::damage::Damage {
+        amount: 1.0e6,
+        damage_type: crate::projectile::DamageType::Unset,
+        dealer: crate::damage::Dealer::World,
+        direction: Vec3::ZERO,
+        point: Vec3::ZERO,
+    });
+    let at = second_at + Vec3::new(0.0, 0.0, -1.2);
+    let id = spawn_test_puppet(&mut s, 1, Vec3::new(at.x, near.y, at.z));
+    let eyes: Vec<Vec3> = s.huntable_players().iter().map(|(_, e)| *e).collect();
+    assert_eq!(eyes.len(), 1, "the dead are not hunted in a team");
+    s.gameplay
+        .wait_out_reaction_delay(&s.physics, &eyes, &s.ai_profile);
+    let before = s
+        .player_info(PlayerSlot(1))
+        .map(|i| i.health + i.armor)
+        .unwrap();
+    let mut foe = None;
+    for _ in 0..300 {
+        s.step(
+            &[
+                (PlayerSlot::HOST, NetInput::default()),
+                (PlayerSlot(1), NetInput::default()),
+            ],
+            DT,
+        );
+        foe = s
+            .gameplay()
+            .attack_foe_player(id)
+            .and_then(|i| s.foe_slots.get(i).copied());
+    }
+    assert_eq!(foe, Some(PlayerSlot(1)), "the living player is the foe");
+    let after = s
+        .player_info(PlayerSlot(1))
+        .map(|i| i.health + i.armor)
+        .unwrap();
+    assert!(
+        after < before,
+        "its blows hurt the second player: {before} -> {after}"
+    );
+    assert!(!s.player_info(PlayerSlot::HOST).unwrap().alive || s.vitals().is_alive());
+}
+
+#[test]
+fn a_pickup_goes_to_the_player_who_touches_it() {
+    let mut s = session();
+    assert!(s.add_player(PlayerSlot(1), "Second"));
+    let there = s.feet() + Vec3::new(0.0, 0.0, -3.0);
+    s.as_player(PlayerSlot(1), |p| p.teleport(there));
+    let report = s.gameplay.spawn_records(&[life_item_record(1, there)]);
+    assert_eq!(report.unknown.len(), 0);
+    s.step(
+        &[
+            (PlayerSlot::HOST, NetInput::default()),
+            (PlayerSlot(1), NetInput::default()),
+        ],
+        DT,
+    );
+    assert_eq!(s.gameplay().item_count(), 0, "taken");
+    let lives_host = s.pickups().lives();
+    let lives_second = s.as_player(PlayerSlot(1), |p| p.pickups().lives()).unwrap();
+    assert_eq!(
+        lives_second,
+        lives_host + 1,
+        "the second player got the life"
+    );
+    let _ = held::FIRE;
+}
