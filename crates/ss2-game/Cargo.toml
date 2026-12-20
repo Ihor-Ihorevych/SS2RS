@@ -41,3 +41,4 @@ thiserror.workspace = true
 rmpv.workspace = true
 ss2-format-fx = { path = "../ss2-format-fx" }
 ss2-testkit = { path = "../ss2-testkit" }
+ss2-transport = { path = "../ss2-transport" }

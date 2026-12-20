@@ -57,6 +57,9 @@ impl CoopHost for Rec<'_> {
         self.step_time += t.elapsed();
         self.ticks += 1;
     }
+    fn set_client_ack(&mut self, slot: u8, send_tick: u32, acked: &[u32]) {
+        self.s.set_client_ack(slot, send_tick, acked);
+    }
     fn snapshot(&self, viewer: PlayerSlot) -> Vec<u8> {
         let b = self.s.snapshot(viewer);
         self.sizes.borrow_mut().push(b.len());

@@ -85,6 +85,9 @@ impl CoopHost for RecHost<'_> {
     fn step(&mut self, inputs: &[(PlayerSlot, NetInput)], dt: f32) {
         self.s.step(inputs, dt);
     }
+    fn set_client_ack(&mut self, slot: u8, send_tick: u32, acked: &[u32]) {
+        self.s.set_client_ack(slot, send_tick, acked);
+    }
     fn snapshot(&self, viewer: PlayerSlot) -> Vec<u8> {
         let b = self.s.snapshot(viewer);
         self.sent.borrow_mut().push(b.clone());
@@ -362,5 +365,81 @@ fn the_replica_matches_the_host_over_crowded_wireless() {
         let o = run_script(hrt, crt, 960);
         report(&format!("bad wifi, seed {seed}"), &o);
         check(&o);
+    }
+}
+
+/// A client joins a host with `total` puppets over a link with `link` each way; returns the frames (60 Hz, from the first
+/// datagram, handshake included) until the client's replica holds every puppet, and the host's bytes sent in that time.
+fn run_join(total: usize, link: LinkConfig, seed: u64) -> (u32, u64, usize) {
+    let (ht, ct) = LoopbackNet::pair();
+    let server = ht.peer_id();
+    let mut hrt = host_over(Impaired::new(ht, link.clone(), seed));
+    let mut crt = client_over(Impaired::new(ct, link, seed + 100), server, "Ann", 0);
+    let (mut host, mut replica) = (session(), session());
+    let records: Vec<Record> = (0..total)
+        .map(|i| {
+            let r = 12.0 + (i % 60) as f32 * 4.0;
+            let a = i as f32 * 0.9;
+            puppet(1000 + i as u32, [r * a.cos(), 0.0, r * a.sin()])
+        })
+        .collect();
+    host.gameplay_mut().spawn_records(&records);
+    replica.gameplay_mut().spawn_records(&records);
+    // The host's puppets stand 1.5 m from where the replica has them: the replica has the world
+    // once every one of them is where the host has it.
+    let ids: Vec<EntityId> = host.gameplay().alive_puppets().map(|p| p.entity).collect();
+    assert_eq!(ids.len(), total);
+    for id in &ids {
+        host.gameplay_mut().puppet_mut(*id).unwrap().position.x += 1.5;
+    }
+    let mut hg = RecHost {
+        s: &mut host,
+        sent: RefCell::default(),
+    };
+    let mut cg = RecReplica {
+        s: &mut replica,
+        got: Vec::new(),
+    };
+    let mut now = 0u64;
+    let mut joined_at = None;
+    for f in 0..1200u32 {
+        now += FRAME_US;
+        hrt.frame(&mut hg, &NetInput::default(), DT, now);
+        crt.frame(&mut cg, &NetInput::default(), DT, now);
+        if joined_at.is_none() && hg.s.seat_count() > 1 {
+            joined_at = Some(f);
+        }
+        if let Some(j) = joined_at
+            && cg.s.is_replica()
+            && ids.iter().all(|id| {
+                match (hg.s.gameplay().puppet(*id), cg.s.gameplay().puppet(*id)) {
+                    (Some(h), Some(r)) => (h.position - r.position).length() < 0.05,
+                    _ => false,
+                }
+            })
+        {
+            let bytes = hrt.link().endpoint().stats().bytes_out_total;
+            let _ = j;
+            return (f, bytes, cg.got.len());
+        }
+    }
+    panic!("the client never got the world");
+}
+
+#[test]
+fn a_client_joining_a_horde_of_800_over_a_lossy_link_has_the_world_in_time() {
+    let link = LinkConfig {
+        latency_us: 50_000,
+        jitter_us: 5_000,
+        loss_ppm: 50_000,
+        ..LinkConfig::default()
+    };
+    for seed in [31_u64, 32, 33] {
+        let (ticks, bytes, snaps) = run_join(800, link.clone(), seed);
+        eprintln!(
+            "T08-056 join, 800 puppets, 100 ms RTT, 5 % loss, seed {seed}: world {ticks} ticks after connecting ({:.2} s), host sent {bytes} B, client applied {snaps} snapshots",
+            f64::from(ticks) / 60.0
+        );
+        assert!(ticks <= 180, "joining took {ticks} ticks");
     }
 }

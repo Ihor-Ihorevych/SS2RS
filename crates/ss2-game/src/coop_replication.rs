@@ -19,9 +19,10 @@
 //!
 //! ```text
 //! u8 version | u8 viewer | u8 partial | u8 players | players * PLAYER (41 bytes)
-//! PROGRESS (fixed) | u16 n | n * PUPPET (64) | u16 n | n * BODY (55) items | u16 n | n * BODY props
-//! u16 n | n * (u64 id, u16 phase) | blobs: puppet animation (per puppet), doors, movers,
-//! projectiles, corpses, level exit
+//! PROGRESS (fixed) | u16 n | bitmap | n * PUPPET (64) | u16 n | bitmap | n * BODY (55) items |
+//! u16 n | bitmap | n * BODY props
+//! u16 n | n * (u64 id, u16 phase) | blobs: puppet animation (per puppet slot), doors, movers,
+//! projectiles, corpses, level exit | (partial) destroyed ids
 //! ```
 //!
 //! **Players.** Every seated player is sent (slot, vitals, position, view, weapon in hand). A
@@ -53,7 +54,7 @@ use crate::mechanisms::{DoorRuntime, MoverRuntime};
 use crate::puppet_anim::AnimIntent;
 
 /// The first byte of every snapshot; a snapshot of another version is ignored.
-pub const VERSION: u8 = 2;
+pub const VERSION: u8 = 3;
 
 /// Positions are sent in units of this many metres.
 pub const POSITION_UNIT: f32 = 1.0 / 64.0;
@@ -202,6 +203,10 @@ pub fn encode_snapshot_budgeted(session: &PlaySession, viewer: PlayerSlot) -> Ve
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (cfg, st) = views.viewer(viewer.0);
+    if st.lagging(&cfg) {
+        // The client stopped confirming: start it over with a whole snapshot.
+        st.restart();
+    }
     if st.is_new() {
         st.begin(&net);
         let bytes = write_snapshot(session, viewer, &net, &players, None);
@@ -213,13 +218,14 @@ pub fn encode_snapshot_budgeted(session: &PlaySession, viewer: PlayerSlot) -> Ve
     // What the rest of the snapshot takes, to know what is left for the entities.
     let bare = relevancy::Selected {
         destroyed: destroyed.clone(),
+        reach_m: Some(cfg.reach_m),
         ..relevancy::Selected::default()
     };
     let overhead = write_snapshot(session, viewer, &net, &players, Some(&bare)).len();
     let pool = cfg.cap_bytes.saturating_sub(overhead);
     let sel = st.select(&cfg, &net, &players, pool, destroyed);
     let bytes = write_snapshot(session, viewer, &net, &players, Some(&sel));
-    st.note_bytes(bytes.len());
+    st.note_bytes(overhead + sel.present_bytes());
     bytes
 }
 
@@ -239,7 +245,11 @@ fn write_snapshot(
     players: &[PlayerNet],
     sel: Option<&relevancy::Selected>,
 ) -> Vec<u8> {
-    let projectiles = session.projectiles().replicate();
+    let projectiles = if sel.is_some() {
+        Vec::new()
+    } else {
+        session.projectiles().replicate()
+    };
     let mut w = Writer::default();
     w.u8(VERSION);
     w.u8(viewer.0);
@@ -262,30 +272,33 @@ fn write_snapshot(
     let (left, total) = net.progress.timer.unwrap_or((0.0, 0.0));
     w.u32((left.max(0.0) * 1000.0) as u32);
     w.u32((total.max(0.0) * 1000.0) as u32);
-    // Fixed sections: the chosen records, by id.
-    let pick = |all: &'_ [BodyNet], which: Option<&[usize]>| -> Vec<BodyNet> {
-        match which {
-            None => all.iter().take(MAX_SECTION).cloned().collect(),
-            Some(ix) => ix.iter().map(|&i| all[i].clone()).collect(),
-        }
+    // Fixed sections: one slot per entity, by id; a partial snapshot says which are present.
+    let whole_slots = |records: Vec<(Vec<u8>, Vec<u8>)>| -> Vec<relevancy::Slot> {
+        records
+            .into_iter()
+            .take(MAX_SECTION)
+            .map(|(record, blob)| relevancy::Slot {
+                present: true,
+                record,
+                blob,
+            })
+            .collect()
     };
-    let puppets: Vec<&PuppetNet> = match sel {
-        None => net.puppets.iter().take(MAX_SECTION).collect(),
-        Some(s) => s.puppets.iter().map(|&i| &net.puppets[i]).collect(),
-    };
-    w.u16(puppets.len() as u16);
-    for p in &puppets {
-        w.puppet(p);
-    }
-    for (all, which) in [
-        (&net.items, sel.map(|s| s.items.as_slice())),
-        (&net.props, sel.map(|s| s.props.as_slice())),
-    ] {
-        let bodies = pick(all, which);
-        w.u16(bodies.len() as u16);
-        for b in &bodies {
-            w.body(b);
-        }
+    let owned;
+    let (pslots, islots, rslots): (&[relevancy::Slot], &[relevancy::Slot], &[relevancy::Slot]) =
+        match sel {
+            Some(s) => (&s.puppets, &s.items, &s.props),
+            None => {
+                owned = (
+                    whole_slots(net.puppets.iter().map(relevancy::puppet_bytes).collect()),
+                    whole_slots(net.items.iter().map(relevancy::body_bytes).collect()),
+                    whole_slots(net.props.iter().map(relevancy::body_bytes).collect()),
+                );
+                (&owned.0, &owned.1, &owned.2)
+            }
+        };
+    for slots in [pslots, islots, rslots] {
+        w.slots(slots);
     }
     w.u16(net.breakables.len().min(MAX_SECTION) as u16);
     for (id, phase) in net.breakables.iter().take(MAX_SECTION) {
@@ -293,13 +306,27 @@ fn write_snapshot(
         w.u16(*phase);
     }
     // Blobs.
-    for p in &puppets {
-        w.blob(&rmp_serde::to_vec(&(p.intent, &p.locomotion)).unwrap_or_default());
+    for slot in pslots {
+        w.blob(&slot.blob);
     }
     w.blob(&rmp_serde::to_vec(&net.doors).unwrap_or_default());
     w.blob(&rmp_serde::to_vec(&net.movers).unwrap_or_default());
-    w.blob(&projectiles);
-    w.blob(&rmp_serde::to_vec(&net.corpses).unwrap_or_default());
+    match sel.and_then(|s| s.reach_m) {
+        Some(reach) => {
+            let centres: Vec<Vec3> = players.iter().map(|p| p.feet).collect();
+            w.blob(&session.projectiles().replicate_near(&centres, reach));
+            let corpses: Vec<_> = net
+                .corpses
+                .iter()
+                .filter(|c| relevancy::near_any(players, c.position, reach))
+                .collect();
+            w.blob(&rmp_serde::to_vec(&corpses).unwrap_or_default());
+        }
+        None => {
+            w.blob(&projectiles);
+            w.blob(&rmp_serde::to_vec(&net.corpses).unwrap_or_default());
+        }
+    }
     w.string(net.progress.level_exit.as_deref().unwrap_or(""));
     // Destroyed ids (partial snapshots only), after everything else so a death moves nothing.
     let gone = sel.map_or(&[][..], |s| s.destroyed.as_slice());
@@ -489,21 +516,35 @@ fn decode_snapshot(bytes: &[u8]) -> Option<Decoded> {
     let has_timer = r.u8()? != 0;
     let timer = (r.u32()? as f32 / 1000.0, r.u32()? as f32 / 1000.0);
     world.progress.timer = has_timer.then_some(timer);
-    let n = usize::from(r.u16()?);
-    for _ in 0..n {
-        world.puppets.push(r.puppet()?);
-    }
-    for section in 0..2 {
+    let mut flags: [Vec<bool>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    for (section, flag) in flags.iter_mut().enumerate() {
         let n = usize::from(r.u16()?);
-        let mut bodies = Vec::with_capacity(n.min(1024));
-        for _ in 0..n {
-            bodies.push(r.body()?);
+        let map = r.take(n.div_ceil(8))?;
+        let present: Vec<bool> = (0..n).map(|i| map[i / 8] >> (i % 8) & 1 != 0).collect();
+        for &on in &present {
+            // A repeated record is read to move on, and dropped.
+            match section {
+                0 => {
+                    let p = r.puppet()?;
+                    if on {
+                        world.puppets.push(p);
+                    }
+                }
+                1 => {
+                    let b = r.body()?;
+                    if on {
+                        world.items.push(b);
+                    }
+                }
+                _ => {
+                    let b = r.body()?;
+                    if on {
+                        world.props.push(b);
+                    }
+                }
+            }
         }
-        if section == 0 {
-            world.items = bodies;
-        } else {
-            world.props = bodies;
-        }
+        *flag = present;
     }
     let n = usize::from(r.u16()?);
     for _ in 0..n {
@@ -511,11 +552,16 @@ fn decode_snapshot(bytes: &[u8]) -> Option<Decoded> {
             .breakables
             .push((EntityId::from_u64(r.u64()?), r.u16()?));
     }
-    for p in &mut world.puppets {
+    let mut next = 0;
+    for &on in &flags[0] {
         let blob = r.blob()?;
-        let (intent, locomotion): (AnimIntent, _) = rmp_serde::from_slice(blob).ok()?;
-        p.intent = intent;
-        p.locomotion = locomotion;
+        if on {
+            let (intent, locomotion): (AnimIntent, _) = rmp_serde::from_slice(blob).ok()?;
+            let p = world.puppets.get_mut(next)?;
+            p.intent = intent;
+            p.locomotion = locomotion;
+            next += 1;
+        }
     }
     world.doors = rmp_serde::from_slice::<Vec<(EntityId, DoorRuntime)>>(r.blob()?).ok()?;
     world.movers = rmp_serde::from_slice::<Vec<(EntityId, MoverRuntime)>>(r.blob()?).ok()?;
@@ -563,6 +609,15 @@ impl PlaySession {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .resync(slot.0);
+    }
+
+    /// Tells the relevancy filter which snapshots the client in `slot` confirmed, and the host tick
+    /// the next one is sent under (T08-056).
+    pub fn coop_set_client_ack(&self, slot: u8, send_tick: u32, acked_ticks: &[u32]) {
+        self.coop_views
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .set_client_ack(slot, send_tick, acked_ticks);
     }
 
     /// Sets the relevancy and byte-budget knobs for every client (T08-051).
@@ -902,6 +957,21 @@ impl Writer {
         }
         for c in [scale.x, scale.y, scale.z] {
             self.u16((c * 2048.0).round().clamp(0.0, 65535.0) as u16);
+        }
+    }
+    /// A section of record slots: the count, for a partial snapshot the presence bitmap, then the
+    /// records (an entity that is not present repeats the last one sent).
+    fn slots(&mut self, slots: &[relevancy::Slot]) {
+        self.u16(slots.len() as u16);
+        let mut map = vec![0u8; slots.len().div_ceil(8)];
+        for (i, s) in slots.iter().enumerate() {
+            if s.present {
+                map[i / 8] |= 1 << (i % 8);
+            }
+        }
+        self.0.extend_from_slice(&map);
+        for s in slots {
+            self.0.extend_from_slice(&s.record);
         }
     }
     fn puppet(&mut self, p: &PuppetNet) {
