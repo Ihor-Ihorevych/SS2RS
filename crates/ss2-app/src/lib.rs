@@ -12,6 +12,9 @@ mod burning_sound;
 mod cli;
 mod combat_particles;
 mod controls;
+#[allow(dead_code)]
+// T08-040: wired to the app loop once the game and transport lanes (T08-035, T08-036, T08-038) are on main.
+mod coop_runtime;
 mod crosshair;
 mod cutscene_view;
 mod data_location;
@@ -93,6 +96,19 @@ pub(crate) fn window_canvas(width: u32, height: u32) -> Option<ss2_ui::Canvas> {
 /// Run the client with the command line `args` (without the program name) and report how it ended. The desktop
 /// executable passes `std::env::args().skip(1)`; the Android entry builds the arguments itself.
 pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
+    // T08-040: `--host [PORT]` and `--name NAME` are the co-op flags; `--connect` is read by the shared options too.
+    let args = match coop_runtime::extract_args(args.collect()) {
+        Ok((coop, rest)) => {
+            if let Some(coop) = coop {
+                coop_runtime::set_launch_args(coop);
+            }
+            rest
+        }
+        Err(message) => {
+            eprintln!("ss2-app: {message}");
+            return ExitCode::from(2);
+        }
+    };
     let mode = match cli::parse_args(args) {
         Ok(mode) => mode,
         Err(message) => {
