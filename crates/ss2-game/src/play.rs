@@ -398,6 +398,8 @@ pub struct PlaySession {
     /// The seat whose state the fields above hold right now, and the local player (module
     /// `seats`; they are the same between two public calls).
     active: crate::coop::PlayerSlot,
+    /// T08-052: whether the blasts of one player hurt the others (off by default).
+    coop_friendly_fire: bool,
     local: crate::coop::PlayerSlot,
     /// The other seats' states, by slot, and who sits where.
     parked: Vec<Option<Box<seats::PlayerState>>>,
@@ -526,6 +528,7 @@ impl PlaySession {
             auto_aiming: true,
             auto_aim_hands: false,
             active: crate::coop::PlayerSlot::HOST,
+            coop_friendly_fire: false,
             local: crate::coop::PlayerSlot::HOST,
             parked: (0..crate::coop::MAX_PLAYERS).map(|_| None).collect(),
             seat_info: (0..crate::coop::MAX_PLAYERS)
@@ -955,21 +958,28 @@ impl PlaySession {
                 .collect();
             if !applied.is_empty() {
                 let mut targets = self.gameplay.damage_targets_mut();
+                let mut shooters: Vec<u8> = Vec::new();
                 for explosion in &applied {
+                    let before = self.last_kills.len();
                     self.last_kills.extend(projectile::apply_explosion(
                         explosion,
                         &self.physics,
                         &mut targets,
+                    ));
+                    shooters.extend(std::iter::repeat_n(
+                        explosion.shooter,
+                        self.last_kills.len() - before,
                     ));
                 }
                 drop(targets);
                 // T09-050: credit each kill's own `GetKillScore` (`crate::kill_score` module docs)
                 // *before* `sync_deaths` destroys the puppet below — `kill_score_of` needs it still
                 // here to look up. T09-049: `Self::scored` applies "serious score" on top.
-                for kill in &self.last_kills {
-                    let score = self.gameplay.kill_score_of(kill.victim);
-                    self.game_mode.add_score(self.scored(score));
+                for (kill, &shooter) in self.last_kills.clone().iter().zip(&shooters) {
+                    let score = self.scored(self.gameplay.kill_score_of(kill.victim));
+                    self.game_mode.add_score(score);
                     self.kills += 1;
+                    self.credit_seat(shooter, score);
                 }
                 if self.gameplay.sync_deaths() > 0 {
                     self.physics.set_dynamic(self.gameplay.colliders());
@@ -1018,9 +1028,10 @@ impl PlaySession {
                 });
                 drop(targets);
                 for victim in &burned {
-                    let score = self.gameplay.kill_score_of(*victim);
-                    self.game_mode.add_score(self.scored(score));
+                    let score = self.scored(self.gameplay.kill_score_of(*victim));
+                    self.game_mode.add_score(score);
                     self.kills += 1;
+                    self.credit_seat(self.active.0, score);
                 }
                 if self.gameplay.sync_deaths() > 0 {
                     self.physics.set_dynamic(self.gameplay.colliders());
@@ -1076,7 +1087,19 @@ impl PlaySession {
                 // choose the player this tick, not even one already in `AiPhase::Chase`/`Attack`
                 // from an earlier tick (its own target position is simply not refreshed).
                 let hunted = self.huntable_players();
-                self.foe_slots = hunted.iter().map(|(slot, _)| *slot).collect();
+                let new_slots: Vec<crate::coop::PlayerSlot> =
+                    hunted.iter().map(|(slot, _)| *slot).collect();
+                if new_slots != self.foe_slots && !self.foe_slots.is_empty() {
+                    // T08-052: the list shrank or grew; foes stay with their player.
+                    let old = std::mem::take(&mut self.foe_slots);
+                    self.gameplay.remap_foe_players(|i| {
+                        let slot = old.get(i)?;
+                        new_slots.iter().position(|s| s == slot)
+                    });
+                }
+                self.gameplay
+                    .set_ai_player_slots(new_slots.iter().map(|s| u32::from(s.0)).collect());
+                self.foe_slots = new_slots;
                 let player_positions: Vec<Vec3> = hunted.iter().map(|(_, at)| *at).collect();
                 let attacks =
                     self.gameplay
@@ -1777,7 +1800,13 @@ impl PlaySession {
         let points = self.player_hull().blast_points();
         let explosions: Vec<Explosion> = self.last_explosions.clone();
         for explosion in explosions {
-            let own = explosion.owner == PLAYER_TARGET;
+            // T08-052: a player's blast is "own" only for the seat that fired it; for any other
+            // seat it is friendly fire, which a team has off by default.
+            let by_player = explosion.owner == PLAYER_TARGET;
+            let own = by_player && explosion.shooter == self.active.0;
+            if by_player && !own && !self.coop_friendly_fire {
+                continue;
+            }
             let reached = points
                 .into_iter()
                 .map(|p| ((p - explosion.position).length(), p))
@@ -2121,9 +2150,10 @@ impl PlaySession {
             }
         }
         for victim in &kills {
-            let score = self.gameplay.kill_score_of(*victim);
-            self.game_mode.add_score(self.scored(score));
+            let score = self.scored(self.gameplay.kill_score_of(*victim));
+            self.game_mode.add_score(score);
             self.kills += 1;
+            self.credit_seat(self.active.0, score);
         }
         if self.gameplay.sync_deaths() > 0 {
             self.physics.set_dynamic(self.gameplay.colliders());
@@ -2429,7 +2459,12 @@ impl PlaySession {
     /// the fire key that threw it is still held.
     #[must_use]
     pub fn hands_busy(&self) -> bool {
-        self.gameplay.carried_prop().is_some() || self.fire_taken
+        self.carrying() || self.fire_taken
+    }
+
+    /// Whether the active seat holds the carried prop (T08-052: one carrier at a time).
+    fn carrying(&self) -> bool {
+        self.gameplay.carried_prop().is_some() && self.gameplay.carrier_slot() == self.active_slot()
     }
 
     /// The fire key with a prop in hand: held, it winds the throw up (full after 0.55 s, when
@@ -2440,7 +2475,7 @@ impl PlaySession {
         if !fire {
             self.fire_taken = false;
         }
-        let Some(id) = self.gameplay.carried_prop() else {
+        let Some(id) = self.gameplay.carried_prop().filter(|_| self.carrying()) else {
             self.throw_wound = None;
             return;
         };
@@ -2465,8 +2500,8 @@ impl PlaySession {
     }
 
     /// Keep the carried prop ahead of the eyes: 2 m, drawing back to 1 m as a throw winds up.
-    fn hold_carried(&mut self, dt: f32) {
-        if self.gameplay.carried_prop().is_none() {
+    pub(super) fn hold_carried(&mut self, dt: f32) {
+        if !self.carrying() {
             return;
         }
         // The view is not held higher than 75 degrees.
@@ -2487,6 +2522,10 @@ impl PlaySession {
     /// ride whose free seat the view points nearest to (T09-233).
     pub fn use_object(&mut self) -> Option<ss2_sim::EntityId> {
         if let Some(id) = self.gameplay.carried_prop() {
+            // T08-052: what a teammate holds is not for this seat to put down.
+            if !self.carrying() {
+                return None;
+            }
             self.gameplay.release_prop(Vec3::ZERO);
             return Some(id);
         }
@@ -2496,6 +2535,7 @@ impl PlaySession {
         match self.used_in_view() {
             Some(InView::Take(prop)) => {
                 let camera = self.camera();
+                self.gameplay.set_carrier_slot(self.active_slot());
                 let taken = self
                     .gameplay
                     .take_prop_from(prop, camera.position, camera.forward());
@@ -3360,9 +3400,10 @@ impl PlaySession {
         // `sync_deaths` destroys the puppet below (`Self::update`'s own module comment, same
         // reason: `kill_score_of` needs the puppet still here).
         for kill in &outcome.kills {
-            let score = self.gameplay.kill_score_of(kill.victim);
-            self.game_mode.add_score(self.scored(score));
+            let score = self.scored(self.gameplay.kill_score_of(kill.victim));
+            self.game_mode.add_score(score);
             self.kills += 1;
+            self.credit_seat(self.active.0, score);
         }
         if self.gameplay.sync_deaths() > 0 {
             self.physics.set_dynamic(self.gameplay.colliders());
@@ -3422,7 +3463,7 @@ mod checkpoint;
 
 #[path = "play_seats.rs"]
 mod seats;
-pub use seats::PlayerInfo;
+pub use seats::{PlayerInfo, PlayerStats};
 
 #[path = "play_save.rs"]
 mod save;

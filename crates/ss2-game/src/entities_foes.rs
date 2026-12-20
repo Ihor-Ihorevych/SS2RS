@@ -438,6 +438,34 @@ impl GameplayWorld {
 }
 
 impl GameplayWorld {
+    /// The list of players the AI is given changed (a player died, came back or went invisible):
+    /// every puppet's player foe keeps pointing at the same player. `map` gives a player's new
+    /// index, `None` when that player is not in the list any more; a puppet that hunted such a
+    /// player lets go of it, so that its next look takes the nearest one left (T08-052).
+    pub fn remap_foe_players(&mut self, map: impl Fn(usize) -> Option<usize>) {
+        let remap = |foe: Foe| match foe {
+            Foe::Player(i) => map(i).map(Foe::Player),
+            other => Some(other),
+        };
+        for puppet in self.puppets.values_mut() {
+            if let Some(foe) = puppet.blackboard.foe
+                && remap(foe) != Some(foe)
+            {
+                match remap(foe) {
+                    Some(now) => puppet.blackboard.foe = Some(now),
+                    None => puppet.blackboard.forget(),
+                }
+            }
+            puppet.blackboard.heard_foe = puppet.blackboard.heard_foe.and_then(remap);
+            puppet.foes.last_tested = puppet.foes.last_tested.and_then(remap);
+        }
+    }
+
+    /// Which seat each player of the list the AI is given stands for (T08-052).
+    pub fn set_ai_player_slots(&mut self, slots: Vec<u32>) {
+        self.ai_player_slots = slots;
+    }
+
     /// Everybody who can be fought this tick: the players at `players`, then the puppets.
     pub(super) fn foe_roster(&self, players: &[Vec3], eye_height: f32) -> Roster {
         let ridden = self.player_ridden();

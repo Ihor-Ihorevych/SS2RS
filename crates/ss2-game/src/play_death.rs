@@ -44,6 +44,33 @@ impl PlaySession {
         self.dying.is_some() && !self.game_over()
     }
 
+    /// The living teammate a dead player of a team watches: the next living seat after this one
+    /// in slot order (T08-052). `None` for a lone player, a living one, or when nobody lives.
+    #[must_use]
+    pub fn spectated_slot(&self) -> Option<crate::coop::PlayerSlot> {
+        if !self.is_coop() || self.dying.is_none() {
+            return None;
+        }
+        let me = self.active.index();
+        let count = self.seat_info.len();
+        (1..count)
+            .map(|step| (me + step) % count)
+            .find(|&i| {
+                self.seat_info[i].is_some()
+                    && self.parked[i].as_ref().is_some_and(|p| p.vitals.is_alive())
+            })
+            .map(|i| crate::coop::PlayerSlot(i as u8))
+    }
+
+    /// Whether a seat other than the active one has a living body.
+    pub(super) fn teammate_alive(&self) -> bool {
+        self.seat_info.iter().enumerate().any(|(i, seat)| {
+            seat.is_some()
+                && i != self.active.index()
+                && self.parked[i].as_ref().is_some_and(|p| p.vitals.is_alive())
+        })
+    }
+
     /// The player has just died and a respawn is due.
     pub(super) fn die_and_wait(&mut self) {
         if self.respawn_on_fire {
@@ -57,13 +84,17 @@ impl PlaySession {
     pub(super) fn lie_dead(&mut self) {
         if self.respawn_on_fire {
             self.dying = Some(0.0);
-            self.gameplay.release_prop(Vec3::ZERO);
+            if self.carrying() {
+                self.gameplay.release_prop(Vec3::ZERO);
+            }
         }
     }
 
-    fn ask_respawn(&mut self) {
+    pub(super) fn ask_respawn(&mut self) {
         // T08-035: in a team a player comes back alone; the world is not reset for it.
-        if self.is_coop() {
+        // With everybody dead the team starts the chapter again, as a lone player's death does
+        // (T08-052).
+        if self.is_coop() && self.teammate_alive() {
             self.respawn_due = true;
             return;
         }
@@ -149,6 +180,14 @@ impl PlaySession {
     /// The view of a player lying dead, on foot; `None` alive (or in a ride).
     pub(super) fn death_camera(&self) -> Option<Camera> {
         let seconds = self.dying?;
+        if seconds >= DEATH_VIEW_SECONDS
+            && let Some(slot) = self.spectated_slot()
+            && let Some(Some(mate)) = self.parked.get(slot.index())
+        {
+            // T08-052: the dead player of a team watches a living teammate's eyes until the
+            // respawn (a plain stand-in for T08-024b's follow camera).
+            return Some(mate.camera.camera());
+        }
         if self.drive.is_some() || self.mode != Mode::Walk {
             return None;
         }

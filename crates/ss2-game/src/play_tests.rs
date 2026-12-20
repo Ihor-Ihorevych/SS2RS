@@ -2505,6 +2505,7 @@ fn burst(owner: TargetId, position: Vec3) -> Explosion {
         damage_type: DamageType::Impact,
         range_damage_owner_multiplier: 0.5,
         direct_damage_owner_multiplier: 1.0,
+        shooter: 0,
     }
 }
 

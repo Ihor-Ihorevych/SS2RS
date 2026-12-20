@@ -341,7 +341,7 @@ fn the_replica_matches_the_host_after_a_scripted_session_over_a_lossy_link() {
     let server = ht.peer_id();
     let hrt = host_over(Impaired::new(ht, link.clone(), 21));
     let crt = client_over(Impaired::new(ct, link, 22), server, "Ann", 0);
-    let o = run_script(hrt, crt, 900);
+    let o = run_script(hrt, crt, 960);
     report("100 ms, 5 % loss", &o);
     check(&o);
 }
@@ -359,7 +359,7 @@ fn the_replica_matches_the_host_over_crowded_wireless() {
             "Ann",
             0,
         );
-        let o = run_script(hrt, crt, 900);
+        let o = run_script(hrt, crt, 960);
         report(&format!("bad wifi, seed {seed}"), &o);
         check(&o);
     }
