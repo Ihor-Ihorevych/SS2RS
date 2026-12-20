@@ -50,6 +50,12 @@ const MAX_FULL_RESENDS: u8 = 4;
 const FULL_CYCLE_US: u64 = 1_000_000;
 /// How long one reconnect attempt waits for the host before the next backoff step.
 const RECONNECT_ATTEMPT_US: u64 = 3_000_000;
+/// The host answers a stranger's datagram with "unknown peer" at most this often per address.
+const UNKNOWN_REPLY_EVERY_US: u64 = 250_000;
+/// Addresses the host tracks for that rate limit; beyond this strangers get no reply.
+const MAX_UNKNOWN_TRACKED: usize = 64;
+/// A tracked stranger is forgotten after this long.
+const UNKNOWN_TRACK_US: u64 = 2_000_000;
 
 fn send_wire<T: Transport>(t: &mut T, to: PeerId, w: &Wire) {
     let _ = t.send(to, &wire::encode(w));
@@ -195,6 +201,8 @@ pub struct HostEndpoint<T: Transport> {
     /// The slot a hello being handled is resuming, and the token it carried.
     resume: Option<(PeerId, u8)>,
     hello_token: Option<(PeerId, Token)>,
+    /// Strangers that were told "unknown peer", with the time of the last reply.
+    strangers: BTreeMap<PeerId, u64>,
     log: EventLog<Vec<u8>>,
     tick: u32,
     pending: Vec<HostEvent>,
@@ -227,6 +235,7 @@ impl<T: Transport> HostEndpoint<T> {
             seats: SeatKeeper::new(policy),
             resume: None,
             hello_token: None,
+            strangers: BTreeMap::new(),
             log: EventLog::new(EventConfig::default()),
             tick: 0,
             pending: Vec::new(),
@@ -367,11 +376,36 @@ impl<T: Transport> HostEndpoint<T> {
         self.hello_token = None;
     }
 
+    /// A datagram from an address with no connection (a client the host forgot or whose seat is held,
+    /// after a stall): tells it to rejoin, with a one-byte reply, at most every
+    /// [`UNKNOWN_REPLY_EVERY_US`] per address, and never to a datagram that is not larger than the reply.
+    fn tell_unknown(&mut self, peer: PeerId, len: usize, now_us: u64) {
+        let reply = wire::encode(&Wire::Unknown);
+        let tracked = self.strangers.get(&peer).copied();
+        match tracked {
+            Some(last) if now_us.saturating_sub(last) < UNKNOWN_REPLY_EVERY_US => {}
+            None if self.strangers.len() >= MAX_UNKNOWN_TRACKED => self.transport.forget(peer),
+            _ => {
+                if len > reply.len() {
+                    let _ = self.transport.send(peer, &reply);
+                }
+                self.strangers.insert(peer, now_us);
+            }
+        }
+    }
+
     fn on_datagram(&mut self, peer: PeerId, bytes: &[u8], now_us: u64) {
         let Some(&tag) = bytes.first() else { return };
         if tag < FIRST_WIRE_TAG {
             match session::decode(bytes) {
                 Ok(msg) => {
+                    if !self.clients.contains_key(&peer) && !matches!(msg, Message::Hello { .. }) {
+                        if matches!(msg, Message::Keepalive(_)) {
+                            self.tell_unknown(peer, bytes.len(), now_us);
+                        }
+                        return;
+                    }
+                    self.strangers.remove(&peer);
                     self.on_hello(peer, msg, now_us);
                 }
                 Err(_) => {
@@ -383,7 +417,10 @@ impl<T: Transport> HostEndpoint<T> {
             return;
         }
         if !self.clients.contains_key(&peer) {
-            self.transport.forget(peer);
+            match wire::decode(bytes) {
+                Ok(Wire::Unknown) | Err(_) => self.transport.forget(peer),
+                Ok(_) => self.tell_unknown(peer, bytes.len(), now_us),
+            }
             return;
         }
         let Ok(msg) = wire::decode(bytes) else { return };
@@ -442,6 +479,21 @@ impl<T: Transport> HostEndpoint<T> {
         }
     }
 
+    fn expire_strangers(&mut self, now_us: u64) {
+        let old: Vec<PeerId> = self
+            .strangers
+            .iter()
+            .filter(|&(_, &t)| now_us.saturating_sub(t) >= UNKNOWN_TRACK_US)
+            .map(|(p, _)| *p)
+            .collect();
+        for p in old {
+            self.strangers.remove(&p);
+            if !self.clients.contains_key(&p) {
+                self.transport.forget(p);
+            }
+        }
+    }
+
     /// Receives everything that arrived, runs the session and its timeouts, and returns what happened.
     pub fn poll(&mut self, now_us: u64) -> Vec<HostEvent> {
         self.transport.advance(now_us);
@@ -451,6 +503,7 @@ impl<T: Transport> HostEndpoint<T> {
         let out = self.server.tick(now_us, u64::from(self.tick));
         self.send_outgoing(out);
         self.drain_server_events();
+        self.expire_strangers(now_us);
         let gone = self.seats.expire(now_us);
         if !gone.is_empty() {
             for slot in gone {
@@ -966,8 +1019,24 @@ impl<T: Transport> ClientEndpoint<T> {
                 data,
                 now_us,
             ),
+            Wire::Unknown => self.rejoin_now(now_us),
             _ => {}
         }
+    }
+
+    /// The host says it does not know us (we stalled past its idle timeout): start the token rejoin at once
+    /// instead of waiting for our own idle timeout.
+    fn rejoin_now(&mut self, now_us: u64) {
+        if !self.connected || self.reconnect.is_some() {
+            return;
+        }
+        let Some(policy) = self.policy else { return };
+        self.connected = false;
+        self.reconnect = Some(Reconnect {
+            backoff: Backoff::new(policy, now_us),
+            trying: false,
+        });
+        self.pending.push(ClientEvent::Reconnecting);
     }
 
     #[allow(clippy::too_many_arguments)]

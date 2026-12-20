@@ -55,6 +55,7 @@ wire format) and belongs there.
 | Version | Change |
 |---|---|
 | 0.0 | No wire format exists. The version check and the schema hash are defined (T08-030); the messages are not (T08-005, T08-006, T08-007). |
+| 0.0 (additive) | T08-047: co-op wire tag `0x18` "unknown peer" (one byte, host to client): sent to an address with no connection, at most every 250 ms per address; the client starts its token rejoin at once. Old peers ignore an unknown tag, so no version bump. |
 
 ## Not covered
 
