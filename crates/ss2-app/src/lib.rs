@@ -12,11 +12,11 @@ mod burning_sound;
 mod cli;
 mod combat_particles;
 mod controls;
-#[allow(dead_code)]
-// T08-040: the real endpoints behind the loops; `app.rs` calls them once the session implements the game traits.
+// T08-040: co-op in the app: the connection (`coop_app`), the real endpoints (`coop_net`) and the loops (`coop_runtime`).
+mod coop_app;
+#[allow(dead_code)] // the loops' accessors are for the tests and the next lane (T08-041)
 mod coop_net;
 #[allow(dead_code)]
-// T08-040: wired to the app loop once the game and transport lanes (T08-035, T08-036, T08-038) are on main.
 mod coop_runtime;
 mod crosshair;
 mod cutscene_view;
@@ -224,7 +224,8 @@ fn launch(
     chapter: Option<String>,
     paths: Option<&ss2_platform_api::PlatformPaths>,
 ) -> Result<(), String> {
-    if options.connect.is_some() || options.listen {
+    // T08-040: `--host` and `--connect` are the co-op flags (the app plays them); `--listen` alone is not.
+    if coop_runtime::launch_args().is_none() && (options.connect.is_some() || options.listen) {
         return Err("--connect and --listen need multiplayer, which is not implemented yet".into());
     }
     let store = paths.map(|p| data_location::store_path(&p.config_dir));

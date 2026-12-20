@@ -564,6 +564,10 @@ struct App {
     frames_left: Option<u32>,
     exit: bool,
     failure: Option<String>,
+    /// T08-040: the co-op connection of a `--host` / `--connect` run; `None` in a single-player run.
+    coop: Option<crate::coop_app::CoopApp>,
+    /// What the window title last said about it.
+    coop_status: String,
     levels: Arc<Levels>,
     /// The sound system and what keeps it in step with the game (T06-024, `crate::game_sound`).
     sound: AppAudio,
@@ -879,6 +883,8 @@ impl App {
             frames_left,
             exit: false,
             failure: None,
+            coop: None,
+            coop_status: String::new(),
             levels: Arc::new(levels),
             sound: AppAudio::none(),
             phase: None,
@@ -1177,6 +1183,23 @@ impl App {
             Some(particles)
         });
         lap("particles");
+        // T08-040: `--host` / `--connect` open their socket as the first level starts (both sides name the same
+        // `--level`); a level change later keeps the connection of the first one.
+        if self.coop.is_none()
+            && let Some(args) = crate::coop_app::requested()
+        {
+            match crate::coop_app::CoopApp::start(args, &level_id) {
+                Ok(coop) => self.coop = Some(coop),
+                Err(e) => self.failure = Some(e),
+            }
+        } else if let Some(coop) = &self.coop
+            && !coop.level().eq_ignore_ascii_case(&level_id)
+        {
+            tracing::warn!(
+                "co-op: the level is now {level_id}, the connection was made for {}",
+                coop.level()
+            );
+        }
         let static_casters = crate::blob_shadow::static_casters(session.scene());
         tracing::info!(?laps, level = %level_id, "level entered on the main thread (ms since the call began)");
         self.phase = Some(Phase::Playing(Box::new(Playing {
@@ -2143,7 +2166,20 @@ impl App {
                     self.controls.fire_held() || self.controls.alt_fire_held(),
                 );
                 let input = playing.cutscene_lock.filter(input);
-                playing.session.update(&input, dt);
+                // T08-040: a co-op run steps the session through the host or client loop instead.
+                if let Some(coop) = &mut self.coop {
+                    coop.frame(&mut playing.session, &input, dt);
+                    let status = coop.status();
+                    if status != self.coop_status {
+                        tracing::info!("co-op: {status}");
+                        if let Some(window) = &self.window {
+                            window.set_title(&format!("SS2RS - co-op: {status}"));
+                        }
+                        self.coop_status = status;
+                    }
+                } else {
+                    playing.session.update(&input, dt);
+                }
                 // T06-024: the ears at the camera, the sound entities' commands, the weapon's delayed sounds.
                 self.sound.frame(
                     &mut playing.sounds,

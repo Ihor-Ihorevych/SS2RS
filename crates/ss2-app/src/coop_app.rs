@@ -1,0 +1,105 @@
+//! The app's side of a co-op run (T08-040): what `--host` and `--connect` start, and the per-frame step that replaces
+//! the session's normal `update` while it runs.
+//!
+//! Both sides are started with the same `--level NAME`; the host refuses a client whose level differs
+//! ([`crate::coop_net::level_hash`]). A single-player run (no co-op flag) never builds a [`CoopApp`].
+
+use ss2_game::coop::NetInput;
+use ss2_game::play::{PlayInput, PlaySession};
+use ss2_transport::UdpTransport;
+
+use crate::coop_net::{self, AppClock, NetClientLink, NetHostLink};
+use crate::coop_runtime::{
+    self, ClientRuntime, ConnState, CoopArgs, CoopRole, HostRuntime, net_from_play,
+};
+
+#[allow(clippy::large_enum_variant)] // one value per run
+enum Live {
+    Host {
+        port: u16,
+        rt: HostRuntime<NetHostLink<UdpTransport>>,
+    },
+    Client {
+        addr: String,
+        rt: ClientRuntime<NetClientLink<UdpTransport>>,
+    },
+}
+
+/// The running co-op connection of this process.
+pub(crate) struct CoopApp {
+    clock: AppClock,
+    live: Live,
+    level: String,
+}
+
+impl CoopApp {
+    /// Open the socket the launch arguments ask for, for the level `level`.
+    ///
+    /// # Errors
+    /// The port cannot be bound or the host address cannot be resolved.
+    pub(crate) fn start(args: &CoopArgs, level: &str) -> Result<Self, String> {
+        let clock = AppClock::new();
+        let live = match &args.role {
+            CoopRole::Host { port } => Live::Host {
+                port: *port,
+                rt: coop_net::udp_host(*port, level)?,
+            },
+            CoopRole::Client { addr } => Live::Client {
+                addr: addr.clone(),
+                rt: coop_net::udp_client(addr, &args.name, level, clock.now_us())?,
+            },
+        };
+        tracing::info!(level, "co-op: {}", status_of(&live));
+        Ok(Self {
+            clock,
+            live,
+            level: level.to_owned(),
+        })
+    }
+
+    /// The level this connection was opened for.
+    pub(crate) fn level(&self) -> &str {
+        &self.level
+    }
+
+    /// One playing frame: instead of `session.update`, the session is stepped by the co-op loop (the host steps every
+    /// seat, the client predicts its own and applies the host's snapshots). `input.look` turns the view first, so the
+    /// loop works with the absolute view a [`NetInput`] carries.
+    pub(crate) fn frame(&mut self, session: &mut PlaySession, input: &PlayInput, dt: f32) {
+        let (yaw, pitch) = session.turn_view(input.look);
+        let local: NetInput = net_from_play(input, yaw, pitch, 0, 0, 0);
+        match &mut self.live {
+            Live::Host { rt, .. } => coop_net::host_frame(rt, &self.clock, session, &local, dt),
+            Live::Client { rt, .. } => coop_net::client_frame(rt, &self.clock, session, &local, dt),
+        }
+    }
+
+    /// The connection in words, for the window title and the log.
+    pub(crate) fn status(&self) -> String {
+        status_of(&self.live)
+    }
+}
+
+fn status_of(live: &Live) -> String {
+    match live {
+        Live::Host { port, rt } => {
+            let n = rt.clients().count();
+            format!("hosting on UDP port {port}, {n} client(s)")
+        }
+        Live::Client { addr, rt } => match rt.state() {
+            ConnState::Connecting => format!("connecting to {addr}"),
+            ConnState::Connected(slot) => format!("connected as player {}", slot.0),
+            ConnState::Refused(reason) => format!("refused: {reason}"),
+            ConnState::Lost(reason) => format!("connection lost ({reason})"),
+        },
+    }
+}
+
+/// Whether this run is a co-op run (a co-op flag was given).
+pub(crate) fn requested() -> Option<&'static CoopArgs> {
+    coop_runtime::launch_args()
+}
+
+#[cfg(test)]
+#[path = "coop_app_tests.rs"]
+mod tests;

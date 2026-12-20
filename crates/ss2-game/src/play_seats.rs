@@ -169,6 +169,17 @@ impl PlaySession {
         }
     }
 
+    /// Turn the local view by a frame's mouse `look` (the zoom slows it as in [`Self::update`]) and say where it
+    /// points now, `(yaw, pitch)` in radians. A co-op frame sends that absolute view with its input (T08-040).
+    pub fn turn_view(&mut self, look: ss2_core::math::Vec2) -> (f32, f32) {
+        let turn = crate::freefly::FreeFlyInput {
+            look: look * self.zoom_fov_multiplier,
+            ..crate::freefly::FreeFlyInput::default()
+        };
+        self.camera.update(0.0, &turn);
+        (self.camera.yaw(), self.camera.pitch())
+    }
+
     /// The seated slots, lowest first.
     #[must_use]
     pub fn seated(&self) -> Vec<PlayerSlot> {
