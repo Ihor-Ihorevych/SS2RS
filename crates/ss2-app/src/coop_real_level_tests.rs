@@ -1,0 +1,245 @@
+//! Co-op on a real level (T08-050): a host `PlaySession` and a replica `PlaySession` of a campaign level, built the way
+//! the app builds them, joined through the real endpoints over the loopback; two scripted players walk and shoot for
+//! about a minute of game time, then the replica must agree with the host ([`first_difference`]). Prints the snapshot
+//! sizes, the traffic, the time per tick and the prediction's corrections. Needs the game data (skips without it).
+
+use std::cell::RefCell;
+use std::time::{Duration, Instant};
+
+use ss2_core::math::Vec3;
+use ss2_game::coop::{CoopHost, CoopReplica, NetInput, PlayerSlot, held};
+use ss2_game::difficulty::Difficulty;
+use ss2_game::play::PlaySession;
+use ss2_game::play::coop_debug::first_difference;
+use ss2_transport::LoopbackNet;
+
+use super::{client_over, host_over};
+use crate::coop_runtime::ConnState;
+use crate::level_session::GameData;
+use crate::play::{Levels, build_session};
+
+const DT: f32 = 1.0 / 60.0;
+const FRAME_US: u64 = 16_667;
+
+fn session_of(levels: &Levels, id: &str) -> PlaySession {
+    let level = levels.load(id, &mut |_| {}).expect("the level loads");
+    let mut s = build_session(
+        level.scene,
+        level.physics,
+        &level.wld_bytes,
+        None,
+        levels.vfs(),
+        id,
+        Difficulty::Normal,
+    );
+    s.set_respawn_on_fire(true);
+    s.respawn();
+    s
+}
+
+struct Rec<'a> {
+    s: &'a mut PlaySession,
+    sizes: RefCell<Vec<usize>>,
+    step_time: Duration,
+    ticks: u32,
+}
+
+impl CoopHost for Rec<'_> {
+    fn add_player(&mut self, slot: PlayerSlot, name: &str) -> bool {
+        self.s.add_player(slot, name)
+    }
+    fn remove_player(&mut self, slot: PlayerSlot) {
+        self.s.remove_player(slot);
+    }
+    fn step(&mut self, inputs: &[(PlayerSlot, NetInput)], dt: f32) {
+        let t = Instant::now();
+        self.s.step(inputs, dt);
+        self.step_time += t.elapsed();
+        self.ticks += 1;
+    }
+    fn snapshot(&self, viewer: PlayerSlot) -> Vec<u8> {
+        let b = self.s.snapshot(viewer);
+        self.sizes.borrow_mut().push(b.len());
+        b
+    }
+    fn take_events(&mut self) -> Vec<Vec<u8>> {
+        self.s.take_events()
+    }
+}
+
+struct RecReplica<'a> {
+    s: &'a mut PlaySession,
+    apply_time: Duration,
+    applied: u32,
+}
+
+impl CoopReplica for RecReplica<'_> {
+    fn become_replica(&mut self, local: PlayerSlot) {
+        self.s.become_replica(local);
+    }
+    fn predict(&mut self, tick: u32, input: &NetInput, dt: f32) {
+        self.s.predict(tick, input, dt);
+    }
+    fn apply_snapshot(&mut self, tick: u32, acked: u32, bytes: &[u8]) {
+        let t = Instant::now();
+        self.s.apply_snapshot(tick, acked, bytes);
+        self.apply_time += t.elapsed();
+        self.applied += 1;
+    }
+    fn apply_event(&mut self, bytes: &[u8]) {
+        self.s.apply_event(bytes);
+    }
+}
+
+/// A scripted player: walks ahead, turns when it has not got anywhere, shoots at the nearest living enemy in range,
+/// jumps now and then.
+#[derive(Default)]
+struct Walker {
+    yaw: f32,
+    last_check: Vec3,
+    strafe: bool,
+}
+
+impl Walker {
+    fn input(&mut self, s: &PlaySession, slot: PlayerSlot, f: u32, turn: f32) -> NetInput {
+        let Some(info) = s.player_info(slot) else {
+            return NetInput::default();
+        };
+        if f.is_multiple_of(90) {
+            if (info.feet - self.last_check).length() < 1.0 {
+                self.yaw += turn;
+            }
+            self.last_check = info.feet;
+        }
+        let mut buttons = 0;
+        if f % 150 == 70 {
+            buttons |= held::JUMP;
+        }
+        let mut pitch = 0.0;
+        let mut yaw = self.yaw;
+        let near = s
+            .gameplay()
+            .alive_puppets()
+            .map(|p| (p.position - info.feet, p.position))
+            .filter(|(d, _)| d.length() < 30.0)
+            .min_by(|a, b| a.0.length().total_cmp(&b.0.length()));
+        if let Some((d, _)) = near {
+            yaw = (-d.x).atan2(-d.z);
+            pitch = (d.y / d.length().max(0.1)).clamp(-1.0, 1.0).asin();
+            buttons |= held::FIRE;
+        }
+        NetInput {
+            movement: [if self.strafe { 100 } else { 0 }, 0, 110],
+            yaw,
+            pitch,
+            buttons,
+            ..NetInput::default()
+        }
+    }
+}
+
+fn stats(v: &[usize]) -> String {
+    if v.is_empty() {
+        return "none".into();
+    }
+    let sum: usize = v.iter().sum();
+    format!(
+        "min {} / mean {} / max {} bytes",
+        v.iter().min().unwrap(),
+        sum / v.len(),
+        v.iter().max().unwrap()
+    )
+}
+
+fn run_level(id: &str, ticks: u32) {
+    let dir = ss2_testkit::require_game_data!();
+    let game = GameData::open(&dir).expect("the install mounts");
+    let levels = Levels::new(Some(game));
+    let (mut host, mut replica) = (session_of(&levels, id), session_of(&levels, id));
+    let puppets = host.gameplay().puppet_count();
+    let items = host.gameplay().item_count();
+
+    let (ht, ct) = LoopbackNet::pair();
+    let server = ht.peer_id();
+    let mut hrt = host_over(ht);
+    let mut crt = client_over(ct, server, "Ann", 0);
+
+    let mut hg = Rec {
+        s: &mut host,
+        sizes: RefCell::default(),
+        step_time: Duration::ZERO,
+        ticks: 0,
+    };
+    let mut cg = RecReplica {
+        s: &mut replica,
+        apply_time: Duration::ZERO,
+        applied: 0,
+    };
+    let (mut w0, mut w1) = (
+        Walker {
+            yaw: 0.0,
+            ..Walker::default()
+        },
+        Walker {
+            yaw: 0.5,
+            strafe: true,
+            ..Walker::default()
+        },
+    );
+    let settle = 300;
+    let mut now = 0u64;
+    let started = Instant::now();
+    let mut max_travel = 0.0f32;
+    for f in 0..ticks + settle {
+        now += FRAME_US;
+        let (host_in, client_in) = if f < ticks {
+            (
+                w0.input(hg.s, PlayerSlot(0), f, 1.3),
+                w1.input(hg.s, PlayerSlot(1), f, -1.1),
+            )
+        } else {
+            (NetInput::default(), NetInput::default())
+        };
+        let mut host_in = host_in;
+        host_in.yaw = if f < ticks { host_in.yaw } else { w0.yaw };
+        hrt.frame(&mut hg, &host_in, DT, now);
+        crt.frame(&mut cg, &client_in, DT, now);
+        if let Some(i) = hg.s.player_info(PlayerSlot(1)) {
+            max_travel = max_travel.max(i.feet.length());
+        }
+    }
+    let wall = started.elapsed();
+    let seconds = now as f64 / 1e6;
+    let host_out = hrt.link().endpoint().stats().bytes_out_total as f64 / seconds;
+    let client_out = crt.link().endpoint().stats().bytes_out_total as f64 / seconds;
+    assert_eq!(*crt.state(), ConnState::Connected(PlayerSlot(1)));
+    let sizes = hg.sizes.borrow().clone();
+    let pred = cg.s.prediction_stats();
+    eprintln!(
+        "T08-050 {id}: {puppets} puppets, {items} items in the level; full snapshots {}; host -> client {:.1} kB/s, client -> host {:.1} kB/s; \
+         host step {:.2} ms/tick, apply {:.2} ms/snapshot ({} applied); wall {:.1} s for {:.0} s of game; \
+         prediction {pred:?}; the second player got {max_travel:.1} m from the origin",
+        stats(&sizes),
+        host_out / 1000.0,
+        client_out / 1000.0,
+        hg.step_time.as_secs_f64() * 1000.0 / f64::from(hg.ticks.max(1)),
+        cg.apply_time.as_secs_f64() * 1000.0 / f64::from(cg.applied.max(1)),
+        cg.applied,
+        wall.as_secs_f64(),
+        seconds,
+    );
+    let difference = first_difference(hg.s, cg.s);
+    if let Some(d) = difference {
+        panic!("the replica differs from the host on {id}: {d}");
+    }
+}
+
+#[test]
+fn the_replica_matches_the_host_on_the_jungle() {
+    run_level("1_1_jungle", 3600);
+}
+
+#[test]
+fn the_replica_matches_the_host_in_the_village() {
+    run_level("1_2_approachingvillage", 1800);
+}

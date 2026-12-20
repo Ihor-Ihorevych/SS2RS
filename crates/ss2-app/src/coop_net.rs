@@ -396,3 +396,7 @@ mod udp_tests;
 #[cfg(test)]
 #[path = "coop_desync_tests.rs"]
 mod desync_tests;
+
+#[cfg(test)]
+#[path = "coop_real_level_tests.rs"]
+mod real_level_tests;

@@ -299,6 +299,9 @@ fn every_kind() -> Vec<NetEvent> {
             slot: PlayerSlot(0),
             weapon: 3,
         },
+        NetEvent::BombExploded {
+            slot: PlayerSlot(1),
+        },
         NetEvent::Checkpoint,
         NetEvent::LevelExit("next.wld".into()),
         NetEvent::Say(crate::entities::ScriptMessage {
