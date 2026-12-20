@@ -1,0 +1,738 @@
+//! What a co-op client does so that nothing feels late (T08-042): prediction with reconciliation
+//! of the local player, interpolation of everything else, and the host's rewound world for shots.
+//!
+//! # What the app calls
+//!
+//! * Each client tick: [`crate::coop::CoopReplica::predict`] (as before). The session keeps a ring of the last
+//!   [`HISTORY`] predicted ticks (input, `dt`, the whole [`Walker`] after the step).
+//! * Each snapshot: [`crate::coop::CoopReplica::apply_snapshot`] (as before). It carries the host's state of the
+//!   local player after the input `acked_input_tick`. If the stored prediction of that tick is
+//!   within [`POSITION_TOLERANCE`] and [`VELOCITY_TOLERANCE`], nothing happens. Otherwise the walker
+//!   is **rewound** to the host's position, velocity and grounded flag and every input after
+//!   the acknowledged one is **replayed** with the same controller code. The jump between where the player
+//!   was drawn and where they now are is kept as a visual offset that decays by
+//!   [`SMOOTH_TAU`] (about 100 ms to be gone); [`PlaySession::feet`] is the true predicted
+//!   position, the camera shows the smoothed one. Past [`SNAP_DISTANCE`] (a respawn, a teleport)
+//!   the player is put at the host's place at once. The view angles are never corrected: the
+//!   mouse wins.
+//! * Each frame, [`PlaySession::set_render_time_us`] with `server_time - interpolation_delay`
+//!   (in the host's tick clock, see [`tick_time_us`]): the other players and the puppets are then
+//!   drawn between the two snapshots around that time ([`RemoteInterpolator`]), extrapolated for at most
+//!   [`MAX_EXTRAPOLATION_US`] when snapshots are late. Without a render time they stand where the
+//!   newest snapshot put them.
+//! * A shot of the player of a seat on the host: [`PlaySession::with_rewound_world`] with the
+//!   input's `view_tick`, around the weapon's firing call. The shot then meets the targets where
+//!   they stood at that host tick (at most [`MAX_REWIND_TICKS`] back; a tick in the future or `0`
+//!   means "now").
+//! * Weapon effects: the client plays the muzzle flash, sound and tracer of its own shots at once
+//!   and drops the host's event for the same shot: [`PlaySession::is_local`] says whether an event's
+//!   slot is the local one ([`PlaySession::suppress_host_weapon_event`] is the same test as the
+//!   app needs it, true only on a replica).
+//!
+//! **Stand-ins.** The snapshot carries position, velocity, grounded and crouched of the local
+//! player; the rest of what the controller keeps (water pose, air control window, footstep phase,
+//! eye blend, a pushing platform's grip) is taken from the client's own stored walker of the
+//! acknowledged tick and so is not corrected. A crouch that differs is not corrected either.
+//! Replaying the inputs also replays the controller's side effects on the client (footstep
+//! events); the effects of the other players are the host's.
+
+use std::collections::{BTreeMap, VecDeque};
+
+use ss2_core::math::{Mat4, Quat, Vec3};
+use ss2_net::snapshots::{Interpolate, Sample, SnapshotBuffer, SnapshotConfig, SnapshotFlags};
+use ss2_physics::controller::Walker;
+use ss2_physics::query::DynamicCollider;
+use ss2_sim::EntityId;
+
+use super::PlaySession;
+use super::coop_replication::PlayerNet;
+use crate::coop::{NetInput, PlayerSlot, TICK_HZ};
+
+/// How many predicted ticks are kept (about two seconds).
+pub const HISTORY: usize = 128;
+/// The prediction of a tick is right when the feet are this close to the host's, metres. One
+/// snapshot quantum is 1.6 cm per axis, so this sits just above it.
+pub const POSITION_TOLERANCE: f32 = 0.02;
+/// ... and the velocity this close, metres per second.
+pub const VELOCITY_TOLERANCE: f32 = 0.25;
+/// Further off than this the player is put at the host's place at once, metres.
+pub const SNAP_DISTANCE: f32 = 2.0;
+/// The time constant of the visual correction, seconds: 95 % is gone after three of them.
+pub const SMOOTH_TAU: f32 = 0.035;
+/// How far past the newest snapshot a remote entity is guessed forward, microseconds.
+pub const MAX_EXTRAPOLATION_US: u64 = 150_000;
+/// A remote entity that moves further than this between two snapshots was teleported: no blend.
+pub const TELEPORT_DISTANCE: f32 = 5.0;
+/// The farthest back a shot is judged against, in host ticks (250 ms at 60 Hz).
+pub const MAX_REWIND_TICKS: u32 = 15;
+/// How many host ticks of target positions are kept for the rewind.
+pub const LAG_HISTORY: usize = 16;
+
+/// The host clock time of tick `tick`, microseconds. The render time given to
+/// [`PlaySession::set_render_time_us`] is in this clock.
+#[must_use]
+pub fn tick_time_us(tick: u32) -> u64 {
+    u64::from(tick) * 1_000_000 / u64::from(TICK_HZ)
+}
+
+// ---- the local player --------------------------------------------------------------------------
+
+/// One predicted tick.
+#[derive(Clone, Debug)]
+struct Predicted {
+    tick: u32,
+    input: NetInput,
+    dt: f32,
+    /// The walker after the step.
+    walker: Walker,
+}
+
+/// What the prediction did, for a future `net_graph` overlay ([`PlaySession::prediction_stats`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PredictionStats {
+    /// Snapshots whose acknowledged tick could be compared with the stored prediction.
+    pub checks: u64,
+    /// Comparisons that were off and made a rewind and replay.
+    pub corrections: u64,
+    /// Corrections that were too big to smooth (the player was put at the host's place).
+    pub snaps: u64,
+    /// Mean position error of the corrections, metres.
+    pub mean_error: f32,
+    /// The biggest position error, metres.
+    pub max_error: f32,
+    /// Corrections in the last second (of predicted time).
+    pub corrections_per_second: f32,
+    /// How many ticks of input are still unacknowledged by the host.
+    pub unacked: usize,
+}
+
+/// The prediction history and correction of a replica's local player.
+#[derive(Debug, Default)]
+pub struct Prediction {
+    history: VecDeque<Predicted>,
+    /// What is added to the true position to get the drawn one; decays to zero.
+    offset: Vec3,
+    clock: f64,
+    recent: VecDeque<f64>,
+    checks: u64,
+    corrections: u64,
+    snaps: u64,
+    error_sum: f64,
+    max_error: f32,
+}
+
+impl Prediction {
+    /// The visual offset still to decay.
+    #[must_use]
+    pub fn offset(&self) -> Vec3 {
+        self.offset
+    }
+
+    fn push(&mut self, entry: Predicted) {
+        if self.history.back().is_some_and(|b| entry.tick <= b.tick) {
+            // The client's tick counter restarted: the old inputs mean nothing now.
+            self.history.clear();
+        }
+        self.history.push_back(entry);
+        while self.history.len() > HISTORY {
+            self.history.pop_front();
+        }
+    }
+
+    fn tick(&mut self, dt: f32) {
+        self.clock += f64::from(dt.max(0.0));
+        self.offset *= (-dt.max(0.0) / SMOOTH_TAU).exp();
+        if self.offset.length_squared() < 1.0e-8 {
+            self.offset = Vec3::ZERO;
+        }
+        while self.recent.front().is_some_and(|t| self.clock - t > 1.0) {
+            self.recent.pop_front();
+        }
+    }
+
+    fn note_correction(&mut self, error: f32, snapped: bool) {
+        self.corrections += 1;
+        self.snaps += u64::from(snapped);
+        self.error_sum += f64::from(error);
+        self.max_error = self.max_error.max(error);
+        self.recent.push_back(self.clock);
+    }
+
+    fn stats(&self) -> PredictionStats {
+        PredictionStats {
+            checks: self.checks,
+            corrections: self.corrections,
+            snaps: self.snaps,
+            mean_error: if self.corrections == 0 {
+                0.0
+            } else {
+                (self.error_sum / self.corrections as f64) as f32
+            },
+            max_error: self.max_error,
+            corrections_per_second: self.recent.len() as f32,
+            unacked: self.history.len(),
+        }
+    }
+}
+
+/// The step of the local player, the same one the host takes for this input
+/// ([`PlaySession::step_seats`]); no weapons, no world.
+fn step_local(s: &mut PlaySession, input: &NetInput, dt: f32) {
+    s.camera.set_view(input.yaw, input.pitch);
+    let mut play = super::seats::play_input_of(input);
+    // Using things is the host's.
+    play.use_object = false;
+    s.update(&play, dt);
+}
+
+/// `CoopReplica::predict`: step the local player and remember the step.
+pub(super) fn predict(s: &mut PlaySession, tick: u32, input: &NetInput, dt: f32) {
+    step_local(s, input, dt);
+    s.gameplay_mut().replica_advance(dt);
+    let walker = s.walker.clone();
+    let Some(replica) = s.replica.as_mut() else {
+        return;
+    };
+    let p = &mut replica.predict;
+    p.push(Predicted {
+        tick,
+        input: *input,
+        dt,
+        walker,
+    });
+    p.tick(dt);
+    let offset = p.offset;
+    if offset != Vec3::ZERO {
+        let at = s.camera.position() + offset;
+        s.camera.set_position(at);
+    }
+}
+
+/// The host's word about the local player, after its input `acked`; the active seat of `s` is the
+/// local player.
+pub(super) fn reconcile(s: &mut PlaySession, acked: u32, host: &PlayerNet) {
+    let Some(mut pred) = s.replica.as_mut().map(|r| std::mem::take(&mut r.predict)) else {
+        return;
+    };
+    reconcile_with(s, &mut pred, acked, host);
+    if let Some(r) = s.replica.as_mut() {
+        r.predict = pred;
+    }
+}
+
+fn reconcile_with(s: &mut PlaySession, pred: &mut Prediction, acked: u32, host: &PlayerNet) {
+    let confirmed = (acked != 0)
+        .then(|| pred.history.iter().find(|e| e.tick == acked).cloned())
+        .flatten();
+    let Some(stored) = confirmed else {
+        // Nothing to compare with (before the first input, or the ring has moved on).
+        if (s.walker.position - host.feet).length() > SNAP_DISTANCE {
+            snap(s, pred, host, (s.walker.position - host.feet).length());
+        }
+        return;
+    };
+    // The host has seen everything up to `acked`.
+    while pred.history.front().is_some_and(|e| e.tick <= acked) {
+        pred.history.pop_front();
+    }
+    pred.checks += 1;
+    let error = (stored.walker.position - host.feet).length();
+    let velocity_error = (stored.walker.velocity - host.velocity).length();
+    if error > SNAP_DISTANCE {
+        snap(s, pred, host, error);
+        return;
+    }
+    if error <= POSITION_TOLERANCE && velocity_error <= VELOCITY_TOLERANCE {
+        return;
+    }
+    // Rewind to the host's state of the acknowledged tick and replay what it has not seen.
+    let drawn = s.walker.position + pred.offset;
+    let mut walker = stored.walker;
+    walker.position = host.feet;
+    walker.velocity = host.velocity;
+    walker.grounded = host.grounded;
+    s.walker = walker;
+    for entry in &mut pred.history {
+        step_local(s, &entry.input, entry.dt);
+        entry.walker = s.walker.clone();
+    }
+    let offset = drawn - s.walker.position;
+    pred.offset = if offset.length() > SNAP_DISTANCE {
+        Vec3::ZERO
+    } else {
+        offset
+    };
+    let eye = s.walker.eye(&s.walk) + pred.offset;
+    s.camera.set_position(eye);
+    pred.note_correction(error, false);
+}
+
+fn snap(s: &mut PlaySession, pred: &mut Prediction, host: &PlayerNet, error: f32) {
+    s.teleport(host.feet);
+    s.walker.velocity = host.velocity;
+    s.walker.grounded = host.grounded;
+    pred.history.clear();
+    pred.offset = Vec3::ZERO;
+    pred.note_correction(error, true);
+}
+
+impl PlaySession {
+    /// What the prediction of the local player has done so far (all zero on a host).
+    #[must_use]
+    pub fn prediction_stats(&self) -> PredictionStats {
+        self.replica
+            .as_ref()
+            .map(|r| r.predict.stats())
+            .unwrap_or_default()
+    }
+
+    /// Where the local player is drawn: the predicted feet plus the correction that is still
+    /// fading ([`SMOOTH_TAU`]).
+    #[must_use]
+    pub fn visual_feet(&self) -> Vec3 {
+        self.feet()
+            + self
+                .replica
+                .as_ref()
+                .map_or(Vec3::ZERO, |r| r.predict.offset)
+    }
+
+    /// Whether `slot` is the player of this machine ([`PlaySession::local_player`]).
+    #[must_use]
+    pub fn is_local(&self, slot: PlayerSlot) -> bool {
+        slot == self.local
+    }
+
+    /// Whether the host's event of a weapon fired by `slot` is a duplicate of what this machine
+    /// already played at the moment of the shot: true on a replica for its own slot.
+    #[must_use]
+    pub fn suppress_host_weapon_event(&self, slot: PlayerSlot) -> bool {
+        self.replica.is_some() && self.is_local(slot)
+    }
+
+    /// The time the remote entities are drawn at, in the host clock ([`tick_time_us`]):
+    /// `server_time - interpolation_delay`. Moves the other players and the puppets there at once.
+    pub fn set_render_time_us(&mut self, time_us: u64) {
+        if let Some(r) = self.replica.as_mut() {
+            r.remote.render_time_us = Some(time_us);
+        }
+        self.place_remote();
+    }
+
+    /// Go back to showing the newest snapshot ([`PlaySession::set_render_time_us`] undone).
+    pub fn clear_render_time(&mut self) {
+        if let Some(r) = self.replica.as_mut() {
+            r.remote.render_time_us = None;
+        }
+    }
+
+    /// Feed the interpolators the remote entities of a snapshot of host tick `tick`.
+    pub(super) fn remote_push(&mut self, tick: u32, players: &[PlayerNet], puppets: &[PuppetRef]) {
+        let Some(r) = self.replica.as_mut() else {
+            return;
+        };
+        let local = r.local;
+        let w = &mut r.remote;
+        let others: Vec<(u8, PlayerPose)> = players
+            .iter()
+            .filter(|p| p.slot != local)
+            .map(|p| (p.slot.0, PlayerPose::of(p)))
+            .collect();
+        w.players.push_all(tick, &others);
+        let bodies: Vec<(u64, BodyPose)> = puppets
+            .iter()
+            .map(|p| (p.id.to_u64(), BodyPose::of(p.position, &p.transform)))
+            .collect();
+        w.puppets.push_all(tick, &bodies);
+    }
+
+    /// Put the remote players and the puppets where the interpolators say they are at the render
+    /// time (or at the newest snapshot without one).
+    pub(super) fn place_remote(&mut self) {
+        let Some(r) = self.replica.as_ref() else {
+            return;
+        };
+        let at = r.remote.render_time_us;
+        let local = r.local;
+        let players: Vec<(u8, PlayerPose)> = r
+            .remote
+            .players
+            .keys()
+            .filter_map(|k| {
+                let pose = at.map_or_else(
+                    || r.remote.players.newest(k),
+                    |t| r.remote.players.placement(k, t),
+                )?;
+                Some((k, pose))
+            })
+            .collect();
+        let bodies: Vec<(u64, BodyPose)> = at
+            .map(|t| {
+                r.remote
+                    .puppets
+                    .keys()
+                    .filter_map(|k| Some((k, r.remote.puppets.placement(k, t)?)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (id, pose) in bodies {
+            self.gameplay_mut().replica_place_puppet(
+                EntityId::from_u64(id),
+                pose.position,
+                pose.transform(),
+            );
+        }
+        for (slot, pose) in players {
+            let slot = PlayerSlot(slot);
+            if slot == local {
+                continue;
+            }
+            self.as_player(slot, |s| {
+                s.teleport(pose.feet);
+                s.walker.velocity = pose.velocity;
+                s.walker.grounded = pose.grounded;
+                let eye = s.camera.position();
+                s.camera.set_view(pose.yaw, pose.pitch);
+                s.camera.set_position(eye);
+            });
+        }
+    }
+}
+
+/// A puppet of a snapshot, as far as the interpolation needs it.
+pub(super) struct PuppetRef {
+    pub(super) id: EntityId,
+    pub(super) position: Vec3,
+    pub(super) transform: Mat4,
+}
+
+// ---- the others --------------------------------------------------------------------------------
+
+/// A pose that can be shown between two snapshots.
+pub trait Placement: Interpolate {
+    /// How far apart two poses are, metres (to tell a teleport from a run).
+    fn distance(&self, other: &Self) -> f32;
+}
+
+/// One entity's snapshots.
+#[derive(Debug)]
+struct Track<P: Placement> {
+    buffer: SnapshotBuffer<P>,
+    newest: Option<(u32, P)>,
+}
+
+/// Renders remote entities between the two snapshots around a render time (generic over the
+/// replicated placement `P`), with at most [`MAX_EXTRAPOLATION_US`] of guessing when the
+/// snapshots are late. Entities that a snapshot no longer lists are forgotten.
+#[derive(Debug)]
+pub struct RemoteInterpolator<K: Ord + Copy, P: Placement> {
+    tracks: BTreeMap<K, Track<P>>,
+}
+
+impl<K: Ord + Copy, P: Placement> Default for RemoteInterpolator<K, P> {
+    fn default() -> Self {
+        Self {
+            tracks: BTreeMap::new(),
+        }
+    }
+}
+
+impl<K: Ord + Copy, P: Placement> RemoteInterpolator<K, P> {
+    /// The entities that have a track.
+    pub fn keys(&self) -> impl Iterator<Item = K> + '_ {
+        self.tracks.keys().copied()
+    }
+
+    /// The snapshot of host tick `tick`: the whole list of entities that exist in it.
+    pub fn push_all(&mut self, tick: u32, entities: &[(K, P)]) {
+        let time = tick_time_us(tick);
+        for (key, pose) in entities {
+            let track = self.tracks.entry(*key).or_insert_with(|| Track {
+                buffer: SnapshotBuffer::new(SnapshotConfig {
+                    capacity: 32,
+                    max_extrapolation_us: MAX_EXTRAPOLATION_US,
+                }),
+                newest: None,
+            });
+            if track.newest.as_ref().is_some_and(|(t, _)| tick <= *t) {
+                continue;
+            }
+            let teleport = track
+                .newest
+                .as_ref()
+                .is_some_and(|(_, last)| last.distance(pose) > TELEPORT_DISTANCE);
+            track.buffer.push(
+                u64::from(tick),
+                time,
+                pose.clone(),
+                SnapshotFlags { teleport },
+            );
+            track.newest = Some((tick, pose.clone()));
+        }
+        // What this snapshot does not list is gone (unless the snapshot is an old one).
+        let keep: Vec<K> = entities.iter().map(|(k, _)| *k).collect();
+        self.tracks.retain(|k, t| {
+            keep.contains(k) || t.newest.as_ref().is_some_and(|(newest, _)| *newest > tick)
+        });
+    }
+
+    /// What to draw of `key` at host-clock time `render_time_us`, and how it was found.
+    pub fn sample(&self, key: K, render_time_us: u64) -> Sample<P> {
+        self.tracks
+            .get(&key)
+            .map_or(Sample::Gone, |t| t.buffer.sample(render_time_us))
+    }
+
+    /// The pose of `key` at the render time; stale or held poses count, `None` only when the
+    /// entity is unknown.
+    pub fn placement(&self, key: K, render_time_us: u64) -> Option<P> {
+        match self.sample(key, render_time_us) {
+            Sample::Gone => None,
+            Sample::Held(p)
+            | Sample::Interpolated(p)
+            | Sample::Extrapolated(p)
+            | Sample::Stale(p) => Some(p),
+        }
+    }
+
+    /// The newest snapshot's pose of `key`.
+    pub fn newest(&self, key: K) -> Option<P> {
+        self.tracks
+            .get(&key)?
+            .newest
+            .as_ref()
+            .map(|(_, p)| p.clone())
+    }
+}
+
+/// What a replica keeps of remote entities.
+#[derive(Debug, Default)]
+pub struct RemoteWorld {
+    pub(super) players: RemoteInterpolator<u8, PlayerPose>,
+    pub(super) puppets: RemoteInterpolator<u64, BodyPose>,
+    pub(super) render_time_us: Option<u64>,
+}
+
+fn lerp_f(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+fn ppm(f: u32) -> f32 {
+    f as f32 / 1_000_000.0
+}
+
+fn extrapolate_vec(now: Vec3, previous: Vec3, span_us: u64, ahead_us: u64) -> Vec3 {
+    if span_us == 0 {
+        return now;
+    }
+    now + (now - previous) * (ahead_us as f32 / span_us as f32)
+}
+
+/// A remote player as drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlayerPose {
+    /// Feet.
+    pub feet: Vec3,
+    /// View yaw, radians.
+    pub yaw: f32,
+    /// View pitch, radians.
+    pub pitch: f32,
+    /// Body velocity.
+    pub velocity: Vec3,
+    /// On the ground.
+    pub grounded: bool,
+}
+
+impl PlayerPose {
+    fn of(p: &PlayerNet) -> Self {
+        Self {
+            feet: p.feet,
+            yaw: p.yaw,
+            pitch: p.pitch,
+            velocity: p.velocity,
+            grounded: p.grounded,
+        }
+    }
+}
+
+fn lerp_angle(a: f32, b: f32, t: f32) -> f32 {
+    let tau = std::f32::consts::TAU;
+    let mut d = (b - a) % tau;
+    if d > std::f32::consts::PI {
+        d -= tau;
+    } else if d < -std::f32::consts::PI {
+        d += tau;
+    }
+    a + d * t
+}
+
+impl Interpolate for PlayerPose {
+    fn lerp(&self, to: &Self, fraction_ppm: u32) -> Self {
+        let t = ppm(fraction_ppm);
+        Self {
+            feet: self.feet.lerp(to.feet, t),
+            yaw: lerp_angle(self.yaw, to.yaw, t),
+            pitch: lerp_f(self.pitch, to.pitch, t),
+            velocity: self.velocity.lerp(to.velocity, t),
+            grounded: if t < 0.5 { self.grounded } else { to.grounded },
+        }
+    }
+
+    fn extrapolate(&self, previous: &Self, span_us: u64, ahead_us: u64) -> Option<Self> {
+        Some(Self {
+            feet: extrapolate_vec(self.feet, previous.feet, span_us, ahead_us),
+            ..*self
+        })
+    }
+}
+
+impl Placement for PlayerPose {
+    fn distance(&self, other: &Self) -> f32 {
+        (self.feet - other.feet).length()
+    }
+}
+
+/// A puppet (or any placed thing) as drawn: where it stands and its model matrix.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BodyPose {
+    /// Where it stands.
+    pub position: Vec3,
+    /// Matrix translation.
+    pub translation: Vec3,
+    /// Matrix rotation.
+    pub rotation: Quat,
+    /// Matrix scale.
+    pub scale: Vec3,
+}
+
+impl BodyPose {
+    /// The pose of a body at `position` with model matrix `transform`.
+    #[must_use]
+    pub fn of(position: Vec3, transform: &Mat4) -> Self {
+        let (scale, rotation, translation) = transform.to_scale_rotation_translation();
+        Self {
+            position,
+            translation,
+            rotation,
+            scale,
+        }
+    }
+
+    /// The model matrix.
+    #[must_use]
+    pub fn transform(&self) -> Mat4 {
+        Mat4::from_scale_rotation_translation(self.scale, self.rotation, self.translation)
+    }
+}
+
+impl Interpolate for BodyPose {
+    fn lerp(&self, to: &Self, fraction_ppm: u32) -> Self {
+        let t = ppm(fraction_ppm);
+        Self {
+            position: self.position.lerp(to.position, t),
+            translation: self.translation.lerp(to.translation, t),
+            rotation: self.rotation.slerp(to.rotation, t),
+            scale: self.scale.lerp(to.scale, t),
+        }
+    }
+
+    fn extrapolate(&self, previous: &Self, span_us: u64, ahead_us: u64) -> Option<Self> {
+        Some(Self {
+            position: extrapolate_vec(self.position, previous.position, span_us, ahead_us),
+            translation: extrapolate_vec(self.translation, previous.translation, span_us, ahead_us),
+            ..*self
+        })
+    }
+}
+
+impl Placement for BodyPose {
+    fn distance(&self, other: &Self) -> f32 {
+        (self.position - other.position).length()
+    }
+}
+
+// ---- the host's rewound world ------------------------------------------------------------------
+
+/// The last [`LAG_HISTORY`] host ticks of the target colliders.
+#[derive(Debug, Default)]
+pub struct LagHistory {
+    ring: VecDeque<(u32, Vec<DynamicCollider>)>,
+}
+
+impl LagHistory {
+    fn record(&mut self, tick: u32, colliders: Vec<DynamicCollider>) {
+        self.ring.push_back((tick, colliders));
+        while self.ring.len() > LAG_HISTORY {
+            self.ring.pop_front();
+        }
+    }
+
+    /// The colliders as of host tick `view_tick`, seen from `now`: `None` when the shot is to be
+    /// judged now (`view_tick` is `0`, in the future, or `now`). A tick further back than
+    /// [`MAX_REWIND_TICKS`] is taken as that limit; one older than the history, as its oldest entry.
+    #[must_use]
+    pub fn at(&self, now: u32, view_tick: u32) -> Option<&[DynamicCollider]> {
+        if view_tick == 0 || view_tick >= now {
+            return None;
+        }
+        let wanted = view_tick.max(now.saturating_sub(MAX_REWIND_TICKS));
+        let i = self.ring.partition_point(|(t, _)| *t <= wanted);
+        let entry = if i == 0 {
+            self.ring.front()
+        } else {
+            self.ring.get(i - 1)
+        };
+        entry.map(|(_, c)| c.as_slice())
+    }
+}
+
+impl PlaySession {
+    /// The host tick of the last [`PlaySession::step_seats`] (counted by the session; the tick
+    /// the app stamps its snapshots with, as both count the steps of a game from zero).
+    #[must_use]
+    pub fn net_tick(&self) -> u32 {
+        self.net_tick
+    }
+
+    /// Count a host tick and keep the targets' positions of it (only in a team: a lone player
+    /// has nobody to be late).
+    pub(super) fn record_lag_tick(&mut self) {
+        self.net_tick = self.net_tick.wrapping_add(1);
+        if self.is_coop() {
+            let colliders = self.gameplay.colliders();
+            self.lag_history.record(self.net_tick, colliders);
+        }
+    }
+
+    /// The target colliders as they were at host tick `view_tick` (see [`LagHistory::at`]); `None`
+    /// when the shot is judged against the live world.
+    #[must_use]
+    pub fn rewound_puppet_positions(&self, view_tick: u32) -> Option<Vec<DynamicCollider>> {
+        self.lag_history
+            .at(self.net_tick, view_tick)
+            .map(<[DynamicCollider]>::to_vec)
+    }
+
+    /// Run `f` (a remote player's weapon firing: [`PlaySession::fire_weapon_shot_from`], a
+    /// projectile launch) with the targets where they stood at host tick `view_tick`. Static
+    /// geometry is the live one: nothing is hit through a wall that exists now. Targets that no
+    /// longer exist are not hit.
+    pub fn with_rewound_world<R>(&mut self, view_tick: u32, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.rewound = self.rewound_puppet_positions(view_tick);
+        let out = f(self);
+        self.rewound = None;
+        out
+    }
+
+    /// The colliders a shot may meet: the rewound ones inside [`Self::with_rewound_world`],
+    /// otherwise the live ones.
+    pub(super) fn shot_colliders(&self) -> Vec<DynamicCollider> {
+        self.rewound
+            .clone()
+            .unwrap_or_else(|| self.gameplay.colliders())
+    }
+}
+
+#[cfg(test)]
+#[path = "coop_predict_tests.rs"]
+mod tests;

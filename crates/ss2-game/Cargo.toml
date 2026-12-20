@@ -15,6 +15,7 @@ workspace = true
 ss2-core = { path = "../ss2-core" }
 ss2-format-ans = { path = "../ss2-format-ans" }
 ss2-physics = { path = "../ss2-physics" }
+ss2-net = { path = "../ss2-net" }
 ss2-sim = { path = "../ss2-sim" }
 ss2-render-api = { path = "../ss2-render-api" }
 ss2-ui = { path = "../ss2-ui" }
