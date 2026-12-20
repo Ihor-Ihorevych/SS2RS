@@ -148,6 +148,8 @@ session_state! {
         lag_history,
         rewound,
         coop_events,
+        coop_host,
+        spawn_protection,
         scene,
         physics,
         zoom_fov_multiplier,

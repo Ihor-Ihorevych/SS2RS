@@ -36,6 +36,26 @@ pub fn kind_hash(text: &str) -> u32 {
     h
 }
 
+/// What a co-op host copied since the last call ([`GameplayWorld::net_tap_take`]).
+#[derive(Clone, Debug, Default)]
+pub struct NetTapped {
+    /// The sounds, with the seat each belongs to.
+    pub sounds: Vec<(crate::world_sounds::WorldSound, u8)>,
+    /// The voices of puppets.
+    pub voices: Vec<crate::action_run::SoundRequest>,
+    /// The lines scripts made players say.
+    pub messages: Vec<super::ScriptMessage>,
+}
+
+#[derive(Clone, Copy)]
+struct QuietMark {
+    sounds: (usize, usize),
+    breaks: usize,
+    bursts: usize,
+    sinks: usize,
+    flung: usize,
+}
+
 /// One puppet as the host has it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PuppetNet {
@@ -227,6 +247,9 @@ impl GameplayWorld {
     /// host's); what is no longer in it goes, what is new is made. Returns how many entities it
     /// could not place.
     pub fn replica_apply(&mut self, net: &WorldNet) -> usize {
+        // T08-037: what applying a snapshot makes audible or visible on its own (a break that
+        // catches up) is not played: only the host's events are.
+        let quiet = self.replica_quiet_mark();
         let mut missed = 0;
         missed += self.replica_apply_puppets(&net.puppets);
         missed += self.replica_apply_items(&net.items);
@@ -250,7 +273,90 @@ impl GameplayWorld {
         self.counter = net.progress.counter;
         self.timer = net.progress.timer.map(|(left, _)| left);
         self.timer_total = net.progress.timer.map_or(0.0, |(_, total)| total);
+        self.replica_quiet(quiet);
         missed
+    }
+
+    fn replica_quiet_mark(&self) -> QuietMark {
+        QuietMark {
+            sounds: self.sounds.pending(),
+            breaks: self.model_breaks.len(),
+            bursts: self.death_bursts.len(),
+            sinks: self.corpse_sinks.len(),
+            flung: self.tools.flung.len(),
+        }
+    }
+
+    fn replica_quiet(&mut self, mark: QuietMark) {
+        self.sounds.truncate(mark.sounds);
+        self.model_breaks.truncate(mark.breaks);
+        self.death_bursts.truncate(mark.bursts);
+        self.corpse_sinks.truncate(mark.sinks);
+        self.tools.flung.truncate(mark.flung);
+    }
+
+    /// Marks this world a co-op replica (T08-037): breaks spawn nothing of their own.
+    pub fn set_replica_mode(&mut self, on: bool) {
+        self.replica_mode = on;
+    }
+
+    /// The entity here that stands for the host's `host` (as 64 bits); the same id for what the
+    /// level placed.
+    #[must_use]
+    pub fn replica_local_id(&self, host: u64) -> EntityId {
+        self.replica_ids
+            .get(&host)
+            .copied()
+            .unwrap_or_else(|| EntityId::from_u64(host))
+    }
+
+    /// Copy the sounds and lines for the co-op clients while `on` (T08-037); zero cost off.
+    pub fn net_tap(&mut self, on: bool) {
+        self.sounds.set_tap(on);
+        match (on, self.tap_messages.is_some()) {
+            (true, false) => self.tap_messages = Some(Vec::new()),
+            (false, true) => self.tap_messages = None,
+            _ => {}
+        }
+    }
+
+    /// The seat the sounds made from now on belong to.
+    pub fn net_tap_slot(&mut self, slot: u8) {
+        self.sounds.set_tap_slot(slot);
+    }
+
+    /// What was copied since the last call: sounds with their seat, puppets' voices, script lines.
+    pub fn net_tap_take(&mut self) -> NetTapped {
+        let (sounds, voices) = self.sounds.take_tap();
+        NetTapped {
+            sounds,
+            voices,
+            messages: self
+                .tap_messages
+                .as_mut()
+                .map(std::mem::take)
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Every puppet's health and whether it lives, by id (what a co-op host watches for hits).
+    pub fn net_puppet_states(&self) -> impl Iterator<Item = (EntityId, f32, bool)> + '_ {
+        self.puppets.iter().map(|(&id, p)| (id, p.health, p.alive))
+    }
+
+    /// A host's sound, heard here (T08-037).
+    pub fn inject_world_sound(&mut self, event: crate::world_sounds::WorldSound) {
+        self.sounds.push(event);
+    }
+
+    /// A host's puppet voice, heard here (T08-037).
+    pub fn inject_voice(&mut self, request: crate::action_run::SoundRequest) {
+        self.sounds.push_death(request);
+    }
+
+    /// A host's script line, shown here (T08-037).
+    pub fn inject_message(&mut self, message: super::ScriptMessage) {
+        self.flow_push_message(message);
     }
 
     fn replica_apply_puppets(&mut self, puppets: &[PuppetNet]) -> usize {

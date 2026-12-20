@@ -41,7 +41,7 @@ pub(super) struct ToolsWorld {
     /// What the bodies hold, by the dead character.
     bodies: BTreeMap<EntityId, BodyTools>,
     /// Tools that flew off as debris, for the presentation.
-    flung: Vec<FlungTool>,
+    pub(super) flung: Vec<FlungTool>,
     /// Throws at random so far (each draws its own numbers).
     launches: u64,
 }

@@ -30,8 +30,13 @@
 //! (rewind and replay of unacknowledged inputs, [`super::coop_predict`], T08-042); the other
 //! players and the puppets are drawn between snapshots.
 //!
-//! **Not yet:** the one-shot events beyond [`NetEvent`]'s two (T08-037), per-viewer interest filtering, the hulls of moved props
-//! and doors on the replica.
+//! **Events** (T08-037, [`events`]). What is momentary (a sound, an effect, a death, a pickup, a
+//! message) goes as [`NetEvent`]s, reliably and in order. A replica turns them into the queues the
+//! app already reads, or into [`PlaySession::take_replica_events`].
+//!
+//! **Not yet:** per-viewer interest filtering, the hulls of moved props and doors on the replica.
+
+use std::collections::BTreeMap;
 
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_sim::EntityId;
@@ -68,8 +73,35 @@ pub struct ReplicaState {
     acked_input_tick: u32,
     applied: u32,
     refused: u32,
-    messages: Vec<String>,
-    sounds: Vec<(String, Vec3)>,
+    events: Vec<NetEvent>,
+    events_before_join: u32,
+}
+
+/// The most typed events a replica keeps for the app.
+const MAX_REPLICA_EVENTS: usize = 512;
+
+/// The most events a host keeps between two [`take_events`] (a defence against a runtime that
+/// never asks).
+const MAX_PENDING_EVENTS: usize = 1024;
+
+/// What a host watches to make its events (T08-037).
+#[derive(Debug, Default)]
+pub struct HostEvents {
+    on: bool,
+    pending: Vec<NetEvent>,
+    puppets: BTreeMap<EntityId, (f32, bool)>,
+    players: BTreeMap<u8, (bool, f32)>,
+    fire: BTreeMap<u8, f32>,
+    exit_told: bool,
+    dropped: usize,
+}
+
+impl HostEvents {
+    /// How many events were dropped by the per-tick cap since the session began.
+    #[must_use]
+    pub fn dropped(&self) -> usize {
+        self.dropped
+    }
 }
 
 /// One player as the host sent them.
@@ -100,50 +132,12 @@ pub struct PlayerNet {
     pub crouched: bool,
 }
 
-/// One-shot things the host tells every client once. **Stub** of T08-037: the enum and two
-/// events.
-#[derive(Clone, Debug, PartialEq)]
-pub enum NetEvent {
-    /// A line for the message area.
-    Message(String),
-    /// A sound at a place, by the name of its file.
-    Sound {
-        /// The sound file.
-        name: String,
-        /// Where it is heard.
-        at: Vec3,
-    },
-}
-
-impl NetEvent {
-    fn encode(&self) -> Vec<u8> {
-        let mut w = Writer::default();
-        match self {
-            Self::Message(text) => {
-                w.u8(1);
-                w.string(text);
-            }
-            Self::Sound { name, at } => {
-                w.u8(2);
-                w.string(name);
-                w.pos(*at);
-            }
-        }
-        w.0
-    }
-
-    fn decode(bytes: &[u8]) -> Option<Self> {
-        let mut r = Reader::new(bytes);
-        match r.u8()? {
-            1 => Some(Self::Message(r.string()?)),
-            2 => Some(Self::Sound {
-                name: r.string()?,
-                at: r.pos()?,
-            }),
-            _ => None,
-        }
-    }
-}
+#[path = "coop_events.rs"]
+pub mod events;
+pub use events::{
+    FIRE_REPEAT, HEAVY_HIT, MAX_EVENT_BYTES, MAX_EVENTS_PER_TICK, NetEvent, NetSurface,
+    ReplicaEvent,
+};
 
 // ---- the host side ---------------------------------------------------------------------------
 
@@ -153,8 +147,18 @@ pub fn queue_event(session: &mut PlaySession, event: &NetEvent) {
 }
 
 /// The one-shot events since the last call, in order, each as bytes.
+///
+/// What the world made since is added first: merged (one event for the same thing at the same
+/// place) and capped at [`MAX_EVENTS_PER_TICK`] ([`events::merge_and_cap`]). A session with one
+/// seat makes none.
 pub fn take_events(session: &mut PlaySession) -> Vec<Vec<u8>> {
-    std::mem::take(&mut session.coop_events)
+    session.coop_collect();
+    let pending = std::mem::take(&mut session.coop_host.pending);
+    let (made, dropped) = events::merge_and_cap(pending);
+    session.coop_host.dropped += dropped;
+    let mut out = std::mem::take(&mut session.coop_events);
+    out.extend(made);
+    out
 }
 
 /// The host's world as `viewer` needs it, whole. Every viewer gets the same world today.
@@ -293,7 +297,9 @@ fn slot_is_remote(slot: PlayerSlot, local: PlayerSlot) -> bool {
     slot != local
 }
 
-/// Applies one event ([`take_events`]); bytes that are not an event are ignored.
+/// Applies one event ([`take_events`]); bytes that are not an event are ignored, and so is an
+/// event that arrives before the first snapshot (what happened before this client joined is not
+/// replayed).
 pub fn apply_event(session: &mut PlaySession, bytes: &[u8]) {
     let Some(event) = NetEvent::decode(bytes) else {
         tracing::warn!(
@@ -305,9 +311,44 @@ pub fn apply_event(session: &mut PlaySession, bytes: &[u8]) {
     let Some(replica) = session.replica.as_mut() else {
         return;
     };
+    if replica.applied == 0 {
+        replica.events_before_join += 1;
+        return;
+    }
+    if let Some(sound) = event.to_world_sound() {
+        session.gameplay.inject_world_sound(sound);
+        return;
+    }
+    let gameplay = &session.gameplay;
+    if let Some(fx) = event.to_fx(&|host| gameplay.replica_local_id(host)) {
+        session.fx.push(fx);
+        return;
+    }
     match event {
-        NetEvent::Message(text) => replica.messages.push(text),
-        NetEvent::Sound { name, at } => replica.sounds.push((name, at)),
+        NetEvent::PuppetSound {
+            entity,
+            params_path,
+            scheme,
+            at,
+        } => {
+            let entity = session.gameplay.replica_local_id(entity);
+            session
+                .gameplay
+                .inject_voice(crate::action_run::SoundRequest {
+                    entity,
+                    position: at,
+                    scheme_id: scheme,
+                    params_path,
+                });
+        }
+        NetEvent::Say(line) => session.gameplay.inject_message(line),
+        other => {
+            if let Some(replica) = session.replica.as_mut()
+                && replica.events.len() < MAX_REPLICA_EVENTS
+            {
+                replica.events.push(other);
+            }
+        }
     }
 }
 
@@ -422,25 +463,179 @@ impl PlaySession {
             .map_or((0, 0, 0), |r| (r.last_tick, r.applied, r.refused))
     }
 
-    /// The host's message lines received since the last call.
-    pub fn take_replica_messages(&mut self) -> Vec<String> {
+    /// The host's events that have no queue of their own, since the last call, in order: a
+    /// [`NetEvent::Message`], [`NetEvent::Sound`] (play the file in 3D at the place),
+    /// [`NetEvent::PickedUp`] (the HUD line and the model's `Pickup` sound when the slot is the
+    /// local one, the sound only otherwise), [`NetEvent::PlayerDied`], [`NetEvent::PlayerRespawned`],
+    /// [`NetEvent::PlayerHurt`] (the damage edges when the slot is the local one),
+    /// [`NetEvent::WeaponFired`] (the sound and the flash of a player that is not the local one),
+    /// [`NetEvent::PuppetDied`], [`NetEvent::PuppetHit`], [`NetEvent::Checkpoint`] and
+    /// [`NetEvent::LevelExit`]. The sounds, voices, effects and script lines of the host are not
+    /// here: they are in the queues the app drains for a normal session.
+    pub fn take_replica_events(&mut self) -> Vec<ReplicaEvent> {
         self.replica
             .as_mut()
-            .map(|r| std::mem::take(&mut r.messages))
+            .map(|r| std::mem::take(&mut r.events))
             .unwrap_or_default()
     }
 
-    /// The host's sounds received since the last call, by file and place.
-    pub fn take_replica_sounds(&mut self) -> Vec<(String, Vec3)> {
-        self.replica
-            .as_mut()
-            .map(|r| std::mem::take(&mut r.sounds))
-            .unwrap_or_default()
+    /// How many events arrived before the first snapshot and were dropped.
+    #[must_use]
+    pub fn replica_events_before_join(&self) -> u32 {
+        self.replica.as_ref().map_or(0, |r| r.events_before_join)
+    }
+
+    /// How many events a host dropped for the per-tick cap.
+    #[must_use]
+    pub fn coop_events_dropped(&self) -> usize {
+        self.coop_host.dropped
+    }
+
+    /// Whether this host is copying its sounds and effects for clients (more than one seat).
+    #[must_use]
+    pub fn coop_events_on(&self) -> bool {
+        self.coop_host.on
+    }
+
+    /// Records `event` for the clients when this is a host with remote players seated.
+    pub(super) fn coop_note(&mut self, event: NetEvent) {
+        if self.coop_host.on && self.coop_host.pending.len() < MAX_PENDING_EVENTS {
+            self.coop_host.pending.push(event);
+        }
+    }
+
+    /// Turns the copying on or off as seats come and go; on, it starts from what is now, so
+    /// nothing of before is told.
+    pub(super) fn coop_tap_refresh(&mut self) {
+        let on = self.replica.is_none() && self.seat_count() > 1;
+        if on == self.coop_host.on {
+            return;
+        }
+        self.coop_host = HostEvents {
+            on,
+            dropped: self.coop_host.dropped,
+            ..HostEvents::default()
+        };
+        self.gameplay.net_tap(on);
+        self.fx.set_tap(on);
+        if on {
+            self.coop_host.exit_told = self.gameplay.activated_level_exit().is_some();
+            self.coop_host.puppets = self
+                .gameplay
+                .net_puppet_states()
+                .map(|(id, h, a)| (id, (h, a)))
+                .collect();
+            for slot in self.seated() {
+                if let Some(i) = self.player_info(slot) {
+                    self.coop_host.players.insert(slot.0, (i.alive, i.health));
+                }
+            }
+        }
+    }
+
+    /// Notes a weapon firing: at once when the key goes down, then every [`FIRE_REPEAT`].
+    pub(super) fn coop_note_fire(&mut self, slot: PlayerSlot, input: &NetInput, dt: f32) {
+        if !self.coop_host.on {
+            return;
+        }
+        let firing = input.buttons & held::FIRE != 0;
+        let Some(info) = self.player_info(slot) else {
+            return;
+        };
+        if !firing || !info.alive {
+            self.coop_host.fire.remove(&slot.0);
+            return;
+        }
+        let due = match self.coop_host.fire.get_mut(&slot.0) {
+            None => true,
+            Some(left) => {
+                *left -= dt;
+                *left <= 0.0
+            }
+        };
+        if due {
+            self.coop_host.fire.insert(slot.0, FIRE_REPEAT);
+            if let Some(weapon) = info.held_weapon {
+                self.coop_note(NetEvent::WeaponFired { slot, weapon });
+            }
+        }
+    }
+
+    /// Reads what the world made and what changed into events (host with remote players only).
+    pub(super) fn coop_collect(&mut self) {
+        if !self.coop_host.on {
+            return;
+        }
+        self.gather_fx();
+        let tapped = self.gameplay.net_tap_take();
+        let mut made = Vec::new();
+        for (sound, slot) in &tapped.sounds {
+            made.extend(NetEvent::from_sound(sound, *slot));
+        }
+        for v in tapped.voices {
+            made.push(NetEvent::PuppetSound {
+                entity: v.entity.to_u64(),
+                params_path: v.params_path,
+                scheme: v.scheme_id,
+                at: v.position,
+            });
+        }
+        made.extend(tapped.messages.into_iter().map(NetEvent::Say));
+        for fx in self.fx.take_tap() {
+            made.extend(NetEvent::from_fx(&fx));
+        }
+        // Puppets hurt or dead.
+        let mut now = BTreeMap::new();
+        for (id, health, alive) in self.gameplay.net_puppet_states() {
+            if let Some(&(before, was_alive)) = self.coop_host.puppets.get(&id)
+                && was_alive
+            {
+                if !alive {
+                    made.push(NetEvent::PuppetDied { id: id.to_u64() });
+                } else if before - health >= 1.0 {
+                    made.push(NetEvent::PuppetHit {
+                        id: id.to_u64(),
+                        heavy: before - health >= HEAVY_HIT,
+                    });
+                }
+            }
+            now.insert(id, (health, alive));
+        }
+        self.coop_host.puppets = now;
+        // Players hurt, dead or back.
+        for slot in self.seated() {
+            let Some(i) = self.player_info(slot) else {
+                continue;
+            };
+            if let Some(&(was_alive, before)) = self.coop_host.players.get(&slot.0) {
+                if was_alive && !i.alive {
+                    made.push(NetEvent::PlayerDied { slot });
+                } else if !was_alive && i.alive {
+                    made.push(NetEvent::PlayerRespawned { slot });
+                } else if i.alive && before - i.health >= 1.0 {
+                    made.push(NetEvent::PlayerHurt {
+                        slot,
+                        amount: (before - i.health).min(f32::from(u16::MAX)) as u16,
+                    });
+                }
+            }
+            self.coop_host.players.insert(slot.0, (i.alive, i.health));
+        }
+        if !self.coop_host.exit_told
+            && let Some(path) = self.gameplay.activated_level_exit()
+        {
+            made.push(NetEvent::LevelExit(path.to_owned()));
+            self.coop_host.exit_told = true;
+        }
+        for e in made {
+            self.coop_note(e);
+        }
     }
 }
 
 impl CoopReplica for PlaySession {
     fn become_replica(&mut self, local: PlayerSlot) {
+        self.gameplay.set_replica_mode(true);
         self.replica = Some(ReplicaState {
             local,
             ..ReplicaState::default()
@@ -522,6 +717,12 @@ impl Writer {
         self.i32(quantize(v.x));
         self.i32(quantize(v.y));
         self.i32(quantize(v.z));
+    }
+    /// A direction, each part in 16 bits.
+    fn dir(&mut self, v: Vec3) {
+        for c in [v.x, v.y, v.z] {
+            self.i16((c.clamp(-1.0, 1.0) * 32767.0).round() as i16);
+        }
     }
     fn blob(&mut self, bytes: &[u8]) {
         self.u32(bytes.len() as u32);
@@ -625,6 +826,14 @@ impl<'a> Reader<'a> {
             unquantize(self.i32()?),
             unquantize(self.i32()?),
         ))
+    }
+    fn dir(&mut self) -> Option<Vec3> {
+        let v = Vec3::new(
+            f32::from(self.i16()?) / 32767.0,
+            f32::from(self.i16()?) / 32767.0,
+            f32::from(self.i16()?) / 32767.0,
+        );
+        Some(v.try_normalize().unwrap_or(v))
     }
     fn blob(&mut self) -> Option<&'a [u8]> {
         let n = self.u32()? as usize;
