@@ -175,6 +175,14 @@ impl Prediction {
     }
 }
 
+/// The sequence after `shots` shots, never `0`.
+fn next_seq(shots: u8) -> u8 {
+    match shots.wrapping_add(1) {
+        0 => 1,
+        n => n,
+    }
+}
+
 /// The step of the local player, the same one the host takes for this input
 /// ([`PlaySession::step_seats`]); no weapons, no world.
 fn step_local(s: &mut PlaySession, input: &NetInput, dt: f32) {
@@ -189,6 +197,9 @@ fn step_local(s: &mut PlaySession, input: &NetInput, dt: f32) {
 pub(super) fn predict(s: &mut PlaySession, tick: u32, input: &NetInput, dt: f32) {
     step_local(s, input, dt);
     s.gameplay_mut().replica_advance(dt);
+    // T08-067: the missiles this client made itself fly on its screen until the host's replace them.
+    s.projectiles
+        .step_predicted(dt, &s.physics, s.scene.gravity);
     let walker = s.walker.clone();
     let Some(replica) = s.replica.as_mut() else {
         return;
@@ -322,6 +333,25 @@ impl PlaySession {
                 .replica
                 .as_ref()
                 .map_or(Vec3::ZERO, |r| r.predict.offset)
+    }
+
+    /// The fire sequence the next shot of this client carries (T08-067): what its input states, so that the host stamps
+    /// the missiles of that shot with it, and what the predicted missile of that shot is tagged with. `0` on a session that
+    /// is not a replica (it means none); never `0` otherwise, the counter skips it.
+    #[must_use]
+    pub fn next_fire_seq(&self) -> u8 {
+        self.replica.as_ref().map_or(0, |r| next_seq(r.shots))
+    }
+
+    /// Say which fire sequence the missiles the host's seat of this player makes next carry (T08-067); `0` for none.
+    pub fn set_launch_shot(&mut self, shot: u8) {
+        self.projectiles.set_launch_shot(shot);
+    }
+
+    /// How many missiles this client predicts and shows now (T08-067).
+    #[must_use]
+    pub fn predicted_missiles(&self) -> usize {
+        self.projectiles.predicted_len()
     }
 
     /// Whether `slot` is the player of this machine ([`PlaySession::local_player`]).
@@ -803,3 +833,23 @@ mod tests;
 #[cfg(test)]
 #[path = "coop_hit_fairness_tests.rs"]
 mod hit_fairness_tests;
+
+impl PlaySession {
+    /// Before a shot of the local player on a replica (T08-067): what the shot spawns is predicted, tagged with the
+    /// sequence its input carried and the input tick it is made with. Returns the sequence, `None` off a replica.
+    pub(super) fn begin_predicted_shot(&mut self) -> Option<u8> {
+        let replica = self.replica.as_ref()?;
+        let seq = next_seq(replica.shots);
+        let tick = replica.predict.history.back().map_or(0, |e| e.tick);
+        self.projectiles.set_launch_predicted(Some((seq, tick)));
+        Some(seq)
+    }
+
+    /// After it: the sequence is used up when the shot made a missile.
+    pub(super) fn end_predicted_shot(&mut self, spawned: bool) {
+        self.projectiles.set_launch_predicted(None);
+        if spawned && let Some(r) = self.replica.as_mut() {
+            r.shots = next_seq(r.shots);
+        }
+    }
+}

@@ -3409,6 +3409,8 @@ impl PlaySession {
             .map(|a| a.shoot_point);
         // T09-295: the colliders a pellet's thick ray may meet, those of the targets alone.
         // T08-042: inside `with_rewound_world` the targets stand where the shooter saw them.
+        // T08-067: on a co-op client what the shot launches is its own predicted missile.
+        let predicting = self.begin_predicted_shot().is_some();
         let colliders = self.shot_colliders();
         // T09-001: the session's own puppets are always in the fight, on top of whatever
         // `targets` the caller tracks itself (disjoint fields of `self`, borrowed separately so
@@ -3426,7 +3428,7 @@ impl PlaySession {
                 .filter(|c| ids.contains(&c.id))
                 .collect(),
         );
-        let outcome = weapon_fire::fire_weapon_aimed(
+        let fired = weapon_fire::fire_weapon_aimed(
             weapon_index,
             fire_power,
             count,
@@ -3443,8 +3445,12 @@ impl PlaySession {
             &bodies,
             &mut self.projectiles,
             &mut all_targets,
-        )?;
+        );
         drop(all_targets);
+        if predicting {
+            self.end_predicted_shot(fired.as_ref().is_ok_and(|o| !o.spawned.is_empty()));
+        }
+        let outcome = fired?;
         // T09-015h: everything the beam met, and its miss effect when that is nothing.
         for tick in &outcome.beams {
             for hit in &tick.hits {

@@ -178,10 +178,14 @@ impl SeatWeapons {
             };
             self.fired.push((slot, weapon, count));
             // T08-043: the shot meets the targets where the shooter saw them.
+            // T08-067: its missiles carry the shooter's fire sequence, for the client's own predicted one to match.
             let shot = session.with_rewound_world(input.view_tick, |world| {
-                world.as_seat(slot, |s| {
+                world.set_launch_shot(input.fire_seq);
+                let shot = world.as_seat(slot, |s| {
                     s.fire_weapon_shot_from(weapon, fire_power, count, None, false, vfs, &mut [])
-                })
+                });
+                world.set_launch_shot(0);
+                shot
             });
             if let Some(Err(e)) = shot {
                 tracing::warn!(?slot, weapon, error = %e, "a seat's weapon could not fire");
