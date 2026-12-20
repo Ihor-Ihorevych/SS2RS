@@ -45,13 +45,13 @@ use ss2_physics::query::DynamicCollider;
 use ss2_sim::EntityId;
 
 use super::PlaySession;
-use super::coop_replication::PlayerNet;
+use super::coop_replication::{POSITION_UNIT, PlayerNet};
 use crate::coop::{NetInput, PlayerSlot, TICK_HZ};
 
 /// How many predicted ticks are kept (about two seconds).
 pub const HISTORY: usize = 128;
-/// The prediction of a tick is right when the feet are this close to the host's, metres. One
-/// snapshot quantum is 1.6 cm per axis, so this sits just above it.
+/// The prediction of a tick is right when the feet are this close to the host's, metres, once the
+/// snapshot's rounding (half of 1.6 cm per axis) is forgiven (see `position_error`).
 pub const POSITION_TOLERANCE: f32 = 0.02;
 /// ... and the velocity this close, metres per second.
 pub const VELOCITY_TOLERANCE: f32 = 0.25;
@@ -236,7 +236,7 @@ fn reconcile_with(s: &mut PlaySession, pred: &mut Prediction, acked: u32, host: 
         pred.history.pop_front();
     }
     pred.checks += 1;
-    let error = (stored.walker.position - host.feet).length();
+    let error = position_error(stored.walker.position, host.feet);
     let velocity_error = (stored.walker.velocity - host.velocity).length();
     if error > SNAP_DISTANCE {
         snap(s, pred, host, error);
@@ -247,8 +247,9 @@ fn reconcile_with(s: &mut PlaySession, pred: &mut Prediction, acked: u32, host: 
     }
     // Rewind to the host's state of the acknowledged tick and replay what it has not seen.
     let drawn = s.walker.position + pred.offset;
+    let position = rewind_position(stored.walker.position, host.feet);
     let mut walker = stored.walker;
-    walker.position = host.feet;
+    walker.position = position;
     walker.velocity = host.velocity;
     walker.grounded = host.grounded;
     s.walker = walker;
@@ -265,6 +266,32 @@ fn reconcile_with(s: &mut PlaySession, pred: &mut Prediction, acked: u32, host: 
     let eye = s.walker.eye(&s.walk) + pred.offset;
     s.camera.set_position(eye);
     pred.note_correction(error, false);
+}
+
+/// How far the stored prediction is from the host's feet, metres, **after** the snapshot's own rounding is
+/// forgiven: the host's feet come in units of [`POSITION_UNIT`], so on each axis half a unit of difference is
+/// no error at all.
+fn position_error(predicted: Vec3, host: Vec3) -> f32 {
+    let slack = POSITION_UNIT * 0.5;
+    let d = (predicted - host).abs();
+    Vec3::new(
+        (d.x - slack).max(0.0),
+        (d.y - slack).max(0.0),
+        (d.z - slack).max(0.0),
+    )
+    .length()
+}
+
+/// Where a corrected walker starts: the host's feet, except on the axes where the prediction is within the
+/// rounding of them already (the rounded value would only add a shift that the host's real path does not have).
+fn rewind_position(predicted: Vec3, host: Vec3) -> Vec3 {
+    let slack = POSITION_UNIT * 0.5;
+    let pick = |p: f32, h: f32| if (p - h).abs() <= slack { p } else { h };
+    Vec3::new(
+        pick(predicted.x, host.x),
+        pick(predicted.y, host.y),
+        pick(predicted.z, host.z),
+    )
 }
 
 fn snap(s: &mut PlaySession, pred: &mut Prediction, host: &PlayerNet, error: f32) {
