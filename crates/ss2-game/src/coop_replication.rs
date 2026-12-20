@@ -90,13 +90,10 @@ pub struct ReplicaState {
     /// The host's world epoch of the last snapshot applied (T08-057): it grows by one each time
     /// the host makes its world again after a team wipe.
     epoch: u8,
-<<<<<<< HEAD
     /// The names the host told that no body is seated for yet (T08-069).
     names: BTreeMap<u8, String>,
-=======
     /// How many shots with a missile this client has predicted (wraps; T08-067).
     pub(super) shots: u8,
->>>>>>> origin/main
 }
 
 /// Calls of [`take_events`] (one per host tick) between two sendings of the roster of names.
