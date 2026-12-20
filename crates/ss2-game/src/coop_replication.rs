@@ -50,11 +50,12 @@ use ss2_sim::EntityId;
 use super::PlaySession;
 use crate::coop::{CoopReplica, NetInput, PlayerSlot, held};
 use crate::entities::replica::{BodyNet, PuppetNet, WorldNet};
+use crate::flames::Flames;
 use crate::mechanisms::{DoorRuntime, MoverRuntime};
 use crate::puppet_anim::AnimIntent;
 
 /// The first byte of every snapshot; a snapshot of another version is ignored.
-pub const VERSION: u8 = 3;
+pub const VERSION: u8 = 4;
 
 /// Positions are sent in units of this many metres.
 pub const POSITION_UNIT: f32 = 1.0 / 64.0;
@@ -81,6 +82,9 @@ pub struct ReplicaState {
     refused: u32,
     events: Vec<NetEvent>,
     events_before_join: u32,
+    /// The host's world epoch of the last snapshot applied (T08-057): it grows by one each time
+    /// the host makes its world again after a team wipe.
+    epoch: u8,
 }
 
 /// The most typed events a replica keeps for the app.
@@ -258,6 +262,7 @@ fn write_snapshot(
     };
     let mut w = Writer::default();
     w.u8(VERSION);
+    w.u8(session.world_epoch);
     w.u8(viewer.0);
     w.u8(u8::from(sel.is_some()));
     w.u8(players.len() as u8);
@@ -362,6 +367,26 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
             len = bytes.len(),
             "T08-036: a snapshot could not be read; ignored"
         );
+        return;
+    };
+    if replica.applied == 0 {
+        // A client that joins late takes the host's epoch as it is: nothing to rebuild.
+        replica.epoch = decoded.epoch;
+    }
+    // T08-057: the epoch counts the host's world rebuilds. An older one is from before a wipe and
+    // is dropped; a newer one needs a whole snapshot, and the world made again, first.
+    match (decoded.epoch.wrapping_sub(replica.epoch) as i8).cmp(&0) {
+        std::cmp::Ordering::Less => return,
+        std::cmp::Ordering::Greater => {
+            if decoded.world.partial {
+                return;
+            }
+            replica.epoch = decoded.epoch;
+            session.replica_rebuild();
+        }
+        std::cmp::Ordering::Equal => {}
+    }
+    let Some(replica) = session.replica.as_mut() else {
         return;
     };
     replica.last_tick = tick;
@@ -500,6 +525,7 @@ pub fn apply_event(session: &mut PlaySession, bytes: &[u8]) {
 }
 
 struct Decoded {
+    epoch: u8,
     players: Vec<PlayerNet>,
     kills: u32,
     score: i64,
@@ -513,6 +539,7 @@ fn decode_snapshot(bytes: &[u8]) -> Option<Decoded> {
     if r.u8()? != VERSION {
         return None;
     }
+    let epoch = r.u8()?;
     let _viewer = r.u8()?;
     let partial = r.u8()? != 0;
     let count = usize::from(r.u8()?);
@@ -589,6 +616,7 @@ fn decode_snapshot(bytes: &[u8]) -> Option<Decoded> {
         world.destroyed.push(EntityId::from_u64(r.u64()?));
     }
     Some(Decoded {
+        epoch,
         players,
         kills,
         score,
@@ -630,6 +658,14 @@ impl PlaySession {
             .resync(slot.0);
     }
 
+    /// Every client's next snapshot is a whole one (T08-057: the world was made again).
+    pub(super) fn coop_views_resync_all(&self) {
+        self.coop_views
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .resync_all();
+    }
+
     /// Tells the relevancy filter which snapshots the client in `slot` confirmed, and the host tick
     /// the next one is sent under (T08-056).
     pub fn coop_set_client_ack(&self, slot: u8, send_tick: u32, acked_ticks: &[u32]) {
@@ -654,6 +690,36 @@ impl PlaySession {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .stats(slot.0)
+    }
+
+    /// T08-057: a replica makes its world again from its own copy of the level, as the host did
+    /// when it went back to the chapter, so what the level placed has the same ids again.
+    pub(super) fn replica_rebuild(&mut self) {
+        let Some(level) = self.level_boot.as_deref() else {
+            tracing::warn!("T08-057: a replica has no copy of the level to rebuild from");
+            return;
+        };
+        self.gameplay.replica_reset(level);
+        let solidity = self.gameplay.static_solidity();
+        self.physics.set_static_solid(&solidity);
+        self.projectiles = Default::default();
+        self.fx = Default::default();
+        self.flames = Flames::new();
+        self.impact_marks = Default::default();
+        self.last_explosions.clear();
+        self.last_kills.clear();
+        self.weapon_contacts.clear();
+        self.player_hits.clear();
+        self.restored = true;
+        if let Some(r) = self.replica.as_mut() {
+            r.remote = Default::default();
+        }
+    }
+
+    /// How many times this host made its world again after a team wipe (T08-057).
+    #[must_use]
+    pub fn world_epoch(&self) -> u8 {
+        self.world_epoch
     }
 
     /// Whether this session is a co-op replica.
@@ -849,6 +915,10 @@ impl PlaySession {
 impl CoopReplica for PlaySession {
     fn become_replica(&mut self, local: PlayerSlot) {
         self.gameplay.set_replica_mode(true);
+        // T08-057: the copy a rebuild after a team wipe starts from (nothing has run yet).
+        if self.level_boot.is_none() {
+            self.level_boot = Some(Box::new(self.gameplay.clone()));
+        }
         self.replica = Some(ReplicaState {
             local,
             ..ReplicaState::default()

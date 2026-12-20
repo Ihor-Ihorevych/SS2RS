@@ -127,6 +127,11 @@ pub struct CoopViews {
 }
 
 impl CoopViews {
+    /// Forget every viewer: the next snapshot of each is whole (T08-057).
+    pub fn resync_all(&mut self) {
+        self.viewers.clear();
+    }
+
     /// Forget `slot`: its next snapshot is whole.
     pub fn resync(&mut self, slot: u8) {
         self.viewers.remove(&slot);

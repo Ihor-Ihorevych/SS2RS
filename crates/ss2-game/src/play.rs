@@ -268,6 +268,9 @@ pub struct PlaySession {
     checkpoint: Option<checkpoint::Checkpoint>,
     return_pending: bool,
     restored: bool,
+    /// How many times this host made its world again after a team wipe (T08-057); every co-op
+    /// snapshot carries it.
+    world_epoch: u8,
     /// The hand grenade's throw data and interval (module `grenade`).
     grenade: grenade::Throwing,
     /// The circular saw's view shake (T09-015g, `crate::circular_saw`).
@@ -487,6 +490,7 @@ impl PlaySession {
             checkpoint: None,
             return_pending: false,
             restored: false,
+            world_epoch: 0,
             grenade: grenade::Throwing::default(),
             scatter_rng: ScatterLcg::new(SCATTER_SEED),
             drive: None,

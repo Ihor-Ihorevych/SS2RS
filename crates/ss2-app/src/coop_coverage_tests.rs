@@ -208,12 +208,6 @@ fn run_level(id: &str, budget_s: f64) {
                     }
                 }
             }
-            if k % 60 == 0 {
-                // Dying puts the level back to its chapter, which a replica cannot follow yet (T08-057): keep both alive.
-                for slot in [PlayerSlot(0), PlayerSlot(1)] {
-                    hg.0.as_seat(slot, |s| s.raise_vitals_floor(100.0, 100.0));
-                }
-            }
             if k % 60 == 30 {
                 // The weapons are the app's, not the session's: a stand-in gun hurts what is near the first player.
                 let at =
@@ -317,6 +311,37 @@ fn run_level(id: &str, budget_s: f64) {
             "the replica differs from the host on {id}: {d}"
         );
         eprintln!("T08-054 {id}: a moving puppet lags: {d}");
+    }
+    // T08-057: a team wipe. Both players die, press fire to come back, the level goes back to its chapter,
+    // and the replica has to follow: after a settle the two worlds are the same.
+    let epoch_before = hg.0.world_epoch();
+    for slot in [PlayerSlot(0), PlayerSlot(1)] {
+        hg.0.as_seat(slot, |s| s.hurt_by_world(1.0e6));
+    }
+    for k in 0..600u32 {
+        now += FRAME_US;
+        let press = NetInput {
+            buttons: if k % 20 < 10 { held::FIRE } else { 0 },
+            ..NetInput::default()
+        };
+        hrt.frame(&mut hg, &press, DT, now);
+        crt.frame(&mut cg, &press, DT, now);
+    }
+    assert!(
+        hg.0.world_epoch() != epoch_before,
+        "{id}: the team wipe made the host put the level back"
+    );
+    for _ in 0..600 {
+        now += FRAME_US;
+        hrt.frame(&mut hg, &NetInput::default(), DT, now);
+        crt.frame(&mut cg, &NetInput::default(), DT, now);
+    }
+    if let Some(d) = first_difference(hg.0, cg.0) {
+        assert!(
+            lagging(&d),
+            "the replica differs from the host on {id} after a team wipe: {d}"
+        );
+        eprintln!("T08-057 {id}: after a team wipe a survivor lags: {d}");
     }
     // Then everything dies and lies still: now the two worlds must be the same.
     for _ in 0..8 {

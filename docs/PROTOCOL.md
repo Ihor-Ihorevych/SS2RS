@@ -57,6 +57,7 @@ wire format) and belongs there.
 | 0.0 | No wire format exists. The version check and the schema hash are defined (T08-030); the messages are not (T08-005, T08-006, T08-007). |
 | 0.0 (additive) | T08-047: co-op wire tag `0x18` "unknown peer" (one byte, host to client): sent to an address with no connection, at most every 250 ms per address; the client starts its token rejoin at once. Old peers ignore an unknown tag, so no version bump. |
 | 0.0 (game blob) | T08-056: co-op snapshot blob VERSION 3 (first byte of the game snapshot): the puppet, item and prop sections are `u16 n | presence bitmap | n fixed records` (a slot per entity, an absent one repeats the last sent record), whole snapshots use the same layout with all bits set, and the animation blobs are slotted the same way. Corpses and projectiles beyond 150 m of every player are left out of partial snapshots. A host and client of different blob versions ignore each other's snapshots. No transport wire change: `HostEndpoint` only exposes the confirmed ticks it already tracked. |
+| 0.0 (game blob) | T08-057: co-op snapshot blob VERSION 4: a world epoch byte follows the version byte (it grows when the host makes its world again after a team wipe); new key event tag 27 `ChapterRestored { chapter: u64 }`. A replica ignores older epochs and rebuilds its world on a newer one. A host and client of different blob versions ignore each other's snapshots. No transport wire change. |
 
 ## Not covered
 

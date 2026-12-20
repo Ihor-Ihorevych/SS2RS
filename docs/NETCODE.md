@@ -128,7 +128,9 @@ is refreshed only every 120 snapshots (safety). A client whose confirmations sto
 whole snapshot (flag byte 0, the replica prunes what is absent). A link that cannot tell (no acks) keeps the blind pattern
 (repeat a change every 3rd snapshot for 13, refresh every 32).
 
-**Stable layout (snapshot VERSION 3).** Each of the puppet, item and prop sections is `u16 n | bitmap (n bits, 1 = present) |
+**Team wipe (T08-057, snapshot VERSION 4).** The header is `VERSION | epoch | viewer | partial | ...`. The host bumps the `epoch` byte each time it makes its world again from the level and the chapter's save (every player died) and sends the key event `ChapterRestored { chapter }`; every client's next snapshot is a whole one. A replica drops a snapshot of an older epoch (wrapping order), waits for a whole one of a newer epoch, then rebuilds its world from its own copy of the level (so what the level placed has the same ids) and applies it.
+
+**Stable layout (snapshot VERSION 4, was 3 before T08-057).** Each of the puppet, item and prop sections is `u16 n | bitmap (n bits, 1 = present) |
 n fixed-size records`, with one slot per entity of the host's list in id order; an entity not sent now repeats the record last
 sent to that client, so unchanged slots are byte-identical between snapshots and a skipped far puppet costs the XOR delta
 nothing. The animation blobs are slotted the same way. Whole snapshots use the same layout with every bit set, so the step

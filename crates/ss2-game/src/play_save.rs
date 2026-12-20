@@ -157,6 +157,7 @@ session_state! {
         zoom_damage_scale,
         level_boot,
         restored,
+        world_epoch,
         rider_clips,
         player_cameras,
         difficulty_table,
