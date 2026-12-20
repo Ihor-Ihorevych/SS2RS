@@ -65,6 +65,8 @@ pub const RECONCILE_DISTANCE: f32 = 0.75;
 
 /// The most entries of one section a snapshot may claim (a defence against broken bytes).
 const MAX_SECTION: usize = 20_000;
+/// The score a snapshot may carry (a larger one is cut; no honest game gets near it).
+const MAX_SCORE: i64 = 1 << 40;
 
 /// What a replica session keeps of being one.
 #[derive(Debug, Default)]
@@ -382,13 +384,18 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
     }
     session.kills = kills;
     session.play_time = play_time;
-    let delta = score - session.game_mode.score();
+    // A hostile host may send any number: keep the arithmetic far from overflow.
+    let delta = score.saturating_sub(session.game_mode.score());
     if delta != 0 {
         session.game_mode.add_score(delta);
     }
     for p in &decoded.players {
+        // A slot past the seats the game has is a lie (or a newer host): not seated, not touched.
+        if p.slot.index() >= crate::coop::MAX_PLAYERS {
+            continue;
+        }
         if session.player_name(p.slot).is_none() {
-            let name = format!("Player {}", p.slot.0 + 1);
+            let name = format!("Player {}", u16::from(p.slot.0) + 1);
             session.seat_player(p.slot, &name);
         }
         session.set_held_weapon(p.slot, p.weapon);
@@ -459,7 +466,7 @@ pub fn apply_event(session: &mut PlaySession, bytes: &[u8]) {
         return;
     };
     if replica.applied == 0 {
-        replica.events_before_join += 1;
+        replica.events_before_join = replica.events_before_join.saturating_add(1);
         return;
     }
     if let Some(sound) = event.to_world_sound() {
@@ -518,7 +525,7 @@ fn decode_snapshot(bytes: &[u8]) -> Option<Decoded> {
     let count = usize::from(r.u8()?);
     let players = (0..count).map(|_| r.player()).collect::<Option<Vec<_>>>()?;
     let kills = r.u32()?;
-    let score = r.i64()?;
+    let score = r.i64()?.clamp(-MAX_SCORE, MAX_SCORE);
     let play_time = r.u32()? as f32 / 1000.0;
     let mut world = WorldNet {
         partial,
@@ -1198,3 +1205,7 @@ impl<'a> Reader<'a> {
 #[cfg(test)]
 #[path = "coop_replication_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "coop_hardening_tests.rs"]
+mod hardening_tests;

@@ -1220,6 +1220,42 @@ mod tests {
     }
 
     #[test]
+    fn random_and_mutated_bytes_never_panic_the_session_decoder() {
+        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        let valid: Vec<Vec<u8>> = every_message().iter().map(encode).collect();
+        for _ in 0..20_000 {
+            let mut b = if next() % 2 == 0 {
+                (0..next() % 300).map(|_| next() as u8).collect::<Vec<u8>>()
+            } else {
+                valid[(next() % valid.len() as u64) as usize].clone()
+            };
+            if !b.is_empty() {
+                for _ in 0..=next() % 4 {
+                    let i = (next() % b.len() as u64) as usize;
+                    b[i] = next() as u8;
+                }
+            }
+            if let Ok(Message::Hello {
+                name,
+                password,
+                token,
+                ..
+            }) = decode(&b)
+            {
+                // What decodes is within the limits.
+                assert!(name.len() <= MAX_NAME);
+                assert!(password.len() <= MAX_PASSWORD && token.len() <= MAX_TOKEN);
+            }
+        }
+    }
+
+    #[test]
     fn the_decoder_refuses_bad_input_by_name_and_never_panics() {
         assert_eq!(decode(&[]), Err(DecodeError::Empty));
         assert_eq!(decode(&[0xEE, 1, 2]), Err(DecodeError::UnknownTag(0xEE)));

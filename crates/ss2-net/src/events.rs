@@ -191,21 +191,26 @@ impl<E: Clone> EventReceiver<E> {
     /// and in sequence order. Events behind a gap wait for it to be filled, unless the server
     /// says it no longer has the missing ones.
     pub fn receive(&mut self, packet: &EventPacket<E>) -> Vec<EventEntry<E>> {
-        if packet.oldest_seq > self.delivered_through + 1 {
-            self.skipped += packet.oldest_seq - self.delivered_through - 1;
+        // A hostile server may send any number: nothing here may overflow.
+        if packet.oldest_seq > self.delivered_through.saturating_add(1) {
+            self.skipped = self
+                .skipped
+                .saturating_add(packet.oldest_seq - self.delivered_through - 1);
             self.delivered_through = packet.oldest_seq - 1;
             self.pending = self.pending.split_off(&packet.oldest_seq);
         }
         for entry in &packet.events {
             if entry.seq <= self.delivered_through || self.pending.contains_key(&entry.seq) {
-                self.duplicates += 1;
+                self.duplicates = self.duplicates.saturating_add(1);
             } else if entry.seq - self.delivered_through <= MAX_PENDING {
                 self.pending.insert(entry.seq, entry.clone());
             }
         }
         let mut out = Vec::new();
-        while let Some(entry) = self.pending.remove(&(self.delivered_through + 1)) {
-            self.delivered_through += 1;
+        while let Some(next) = self.delivered_through.checked_add(1)
+            && let Some(entry) = self.pending.remove(&next)
+        {
+            self.delivered_through = next;
             out.push(entry);
         }
         out
@@ -473,5 +478,28 @@ mod tests {
             "the repetition stays small: {} events per packet",
             carried / sent_packets
         );
+    }
+
+    #[test]
+    fn a_hostile_server_cannot_overflow_the_receiver() {
+        for &edge in &[0u64, 1, u64::MAX - 2, u64::MAX - 1, u64::MAX, 1 << 63] {
+            let mut rx = EventReceiver::<u32>::new(EventCursor::new());
+            for &oldest in &[edge, u64::MAX, 0, edge] {
+                let packet = EventPacket {
+                    oldest_seq: oldest,
+                    events: [edge, u64::MAX, u64::MAX - 1, oldest]
+                        .iter()
+                        .map(|&seq| EventEntry {
+                            seq,
+                            tick: u64::MAX,
+                            event: 1,
+                        })
+                        .collect(),
+                };
+                let _ = rx.receive(&packet);
+                let _ = rx.ack_seq();
+            }
+            assert!(rx.pending.len() <= MAX_PENDING as usize);
+        }
     }
 }
