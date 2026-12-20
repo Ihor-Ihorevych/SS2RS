@@ -195,6 +195,8 @@ struct HostClient {
     inputs: Option<InputBuffer<Vec<u8>>>,
     next_tick: u32,
     snaps: SnapshotHistory,
+    /// T08-062: round trip and loss as the host sees them.
+    quality: crate::link_quality::LinkQuality,
 }
 
 fn token_of(bytes: &[u8]) -> Option<Token> {
@@ -296,6 +298,15 @@ impl<T: Transport> HostEndpoint<T> {
         self.clients.len()
     }
 
+    /// T08-062: the round trip and the loss of the link to the client in `slot`, as the host sees them (an estimate from
+    /// the snapshot confirmations). `None` for a slot with no connected client.
+    pub fn link_quality(&self, slot: u8) -> Option<&crate::link_quality::LinkQuality> {
+        self.clients
+            .values()
+            .find(|c| c.slot == slot)
+            .map(|c| &c.quality)
+    }
+
     /// The newest snapshot tick the client in `slot` has confirmed (T08-056), `None` before the first.
     pub fn acked_snapshot_tick(&self, slot: u8) -> Option<u32> {
         self.clients.values().find(|c| c.slot == slot)?.snaps.acked
@@ -364,6 +375,7 @@ impl<T: Transport> HostEndpoint<T> {
                             inputs: None,
                             next_tick: 0,
                             snaps: SnapshotHistory::new(now),
+                            quality: Default::default(),
                         },
                     );
                     self.pending.push(HostEvent::Joined { slot, name });
@@ -499,6 +511,7 @@ impl<T: Transport> HostEndpoint<T> {
             }
             Wire::SnapshotAck { tick } => {
                 if let Some(c) = self.clients.get_mut(&peer) {
+                    c.quality.note_ack(tick, now_us);
                     let s = &mut c.snaps;
                     if s.acked.is_none_or(|a| tick > a) && s.sent.iter().any(|(t, _)| *t == tick) {
                         s.acked = Some(tick);
@@ -657,6 +670,7 @@ impl<T: Transport> HostEndpoint<T> {
         while s.sent.len() > SNAPSHOT_HISTORY {
             s.sent.pop_front();
         }
+        c.quality.note_sent(tick, now);
         send_fragments(
             &mut self.transport,
             peer,
@@ -678,12 +692,14 @@ impl<T: Transport> HostEndpoint<T> {
         bytes: &[u8],
     ) {
         self.tick = self.tick.max(tick.saturating_add(1));
-        let Some((&peer, _)) = self.clients.iter().find(|(_, c)| c.slot == slot) else {
+        let now = self.transport.now_us;
+        let Some((&peer, c)) = self.clients.iter_mut().find(|(_, c)| c.slot == slot) else {
             return;
         };
         if bytes.len().div_ceil(FRAGMENT_PAYLOAD).max(1) > MAX_FRAGMENTS {
             return;
         }
+        c.quality.note_sent(tick, now);
         send_fragments(
             &mut self.transport,
             peer,

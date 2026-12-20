@@ -16,6 +16,8 @@ use crate::coop_runtime::{
 
 /// Seconds a refused or lost connection stays on the screen before the app leaves to the menu.
 const ENDED_AFTER: f32 = 3.0;
+/// Seconds the host's "join here" banner stays on the screen.
+const HOST_NOTE_SECONDS: f32 = 12.0;
 
 #[allow(clippy::large_enum_variant)] // one value per run
 enum Live {
@@ -46,6 +48,8 @@ pub(crate) struct CoopApp {
     ended_for: f32,
     /// A client: the host told that the level is over, so its silence is the statistics screen (T08-048).
     host_on_stats: bool,
+    /// T08-062: a host's addresses to join, shown in a banner for the first seconds.
+    host_note: Option<(String, f32)>,
 }
 
 impl CoopApp {
@@ -66,6 +70,19 @@ impl CoopApp {
             },
         };
         tracing::info!(level, "co-op: {}", status_of(&live));
+        let host_note = match &live {
+            Live::Host { port, .. } => {
+                let addrs = crate::coop_lan::lan_addresses();
+                let line = ss2_ui::coop_addr::join_line(&addrs, *port);
+                // A line to copy from the log (T08-062).
+                tracing::info!("co-op: {line}. {}", ss2_ui::coop_addr::internet_note(*port));
+                Some((
+                    ss2_ui::coop_addr::banner_line(&addrs, *port),
+                    HOST_NOTE_SECONDS,
+                ))
+            }
+            Live::Client { .. } => None,
+        };
         Ok(Self {
             clock,
             live,
@@ -76,6 +93,7 @@ impl CoopApp {
             stats_log: 0.0,
             ended_for: 0.0,
             host_on_stats: false,
+            host_note,
         })
     }
 
@@ -150,7 +168,15 @@ impl CoopApp {
         let mut local: NetInput = net_from_play(input, yaw, pitch, 0, 0, 0);
         self.keys.apply(&mut local, dt);
         match &mut self.live {
-            Live::Host { rt, .. } => coop_net::host_frame(rt, &self.clock, session, &local, dt),
+            Live::Host { rt, .. } => {
+                if let Some((_, left)) = &mut self.host_note {
+                    *left -= dt;
+                    if *left <= 0.0 {
+                        self.host_note = None;
+                    }
+                }
+                coop_net::host_frame(rt, &self.clock, session, &local, dt);
+            }
             Live::Client { rt, .. } => {
                 // T08-043: the host tick the player is looking at (what a shot is judged against).
                 if let Some(t) = rt.link().render_time_us() {
@@ -178,11 +204,24 @@ impl CoopApp {
         }
     }
 
-    /// The measured round trip to the host in microseconds (a client only; T08-048).
-    pub(crate) fn own_ping_us(&self) -> Option<u64> {
+    /// Round trip (microseconds) and loss (tenths of a percent) of the link of `slot`, as this machine knows them (T08-062): a
+    /// host for each client (an estimate from the snapshot confirmations), a client for its own link. `None` where unknown.
+    pub(crate) fn link_of(
+        &self,
+        slot: ss2_game::coop::PlayerSlot,
+        local: ss2_game::coop::PlayerSlot,
+    ) -> (Option<u64>, Option<u32>) {
         match &self.live {
-            Live::Client { rt, .. } => rt.link().endpoint().stats().rtt_us,
-            Live::Host { .. } => None,
+            Live::Host { rt, .. } if slot != local => rt
+                .link()
+                .endpoint()
+                .link_quality(slot.0)
+                .map_or((None, None), |q| (q.rtt_us(), q.loss_permille())),
+            Live::Client { rt, .. } if slot == local => {
+                let s = rt.link().endpoint().stats();
+                (s.rtt_us, s.loss_permille)
+            }
+            _ => (None, None),
         }
     }
 
@@ -259,7 +298,11 @@ impl CoopApp {
     /// `None` on a host and while the game runs well.
     pub(crate) fn banner(&self) -> Option<(String, bool)> {
         let Live::Client { addr, rt } = &self.live else {
-            return None;
+            // A host: for the first seconds, where the others can join.
+            return self
+                .host_note
+                .as_ref()
+                .map(|(text, _)| (text.clone(), false));
         };
         if self.level.is_empty() && matches!(rt.state(), ConnState::Connected(_)) {
             return Some(("Waiting for the host to choose the level...".into(), true));

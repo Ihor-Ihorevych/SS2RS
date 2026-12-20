@@ -6,7 +6,13 @@ use ss2_ui::{Color, DrawList, Quad, Rect, TextAlign, TextRun, Vec2};
 /// One player's row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Row {
+    /// The seat number.
+    pub(crate) slot: u8,
     pub(crate) name: String,
+    /// Whether the player is alive now.
+    pub(crate) alive: bool,
+    /// Lost packets in tenths of a percent, when this machine can tell (the host for each client; a client for itself).
+    pub(crate) loss_permille: Option<u32>,
     /// `None` is shown as "-" (the seat's kills are not known on this machine).
     pub(crate) kills: Option<u32>,
     pub(crate) deaths: u32,
@@ -16,8 +22,8 @@ pub(crate) struct Row {
     pub(crate) local: bool,
 }
 
-/// The cells of a row: name, kills, deaths, ping.
-pub(crate) fn cells(row: &Row) -> [String; 4] {
+/// The cells of a row: name, kills, deaths, ping, loss.
+pub(crate) fn cells(row: &Row) -> [String; 5] {
     let number = |n: Option<u32>| n.map_or("-".to_owned(), |n| n.to_string());
     [
         if row.local {
@@ -29,6 +35,8 @@ pub(crate) fn cells(row: &Row) -> [String; 4] {
         row.deaths.to_string(),
         row.ping_us
             .map_or("-".to_owned(), |us| format!("{} ms", us / 1000)),
+        row.loss_permille
+            .map_or("-".to_owned(), |l| format!("{}.{} %", l / 10, l % 10)),
     ]
 }
 
@@ -43,9 +51,28 @@ pub(crate) fn sorted(mut rows: Vec<Row>) -> Vec<Row> {
     rows
 }
 
+/// The lines of the console command `players`: one per seat, by seat number.
+pub(crate) fn player_lines(rows: &[Row]) -> Vec<String> {
+    let mut rows: Vec<&Row> = rows.iter().collect();
+    rows.sort_by_key(|r| r.slot);
+    let mut out = vec!["slot  name              ping    kills  alive".to_owned()];
+    for r in rows {
+        let [name, kills, _, ping, _] = cells(r);
+        out.push(format!(
+            "{:<5} {:<17} {:<7} {:<6} {}",
+            r.slot,
+            name,
+            ping,
+            kills,
+            if r.alive { "yes" } else { "no" }
+        ));
+    }
+    out
+}
+
 /// Draws the board over the picture, in the 1920x1080-style canvas of the HUD text of the name tags.
 pub(crate) fn draw(list: &mut DrawList, area: Rect, rows: &[Row]) {
-    const HEADER: [&str; 4] = ["Player", "Kills", "Deaths", "Ping"];
+    const HEADER: [&str; 5] = ["Player", "Kills", "Deaths", "Ping", "Loss"];
     const LINE: f32 = 36.0;
     let width = area.w * 0.6;
     let left = area.x + (area.w - width) / 2.0;
@@ -59,8 +86,8 @@ pub(crate) fn draw(list: &mut DrawList, area: Rect, rows: &[Row]) {
         },
         color: Color([0.0, 0.0, 0.0, 0.6]),
     });
-    let columns = [0.0, 0.55, 0.7, 0.85].map(|f| left + width * f);
-    let mut put = |line: f32, texts: [String; 4], color: Color| {
+    let columns = [0.0, 0.45, 0.6, 0.74, 0.88].map(|f| left + width * f);
+    let mut put = |line: f32, texts: [String; 5], color: Color| {
         for (x, text) in columns.iter().zip(texts) {
             list.texts.push(TextRun {
                 pos: Vec2 {
@@ -91,6 +118,9 @@ mod tests {
 
     fn row(name: &str, kills: Option<u32>, deaths: u32, local: bool) -> Row {
         Row {
+            slot: 0,
+            alive: true,
+            loss_permille: None,
             name: name.into(),
             kills,
             deaths,
@@ -102,10 +132,11 @@ mod tests {
     #[test]
     fn cells_show_dashes_for_what_is_not_known() {
         let c = cells(&row("Sam", None, 2, true));
-        assert_eq!(c, ["Sam (you)", "-", "2", "-"]);
+        assert_eq!(c, ["Sam (you)", "-", "2", "-", "-"]);
         let mut r = row("Ann", Some(5), 0, false);
         r.ping_us = Some(42_500);
-        assert_eq!(cells(&r), ["Ann", "5", "0", "42 ms"]);
+        r.loss_permille = Some(125);
+        assert_eq!(cells(&r), ["Ann", "5", "0", "42 ms", "12.5 %"]);
     }
 
     #[test]
@@ -132,7 +163,24 @@ mod tests {
             },
             &[row("Sam", Some(1), 0, true), row("Ann", Some(0), 1, false)],
         );
-        assert_eq!(list.texts.len(), 12);
+        assert_eq!(list.texts.len(), 15);
         assert_eq!(list.quads.len(), 1);
+    }
+
+    #[test]
+    fn players_lists_seats_in_order_with_ping_kills_and_alive() {
+        let mut a = row("Ann", Some(3), 0, false);
+        a.slot = 2;
+        a.ping_us = Some(31_000);
+        a.alive = false;
+        let b = row("Sam", Some(7), 1, true);
+        let lines = player_lines(&[a, b]);
+        assert_eq!(lines.len(), 3);
+        assert!(
+            lines[1].starts_with("0")
+                && lines[1].contains("Sam (you)")
+                && lines[1].ends_with("yes")
+        );
+        assert!(lines[2].contains("31 ms") && lines[2].contains('3') && lines[2].ends_with("no"));
     }
 }

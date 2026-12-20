@@ -16,11 +16,20 @@ code it says so ("not verified"). Architecture is in [`NETCODE.md`](NETCODE.md),
 
 ## 2. Start a game
 
-**From the menu.** Main menu, CO-OP. One form: Mode (Host or Join, change with Left and Right), Level (host only; Left and
-Right), Port (host) or Address (join, `HOST` or `HOST:PORT`), Name, Start, Back. The host form shows where the others can
-reach this machine. A joining player does not pick a level: the host announces its level and the client loads it, and when
-the host changes level (exit, chapter change, restart) the clients follow with their seats (T08-049). If you join before the
-host has chosen, you see "Waiting for the host to choose the level...".
+**From the menu.** Main menu, CO-OP. Mode (Host or Join) changes with Left and Right; Up and Down move between rows.
+
+- *Host:* Level, Port (default 25600), Name, then START HOSTING. Under the form the screen lists the addresses the others
+  type, one `ADDRESS:PORT` per network interface of this PC (found without sending anything and without asking an outside
+  service; an interface that has no route to a private network may be missing), and a note that play over the internet
+  needs the router to forward the UDP port. When the game starts a banner repeats the address for the first 12 seconds and
+  the log has the same line (`co-op: Friends on your network join with ...`), so you can copy it from there.
+- *Join:* Address (`HOST` or `HOST:PORT`; a bad port or a space is explained at once), Name, then JOIN. The field has a
+  blinking cursor, Ctrl+V pastes, **Enter connects** from any field, **Esc goes back**. The last address and name are
+  remembered in `coop.toml` beside the settings file. A joining player does not pick a level: the host announces its level
+  and the client loads it, and when the host changes level (exit, chapter change, restart) the clients follow with their
+  seats (T08-049). If you join before the host has chosen, you see "Waiting for the host to choose the level...".
+- If the connection fails or ends, you return to the Join form with the reason in words: "Could not resolve that address",
+  "Refused: <reason>" (full, name taken, ...), "Different version: <what differs>", "Connection lost: <reason>".
 
 **From the command line.**
 
@@ -54,8 +63,11 @@ Co-op uses **plain UDP**, one port, default **25600**. Only the host needs to be
 
 ## 4. In the game
 
-- **F2** (held) shows the scoreboard: name, kills, deaths, ping. Your own row says "(you)". A kill count that this machine does
-  not know shows "-". The key can be rebound in the controls menu (it is the scoreboard action).
+- **F2** (held) shows the scoreboard: name, kills, deaths, ping, loss. Your own row says "(you)". A value that this machine
+  does not know shows "-". The host sees ping and packet loss of every client; a client sees only its own. The host's loss
+  figure is an estimate (snapshots the client never confirmed, over a window of the last few hundred); the client's is the
+  measured one of `net_graph`. The key can be rebound in the controls menu (it is the scoreboard action).
+- **`players`** in the console (host and client) lists the seats: slot, name, ping, kills, alive.
 - **Names** of the other players float above their heads.
 - **Friendly fire is off**: players do not hurt each other (an option in the game layer, `set_coop_friendly_fire`; no
   menu entry for it yet).
@@ -75,6 +87,8 @@ Co-op uses **plain UDP**, one port, default **25600**. Only the host needs to be
   (about half a second on a good link).
 
 ## 5. Diagnostics
+
+**`players`** (console) lists the seats with name, ping, kills and whether the player is alive.
 
 **`net_graph 1`** in the console (back quote key, then `net_graph 1`; `0` switches it off). A client shows:
 

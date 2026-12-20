@@ -7,7 +7,9 @@ use ss2_ui::coop_menu::{CoopMenu, CoopMenuCommand, CoopRequest};
 use ss2_ui::data_wizard::WizardInput;
 
 use super::App;
+use crate::coop_lan::CoopPrefs;
 use crate::coop_runtime::{CoopArgs, CoopRole};
+use crate::scoreboard::Row;
 
 /// The level the screen offers first.
 const DEFAULT_LEVEL: &str = "1_1_jungle";
@@ -27,11 +29,105 @@ pub(crate) fn args_of(request: &CoopRequest) -> CoopArgs {
     }
 }
 
+/// T08-062: what the co-op screen remembers and the join it started.
+pub(super) struct CoopUx {
+    /// `coop.toml` beside the settings file.
+    path: Option<std::path::PathBuf>,
+    prefs: CoopPrefs,
+    /// The connection in progress was started from the Join form (a failure returns to it).
+    joined: bool,
+}
+
+impl CoopUx {
+    /// Loads the remembered address and name that sit beside the settings file.
+    pub(super) fn load(settings_path: Option<&std::path::Path>) -> Self {
+        let path = settings_path
+            .and_then(std::path::Path::parent)
+            .map(|dir| dir.join("coop.toml"));
+        let prefs = path.as_deref().map(CoopPrefs::load).unwrap_or_default();
+        Self {
+            path,
+            prefs,
+            joined: false,
+        }
+    }
+}
+
+/// The rows of the scoreboard and of the `players` command (T08-062): one per seat, with the ping and loss this machine knows.
+pub(super) fn rows_of(
+    coop: &crate::coop_app::CoopApp,
+    session: &ss2_game::play::PlaySession,
+) -> Vec<Row> {
+    let local = session.local_player();
+    session
+        .seated()
+        .into_iter()
+        .filter_map(|slot| {
+            let info = session.player_info(slot)?;
+            let (ping_us, loss_permille) = coop.link_of(slot, local);
+            Some(Row {
+                slot: slot.0,
+                name: session.player_name(slot)?.to_owned(),
+                alive: info.alive,
+                // T08-055: every row's kills (a client's from the snapshot).
+                kills: session.player_stats(slot).map(|st| st.kills),
+                deaths: info.deaths,
+                ping_us,
+                loss_permille,
+                local: slot == local,
+            })
+        })
+        .collect()
+}
+
 impl App {
     /// "CO-OP" of the main menu: show the screen.
     pub(super) fn open_coop_menu(&mut self) {
-        let name = self.coop_name.clone().unwrap_or_else(|| "Sam".to_owned());
-        self.coop_screen = Some(CoopMenu::new(self.levels.entries(), DEFAULT_LEVEL, &name));
+        let name = self
+            .coop_name
+            .clone()
+            .or_else(|| self.coop_ux.prefs.name.clone())
+            .unwrap_or_else(|| "Sam".to_owned());
+        let mut screen = CoopMenu::new(self.levels.entries(), DEFAULT_LEVEL, &name);
+        screen.set_own_addresses(crate::coop_lan::lan_addresses());
+        if let Some(address) = &self.coop_ux.prefs.address {
+            screen.set_remembered_address(address);
+        }
+        self.coop_screen = Some(screen);
+    }
+
+    /// T08-062: the Join form again, with why the last try failed in words.
+    pub(super) fn reopen_coop_join(&mut self, raw_reason: &str) {
+        self.coop_ux.joined = false;
+        self.open_coop_menu();
+        if let Some(screen) = &mut self.coop_screen {
+            screen.show_join_problem(ss2_ui::coop_addr::explain_end(raw_reason));
+        }
+    }
+
+    /// T08-062: the connection that came from the Join form ended or could not start: back to the form with the reason. `false`
+    /// when it did not come from there.
+    pub(super) fn join_ended(&mut self, raw_reason: &str) -> bool {
+        if !self.coop_ux.joined || raw_reason == "Left the co-op game" {
+            self.coop_ux.joined = false;
+            return false;
+        }
+        self.reopen_coop_join(raw_reason);
+        true
+    }
+
+    /// The console command `players`: the seats with name, ping, kills and whether alive.
+    pub(super) fn print_players(&mut self) {
+        use ss2_ui::devconsole::LineKind;
+        let lines = match (&self.coop, &self.phase) {
+            (Some(coop), Some(super::Phase::Playing(p))) => {
+                crate::scoreboard::player_lines(&rows_of(coop, &p.session))
+            }
+            _ => vec!["no co-op game is running".to_owned()],
+        };
+        for line in lines {
+            self.dev.print(line, LineKind::Output);
+        }
     }
 
     /// Whether the screen is up and a text field has the focus (the keyboard types, the console key does not open).
@@ -76,6 +172,15 @@ impl App {
         let args = args_of(request);
         tracing::info!(host = request.host, level = %request.level, "co-op: started from the menu");
         self.coop_name = Some(request.name.clone());
+        // T08-062: remember what was typed for the next time.
+        self.coop_ux.prefs.name = Some(request.name.clone());
+        if !request.host {
+            self.coop_ux.prefs.address = Some(request.address.clone());
+        }
+        if let Some(path) = &self.coop_ux.path {
+            self.coop_ux.prefs.save(path);
+        }
+        self.coop_ux.joined = !request.host;
         self.coop = None;
         self.coop_done = false;
         self.coop_from_menu = true;

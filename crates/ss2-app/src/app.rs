@@ -626,6 +626,8 @@ struct App {
     coop_menu_args: Option<crate::coop_runtime::CoopArgs>,
     /// T08-044: the name last typed on the co-op screen.
     coop_name: Option<String>,
+    /// T08-062: the remembered join address and name, and whether a join came from the form.
+    coop_ux: coop_flow::CoopUx,
     /// T08-044: the connection was started from the co-op screen (leaving to the menu closes it).
     coop_from_menu: bool,
     /// T08-049: a co-op client is connected (or connecting) and waits for the host to name the level; nothing is loaded yet.
@@ -870,6 +872,7 @@ impl App {
             .and_then(Path::parent)
             .map(|dir| dir.join("bindings.toml"));
         let options_path = settings_path.as_deref().map(options::options_file);
+        let coop_ux = coop_flow::CoopUx::load(settings_path.as_deref()); // T08-062
         let mut loaded = options::load(&settings, options_path.as_deref());
         let imported = levels
             .vfs()
@@ -959,6 +962,7 @@ impl App {
             coop_screen: None,
             coop_menu_args: None,
             coop_name: None,
+            coop_ux, // T08-062
             coop_from_menu: false,
             coop_wait: false,
             name_tags: Vec::new(),
@@ -1090,6 +1094,7 @@ impl App {
         for request in self.dev.take_requests() {
             match request {
                 ConsoleRequest::Quit => self.exit = true,
+                ConsoleRequest::Players => self.print_players(), // T08-062
                 ConsoleRequest::Map(id) => {
                     let known = self
                         .levels
@@ -1122,7 +1127,12 @@ impl App {
                 self.phase = None;
                 self.state.scene = Scene::Playing;
             }
-            Err(e) => self.failure = Some(e),
+            // T08-062: a join typed in the menu goes back to the form with the reason in words.
+            Err(e) => {
+                if !self.join_ended(&e) {
+                    self.failure = Some(e);
+                }
+            }
         }
     }
 
@@ -2236,6 +2246,7 @@ impl App {
             self.leave_game();
             self.state.scene = Scene::Menu;
             self.menu.open_main();
+            self.join_ended(&reason); // T08-062: back to the Join form with the reason
             if let Some(window) = &self.window {
                 window.set_title(&format!("SS2RS - {reason}"));
             }
@@ -2866,24 +2877,8 @@ impl App {
                 if let Some(coop) = self.coop.as_ref()
                     && self.controls.scoreboard_held()
                 {
-                    let local = playing.session.local_player();
-                    let own_ping = coop.own_ping_us();
-                    let rows = playing
-                        .session
-                        .seated()
-                        .into_iter()
-                        .filter_map(|slot| {
-                            let info = playing.session.player_info(slot)?;
-                            Some(crate::scoreboard::Row {
-                                name: playing.session.player_name(slot)?.to_owned(),
-                                // T08-055: every row's kills (a client's from the snapshot).
-                                kills: playing.session.player_stats(slot).map(|st| st.kills),
-                                deaths: info.deaths,
-                                ping_us: if slot == local { own_ping } else { None },
-                                local: slot == local,
-                            })
-                        })
-                        .collect();
+                    // T08-062: ping and loss per seat.
+                    let rows = coop_flow::rows_of(coop, &playing.session);
                     self.scoreboard = crate::scoreboard::sorted(rows);
                 }
                 let aimed = playing
@@ -3015,7 +3010,8 @@ impl App {
             }
             (Scene::Menu, _) if self.coop_screen.is_some() => {
                 self.draw_list.clear();
-                if let Some(screen) = &self.coop_screen {
+                if let Some(screen) = &mut self.coop_screen {
+                    screen.set_time(menu_time); // T08-062: the cursor blinks
                     screen.draw(&mut self.draw_list);
                 }
                 theme::BACKGROUND
