@@ -89,7 +89,9 @@ pub fn apply_delta(baseline: &[u8], delta: &[u8]) -> Option<Vec<u8>> {
     if n > MAX_BLOB {
         return None;
     }
-    let mut out = Vec::with_capacity(n);
+    // A few bytes can describe a long zero run, so the size the delta claims is not trusted for the
+    // allocation: the output grows as groups are validated (and stays within `MAX_BLOB`).
+    let mut out = Vec::with_capacity(n.min(delta.len().saturating_mul(4)));
     while out.len() < n {
         let zeros = get_varint(delta, &mut at)?;
         let lits = get_varint(delta, &mut at)?;

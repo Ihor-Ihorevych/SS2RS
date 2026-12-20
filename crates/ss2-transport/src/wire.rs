@@ -243,11 +243,11 @@ pub fn decode(bytes: &[u8]) -> Result<Wire, WireError> {
             for _ in 0..n {
                 let seq = r.u64()?;
                 let tick = r.u32()?;
-                events.push(WireEvent {
-                    seq,
-                    tick,
-                    bytes: r.blob()?,
-                });
+                let bytes = r.blob()?;
+                if bytes.len() > MAX_EVENT_BYTES {
+                    return Err(WireError::Invalid);
+                }
+                events.push(WireEvent { seq, tick, bytes });
             }
             Wire::Events { oldest_seq, events }
         }
@@ -261,13 +261,18 @@ pub fn decode(bytes: &[u8]) -> Result<Wire, WireError> {
             if count == 0 || usize::from(count) > MAX_FRAGMENTS || index >= count {
                 return Err(WireError::Invalid);
             }
+            let data = r.blob()?;
+            // An honest host never sends more than a fragment's worth.
+            if data.len() > FRAGMENT_PAYLOAD {
+                return Err(WireError::Invalid);
+            }
             Wire::Snapshot {
                 tick,
                 acked_input_tick,
                 baseline_tick,
                 index,
                 count,
-                data: r.blob()?,
+                data,
             }
         }
         TAG_PING => Wire::Ping {

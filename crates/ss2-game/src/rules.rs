@@ -350,11 +350,11 @@ impl SinglePlayerCampaign {
     /// count): the rule only ever grants.
     pub fn add_score(&mut self, delta: i64) -> u32 {
         let before = self.score.max(0) / EXTRA_LIFE_SCORE;
-        self.score += delta;
+        self.score = self.score.saturating_add(delta);
         let after = self.score.max(0) / EXTRA_LIFE_SCORE;
-        let granted = (after - before).max(0) as u32;
-        self.lives_left += granted;
-        self.lives_added += granted;
+        let granted = u32::try_from((after - before).max(0)).unwrap_or(u32::MAX);
+        self.lives_left = self.lives_left.saturating_add(granted);
+        self.lives_added = self.lives_added.saturating_add(granted);
         if granted > 0 {
             self.last_life_by_score = true;
         }

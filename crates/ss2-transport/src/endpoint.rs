@@ -40,6 +40,14 @@ const MAX_PARTIAL_SNAPSHOTS: usize = 4;
 /// How many sent snapshots the host keeps per client as possible baselines, and how many rebuilt
 /// ones the client keeps.
 const SNAPSHOT_HISTORY: usize = 64;
+/// The most datagrams one `poll` reads; a flood waits for the next call, so a poll always ends.
+const MAX_DATAGRAMS_PER_POLL: usize = 4096;
+/// The most bytes of rebuilt snapshots a client keeps as baselines (a hostile host could otherwise
+/// make 64 of them 1 MB each).
+const MAX_BASELINE_BYTES: usize = 16 * 1024 * 1024;
+/// How far ahead of the host's tick the first input of a client may be; a client that starts further
+/// off is ignored until it sends a sane tick (its stream would never be stepped).
+const MAX_FIRST_INPUT_AHEAD: u32 = 600;
 /// With no acknowledgement progress for this long the host stops trusting its baseline and sends full snapshots.
 const STALL_US: u64 = 2_000_000;
 /// With no usable baseline the same whole snapshot is sent again after this long (the client merges the
@@ -465,6 +473,9 @@ impl<T: Transport> HostEndpoint<T> {
                 let Some(first) = frames.iter().map(|f| f.0).min() else {
                     return;
                 };
+                if c.inputs.is_none() && first > self.tick.saturating_add(MAX_FIRST_INPUT_AHEAD) {
+                    return;
+                }
                 let buf = c.inputs.get_or_insert_with(|| {
                     c.next_tick = first;
                     InputBuffer::new(InputConfig::default(), u64::from(first))
@@ -533,7 +544,10 @@ impl<T: Transport> HostEndpoint<T> {
     /// Receives everything that arrived, runs the session and its timeouts, and returns what happened.
     pub fn poll(&mut self, now_us: u64) -> Vec<HostEvent> {
         self.transport.advance(now_us);
-        while let Some((peer, bytes)) = self.transport.recv() {
+        for _ in 0..MAX_DATAGRAMS_PER_POLL {
+            let Some((peer, bytes)) = self.transport.recv() else {
+                break;
+            };
             self.on_datagram(peer, &bytes, now_us);
         }
         let out = self.server.tick(now_us, u64::from(self.tick));
@@ -1136,8 +1150,13 @@ impl<T: Transport> ClientEndpoint<T> {
             self.last_snapshot = Some(tick);
             self.last_baseline = p.baseline_tick;
             self.baselines.insert(tick, bytes.clone());
-            while self.baselines.len() > SNAPSHOT_HISTORY {
-                self.baselines.pop_first();
+            let mut held: usize = self.baselines.values().map(Vec::len).sum();
+            while self.baselines.len() > SNAPSHOT_HISTORY
+                || (held > MAX_BASELINE_BYTES && self.baselines.len() > 1)
+            {
+                if let Some((_, old)) = self.baselines.pop_first() {
+                    held = held.saturating_sub(old.len());
+                }
             }
             self.pending.push(ClientEvent::Snapshot {
                 tick,
@@ -1180,7 +1199,10 @@ impl<T: Transport> ClientEndpoint<T> {
     /// Receives everything that arrived, runs the session and its timeouts, and returns what happened.
     pub fn poll(&mut self, now_us: u64) -> Vec<ClientEvent> {
         self.transport.advance(now_us);
-        while let Some((peer, bytes)) = self.transport.recv() {
+        for _ in 0..MAX_DATAGRAMS_PER_POLL {
+            let Some((peer, bytes)) = self.transport.recv() else {
+                break;
+            };
             if peer != self.server {
                 continue;
             }

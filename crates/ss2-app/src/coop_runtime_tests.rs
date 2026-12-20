@@ -34,13 +34,15 @@ struct FakeGame {
     steps: Vec<Vec<(PlayerSlot, NetInput)>>,
     full: bool,
     pending_events: Vec<Vec<u8>>,
+    names: Vec<String>,
 }
 
 impl CoopHost for FakeGame {
-    fn add_player(&mut self, slot: PlayerSlot, _name: &str) -> bool {
+    fn add_player(&mut self, slot: PlayerSlot, name: &str) -> bool {
         if self.full {
             return false;
         }
+        self.names.push(name.to_owned());
         self.seated.push(slot.0);
         true
     }
@@ -528,4 +530,92 @@ fn a_new_level_start_makes_the_client_drop_the_old_levels_snapshots() {
     rt.frame(&mut fresh, &NetInput::default(), TICK, 0);
     assert_eq!(fresh.snapshots, [(11, 0)]);
     assert_eq!(*rt.state(), ConnState::Connected(PlayerSlot(1)));
+}
+
+// ---- T08-059: hostile peers ----------------------------------------------------------------------------------------
+
+#[test]
+fn a_level_name_from_the_host_is_never_a_path() {
+    for bad in [
+        "../../etc/passwd",
+        "..",
+        "a/b",
+        "a\\b",
+        "C:\\x",
+        "/abs",
+        "a\0b",
+        &"x".repeat(MAX_LEVEL_NAME + 1),
+    ] {
+        let mut out = vec![ANNOUNCE_TAG];
+        out.extend_from_slice(&1u32.to_le_bytes());
+        out.extend_from_slice(&(bad.len() as u16).to_le_bytes());
+        out.extend_from_slice(bad.as_bytes());
+        assert_eq!(LevelAnnounce::decode(&out), None, "{bad:?}");
+    }
+    for ok in ["", "1_1_jungle", "1_2_ApproachingVillage", "Level 3-b"] {
+        let a = LevelAnnounce {
+            counter: 1,
+            level: ok.into(),
+        };
+        assert_eq!(LevelAnnounce::decode(&a.encode()), Some(a), "{ok:?}");
+    }
+    // A length that lies.
+    assert_eq!(
+        LevelAnnounce::decode(&[ANNOUNCE_TAG, 1, 0, 0, 0, 0xff, 0xff, b'a']),
+        None
+    );
+}
+
+#[test]
+fn player_names_are_cleaned() {
+    assert_eq!(sanitize_player_name("Sam", 1), "Sam");
+    assert_eq!(sanitize_player_name("", 1), "Player 2");
+    assert_eq!(sanitize_player_name("  \u{7}\n\t ", 2), "Player 3");
+    assert_eq!(sanitize_player_name("Sa\u{0}m\r\n", 1), "Sam");
+    let long = sanitize_player_name(&"\u{e9}".repeat(100), 1);
+    assert_eq!(long.chars().count(), MAX_PLAYER_NAME_CHARS);
+}
+
+#[test]
+fn a_joining_name_is_cleaned_before_the_game_sees_it() {
+    let mut rt = HostRuntime::new(FakeHostLink::default());
+    let mut game = FakeGame::default();
+    rt.link_mut().incoming.push(HostLinkEvent::Joined {
+        slot: 1,
+        name: "\u{1b}[31m".into(),
+    });
+    rt.frame(&mut game, &NetInput::default(), 0.0, 0);
+    assert_eq!(game.names.last().map(String::as_str), Some("[31m"));
+}
+
+#[test]
+fn input_decoding_refuses_everything_an_honest_client_cannot_send() {
+    let ok = NetInput::default();
+    assert_eq!(decode_input(&encode_input(&ok)), Some(ok));
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    for _ in 0..20_000 {
+        let n = {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % 40) as usize
+        };
+        let bytes: Vec<u8> = (0..n)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                seed as u8
+            })
+            .collect();
+        if let Some(input) = decode_input(&bytes) {
+            assert!(input.is_sane());
+            assert_eq!(bytes.len(), NET_INPUT_BYTES);
+        }
+    }
+    for bad in [f32::NAN, f32::INFINITY, 9.0] {
+        let mut i = ok;
+        i.pitch = bad;
+        assert_eq!(decode_input(&encode_input(&i)), None);
+    }
 }

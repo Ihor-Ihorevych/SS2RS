@@ -598,4 +598,36 @@ mod tests {
         let mut sender = Sender::new(config());
         assert!(sender.push(u64::MAX, 3));
     }
+
+    #[test]
+    fn hostile_ticks_are_refused_and_the_buffer_stays_small() {
+        let mut buf = InputBuffer::<u8>::new(InputConfig::default(), 100);
+        for tick in [
+            0,
+            1,
+            99,
+            u64::MAX,
+            u64::MAX - 1,
+            1 << 63,
+            100 + 31,
+            100 + 30,
+        ] {
+            buf.receive(&InputPacket {
+                frames: vec![InputFrame { tick, input: 1 }],
+            });
+        }
+        // A flood of distinct, in-window frames is held to the burst.
+        for round in 0..1000u64 {
+            let frames = (0..8)
+                .map(|k| InputFrame {
+                    tick: 100 + (round * 8 + k) % 31,
+                    input: (round % 200) as u8,
+                })
+                .collect();
+            buf.receive(&InputPacket { frames });
+        }
+        assert!(buf.buffered() <= 31, "{}", buf.buffered());
+        let _ = buf.take(u64::MAX);
+        let _ = buf.take(0);
+    }
 }

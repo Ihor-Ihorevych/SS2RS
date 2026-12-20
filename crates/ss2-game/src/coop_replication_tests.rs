@@ -46,7 +46,7 @@ fn item(id: u32, at: [f32; 3]) -> Record {
 }
 
 /// A host and a replica of the same small world: three puppets and two pickups.
-fn pair() -> (PlaySession, PlaySession) {
+pub(super) fn pair() -> (PlaySession, PlaySession) {
     let records = [
         puppet(1, [3.0, 0.0, -4.0]),
         puppet(2, [-2.5, 0.0, -6.25]),
@@ -63,7 +63,7 @@ fn pair() -> (PlaySession, PlaySession) {
     (host, replica)
 }
 
-fn run(host: &mut PlaySession, ticks: usize) {
+pub(super) fn run(host: &mut PlaySession, ticks: usize) {
     for _ in 0..ticks {
         host.update(&PlayInput::default(), DT);
     }
@@ -199,7 +199,7 @@ fn events_make_the_round_trip() {
     assert!(replica.take_replica_events().is_empty());
 }
 
-fn every_kind() -> Vec<NetEvent> {
+pub(super) fn every_kind() -> Vec<NetEvent> {
     let at = Vec3::new(1.0, 2.0, -3.0);
     let up = Vec3::Y;
     vec![

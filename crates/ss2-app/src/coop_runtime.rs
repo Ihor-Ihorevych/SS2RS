@@ -379,11 +379,43 @@ impl LevelAnnounce {
         }
         let counter = u32::from_le_bytes(rest[..4].try_into().ok()?);
         let len = usize::from(u16::from_le_bytes([rest[4], rest[5]]));
-        let name = rest.get(6..6 + len)?;
-        Some(Self {
-            counter,
-            level: String::from_utf8(name.to_vec()).ok()?,
-        })
+        let name = rest.get(6..)?.get(..len)?;
+        let level = String::from_utf8(name.to_vec()).ok()?;
+        // The client loads the level by this name from its own data: a hostile host must not be able to
+        // point it anywhere else.
+        level_name_is_safe(&level).then_some(Self { counter, level })
+    }
+}
+
+/// The longest level id a client accepts from the host.
+pub const MAX_LEVEL_NAME: usize = 64;
+
+/// Whether `name` is something a level id can be: empty (not named yet) or up to [`MAX_LEVEL_NAME`] letters,
+/// digits, `_`, `-`, `.` and spaces, with no `..`, so never a path.
+pub fn level_name_is_safe(name: &str) -> bool {
+    name.len() <= MAX_LEVEL_NAME
+        && !name.contains("..")
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ' '))
+}
+
+/// The longest player name the host keeps (characters).
+pub const MAX_PLAYER_NAME_CHARS: usize = 24;
+
+/// A joining player's name as the host uses it: control characters removed, cut to
+/// [`MAX_PLAYER_NAME_CHARS`] characters, and `Player N` when nothing is left.
+pub fn sanitize_player_name(name: &str, slot: u8) -> String {
+    let clean: String = name
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_PLAYER_NAME_CHARS)
+        .collect();
+    let clean = clean.trim();
+    if clean.is_empty() {
+        format!("Player {}", u16::from(slot) + 1)
+    } else {
+        clean.to_owned()
     }
 }
 
@@ -526,6 +558,7 @@ impl<L: HostLink> HostRuntime<L> {
         for event in events {
             match event {
                 HostLinkEvent::Joined { slot, name } => {
+                    let name = sanitize_player_name(&name, slot);
                     if game.add_player(PlayerSlot(slot), &name) {
                         tracing::info!(slot, %name, "co-op: player joined");
                         self.remotes.insert(
@@ -658,6 +691,9 @@ pub struct ClientRuntime<L: ClientLink> {
     /// first one is followed at once.
     manual_adopt: bool,
 }
+
+/// The most host events a client reads in one frame; more are dropped (an honest host sends a few per tick).
+const MAX_EVENTS_PER_FRAME: usize = 256;
 
 /// What the game gets of one link event.
 enum Delivery {
@@ -818,7 +854,15 @@ impl<L: ClientLink> ClientRuntime<L> {
 
     /// One app frame. `local` is this frame's input of the local player.
     pub fn frame<G: CoopReplica>(&mut self, game: &mut G, local: &NetInput, dt: f32, now_us: u64) {
+        let mut game_events = 0;
         for event in self.link.poll(now_us) {
+            if matches!(event, ClientLinkEvent::Event { .. }) {
+                game_events += 1;
+                if game_events > MAX_EVENTS_PER_FRAME {
+                    // A host that floods events: the rest of this frame's are dropped.
+                    continue;
+                }
+            }
             match self.absorb(event) {
                 Some(Delivery::Seat(slot)) => game.become_replica(PlayerSlot(slot)),
                 Some(Delivery::Snapshot {
