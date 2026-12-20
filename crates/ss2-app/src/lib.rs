@@ -78,6 +78,7 @@ mod scoreboard;
 mod screenshot;
 mod script_anim;
 mod seat_weapons;
+mod spectate_hud;
 mod speech_sound;
 mod state;
 mod strings;

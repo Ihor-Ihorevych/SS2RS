@@ -62,7 +62,7 @@ Co-op uses **plain UDP**, one port, default **25600**. Only the host needs to be
 - **Enemies** pick the nearest living player; their toughness scales with the number of players.
 - **Dying.** Lives are per seat and a team rule applies: a seat should not stay dead for good while a teammate lives
   (T08-055). A respawn at a checkpoint gives a short protection of 1.5 s (the value is a guess, not measured against the
-  original). A dead player watches a living teammate. When the whole team is dead the chapter restarts and everyone comes
+  original). A dead player watches a living teammate from behind (T08-061): **secondary fire** (right mouse button) shows the next living teammate and **jump** the previous one (both can be rebound in the controls menu); the watched player's name and the two keys show low on the screen. The camera is pulled in where a wall is in the way, the view moves on by itself when the watched player dies, and it returns to your own body at the respawn (fire, after the first second). With nobody alive the usual death view stays. When the whole team is dead the chapter restarts and everyone comes
   back with a full set of lives (a stand-in: the original restores each player's saved lives).
 - **Weapons and ammo belong to the host's copy of your seat.** What you pick up and which weapon you hold is decided by the
   host and shown to you; your weapon keys are requests.
