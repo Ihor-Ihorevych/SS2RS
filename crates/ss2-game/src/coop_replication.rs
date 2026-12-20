@@ -18,7 +18,7 @@
 //! blob, so that one changing size moves nothing before it.
 //!
 //! ```text
-//! u8 version | u8 viewer | u8 players | players * PLAYER (28 bytes)
+//! u8 version | u8 viewer | u8 players | players * PLAYER (41 bytes)
 //! PROGRESS (fixed) | u16 n | n * PUPPET (64) | u16 n | n * BODY (55) items | u16 n | n * BODY props
 //! u16 n | n * (u64 id, u16 phase) | blobs: puppet animation (per puppet), doors, movers,
 //! projectiles, corpses, level exit
@@ -26,8 +26,9 @@
 //!
 //! **Players.** Every seated player is sent (slot, vitals, position, view, weapon in hand). A
 //! replica seats whoever the host seats, keeps what it was sent ([`PlaySession::
-//! replica_players`]); the local player's own position is taken from it only when it differs by
-//! more than [`RECONCILE_DISTANCE`], a **stand-in** for the reconciliation of T08-042.
+//! replica_players`]); the local player is predicted and reconciled with the host's word
+//! (rewind and replay of unacknowledged inputs, [`super::coop_predict`], T08-042); the other
+//! players and the puppets are drawn between snapshots.
 //!
 //! **Not yet:** the one-shot events beyond [`NetEvent`]'s two (T08-037), per-viewer interest filtering, the hulls of moved props
 //! and doors on the replica.
@@ -36,7 +37,7 @@ use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_sim::EntityId;
 
 use super::PlaySession;
-use crate::coop::{CoopReplica, NetInput, PlayerSlot, held};
+use crate::coop::{CoopReplica, NetInput, PlayerSlot};
 use crate::entities::replica::{BodyNet, PuppetNet, WorldNet};
 use crate::mechanisms::{DoorRuntime, MoverRuntime};
 use crate::puppet_anim::AnimIntent;
@@ -47,8 +48,8 @@ pub const VERSION: u8 = 1;
 /// Positions are sent in units of this many metres.
 pub const POSITION_UNIT: f32 = 1.0 / 64.0;
 
-/// How far the local player may be from the host's idea of them before the replica moves them,
-/// metres. **Stand-in** for T08-042's replay of unacknowledged inputs.
+/// The old stand-in distance of the local player's correction. **Unused** since T08-042
+/// (`coop_predict` replaces it); kept so nothing that names it breaks.
 pub const RECONCILE_DISTANCE: f32 = 0.75;
 
 /// The most entries of one section a snapshot may claim (a defence against broken bytes).
@@ -57,7 +58,11 @@ const MAX_SECTION: usize = 20_000;
 /// What a replica session keeps of being one.
 #[derive(Debug, Default)]
 pub struct ReplicaState {
-    local: PlayerSlot,
+    pub(super) local: PlayerSlot,
+    /// The local player's prediction history and correction (T08-042).
+    pub(super) predict: super::coop_predict::Prediction,
+    /// The remote entities' interpolators (T08-042).
+    pub(super) remote: super::coop_predict::RemoteWorld,
     players: Vec<PlayerNet>,
     last_tick: u32,
     acked_input_tick: u32,
@@ -86,6 +91,13 @@ pub struct PlayerNet {
     pub health: f32,
     /// Armour.
     pub armor: f32,
+    /// How fast the body moves, metres per second (T08-042: the client compares it with its own
+    /// prediction).
+    pub velocity: Vec3,
+    /// Whether the body stands on ground (T08-042).
+    pub grounded: bool,
+    /// Whether the body is crouched (T08-042).
+    pub crouched: bool,
 }
 
 /// One-shot things the host tells every client once. **Stub** of T08-037: the enum and two
@@ -255,21 +267,26 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
         session.set_held_weapon(p.slot, p.weapon);
         session.as_player(p.slot, |s| {
             s.vitals.set_replicated(p.health, p.armor, p.alive);
-            // The local player is predicted: the host moves it only when it is far off (a
-            // stand-in for T08-042's reconciliation). The others are the host's.
-            let far = (s.feet() - p.feet).length() > RECONCILE_DISTANCE;
-            if far {
-                s.teleport(p.feet);
-            }
-            if slot_is_remote(p.slot, local) {
-                let eye = s.camera.position();
-                let (sin_y, cos_y) = p.yaw.sin_cos();
-                let (sin_p, cos_p) = p.pitch.sin_cos();
-                s.camera
-                    .look_at(eye + Vec3::new(-sin_y * cos_p, sin_p, -cos_y * cos_p));
+            // The local player is predicted: reconciled with what the host did with the input
+            // it acknowledges (T08-042). The others are placed from the interpolators below.
+            if !slot_is_remote(p.slot, local) {
+                super::coop_predict::reconcile(s, acked_input_tick, p);
             }
         });
     }
+    // T08-042: the others are drawn between snapshots; without a render time, at this one.
+    let puppets: Vec<super::coop_predict::PuppetRef> = decoded
+        .world
+        .puppets
+        .iter()
+        .map(|p| super::coop_predict::PuppetRef {
+            id: p.id,
+            position: p.position,
+            transform: p.transform,
+        })
+        .collect();
+    session.remote_push(tick, &decoded.players, &puppets);
+    session.place_remote();
 }
 
 fn slot_is_remote(slot: PlayerSlot, local: PlayerSlot) -> bool {
@@ -379,6 +396,9 @@ impl PlaySession {
             pitch: i.pitch,
             health: i.health,
             armor: i.armor,
+            velocity: i.velocity,
+            grounded: i.grounded,
+            crouched: i.crouched,
         })
     }
 
@@ -431,30 +451,10 @@ impl CoopReplica for PlaySession {
         self.set_local_player(local);
     }
 
-    fn predict(&mut self, _tick: u32, input: &NetInput, dt: f32) {
-        // The same step the host takes for this input, for the local player alone. The view is
-        // absolute in a `NetInput`: turn to it first, then step with no mouse movement.
-        let (sin_y, cos_y) = input.yaw.sin_cos();
-        let (sin_p, cos_p) = input.pitch.clamp(-1.55, 1.55).sin_cos();
-        let from = self.camera.position();
-        self.camera
-            .look_at(from + Vec3::new(-sin_y * cos_p, sin_p, -cos_y * cos_p));
-        let axis = |v: i8| f32::from(v) / 127.0;
-        let play = super::PlayInput {
-            movement: Vec3::new(
-                axis(input.movement[0]),
-                axis(input.movement[1]),
-                axis(input.movement[2]),
-            ),
-            jump: input.buttons & held::JUMP != 0,
-            crouch: input.buttons & held::CROUCH != 0,
-            sprint: input.buttons & held::SPRINT != 0,
-            fire: input.buttons & held::FIRE != 0,
-            alt_fire: input.buttons & held::ALT_FIRE != 0,
-            ..super::PlayInput::default()
-        };
-        self.update(&play, dt);
-        self.gameplay_mut().replica_advance(dt);
+    fn predict(&mut self, tick: u32, input: &NetInput, dt: f32) {
+        // The same step the host takes for this input, for the local player alone, remembered so
+        // that a snapshot can be reconciled with it (T08-042, `coop_predict`).
+        super::coop_predict::predict(self, tick, input, dt);
     }
 
     fn apply_snapshot(&mut self, tick: u32, acked_input_tick: u32, bytes: &[u8]) {
@@ -539,6 +539,10 @@ impl Writer {
         self.u16(angle_to_u16(p.pitch));
         self.f32(p.health);
         self.f32(p.armor);
+        self.f32(p.velocity.x);
+        self.f32(p.velocity.y);
+        self.f32(p.velocity.z);
+        self.u8(u8::from(p.grounded) | (u8::from(p.crouched) << 1));
     }
     /// A matrix as its translation, rotation (four 16-bit parts) and scale (three 16-bit).
     fn transform(&mut self, m: &Mat4) {
@@ -633,15 +637,25 @@ impl<'a> Reader<'a> {
         let slot = PlayerSlot(self.u8()?);
         let alive = self.u8()? != 0;
         let weapon = Some(self.u16()?).filter(|w| *w != u16::MAX);
+        let feet = self.pos()?;
+        let yaw = angle_from_u16(self.u16()?);
+        let pitch = angle_from_u16(self.u16()?);
+        let health = self.f32()?;
+        let armor = self.f32()?;
+        let velocity = Vec3::new(self.f32()?, self.f32()?, self.f32()?);
+        let flags = self.u8()?;
         Some(PlayerNet {
             slot,
             alive,
             weapon,
-            feet: self.pos()?,
-            yaw: angle_from_u16(self.u16()?),
-            pitch: angle_from_u16(self.u16()?),
-            health: self.f32()?,
-            armor: self.f32()?,
+            feet,
+            yaw,
+            pitch,
+            health,
+            armor,
+            velocity,
+            grounded: flags & 1 != 0,
+            crouched: flags & 2 != 0,
         })
     }
     fn transform(&mut self) -> Option<Mat4> {

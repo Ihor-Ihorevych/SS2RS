@@ -144,6 +144,9 @@ session_state! {
     }
     kept: {
         replica,
+        net_tick,
+        lag_history,
+        rewound,
         coop_events,
         scene,
         physics,

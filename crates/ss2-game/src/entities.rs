@@ -156,6 +156,8 @@ mod aimed;
 mod breakables;
 #[path = "entities_replica.rs"]
 pub mod replica;
+#[path = "entities_replica_pose.rs"]
+mod replica_pose;
 #[path = "entities_rides.rs"]
 mod rides_glue;
 // T09-205: the characters as the walking player meets them.

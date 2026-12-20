@@ -353,6 +353,8 @@ impl PlaySession {
                 s.world_phase = true;
             });
         }
+        // T08-042: the targets of this tick, for the shots that were fired at it.
+        self.record_lag_tick();
     }
 
     /// Put each seated player's record in the world (position, hull, health) for the scripts.
@@ -458,7 +460,7 @@ impl PlayerInfo {
 }
 
 /// What the controller needs of one seat's input of this tick.
-fn play_input_of(n: &NetInput) -> PlayInput {
+pub(super) fn play_input_of(n: &NetInput) -> PlayInput {
     let q = |v: i8| (f32::from(v) / 127.0).clamp(-1.0, 1.0);
     PlayInput {
         movement: Vec3::new(q(n.movement[0]), q(n.movement[1]), q(n.movement[2])),
