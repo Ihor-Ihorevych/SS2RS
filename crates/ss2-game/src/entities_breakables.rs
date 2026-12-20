@@ -116,6 +116,26 @@ impl StaticSetup {
     }
 }
 
+thread_local! {
+    /// T08-055: the seat being stepped, which a hit on a static model cannot carry itself (a
+    /// [`DamageHit`] names the shared player dealer only). The step is single-threaded.
+    static ACTING_SLOT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+impl GameplayWorld {
+    /// T08-055: the seat whose turn it is; picks and hits from now on are credited to it.
+    pub fn set_acting_slot(&mut self, slot: u32) {
+        self.acting_slot = slot;
+        ACTING_SLOT.with(|c| c.set(slot));
+    }
+
+    /// The seat whose turn it is ([`Self::set_acting_slot`]).
+    #[must_use]
+    pub fn acting_slot(&self) -> u32 {
+        self.acting_slot
+    }
+}
+
 /// One static model that can break.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct StaticBreakable {
@@ -140,6 +160,9 @@ pub struct StaticBreakable {
     /// (`GetLastDamager`).
     last_damage: f32,
     last_damager: Option<TargetId>,
+    /// T08-055: the seat that dealt it, when the dealer is the player (all seats share one dealer id).
+    #[serde(default)]
+    last_damager_slot: u32,
 }
 
 impl StaticBreakable {
@@ -267,6 +290,7 @@ impl DamageTarget for StaticBreakable {
         }
         self.last_damage = hit.amount;
         self.last_damager = Some(hit.dealer);
+        self.last_damager_slot = ACTING_SLOT.with(std::cell::Cell::get);
         if std::mem::take(&mut self.report) {
             self.damaged = true;
         }
@@ -396,6 +420,7 @@ impl GameplayWorld {
                     damaged: false,
                     last_damage: 0.0,
                     last_damager: None,
+                    last_damager_slot: 0,
                 },
             );
             taken += 1;
@@ -598,7 +623,7 @@ impl GameplayWorld {
                 .last_damager
                 .and_then(|dealer| {
                     if dealer == PLAYER_TARGET {
-                        return Some(super::player_entity_id(0));
+                        return Some(super::player_entity_id(s.last_damager_slot));
                     }
                     self.puppets
                         .values()

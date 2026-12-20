@@ -257,6 +257,21 @@ pub struct ScriptMessage {
     pub clear: bool,
 }
 
+impl ScriptMessage {
+    /// The id for a line meant for every player (an objective notice): no seat's own.
+    #[must_use]
+    pub fn everyone() -> EntityId {
+        EntityId::new(u32::MAX, 0)
+    }
+
+    /// Whether the player of `slot` is to see and hear this line: a line to a seat is for that
+    /// seat (T08-055), one to nobody in particular is for all.
+    #[must_use]
+    pub fn is_for(&self, slot: u32) -> bool {
+        super::player_slot_of(self.player).is_none_or(|s| s == slot)
+    }
+}
+
 /// What a `CSecretEntity` tells the player who found it (T09-286).
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -916,7 +931,8 @@ impl GameplayWorld {
             0.0
         } + notice.icon_period;
         let message = ScriptMessage {
-            player: super::player_entity_id(0),
+            // T08-055: an objective is the team's: every seat is told.
+            player: ScriptMessage::everyone(),
             speaker: Speaker::Netricsa,
             sound: line.speech.clone(),
             text: line.say.clone(),
@@ -980,7 +996,7 @@ impl GameplayWorld {
         }
         let finder = match args.first() {
             Some(&MacroValue::Entity(e)) if self.players.contains_key(&e) => e,
-            _ => super::player_entity_id(0),
+            _ => super::player_entity_id(self.acting_slot),
         };
         for &t in targets {
             let Some(found) = self.flow.secrets.get_mut(&t) else {

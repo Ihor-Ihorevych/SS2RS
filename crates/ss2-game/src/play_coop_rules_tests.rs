@@ -6,10 +6,11 @@ use ss2_core::math::Vec3;
 use ss2_world::collision::build_static;
 use ss2_world::scene::LevelScene;
 
-use crate::coop::PlayerSlot;
+use crate::coop::{CoopReplica as _, PlayerSlot};
 use crate::damage::{Damage, Dealer};
 use crate::play::{PLAYER_TARGET, PlayInput, PlaySession};
 use crate::projectile::{DamageType, Explosion};
+use crate::rules::GameMode as _;
 
 const DT: f32 = 1.0 / 60.0;
 
@@ -137,4 +138,75 @@ fn a_teammate_cannot_put_down_what_another_carries() {
     assert!(!s.carrying());
     s.gameplay_mut().set_carrier_slot(0);
     assert_eq!(s.gameplay_mut().carrier_slot(), 0);
+}
+
+// ---- T08-055: lives, scripts and the replica ------------------------------------------------
+
+#[test]
+fn lives_are_the_seats_own_and_a_team_is_over_when_all_are_out() {
+    let mut s = team();
+    let max = s.game_mode_mut().rules().max_lives();
+    // The host spends every life; the seat after the last one stays dead.
+    for _ in 0..max {
+        s.as_player(PlayerSlot(0), |s| {
+            kill(s);
+            assert!(s.respawn_due && !s.seat_out());
+            s.respawn_in_team();
+        });
+    }
+    s.as_player(PlayerSlot(0), |s| {
+        kill(s);
+        assert!(s.seat_out() && !s.respawn_due, "out of lives: no respawn");
+    });
+    // The other seat has all its lives, so it is not out; with the host's body lying dead its
+    // fall is a wipe, and the team starts the chapter again.
+    s.as_player(PlayerSlot(1), |s| {
+        assert!(!s.seat_out());
+        kill(s);
+        assert!(s.return_pending && !s.seat_out());
+        s.return_pending = false;
+        s.respawn_in_team();
+    });
+    assert!(!s.game_over());
+    // Spent too: now the team is over.
+    s.as_player(PlayerSlot(1), |s| {
+        for _ in 1..max {
+            kill(s);
+            s.return_pending = false;
+            s.respawn_in_team();
+        }
+        kill(s);
+        assert!(s.seat_out());
+    });
+    assert!(s.game_over());
+}
+
+#[test]
+fn a_script_hit_lands_on_the_seat_it_names() {
+    let mut s = team();
+    let before = |s: &mut PlaySession, slot| s.as_player(PlayerSlot(slot), |s| s.health()).unwrap();
+    let (a, b) = (before(&mut s, 0), before(&mut s, 1));
+    s.gameplay_mut().boss_kicks_player(1, 30.0, Vec3::ZERO);
+    s.step_seats(&[], DT);
+    assert_eq!(before(&mut s, 0), a, "the host is not hurt");
+    assert!(before(&mut s, 1) < b, "the named seat is");
+}
+
+#[test]
+fn the_dead_flag_and_the_stats_of_a_seat_reach_the_replica() {
+    use crate::play::coop_replication::{apply_snapshot, encode_snapshot};
+    let mut host = team();
+    host.credit_seat(1, 40);
+    host.as_player(PlayerSlot(1), kill);
+    let bytes = encode_snapshot(&host, PlayerSlot(1));
+    let room = Arc::new(LevelScene::test_room());
+    let physics = build_static(&room).unwrap();
+    let mut client = PlaySession::new(room, physics);
+    client.become_replica(PlayerSlot(1));
+    apply_snapshot(&mut client, 5, 0, &bytes);
+    let stats = client.player_stats(PlayerSlot(1)).unwrap();
+    assert_eq!((stats.kills, stats.score, stats.deaths), (1, 40, 1));
+    assert!(!client.player_info(PlayerSlot(1)).unwrap().alive);
+    // The client's own seat lies dead and the host's lives: its camera follows the host.
+    assert_eq!(client.spectated_slot(), Some(PlayerSlot(0)));
 }

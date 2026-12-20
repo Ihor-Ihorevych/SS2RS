@@ -38,7 +38,7 @@
 
 use ss2_core::math::Vec3;
 
-use super::{GameplayWorld, PuppetRuntime};
+use super::{GameplayWorld, PuppetRuntime, player_slot_of};
 use crate::hull::Hull;
 use crate::projectile::{DamageHit, DamageTarget, DamageType};
 use crate::puppet_body::Kick;
@@ -427,12 +427,12 @@ impl GameplayWorld {
     /// What a walking kicker runs into takes its kick: the player's character, when the kicker
     /// is on the other side or kicks everybody (module docs).
     fn step_contact_kicks(&mut self) {
-        let victims: Vec<(Vec3, f32)> = self
+        let victims: Vec<(u32, Vec3, f32)> = self
             .players
             .iter()
             .filter(|(_, p)| p.alive)
-            .filter_map(|(&id, _)| self.player_hull(id))
-            .map(|h| (h.feet, h.height))
+            .filter_map(|(&id, _)| Some((player_slot_of(id)?, self.player_hull(id)?)))
+            .map(|(slot, h)| (slot, h.feet, h.height))
             .collect();
         let mut hits = Vec::new();
         // The kickers that moved this step, for what else they run into (T09-204).
@@ -467,7 +467,7 @@ impl GameplayWorld {
             let Some(solid) = super::solid_glue::solid_of(puppet) else {
                 continue;
             };
-            for &(feet, height) in &victims {
+            for &(slot, feet, height) in &victims {
                 let Some(touch) = solid.contact(feet, height) else {
                     continue;
                 };
@@ -483,6 +483,7 @@ impl GameplayWorld {
                 if amount > 0.0 {
                     puppet.vigour.kick_wait = kick.period;
                     hits.push((
+                        slot,
                         amount,
                         kick.push(touch.out, super::puppet_forward(puppet), PLAYER_MASS),
                     ));
@@ -490,8 +491,8 @@ impl GameplayWorld {
                 }
             }
         }
-        for (amount, push) in hits {
-            self.boss_kicks_player(amount, push);
+        for (slot, amount, push) in hits {
+            self.boss_kicks_player(slot, amount, push);
         }
         // What it runs into besides the player: characters of the other side and the things
         // that break.
@@ -523,13 +524,14 @@ impl GameplayWorld {
         for (id, target, at, low, high, kick) in kickers {
             let radius = (high.x - low.x) * 0.5;
             let touches_player = self.players.keys().find_map(|&player| {
+                let slot = player_slot_of(player)?;
                 let h = self.player_hull(player)?;
                 let flat = Vec3::new(h.feet.x - at.x, 0.0, h.feet.z - at.z);
                 (self.players[&player].alive
                     && flat.length() < radius + PLAYER_RADIUS
                     && h.feet.y < high.y
                     && h.feet.y + h.height > low.y)
-                    .then_some(h.feet)
+                    .then_some((slot, h.feet))
             });
             // What the flight was kept out of is touched too.
             let (near_low, near_high) = (
@@ -547,11 +549,11 @@ impl GameplayWorld {
             let Some(puppet) = self.puppets.get_mut(&id) else {
                 continue;
             };
-            if let Some(feet) = touches_player
+            if let Some((slot, feet)) = touches_player
                 && puppet.vigour.kick_wait <= 0.0
             {
                 puppet.vigour.kick_wait = kick.period;
-                self.boss_kicks_player(kick.damage, launch(at, feet, &kick));
+                self.boss_kicks_player(slot, kick.damage, launch(at, feet, &kick));
             }
             let Some(puppet) = self.puppets.get_mut(&id) else {
                 continue;

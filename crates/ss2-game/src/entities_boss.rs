@@ -214,11 +214,11 @@ pub(super) struct BossWorld {
     due: Vec<(u64, Due)>,
     attachments: BTreeMap<EntityId, Vec<(String, Vec3)>>,
     throws: Vec<ToolThrow>,
-    player_damage: Vec<f32>,
+    player_damage: Vec<(u32, f32)>,
     /// The speed kicks have thrown the player off with, not yet applied.
-    player_push: Vec3,
+    player_push: Vec<(u32, Vec3)>,
     /// Where a script's `macTeleport` put the player: the feet and the way to face.
-    player_teleport: Option<(Vec3, Vec3)>,
+    player_teleport: Vec<(u32, Vec3, Vec3)>,
     /// A script sent the players to the current chapter (T09-534).
     chapter_teleport: bool,
     killed: usize,
@@ -427,25 +427,66 @@ impl GameplayWorld {
     }
 
     /// The boss's own body hurt the player and threw him off (its kick).
-    pub(super) fn boss_kicks_player(&mut self, amount: f32, push: Vec3) {
-        self.boss.player_damage.push(amount);
-        self.boss.player_push += push;
+    pub(crate) fn boss_kicks_player(&mut self, slot: u32, amount: f32, push: Vec3) {
+        self.boss.player_damage.push((slot, amount));
+        self.boss.player_push.push((slot, push));
     }
 
     /// The speed kicks gave the player since the last call.
+    #[cfg(test)]
     pub(crate) fn take_player_push(&mut self) -> Vec3 {
         std::mem::take(&mut self.boss.player_push)
+            .into_iter()
+            .map(|(_, push)| push)
+            .sum()
+    }
+
+    /// T08-055: the speed kicks gave the player of `slot` since the last call.
+    pub(crate) fn take_player_push_for(&mut self, slot: u32) -> Vec3 {
+        let mut total = Vec3::ZERO;
+        self.boss.player_push.retain(|&(s, push)| {
+            if s == slot {
+                total += push;
+            }
+            s != slot
+        });
+        total
     }
 
     /// Damage the boss and its scripts dealt the player since the last call.
+    #[cfg(test)]
     pub(crate) fn take_script_player_damage(&mut self) -> Vec<f32> {
         std::mem::take(&mut self.boss.player_damage)
+            .into_iter()
+            .map(|(_, amount)| amount)
+            .collect()
+    }
+
+    /// T08-055: what was dealt the player of `slot` since the last call (the others' stays).
+    pub(crate) fn take_script_player_damage_for(&mut self, slot: u32) -> Vec<f32> {
+        let mut mine = Vec::new();
+        self.boss.player_damage.retain(|&(s, amount)| {
+            if s == slot {
+                mine.push(amount);
+            }
+            s != slot
+        });
+        mine
     }
 
     /// Where a script's `macTeleport` moved the player since the last call: the new feet
     /// position and the direction to face (level).
+    #[cfg(test)]
     pub(crate) fn take_script_teleport(&mut self) -> Option<(Vec3, Vec3)> {
-        self.boss.player_teleport.take()
+        self.take_script_teleports()
+            .into_iter()
+            .next_back()
+            .map(|(_, feet, forward)| (feet, forward))
+    }
+
+    /// T08-055: every `macTeleport` of a player since the last call, with the seat it named.
+    pub(crate) fn take_script_teleports(&mut self) -> Vec<(u32, Vec3, Vec3)> {
+        std::mem::take(&mut self.boss.player_teleport)
     }
 
     /// `TeleportPlayersToCurentChapter` of the world-info entity (T09-534): every player's puppet
@@ -722,22 +763,26 @@ impl GameplayWorld {
             // T09-543: `DropDead` of a player (the killing fields of `1_4_approachingcity` and
             // `4_3_bone_yard`) is a blow nothing survives; the session applies it to the player.
             if matches!(name, "macInflictDamage" | "DropDead")
-                && super::player_slot_of(id).is_some()
+                && let Some(slot) = super::player_slot_of(id)
             {
                 let amount = if name == "DropDead" {
                     super::queries::INSTAKILL_DAMAGE
                 } else {
                     args.first().and_then(MacroValue::number).unwrap_or(0.0) as f32
                 };
-                self.boss.player_damage.push(amount);
+                self.boss.player_damage.push((slot, amount));
                 any = true;
                 continue;
             }
             // T09-195: the player is the session's to move.
-            if name == "macTeleport" && super::player_slot_of(id).is_some() {
+            if name == "macTeleport"
+                && let Some(slot) = super::player_slot_of(id)
+            {
                 let to = args.first().and_then(MacroValue::entity);
-                if let Some(place) = to.and_then(|e| self.teleport_place(e)) {
-                    self.boss.player_teleport = Some(place);
+                if let Some((feet, forward)) = to.and_then(|e| self.teleport_place(e)) {
+                    // A second order for the same seat replaces the first.
+                    self.boss.player_teleport.retain(|&(s, _, _)| s != slot);
+                    self.boss.player_teleport.push((slot, feet, forward));
                 }
                 any = true;
                 continue;

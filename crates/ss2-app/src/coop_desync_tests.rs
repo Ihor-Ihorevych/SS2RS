@@ -239,6 +239,19 @@ fn run_script<T: Transport>(
                 happened.door_opened = true;
             }
         }
+        // T08-055: a kick now hurts the seat it touched, so a puppet left alive would keep
+        // wounding it through the settle and the end state would depend on the moment the run
+        // stops: what is left of the foes goes down as the settle begins.
+        if f == total && hg.s.seat_count() > 1 {
+            let g = hg.s.gameplay_mut();
+            for id in [2, 3] {
+                if let Some(p) = g.puppet_mut(EntityId::from_u64(id)) {
+                    p.health = 0.0;
+                    p.alive = false;
+                }
+            }
+            g.sync_deaths();
+        }
         // Once the client is seated, a health pickup lies at its feet, and the host's weapon says what is in hand.
         if start.is_none() && hg.s.seat_count() > 1 {
             start = Some(f);

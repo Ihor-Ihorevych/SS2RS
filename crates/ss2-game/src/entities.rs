@@ -2634,6 +2634,11 @@ pub struct GameplayWorld {
     spawn_sources: BTreeMap<EntityId, EntityId>,
     /// The items a player has taken, for a script's `GetPicker`.
     picked_items: BTreeSet<EntityId>,
+    /// T08-055: which seat took each of them (`GetPicker`); an item missing here was taken by slot 0.
+    picked_by: BTreeMap<EntityId, u32>,
+    /// T08-055: the seat whose turn it is (a session sets it as it steps one), for the script
+    /// queries that name "the player that did it" (`GetPicker`, `GetLastDamager`, `MarkFulfilled`).
+    acting_slot: u32,
     /// The number a script keeps on an entity (`SetCustomData`, `GetCustomData`; T09-246: the arrows a player
     /// collected for the crossbow turret of `5_7_bossarena`).
     custom_data: BTreeMap<EntityId, i64>,
@@ -2921,6 +2926,8 @@ impl GameplayWorld {
             launch_velocities: BTreeMap::new(),
             spawn_sources: BTreeMap::new(),
             picked_items: BTreeSet::new(),
+            picked_by: BTreeMap::new(),
+            acting_slot: 0,
             custom_data: BTreeMap::new(),
             rides: rides_glue::RideState::default(),
             gone_without_procedure: BTreeMap::new(),
@@ -4156,10 +4163,17 @@ impl GameplayWorld {
         self.step_diamonds(dt);
         let player = player_entity_id(0);
         let crouched = self.player_crouched(player);
-        let mut touchers = vec![Toucher::player(
-            player,
-            &PlayerHull::posed(player_position, crouched),
-        )];
+        // T08-055: in a team a dead host does not stand in an area (a lone player's body does,
+        // as it always did).
+        let host_dead =
+            self.players.len() > 1 && self.players.get(&player).is_some_and(|p| !p.alive);
+        let mut touchers = Vec::new();
+        if !host_dead {
+            touchers.push(Toucher::player(
+                player,
+                &PlayerHull::posed(player_position, crouched),
+            ));
+        }
         // T08-035: the other players of a team touch the areas as well.
         for (&id, record) in &self.players {
             if id != player && record.alive {
@@ -4303,10 +4317,13 @@ impl GameplayWorld {
         self.players
             .iter()
             .filter(|(_, p)| (p.position - from).length() <= max_distance)
+            // T08-055: a living player before a dead one, then the nearest.
             .min_by(|(_, a), (_, b)| {
-                (a.position - from)
-                    .length_squared()
-                    .total_cmp(&(b.position - from).length_squared())
+                (!a.alive).cmp(&!b.alive).then_with(|| {
+                    (a.position - from)
+                        .length_squared()
+                        .total_cmp(&(b.position - from).length_squared())
+                })
             })
             .map(|(&id, _)| id)
     }
@@ -5124,6 +5141,7 @@ impl GameplayWorld {
                 }
                 self.refused_items.remove(id);
                 self.picked_items.insert(*id);
+                self.picked_by.insert(*id, self.acting_slot);
                 // T09-083: an item a spawner made counts as picked for it and its scripts.
                 self.credit_spawnee_pick(*id);
                 // T09-142: and the item itself says so (`item-classes.md` section 5 rule 3).

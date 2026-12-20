@@ -2443,7 +2443,12 @@ impl App {
                 );
                 // T09-073: lines a level script made the player say (`SayNetricsa`/`SayPlayer`):
                 // queued on the HUD (T10-003), which shows each for its stay.
+                let me = playing.session.local_slot();
                 for line in playing.session.gameplay_mut().take_script_messages() {
+                    // T08-055: a line to another seat is not for this screen.
+                    if !line.clear && !line.is_for(me) {
+                        continue;
+                    }
                     // T09-538: `ClearConversation`.
                     if line.clear {
                         self.hud.clear_conversation();
@@ -2871,7 +2876,8 @@ impl App {
                             let info = playing.session.player_info(slot)?;
                             Some(crate::scoreboard::Row {
                                 name: playing.session.player_name(slot)?.to_owned(),
-                                kills: None,
+                                // T08-055: every row's kills (a client's from the snapshot).
+                                kills: playing.session.player_stats(slot).map(|st| st.kills),
                                 deaths: info.deaths,
                                 ping_us: if slot == local { own_ping } else { None },
                                 local: slot == local,

@@ -1108,6 +1108,31 @@ fn the_picker_of_an_item_is_the_player_who_took_it() {
 }
 
 #[test]
+fn the_picker_of_an_item_is_the_seat_that_took_it() {
+    let mut world = GameplayWorld::new();
+    let item = Record {
+        placement: Some(Transform::from_translation([0.0, 0.0, 0.0])),
+        ..Record::new(1, "STreasureItemSEntity")
+    }
+    .member(
+        "CEntityProperties",
+        "4",
+        RecordValue::Text("STreasureItemSEntity".into()),
+    )
+    .member("CEntity", "1", RecordValue::Int(1));
+    let item = world.spawn_records(&[item]).entities[0].1.unwrap();
+    world.set_acting_slot(1);
+    let mut vitals = crate::player::PlayerVitals::spawn(100.0, 0.0);
+    let hull = crate::player_hull::PlayerHull::posed(Vec3::ZERO, false);
+    let mut pickups = crate::items::PlayerPickups::new();
+    let _ = world.collect_pickups(&hull, &mut vitals, &mut pickups, None);
+    assert_eq!(
+        world.query_call(&MacroValue::Entity(item), "GetPicker", &[]),
+        Some(MacroValue::Entity(player_entity_id(1)))
+    );
+}
+
+#[test]
 fn a_script_names_the_senses_and_has_a_character_speak() {
     use crate::senses::Sensitivity;
     let mut world = GameplayWorld::new();

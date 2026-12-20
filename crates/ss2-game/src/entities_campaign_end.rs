@@ -27,11 +27,14 @@ impl GameplayWorld {
     /// A player puppet was made (the level's start or a respawn): `PlayerBorn` is owed.
     pub fn player_born(&mut self) {
         self.campaign_end.born_pending = true;
+        self.campaign_end.born_slot = self.acting_slot;
     }
 
     /// The player `macGetBornPlayer` names: the last one born, `None` before any.
     pub(super) fn born_player(&self) -> Option<EntityId> {
-        self.campaign_end.born.then(|| player_entity_id(0))
+        self.campaign_end
+            .born
+            .then(|| player_entity_id(self.campaign_end.born_slot))
     }
 
     /// Send the world info `PlayerBorn` when a birth is owed (once the scripts run).
@@ -81,6 +84,8 @@ pub(super) struct CampaignEnd {
     born_pending: bool,
     /// A player was born and told (`macGetBornPlayer` names him).
     born: bool,
+    /// T08-055: the seat of the last birth.
+    born_slot: u32,
     /// `macTheEndSequence` calls not taken yet, by movie.
     end_sequences: Vec<String>,
 }
