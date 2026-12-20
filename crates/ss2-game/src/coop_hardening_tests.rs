@@ -54,7 +54,12 @@ fn mutated_and_truncated_snapshots_never_panic_the_replica() {
         apply_snapshot(&mut replica, 9000 + i, 0, &b);
     }
     // A good one still goes through afterwards.
+    // The fuzzing may have mutated the epoch byte (right after the version) and moved the replica
+    // to another epoch; a real host's next snapshot carries the epoch the replica now follows, so
+    // give the good one the same.
     let applied = replica.replica_progress().1;
+    let mut good = good;
+    good[1] = replica.replica.as_ref().expect("replica").epoch;
     apply_snapshot(&mut replica, u32::MAX, 0, &good);
     assert!(replica.replica_progress().1 > applied);
 }
