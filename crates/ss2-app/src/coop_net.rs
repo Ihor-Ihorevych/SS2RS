@@ -138,6 +138,11 @@ impl<T: Transport> HostLink for NetHostLink<T> {
     fn reset_baselines(&mut self) {
         self.ep.reset_snapshot_baselines();
     }
+
+    fn shutdown(&mut self, now_us: u64) {
+        self.ep.shutdown();
+        self.ep.flush(now_us);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -412,3 +417,7 @@ mod coverage_tests;
 #[cfg(test)]
 #[path = "coop_prediction_tests.rs"]
 mod prediction_tests;
+
+#[cfg(test)]
+#[path = "coop_level_change_tests.rs"]
+mod level_change_tests;
