@@ -602,6 +602,8 @@ struct App {
     coop_name: Option<String>,
     /// T08-044: the connection was started from the co-op screen (leaving to the menu closes it).
     coop_from_menu: bool,
+    /// T08-049: a co-op client is connected (or connecting) and waits for the host to name the level; nothing is loaded yet.
+    coop_wait: bool,
     /// T08-044: the other players' names on the screen this frame.
     name_tags: Vec<crate::name_tags::NameTag>,
     levels: Arc<Levels>,
@@ -787,7 +789,10 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
     app.wizard = options.wizard;
     // The original plays its opening movies when the program starts on its menu; a level named on the command line starts
     // at once.
-    app.boot_movies = app.movies_on && app.start_level.is_none() && app.wizard.is_none();
+    app.boot_movies = app.movies_on
+        && app.start_level.is_none()
+        && app.wizard.is_none()
+        && !crate::coop_app::requested_client();
     app.choose_folder = options.data_store.map(|store| -> SceneMaker {
         let default_dest = options.paths.map(crate::import_flow::default_destination);
         Box::new(move || {
@@ -927,6 +932,7 @@ impl App {
             coop_menu_args: None,
             coop_name: None,
             coop_from_menu: false,
+            coop_wait: false,
             name_tags: Vec::new(),
             levels: Arc::new(levels),
             sound: AppAudio::none(),
@@ -1073,6 +1079,38 @@ impl App {
                     }
                 }
             }
+        }
+    }
+
+    /// T08-049: a co-op client connects before it has a level; the screen says so until the host announces its level.
+    pub(crate) fn begin_coop_wait(&mut self, args: &crate::coop_runtime::CoopArgs) {
+        match crate::coop_app::CoopApp::start(args, "") {
+            Ok(coop) => {
+                self.entry_movies = false;
+                self.stop_movies();
+                self.coop = Some(coop);
+                self.coop_wait = true;
+                self.phase = None;
+                self.state.scene = Scene::Playing;
+            }
+            Err(e) => self.failure = Some(e),
+        }
+    }
+
+    /// T08-049: one frame of waiting for the host's level (the connection is kept up; the level loads when named).
+    fn coop_wait_step(&mut self) {
+        let Some(coop) = &mut self.coop else {
+            self.coop_wait = false;
+            return;
+        };
+        coop.idle();
+        if let Some(reason) = coop.ended() {
+            self.coop_leave = Some(reason);
+            self.coop_wait = false;
+        } else if let Some(level) = coop.level_to_follow() {
+            self.coop_wait = false;
+            tracing::info!(%level, "co-op: the host named the level");
+            self.start_loading(&level);
         }
     }
 
@@ -1226,8 +1264,8 @@ impl App {
             Some(particles)
         });
         lap("particles");
-        // T08-040: `--host` / `--connect` open their socket as the first level starts (both sides name the same
-        // `--level`); a level change later keeps the connection of the first one.
+        // T08-040: `--host` / `--connect` open their socket as the first level starts. T08-049: later levels keep the
+        // connection: the host seats the players again and announces the level, a client follows the announcement.
         let menu_args = self.coop_menu_args.take();
         if self.coop.is_none()
             && (menu_args.is_some() || !self.coop_done)
@@ -1237,13 +1275,9 @@ impl App {
                 Ok(coop) => self.coop = Some(coop),
                 Err(e) => self.failure = Some(e),
             }
-        } else if let Some(coop) = &self.coop
-            && !coop.level().eq_ignore_ascii_case(&level_id)
-        {
-            tracing::warn!(
-                "co-op: the level is now {level_id}, the connection was made for {}",
-                coop.level()
-            );
+        }
+        if let Some(coop) = &mut self.coop {
+            coop.level_started(&mut session, &level_id);
         }
         let static_casters = crate::blob_shadow::static_casters(session.scene());
         tracing::info!(?laps, level = %level_id, "level entered on the main thread (ms since the call began)");
@@ -2167,6 +2201,7 @@ impl App {
         // T08-043: a co-op client whose host is gone (or changed level) goes back to the menu, with the reason in the title.
         if let Some(reason) = self.coop_leave.take() {
             tracing::warn!("co-op: leaving the game: {reason}");
+            self.coop_wait = false;
             self.coop = None;
             self.coop_done = true;
             self.leave_game();
@@ -2177,13 +2212,23 @@ impl App {
             }
             return;
         }
+        if self.coop_wait && self.coop_leave.is_none() {
+            self.coop_wait_step();
+            return;
+        }
         // A story movie stands over everything, the world included.
         if self.movie.is_some() {
+            if let Some(coop) = &mut self.coop {
+                coop.idle();
+            }
             self.advance_movie(dt);
             return;
         }
         // T10-020b: the world stands while its statistics are read.
         if let Some(end) = &mut self.level_end {
+            if let Some(coop) = &mut self.coop {
+                coop.idle();
+            }
             end.screen.update(dt);
             // T10-044: the counting loop plays while a counter rises; the one-shots as they come.
             match (end.screen.counting(), end.loop_voice) {
@@ -2206,8 +2251,12 @@ impl App {
             self.autosave();
         }
         let standing = self.state.scene == Scene::Playing && self.netricsa_open();
+        let mut follow_level: Option<String> = None;
         match &mut self.phase {
             Some(Phase::Loading(loading)) => {
+                if let Some(coop) = &mut self.coop {
+                    coop.idle();
+                }
                 if let Some(result) = loading.poll(dt) {
                     let name = loading.name.clone();
                     let id = loading.id.clone();
@@ -2289,6 +2338,8 @@ impl App {
                     if let Some(reason) = coop.ended() {
                         self.coop_leave = Some(reason);
                     }
+                    // T08-049: the host changed level (or restarted it): load it, the connection stays.
+                    follow_level = coop.level_to_follow();
                     // The host's events that have no queue of their own (the sounds, effects and script lines
                     // are in the normal queues). Stand-in: the local player's hurt edge and pickup line only;
                     // other players' weapon sounds wait for a later task.
@@ -2303,10 +2354,7 @@ impl App {
                                 NetEvent::ItemTaken { slot, effect, full } if slot == local => {
                                     self.hud.picked(&effect, full);
                                 }
-                                NetEvent::LevelExit(_) => {
-                                    self.coop_leave =
-                                        Some("The host changed level: join again".into());
-                                }
+                                // T08-049: the host's next level is announced by the host loop; this client follows it.
                                 // T08-043: the other players' shots are heard where they stand.
                                 NetEvent::WeaponFired { slot, weapon }
                                     if !playing.session.suppress_host_weapon_event(slot) =>
@@ -2827,6 +2875,10 @@ impl App {
                 playing.hud_state = state;
             }
             _ => {}
+        }
+        if let Some(level) = follow_level {
+            tracing::info!(%level, "co-op: following the host to its level");
+            self.start_loading(&level);
         }
     }
 
@@ -4168,6 +4220,18 @@ impl AppHandler for App {
             && let Some(id) = self.start_level.take()
         {
             self.start_loading(&id);
+        } else if self.wizard.is_none()
+            && self.coop.is_none()
+            && !self.coop_done
+            && !self.coop_wait
+            && self.phase.is_none()
+            && self.state.scene == Scene::Menu
+            && self.movie.is_none()
+            && let Some(args) = crate::coop_app::requested()
+            && matches!(args.role, crate::coop_runtime::CoopRole::Client { .. })
+        {
+            // T08-049: `--connect` without `--level`: connect first, the host names the level.
+            self.begin_coop_wait(args);
         }
         self.start_boot_movies();
         let dt = frame.delta.as_secs_f32();

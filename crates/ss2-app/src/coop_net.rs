@@ -37,7 +37,8 @@ pub fn handshake() -> Handshake {
         "coop",
         &[
             ("input", "NetInput[20]"),
-            ("snapshot", "bytes"),
+            // T08-049: a snapshot starts with the host's level-start counter; an event may be a level announcement.
+            ("snapshot", "u8 level_counter, bytes"),
             ("event", "bytes"),
         ],
     );
@@ -47,15 +48,9 @@ pub fn handshake() -> Handshake {
     }
 }
 
-/// A hash of a level name, so a client on another level is refused (FNV-1a over the lower-cased name).
-pub fn level_hash(level: &str) -> u64 {
-    level
-        .to_ascii_lowercase()
-        .bytes()
-        .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
-            (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
-        })
-}
+/// What the handshake's `mod_hash` carries: the game and mod set, not the level (T08-049: the host tells the level, and a
+/// level change keeps the connection). There are no mods yet.
+pub const MOD_HASH: u64 = 0;
 
 /// A monotonic microsecond clock.
 pub struct AppClock(Instant);
@@ -134,6 +129,10 @@ impl<T: Transport> HostLink for NetHostLink<T> {
 
     fn set_tick(&mut self, next_tick: u32) {
         self.ep.set_tick(next_tick);
+    }
+
+    fn reset_baselines(&mut self) {
+        self.ep.reset_snapshot_baselines();
     }
 }
 
@@ -268,22 +267,22 @@ impl<T: Transport> ClientLink for NetClientLink<T> {
 // Construction and the per-frame drivers.
 // ---------------------------------------------------------------------------------------------------------------
 
-/// The host's runtime over UDP on `0.0.0.0:port` (`0` picks a free port), refusing clients on another level.
+/// The host's runtime over UDP on `0.0.0.0:port` (`0` picks a free port).
 ///
 /// # Errors
 /// The port could not be bound.
-pub fn udp_host(port: u16, level: &str) -> Result<HostRuntime<NetHostLink<UdpTransport>>, String> {
+pub fn udp_host(port: u16) -> Result<HostRuntime<NetHostLink<UdpTransport>>, String> {
     let transport = UdpTransport::bind(("0.0.0.0", port))
         .map_err(|e| format!("--host: cannot listen on UDP port {port}: {e}"))?;
-    Ok(host_over(transport, level))
+    Ok(host_over(transport))
 }
 
 /// A host runtime over any transport (the tests use the loopback and impaired sockets).
-pub fn host_over<T: Transport>(transport: T, level: &str) -> HostRuntime<NetHostLink<T>> {
+pub fn host_over<T: Transport>(transport: T) -> HostRuntime<NetHostLink<T>> {
     let mut cfg = HostConfig::new(handshake());
     cfg.max_players = MAX_PLAYERS;
     cfg.tick_hz = TICK_HZ;
-    cfg.mod_hash = level_hash(level);
+    cfg.mod_hash = MOD_HASH;
     HostRuntime::new(NetHostLink::new(HostEndpoint::new(transport, cfg)))
 }
 
@@ -294,7 +293,6 @@ pub fn host_over<T: Transport>(transport: T, level: &str) -> HostRuntime<NetHost
 pub fn udp_client(
     addr: &str,
     name: &str,
-    level: &str,
     now_us: u64,
 ) -> Result<ClientRuntime<NetClientLink<UdpTransport>>, String> {
     let found: Vec<SocketAddr> = addr
@@ -311,20 +309,20 @@ pub fn udp_client(
     let mut transport = UdpTransport::bind_for(remote)
         .map_err(|e| format!("--connect: cannot open a UDP socket: {e}"))?;
     let server = transport.connect_to(remote);
-    Ok(client_over(transport, server, name, level, now_us))
+    Ok(client_over(transport, server, name, now_us))
 }
 
 /// [`udp_host`] with the transport `--bad-network` asks for (T08-044).
 ///
 /// # Errors
 /// The port could not be bound.
-pub fn app_host(port: u16, level: &str) -> Result<HostRuntime<NetHostLink<AppTransport>>, String> {
+pub fn app_host(port: u16) -> Result<HostRuntime<NetHostLink<AppTransport>>, String> {
     let udp = UdpTransport::bind(("0.0.0.0", port))
         .map_err(|e| format!("--host: cannot listen on UDP port {port}: {e}"))?;
     let mut cfg = HostConfig::new(handshake());
     cfg.max_players = MAX_PLAYERS;
     cfg.tick_hz = TICK_HZ;
-    cfg.mod_hash = level_hash(level);
+    cfg.mod_hash = MOD_HASH;
     Ok(HostRuntime::new(NetHostLink::new(HostEndpoint::new(
         AppTransport::new(udp),
         cfg,
@@ -338,7 +336,6 @@ pub fn app_host(port: u16, level: &str) -> Result<HostRuntime<NetHostLink<AppTra
 pub fn app_client(
     addr: &str,
     name: &str,
-    level: &str,
     now_us: u64,
 ) -> Result<ClientRuntime<NetClientLink<AppTransport>>, String> {
     let remote: SocketAddr = addr
@@ -349,13 +346,7 @@ pub fn app_client(
     let mut udp = UdpTransport::bind_for(remote)
         .map_err(|e| format!("--connect: cannot open a UDP socket: {e}"))?;
     let server = udp.connect_to(remote);
-    Ok(client_over(
-        AppTransport::new(udp),
-        server,
-        name,
-        level,
-        now_us,
-    ))
+    Ok(client_over(AppTransport::new(udp), server, name, now_us))
 }
 
 /// A client runtime over any transport (the tests use the loopback).
@@ -363,11 +354,10 @@ pub fn client_over<T: Transport>(
     transport: T,
     server: PeerId,
     name: &str,
-    level: &str,
     now_us: u64,
 ) -> ClientRuntime<NetClientLink<T>> {
     let mut cfg = ClientConfig::new(handshake(), name);
-    cfg.mod_hash = level_hash(level);
+    cfg.mod_hash = MOD_HASH;
     ClientRuntime::new(NetClientLink::new(ClientEndpoint::connect(
         transport, server, cfg, now_us,
     )))

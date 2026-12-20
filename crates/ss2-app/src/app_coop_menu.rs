@@ -79,10 +79,16 @@ impl App {
         self.coop = None;
         self.coop_done = false;
         self.coop_from_menu = true;
-        self.coop_menu_args = Some(args);
+        self.coop_menu_args = Some(args.clone());
         self.coop_screen = None;
         self.pending_carry = None;
-        self.start_loading(&request.level);
+        if request.host {
+            self.start_loading(&request.level);
+        } else {
+            // T08-049: a joining player's level is the host's: connect first, the level loads when it is announced.
+            self.coop_menu_args = None;
+            self.begin_coop_wait(&args);
+        }
     }
 }
 

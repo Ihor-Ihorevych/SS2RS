@@ -180,7 +180,7 @@ impl<T: Transport> Rig<T> {
 }
 
 fn udp_rig() -> Rig<UdpTransport> {
-    let host = udp_host(0, LEVEL).unwrap();
+    let host = udp_host(0).unwrap();
     let port = host
         .link()
         .endpoint()
@@ -191,8 +191,8 @@ fn udp_rig() -> Rig<UdpTransport> {
     Rig::new(host, port)
 }
 
-fn join_udp(rig: &mut Rig<UdpTransport>, addr: &str, name: &str, level: &str) -> usize {
-    let rt = udp_client(addr, name, level, rig.now).unwrap();
+fn join_udp(rig: &mut Rig<UdpTransport>, addr: &str, name: &str) -> usize {
+    let rt = udp_client(addr, name, rig.now).unwrap();
     rig.push_client(rt)
 }
 
@@ -209,7 +209,7 @@ fn lossy() -> LinkConfig {
 fn impaired_rig(seed: u64) -> Rig<Impaired<UdpTransport>> {
     let t = UdpTransport::bind("127.0.0.1:0").unwrap();
     let port = t.local_addr().unwrap().port();
-    let host = host_over(Impaired::new(t, lossy(), seed), LEVEL);
+    let host = host_over(Impaired::new(t, lossy(), seed));
     Rig::new(host, port)
 }
 
@@ -217,13 +217,7 @@ fn join_impaired(rig: &mut Rig<Impaired<UdpTransport>>, name: &str, seed: u64) -
     let remote: SocketAddr = format!("127.0.0.1:{}", rig.port).parse().unwrap();
     let mut t = UdpTransport::bind_for(remote).unwrap();
     let server = t.connect_to(remote);
-    let rt = client_over(
-        Impaired::new(t, lossy(), seed),
-        server,
-        name,
-        LEVEL,
-        rig.now,
-    );
+    let rt = client_over(Impaired::new(t, lossy(), seed), server, name, rig.now);
     rig.push_client(rt)
 }
 
@@ -279,7 +273,7 @@ fn check_streams<T: Transport>(rig: &Rig<T>, i: usize, slot: u8) {
 fn a_client_joins_over_real_sockets_and_both_directions_flow() {
     let mut rig = udp_rig();
     let addr = format!("127.0.0.1:{}", rig.port);
-    let i = join_udp(&mut rig, &addr, "Ann", LEVEL);
+    let i = join_udp(&mut rig, &addr, "Ann");
     assert!(rig.run_until(400, |r| r.connected(i) == Some(1)), "joins");
     rig.run(300);
     assert_eq!(rig.hg.seated, [1]);
@@ -293,7 +287,7 @@ fn a_client_joins_over_real_sockets_and_both_directions_flow() {
 fn localhost_by_name_reaches_a_host_on_ipv4() {
     let mut rig = udp_rig();
     let addr = format!("localhost:{}", rig.port);
-    let i = join_udp(&mut rig, &addr, "Ann", LEVEL);
+    let i = join_udp(&mut rig, &addr, "Ann");
     assert!(
         rig.run_until(400, |r| r.connected(i) == Some(1)),
         "`localhost` may resolve to ::1 first, but the host listens on IPv4"
@@ -329,30 +323,18 @@ fn the_address_forms_of_the_command_line() {
     );
     // A bad address is an error with the flag in it, not a panic.
     for bad in ["", "no such host.invalid", "127.0.0.1"] {
-        let e = udp_client(bad, "x", LEVEL, 0).err().expect(bad);
+        let e = udp_client(bad, "x", 0).err().expect(bad);
         assert!(e.contains("--connect"), "{e}");
     }
-}
-
-#[test]
-fn a_client_on_another_level_is_refused_over_a_socket() {
-    let mut rig = udp_rig();
-    let addr = format!("127.0.0.1:{}", rig.port);
-    let i = join_udp(&mut rig, &addr, "Bob", "other_level");
-    assert!(rig.run_until(400, |r| matches!(
-        r.clients[i].rt.state(),
-        ConnState::Refused(_)
-    )));
-    assert!(rig.hg.seated.is_empty());
 }
 
 #[test]
 fn a_second_client_gets_the_second_seat() {
     let mut rig = udp_rig();
     let addr = format!("127.0.0.1:{}", rig.port);
-    let a = join_udp(&mut rig, &addr, "Ann", LEVEL);
+    let a = join_udp(&mut rig, &addr, "Ann");
     assert!(rig.run_until(400, |r| r.connected(a) == Some(1)));
-    let b = join_udp(&mut rig, &addr, "Bob", LEVEL);
+    let b = join_udp(&mut rig, &addr, "Bob");
     assert!(rig.run_until(400, |r| r.connected(b) == Some(2)));
     rig.run(200);
     assert_eq!(rig.hg.seated, [1, 2]);
@@ -368,7 +350,7 @@ fn a_second_client_gets_the_second_seat() {
 fn a_client_that_went_quiet_gets_its_seat_back_within_the_hold() {
     let mut rig = udp_rig();
     let addr = format!("127.0.0.1:{}", rig.port);
-    let a = join_udp(&mut rig, &addr, "Ann", LEVEL);
+    let a = join_udp(&mut rig, &addr, "Ann");
     assert!(rig.run_until(400, |r| r.connected(a) == Some(1)));
     rig.run(60);
     // The client stops for 15 s (the host's idle timeout is 10 s, the seat hold 60 s).
@@ -401,7 +383,7 @@ fn a_client_that_went_quiet_gets_its_seat_back_within_the_hold() {
 fn a_silent_client_times_out_and_frees_its_seat() {
     let mut rig = udp_rig();
     let addr = format!("127.0.0.1:{}", rig.port);
-    let a = join_udp(&mut rig, &addr, "Ann", LEVEL);
+    let a = join_udp(&mut rig, &addr, "Ann");
     assert!(rig.run_until(400, |r| r.connected(a) == Some(1)));
     rig.clients[a].paused = true;
     // 10 s idle, then the 60 s hold.
@@ -409,7 +391,7 @@ fn a_silent_client_times_out_and_frees_its_seat() {
     assert_eq!(rig.hg.left, [1]);
     assert!(rig.hg.seated.is_empty());
     // A newcomer takes a seat again.
-    let b = join_udp(&mut rig, &addr, "Bob", LEVEL);
+    let b = join_udp(&mut rig, &addr, "Bob");
     assert!(rig.run_until(400, |r| r.connected(b).is_some()));
 }
 
@@ -417,7 +399,7 @@ fn a_silent_client_times_out_and_frees_its_seat() {
 fn a_client_that_leaves_on_purpose_frees_its_seat_at_once() {
     let mut rig = udp_rig();
     let addr = format!("127.0.0.1:{}", rig.port);
-    let a = join_udp(&mut rig, &addr, "Ann", LEVEL);
+    let a = join_udp(&mut rig, &addr, "Ann");
     assert!(rig.run_until(400, |r| r.connected(a) == Some(1)));
     rig.clients[a].rt.disconnect();
     assert!(
@@ -462,28 +444,12 @@ fn over_a_lossy_link_a_client_joins_and_streams_flow() {
 }
 
 #[test]
-fn over_a_lossy_link_a_refused_client_is_told_and_a_second_one_is_seated() {
+fn over_a_lossy_link_two_clients_are_seated() {
     let mut rig = impaired_rig(3);
-    let bad = {
-        let remote: SocketAddr = format!("127.0.0.1:{}", rig.port).parse().unwrap();
-        let mut t = UdpTransport::bind_for(remote).unwrap();
-        let server = t.connect_to(remote);
-        let rt = client_over(
-            Impaired::new(t, lossy(), 5),
-            server,
-            "Bob",
-            "other",
-            rig.now,
-        );
-        rig.push_client(rt)
-    };
     let a = join_impaired(&mut rig, "Ann", 9);
     let b = join_impaired(&mut rig, "Cy", 13);
-    assert!(rig.run_until(2500, |r| {
-        matches!(r.clients[bad].rt.state(), ConnState::Refused(_))
-            && r.connected(a).is_some()
-            && r.connected(b).is_some()
-    }));
+    assert!(rig.run_until(2500, |r| r.connected(a).is_some()
+        && r.connected(b).is_some()));
     let mut seats = [rig.connected(a).unwrap(), rig.connected(b).unwrap()];
     seats.sort_unstable();
     assert_eq!(seats, [1, 2]);

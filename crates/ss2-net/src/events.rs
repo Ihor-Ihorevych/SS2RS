@@ -151,7 +151,8 @@ impl<E: Clone> EventLog<E> {
             .map(|(_, e)| e.clone())
             .collect();
         EventPacket {
-            oldest_seq: self.oldest_seq(),
+            // A client that joined late has "acknowledged" what came before it: it must not wait for those (T08-049).
+            oldest_seq: self.oldest_seq().max(cursor.acked.saturating_add(1)),
             events,
         }
     }
@@ -366,6 +367,18 @@ mod tests {
             "the client moved on over the lost ones"
         );
         assert_eq!(client.skipped(), 3);
+    }
+
+    #[test]
+    fn a_late_joiner_does_not_wait_for_the_events_before_it() {
+        let mut log = EventLog::<u32>::new(EventConfig::default());
+        log.emit(1, 10);
+        log.emit(1, 11);
+        let mut client = EventReceiver::<u32>::new(EventCursor::new());
+        let cursor = log.join_cursor();
+        log.emit(2, 12);
+        let got = client.receive(&log.packet(&cursor));
+        assert_eq!(got.iter().map(|e| e.event).collect::<Vec<_>>(), [12]);
     }
 
     #[test]

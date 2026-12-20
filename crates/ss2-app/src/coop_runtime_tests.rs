@@ -6,6 +6,7 @@ struct FakeHostLink {
     snapshots: Vec<(u8, u32, u32, Vec<u8>)>,
     events: Vec<Vec<u8>>,
     kicked: Vec<u8>,
+    resets: u32,
 }
 
 impl HostLink for FakeHostLink {
@@ -22,6 +23,9 @@ impl HostLink for FakeHostLink {
         self.kicked.push(slot);
     }
     fn flush(&mut self, _now_us: u64) {}
+    fn reset_baselines(&mut self) {
+        self.resets += 1;
+    }
 }
 
 #[derive(Default)]
@@ -242,6 +246,7 @@ fn a_client_waits_for_the_host_then_predicts_sends_and_applies() {
 
     rt.link_mut().incoming.extend([
         ClientLinkEvent::Connected { slot: 2 },
+        announce_event(1, "1_1_jungle"),
         ClientLinkEvent::Snapshot {
             tick: 4,
             acked_input_tick: 0,
@@ -336,4 +341,191 @@ fn the_command_line_flags_are_read() {
     assert_eq!(args(&["--level", "x"]).unwrap().0, None);
     assert!(args(&["--host", "--connect", "a"]).is_err());
     assert!(args(&["--host", "0"]).is_err());
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// T08-049: the level announcement.
+// ---------------------------------------------------------------------------------------------------------------
+
+fn announce_event(counter: u32, level: &str) -> ClientLinkEvent {
+    ClientLinkEvent::Event {
+        bytes: LevelAnnounce {
+            counter,
+            level: level.into(),
+        }
+        .encode(),
+    }
+}
+
+fn snapshot_event(counter: u8, tick: u32) -> ClientLinkEvent {
+    ClientLinkEvent::Snapshot {
+        tick,
+        acked_input_tick: 0,
+        bytes: vec![counter, 7],
+    }
+}
+
+#[test]
+fn the_announcement_round_trips_and_other_events_are_not_one() {
+    let a = LevelAnnounce {
+        counter: 300,
+        level: "1_2_ApproachingVillage".into(),
+    };
+    assert_eq!(LevelAnnounce::decode(&a.encode()), Some(a));
+    assert_eq!(LevelAnnounce::decode(&[23, 1, 2, 3, 4, 5, 6]), None);
+    assert_eq!(LevelAnnounce::decode(&[ANNOUNCE_TAG, 1]), None);
+}
+
+#[test]
+fn a_joining_client_is_told_the_level_before_its_first_snapshot() {
+    let mut rt = HostRuntime::new(FakeHostLink::default());
+    let mut game = FakeGame::default();
+    rt.begin_level(&mut game, "1_1_jungle");
+    rt.link_mut().incoming.push(HostLinkEvent::Joined {
+        slot: 1,
+        name: "Ann".into(),
+    });
+    for _ in 0..6 {
+        rt.frame(&mut game, &NetInput::default(), TICK, 0);
+    }
+    let told: Vec<LevelAnnounce> = rt
+        .link()
+        .events
+        .iter()
+        .filter_map(|e| LevelAnnounce::decode(e))
+        .collect();
+    assert!(
+        told.iter()
+            .all(|a| a.level == "1_1_jungle" && a.counter == 2)
+    );
+    assert!(!told.is_empty());
+    // The snapshots carry the counter.
+    let snap = &rt.link().snapshots[0];
+    assert_eq!(snap.3[0], 2);
+}
+
+#[test]
+fn a_level_change_seats_the_clients_again_resets_baselines_and_announces() {
+    let mut rt = HostRuntime::new(FakeHostLink::default());
+    let mut old = FakeGame::default();
+    rt.begin_level(&mut old, "1_1_jungle");
+    rt.link_mut().incoming.extend([
+        HostLinkEvent::Joined {
+            slot: 1,
+            name: "Ann".into(),
+        },
+        HostLinkEvent::Joined {
+            slot: 2,
+            name: "Bob".into(),
+        },
+        input_event(1, 1, 0.5),
+    ]);
+    rt.frame(&mut old, &NetInput::default(), 0.0, 0);
+    let before = rt.link().events.len();
+
+    let mut next = FakeGame::default();
+    rt.begin_level(&mut next, "1_2_ApproachingVillage");
+    assert_eq!(next.seated, [1, 2]);
+    assert_eq!(rt.link().resets, 2);
+    assert_eq!(rt.clients().collect::<Vec<_>>(), [1, 2]);
+    let last = LevelAnnounce::decode(&rt.link().events[before]).unwrap();
+    assert_eq!(last.level, "1_2_ApproachingVillage");
+    assert_eq!(last.counter, rt.level().unwrap().counter);
+    // A restart of the same level is a new start too.
+    let again = rt.level().unwrap().counter;
+    rt.begin_level(&mut next, "1_2_ApproachingVillage");
+    assert_eq!(rt.level().unwrap().counter, again + 1);
+    // The old level's queued input does not leak into the new one.
+    rt.frame(&mut next, &NetInput::default(), TICK, 0);
+    assert_eq!(next.steps[0][1].1, NetInput::default());
+}
+
+#[test]
+fn a_client_that_cannot_be_seated_in_the_next_level_is_kicked() {
+    let mut rt = HostRuntime::new(FakeHostLink::default());
+    let mut old = FakeGame::default();
+    rt.link_mut().incoming.push(HostLinkEvent::Joined {
+        slot: 1,
+        name: "Ann".into(),
+    });
+    rt.frame(&mut old, &NetInput::default(), 0.0, 0);
+    let mut next = FakeGame {
+        full: true,
+        ..FakeGame::default()
+    };
+    rt.begin_level(&mut next, "b");
+    assert_eq!(rt.link().kicked, [1]);
+    assert_eq!(rt.clients().count(), 0);
+}
+
+#[test]
+fn a_client_gets_the_announcement_before_any_snapshot_is_applied() {
+    let mut rt = ClientRuntime::new(FakeClientLink::default()).manual_adopt();
+    let mut game = FakeReplica::default();
+    rt.link_mut()
+        .incoming
+        .extend([ClientLinkEvent::Connected { slot: 1 }, snapshot_event(1, 3)]);
+    rt.frame(&mut game, &NetInput::default(), TICK, 0);
+    assert!(
+        game.snapshots.is_empty(),
+        "no level yet: nothing is applied"
+    );
+    rt.link_mut()
+        .incoming
+        .extend([announce_event(1, "1_1_jungle"), snapshot_event(1, 4)]);
+    rt.frame(&mut game, &NetInput::default(), TICK, 0);
+    // The app saw the announcement name the level it loaded.
+    assert_eq!(
+        rt.pending_level().map(|a| a.level.as_str()),
+        Some("1_1_jungle")
+    );
+    rt.adopt_announced();
+    rt.link_mut().incoming.push(snapshot_event(1, 5));
+    rt.frame(&mut game, &NetInput::default(), TICK, 0);
+    assert_eq!(game.snapshots, [(5, 0)]);
+}
+
+#[test]
+fn a_new_level_start_makes_the_client_drop_the_old_levels_snapshots() {
+    let mut rt = ClientRuntime::new(FakeClientLink::default());
+    let mut game = FakeReplica::default();
+    rt.link_mut().incoming.extend([
+        ClientLinkEvent::Connected { slot: 1 },
+        announce_event(1, "a"),
+        snapshot_event(1, 1),
+    ]);
+    rt.frame(&mut game, &NetInput::default(), TICK, 0);
+    assert_eq!(game.snapshots.len(), 1);
+    assert!(rt.pending_level().is_none());
+
+    // The host moves on. Until the client has its new game, the old game stops predicting and
+    // the new level's snapshots and events are not applied to it.
+    rt.link_mut().incoming.extend([
+        announce_event(2, "b"),
+        snapshot_event(2, 9),
+        ClientLinkEvent::Event { bytes: vec![5] },
+    ]);
+    let predicted = game.predicted.len();
+    rt.frame(&mut game, &NetInput::default(), TICK, 0);
+    assert_eq!(rt.pending_level().map(|a| a.level.as_str()), Some("b"));
+    assert_eq!(game.snapshots.len(), 1);
+    assert!(game.events.is_empty());
+    assert_eq!(game.predicted.len(), predicted);
+
+    // Loading: the link is kept up, snapshots are dropped.
+    rt.link_mut().incoming.push(snapshot_event(2, 10));
+    rt.idle(0);
+    assert_eq!(game.snapshots.len(), 1);
+
+    // The new game takes the same seat; the old level's late snapshots are dropped, the new level's are applied.
+    let mut fresh = FakeReplica::default();
+    rt.rebind(&mut fresh);
+    assert_eq!(fresh.local, Some(1));
+    assert!(rt.pending_level().is_none());
+    rt.link_mut()
+        .incoming
+        .extend([snapshot_event(1, 8), snapshot_event(2, 11)]);
+    rt.frame(&mut fresh, &NetInput::default(), TICK, 0);
+    assert_eq!(fresh.snapshots, [(11, 0)]);
+    assert_eq!(*rt.state(), ConnState::Connected(PlayerSlot(1)));
 }

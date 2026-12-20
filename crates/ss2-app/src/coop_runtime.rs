@@ -283,6 +283,8 @@ pub trait HostLink {
     fn flush(&mut self, now_us: u64);
     /// Tells the link the next host tick the game will simulate (inputs are handed out up to it).
     fn set_tick(&mut self, _next_tick: u32) {}
+    /// Forgets what the clients confirmed, so their next snapshot is a whole one (a new level starts: T08-049).
+    fn reset_baselines(&mut self) {}
 }
 
 /// What a client link reports.
@@ -332,6 +334,53 @@ pub trait ClientLink {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// The level announcement (T08-049).
+// ---------------------------------------------------------------------------------------------------------------
+
+/// The first byte of the host's level announcement, an event of its own that the game never sees. (The game's events
+/// use small tags, see `ss2_game::play::coop_events`.)
+const ANNOUNCE_TAG: u8 = 0xA1;
+
+/// Which level the host plays now, and which start of it this is. The counter rises with every level start (a restart
+/// too), so a client can tell a new session from the one it has.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LevelAnnounce {
+    /// The level-session counter, from 1.
+    pub counter: u32,
+    /// The level id.
+    pub level: String,
+}
+
+impl LevelAnnounce {
+    /// The event bytes.
+    pub fn encode(&self) -> Vec<u8> {
+        let name = self.level.as_bytes();
+        let name = &name[..name.len().min(200)];
+        let mut out = Vec::with_capacity(name.len() + 7);
+        out.push(ANNOUNCE_TAG);
+        out.extend_from_slice(&self.counter.to_le_bytes());
+        out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        out.extend_from_slice(name);
+        out
+    }
+
+    /// The inverse of [`encode`](Self::encode); `None` for any other event.
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        let (&tag, rest) = bytes.split_first()?;
+        if tag != ANNOUNCE_TAG || rest.len() < 6 {
+            return None;
+        }
+        let counter = u32::from_le_bytes(rest[..4].try_into().ok()?);
+        let len = usize::from(u16::from_le_bytes([rest[4], rest[5]]));
+        let name = rest.get(6..6 + len)?;
+        Some(Self {
+            counter,
+            level: String::from_utf8(name.to_vec()).ok()?,
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // The host loop.
 // ---------------------------------------------------------------------------------------------------------------
 
@@ -342,6 +391,8 @@ struct RemoteInputs {
     last: NetInput,
     /// The last client tick fed to the game.
     used_tick: u32,
+    /// The player's name, kept for the next level's session.
+    name: String,
 }
 
 /// The host's loop: collects inputs, steps the game at [`TICK_HZ`], sends snapshots and events.
@@ -350,6 +401,10 @@ pub struct HostRuntime<L: HostLink> {
     tick: u32,
     acc: f32,
     remotes: BTreeMap<u8, RemoteInputs>,
+    /// The level being played (T08-049).
+    level: Option<LevelAnnounce>,
+    /// Joins and leaves seen while the app was loading, handled by the next frame.
+    deferred: Vec<HostLinkEvent>,
 }
 
 impl<L: HostLink> HostRuntime<L> {
@@ -360,7 +415,74 @@ impl<L: HostLink> HostRuntime<L> {
             tick: 0,
             acc: 0.0,
             remotes: BTreeMap::new(),
+            // Until the app names the level (`begin_level`), the first start of an unnamed one.
+            level: Some(LevelAnnounce {
+                counter: 1,
+                level: String::new(),
+            }),
+            deferred: Vec::new(),
         }
+    }
+
+    /// The level announced to the clients.
+    pub fn level(&self) -> Option<&LevelAnnounce> {
+        self.level.as_ref()
+    }
+
+    /// A level starts in `game` (the first one, a next one, a restart): the seats of the connected clients are taken
+    /// again in the new game with their names, their stale inputs are dropped, the clients' snapshot baselines are
+    /// forgotten and the level is announced. A client that is still loading it joins in progress with the first whole
+    /// snapshot it can use, as a late joiner does.
+    pub fn begin_level<G: CoopHost>(&mut self, game: &mut G, level: &str) {
+        let counter = self
+            .level
+            .as_ref()
+            .map_or(0, |l| l.counter)
+            .wrapping_add(1)
+            .max(1);
+        self.level = Some(LevelAnnounce {
+            counter,
+            level: level.to_owned(),
+        });
+        let slots: Vec<u8> = self.remotes.keys().copied().collect();
+        for slot in slots {
+            let name = self
+                .remotes
+                .get(&slot)
+                .map(|r| r.name.clone())
+                .unwrap_or_default();
+            if game.add_player(PlayerSlot(slot), &name) {
+                if let Some(seat) = self.remotes.get_mut(&slot) {
+                    seat.queue.clear();
+                    seat.last = NetInput::default();
+                }
+            } else {
+                tracing::warn!(slot, "co-op: no room for a player in the new level");
+                self.remotes.remove(&slot);
+                self.link.kick(slot, "the game is full");
+            }
+        }
+        self.link.reset_baselines();
+        self.announce();
+        tracing::info!(counter, level, "co-op: level announced");
+    }
+
+    fn announce(&mut self) {
+        if let Some(l) = &self.level {
+            self.link.send_event(&l.encode());
+        }
+    }
+
+    /// While the app does something else than play (a level loads, the statistics are read): keeps the connections
+    /// alive. Joins and leaves wait for the next frame.
+    pub fn idle(&mut self, now_us: u64) {
+        self.link.set_tick(self.tick);
+        for event in self.link.poll(now_us) {
+            if !matches!(event, HostLinkEvent::Input { .. }) {
+                self.deferred.push(event);
+            }
+        }
+        self.link.flush(now_us);
     }
 
     /// The host tick the game is at.
@@ -386,12 +508,22 @@ impl<L: HostLink> HostRuntime<L> {
     /// One app frame: `dt` seconds passed, `local` is the host player's input of this frame.
     pub fn frame<G: CoopHost>(&mut self, game: &mut G, local: &NetInput, dt: f32, now_us: u64) {
         self.link.set_tick(self.tick);
-        for event in self.link.poll(now_us) {
+        let mut events = std::mem::take(&mut self.deferred);
+        events.extend(self.link.poll(now_us));
+        for event in events {
             match event {
                 HostLinkEvent::Joined { slot, name } => {
                     if game.add_player(PlayerSlot(slot), &name) {
                         tracing::info!(slot, %name, "co-op: player joined");
-                        self.remotes.insert(slot, RemoteInputs::default());
+                        self.remotes.insert(
+                            slot,
+                            RemoteInputs {
+                                name,
+                                ..RemoteInputs::default()
+                            },
+                        );
+                        // The client learns the level before it gets a snapshot.
+                        self.announce();
                     } else {
                         tracing::warn!(slot, %name, "co-op: no room for the joining player");
                         self.link.kick(slot, "the game is full");
@@ -469,8 +601,11 @@ impl<L: HostLink> HostRuntime<L> {
             self.link.send_event(&event);
         }
         if self.tick.is_multiple_of((TICK_HZ / SNAPSHOT_HZ).max(1)) {
+            let counter = self.level.as_ref().map_or(0, |l| l.counter as u8);
             for (slot, seat) in &self.remotes {
-                let bytes = game.snapshot(PlayerSlot(*slot));
+                // The first byte says which start of the level the snapshot is of (the client drops the others).
+                let mut bytes = vec![counter];
+                bytes.extend(game.snapshot(PlayerSlot(*slot)));
                 self.link
                     .send_snapshot(*slot, self.tick, seat.used_tick, &bytes);
             }
@@ -501,6 +636,25 @@ pub struct ClientRuntime<L: ClientLink> {
     state: ConnState,
     input_tick: u32,
     acc: f32,
+    /// The newest level announcement of the host (T08-049).
+    announced: Option<LevelAnnounce>,
+    /// The counter of the level start this client's game is a replica of; `0` until it has one.
+    session_counter: u32,
+    /// The app decides whether the first announcement is the level it loaded (see [`ClientRuntime::adopt_announced`]); else the
+    /// first one is followed at once.
+    manual_adopt: bool,
+}
+
+/// What the game gets of one link event.
+enum Delivery {
+    /// The connection was accepted: the game becomes a replica of this seat.
+    Seat(u8),
+    Snapshot {
+        tick: u32,
+        acked_input_tick: u32,
+        bytes: Vec<u8>,
+    },
+    Event(Vec<u8>),
 }
 
 impl<L: ClientLink> ClientRuntime<L> {
@@ -511,7 +665,17 @@ impl<L: ClientLink> ClientRuntime<L> {
             state: ConnState::Connecting,
             input_tick: 0,
             acc: 0.0,
+            announced: None,
+            session_counter: 0,
+            manual_adopt: false,
         }
+    }
+
+    /// The app compares the announced level with the one it loaded and calls [`adopt_announced`](Self::adopt_announced) or
+    /// loads the other level itself.
+    pub fn manual_adopt(mut self) -> Self {
+        self.manual_adopt = true;
+        self
     }
 
     /// The connection state.
@@ -534,41 +698,126 @@ impl<L: ClientLink> ClientRuntime<L> {
         self.input_tick
     }
 
+    /// The host's newest announcement.
+    pub fn announced(&self) -> Option<&LevelAnnounce> {
+        self.announced.as_ref()
+    }
+
+    /// The counter of the level start the game follows; `0` before it has one.
+    pub fn session_counter(&self) -> u32 {
+        self.session_counter
+    }
+
+    /// The announcement of a level start this client's game is not (yet) a replica of.
+    pub fn pending_level(&self) -> Option<&LevelAnnounce> {
+        self.announced
+            .as_ref()
+            .filter(|a| a.counter != self.session_counter)
+    }
+
+    /// The game that is running is the announced level start (the first level, whose name the player gave): from now on its
+    /// snapshots and events are applied.
+    pub fn adopt_announced(&mut self) {
+        if let Some(a) = &self.announced {
+            self.session_counter = a.counter;
+        }
+    }
+
+    /// `game` is a fresh session of the announced level: it becomes the replica of the seat again and follows the new
+    /// level start. The connection, the seat and the input clock stay.
+    pub fn rebind<G: CoopReplica>(&mut self, game: &mut G) {
+        self.adopt_announced();
+        self.acc = 0.0;
+        if let ConnState::Connected(slot) = self.state {
+            game.become_replica(slot);
+        }
+    }
+
+    fn absorb(&mut self, event: ClientLinkEvent) -> Option<Delivery> {
+        match event {
+            ClientLinkEvent::Connected { slot } => {
+                tracing::info!(slot, "co-op: connected to the host");
+                self.state = ConnState::Connected(PlayerSlot(slot));
+                Some(Delivery::Seat(slot))
+            }
+            ClientLinkEvent::Refused { reason } => {
+                tracing::warn!(%reason, "co-op: the host refused us");
+                self.state = ConnState::Refused(reason);
+                None
+            }
+            ClientLinkEvent::Disconnected { reason } => {
+                tracing::warn!(%reason, "co-op: connection lost");
+                self.state = ConnState::Lost(reason);
+                None
+            }
+            ClientLinkEvent::Snapshot {
+                tick,
+                acked_input_tick,
+                bytes,
+            } => {
+                // Only the snapshots of the level start the game follows: the first byte is the host's counter.
+                let (&c, rest) = bytes.split_first()?;
+                (matches!(self.state, ConnState::Connected(_))
+                    && self.session_counter != 0
+                    && c == self.session_counter as u8)
+                    .then(|| Delivery::Snapshot {
+                        tick,
+                        acked_input_tick,
+                        bytes: rest.to_vec(),
+                    })
+            }
+            ClientLinkEvent::Event { bytes } => {
+                if let Some(a) = LevelAnnounce::decode(&bytes) {
+                    if self
+                        .announced
+                        .as_ref()
+                        .is_none_or(|old| a.counter != old.counter)
+                    {
+                        tracing::info!(counter = a.counter, level = %a.level, "co-op: the host announced a level");
+                        if !self.manual_adopt && self.session_counter == 0 {
+                            self.session_counter = a.counter;
+                        }
+                        self.announced = Some(a);
+                    }
+                    return None;
+                }
+                // The events of the host's next level wait until the game has been built for it.
+                (matches!(self.state, ConnState::Connected(_))
+                    && self.session_counter != 0
+                    && self
+                        .announced
+                        .as_ref()
+                        .is_some_and(|a| a.counter == self.session_counter))
+                .then_some(Delivery::Event(bytes))
+            }
+        }
+    }
+
+    /// While there is no game to apply things to (a level loads): keeps the connection alive, takes in the host's
+    /// announcements and drops the snapshots.
+    pub fn idle(&mut self, now_us: u64) {
+        for event in self.link.poll(now_us) {
+            let _ = self.absorb(event);
+        }
+        self.link.flush(now_us);
+    }
+
     /// One app frame. `local` is this frame's input of the local player.
     pub fn frame<G: CoopReplica>(&mut self, game: &mut G, local: &NetInput, dt: f32, now_us: u64) {
         for event in self.link.poll(now_us) {
-            match event {
-                ClientLinkEvent::Connected { slot } => {
-                    tracing::info!(slot, "co-op: connected to the host");
-                    game.become_replica(PlayerSlot(slot));
-                    self.state = ConnState::Connected(PlayerSlot(slot));
-                }
-                ClientLinkEvent::Refused { reason } => {
-                    tracing::warn!(%reason, "co-op: the host refused us");
-                    self.state = ConnState::Refused(reason);
-                }
-                ClientLinkEvent::Disconnected { reason } => {
-                    tracing::warn!(%reason, "co-op: connection lost");
-                    self.state = ConnState::Lost(reason);
-                }
-                ClientLinkEvent::Snapshot {
+            match self.absorb(event) {
+                Some(Delivery::Seat(slot)) => game.become_replica(PlayerSlot(slot)),
+                Some(Delivery::Snapshot {
                     tick,
                     acked_input_tick,
                     bytes,
-                } => {
-                    if matches!(self.state, ConnState::Connected(_)) {
-                        game.apply_snapshot(tick, acked_input_tick, &bytes);
-                    }
-                }
-                ClientLinkEvent::Event { bytes } => {
-                    if matches!(self.state, ConnState::Connected(_)) {
-                        game.apply_event(&bytes);
-                    }
-                }
+                }) => game.apply_snapshot(tick, acked_input_tick, &bytes),
+                Some(Delivery::Event(bytes)) => game.apply_event(&bytes),
+                None => {}
             }
         }
 
-        if matches!(self.state, ConnState::Connected(_)) {
+        if matches!(self.state, ConnState::Connected(_)) && self.pending_level().is_none() {
             let step_dt = 1.0 / TICK_HZ as f32;
             self.acc += dt.max(0.0);
             let mut ran = 0;
