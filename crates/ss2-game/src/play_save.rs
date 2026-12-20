@@ -149,6 +149,7 @@ session_state! {
         rewound,
         coop_events,
         coop_host,
+        coop_views,
         spawn_protection,
         scene,
         physics,

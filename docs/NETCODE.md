@@ -100,6 +100,27 @@ framework (T08-007) fixes the vocabulary:
 An event for something that also changes state (a pickup removes an item and plays a sound): replicate the state change in the
 snapshot and the sound as an event, and let the late joiner get the state without the sound (the event log's late-join cursor does this).
 
+### Co-op snapshots: relevancy and the byte budget (T08-051)
+
+`ss2-game`'s `coop_replication` makes the host's snapshot per client. A client's first snapshot is whole; every later one is
+**partial** (a flag byte after the viewer): a record that is not there means "unchanged", never "gone", and destroyed puppets
+and items are named in an id list at the very end (kept for 60 snapshots). Per client the host remembers what it last sent of
+each puppet, item and prop, and sorts them by distance to the nearest player and by what they do:
+
+| Class | Who | Sent |
+| --- | --- | --- |
+| always | bosses, shooters, scripted, knocked out, dead, within 35 m of a player, new ones | whenever changed, even over the cap |
+| near | within 80 m | whenever changed, until the cap is reached |
+| far | the rest | when changed, every 4th snapshot (spread by id) |
+| asleep | unchanged | not at all; a low-priority refresh every 32 snapshots heals a lost snapshot |
+
+The payload cap defaults to 6000 bytes (`PlaySession::set_coop_budget`). Beyond the always class, entities are taken by
+priority until it is full: first those that waited 8 snapshots or more (starvation guard, best effort), then near before
+far, then by time since sent, distance moved and distance. Layout rule: records stay fixed-size and sorted by id, and
+variable parts stay after the fixed sections, so the byte delta against the acknowledged snapshot stays small for the
+steady near set. Not done yet: a screen cone (a far puppet in view is still far), filtering corpses and projectiles.
+Measured (unit tests, synthetic world): whole 26 kB for 300 puppets and 69 kB for 800; budgeted at most 5.9 kB.
+
 ### Writing predicted code (planned: T08-009)
 
 Predicted code is a **pure function of (state, input)**. It may read only replicated state, so that the server, which has exactly that
