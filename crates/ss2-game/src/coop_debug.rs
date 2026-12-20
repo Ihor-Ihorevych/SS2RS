@@ -244,6 +244,10 @@ fn by_id_difference<T: PartialEq + std::fmt::Debug>(
 }
 
 fn puppet_difference(h: &PuppetNet, r: &PuppetNet) -> Option<String> {
+    // The replica makes a spawnee from the spawner's template: it must be the same kind of character.
+    if h.kind != r.kind {
+        return Some(format!("kind: host {:#x} replica {:#x}", h.kind, r.kind));
+    }
     if h.alive != r.alive {
         return Some(format!("alive: host {} replica {}", h.alive, r.alive));
     }

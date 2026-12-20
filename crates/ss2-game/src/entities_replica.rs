@@ -94,6 +94,8 @@ pub struct BodyNet {
     pub transform: Mat4,
     /// A prop that has been destroyed.
     pub destroyed: bool,
+    /// For an item a character threw: its class and model, which the replica makes it from (no spawner made it).
+    pub made_as: Option<(String, Option<String>)>,
 }
 
 /// The level's progress numbers.
@@ -163,6 +165,7 @@ impl GameplayWorld {
                 position: i.position,
                 transform: i.model_transform,
                 destroyed: false,
+                made_as: i.made_as.clone(),
             })
             .collect();
         let props = self
@@ -174,6 +177,7 @@ impl GameplayWorld {
                 position: p.position,
                 transform: p.model_transform,
                 destroyed: p.destroyed,
+                made_as: None,
             })
             .collect();
         let breakables = self
@@ -398,6 +402,21 @@ impl GameplayWorld {
         let mut seen = BTreeSet::new();
         let mut changed = false;
         for n in items {
+            if n.spawner.is_null()
+                && let Some((class, model)) = &n.made_as
+                && !self.replica_ids.contains_key(&n.id.to_u64())
+            {
+                // A thrown tool: nothing placed it and no spawner made it.
+                match self.throw_item(class, model.as_deref(), n.position, Vec3::ZERO) {
+                    Some(local) => {
+                        self.replica_ids.insert(n.id.to_u64(), local);
+                    }
+                    None => {
+                        missed += 1;
+                        continue;
+                    }
+                }
+            }
             let Some(local) =
                 self.replica_find_or_make(n.id, n.spawner, 0, n.position, &n.transform)
             else {

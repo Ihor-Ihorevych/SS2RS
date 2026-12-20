@@ -400,3 +400,7 @@ mod desync_tests;
 #[cfg(test)]
 #[path = "coop_real_level_tests.rs"]
 mod real_level_tests;
+
+#[cfg(test)]
+#[path = "coop_coverage_tests.rs"]
+mod coverage_tests;

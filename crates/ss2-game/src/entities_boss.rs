@@ -366,6 +366,7 @@ impl GameplayWorld {
         };
         item.body.launch(velocity, false);
         item.thrown = true;
+        item.made_as = Some((class.to_string(), model.map(str::to_string)));
         self.items_revision += 1;
         Some(id)
     }
