@@ -290,6 +290,8 @@ pub trait HostLink {
     fn set_tick(&mut self, _next_tick: u32) {}
     /// Forgets what the clients confirmed, so their next snapshot is a whole one (a new level starts: T08-049).
     fn reset_baselines(&mut self) {}
+    /// Tells every client the host is stopping (T08-058), so they leave at once instead of timing out.
+    fn shutdown(&mut self, _now_us: u64) {}
 }
 
 /// What a client link reports.
@@ -488,6 +490,12 @@ impl<L: HostLink> HostRuntime<L> {
             }
         }
         self.link.flush(now_us);
+    }
+
+    /// The host stops (it quit to the menu): every client is told, so it returns to its menu at once (T08-058).
+    pub fn shutdown(&mut self, now_us: u64) {
+        self.link.shutdown(now_us);
+        self.remotes.clear();
     }
 
     /// The host tick the game is at.
