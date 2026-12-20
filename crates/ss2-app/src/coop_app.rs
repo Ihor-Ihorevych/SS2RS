@@ -13,6 +13,9 @@ use crate::coop_runtime::{
     self, ClientRuntime, ConnState, CoopArgs, CoopRole, HostRuntime, net_from_play,
 };
 
+/// Seconds a refused or lost connection stays on the screen before the app leaves to the menu.
+const ENDED_AFTER: f32 = 3.0;
+
 #[allow(clippy::large_enum_variant)] // one value per run
 enum Live {
     Host {
@@ -33,6 +36,8 @@ pub(crate) struct CoopApp {
     /// T08-043: the weapon and grenade presses of the last moments.
     keys: crate::coop_keys::CoopKeys,
     stats_log: f32,
+    /// Seconds the connection has been refused or lost.
+    ended_for: f32,
 }
 
 impl CoopApp {
@@ -59,6 +64,7 @@ impl CoopApp {
             level: level.to_owned(),
             keys: Default::default(),
             stats_log: 0.0,
+            ended_for: 0.0,
         })
     }
 
@@ -71,6 +77,11 @@ impl CoopApp {
     /// seat, the client predicts its own and applies the host's snapshots). `input.look` turns the view first, so the
     /// loop works with the absolute view a [`NetInput`] carries.
     pub(crate) fn frame(&mut self, session: &mut PlaySession, input: &PlayInput, dt: f32) {
+        if self.is_over() {
+            self.ended_for += dt;
+        } else {
+            self.ended_for = 0.0;
+        }
         let (yaw, pitch) = session.turn_view(input.look);
         let mut local: NetInput = net_from_play(input, yaw, pitch, 0, 0, 0);
         self.keys.apply(&mut local, dt);
@@ -118,6 +129,45 @@ impl CoopApp {
         matches!(self.live, Live::Client { .. })
     }
 
+    /// What to say on the screen (T08-043): the text, and whether the picture behind it is black (no world yet).
+    /// `None` on a host and while the game runs well.
+    pub(crate) fn banner(&self) -> Option<(String, bool)> {
+        let Live::Client { addr, rt } = &self.live else {
+            return None;
+        };
+        match rt.state() {
+            ConnState::Connecting => Some((format!("Connecting to {addr}..."), true)),
+            ConnState::Refused(r) => Some((format!("The host refused: {r}"), true)),
+            ConnState::Lost(r) => Some((format!("Connection lost: {r}"), true)),
+            ConnState::Connected(_) => match rt.link().snapshot_age_us() {
+                None => Some(("Waiting for the host's first snapshot...".into(), true)),
+                Some(age) if age > 1_500_000 => Some((
+                    "Connection interrupted, trying to reach the host...".into(),
+                    false,
+                )),
+                Some(_) => None,
+            },
+        }
+    }
+
+    fn is_over(&self) -> bool {
+        matches!(&self.live, Live::Client { rt, .. } if matches!(rt.state(), ConnState::Refused(_) | ConnState::Lost(_)))
+    }
+
+    /// Why the run is over: a refused or lost connection that stayed so for a few seconds (the app goes back to the menu).
+    pub(crate) fn ended(&self) -> Option<String> {
+        let Live::Client { rt, .. } = &self.live else {
+            return None;
+        };
+        match rt.state() {
+            ConnState::Refused(r) if self.ended_for > ENDED_AFTER => Some(format!("Refused: {r}")),
+            ConnState::Lost(r) if self.ended_for > ENDED_AFTER => {
+                Some(format!("Connection lost: {r}"))
+            }
+            _ => None,
+        }
+    }
+
     /// The seat of the local player on a client that is connected (`None` on a host and before the join).
     pub(crate) fn client_slot(&self) -> Option<ss2_game::coop::PlayerSlot> {
         match &self.live {
@@ -158,3 +208,32 @@ pub(crate) fn requested() -> Option<&'static CoopArgs> {
 #[cfg(test)]
 #[path = "coop_app_tests.rs"]
 mod tests;
+
+/// Draw `text` over the screen: on a black picture when `cover` (no world to show yet), else on a strip.
+pub(crate) fn draw_banner(list: &mut ss2_ui::DrawList, text: &str, cover: bool) {
+    use ss2_ui::{CANVAS_H, CANVAS_W, Color, Quad, Rect, TextAlign, TextRun, Vec2};
+    let (y, h, alpha) = if cover {
+        (0.0, CANVAS_H, 1.0)
+    } else {
+        (CANVAS_H * 0.42, 140.0, 0.6)
+    };
+    list.quads.push(Quad {
+        rect: Rect {
+            x: 0.0,
+            y,
+            w: CANVAS_W,
+            h,
+        },
+        color: Color([0.0, 0.0, 0.0, alpha]),
+    });
+    list.texts.push(TextRun {
+        pos: Vec2 {
+            x: CANVAS_W / 2.0,
+            y: CANVAS_H * 0.46,
+        },
+        text: text.to_owned().into(),
+        size: 48.0,
+        color: Color([1.0, 0.9, 0.5, 1.0]),
+        align: TextAlign::Center,
+    });
+}

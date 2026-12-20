@@ -185,6 +185,12 @@ impl<T: Transport> NetClientLink<T> {
         Some(newest.saturating_sub(self.ep.interpolation_delay_us()))
     }
 
+    /// Microseconds since the newest snapshot arrived; `None` before the first one.
+    pub fn snapshot_age_us(&self) -> Option<u64> {
+        let (_, at) = self.last_snapshot?;
+        Some(self.now_us.saturating_sub(at))
+    }
+
     /// The runtime tick that wire tick `acked` stands for (everything up to it is acknowledged).
     fn runtime_ack(&mut self, acked: u32) -> u32 {
         let mut out = 0;
