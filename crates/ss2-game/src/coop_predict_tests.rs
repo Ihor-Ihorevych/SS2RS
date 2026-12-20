@@ -31,7 +31,11 @@ fn pair() -> (PlaySession, PlaySession) {
 fn walk_forward(tick: u32) -> NetInput {
     NetInput {
         movement: [0, 0, 127],
-        buttons: if tick.is_multiple_of(97) { held::JUMP } else { 0 },
+        buttons: if tick.is_multiple_of(97) {
+            held::JUMP
+        } else {
+            0
+        },
         ..NetInput::default()
     }
 }
