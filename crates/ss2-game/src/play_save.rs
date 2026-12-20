@@ -145,6 +145,8 @@ session_state! {
     kept: {
         replica,
         coop_events,
+        coop_host,
+        spawn_protection,
         scene,
         physics,
         zoom_fov_multiplier,

@@ -379,6 +379,10 @@ pub struct PlaySession {
     replica: Option<coop_replication::ReplicaState>,
     /// Events for the clients, waiting for [`coop_replication::take_events`].
     coop_events: Vec<Vec<u8>>,
+    /// What a co-op host watches to make its events (T08-037, module `coop_replication`).
+    coop_host: coop_replication::HostEvents,
+    /// Seconds a player just seated takes no damage (T08-037); per player.
+    spawn_protection: f32,
     /// The auto-aim's capture angle over the distance (T09-236, [`crate::auto_aim`]).
     auto_aim_angle: AutoAimAngle,
     /// The player's own auto-aim option (`en_bAutoAiming`).
@@ -507,6 +511,8 @@ impl PlaySession {
             recharge: crate::player::Recharge::default(),
             replica: None,
             coop_events: Vec::new(),
+            coop_host: Default::default(),
+            spawn_protection: 0.0,
             auto_aim_angle: AutoAimAngle::retail(),
             auto_aiming: true,
             auto_aim_hands: false,
@@ -747,6 +753,7 @@ impl PlaySession {
             self.play_time += dt;
         }
         self.voice.tick(dt);
+        self.spawn_protection = (self.spawn_protection - dt).max(0.0);
         self.saw_shake.advance(dt);
         self.grenade.step(dt);
         // T09-072: keep the level's own spawn-count scaling fresh for whatever a script's
@@ -2209,7 +2216,9 @@ impl PlaySession {
         // world has a current camera (T09-107): nothing hurts or pushes a player during a cutscene.
         // T09-144: a blocked hit is cancelled unless it is the kill sentinel of a type other than
         // the kill-all cheat and the Serious Bomb: a killer and an abyss kill an invulnerable player.
+        // T08-037: a player just seated has a moment of grace (a stand-in, `SPAWN_PROTECTION`).
         let blocked = self.is_power_up_active(PowerUpIndex::Invulnerability)
+            || self.spawn_protection > 0.0
             || self.gameplay.current_camera().is_some();
         if blocked && !crate::entities::pierces_invulnerability(damage.amount, damage.damage_type) {
             return;
@@ -2884,6 +2893,7 @@ impl PlaySession {
     /// (incremented inside [`crate::items::try_apply`]) stays its own separate counter, same as
     /// before this task.
     pub fn collect_pickups(&mut self, weapons: Option<&mut PlayerWeapons>) -> Vec<PickedUp> {
+        self.gameplay.net_tap_slot(self.active.0);
         // T10-020b: a body lying where it fell takes nothing.
         if !self.vitals.is_alive() {
             return Vec::new();
@@ -3108,6 +3118,13 @@ impl PlaySession {
     /// pellets that met a surface, flames that took hold, projectiles that burst and puppets that exploded as they
     /// died. Presentation only: taking them changes nothing in the game.
     pub fn take_combat_fx(&mut self) -> Vec<CombatFx> {
+        self.gather_fx();
+        self.fx.take()
+    }
+
+    /// Move what the projectiles and the world noted of the fight into the queue
+    /// [`Self::take_combat_fx`] hands out (a co-op host does this every tick for its clients).
+    pub(crate) fn gather_fx(&mut self) {
         for burst in self.projectiles.take_bursts() {
             self.fx.push(CombatFx::Burst(burst));
         }
@@ -3124,7 +3141,6 @@ impl PlaySession {
         for flung in self.gameplay.take_flung_tools() {
             self.fx.push(CombatFx::ToolFlew(flung));
         }
-        self.fx.take()
     }
 
     /// The collision world of the level, for presentation that falls on it (T09-160's debris).

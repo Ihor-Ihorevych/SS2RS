@@ -183,11 +183,30 @@ pub struct WorldSounds {
     pub(crate) deaths: Vec<SoundRequest>,
     /// The file of the empty click ([`NO_AMMO_CLICK`] while empty).
     no_ammo_click: String,
+    /// A copy for the co-op clients (T08-037): `Some` while a host has remote players seated.
+    #[serde(skip)]
+    tap: Option<Tap>,
+}
+
+/// What a co-op host copies of the sounds, with the seat that was active when each was made.
+#[derive(Clone, Debug, Default)]
+pub struct Tap {
+    /// The seat the following sounds are attributed to.
+    pub slot: u8,
+    /// The sounds, oldest first.
+    pub sounds: Vec<(WorldSound, u8)>,
+    /// The puppets' voices.
+    pub voices: Vec<SoundRequest>,
 }
 
 impl WorldSounds {
     /// Add `event`, dropping the oldest when [`MAX_QUEUED`] wait.
     pub fn push(&mut self, event: WorldSound) {
+        if let Some(tap) = &mut self.tap
+            && tap.sounds.len() < MAX_QUEUED
+        {
+            tap.sounds.push((event.clone(), tap.slot));
+        }
         if self.events.len() >= MAX_QUEUED {
             self.events.pop_front();
         }
@@ -211,9 +230,53 @@ impl WorldSounds {
 
     /// Add a death cry.
     pub(crate) fn push_death(&mut self, request: SoundRequest) {
+        self.tap_voice(&request);
         if self.deaths.len() < MAX_QUEUED {
             self.deaths.push(request);
         }
+    }
+
+    /// Copy a puppet's voice for the co-op clients, when tapping.
+    pub(crate) fn tap_voice(&mut self, request: &SoundRequest) {
+        if let Some(tap) = &mut self.tap
+            && tap.voices.len() < MAX_QUEUED
+        {
+            tap.voices.push(request.clone());
+        }
+    }
+
+    /// Start or stop copying for the co-op clients (T08-037); stopping drops what was copied.
+    pub(crate) fn set_tap(&mut self, on: bool) {
+        match (on, self.tap.is_some()) {
+            (true, false) => self.tap = Some(Tap::default()),
+            (false, true) => self.tap = None,
+            _ => {}
+        }
+    }
+
+    /// Attribute the sounds made from now on to seat `slot`.
+    pub(crate) fn set_tap_slot(&mut self, slot: u8) {
+        if let Some(tap) = &mut self.tap {
+            tap.slot = slot;
+        }
+    }
+
+    /// What was copied since the last call.
+    pub(crate) fn take_tap(&mut self) -> (Vec<(WorldSound, u8)>, Vec<SoundRequest>) {
+        self.tap.as_mut().map_or_else(Default::default, |t| {
+            (std::mem::take(&mut t.sounds), std::mem::take(&mut t.voices))
+        })
+    }
+
+    /// How many sounds and voices wait (a replica mutes what a snapshot's own application made).
+    pub(crate) fn pending(&self) -> (usize, usize) {
+        (self.events.len(), self.deaths.len())
+    }
+
+    /// Drop what was queued after `pending` was read.
+    pub(crate) fn truncate(&mut self, (events, deaths): (usize, usize)) {
+        self.events.truncate(events);
+        self.deaths.truncate(deaths);
     }
 
     /// Everything waiting, oldest first.

@@ -288,11 +288,25 @@ pub enum CombatFx {
 
 /// The events waiting for the presentation, bounded (module docs).
 #[derive(Clone, Debug, Default)]
-pub struct FxQueue(VecDeque<CombatFx>);
+pub struct FxQueue(VecDeque<CombatFx>, Option<Vec<CombatFx>>);
 
 impl FxQueue {
     /// Add `event`, dropping the oldest when [`MAX_QUEUED`] wait.
     pub fn push(&mut self, event: CombatFx) {
+        if let Some(tap) = &mut self.1
+            && tap.len() < MAX_QUEUED
+            && matches!(
+                event,
+                CombatFx::Burst(_)
+                    | CombatFx::Impact(_)
+                    | CombatFx::Death(_)
+                    | CombatFx::Broke(_)
+                    | CombatFx::CorpseSink(_)
+                    | CombatFx::ModelFlame { .. }
+            )
+        {
+            tap.push(event.clone());
+        }
         if self.0.len() >= MAX_QUEUED {
             self.0.pop_front();
         }
@@ -309,6 +323,20 @@ impl FxQueue {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    /// Start or stop copying the shared kinds of events for the co-op clients (T08-037).
+    pub fn set_tap(&mut self, on: bool) {
+        match (on, self.1.is_some()) {
+            (true, false) => self.1 = Some(Vec::new()),
+            (false, true) => self.1 = None,
+            _ => {}
+        }
+    }
+
+    /// What was copied since the last call.
+    pub fn take_tap(&mut self) -> Vec<CombatFx> {
+        self.1.as_mut().map(std::mem::take).unwrap_or_default()
     }
 
     /// Everything waiting, oldest first.
