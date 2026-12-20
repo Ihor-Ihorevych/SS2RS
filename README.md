@@ -7,7 +7,7 @@ An open-source, clean-room rewrite in **Rust** of the engine that runs *Serious 
   <img src="docs/images/screenshots/village-approach.jpg" alt="Approaching the village" width="48%">
 </p>
 
-> **Status: playable beta-in-progress.** The campaign runs from the first level on, and most levels have been played through by hand and work. What is left is **polish, mostly in level scripts and special moments** (see [Known rough spots](#known-rough-spots)). Co-op netcode is designed but not playable yet.
+> **Status: playable beta-in-progress.** The campaign runs from the first level on, and most levels have been played through by hand and work. What is left is **polish, mostly in level scripts and special moments** (see [Known rough spots](#known-rough-spots)). Co-op over the network is playable but young ([co-op guide](docs/COOP.md)).
 
 ## Screenshots
 
@@ -49,7 +49,7 @@ The engine is a behaviour port: it is made to act like the original, but some pl
 - **Scripts and special moments.** A few scripted sequences, one-shot events and rarely used script commands are missing or not exact, so a chapter can stall, or an event can fire late. The bot runs that walk the levels find these; a few levels still cannot be finished by the bot (`1_6`, `3_3`, `5_6`).
 - **Look.** The original's shaders are not translated: water, glass and some special surfaces look different. Shadows are simple discs, not full dynamic shadows.
 - **Options that do nothing yet:** model detail, reduce motion, maximum decals.
-- **Not done:** co-op over the network, mods, Android.
+- **Not done:** mods, Android. Co-op over the network works but is young: see the [co-op guide](docs/COOP.md).
 - **Departure from the original on purpose:** your own weapons cannot destroy houses, towers and walls (one switch in `crates/ss2-game/src/entities_breakables.rs`).
 
 Found something wrong? Open an issue and say the level, the chapter and what you did.
