@@ -118,7 +118,7 @@ pub fn parse_address(text: &str, default_port: u16) -> Result<(String, u16), Add
     }
 }
 
-/// A failed or ended connection in words: "could not resolve", "refused: <reason>", "different version".
+/// A failed or ended connection in words: "could not resolve", "refused: REASON", "different version".
 pub fn explain_end(raw: &str) -> String {
     let lower = raw.to_ascii_lowercase();
     if lower.contains("cannot resolve") || lower.contains("has no address") {
