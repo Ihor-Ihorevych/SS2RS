@@ -153,6 +153,9 @@ struct Playing {
     weapon_cache: WeaponDataCache,
     /// T08-041: the weapons of the other seats of a hosted session.
     seat_weapons: crate::seat_weapons::SeatWeapons,
+    /// T08-045: seconds since a co-op client last held a fire key (its own ammunition count runs ahead of
+    /// the snapshot's until then).
+    ammo_quiet: f32,
     /// `weapons`' current weapon's view-model on the GPU, kept to re-pose it every frame without reloading;
     /// `None` while it has not been loaded yet, could not be loaded (`viewmodel::load_weapon_viewmodel` logs
     /// why), or there is no current weapon at all.
@@ -496,6 +499,9 @@ fn reboot_player(playing: &mut Playing, vfs: Option<&dyn ss2_vfs::Vfs>, combo_we
 }
 
 /// The seats whose bodies are drawn: every one but the local player's (T08-041).
+/// T08-045: seconds with no fire key down after which a co-op client takes the host's ammunition count.
+const AMMO_QUIET: f32 = 0.5;
+
 fn other_seats(session: &ss2_game::play::PlaySession) -> Vec<ss2_game::coop::PlayerSlot> {
     let local = session.local_player();
     session
@@ -1235,6 +1241,7 @@ impl App {
             weapons,
             weapon_cache,
             seat_weapons: Default::default(),
+            ammo_quiet: 1.0,
             viewmodel: None,
             viewmodel_loaded_for: None,
             left_viewmodel: None,
@@ -2212,7 +2219,45 @@ impl App {
                     if coop.is_client() && self.controls.take_throw_grenade() {
                         coop.note_grenade();
                     }
+                    // T08-045: the host seat's inventory is the truth. The host tells its clients what its own
+                    // player owns; a client's weapons and ammunition are overwritten from the snapshot, but the
+                    // ammunition only once the fire keys have been up a moment (its own shots, not yet
+                    // acknowledged, are not given back).
+                    if coop.is_client() {
+                        playing.ammo_quiet =
+                            if self.controls.fire_held() || self.controls.alt_fire_held() {
+                                0.0
+                            } else {
+                                playing.ammo_quiet + dt
+                            };
+                    } else if playing.session.seat_count() > 1 {
+                        let local = playing.session.local_player();
+                        let held = playing.weapons.as_ref().and_then(PlayerWeapons::current);
+                        playing.session.set_held_weapon(local, held);
+                        if let Some(weapons) = &playing.weapons {
+                            playing
+                                .session
+                                .set_seat_inventory(local, weapons.inventory_net());
+                        }
+                    }
                     coop.frame(&mut playing.session, &input, dt);
+                    if let Some(local) = coop.client_slot()
+                        && let Some(vfs) = self.levels.vfs()
+                        && let Some(weapons) = playing.weapons.as_mut()
+                        && let Some(host) = playing
+                            .session
+                            .replica_players()
+                            .iter()
+                            .find(|p| p.slot == local)
+                    {
+                        weapons.apply_replicated(
+                            &host.inventory,
+                            host.weapon,
+                            playing.ammo_quiet >= AMMO_QUIET,
+                            &mut playing.weapon_cache,
+                            vfs,
+                        );
+                    }
                     if let Some(reason) = coop.ended() {
                         self.coop_leave = Some(reason);
                     }
@@ -2226,8 +2271,9 @@ impl App {
                                 NetEvent::PlayerHurt { slot, amount } if slot == local => {
                                     self.hud.hit(f32::from(amount), None);
                                 }
-                                NetEvent::PickedUp { slot, model } if slot == local => {
-                                    self.hud.show_pickup(&model, 1);
+                                // T08-045: what the host seat took, with the amount it gave.
+                                NetEvent::ItemTaken { slot, effect, full } if slot == local => {
+                                    self.hud.picked(&effect, full);
                                 }
                                 NetEvent::LevelExit(_) => {
                                     self.coop_leave =

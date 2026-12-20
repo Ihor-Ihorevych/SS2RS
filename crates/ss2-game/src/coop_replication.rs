@@ -104,6 +104,18 @@ impl HostEvents {
     }
 }
 
+/// What one seat owns, as the host sends it (T08-045): the host seat's inventory is the truth, the
+/// client's own is overwritten from it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InventoryNet {
+    /// The owned weapons, a bit per weapon index (`0`: the host has not said yet).
+    pub owned: u32,
+    /// The ammunition, a count per [`crate::weapon_data::AmmoKind`] (hand grenades included).
+    pub ammo: [u16; crate::weapon_data::AMMO_KIND_COUNT],
+    /// Hundredths of a second left of each power-up, `0` for one that is not active.
+    pub power_ups: [u16; crate::items::POWERUP_COUNT],
+}
+
 /// One player as the host sent them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlayerNet {
@@ -130,6 +142,8 @@ pub struct PlayerNet {
     pub grounded: bool,
     /// Whether the body is crouched (T08-042).
     pub crouched: bool,
+    /// The weapons, ammunition and power-ups the seat has (T08-045).
+    pub inventory: InventoryNet,
 }
 
 #[path = "coop_events.rs"]
@@ -270,6 +284,9 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
         }
         session.set_held_weapon(p.slot, p.weapon);
         session.as_player(p.slot, |s| {
+            // T08-045: the power-up timers are the host seat's.
+            let now = s.play_time;
+            s.power_ups.set_centis_left(now, &p.inventory.power_ups);
             s.vitals.set_replicated(p.health, p.armor, p.alive);
             // The local player is predicted: reconciled with what the host did with the input
             // it acknowledges (T08-042). The others are placed from the interpolators below.
@@ -440,6 +457,7 @@ impl PlaySession {
             velocity: i.velocity,
             grounded: i.grounded,
             crouched: i.crouched,
+            inventory: i.inventory,
         })
     }
 
@@ -744,6 +762,13 @@ impl Writer {
         self.f32(p.velocity.y);
         self.f32(p.velocity.z);
         self.u8(u8::from(p.grounded) | (u8::from(p.crouched) << 1));
+        self.u32(p.inventory.owned);
+        for a in p.inventory.ammo {
+            self.u16(a);
+        }
+        for t in p.inventory.power_ups {
+            self.u16(t);
+        }
     }
     /// A matrix as its translation, rotation (four 16-bit parts) and scale (three 16-bit).
     fn transform(&mut self, m: &Mat4) {
@@ -853,6 +878,16 @@ impl<'a> Reader<'a> {
         let armor = self.f32()?;
         let velocity = Vec3::new(self.f32()?, self.f32()?, self.f32()?);
         let flags = self.u8()?;
+        let mut inventory = InventoryNet {
+            owned: self.u32()?,
+            ..InventoryNet::default()
+        };
+        for a in &mut inventory.ammo {
+            *a = self.u16()?;
+        }
+        for t in &mut inventory.power_ups {
+            *t = self.u16()?;
+        }
         Some(PlayerNet {
             slot,
             alive,
@@ -865,6 +900,7 @@ impl<'a> Reader<'a> {
             velocity,
             grounded: flags & 1 != 0,
             crouched: flags & 2 != 0,
+            inventory,
         })
     }
     fn transform(&mut self) -> Option<Mat4> {

@@ -718,3 +718,71 @@ fn a_number_key_that_changes_nothing_still_brings_the_list_up() {
         .expect("up with nothing owned");
     assert_eq!((list.selected, list.pressed), (0, Some(8)));
 }
+
+// ---- a co-op client's inventory (T08-045) ----
+
+fn client_with_host_weapons() -> (PlayerWeapons, WeaponDataCache, MemoryVfs) {
+    let mut cache = cache_with(&[
+        (12, data(0.0, 0.05, None, 0, 0)),
+        (1, data(0.0, 0.05, None, 0, 0)),
+        (3, data(0.0, 0.05, None, 0, 0)),
+    ]);
+    let vfs = MemoryVfs::new();
+    let mut owned = starting_weapons(false);
+    owned.insert(3);
+    let pw = PlayerWeapons::new(owned, AutoChangeWeapon::Off, 12, &mut cache, &vfs);
+    (pw, cache, vfs)
+}
+
+#[test]
+fn a_client_cannot_select_a_weapon_the_host_seat_lacks() {
+    let (mut client, mut cache, vfs) = client_with_host_weapons();
+    // The host seat owns only the Colt and the zap gun.
+    let mut host = OwnedWeapons::EMPTY;
+    host.insert(12);
+    host.insert(1);
+    let net = InventoryNet {
+        owned: host.bits(),
+        ..InventoryNet::default()
+    };
+    assert!(client.owned().contains(3));
+    client.apply_replicated(&net, Some(12), true, &mut cache, &vfs);
+    assert!(!client.owned().contains(3));
+    assert_eq!(
+        client.request_switch(SwitchRequest::Index(3), &mut cache, &vfs),
+        Err(SwitchDenied::NotOwned)
+    );
+    assert_eq!(
+        client.request_switch(SwitchRequest::Index(1), &mut cache, &vfs),
+        Ok(1)
+    );
+}
+
+#[test]
+fn the_replica_overwrites_a_drifted_ammo_count_but_not_while_firing() {
+    let (mut client, mut cache, vfs) = client_with_host_weapons();
+    client.ammo_mut().set_count(AmmoKind::Bullets, 90);
+    let mut net = client.inventory_net();
+    net.ammo[AmmoKind::Bullets.index()] = 40;
+    client.apply_replicated(&net, None, false, &mut cache, &vfs);
+    assert_eq!(client.ammo().count(AmmoKind::Bullets), 90, "firing: kept");
+    client.apply_replicated(&net, None, true, &mut cache, &vfs);
+    assert_eq!(client.ammo().count(AmmoKind::Bullets), 40);
+    assert_eq!(client.inventory_net().ammo, net.ammo);
+}
+
+#[test]
+fn a_held_weapon_the_host_seat_lost_is_put_down_for_its_weapon() {
+    let (mut client, mut cache, vfs) = client_with_host_weapons();
+    let mut host = OwnedWeapons::EMPTY;
+    host.insert(1);
+    let net = InventoryNet {
+        owned: host.bits(),
+        ..InventoryNet::default()
+    };
+    client.apply_replicated(&net, Some(1), true, &mut cache, &vfs);
+    assert!(client.is_switching());
+    client.step(0.1, false, &mut cache, &vfs);
+    client.step(0.1, false, &mut cache, &vfs);
+    assert_eq!(client.current(), Some(1));
+}

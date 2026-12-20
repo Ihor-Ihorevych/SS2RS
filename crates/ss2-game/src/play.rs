@@ -2936,6 +2936,10 @@ impl PlaySession {
     /// (incremented inside [`crate::items::try_apply`]) stays its own separate counter, same as
     /// before this task.
     pub fn collect_pickups(&mut self, weapons: Option<&mut PlayerWeapons>) -> Vec<PickedUp> {
+        // T08-045: a co-op client takes nothing itself: the host seat takes the item and says so.
+        if self.replica.is_some() {
+            return Vec::new();
+        }
         self.gameplay.net_tap_slot(self.active.0);
         // T10-020b: a body lying where it fell takes nothing.
         if !self.vitals.is_alive() {
