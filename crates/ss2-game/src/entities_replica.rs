@@ -1,6 +1,6 @@
 //! What a co-op replica takes from the host's world and puts into its own (T08-036).
 //!
-//! This is the world half of [`crate::coop_replication`]: it reads the dynamic state of a
+//! This is the world half of [`crate::play::coop_replication`]: it reads the dynamic state of a
 //! [`GameplayWorld`] into plain values ([`WorldNet`]) and writes such values back into another
 //! world of the same level. The bytes are the other module's business. It lives under `entities`
 //! because the state it touches is private to that module.
@@ -9,8 +9,8 @@
 //! animation), the bodies, item pickups, props, the phase of the breakable static models, doors,
 //! animated movers and the numbers of the level's progress. An entity the host made later than the
 //! level start (a spawner's copy) has no counterpart on the replica: it is made there from the
-//! same spawner's template ([`GameplayWorld::replica_find_or_make`]), and the two ids are tied
-//! together in [`GameplayWorld::replica_ids`]. An entity the host no longer has is removed here.
+//! same spawner's template (`replica_find_or_make`), and the two ids are tied
+//! together in `replica_ids`. An entity the host no longer has is removed here.
 //!
 //! **Stand-ins:** a prop's hulls, a door's hulls and the bodies' physics stay where the replica's
 //! own world put them; the spawnee of a spawner with several templates takes the template whose
