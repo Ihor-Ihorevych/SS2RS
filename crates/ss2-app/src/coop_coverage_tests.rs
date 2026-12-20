@@ -173,6 +173,7 @@ fn run_level(id: &str, budget_s: f64) {
     };
     let mut visited = 0usize;
     let mut shots = 0u32;
+    let mut deaths = 0u32;
     let mut f = 0u32;
     'route: for stop in &route {
         if started.elapsed().as_secs_f64() > budget_s {
@@ -207,6 +208,34 @@ fn run_level(id: &str, budget_s: f64) {
                     }
                 }
             }
+            if k % 60 == 0 {
+                // Dying puts the level back to its chapter, which a replica cannot follow yet (T08-057): keep both alive.
+                for slot in [PlayerSlot(0), PlayerSlot(1)] {
+                    hg.0.as_seat(slot, |s| s.raise_vitals_floor(100.0, 100.0));
+                }
+            }
+            if k % 60 == 30 {
+                // The weapons are the app's, not the session's: a stand-in gun hurts what is near the first player.
+                let at =
+                    hg.0.player_info(PlayerSlot(0))
+                        .map_or(Vec3::ZERO, |i| i.feet);
+                for t in hg.0.gameplay_mut().damage_targets_mut() {
+                    if t.is_puppet() && (t.position() - at).length() < 25.0 {
+                        let hit = DamageHit {
+                            amount: 45.0,
+                            damage_type: DamageType::Piercing,
+                            dealer: NO_DEALER,
+                            direction: Vec3::Z,
+                            point: t.position(),
+                        };
+                        shots += u32::from(t.receive_damage(hit));
+                    }
+                }
+            }
+            deaths += [PlayerSlot(0), PlayerSlot(1)]
+                .iter()
+                .filter(|&&slot| hg.0.player_info(slot).is_some_and(|i| !i.alive))
+                .count() as u32;
             if k % 30 == 0 {
                 let w = hg.0.gameplay();
                 seen.extend(w.alive_puppets().map(|p| p.entity.to_u64()));
@@ -240,7 +269,7 @@ fn run_level(id: &str, budget_s: f64) {
     let dead = cap.puppets.iter().filter(|p| !p.alive).count();
     eprintln!(
         "T08-054 {id}: {spawners} spawners, {triggers} trigger volumes, {} stops, {visited} visited, {:.0} s of game in {:.0} s; \
-         {} distinct puppets seen, at most {max_alive} alive at once, {by_spawner} spawner-made puppets at the end, {kills} kills, {shots} hits that landed, {dead} puppets dead at the end; \
+         {} distinct puppets seen, at most {max_alive} alive at once, {by_spawner} spawner-made puppets at the end, {kills} kills, {deaths} player-ticks dead, {shots} hits that landed, {dead} puppets dead at the end; \
          door/mover state changes {state_changes}, item count changes {item_changes}, doors {}, movers {}; counter {:?}; host seat 0 weapon {:?}",
         route.len(),
         f64::from(f) / 60.0,
@@ -252,6 +281,15 @@ fn run_level(id: &str, budget_s: f64) {
         hg.0.player_info(PlayerSlot(0)).map(|i| i.held_weapon),
     );
     if std::env::var_os("T08_054_DUMP").is_some() {
+        let rc = cg.0.gameplay().replica_capture();
+        for p in &cap.puppets {
+            let local = cg.0.gameplay().replica_local_id(p.id.to_u64());
+            let there = rc.puppets.iter().any(|q| q.id == local);
+            eprintln!(
+                "host puppet {:?} spawner {:?} kind {:#x} alive {} hidden {} at {:?}; on the replica: {there}",
+                p.id, p.spawner, p.kind, p.alive, p.hidden, p.position
+            );
+        }
         for i in &cap.items {
             let local = cg.0.gameplay().replica_local_id(i.id.to_u64());
             eprintln!(
@@ -266,8 +304,42 @@ fn run_level(id: &str, budget_s: f64) {
             );
         }
     }
+    // Alive and moving: a far puppet is sent every few snapshots (T08-051), so it may lag a little behind the host.
     if let Some(d) = first_difference(hg.0, cg.0) {
-        panic!("the replica differs from the host on {id}: {d}");
+        let lag = d.starts_with("puppet ")
+            && ["position:", "transform:", "animation", "movement animation"]
+                .iter()
+                .any(|k| d.contains(k));
+        assert!(lag, "the replica differs from the host on {id}: {d}");
+        eprintln!("T08-054 {id}: a moving puppet lags: {d}");
+    }
+    // Then everything dies and lies still: now the two worlds must be the same.
+    for _ in 0..8 {
+        for t in hg.0.gameplay_mut().damage_targets_mut() {
+            if t.is_puppet() {
+                let hit = DamageHit {
+                    amount: 1.0e6,
+                    damage_type: DamageType::Piercing,
+                    dealer: NO_DEALER,
+                    direction: Vec3::Z,
+                    point: t.position(),
+                };
+                t.receive_damage(hit);
+            }
+        }
+        for _ in 0..60 {
+            now += FRAME_US;
+            hrt.frame(&mut hg, &NetInput::default(), DT, now);
+            crt.frame(&mut cg, &NetInput::default(), DT, now);
+        }
+    }
+    for _ in 0..600 {
+        now += FRAME_US;
+        hrt.frame(&mut hg, &NetInput::default(), DT, now);
+        crt.frame(&mut cg, &NetInput::default(), DT, now);
+    }
+    if let Some(d) = first_difference(hg.0, cg.0) {
+        panic!("the replica differs from the host on {id} after everything died: {d}");
     }
 }
 
