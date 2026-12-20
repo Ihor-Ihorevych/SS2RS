@@ -57,6 +57,27 @@ fn cross_fade(
     pose
 }
 
+/// How long, seconds, a killed player's body takes to fall over.
+const FALL_SECONDS: f32 = 0.6;
+
+/// How far, metres, the fallen body is lifted so that its back lies on the floor (the fall turns it about the feet).
+const LIE_LIFT: f32 = 0.2;
+
+/// How far a body dead for `dead_for` seconds has fallen over, 0 (standing) to 1 (lying on its back).
+pub(crate) fn fall_progress(dead_for: f32) -> f32 {
+    let t = (dead_for / FALL_SECONDS).clamp(0.0, 1.0);
+    // Slow at first, then it drops.
+    t * t
+}
+
+/// Where a body with its feet at `feet`, turned `yaw`, dead for `dead_for` seconds is (T08-065).
+pub(crate) fn fallen_transform(feet: Vec3, yaw: f32, dead_for: f32) -> Mat4 {
+    let fall = fall_progress(dead_for);
+    let turn =
+        Quat::from_rotation_y(yaw) * Quat::from_rotation_x(std::f32::consts::FRAC_PI_2 * fall);
+    Mat4::from_rotation_translation(turn, feet + Vec3::Y * (LIE_LIFT * fall))
+}
+
 /// Where a hidden draw sits: far below any level, outside every view.
 fn hidden() -> Mat4 {
     Mat4::from_translation(Vec3::new(0.0, -100_000.0, 0.0))
@@ -114,6 +135,9 @@ pub(crate) struct PlayerBody {
     rolls: u64,
     /// The body of another player (T08-041): drawn whenever that player lives, whatever the view.
     other_player: bool,
+    /// Seconds another player's body has been dead (T08-065): it falls over back first and stays until the
+    /// respawn.
+    dead_for: f32,
     /// The clock of the last flash another player's shot was given (T08-048), for the rate limit.
     last_remote_flash: Option<f32>,
     /// The next flash of another player's shot is on the left-hand weapon (dual weapons alternate; T08-048).
@@ -304,10 +328,22 @@ impl PlayerBody {
             self.looked = true;
             self.animation = BodyAnimation::load(vfs, PLAYER_MODEL, PLAYER_PARAMS);
         }
+        let alive = session.vitals().is_alive();
+        if self.other_player {
+            self.dead_for = if alive { 0.0 } else { self.dead_for + dt };
+        }
+        // T08-065: another player's dead body stays, fallen, until the respawn: the original has no
+        // death clip for the player model, so this is a stand-in (the pose of standing, laid down).
         let behind = if self.other_player {
-            session.vitals().is_alive()
+            true
         } else {
             session.renders_in_third_person() || session.shows_dead_body()
+        };
+        // A dead body has dropped its weapons.
+        let hands = if self.other_player && !alive {
+            (None, None)
+        } else {
+            hands
         };
         self.follow_hands(renderer, vfs, cache, hands, session.hands_busy(), behind);
         if !behind {
@@ -378,7 +414,11 @@ impl PlayerBody {
             None => skinned.palette_of(&skinned.default_player(), time as f32),
         };
         let (feet, yaw) = session.body_placement();
-        self.transform = Mat4::from_rotation_translation(Quat::from_rotation_y(yaw), feet);
+        self.transform = if self.other_player {
+            fallen_transform(feet, yaw, self.dead_for)
+        } else {
+            Mat4::from_rotation_translation(Quat::from_rotation_y(yaw), feet)
+        };
         for i in 0..parts {
             renderer
                 .set_skinned_transform(first + i, self.transform)
@@ -655,6 +695,24 @@ mod remote_flash_tests {
         single.remote_fired(1.0);
         single.remote_fired(2.0);
         assert!(single.pending.iter().all(|p| !p.left));
+    }
+
+    #[test]
+    fn a_dead_body_falls_back_first_and_stays_down() {
+        let feet = Vec3::new(1.0, 2.0, 3.0);
+        // Alive: the usual standing transform.
+        assert!(fallen_transform(feet, 0.7, 0.0).abs_diff_eq(
+            Mat4::from_rotation_translation(Quat::from_rotation_y(0.7), feet),
+            1e-5
+        ));
+        // Long dead: the body's up axis lies along its back (yaw 0: +Z), a little above the feet.
+        let lying = fallen_transform(feet, 0.0, 10.0);
+        let up = lying.transform_vector3(Vec3::Y);
+        assert!(up.abs_diff_eq(Vec3::Z, 1e-5), "{up}");
+        assert!((lying.w_axis.y - (feet.y + LIE_LIFT)).abs() < 1e-5);
+        // It does not fall at once, and does not move once down.
+        assert!(fall_progress(0.1) < 0.1);
+        assert_eq!(fall_progress(FALL_SECONDS), fall_progress(99.0));
     }
 
     #[test]

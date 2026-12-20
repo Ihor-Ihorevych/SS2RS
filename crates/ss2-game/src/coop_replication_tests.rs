@@ -1066,3 +1066,44 @@ fn a_host_seat_tells_nothing_of_its_voice_to_clients_and_hears_a_remote_seat_pla
         "{heard:?}"
     );
 }
+
+#[test]
+fn the_left_hand_weapon_of_a_seat_goes_through_the_snapshot() {
+    let (mut host, mut replica) = pair();
+    assert!(host.seat_player(PlayerSlot(1), "Two"));
+    run(&mut host, 2);
+    let left_of = |r: &PlaySession| {
+        r.replica_players()
+            .iter()
+            .find(|p| p.slot == PlayerSlot(1))
+            .map(|p| p.left_weapon)
+            .expect("the seat is in the snapshot")
+    };
+    host.set_held_weapon(PlayerSlot(1), Some(2));
+    host.set_held_left_weapon(PlayerSlot(1), Some(2));
+    let with = encode_snapshot(&host, PlayerSlot(1));
+    apply_snapshot(&mut replica, 3, 0, &with);
+    assert_eq!(left_of(&replica), Some(2));
+    assert_eq!(
+        replica.player_info(PlayerSlot(1)).unwrap().held_left_weapon,
+        Some(2)
+    );
+    // Put away: none again, and the record keeps its size (one byte, delta friendly).
+    host.set_held_left_weapon(PlayerSlot(1), None);
+    let without = encode_snapshot(&host, PlayerSlot(1));
+    assert_eq!(with.len(), without.len());
+    apply_snapshot(&mut replica, 4, 0, &without);
+    assert_eq!(left_of(&replica), None);
+    let delta = ss2_transport::delta::encode_delta(&with, &without).len();
+    println!(
+        "T08-065: the left weapon adds 1 byte a seat; a change of it costs a delta of {delta} bytes of {}",
+        with.len()
+    );
+    assert!(delta < with.len() / 4);
+}
+
+#[test]
+fn a_body_in_the_test_room_is_out_of_water() {
+    let (host, _) = pair();
+    assert!(host.wading_at(Vec3::new(0.0, 0.0, 0.0)).is_none());
+}

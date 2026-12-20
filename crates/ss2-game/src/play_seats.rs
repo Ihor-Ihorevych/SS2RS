@@ -321,6 +321,25 @@ impl PlaySession {
         }
     }
 
+    /// Tell the session which weapon the left hand of `slot` holds, when it has two (T08-065).
+    pub fn set_held_left_weapon(&mut self, slot: PlayerSlot, weapon: Option<u16>) {
+        if let Some(Some(seat)) = self.seat_info.get_mut(slot.index()) {
+            seat.held_left = weapon;
+        }
+    }
+
+    /// How deep in water the feet of a body at `feet` stand (T08-065): from the level's own water
+    /// boxes, so a replica knows it without being told.
+    #[must_use]
+    pub fn wading_at(&self, feet: Vec3) -> Option<crate::fluids::Wading> {
+        let height = crate::player_hull::PLAYER_HULL_HEIGHT;
+        let column = self.gameplay.fluid_at(feet, height)?;
+        Some(crate::fluids::Wading {
+            surface: column.surface,
+            ratio: column.ratio(feet.y, crate::player_hull::PLAYER_HULL_RADIUS, height),
+        })
+    }
+
     /// Tell the session what the app's inventory of `slot` owns, for the snapshot (T08-045); only the
     /// weapons and ammunition count, the power-ups are the session's own.
     pub fn set_seat_inventory(&mut self, slot: PlayerSlot, inventory: InventoryNet) {
@@ -343,10 +362,11 @@ impl PlaySession {
     pub fn player_info(&self, slot: PlayerSlot) -> Option<PlayerInfo> {
         let seat = self.seat_info.get(slot.index())?.as_ref()?;
         let held_weapon = seat.held_weapon;
+        let held_left = seat.held_left;
         let mut inventory = seat.inventory;
         if slot == self.active {
             inventory.power_ups = self.power_ups.centis_left(self.play_time);
-            return Some(PlayerInfo::of(self, held_weapon, inventory));
+            return Some(PlayerInfo::of(self, held_weapon, held_left, inventory));
         }
         let p = self.parked.get(slot.index())?.as_deref()?;
         Some(PlayerInfo {
@@ -361,6 +381,8 @@ impl PlaySession {
             velocity: p.walker.velocity,
             flying: p.mode == Mode::Fly,
             held_weapon,
+            held_left_weapon: held_left,
+            wading: self.wading_at(p.walker.position),
             deaths: p.deaths,
             inventory: InventoryNet {
                 power_ups: p.power_ups.centis_left(self.play_time),
@@ -521,6 +543,8 @@ pub(super) struct SeatInfo {
     pub(super) name: String,
     pub(super) last_input: NetInput,
     pub(super) held_weapon: Option<u16>,
+    /// The weapon in the left hand of a player with two (T08-065).
+    pub(super) held_left: Option<u16>,
     /// The owned weapons and ammunition the app said (T08-045).
     pub(super) inventory: InventoryNet,
     /// What this seat has killed and scored (T08-052).
@@ -549,6 +573,7 @@ impl SeatInfo {
             name: name.chars().take(32).collect(),
             last_input: NetInput::default(),
             held_weapon: None,
+            held_left: None,
             inventory: InventoryNet::default(),
             kills: 0,
             score: 0,
@@ -582,6 +607,10 @@ pub struct PlayerInfo {
     pub flying: bool,
     /// The weapon slot the app said the player holds ([`PlaySession::set_held_weapon`]).
     pub held_weapon: Option<u16>,
+    /// The weapon in the left hand, for a player with two (T08-065).
+    pub held_left_weapon: Option<u16>,
+    /// How deep in water the feet stand (T08-065), from the level's water.
+    pub wading: Option<crate::fluids::Wading>,
     /// How many times the player died.
     pub deaths: u32,
     /// What the seat owns (T08-045).
@@ -589,7 +618,12 @@ pub struct PlayerInfo {
 }
 
 impl PlayerInfo {
-    fn of(s: &PlaySession, held_weapon: Option<u16>, inventory: InventoryNet) -> Self {
+    fn of(
+        s: &PlaySession,
+        held_weapon: Option<u16>,
+        held_left_weapon: Option<u16>,
+        inventory: InventoryNet,
+    ) -> Self {
         Self {
             feet: s.walker.position,
             yaw: s.camera.yaw(),
@@ -602,6 +636,8 @@ impl PlayerInfo {
             velocity: s.walker.velocity,
             flying: s.mode == Mode::Fly,
             held_weapon,
+            held_left_weapon,
+            wading: s.wading_at(s.walker.position),
             deaths: s.deaths,
             inventory,
         }
