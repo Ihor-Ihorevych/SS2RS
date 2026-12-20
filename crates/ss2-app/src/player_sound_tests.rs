@@ -51,3 +51,10 @@ fn the_retail_player_is_heard() {
     player.world(&mut audio, &vfs, &[WorldSound::PlayerDiving { on: false }]);
     assert!(!player.diving(&audio));
 }
+
+#[test]
+fn another_players_pickup_is_heard_only_near_and_quieter() {
+    use crate::player_sound::{OTHER_PICKUP_NEAR, OTHER_PICKUP_VOLUME, other_pickup_volume};
+    assert_eq!(other_pickup_volume(3.0), Some(OTHER_PICKUP_VOLUME));
+    assert_eq!(other_pickup_volume(OTHER_PICKUP_NEAR + 1.0), None);
+}

@@ -403,6 +403,8 @@ impl FightAudio {
                     position,
                 } => self.delivered(audio, vfs, projectile, *position),
                 WorldSound::PickedUp { .. }
+                | WorldSound::OtherPickup { .. }
+                | WorldSound::OtherPlayer { .. }
                 | WorldSound::Player { .. }
                 | WorldSound::Step { .. }
                 | WorldSound::WaterStep { .. }

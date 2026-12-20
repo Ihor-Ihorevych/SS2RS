@@ -2194,9 +2194,11 @@ impl PlaySession {
         // In the water the player is held, not falling.
         let held = self.walker.grounded || self.walker.pose() != WaterPose::Land;
         if let Some(event) = self.voice.moved(held, jumped, dt) {
-            self.gameplay
-                .queue_world_sound(WorldSound::Player { event });
+            self.queue_voice(event);
         }
+        // T08-063: another seat's steps are not queued: every machine derives them from the replicated
+        // state of the body (`crate::seat_feel`), so they are heard once and alike on host and clients.
+        let own = self.active == self.local;
         for step in self.walker.footsteps() {
             // T07-018: a step in shallow water splashes at the surface; deeper, a step is silent.
             let sound = match step.fluid_surface {
@@ -2229,7 +2231,22 @@ impl PlaySession {
                     }
                 }
             };
-            self.gameplay.queue_world_sound(sound);
+            if own {
+                self.gameplay.queue_world_sound(sound);
+            }
+        }
+    }
+
+    /// A cry of the player model (T08-063): the own cry is heard as the listener's; another seat's
+    /// wound and death cries are placed at its head, its jumps, landings and breath are not queued here.
+    fn queue_voice(&mut self, event: &'static str) {
+        if self.active == self.local {
+            self.gameplay
+                .queue_world_sound(WorldSound::Player { event });
+        } else if event.starts_with("Wound") || event.starts_with("Death") {
+            let position = self.walker.position + Vec3::Y * 1.6;
+            self.gameplay
+                .queue_world_sound(WorldSound::OtherPlayer { event, position });
         }
     }
 
@@ -2245,17 +2262,24 @@ impl PlaySession {
             crate::fluids::PLAYER_BREATH_SECONDS,
             player::NOMINAL_HEALTH,
         );
+        let own = self.active == self.local;
         let voice = |gameplay: &mut GameplayWorld, event: &'static str| {
-            gameplay.queue_world_sound(WorldSound::Player { event });
+            if own {
+                gameplay.queue_world_sound(WorldSound::Player { event });
+            }
         };
         if events.dived {
-            self.gameplay
-                .queue_world_sound(WorldSound::PlayerDiving { on: true });
+            if own {
+                self.gameplay
+                    .queue_world_sound(WorldSound::PlayerDiving { on: true });
+            }
             voice(&mut self.gameplay, "DiveIn");
         }
         if let Some(inhale) = events.surfaced {
-            self.gameplay
-                .queue_world_sound(WorldSound::PlayerDiving { on: false });
+            if own {
+                self.gameplay
+                    .queue_world_sound(WorldSound::PlayerDiving { on: false });
+            }
             voice(&mut self.gameplay, "DiveOut");
             voice(&mut self.gameplay, inhale.event());
         }
@@ -2286,7 +2310,7 @@ impl PlaySession {
     /// Out of the water at once (flying, a ride, a respawn): the dive ends without a sound but
     /// its loop (T07-018).
     fn leave_water(&mut self) {
-        if self.breath.is_under() {
+        if self.breath.is_under() && self.active == self.local {
             self.gameplay
                 .queue_world_sound(WorldSound::PlayerDiving { on: false });
         }
@@ -2348,8 +2372,7 @@ impl PlaySession {
             None
         };
         if let Some(event) = cry {
-            self.gameplay
-                .queue_world_sound(WorldSound::Player { event });
+            self.queue_voice(event);
         }
         if outcome.died {
             self.note_abyss_death(&damage);
@@ -2570,8 +2593,7 @@ impl PlaySession {
 
     /// An event of the player's sound scheme, to be heard.
     fn player_sound(&mut self, event: &'static str) {
-        self.gameplay
-            .queue_world_sound(crate::world_sounds::WorldSound::Player { event });
+        self.queue_voice(event);
         // The grab and the throw are also played by his body (the original's `ObjectGrab`,
         // `ObjectThrowPrepare` and `ObjectThrow` handlers play the scheme's animation too).
         if matches!(event, "ObjectGrab" | "ObjectThrowPrepare" | "ObjectThrow") {
@@ -3000,6 +3022,7 @@ impl PlaySession {
             return Vec::new();
         }
         self.gameplay.net_tap_slot(self.active.0);
+        self.gameplay.set_local_slot(u32::from(self.local.0));
         // T10-020b: a body lying where it fell takes nothing.
         if !self.vitals.is_alive() {
             return Vec::new();

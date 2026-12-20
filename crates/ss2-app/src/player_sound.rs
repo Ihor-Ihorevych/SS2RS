@@ -56,12 +56,26 @@ const STEP_EVENT: &str = "Step";
 /// `psr_fStepHotSpot` and `psr_fStepFallOff` of the global parameters' puppet sound ranges.
 const STEP_RANGE: (f32, f32) = (1.0, 25.0);
 
+/// How far from the listener, metres, another player's pickup is still heard (T08-063).
+pub(crate) const OTHER_PICKUP_NEAR: f32 = 20.0;
+/// How loud another player's pickup is next to one's own.
+pub(crate) const OTHER_PICKUP_VOLUME: f32 = 0.5;
+
+/// The volume at which a pickup of another seat is heard from `distance` metres, or `None` when too far.
+pub(crate) fn other_pickup_volume(distance: f32) -> Option<f32> {
+    (distance <= OTHER_PICKUP_NEAR).then_some(OTHER_PICKUP_VOLUME)
+}
+
 /// The player's sounds of the level being played.
 pub(crate) struct PlayerAudio {
     book: SchemeBook,
     steps: ContactAudio,
     voice: Voices,
     pickups: Voices,
+    /// The cries and pickups of the other players (T08-063).
+    others: Voices,
+    /// Where the ears are (set each frame by [`Self::listen_at`]).
+    listener: ss2_core::math::Vec3,
     /// The diving loop while it plays.
     diving: Option<VoiceId>,
     rng: SoundRng,
@@ -75,6 +89,8 @@ impl PlayerAudio {
             steps: ContactAudio::with_range(materials, STEP_RANGE),
             voice: Voices::new(2),
             pickups: Voices::new(4),
+            others: Voices::new(6),
+            listener: ss2_core::math::Vec3::ZERO,
             diving: None,
             rng: SoundRng::new(0x9A7_0030),
         }
@@ -97,6 +113,22 @@ impl PlayerAudio {
         self.steps.prepare(audio, vfs, STEP_EVENT);
     }
 
+    /// Where the ears are, for the pickups of other players that are heard only near.
+    pub(crate) fn listen_at(&mut self, listener: ss2_core::math::Vec3) {
+        self.listener = listener;
+    }
+
+    /// A footstep of another player at `position` on `material` (T08-063).
+    pub(crate) fn other_step(
+        &mut self,
+        audio: &mut dyn Audio,
+        vfs: &dyn Vfs,
+        material: ss2_physics::query::PhysMaterialId,
+        position: ss2_core::math::Vec3,
+    ) {
+        self.world(audio, vfs, &[WorldSound::Step { material, position }]);
+    }
+
     /// Play what of `events` is the player's.
     pub(crate) fn world(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs, events: &[WorldSound]) {
         for event in events {
@@ -112,6 +144,25 @@ impl PlayerAudio {
                     let choices = self.book.choices(audio, vfs, model, PICKUP_EVENT);
                     if let Some((sound, params)) = choose(choices, &mut self.rng) {
                         self.pickups.play(audio, sound, &params);
+                    }
+                }
+                WorldSound::OtherPlayer { event, position } => {
+                    let choices = self.book.choices(audio, vfs, PLAYER_MODEL, event);
+                    if let Some((sound, params)) = choose(choices, &mut self.rng) {
+                        self.others.play(audio, sound, &params.at(*position));
+                    }
+                }
+                WorldSound::OtherPickup { model, position } => {
+                    if let Some(volume) = other_pickup_volume((*position - self.listener).length())
+                    {
+                        let choices = self.book.choices(audio, vfs, model, PICKUP_EVENT);
+                        if let Some((sound, params)) = choose(choices, &mut self.rng) {
+                            self.others.play(
+                                audio,
+                                sound,
+                                &params.at(*position).with_volume(params.volume * volume),
+                            );
+                        }
                     }
                 }
                 WorldSound::Step { material, position } => {
@@ -177,7 +228,7 @@ impl PlayerAudio {
     pub(crate) fn playing(&self, audio: &dyn Audio) -> [usize; 3] {
         [
             self.voice.playing(audio),
-            self.pickups.playing(audio),
+            self.pickups.playing(audio) + self.others.playing(audio),
             self.steps.playing(audio),
         ]
     }

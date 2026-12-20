@@ -85,6 +85,7 @@ pub mod ride_flight;
 pub mod rides;
 pub mod rules;
 pub mod save_game;
+pub mod seat_feel;
 pub mod senses;
 mod serde_array;
 pub mod settings;

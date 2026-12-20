@@ -19,7 +19,8 @@
 //! **Stand-ins.** A puppet's "hit" has no kind in the data: it is a loss of health, heavy from
 //! [`HEAVY_HIT`]. A remote player's weapon is reported on the first tick the fire key is down and
 //! then every [`FIRE_REPEAT`] seconds, not once per shot. The bones of a broken model are not
-//! sent. The steps and the breath of other players are not sent.
+//! sent. The steps, jumps and landings of other players are not sent: every machine derives them from the
+//! replicated body ([`crate::seat_feel`], T08-063); pain and death cries come from the player events.
 
 use ss2_core::math::{Quat, Vec3};
 use ss2_sim::EntityId;
@@ -729,6 +730,8 @@ impl NetEvent {
                 model: model.clone(),
             },
             WorldSound::Player { .. }
+            | WorldSound::OtherPickup { .. }
+            | WorldSound::OtherPlayer { .. }
             | WorldSound::Step { .. }
             | WorldSound::WaterStep { .. }
             | WorldSound::PlayerDiving { .. } => return None,

@@ -284,6 +284,7 @@ impl PlaySession {
     pub fn set_local_player(&mut self, slot: PlayerSlot) {
         if self.switch_active(slot) {
             self.local = slot;
+            self.gameplay.set_local_slot(u32::from(slot.0));
         }
     }
 

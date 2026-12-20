@@ -2643,6 +2643,8 @@ pub struct GameplayWorld {
     /// T08-055: the seat whose turn it is (a session sets it as it steps one), for the script
     /// queries that name "the player that did it" (`GetPicker`, `GetLastDamager`, `MarkFulfilled`).
     acting_slot: u32,
+    /// T08-063: the seat of the screen this world is heard on; another seat's pickup sounds are placed and quieter.
+    local_slot: u32,
     /// The number a script keeps on an entity (`SetCustomData`, `GetCustomData`; T09-246: the arrows a player
     /// collected for the crossbow turret of `5_7_bossarena`).
     custom_data: BTreeMap<EntityId, i64>,
@@ -2932,6 +2934,7 @@ impl GameplayWorld {
             picked_items: BTreeSet::new(),
             picked_by: BTreeMap::new(),
             acting_slot: 0,
+            local_slot: 0,
             custom_data: BTreeMap::new(),
             rides: rides_glue::RideState::default(),
             gone_without_procedure: BTreeMap::new(),
@@ -5140,9 +5143,19 @@ impl GameplayWorld {
         if !granted.is_empty() {
             for id in &granted {
                 // T06-030: the item's own pickup sound.
-                if let Some(model) = self.items.remove(id).and_then(|i| i.model_path) {
-                    self.sounds
-                        .push(crate::world_sounds::WorldSound::PickedUp { model });
+                // T08-063: a pickup of another seat is heard where the item lay, not as the own.
+                let item = self.items.remove(id);
+                let at = item.as_ref().map(|i| i.model_transform.w_axis.truncate());
+                if let Some(model) = item.and_then(|i| i.model_path) {
+                    let sound = if self.acting_slot == self.local_slot {
+                        crate::world_sounds::WorldSound::PickedUp { model }
+                    } else {
+                        crate::world_sounds::WorldSound::OtherPickup {
+                            model,
+                            position: at.unwrap_or_default(),
+                        }
+                    };
+                    self.sounds.push(sound);
                 }
                 self.refused_items.remove(id);
                 self.picked_items.insert(*id);
