@@ -108,6 +108,8 @@ impl CoopViews {
 #[derive(Debug)]
 struct Sent {
     snap: u32,
+    /// The snapshot in which the record last differed from the one before.
+    changed_at: u32,
     record: Vec<u8>,
     pos: Vec3,
 }
@@ -147,7 +149,13 @@ struct Cand {
     pos: Vec3,
     cost: usize,
     score: f32,
+    changed_at: u32,
 }
+
+/// An entity that stopped changing is told again every this many snapshots...
+const REPEAT_EVERY: u32 = 3;
+/// ... for this many snapshots after its last change.
+const REPEAT_FOR: u32 = 13;
 
 /// What an entity that waited past [`Budget::max_skip`] gets on top of its score: it goes before
 /// every other candidate, but the cap still holds (only *always* ones and new ones are forced).
@@ -176,6 +184,7 @@ impl ViewerState {
                 p.id,
                 Sent {
                     snap: now,
+                    changed_at: now,
                     record: w.0,
                     pos: p.position,
                 },
@@ -189,6 +198,7 @@ impl ViewerState {
                 b.id,
                 Sent {
                     snap: now,
+                    changed_at: now,
                     record: w.0,
                     pos: b.position,
                 },
@@ -265,13 +275,24 @@ impl ViewerState {
             let moved = prev.map_or(0.0, |s| (s.pos - pos).length());
             let cost = record.len() + extra;
             let urgency = age.min(64) as f32 * 4.0 + moved.min(10.0) * 3.0 - dist * 0.05;
+            let changed_at = match prev {
+                Some(s) if !changed => s.changed_at,
+                _ => now,
+            };
             let (is_must, score) = if prev.is_none() {
                 (true, 0.0)
             } else if !changed {
-                if age < cfg.refresh {
+                // The last change is told again a few times (the snapshots are not
+                // acknowledged here, a lost one would leave the replica wrong for good), then
+                // rarely.
+                let repeat = now.saturating_sub(changed_at) < REPEAT_FOR && age >= REPEAT_EVERY;
+                if repeat {
+                    (false, 50.0 + urgency)
+                } else if age >= cfg.refresh {
+                    (false, 1.0 + urgency)
+                } else {
                     return;
                 }
-                (false, 1.0 + urgency)
             } else {
                 match class {
                     Class::Always => (true, 0.0),
@@ -295,6 +316,7 @@ impl ViewerState {
                 pos,
                 cost,
                 score,
+                changed_at,
             };
             if is_must {
                 must.push(cand);
@@ -343,6 +365,7 @@ impl ViewerState {
                 c.id,
                 Sent {
                     snap: now,
+                    changed_at: c.changed_at,
                     record: c.record,
                     pos: c.pos,
                 },

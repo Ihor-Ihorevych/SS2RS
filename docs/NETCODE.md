@@ -112,7 +112,7 @@ each puppet, item and prop, and sorts them by distance to the nearest player and
 | always | bosses, shooters, scripted, knocked out, dead, within 35 m of a player, new ones | whenever changed, even over the cap |
 | near | within 80 m | whenever changed, until the cap is reached |
 | far | the rest | when changed, every 4th snapshot (spread by id) |
-| asleep | unchanged | not at all; a low-priority refresh every 32 snapshots heals a lost snapshot |
+| asleep | unchanged | not at all, except a change is told again every 3rd snapshot for 13 snapshots (snapshots are not acknowledged to the game layer) and a low-priority refresh every 32 |
 
 The payload cap defaults to 6000 bytes (`PlaySession::set_coop_budget`). Beyond the always class, entities are taken by
 priority until it is full: first those that waited 8 snapshots or more (starvation guard, best effort), then near before
