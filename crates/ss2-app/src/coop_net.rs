@@ -1,0 +1,331 @@
+//! The real network behind the co-op loops (T08-040): adapters from the transport endpoints to the
+//! [`HostLink`] / [`ClientLink`] traits, the app clock, and the construction from the command line.
+//!
+//! The endpoints hand a host a client's input for tick `t` only once the host has reached `t`, and never hand out a
+//! late one. The client therefore labels its inputs with the **host's** tick it expects them to arrive at, plus a small
+//! lead, while the runtime keeps counting its own ticks (for prediction). [`NetClientLink`] converts between the two:
+//! it estimates the host tick from the snapshots (tick, arrival time, round-trip) and maps the acknowledged wire tick
+//! back to the runtime's tick.
+
+use std::collections::VecDeque;
+use std::net::{SocketAddr, ToSocketAddrs};
+use std::time::Instant;
+
+use ss2_game::coop::{CoopHost, CoopReplica, NetInput, TICK_HZ};
+use ss2_net::protocol::{Handshake, ProtocolVersion, Schema};
+use ss2_net::session::PeerId;
+use ss2_transport::{
+    ClientConfig, ClientEndpoint, ClientEvent, HostConfig, HostEndpoint, HostEvent, Transport,
+    UdpTransport,
+};
+
+use crate::coop_runtime::{
+    ClientLink, ClientLinkEvent, ClientRuntime, HostLink, HostLinkEvent, HostRuntime,
+};
+
+/// Ticks of margin an input is sent ahead of the host tick it is expected to meet.
+const INPUT_LEAD_TICKS: u64 = 3;
+/// How far ahead of the estimate the labels may run before a tick's input is not sent (a clock drift guard).
+const MAX_AHEAD_TICKS: u64 = 8;
+/// Players at most, the host's seat included.
+const MAX_PLAYERS: u8 = 4;
+
+/// What this build speaks: bumped with the wire layout of the co-op messages.
+pub fn handshake() -> Handshake {
+    let schema = Schema::new().message(
+        "coop",
+        &[
+            ("input", "NetInput[20]"),
+            ("snapshot", "bytes"),
+            ("event", "bytes"),
+        ],
+    );
+    Handshake {
+        version: ProtocolVersion::new(0, 1),
+        schema_hash: schema.hash(),
+    }
+}
+
+/// A hash of a level name, so a client on another level is refused (FNV-1a over the lower-cased name).
+pub fn level_hash(level: &str) -> u64 {
+    level
+        .to_ascii_lowercase()
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3)
+        })
+}
+
+/// A monotonic microsecond clock.
+pub struct AppClock(Instant);
+
+impl AppClock {
+    /// A clock starting at zero now.
+    pub fn new() -> Self {
+        Self(Instant::now())
+    }
+
+    /// Microseconds since [`AppClock::new`].
+    pub fn now_us(&self) -> u64 {
+        u64::try_from(self.0.elapsed().as_micros()).unwrap_or(u64::MAX)
+    }
+}
+
+impl Default for AppClock {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The host adapter.
+// ---------------------------------------------------------------------------------------------------------------
+
+/// A [`HostEndpoint`] as a [`HostLink`].
+pub struct NetHostLink<T: Transport> {
+    ep: HostEndpoint<T>,
+}
+
+impl<T: Transport> NetHostLink<T> {
+    /// Wraps an endpoint.
+    pub fn new(ep: HostEndpoint<T>) -> Self {
+        Self { ep }
+    }
+
+    /// The endpoint.
+    pub fn endpoint(&self) -> &HostEndpoint<T> {
+        &self.ep
+    }
+}
+
+impl<T: Transport> HostLink for NetHostLink<T> {
+    fn poll(&mut self, now_us: u64) -> Vec<HostLinkEvent> {
+        self.ep
+            .poll(now_us)
+            .into_iter()
+            .filter_map(|e| match e {
+                HostEvent::Joined { slot, name } => Some(HostLinkEvent::Joined { slot, name }),
+                HostEvent::Left { slot } => Some(HostLinkEvent::Left { slot }),
+                HostEvent::Input { slot, tick, bytes } => {
+                    Some(HostLinkEvent::Input { slot, tick, bytes })
+                }
+                // The seat is kept and the endpoint sends the client a full snapshot by itself.
+                HostEvent::Rejoined { .. } => None,
+            })
+            .collect()
+    }
+
+    fn send_snapshot(&mut self, slot: u8, tick: u32, acked_input_tick: u32, bytes: &[u8]) {
+        self.ep.send_snapshot(slot, tick, acked_input_tick, bytes);
+    }
+
+    fn send_event(&mut self, bytes: &[u8]) {
+        self.ep.send_event(bytes);
+    }
+
+    fn kick(&mut self, slot: u8, reason: &str) {
+        self.ep.kick(slot, reason);
+    }
+
+    fn flush(&mut self, now_us: u64) {
+        self.ep.flush(now_us);
+    }
+
+    fn set_tick(&mut self, next_tick: u32) {
+        self.ep.set_tick(next_tick);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The client adapter.
+// ---------------------------------------------------------------------------------------------------------------
+
+/// A [`ClientEndpoint`] as a [`ClientLink`], with the tick conversion described in the module docs.
+pub struct NetClientLink<T: Transport> {
+    ep: ClientEndpoint<T>,
+    now_us: u64,
+    /// The latest snapshot: (host tick, local arrival time).
+    last_snapshot: Option<(u32, u64)>,
+    /// The last wire label used.
+    last_wire: u32,
+    /// (runtime tick, wire tick) of the inputs not yet acknowledged.
+    sent: VecDeque<(u32, u32)>,
+}
+
+impl<T: Transport> NetClientLink<T> {
+    /// Wraps an endpoint that is already connecting.
+    pub fn new(ep: ClientEndpoint<T>) -> Self {
+        Self {
+            ep,
+            now_us: 0,
+            last_snapshot: None,
+            last_wire: 0,
+            sent: VecDeque::new(),
+        }
+    }
+
+    /// The endpoint.
+    pub fn endpoint(&self) -> &ClientEndpoint<T> {
+        &self.ep
+    }
+
+    /// The host tick an input sent now will meet, or `None` before the first snapshot.
+    fn expected_host_tick(&self) -> Option<u64> {
+        let (tick, at) = self.last_snapshot?;
+        let since = self.now_us.saturating_sub(at) + self.ep.rtt_us().unwrap_or(0);
+        Some(u64::from(tick) + since * u64::from(TICK_HZ) / 1_000_000)
+    }
+
+    /// The runtime tick that wire tick `acked` stands for (everything up to it is acknowledged).
+    fn runtime_ack(&mut self, acked: u32) -> u32 {
+        let mut out = 0;
+        while let Some(&(rt, wire)) = self.sent.front() {
+            if wire > acked {
+                break;
+            }
+            out = rt;
+            self.sent.pop_front();
+        }
+        out
+    }
+}
+
+impl<T: Transport> ClientLink for NetClientLink<T> {
+    fn poll(&mut self, now_us: u64) -> Vec<ClientLinkEvent> {
+        self.now_us = now_us;
+        let events = self.ep.poll(now_us);
+        let mut out = Vec::with_capacity(events.len());
+        for e in events {
+            out.push(match e {
+                // The endpoint is winning its seat back; the loop sees Connected or Disconnected next.
+                ClientEvent::Reconnecting => continue,
+                ClientEvent::Connected { slot } => ClientLinkEvent::Connected { slot },
+                ClientEvent::Refused { reason } => ClientLinkEvent::Refused { reason },
+                ClientEvent::Disconnected { reason } => ClientLinkEvent::Disconnected { reason },
+                ClientEvent::Event { bytes } => ClientLinkEvent::Event { bytes },
+                ClientEvent::Snapshot {
+                    tick,
+                    acked_input_tick,
+                    bytes,
+                } => {
+                    self.last_snapshot = Some((tick, now_us));
+                    ClientLinkEvent::Snapshot {
+                        tick,
+                        acked_input_tick: self.runtime_ack(acked_input_tick),
+                        bytes,
+                    }
+                }
+            });
+        }
+        out
+    }
+
+    fn send_input(&mut self, tick: u32, bytes: &[u8]) {
+        let Some(expected) = self.expected_host_tick() else {
+            // No host tick known yet: nothing is sent, and the input counts as acknowledged at once.
+            self.sent.push_back((tick, 0));
+            return;
+        };
+        let target = expected + INPUT_LEAD_TICKS;
+        let next = u64::from(self.last_wire) + 1;
+        if next > target + MAX_AHEAD_TICKS {
+            // Running ahead of the host: this tick is folded into the previous label.
+            self.sent.push_back((tick, self.last_wire));
+            return;
+        }
+        let wire = u32::try_from(next.max(target)).unwrap_or(u32::MAX);
+        self.last_wire = wire;
+        self.sent.push_back((tick, wire));
+        self.ep.send_input(wire, bytes);
+    }
+
+    fn disconnect(&mut self) {
+        self.ep.disconnect();
+    }
+
+    fn flush(&mut self, now_us: u64) {
+        self.ep.flush(now_us);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Construction and the per-frame drivers.
+// ---------------------------------------------------------------------------------------------------------------
+
+/// The host's runtime over UDP on `0.0.0.0:port`, refusing clients on another level.
+///
+/// # Errors
+/// The port could not be bound.
+pub fn udp_host(port: u16, level: &str) -> Result<HostRuntime<NetHostLink<UdpTransport>>, String> {
+    let transport = UdpTransport::bind(("0.0.0.0", port))
+        .map_err(|e| format!("--host: cannot listen on UDP port {port}: {e}"))?;
+    let mut cfg = HostConfig::new(handshake());
+    cfg.max_players = MAX_PLAYERS;
+    cfg.tick_hz = TICK_HZ;
+    cfg.mod_hash = level_hash(level);
+    Ok(HostRuntime::new(NetHostLink::new(HostEndpoint::new(
+        transport, cfg,
+    ))))
+}
+
+/// The client's runtime joining the host at `addr` (`HOST:PORT`).
+///
+/// # Errors
+/// The address does not resolve or no socket could be opened.
+pub fn udp_client(
+    addr: &str,
+    name: &str,
+    level: &str,
+    now_us: u64,
+) -> Result<ClientRuntime<NetClientLink<UdpTransport>>, String> {
+    let remote: SocketAddr = addr
+        .to_socket_addrs()
+        .map_err(|e| format!("--connect: cannot resolve {addr:?}: {e}"))?
+        .next()
+        .ok_or_else(|| format!("--connect: {addr:?} has no address"))?;
+    let mut transport = UdpTransport::bind_for(remote)
+        .map_err(|e| format!("--connect: cannot open a UDP socket: {e}"))?;
+    let server = transport.connect_to(remote);
+    Ok(client_over(transport, server, name, level, now_us))
+}
+
+/// A client runtime over any transport (the tests use the loopback).
+pub fn client_over<T: Transport>(
+    transport: T,
+    server: PeerId,
+    name: &str,
+    level: &str,
+    now_us: u64,
+) -> ClientRuntime<NetClientLink<T>> {
+    let mut cfg = ClientConfig::new(handshake(), name);
+    cfg.mod_hash = level_hash(level);
+    ClientRuntime::new(NetClientLink::new(ClientEndpoint::connect(
+        transport, server, cfg, now_us,
+    )))
+}
+
+/// One host frame: what `app.rs` calls instead of stepping the session itself when the run is a host.
+pub fn host_frame<T: Transport, G: CoopHost>(
+    rt: &mut HostRuntime<NetHostLink<T>>,
+    clock: &AppClock,
+    game: &mut G,
+    local: &NetInput,
+    dt: f32,
+) {
+    rt.frame(game, local, dt, clock.now_us());
+}
+
+/// One client frame: what `app.rs` calls instead of stepping the session itself when the run is a client.
+pub fn client_frame<T: Transport, G: CoopReplica>(
+    rt: &mut ClientRuntime<NetClientLink<T>>,
+    clock: &AppClock,
+    game: &mut G,
+    local: &NetInput,
+    dt: f32,
+) {
+    rt.frame(game, local, dt, clock.now_us());
+}
+
+#[cfg(test)]
+#[path = "coop_net_tests.rs"]
+mod tests;

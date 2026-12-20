@@ -13,6 +13,9 @@ mod cli;
 mod combat_particles;
 mod controls;
 #[allow(dead_code)]
+// T08-040: the real endpoints behind the loops; `app.rs` calls them once the session implements the game traits.
+mod coop_net;
+#[allow(dead_code)]
 // T08-040: wired to the app loop once the game and transport lanes (T08-035, T08-036, T08-038) are on main.
 mod coop_runtime;
 mod crosshair;
