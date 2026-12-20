@@ -205,9 +205,34 @@ one, so a grenade that bounces for seconds is not rewound. The Serious Bomb has 
 a rocket's whole flight (about 40 ticks, 1 puppet, history copy included) 0.45 ms with the lag against 0.18 ms without, an upper
 bound that includes the test's own copying.
 
-Not done, T08-067: the client draws its own missile only when the host's snapshot brings it (about a round trip later), so the
-shooter sees the rocket leave late; a predicted visual that the replicated missile replaces needs missile identity across the
-wire and is a client task.
+### The client's own missile (T08-067)
+
+Until the host's snapshot brought it (a round trip plus the snapshot gap later) a client did not see its own rocket leave.
+Now the shot is predicted like the sound and the flash:
+
+* **Identity.** `NetInput::fire_seq` (one more byte, the input is 21 bytes) is the sequence of the next missile shot of the
+  client (`PlaySession::next_fire_seq`: 1 to 255, never 0, wraps; the counter moves only when a shot made a missile).
+  The host stamps every missile a seat's weapon shot makes from that input with it (`Projectile::shot`, set around the shot
+  in `seat_weapons.rs`; the hand grenade is not stamped). The owner seat is the missile's `shooter`, which was replicated
+  already. Snapshot `VERSION` 6.
+* **Client.** `fire_weapon_shot_from` on a replica spawns the shot's missiles as *predicted* ones (same class, speed and
+  model as the host's), tagged with the sequence and the input tick. Each predicted tick they fly straight (gravity for a
+  grenade) and meet only the static world (`ProjectileWorld::step_predicted`); they die silently at a wall, after 1.5 s, and
+  never make a burst, damage or explosion: the explosion is drawn from the host's events as before.
+* **Replacing.** `apply_replicated_for` runs on each snapshot: a host missile of the local seat with sequence `s` removes one
+  predicted missile of `s` (one for one, so a shot of several missiles works), and takes its place with a position blend
+  (the jump decays with a 30 ms time constant, gone in about 100 ms), so one missile is drawn, never two. When the host fired a
+  tick later than the client, its stamp is the next sequence: a missile younger than 0.3 s with no exact match replaces the
+  predicted one of the sequence before. A predicted missile that the host did not make (no ammunition, blocked, out of the
+  150 m of a partial snapshot) is dropped when a snapshot acknowledges its input tick plus 15 ticks (250 ms). A lost snapshot
+  changes nothing: the next one does the same. A hostile sequence value matches nothing (0, another seat's, or one that was
+  not fired) and costs nothing but a missile that expires.
+* **Size.** One byte per missile at most (a small integer is one byte in the encoding): measured with `encode_delta`, a rocket
+  blob of 271 bytes becomes 272, and a one-tick delta stays 15 bytes (the stamp does not change while it flies).
+* **Single player, the host's own view and other players' missiles** do not change (no stamp, no prediction).
+
+Not done (T08-070): the hand grenade (thrown by its own key) is not predicted; and a predicted missile does not vanish at an
+explosion of the host that no snapshot shows it for until the grace above is over.
 
 `coop_hit_fairness_tests.rs` (ss2-game, no game data) models the whole chain with the real `LagHistory` and `RemoteInterpolator`
 over `NetSim` links of 100 ms round trip and 1 % loss each way: a scripted client aims at what its interpolation shows of a puppet

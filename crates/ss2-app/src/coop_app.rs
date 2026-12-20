@@ -192,6 +192,8 @@ impl CoopApp {
                 if let Some(t) = rt.link().render_time_us() {
                     local.view_tick = (t * u64::from(ss2_game::coop::TICK_HZ) / 1_000_000) as u32;
                 }
+                // T08-067: the sequence of the shot this frame's weapon step may make, for the host to stamp its missile with.
+                local.fire_seq = session.next_fire_seq();
                 coop_net::client_frame(rt, &self.clock, session, &local, dt);
                 // The other players and the puppets are drawn between the snapshots around that time.
                 if let Some(t) = rt.link().render_time_us() {

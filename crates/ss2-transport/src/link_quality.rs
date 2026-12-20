@@ -4,7 +4,7 @@
 //! The client confirms the newest snapshot it has on every flush, together with a bitmap of the 64 before it that it
 //! also rebuilt (T08-069). A snapshot the confirmation skips is not lost for that (the client flushes less often than
 //! the host sends): it is lost when its bit is clear, or when it is older than the window, or when it was sent more
-//! than [`LOST_AFTER_US`] ago and a later one was confirmed. A silent client counts nothing. This is an estimate for the
+//! than one second (`LOST_AFTER_US`) ago and a later one was confirmed. A silent client counts nothing. This is an estimate for the
 //! scoreboard, not a measurement of the wire.
 
 use std::collections::VecDeque;

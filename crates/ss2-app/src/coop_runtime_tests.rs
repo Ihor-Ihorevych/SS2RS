@@ -589,6 +589,18 @@ fn a_joining_name_is_cleaned_before_the_game_sees_it() {
 }
 
 #[test]
+fn the_fire_sequence_goes_over_the_wire_and_any_value_is_an_honest_one() {
+    for fire_seq in [0u8, 1, 77, 255] {
+        let input = NetInput {
+            fire_seq,
+            view_tick: 90,
+            ..NetInput::default()
+        };
+        assert_eq!(decode_input(&encode_input(&input)), Some(input));
+    }
+}
+
+#[test]
 fn input_decoding_refuses_everything_an_honest_client_cannot_send() {
     let ok = NetInput::default();
     assert_eq!(decode_input(&encode_input(&ok)), Some(ok));

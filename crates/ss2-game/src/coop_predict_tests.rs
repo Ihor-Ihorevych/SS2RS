@@ -330,3 +330,22 @@ fn a_correction_keeps_the_axes_that_are_within_the_rounding() {
     assert_eq!(r.y, h.y, "a real difference: the host's");
     assert_eq!(r.z, p.z);
 }
+
+#[test]
+fn the_fire_sequence_counts_the_missile_shots_of_a_client_and_skips_zero() {
+    let (host, mut replica) = pair();
+    // A host (or single player) has none; a client starts at 1.
+    assert_eq!(host.next_fire_seq(), 0);
+    assert_eq!(replica.next_fire_seq(), 1);
+    // A shot that made nothing does not use the number up.
+    assert_eq!(replica.begin_predicted_shot(), Some(1));
+    replica.end_predicted_shot(false);
+    assert_eq!(replica.next_fire_seq(), 1);
+    // After 255 missile shots it is 1 again, never 0.
+    for expected in 1..=255u16 {
+        assert_eq!(u16::from(replica.next_fire_seq()), expected);
+        replica.begin_predicted_shot();
+        replica.end_predicted_shot(true);
+    }
+    assert_eq!(replica.next_fire_seq(), 1);
+}
