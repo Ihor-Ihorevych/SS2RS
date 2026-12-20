@@ -263,6 +263,8 @@ struct Playing {
     debris_clock: f64,
     /// Sam's own body, drawn while the view is behind him (T09-222).
     player_body: puppet_render::PlayerBody,
+    /// T08-041: the bodies of the other players of a hosted session, and the seats they were built for.
+    seat_bodies: std::collections::BTreeMap<ss2_game::coop::PlayerSlot, puppet_render::PlayerBody>,
 }
 
 /// **T09-020g, stand-in**: how long "THE END" shows when the scripts ask for the campaign's end
@@ -491,6 +493,12 @@ fn reboot_player(playing: &mut Playing, vfs: Option<&dyn ss2_vfs::Vfs>, combo_we
     weapons.set_combo_weapons(combo_weapons);
     tracing::info!(?boot, ammo = ?start.ammo, "the chapter's inventory after a death");
     playing.weapons = Some(weapons);
+}
+
+/// The seats whose bodies are drawn: every one but the local player's (T08-041).
+fn other_seats(session: &ss2_game::play::PlaySession) -> Vec<ss2_game::coop::PlayerSlot> {
+    let local = session.local_player();
+    session.seated().into_iter().filter(|s| *s != local).collect()
 }
 
 struct App {
@@ -1231,6 +1239,7 @@ impl App {
             static_casters,
             debris_clock: 0.0,
             player_body: puppet_render::PlayerBody::default(),
+            seat_bodies: Default::default(),
         })));
         self.capture_cursor(true);
         // T10-045: the original saves as a level starts.
@@ -2813,8 +2822,10 @@ impl App {
                     // right after the puppets into the very same one-skinned-pool resend
                     // (`door_render` module docs) instead of a second, separate `set_skinned`
                     // call that would just overwrite the puppets' own.
+                    let others = other_seats(&playing.session);
                     if playing.puppet_alive_at_build != Some((alive, corpses))
                         || !playing.door_built
+                        || !playing.seat_bodies.keys().eq(others.iter())
                     {
                         if let Some(vfs) = self.levels.vfs() {
                             let (mut after_puppets, puppet_draws, puppet_report) =
@@ -2833,6 +2844,19 @@ impl App {
                                 &mut playing.puppet_cache,
                                 &mut after_puppets,
                             );
+                            // T08-041: and the bodies of the other players.
+                            playing.seat_bodies = others
+                                .iter()
+                                .map(|s| (*s, puppet_render::PlayerBody::for_other_player()))
+                                .collect();
+                            for body in playing.seat_bodies.values_mut() {
+                                body.add(
+                                    renderer,
+                                    vfs,
+                                    &mut playing.puppet_cache,
+                                    &mut after_puppets,
+                                );
+                            }
                             let (draws, door_batches, door_draws, door_report) =
                                 door_render::rebuild(
                                     renderer,
@@ -2999,6 +3023,18 @@ impl App {
                     if let Err(e) = posed {
                         tracing::warn!(error = %e, "the player's body not posed");
                     }
+                    // T08-041: the other players, each posed as itself.
+                    for (slot, body) in &mut playing.seat_bodies {
+                        let held = playing.session.player_info(*slot).and_then(|i| i.held_weapon);
+                        let cache = &mut playing.puppet_cache;
+                        let time = playing.animation_time;
+                        let posed = playing.session.as_seat(*slot, |s| {
+                            body.update(renderer, vfs, cache, s, (held, None), time)
+                        });
+                        if let Some(Err(e)) = posed {
+                            tracing::warn!(error = %e, ?slot, "a player's body not posed");
+                        }
+                    }
                 }
                 // The puppets' held models (their weapons) go with the items as `extra` world
                 // batches, posed on their bones every frame (`puppet_render::attachment_batches`).
@@ -3023,6 +3059,9 @@ impl App {
                         .player_body
                         .tool_batches(&playing.puppet_cache, hands_busy),
                 );
+                for body in playing.seat_bodies.values() {
+                    held.extend(body.tool_batches(&playing.puppet_cache, false));
+                }
                 // T04-056: the projectiles' bodies, their solid parts with the world too.
                 let mut bodies = match (self.renderer.as_mut(), self.levels.vfs()) {
                     (Some(renderer), Some(vfs)) => playing.projectile_models.draw(
