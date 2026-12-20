@@ -16,6 +16,7 @@ mod controls;
 mod coop_app;
 mod coop_impair;
 mod coop_keys;
+mod coop_lan;
 #[allow(dead_code)] // the loops' accessors are for the tests and the next lane (T08-041)
 mod coop_net;
 #[allow(dead_code)]

@@ -23,6 +23,7 @@ pub mod menu_skin;
 pub use menu::*;
 #[cfg(test)]
 mod about_tests;
+pub mod coop_addr;
 pub mod coop_menu;
 #[cfg(test)]
 mod draw_tests;

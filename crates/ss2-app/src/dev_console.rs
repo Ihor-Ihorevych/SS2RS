@@ -36,6 +36,8 @@ pub(crate) enum ConsoleRequest {
     Map(String),
     /// Leave the program.
     Quit,
+    /// T08-062: list the seats of the co-op game.
+    Players,
 }
 
 /// The console, its view and the frame-time window of the overlay.
@@ -104,6 +106,15 @@ impl DevConsole {
             queue.borrow_mut().push(ConsoleRequest::Quit);
             Ok("bye".to_owned())
         })?;
+        let queue = Rc::clone(requests);
+        console.register_command(
+            "players",
+            "list the players of a co-op game: slot, name, ping, kills, alive",
+            move |_, _| {
+                queue.borrow_mut().push(ConsoleRequest::Players);
+                Ok("players:".to_owned())
+            },
+        )?;
         Ok(())
     }
 

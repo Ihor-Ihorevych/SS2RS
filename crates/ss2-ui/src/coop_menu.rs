@@ -10,6 +10,8 @@ use std::borrow::Cow;
 
 use ss2_core::input::NavInput;
 
+use crate::coop_addr;
+
 use crate::data_wizard::{TextField, WizardInput};
 use crate::draw::{Color, DrawList, Quad, TextAlign, TextRun};
 use crate::geometry::{CANVAS_W, Rect, Vec2};
@@ -90,8 +92,11 @@ pub struct CoopMenu {
     name: TextField,
     focus: Row,
     pressed: Option<Row>,
-    problem: Option<&'static str>,
-    own_address: Option<String>,
+    problem: Option<String>,
+    /// The LAN addresses of this machine, for the host form (T08-062).
+    own_addresses: Vec<std::net::Ipv4Addr>,
+    /// Seconds the screen has been up (the cursor blinks).
+    time: f32,
 }
 
 impl CoopMenu {
@@ -115,13 +120,32 @@ impl CoopMenu {
             focus: Row::Mode,
             pressed: None,
             problem: None,
-            own_address: None,
+            own_addresses: Vec::new(),
+            time: 0.0,
         }
     }
 
-    /// A line shown on the host form: where the others can reach this machine.
-    pub fn set_own_address(&mut self, text: Option<String>) {
-        self.own_address = text;
+    /// The addresses of this machine that others can join (already filtered, see [`coop_addr::usable_lan`]); the host form
+    /// shows them with the port.
+    pub fn set_own_addresses(&mut self, addrs: Vec<std::net::Ipv4Addr>) {
+        self.own_addresses = addrs;
+    }
+
+    /// The last address typed in an earlier run (T08-062), put in the join field.
+    pub fn set_remembered_address(&mut self, address: &str) {
+        self.address.set(address);
+    }
+
+    /// Opens the screen in join mode with a sentence on top: why the last connection failed.
+    pub fn show_join_problem(&mut self, text: String) {
+        self.host = false;
+        self.focus = Row::Address;
+        self.problem = Some(text);
+    }
+
+    /// Seconds since the screen opened; the app passes the menu clock each frame (the cursor blinks).
+    pub fn set_time(&mut self, seconds: f32) {
+        self.time = seconds;
     }
 
     /// Whether the focus is on a text field (the keyboard types then).
@@ -207,8 +231,9 @@ impl CoopMenu {
             DEFAULT_PORT
         };
         let address = self.address.text().trim().to_owned();
-        if !self.host && address.is_empty() {
-            return Err("Type the host's address, like 192.168.1.20:25600");
+        if !self.host {
+            coop_addr::parse_address(&address, DEFAULT_PORT)
+                .map_err(coop_addr::AddressError::text)?;
         }
         Ok(CoopRequest {
             host: self.host,
@@ -227,7 +252,7 @@ impl CoopMenu {
                     Some(CoopMenuCommand::Start(request))
                 }
                 Err(problem) => {
-                    self.problem = Some(problem);
+                    self.problem = Some(problem.to_owned());
                     None
                 }
             },
@@ -236,10 +261,17 @@ impl CoopMenu {
                 self.change(1);
                 None
             }
-            _ => {
-                self.step_row(1);
-                None
-            }
+            // T08-062: Enter in a text field connects (or starts) when the form is complete.
+            Row::Port | Row::Address | Row::Name => match self.request() {
+                Ok(request) => {
+                    self.problem = None;
+                    Some(CoopMenuCommand::Start(request))
+                }
+                Err(problem) => {
+                    self.problem = Some(problem.to_owned());
+                    None
+                }
+            },
         }
     }
 
@@ -321,10 +353,11 @@ impl CoopMenu {
 
     /// The rows as drawn: label, value, whether focused.
     pub fn lines(&self) -> Vec<(&'static str, String, bool)> {
+        let blink = ((self.time * 2.0) as u32).is_multiple_of(2);
         let field = |f: &TextField, on: bool| {
             if on {
                 let mut s: String = f.text().chars().take(f.cursor()).collect();
-                s.push('|');
+                s.push(if blink { '|' } else { ' ' });
                 s.extend(f.text().chars().skip(f.cursor()));
                 s
             } else {
@@ -381,7 +414,12 @@ impl CoopMenu {
             out,
             CANVAS_W / 2.0,
             60.0,
-            "Co-op".to_owned(),
+            if self.host {
+                "Co-op: host a game"
+            } else {
+                "Co-op: join a game"
+            }
+            .to_owned(),
             56.0,
             theme::TEXT,
             TextAlign::Center,
@@ -424,32 +462,37 @@ impl CoopMenu {
             }
         }
         let y = TOP + ROW_STEP * 6.0;
-        if let Some(problem) = self.problem {
+        let line = |out: &mut DrawList, n: f32, s: String, color| {
             text(
                 out,
                 CANVAS_W / 2.0,
-                y,
-                problem.to_owned(),
-                28.0,
-                BAD,
-                TextAlign::Center,
-            );
-        } else if self.host {
-            let line = match &self.own_address {
-                Some(a) => format!("Friends join with {a}:{}", self.port.text()),
-                None => "Friends join with your IP address and this port".to_owned(),
-            };
-            text(out, CANVAS_W / 2.0, y, line, 26.0, DIM, TextAlign::Center);
-        } else {
-            text(
-                out,
-                CANVAS_W / 2.0,
-                y,
-                "The host chooses the level".to_owned(),
+                y + 38.0 * n,
+                s,
                 26.0,
-                DIM,
+                color,
                 TextAlign::Center,
             );
+        };
+        if let Some(problem) = &self.problem {
+            line(out, 0.0, problem.clone(), BAD);
+        } else if self.host {
+            let port = parse_port(self.port.text()).unwrap_or(DEFAULT_PORT);
+            line(
+                out,
+                0.0,
+                coop_addr::join_line(&self.own_addresses, port),
+                DIM,
+            );
+            line(out, 1.0, coop_addr::internet_note(port), DIM);
+        } else {
+            line(
+                out,
+                0.0,
+                "Type or paste (Ctrl+V) the host's address. Enter connects, Esc goes back"
+                    .to_owned(),
+                DIM,
+            );
+            line(out, 1.0, "The host chooses the level".to_owned(), DIM);
         }
     }
 }
@@ -491,6 +534,9 @@ mod tests {
             m.request(),
             Err("Type the host's address, like 192.168.1.20:25600")
         );
+        m.set_remembered_address("bad:port");
+        assert!(m.request().is_err());
+        m.set_remembered_address("");
         nav(&mut m, NavInput::Down); // address (a joining player does not pick the level)
         assert!(m.typing());
         m.handle(WizardInput::Text("10.0.0.5:25601".into()));
@@ -536,5 +582,52 @@ mod tests {
         nav(&mut m, NavInput::Down);
         nav(&mut m, NavInput::Right);
         assert_eq!(m.request().unwrap().level, "1_1_jungle");
+    }
+
+    #[test]
+    fn enter_in_a_field_connects_and_a_problem_is_shown() {
+        let mut m = menu();
+        nav(&mut m, NavInput::Right); // Join
+        nav(&mut m, NavInput::Down); // address, empty
+        assert_eq!(nav(&mut m, NavInput::Activate), None);
+        assert!(
+            m.problem
+                .as_deref()
+                .is_some_and(|p| p.starts_with("Type the host"))
+        );
+        m.handle(WizardInput::Text("10.0.0.5".into()));
+        assert!(matches!(
+            nav(&mut m, NavInput::Activate),
+            Some(CoopMenuCommand::Start(r)) if r.address == "10.0.0.5"
+        ));
+        m.show_join_problem("Refused: the server is full".into());
+        assert!(!m.host);
+        assert!(m.typing());
+    }
+
+    #[test]
+    fn the_cursor_blinks_and_the_host_form_names_the_addresses() {
+        let mut m = menu();
+        nav(&mut m, NavInput::Right);
+        nav(&mut m, NavInput::Down);
+        m.set_time(0.0);
+        assert!(m.lines()[1].1.contains('|'));
+        m.set_time(0.6);
+        assert!(!m.lines()[1].1.contains('|'));
+        nav(&mut m, NavInput::Up);
+        nav(&mut m, NavInput::Left);
+        m.set_own_addresses(vec![std::net::Ipv4Addr::new(192, 168, 1, 20)]);
+        let mut list = DrawList::default();
+        m.draw(&mut list);
+        assert!(
+            list.texts
+                .iter()
+                .any(|t| t.text.contains("192.168.1.20:25600"))
+        );
+        assert!(
+            list.texts
+                .iter()
+                .any(|t| t.text.contains("forward UDP port 25600"))
+        );
     }
 }
