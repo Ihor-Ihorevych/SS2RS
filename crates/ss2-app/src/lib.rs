@@ -15,6 +15,7 @@ mod controls;
 #[allow(dead_code)]
 // T08-040: wired to the app loop once the game and transport lanes (T08-035, T08-036, T08-038) are on main.
 mod coop_runtime;
+mod seat_weapons;
 mod crosshair;
 mod cutscene_view;
 mod data_location;

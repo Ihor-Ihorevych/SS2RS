@@ -151,6 +151,8 @@ struct Playing {
     /// `.ep` files and model is too slow to repeat every frame, so each is kept once loaded
     /// (`ss2_game::weapon_data::WeaponDataCache` module docs).
     weapon_cache: WeaponDataCache,
+    /// T08-041: the weapons of the other seats of a hosted session.
+    seat_weapons: crate::seat_weapons::SeatWeapons,
     /// `weapons`' current weapon's view-model on the GPU, kept to re-pose it every frame without reloading;
     /// `None` while it has not been loaded yet, could not be loaded (`viewmodel::load_weapon_viewmodel` logs
     /// why), or there is no current weapon at all.
@@ -1190,6 +1192,7 @@ impl App {
             animation_time: 0.0,
             weapons,
             weapon_cache,
+            seat_weapons: Default::default(),
             viewmodel: None,
             viewmodel_loaded_for: None,
             left_viewmodel: None,
@@ -2464,6 +2467,18 @@ impl App {
                             }
                         }
                     }
+                }
+
+                // T08-041: the other seats of a hosted session fire from their own inputs.
+                if playing.session.seat_count() > 1
+                    && let Some(vfs) = self.levels.vfs()
+                {
+                    playing.seat_weapons.step(
+                        &mut playing.session,
+                        &mut playing.weapon_cache,
+                        vfs,
+                        dt,
+                    );
                 }
 
                 // T09-206: the hand grenade button throws one, beside the weapon in hand. Taken even

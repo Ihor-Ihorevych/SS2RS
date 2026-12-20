@@ -1,0 +1,184 @@
+//! The weapons of the other players of a hosted session (T08-041).
+//!
+//! The session keeps only the last [`NetInput`] of a seat; the weapon data cache and the VFS that a
+//! [`PlayerWeapons`] needs live in the app. So the app owns one [`PlayerWeapons`] per non-local
+//! seat here, steps it from the seat's input every frame, and fires its shots through the session
+//! *as that seat* (`PlaySession::as_seat`), so that bullets, projectiles and damage happen on the
+//! host from the seat's own eye and view. The local player's own path (viewmodel, sounds, muzzle
+//! flashes) is not shared: a seat has none of those, only the shot itself.
+//!
+//! Stand-ins: no weapon sounds or muzzle flashes for other players, no Serious Bomb, hand
+//! grenade or dual-wield choice for them.
+
+use std::collections::BTreeMap;
+
+use ss2_game::campaign::PlayerCarry;
+use ss2_game::chapter_start;
+use ss2_game::coop::{NetInput, PlayerSlot, held};
+use ss2_game::play::PlaySession;
+use ss2_game::weapon_data::WeaponDataCache;
+use ss2_game::weapon_state::WeaponEvent;
+use ss2_game::weapon_switch::{AutoChangeWeapon, InventoryEvent, PlayerWeapons, SwitchRequest};
+use ss2_vfs::Vfs;
+
+/// The weapon a seat starts with when its level names none (the Colt).
+const DEFAULT_WEAPON: u16 = 12;
+
+/// One inventory per non-local seat.
+#[derive(Default)]
+pub struct SeatWeapons {
+    by_slot: BTreeMap<PlayerSlot, PlayerWeapons>,
+}
+
+/// The weapon switch a seat's input asks for: the number key `weapon` (`0` for none).
+#[must_use]
+pub fn switch_of(input: &NetInput) -> Option<SwitchRequest> {
+    (input.weapon != 0).then_some(SwitchRequest::Slot(input.weapon))
+}
+
+/// Whether the fire key counts: held, alive and with free hands.
+#[must_use]
+pub fn fire_held_of(input: &NetInput, alive: bool, riding: bool, hands_busy: bool) -> bool {
+    input.buttons & held::FIRE != 0 && alive && !riding && !hands_busy
+}
+
+impl SeatWeapons {
+    /// Step every seated player but the local one by `dt`.
+    pub fn step(
+        &mut self,
+        session: &mut PlaySession,
+        cache: &mut WeaponDataCache,
+        vfs: &dyn Vfs,
+        dt: f32,
+    ) {
+        let local = session.local_player();
+        let seated = session.seated();
+        self.by_slot.retain(|slot, _| seated.contains(slot));
+        for slot in seated.into_iter().filter(|s| *s != local) {
+            self.step_seat(session, slot, cache, vfs, dt);
+        }
+    }
+
+    fn step_seat(
+        &mut self,
+        session: &mut PlaySession,
+        slot: PlayerSlot,
+        cache: &mut WeaponDataCache,
+        vfs: &dyn Vfs,
+        dt: f32,
+    ) {
+        let Some(input) = session.last_input(slot) else {
+            return;
+        };
+        // A death or a continue gives the seat its chapter's weapons again.
+        let boot = session.as_seat(slot, |s| s.take_boot()).flatten();
+        let weapons = match self.by_slot.entry(slot) {
+            std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::btree_map::Entry::Vacant(e) => {
+                let start = session.gameplay().chapter_start().cloned();
+                let mut start = start.unwrap_or_default().level_start(None);
+                if start.preferred_weapon.is_none() {
+                    start.preferred_weapon = Some(DEFAULT_WEAPON.to_string());
+                }
+                e.insert(chapter_start::armed(
+                    &start,
+                    DEFAULT_WEAPON,
+                    AutoChangeWeapon::OnlyIfStronger,
+                    cache,
+                    vfs,
+                ))
+            }
+        };
+        if let Some(boot) = boot {
+            let before = session
+                .as_seat(slot, |s| {
+                    chapter_start::carry_of(
+                        Some(&*weapons),
+                        s.vitals().health(),
+                        s.vitals().armor(),
+                    )
+                })
+                .unwrap_or_else(PlayerCarry::default);
+            if let Some(start) = session.boot_inventory(boot, &before) {
+                *weapons = chapter_start::armed(
+                    &start,
+                    DEFAULT_WEAPON,
+                    AutoChangeWeapon::OnlyIfStronger,
+                    cache,
+                    vfs,
+                );
+            }
+        }
+        if let Some(req) = switch_of(&input) {
+            let _ = weapons.request_switch(req, cache, vfs);
+        }
+        let (alive, riding, busy) = session
+            .as_seat(slot, |s| {
+                (
+                    s.vitals().is_alive(),
+                    s.riding().is_some(),
+                    s.hands_busy(),
+                )
+            })
+            .unwrap_or_default();
+        weapons.set_alt_trigger(
+            input.buttons & held::ALT_FIRE != 0 && alive && !riding && !busy,
+        );
+        let events = weapons.step(
+            dt,
+            fire_held_of(&input, alive, riding, busy),
+            cache,
+            vfs,
+        );
+        for event in events {
+            let (weapon, count, fire_power) = match event {
+                InventoryEvent::Weapon {
+                    weapon,
+                    event: WeaponEvent::Fired { count, fire_power },
+                }
+                | InventoryEvent::Left {
+                    weapon,
+                    event: WeaponEvent::Fired { count, fire_power },
+                } => (weapon, count, fire_power),
+                _ => continue,
+            };
+            let shot = session.as_seat(slot, |s| {
+                s.fire_weapon_shot_from(weapon, fire_power, count, None, false, vfs, &mut [])
+            });
+            if let Some(Err(e)) = shot {
+                tracing::warn!(?slot, weapon, error = %e, "a seat's weapon could not fire");
+            }
+        }
+        // Ammunition and weapons lying around are the seat's to pick up too.
+        let _ = session.as_seat(slot, |s| s.collect_pickups(Some(&mut *weapons)));
+        session.set_held_weapon(slot, weapons.current());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_weapon_key_asks_for_a_slot_and_zero_for_nothing() {
+        assert_eq!(switch_of(&NetInput::default()), None);
+        let input = NetInput {
+            weapon: 3,
+            ..Default::default()
+        };
+        assert_eq!(switch_of(&input), Some(SwitchRequest::Slot(3)));
+    }
+
+    #[test]
+    fn only_a_living_free_handed_player_fires() {
+        let input = NetInput {
+            buttons: held::FIRE,
+            ..Default::default()
+        };
+        assert!(fire_held_of(&input, true, false, false));
+        assert!(!fire_held_of(&input, false, false, false));
+        assert!(!fire_held_of(&input, true, true, false));
+        assert!(!fire_held_of(&input, true, false, true));
+        assert!(!fire_held_of(&NetInput::default(), true, false, false));
+    }
+}
