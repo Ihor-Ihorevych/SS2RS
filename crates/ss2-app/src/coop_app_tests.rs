@@ -371,6 +371,61 @@ fn a_client_that_quits_frees_its_seat_on_the_host() {
         .is_some_and(|(_, s)| s.seat_count() == 1)));
 }
 
+/// T08-072: an exit path that does not drop the app (the loop's exiting hook, a panic caught in `run`) calls
+/// `leave()`: the client learns the host stopped within 2 s although the host's `CoopApp` is still alive.
+#[test]
+fn the_exit_hook_of_a_host_tells_the_client_without_dropping_the_app() {
+    let mut host_app0 = host_app("1_1_jungle");
+    let port = host_port(&host_app0);
+    let mut hs = session();
+    host_app0.level_started(&mut hs, "1_1_jungle");
+    let mut host = Some((host_app0, hs));
+    let mut client = ClientSide::new(port, Duration::from_millis(10));
+    assert!(run_until(&mut host, &mut client, 20, in_sync));
+
+    host.as_mut().unwrap().0.leave();
+    host.as_mut().unwrap().0.leave(); // idempotent
+    let kept = host.take(); // alive until the end of the test: no `Drop`
+    let started = Instant::now();
+    assert!(run_until(&mut host, &mut client, 5, |_, c| matches!(
+        c.app().live_state(),
+        ConnState::Lost(_)
+    )));
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert!(matches!(client.app().live_state(), ConnState::Lost(r) if r.contains("host stopped")));
+    drop(kept);
+}
+
+/// T08-072: the same for a client: the exit hook frees its seat on the host at once, the app not dropped.
+#[test]
+fn the_exit_hook_of_a_client_frees_its_seat_without_dropping_the_app() {
+    let mut host_app0 = host_app("1_1_jungle");
+    let port = host_port(&host_app0);
+    let mut hs = session();
+    host_app0.level_started(&mut hs, "1_1_jungle");
+    let mut host = Some((host_app0, hs));
+    let mut client = ClientSide::new(port, Duration::from_millis(10));
+    assert!(run_until(&mut host, &mut client, 20, in_sync));
+    assert_eq!(host.as_ref().unwrap().1.seat_count(), 2);
+
+    client.app.as_mut().unwrap().leave();
+    client.app.as_mut().unwrap().leave();
+    let kept = client.app.take();
+    let started = Instant::now();
+    let mut none = ClientSide {
+        app: None,
+        session: None,
+        loading: None,
+        load: Duration::ZERO,
+        loaded: Vec::new(),
+    };
+    assert!(run_until(&mut host, &mut none, 5, |h, _| h
+        .as_ref()
+        .is_some_and(|(_, s)| s.seat_count() == 1)));
+    assert!(started.elapsed() < Duration::from_secs(2));
+    drop(kept);
+}
+
 /// T08-069: a screen over the game (Netricsa, a menu, the console) on either machine for longer than the host's idle
 /// timeout (10 s): nobody is dropped, nobody has to rejoin (the run of 2026-12-20 did, after the client opened
 /// Netricsa), the world goes on behind the screen and the snapshots keep arriving.

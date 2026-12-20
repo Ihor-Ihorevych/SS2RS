@@ -841,7 +841,15 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
             WizardScene::for_system(crate::wizard_scene::from_menu(), store.clone(), offer)
         })
     });
-    ss2_platform::window::run(&config, &mut app).map_err(|e| e.to_string())?;
+    // T08-072: whichever way the loop ends (the exiting hook, an error, a panic) a co-op peer is told before the process goes.
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        ss2_platform::window::run(&config, &mut app)
+    }));
+    app.say_goodbye();
+    match ran {
+        Ok(result) => result.map_err(|e| e.to_string())?,
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
     match app.failure {
         Some(message) => Err(message),
         None => Ok(()),
@@ -1046,6 +1054,15 @@ impl App {
         }
         if let Some(report) = stats.report_if_due() {
             tracing::info!("frame stats: {report}");
+        }
+    }
+
+    /// T08-072: tells the co-op peers this program is leaving (a host: it stops; a client: it frees its seat). Idempotent;
+    /// called from every exit path (the loop's exiting hook, after the loop, a panic) before the process ends. Single
+    /// player has no `CoopApp`: nothing happens.
+    pub(crate) fn say_goodbye(&mut self) {
+        if let Some(coop) = self.coop.as_mut() {
+            coop.leave();
         }
     }
 
@@ -4549,6 +4566,10 @@ impl PlatformApp for App {
             self.capture_cursor(true);
         }
         Ok(())
+    }
+
+    fn exiting(&mut self) {
+        self.say_goodbye();
     }
 
     fn window_lost(&mut self) {
