@@ -930,3 +930,139 @@ fn the_restore_event_round_trips_and_is_a_key_event() {
     assert!(e.is_key());
     assert_eq!(NetEvent::decode(&e.encode()), Some(e));
 }
+
+// ---- T08-063: how the other players sound on a replica ---------------------------------------
+
+/// A replica that has applied a snapshot with two seats (the replica is slot 1, the host seat is slot 0).
+fn replica_with_two() -> (PlaySession, PlaySession) {
+    let (mut host, mut replica) = pair();
+    run(&mut host, 2);
+    assert!(host.seat_player(PlayerSlot(1), "Two"));
+    host.step_seats(&[], DT);
+    let _ = take_events(&mut host);
+    let bytes = encode_snapshot(&host, PlayerSlot(1));
+    apply_snapshot(&mut replica, 3, 0, &bytes);
+    (host, replica)
+}
+
+#[test]
+fn a_pain_cry_of_another_player_is_placed_and_not_repeated_within_the_gap() {
+    use crate::world_sounds::WorldSound;
+    let (_host, mut replica) = replica_with_two();
+    let hurt = |amount| {
+        NetEvent::PlayerHurt {
+            slot: PlayerSlot(0),
+            amount,
+        }
+        .encode()
+    };
+    replica.apply_event(&hurt(30));
+    let heard = replica.gameplay_mut().take_world_sounds();
+    assert!(
+        matches!(
+            heard.as_slice(),
+            [WorldSound::OtherPlayer {
+                event: "WoundStrong",
+                ..
+            }]
+        ),
+        "{heard:?}"
+    );
+    // A burning player is hurt every tick: one cry.
+    replica.apply_event(&hurt(2));
+    assert!(replica.gameplay_mut().take_world_sounds().is_empty());
+    // Later, another cry.
+    replica.play_time += crate::world_sounds::WOUND_GAP + 0.1;
+    replica.apply_event(&hurt(2));
+    let heard = replica.gameplay_mut().take_world_sounds();
+    assert!(matches!(
+        heard.as_slice(),
+        [WorldSound::OtherPlayer {
+            event: "WoundWeak",
+            ..
+        }]
+    ));
+    // The events for the HUD are still kept.
+    assert_eq!(replica.take_replica_events().len(), 3);
+}
+
+#[test]
+fn the_own_cries_are_the_listeners_and_a_death_is_heard_once() {
+    use crate::world_sounds::WorldSound;
+    let (_host, mut replica) = replica_with_two();
+    replica.apply_event(
+        &NetEvent::PlayerHurt {
+            slot: PlayerSlot(1),
+            amount: 3,
+        }
+        .encode(),
+    );
+    assert_eq!(
+        replica.gameplay_mut().take_world_sounds(),
+        [WorldSound::Player { event: "WoundWeak" }]
+    );
+    replica.apply_event(
+        &NetEvent::PlayerDied {
+            slot: PlayerSlot(0),
+        }
+        .encode(),
+    );
+    let heard = replica.gameplay_mut().take_world_sounds();
+    assert!(matches!(
+        heard.as_slice(),
+        [WorldSound::OtherPlayer { event: "Death", .. }]
+    ));
+}
+
+#[test]
+fn a_pickup_is_the_takers_own_sound_and_a_placed_one_for_the_others() {
+    use crate::world_sounds::WorldSound;
+    let (_host, mut replica) = replica_with_two();
+    replica.apply_event(
+        &NetEvent::PickedUp {
+            slot: PlayerSlot(1),
+            model: "i.mdl".into(),
+        }
+        .encode(),
+    );
+    replica.apply_event(
+        &NetEvent::PickedUp {
+            slot: PlayerSlot(0),
+            model: "i.mdl".into(),
+        }
+        .encode(),
+    );
+    let heard = replica.gameplay_mut().take_world_sounds();
+    assert!(
+        matches!(
+            heard.as_slice(),
+            [WorldSound::PickedUp { .. }, WorldSound::OtherPickup { .. }]
+        ),
+        "{heard:?}"
+    );
+}
+
+#[test]
+fn a_host_seat_tells_nothing_of_its_voice_to_clients_and_hears_a_remote_seat_placed() {
+    use crate::world_sounds::WorldSound;
+    let (mut host, _) = pair();
+    host.seat_player(PlayerSlot(1), "Two");
+    host.step_seats(&[], DT);
+    let _ = host.gameplay_mut().take_world_sounds();
+    let _ = take_events(&mut host);
+    host.as_player(PlayerSlot(1), |s| s.vitals.set_replicated(0.0, 0.0, false));
+    host.as_player(PlayerSlot(1), |s| s.queue_voice("Death"));
+    host.as_player(PlayerSlot(1), |s| s.queue_voice("Jump"));
+    host.queue_voice("Death");
+    let heard = host.gameplay_mut().take_world_sounds();
+    assert!(
+        matches!(
+            heard.as_slice(),
+            [
+                WorldSound::OtherPlayer { event: "Death", .. },
+                WorldSound::Player { event: "Death" }
+            ]
+        ),
+        "{heard:?}"
+    );
+}

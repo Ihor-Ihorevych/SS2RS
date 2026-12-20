@@ -129,6 +129,11 @@ impl GameplayWorld {
         ACTING_SLOT.with(|c| c.set(slot));
     }
 
+    /// T08-063: the seat of the screen this world is heard on (a session sets it with its local player).
+    pub fn set_local_slot(&mut self, slot: u32) {
+        self.local_slot = slot;
+    }
+
     /// The seat whose turn it is ([`Self::set_acting_slot`]).
     #[must_use]
     pub fn acting_slot(&self) -> u32 {

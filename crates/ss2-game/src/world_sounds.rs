@@ -61,6 +61,23 @@ pub enum WorldSound {
         /// The item's `.mdl`.
         model: String,
     },
+    /// Another seat took an item (T08-063): `Pickup` of the item model's scheme, quieter and only
+    /// when near, where the item lay.
+    OtherPickup {
+        /// The item's `.mdl`.
+        model: String,
+        /// Where it lay.
+        position: Vec3,
+    },
+    /// Another seat's voice (T08-063): a wound or death cry of the player model's scheme, at that
+    /// seat's head (the jumps, landings and steps of other seats are derived by
+    /// [`crate::seat_feel`] from what is replicated).
+    OtherPlayer {
+        /// The scheme event.
+        event: &'static str,
+        /// Where the head is.
+        position: Vec3,
+    },
     /// The player's own voice: this event of the player model's sound scheme ([`PlayerVoice`]).
     Player {
         /// The scheme event.
@@ -115,7 +132,7 @@ pub fn read_no_ammo_click(vfs: &dyn Vfs) -> String {
 pub const SHALLOW_WATER_MATERIAL: &str = "Content/SeriousSam2/Databases/Materials/ShallowWater.mat";
 
 /// The least time between two cries of pain, seconds (`OnDamageTaken`).
-const WOUND_GAP: f32 = 1.5;
+pub const WOUND_GAP: f32 = 1.5;
 /// A hit below this many health points is a weak wound; one below [`STRONG_WOUND`] a medium one.
 const MEDIUM_WOUND: f32 = 5.0;
 /// A hit of this many health points or more is a strong wound.
@@ -123,6 +140,18 @@ const STRONG_WOUND: f32 = 25.0;
 /// How long in the air before coming down is a landing, and the least time between two, seconds.
 const LAND_AIR: f32 = 0.4;
 const LAND_GAP: f32 = 0.5;
+
+/// The cry of a wound of `amount` health points (the scheme event of the player model).
+#[must_use]
+pub fn wound_event(amount: f32) -> &'static str {
+    if amount < MEDIUM_WOUND {
+        "WoundWeak"
+    } else if amount < STRONG_WOUND {
+        "WoundMedium"
+    } else {
+        "WoundStrong"
+    }
+}
 
 /// When the player cries out: which event of its sound scheme a wound, a jump or a landing plays,
 /// if any. The death cry (`Death`, `DeathWater` under water) has no condition. The water's own
@@ -148,13 +177,7 @@ impl PlayerVoice {
             return None;
         }
         self.wound_wait = WOUND_GAP;
-        Some(if amount < MEDIUM_WOUND {
-            "WoundWeak"
-        } else if amount < STRONG_WOUND {
-            "WoundMedium"
-        } else {
-            "WoundStrong"
-        })
+        Some(wound_event(amount))
     }
 
     /// One step of walking: whether the player stands now, and whether it just jumped.

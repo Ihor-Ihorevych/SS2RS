@@ -84,6 +84,9 @@ pub struct ReplicaState {
     refused: u32,
     events: Vec<NetEvent>,
     events_before_join: u32,
+    /// When each other seat last cried out in pain, by the play time (T08-063): a burning player
+    /// is hurt every tick but cries once per [`crate::world_sounds::WOUND_GAP`], as in one's own game.
+    wound_at: BTreeMap<u8, f32>,
     /// The host's world epoch of the last snapshot applied (T08-057): it grows by one each time
     /// the host makes its world again after a team wipe.
     epoch: u8,
@@ -521,12 +524,84 @@ pub fn apply_event(session: &mut PlaySession, bytes: &[u8]) {
                 });
         }
         NetEvent::Say(line) => session.gameplay.inject_message(line),
+        // T08-063: what the host seat took is heard by its taker, and near ones, quieter, by the others.
+        NetEvent::PickedUp { slot, model } => {
+            let sound = if slot == local_slot(session) {
+                crate::world_sounds::WorldSound::PickedUp { model }
+            } else {
+                crate::world_sounds::WorldSound::OtherPickup {
+                    model,
+                    position: replica_feet(session, slot),
+                }
+            };
+            session.gameplay.inject_world_sound(sound);
+        }
+        // T08-063: pain and death cries, from the host's edges (the host seat makes the same ones itself).
+        NetEvent::PlayerHurt { slot, amount } => {
+            let now = session.play_time;
+            let mine = slot == local_slot(session);
+            let feet = replica_feet(session, slot);
+            if let Some(replica) = session.replica.as_mut() {
+                let last = replica.wound_at.get(&slot.0).copied();
+                if last.is_none_or(|l| now - l >= crate::world_sounds::WOUND_GAP || now < l) {
+                    replica.wound_at.insert(slot.0, now);
+                    let event = crate::world_sounds::wound_event(f32::from(amount));
+                    session
+                        .gameplay
+                        .inject_world_sound(voice_of(mine, event, feet));
+                }
+            }
+            keep_for_app(session, NetEvent::PlayerHurt { slot, amount });
+        }
+        NetEvent::PlayerDied { slot } => {
+            let mine = slot == local_slot(session);
+            let feet = replica_feet(session, slot);
+            session
+                .gameplay
+                .inject_world_sound(voice_of(mine, "Death", feet));
+            keep_for_app(session, NetEvent::PlayerDied { slot });
+        }
         other => {
             if let Some(replica) = session.replica.as_mut()
                 && replica.events.len() < MAX_REPLICA_EVENTS
             {
                 replica.events.push(other);
             }
+        }
+    }
+}
+
+/// Keeps `event` for the app ([`PlaySession::take_replica_events`]), within the cap.
+fn keep_for_app(session: &mut PlaySession, event: NetEvent) {
+    if let Some(replica) = session.replica.as_mut()
+        && replica.events.len() < MAX_REPLICA_EVENTS
+    {
+        replica.events.push(event);
+    }
+}
+
+/// The seat of this screen on a replica.
+fn local_slot(session: &PlaySession) -> PlayerSlot {
+    session.replica.as_ref().map_or(PlayerSlot(0), |r| r.local)
+}
+
+/// Where the replica last saw the feet of `slot` (the origin when it is not known).
+fn replica_feet(session: &PlaySession, slot: PlayerSlot) -> Vec3 {
+    session
+        .replica
+        .as_ref()
+        .and_then(|r| r.players.iter().find(|p| p.slot == slot))
+        .map_or(Vec3::ZERO, |p| p.feet)
+}
+
+/// A cry of a player: the listener's own when `mine`, else placed at the head over `feet`.
+fn voice_of(mine: bool, event: &'static str, feet: Vec3) -> crate::world_sounds::WorldSound {
+    if mine {
+        crate::world_sounds::WorldSound::Player { event }
+    } else {
+        crate::world_sounds::WorldSound::OtherPlayer {
+            event,
+            position: feet + Vec3::Y * 1.6,
         }
     }
 }

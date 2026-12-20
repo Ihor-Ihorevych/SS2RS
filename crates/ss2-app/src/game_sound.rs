@@ -41,6 +41,7 @@ use ss2_game::play::PlaySession;
 use ss2_game::weapon_contact::{BEAM_EVENT, SAW_EVENT};
 use ss2_game::weapon_state::{WeaponEvent, WeaponState};
 use ss2_game::weapon_switch::{Hand, InventoryEvent};
+use ss2_game::world_sounds::WorldSound;
 use ss2_render_api::Camera;
 use ss2_sim::EntityId;
 use ss2_vfs::Vfs;
@@ -749,6 +750,8 @@ pub(crate) struct LevelAudio {
     fight: FightAudio,
     /// The player's own voice, footsteps and pickups (T06-030, `crate::player_sound`).
     player: PlayerAudio,
+    /// What the other players' bodies make of their steps, jumps and landings (T08-063).
+    feels: BTreeMap<ss2_game::coop::PlayerSlot, ss2_game::seat_feel::SeatFeel>,
     /// What the level's scripts say (T06-030, `crate::speech_sound`).
     speech: SpeechAudio,
     /// The doors (T06-030, `crate::door_sound`).
@@ -1097,6 +1100,7 @@ impl AppAudio {
             enemies,
             fight,
             player,
+            feels: BTreeMap::new(),
             speech: SpeechAudio::default(),
             doors,
             burning,
@@ -1217,7 +1221,17 @@ impl AppAudio {
             }
             sounds.enemies.sync(audio, vfs, session.gameplay());
             sounds.fight.world(audio, vfs, &broke);
+            sounds.player.listen_at(session.camera().position);
             sounds.player.world(audio, vfs, &broke);
+            // T08-063: the other players' steps, jumps and landings, derived alike on every machine.
+            other_players_feel(
+                &mut sounds.feels,
+                &mut sounds.player,
+                audio,
+                vfs,
+                session,
+                dt,
+            );
             sounds.speech.frame(audio, dt);
             sounds.doors.sync(audio, vfs, session.gameplay());
             sounds.burning.sync(audio, vfs, &session.burning_puppets());
@@ -1335,6 +1349,49 @@ impl AppAudio {
     ) {
         if let Some(audio) = &mut self.audio {
             sounds.weapons.fired_from(audio, vfs, hand, weapon, count);
+        }
+    }
+}
+
+/// The steps, jumps and landings of the players other than the local one (T08-063): from what the session
+/// knows of their bodies (host: the seats it runs; client: the replicated state), through the walker's own
+/// stride and the player voice's own rules ([`ss2_game::seat_feel`]), heard at their place.
+fn other_players_feel(
+    feels: &mut BTreeMap<ss2_game::coop::PlayerSlot, ss2_game::seat_feel::SeatFeel>,
+    player: &mut PlayerAudio,
+    audio: &mut dyn Audio,
+    vfs: &dyn Vfs,
+    session: &PlaySession,
+    dt: f32,
+) {
+    let local = session.local_player();
+    let seated = session.seated();
+    feels.retain(|slot, _| seated.contains(slot) && *slot != local);
+    for slot in seated.into_iter().filter(|s| *s != local) {
+        let Some(info) = session.player_info(slot) else {
+            continue;
+        };
+        let body = ss2_game::seat_feel::SeatBody {
+            feet: info.feet,
+            velocity: info.velocity,
+            grounded: info.grounded,
+            walking: info.alive && !info.flying,
+        };
+        let heard = feels.entry(slot).or_default().frame(&body, dt);
+        for at in heard.steps.into_iter().flatten() {
+            if let Some(material) = session.ground_material(at) {
+                player.other_step(audio, vfs, material, at);
+            }
+        }
+        if let Some(event) = heard.voice {
+            player.world(
+                audio,
+                vfs,
+                &[WorldSound::OtherPlayer {
+                    event,
+                    position: info.feet + Vec3::Y * 1.6,
+                }],
+            );
         }
     }
 }
