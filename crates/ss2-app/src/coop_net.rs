@@ -19,6 +19,7 @@ use ss2_transport::{
     UdpTransport,
 };
 
+use crate::coop_impair::AppTransport;
 use crate::coop_runtime::{
     ClientLink, ClientLinkEvent, ClientRuntime, HostLink, HostLinkEvent, HostRuntime,
 };
@@ -302,6 +303,50 @@ pub fn udp_client(
         .map_err(|e| format!("--connect: cannot open a UDP socket: {e}"))?;
     let server = transport.connect_to(remote);
     Ok(client_over(transport, server, name, level, now_us))
+}
+
+/// [`udp_host`] with the transport `--bad-network` asks for (T08-044).
+///
+/// # Errors
+/// The port could not be bound.
+pub fn app_host(port: u16, level: &str) -> Result<HostRuntime<NetHostLink<AppTransport>>, String> {
+    let udp = UdpTransport::bind(("0.0.0.0", port))
+        .map_err(|e| format!("--host: cannot listen on UDP port {port}: {e}"))?;
+    let mut cfg = HostConfig::new(handshake());
+    cfg.max_players = MAX_PLAYERS;
+    cfg.tick_hz = TICK_HZ;
+    cfg.mod_hash = level_hash(level);
+    Ok(HostRuntime::new(NetHostLink::new(HostEndpoint::new(
+        AppTransport::new(udp),
+        cfg,
+    ))))
+}
+
+/// [`udp_client`] with the transport `--bad-network` asks for (T08-044).
+///
+/// # Errors
+/// The address does not resolve or no socket could be opened.
+pub fn app_client(
+    addr: &str,
+    name: &str,
+    level: &str,
+    now_us: u64,
+) -> Result<ClientRuntime<NetClientLink<AppTransport>>, String> {
+    let remote: SocketAddr = addr
+        .to_socket_addrs()
+        .map_err(|e| format!("--connect: cannot resolve {addr:?}: {e}"))?
+        .next()
+        .ok_or_else(|| format!("--connect: {addr:?} has no address"))?;
+    let mut udp = UdpTransport::bind_for(remote)
+        .map_err(|e| format!("--connect: cannot open a UDP socket: {e}"))?;
+    let server = udp.connect_to(remote);
+    Ok(client_over(
+        AppTransport::new(udp),
+        server,
+        name,
+        level,
+        now_us,
+    ))
 }
 
 /// A client runtime over any transport (the tests use the loopback).

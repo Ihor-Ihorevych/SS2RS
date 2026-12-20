@@ -6,8 +6,8 @@
 
 use ss2_game::coop::NetInput;
 use ss2_game::play::{PlayInput, PlaySession};
-use ss2_transport::UdpTransport;
 
+use crate::coop_impair::AppTransport;
 use crate::coop_net::{self, AppClock, NetClientLink, NetHostLink};
 use crate::coop_runtime::{
     self, ClientRuntime, ConnState, CoopArgs, CoopRole, HostRuntime, net_from_play,
@@ -20,11 +20,11 @@ const ENDED_AFTER: f32 = 3.0;
 enum Live {
     Host {
         port: u16,
-        rt: HostRuntime<NetHostLink<UdpTransport>>,
+        rt: HostRuntime<NetHostLink<AppTransport>>,
     },
     Client {
         addr: String,
-        rt: ClientRuntime<NetClientLink<UdpTransport>>,
+        rt: ClientRuntime<NetClientLink<AppTransport>>,
     },
 }
 
@@ -50,11 +50,11 @@ impl CoopApp {
         let live = match &args.role {
             CoopRole::Host { port } => Live::Host {
                 port: *port,
-                rt: coop_net::udp_host(*port, level)?,
+                rt: coop_net::app_host(*port, level)?,
             },
             CoopRole::Client { addr } => Live::Client {
                 addr: addr.clone(),
-                rt: coop_net::udp_client(addr, &args.name, level, clock.now_us())?,
+                rt: coop_net::app_client(addr, &args.name, level, clock.now_us())?,
             },
         };
         tracing::info!(level, "co-op: {}", status_of(&live));

@@ -97,6 +97,8 @@ use ss2_game::save_game::SaveGame;
 use ss2_ui::hud::messages::Talker;
 use ss2_ui::statistics_screen::StatisticsSound;
 
+#[path = "app_coop_menu.rs"]
+mod coop_flow;
 #[path = "app_movies.rs"]
 pub(crate) mod movies;
 #[path = "app_netricsa.rs"]
@@ -592,6 +594,16 @@ struct App {
     coop_leave: Option<String>,
     /// A co-op run ended: the flags do not start another connection with the next level.
     coop_done: bool,
+    /// T08-044: the co-op screen of the main menu, while it is up.
+    coop_screen: Option<ss2_ui::coop_menu::CoopMenu>,
+    /// T08-044: the settings the co-op screen chose, taken when its level starts (the flags' own are `coop_runtime::launch_args`).
+    coop_menu_args: Option<crate::coop_runtime::CoopArgs>,
+    /// T08-044: the name last typed on the co-op screen.
+    coop_name: Option<String>,
+    /// T08-044: the connection was started from the co-op screen (leaving to the menu closes it).
+    coop_from_menu: bool,
+    /// T08-044: the other players' names on the screen this frame.
+    name_tags: Vec<crate::name_tags::NameTag>,
     levels: Arc<Levels>,
     /// The sound system and what keeps it in step with the game (T06-024, `crate::game_sound`).
     sound: AppAudio,
@@ -911,6 +923,11 @@ impl App {
             coop_status: String::new(),
             coop_leave: None,
             coop_done: false,
+            coop_screen: None,
+            coop_menu_args: None,
+            coop_name: None,
+            coop_from_menu: false,
+            name_tags: Vec::new(),
             levels: Arc::new(levels),
             sound: AppAudio::none(),
             phase: None,
@@ -1211,9 +1228,10 @@ impl App {
         lap("particles");
         // T08-040: `--host` / `--connect` open their socket as the first level starts (both sides name the same
         // `--level`); a level change later keeps the connection of the first one.
+        let menu_args = self.coop_menu_args.take();
         if self.coop.is_none()
-            && !self.coop_done
-            && let Some(args) = crate::coop_app::requested()
+            && (menu_args.is_some() || !self.coop_done)
+            && let Some(args) = menu_args.as_ref().or(crate::coop_app::requested())
         {
             match crate::coop_app::CoopApp::start(args, &level_id) {
                 Ok(coop) => self.coop = Some(coop),
@@ -1373,6 +1391,11 @@ impl App {
     }
 
     fn leave_game(&mut self) {
+        if std::mem::take(&mut self.coop_from_menu) {
+            // A game started from the co-op screen ends with the visit to the menu.
+            self.coop = None;
+            self.coop_done = true;
+        }
         self.stop_movies();
         self.hud.close_netricsa();
         self.sound.end_level();
@@ -1474,6 +1497,10 @@ impl App {
             }
             return;
         }
+        if self.coop_screen.is_some() {
+            self.coop_ui_input(input);
+            return;
+        }
         if self.profile_screen.is_some() {
             self.profiles_input(input);
             return;
@@ -1536,6 +1563,7 @@ impl App {
                 MenuCommand::RestartLevel => self.restart_level(),
                 MenuCommand::OpenOptions => self.open_options(),
                 MenuCommand::OpenProfiles => self.open_profiles(),
+                MenuCommand::OpenCoop => self.open_coop_menu(),
                 MenuCommand::OptionsApplied => {
                     self.options_applied();
                     continue;
@@ -2688,6 +2716,22 @@ impl App {
                     aspect,
                     self.game.video.fov,
                 );
+                // T08-044: the other players' names above their heads (a co-op run only).
+                self.name_tags.clear();
+                if self.coop.is_some() {
+                    let others: Vec<_> = other_seats(&playing.session)
+                        .into_iter()
+                        .filter_map(|slot| {
+                            let info = playing.session.player_info(slot)?;
+                            if !info.alive {
+                                return None;
+                            }
+                            let name = playing.session.player_name(slot)?.to_owned();
+                            Some((name, info.feet, info.crouched))
+                        })
+                        .collect();
+                    self.name_tags = crate::name_tags::name_tags(&camera, aspect, &others);
+                }
                 let aimed = playing
                     .session
                     .vitals()
@@ -2810,6 +2854,13 @@ impl App {
                 // The story movie fills the window; its frame is built as it plays.
                 movie_shown = true;
                 Color([0.0, 0.0, 0.0, 1.0])
+            }
+            (Scene::Menu, _) if self.coop_screen.is_some() => {
+                self.draw_list.clear();
+                if let Some(screen) = &self.coop_screen {
+                    screen.draw(&mut self.draw_list);
+                }
+                theme::BACKGROUND
             }
             (Scene::Menu, _) if self.profile_screen.is_some() => {
                 self.draw_list.clear();
@@ -3779,6 +3830,26 @@ impl App {
         {
             crate::coop_app::draw_banner(&mut self.draw_list, &text, cover);
         }
+        // T08-044: the other players' names, over the picture.
+        if self.state.scene == Scene::Playing && !self.name_tags.is_empty() {
+            if let Some(metrics) =
+                ss2_ui::scale::ScreenMetrics::for_window(window_px.0, window_px.1)
+            {
+                let area = metrics.visible_area();
+                for tag in &self.name_tags {
+                    self.draw_list.texts.push(ss2_ui::TextRun {
+                        pos: ss2_ui::Vec2 {
+                            x: area.x + tag.at.0 * area.w,
+                            y: area.y + tag.at.1 * area.h - 30.0,
+                        },
+                        text: tag.text.clone().into(),
+                        size: 30.0,
+                        color: Color([1.0, 0.95, 0.6, tag.alpha]),
+                        align: ss2_ui::TextAlign::Center,
+                    });
+                }
+            }
+        }
         let rendering = Instant::now();
         // T10-007b: the console and the frame-rate overlay, over whatever is drawn.
         let dev_overlay = self.dev.overlay();
@@ -3874,6 +3945,7 @@ impl AppHandler for App {
             let text_field = self.wizard.is_some()
                 || self.slots.as_ref().is_some_and(SlotScreen::naming)
                 || self.profile_naming()
+                || self.coop_typing()
                 || self.menu.options_capturing();
             if let Some(opened) = self.dev.event(input, text_field) {
                 if opened {
@@ -3944,6 +4016,13 @@ impl AppHandler for App {
             && self.slots.as_ref().is_some_and(SlotScreen::naming)
         {
             self.naming_input(input);
+            return self.control();
+        }
+        if let PlatformEvent::Input(input @ (InputEvent::Key { .. } | InputEvent::Text(_))) = &event
+            && self.coop_screen.is_some()
+            && matches!(self.state.scene, Scene::Menu)
+        {
+            self.coop_key_input(input);
             return self.control();
         }
         if let PlatformEvent::Input(input @ (InputEvent::Key { .. } | InputEvent::Text(_))) = &event

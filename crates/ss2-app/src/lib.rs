@@ -14,6 +14,7 @@ mod combat_particles;
 mod controls;
 // T08-040: co-op in the app: the connection (`coop_app`), the real endpoints (`coop_net`) and the loops (`coop_runtime`).
 mod coop_app;
+mod coop_impair;
 mod coop_keys;
 #[allow(dead_code)] // the loops' accessors are for the tests and the next lane (T08-041)
 mod coop_net;
@@ -59,6 +60,7 @@ mod model_sounds;
 mod mover_render;
 mod movie_screen;
 mod muzzle;
+mod name_tags;
 mod options;
 mod particles_view;
 mod play;
@@ -102,7 +104,15 @@ pub(crate) fn window_canvas(width: u32, height: u32) -> Option<ss2_ui::Canvas> {
 /// executable passes `std::env::args().skip(1)`; the Android entry builds the arguments itself.
 pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
     // T08-040: `--host [PORT]` and `--name NAME` are the co-op flags; `--connect` is read by the shared options too.
-    let args = match coop_runtime::extract_args(args.collect()) {
+    // T08-044: `--bad-network PRESET` puts the co-op transport behind a simulated bad link.
+    let args = match coop_impair::extract_args(args.collect()) {
+        Ok(rest) => rest,
+        Err(message) => {
+            eprintln!("ss2-app: {message}");
+            return ExitCode::from(2);
+        }
+    };
+    let args = match coop_runtime::extract_args(args) {
         Ok((coop, rest)) => {
             if let Some(coop) = coop {
                 coop_runtime::set_launch_args(coop);
