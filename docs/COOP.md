@@ -145,6 +145,9 @@ The window title states: not verified.
   full, banned, invalid name (empty, too long, control characters), name taken (another player has it: use `--name`), auth
   failed, rate limited (too many wrong tries: wait). The app sets no password and has no mods today, so the ones you will see
   are version, schema, full and name taken.
+- **Clients wait about 10 s after the host quit.** The host says goodbye on every normal exit (menu QUIT, closing the window, the
+  console `quit`, an error or a panic caught in the main loop); a killed process (Ctrl+C in the terminal, Task Manager, a crash that
+  aborts) cannot, so the clients only notice by the 10 s timeout. Quit with the menu to be sure.
 - **Rubber-banding.** Look at `loss` and `ping` and at `corrections/s` and `snaps`. Loss above a few percent or a ping above
   about 150 ms is felt. Try a wired link or a VPN with a better route. Test whether it is the link with `--bad-network`.
 - **Enemy positions jump.** By design far enemies (more than about 80 m from every player) are updated every fourth snapshot,

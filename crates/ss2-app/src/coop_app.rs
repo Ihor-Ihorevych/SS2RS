@@ -52,6 +52,8 @@ pub(crate) struct CoopApp {
     host_note: Option<(String, f32)>,
     /// T08-069: the name of the local player (`--name`, the menu field or the saved preference).
     name: String,
+    /// T08-072: the goodbye has been sent (it goes out once, whichever exit path asks first).
+    left: bool,
 }
 
 impl CoopApp {
@@ -97,6 +99,7 @@ impl CoopApp {
             host_on_stats: false,
             host_note,
             name: coop_runtime::sanitize_player_name(&args.name, 0),
+            left: false,
         })
     }
 
@@ -373,7 +376,11 @@ impl CoopApp {
     }
 
     /// Leaves the co-op game: a host tells its clients it is stopping, a client says goodbye (T08-058).
-    fn leave(&mut self) {
+    /// Idempotent (T08-072): every exit path of the app may call it, only the first one sends.
+    pub(crate) fn leave(&mut self) {
+        if std::mem::replace(&mut self.left, true) {
+            return;
+        }
         let now = self.clock.now_us();
         match &mut self.live {
             Live::Host { rt, .. } => rt.shutdown(now),

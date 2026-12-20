@@ -250,6 +250,9 @@ pub trait PlatformApp: AppHandler {
 
     /// The window is going away; release anything tied to it. Default: nothing.
     fn window_lost(&mut self) {}
+
+    /// The event loop is ending for good (T08-072): the last chance to say goodbye on a network. Default: nothing.
+    fn exiting(&mut self) {}
 }
 
 /// Create the window and run the application until it asks to exit (or the window closes with
@@ -606,6 +609,7 @@ impl ApplicationHandler for Driver<'_> {
     }
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        self.app.exiting();
         if self.window.is_some() {
             self.app.window_lost();
         }
