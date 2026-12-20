@@ -3,7 +3,7 @@
 //! The back quote key opens the drop-down console of `ss2_ui::devconsole` over whatever is on screen (a menu, a level,
 //! the loading screen); while it is open it takes every key and every typed character, so nothing reaches the game
 //! behind it. Console variables: `r_show_fps` (a corner overlay with the frame rate and frame times) and `net_graph`
-//! (the network figures; there is no network session in the single-player game, so the overlay says so). Commands:
+//! (the network figures of a co-op run; in the single-player game the overlay says there is no session). Commands:
 //! `map <level>` starts a level by its id, `quit` leaves the program; the console's own `help`, `cvarlist`, `set`
 //! and `toggle` work as in any console.
 //!
@@ -43,6 +43,8 @@ pub(crate) struct DevConsole {
     console: Console,
     view: ConsoleView,
     stats: FrameStats,
+    /// T08-044: the lines of the `net_graph` overlay, set by the app while a co-op run goes on.
+    net_lines: Vec<String>,
     requests: Rc<RefCell<Vec<ConsoleRequest>>>,
     /// The key that opened the console also sends its text right after it: drop that text.
     swallow_text: bool,
@@ -65,6 +67,7 @@ impl DevConsole {
             console,
             view,
             stats: FrameStats::new(STATS_WINDOW),
+            net_lines: Vec::new(),
             requests,
             swallow_text: false,
         }
@@ -123,6 +126,16 @@ impl DevConsole {
     pub(crate) fn record_frame(&mut self, delta: Duration) {
         self.stats
             .record_micros(u64::try_from(delta.as_micros()).unwrap_or(u64::MAX));
+    }
+
+    /// Whether the `net_graph` overlay is on (the app then builds its lines each frame).
+    pub(crate) fn net_graph_on(&self) -> bool {
+        self.flag("net_graph")
+    }
+
+    /// The figures of the `net_graph` overlay; empty when there is no network session.
+    pub(crate) fn set_net_lines(&mut self, lines: Vec<String>) {
+        self.net_lines = lines;
     }
 
     fn flag(&self, name: &str) -> bool {
@@ -188,7 +201,11 @@ impl DevConsole {
             );
         }
         if self.flag("net_graph") {
-            let lines = ["net_graph".to_owned(), "no network session".to_owned()];
+            let lines = if self.net_lines.is_empty() {
+                vec!["net_graph".to_owned(), "no network session".to_owned()]
+            } else {
+                self.net_lines.clone()
+            };
             append(&mut list, draw_overlay(&lines, Corner::BottomRight));
         }
         append(&mut list, self.view.draw());

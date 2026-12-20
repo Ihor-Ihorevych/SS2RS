@@ -6,8 +6,8 @@
 
 use ss2_game::coop::NetInput;
 use ss2_game::play::{PlayInput, PlaySession};
-use ss2_transport::UdpTransport;
 
+use crate::coop_impair::AppTransport;
 use crate::coop_net::{self, AppClock, NetClientLink, NetHostLink};
 use crate::coop_runtime::{
     self, ClientRuntime, ConnState, CoopArgs, CoopRole, HostRuntime, net_from_play,
@@ -20,11 +20,11 @@ const ENDED_AFTER: f32 = 3.0;
 enum Live {
     Host {
         port: u16,
-        rt: HostRuntime<NetHostLink<UdpTransport>>,
+        rt: HostRuntime<NetHostLink<AppTransport>>,
     },
     Client {
         addr: String,
-        rt: ClientRuntime<NetClientLink<UdpTransport>>,
+        rt: ClientRuntime<NetClientLink<AppTransport>>,
     },
 }
 
@@ -50,11 +50,11 @@ impl CoopApp {
         let live = match &args.role {
             CoopRole::Host { port } => Live::Host {
                 port: *port,
-                rt: coop_net::udp_host(*port, level)?,
+                rt: coop_net::app_host(*port, level)?,
             },
             CoopRole::Client { addr } => Live::Client {
                 addr: addr.clone(),
-                rt: coop_net::udp_client(addr, &args.name, level, clock.now_us())?,
+                rt: coop_net::app_client(addr, &args.name, level, clock.now_us())?,
             },
         };
         tracing::info!(level, "co-op: {}", status_of(&live));
@@ -110,6 +110,55 @@ impl CoopApp {
                         "co-op prediction"
                     );
                 }
+            }
+        }
+    }
+
+    /// The lines of the `net_graph` overlay (T08-044): ping, loss, traffic, snapshot sizes and the prediction's corrections.
+    pub(crate) fn net_lines(&self, session: &PlaySession) -> Vec<String> {
+        match &self.live {
+            Live::Host { port, rt } => {
+                let s = rt.link().endpoint().stats();
+                vec![
+                    format!(
+                        "net_graph: host, UDP {port}, {} client(s)",
+                        rt.clients().count()
+                    ),
+                    format!(
+                        "out {} B/s   in {} B/s",
+                        s.bytes_out_per_sec, s.bytes_in_per_sec
+                    ),
+                    format!(
+                        "snapshots {} full, {} delta",
+                        s.full_snapshots, s.delta_snapshots
+                    ),
+                ]
+            }
+            Live::Client { rt, .. } => {
+                let s = rt.link().endpoint().stats();
+                let p = session.prediction_stats();
+                let ping = s
+                    .rtt_us
+                    .map_or("-".to_owned(), |us| format!("{:.0} ms", us as f64 / 1000.0));
+                let loss = s
+                    .loss_permille
+                    .map_or("-".to_owned(), |l| format!("{:.1} %", f64::from(l) / 10.0));
+                vec![
+                    format!("net_graph: client, ping {ping}, loss {loss}"),
+                    format!(
+                        "in {} B/s   out {} B/s",
+                        s.bytes_in_per_sec, s.bytes_out_per_sec
+                    ),
+                    format!(
+                        "snapshot full {} B, delta {} B ({} full, {} delta)",
+                        s.last_full_bytes, s.last_delta_bytes, s.full_snapshots, s.delta_snapshots
+                    ),
+                    format!(
+                        "prediction: {:.1} corrections/s, {} snaps, max error {:.2} m, {} unacked",
+                        p.corrections_per_second, p.snaps, p.max_error, p.unacked
+                    ),
+                    format!("jitter {} ms", s.snapshot_jitter_us / 1000),
+                ]
             }
         }
     }

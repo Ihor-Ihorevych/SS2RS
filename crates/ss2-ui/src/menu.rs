@@ -81,6 +81,8 @@ pub enum MenuCommand {
     /// "Single Player" of the original's main menu: the host shows the profile list first and, when the player has chosen
     /// a profile, calls [`Menu::open_single`] (T10-094).
     OpenProfiles,
+    /// "Co-op" of the main menu (T08-044): the host shows the host and join screen.
+    OpenCoop,
     /// A setting changed; carries the full new settings. Only the built-in options screen (no panel attached, see [`Menu::set_options_panel`]) sends this.
     SettingsChanged(Settings),
     /// The player opened the options screen: build the settings screen from the settings in force now and attach it with [`Menu::set_options_panel`]
@@ -122,6 +124,8 @@ pub(crate) enum Action {
     Open(ScreenId),
     /// The profile list before the single player screen (T10-094).
     Profiles,
+    /// The co-op screen (T08-044).
+    Coop,
     /// Ask the question first (the original's screens): "yes" does what the plain quit would.
     Ask(Question),
     Back,
@@ -314,6 +318,10 @@ pub(crate) fn items(screen: ScreenId) -> &'static [Item] {
             Item::Button {
                 label: "ABOUT",
                 action: Open(ScreenId::About),
+            },
+            Item::Button {
+                label: "CO-OP",
+                action: Coop,
             },
             Item::Button {
                 label: "QUIT",
@@ -808,6 +816,7 @@ impl Menu {
                 Vec::new()
             }
             Action::Profiles => vec![MenuCommand::OpenProfiles],
+            Action::Coop => vec![MenuCommand::OpenCoop],
             Action::Ask(question) => {
                 self.pressed = None;
                 self.question = Some(Asked::new(question));
