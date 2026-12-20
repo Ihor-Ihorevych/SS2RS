@@ -2034,6 +2034,10 @@ impl App {
     /// denied (`SwitchDenied::NotOwned`/`Empty`) — a no-op outside [`Phase::Playing`] or without
     /// a weapon inventory at all (no game data, module docs).
     fn request_weapon_switch(&mut self, req: SwitchRequest) {
+        // T08-043: a co-op host owns the weapons of a client's seat; it learns the key from the input.
+        if let Some(coop) = &mut self.coop {
+            coop.note_switch(req);
+        }
         let Some(Phase::Playing(playing)) = &mut self.phase else {
             return;
         };
@@ -2184,6 +2188,10 @@ impl App {
                 let input = playing.cutscene_lock.filter(input);
                 // T08-040: a co-op run steps the session through the host or client loop instead.
                 if let Some(coop) = &mut self.coop {
+                    // T08-043: a client's grenade is thrown by the host: the press goes with the input.
+                    if coop.is_client() && self.controls.take_throw_grenade() {
+                        coop.note_grenade();
+                    }
                     coop.frame(&mut playing.session, &input, dt);
                     // The host's events that have no queue of their own (the sounds, effects and script lines
                     // are in the normal queues). Stand-in: the local player's hurt edge and pickup line only;
@@ -2197,6 +2205,20 @@ impl App {
                                 }
                                 NetEvent::PickedUp { slot, model } if slot == local => {
                                     self.hud.show_pickup(&model, 1);
+                                }
+                                // T08-043: the other players' shots are heard where they stand.
+                                NetEvent::WeaponFired { slot, weapon } if slot != local => {
+                                    if let Some(info) = playing.session.player_info(slot)
+                                        && let Some(vfs) = self.levels.vfs()
+                                    {
+                                        let at = info.feet + ss2_core::math::Vec3::Y * 1.6;
+                                        self.sound.weapon_fired_at(
+                                            &mut playing.sounds,
+                                            vfs,
+                                            weapon,
+                                            at,
+                                        );
+                                    }
                                 }
                                 _ => {}
                             }
@@ -2545,6 +2567,14 @@ impl App {
                         vfs,
                         dt,
                     );
+                    // T08-043: the host hears the shots of the other seats where they stand.
+                    for (slot, weapon, _) in playing.seat_weapons.take_fired() {
+                        if let Some(info) = playing.session.player_info(slot) {
+                            let at = info.feet + ss2_core::math::Vec3::Y * 1.6;
+                            self.sound
+                                .weapon_fired_at(&mut playing.sounds, vfs, weapon, at);
+                        }
+                    }
                 }
 
                 // T09-206: the hand grenade button throws one, beside the weapon in hand. Taken even

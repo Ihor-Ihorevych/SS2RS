@@ -30,6 +30,8 @@ pub(crate) struct CoopApp {
     clock: AppClock,
     live: Live,
     level: String,
+    /// T08-043: the weapon and grenade presses of the last moments.
+    keys: crate::coop_keys::CoopKeys,
 }
 
 impl CoopApp {
@@ -54,6 +56,7 @@ impl CoopApp {
             clock,
             live,
             level: level.to_owned(),
+            keys: Default::default(),
         })
     }
 
@@ -67,11 +70,27 @@ impl CoopApp {
     /// loop works with the absolute view a [`NetInput`] carries.
     pub(crate) fn frame(&mut self, session: &mut PlaySession, input: &PlayInput, dt: f32) {
         let (yaw, pitch) = session.turn_view(input.look);
-        let local: NetInput = net_from_play(input, yaw, pitch, 0, 0, 0);
+        let mut local: NetInput = net_from_play(input, yaw, pitch, 0, 0, 0);
+        self.keys.apply(&mut local, dt);
         match &mut self.live {
             Live::Host { rt, .. } => coop_net::host_frame(rt, &self.clock, session, &local, dt),
             Live::Client { rt, .. } => coop_net::client_frame(rt, &self.clock, session, &local, dt),
         }
+    }
+
+    /// A weapon key or the wheel asked for `req` (sent to the host with the next inputs).
+    pub(crate) fn note_switch(&mut self, req: ss2_game::weapon_switch::SwitchRequest) {
+        self.keys.note_switch(req);
+    }
+
+    /// The grenade key went down.
+    pub(crate) fn note_grenade(&mut self) {
+        self.keys.note_grenade();
+    }
+
+    /// Whether this process is a client (the host owns its seat's weapons).
+    pub(crate) fn is_client(&self) -> bool {
+        matches!(self.live, Live::Client { .. })
     }
 
     /// The seat of the local player on a client that is connected (`None` on a host and before the join).

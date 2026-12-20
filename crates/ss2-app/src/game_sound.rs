@@ -574,6 +574,26 @@ impl WeaponAudio {
         }
     }
 
+    /// The shot of `weapon` that another player fired at `position` (T08-043): the fire cues that have no delay, in the world.
+    pub(crate) fn fired_at(
+        &mut self,
+        audio: &mut dyn Audio,
+        vfs: &dyn Vfs,
+        weapon: u16,
+        position: Vec3,
+    ) {
+        self.prepare(audio, vfs, weapon);
+        let key = (weapon, WeaponClip::Fire);
+        for c in 0..self.weapons.get(&key).map_or(0, Vec::len) {
+            if let Some((sound, params, delay)) = self.pick(key, c)
+                && delay <= 0.0
+                && let Err(why) = audio.play(sound, &params.at(position))
+            {
+                tracing::warn!("a player's weapon sound not played: {why}");
+            }
+        }
+    }
+
     /// Play the cues whose time has come.
     pub(crate) fn update(&mut self, audio: &mut dyn Audio, dt: f32) {
         let mut due = Vec::new();
@@ -1288,6 +1308,19 @@ impl AppAudio {
     pub(crate) fn sniper_zoom(&mut self, sounds: &mut LevelAudio, vfs: &dyn Vfs, full: bool) {
         if let Some(audio) = &mut self.audio {
             sounds.weapons.sniper_zoom(audio, vfs, full);
+        }
+    }
+
+    /// Another player's `weapon` fired at `position` (T08-043).
+    pub(crate) fn weapon_fired_at(
+        &mut self,
+        sounds: &mut LevelAudio,
+        vfs: &dyn Vfs,
+        weapon: u16,
+        position: Vec3,
+    ) {
+        if let Some(audio) = &mut self.audio {
+            sounds.weapons.fired_at(audio, vfs, weapon, position);
         }
     }
 
