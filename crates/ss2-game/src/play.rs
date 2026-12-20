@@ -375,6 +375,10 @@ pub struct PlaySession {
     since_use: f32,
     /// Tourist's health recharging (T09-031b, [`crate::player::Recharge`]).
     recharge: crate::player::Recharge,
+    /// Set when this session is a co-op replica (T08-036, module `coop_replication`).
+    replica: Option<coop_replication::ReplicaState>,
+    /// Events for the clients, waiting for [`coop_replication::take_events`].
+    coop_events: Vec<Vec<u8>>,
     /// The auto-aim's capture angle over the distance (T09-236, [`crate::auto_aim`]).
     auto_aim_angle: AutoAimAngle,
     /// The player's own auto-aim option (`en_bAutoAiming`).
@@ -501,6 +505,8 @@ impl PlaySession {
             // As at a level's boot in the original: no press yet.
             since_use: f32::INFINITY,
             recharge: crate::player::Recharge::default(),
+            replica: None,
+            coop_events: Vec::new(),
             auto_aim_angle: AutoAimAngle::retail(),
             auto_aiming: true,
             auto_aim_hands: false,
@@ -723,7 +729,9 @@ impl PlaySession {
         if !dt.is_finite() || dt < 0.0 {
             return;
         }
-        let world = self.world_phase;
+        // T08-036: a co-op replica never runs the world's part; the host owns it.
+        let host = self.replica.is_none();
+        let world = self.world_phase && host;
         // T10-096: the original multiplies the turn of the view by the field-of-view multiplier, so the mouse slows down by the zoom factor in the sniper
         // scope (a quarter at the 4x zoom).
         let zoomed_look = PlayInput {
@@ -752,7 +760,9 @@ impl PlaySession {
         }
         // T09-031b: Tourist's health recharging.
         let recharging = self.game_mode.rules().modifiers().health_recharging();
-        self.recharge.step(recharging, &mut self.vitals, dt);
+        if host {
+            self.recharge.step(recharging, &mut self.vitals, dt);
+        }
         // T09-071: keep the player's own script-visible record (position, alive, health) fresh
         // every tick (`GameplayWorld::sync_player` module docs), before `think_triggers` below —
         // the macro queries a script runs this same tick (`GetClosestPlayer`,
@@ -760,12 +770,18 @@ impl PlaySession {
         // last frame's.
         self.sync_player_record();
         // T10-020b: a dead player keeps nothing of the input but the key that respawns him.
-        let input = &self.step_death(input, dt);
+        let input = &if host {
+            self.step_death(input, dt)
+        } else {
+            *input
+        };
         // T09-158: the fire key winds up and lets go a carried prop.
-        self.throw_carried(input.fire, dt);
+        if host {
+            self.throw_carried(input.fire, dt);
+        }
         self.since_use += dt;
         // T09-027b: the use key, before the scripts run so they see `Used` this tick.
-        if input.use_object && self.vitals.is_alive() {
+        if host && input.use_object && self.vitals.is_alive() {
             self.since_use = 0.0;
             self.use_object();
         }
@@ -1187,7 +1203,8 @@ impl PlaySession {
                     .walker
                     .landed_fall_height()
                     .and_then(crate::fall_damage::fall_damage);
-                if self.dying.is_none()
+                if host
+                    && self.dying.is_none()
                     && (self.walker.position.y < self.floor_limit
                         || !self.walker.position.is_finite())
                 {
@@ -1210,9 +1227,11 @@ impl PlaySession {
             }
         }
         self.step_third_person(dt);
-        self.step_hazards(dt);
+        if host {
+            self.step_hazards(dt);
+        }
         // T08-035: a player of a team comes back alone, the world goes on.
-        if self.respawn_due {
+        if host && self.respawn_due {
             self.respawn_in_team();
         }
         // T09-209: only here, with nothing of the old world still being worked on.
@@ -3324,6 +3343,9 @@ fn ray_into_box(from: Vec3, along: Vec3, target: Aabb) -> Option<f32> {
     }
     (near <= far).then_some(near)
 }
+
+#[path = "coop_replication.rs"]
+pub mod coop_replication;
 
 #[path = "play_checkpoint.rs"]
 mod checkpoint;

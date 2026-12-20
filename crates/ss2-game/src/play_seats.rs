@@ -498,13 +498,11 @@ impl coop::CoopHost for PlaySession {
         }
     }
 
-    fn snapshot(&self, _viewer: PlayerSlot) -> Vec<u8> {
-        // T08-036 (lane B, `coop_replication`) encodes the world; nothing is wired here yet.
-        Vec::new()
+    fn snapshot(&self, viewer: PlayerSlot) -> Vec<u8> {
+        super::coop_replication::encode_snapshot(self, viewer)
     }
 
     fn take_events(&mut self) -> Vec<Vec<u8>> {
-        // T08-036 as above.
-        Vec::new()
+        super::coop_replication::take_events(self)
     }
 }

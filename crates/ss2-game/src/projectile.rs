@@ -899,6 +899,25 @@ impl ProjectileWorld {
         self.player = player;
     }
 
+    /// The flying projectiles as bytes, for a co-op replica (T08-036).
+    #[must_use]
+    pub(crate) fn replicate(&self) -> Vec<u8> {
+        rmp_serde::to_vec(&self.live).unwrap_or_default()
+    }
+
+    /// Replaces the flying projectiles with what [`Self::replicate`] gave; `false` (and nothing
+    /// changed) when the bytes are not that.
+    pub(crate) fn apply_replicated(&mut self, bytes: &[u8]) -> bool {
+        let Ok(live) = rmp_serde::from_slice::<Vec<Projectile>>(bytes) else {
+            return false;
+        };
+        self.next_id = self
+            .next_id
+            .max(live.iter().map(|p| p.id.0 + 1).max().unwrap_or(0));
+        self.live = live;
+        true
+    }
+
     /// How many projectiles are currently flying.
     pub fn len(&self) -> usize {
         self.live.len()
