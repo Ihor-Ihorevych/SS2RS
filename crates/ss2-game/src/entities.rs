@@ -1852,6 +1852,10 @@ pub struct ItemRuntime {
     /// A character threw it ([`GameplayWorld::throw_item`]) and it has not come to rest yet: its
     /// body flies as [`items::THROWN_FLIGHT_RADIUS`]'s ball (`entities_items.rs`, T09-234).
     thrown: bool,
+    /// The class and model a character's throw made it from ([`GameplayWorld::throw_item`]); a co-op replica has
+    /// no spawner to copy such an item from, the snapshot says it this way instead (T08-054).
+    #[serde(default)]
+    pub(crate) made_as: Option<(String, Option<String>)>,
 }
 
 /// The classes this module registers, by family (`docs/re/wld-entities.md`'s own families).
@@ -3271,6 +3275,7 @@ impl GameplayWorld {
             effect,
             riding: None,
             thrown: false,
+            made_as: None,
         })
     }
 

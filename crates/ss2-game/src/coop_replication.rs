@@ -1013,7 +1013,11 @@ impl Writer {
         self.u64(b.spawner.to_u64());
         self.pos(b.position);
         self.transform(&b.transform);
-        self.u8(u8::from(b.destroyed));
+        self.u8(u8::from(b.destroyed) | (u8::from(b.made_as.is_some()) << 1));
+        if let Some((class, model)) = &b.made_as {
+            self.string(class);
+            self.string(model.as_deref().unwrap_or(""));
+        }
     }
 }
 
@@ -1172,13 +1176,21 @@ impl<'a> Reader<'a> {
         let spawner = EntityId::from_u64(self.u64()?);
         let position = self.pos()?;
         let transform = self.transform()?;
-        let destroyed = self.u8()? != 0;
+        let flags = self.u8()?;
+        let made_as = if flags & 2 != 0 {
+            let class = self.string()?;
+            let model = self.string()?;
+            Some((class, (!model.is_empty()).then_some(model)))
+        } else {
+            None
+        };
         Some(BodyNet {
             id,
             spawner,
             position,
             transform,
-            destroyed,
+            destroyed: flags & 1 != 0,
+            made_as,
         })
     }
 }
