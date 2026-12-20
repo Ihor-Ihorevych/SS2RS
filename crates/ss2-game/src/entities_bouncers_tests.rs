@@ -39,6 +39,25 @@ fn pad() -> Bouncer {
 }
 
 #[test]
+fn every_player_of_a_team_on_a_pad_is_thrown_and_only_those() {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[carrier(1, [0.0, 0.0, 0.0])]);
+    world.insert_bouncer(report.entities[0].1.unwrap(), pad());
+    let on = PlayerHull::standing(Vec3::ZERO);
+    let away = PlayerHull::standing(Vec3::new(30.0, 0.0, 0.0));
+    let thrown = world.step_bouncers_team(
+        &[
+            (0, away, Vec3::ZERO),
+            (1, on, Vec3::ZERO),
+            (2, on, Vec3::ZERO),
+        ],
+        0.05,
+    );
+    let slots: Vec<u32> = thrown.iter().map(|t| t.0).collect();
+    assert_eq!(slots, vec![1, 2]);
+}
+
+#[test]
 fn the_player_who_steps_on_a_pad_leaves_it_at_the_pad_s_speed() {
     let mut world = GameplayWorld::new();
     let report = world.spawn_records(&[carrier(1, [0.0, 0.0, 0.0])]);

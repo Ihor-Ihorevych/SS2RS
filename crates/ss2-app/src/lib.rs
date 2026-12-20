@@ -73,6 +73,7 @@ mod save_writer;
 mod scenery_render;
 mod screenshot;
 mod script_anim;
+mod seat_weapons;
 mod speech_sound;
 mod state;
 mod strings;

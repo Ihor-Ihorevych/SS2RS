@@ -178,15 +178,28 @@ impl GameplayWorld {
         player: Option<(PlayerHull, Vec3)>,
         dt: f32,
     ) -> Option<(Vec3, AirControl)> {
+        let team: Vec<_> = player.map(|(hull, v)| (0, hull, v)).into_iter().collect();
+        self.step_bouncers_team(&team, dt)
+            .into_iter()
+            .next()
+            .map(|(_, v, air)| (v, air))
+    }
+
+    /// [`Self::step_bouncers`] for every player of a team: `players` are `(slot, hull, velocity)`;
+    /// what comes back is who was thrown, with the new velocity and air window (T08-041).
+    pub fn step_bouncers_team(
+        &mut self,
+        players: &[(u32, PlayerHull, Vec3)],
+        dt: f32,
+    ) -> Vec<(u32, Vec3, AirControl)> {
         if self.bouncers.is_empty() || !(dt.is_finite() && dt > 0.0) {
-            return None;
+            return Vec::new();
         }
         self.bounce_clock += f64::from(dt);
         let now = self.bounce_clock;
-        let player_id = player_entity_id(0);
-        let mut touchers: Vec<Toucher> = player
+        let mut touchers: Vec<Toucher> = players
             .iter()
-            .map(|(hull, _)| Toucher::player(player_id, hull))
+            .map(|(slot, hull, _)| Toucher::player(player_entity_id(*slot), hull))
             .collect();
         touchers.extend(
             self.puppets
@@ -196,7 +209,7 @@ impl GameplayWorld {
                 })
                 .map(|p| Toucher::puppet(p.entity, &p.hull, p.position)),
         );
-        let mut thrown_player = None;
+        let mut thrown_players: Vec<(u32, Vec3, AirControl)> = Vec::new();
         let mut thrown_puppets = Vec::new();
         for (&id, bouncer) in &mut self.bouncers {
             if self.flow.hidden.contains(&id) || !bouncer.active {
@@ -218,9 +231,16 @@ impl GameplayWorld {
                     continue;
                 }
                 if toucher.is_player {
-                    let v = player.map_or(Vec3::ZERO, |(_, v)| v);
-                    thrown_player = Some((
-                        bouncer.exit_velocity(direction, v),
+                    let Some((slot, _, v)) = players
+                        .iter()
+                        .find(|(slot, _, _)| player_entity_id(*slot) == toucher.entity)
+                    else {
+                        continue;
+                    };
+                    thrown_players.retain(|(s, _, _)| s != slot);
+                    thrown_players.push((
+                        *slot,
+                        bouncer.exit_velocity(direction, *v),
                         bouncer.thrown_air_control(),
                     ));
                 } else {
@@ -233,7 +253,8 @@ impl GameplayWorld {
         for (id, velocity) in thrown_puppets {
             self.launch_puppet(id, velocity, false);
         }
-        thrown_player.filter(|(v, _)| v.is_finite())
+        thrown_players.retain(|(_, v, _)| v.is_finite());
+        thrown_players
     }
 
     /// `Activate` and `Deactivate` of a bouncer: the pad gets its hull, or loses it.

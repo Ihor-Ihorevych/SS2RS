@@ -162,6 +162,13 @@ impl PlaySession {
         Some(out)
     }
 
+    /// Run `f` as the player of `slot` (its walker, vitals, view and pickups are the session's
+    /// for the call), for what the app does on a seat's behalf: firing its weapons, collecting
+    /// pickups. An empty seat runs nothing and gives `None`.
+    pub fn as_seat<R>(&mut self, slot: PlayerSlot, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
+        self.as_player(slot, f)
+    }
+
     /// Run `f` as every seated player in turn, lowest slot first.
     pub(super) fn for_each_player(&mut self, mut f: impl FnMut(&mut Self)) {
         for slot in self.seated() {
