@@ -55,7 +55,7 @@ use crate::mechanisms::{DoorRuntime, MoverRuntime};
 use crate::puppet_anim::AnimIntent;
 
 /// The first byte of every snapshot; a snapshot of another version is ignored.
-pub const VERSION: u8 = 4;
+pub const VERSION: u8 = 5;
 
 /// Positions are sent in units of this many metres.
 pub const POSITION_UNIT: f32 = 1.0 / 64.0;
@@ -165,6 +165,8 @@ pub struct PlayerNet {
     pub score: i64,
     /// Times this seat died.
     pub deaths: u32,
+    /// The weapon in the left hand of a seat with two (T08-065; one byte on the wire).
+    pub left_weapon: Option<u16>,
 }
 
 #[path = "coop_events.rs"]
@@ -427,6 +429,7 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
             session.seat_player(p.slot, &name);
         }
         session.set_held_weapon(p.slot, p.weapon);
+        session.set_held_left_weapon(p.slot, p.left_weapon);
         session.as_player(p.slot, |s| {
             // T08-045: the power-up timers are the host seat's.
             let now = s.play_time;
@@ -729,6 +732,7 @@ impl PlaySession {
             kills: stats.kills,
             score: stats.score,
             deaths: stats.deaths,
+            left_weapon: i.held_left_weapon,
         })
     }
 
@@ -1120,6 +1124,8 @@ impl Writer {
         self.u32(p.kills);
         self.i64(p.score);
         self.u32(p.deaths);
+        // T08-065: the left-hand weapon closes the record (255: none).
+        self.u8(p.left_weapon.map_or(u8::MAX, |w| w.min(254) as u8));
     }
     /// A matrix as its translation, rotation (four 16-bit parts) and scale (three 16-bit).
     fn transform(&mut self, m: &Mat4) {
@@ -1262,6 +1268,7 @@ impl<'a> Reader<'a> {
         let kills = self.u32()?;
         let score = self.i64()?;
         let deaths = self.u32()?;
+        let left_weapon = Some(self.u8()?).filter(|w| *w != u8::MAX).map(u16::from);
         Some(PlayerNet {
             slot,
             alive,
@@ -1278,6 +1285,7 @@ impl<'a> Reader<'a> {
             kills,
             score,
             deaths,
+            left_weapon,
         })
     }
     fn transform(&mut self) -> Option<Mat4> {

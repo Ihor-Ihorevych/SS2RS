@@ -2354,6 +2354,11 @@ impl App {
                         let local = playing.session.local_player();
                         let held = playing.weapons.as_ref().and_then(PlayerWeapons::current);
                         playing.session.set_held_weapon(local, held);
+                        let left = playing
+                            .weapons
+                            .as_ref()
+                            .and_then(PlayerWeapons::left_weapon);
+                        playing.session.set_held_left_weapon(local, left);
                         if let Some(weapons) = &playing.weapons {
                             playing
                                 .session
@@ -3409,14 +3414,14 @@ impl App {
                     }
                     // T08-041: the other players, each posed as itself.
                     for (slot, body) in &mut playing.seat_bodies {
-                        let held = playing
+                        let (held, left) = playing
                             .session
                             .player_info(*slot)
-                            .and_then(|i| i.held_weapon);
+                            .map_or((None, None), |i| (i.held_weapon, i.held_left_weapon));
                         let cache = &mut playing.puppet_cache;
                         let time = playing.animation_time;
                         let posed = playing.session.as_seat(*slot, |s| {
-                            body.update(renderer, vfs, cache, s, (held, None), time)
+                            body.update(renderer, vfs, cache, s, (held, left), time)
                         });
                         if let Some(Err(e)) = posed {
                             tracing::warn!(error = %e, ?slot, "a player's body not posed");

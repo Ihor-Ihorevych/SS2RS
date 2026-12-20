@@ -1376,6 +1376,7 @@ fn other_players_feel(
             velocity: info.velocity,
             grounded: info.grounded,
             walking: info.alive && !info.flying,
+            wading: info.wading,
         };
         let heard = feels.entry(slot).or_default().frame(&body, dt);
         for at in heard.steps.into_iter().flatten() {
@@ -1383,7 +1384,16 @@ fn other_players_feel(
                 player.other_step(audio, vfs, material, at);
             }
         }
-        if let Some(event) = heard.voice {
+        // T08-065: a step in shallow water splashes at the surface.
+        for position in heard.splashes.into_iter().flatten() {
+            player.world(audio, vfs, &[WorldSound::WaterStep { position }]);
+        }
+        // The cries of a jump or landing, and the dive's sounds, at the head.
+        for event in heard
+            .voice
+            .into_iter()
+            .chain(heard.water.into_iter().flatten())
+        {
             player.world(
                 audio,
                 vfs,

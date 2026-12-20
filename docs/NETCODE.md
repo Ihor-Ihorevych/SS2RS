@@ -132,6 +132,8 @@ whole snapshot (flag byte 0, the replica prunes what is absent). A link that can
 
 **Team wipe (T08-057, snapshot VERSION 4).** The header is `VERSION | epoch | viewer | partial | ...`. The host bumps the `epoch` byte each time it makes its world again from the level and the chapter's save (every player died) and sends the key event `ChapterRestored { chapter }`; every client's next snapshot is a whole one. A replica drops a snapshot of an older epoch (wrapping order), waits for a whole one of a newer epoch, then rebuilds its world from its own copy of the level (so what the level placed has the same ids) and applies it.
 
+**Left-hand weapon (T08-065, snapshot VERSION 5).** The player record ends with one byte more, the weapon in the left hand of a seat with two (255: none), so other players' dual weapons show on their bodies; it changes rarely and costs a delta of about 9 bytes when it does. The water a body stands in is not sent: every machine reads it from the level's water boxes at the replicated feet.
+
 **Stable layout (snapshot VERSION 4, was 3 before T08-057).** Each of the puppet, item and prop sections is `u16 n | bitmap (n bits, 1 = present) |
 n fixed-size records`, with one slot per entity of the host's list in id order; an entity not sent now repeats the record last
 sent to that client, so unchanged slots are byte-identical between snapshots and a skipped far puppet costs the XOR delta

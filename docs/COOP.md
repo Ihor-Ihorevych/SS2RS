@@ -69,6 +69,7 @@ Co-op uses **plain UDP**, one port, default **25600**. Only the host needs to be
   measured one of `net_graph`. The key can be rebound in the controls menu (it is the scoreboard action).
 - **`players`** in the console (host and client) lists the seats: slot, name, ping, kills, alive.
 - **Names** of the other players float above their heads.
+- **A dead player's body** lies on the floor where he fell (a stand-in: the original has no death clip for the player model, so the body just falls over backwards in about half a second) until his respawn; a dual-wielding player shows both weapons; wading and diving of other players splash and sound as your own.
 - **Friendly fire is off**: players do not hurt each other (an option in the game layer, `set_coop_friendly_fire`; no
   menu entry for it yet).
 - **Enemies** pick the nearest living player; their toughness scales with the number of players.

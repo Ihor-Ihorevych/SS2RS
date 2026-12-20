@@ -198,6 +198,7 @@ impl SeatWeapons {
             coop_replication::queue_event(session, &event);
         }
         session.set_held_weapon(slot, weapons.current());
+        session.set_held_left_weapon(slot, weapons.left_weapon());
         // T08-045: the seat's weapons and ammunition are what its client shows.
         session.set_seat_inventory(slot, weapons.inventory_net());
     }
