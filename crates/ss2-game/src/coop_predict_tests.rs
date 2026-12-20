@@ -1,0 +1,309 @@
+//! Tests of the prediction, the interpolation and the rewound shots (T08-042), in memory.
+
+use std::sync::Arc;
+
+use ss2_physics::query::{ColliderId, PhysMaterialId};
+use ss2_physics::spatial::Layers;
+use ss2_world::collision::build_static;
+use ss2_world::scene::LevelScene;
+
+use super::*;
+use crate::coop::{CoopHost, CoopReplica, held};
+use crate::play::coop_replication::{apply_snapshot, encode_snapshot};
+
+const DT: f32 = 1.0 / 60.0;
+
+fn session() -> PlaySession {
+    let room = Arc::new(LevelScene::test_room());
+    let physics = build_static(&room).unwrap();
+    PlaySession::new(room, physics)
+}
+
+/// A host with the client's seat (slot 1) and a replica of the client.
+fn pair() -> (PlaySession, PlaySession) {
+    let mut host = session();
+    host.seat_player(PlayerSlot(1), "Client");
+    let mut replica = session();
+    replica.become_replica(PlayerSlot(1));
+    (host, replica)
+}
+
+fn walk_forward(tick: u32) -> NetInput {
+    NetInput {
+        movement: [0, 0, 127],
+        buttons: if tick.is_multiple_of(97) {
+            held::JUMP
+        } else {
+            0
+        },
+        ..NetInput::default()
+    }
+}
+
+/// The host runs `input` for the client; the replica predicts it. Both start in step.
+fn tick_both(host: &mut PlaySession, replica: &mut PlaySession, tick: u32, input: NetInput) {
+    host.step(&[(PlayerSlot(1), input)], DT);
+    replica.predict(tick, &input, DT);
+}
+
+#[test]
+fn a_prediction_the_host_agrees_with_needs_no_correction() {
+    let (mut host, mut replica) = pair();
+    // The client runs 6 ticks (100 ms) ahead of what the host has told it.
+    let mut snapshots = std::collections::VecDeque::new();
+    for tick in 1..=120u32 {
+        let input = walk_forward(tick);
+        tick_both(&mut host, &mut replica, tick, input);
+        snapshots.push_back((tick, encode_snapshot(&host, PlayerSlot(1))));
+        if snapshots.len() > 6 {
+            let (acked, bytes) = snapshots.pop_front().unwrap();
+            apply_snapshot(&mut replica, acked, acked, &bytes);
+        }
+    }
+    let stats = replica.prediction_stats();
+    assert!(stats.checks > 100, "{stats:?}");
+    assert_eq!(stats.corrections, 0, "{stats:?}");
+    assert_eq!(replica.visual_feet() - replica.feet(), Vec3::ZERO);
+}
+
+#[test]
+fn a_host_that_disagrees_rewinds_and_replays_with_a_smooth_correction() {
+    let (mut host, mut replica) = pair();
+    let mut snapshots = std::collections::VecDeque::new();
+    let mut before = Vec3::ZERO;
+    for tick in 1..=60u32 {
+        let input = walk_forward(tick);
+        if tick == 30 {
+            // The host holds the client back (a wall the client did not know of): put the body
+            // 0.5 m behind.
+            let at = host.player_info(PlayerSlot(1)).unwrap().feet;
+            host.as_player(PlayerSlot(1), |s| s.teleport(at + Vec3::Z * 0.5));
+        }
+        tick_both(&mut host, &mut replica, tick, input);
+        snapshots.push_back((tick, encode_snapshot(&host, PlayerSlot(1))));
+        if snapshots.len() > 6 {
+            let (acked, bytes) = snapshots.pop_front().unwrap();
+            let predicted = replica.feet();
+            let drawn_before = replica.visual_feet();
+            apply_snapshot(&mut replica, acked, acked, &bytes);
+            if replica.prediction_stats().corrections == 1 && before == Vec3::ZERO {
+                before = drawn_before;
+                // The true position moved by the host's disagreement ...
+                assert!((replica.feet() - predicted).length() > 0.3);
+                // ... but what is drawn is still where it was (the offset takes the jump).
+                assert!(
+                    (replica.visual_feet() - drawn_before).length() < 0.05,
+                    "no visible snap"
+                );
+            }
+        }
+    }
+    let stats = replica.prediction_stats();
+    assert_eq!(stats.corrections, 1, "{stats:?}");
+    assert_eq!(stats.snaps, 0);
+    assert!(stats.max_error > 0.3 && stats.max_error < 0.7, "{stats:?}");
+    // The smoothing is long over and the client stands where the host's world puts it.
+    assert!((replica.visual_feet() - replica.feet()).length() < 0.01);
+    let host_now = host.player_info(PlayerSlot(1)).unwrap().feet;
+    let gap = (replica.feet() - host_now).length();
+    // The client is ahead by what it predicts beyond the acknowledged ticks (6 ticks of walking).
+    assert!(gap < 6.0 * 0.12 * 1.5, "{gap}");
+}
+
+#[test]
+fn a_teleport_snaps() {
+    let (mut host, mut replica) = pair();
+    let mut snapshots = std::collections::VecDeque::new();
+    for tick in 1..=40u32 {
+        let input = NetInput::default();
+        if tick == 20 {
+            host.as_player(PlayerSlot(1), |s| s.teleport(Vec3::new(8.0, 0.0, 8.0)));
+        }
+        tick_both(&mut host, &mut replica, tick, input);
+        snapshots.push_back((tick, encode_snapshot(&host, PlayerSlot(1))));
+        if snapshots.len() > 3 {
+            let (acked, bytes) = snapshots.pop_front().unwrap();
+            apply_snapshot(&mut replica, acked, acked, &bytes);
+        }
+    }
+    let stats = replica.prediction_stats();
+    assert_eq!(stats.snaps, 1, "{stats:?}");
+    assert_eq!(replica.visual_feet() - replica.feet(), Vec3::ZERO);
+    let host_now = host.player_info(PlayerSlot(1)).unwrap().feet;
+    assert!((replica.feet() - host_now).length() < 1.0);
+}
+
+#[test]
+fn the_view_is_never_corrected() {
+    let (mut host, mut replica) = pair();
+    for tick in 1..=20u32 {
+        let input = NetInput {
+            yaw: 0.3,
+            pitch: 0.1,
+            ..NetInput::default()
+        };
+        tick_both(&mut host, &mut replica, tick, input);
+    }
+    host.as_player(PlayerSlot(1), |s| s.teleport(Vec3::new(1.0, 0.0, 1.0)));
+    let bytes = encode_snapshot(&host, PlayerSlot(1));
+    let (yaw, pitch) = (replica.camera.yaw(), replica.camera.pitch());
+    apply_snapshot(&mut replica, 21, 20, &bytes);
+    assert_eq!((replica.camera.yaw(), replica.camera.pitch()), (yaw, pitch));
+}
+
+#[test]
+fn the_local_slot_is_known_for_weapon_events() {
+    let (host, replica) = pair();
+    assert!(replica.is_local(PlayerSlot(1)));
+    assert!(!replica.is_local(PlayerSlot(0)));
+    assert!(replica.suppress_host_weapon_event(PlayerSlot(1)));
+    assert!(!replica.suppress_host_weapon_event(PlayerSlot(0)));
+    assert!(
+        !host.suppress_host_weapon_event(PlayerSlot(0)),
+        "not a replica"
+    );
+}
+
+// ---- interpolation -----------------------------------------------------------------------------
+
+fn pose(x: f32) -> PlayerPose {
+    PlayerPose {
+        feet: Vec3::new(x, 0.0, 0.0),
+        yaw: 0.0,
+        pitch: 0.0,
+        velocity: Vec3::ZERO,
+        grounded: true,
+    }
+}
+
+#[test]
+fn the_interpolator_gives_the_midpoint_at_the_render_time() {
+    let mut i = RemoteInterpolator::<u8, PlayerPose>::default();
+    i.push_all(6, &[(1, pose(0.0))]);
+    i.push_all(12, &[(1, pose(2.0))]);
+    let mid = tick_time_us(9);
+    let p = i.placement(1, mid).unwrap();
+    assert!((p.feet.x - 1.0).abs() < 1.0e-3, "{p:?}");
+    assert!(matches!(i.sample(1, mid), Sample::Interpolated(_)));
+    // An unknown entity is gone.
+    assert!(i.placement(2, mid).is_none());
+}
+
+#[test]
+fn late_snapshots_extrapolate_for_150_ms_and_then_hold() {
+    let mut i = RemoteInterpolator::<u8, PlayerPose>::default();
+    i.push_all(6, &[(1, pose(0.0))]);
+    i.push_all(12, &[(1, pose(2.0))]);
+    // 100 ms (6 ticks) past the newest: 2 m further.
+    let t = tick_time_us(12) + 100_000;
+    let p = i.placement(1, t).unwrap();
+    assert!(matches!(i.sample(1, t), Sample::Extrapolated(_)));
+    assert!((p.feet.x - 4.0).abs() < 0.05, "{p:?}");
+    // 300 ms past: held at the last snapshot, not run away.
+    let t = tick_time_us(12) + 300_000;
+    assert!(matches!(i.sample(1, t), Sample::Stale(_)));
+    assert!((i.placement(1, t).unwrap().feet.x - 2.0).abs() < 1.0e-3);
+}
+
+#[test]
+fn a_teleport_between_snapshots_is_not_blended() {
+    let mut i = RemoteInterpolator::<u8, PlayerPose>::default();
+    i.push_all(6, &[(1, pose(0.0))]);
+    i.push_all(12, &[(1, pose(100.0))]);
+    let p = i.placement(1, tick_time_us(9)).unwrap();
+    assert!(p.feet.x < 1.0, "held at the old place, {p:?}");
+}
+
+#[test]
+fn what_a_snapshot_no_longer_lists_is_forgotten() {
+    let mut i = RemoteInterpolator::<u8, PlayerPose>::default();
+    i.push_all(6, &[(1, pose(0.0)), (2, pose(1.0))]);
+    i.push_all(12, &[(1, pose(2.0))]);
+    assert!(i.placement(2, tick_time_us(12)).is_none());
+}
+
+#[test]
+fn the_replica_places_remote_players_at_the_render_time() {
+    let mut host = session();
+    host.seat_player(PlayerSlot(1), "Client");
+    host.seat_player(PlayerSlot(2), "Other");
+    let mut replica = session();
+    replica.become_replica(PlayerSlot(1));
+    let at = |tick: u32, host: &mut PlaySession, replica: &mut PlaySession, z: f32| {
+        host.as_player(PlayerSlot(2), |s| s.teleport(Vec3::new(0.0, 0.0, z)));
+        let bytes = encode_snapshot(host, PlayerSlot(1));
+        apply_snapshot(replica, tick, 0, &bytes);
+    };
+    at(6, &mut host, &mut replica, -2.0);
+    at(12, &mut host, &mut replica, -4.0);
+    // Without a render time: the newest snapshot.
+    let newest = replica.player_info(PlayerSlot(2)).unwrap().feet;
+    assert!((newest.z + 4.0).abs() < 0.05, "{newest:?}");
+    replica.set_render_time_us(tick_time_us(9));
+    let mid = replica.player_info(PlayerSlot(2)).unwrap().feet;
+    assert!((mid.z + 3.0).abs() < 0.05, "{mid:?}");
+    // The local player is never moved by it.
+    assert!(replica.is_local(PlayerSlot(1)));
+}
+
+// ---- rewound shots -----------------------------------------------------------------------------
+
+fn collider(x: f32) -> DynamicCollider {
+    DynamicCollider {
+        id: ColliderId(7),
+        layers: Layers::ALL,
+        shape: ss2_physics::query::Shape::Sphere { radius: 0.5 },
+        position: Vec3::new(x, 0.0, -10.0),
+        material: PhysMaterialId(0),
+    }
+}
+
+#[test]
+fn a_rewound_shot_hits_where_the_target_was_not_where_it_will_be() {
+    use ss2_physics::geometry::Ray;
+    use ss2_physics::query::{QueryFilter, QueryWorld, SpatialQuery};
+
+    let mut lag = LagHistory::default();
+    // 20 ticks, the target runs 0.1 m per tick along x.
+    for tick in 1..=20u32 {
+        lag.record(tick, vec![collider(tick as f32 * 0.1)]);
+    }
+    let now = 20;
+    let hits_at = |view: u32, x: f32| {
+        let colliders = lag
+            .at(now, view)
+            .map_or_else(|| vec![collider(2.0)], <[_]>::to_vec);
+        let mut w = QueryWorld::new();
+        w.set_dynamic(colliders);
+        let ray = Ray::new(Vec3::ZERO, Vec3::new(x, 0.0, -10.0)).unwrap();
+        w.raycast(&ray, 100.0, &QueryFilter::default()).is_some()
+    };
+    // 100 ms (6 ticks) back the target stood at x = 1.4.
+    assert!(hits_at(14, 1.4));
+    assert!(!hits_at(14, 2.0), "not where it is now");
+    // A view tick of now, `0`, or of the future is the live world.
+    assert!(hits_at(0, 2.0));
+    assert!(hits_at(20, 2.0));
+    assert!(hits_at(500, 2.0));
+    assert!(!hits_at(500, 1.4));
+    // Far back is limited to 15 ticks: tick 2 is asked for, tick 5 (x = 0.5) is answered.
+    let colliders = lag.at(now, 2).unwrap();
+    assert!((colliders[0].position.x - 0.5).abs() < 1.0e-4);
+}
+
+#[test]
+fn the_host_session_keeps_the_last_ticks_of_its_targets() {
+    let (mut host, _replica) = pair();
+    assert_eq!(host.net_tick(), 0);
+    for tick in 1..=30u32 {
+        host.step(&[(PlayerSlot(1), NetInput::default())], DT);
+        assert_eq!(host.net_tick(), tick);
+    }
+    assert!(host.lag_history.ring.len() <= LAG_HISTORY);
+    assert!(host.rewound_puppet_positions(0).is_none());
+    assert!(host.rewound_puppet_positions(999).is_none());
+    // Inside the scope a shot sees the history, outside it the live world.
+    let inside = host.with_rewound_world(25, |s| s.rewound.is_some());
+    assert!(inside);
+    assert!(host.rewound.is_none());
+}

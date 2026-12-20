@@ -25,7 +25,7 @@ use std::sync::Arc;
 use ss2_core::math::{Quat, Vec2, Vec3};
 use ss2_physics::controller::{WalkConfig, WalkInput, Walker, WaterPose};
 use ss2_physics::geometry::Ray;
-use ss2_physics::query::{PhysMaterialId, QueryFilter, QueryWorld, SpatialQuery};
+use ss2_physics::query::{DynamicCollider, PhysMaterialId, QueryFilter, QueryWorld, SpatialQuery};
 use ss2_render_api::{Aabb, Camera, Projection};
 use ss2_sim::SpawnReport;
 use ss2_vfs::Vfs;
@@ -377,6 +377,12 @@ pub struct PlaySession {
     recharge: crate::player::Recharge,
     /// Set when this session is a co-op replica (T08-036, module `coop_replication`).
     replica: Option<coop_replication::ReplicaState>,
+    /// Host ticks counted by [`PlaySession::step_seats`] (T08-042, `coop_predict`).
+    net_tick: u32,
+    /// The target colliders of the last host ticks, for rewound shots (T08-042).
+    lag_history: coop_predict::LagHistory,
+    /// The targets' colliders a shot is judged against inside `with_rewound_world` (T08-042).
+    rewound: Option<Vec<DynamicCollider>>,
     /// Events for the clients, waiting for [`coop_replication::take_events`].
     coop_events: Vec<Vec<u8>>,
     /// What a co-op host watches to make its events (T08-037, module `coop_replication`).
@@ -510,6 +516,9 @@ impl PlaySession {
             since_use: f32::INFINITY,
             recharge: crate::player::Recharge::default(),
             replica: None,
+            net_tick: 0,
+            lag_history: coop_predict::LagHistory::default(),
+            rewound: None,
             coop_events: Vec::new(),
             coop_host: Default::default(),
             spawn_protection: 0.0,
@@ -3276,7 +3285,8 @@ impl PlaySession {
             .flatten()
             .map(|a| a.shoot_point);
         // T09-295: the colliders a pellet's thick ray may meet, those of the targets alone.
-        let colliders = self.gameplay.colliders();
+        // T08-042: inside `with_rewound_world` the targets stand where the shooter saw them.
+        let colliders = self.shot_colliders();
         // T09-001: the session's own puppets are always in the fight, on top of whatever
         // `targets` the caller tracks itself (disjoint fields of `self`, borrowed separately so
         // this does not conflict with `&self.physics`/`&mut self.projectiles` below).
@@ -3394,6 +3404,9 @@ fn ray_into_box(from: Vec3, along: Vec3, target: Aabb) -> Option<f32> {
 
 #[path = "coop_replication.rs"]
 pub mod coop_replication;
+
+#[path = "coop_predict.rs"]
+pub mod coop_predict;
 
 #[path = "play_checkpoint.rs"]
 mod checkpoint;
