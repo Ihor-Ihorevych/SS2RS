@@ -51,7 +51,7 @@ use crate::coop::{NetInput, PlayerSlot, TICK_HZ};
 /// How many predicted ticks are kept (about two seconds).
 pub const HISTORY: usize = 128;
 /// The prediction of a tick is right when the feet are this close to the host's, metres, once the
-/// snapshot's rounding (half of 1.6 cm per axis) is forgiven ([`position_error`]).
+/// snapshot's rounding (half of 1.6 cm per axis) is forgiven (see `position_error`).
 pub const POSITION_TOLERANCE: f32 = 0.02;
 /// ... and the velocity this close, metres per second.
 pub const VELOCITY_TOLERANCE: f32 = 0.25;
