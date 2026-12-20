@@ -61,6 +61,7 @@ mod mover_render;
 mod movie_screen;
 mod muzzle;
 mod name_tags;
+mod scoreboard;
 mod options;
 mod particles_view;
 mod play;
