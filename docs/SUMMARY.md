@@ -35,6 +35,7 @@
 - [Snapshot buffer](SNAPSHOTS.md)
 - [Reliable events](EVENTS.md)
 - [Netcode architecture guide](NETCODE.md)
+- [Co-op player guide](COOP.md)
 - [Net statistics](NETSTATS.md)
 - [Replay files](REPLAY.md)
 - [Session discovery](DISCOVERY.md)

@@ -5,6 +5,8 @@ know what the rest of it assumes. It describes the **model** (agreed in the desi
 **pieces that do not yet**, and it says which is which on every page. Where something is only proposed, it points to the RFC
 that proposes it: until a maintainer approves that RFC, treat it as a plan, not a rule.
 
+**Playing co-op?** See the player guide, [`COOP.md`](COOP.md).
+
 ## 1. The model
 
 From `docs/superpowers/specs/2026-11-21-ss2rs-design.md`:
