@@ -114,6 +114,55 @@ impl CoopApp {
         }
     }
 
+    /// The lines of the `net_graph` overlay (T08-044): ping, loss, traffic, snapshot sizes and the prediction's corrections.
+    pub(crate) fn net_lines(&self, session: &PlaySession) -> Vec<String> {
+        match &self.live {
+            Live::Host { port, rt } => {
+                let s = rt.link().endpoint().stats();
+                vec![
+                    format!(
+                        "net_graph: host, UDP {port}, {} client(s)",
+                        rt.clients().count()
+                    ),
+                    format!(
+                        "out {} B/s   in {} B/s",
+                        s.bytes_out_per_sec, s.bytes_in_per_sec
+                    ),
+                    format!(
+                        "snapshots {} full, {} delta",
+                        s.full_snapshots, s.delta_snapshots
+                    ),
+                ]
+            }
+            Live::Client { rt, .. } => {
+                let s = rt.link().endpoint().stats();
+                let p = session.prediction_stats();
+                let ping = s
+                    .rtt_us
+                    .map_or("-".to_owned(), |us| format!("{:.0} ms", us as f64 / 1000.0));
+                let loss = s
+                    .loss_permille
+                    .map_or("-".to_owned(), |l| format!("{:.1} %", f64::from(l) / 10.0));
+                vec![
+                    format!("net_graph: client, ping {ping}, loss {loss}"),
+                    format!(
+                        "in {} B/s   out {} B/s",
+                        s.bytes_in_per_sec, s.bytes_out_per_sec
+                    ),
+                    format!(
+                        "snapshot full {} B, delta {} B ({} full, {} delta)",
+                        s.last_full_bytes, s.last_delta_bytes, s.full_snapshots, s.delta_snapshots
+                    ),
+                    format!(
+                        "prediction: {:.1} corrections/s, {} snaps, max error {:.2} m, {} unacked",
+                        p.corrections_per_second, p.snaps, p.max_error, p.unacked
+                    ),
+                    format!("jitter {} ms", s.snapshot_jitter_us / 1000),
+                ]
+            }
+        }
+    }
+
     /// A weapon key or the wheel asked for `req` (sent to the host with the next inputs).
     pub(crate) fn note_switch(&mut self, req: ss2_game::weapon_switch::SwitchRequest) {
         self.keys.note_switch(req);

@@ -2716,6 +2716,15 @@ impl App {
                     aspect,
                     self.game.video.fov,
                 );
+                // T08-044: the `net_graph` overlay's figures.
+                if self.dev.net_graph_on() {
+                    let lines = self
+                        .coop
+                        .as_ref()
+                        .map(|c| c.net_lines(&playing.session))
+                        .unwrap_or_default();
+                    self.dev.set_net_lines(lines);
+                }
                 // T08-044: the other players' names above their heads (a co-op run only).
                 self.name_tags.clear();
                 if self.coop.is_some() {
@@ -3831,23 +3840,23 @@ impl App {
             crate::coop_app::draw_banner(&mut self.draw_list, &text, cover);
         }
         // T08-044: the other players' names, over the picture.
-        if self.state.scene == Scene::Playing && !self.name_tags.is_empty() {
-            if let Some(metrics) =
+        if self.state.scene == Scene::Playing
+            && !self.name_tags.is_empty()
+            && let Some(metrics) =
                 ss2_ui::scale::ScreenMetrics::for_window(window_px.0, window_px.1)
-            {
-                let area = metrics.visible_area();
-                for tag in &self.name_tags {
-                    self.draw_list.texts.push(ss2_ui::TextRun {
-                        pos: ss2_ui::Vec2 {
-                            x: area.x + tag.at.0 * area.w,
-                            y: area.y + tag.at.1 * area.h - 30.0,
-                        },
-                        text: tag.text.clone().into(),
-                        size: 30.0,
-                        color: Color([1.0, 0.95, 0.6, tag.alpha]),
-                        align: ss2_ui::TextAlign::Center,
-                    });
-                }
+        {
+            let area = metrics.visible_area();
+            for tag in &self.name_tags {
+                self.draw_list.texts.push(ss2_ui::TextRun {
+                    pos: ss2_ui::Vec2 {
+                        x: area.x + tag.at.0 * area.w,
+                        y: area.y + tag.at.1 * area.h - 30.0,
+                    },
+                    text: tag.text.clone().into(),
+                    size: 30.0,
+                    color: Color([1.0, 0.95, 0.6, tag.alpha]),
+                    align: ss2_ui::TextAlign::Center,
+                });
             }
         }
         let rendering = Instant::now();

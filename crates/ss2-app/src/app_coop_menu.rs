@@ -85,3 +85,39 @@ impl App {
         self.start_loading(&request.level);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(host: bool, address: &str) -> CoopRequest {
+        CoopRequest {
+            host,
+            level: "1_1_jungle".into(),
+            port: 25601,
+            address: address.into(),
+            name: "Ann".into(),
+        }
+    }
+
+    #[test]
+    fn the_screen_makes_the_arguments_the_flags_make() {
+        let host = args_of(&request(true, ""));
+        assert_eq!(host.role, CoopRole::Host { port: 25601 });
+        assert_eq!(host.name, "Ann");
+        let join = args_of(&request(false, "192.168.1.20"));
+        assert_eq!(
+            join.role,
+            CoopRole::Client {
+                addr: "192.168.1.20:25600".into()
+            }
+        );
+        let join = args_of(&request(false, "host.example:3000"));
+        assert_eq!(
+            join.role,
+            CoopRole::Client {
+                addr: "host.example:3000".into()
+            }
+        );
+    }
+}
