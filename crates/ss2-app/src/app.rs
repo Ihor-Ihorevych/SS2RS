@@ -2185,6 +2185,23 @@ impl App {
                 // T08-040: a co-op run steps the session through the host or client loop instead.
                 if let Some(coop) = &mut self.coop {
                     coop.frame(&mut playing.session, &input, dt);
+                    // The host's events that have no queue of their own (the sounds, effects and script lines
+                    // are in the normal queues). Stand-in: the local player's hurt edge and pickup line only;
+                    // other players' weapon sounds wait for a later task.
+                    if let Some(local) = coop.client_slot() {
+                        use ss2_game::play::coop_replication::NetEvent;
+                        for event in playing.session.take_replica_events() {
+                            match event {
+                                NetEvent::PlayerHurt { slot, amount } if slot == local => {
+                                    self.hud.hit(f32::from(amount), None);
+                                }
+                                NetEvent::PickedUp { slot, model } if slot == local => {
+                                    self.hud.show_pickup(&model, 1);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
                     let status = coop.status();
                     if status != self.coop_status {
                         tracing::info!("co-op: {status}");

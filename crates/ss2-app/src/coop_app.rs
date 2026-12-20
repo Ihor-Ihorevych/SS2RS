@@ -74,6 +74,17 @@ impl CoopApp {
         }
     }
 
+    /// The seat of the local player on a client that is connected (`None` on a host and before the join).
+    pub(crate) fn client_slot(&self) -> Option<ss2_game::coop::PlayerSlot> {
+        match &self.live {
+            Live::Client { rt, .. } => match rt.state() {
+                ConnState::Connected(slot) => Some(*slot),
+                _ => None,
+            },
+            Live::Host { .. } => None,
+        }
+    }
+
     /// The connection in words, for the window title and the log.
     pub(crate) fn status(&self) -> String {
         status_of(&self.live)
