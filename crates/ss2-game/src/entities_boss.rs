@@ -427,7 +427,7 @@ impl GameplayWorld {
     }
 
     /// The boss's own body hurt the player and threw him off (its kick).
-    pub(super) fn boss_kicks_player(&mut self, slot: u32, amount: f32, push: Vec3) {
+    pub(crate) fn boss_kicks_player(&mut self, slot: u32, amount: f32, push: Vec3) {
         self.boss.player_damage.push((slot, amount));
         self.boss.player_push.push((slot, push));
     }

@@ -532,7 +532,7 @@ pub(super) struct SeatInfo {
 }
 
 /// What one player has done (T08-052, [`PlaySession::player_stats`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PlayerStats {
     /// Puppets this player's shots killed.
     pub kills: u32,

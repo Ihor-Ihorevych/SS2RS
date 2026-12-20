@@ -2876,7 +2876,8 @@ impl App {
                             let info = playing.session.player_info(slot)?;
                             Some(crate::scoreboard::Row {
                                 name: playing.session.player_name(slot)?.to_owned(),
-                                kills: None,
+                                // T08-055: every row's kills (a client's from the snapshot).
+                                kills: playing.session.player_stats(slot).map(|st| st.kills),
                                 deaths: info.deaths,
                                 ping_us: if slot == local { own_ping } else { None },
                                 local: slot == local,

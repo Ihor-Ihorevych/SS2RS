@@ -53,7 +53,7 @@ use crate::mechanisms::{DoorRuntime, MoverRuntime};
 use crate::puppet_anim::AnimIntent;
 
 /// The first byte of every snapshot; a snapshot of another version is ignored.
-pub const VERSION: u8 = 2;
+pub const VERSION: u8 = 3;
 
 /// Positions are sent in units of this many metres.
 pub const POSITION_UNIT: f32 = 1.0 / 64.0;
@@ -149,6 +149,12 @@ pub struct PlayerNet {
     pub crouched: bool,
     /// The weapons, ammunition and power-ups the seat has (T08-045).
     pub inventory: InventoryNet,
+    /// Puppets this seat's shots killed (T08-055: the scoreboard shows every row's).
+    pub kills: u32,
+    /// The score those kills were worth.
+    pub score: i64,
+    /// Times this seat died.
+    pub deaths: u32,
 }
 
 #[path = "coop_events.rs"]
@@ -367,6 +373,12 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
             // T08-055: the record the scripts and the hunt read follows at once, not at the
             // seat's next step.
             s.sync_player_record();
+            // T08-055: the seat's stats are the host's (the scoreboard reads them).
+            s.deaths = p.deaths;
+            if let Some(Some(seat)) = s.seat_info.get_mut(p.slot.index()) {
+                seat.kills = p.kills;
+                seat.score = p.score;
+            }
             // The local player is predicted: reconciled with what the host did with the input
             // it acknowledges (T08-042). The others are placed from the interpolators below.
             if !slot_is_remote(p.slot, local) {
@@ -544,6 +556,7 @@ impl PlaySession {
     /// This session's own player as the snapshot sends them.
     fn player_net(&self, slot: PlayerSlot) -> Option<PlayerNet> {
         let i = self.player_info(slot)?;
+        let stats = self.player_stats(slot).unwrap_or_default();
         Some(PlayerNet {
             slot,
             alive: i.alive,
@@ -557,6 +570,9 @@ impl PlaySession {
             grounded: i.grounded,
             crouched: i.crouched,
             inventory: i.inventory,
+            kills: stats.kills,
+            score: stats.score,
+            deaths: stats.deaths,
         })
     }
 
@@ -893,6 +909,10 @@ impl Writer {
         for t in p.inventory.power_ups {
             self.u16(t);
         }
+        // T08-055: the stats close the record, fixed in size.
+        self.u32(p.kills);
+        self.i64(p.score);
+        self.u32(p.deaths);
     }
     /// A matrix as its translation, rotation (four 16-bit parts) and scale (three 16-bit).
     fn transform(&mut self, m: &Mat4) {
@@ -1013,6 +1033,9 @@ impl<'a> Reader<'a> {
         for t in &mut inventory.power_ups {
             *t = self.u16()?;
         }
+        let kills = self.u32()?;
+        let score = self.i64()?;
+        let deaths = self.u32()?;
         Some(PlayerNet {
             slot,
             alive,
@@ -1026,6 +1049,9 @@ impl<'a> Reader<'a> {
             grounded: flags & 1 != 0,
             crouched: flags & 2 != 0,
             inventory,
+            kills,
+            score,
+            deaths,
         })
     }
     fn transform(&mut self) -> Option<Mat4> {
