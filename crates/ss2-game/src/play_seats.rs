@@ -29,6 +29,7 @@ use crate::play::coop_replication::InventoryNet;
 use crate::player::{self, PlayerVitals};
 use crate::player_view::PlayerView;
 use crate::power_ups::PowerUpTimers;
+use crate::rules::GameMode as _;
 
 /// Everything of a [`PlaySession`] that belongs to one player (the parked form of a seat).
 pub(super) struct PlayerState {
@@ -145,9 +146,22 @@ impl PlaySession {
         };
         self.exchange(&mut state);
         self.parked[self.active.index()] = Some(state);
+        // T08-055: the lives go with the seat.
+        let held = self.game_mode.lives_state();
+        if let Some(Some(info)) = self.seat_info.get_mut(self.active.index()) {
+            info.lives = Some(held);
+        }
+        let (lives, over) = self
+            .seat_info
+            .get(slot.index())
+            .and_then(Option::as_ref)
+            .and_then(|i| i.lives)
+            .unwrap_or((self.game_mode.rules().max_lives(), false));
+        self.game_mode.set_lives_state(lives, over);
         self.active = slot;
         // T08-052: what this seat fires is its own.
         self.projectiles.set_launch_slot(slot.0);
+        self.gameplay.set_acting_slot(u32::from(slot.0));
         true
     }
 
@@ -214,6 +228,20 @@ impl PlaySession {
         self.seat_count() > 1
     }
 
+    /// Whether the active seat has spent its lives (T08-055); a seat out stays dead while the
+    /// others play on.
+    pub(super) fn seat_out(&self) -> bool {
+        self.game_mode.is_game_over()
+    }
+
+    /// A seat that ran out of lives comes back with a full set when the team starts the chapter
+    /// again (stand-in: the original restores each player's saved lives).
+    pub(super) fn revive_if_out(&mut self) {
+        if self.seat_out() {
+            self.game_mode.continue_after_game_over();
+        }
+    }
+
     /// Whether the blasts of one player hurt the others (T08-052; off by default).
     pub fn set_coop_friendly_fire(&mut self, on: bool) {
         self.coop_friendly_fire = on;
@@ -257,6 +285,12 @@ impl PlaySession {
         if self.switch_active(slot) {
             self.local = slot;
         }
+    }
+
+    /// The slot of the player at this screen (T08-055): the one the app's own calls are for.
+    #[must_use]
+    pub fn local_slot(&self) -> u32 {
+        u32::from(self.local.0)
     }
 
     /// The world slot of the active seat, for [`crate::entities::GameplayWorld`] records.
@@ -491,10 +525,14 @@ pub(super) struct SeatInfo {
     /// What this seat has killed and scored (T08-052).
     pub(super) kills: u32,
     pub(super) score: i64,
+    /// T08-055: this seat's lives left and whether it is out of them (`ps_ctLives` is per
+    /// player in the original); swapped into the game mode while the seat is the active one.
+    /// `None`: a full set, not taken yet.
+    pub(super) lives: Option<(u32, bool)>,
 }
 
 /// What one player has done (T08-052, [`PlaySession::player_stats`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PlayerStats {
     /// Puppets this player's shots killed.
     pub kills: u32,
@@ -513,6 +551,7 @@ impl SeatInfo {
             inventory: InventoryNet::default(),
             kills: 0,
             score: 0,
+            lives: None,
         }
     }
 }

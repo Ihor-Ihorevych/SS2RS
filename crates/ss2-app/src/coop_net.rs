@@ -404,3 +404,7 @@ mod real_level_tests;
 #[cfg(test)]
 #[path = "coop_coverage_tests.rs"]
 mod coverage_tests;
+
+#[cfg(test)]
+#[path = "coop_prediction_tests.rs"]
+mod prediction_tests;

@@ -322,6 +322,19 @@ impl SinglePlayerCampaign {
         self.game_over = false;
     }
 
+    /// The lives left and whether none are (T08-055: a team keeps each seat's own, swapped in
+    /// as the seat takes its turn).
+    #[must_use]
+    pub const fn lives_state(&self) -> (u32, bool) {
+        (self.lives_left, self.game_over)
+    }
+
+    /// Put a seat's lives back ([`Self::lives_state`]).
+    pub fn set_lives_state(&mut self, lives_left: u32, game_over: bool) {
+        self.lives_left = lives_left;
+        self.game_over = game_over;
+    }
+
     /// The running score so far (`CGameStats.gs_slScore`, T09-050); `0` for a fresh campaign.
     #[must_use]
     pub const fn score(&self) -> i64 {

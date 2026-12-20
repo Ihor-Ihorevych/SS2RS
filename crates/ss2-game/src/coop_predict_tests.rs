@@ -307,3 +307,26 @@ fn the_host_session_keeps_the_last_ticks_of_its_targets() {
     assert!(inside);
     assert!(host.rewound.is_none());
 }
+
+#[test]
+fn the_snapshots_rounding_is_not_an_error() {
+    let unit = POSITION_UNIT;
+    let p = Vec3::new(1.0, 2.0, 3.0);
+    // Half a unit on every axis is what rounding can do.
+    let h = p + Vec3::splat(unit * 0.5);
+    assert_eq!(position_error(p, h), 0.0);
+    // A real difference is measured less the rounding.
+    let h = p + Vec3::new(0.0, 0.0, unit * 0.5 + 0.1);
+    assert!((position_error(p, h) - 0.1).abs() < 1e-5);
+}
+
+#[test]
+fn a_correction_keeps_the_axes_that_are_within_the_rounding() {
+    let unit = POSITION_UNIT;
+    let p = Vec3::new(1.0, 2.0, 3.0);
+    let h = p + Vec3::new(unit * 0.4, 1.0, 0.0);
+    let r = rewind_position(p, h);
+    assert_eq!(r.x, p.x, "inside the rounding: the prediction's own value");
+    assert_eq!(r.y, h.y, "a real difference: the host's");
+    assert_eq!(r.z, p.z);
+}
