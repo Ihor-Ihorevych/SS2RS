@@ -231,7 +231,7 @@ Now the shot is predicted like the sound and the flash:
   blob of 271 bytes becomes 272, and a one-tick delta stays 15 bytes (the stamp does not change while it flies).
 * **Single player, the host's own view and other players' missiles** do not change (no stamp, no prediction).
 
-Not done (T08-069): the hand grenade (thrown by its own key) is not predicted; and a predicted missile does not vanish at an
+Not done (T08-070): the hand grenade (thrown by its own key) is not predicted; and a predicted missile does not vanish at an
 explosion of the host that no snapshot shows it for until the grace above is over.
 
 `coop_hit_fairness_tests.rs` (ss2-game, no game data) models the whole chain with the real `LagHistory` and `RemoteInterpolator`
