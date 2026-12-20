@@ -404,3 +404,7 @@ mod desync_tests;
 #[cfg(test)]
 #[path = "coop_real_level_tests.rs"]
 mod real_level_tests;
+
+#[cfg(test)]
+#[path = "coop_prediction_tests.rs"]
+mod prediction_tests;
