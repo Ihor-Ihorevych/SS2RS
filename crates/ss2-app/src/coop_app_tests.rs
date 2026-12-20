@@ -89,3 +89,15 @@ fn a_client_session_ends_up_with_the_hosts_puppets_and_a_second_player() {
         assert!(replica.gameplay().puppet(p.entity).is_some());
     }
 }
+
+#[test]
+fn a_banner_covers_the_screen_or_a_strip() {
+    let mut list = ss2_ui::DrawList::default();
+    super::draw_banner(&mut list, "Connecting...", true);
+    assert_eq!(list.quads.len(), 1);
+    assert_eq!(list.texts[0].text, "Connecting...");
+    assert!(list.quads[0].rect.h >= ss2_ui::CANVAS_H);
+    let mut strip = ss2_ui::DrawList::default();
+    super::draw_banner(&mut strip, "x", false);
+    assert!(strip.quads[0].rect.h < ss2_ui::CANVAS_H);
+}

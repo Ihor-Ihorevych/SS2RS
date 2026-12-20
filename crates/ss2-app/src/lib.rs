@@ -14,6 +14,7 @@ mod combat_particles;
 mod controls;
 // T08-040: co-op in the app: the connection (`coop_app`), the real endpoints (`coop_net`) and the loops (`coop_runtime`).
 mod coop_app;
+mod coop_keys;
 #[allow(dead_code)] // the loops' accessors are for the tests and the next lane (T08-041)
 mod coop_net;
 #[allow(dead_code)]

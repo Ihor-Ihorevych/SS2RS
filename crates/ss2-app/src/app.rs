@@ -582,6 +582,10 @@ struct App {
     coop: Option<crate::coop_app::CoopApp>,
     /// What the window title last said about it.
     coop_status: String,
+    /// T08-043: why a co-op client leaves for the menu (taken at the start of the next frame).
+    coop_leave: Option<String>,
+    /// A co-op run ended: the flags do not start another connection with the next level.
+    coop_done: bool,
     levels: Arc<Levels>,
     /// The sound system and what keeps it in step with the game (T06-024, `crate::game_sound`).
     sound: AppAudio,
@@ -899,6 +903,8 @@ impl App {
             failure: None,
             coop: None,
             coop_status: String::new(),
+            coop_leave: None,
+            coop_done: false,
             levels: Arc::new(levels),
             sound: AppAudio::none(),
             phase: None,
@@ -1200,6 +1206,7 @@ impl App {
         // T08-040: `--host` / `--connect` open their socket as the first level starts (both sides name the same
         // `--level`); a level change later keeps the connection of the first one.
         if self.coop.is_none()
+            && !self.coop_done
             && let Some(args) = crate::coop_app::requested()
         {
             match crate::coop_app::CoopApp::start(args, &level_id) {
@@ -2034,6 +2041,10 @@ impl App {
     /// denied (`SwitchDenied::NotOwned`/`Empty`) — a no-op outside [`Phase::Playing`] or without
     /// a weapon inventory at all (no game data, module docs).
     fn request_weapon_switch(&mut self, req: SwitchRequest) {
+        // T08-043: a co-op host owns the weapons of a client's seat; it learns the key from the input.
+        if let Some(coop) = &mut self.coop {
+            coop.note_switch(req);
+        }
         let Some(Phase::Playing(playing)) = &mut self.phase else {
             return;
         };
@@ -2118,6 +2129,19 @@ impl App {
 
     /// Advance the game scene by `dt` seconds.
     fn advance(&mut self, dt: f32) {
+        // T08-043: a co-op client whose host is gone (or changed level) goes back to the menu, with the reason in the title.
+        if let Some(reason) = self.coop_leave.take() {
+            tracing::warn!("co-op: leaving the game: {reason}");
+            self.coop = None;
+            self.coop_done = true;
+            self.leave_game();
+            self.state.scene = Scene::Menu;
+            self.menu.open_main();
+            if let Some(window) = &self.window {
+                window.set_title(&format!("SS2RS - {reason}"));
+            }
+            return;
+        }
         // A story movie stands over everything, the world included.
         if self.movie.is_some() {
             self.advance_movie(dt);
@@ -2184,7 +2208,14 @@ impl App {
                 let input = playing.cutscene_lock.filter(input);
                 // T08-040: a co-op run steps the session through the host or client loop instead.
                 if let Some(coop) = &mut self.coop {
+                    // T08-043: a client's grenade is thrown by the host: the press goes with the input.
+                    if coop.is_client() && self.controls.take_throw_grenade() {
+                        coop.note_grenade();
+                    }
                     coop.frame(&mut playing.session, &input, dt);
+                    if let Some(reason) = coop.ended() {
+                        self.coop_leave = Some(reason);
+                    }
                     // The host's events that have no queue of their own (the sounds, effects and script lines
                     // are in the normal queues). Stand-in: the local player's hurt edge and pickup line only;
                     // other players' weapon sounds wait for a later task.
@@ -2197,6 +2228,26 @@ impl App {
                                 }
                                 NetEvent::PickedUp { slot, model } if slot == local => {
                                     self.hud.show_pickup(&model, 1);
+                                }
+                                NetEvent::LevelExit(_) => {
+                                    self.coop_leave =
+                                        Some("The host changed level: join again".into());
+                                }
+                                // T08-043: the other players' shots are heard where they stand.
+                                NetEvent::WeaponFired { slot, weapon }
+                                    if !playing.session.suppress_host_weapon_event(slot) =>
+                                {
+                                    if let Some(info) = playing.session.player_info(slot)
+                                        && let Some(vfs) = self.levels.vfs()
+                                    {
+                                        let at = info.feet + ss2_core::math::Vec3::Y * 1.6;
+                                        self.sound.weapon_fired_at(
+                                            &mut playing.sounds,
+                                            vfs,
+                                            weapon,
+                                            at,
+                                        );
+                                    }
                                 }
                                 _ => {}
                             }
@@ -2545,6 +2596,14 @@ impl App {
                         vfs,
                         dt,
                     );
+                    // T08-043: the host hears the shots of the other seats where they stand.
+                    for (slot, weapon, _) in playing.seat_weapons.take_fired() {
+                        if let Some(info) = playing.session.player_info(slot) {
+                            let at = info.feet + ss2_core::math::Vec3::Y * 1.6;
+                            self.sound
+                                .weapon_fired_at(&mut playing.sounds, vfs, weapon, at);
+                        }
+                    }
                 }
 
                 // T09-206: the hand grenade button throws one, beside the weapon in hand. Taken even
@@ -3665,6 +3724,15 @@ impl App {
         }
         // T03-009: the touch controls over the picture, in a level in play.
         self.draw_touch_controls(window_px, insets);
+        // T08-043: what a co-op client waits for (the connection, the first snapshot) or lost.
+        if let Some((text, cover)) = self
+            .coop
+            .as_ref()
+            .and_then(crate::coop_app::CoopApp::banner)
+            && self.state.scene == Scene::Playing
+        {
+            crate::coop_app::draw_banner(&mut self.draw_list, &text, cover);
+        }
         let rendering = Instant::now();
         // T10-007b: the console and the frame-rate overlay, over whatever is drawn.
         let dev_overlay = self.dev.overlay();

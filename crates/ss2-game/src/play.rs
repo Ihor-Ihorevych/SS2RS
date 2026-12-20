@@ -2701,6 +2701,8 @@ impl PlaySession {
     /// ([`PlayerView::camera_damping_offset`], [`PlayerView::camera_roll`]).
     pub fn rendered_camera(&self, aspect: f32) -> Camera {
         let mut camera = self.unshaken_camera(aspect);
+        // T08-043: a co-op client's view carries the correction that is still fading (zero elsewhere).
+        camera.position += self.visual_feet() - self.feet();
         // T09-255: a level's shakers (`SShakerEffectEntity`) move whatever view is looking, the
         // third person and a ride's too.
         let shake = self.gameplay.view_shake(camera.position);

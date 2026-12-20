@@ -7,13 +7,14 @@
 //! host from the seat's own eye and view. The local player's own path (viewmodel, sounds, muzzle
 //! flashes) is not shared: a seat has none of those, only the shot itself.
 //!
-//! Stand-ins: no weapon sounds or muzzle flashes for other players, no Serious Bomb, hand
-//! grenade or dual-wield choice for them.
+//! The weapon key, the hand grenade and the Serious Bomb's fuse are honoured (T08-043); the shots that
+//! were fired are listed for the app, which plays their sound. Stand-ins: no muzzle flashes for other
+//! players, no dual-wield choice for them.
 
 use std::collections::BTreeMap;
 
 use ss2_game::chapter_start;
-use ss2_game::coop::{NetInput, PlayerSlot, held};
+use ss2_game::coop::{NetInput, PlayerSlot, held, pressed};
 use ss2_game::play::PlaySession;
 use ss2_game::weapon_data::WeaponDataCache;
 use ss2_game::weapon_state::WeaponEvent;
@@ -27,12 +28,16 @@ const DEFAULT_WEAPON: u16 = 12;
 #[derive(Default)]
 pub struct SeatWeapons {
     by_slot: BTreeMap<PlayerSlot, PlayerWeapons>,
+    /// The weapon code and `pressed` bits each seat sent last frame (the keys act on their rising edge).
+    seen: BTreeMap<PlayerSlot, (u8, u16)>,
+    /// The shots of this frame: who, which weapon, how many.
+    fired: Vec<(PlayerSlot, u16, u32)>,
 }
 
 /// The weapon switch a seat's input asks for: the number key `weapon` (`0` for none).
 #[must_use]
 pub fn switch_of(input: &NetInput) -> Option<SwitchRequest> {
-    (input.weapon != 0).then_some(SwitchRequest::Slot(input.weapon))
+    crate::coop_keys::request_of(input.weapon)
 }
 
 /// Whether the fire key counts: held, alive and with free hands.
@@ -53,9 +58,15 @@ impl SeatWeapons {
         let local = session.local_player();
         let seated = session.seated();
         self.by_slot.retain(|slot, _| seated.contains(slot));
+        self.seen.retain(|slot, _| seated.contains(slot));
         for slot in seated.into_iter().filter(|s| *s != local) {
             self.step_seat(session, slot, cache, vfs, dt);
         }
+    }
+
+    /// The shots the seats fired in the last [`Self::step`] (who, which weapon, how many); taken once.
+    pub fn take_fired(&mut self) -> Vec<(PlayerSlot, u16, u32)> {
+        std::mem::take(&mut self.fired)
     }
 
     fn step_seat(
@@ -108,8 +119,20 @@ impl SeatWeapons {
                 );
             }
         }
-        if let Some(req) = switch_of(&input) {
+        let (seen_weapon, seen_pressed) = self
+            .seen
+            .insert(slot, (input.weapon, input.pressed))
+            .unwrap_or_default();
+        if input.weapon != seen_weapon
+            && let Some(req) = switch_of(&input)
+        {
             let _ = weapons.request_switch(req, cache, vfs);
+        }
+        if crate::coop_keys::rising(seen_pressed, input.pressed, pressed::GRENADE) {
+            let thrown = session.as_seat(slot, |s| s.throw_hand_grenade(weapons.ammo_mut(), vfs));
+            if let Some(Err(e)) = thrown {
+                tracing::warn!(?slot, error = %e, "a seat's hand grenade could not be thrown");
+            }
         }
         let (alive, riding, busy) = session
             .as_seat(slot, |s| {
@@ -119,6 +142,16 @@ impl SeatWeapons {
         weapons.set_alt_trigger(input.buttons & held::ALT_FIRE != 0 && alive && !riding && !busy);
         let events = weapons.step(dt, fire_held_of(&input, alive, riding, busy), cache, vfs);
         for event in events {
+            // The Serious Bomb's fuse ran out: everything that lives dies (the white-out is the local player's).
+            if let InventoryEvent::Weapon {
+                event: WeaponEvent::FuseBurned,
+                ..
+            } = event
+            {
+                let killed = session.as_seat(slot, |s| s.explode_serious_bomb());
+                tracing::info!(?slot, ?killed, "a seat's Serious Bomb went off");
+                continue;
+            }
             let (weapon, count, fire_power) = match event {
                 InventoryEvent::Weapon {
                     weapon,
@@ -130,8 +163,12 @@ impl SeatWeapons {
                 } => (weapon, count, fire_power),
                 _ => continue,
             };
-            let shot = session.as_seat(slot, |s| {
-                s.fire_weapon_shot_from(weapon, fire_power, count, None, false, vfs, &mut [])
+            self.fired.push((slot, weapon, count));
+            // T08-043: the shot meets the targets where the shooter saw them.
+            let shot = session.with_rewound_world(input.view_tick, |world| {
+                world.as_seat(slot, |s| {
+                    s.fire_weapon_shot_from(weapon, fire_power, count, None, false, vfs, &mut [])
+                })
             });
             if let Some(Err(e)) = shot {
                 tracing::warn!(?slot, weapon, error = %e, "a seat's weapon could not fire");
