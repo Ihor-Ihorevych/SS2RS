@@ -63,7 +63,10 @@ fn valid_messages() -> Vec<Wire> {
             client_us: 5,
             server_us: 6,
         },
-        Wire::SnapshotAck { tick: 12 },
+        Wire::SnapshotAck {
+            tick: 12,
+            recent: 3,
+        },
         Wire::Unknown,
     ]
 }

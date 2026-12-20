@@ -385,7 +385,10 @@ fn a_modal_screen_for_longer_than_the_idle_timeout_drops_nobody() {
     assert!(run_until(&mut host, &mut client, 20, in_sync));
     assert_eq!(client.app().client_slot(), Some(PlayerSlot(1)));
     // The names are the players' own on both machines (and not "Player").
-    assert_eq!(client.session.as_ref().unwrap().player_name(PlayerSlot(1)), Some("Ann"));
+    assert_eq!(
+        client.session.as_ref().unwrap().player_name(PlayerSlot(1)),
+        Some("Ann")
+    );
     assert!(run_until(&mut host, &mut client, 10, |h, c| {
         let (Some((_, hs)), Some(cs)) = (h, &c.session) else {
             return false;
@@ -413,17 +416,31 @@ fn a_modal_screen_for_longer_than_the_idle_timeout_drops_nobody() {
             next_look += Duration::from_secs(1);
             // A reconnect resets the prediction's counters.
             let checks = s.prediction_stats().checks;
-            assert!(checks >= last_checks, "the client reconnected: {checks} < {last_checks}");
+            assert!(
+                checks >= last_checks,
+                "the client reconnected: {checks} < {last_checks}"
+            );
             last_checks = checks;
-            assert_eq!(host.as_ref().unwrap().1.seat_count(), 2, "the host dropped the client");
+            assert_eq!(
+                host.as_ref().unwrap().1.seat_count(),
+                2,
+                "the host dropped the client"
+            );
             let Live::Host { rt, .. } = &host.as_ref().unwrap().0.live else {
                 unreachable!()
             };
-            assert_eq!(rt.link().endpoint().stats().held_seats, 0, "the host gave the client up for silent");
+            assert_eq!(
+                rt.link().endpoint().stats().held_seats,
+                0,
+                "the host gave the client up for silent"
+            );
         }
         pace();
     }
-    assert!(host.as_ref().unwrap().1.stats().time > tick_before + 5.0, "the world stood still");
+    assert!(
+        host.as_ref().unwrap().1.stats().time > tick_before + 5.0,
+        "the world stood still"
+    );
     // Back in the game: still in sync, still the same seat.
     assert!(run_until(&mut host, &mut client, 20, in_sync));
     assert_eq!(client.app().client_slot(), Some(PlayerSlot(1)));

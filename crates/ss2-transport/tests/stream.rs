@@ -376,3 +376,50 @@ fn the_impaired_link_delays_a_whole_session() {
     let rtt = r.client.rtt_us().expect("measured");
     assert!((90_000..=140_000).contains(&rtt), "{rtt}");
 }
+
+/// What the host's scoreboard shows for the client in seat 1 (T08-069), after `per_step` snapshots per step.
+fn measured_loss(imp: Impairment, per_step: u32) -> Option<u32> {
+    let mut r = rig(imp);
+    for _ in 0..30 {
+        r.step();
+    }
+    let mut tick = 0u32;
+    for _ in 0..900 {
+        for _ in 0..per_step {
+            // 300 bytes: one datagram, so a lost datagram is a lost snapshot.
+            r.host.send_snapshot(1, tick, 0, &blob(tick)[..300]);
+            tick += 1;
+        }
+        r.step();
+    }
+    for _ in 0..90 {
+        r.step();
+    }
+    // Let the last ones pass their grace time.
+    r.host.send_snapshot(1, tick, 0, &blob(tick)[..300]);
+    r.step();
+    r.host.link_quality(1).expect("seated").loss_permille()
+}
+
+#[test]
+fn a_link_without_impairment_reports_no_loss_however_rarely_the_client_confirms() {
+    // The client confirms only its newest snapshot per flush; three arrive between two flushes.
+    for per_step in [1, 3] {
+        let loss = measured_loss(Impairment::default(), per_step);
+        assert_eq!(loss, Some(0), "{per_step} per step");
+    }
+}
+
+#[test]
+fn five_percent_loss_is_reported_as_about_five_percent() {
+    let loss = measured_loss(
+        Impairment {
+            loss_permille: 50,
+            seed: 5,
+            ..Impairment::default()
+        },
+        1,
+    )
+    .expect("enough snapshots to say");
+    assert!((20..=90).contains(&loss), "{loss} permille");
+}

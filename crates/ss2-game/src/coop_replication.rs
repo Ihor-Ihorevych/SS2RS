@@ -182,8 +182,7 @@ pub mod events;
 pub mod relevancy;
 pub use events::{
     FIRE_REPEAT, HEAVY_HIT, MAX_EVENT_BYTES, MAX_EVENTS_PER_TICK, MAX_NAME_CHARS, NetEvent,
-    NetSurface,
-    ReplicaEvent,
+    NetSurface, ReplicaEvent,
 };
 
 // ---- the host side ---------------------------------------------------------------------------

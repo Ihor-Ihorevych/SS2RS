@@ -96,6 +96,9 @@ pub enum Wire {
     SnapshotAck {
         /// The host tick of that snapshot.
         tick: u32,
+        /// Which of the 64 snapshot ticks before `tick` were rebuilt too: bit `i` is tick `tick - 1 - i` (T08-069).
+        /// The host counts a snapshot as lost only when its bit is clear.
+        recent: u64,
     },
     /// Host to client: "I do not know you (any more); join again with your token". One byte, sent
     /// in reply to a datagram from an address that has no connection (for example after a long stall).
@@ -208,9 +211,10 @@ pub fn encode(msg: &Wire) -> Vec<u8> {
             o.extend_from_slice(&client_us.to_le_bytes());
             o.extend_from_slice(&server_us.to_le_bytes());
         }
-        Wire::SnapshotAck { tick } => {
+        Wire::SnapshotAck { tick, recent } => {
             o.push(TAG_SNAPSHOT_ACK);
             o.extend_from_slice(&tick.to_le_bytes());
+            o.extend_from_slice(&recent.to_le_bytes());
         }
         Wire::Unknown => o.push(TAG_UNKNOWN),
     }
@@ -282,7 +286,10 @@ pub fn decode(bytes: &[u8]) -> Result<Wire, WireError> {
             client_us: r.u64()?,
             server_us: r.u64()?,
         },
-        TAG_SNAPSHOT_ACK => Wire::SnapshotAck { tick: r.u32()? },
+        TAG_SNAPSHOT_ACK => Wire::SnapshotAck {
+            tick: r.u32()?,
+            recent: r.u64()?,
+        },
         TAG_UNKNOWN => Wire::Unknown,
         _ => return Err(WireError::BadTag),
     })
@@ -321,7 +328,10 @@ mod tests {
                 client_us: 5,
                 server_us: 6,
             },
-            Wire::SnapshotAck { tick: 12 },
+            Wire::SnapshotAck {
+                tick: 12,
+                recent: 0b101,
+            },
             Wire::Unknown,
         ];
         for m in msgs {

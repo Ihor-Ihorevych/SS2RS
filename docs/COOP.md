@@ -65,10 +65,19 @@ Co-op uses **plain UDP**, one port, default **25600**. Only the host needs to be
 
 - **F2** (held) shows the scoreboard: name, kills, deaths, ping, loss. Your own row says "(you)". A value that this machine
   does not know shows "-". The host sees ping and packet loss of every client; a client sees only its own. The host's loss
-  figure is an estimate (snapshots the client never confirmed, over a window of the last few hundred); the client's is the
-  measured one of `net_graph`. The key can be rebound in the controls menu (it is the scoreboard action).
+  figure is an estimate over the last few hundred snapshots (T08-069): the client confirms its newest snapshot together
+  with a bitmap of the 64 before it, and a snapshot counts as lost only when its bit stays clear, so a client that
+  confirms less often than the host sends loses nothing on the board (a link with no impairment shows 0.0 %); a client
+  that does not answer at all shows "-" and not a loss. The client's own figure is the measured one of `net_graph`. The key can be rebound in the controls menu (it is the scoreboard action).
 - **`players`** in the console (host and client) lists the seats: slot, name, ping, kills, alive.
-- **Names** of the other players float above their heads.
+- **Names** (T08-069): the host's own seat uses the host's name (`--name`, the menu field or the saved one, `Sam` if
+  none), a client's seat the name in its join. The host sends the names of all seats as a roster event when seats change
+  and every couple of seconds, so a late joiner and a client that loaded another level learn them too (24 characters at
+  most). Your own row says "<name> (you)". The names of the other players float above their heads.
+- **Screens over the game** (Netricsa, the pause menu, the console, the scoreboard): in a co-op game the world and the
+  connection go on behind them (T08-069). Your own player stands still; the others are not stopped and nobody is dropped
+  for being silent (before, a client that opened Netricsa for more than the host's 10 s idle timeout had to rejoin). A
+  single-player game still stops at Netricsa and the pause menu.
 - **A dead player's body** lies on the floor where he fell (a stand-in: the original has no death clip for the player model, so the body just falls over backwards in about half a second) until his respawn; a dual-wielding player shows both weapons; wading and diving of other players splash and sound as your own.
 - **Friendly fire is off**: players do not hurt each other (an option in the game layer, `set_coop_friendly_fire`; no
   menu entry for it yet).

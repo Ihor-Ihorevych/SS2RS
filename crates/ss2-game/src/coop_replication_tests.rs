@@ -303,7 +303,10 @@ pub(super) fn every_kind() -> Vec<NetEvent> {
             slot: PlayerSlot(1),
         },
         NetEvent::Checkpoint,
-        NetEvent::Roster(vec![(PlayerSlot(0), "Host".into()), (PlayerSlot(1), "Ann".into())]),
+        NetEvent::Roster(vec![
+            (PlayerSlot(0), "Host".into()),
+            (PlayerSlot(1), "Ann".into()),
+        ]),
         NetEvent::LevelExit("next.wld".into()),
         NetEvent::Say(crate::entities::ScriptMessage {
             player: EntityId::from_u64(3),
