@@ -168,6 +168,7 @@ session_state! {
         impact_marks,
         player_hits,
         active,
+        coop_friendly_fire,
         local,
         parked,
         seat_info,

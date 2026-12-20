@@ -146,6 +146,8 @@ impl PlaySession {
         self.exchange(&mut state);
         self.parked[self.active.index()] = Some(state);
         self.active = slot;
+        // T08-052: what this seat fires is its own.
+        self.projectiles.set_launch_slot(slot.0);
         true
     }
 
@@ -210,6 +212,37 @@ impl PlaySession {
     /// Whether more than one seat has been taken (the death rules of a team, not of a lone player).
     pub(super) fn is_coop(&self) -> bool {
         self.seat_count() > 1
+    }
+
+    /// Whether the blasts of one player hurt the others (T08-052; off by default).
+    pub fn set_coop_friendly_fire(&mut self, on: bool) {
+        self.coop_friendly_fire = on;
+    }
+
+    /// Credit a kill worth `score` to the seat `slot` (T08-052).
+    pub(super) fn credit_seat(&mut self, slot: u8, score: i64) {
+        if let Some(Some(seat)) = self.seat_info.get_mut(usize::from(slot)) {
+            seat.kills += 1;
+            seat.score += score;
+        }
+    }
+
+    /// Kills, score and deaths of the player in `slot`, counted on the host since the level
+    /// began (T08-052). Credit goes to the seat whose shot made the kill; what no seat fired
+    /// (a flame, a prop, a script) goes to the seat that was stepped.
+    #[must_use]
+    pub fn player_stats(&self, slot: PlayerSlot) -> Option<PlayerStats> {
+        let seat = self.seat_info.get(slot.index())?.as_ref()?;
+        let deaths = if slot == self.active {
+            self.deaths
+        } else {
+            self.parked.get(slot.index())?.as_deref()?.deaths
+        };
+        Some(PlayerStats {
+            kills: seat.kills,
+            score: seat.score,
+            deaths,
+        })
     }
 
     /// The slot whose state the session's plain accessors ([`PlaySession::feet`], ...) read.
@@ -392,6 +425,10 @@ impl PlaySession {
                 // The view is absolute; the weapon key is the app's to read.
                 s.camera.set_view(input.yaw, input.pitch);
                 s.update_inner(&play, dt);
+                // T08-052: the world phase holds the prop of its own seat only.
+                if Some(slot) != first {
+                    s.hold_carried(dt);
+                }
                 s.world_phase = true;
             });
         }
@@ -448,6 +485,20 @@ pub(super) struct SeatInfo {
     pub(super) held_weapon: Option<u16>,
     /// The owned weapons and ammunition the app said (T08-045).
     pub(super) inventory: InventoryNet,
+    /// What this seat has killed and scored (T08-052).
+    pub(super) kills: u32,
+    pub(super) score: i64,
+}
+
+/// What one player has done (T08-052, [`PlaySession::player_stats`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlayerStats {
+    /// Puppets this player's shots killed.
+    pub kills: u32,
+    /// The score those kills were worth.
+    pub score: i64,
+    /// Times this player died.
+    pub deaths: u32,
 }
 
 impl SeatInfo {
@@ -457,6 +508,8 @@ impl SeatInfo {
             last_input: NetInput::default(),
             held_weapon: None,
             inventory: InventoryNet::default(),
+            kills: 0,
+            score: 0,
         }
     }
 }
@@ -573,3 +626,7 @@ impl coop::CoopHost for PlaySession {
         super::coop_replication::take_events(self)
     }
 }
+
+#[cfg(test)]
+#[path = "play_coop_rules_tests.rs"]
+mod rules_tests;
