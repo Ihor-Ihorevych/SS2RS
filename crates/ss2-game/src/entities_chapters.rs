@@ -345,22 +345,7 @@ impl GameplayWorld {
         if !next.set_start_chapter(save.chapter) {
             tracing::warn!(chapter = ?save.chapter, "the chapter to reset to is not on the level's chain");
         }
-        next.spawn_effective = self.spawn_effective;
-        next.door_collision = self.door_collision;
-        next.door_collider_half_extents = std::mem::take(&mut self.door_collider_half_extents);
-        next.door_resolved = std::mem::take(&mut self.door_resolved);
-        for (id, door) in &self.doors {
-            if let Some(fresh) = next.doors.get_mut(id) {
-                fresh.anim_len = door.anim_len;
-            }
-        }
-        next.event_log = self.event_log.take();
-        next.roster_serial = self.roster_serial + 1;
-        next.items_revision = self.items_revision + 1;
-        next.props_revision = self.props_revision + 1;
-        next.scenery.set_revision(self.scenery_revision() + 1);
-        next.keep_secrets_of(self);
-        next.keep_music_channels(self);
+        self.carry_into_reset(&mut next);
         next.restore_objectives(&save.objectives);
         // A placed treasure or extra life taken since the chapter began; what a spawner made is not
         // in the level file.
@@ -382,6 +367,36 @@ impl GameplayWorld {
             next.model.flush_destroyed();
         }
         save.picked_before.clone_from(&next.picked_items);
+        self.quiet_reset(&mut next);
+        *self = next;
+        self.boot_macros();
+    }
+
+    /// What a world put back from `level` keeps of the one before: the presentation's own state,
+    /// the secrets found and the counters a renderer watches (shared by [`Self::reset_to_chapter`]
+    /// and [`Self::replica_reset`]).
+    fn carry_into_reset(&mut self, next: &mut Self) {
+        next.spawn_effective = self.spawn_effective;
+        next.door_collision = self.door_collision;
+        next.door_collider_half_extents = std::mem::take(&mut self.door_collider_half_extents);
+        next.door_resolved = std::mem::take(&mut self.door_resolved);
+        for (id, door) in &self.doors {
+            if let Some(fresh) = next.doors.get_mut(id) {
+                fresh.anim_len = door.anim_len;
+            }
+        }
+        next.event_log = self.event_log.take();
+        next.roster_serial = self.roster_serial + 1;
+        next.items_revision = self.items_revision + 1;
+        next.props_revision = self.props_revision + 1;
+        next.scenery.set_revision(self.scenery_revision() + 1);
+        next.keep_secrets_of(self);
+        next.keep_music_channels(self);
+    }
+
+    /// Empties what the new world would otherwise play of the old one, and shuts down the static
+    /// sounds the old one started.
+    fn quiet_reset(&self, next: &mut Self) {
         next.sounds = Default::default();
         next.effect_events.clear();
         next.death_bursts.clear();
@@ -397,8 +412,17 @@ impl GameplayWorld {
                 next.push_static_sound(StaticSoundCommand::Stop(setup.entity));
             }
         }
+    }
+
+    /// T08-057: a co-op replica follows the host's reset to a chapter. The world is made again from
+    /// `level` (the replica's own copy as the level file made it), so what the level placed has the
+    /// ids the host's has; no script boots here, the host's next whole snapshot says what is left
+    /// of it.
+    pub(crate) fn replica_reset(&mut self, level: &Self) {
+        let mut next = level.clone();
+        self.carry_into_reset(&mut next);
+        self.quiet_reset(&mut next);
         *self = next;
-        self.boot_macros();
     }
 
     /// What a player put on the ground can stand on besides the static world: every moving

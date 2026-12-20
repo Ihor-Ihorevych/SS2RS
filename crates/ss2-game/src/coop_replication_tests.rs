@@ -830,7 +830,7 @@ fn a_client_that_stops_confirming_gets_a_whole_snapshot() {
     for n in 2..=80u32 {
         let acked = if n == 2 { vec![1] } else { vec![] };
         let bytes = snap_with_acks(&host, n, &acked);
-        if bytes[2] == 0 {
+        if bytes[3] == 0 {
             whole_at = Some(n);
             break;
         }
@@ -855,4 +855,78 @@ fn a_far_puppet_in_view_is_near_and_one_behind_is_not() {
         !relevancy::in_cone(&p, Vec3::new(0.0, 0.0, -200.0), &cfg),
         "too far"
     );
+}
+
+/// What the host does at a team wipe, reduced to what the replica can see: its world is made
+/// again from the level, the epoch grows, every client gets a whole snapshot.
+fn wipe(host: &mut PlaySession) {
+    let level = host.level_boot.as_deref().expect("the level copy").clone();
+    host.gameplay = level;
+    host.world_epoch = host.world_epoch.wrapping_add(1);
+    host.coop_views_resync_all();
+}
+
+#[test]
+fn a_replica_follows_a_world_the_host_made_again() {
+    let (mut host, mut replica) = pair();
+    run(&mut host, 5);
+    apply_snapshot(&mut replica, 5, 0, &encode_snapshot(&host, PlayerSlot(1)));
+    // A puppet dies; the replica removes it and cannot make a placed one again by itself.
+    let victim = host.gameplay().alive_puppets().next().unwrap().entity;
+    host.gameplay_mut().puppet_mut(victim).unwrap().alive = false;
+    host.gameplay_mut().sync_deaths();
+    run(&mut host, 2);
+    apply_snapshot(&mut replica, 7, 0, &encode_snapshot(&host, PlayerSlot(1)));
+    assert!(replica.gameplay().puppet(victim).is_none());
+
+    // The old epoch's snapshot, built before the wipe, arrives after the new one: ignored.
+    let old = encode_snapshot(&host, PlayerSlot(1));
+    wipe(&mut host);
+    let fresh = encode_snapshot_budgeted(&host, PlayerSlot(1));
+    apply_snapshot(&mut replica, 9, 0, &fresh);
+    assert_eq!(
+        replica.gameplay().puppet_count(),
+        3,
+        "all placed puppets are back"
+    );
+    assert!(
+        replica.gameplay().puppet(victim).is_some(),
+        "with the same id"
+    );
+    let applied = replica.replica_progress().1;
+    apply_snapshot(&mut replica, 10, 0, &old);
+    assert_eq!(
+        replica.replica_progress().1,
+        applied,
+        "an older epoch is dropped"
+    );
+    assert!(replica.take_replica_events().is_empty());
+}
+
+#[test]
+fn a_partial_snapshot_of_a_new_epoch_waits_for_a_whole_one() {
+    let (mut host, mut replica) = pair();
+    run(&mut host, 5);
+    apply_snapshot(
+        &mut replica,
+        5,
+        0,
+        &encode_snapshot_budgeted(&host, PlayerSlot(1)),
+    );
+    run(&mut host, 1);
+    let partial = encode_snapshot_budgeted(&host, PlayerSlot(1));
+    host.world_epoch = host.world_epoch.wrapping_add(1);
+    // Forge a partial snapshot of the new epoch from the one just made.
+    let mut forged = partial.clone();
+    forged[1] = host.world_epoch;
+    let applied = replica.replica_progress().1;
+    apply_snapshot(&mut replica, 8, 0, &forged);
+    assert_eq!(replica.replica_progress().1, applied, "waits");
+}
+
+#[test]
+fn the_restore_event_round_trips_and_is_a_key_event() {
+    let e = NetEvent::ChapterRestored { chapter: 77 };
+    assert!(e.is_key());
+    assert_eq!(NetEvent::decode(&e.encode()), Some(e));
 }

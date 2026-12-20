@@ -78,6 +78,18 @@ impl PlaySession {
         })
     }
 
+    /// Hurts the active seat's player as the world does (a hazard, not a fight), for tests that
+    /// need a death or a team wipe (T08-057).
+    pub fn hurt_by_world(&mut self, amount: f32) {
+        self.apply_damage_to_player(Damage {
+            amount,
+            damage_type: DamageType::Unset,
+            dealer: Dealer::World,
+            direction: Vec3::ZERO,
+            point: Vec3::ZERO,
+        });
+    }
+
     /// The player has just died and a respawn is due.
     pub(super) fn die_and_wait(&mut self) {
         if self.respawn_on_fire {

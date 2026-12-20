@@ -22,6 +22,7 @@
 
 use ss2_core::math::Vec3;
 use ss2_physics::query::QueryFilter;
+use ss2_sim::EntityId;
 
 use super::PlaySession;
 use crate::campaign::PlayerCarry;
@@ -144,6 +145,13 @@ impl PlaySession {
         self.throw_wound = None;
         self.fire_taken = self.fire_before;
         self.restored = true;
+        // T08-057: clients rebuild their worlds, and get a whole snapshot to do it from.
+        self.world_epoch = self.world_epoch.wrapping_add(1);
+        self.coop_views_resync_all();
+        let chapter = self.gameplay.current_chapter().unwrap_or(EntityId::NULL);
+        self.coop_note(super::coop_replication::NetEvent::ChapterRestored {
+            chapter: chapter.to_u64(),
+        });
         self.respawn();
     }
 

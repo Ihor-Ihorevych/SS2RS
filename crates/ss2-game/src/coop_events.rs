@@ -241,6 +241,12 @@ pub enum NetEvent {
     },
     /// A chapter began: the team's checkpoint.
     Checkpoint,
+    /// Every player died (or the team went back to the chapter): the host made its world again
+    /// from the level and the chapter's save (T08-057). A key event.
+    ChapterRestored {
+        /// The chapter the level went back to (the null id: the level has none).
+        chapter: u64,
+    },
     /// The level is over: the next one's path.
     LevelExit(String),
     /// A line a script made a player say.
@@ -486,6 +492,10 @@ impl NetEvent {
                 w.u8(slot.0);
             }
             Self::Checkpoint => w.u8(22),
+            Self::ChapterRestored { chapter } => {
+                w.u8(27);
+                w.u64(*chapter);
+            }
             Self::LevelExit(path) => {
                 w.u8(23);
                 w.string(clip(path));
@@ -648,6 +658,7 @@ impl NetEvent {
                 slot: slot(&mut r)?,
             },
             22 => Self::Checkpoint,
+            27 => Self::ChapterRestored { chapter: r.u64()? },
             23 => Self::LevelExit(r.string()?),
             24 => {
                 let player = EntityId::from_u64(r.u64()?);
