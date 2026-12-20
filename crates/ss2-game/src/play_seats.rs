@@ -341,6 +341,8 @@ impl PlaySession {
             return false;
         }
         self.seat_info[slot.index()] = Some(SeatInfo::new(name));
+        // T08-051: a new client gets a whole snapshot first.
+        self.coop_resync(slot);
         self.parked[slot.index()] = Some(Box::new(PlayerState::new(self.scene.start().position)));
         self.player_count = u8::try_from(self.seat_count()).unwrap_or(1).max(1);
         self.as_player(slot, |s| {
@@ -388,6 +390,7 @@ impl PlaySession {
         if self.seat_info[slot.index()].take().is_none() {
             return;
         }
+        self.coop_resync(slot);
         let was_active = self.active == slot;
         if was_active {
             self.switch_active(self.local);
@@ -619,7 +622,7 @@ impl coop::CoopHost for PlaySession {
     }
 
     fn snapshot(&self, viewer: PlayerSlot) -> Vec<u8> {
-        super::coop_replication::encode_snapshot(self, viewer)
+        super::coop_replication::encode_snapshot_budgeted(self, viewer)
     }
 
     fn take_events(&mut self) -> Vec<Vec<u8>> {
