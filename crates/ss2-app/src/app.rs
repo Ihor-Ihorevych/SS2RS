@@ -2207,7 +2207,9 @@ impl App {
                                     self.hud.show_pickup(&model, 1);
                                 }
                                 // T08-043: the other players' shots are heard where they stand.
-                                NetEvent::WeaponFired { slot, weapon } if slot != local => {
+                                NetEvent::WeaponFired { slot, weapon }
+                                    if !playing.session.suppress_host_weapon_event(slot) =>
+                                {
                                     if let Some(info) = playing.session.player_info(slot)
                                         && let Some(vfs) = self.levels.vfs()
                                     {

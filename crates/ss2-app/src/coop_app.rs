@@ -32,6 +32,7 @@ pub(crate) struct CoopApp {
     level: String,
     /// T08-043: the weapon and grenade presses of the last moments.
     keys: crate::coop_keys::CoopKeys,
+    stats_log: f32,
 }
 
 impl CoopApp {
@@ -57,6 +58,7 @@ impl CoopApp {
             live,
             level: level.to_owned(),
             keys: Default::default(),
+            stats_log: 0.0,
         })
     }
 
@@ -74,7 +76,30 @@ impl CoopApp {
         self.keys.apply(&mut local, dt);
         match &mut self.live {
             Live::Host { rt, .. } => coop_net::host_frame(rt, &self.clock, session, &local, dt),
-            Live::Client { rt, .. } => coop_net::client_frame(rt, &self.clock, session, &local, dt),
+            Live::Client { rt, .. } => {
+                // T08-043: the host tick the player is looking at (what a shot is judged against).
+                if let Some(t) = rt.link().render_time_us() {
+                    local.view_tick = (t * u64::from(ss2_game::coop::TICK_HZ) / 1_000_000) as u32;
+                }
+                coop_net::client_frame(rt, &self.clock, session, &local, dt);
+                // The other players and the puppets are drawn between the snapshots around that time.
+                if let Some(t) = rt.link().render_time_us() {
+                    session.set_render_time_us(t);
+                }
+                self.stats_log += dt;
+                if self.stats_log >= 5.0 {
+                    self.stats_log = 0.0;
+                    let p = session.prediction_stats();
+                    tracing::info!(
+                        corrections = p.corrections,
+                        snaps = p.snaps,
+                        checks = p.checks,
+                        max_error = p.max_error,
+                        unacked = p.unacked,
+                        "co-op prediction"
+                    );
+                }
+            }
         }
     }
 

@@ -164,8 +164,11 @@ impl SeatWeapons {
                 _ => continue,
             };
             self.fired.push((slot, weapon, count));
-            let shot = session.as_seat(slot, |s| {
-                s.fire_weapon_shot_from(weapon, fire_power, count, None, false, vfs, &mut [])
+            // T08-043: the shot meets the targets where the shooter saw them.
+            let shot = session.with_rewound_world(input.view_tick, |world| {
+                world.as_seat(slot, |s| {
+                    s.fire_weapon_shot_from(weapon, fire_power, count, None, false, vfs, &mut [])
+                })
             });
             if let Some(Err(e)) = shot {
                 tracing::warn!(?slot, weapon, error = %e, "a seat's weapon could not fire");

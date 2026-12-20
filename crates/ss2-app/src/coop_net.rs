@@ -176,6 +176,15 @@ impl<T: Transport> NetClientLink<T> {
         Some(u64::from(tick) + since * u64::from(TICK_HZ) / 1_000_000)
     }
 
+    /// The host time the other players are drawn at, in the tick clock of [`ss2_game::play::coop_predict::tick_time_us`]:
+    /// the newest snapshot's tick plus the time since it arrived, minus the interpolation delay. `None` before the first snapshot.
+    pub fn render_time_us(&self) -> Option<u64> {
+        let (tick, at) = self.last_snapshot?;
+        let since = self.now_us.saturating_sub(at);
+        let newest = ss2_game::play::coop_predict::tick_time_us(tick) + since;
+        Some(newest.saturating_sub(self.ep.interpolation_delay_us()))
+    }
+
     /// The runtime tick that wire tick `acked` stands for (everything up to it is acknowledged).
     fn runtime_ack(&mut self, acked: u32) -> u32 {
         let mut out = 0;
