@@ -945,9 +945,19 @@ impl PlaySession {
                     self.projectiles
                         .set_surfaces(self.gameplay.surfaces().clone());
                 }
-                let exploded =
-                    self.projectiles
-                        .step(dt, &self.physics, self.scene.gravity, &targets);
+                // T08-066: the missiles of a remote seat meet the targets where that seat saw them.
+                let (history, now) = (&self.lag_history, self.net_tick);
+                let exploded = self.projectiles.step_lagged(
+                    dt,
+                    &self.physics,
+                    self.scene.gravity,
+                    &targets,
+                    &|lag| {
+                        history
+                            .at(now, now.saturating_sub(u32::from(lag)))
+                            .map(<[_]>::to_vec)
+                    },
+                );
                 // T07-065: the flamer's flame goes out on touching water, without a burst or damage
                 // (only the flamer's file deals `DMT_HEAT`, as below).
                 let water = &self.gameplay;

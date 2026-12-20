@@ -773,7 +773,16 @@ impl PlaySession {
     /// longer exist are not hit.
     pub fn with_rewound_world<R>(&mut self, view_tick: u32, f: impl FnOnce(&mut Self) -> R) -> R {
         self.rewound = self.rewound_puppet_positions(view_tick);
+        // T08-066: a missile launched now is judged against the targets of this lag for a while.
+        let lag = if self.rewound.is_some() {
+            let wanted = view_tick.max(self.net_tick.saturating_sub(MAX_REWIND_TICKS));
+            u8::try_from(self.net_tick - wanted).unwrap_or(0)
+        } else {
+            0
+        };
+        self.projectiles.set_launch_lag(lag);
         let out = f(self);
+        self.projectiles.set_launch_lag(0);
         self.rewound = None;
         out
     }

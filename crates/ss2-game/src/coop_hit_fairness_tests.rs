@@ -218,3 +218,202 @@ fn a_thousand_rewound_casts_with_four_seats_and_a_hundred_puppets_are_cheap() {
     );
     assert!(spent.as_millis() < 5_000, "{spent:?}");
 }
+
+// ---------------------------------------------------------------------------------------------
+// T08-066: the missiles of a remote seat.
+// ---------------------------------------------------------------------------------------------
+
+mod missiles {
+    use super::*;
+    use crate::projectile::{
+        DamageHit, DamageTarget, DamageType, Pair, ProjectileClass, ProjectileSpawn,
+        ProjectileWorld, SeekParams, TargetId,
+    };
+
+    const ROCKET_SPEED: f32 = 30.0;
+    /// The ticks between what the shooter's screen shows and the host's now: 50 ms up the link,
+    /// 50 ms down, 100 ms of interpolation delay (`NetInput::view_tick` is the render tick).
+    const LAG: u32 = 12;
+
+    struct Puppet {
+        at: Vec3,
+        hurt: bool,
+    }
+
+    impl DamageTarget for Puppet {
+        fn target_id(&self) -> TargetId {
+            TargetId(1)
+        }
+        fn collider_id(&self) -> ColliderId {
+            ColliderId(1)
+        }
+        fn position(&self) -> Vec3 {
+            self.at
+        }
+        fn is_enemy_of_player(&self) -> bool {
+            true
+        }
+        fn is_puppet(&self) -> bool {
+            true
+        }
+        fn receive_damage(&mut self, _hit: DamageHit) -> bool {
+            self.hurt = true;
+            false
+        }
+    }
+
+    fn rocket() -> ProjectileClass {
+        ProjectileClass {
+            body: crate::free_body::Surface::DEFAULT,
+            source: crate::combat_fx::ProjectileSource::NONE,
+            falls_under_gravity: false,
+            homing: false,
+            add_shooter_velocity: false,
+            horizontal_launch: false,
+            flying_speed: ROCKET_SPEED,
+            life_time: 10.0,
+            ignore_launcher_period: 0.0,
+            dont_explode_period: 0.0,
+            explodes_on_first_touch: true,
+            explodes_on_puppets: true,
+            direct_damage: Pair::flat(50.0),
+            area_damage: Pair::flat(0.0),
+            damage_hotspot: Pair::flat(0.0),
+            damage_falloff: Pair::flat(0.0),
+            damage_type: DamageType::Impact,
+            range_damage_owner_multiplier: 1.0,
+            direct_damage_owner_multiplier: 1.0,
+            stop_seeking_distance: 0.0,
+            seeking_angular_velocity_deg: 0.0,
+            min_power_seeking_ratio: 1.0,
+            seek: SeekParams::default(),
+        }
+    }
+
+    /// Where the puppet was at each host tick (index = tick).
+    fn history(ticks: u32) -> Vec<Vec<DynamicCollider>> {
+        (0..ticks)
+            .map(|t| vec![body(1, puppet_x(t), -20.0)])
+            .collect()
+    }
+
+    /// One rocket launched on the host at tick `r`, aimed at the point `aim`, with the lag the
+    /// host would give it (`lag`, `0` = the live world): whether it hit the puppet.
+    fn flies(past: &[Vec<DynamicCollider>], r: u32, aim: Vec3, lag: u8) -> bool {
+        let mut world = ProjectileWorld::new();
+        world.set_launch_lag(lag);
+        world.spawn(ProjectileSpawn {
+            class: rocket(),
+            position: Vec3::ZERO,
+            direction: aim,
+            launch_velocity: None,
+            shooter_velocity: Vec3::ZERO,
+            fire_power: 0.0,
+            owner: TargetId(99),
+            damage_multiplier: 1.0,
+            homing_target: None,
+            max_bounces: 0,
+        });
+        let mut live = QueryWorld::new();
+        for now in r + 1..r + 90 {
+            live.set_dynamic(past[now as usize].clone());
+            let puppet = Puppet {
+                at: Vec3::new(puppet_x(now), 0.0, -20.0),
+                hurt: false,
+            };
+            let at = |l: u8| {
+                let wanted = now.saturating_sub(u32::from(l));
+                let mut lag = LagHistory::default();
+                for t in now.saturating_sub(LAG_HISTORY as u32 - 1)..=now {
+                    lag.record(t.max(1), past[t as usize].clone());
+                }
+                lag.at(now, wanted).map(<[_]>::to_vec)
+            };
+            let hits = world.step_lagged(
+                1.0 / TICK_HZ as f32,
+                &live,
+                Vec3::ZERO,
+                &[&puppet as &dyn DamageTarget],
+                &at,
+            );
+            if let Some(boom) = hits.first() {
+                return boom.direct_hit.is_some();
+            }
+        }
+        false
+    }
+
+    /// The point a client aims at: the puppet it shows at host tick `view`, led by the flight.
+    fn aim_of(view: u32) -> Vec3 {
+        let mut aim = Vec3::new(puppet_x(view), 0.0, -20.0);
+        for _ in 0..3 {
+            let flight = aim.length() / ROCKET_SPEED;
+            aim = Vec3::new(puppet_x(view) + SPEED * flight, 0.0, -20.0);
+        }
+        aim
+    }
+
+    #[test]
+    fn a_rocket_aimed_at_what_the_client_sees_hits_with_the_lag_and_misses_without() {
+        let past = history(1400);
+        let (mut lagged, mut live, mut behind, mut shots) = (0u32, 0u32, 0u32, 0u32);
+        for i in 0..200u32 {
+            let r = 150 + i * 6;
+            let view = r - LAG;
+            let calm = |t: u32| (-14.0..=8.0).contains(&puppet_x(t));
+            if !calm(view) || !calm(r + 40) {
+                continue;
+            }
+            shots += 1;
+            let aim = aim_of(view);
+            lagged += u32::from(flies(&past, r, aim, LAG as u8));
+            live += u32::from(flies(&past, r, aim, 0));
+            behind += u32::from(flies(&past, r, aim - Vec3::new(1.0, 0.0, 0.0), LAG as u8));
+        }
+        let pct = |n: u32| 100.0 * n as f32 / shots as f32;
+        println!(
+            "missile fairness: {shots} rockets at 5 m/s, 100 ms ping: direct hits with the lag \
+             {:.1} %, in the live world {:.1} %, aimed 1 m behind (with the lag) {:.1} %",
+            pct(lagged),
+            pct(live),
+            pct(behind)
+        );
+        assert!(shots >= 50, "{shots}");
+        assert!(pct(lagged) >= 95.0, "{:.1} %", pct(lagged));
+        assert!(pct(live) <= 10.0, "the control: {:.1} %", pct(live));
+        assert!(pct(behind) <= 5.0, "{:.1} %", pct(behind));
+    }
+
+    #[test]
+    fn a_hostile_lag_gains_at_most_the_rewind_limit() {
+        let past = history(1400);
+        let r = 400;
+        // Aimed at where the puppet was 3 s ago, with the largest lag a client could ask for.
+        let aim = aim_of(r - 180);
+        assert!(!flies(&past, r, aim, u8::MAX));
+        // The limit itself is honoured (250 ms back is believed).
+        let limit = MAX_REWIND_TICKS as u8;
+        assert!(flies(&past, r, aim_of(r - u32::from(limit)), limit));
+    }
+
+    #[test]
+    fn the_lag_costs_little_per_tick() {
+        let past = history(400);
+        let started = Instant::now();
+        let mut steps = 0u32;
+        for lag in [0u8, LAG as u8] {
+            let began = Instant::now();
+            for r in 100..140u32 {
+                // 12 rockets in the air at once (4 seats, 3 each): launched on the same tick.
+                let _ = flies(&past, r, Vec3::new(5.0, 0.0, -20.0), lag);
+                steps += 1;
+            }
+            println!(
+                "40 rockets, lag {lag}: {:?} ({:?} per rocket, history copy per tick included)",
+                began.elapsed(),
+                began.elapsed() / 40
+            );
+        }
+        assert!(started.elapsed().as_secs() < 30, "{steps}");
+    }
+}
