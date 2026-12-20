@@ -440,6 +440,25 @@ impl Locomotion {
         self.changes
     }
 
+    /// Plays the clips on by `dt` seconds without choosing anything: what a co-op replica does
+    /// between two snapshots of the host (T08-036), which chooses.
+    pub fn advance(&mut self, dt: f32) {
+        if let Some(p) = &mut self.playing
+            && p.seconds > 0.0
+        {
+            p.phase = if self.change.is_some() {
+                (p.phase + dt).min(p.seconds)
+            } else {
+                (p.phase + dt * p.rate).rem_euclid(p.seconds)
+            };
+        }
+        if let Some(b) = &mut self.body
+            && b.seconds > 0.0
+        {
+            b.phase = (b.phase + dt).rem_euclid(b.seconds);
+        }
+    }
+
     /// The first part of a puppet's step: follow its pose. When it changed between stand and
     /// crouch, the scheme's pose-change clip plays once and the moving animation waits for it; this
     /// returns `true` while it does, and the step is then done (no [`Self::update`]). The player's

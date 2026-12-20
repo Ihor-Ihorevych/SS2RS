@@ -154,6 +154,8 @@ mod pick;
 mod aimed;
 #[path = "entities_breakables.rs"]
 mod breakables;
+#[path = "entities_replica.rs"]
+pub mod replica;
 #[path = "entities_rides.rs"]
 mod rides_glue;
 // T09-205: the characters as the walking player meets them.
@@ -2684,6 +2686,10 @@ pub struct GameplayWorld {
     /// platform's prop (T09-529, [`plates_glue::HingeDrive`]).
     hinge_drives: BTreeMap<EntityId, plates_glue::HingeDrive>,
     carried: Option<EntityId>,
+    /// A co-op replica's map from the host's entity (as 64 bits) to the one made here for it
+    /// (T08-036, module `replica`); empty on a host.
+    #[serde(skip)]
+    replica_ids: BTreeMap<u64, EntityId>,
     /// Changes whenever the props' draw changes.
     props_revision: u64,
     /// The static models that break (T09-163, `breakables`).
@@ -2924,6 +2930,7 @@ impl GameplayWorld {
             motors: BTreeMap::new(),
             hinge_drives: BTreeMap::new(),
             carried: None,
+            replica_ids: BTreeMap::new(),
             props_revision: 0,
             scenery: breakables::Scenery::default(),
             items_revision: 0,

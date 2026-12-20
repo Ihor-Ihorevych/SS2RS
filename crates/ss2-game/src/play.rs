@@ -375,6 +375,10 @@ pub struct PlaySession {
     since_use: f32,
     /// Tourist's health recharging (T09-031b, [`crate::player::Recharge`]).
     recharge: crate::player::Recharge,
+    /// Set when this session is a co-op replica (T08-036, module `coop_replication`).
+    replica: Option<coop_replication::ReplicaState>,
+    /// Events for the clients, waiting for [`coop_replication::take_events`].
+    coop_events: Vec<Vec<u8>>,
     /// The auto-aim's capture angle over the distance (T09-236, [`crate::auto_aim`]).
     auto_aim_angle: AutoAimAngle,
     /// The player's own auto-aim option (`en_bAutoAiming`).
@@ -485,6 +489,8 @@ impl PlaySession {
             // As at a level's boot in the original: no press yet.
             since_use: f32::INFINITY,
             recharge: crate::player::Recharge::default(),
+            replica: None,
+            coop_events: Vec::new(),
             auto_aim_angle: AutoAimAngle::retail(),
             auto_aiming: true,
             auto_aim_hands: false,
@@ -697,9 +703,13 @@ impl PlaySession {
             ..*input
         };
         let input = &zoomed_look;
+        // T08-036: a co-op replica only moves its own player; the host owns the rest.
+        let host = self.replica.is_none();
         // T09-210: the copy a reset to a chapter boots from, before the first update boots the
         // scripts.
-        self.keep_level_boot();
+        if host {
+            self.keep_level_boot();
+        }
         self.voice.tick(dt);
         // T09-050: sim seconds played so far (`Self::stats`) — not wall-clock time.
         self.play_time += dt;
@@ -714,7 +724,9 @@ impl PlaySession {
             .set_spawn_effective(self.effective_difficulty());
         // T09-031b: Tourist's health recharging.
         let recharging = self.game_mode.rules().modifiers().health_recharging();
-        self.recharge.step(recharging, &mut self.vitals, dt);
+        if host {
+            self.recharge.step(recharging, &mut self.vitals, dt);
+        }
         // T09-071: keep the player's own script-visible record (position, alive, health) fresh
         // every tick (`GameplayWorld::sync_player` module docs), before `think_triggers` below —
         // the macro queries a script runs this same tick (`GetClosestPlayer`,
@@ -724,12 +736,18 @@ impl PlaySession {
         self.gameplay
             .sync_player(0, self.feet(), self.vitals.is_alive(), self.health());
         // T10-020b: a dead player keeps nothing of the input but the key that respawns him.
-        let input = &self.step_death(input, dt);
+        let input = &if host {
+            self.step_death(input, dt)
+        } else {
+            *input
+        };
         // T09-158: the fire key winds up and lets go a carried prop.
-        self.throw_carried(input.fire, dt);
+        if host {
+            self.throw_carried(input.fire, dt);
+        }
         self.since_use += dt;
         // T09-027b: the use key, before the scripts run so they see `Used` this tick.
-        if input.use_object && self.vitals.is_alive() {
+        if host && input.use_object && self.vitals.is_alive() {
             self.since_use = 0.0;
             self.use_object();
         }
@@ -737,14 +755,17 @@ impl PlaySession {
         // module docs) — the player's feet are the only activator this engine can offer them
         // today, same as the level-exit check just above. T09-070: this also boots (first call)
         // and ticks the level's macro scripts (`crate::macros` module docs).
-        self.gameplay.think_triggers(dt, self.feet());
+        if host {
+            self.gameplay.think_triggers(dt, self.feet());
+        }
         // T09-195: a script moved the player (applied before the areas are tested again).
-        if let Some((feet, forward)) = self.gameplay.take_script_teleport() {
+        if let Some((feet, forward)) = host.then(|| self.gameplay.take_script_teleport()).flatten()
+        {
             self.teleport(feet);
             self.look_at(self.camera.position() + forward);
         }
         // T09-534: `TeleportPlayersToCurentChapter` puts the player where the chapter starts him.
-        if self.gameplay.take_chapter_teleport() {
+        if host && self.gameplay.take_chapter_teleport() {
             // The chapter's marker may ride a mover (the cable car of `2_4`) that the same script
             // has just sent to its place: the placement is where the mover is now, not where it
             // stood before this tick's mechanisms (T09-623).
@@ -755,12 +776,16 @@ impl PlaySession {
             self.look_at(self.camera.position() + Vec3::new(-sin, 0.0, -cos));
         }
         // T06-005: the world's music follows the fights (after the scripts, which may force a track).
-        self.gameplay.step_music(dt);
+        if host {
+            self.gameplay.step_music(dt);
+        }
         // T07-012: advance every door's and animated mover's own state machine
         // (`crate::mechanisms` module docs) — before the collider rebuild just below, so a door
         // that just finished opening this frame already shows as non-blocking to this frame's own
         // walker move and hitscan/explosion sweep.
-        self.gameplay.think_mechanisms(dt);
+        if host {
+            self.gameplay.think_mechanisms(dt);
+        }
         // T09-018/T07-012: advance every running spawner's Simple procedure and register any new
         // puppet's collider at once — otherwise a spawnee made mid-tick would miss this frame's
         // own hitscan/explosion sweep (`Self::fire_weapon_shot`/the explosion step just below
@@ -770,7 +795,9 @@ impl PlaySession {
         // T09-311: a spawner's carrying projectile (capsule, comet, sphere) flies in the world; the
         // spawnee appears where it ends (below, after every way a projectile can end).
         self.gameplay.set_carriers_flown(true);
-        let _ = self.gameplay.think_spawners(dt);
+        if host {
+            let _ = self.gameplay.think_spawners(dt);
+        }
         for launch in self.gameplay.take_carrier_launches() {
             let id = self.projectiles.spawn(ProjectileSpawn {
                 class: launch.class,
@@ -792,10 +819,16 @@ impl PlaySession {
         self.settle_scenery();
         self.physics.set_dynamic(self.gameplay.colliders());
         // T09-115: the items fall to the floor and a spawner's throw carries them.
-        self.gameplay.step_items(&self.physics, dt);
+        if host {
+            self.gameplay.step_items(&self.physics, dt);
+        }
         // T09-158: and so do the props that have been put down or thrown.
         // T07-064: and those that go into water throw up a splash.
-        for splash in self.gameplay.step_props(&self.physics, dt) {
+        for splash in host
+            .then(|| self.gameplay.step_props(&self.physics, dt))
+            .into_iter()
+            .flatten()
+        {
             self.fx.push(CombatFx::PropSplash {
                 point: splash.point,
                 stretch: splash.stretch,
@@ -804,7 +837,9 @@ impl PlaySession {
         for landing in self.gameplay.take_prop_landings() {
             self.fx.push(CombatFx::PropLand(landing));
         }
-        self.hold_carried(dt);
+        if host {
+            self.hold_carried(dt);
+        }
         // T09-039: age last frame's marks by this frame's own sim `dt` *before* this frame's own
         // explosions (below) add fresh ones at age 0 — otherwise a mark recorded this frame would
         // immediately lose part of its own first second.
@@ -813,15 +848,17 @@ impl PlaySession {
         // docs on `GameplayWorld::tick_corpses`: not gated on `puppet_count() > 0` the way
         // `think_ai` below is, so the very last corpse still gets cleaned up).
         // T09-585: the bodies that have not come to rest fall and slide.
-        self.gameplay.step_corpses(&self.physics, dt);
-        self.gameplay.tick_corpses(dt);
+        if host {
+            self.gameplay.step_corpses(&self.physics, dt);
+            self.gameplay.tick_corpses(dt);
+        }
         // T09-006: count down the cosmetic "you died" state.
         self.death_message = (self.death_message - dt).max(0.0);
         // T09-035/T09-001: every live projectile flies regardless of walk/fly mode, reading the
         // level's own puppets (if any have been spawned, `spawn_gameplay_entities`) for homing
         // and the owner's own collider; the explosions it returns are then applied to those same
         // puppets (`projectile::apply_explosion`) once the read-only borrow above has ended.
-        self.last_explosions = if dt > 0.0 {
+        self.last_explosions = if host && dt > 0.0 {
             // T09-395: a force field in the level pushes the grenades in the air.
             self.gameplay.push_projectiles(&mut self.projectiles, dt);
             let targets = self.gameplay.damage_target_refs();
@@ -913,7 +950,7 @@ impl PlaySession {
                 }
             }
         }
-        if !self.flames.is_empty() && dt > 0.0 {
+        if host && !self.flames.is_empty() && dt > 0.0 {
             // T09-015l: a puppet in water (above 30 per cent under) puts its fire out.
             let wet: std::collections::BTreeMap<TargetId, f32> = self
                 .flames
@@ -942,9 +979,14 @@ impl PlaySession {
         // so arrival here is a proximity check instead (`ProjectileWorld::detonate_near`'s own
         // module docs), not a second physics sweep.
         let hull = self.player_hull();
-        while let Some(explosion) = self.projectiles.detonate_where(PLAYER_TARGET, |at| {
-            (hull.axis_distance(at) <= ENEMY_SHOT_HIT_RADIUS).then_some(at)
-        }) {
+        while let Some(explosion) = host
+            .then(|| {
+                self.projectiles.detonate_where(PLAYER_TARGET, |at| {
+                    (hull.axis_distance(at) <= ENEMY_SHOT_HIT_RADIUS).then_some(at)
+                })
+            })
+            .flatten()
+        {
             self.impact_marks.record(explosion.position);
             // A touch: the direct damage and the whole range damage, as what a projectile
             // touched takes in [`projectile::apply_explosion`] (T09-306).
@@ -964,7 +1006,11 @@ impl PlaySession {
         }
         // T09-311: the spawnees that carrying projectiles brought appear where those ended.
         let mut delivered = false;
-        for (token, at) in self.projectiles.take_deliveries() {
+        for (token, at) in host
+            .then(|| self.projectiles.take_deliveries())
+            .into_iter()
+            .flatten()
+        {
             let Some(id) = self.gameplay.deliver_carried(token, at) else {
                 continue;
             };
@@ -997,7 +1043,7 @@ impl PlaySession {
         // reacts to where the player was at the *start* of the tick (`brain-movement.md`'s own
         // "foe's last seen position" model, not a same-tick lookahead). The player's own
         // position is the camera's (the eye, in both walk and fly mode), not the walker's feet.
-        if self.gameplay.puppet_count() > 0 {
+        if host && self.gameplay.puppet_count() > 0 {
             // T09-049: "invisibility" (`crate::power_ups` module docs' own "inferred mechanism" —
             // `foe-manager-numbers.md`'s cheat of the same name refuses the player as a target
             // entirely) — no position at all is handed to `think_ai`, so no puppet can ever
@@ -1097,7 +1143,9 @@ impl PlaySession {
             self.physics.set_dynamic(self.gameplay.colliders());
         }
         // T09-162: who sits where, the riders carried along and the vehicles on patrol.
-        self.gameplay.think_rides(&self.physics, dt);
+        if host {
+            self.gameplay.think_rides(&self.physics, dt);
+        }
         if self.drive.is_none()
             && let Some(ride) = self.riding()
         {
@@ -1231,7 +1279,8 @@ impl PlaySession {
                     .walker
                     .landed_fall_height()
                     .and_then(crate::fall_damage::fall_damage);
-                if self.dying.is_none()
+                if host
+                    && self.dying.is_none()
                     && (self.walker.position.y < self.floor_limit
                         || !self.walker.position.is_finite())
                 {
@@ -1254,12 +1303,17 @@ impl PlaySession {
             }
         }
         self.step_third_person(dt);
-        self.step_hazards(dt);
+        if host {
+            self.step_hazards(dt);
+        }
         // T09-209: only here, with nothing of the old world still being worked on.
-        if self.return_pending {
-            self.return_to_chapter(true);
-        } else {
-            self.mark_checkpoint();
+        // T08-036: the host decides deaths, returns to a chapter and checkpoints.
+        if host {
+            if self.return_pending {
+                self.return_to_chapter(true);
+            } else {
+                self.mark_checkpoint();
+            }
         }
     }
 
@@ -3200,6 +3254,9 @@ fn ray_into_box(from: Vec3, along: Vec3, target: Aabb) -> Option<f32> {
     }
     (near <= far).then_some(near)
 }
+
+#[path = "coop_replication.rs"]
+pub mod coop_replication;
 
 #[path = "play_checkpoint.rs"]
 mod checkpoint;

@@ -115,13 +115,13 @@ pub(super) struct Chapters {
     /// `en_strNextLevel` of the chapters that have one.
     next_level: BTreeMap<EntityId, String>,
     /// `en_henCurrentChapter`.
-    current: Option<EntityId>,
+    pub(super) current: Option<EntityId>,
     /// What each chapter gives a player who starts the level at it.
     starts: BTreeMap<EntityId, ChapterStart>,
     /// `en_bFinished` of each chapter.
     finished: BTreeSet<EntityId>,
     /// The next level path of the last activated chapter that has one.
-    level_exit: Option<String>,
+    pub(super) level_exit: Option<String>,
     /// `SBaseEntity.1` of every placed entity that names a chapter.
     linked: BTreeMap<EntityId, EntityId>,
     /// How many entities the boot rule left shut down.

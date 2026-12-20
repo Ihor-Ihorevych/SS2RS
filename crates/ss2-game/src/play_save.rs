@@ -143,6 +143,8 @@ session_state! {
         auto_aim_hands: bool,
     }
     kept: {
+        replica,
+        coop_events,
         scene,
         physics,
         zoom_fov_multiplier,

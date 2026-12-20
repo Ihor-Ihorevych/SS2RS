@@ -151,6 +151,13 @@ impl PlayerVitals {
         self.receive(modifiers, &damage).died
     }
 
+    /// Takes the numbers the host decided (a co-op replica, T08-036).
+    pub(crate) fn set_replicated(&mut self, health: f32, armor: f32, alive: bool) {
+        self.health = health.clamp(0.0, MAX_HEALTH);
+        self.armor = armor.clamp(0.0, MAX_ARMOR);
+        self.alive = alive;
+    }
+
     /// Heal by `amount`, clamped at [`MAX_HEALTH`]. Does nothing to a dead player, and `amount`
     /// at or below zero or non-finite does nothing either (no partial/negative heal).
     pub fn heal(&mut self, amount: f32) {
