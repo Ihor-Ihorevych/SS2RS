@@ -55,7 +55,7 @@ use crate::mechanisms::{DoorRuntime, MoverRuntime};
 use crate::puppet_anim::AnimIntent;
 
 /// The first byte of every snapshot; a snapshot of another version is ignored.
-pub const VERSION: u8 = 5;
+pub const VERSION: u8 = 6;
 
 /// Positions are sent in units of this many metres.
 pub const POSITION_UNIT: f32 = 1.0 / 64.0;
@@ -90,6 +90,8 @@ pub struct ReplicaState {
     /// The host's world epoch of the last snapshot applied (T08-057): it grows by one each time
     /// the host makes its world again after a team wipe.
     epoch: u8,
+    /// How many shots with a missile this client has predicted (wraps; T08-067).
+    pub(super) shots: u8,
 }
 
 /// The most typed events a replica keeps for the app.
@@ -409,7 +411,11 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
             "T08-036: snapshot entities that could not be placed"
         );
     }
-    if !session.projectiles.apply_replicated(&decoded.projectiles) {
+    if !session.projectiles.apply_replicated_for(
+        &decoded.projectiles,
+        Some(local.0),
+        acked_input_tick,
+    ) {
         tracing::warn!("T08-036: the projectiles of a snapshot could not be read");
     }
     session.kills = kills;

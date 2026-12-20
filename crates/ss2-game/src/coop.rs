@@ -89,6 +89,9 @@ pub struct NetInput {
     /// The host tick whose world the player was looking at when they fired (lag compensation);
     /// `0` when unknown.
     pub view_tick: u32,
+    /// The fire sequence the next shot of the player's weapon carries (T08-067): the host stamps the missiles of a shot it
+    /// makes from this input with it, the client matches its own predicted missile by it. `0` for none.
+    pub fire_seq: u8,
 }
 
 impl NetInput {

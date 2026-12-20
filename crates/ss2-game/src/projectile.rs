@@ -760,7 +760,39 @@ struct Projectile {
     /// The puppets a flame has flown through, none of them hit twice (T09-328).
     #[serde(default)]
     pierced: Vec<TargetId>,
+    /// T08-067: the owner's fire sequence of the shot that made it (`0`: none), as the owner's input
+    /// stated it; a co-op client matches its own predicted missile with it.
+    #[serde(default)]
+    shot: u8,
+    /// T08-067: on a co-op client, a missile that only looks like the one the host will make
+    /// (never replicated, never saved).
+    #[serde(skip)]
+    predicted: Option<Predicted>,
+    /// T08-067: how far the drawn missile is from its place, decaying; what is left of the jump from a
+    /// predicted missile to the host's one.
+    #[serde(skip)]
+    blend: Vec3,
 }
+
+/// What a predicted missile remembers (T08-067).
+#[derive(Clone, Copy, Debug)]
+struct Predicted {
+    /// The input tick the shot was made with; the host's missile of it is in the snapshots that
+    /// acknowledge that tick.
+    fired_tick: u32,
+}
+
+/// How long a predicted missile may fly, seconds, whatever happens (T08-067).
+pub const PREDICTED_LIFE: f32 = 1.5;
+/// Input ticks after which a predicted missile that the host did not make is dropped: 250 ms (T08-067).
+pub const PREDICTED_GRACE_TICKS: u32 = 15;
+/// The time constant of the blend from a predicted missile to the host's, seconds (T08-067): about
+/// 100 ms until it is gone.
+pub const BLEND_TAU: f32 = 0.03;
+/// The host's missile older than this, seconds, is not matched with the shot before its own (T08-067).
+const FALLBACK_MATCH_AGE: f32 = 0.3;
+/// A blend longer than this, metres, is not worth showing: the missile is just drawn where the host has it.
+const MAX_BLEND: f32 = 12.0;
 
 /// The value of `en_fProjectileLifeAfterTouch` that reads nothing.
 /// The launch direction with its pitch dropped (`bp_bHorizontalProjectile`): the heading alone, level. A
@@ -770,6 +802,14 @@ fn level_direction(direction: Vec3) -> Vec3 {
         .try_normalize()
         .filter(|d| d.x.hypot(d.z) > 1.0e-4)
         .unwrap_or(Vec3::NEG_Z)
+}
+
+/// The fire sequence before `shot`, skipping `0` (which means none).
+fn previous_shot(shot: u8) -> u8 {
+    match shot.wrapping_sub(1) {
+        0 => u8::MAX,
+        s => s,
+    }
 }
 
 fn no_life_after_touch() -> f32 {
@@ -815,9 +855,76 @@ pub struct ProjectileWorld {
     /// The lag in ticks of the next [`Self::spawn`] (T08-066, [`Self::set_launch_lag`]).
     #[serde(skip)]
     launch_lag: u8,
+    /// The fire sequence of the next [`Self::spawn`] (T08-067, [`Self::set_launch_shot`]).
+    #[serde(skip)]
+    launch_shot: u8,
+    /// A co-op client's shot being made: its sequence and input tick; what is spawned meanwhile is a
+    /// predicted missile ([`Self::set_launch_predicted`]).
+    #[serde(skip)]
+    launch_predicted: Option<(u8, u32)>,
 }
 
 impl ProjectileWorld {
+    /// Say which fire sequence of its owner the next spawns carry (T08-067); `0` for none.
+    pub fn set_launch_shot(&mut self, shot: u8) {
+        self.launch_shot = shot;
+    }
+
+    /// Make what is spawned next a client's predicted missiles of shot `shot` made with input tick
+    /// `tick` (T08-067), or ordinary ones with `None`.
+    pub fn set_launch_predicted(&mut self, predicted: Option<(u8, u32)>) {
+        self.launch_predicted = predicted;
+    }
+
+    /// How many predicted missiles fly (T08-067).
+    #[must_use]
+    pub fn predicted_len(&self) -> usize {
+        self.live.iter().filter(|p| p.predicted.is_some()).count()
+    }
+
+    /// Fly the predicted missiles by `dt` (T08-067): straight, with gravity for what falls; one that meets
+    /// the static `world`, or is older than [`PREDICTED_LIFE`], is gone without a word (the host's events
+    /// draw the explosion). Also lets the blends of replicated missiles fade.
+    pub fn step_predicted(&mut self, dt: f32, world: &dyn SpatialQuery, gravity: Vec3) {
+        if !dt.is_finite() || dt <= 0.0 {
+            return;
+        }
+        let fade = (-dt / BLEND_TAU).exp();
+        self.live.retain_mut(|p| {
+            if p.blend != Vec3::ZERO {
+                p.blend *= fade;
+                if p.blend.length_squared() < 1.0e-6 {
+                    p.blend = Vec3::ZERO;
+                }
+            }
+            if p.predicted.is_none() {
+                return true;
+            }
+            p.age += dt;
+            if p.age >= PREDICTED_LIFE {
+                return false;
+            }
+            if p.class.falls_under_gravity {
+                p.velocity += gravity * dt;
+            }
+            let delta = p.velocity * dt;
+            if delta == Vec3::ZERO {
+                return true;
+            }
+            let filter = QueryFilter {
+                dynamics: false,
+                ..QueryFilter::default()
+            };
+            let hit = sweep_hit(world, PROBE_RADIUS, p.position, p.position + delta, &filter)
+                .unwrap_or(None);
+            if hit.is_some_and(|h| h.distance <= delta.length()) {
+                return false;
+            }
+            p.position += delta;
+            true
+        });
+    }
+
     /// Say which seat launches what is spawned next (T08-052).
     pub fn set_launch_slot(&mut self, slot: u8) {
         self.launch_slot = slot;
@@ -843,6 +950,8 @@ impl ProjectileWorld {
             touches: Vec::new(),
             launch_slot: 0,
             launch_lag: 0,
+            launch_shot: 0,
+            launch_predicted: None,
         }
     }
 
@@ -896,7 +1005,7 @@ impl ProjectileWorld {
         self.live.iter().map(|p| ProjectileView {
             id: p.id,
             source: p.class.source,
-            position: p.position,
+            position: p.position + p.blend,
             velocity: p.velocity,
             fire_power: p.fire_power,
             facing: p.facing,
@@ -961,15 +1070,73 @@ impl ProjectileWorld {
     }
 
     /// Replaces the flying projectiles with what [`Self::replicate`] gave; `false` (and nothing
-    /// changed) when the bytes are not that.
-    pub(crate) fn apply_replicated(&mut self, bytes: &[u8]) -> bool {
-        let Ok(live) = rmp_serde::from_slice::<Vec<Projectile>>(bytes) else {
+    /// changed) when the bytes are not that. On the client of seat `local` that has had its inputs up to tick
+    /// `acked` confirmed (T08-067): the host's missiles of that seat replace the predicted ones of the same
+    /// fire sequence (one for one, the one before when none is exact), the blend of the jump fades, and a
+    /// predicted missile the host did not make within [`PREDICTED_GRACE_TICKS`] of its shot is dropped.
+    /// What is left of them stays. `local: None` is the plain replace.
+    pub(crate) fn apply_replicated_for(
+        &mut self,
+        bytes: &[u8],
+        local: Option<u8>,
+        acked: u32,
+    ) -> bool {
+        let Ok(mut live) = rmp_serde::from_slice::<Vec<Projectile>>(bytes) else {
             return false;
         };
         self.next_id = self
             .next_id
             .max(live.iter().map(|p| p.id.0 + 1).max().unwrap_or(0));
+        let mut predicted: Vec<Projectile> = Vec::new();
+        let mut old = std::mem::take(&mut self.live);
+        if let Some(local) = local {
+            // A blend still fading belongs to the same missile of the new list.
+            for p in &mut live {
+                if let Some(o) = old.iter().find(|o| o.id == p.id && o.predicted.is_none()) {
+                    p.blend = o.blend;
+                }
+            }
+            old.retain_mut(|o| {
+                if o.predicted.is_some() {
+                    predicted.push(o.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            let mine: Vec<usize> = (0..live.len())
+                .filter(|i| live[*i].shooter == local && live[*i].shot != 0)
+                .collect();
+            // Exact sequence first, then the one before (the host fired a tick later than the client).
+            let mut matched = vec![false; live.len()];
+            for exact in [true, false] {
+                for &i in &mine {
+                    let want = if exact {
+                        live[i].shot
+                    } else {
+                        previous_shot(live[i].shot)
+                    };
+                    if matched[i] || (!exact && live[i].age > FALLBACK_MATCH_AGE) {
+                        continue;
+                    }
+                    if let Some(at) = predicted.iter().position(|q| q.shot == want) {
+                        matched[i] = true;
+                        let q = predicted.remove(at);
+                        let jump = q.position + q.blend - live[i].position;
+                        if jump.length() <= MAX_BLEND {
+                            live[i].blend = jump;
+                        }
+                    }
+                }
+            }
+            predicted.retain(|q| {
+                q.predicted.is_some_and(|m| {
+                    acked == 0 || m.fired_tick.saturating_add(PREDICTED_GRACE_TICKS) > acked
+                })
+            });
+        }
         self.live = live;
+        self.live.append(&mut predicted);
         true
     }
 
@@ -1080,6 +1247,11 @@ impl ProjectileWorld {
             hit_at_once: false,
             delivery: None,
             pierced: Vec::new(),
+            shot: self.launch_predicted.map_or(self.launch_shot, |(s, _)| s),
+            predicted: self
+                .launch_predicted
+                .map(|(_, fired_tick)| Predicted { fired_tick }),
+            blend: Vec3::ZERO,
         });
         id
     }

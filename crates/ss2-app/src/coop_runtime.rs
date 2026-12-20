@@ -136,9 +136,9 @@ pub(crate) fn with_default_port(addr: &str) -> String {
 // ---------------------------------------------------------------------------------------------------------------
 
 /// The size of an encoded [`NetInput`].
-pub const NET_INPUT_BYTES: usize = 20;
+pub const NET_INPUT_BYTES: usize = 21;
 
-/// A [`NetInput`] as a fixed 20-byte little-endian block.
+/// A [`NetInput`] as a fixed 21-byte little-endian block.
 pub fn encode_input(input: &NetInput) -> [u8; NET_INPUT_BYTES] {
     let mut out = [0u8; NET_INPUT_BYTES];
     for (i, m) in input.movement.iter().enumerate() {
@@ -150,6 +150,7 @@ pub fn encode_input(input: &NetInput) -> [u8; NET_INPUT_BYTES] {
     out[13..15].copy_from_slice(&input.pressed.to_le_bytes());
     out[15] = input.weapon;
     out[16..20].copy_from_slice(&input.view_tick.to_le_bytes());
+    out[20] = input.fire_seq;
     out
 }
 
@@ -169,6 +170,7 @@ pub fn decode_input(bytes: &[u8]) -> Option<NetInput> {
         pressed: u16::from_le_bytes([b[13], b[14]]),
         weapon: b[15],
         view_tick: u32::from_le_bytes([b[16], b[17], b[18], b[19]]),
+        fire_seq: b[20],
     };
     input.is_sane().then_some(input)
 }
@@ -217,6 +219,7 @@ pub fn net_from_play(
         pressed: pressed_bits,
         weapon,
         view_tick,
+        fire_seq: 0,
     }
 }
 

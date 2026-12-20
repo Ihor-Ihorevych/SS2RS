@@ -1174,3 +1174,200 @@ fn a_horizontal_launch_drops_the_pitch_of_the_direction() {
     let id = world.spawn(basic_spawn(rocket_class(10.0), Vec3::ZERO, Vec3::NEG_Y));
     assert!(world.velocity(id).unwrap().y < -9.9);
 }
+
+// ---------------------------------------------------------------------------------------------
+// T08-067: a co-op client's own predicted missile and the host's one that replaces it.
+// ---------------------------------------------------------------------------------------------
+
+/// The host's world with one rocket of seat `slot` stamped `shot`, flown for `ticks` ticks.
+fn host_with_rocket(slot: u8, shot: u8, ticks: usize) -> ProjectileWorld {
+    let mut host = ProjectileWorld::new();
+    host.set_launch_slot(slot);
+    host.set_launch_shot(shot);
+    host.spawn(basic_spawn(rocket_class(40.0), Vec3::ZERO, Vec3::NEG_Z));
+    let empty = QueryWorld::new();
+    for _ in 0..ticks {
+        host.step(DT, &empty, GRAVITY, &[]);
+    }
+    host
+}
+
+/// A client's world with a predicted rocket of `shot`, made at input tick `tick` and flown for `ticks` ticks.
+fn client_with_predicted(shot: u8, tick: u32, ticks: usize) -> ProjectileWorld {
+    let mut client = ProjectileWorld::new();
+    client.set_launch_predicted(Some((shot, tick)));
+    client.spawn(basic_spawn(rocket_class(40.0), Vec3::ZERO, Vec3::NEG_Z));
+    client.set_launch_predicted(None);
+    let empty = QueryWorld::new();
+    for _ in 0..ticks {
+        client.step_predicted(DT, &empty, GRAVITY);
+    }
+    client
+}
+
+#[test]
+fn a_predicted_missile_flies_at_once_and_is_replaced_by_the_hosts_never_drawn_twice() {
+    let mut client = client_with_predicted(3, 10, 6);
+    assert_eq!(client.predicted_len(), 1);
+    assert_eq!(client.views().count(), 1);
+    let ahead = client.views().next().unwrap().position;
+    assert!((ahead.z + 4.0).abs() < 0.05, "40 m/s for 0.1 s: {ahead:?}");
+    // The host's missile of the same shot arrives (3 ticks old: it left later than the client's).
+    let host = host_with_rocket(1, 3, 3);
+    assert!(client.apply_replicated_for(&host.replicate(), Some(1), 10));
+    assert_eq!(client.predicted_len(), 0);
+    assert_eq!(client.views().count(), 1, "one missile, not two");
+    // It is drawn where the predicted one was (the blend), and the blend fades into the host's place.
+    let first = client.views().next().unwrap().position;
+    assert!((first - ahead).length() < 0.01, "{first:?} vs {ahead:?}");
+    let empty = QueryWorld::new();
+    for _ in 0..20 {
+        client.step_predicted(DT, &empty, GRAVITY);
+    }
+    let settled = client.views().next().unwrap().position;
+    let hosts = host.views().next().unwrap().position;
+    assert!(
+        (settled - hosts).length() < 0.05,
+        "{settled:?} vs {hosts:?}"
+    );
+}
+
+#[test]
+fn a_predicted_missile_dies_of_old_age_and_at_a_wall_without_an_explosion() {
+    let mut client = client_with_predicted(1, 1, 0);
+    let empty = QueryWorld::new();
+    for _ in 0..((PREDICTED_LIFE / DT) as usize - 2) {
+        client.step_predicted(DT, &empty, GRAVITY);
+    }
+    assert_eq!(client.len(), 1);
+    for _ in 0..4 {
+        client.step_predicted(DT, &empty, GRAVITY);
+    }
+    assert!(client.is_empty());
+    // A wall 3 m ahead: gone within the tenth of a second, no burst, no explosion.
+    let wall = wall_at_z(-3.0);
+    let mut client = client_with_predicted(2, 1, 0);
+    for _ in 0..12 {
+        client.step_predicted(DT, &wall, GRAVITY);
+    }
+    assert!(client.is_empty());
+    assert!(client.take_bursts().is_empty());
+}
+
+#[test]
+fn a_lost_snapshot_leaves_the_predicted_missile_for_the_next_one() {
+    let mut client = client_with_predicted(5, 100, 3);
+    // A snapshot that acknowledges the shot's tick but not yet brings the missile: it stays (grace).
+    let nothing = ProjectileWorld::new();
+    assert!(client.apply_replicated_for(&nothing.replicate(), Some(1), 100));
+    assert_eq!(client.predicted_len(), 1);
+    assert!(client.apply_replicated_for(
+        &nothing.replicate(),
+        Some(1),
+        100 + PREDICTED_GRACE_TICKS - 1
+    ));
+    assert_eq!(client.predicted_len(), 1);
+    // The next one has it.
+    let host = host_with_rocket(1, 5, 10);
+    assert!(client.apply_replicated_for(&host.replicate(), Some(1), 105));
+    assert_eq!(client.predicted_len(), 0);
+    assert_eq!(client.len(), 1);
+}
+
+#[test]
+fn a_missile_the_host_never_made_goes_within_the_grace_after_the_acked_tick() {
+    let mut client = client_with_predicted(5, 100, 3);
+    let nothing = ProjectileWorld::new();
+    assert!(client.apply_replicated_for(
+        &nothing.replicate(),
+        Some(1),
+        100 + PREDICTED_GRACE_TICKS
+    ));
+    assert!(client.is_empty());
+    // An acknowledgement that has not reached the shot yet keeps it, whatever the host's list says.
+    let mut client = client_with_predicted(5, 100, 3);
+    assert!(client.apply_replicated_for(&nothing.replicate(), Some(1), 90));
+    assert_eq!(client.predicted_len(), 1);
+}
+
+#[test]
+fn hostile_or_foreign_sequences_match_nothing() {
+    for (slot, shot) in [(1u8, 0u8), (1, 200), (2, 3), (0, 3)] {
+        let mut client = client_with_predicted(3, 10, 3);
+        let host = host_with_rocket(slot, shot, 3);
+        assert!(client.apply_replicated_for(&host.replicate(), Some(1), 11));
+        // The host's missile is added, the predicted one is neither matched nor lost: 2 until it ages out.
+        assert_eq!(client.predicted_len(), 1, "slot {slot} shot {shot}");
+        assert_eq!(client.len(), 2);
+    }
+    // Garbage changes nothing.
+    let mut client = client_with_predicted(3, 10, 3);
+    assert!(!client.apply_replicated_for(&[1, 2, 3], Some(1), 11));
+    assert_eq!(client.predicted_len(), 1);
+}
+
+#[test]
+fn the_same_sequence_wraps_and_one_shot_of_many_missiles_matches_one_for_one() {
+    // A shot of two missiles (two projectiles with the same sequence) is matched one for one.
+    let mut client = ProjectileWorld::new();
+    client.set_launch_predicted(Some((9, 10)));
+    for dx in [-0.3, 0.3] {
+        client.spawn(basic_spawn(
+            rocket_class(40.0),
+            Vec3::new(dx, 0.0, 0.0),
+            Vec3::NEG_Z,
+        ));
+    }
+    client.set_launch_predicted(None);
+    let mut host = ProjectileWorld::new();
+    host.set_launch_slot(1);
+    host.set_launch_shot(9);
+    host.spawn(basic_spawn(
+        rocket_class(40.0),
+        Vec3::new(-0.3, 0.0, 0.0),
+        Vec3::NEG_Z,
+    ));
+    assert!(client.apply_replicated_for(&host.replicate(), Some(1), 10));
+    assert_eq!((client.predicted_len(), client.len()), (1, 2));
+    // The sequence after 255 is 1, and the one before 1 is 255 (0 is "none").
+    assert_eq!(previous_shot(1), u8::MAX);
+    assert_eq!(previous_shot(5), 4);
+}
+
+#[test]
+fn a_host_that_fired_a_tick_late_still_replaces_the_one_before() {
+    // The client's shot is 4; the host stamped its missile with the next sequence, 5.
+    let mut client = client_with_predicted(4, 10, 3);
+    let host = host_with_rocket(1, 5, 1);
+    assert!(client.apply_replicated_for(&host.replicate(), Some(1), 11));
+    assert_eq!((client.predicted_len(), client.len()), (0, 1));
+}
+
+#[test]
+fn the_sequence_costs_one_byte_a_missile_in_a_snapshot_and_almost_nothing_in_a_delta() {
+    let plain = host_with_rocket(1, 0, 6);
+    let stamped = host_with_rocket(1, 77, 6);
+    let (a, b) = (plain.replicate(), stamped.replicate());
+    assert_eq!(
+        b.len(),
+        a.len(),
+        "a small sequence is the same single byte as none"
+    );
+    let big = host_with_rocket(1, 200, 6).replicate();
+    assert!(big.len() <= a.len() + 1, "{} vs {}", big.len(), a.len());
+    // One more tick of flight, as consecutive snapshots: the stamp is the same in both and is not in the delta.
+    let next = host_with_rocket(1, 200, 7).replicate();
+    let without = ss2_transport::delta::encode_delta(
+        &host_with_rocket(1, 0, 6).replicate(),
+        &host_with_rocket(1, 0, 7).replicate(),
+    )
+    .len();
+    let with = ss2_transport::delta::encode_delta(&big, &next).len();
+    println!(
+        "T08-067: the fire sequence adds {} byte(s) a missile (blob {} B -> {} B); a one-tick delta {without} B -> {with} B",
+        big.len() - a.len(),
+        a.len(),
+        big.len()
+    );
+    assert!(with <= without + 1);
+}
