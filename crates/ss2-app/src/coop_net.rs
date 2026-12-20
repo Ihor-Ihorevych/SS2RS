@@ -103,12 +103,14 @@ impl<T: Transport> HostLink for NetHostLink<T> {
         self.ep
             .poll(now_us)
             .into_iter()
-            .map(|e| match e {
-                HostEvent::Joined { slot, name } => HostLinkEvent::Joined { slot, name },
-                HostEvent::Left { slot } => HostLinkEvent::Left { slot },
+            .filter_map(|e| match e {
+                HostEvent::Joined { slot, name } => Some(HostLinkEvent::Joined { slot, name }),
+                HostEvent::Left { slot } => Some(HostLinkEvent::Left { slot }),
                 HostEvent::Input { slot, tick, bytes } => {
-                    HostLinkEvent::Input { slot, tick, bytes }
+                    Some(HostLinkEvent::Input { slot, tick, bytes })
                 }
+                // The seat is kept and the endpoint sends the client a full snapshot by itself.
+                HostEvent::Rejoined { .. } => None,
             })
             .collect()
     }
@@ -195,6 +197,8 @@ impl<T: Transport> ClientLink for NetClientLink<T> {
         let mut out = Vec::with_capacity(events.len());
         for e in events {
             out.push(match e {
+                // The endpoint is winning its seat back; the loop sees Connected or Disconnected next.
+                ClientEvent::Reconnecting => continue,
                 ClientEvent::Connected { slot } => ClientLinkEvent::Connected { slot },
                 ClientEvent::Refused { reason } => ClientLinkEvent::Refused { reason },
                 ClientEvent::Disconnected { reason } => ClientLinkEvent::Disconnected { reason },
