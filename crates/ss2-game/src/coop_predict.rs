@@ -94,6 +94,9 @@ pub struct PredictionStats {
     pub checks: u64,
     /// Comparisons that were off and made a rewind and replay.
     pub corrections: u64,
+    /// Rewinds whose position was within [`POSITION_TOLERANCE`] and only the velocity differed (T08-071: a body
+    /// pressed against another one: nothing is seen of them, so they are not counted in `corrections`).
+    pub velocity_fixes: u64,
     /// Corrections that were too big to smooth (the player was put at the host's place).
     pub snaps: u64,
     /// Mean position error of the corrections, metres.
@@ -116,6 +119,7 @@ pub struct Prediction {
     recent: VecDeque<f64>,
     checks: u64,
     corrections: u64,
+    velocity_fixes: u64,
     snaps: u64,
     error_sum: f64,
     max_error: f32,
@@ -162,6 +166,7 @@ impl Prediction {
         PredictionStats {
             checks: self.checks,
             corrections: self.corrections,
+            velocity_fixes: self.velocity_fixes,
             snaps: self.snaps,
             mean_error: if self.corrections == 0 {
                 0.0
@@ -276,7 +281,11 @@ fn reconcile_with(s: &mut PlaySession, pred: &mut Prediction, acked: u32, host: 
     };
     let eye = s.walker.eye(&s.walk) + pred.offset;
     s.camera.set_position(eye);
-    pred.note_correction(error, false);
+    if error <= POSITION_TOLERANCE {
+        pred.velocity_fixes += 1;
+    } else {
+        pred.note_correction(error, false);
+    }
 }
 
 /// How far the stored prediction is from the host's feet, metres, **after** the snapshot's own rounding is
@@ -853,3 +862,7 @@ impl PlaySession {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "coop_near_enemies_tests.rs"]
+mod near_enemies_tests;
