@@ -11,7 +11,8 @@ use ss2_game::coop::{CoopHost, CoopReplica, NetInput, PlayerSlot, held};
 use ss2_game::difficulty::Difficulty;
 use ss2_game::play::PlaySession;
 use ss2_game::play::coop_debug::first_difference;
-use ss2_transport::LoopbackNet;
+use ss2_net::netsim::LinkConfig;
+use ss2_transport::{Impaired, LoopbackNet};
 
 use super::{client_over, host_over};
 use crate::coop_runtime::ConnState;
@@ -245,4 +246,68 @@ fn the_replica_matches_the_host_on_the_jungle() {
 #[test]
 fn the_replica_matches_the_host_in_the_village() {
     run_level("1_2_approachingvillage", 1800);
+}
+
+/// T08-071: the second player walks straight into the nearest living enemy (no shooting) for `ticks` ticks, 117 ms round
+/// trip; prints what the prediction had to correct. Not a pass/fail on the count: the owner's real run is the judge.
+fn run_into_enemies(id: &str, ticks: u32) {
+    let dir = ss2_testkit::require_game_data!();
+    let game = GameData::open(&dir).expect("the install mounts");
+    let levels = Levels::new(Some(game));
+    let (mut host, mut replica) = (session_of(&levels, id), session_of(&levels, id));
+    let (ht, ct) = LoopbackNet::pair();
+    let server = ht.peer_id();
+    let link = LinkConfig {
+        latency_us: 29_000,
+        ..LinkConfig::default()
+    };
+    let mut hrt = host_over(Impaired::new(ht, link.clone(), 31));
+    let mut crt = client_over(Impaired::new(ct, link, 32), server, "Ann", 0);
+    let mut hg = Rec {
+        s: &mut host,
+        sizes: RefCell::default(),
+        step_time: Duration::ZERO,
+        ticks: 0,
+    };
+    let mut cg = RecReplica {
+        s: &mut replica,
+        apply_time: Duration::ZERO,
+        applied: 0,
+    };
+    let mut now = 0u64;
+    let mut closest = f32::MAX;
+    for f in 0..ticks + 120 {
+        now += FRAME_US;
+        let mut input = NetInput::default();
+        if f >= 60
+            && let Some(info) = hg.s.player_info(PlayerSlot(1))
+        {
+            let near =
+                hg.s.gameplay()
+                    .alive_puppets()
+                    .map(|p| p.position - info.feet)
+                    .min_by(|a, b| a.length().total_cmp(&b.length()));
+            if let Some(d) = near {
+                closest = closest.min(d.length());
+                input = NetInput {
+                    movement: [0, 0, 127],
+                    yaw: (-d.x).atan2(-d.z),
+                    ..NetInput::default()
+                };
+            }
+        }
+        hrt.frame(&mut hg, &NetInput::default(), DT, now);
+        crt.frame(&mut cg, &input, DT, now);
+    }
+    let pred = cg.s.prediction_stats();
+    eprintln!(
+        "T08-071 {id}: walking into the enemies at 117 ms: {pred:?}; closest enemy {closest:.2} m; {:.1} s of game",
+        now as f64 / 1e6
+    );
+}
+
+#[test]
+#[ignore = "about a minute: run it by name when looking at T08-071"]
+fn walking_into_the_enemies_of_the_village_at_117_ms() {
+    run_into_enemies("1_2_approachingvillage", 1500);
 }

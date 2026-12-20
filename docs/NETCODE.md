@@ -152,6 +152,29 @@ the replica and returns when a player comes near, instead of being refreshed rar
 had the whole world 23-29 ticks (0.4-0.5 s) after connecting; the host sent 212-282 kB in that time (the whole 69 kB snapshot
 plus up to 3 repeats of its fragments). No transport change was needed.
 
+### Prediction among moving bodies (T08-071)
+
+The host steps a seat against its puppets as they are when the input arrives, `lead` ticks after the
+client's tick, while the replica draws the puppets about 100 ms behind its newest snapshot. So the
+predicted step (and each step of a replay) puts the puppets within 8 m of the walker where the host will
+have them (`place_bodies_for_prediction`: the newest snapshot's pose carried on at the speed of the last
+6 snapshots, at most 9 ticks; `lead` is the newest snapshot's tick minus the input tick it acknowledges),
+and puts them back after the step. The `Grip` (the bodies the walker is let through) is state of the step
+and is kept in each predicted tick and restored on a rewind. In the test room (`coop_near_enemies_tests`,
+117 ms round trip) heavy characters pacing at 2 m/s into the seat went from 48 to 16 corrections a minute
+(velocity-only rewinds down to 12; the Grip alone was most of that, the pose carry most of the rest; max error 0.09 m); standing and shoved characters stay at 0. What is left
+are 5 to 9 cm position errors at the turns of a body that paces to and fro (the snapshot poses come in 1.6 cm
+steps).
+
+The big one was a dead client: the host takes no walking from a dead player (`step_death` keeps only the fire
+key), but only the host ran that, so the replica's predicted step kept walking (about 1.5 m/s into a wall) and
+rewound at every snapshot for as long as the player lay dead. The replica now drops the input of a player the
+host says is dead. On `1_2_approachingvillage` (a scripted client walking into the two enemies at the path
+start, 117 ms round trip, 27 s; run `walking_into_the_enemies_of_the_village_at_117_ms --ignored`) the
+corrections went from 565 (max error 0.24 m) to 89, no snap. What is left happens while enemies hit the
+player: the host's hit impulses and the enemies' fast charge are not in the client's step, so each hit costs a
+run of 2 to 20 cm corrections (not predicted yet).
+
 ### Writing predicted code (planned: T08-009)
 
 Predicted code is a **pure function of (state, input)**. It may read only replicated state, so that the server, which has exactly that

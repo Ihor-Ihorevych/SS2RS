@@ -145,7 +145,7 @@ fn run(scene: &mut Scene, ticks: u32) -> PredictionStats {
             acked = t;
             i
         });
-        host.step(&[(PlayerSlot(1), used.unwrap_or_default())], DT);
+        // The characters move first, then the seats step (the host's own order: the AI before the walker).
         for (id, start, walk) in bodies.iter() {
             if let Walk::Pace { amplitude, speed } = *walk {
                 let phase =
@@ -156,6 +156,7 @@ fn run(scene: &mut Scene, ticks: u32) -> PredictionStats {
                 }
             }
         }
+        host.step(&[(PlayerSlot(1), used.unwrap_or_default())], DT);
         let bytes = encode_snapshot(host, PlayerSlot(1));
         to_client.push_back((tick + DOWN, host_tick, acked, bytes));
         while to_client.front().is_some_and(|(at, _, _, _)| *at <= tick) {
@@ -215,9 +216,11 @@ fn pacing_heavy_characters_around_the_seat_cause_few_corrections() {
     let stats = run(&mut s, TICKS);
     let per_minute = report("pacing heavy", &stats, TICKS);
     assert_eq!(stats.snaps, 0, "{stats:?}");
-    // Open (T08-071): a body that paces into the seat still costs about 50 small corrections a minute.
-    assert!(stats.max_error < 2.0, "{stats:?}");
-    assert!(per_minute < 100.0, "{stats:?}");
+    // Open (T08-071): a body that paces to and fro at 2 m/s into the seat still costs about 16 small
+    // corrections a minute (5 to 9 cm, at the turns; was 48): the puppets' snapshot poses come in 1.6 cm
+    // steps and a sinusoid is not a straight line.
+    assert!(stats.max_error < 0.2, "{stats:?}");
+    assert!(per_minute < 30.0, "{stats:?}");
 }
 
 #[test]
@@ -227,4 +230,19 @@ fn shoved_light_characters_around_the_seat_cause_few_corrections() {
     let per_minute = report("light shoved", &stats, TICKS);
     assert_eq!(stats.snaps, 0, "{stats:?}");
     assert!(per_minute < 5.0, "{stats:?}");
+}
+
+#[test]
+fn a_dead_client_does_not_predict_walking() {
+    // T08-071: the host takes no walking from a dead player; the replica's step must not either (a walk of
+    // 1.5 m/s into a wall cost one rewind per snapshot for as long as the player lay dead).
+    let mut s = scene(&[]);
+    s.replica.vitals.set_replicated(0.0, 0.0, false);
+    let start = s.replica.walker.position;
+    for tick in 1..=60 {
+        s.replica.predict(tick, &client_input(tick), DT);
+    }
+    let d = s.replica.walker.position - start;
+    let moved = Vec3::new(d.x, 0.0, d.z).length();
+    assert!(moved < 0.05, "a dead player walked {moved} m");
 }

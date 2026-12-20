@@ -85,6 +85,9 @@ struct Predicted {
     dt: f32,
     /// The walker after the step.
     walker: Walker,
+    /// The bodies he is let through after the step (T08-071: it is state of the step, so the
+    /// rewind must bring it back too).
+    grip: crate::solid_bodies::Grip,
 }
 
 /// What the prediction did, for a future `net_graph` overlay ([`PlaySession::prediction_stats`]).
@@ -190,6 +193,12 @@ fn next_seq(shots: u8) -> u8 {
 
 /// The step of the local player, the same one the host takes for this input
 /// ([`PlaySession::step_seats`]); no weapons, no world.
+fn step_local_among(s: &mut PlaySession, tick: u32, input: &NetInput, dt: f32) {
+    let moved = s.place_bodies_for_prediction(tick);
+    step_local(s, input, dt);
+    s.restore_bodies(&moved);
+}
+
 fn step_local(s: &mut PlaySession, input: &NetInput, dt: f32) {
     s.camera.set_view(input.yaw, input.pitch);
     let mut play = super::seats::play_input_of(input);
@@ -200,12 +209,13 @@ fn step_local(s: &mut PlaySession, input: &NetInput, dt: f32) {
 
 /// `CoopReplica::predict`: step the local player and remember the step.
 pub(super) fn predict(s: &mut PlaySession, tick: u32, input: &NetInput, dt: f32) {
-    step_local(s, input, dt);
+    step_local_among(s, tick, input, dt);
     s.gameplay_mut().replica_advance(dt);
     // T08-067: the missiles this client made itself fly on its screen until the host's replace them.
     s.projectiles
         .step_predicted(dt, &s.physics, s.scene.gravity);
     let walker = s.walker.clone();
+    let grip = s.grip.clone();
     let Some(replica) = s.replica.as_mut() else {
         return;
     };
@@ -215,6 +225,7 @@ pub(super) fn predict(s: &mut PlaySession, tick: u32, input: &NetInput, dt: f32)
         input: *input,
         dt,
         walker,
+        grip,
     });
     p.tick(dt);
     let offset = p.offset;
@@ -269,9 +280,11 @@ fn reconcile_with(s: &mut PlaySession, pred: &mut Prediction, acked: u32, host: 
     walker.velocity = host.velocity;
     walker.grounded = host.grounded;
     s.walker = walker;
+    s.grip = stored.grip;
     for entry in &mut pred.history {
-        step_local(s, &entry.input, entry.dt);
+        step_local_among(s, entry.tick, &entry.input, entry.dt);
         entry.walker = s.walker.clone();
+        entry.grip = s.grip.clone();
     }
     let offset = drawn - s.walker.position;
     pred.offset = if offset.length() > SNAP_DISTANCE {
@@ -323,7 +336,64 @@ fn snap(s: &mut PlaySession, pred: &mut Prediction, host: &PlayerNet, error: f32
     pred.note_correction(error, true);
 }
 
+/// Puppets farther than this from the local player are not moved for a predicted step, metres.
+const BODY_REACH: f32 = 8.0;
+/// Over how many host ticks the speed of a puppet is taken for the prediction.
+const VELOCITY_SPAN_TICKS: u32 = 6;
+/// How many host ticks past its newest snapshot a puppet is carried on for the prediction.
+const MAX_CARRY_TICKS: u32 = 9;
+
 impl PlaySession {
+    /// T08-071: the host steps this seat against its puppets as they are when the input arrives, a
+    /// round trip after the client's tick, while the replica draws them behind the newest snapshot.
+    /// For the predicted step of client tick `tick` the puppets near the walker are put where the
+    /// host will have them then (the snapshots' own motion carried on); returns where they stood.
+    pub(super) fn place_bodies_for_prediction(&mut self, tick: u32) -> Vec<(EntityId, Vec3)> {
+        let Some(r) = self.replica.as_ref() else {
+            return Vec::new();
+        };
+        let ahead = tick.saturating_add(r.remote.lead_ticks);
+        let here = self.walker.position;
+        let w = &r.remote.puppets;
+        let poses: Vec<(u64, Vec3)> = w
+            .keys()
+            .filter_map(|k| {
+                let (newest, pose) = w.newest_with_tick(k)?;
+                let position = if ahead <= newest {
+                    w.placement(k, tick_time_us(ahead))?.position
+                } else {
+                    // Past the newest snapshot: its position carried on at the speed of the last
+                    // few snapshots (one pair's quantised steps would make a noisy speed).
+                    let span = newest.min(VELOCITY_SPAN_TICKS);
+                    let before = w.placement(k, tick_time_us(newest - span))?.position;
+                    let per_tick = (pose.position - before) / span.max(1) as f32;
+                    let carry = (ahead - newest).min(MAX_CARRY_TICKS) as f32;
+                    pose.position + per_tick * carry
+                };
+                Some((k, position))
+            })
+            .filter(|(_, p)| (*p - here).length() < BODY_REACH)
+            .collect();
+        let mut moved = Vec::new();
+        for (id, position) in poses {
+            let id = EntityId::from_u64(id);
+            if let Some(old) = self
+                .gameplay_mut()
+                .replica_set_puppet_position(id, position)
+            {
+                moved.push((id, old));
+            }
+        }
+        moved
+    }
+
+    /// Put back what [`Self::place_bodies_for_prediction`] moved.
+    pub(super) fn restore_bodies(&mut self, moved: &[(EntityId, Vec3)]) {
+        for (id, old) in moved {
+            self.gameplay_mut().replica_set_puppet_position(*id, *old);
+        }
+    }
+
     /// What the prediction of the local player has done so far (all zero on a host).
     #[must_use]
     pub fn prediction_stats(&self) -> PredictionStats {
@@ -588,6 +658,11 @@ impl<K: Ord + Copy, P: Placement> RemoteInterpolator<K, P> {
         }
     }
 
+    /// The newest snapshot's tick and pose of `key`.
+    pub fn newest_with_tick(&self, key: K) -> Option<(u32, P)> {
+        self.tracks.get(&key)?.newest.clone()
+    }
+
     /// The newest snapshot's pose of `key`.
     pub fn newest(&self, key: K) -> Option<P> {
         self.tracks
@@ -604,6 +679,9 @@ pub struct RemoteWorld {
     pub(super) players: RemoteInterpolator<u8, PlayerPose>,
     pub(super) puppets: RemoteInterpolator<u64, BodyPose>,
     pub(super) render_time_us: Option<u64>,
+    /// How many host ticks an input waits between the client's tick and the host's step
+    /// (newest snapshot's tick minus the input tick it acknowledges, T08-071).
+    pub(super) lead_ticks: u32,
 }
 
 fn lerp_f(a: f32, b: f32, t: f32) -> f32 {

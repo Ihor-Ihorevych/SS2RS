@@ -36,4 +36,12 @@ impl GameplayWorld {
         p.model_transform = transform;
         true
     }
+
+    /// Move the replica's puppet `host` to `position` alone (the pose of a predicted step, T08-071)
+    /// and give back where it stood.
+    pub fn replica_set_puppet_position(&mut self, host: EntityId, position: Vec3) -> Option<Vec3> {
+        let local = self.replica_puppet_id(host)?;
+        let p = self.puppets.get_mut(&local)?;
+        Some(std::mem::replace(&mut p.position, position))
+    }
 }
