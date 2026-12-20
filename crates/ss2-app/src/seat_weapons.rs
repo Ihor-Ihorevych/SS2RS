@@ -33,6 +33,8 @@ pub struct SeatWeapons {
     seen: BTreeMap<PlayerSlot, (u8, u16)>,
     /// The shots of this frame: who, which weapon, how many.
     fired: Vec<(PlayerSlot, u16, u32)>,
+    /// The seats whose Serious Bomb went off in this frame (T08-048).
+    bombed: Vec<PlayerSlot>,
 }
 
 /// The weapon switch a seat's input asks for: the number key `weapon` (`0` for none).
@@ -68,6 +70,11 @@ impl SeatWeapons {
     /// The shots the seats fired in the last [`Self::step`] (who, which weapon, how many); taken once.
     pub fn take_fired(&mut self) -> Vec<(PlayerSlot, u16, u32)> {
         std::mem::take(&mut self.fired)
+    }
+
+    /// The seats whose Serious Bomb went off in the last [`Self::step`]; taken once.
+    pub fn take_bombed(&mut self) -> Vec<PlayerSlot> {
+        std::mem::take(&mut self.bombed)
     }
 
     fn step_seat(
@@ -151,6 +158,8 @@ impl SeatWeapons {
             {
                 let killed = session.as_seat(slot, |s| s.explode_serious_bomb());
                 tracing::info!(?slot, ?killed, "a seat's Serious Bomb went off");
+                self.bombed.push(slot);
+                coop_replication::queue_event(session, &NetEvent::BombExploded { slot });
                 continue;
             }
             let (weapon, count, fire_power) = match event {

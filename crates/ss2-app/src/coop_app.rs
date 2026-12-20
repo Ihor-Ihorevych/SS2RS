@@ -44,6 +44,8 @@ pub(crate) struct CoopApp {
     stats_log: f32,
     /// Seconds the connection has been refused or lost.
     ended_for: f32,
+    /// A client: the host told that the level is over, so its silence is the statistics screen (T08-048).
+    host_on_stats: bool,
 }
 
 impl CoopApp {
@@ -73,6 +75,7 @@ impl CoopApp {
             keys: Default::default(),
             stats_log: 0.0,
             ended_for: 0.0,
+            host_on_stats: false,
         })
     }
 
@@ -81,6 +84,7 @@ impl CoopApp {
     /// seat in it.
     pub(crate) fn level_started(&mut self, session: &mut PlaySession, level: &str) {
         level.clone_into(&mut self.level);
+        self.host_on_stats = false;
         match &mut self.live {
             Live::Host { rt, .. } => rt.begin_level(session, level),
             Live::Client { rt, .. } => {
@@ -174,6 +178,14 @@ impl CoopApp {
         }
     }
 
+    /// The measured round trip to the host in microseconds (a client only; T08-048).
+    pub(crate) fn own_ping_us(&self) -> Option<u64> {
+        match &self.live {
+            Live::Client { rt, .. } => rt.link().endpoint().stats().rtt_us,
+            Live::Host { .. } => None,
+        }
+    }
+
     /// The lines of the `net_graph` overlay (T08-044): ping, loss, traffic, snapshot sizes and the prediction's corrections.
     pub(crate) fn net_lines(&self, session: &PlaySession) -> Vec<String> {
         match &self.live {
@@ -233,6 +245,11 @@ impl CoopApp {
         self.keys.note_grenade();
     }
 
+    /// A client was told the host's level is over: the snapshots stop while the host reads its statistics (T08-048).
+    pub(crate) fn note_host_level_over(&mut self) {
+        self.host_on_stats = true;
+    }
+
     /// Whether this process is a client (the host owns its seat's weapons).
     pub(crate) fn is_client(&self) -> bool {
         matches!(self.live, Live::Client { .. })
@@ -253,6 +270,9 @@ impl CoopApp {
             ConnState::Lost(r) => Some((format!("Connection lost: {r}"), true)),
             ConnState::Connected(_) => match rt.link().snapshot_age_us() {
                 None => Some(("Waiting for the host's first snapshot...".into(), true)),
+                Some(age) if age > 1_500_000 && self.host_on_stats => {
+                    Some(("Waiting for the host...".into(), false))
+                }
                 Some(age) if age > 1_500_000 => Some((
                     "Connection interrupted, trying to reach the host...".into(),
                     false,

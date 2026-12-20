@@ -175,7 +175,7 @@ struct Playing {
     /// mouse button asks for it while the sniper is held; `None` until then.
     sniper_zoom: Option<SniperZoom>,
     /// The Serious Bomb's white-out in progress (T09-015k): how it looks and the seconds since the bomb went off.
-    bomb_glare: Option<(ss2_game::bomb_glare::SeriousBombGlare, f32)>,
+    bomb_glare: Option<(ss2_game::bomb_glare::SeriousBombGlare, f32, f32)>,
     /// Debug visuals for live shots (T09-039): a cross per live projectile and a fading mark per
     /// hitscan/explosion impact, redrawn fresh from `session`'s own state every frame in
     /// `App::redraw`. Kept here, not on `App`, so leaving the level drops it along with
@@ -504,6 +504,32 @@ fn reboot_player(playing: &mut Playing, vfs: Option<&dyn ss2_vfs::Vfs>, combo_we
 /// T08-045: seconds with no fire key down after which a co-op client takes the host's ammunition count.
 const AMMO_QUIET: f32 = 0.5;
 
+/// Whether `input` is the press that leaves the co-op waiting screen (Escape, or Start on a pad).
+fn wait_leave_pressed(input: &InputEvent) -> bool {
+    matches!(
+        input,
+        InputEvent::Key {
+            key: KeyCode::Escape,
+            pressed: true,
+            ..
+        } | InputEvent::GamepadButton {
+            button: GamepadButton::Start,
+            pressed: true,
+            ..
+        }
+    )
+}
+
+/// How strong the white-out of another player's Serious Bomb is, next to the own bomb's (T08-048).
+const OTHER_BOMB_GLARE: f32 = 0.5;
+
+/// The glare colour `age` seconds after a bomb, its opacity scaled by `scale` (the own bomb is 1).
+fn bomb_glare_shown(glare: &SeriousBombGlare, age: f32, scale: f32) -> Option<[f32; 4]> {
+    glare
+        .color_at(age)
+        .map(|[r, g, b, a]| [r, g, b, a * scale.clamp(0.0, 1.0)])
+}
+
 fn other_seats(session: &ss2_game::play::PlaySession) -> Vec<ss2_game::coop::PlayerSlot> {
     let local = session.local_player();
     session
@@ -606,6 +632,8 @@ struct App {
     coop_wait: bool,
     /// T08-044: the other players' names on the screen this frame.
     name_tags: Vec<crate::name_tags::NameTag>,
+    /// T08-048: the co-op scoreboard's rows while its key is held (else empty).
+    scoreboard: Vec<crate::scoreboard::Row>,
     levels: Arc<Levels>,
     /// The sound system and what keeps it in step with the game (T06-024, `crate::game_sound`).
     sound: AppAudio,
@@ -934,6 +962,7 @@ impl App {
             coop_from_menu: false,
             coop_wait: false,
             name_tags: Vec::new(),
+            scoreboard: Vec::new(),
             levels: Arc::new(levels),
             sound: AppAudio::none(),
             phase: None,
@@ -2355,6 +2384,20 @@ impl App {
                                     self.hud.picked(&effect, full);
                                 }
                                 // T08-049: the host's next level is announced by the host loop; this client follows it.
+                                // T08-048: the host's statistics screen follows: its silence is not a lost connection.
+                                NetEvent::LevelExit(_) => coop.note_host_level_over(),
+                                // T08-048: a Serious Bomb's white-out: full for the own bomb, weaker for another's.
+                                NetEvent::BombExploded { slot } => {
+                                    if let Some(vfs) = self.levels.vfs() {
+                                        let scale =
+                                            if slot == local { 1.0 } else { OTHER_BOMB_GLARE };
+                                        playing.bomb_glare = Some((
+                                            SeriousBombGlare::read_or_retail(vfs),
+                                            0.0,
+                                            scale,
+                                        ));
+                                    }
+                                }
                                 // T08-043: the other players' shots are heard where they stand.
                                 NetEvent::WeaponFired { slot, weapon }
                                     if !playing.session.suppress_host_weapon_event(slot) =>
@@ -2600,7 +2643,18 @@ impl App {
                             let killed = playing.session.explode_serious_bomb();
                             tracing::info!(killed, "the Serious Bomb went off");
                             // T09-015k: the view whites out (`ggp_fSeriousBombGlarePeriod`).
-                            playing.bomb_glare = Some((SeriousBombGlare::read_or_retail(vfs), 0.0));
+                            playing.bomb_glare =
+                                Some((SeriousBombGlare::read_or_retail(vfs), 0.0, 1.0));
+                            // T08-048: the other players see the white-out of this bomb too, at half strength.
+                            if playing.session.seat_count() > 1 {
+                                let local = playing.session.local_player();
+                                ss2_game::play::coop_replication::queue_event(
+                                    &mut playing.session,
+                                    &ss2_game::play::coop_replication::NetEvent::BombExploded {
+                                        slot: local,
+                                    },
+                                );
+                            }
                             continue;
                         }
                         // T09-156: the beam gun's beam on screen starts and stops with the beam.
@@ -2723,6 +2777,11 @@ impl App {
                         dt,
                     );
                     // T08-043: the host hears the shots of the other seats where they stand.
+                    // T08-048: another seat's Serious Bomb whites the host's view out too, but weaker.
+                    if !playing.seat_weapons.take_bombed().is_empty() {
+                        playing.bomb_glare =
+                            Some((SeriousBombGlare::read_or_retail(vfs), 0.0, OTHER_BOMB_GLARE));
+                    }
                     for (slot, weapon, _) in playing.seat_weapons.take_fired() {
                         if let Some(info) = playing.session.player_info(slot) {
                             let at = info.feet + ss2_core::math::Vec3::Y * 1.6;
@@ -2797,6 +2856,30 @@ impl App {
                         .collect();
                     self.name_tags = crate::name_tags::name_tags(&camera, aspect, &others);
                 }
+                // T08-048: the scoreboard, while its key is held in a co-op run.
+                self.scoreboard.clear();
+                if let Some(coop) = self.coop.as_ref()
+                    && self.controls.scoreboard_held()
+                {
+                    let local = playing.session.local_player();
+                    let own_ping = coop.own_ping_us();
+                    let rows = playing
+                        .session
+                        .seated()
+                        .into_iter()
+                        .filter_map(|slot| {
+                            let info = playing.session.player_info(slot)?;
+                            Some(crate::scoreboard::Row {
+                                name: playing.session.player_name(slot)?.to_owned(),
+                                kills: None,
+                                deaths: info.deaths,
+                                ping_us: if slot == local { own_ping } else { None },
+                                local: slot == local,
+                            })
+                        })
+                        .collect();
+                    self.scoreboard = crate::scoreboard::sorted(rows);
+                }
                 let aimed = playing
                     .session
                     .vitals()
@@ -2813,13 +2896,13 @@ impl App {
                 self.hud
                     .set_scope(scope_of(playing, aimed.as_ref(), &camera));
                 // T09-015k: the Serious Bomb's white-out ages with play time and ends with its period.
-                if let Some((_, age)) = playing.bomb_glare.as_mut() {
+                if let Some((_, age, _)) = playing.bomb_glare.as_mut() {
                     *age += dt;
                 }
                 let glare = playing
                     .bomb_glare
                     .as_ref()
-                    .and_then(|(glare, age)| glare.color_at(*age));
+                    .and_then(|(glare, age, scale)| bomb_glare_shown(glare, *age, *scale));
                 if glare.is_none() {
                     playing.bomb_glare = None;
                 }
@@ -3931,6 +4014,18 @@ impl App {
                 });
             }
         }
+        // T08-048: the co-op scoreboard.
+        if self.state.scene == Scene::Playing
+            && !self.scoreboard.is_empty()
+            && let Some(metrics) =
+                ss2_ui::scale::ScreenMetrics::for_window(window_px.0, window_px.1)
+        {
+            crate::scoreboard::draw(
+                &mut self.draw_list,
+                metrics.visible_area(),
+                &self.scoreboard,
+            );
+        }
         let rendering = Instant::now();
         // T10-007b: the console and the frame-rate overlay, over whatever is drawn.
         let dev_overlay = self.dev.overlay();
@@ -4113,6 +4208,14 @@ impl AppHandler for App {
             return self.control();
         }
         if self.menu_capture(&event) {
+            return self.control();
+        }
+        // T08-048: Escape while a co-op client waits for the host's level leaves to the main menu.
+        if self.coop_wait
+            && let PlatformEvent::Input(input) = &event
+            && wait_leave_pressed(input)
+        {
+            self.coop_leave = Some("Left the co-op game".to_owned());
             return self.control();
         }
         if let PlatformEvent::Input(input) = &event

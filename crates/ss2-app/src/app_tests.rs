@@ -2125,3 +2125,31 @@ fn a_finger_dragged_up_the_level_list_scrolls_it() {
     );
     assert!(scroll(&a) < after);
 }
+
+#[test]
+fn escape_while_waiting_for_the_host_leaves_the_co_op_game() {
+    let mut a = app();
+    a.coop_wait = true;
+    let press = |key, pressed| {
+        PlatformEvent::Input(InputEvent::Key {
+            key,
+            pressed,
+            repeat: false,
+        })
+    };
+    a.event(press(KeyCode::L, true));
+    assert!(a.coop_leave.is_none());
+    a.event(press(KeyCode::Escape, false));
+    assert!(a.coop_leave.is_none());
+    a.event(press(KeyCode::Escape, true));
+    assert!(a.coop_leave.is_some());
+}
+
+#[test]
+fn a_serious_bomb_of_another_player_whites_out_less() {
+    let glare = SeriousBombGlare::retail();
+    let own = bomb_glare_shown(&glare, 0.0, 1.0).expect("the glare starts");
+    let other = bomb_glare_shown(&glare, 0.0, OTHER_BOMB_GLARE).expect("the glare starts");
+    assert!(other[3] < own[3]);
+    assert_eq!(bomb_glare_shown(&glare, 100.0, 1.0), None);
+}
