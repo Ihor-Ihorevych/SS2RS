@@ -462,6 +462,16 @@ impl GameplayWorld {
         Roster::new(players.chain(puppets).collect())
     }
 
+    /// The index (into the player list [`Self::think_ai`] was given) of the player `attacker`
+    /// hunts, if it hunts one.
+    #[must_use]
+    pub fn attack_foe_player(&self, attacker: EntityId) -> Option<usize> {
+        match self.puppet(attacker)?.blackboard.foe {
+            Some(Foe::Player(i)) => Some(i),
+            _ => None,
+        }
+    }
+
     /// Whom the attacks of `attacker` are meant for now.
     #[must_use]
     pub fn attack_target(&self, attacker: EntityId) -> AttackTarget {

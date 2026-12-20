@@ -1,0 +1,510 @@
+//! Several players in one [`PlaySession`] (T08-035).
+//!
+//! **How it is built.** The session's per-player fields (walker, camera, vitals, pickups, power-ups,
+//! death state, ...) stay plain fields of [`PlaySession`]: they hold the *active* seat. The other
+//! seats are parked as a [`PlayerState`] bundle and are swapped in for exactly the time something
+//! has to act for them ([`PlaySession::as_player`]). Between two public calls the active seat is
+//! always the local player ([`PlaySession::set_local_player`], slot 0 unless a client says
+//! otherwise), so every single-player accessor and `update` keep working unchanged on "the player".
+//!
+//! One tick of several players ([`PlaySession::step_seats`]) runs the world once (with the
+//! lowest seat: spawners, scripts, AI, projectiles) and the player-only part of
+//! [`PlaySession::update`] for every other seat. Enemies pick the nearest living player
+//! (`think_ai` is given every living player), and what an enemy does to its foe is done as that
+//! player (`as_player`).
+//!
+//! **Stand-ins.** Weapons of seats are not stepped here (the owner of `PlayerWeapons` needs the
+//! weapon data cache and the VFS, which the app has): the seat keeps the last [`NetInput`] and
+//! the weapon the app says it holds ([`PlaySession::set_held_weapon`]). Launch pads and a ride
+//! with several seats only work for the lowest seat.
+
+use ss2_core::math::Vec3;
+use ss2_physics::controller::Walker;
+
+use super::{Mode, PlayInput, PlaySession};
+use crate::coop::{self, NetInput, PlayerSlot, held, pressed};
+use crate::freefly::{FreeFlyCamera, FreeFlyConfig};
+use crate::items::PlayerPickups;
+use crate::player::{self, PlayerVitals};
+use crate::player_view::PlayerView;
+use crate::power_ups::PowerUpTimers;
+
+/// Everything of a [`PlaySession`] that belongs to one player (the parked form of a seat).
+pub(super) struct PlayerState {
+    pub(super) walker: Walker,
+    pub(super) rider: Option<crate::entities::Riding>,
+    pub(super) door_rider: Option<crate::entities::DoorRiding>,
+    pub(super) grip: crate::solid_bodies::Grip,
+    pub(super) camera: FreeFlyCamera,
+    pub(super) mode: Mode,
+    pub(super) respawns: u32,
+    pub(super) view: PlayerView,
+    pub(super) last_fall_damage: Option<u32>,
+    pub(super) zoom_fov_multiplier: f32,
+    pub(super) zoom_damage_scale: f32,
+    pub(super) fire_before: bool,
+    pub(super) throw_wound: Option<f32>,
+    pub(super) fire_taken: bool,
+    pub(super) boot: Option<crate::chapter_start::PlayerBoot>,
+    pub(super) grenade: super::grenade::Throwing,
+    pub(super) saw_shake: crate::circular_saw::SawShake,
+    pub(super) weapon_contacts: Vec<crate::weapon_contact::WeaponContact>,
+    pub(super) body_terms: Vec<&'static str>,
+    pub(super) drive: Option<super::rides::RideDrive>,
+    pub(super) third_person: crate::third_person::ThirdPerson,
+    pub(super) freezing: crate::hazards::Freezing,
+    pub(super) vitals: PlayerVitals,
+    pub(super) deaths: u32,
+    pub(super) death_message: f32,
+    pub(super) dying: Option<f32>,
+    pub(super) abyss_fall: Option<Vec3>,
+    pub(super) player_hits: Vec<super::PlayerHit>,
+    pub(super) voice: crate::world_sounds::PlayerVoice,
+    pub(super) breath: crate::fluids::Breath,
+    pub(super) pickups: PlayerPickups,
+    pub(super) power_ups: PowerUpTimers,
+    pub(super) since_use: f32,
+    pub(super) recharge: crate::player::Recharge,
+    pub(super) respawn_due: bool,
+}
+
+impl PlayerState {
+    /// A player standing at `start`, with the values a level starts a player with.
+    pub(super) fn new(start: Vec3) -> Self {
+        Self {
+            walker: Walker::new(start),
+            rider: None,
+            door_rider: None,
+            grip: Default::default(),
+            camera: FreeFlyCamera::new(start, FreeFlyConfig::default()),
+            mode: Mode::Walk,
+            respawns: 0,
+            view: PlayerView::new(),
+            last_fall_damage: None,
+            zoom_fov_multiplier: 1.0,
+            zoom_damage_scale: 1.0,
+            fire_before: false,
+            throw_wound: None,
+            fire_taken: false,
+            boot: None,
+            grenade: Default::default(),
+            saw_shake: Default::default(),
+            weapon_contacts: Vec::new(),
+            body_terms: Vec::new(),
+            drive: None,
+            third_person: Default::default(),
+            freezing: Default::default(),
+            vitals: PlayerVitals::spawn(player::NOMINAL_HEALTH, player::DEFAULT_START_ARMOR),
+            deaths: 0,
+            death_message: 0.0,
+            dying: None,
+            abyss_fall: None,
+            player_hits: Vec::new(),
+            voice: Default::default(),
+            breath: Default::default(),
+            pickups: PlayerPickups::new(),
+            power_ups: PowerUpTimers::new(),
+            since_use: f32::INFINITY,
+            recharge: Default::default(),
+            respawn_due: false,
+        }
+    }
+}
+
+/// Swap each named field of the session with the bundle's.
+macro_rules! exchange_fields {
+    ($session:expr, $state:expr; $($field:ident),+ $(,)?) => {
+        $( std::mem::swap(&mut $session.$field, &mut $state.$field); )+
+    };
+}
+
+impl PlaySession {
+    /// Swap the session's per-player fields with `state`.
+    fn exchange(&mut self, state: &mut PlayerState) {
+        exchange_fields!(
+            self, state;
+            walker, rider, door_rider, grip, camera, mode, respawns, view, last_fall_damage,
+            zoom_fov_multiplier, zoom_damage_scale, fire_before, throw_wound, fire_taken, boot,
+            grenade, saw_shake, weapon_contacts, body_terms, drive, third_person, freezing,
+            vitals, deaths, death_message, dying, abyss_fall, player_hits, voice, breath, pickups,
+            power_ups, since_use, recharge, respawn_due,
+        );
+    }
+
+    /// Make `slot` the seat whose state is in the session's fields. A slot nobody sits in is
+    /// refused (`false`).
+    fn switch_active(&mut self, slot: PlayerSlot) -> bool {
+        if slot == self.active {
+            return true;
+        }
+        let Some(mut state) = self.parked.get_mut(slot.index()).and_then(Option::take) else {
+            return false;
+        };
+        self.exchange(&mut state);
+        self.parked[self.active.index()] = Some(state);
+        self.active = slot;
+        true
+    }
+
+    /// Run `f` with `slot`'s state in the session's fields, then put the previous seat back.
+    /// An empty seat runs nothing and gives `None`.
+    pub(super) fn as_player<R>(
+        &mut self,
+        slot: PlayerSlot,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> Option<R> {
+        let before = self.active;
+        if !self.switch_active(slot) {
+            return None;
+        }
+        let out = f(self);
+        self.switch_active(before);
+        Some(out)
+    }
+
+    /// Run `f` as every seated player in turn, lowest slot first.
+    pub(super) fn for_each_player(&mut self, mut f: impl FnMut(&mut Self)) {
+        for slot in self.seated() {
+            self.as_player(slot, &mut f);
+        }
+    }
+
+    /// The seated slots, lowest first.
+    #[must_use]
+    pub fn seated(&self) -> Vec<PlayerSlot> {
+        self.seat_info
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.is_some())
+            .map(|(i, _)| PlayerSlot(i as u8))
+            .collect()
+    }
+
+    /// How many players sit in this session.
+    #[must_use]
+    pub fn seat_count(&self) -> usize {
+        self.seat_info.iter().flatten().count()
+    }
+
+    /// Whether more than one seat has been taken (the death rules of a team, not of a lone player).
+    pub(super) fn is_coop(&self) -> bool {
+        self.seat_count() > 1
+    }
+
+    /// The slot whose state the session's plain accessors ([`PlaySession::feet`], ...) read.
+    #[must_use]
+    pub fn local_player(&self) -> PlayerSlot {
+        self.local
+    }
+
+    /// Make `slot` the player the plain accessors and [`PlaySession::update`] speak for (a client
+    /// plays its own slot). A slot nobody sits in is ignored.
+    pub fn set_local_player(&mut self, slot: PlayerSlot) {
+        if self.switch_active(slot) {
+            self.local = slot;
+        }
+    }
+
+    /// The world slot of the active seat, for [`crate::entities::GameplayWorld`] records.
+    pub(super) fn active_slot(&self) -> u32 {
+        u32::from(self.active.0)
+    }
+
+    /// The entity id of the active seat's player.
+    pub(super) fn me(&self) -> ss2_sim::EntityId {
+        crate::entities::player_entity_id(self.active_slot())
+    }
+
+    /// The name `slot` joined with.
+    #[must_use]
+    pub fn player_name(&self, slot: PlayerSlot) -> Option<&str> {
+        self.seat_info
+            .get(slot.index())?
+            .as_ref()
+            .map(|s| s.name.as_str())
+    }
+
+    /// Tell the session which weapon slot the app's inventory of `slot` holds (a stand-in for the
+    /// seat's own inventory, see the module docs); shown by [`PlaySession::player_info`].
+    pub fn set_held_weapon(&mut self, slot: PlayerSlot, weapon: Option<u16>) {
+        if let Some(Some(seat)) = self.seat_info.get_mut(slot.index()) {
+            seat.held_weapon = weapon;
+        }
+    }
+
+    /// The last input the host used for `slot` (what the app steps that seat's weapons with).
+    #[must_use]
+    pub fn last_input(&self, slot: PlayerSlot) -> Option<NetInput> {
+        self.seat_info
+            .get(slot.index())?
+            .as_ref()
+            .map(|s| s.last_input)
+    }
+
+    /// What can be seen of `slot`'s player from outside: the app draws other players from this.
+    #[must_use]
+    pub fn player_info(&self, slot: PlayerSlot) -> Option<PlayerInfo> {
+        let seat = self.seat_info.get(slot.index())?.as_ref()?;
+        let held_weapon = seat.held_weapon;
+        if slot == self.active {
+            return Some(PlayerInfo::of(self, held_weapon));
+        }
+        let p = self.parked.get(slot.index())?.as_deref()?;
+        Some(PlayerInfo {
+            feet: p.walker.position,
+            yaw: p.camera.yaw(),
+            pitch: p.camera.pitch(),
+            health: p.vitals.health(),
+            armor: p.vitals.armor(),
+            alive: p.vitals.is_alive(),
+            crouched: p.walker.crouched(),
+            grounded: p.walker.grounded,
+            velocity: p.walker.velocity,
+            flying: p.mode == Mode::Fly,
+            held_weapon,
+            deaths: p.deaths,
+        })
+    }
+
+    /// Seat a player: a body at the chapter's start with fresh vitals. `false` when the slot is
+    /// taken or out of range.
+    pub fn seat_player(&mut self, slot: PlayerSlot, name: &str) -> bool {
+        if slot.index() >= coop::MAX_PLAYERS || self.seat_info[slot.index()].is_some() {
+            return false;
+        }
+        self.seat_info[slot.index()] = Some(SeatInfo::new(name));
+        self.parked[slot.index()] = Some(Box::new(PlayerState::new(self.scene.start().position)));
+        self.player_count = u8::try_from(self.seat_count()).unwrap_or(1).max(1);
+        self.as_player(slot, |s| {
+            s.respawn();
+            // Not on top of each other: a step to the side per seat.
+            let side = if slot.0 % 2 == 1 { 1.0 } else { -1.0 };
+            let step = 0.8 * f32::from(slot.0.div_ceil(2));
+            let (sin, cos) = s.camera.yaw().sin_cos();
+            let right = Vec3::new(cos, 0.0, -sin);
+            if slot.0 > 0 {
+                let to = s.walker.position + right * (side * step);
+                if s.physics_free_at(to) {
+                    s.teleport(to);
+                }
+            }
+        });
+        true
+    }
+
+    /// Whether a body at `feet` can be put there from where this one stands: nothing of the
+    /// level in between.
+    fn physics_free_at(&self, feet: Vec3) -> bool {
+        let from = self.walker.position + Vec3::Y * 0.9;
+        let delta = feet + Vec3::Y * 0.9 - from;
+        let distance = delta.length();
+        distance < 1e-3
+            || ss2_physics::ballistics::ray_hit(
+                &self.physics,
+                from,
+                delta / distance,
+                distance + 0.4,
+                &ss2_physics::ballistics::ignore_collider(None),
+            )
+            .is_none()
+    }
+
+    /// Take a seat away with its body. The local player cannot be removed.
+    pub fn unseat_player(&mut self, slot: PlayerSlot) {
+        if slot == self.local || slot.index() >= coop::MAX_PLAYERS {
+            return;
+        }
+        if self.seat_info[slot.index()].take().is_none() {
+            return;
+        }
+        let was_active = self.active == slot;
+        if was_active {
+            self.switch_active(self.local);
+        }
+        self.parked[slot.index()] = None;
+        self.gameplay.remove_player(slot.0.into());
+        self.player_count = u8::try_from(self.seat_count()).unwrap_or(1).max(1);
+    }
+
+    /// One tick for every seat with `inputs` (a seat without an entry repeats its last input).
+    /// The lowest seat steps the world.
+    pub fn step_seats(&mut self, inputs: &[(PlayerSlot, NetInput)], dt: f32) {
+        let slots = self.seated();
+        for (slot, input) in inputs {
+            if let Some(Some(seat)) = self.seat_info.get_mut(slot.index())
+                && input.is_sane()
+            {
+                seat.last_input = *input;
+            }
+        }
+        // Everybody's record is fresh before the world looks at them (triggers, AI, scripts).
+        self.for_each_player(Self::sync_player_record);
+        let first = slots.first().copied();
+        for slot in slots {
+            let Some(input) = self.last_input(slot) else {
+                continue;
+            };
+            let play = play_input_of(&input);
+            self.as_player(slot, |s| {
+                s.world_phase = Some(slot) == first;
+                // The view is absolute; the weapon key is the app's to read.
+                s.camera.set_view(input.yaw, input.pitch);
+                s.update_inner(&play, dt);
+                s.world_phase = true;
+            });
+        }
+    }
+
+    /// Put each seated player's record in the world (position, hull, health) for the scripts.
+    pub(super) fn sync_player_record(&mut self) {
+        let slot = self.active_slot();
+        self.gameplay.set_player_hull(slot, self.player_hull());
+        self.gameplay
+            .sync_player(slot, self.feet(), self.vitals.is_alive(), self.health());
+    }
+
+    /// The player `respawn_due` brings back, in a team: no world reset, fresh values (T08-035).
+    pub(super) fn respawn_in_team(&mut self) {
+        self.respawn_due = false;
+        self.respawn();
+        self.boot = Some(crate::chapter_start::PlayerBoot::Respawn);
+        self.power_ups = PowerUpTimers::new();
+        self.throw_wound = None;
+        self.fire_taken = self.fire_before;
+    }
+
+    /// The seated players that can be hunted now: living and not invisible, with their eyes.
+    pub(super) fn huntable_players(&mut self) -> Vec<(PlayerSlot, Vec3)> {
+        let mut out = Vec::new();
+        for slot in self.seated() {
+            let team = self.is_coop();
+            let seen = self.as_player(slot, |s| {
+                // A lone player's body is hunted even lying dead, as it always was.
+                ((s.vitals.is_alive() || !team)
+                    && !s.is_power_up_active(crate::items::PowerUpIndex::Invisibility))
+                .then(|| s.camera.position())
+            });
+            if let Some(Some(eye)) = seen {
+                out.push((slot, eye));
+            }
+        }
+        out
+    }
+}
+
+/// One seat of the session besides its body.
+pub(super) struct SeatInfo {
+    pub(super) name: String,
+    pub(super) last_input: NetInput,
+    pub(super) held_weapon: Option<u16>,
+}
+
+impl SeatInfo {
+    pub(super) fn new(name: &str) -> Self {
+        Self {
+            name: name.chars().take(32).collect(),
+            last_input: NetInput::default(),
+            held_weapon: None,
+        }
+    }
+}
+
+/// What can be seen of one player from outside ([`PlaySession::player_info`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlayerInfo {
+    /// Where the feet are.
+    pub feet: Vec3,
+    /// View yaw, radians.
+    pub yaw: f32,
+    /// View pitch, radians.
+    pub pitch: f32,
+    /// Health points.
+    pub health: f32,
+    /// Armour points.
+    pub armor: f32,
+    /// Whether the player lives.
+    pub alive: bool,
+    /// Whether the body is crouched.
+    pub crouched: bool,
+    /// Whether the body stands on ground.
+    pub grounded: bool,
+    /// How fast the body moves.
+    pub velocity: Vec3,
+    /// Whether the player flies the free camera (a debug mode).
+    pub flying: bool,
+    /// The weapon slot the app said the player holds ([`PlaySession::set_held_weapon`]).
+    pub held_weapon: Option<u16>,
+    /// How many times the player died.
+    pub deaths: u32,
+}
+
+impl PlayerInfo {
+    fn of(s: &PlaySession, held_weapon: Option<u16>) -> Self {
+        Self {
+            feet: s.walker.position,
+            yaw: s.camera.yaw(),
+            pitch: s.camera.pitch(),
+            health: s.vitals.health(),
+            armor: s.vitals.armor(),
+            alive: s.vitals.is_alive(),
+            crouched: s.walker.crouched(),
+            grounded: s.walker.grounded,
+            velocity: s.walker.velocity,
+            flying: s.mode == Mode::Fly,
+            held_weapon,
+            deaths: s.deaths,
+        }
+    }
+}
+
+/// What the controller needs of one seat's input of this tick.
+fn play_input_of(n: &NetInput) -> PlayInput {
+    let q = |v: i8| (f32::from(v) / 127.0).clamp(-1.0, 1.0);
+    PlayInput {
+        movement: Vec3::new(q(n.movement[0]), q(n.movement[1]), q(n.movement[2])),
+        look: Default::default(),
+        jump: n.buttons & held::JUMP != 0,
+        crouch: n.buttons & held::CROUCH != 0,
+        sprint: n.buttons & held::SPRINT != 0,
+        boost: false,
+        toggle_fly: false,
+        use_object: n.pressed & pressed::USE != 0,
+        fire: n.buttons & held::FIRE != 0 || n.pressed & pressed::RESPAWN != 0,
+        alt_fire: n.buttons & held::ALT_FIRE != 0,
+        toggle_view: false,
+    }
+}
+
+impl coop::CoopHost for PlaySession {
+    fn add_player(&mut self, slot: PlayerSlot, name: &str) -> bool {
+        self.seat_player(slot, name)
+    }
+
+    fn remove_player(&mut self, slot: PlayerSlot) {
+        self.unseat_player(slot);
+    }
+
+    fn step(&mut self, inputs: &[(PlayerSlot, NetInput)], dt: f32) {
+        self.step_seats(inputs, dt);
+        // Pickups go to whoever touches them. The local player's are the app's (it owns the
+        // weapons); the others take what needs no weapon inventory (stand-in, module docs).
+        let local = self.local;
+        for slot in self.seated() {
+            if slot != local {
+                self.as_player(slot, |s| {
+                    s.collect_pickups(None);
+                });
+            }
+        }
+    }
+
+    fn snapshot(&self, _viewer: PlayerSlot) -> Vec<u8> {
+        // T08-036 (lane B, `coop_replication`) encodes the world; nothing is wired here yet.
+        Vec::new()
+    }
+
+    fn take_events(&mut self) -> Vec<Vec<u8>> {
+        // T08-036 as above.
+        Vec::new()
+    }
+}

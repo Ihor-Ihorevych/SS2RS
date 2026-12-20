@@ -160,6 +160,14 @@ session_state! {
         last_kills,
         impact_marks,
         player_hits,
+        active,
+        local,
+        parked,
+        seat_info,
+        world_phase,
+        foe_slots,
+        respawn_due,
+        killer_hits,
     }
 }
 

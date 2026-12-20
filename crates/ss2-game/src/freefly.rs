@@ -153,6 +153,17 @@ impl FreeFlyCamera {
         }
     }
 
+    /// Face exactly `yaw` and `pitch` (radians): the view a remote player says it has. A
+    /// non-finite value changes nothing; the pitch is limited as a turn is.
+    pub fn set_view(&mut self, yaw: f32, pitch: f32) {
+        if yaw.is_finite() && pitch.is_finite() {
+            self.yaw = yaw
+                - std::f32::consts::TAU
+                    * ((yaw + std::f32::consts::PI) / std::f32::consts::TAU).floor();
+            self.pitch = pitch.clamp(-self.config.max_pitch, self.config.max_pitch);
+        }
+    }
+
     /// Keep the look between `min` and `max` radians (a ride camera's pitch range).
     pub fn clamp_pitch(&mut self, min: f32, max: f32) {
         if min <= max {

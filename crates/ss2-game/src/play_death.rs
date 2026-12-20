@@ -62,6 +62,11 @@ impl PlaySession {
     }
 
     fn ask_respawn(&mut self) {
+        // T08-035: in a team a player comes back alone; the world is not reset for it.
+        if self.is_coop() {
+            self.respawn_due = true;
+            return;
+        }
         self.return_pending = true;
         self.boot = Some(PlayerBoot::Respawn);
     }
