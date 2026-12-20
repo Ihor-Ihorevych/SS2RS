@@ -66,6 +66,7 @@ pub(super) struct PlayerState {
     pub(super) since_use: f32,
     pub(super) recharge: crate::player::Recharge,
     pub(super) respawn_due: bool,
+    pub(super) spawn_protection: f32,
 }
 
 impl PlayerState {
@@ -107,6 +108,7 @@ impl PlayerState {
             since_use: f32::INFINITY,
             recharge: Default::default(),
             respawn_due: false,
+            spawn_protection: 0.0,
         }
     }
 }
@@ -127,7 +129,7 @@ impl PlaySession {
             zoom_fov_multiplier, zoom_damage_scale, fire_before, throw_wound, fire_taken, boot,
             grenade, saw_shake, weapon_contacts, body_terms, drive, third_person, freezing,
             vitals, deaths, death_message, dying, abyss_fall, player_hits, voice, breath, pickups,
-            power_ups, since_use, recharge, respawn_due,
+            power_ups, since_use, recharge, respawn_due, spawn_protection,
         );
     }
 
@@ -284,6 +286,9 @@ impl PlaySession {
         self.player_count = u8::try_from(self.seat_count()).unwrap_or(1).max(1);
         self.as_player(slot, |s| {
             s.respawn();
+            // T08-037: a moment with no damage for a player who just came in. A stand-in: the
+            // original's value is not known.
+            s.spawn_protection = SPAWN_PROTECTION;
             // Not on top of each other: a step to the side per seat.
             let side = if slot.0 % 2 == 1 { 1.0 } else { -1.0 };
             let step = 0.8 * f32::from(slot.0.div_ceil(2));
@@ -344,6 +349,8 @@ impl PlaySession {
                 seat.last_input = *input;
             }
         }
+        // T08-037: copy what the clients need while more than one seat is taken.
+        self.coop_tap_refresh();
         // Everybody's record is fresh before the world looks at them (triggers, AI, scripts).
         self.for_each_player(Self::sync_player_record);
         let first = slots.first().copied();
@@ -352,6 +359,8 @@ impl PlaySession {
                 continue;
             };
             let play = play_input_of(&input);
+            self.gameplay.net_tap_slot(slot.0);
+            self.coop_note_fire(slot, &input, dt);
             self.as_player(slot, |s| {
                 s.world_phase = Some(slot) == first;
                 // The view is absolute; the weapon key is the app's to read.
@@ -360,6 +369,7 @@ impl PlaySession {
                 s.world_phase = true;
             });
         }
+        self.coop_collect();
     }
 
     /// Put each seated player's record in the world (position, hull, health) for the scripts.
@@ -398,6 +408,10 @@ impl PlaySession {
         out
     }
 }
+
+/// Seconds of no damage for a player just seated (T08-037). **Stand-in**: the original's
+/// value is not known.
+pub const SPAWN_PROTECTION: f32 = 1.5;
 
 /// One seat of the session besides its body.
 pub(super) struct SeatInfo {
@@ -498,6 +512,7 @@ impl coop::CoopHost for PlaySession {
         let local = self.local;
         for slot in self.seated() {
             if slot != local {
+                self.gameplay.net_tap_slot(slot.0);
                 self.as_player(slot, |s| {
                     s.collect_pickups(None);
                 });

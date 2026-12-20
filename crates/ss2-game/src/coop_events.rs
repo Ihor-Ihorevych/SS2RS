@@ -1,0 +1,887 @@
+//! The one-shot events of a co-op game (T08-037): what a client cannot read from a snapshot
+//! because it is momentary.
+//!
+//! **Host.** While a host has remote players seated (and only then: a lone player pays nothing)
+//! the session copies what it already makes for its own presentation: the world's sounds, the
+//! voices of puppets, the fight's effects, the lines scripts make players say. It also notices
+//! what changed between two ticks: a puppet hurt or dead, a player hurt, dead or back, a weapon
+//! of a player that fires, a checkpoint, the exit of the level. [`super::take_events`] hands them out as
+//! bytes, merged (the same event at the same place in one tick is sent once) and capped
+//! ([`MAX_EVENTS_PER_TICK`], the cosmetic ones dropped first, [`MAX_EVENT_BYTES`] each).
+//!
+//! **Replica.** [`super::apply_event`] turns each event into what the app already reads. The sounds,
+//! the voices, the effects and the script lines go **into the queues of the session itself**
+//! (`GameplayWorld::take_world_sounds`, `drain_sound_requests`, `take_script_messages`,
+//! `PlaySession::take_combat_fx`), so the app plays them with no new code. What has no such queue
+//! (a player hurt, a pickup that someone took, a message, ...) waits in
+//! [`super::PlaySession::take_replica_events`], for the app to turn into HUD and sound.
+//!
+//! **Stand-ins.** A puppet's "hit" has no kind in the data: it is a loss of health, heavy from
+//! [`HEAVY_HIT`]. A remote player's weapon is reported on the first tick the fire key is down and
+//! then every [`FIRE_REPEAT`] seconds, not once per shot. The bones of a broken model are not
+//! sent. The steps and the breath of other players are not sent.
+
+use ss2_core::math::{Quat, Vec3};
+use ss2_sim::EntityId;
+
+use super::{Reader, Writer};
+use crate::combat_fx::{
+    CombatFx, CorpseSink, DeathBurst, ProjectileBurst, ProjectileContact, ProjectileSource,
+    Surface, SurfaceImpact,
+};
+use crate::coop::PlayerSlot;
+use crate::debris::ModelBreak;
+use crate::entities::{ScriptMessage, Speaker};
+use crate::projectile::ProjectileId;
+use crate::world_sounds::WorldSound;
+use ss2_physics::query::PhysMaterialId;
+
+/// The most bytes of one event (the transport carries at most 900).
+pub const MAX_EVENT_BYTES: usize = 900;
+
+/// The most events one [`take_events`](super::take_events) hands out; the cosmetic ones give way
+/// first.
+pub const MAX_EVENTS_PER_TICK: usize = 48;
+
+/// The longest text of an event, bytes.
+const MAX_TEXT: usize = 160;
+
+/// A puppet's loss of health at which its hit counts as heavy.
+pub const HEAVY_HIT: f32 = 30.0;
+
+/// Seconds between two reports of a weapon whose key stays down.
+pub const FIRE_REPEAT: f32 = 0.2;
+
+/// One thing that happened once.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NetEvent {
+    /// A line for the message area.
+    Message(String),
+    /// A sound at a place, by the name of its file.
+    Sound {
+        /// The sound file.
+        name: String,
+        /// Where it is heard.
+        at: Vec3,
+    },
+    /// A phase of a model broke: its destruction sounds (a [`WorldSound::Broke`]).
+    Broke {
+        /// The `.mdl`.
+        model: String,
+        /// Where.
+        at: Vec3,
+    },
+    /// A spawn effect's sound (a [`WorldSound::Spawned`]).
+    Spawned {
+        /// The sound file.
+        sound: String,
+        /// Where.
+        at: Vec3,
+    },
+    /// A script made a character say something (a [`WorldSound::Voice`]).
+    Voice {
+        /// The sound file.
+        sound: String,
+        /// Where.
+        at: Vec3,
+        /// How loud, 0 to 1.
+        volume: f32,
+        /// The pitch.
+        pitch: f32,
+        /// The random variation of the pitch.
+        variation: f32,
+    },
+    /// A projectile delivered its spawnee (a [`WorldSound::Delivered`]).
+    Delivered {
+        /// The parameter file.
+        projectile: String,
+        /// Where.
+        at: Vec3,
+    },
+    /// A puppet without shots clicked (a [`WorldSound::Click`]).
+    Click {
+        /// The sound file.
+        sound: String,
+        /// Where.
+        at: Vec3,
+    },
+    /// A scheme sound a puppet says.
+    PuppetSound {
+        /// The host's entity of the puppet.
+        entity: u64,
+        /// Its parameter file.
+        params_path: Option<String>,
+        /// The scheme event.
+        scheme: String,
+        /// Where it stood.
+        at: Vec3,
+    },
+    /// A projectile burst.
+    Burst {
+        /// The parameter file's key.
+        source: u64,
+        /// Fire power, 0 to 1.
+        fire_power: f32,
+        /// Where.
+        at: Vec3,
+        /// Which way it flew.
+        direction: Vec3,
+        /// What it touched: point, normal, material.
+        contact: Option<(Vec3, Vec3, u16)>,
+    },
+    /// A pellet met a surface.
+    Impact {
+        /// What it met.
+        surface: NetSurface,
+        /// Where.
+        point: Vec3,
+        /// The surface's normal.
+        normal: Vec3,
+        /// Which way the pellet flew.
+        direction: Vec3,
+    },
+    /// A puppet exploded as it died.
+    Death {
+        /// The host's entity.
+        entity: u64,
+        /// Its parameter file.
+        params_path: String,
+        /// Where its model stood.
+        transform: ss2_core::math::Mat4,
+        /// Its stretch.
+        stretch: f32,
+        /// The push of the blast.
+        impulse: f32,
+        /// Its upward share.
+        up_ratio: f32,
+        /// Full strength up to here.
+        hotspot: f32,
+        /// Nothing from here.
+        falloff: f32,
+    },
+    /// A model broke into debris.
+    ModelBroke {
+        /// The `.mdl`.
+        model: String,
+        /// Its origin.
+        position: Vec3,
+        /// Its rotation.
+        rotation: Quat,
+        /// Its size factor.
+        stretch: f32,
+    },
+    /// A corpse starts to sink.
+    CorpseSink {
+        /// Where it lies.
+        position: Vec3,
+        /// The size of its effect.
+        size: f32,
+    },
+    /// A flame touched a model.
+    ModelFlame {
+        /// Where.
+        point: Vec3,
+    },
+    /// A puppet died.
+    PuppetDied {
+        /// The host's entity.
+        id: u64,
+    },
+    /// A puppet was hurt and lives: its hit reaction.
+    PuppetHit {
+        /// The host's entity.
+        id: u64,
+        /// A big loss of health ([`HEAVY_HIT`]).
+        heavy: bool,
+    },
+    /// A player took an item: that player's message and sound.
+    PickedUp {
+        /// Who.
+        slot: PlayerSlot,
+        /// The item's `.mdl` (its sound scheme's `Pickup`).
+        model: String,
+    },
+    /// A player died.
+    PlayerDied {
+        /// Who.
+        slot: PlayerSlot,
+    },
+    /// A player came back.
+    PlayerRespawned {
+        /// Who.
+        slot: PlayerSlot,
+    },
+    /// A player was hurt and lives.
+    PlayerHurt {
+        /// Who.
+        slot: PlayerSlot,
+        /// How many points were lost.
+        amount: u16,
+    },
+    /// A player's weapon fires: the sound and the flash of it.
+    WeaponFired {
+        /// Who.
+        slot: PlayerSlot,
+        /// The weapon in hand.
+        weapon: u16,
+    },
+    /// A chapter began: the team's checkpoint.
+    Checkpoint,
+    /// The level is over: the next one's path.
+    LevelExit(String),
+    /// A line a script made a player say.
+    Say(ScriptMessage),
+}
+
+/// The surface a shot met, as sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NetSurface {
+    /// The static level: the physical material.
+    World(u16),
+    /// A puppet: its parameter file.
+    Puppet(String),
+    /// A prop, a door or a mover: its model.
+    Model(String),
+}
+
+/// What an app reads from a replica: the same type as what crosses the network.
+pub type ReplicaEvent = NetEvent;
+
+fn clip(text: &str) -> &str {
+    if text.len() <= MAX_TEXT {
+        return text;
+    }
+    let mut end = MAX_TEXT;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+impl NetEvent {
+    /// Whether losing this event costs the game something (a cosmetic one is dropped first when a
+    /// tick has too many).
+    #[must_use]
+    pub fn is_key(&self) -> bool {
+        !matches!(
+            self,
+            Self::Sound { .. }
+                | Self::Broke { .. }
+                | Self::Spawned { .. }
+                | Self::Voice { .. }
+                | Self::Delivered { .. }
+                | Self::Click { .. }
+                | Self::PuppetSound { .. }
+                | Self::Burst { .. }
+                | Self::Impact { .. }
+                | Self::Death { .. }
+                | Self::ModelBroke { .. }
+                | Self::CorpseSink { .. }
+                | Self::ModelFlame { .. }
+                | Self::PuppetHit { .. }
+                | Self::WeaponFired { .. }
+        )
+    }
+
+    /// The bytes of the event, at most [`MAX_EVENT_BYTES`].
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        let mut w = Writer::default();
+        match self {
+            Self::Message(text) => {
+                w.u8(1);
+                w.string(clip(text));
+            }
+            Self::Sound { name, at } => {
+                w.u8(2);
+                w.string(clip(name));
+                w.pos(*at);
+            }
+            Self::Broke { model, at } => {
+                w.u8(3);
+                w.string(clip(model));
+                w.pos(*at);
+            }
+            Self::Spawned { sound, at } => {
+                w.u8(4);
+                w.string(clip(sound));
+                w.pos(*at);
+            }
+            Self::Voice {
+                sound,
+                at,
+                volume,
+                pitch,
+                variation,
+            } => {
+                w.u8(5);
+                w.string(clip(sound));
+                w.pos(*at);
+                w.f32(*volume);
+                w.f32(*pitch);
+                w.f32(*variation);
+            }
+            Self::Delivered { projectile, at } => {
+                w.u8(6);
+                w.string(clip(projectile));
+                w.pos(*at);
+            }
+            Self::Click { sound, at } => {
+                w.u8(7);
+                w.string(clip(sound));
+                w.pos(*at);
+            }
+            Self::PuppetSound {
+                entity,
+                params_path,
+                scheme,
+                at,
+            } => {
+                w.u8(8);
+                w.u64(*entity);
+                w.string(clip(params_path.as_deref().unwrap_or("")));
+                w.u8(u8::from(params_path.is_some()));
+                w.string(clip(scheme));
+                w.pos(*at);
+            }
+            Self::Burst {
+                source,
+                fire_power,
+                at,
+                direction,
+                contact,
+            } => {
+                w.u8(9);
+                w.u64(*source);
+                w.f32(*fire_power);
+                w.pos(*at);
+                w.dir(*direction);
+                w.u8(u8::from(contact.is_some()));
+                if let Some((point, normal, material)) = contact {
+                    w.pos(*point);
+                    w.dir(*normal);
+                    w.u16(*material);
+                }
+            }
+            Self::Impact {
+                surface,
+                point,
+                normal,
+                direction,
+            } => {
+                w.u8(10);
+                match surface {
+                    NetSurface::World(m) => {
+                        w.u8(0);
+                        w.u16(*m);
+                    }
+                    NetSurface::Puppet(s) => {
+                        w.u8(1);
+                        w.string(clip(s));
+                    }
+                    NetSurface::Model(s) => {
+                        w.u8(2);
+                        w.string(clip(s));
+                    }
+                }
+                w.pos(*point);
+                w.dir(*normal);
+                w.dir(*direction);
+            }
+            Self::Death {
+                entity,
+                params_path,
+                transform,
+                stretch,
+                impulse,
+                up_ratio,
+                hotspot,
+                falloff,
+            } => {
+                w.u8(11);
+                w.u64(*entity);
+                w.string(clip(params_path));
+                w.transform(transform);
+                for v in [stretch, impulse, up_ratio, hotspot, falloff] {
+                    w.f32(*v);
+                }
+            }
+            Self::ModelBroke {
+                model,
+                position,
+                rotation,
+                stretch,
+            } => {
+                w.u8(12);
+                w.string(clip(model));
+                w.pos(*position);
+                for c in rotation.to_array() {
+                    w.f32(c);
+                }
+                w.f32(*stretch);
+            }
+            Self::CorpseSink { position, size } => {
+                w.u8(13);
+                w.pos(*position);
+                w.f32(*size);
+            }
+            Self::ModelFlame { point } => {
+                w.u8(14);
+                w.pos(*point);
+            }
+            Self::PuppetDied { id } => {
+                w.u8(15);
+                w.u64(*id);
+            }
+            Self::PuppetHit { id, heavy } => {
+                w.u8(16);
+                w.u64(*id);
+                w.u8(u8::from(*heavy));
+            }
+            Self::PickedUp { slot, model } => {
+                w.u8(17);
+                w.u8(slot.0);
+                w.string(clip(model));
+            }
+            Self::PlayerDied { slot } => {
+                w.u8(18);
+                w.u8(slot.0);
+            }
+            Self::PlayerRespawned { slot } => {
+                w.u8(19);
+                w.u8(slot.0);
+            }
+            Self::PlayerHurt { slot, amount } => {
+                w.u8(20);
+                w.u8(slot.0);
+                w.u16(*amount);
+            }
+            Self::WeaponFired { slot, weapon } => {
+                w.u8(21);
+                w.u8(slot.0);
+                w.u16(*weapon);
+            }
+            Self::Checkpoint => w.u8(22),
+            Self::LevelExit(path) => {
+                w.u8(23);
+                w.string(clip(path));
+            }
+            Self::Say(m) => {
+                w.u8(24);
+                w.u64(m.player.to_u64());
+                w.u8(match m.speaker {
+                    Speaker::Netricsa => 0,
+                    Speaker::Player => 1,
+                    Speaker::Puppet => 2,
+                });
+                w.string(clip(m.sound.as_deref().unwrap_or("")));
+                w.u8(u8::from(m.sound.is_some()));
+                w.string(clip(&m.text));
+                w.f32(m.stay);
+                w.string(clip(m.jingle.as_deref().unwrap_or("")));
+                w.u8(u8::from(m.jingle.is_some()));
+                w.u8(u8::from(m.clear));
+            }
+        }
+        debug_assert!(w.0.len() <= MAX_EVENT_BYTES, "an event is too long");
+        w.0
+    }
+
+    /// The event of `bytes`, `None` for bytes that are not one.
+    #[must_use]
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        let mut r = Reader::new(bytes);
+        let slot = |r: &mut Reader<'_>| r.u8().map(PlayerSlot);
+        Some(match r.u8()? {
+            1 => Self::Message(r.string()?),
+            2 => Self::Sound {
+                name: r.string()?,
+                at: r.pos()?,
+            },
+            3 => Self::Broke {
+                model: r.string()?,
+                at: r.pos()?,
+            },
+            4 => Self::Spawned {
+                sound: r.string()?,
+                at: r.pos()?,
+            },
+            5 => Self::Voice {
+                sound: r.string()?,
+                at: r.pos()?,
+                volume: r.f32()?,
+                pitch: r.f32()?,
+                variation: r.f32()?,
+            },
+            6 => Self::Delivered {
+                projectile: r.string()?,
+                at: r.pos()?,
+            },
+            7 => Self::Click {
+                sound: r.string()?,
+                at: r.pos()?,
+            },
+            8 => {
+                let entity = r.u64()?;
+                let path = r.string()?;
+                let has = r.u8()? != 0;
+                Self::PuppetSound {
+                    entity,
+                    params_path: has.then_some(path),
+                    scheme: r.string()?,
+                    at: r.pos()?,
+                }
+            }
+            9 => {
+                let source = r.u64()?;
+                let fire_power = r.f32()?;
+                let at = r.pos()?;
+                let direction = r.dir()?;
+                let contact = if r.u8()? != 0 {
+                    Some((r.pos()?, r.dir()?, r.u16()?))
+                } else {
+                    None
+                };
+                Self::Burst {
+                    source,
+                    fire_power,
+                    at,
+                    direction,
+                    contact,
+                }
+            }
+            10 => {
+                let surface = match r.u8()? {
+                    0 => NetSurface::World(r.u16()?),
+                    1 => NetSurface::Puppet(r.string()?),
+                    2 => NetSurface::Model(r.string()?),
+                    _ => return None,
+                };
+                Self::Impact {
+                    surface,
+                    point: r.pos()?,
+                    normal: r.dir()?,
+                    direction: r.dir()?,
+                }
+            }
+            11 => Self::Death {
+                entity: r.u64()?,
+                params_path: r.string()?,
+                transform: r.transform()?,
+                stretch: r.f32()?,
+                impulse: r.f32()?,
+                up_ratio: r.f32()?,
+                hotspot: r.f32()?,
+                falloff: r.f32()?,
+            },
+            12 => Self::ModelBroke {
+                model: r.string()?,
+                position: r.pos()?,
+                rotation: {
+                    let q = Quat::from_xyzw(r.f32()?, r.f32()?, r.f32()?, r.f32()?);
+                    if q.length_squared() > 1.0e-6 {
+                        q.normalize()
+                    } else {
+                        Quat::IDENTITY
+                    }
+                },
+                stretch: r.f32()?,
+            },
+            13 => Self::CorpseSink {
+                position: r.pos()?,
+                size: r.f32()?,
+            },
+            14 => Self::ModelFlame { point: r.pos()? },
+            15 => Self::PuppetDied { id: r.u64()? },
+            16 => Self::PuppetHit {
+                id: r.u64()?,
+                heavy: r.u8()? != 0,
+            },
+            17 => Self::PickedUp {
+                slot: slot(&mut r)?,
+                model: r.string()?,
+            },
+            18 => Self::PlayerDied {
+                slot: slot(&mut r)?,
+            },
+            19 => Self::PlayerRespawned {
+                slot: slot(&mut r)?,
+            },
+            20 => Self::PlayerHurt {
+                slot: slot(&mut r)?,
+                amount: r.u16()?,
+            },
+            21 => Self::WeaponFired {
+                slot: slot(&mut r)?,
+                weapon: r.u16()?,
+            },
+            22 => Self::Checkpoint,
+            23 => Self::LevelExit(r.string()?),
+            24 => {
+                let player = EntityId::from_u64(r.u64()?);
+                let speaker = match r.u8()? {
+                    0 => Speaker::Netricsa,
+                    1 => Speaker::Player,
+                    _ => Speaker::Puppet,
+                };
+                let sound = r.string()?;
+                let has_sound = r.u8()? != 0;
+                let text = r.string()?;
+                let stay = r.f32()?;
+                let jingle = r.string()?;
+                let has_jingle = r.u8()? != 0;
+                Self::Say(ScriptMessage {
+                    player,
+                    speaker,
+                    sound: has_sound.then_some(sound),
+                    text,
+                    stay,
+                    jingle: has_jingle.then_some(jingle),
+                    clear: r.u8()? != 0,
+                })
+            }
+            _ => return None,
+        })
+    }
+
+    /// The event for a sound the world made, `None` for the ones that are not sent (the steps and
+    /// the breath of players).
+    #[must_use]
+    pub fn from_sound(sound: &WorldSound, slot: u8) -> Option<Self> {
+        Some(match sound {
+            WorldSound::Broke { model, position } => Self::Broke {
+                model: model.clone(),
+                at: *position,
+            },
+            WorldSound::Spawned { sound, position } => Self::Spawned {
+                sound: sound.clone(),
+                at: *position,
+            },
+            WorldSound::Voice {
+                sound,
+                position,
+                volume,
+                pitch,
+                variation,
+            } => Self::Voice {
+                sound: sound.clone(),
+                at: *position,
+                volume: *volume,
+                pitch: *pitch,
+                variation: *variation,
+            },
+            WorldSound::Delivered {
+                projectile,
+                position,
+            } => Self::Delivered {
+                projectile: projectile.clone(),
+                at: *position,
+            },
+            WorldSound::Click { sound, position } => Self::Click {
+                sound: sound.clone(),
+                at: *position,
+            },
+            WorldSound::PickedUp { model } => Self::PickedUp {
+                slot: PlayerSlot(slot),
+                model: model.clone(),
+            },
+            WorldSound::Player { .. }
+            | WorldSound::Step { .. }
+            | WorldSound::WaterStep { .. }
+            | WorldSound::PlayerDiving { .. } => return None,
+        })
+    }
+
+    /// The event for an effect of the fight, `None` for the kinds that are not sent.
+    #[must_use]
+    pub fn from_fx(fx: &CombatFx) -> Option<Self> {
+        Some(match fx {
+            CombatFx::Burst(b) => Self::Burst {
+                source: b.source.0,
+                fire_power: b.fire_power,
+                at: b.position,
+                direction: b.direction,
+                contact: b.contact.map(|c| (c.point, c.normal, c.material.0)),
+            },
+            CombatFx::Impact(i) => Self::Impact {
+                surface: match &i.surface {
+                    Surface::World(m) => NetSurface::World(m.0),
+                    Surface::Puppet(s) => NetSurface::Puppet(s.clone()),
+                    Surface::Model(s) => NetSurface::Model(s.clone()),
+                },
+                point: i.point,
+                normal: i.normal,
+                direction: i.direction,
+            },
+            CombatFx::Death(d) => Self::Death {
+                entity: d.entity.to_u64(),
+                params_path: d.params_path.clone(),
+                transform: d.transform,
+                stretch: d.stretch,
+                impulse: d.impulse,
+                up_ratio: d.up_ratio,
+                hotspot: d.hotspot,
+                falloff: d.falloff,
+            },
+            CombatFx::Broke(b) => Self::ModelBroke {
+                model: b.model.clone(),
+                position: b.position,
+                rotation: b.rotation,
+                stretch: b.stretch,
+            },
+            CombatFx::CorpseSink(s) => Self::CorpseSink {
+                position: s.position,
+                size: s.size,
+            },
+            CombatFx::ModelFlame { point } => Self::ModelFlame { point: *point },
+            _ => return None,
+        })
+    }
+
+    /// The effect this event stands for on a replica, `None` for the other kinds. `local` maps
+    /// the host's entity to the replica's own.
+    #[must_use]
+    pub fn to_fx(&self, local: &dyn Fn(u64) -> EntityId) -> Option<CombatFx> {
+        Some(match self {
+            Self::Burst {
+                source,
+                fire_power,
+                at,
+                direction,
+                contact,
+            } => CombatFx::Burst(ProjectileBurst {
+                id: ProjectileId(0),
+                source: ProjectileSource(*source),
+                fire_power: *fire_power,
+                position: *at,
+                direction: *direction,
+                contact: contact.map(|(point, normal, material)| ProjectileContact {
+                    point,
+                    normal,
+                    material: PhysMaterialId(material),
+                    collider: None,
+                }),
+            }),
+            Self::Impact {
+                surface,
+                point,
+                normal,
+                direction,
+            } => CombatFx::Impact(SurfaceImpact {
+                surface: match surface {
+                    NetSurface::World(m) => Surface::World(PhysMaterialId(*m)),
+                    NetSurface::Puppet(s) => Surface::Puppet(s.clone()),
+                    NetSurface::Model(s) => Surface::Model(s.clone()),
+                },
+                point: *point,
+                normal: *normal,
+                direction: *direction,
+            }),
+            Self::Death {
+                entity,
+                params_path,
+                transform,
+                stretch,
+                impulse,
+                up_ratio,
+                hotspot,
+                falloff,
+            } => CombatFx::Death(DeathBurst {
+                entity: local(*entity),
+                params_path: params_path.clone(),
+                transform: *transform,
+                stretch: *stretch,
+                impulse: *impulse,
+                up_ratio: *up_ratio,
+                hotspot: *hotspot,
+                falloff: *falloff,
+            }),
+            Self::ModelBroke {
+                model,
+                position,
+                rotation,
+                stretch,
+            } => CombatFx::Broke(ModelBreak::new(
+                model.clone(),
+                *position,
+                *rotation,
+                *stretch,
+            )),
+            Self::CorpseSink { position, size } => CombatFx::CorpseSink(CorpseSink {
+                position: *position,
+                size: *size,
+            }),
+            Self::ModelFlame { point } => CombatFx::ModelFlame { point: *point },
+            _ => return None,
+        })
+    }
+
+    /// The sound this event stands for on a replica's world queue, `None` for the other kinds.
+    #[must_use]
+    pub fn to_world_sound(&self) -> Option<WorldSound> {
+        Some(match self {
+            Self::Broke { model, at } => WorldSound::Broke {
+                model: model.clone(),
+                position: *at,
+            },
+            Self::Spawned { sound, at } => WorldSound::Spawned {
+                sound: sound.clone(),
+                position: *at,
+            },
+            Self::Voice {
+                sound,
+                at,
+                volume,
+                pitch,
+                variation,
+            } => WorldSound::Voice {
+                sound: sound.clone(),
+                position: *at,
+                volume: *volume,
+                pitch: *pitch,
+                variation: *variation,
+            },
+            Self::Delivered { projectile, at } => WorldSound::Delivered {
+                projectile: projectile.clone(),
+                position: *at,
+            },
+            Self::Click { sound, at } => WorldSound::Click {
+                sound: sound.clone(),
+                position: *at,
+            },
+            _ => return None,
+        })
+    }
+}
+
+/// Merges the same event sent twice in one tick and keeps at most [`MAX_EVENTS_PER_TICK`]: the
+/// key events always (up to the cap), the cosmetic ones while there is room. Order is kept.
+#[must_use]
+pub fn merge_and_cap(events: Vec<NetEvent>) -> (Vec<Vec<u8>>, usize) {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut unique: Vec<(bool, Vec<u8>)> = Vec::new();
+    for e in events {
+        let bytes = e.encode();
+        if bytes.len() <= MAX_EVENT_BYTES && seen.insert(bytes.clone()) {
+            unique.push((e.is_key(), bytes));
+        }
+    }
+    let total = unique.len();
+    let keys = unique.iter().filter(|(k, _)| *k).count();
+    let mut room = MAX_EVENTS_PER_TICK.saturating_sub(keys);
+    let mut key_room = MAX_EVENTS_PER_TICK;
+    let mut out = Vec::new();
+    for (key, bytes) in unique {
+        if key {
+            if key_room > 0 {
+                key_room -= 1;
+                out.push(bytes);
+            }
+        } else if room > 0 {
+            room -= 1;
+            out.push(bytes);
+        }
+    }
+    let dropped = total - out.len();
+    (out, dropped)
+}

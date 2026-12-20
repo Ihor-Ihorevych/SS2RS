@@ -2690,6 +2690,14 @@ pub struct GameplayWorld {
     /// (T08-036, module `replica`); empty on a host.
     #[serde(skip)]
     replica_ids: BTreeMap<u64, EntityId>,
+    /// Set on a co-op replica (T08-037): the host owns what a break spawns and says, so the
+    /// replica's own copy of those side effects stays off.
+    #[serde(skip)]
+    replica_mode: bool,
+    /// Lines scripts made players say, copied for the clients while a co-op host has seated
+    /// remote players (T08-037); `None` otherwise (zero cost).
+    #[serde(skip)]
+    tap_messages: Option<Vec<ScriptMessage>>,
     /// Changes whenever the props' draw changes.
     props_revision: u64,
     /// The static models that break (T09-163, `breakables`).
@@ -2931,6 +2939,8 @@ impl GameplayWorld {
             hinge_drives: BTreeMap::new(),
             carried: None,
             replica_ids: BTreeMap::new(),
+            replica_mode: false,
+            tap_messages: None,
             props_revision: 0,
             scenery: breakables::Scenery::default(),
             items_revision: 0,
@@ -4904,11 +4914,16 @@ impl GameplayWorld {
     /// order, for the app to play. Cleared by the call.
     pub fn drain_sound_requests(&mut self) -> Vec<crate::action_run::SoundRequest> {
         let mut said = std::mem::take(&mut self.sounds.deaths);
+        let from_actions = said.len();
         said.extend(
             self.puppets
                 .values_mut()
                 .flat_map(|p| p.actions.take_sounds()),
         );
+        // T08-037: copied for the co-op clients (the death cries were copied as they were queued).
+        for request in &said[from_actions..] {
+            self.sounds.tap_voice(request);
+        }
         said
     }
 

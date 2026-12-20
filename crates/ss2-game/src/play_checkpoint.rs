@@ -101,6 +101,7 @@ impl PlaySession {
             kills: self.kills,
             carry: None,
         });
+        self.coop_note(super::coop_replication::NetEvent::Checkpoint);
     }
 
     /// Reset the level to the current chapter and put the player at its placement; a level

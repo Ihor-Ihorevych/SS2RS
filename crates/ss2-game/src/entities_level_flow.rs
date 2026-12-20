@@ -933,7 +933,12 @@ impl GameplayWorld {
     }
 
     /// Queue a line for the HUD, dropping the oldest when too many are pending.
-    fn flow_push_message(&mut self, message: ScriptMessage) {
+    pub(crate) fn flow_push_message(&mut self, message: ScriptMessage) {
+        if let Some(tap) = &mut self.tap_messages
+            && tap.len() < MAX_PENDING_MESSAGES
+        {
+            tap.push(message.clone());
+        }
         if self.flow.messages.len() >= MAX_PENDING_MESSAGES {
             self.flow.messages.remove(0);
         }
@@ -992,10 +997,7 @@ impl GameplayWorld {
                 .get(&t)
                 .cloned()
                 .unwrap_or_default();
-            if self.flow.messages.len() >= MAX_PENDING_MESSAGES {
-                self.flow.messages.remove(0);
-            }
-            self.flow.messages.push(ScriptMessage {
+            self.flow_push_message(ScriptMessage {
                 player: finder,
                 speaker: Speaker::Netricsa,
                 sound: notice.speech,
@@ -1179,10 +1181,7 @@ impl GameplayWorld {
                     .get(2)
                     .and_then(MacroValue::number)
                     .map_or(0.0, |v| v as f32);
-                if self.flow.messages.len() >= MAX_PENDING_MESSAGES {
-                    self.flow.messages.remove(0);
-                }
-                self.flow.messages.push(ScriptMessage {
+                self.flow_push_message(ScriptMessage {
                     player: t,
                     speaker,
                     sound,
