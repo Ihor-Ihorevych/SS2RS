@@ -2321,6 +2321,10 @@ impl App {
                                             weapon,
                                             at,
                                         );
+                                        // T08-048: and the flash at their muzzle.
+                                        if let Some(body) = playing.seat_bodies.get_mut(&slot) {
+                                            body.remote_fired(playing.animation_time as f32);
+                                        }
                                     }
                                 }
                                 _ => {}
@@ -2676,6 +2680,10 @@ impl App {
                             let at = info.feet + ss2_core::math::Vec3::Y * 1.6;
                             self.sound
                                 .weapon_fired_at(&mut playing.sounds, vfs, weapon, at);
+                        }
+                        // T08-048: and the flash at their muzzle.
+                        if let Some(body) = playing.seat_bodies.get_mut(&slot) {
+                            body.remote_fired(playing.animation_time as f32);
                         }
                     }
                 }
@@ -3743,6 +3751,18 @@ impl App {
                             &playing.puppet_cache,
                             playing.animation_time as f32,
                         ));
+                    }
+                    // T08-048: the flashes of the other players' weapons.
+                    if let (Some(renderer), Some(vfs)) = (self.renderer.as_mut(), self.levels.vfs())
+                    {
+                        for body in playing.seat_bodies.values_mut() {
+                            glow.extend(body.flash_glow(
+                                renderer,
+                                vfs,
+                                &playing.puppet_cache,
+                                playing.animation_time as f32,
+                            ));
+                        }
                     }
                     // T09-014: the tracers, in the same blended pass.
                     if let (Some(renderer), Some(vfs)) = (self.renderer.as_mut(), self.levels.vfs())

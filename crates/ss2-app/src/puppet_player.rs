@@ -114,6 +114,17 @@ pub(crate) struct PlayerBody {
     rolls: u64,
     /// The body of another player (T08-041): drawn whenever that player lives, whatever the view.
     other_player: bool,
+    /// The clock of the last flash another player's shot was given (T08-048), for the rate limit.
+    last_remote_flash: Option<f32>,
+}
+
+/// The least time between two flashes shown for another player's shots: a held minigun sends an event every
+/// 0.2 s and a flash lasts a frame, so this only guards against floods (a burst of events in one packet).
+pub(crate) const REMOTE_FLASH_GAP: f32 = 0.08;
+
+/// Whether a flash may be shown at `time` after one at `last` (T08-048).
+pub(crate) fn remote_flash_due(last: Option<f32>, time: f32) -> bool {
+    last.is_none_or(|l| time - l >= REMOTE_FLASH_GAP || time < l)
 }
 
 /// The tool a weapon puts in one hand: its right-hand tool in the right, its left-hand tool in the left.
@@ -459,6 +470,17 @@ impl PlayerBody {
             }));
     }
 
+    /// Another player's weapon was fired at `time` (T08-048, from the replicated `WeaponFired` event): its
+    /// muzzle flashes, on the right-hand weapon's `Muzzle` slot, at most once per [`REMOTE_FLASH_GAP`]. Ignored
+    /// while the body is not drawn.
+    pub(crate) fn remote_fired(&mut self, time: f32) {
+        if !self.shown || !remote_flash_due(self.last_remote_flash, time) {
+            return;
+        }
+        self.last_remote_flash = Some(time);
+        self.fired(false, vec![(0.0, "Muzzle".to_string())], time);
+    }
+
     /// The flare's texture at `path` on the GPU, loaded the first time (drawn white when it cannot be).
     fn texture(
         &mut self,
@@ -583,5 +605,41 @@ mod fade_tests {
         assert_eq!(cut[0].translation.x, 4.0);
         let first = cross_fade(&mut fading, &[], at(4.0), true, 0.0, 0.2);
         assert_eq!(first[0].translation.x, 4.0);
+    }
+}
+
+#[cfg(test)]
+mod remote_flash_tests {
+    use super::*;
+
+    #[test]
+    fn a_first_flash_is_due_and_a_flood_is_cut() {
+        assert!(remote_flash_due(None, 1.0));
+        assert!(!remote_flash_due(Some(1.0), 1.0 + REMOTE_FLASH_GAP * 0.5));
+        assert!(remote_flash_due(Some(1.0), 1.0 + REMOTE_FLASH_GAP));
+    }
+
+    #[test]
+    fn a_clock_that_went_back_flashes_again() {
+        assert!(remote_flash_due(Some(5.0), 1.0));
+    }
+
+    #[test]
+    fn a_hidden_body_queues_nothing() {
+        let mut body = PlayerBody::for_other_player();
+        body.remote_fired(1.0);
+        assert!(body.pending.is_empty());
+        assert!(body.last_remote_flash.is_none());
+    }
+
+    #[test]
+    fn a_shown_body_queues_one_flash_per_gap() {
+        let mut body = PlayerBody::for_other_player();
+        body.shown = true;
+        body.remote_fired(1.0);
+        body.remote_fired(1.01);
+        assert_eq!(body.pending.len(), 1);
+        body.remote_fired(1.0 + REMOTE_FLASH_GAP);
+        assert_eq!(body.pending.len(), 2);
     }
 }
