@@ -587,6 +587,8 @@ struct HordeRun {
     worst_age: u32,
     worst_near_age: u32,
     dropped: usize,
+    /// Mean size of the byte delta against the snapshot before it.
+    delta_mean: usize,
 }
 
 /// `total` puppets round one player: 12 within 30 m, 28 within 80 m, the rest far. The near ones
@@ -620,6 +622,7 @@ fn run_horde(total: usize, far_moving: usize, cap: usize, ticks: u32) -> HordeRu
     let first = encode_snapshot_budgeted(&host, PlayerSlot(1));
     apply_snapshot(&mut replica, 1, 0, &first);
     let (mut max, mut sum, mut dropped) = (0, 0, 0);
+    let (mut delta_sum, mut prev) = (0usize, first.clone());
     let (mut worst_age, mut worst_near_age) = (0, 0);
     for t in 1..=ticks {
         for (k, id) in ids.iter().enumerate() {
@@ -630,8 +633,11 @@ fn run_horde(total: usize, far_moving: usize, cap: usize, ticks: u32) -> HordeRu
             }
         }
         let bytes = encode_snapshot_budgeted(&host, PlayerSlot(1));
-        max = max.max(bytes.len());
-        sum += bytes.len();
+        let cost = host.coop_budget_stats(PlayerSlot(1)).unwrap().bytes;
+        max = max.max(cost);
+        sum += cost;
+        delta_sum += ss2_transport::delta::encode_delta(&prev, &bytes).len();
+        prev.clone_from(&bytes);
         dropped += host.coop_budget_stats(PlayerSlot(1)).unwrap().dropped;
         apply_snapshot(&mut replica, 1 + t, 0, &bytes);
         if t > 20 {
@@ -657,10 +663,11 @@ fn run_horde(total: usize, far_moving: usize, cap: usize, ticks: u32) -> HordeRu
     println!(
         "{total} puppets ({far_moving} far moving), cap {cap}: whole {full} B, first {} B, \
          steady max {max} B, mean {} B, worst age {worst_age}, near {worst_near_age}, \
-         dropped/snapshot {}",
+         dropped/snapshot {}, delta mean {} B",
         first.len(),
         sum / ticks as usize,
-        dropped / ticks as usize
+        dropped / ticks as usize,
+        delta_sum / ticks as usize
     );
     HordeRun {
         full,
@@ -670,6 +677,7 @@ fn run_horde(total: usize, far_moving: usize, cap: usize, ticks: u32) -> HordeRu
         worst_age,
         worst_near_age,
         dropped,
+        delta_mean: delta_sum / ticks as usize,
     }
 }
 
@@ -679,6 +687,9 @@ fn a_horde_of_300_stays_under_the_cap() {
     assert!(r.full > 6000, "whole is {} B", r.full);
     assert!(r.first >= r.full - 64, "the first one is whole");
     assert!(r.max <= 6000, "max {} B", r.max);
+    // The layout is stable: a snapshot differs from the one before in a few hundred bytes (the
+    // packed layout of T08-051 took 839 B for 300 and 750 B for 800 puppets).
+    assert!(r.delta_mean < 400, "delta mean {} B", r.delta_mean);
     assert!(
         r.worst_near_age <= 1,
         "near puppets: age {}",
@@ -692,6 +703,9 @@ fn a_horde_of_800_stays_under_the_cap() {
     let r = run_horde(800, 150, 6000, 60);
     assert!(r.full > 6000 * 4, "whole is {} B", r.full);
     assert!(r.max <= 6000, "max {} B", r.max);
+    // The layout is stable: a snapshot differs from the one before in a few hundred bytes (the
+    // packed layout of T08-051 took 839 B for 300 and 750 B for 800 puppets).
+    assert!(r.delta_mean < 400, "delta mean {} B", r.delta_mean);
     assert!(
         r.worst_near_age <= 1,
         "near puppets: age {}",
@@ -728,7 +742,10 @@ fn a_partial_snapshot_never_removes_a_far_puppet_but_a_death_does() {
     let quiet = encode_snapshot_budgeted(&host, PlayerSlot(1));
     apply_snapshot(&mut replica, 2, 0, &quiet);
     assert_eq!(replica.gameplay().puppet_count(), 3, "absent is not gone");
-    assert!(quiet.len() < first.len());
+    assert!(
+        ss2_transport::delta::encode_delta(&first, &quiet).len() < first.len() / 4,
+        "a quiet snapshot is a small delta"
+    );
     // A death is named.
     let victim = host.gameplay().alive_puppets().next().unwrap().entity;
     host.gameplay_mut().puppet_mut(victim).unwrap().alive = false;
@@ -738,4 +755,104 @@ fn a_partial_snapshot_never_removes_a_far_puppet_but_a_death_does() {
     apply_snapshot(&mut replica, 3, 0, &after);
     assert_eq!(replica.gameplay().puppet_count(), 2);
     assert!(replica.gameplay().puppet(victim).is_none());
+}
+
+// ---- snapshot acknowledgements, the screen cone (T08-056) -----------------------------------
+
+/// Host tick a snapshot is sent under in these tests: its number.
+fn snap_with_acks(host: &PlaySession, n: u32, acked: &[u32]) -> Vec<u8> {
+    host.coop_set_client_ack(1, n, acked);
+    encode_snapshot_budgeted(host, PlayerSlot(1))
+}
+
+fn sent_of(host: &PlaySession) -> usize {
+    host.coop_budget_stats(PlayerSlot(1)).unwrap().sent
+}
+
+#[test]
+fn confirmed_entities_are_not_sent_again_but_unconfirmed_ones_are() {
+    // Every snapshot confirmed: a settled world costs no records at all.
+    let (mut host, _) = pair();
+    run(&mut host, 90);
+    let mut acked = Vec::new();
+    let mut later = 0;
+    for n in 1..=100u32 {
+        let _ = snap_with_acks(&host, n, &acked);
+        acked.push(n);
+        if n > 30 {
+            later += sent_of(&host);
+        }
+    }
+    assert_eq!(later, 0, "nothing is sent again while confirmed");
+    // The same world without confirmations: after the lag everything is sent again.
+    let (mut host, _) = pair();
+    run(&mut host, 90);
+    let mut resent = 0;
+    for n in 1..=30u32 {
+        let _ = snap_with_acks(&host, n, &[]);
+        if (2..=7).contains(&n) {
+            assert_eq!(sent_of(&host), 0, "no resend before the lag, snapshot {n}");
+        }
+        if n >= 8 {
+            resent += sent_of(&host);
+        }
+    }
+    assert!(resent >= 5, "unconfirmed records go again ({resent})");
+}
+
+#[test]
+fn a_lost_snapshot_is_resent_though_a_later_one_was_confirmed() {
+    let (mut host, _) = pair();
+    run(&mut host, 90);
+    let mut acked = vec![];
+    let _ = snap_with_acks(&host, 1, &acked);
+    acked.push(1);
+    // Move one puppet; snapshot 2 carries it and is lost (never confirmed).
+    let id = host.gameplay().alive_puppets().next().unwrap().entity;
+    host.gameplay_mut().puppet_mut(id).unwrap().position.x += 1.0;
+    let _ = snap_with_acks(&host, 2, &acked);
+    assert!(sent_of(&host) >= 1);
+    let mut again = 0;
+    for n in 3..=12u32 {
+        let _ = snap_with_acks(&host, n, &acked);
+        acked.push(n);
+        again += sent_of(&host);
+    }
+    assert_eq!(again, 1, "exactly one resend of the lost record");
+}
+
+#[test]
+fn a_client_that_stops_confirming_gets_a_whole_snapshot() {
+    let (mut host, _) = pair();
+    run(&mut host, 10);
+    let _ = snap_with_acks(&host, 1, &[]);
+    let mut whole_at = None;
+    for n in 2..=80u32 {
+        let acked = if n == 2 { vec![1] } else { vec![] };
+        let bytes = snap_with_acks(&host, n, &acked);
+        if bytes[2] == 0 {
+            whole_at = Some(n);
+            break;
+        }
+    }
+    let n = whole_at.expect("a whole snapshot came");
+    assert!(
+        (46..=50).contains(&n),
+        "after about 1.5 s of snapshots: {n}"
+    );
+}
+
+#[test]
+fn a_far_puppet_in_view_is_near_and_one_behind_is_not() {
+    let cfg = relevancy::Budget::default();
+    let (host, _) = pair();
+    let mut p = session_players(&host)[0];
+    p.feet = Vec3::ZERO;
+    p.yaw = 0.0; // looks along -Z
+    assert!(relevancy::in_cone(&p, Vec3::new(5.0, 0.0, -120.0), &cfg));
+    assert!(!relevancy::in_cone(&p, Vec3::new(0.0, 0.0, 120.0), &cfg));
+    assert!(
+        !relevancy::in_cone(&p, Vec3::new(0.0, 0.0, -200.0), &cfg),
+        "too far"
+    );
 }

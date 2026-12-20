@@ -159,6 +159,8 @@ pub struct HostNetStats {
 struct SnapshotHistory {
     sent: VecDeque<(u32, Vec<u8>)>,
     acked: Option<u32>,
+    /// The ticks of the snapshots the client confirmed lately, oldest first.
+    acked_recent: VecDeque<u32>,
     last_full_us: Option<u64>,
     pending_full: Option<u32>,
     resends: u8,
@@ -170,6 +172,7 @@ impl SnapshotHistory {
         Self {
             sent: VecDeque::new(),
             acked: None,
+            acked_recent: VecDeque::new(),
             last_full_us: None,
             pending_full: None,
             resends: 0,
@@ -283,6 +286,22 @@ impl<T: Transport> HostEndpoint<T> {
     /// How many clients are connected.
     pub fn client_count(&self) -> usize {
         self.clients.len()
+    }
+
+    /// The newest snapshot tick the client in `slot` has confirmed (T08-056), `None` before the first.
+    pub fn acked_snapshot_tick(&self, slot: u8) -> Option<u32> {
+        self.clients.values().find(|c| c.slot == slot)?.snaps.acked
+    }
+
+    /// The ticks of the snapshots `slot` confirmed among the last 64 sent, oldest
+    /// first (a snapshot that was lost is not among them even when a later one is). The game uses it to
+    /// know exactly which of its entity records the client has.
+    pub fn acked_snapshot_ticks(&self, slot: u8) -> Vec<u32> {
+        self.clients
+            .values()
+            .find(|c| c.slot == slot)
+            .map(|c| c.snaps.acked_recent.iter().copied().collect())
+            .unwrap_or_default()
     }
 
     /// The tick up to which the host has every input of `slot`, for `send_snapshot`.
@@ -472,6 +491,10 @@ impl<T: Transport> HostEndpoint<T> {
                     let s = &mut c.snaps;
                     if s.acked.is_none_or(|a| tick > a) && s.sent.iter().any(|(t, _)| *t == tick) {
                         s.acked = Some(tick);
+                        s.acked_recent.push_back(tick);
+                        while s.acked_recent.len() > SNAPSHOT_HISTORY {
+                            s.acked_recent.pop_front();
+                        }
                         s.pending_full = None;
                         s.last_progress_us = now_us;
                         while s.sent.front().is_some_and(|(t, _)| *t < tick) {

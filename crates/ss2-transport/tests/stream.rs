@@ -132,6 +132,42 @@ fn a_slowly_changing_blob_arrives_intact_under_loss_and_reorder_in_a_small_fract
 }
 
 #[test]
+fn the_host_knows_which_snapshots_the_client_confirmed() {
+    let mut r = rig(Impairment {
+        loss_permille: 300,
+        duplicate_permille: 0,
+        reorder_permille: 0,
+        seed: 5,
+    });
+    for _ in 0..30 {
+        r.step();
+    }
+    assert_eq!(r.host.acked_snapshot_tick(1), None);
+    assert!(r.host.acked_snapshot_ticks(1).is_empty());
+    for tick in 0..120u32 {
+        r.host.send_snapshot(1, tick, 0, &blob(tick));
+        r.step();
+    }
+    for _ in 0..30 {
+        r.step();
+    }
+    let acked = r.host.acked_snapshot_ticks(1);
+    let newest = r.host.acked_snapshot_tick(1).expect("some were confirmed");
+    assert_eq!(acked.last().copied(), Some(newest));
+    assert!(
+        acked.windows(2).all(|w| w[0] < w[1]),
+        "oldest first: {acked:?}"
+    );
+    assert!(acked.len() >= 20, "{acked:?}");
+    // Under 30 % loss some snapshots in between were never confirmed.
+    assert!(
+        acked.len() < (newest - acked[0] + 1) as usize,
+        "the lost ones are missing: {acked:?}"
+    );
+    assert_eq!(r.host.acked_snapshot_tick(9), None, "an unknown seat");
+}
+
+#[test]
 fn a_lost_baseline_recovers_with_a_full_snapshot() {
     let blackout = Rc::new(Cell::new(false));
     let net = LoopbackNet::new();

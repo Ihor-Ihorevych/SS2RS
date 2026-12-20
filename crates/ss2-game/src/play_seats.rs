@@ -634,6 +634,10 @@ impl coop::CoopHost for PlaySession {
         self.unseat_player(slot);
     }
 
+    fn set_client_ack(&mut self, slot: u8, send_tick: u32, acked_ticks: &[u32]) {
+        self.coop_set_client_ack(slot, send_tick, acked_ticks);
+    }
+
     fn step(&mut self, inputs: &[(PlayerSlot, NetInput)], dt: f32) {
         self.step_seats(inputs, dt);
         // Pickups go to whoever touches them. The local player's are the app's (it owns the
