@@ -1,0 +1,325 @@
+//! The co-op datagrams that travel next to the session messages (`ss2_net::session`).
+//!
+//! Session messages use tags 1 to 5; everything here starts with a tag of 0x10 or more, so one
+//! first byte tells the two apart. Payloads from the game are opaque bytes. All integers are
+//! little endian. A datagram never exceeds [`crate::MAX_DATAGRAM`].
+
+use crate::MAX_DATAGRAM;
+
+/// The first tag that belongs to this module (session messages use the ones below it).
+pub const FIRST_WIRE_TAG: u8 = 0x10;
+/// "No baseline": the snapshot is a full one.
+pub const NO_BASELINE: u32 = u32::MAX;
+/// The most bytes of snapshot data in one fragment.
+pub const FRAGMENT_PAYLOAD: usize = 1000;
+/// The most fragments one snapshot may have.
+pub const MAX_FRAGMENTS: usize = 1024;
+/// The most bytes of one input frame.
+pub const MAX_INPUT_BYTES: usize = 256;
+/// The most bytes of one reliable event.
+pub const MAX_EVENT_BYTES: usize = 900;
+
+const TAG_INPUT: u8 = 0x10;
+const TAG_INPUT_ACK: u8 = 0x11;
+const TAG_EVENTS: u8 = 0x12;
+const TAG_EVENT_ACK: u8 = 0x13;
+const TAG_SNAPSHOT: u8 = 0x14;
+const TAG_PING: u8 = 0x15;
+const TAG_PONG: u8 = 0x16;
+
+/// One reliable event on the wire.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WireEvent {
+    /// The sequence number, from 1.
+    pub seq: u64,
+    /// The host tick it happened on.
+    pub tick: u32,
+    /// The game's bytes.
+    pub bytes: Vec<u8>,
+}
+
+/// A co-op datagram.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Wire {
+    /// Client to host: the latest unacknowledged inputs, oldest first.
+    Input {
+        /// `(tick, bytes)` pairs.
+        frames: Vec<(u32, Vec<u8>)>,
+    },
+    /// Host to client: every input up to this tick is in.
+    InputAck {
+        /// The tick.
+        tick: u32,
+    },
+    /// Host to client: the events not yet acknowledged, oldest first.
+    Events {
+        /// The oldest sequence number the host still has.
+        oldest_seq: u64,
+        /// The events.
+        events: Vec<WireEvent>,
+    },
+    /// Client to host: every event up to this sequence number has been delivered.
+    EventAck {
+        /// The sequence number.
+        seq: u64,
+    },
+    /// Host to client: one fragment of a snapshot.
+    Snapshot {
+        /// The host tick of the snapshot.
+        tick: u32,
+        /// The host has every input of this client up to this tick.
+        acked_input_tick: u32,
+        /// The tick of the snapshot this one is a delta against, or [`NO_BASELINE`].
+        baseline_tick: u32,
+        /// Which fragment this is.
+        index: u16,
+        /// How many fragments the snapshot has.
+        count: u16,
+        /// The fragment's bytes.
+        data: Vec<u8>,
+    },
+    /// Client to host: a time-sync ping.
+    Ping {
+        /// The client's clock when it was sent.
+        client_us: u64,
+    },
+    /// Host to client: the answer to a ping.
+    Pong {
+        /// The client's stamp, echoed.
+        client_us: u64,
+        /// The host's clock.
+        server_us: u64,
+    },
+}
+
+/// Why bytes are not a wire message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WireError {
+    /// Nothing, or a tag that is not a wire tag.
+    BadTag,
+    /// Shorter than its own fields say.
+    Truncated,
+    /// Fields that cannot be true (a fragment index past the count, too many fragments).
+    Invalid,
+}
+
+struct Reader<'a> {
+    b: &'a [u8],
+}
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8], WireError> {
+        if self.b.len() < n {
+            return Err(WireError::Truncated);
+        }
+        let (h, t) = self.b.split_at(n);
+        self.b = t;
+        Ok(h)
+    }
+    fn u8(&mut self) -> Result<u8, WireError> {
+        Ok(self.take(1)?[0])
+    }
+    fn u16(&mut self) -> Result<u16, WireError> {
+        Ok(u16::from_le_bytes(self.take(2)?.try_into().expect("2")))
+    }
+    fn u32(&mut self) -> Result<u32, WireError> {
+        Ok(u32::from_le_bytes(self.take(4)?.try_into().expect("4")))
+    }
+    fn u64(&mut self) -> Result<u64, WireError> {
+        Ok(u64::from_le_bytes(self.take(8)?.try_into().expect("8")))
+    }
+    fn blob(&mut self) -> Result<Vec<u8>, WireError> {
+        let n = usize::from(self.u16()?);
+        Ok(self.take(n)?.to_vec())
+    }
+}
+
+fn put_blob(out: &mut Vec<u8>, bytes: &[u8]) {
+    let n = u16::try_from(bytes.len()).unwrap_or(u16::MAX);
+    out.extend_from_slice(&n.to_le_bytes());
+    out.extend_from_slice(&bytes[..usize::from(n)]);
+}
+
+/// Encodes a message. The caller keeps it within [`MAX_DATAGRAM`] (`debug_assert`ed).
+pub fn encode(msg: &Wire) -> Vec<u8> {
+    let mut o = Vec::new();
+    match msg {
+        Wire::Input { frames } => {
+            o.push(TAG_INPUT);
+            o.push(u8::try_from(frames.len()).unwrap_or(u8::MAX));
+            for (tick, bytes) in frames.iter().take(255) {
+                o.extend_from_slice(&tick.to_le_bytes());
+                put_blob(&mut o, bytes);
+            }
+        }
+        Wire::InputAck { tick } => {
+            o.push(TAG_INPUT_ACK);
+            o.extend_from_slice(&tick.to_le_bytes());
+        }
+        Wire::Events { oldest_seq, events } => {
+            o.push(TAG_EVENTS);
+            o.extend_from_slice(&oldest_seq.to_le_bytes());
+            o.push(u8::try_from(events.len()).unwrap_or(u8::MAX));
+            for e in events.iter().take(255) {
+                o.extend_from_slice(&e.seq.to_le_bytes());
+                o.extend_from_slice(&e.tick.to_le_bytes());
+                put_blob(&mut o, &e.bytes);
+            }
+        }
+        Wire::EventAck { seq } => {
+            o.push(TAG_EVENT_ACK);
+            o.extend_from_slice(&seq.to_le_bytes());
+        }
+        Wire::Snapshot {
+            tick,
+            acked_input_tick,
+            baseline_tick,
+            index,
+            count,
+            data,
+        } => {
+            o.push(TAG_SNAPSHOT);
+            o.extend_from_slice(&tick.to_le_bytes());
+            o.extend_from_slice(&acked_input_tick.to_le_bytes());
+            o.extend_from_slice(&baseline_tick.to_le_bytes());
+            o.extend_from_slice(&index.to_le_bytes());
+            o.extend_from_slice(&count.to_le_bytes());
+            put_blob(&mut o, data);
+        }
+        Wire::Ping { client_us } => {
+            o.push(TAG_PING);
+            o.extend_from_slice(&client_us.to_le_bytes());
+        }
+        Wire::Pong {
+            client_us,
+            server_us,
+        } => {
+            o.push(TAG_PONG);
+            o.extend_from_slice(&client_us.to_le_bytes());
+            o.extend_from_slice(&server_us.to_le_bytes());
+        }
+    }
+    debug_assert!(o.len() <= MAX_DATAGRAM, "wire datagram too large");
+    o
+}
+
+/// Decodes a datagram that starts with a wire tag.
+///
+/// # Errors
+/// [`WireError`] if the bytes are not a well-formed wire message.
+pub fn decode(bytes: &[u8]) -> Result<Wire, WireError> {
+    let mut r = Reader { b: bytes };
+    let tag = r.u8().map_err(|_| WireError::BadTag)?;
+    Ok(match tag {
+        TAG_INPUT => {
+            let n = r.u8()?;
+            let mut frames = Vec::new();
+            for _ in 0..n {
+                let tick = r.u32()?;
+                frames.push((tick, r.blob()?));
+            }
+            Wire::Input { frames }
+        }
+        TAG_INPUT_ACK => Wire::InputAck { tick: r.u32()? },
+        TAG_EVENTS => {
+            let oldest_seq = r.u64()?;
+            let n = r.u8()?;
+            let mut events = Vec::new();
+            for _ in 0..n {
+                let seq = r.u64()?;
+                let tick = r.u32()?;
+                events.push(WireEvent {
+                    seq,
+                    tick,
+                    bytes: r.blob()?,
+                });
+            }
+            Wire::Events { oldest_seq, events }
+        }
+        TAG_EVENT_ACK => Wire::EventAck { seq: r.u64()? },
+        TAG_SNAPSHOT => {
+            let tick = r.u32()?;
+            let acked_input_tick = r.u32()?;
+            let baseline_tick = r.u32()?;
+            let index = r.u16()?;
+            let count = r.u16()?;
+            if count == 0 || usize::from(count) > MAX_FRAGMENTS || index >= count {
+                return Err(WireError::Invalid);
+            }
+            Wire::Snapshot {
+                tick,
+                acked_input_tick,
+                baseline_tick,
+                index,
+                count,
+                data: r.blob()?,
+            }
+        }
+        TAG_PING => Wire::Ping {
+            client_us: r.u64()?,
+        },
+        TAG_PONG => Wire::Pong {
+            client_us: r.u64()?,
+            server_us: r.u64()?,
+        },
+        _ => return Err(WireError::BadTag),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_message_round_trips() {
+        let msgs = [
+            Wire::Input {
+                frames: vec![(5, vec![1, 2]), (6, vec![])],
+            },
+            Wire::InputAck { tick: 9 },
+            Wire::Events {
+                oldest_seq: 3,
+                events: vec![WireEvent {
+                    seq: 3,
+                    tick: 4,
+                    bytes: vec![7; 10],
+                }],
+            },
+            Wire::EventAck { seq: 77 },
+            Wire::Snapshot {
+                tick: 1,
+                acked_input_tick: 2,
+                baseline_tick: NO_BASELINE,
+                index: 1,
+                count: 3,
+                data: vec![9; 100],
+            },
+            Wire::Ping { client_us: 5 },
+            Wire::Pong {
+                client_us: 5,
+                server_us: 6,
+            },
+        ];
+        for m in msgs {
+            assert_eq!(decode(&encode(&m)), Ok(m));
+        }
+    }
+
+    #[test]
+    fn garbage_is_an_error_not_a_panic() {
+        assert_eq!(decode(&[]), Err(WireError::BadTag));
+        assert_eq!(decode(&[0x42]), Err(WireError::BadTag));
+        assert_eq!(decode(&[TAG_INPUT, 3, 1]), Err(WireError::Truncated));
+        let bad = encode(&Wire::Snapshot {
+            tick: 1,
+            acked_input_tick: 0,
+            baseline_tick: 0,
+            index: 0,
+            count: 1,
+            data: vec![],
+        });
+        let mut bad = bad;
+        bad[13] = 5; // index 5 of count 1
+        assert_eq!(decode(&bad), Err(WireError::Invalid));
+    }
+}

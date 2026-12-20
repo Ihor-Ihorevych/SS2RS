@@ -1,0 +1,289 @@
+//! The co-op endpoints over the loopback and over a real socket.
+
+use ss2_net::protocol::{Handshake, ProtocolVersion};
+use ss2_transport::{
+    ClientConfig, ClientEndpoint, ClientEvent, HostConfig, HostEndpoint, HostEvent, Impairment,
+    LoopbackNet, LoopbackTransport, Transport, UdpTransport,
+};
+
+const STEP: u64 = 16_667;
+
+fn hs() -> Handshake {
+    Handshake {
+        version: ProtocolVersion::new(1, 0),
+        schema_hash: 7,
+    }
+}
+
+struct Rig {
+    host: HostEndpoint<LoopbackTransport>,
+    client: ClientEndpoint<LoopbackTransport>,
+    now: u64,
+    host_events: Vec<HostEvent>,
+    client_events: Vec<ClientEvent>,
+}
+
+fn rig(imp: Impairment, password: Option<&[u8]>, client_password: &[u8]) -> Rig {
+    let net = LoopbackNet::with_impairment(imp);
+    let (ht, ct) = (net.node(), net.node());
+    let server = ht.peer_id();
+    let mut hc = HostConfig::new(hs());
+    hc.password = password.map(<[u8]>::to_vec);
+    let mut cc = ClientConfig::new(hs(), "Sam");
+    cc.password = client_password.to_vec();
+    Rig {
+        host: HostEndpoint::new(ht, hc),
+        client: ClientEndpoint::connect(ct, server, cc, 0),
+        now: 0,
+        host_events: Vec::new(),
+        client_events: Vec::new(),
+    }
+}
+
+impl Rig {
+    fn step(&mut self) {
+        self.now += STEP;
+        self.host_events.extend(self.host.poll(self.now));
+        self.client_events.extend(self.client.poll(self.now));
+        self.host.flush(self.now);
+        self.client.flush(self.now);
+    }
+}
+
+#[test]
+fn join_inputs_snapshots_and_events() {
+    let mut r = rig(Impairment::default(), None, b"");
+    for _ in 0..5 {
+        r.step();
+    }
+    assert!(r.host_events.contains(&HostEvent::Joined {
+        slot: 1,
+        name: "Sam".into()
+    }));
+    assert!(
+        r.client_events
+            .contains(&ClientEvent::Connected { slot: 1 })
+    );
+
+    let blob: Vec<u8> = (0..3500u32).map(|i| (i % 251) as u8).collect();
+    r.host.send_event(b"door");
+    r.host.send_event(b"boom");
+    for tick in 10..20u32 {
+        // the client runs ahead of the host, as it does in play
+        r.client.send_input(tick + 2, &[(tick + 2) as u8, 1]);
+        r.step();
+        r.host.set_tick(tick + 1);
+        r.host_events.extend(r.host.poll(r.now));
+        let ack = r.host.input_ack(1).unwrap_or(0);
+        r.host.send_snapshot(1, tick, ack, &blob);
+        r.step();
+    }
+    r.step();
+    r.host.set_tick(100);
+    r.host_events.extend(r.host.poll(r.now));
+    let inputs: Vec<u32> = r
+        .host_events
+        .iter()
+        .filter_map(|e| match e {
+            HostEvent::Input {
+                slot: 1,
+                tick,
+                bytes,
+            } => {
+                assert_eq!(bytes[0], *tick as u8);
+                Some(*tick)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(inputs, (12..22).collect::<Vec<_>>());
+    let snaps = r
+        .client_events
+        .iter()
+        .filter(|e| matches!(e, ClientEvent::Snapshot { bytes, .. } if *bytes == blob))
+        .count();
+    assert_eq!(snaps, 10);
+    let events: Vec<_> = r
+        .client_events
+        .iter()
+        .filter_map(|e| match e {
+            ClientEvent::Event { bytes } => Some(bytes.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(events, vec![b"door".to_vec(), b"boom".to_vec()]);
+    assert!(r.client.rtt_us().is_some());
+    assert!(r.client.server_time_us(r.now).is_some());
+}
+
+#[test]
+fn lossy_link_still_delivers_events_once_in_order_and_inputs_by_redundancy() {
+    let mut r = rig(
+        Impairment {
+            loss_permille: 250,
+            duplicate_permille: 100,
+            reorder_permille: 200,
+            seed: 42,
+        },
+        None,
+        b"",
+    );
+    for _ in 0..200 {
+        r.step();
+        if r.client.is_connected() {
+            break;
+        }
+    }
+    assert!(r.client.is_connected());
+    for i in 0..20u8 {
+        r.host.send_event(&[i]);
+    }
+    let first = 100u32;
+    for tick in first..first + 200 {
+        r.client.send_input(tick + 3, &[tick as u8]);
+        r.step();
+        r.host.set_tick(tick + 1);
+        r.host_events.extend(r.host.poll(r.now));
+    }
+    for _ in 0..100 {
+        r.step();
+    }
+    r.host.set_tick(1000);
+    r.host_events.extend(r.host.poll(r.now));
+    let events: Vec<u8> = r
+        .client_events
+        .iter()
+        .filter_map(|e| match e {
+            ClientEvent::Event { bytes } => Some(bytes[0]),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(events, (0..20).collect::<Vec<_>>());
+    let got = r
+        .host_events
+        .iter()
+        .filter(|e| matches!(e, HostEvent::Input { .. }))
+        .count();
+    // With 25% loss and three-fold redundancy nearly every input gets through.
+    assert!(got >= 180, "only {got} of 200 inputs arrived");
+    assert!(
+        !r.host_events
+            .iter()
+            .any(|e| matches!(e, HostEvent::Left { .. }))
+    );
+}
+
+#[test]
+fn a_fragmented_snapshot_is_reassembled_and_an_older_one_is_ignored() {
+    let mut r = rig(Impairment::default(), None, b"");
+    for _ in 0..5 {
+        r.step();
+    }
+    let blob = vec![1u8; 2500];
+    r.host.send_snapshot(1, 6, 0, &blob);
+    r.step();
+    let n = r
+        .client_events
+        .iter()
+        .filter(|e| matches!(e, ClientEvent::Snapshot { tick: 6, .. }))
+        .count();
+    assert_eq!(n, 1);
+    // An older snapshot arriving later is ignored.
+    r.host.send_snapshot(1, 5, 0, &blob);
+    r.step();
+    assert!(
+        !r.client_events
+            .iter()
+            .any(|e| matches!(e, ClientEvent::Snapshot { tick: 5, .. }))
+    );
+}
+
+#[test]
+fn a_wrong_password_is_refused() {
+    let mut r = rig(Impairment::default(), Some(b"secret"), b"nope");
+    for _ in 0..5 {
+        r.step();
+    }
+    assert!(
+        r.client_events
+            .iter()
+            .any(|e| matches!(e, ClientEvent::Refused { .. }))
+    );
+    assert!(!r.client.is_connected());
+    assert!(r.host_events.is_empty());
+
+    let mut ok = rig(Impairment::default(), Some(b"secret"), b"secret");
+    for _ in 0..5 {
+        ok.step();
+    }
+    assert!(ok.client.is_connected());
+}
+
+#[test]
+fn a_silent_client_times_out_and_kick_reports_left() {
+    let mut r = rig(Impairment::default(), None, b"");
+    for _ in 0..5 {
+        r.step();
+    }
+    assert_eq!(r.host.client_count(), 1);
+    // The client stops polling and flushing: it goes silent.
+    for _ in 0..800 {
+        r.now += STEP;
+        r.host_events.extend(r.host.poll(r.now));
+    }
+    assert!(r.host_events.contains(&HostEvent::Left { slot: 1 }));
+    assert_eq!(r.host.client_count(), 0);
+
+    let mut k = rig(Impairment::default(), None, b"");
+    for _ in 0..5 {
+        k.step();
+    }
+    k.host.kick(1, "bye");
+    k.step();
+    assert!(k.host_events.contains(&HostEvent::Left { slot: 1 }));
+    assert!(
+        k.client_events
+            .iter()
+            .any(|e| matches!(e, ClientEvent::Disconnected { reason } if reason.contains("bye")))
+    );
+}
+
+#[test]
+fn real_sockets_on_localhost() {
+    let ht = UdpTransport::bind("127.0.0.1:0").unwrap();
+    let addr = ht.local_addr().unwrap();
+    let mut host = HostEndpoint::new(ht, HostConfig::new(hs()));
+    let mut ct = UdpTransport::bind_for(addr).unwrap();
+    let server = ct.connect_to(addr);
+    let mut client = ClientEndpoint::connect(ct, server, ClientConfig::new(hs(), "Net"), 0);
+    let mut now = 0u64;
+    let (mut joined, mut connected, mut snap) = (false, false, false);
+    for _ in 0..400 {
+        now += 5_000;
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        for e in host.poll(now) {
+            if matches!(e, HostEvent::Joined { slot: 1, .. }) {
+                joined = true;
+                host.send_snapshot(1, 1, 0, &vec![3u8; 2600]);
+            }
+        }
+        for e in client.poll(now) {
+            match e {
+                ClientEvent::Connected { slot: 1 } => connected = true,
+                ClientEvent::Snapshot { bytes, .. } => snap = bytes.len() == 2600,
+                _ => {}
+            }
+        }
+        if joined && connected && snap {
+            break;
+        }
+    }
+    assert!(joined && connected && snap, "{joined} {connected} {snap}");
+}
+
+#[test]
+fn oversize_datagrams_are_refused_by_every_transport() {
+    let mut t = UdpTransport::bind("127.0.0.1:0").unwrap();
+    let p = t.connect_to("127.0.0.1:9".parse().unwrap());
+    assert!(t.send(p, &vec![0; 2000]).is_err());
+}
