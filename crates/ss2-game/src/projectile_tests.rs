@@ -394,6 +394,7 @@ fn an_explosion_applies_direct_and_falling_off_area_damage_by_distance() {
         damage_type: DamageType::Impact,
         range_damage_owner_multiplier: 1.0,
         direct_damage_owner_multiplier: 1.0,
+        shooter: 0,
     };
     let mut at_centre = TestTarget::new(2, Vec3::ZERO); // the direct hit, also inside the hot spot.
     let mut at_hotspot_edge = TestTarget::new(3, Vec3::new(4.0, 0.0, 0.0));
@@ -441,6 +442,7 @@ fn splash_does_not_go_through_a_floor() {
         damage_type: DamageType::Impact,
         range_damage_owner_multiplier: 1.0,
         direct_damage_owner_multiplier: 1.0,
+        shooter: 0,
     };
     let mut above = TestTarget::new(2, Vec3::new(1.0, 1.0, 0.0));
     let mut below = TestTarget::new(3, Vec3::new(1.0, -1.0, 0.0));
@@ -465,6 +467,7 @@ fn the_owner_s_own_multipliers_apply_only_to_the_owner() {
         damage_type: DamageType::Impact,
         range_damage_owner_multiplier: 0.2,
         direct_damage_owner_multiplier: 0.1,
+        shooter: 0,
     };
     let mut owner = TestTarget::new(1, Vec3::ZERO);
     let mut bystander = TestTarget::new(2, Vec3::ZERO);

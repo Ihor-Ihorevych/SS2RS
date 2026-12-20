@@ -36,7 +36,7 @@
 //! Replaying the inputs also replays the controller's side effects on the client (footstep
 //! events); the effects of the other players are the host's.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_net::snapshots::{Interpolate, Sample, SnapshotBuffer, SnapshotConfig, SnapshotFlags};
@@ -354,7 +354,17 @@ impl PlaySession {
     }
 
     /// Feed the interpolators the remote entities of a snapshot of host tick `tick`.
-    pub(super) fn remote_push(&mut self, tick: u32, players: &[PlayerNet], puppets: &[PuppetRef]) {
+    ///
+    /// `partial`: the puppets listed are only those the host chose to send (T08-051); the others
+    /// stay, and only the ids in `destroyed` (host ids) are forgotten.
+    pub(super) fn remote_push(
+        &mut self,
+        tick: u32,
+        players: &[PlayerNet],
+        puppets: &[PuppetRef],
+        partial: bool,
+        destroyed: &[u64],
+    ) {
         let Some(r) = self.replica.as_mut() else {
             return;
         };
@@ -370,7 +380,11 @@ impl PlaySession {
             .iter()
             .map(|p| (p.id.to_u64(), BodyPose::of(p.position, &p.transform)))
             .collect();
-        w.puppets.push_all(tick, &bodies);
+        if partial {
+            w.puppets.push_some(tick, &bodies, destroyed);
+        } else {
+            w.puppets.push_all(tick, &bodies);
+        }
     }
 
     /// Put the remote players and the puppets where the interpolators say they are at the render
@@ -472,6 +486,24 @@ impl<K: Ord + Copy, P: Placement> RemoteInterpolator<K, P> {
 
     /// The snapshot of host tick `tick`: the whole list of entities that exist in it.
     pub fn push_all(&mut self, tick: u32, entities: &[(K, P)]) {
+        self.push_poses(tick, entities);
+        // What this snapshot does not list is gone (unless the snapshot is an old one).
+        let keep: BTreeSet<K> = entities.iter().map(|(k, _)| *k).collect();
+        self.tracks.retain(|k, t| {
+            keep.contains(k) || t.newest.as_ref().is_some_and(|(newest, _)| *newest > tick)
+        });
+    }
+
+    /// A partial snapshot of host tick `tick` (T08-051): the entities it lists get a new pose, the
+    /// others keep their track, and only `removed` are forgotten.
+    pub fn push_some(&mut self, tick: u32, entities: &[(K, P)], removed: &[K]) {
+        self.push_poses(tick, entities);
+        if !removed.is_empty() {
+            self.tracks.retain(|k, _| !removed.contains(k));
+        }
+    }
+
+    fn push_poses(&mut self, tick: u32, entities: &[(K, P)]) {
         let time = tick_time_us(tick);
         for (key, pose) in entities {
             let track = self.tracks.entry(*key).or_insert_with(|| Track {
@@ -496,11 +528,6 @@ impl<K: Ord + Copy, P: Placement> RemoteInterpolator<K, P> {
             );
             track.newest = Some((tick, pose.clone()));
         }
-        // What this snapshot does not list is gone (unless the snapshot is an old one).
-        let keep: Vec<K> = entities.iter().map(|(k, _)| *k).collect();
-        self.tracks.retain(|k, t| {
-            keep.contains(k) || t.newest.as_ref().is_some_and(|(newest, _)| *newest > tick)
-        });
     }
 
     /// What to draw of `key` at host-clock time `render_time_us`, and how it was found.

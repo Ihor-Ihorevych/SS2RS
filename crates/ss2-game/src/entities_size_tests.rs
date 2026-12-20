@@ -289,6 +289,7 @@ fn a_blast_at_a_big_puppets_head_reaches_it() {
         damage_falloff: 2.0,
         direct_damage_owner_multiplier: 1.0,
         range_damage_owner_multiplier: 1.0,
+        shooter: 0,
     };
     let mut targets = world.damage_targets_mut();
     crate::projectile::apply_explosion(
