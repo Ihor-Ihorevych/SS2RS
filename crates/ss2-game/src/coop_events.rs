@@ -252,7 +252,13 @@ pub enum NetEvent {
     LevelExit(String),
     /// A line a script made a player say.
     Say(ScriptMessage),
+    /// The names of the seated players (T08-069): sent when seats change and now and then, so a client that loaded
+    /// a level or joined late learns them. Each name is at most [`MAX_NAME_CHARS`] characters.
+    Roster(Vec<(PlayerSlot, String)>),
 }
+
+/// The longest player name of a [`NetEvent::Roster`], characters.
+pub const MAX_NAME_CHARS: usize = 24;
 
 /// The surface a shot met, as sent.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -501,6 +507,15 @@ impl NetEvent {
                 w.u8(23);
                 w.string(clip(path));
             }
+            Self::Roster(names) => {
+                w.u8(28);
+                w.u8(u8::try_from(names.len().min(32)).unwrap_or(32));
+                for (slot, name) in names.iter().take(32) {
+                    w.u8(slot.0);
+                    let short: String = name.chars().take(MAX_NAME_CHARS).collect();
+                    w.string(&short);
+                }
+            }
             Self::Say(m) => {
                 w.u8(24);
                 w.u64(m.player.to_u64());
@@ -659,6 +674,16 @@ impl NetEvent {
                 slot: slot(&mut r)?,
             },
             22 => Self::Checkpoint,
+            28 => {
+                let n = r.u8()?;
+                let mut names = Vec::new();
+                for _ in 0..n.min(32) {
+                    let slot = PlayerSlot(r.u8()?);
+                    let name: String = r.string()?.chars().take(MAX_NAME_CHARS).collect();
+                    names.push((slot, name));
+                }
+                Self::Roster(names)
+            }
             27 => Self::ChapterRestored { chapter: r.u64()? },
             23 => Self::LevelExit(r.string()?),
             24 => {

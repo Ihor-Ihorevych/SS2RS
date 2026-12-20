@@ -50,6 +50,8 @@ pub(crate) struct CoopApp {
     host_on_stats: bool,
     /// T08-062: a host's addresses to join, shown in a banner for the first seconds.
     host_note: Option<(String, f32)>,
+    /// T08-069: the name of the local player (`--name`, the menu field or the saved preference).
+    name: String,
 }
 
 impl CoopApp {
@@ -94,6 +96,7 @@ impl CoopApp {
             ended_for: 0.0,
             host_on_stats: false,
             host_note,
+            name: coop_runtime::sanitize_player_name(&args.name, 0),
         })
     }
 
@@ -104,7 +107,11 @@ impl CoopApp {
         level.clone_into(&mut self.level);
         self.host_on_stats = false;
         match &mut self.live {
-            Live::Host { rt, .. } => rt.begin_level(session, level),
+            Live::Host { rt, .. } => {
+                // T08-069: the host's own seat goes by the host's name.
+                session.set_player_name(ss2_game::coop::PlayerSlot::HOST, &self.name);
+                rt.begin_level(session, level);
+            }
             Live::Client { rt, .. } => {
                 let was_following = self.following.take().is_some();
                 // The host's newest announcement is this level: follow it. (If the host moved on while this one loaded,
@@ -115,6 +122,9 @@ impl CoopApp {
                         .is_some_and(|a| a.level.eq_ignore_ascii_case(level))
                 {
                     rt.rebind(session);
+                    if let ConnState::Connected(slot) = rt.state() {
+                        session.set_player_name(*slot, &self.name);
+                    }
                 }
             }
         }
@@ -204,6 +214,12 @@ impl CoopApp {
                 }
             }
         }
+    }
+
+    /// A screen is over the game (Netricsa, a menu, the console, the scoreboard): the connection and the world go on
+    /// behind it with no input of the local player (T08-069).
+    pub(crate) fn modal_frame(&mut self, session: &mut PlaySession, dt: f32) {
+        self.frame(session, &PlayInput::default(), dt);
     }
 
     /// Round trip (microseconds) and loss (tenths of a percent) of the link of `slot`, as this machine knows them (T08-062): a

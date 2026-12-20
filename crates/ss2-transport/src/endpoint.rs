@@ -509,9 +509,9 @@ impl<T: Transport> HostEndpoint<T> {
                     c.cursor.ack(seq);
                 }
             }
-            Wire::SnapshotAck { tick } => {
+            Wire::SnapshotAck { tick, recent } => {
                 if let Some(c) = self.clients.get_mut(&peer) {
-                    c.quality.note_ack(tick, now_us);
+                    c.quality.note_ack(tick, recent, now_us);
                     let s = &mut c.snaps;
                     if s.acked.is_none_or(|a| tick > a) && s.sent.iter().any(|(t, _)| *t == tick) {
                         s.acked = Some(tick);
@@ -937,6 +937,8 @@ pub struct ClientEndpoint<T: Transport> {
     partial: BTreeMap<u32, Partial>,
     baselines: BTreeMap<u32, Vec<u8>>,
     last_snapshot: Option<u32>,
+    /// The 64 snapshots before `last_snapshot` that were rebuilt, a bit each (T08-069, `Wire::SnapshotAck`).
+    recent_snapshots: u64,
     last_baseline: u32,
     pending: Vec<ClientEvent>,
     stats: ClientNetStats,
@@ -992,6 +994,7 @@ impl<T: Transport> ClientEndpoint<T> {
             partial: BTreeMap::new(),
             baselines: BTreeMap::new(),
             last_snapshot: None,
+            recent_snapshots: 0,
             last_baseline: NO_BASELINE,
             pending: Vec::new(),
             stats: ClientNetStats::default(),
@@ -1163,6 +1166,19 @@ impl<T: Transport> ClientEndpoint<T> {
                 self.stats.last_delta_bytes = payload.len();
             }
             self.note_arrival(tick, now_us);
+            self.recent_snapshots = match self.last_snapshot {
+                Some(prev) => {
+                    let shift = tick.wrapping_sub(prev);
+                    if shift == 0 || shift > 64 {
+                        0
+                    } else {
+                        // `prev` itself is bit `shift - 1`.
+                        self.recent_snapshots.checked_shl(shift).unwrap_or(0)
+                            | (1u64 << (shift - 1))
+                    }
+                }
+                None => 0,
+            };
             self.last_snapshot = Some(tick);
             self.last_baseline = p.baseline_tick;
             self.baselines.insert(tick, bytes.clone());
@@ -1415,7 +1431,10 @@ impl<T: Transport> ClientEndpoint<T> {
             send_wire(
                 &mut self.transport,
                 self.server,
-                &Wire::SnapshotAck { tick },
+                &Wire::SnapshotAck {
+                    tick,
+                    recent: self.recent_snapshots,
+                },
             );
         }
         if self.clock.ping_due(now_us) {

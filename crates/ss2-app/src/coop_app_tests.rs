@@ -370,3 +370,79 @@ fn a_client_that_quits_frees_its_seat_on_the_host() {
         .as_ref()
         .is_some_and(|(_, s)| s.seat_count() == 1)));
 }
+
+/// T08-069: a screen over the game (Netricsa, a menu, the console) on either machine for longer than the host's idle
+/// timeout (10 s): nobody is dropped, nobody has to rejoin (the run of 2026-12-20 did, after the client opened
+/// Netricsa), the world goes on behind the screen and the snapshots keep arriving.
+#[test]
+fn a_modal_screen_for_longer_than_the_idle_timeout_drops_nobody() {
+    let mut host_app0 = host_app("1_1_jungle");
+    let port = host_port(&host_app0);
+    let mut hs = session();
+    host_app0.level_started(&mut hs, "1_1_jungle");
+    let mut host = Some((host_app0, hs));
+    let mut client = ClientSide::new(port, Duration::from_millis(10));
+    assert!(run_until(&mut host, &mut client, 20, in_sync));
+    assert_eq!(client.app().client_slot(), Some(PlayerSlot(1)));
+    // The names are the players' own on both machines (and not "Player").
+    assert_eq!(
+        client.session.as_ref().unwrap().player_name(PlayerSlot(1)),
+        Some("Ann")
+    );
+    assert!(run_until(&mut host, &mut client, 10, |h, c| {
+        let (Some((_, hs)), Some(cs)) = (h, &c.session) else {
+            return false;
+        };
+        hs.player_name(PlayerSlot::HOST) == Some("Host")
+            && cs.player_name(PlayerSlot::HOST) == Some("Host")
+            && hs.player_name(PlayerSlot(1)) == Some("Ann")
+    }));
+
+    let mut last_checks = client.session.as_ref().unwrap().prediction_stats().checks;
+    let tick_before = host.as_ref().unwrap().1.stats().time;
+    let started = Instant::now();
+    let mut next_look = Instant::now() + Duration::from_secs(1);
+    while started.elapsed() < Duration::from_secs(12) {
+        // The client has Netricsa open and the host a menu: both only run the modal frame.
+        if let Some((app, s)) = &mut host {
+            app.modal_frame(s, DT);
+        }
+        let Some(app) = &mut client.app else { break };
+        let s = client.session.as_mut().unwrap();
+        app.modal_frame(s, DT);
+        assert!(app.ended().is_none());
+        assert_eq!(app.client_slot(), Some(PlayerSlot(1)));
+        if Instant::now() >= next_look {
+            next_look += Duration::from_secs(1);
+            // A reconnect resets the prediction's counters.
+            let checks = s.prediction_stats().checks;
+            assert!(
+                checks >= last_checks,
+                "the client reconnected: {checks} < {last_checks}"
+            );
+            last_checks = checks;
+            assert_eq!(
+                host.as_ref().unwrap().1.seat_count(),
+                2,
+                "the host dropped the client"
+            );
+            let Live::Host { rt, .. } = &host.as_ref().unwrap().0.live else {
+                unreachable!()
+            };
+            assert_eq!(
+                rt.link().endpoint().stats().held_seats,
+                0,
+                "the host gave the client up for silent"
+            );
+        }
+        pace();
+    }
+    assert!(
+        host.as_ref().unwrap().1.stats().time > tick_before + 5.0,
+        "the world stood still"
+    );
+    // Back in the game: still in sync, still the same seat.
+    assert!(run_until(&mut host, &mut client, 20, in_sync));
+    assert_eq!(client.app().client_slot(), Some(PlayerSlot(1)));
+    assert!(client.app().ended().is_none());
+}

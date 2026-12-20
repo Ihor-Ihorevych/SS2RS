@@ -2312,6 +2312,23 @@ impl App {
                     }
                 }
             }
+            // T08-069: in a co-op run no screen over the game stops the connection: the world goes on behind it for the
+            // others (the player of this machine stands still), the snapshots keep coming in and the acknowledgements
+            // go out. Without that a client was silent for the host's idle timeout and had to rejoin.
+            Some(Phase::Playing(playing))
+                if self.coop.is_some() && (standing || self.state.scene != Scene::Playing) =>
+            {
+                if standing {
+                    self.hud.tick_netricsa(dt);
+                }
+                if let Some(coop) = &mut self.coop {
+                    coop.modal_frame(&mut playing.session, dt);
+                    if let Some(reason) = coop.ended() {
+                        self.coop_leave = Some(reason);
+                    }
+                    follow_level = coop.level_to_follow();
+                }
+            }
             // T10-008: the world stands while Netricsa's page is open (as in the original, which pauses the
             // simulation then); T10-052: the page's own clock goes on, for its ring.
             Some(Phase::Playing(_)) if standing => self.hud.tick_netricsa(dt),

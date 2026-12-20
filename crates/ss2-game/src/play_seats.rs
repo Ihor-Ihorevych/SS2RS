@@ -313,6 +313,26 @@ impl PlaySession {
             .map(|s| s.name.as_str())
     }
 
+    /// Rename a seated player (T08-069): the host's own seat takes the name of the host's player, a replica
+    /// takes the names the host tells. Cut to 24 characters; an empty name is ignored. `false` when nobody sits there.
+    pub fn set_player_name(&mut self, slot: PlayerSlot, name: &str) -> bool {
+        let clean: String = name
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(super::coop_replication::MAX_NAME_CHARS)
+            .collect();
+        let clean = clean.trim();
+        let Some(Some(seat)) = self.seat_info.get_mut(slot.index()) else {
+            return false;
+        };
+        if !clean.is_empty() && seat.name != clean {
+            clean.clone_into(&mut seat.name);
+            // The clients hear of it now.
+            self.coop_roster_now();
+        }
+        true
+    }
+
     /// Tell the session which weapon slot the app's inventory of `slot` holds (a stand-in for the
     /// seat's own inventory, see the module docs); shown by [`PlaySession::player_info`].
     pub fn set_held_weapon(&mut self, slot: PlayerSlot, weapon: Option<u16>) {
