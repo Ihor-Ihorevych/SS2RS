@@ -498,7 +498,11 @@ fn reboot_player(playing: &mut Playing, vfs: Option<&dyn ss2_vfs::Vfs>, combo_we
 /// The seats whose bodies are drawn: every one but the local player's (T08-041).
 fn other_seats(session: &ss2_game::play::PlaySession) -> Vec<ss2_game::coop::PlayerSlot> {
     let local = session.local_player();
-    session.seated().into_iter().filter(|s| *s != local).collect()
+    session
+        .seated()
+        .into_iter()
+        .filter(|s| *s != local)
+        .collect()
 }
 
 struct App {
@@ -3025,7 +3029,10 @@ impl App {
                     }
                     // T08-041: the other players, each posed as itself.
                     for (slot, body) in &mut playing.seat_bodies {
-                        let held = playing.session.player_info(*slot).and_then(|i| i.held_weapon);
+                        let held = playing
+                            .session
+                            .player_info(*slot)
+                            .and_then(|i| i.held_weapon);
                         let cache = &mut playing.puppet_cache;
                         let time = playing.animation_time;
                         let posed = playing.session.as_seat(*slot, |s| {

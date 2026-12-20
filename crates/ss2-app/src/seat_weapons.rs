@@ -12,7 +12,6 @@
 
 use std::collections::BTreeMap;
 
-use ss2_game::campaign::PlayerCarry;
 use ss2_game::chapter_start;
 use ss2_game::coop::{NetInput, PlayerSlot, held};
 use ss2_game::play::PlaySession;
@@ -98,7 +97,7 @@ impl SeatWeapons {
                         s.vitals().armor(),
                     )
                 })
-                .unwrap_or_else(PlayerCarry::default);
+                .unwrap_or_default();
             if let Some(start) = session.boot_inventory(boot, &before) {
                 *weapons = chapter_start::armed(
                     &start,
@@ -114,22 +113,11 @@ impl SeatWeapons {
         }
         let (alive, riding, busy) = session
             .as_seat(slot, |s| {
-                (
-                    s.vitals().is_alive(),
-                    s.riding().is_some(),
-                    s.hands_busy(),
-                )
+                (s.vitals().is_alive(), s.riding().is_some(), s.hands_busy())
             })
             .unwrap_or_default();
-        weapons.set_alt_trigger(
-            input.buttons & held::ALT_FIRE != 0 && alive && !riding && !busy,
-        );
-        let events = weapons.step(
-            dt,
-            fire_held_of(&input, alive, riding, busy),
-            cache,
-            vfs,
-        );
+        weapons.set_alt_trigger(input.buttons & held::ALT_FIRE != 0 && alive && !riding && !busy);
+        let events = weapons.step(dt, fire_held_of(&input, alive, riding, busy), cache, vfs);
         for event in events {
             let (weapon, count, fire_power) = match event {
                 InventoryEvent::Weapon {
