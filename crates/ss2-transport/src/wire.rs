@@ -27,6 +27,7 @@ const TAG_SNAPSHOT: u8 = 0x14;
 const TAG_PING: u8 = 0x15;
 const TAG_PONG: u8 = 0x16;
 const TAG_SNAPSHOT_ACK: u8 = 0x17;
+const TAG_UNKNOWN: u8 = 0x18;
 
 /// One reliable event on the wire.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -96,6 +97,9 @@ pub enum Wire {
         /// The host tick of that snapshot.
         tick: u32,
     },
+    /// Host to client: "I do not know you (any more); join again with your token". One byte, sent
+    /// in reply to a datagram from an address that has no connection (for example after a long stall).
+    Unknown,
 }
 
 /// Why bytes are not a wire message.
@@ -208,6 +212,7 @@ pub fn encode(msg: &Wire) -> Vec<u8> {
             o.push(TAG_SNAPSHOT_ACK);
             o.extend_from_slice(&tick.to_le_bytes());
         }
+        Wire::Unknown => o.push(TAG_UNKNOWN),
     }
     debug_assert!(o.len() <= MAX_DATAGRAM, "wire datagram too large");
     o
@@ -273,6 +278,7 @@ pub fn decode(bytes: &[u8]) -> Result<Wire, WireError> {
             server_us: r.u64()?,
         },
         TAG_SNAPSHOT_ACK => Wire::SnapshotAck { tick: r.u32()? },
+        TAG_UNKNOWN => Wire::Unknown,
         _ => return Err(WireError::BadTag),
     })
 }
@@ -311,6 +317,7 @@ mod tests {
                 server_us: 6,
             },
             Wire::SnapshotAck { tick: 12 },
+            Wire::Unknown,
         ];
         for m in msgs {
             assert_eq!(decode(&encode(&m)), Ok(m));

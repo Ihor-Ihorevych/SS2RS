@@ -379,9 +379,9 @@ fn a_client_that_went_quiet_gets_its_seat_back_within_the_hold() {
     rig.clients[a].paused = false;
     let before = rig.clients[a].g.snapshots.len();
     assert!(
-        // The host forgot the quiet client's address, so it hears nothing more until its own 10 s idle timeout fires
-        // and it asks for the seat back with its token.
-        rig.run_until(2400, |r| r.clients[a].g.snapshots.len() > before + 200),
+        // The host forgot the quiet client's address and tells it so at its first datagram; it rejoins at once
+        // (about 1 s of frames), not after its own 10 s idle timeout.
+        rig.run_until(90, |r| r.clients[a].g.snapshots.len() > before + 10),
         "the client is served again: {:?}",
         rig.clients[a].rt.state()
     );
