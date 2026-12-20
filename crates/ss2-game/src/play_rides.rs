@@ -36,7 +36,7 @@ use super::{PLAYER_TARGET, PlayInput, PlaySession};
 use crate::aim;
 use crate::damage::{Damage, Dealer};
 use crate::enemy_bullets::{self, DrawnPairs, RayContext, RayEnd};
-use crate::entities::{BarrierMover, player_entity_id};
+use crate::entities::BarrierMover;
 use crate::hitscan::ScatterRng;
 use crate::projectile::{DamageHit, ProjectileSpawn, TargetId};
 use crate::ride_flight::{self, Flight, FlightState};
@@ -204,16 +204,14 @@ impl PlaySession {
     /// The ride the player sits in.
     #[must_use]
     pub fn riding(&self) -> Option<EntityId> {
-        self.gameplay
-            .ride_of(player_entity_id(0))
-            .map(|(ride, _)| ride)
+        self.gameplay.ride_of(self.me()).map(|(ride, _)| ride)
     }
 
     /// The use key as far as rides go: get out of the ride, or into the one whose free seat the
     /// view points nearest to ([`crate::entities::GameplayWorld::ride_to_board`]). Returns the
     /// ride, `None` when the key was not about a ride.
     pub(super) fn use_ride(&mut self) -> Option<EntityId> {
-        let player = player_entity_id(0);
+        let player = self.me();
         if let Some((ride, seat)) = self.gameplay.ride_of(player) {
             // Getting on or off already.
             if self.drive.as_ref().is_some_and(|d| d.sequence.is_some()) {
@@ -243,7 +241,7 @@ impl PlaySession {
     /// Start the entering (or exiting) sequence of the player's seat; one that takes no time
     /// (the seat has none, or the player's model none of its clips) ends at once.
     fn start_sequence(&mut self, exiting: bool) {
-        let Some((ride, seat)) = self.gameplay.ride_of(player_entity_id(0)) else {
+        let Some((ride, seat)) = self.gameplay.ride_of(self.me()) else {
             return;
         };
         let Some(seat) = self
@@ -304,9 +302,13 @@ impl PlaySession {
     /// names them).
     pub fn enter_ride(&mut self, ride: EntityId, seat: usize) -> bool {
         // The world must know the player as a rider before it has ticked.
-        self.gameplay
-            .sync_player(0, self.feet(), self.vitals.is_alive(), self.health());
-        self.gameplay.board(player_entity_id(0), ride, seat) && self.take_the_wheel(ride)
+        self.gameplay.sync_player(
+            self.active_slot(),
+            self.feet(),
+            self.vitals.is_alive(),
+            self.health(),
+        );
+        self.gameplay.board(self.me(), ride, seat) && self.take_the_wheel(ride)
     }
 
     /// Start driving `ride`, which the world already seats the player in (the use key just did, or
@@ -417,7 +419,7 @@ impl PlaySession {
             }
         }
         // A script may have emptied the seat already; every shipped ride has one seat.
-        let at = self.gameplay.leave_ride(player_entity_id(0)).or_else(|| {
+        let at = self.gameplay.leave_ride(self.me()).or_else(|| {
             let drive = drive.as_ref()?;
             self.gameplay
                 .exit_point(drive.ride, 0)
@@ -432,14 +434,14 @@ impl PlaySession {
 
     /// Where the player's eyes are in its seat.
     fn seat_eye(&self) -> Option<Vec3> {
-        let (ride, seat) = self.gameplay.ride_of(player_entity_id(0))?;
+        let (ride, seat) = self.gameplay.ride_of(self.me())?;
         let at = self.gameplay.ride_profile(ride)?.seats.get(seat)?.at;
         Some(self.gameplay.ride_point(ride, at)? + Vec3::Y * SITTING_EYE)
     }
 
     /// One tick in the ride instead of walking.
     pub(super) fn step_ride(&mut self, input: &PlayInput, dt: f32) {
-        let seated = self.gameplay.ride_of(player_entity_id(0));
+        let seated = self.gameplay.ride_of(self.me());
         let Some(mut drive) = self.drive.take() else {
             return;
         };
@@ -1053,7 +1055,7 @@ impl PlaySession {
     /// What reaches a player in a seat it cannot be hurt in reaches the ride. `true` when `damage`
     /// was dealt with here.
     pub(super) fn ride_takes(&mut self, damage: &Damage) -> bool {
-        let Some((ride, seat)) = self.gameplay.ride_of(player_entity_id(0)) else {
+        let Some((ride, seat)) = self.gameplay.ride_of(self.me()) else {
             return false;
         };
         let flags = self
@@ -1103,7 +1105,7 @@ impl PlaySession {
     #[must_use]
     pub fn rider_pose(&self) -> Option<RiderPose> {
         let drive = self.drive.as_ref()?;
-        let (ride, seat) = self.gameplay.ride_of(player_entity_id(0))?;
+        let (ride, seat) = self.gameplay.ride_of(self.me())?;
         if ride != drive.ride {
             return None;
         }

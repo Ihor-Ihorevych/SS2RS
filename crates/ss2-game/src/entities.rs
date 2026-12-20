@@ -4142,6 +4142,13 @@ impl GameplayWorld {
             player,
             &PlayerHull::posed(player_position, crouched),
         )];
+        // T08-035: the other players of a team touch the areas as well.
+        for (&id, record) in &self.players {
+            if id != player && record.alive {
+                let hull = PlayerHull::posed(record.position, self.player_crouched(id));
+                touchers.push(Toucher::player(id, &hull));
+            }
+        }
         touchers.extend(
             self.puppets
                 .values()
@@ -4176,6 +4183,14 @@ impl GameplayWorld {
             },
         );
         id
+    }
+
+    /// Forget `slot`'s player (T08-035: it left the session): its record, hull and seat on a ride.
+    pub fn remove_player(&mut self, slot: u32) {
+        let id = player_entity_id(slot);
+        let _ = self.leave_ride(id);
+        self.players.remove(&id);
+        self.player_hulls.remove(&id);
     }
 
     /// Where `slot`'s hull really is this tick and whether it is crouched, from

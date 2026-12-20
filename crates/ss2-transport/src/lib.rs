@@ -40,3 +40,14 @@ pub trait Transport {
     /// Forgets a peer (it left or was refused), so its address can be given a new id later.
     fn forget(&mut self, peer: PeerId);
 }
+
+pub mod endpoint;
+pub mod loopback;
+pub mod udp;
+pub mod wire;
+
+pub use endpoint::{
+    ClientConfig, ClientEndpoint, ClientEvent, HostConfig, HostEndpoint, HostEvent,
+};
+pub use loopback::{Impairment, LoopbackNet, LoopbackTransport};
+pub use udp::UdpTransport;

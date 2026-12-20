@@ -24,13 +24,12 @@
 //! projectiles, corpses, level exit
 //! ```
 //!
-//! **Players.** Until T08-035 seats several players in one session, slot 0 is the one player of the
-//! session; its state is sent as such. A replica keeps what it was sent ([`PlaySession::
+//! **Players.** Every seated player is sent (slot, vitals, position, view, weapon in hand). A
+//! replica seats whoever the host seats, keeps what it was sent ([`PlaySession::
 //! replica_players`]); the local player's own position is taken from it only when it differs by
 //! more than [`RECONCILE_DISTANCE`], a **stand-in** for the reconciliation of T08-042.
 //!
-//! **Not yet:** the one-shot events beyond [`NetEvent`]'s two (T08-037), the weapon in hand of a
-//! player (the session does not hold it), per-viewer interest filtering, the hulls of moved props
+//! **Not yet:** the one-shot events beyond [`NetEvent`]'s two (T08-037), per-viewer interest filtering, the hulls of moved props
 //! and doors on the replica.
 
 use ss2_core::math::{Mat4, Quat, Vec3};
@@ -75,8 +74,8 @@ pub struct PlayerNet {
     pub slot: PlayerSlot,
     /// Whether the player lives.
     pub alive: bool,
-    /// The weapon slot in hand (`0`: not known; the session does not hold it yet).
-    pub weapon: u8,
+    /// The weapon in hand, when the app has said ([`PlaySession::set_held_weapon`]).
+    pub weapon: Option<u16>,
     /// Where the feet are.
     pub feet: Vec3,
     /// View turn, radians.
@@ -150,7 +149,11 @@ pub fn take_events(session: &mut PlaySession) -> Vec<Vec<u8>> {
 #[must_use]
 pub fn encode_snapshot(session: &PlaySession, viewer: PlayerSlot) -> Vec<u8> {
     let net = session.gameplay().replica_capture();
-    let players = [session.local_player_net(PlayerSlot::HOST)];
+    let players: Vec<PlayerNet> = session
+        .seated()
+        .into_iter()
+        .filter_map(|slot| session.player_net(slot))
+        .collect();
     let projectiles = session.projectiles().replicate();
     let mut w = Writer::default();
     w.u8(VERSION);
@@ -227,6 +230,7 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
     replica.applied += 1;
     let local = replica.local;
     replica.players.clone_from(&decoded.players);
+    let (kills, play_time, score) = (decoded.kills, decoded.play_time, decoded.score);
     let missed = session.gameplay_mut().replica_apply(&decoded.world);
     if missed > 0 {
         tracing::debug!(
@@ -237,18 +241,39 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
     if !session.projectiles.apply_replicated(&decoded.projectiles) {
         tracing::warn!("T08-036: the projectiles of a snapshot could not be read");
     }
-    session.kills = decoded.kills;
-    session.play_time = decoded.play_time;
-    let delta = decoded.score - session.game_mode.score();
+    session.kills = kills;
+    session.play_time = play_time;
+    let delta = score - session.game_mode.score();
     if delta != 0 {
         session.game_mode.add_score(delta);
     }
-    if let Some(p) = decoded.players.iter().find(|p| p.slot == local) {
-        session.vitals.set_replicated(p.health, p.armor, p.alive);
-        if (session.feet() - p.feet).length() > RECONCILE_DISTANCE {
-            session.teleport(p.feet);
+    for p in &decoded.players {
+        if session.player_name(p.slot).is_none() {
+            let name = format!("Player {}", p.slot.0 + 1);
+            session.seat_player(p.slot, &name);
         }
+        session.set_held_weapon(p.slot, p.weapon);
+        session.as_player(p.slot, |s| {
+            s.vitals.set_replicated(p.health, p.armor, p.alive);
+            // The local player is predicted: the host moves it only when it is far off (a
+            // stand-in for T08-042's reconciliation). The others are the host's.
+            let far = (s.feet() - p.feet).length() > RECONCILE_DISTANCE;
+            if far {
+                s.teleport(p.feet);
+            }
+            if slot_is_remote(p.slot, local) {
+                let eye = s.camera.position();
+                let (sin_y, cos_y) = p.yaw.sin_cos();
+                let (sin_p, cos_p) = p.pitch.sin_cos();
+                s.camera
+                    .look_at(eye + Vec3::new(-sin_y * cos_p, sin_p, -cos_y * cos_p));
+            }
+        });
     }
+}
+
+fn slot_is_remote(slot: PlayerSlot, local: PlayerSlot) -> bool {
+    slot != local
 }
 
 /// Applies one event ([`take_events`]); bytes that are not an event are ignored.
@@ -343,18 +368,18 @@ fn decode_snapshot(bytes: &[u8]) -> Option<Decoded> {
 
 impl PlaySession {
     /// This session's own player as the snapshot sends them.
-    fn local_player_net(&self, slot: PlayerSlot) -> PlayerNet {
-        let camera = &self.camera;
-        PlayerNet {
+    fn player_net(&self, slot: PlayerSlot) -> Option<PlayerNet> {
+        let i = self.player_info(slot)?;
+        Some(PlayerNet {
             slot,
-            alive: self.vitals.is_alive(),
-            weapon: 0,
-            feet: self.feet(),
-            yaw: camera.yaw(),
-            pitch: camera.pitch(),
-            health: self.vitals.health(),
-            armor: self.vitals.armor(),
-        }
+            alive: i.alive,
+            weapon: i.held_weapon,
+            feet: i.feet,
+            yaw: i.yaw,
+            pitch: i.pitch,
+            health: i.health,
+            armor: i.armor,
+        })
     }
 
     /// Whether this session is a co-op replica.
@@ -400,6 +425,10 @@ impl CoopReplica for PlaySession {
             local,
             ..ReplicaState::default()
         });
+        if self.player_name(local).is_none() {
+            self.seat_player(local, "Player");
+        }
+        self.set_local_player(local);
     }
 
     fn predict(&mut self, _tick: u32, input: &NetInput, dt: f32) {
@@ -504,8 +533,7 @@ impl Writer {
     fn player(&mut self, p: &PlayerNet) {
         self.u8(p.slot.0);
         self.u8(u8::from(p.alive));
-        self.u8(p.weapon);
-        self.u8(0);
+        self.u16(p.weapon.unwrap_or(u16::MAX));
         self.pos(p.feet);
         self.u16(angle_to_u16(p.yaw));
         self.u16(angle_to_u16(p.pitch));
@@ -604,8 +632,7 @@ impl<'a> Reader<'a> {
     fn player(&mut self) -> Option<PlayerNet> {
         let slot = PlayerSlot(self.u8()?);
         let alive = self.u8()? != 0;
-        let weapon = self.u8()?;
-        let _ = self.u8()?;
+        let weapon = Some(self.u16()?).filter(|w| *w != u16::MAX);
         Some(PlayerNet {
             slot,
             alive,
