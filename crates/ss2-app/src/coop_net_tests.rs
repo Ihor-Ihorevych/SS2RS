@@ -64,9 +64,9 @@ fn a_client_joins_over_the_loopback_and_both_directions_flow() {
     let (ht, ct) = LoopbackNet::pair();
     let server = ht.peer_id();
     let mut cfg = HostConfig::new(handshake());
-    cfg.mod_hash = level_hash("1_1_jungle");
+    cfg.mod_hash = MOD_HASH;
     let mut host = HostRuntime::new(NetHostLink::new(HostEndpoint::new(ht, cfg)));
-    let mut client = client_over(ct, server, "Ann", "1_1_jungle", 0);
+    let mut client = client_over(ct, server, "Ann", 0);
     let (mut hg, mut cg) = (Host::default(), Replica::default());
     let dt = 1.0 / 60.0;
     let mut now = 0u64;
@@ -95,21 +95,60 @@ fn a_client_joins_over_the_loopback_and_both_directions_flow() {
     assert_eq!(cg.events, [vec![7]]);
 }
 
+/// T08-049: the host changes level over a real endpoint pair; the client keeps its connection and seat, follows the
+/// announcement, and the first snapshot of the new level is a whole one.
 #[test]
-fn a_client_on_another_level_is_refused() {
+fn a_client_follows_the_host_to_the_next_level_over_the_loopback() {
     let (ht, ct) = LoopbackNet::pair();
     let server = ht.peer_id();
-    let mut cfg = HostConfig::new(handshake());
-    cfg.mod_hash = level_hash("1_1_jungle");
-    let mut host = HostRuntime::new(NetHostLink::new(HostEndpoint::new(ht, cfg)));
-    let mut client = client_over(ct, server, "Bob", "other", 0);
+    let mut host = host_over(ht);
+    host.begin_level(&mut Host::default(), "1_1_jungle");
+    let mut client = client_over(ct, server, "Ann", 0).manual_adopt();
     let (mut hg, mut cg) = (Host::default(), Replica::default());
+    let dt = 1.0 / 60.0;
     let mut now = 0u64;
-    for _ in 0..30 {
-        now += 16_667;
-        host.frame(&mut hg, &NetInput::default(), 1.0 / 60.0, now);
-        client.frame(&mut cg, &NetInput::default(), 1.0 / 60.0, now);
-    }
-    assert!(matches!(client.state(), ConnState::Refused(_)));
-    assert!(hg.seated.is_empty());
+    let mut frame = |host: &mut HostRuntime<NetHostLink<_>>,
+                     hg: &mut Host,
+                     client: &mut ClientRuntime<NetClientLink<_>>,
+                     cg: &mut Replica,
+                     n: usize| {
+        for _ in 0..n {
+            now += 16_667;
+            host.frame(hg, &NetInput::default(), dt, now);
+            client.frame(cg, &NetInput::default(), dt, now);
+        }
+    };
+    frame(&mut host, &mut hg, &mut client, &mut cg, 60);
+    // The announcement came before anything was applied, and the first level matches what the client loaded.
+    assert!(cg.snapshots.is_empty());
+    assert_eq!(client.pending_level().unwrap().level, "1_1_jungle");
+    client.adopt_announced();
+    frame(&mut host, &mut hg, &mut client, &mut cg, 60);
+    assert!(!cg.snapshots.is_empty());
+    let fulls = host.link().endpoint().stats().full_snapshots;
+
+    // The host starts another level: a new session, the seat taken again, the level announced.
+    let mut next = Host::default();
+    host.begin_level(&mut next, "1_2_ApproachingVillage");
+    assert_eq!(next.seated, [1]);
+    let seen = cg.snapshots.len();
+    frame(&mut host, &mut next, &mut client, &mut cg, 30);
+    assert_eq!(
+        client.pending_level().unwrap().level,
+        "1_2_ApproachingVillage"
+    );
+    assert_eq!(
+        cg.snapshots.len(),
+        seen,
+        "nothing of the new level reaches the old game"
+    );
+    assert!(host.link().endpoint().stats().full_snapshots > fulls);
+
+    let mut fresh = Replica::default();
+    client.rebind(&mut fresh);
+    assert_eq!(fresh.local, Some(1));
+    frame(&mut host, &mut next, &mut client, &mut fresh, 60);
+    assert!(!fresh.snapshots.is_empty());
+    assert_eq!(*client.state(), ConnState::Connected(PlayerSlot(1)));
+    assert!(host.clients().eq([1]));
 }

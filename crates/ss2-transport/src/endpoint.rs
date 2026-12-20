@@ -267,6 +267,19 @@ impl<T: Transport> HostEndpoint<T> {
         self.tick = next_tick;
     }
 
+    /// Forgets what every client has confirmed (T08-049): the next snapshot of each is a whole one, never a delta against a
+    /// baseline of the world that was before a level change.
+    pub fn reset_snapshot_baselines(&mut self) {
+        let now = self.transport.now_us;
+        for c in self
+            .clients
+            .values_mut()
+            .chain(self.held_clients.values_mut())
+        {
+            c.snaps = SnapshotHistory::new(now);
+        }
+    }
+
     /// How many clients are connected.
     pub fn client_count(&self) -> usize {
         self.clients.len()

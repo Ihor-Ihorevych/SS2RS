@@ -1,8 +1,9 @@
 //! The app's side of a co-op run (T08-040): what `--host` and `--connect` start, and the per-frame step that replaces
 //! the session's normal `update` while it runs.
 //!
-//! Both sides are started with the same `--level NAME`; the host refuses a client whose level differs
-//! ([`crate::coop_net::level_hash`]). A single-player run (no co-op flag) never builds a [`CoopApp`].
+//! The host announces its level (and a counter that rises with every start of a level) to the clients, who load it
+//! themselves and keep their connection and seat when the host changes level (T08-049). A single-player run (no co-op
+//! flag) never builds a [`CoopApp`].
 
 use ss2_game::coop::NetInput;
 use ss2_game::play::{PlayInput, PlaySession};
@@ -32,7 +33,12 @@ enum Live {
 pub(crate) struct CoopApp {
     clock: AppClock,
     live: Live,
+    /// The level of the game that runs (empty before a client has one).
     level: String,
+    /// The announcement a client is loading the level of.
+    following: Option<u32>,
+    /// The clock of the last [`CoopApp::idle`].
+    idle_at: u64,
     /// T08-043: the weapon and grenade presses of the last moments.
     keys: crate::coop_keys::CoopKeys,
     stats_log: f32,
@@ -41,7 +47,7 @@ pub(crate) struct CoopApp {
 }
 
 impl CoopApp {
-    /// Open the socket the launch arguments ask for, for the level `level`.
+    /// Open the socket the launch arguments ask for. A client may not know the level yet (`level` empty): it learns it from the host.
     ///
     /// # Errors
     /// The port cannot be bound or the host address cannot be resolved.
@@ -50,11 +56,11 @@ impl CoopApp {
         let live = match &args.role {
             CoopRole::Host { port } => Live::Host {
                 port: *port,
-                rt: coop_net::app_host(*port, level)?,
+                rt: coop_net::app_host(*port)?,
             },
             CoopRole::Client { addr } => Live::Client {
                 addr: addr.clone(),
-                rt: coop_net::app_client(addr, &args.name, level, clock.now_us())?,
+                rt: coop_net::app_client(addr, &args.name, clock.now_us())?.manual_adopt(),
             },
         };
         tracing::info!(level, "co-op: {}", status_of(&live));
@@ -62,15 +68,69 @@ impl CoopApp {
             clock,
             live,
             level: level.to_owned(),
+            following: None,
+            idle_at: 0,
             keys: Default::default(),
             stats_log: 0.0,
             ended_for: 0.0,
         })
     }
 
-    /// The level this connection was opened for.
-    pub(crate) fn level(&self) -> &str {
-        &self.level
+    /// A session of `level` was just built (the first one, the next one, a restart). The host seats the connected
+    /// players in it and announces the level; a client that followed the host's announcement becomes the replica of its
+    /// seat in it.
+    pub(crate) fn level_started(&mut self, session: &mut PlaySession, level: &str) {
+        level.clone_into(&mut self.level);
+        match &mut self.live {
+            Live::Host { rt, .. } => rt.begin_level(session, level),
+            Live::Client { rt, .. } => {
+                let was_following = self.following.take().is_some();
+                // The host's newest announcement is this level: follow it. (If the host moved on while this one loaded,
+                // or this is the first level, `level_to_follow` decides in the next frames.)
+                if was_following
+                    && rt
+                        .pending_level()
+                        .is_some_and(|a| a.level.eq_ignore_ascii_case(level))
+                {
+                    rt.rebind(session);
+                }
+            }
+        }
+    }
+
+    /// A client: the level to load because the host changed level (or restarted it). `None` while the game is the
+    /// host's level, while that level is loading and on a host.
+    pub(crate) fn level_to_follow(&mut self) -> Option<String> {
+        let Live::Client { rt, .. } = &mut self.live else {
+            return None;
+        };
+        let a = rt.pending_level()?.clone();
+        // The first level the player named is the host's: no reload.
+        if rt.session_counter() == 0 && a.level.eq_ignore_ascii_case(&self.level) {
+            rt.adopt_announced();
+            return None;
+        }
+        if self.following == Some(a.counter) {
+            return None;
+        }
+        self.following = Some(a.counter);
+        Some(a.level)
+    }
+
+    /// Keeps the connection alive while the app loads a level or shows the statistics (no frames of play).
+    pub(crate) fn idle(&mut self) {
+        let now = self.clock.now_us();
+        let dt = now.saturating_sub(self.idle_at) as f32 / 1_000_000.0;
+        self.idle_at = now;
+        if self.is_over() {
+            self.ended_for += dt.min(0.5);
+        } else {
+            self.ended_for = 0.0;
+        }
+        match &mut self.live {
+            Live::Host { rt, .. } => rt.idle(now),
+            Live::Client { rt, .. } => rt.idle(now),
+        }
     }
 
     /// One playing frame: instead of `session.update`, the session is stepped by the co-op loop (the host steps every
@@ -184,6 +244,9 @@ impl CoopApp {
         let Live::Client { addr, rt } = &self.live else {
             return None;
         };
+        if self.level.is_empty() && matches!(rt.state(), ConnState::Connected(_)) {
+            return Some(("Waiting for the host to choose the level...".into(), true));
+        }
         match rt.state() {
             ConnState::Connecting => Some((format!("Connecting to {addr}..."), true)),
             ConnState::Refused(r) => Some((format!("The host refused: {r}"), true)),
@@ -247,6 +310,11 @@ fn status_of(live: &Live) -> String {
             ConnState::Lost(reason) => format!("connection lost ({reason})"),
         },
     }
+}
+
+/// Whether the launch flags ask for a co-op client.
+pub(crate) fn requested_client() -> bool {
+    requested().is_some_and(|a| matches!(a.role, CoopRole::Client { .. }))
 }
 
 /// Whether this run is a co-op run (a co-op flag was given).

@@ -1,8 +1,8 @@
 //! The co-op screen of the main menu (T08-044): host a game or join one, with the level, the port or address and the
 //! player's name, starting what `--host` / `--connect` / `--name` start.
 //!
-//! One form, no lobby: **Mode** (Host or Join), **Level** (both sides must pick the same one: the host refuses a client
-//! on another level), **Port** (host) or **Address** (join, `HOST[:PORT]`), **Name**, **Start** and **Back**. Up and Down
+//! One form, no lobby: **Mode** (Host or Join), **Level** (the host's pick; a joining player has no such row, the
+//! host announces its level and the client loads it, T08-049), **Port** (host) or **Address** (join, `HOST[:PORT]`), **Name**, **Start** and **Back**. Up and Down
 //! move, Left and Right change the mode and the level, the other rows are text fields. The screen knows nothing of the
 //! network: it hands back a [`CoopRequest`].
 
@@ -130,14 +130,19 @@ impl CoopMenu {
     }
 
     fn rows(&self) -> Vec<Row> {
-        vec![
-            Row::Mode,
-            Row::Level,
-            if self.host { Row::Port } else { Row::Address },
-            Row::Name,
-            Row::Start,
-            Row::Back,
-        ]
+        // T08-049: a joining player does not pick the level, the host's is loaded.
+        if self.host {
+            vec![
+                Row::Mode,
+                Row::Level,
+                Row::Port,
+                Row::Name,
+                Row::Start,
+                Row::Back,
+            ]
+        } else {
+            vec![Row::Mode, Row::Address, Row::Name, Row::Start, Row::Back]
+        }
     }
 
     fn rect_of(index: usize) -> Rect {
@@ -440,7 +445,7 @@ impl CoopMenu {
                 out,
                 CANVAS_W / 2.0,
                 y,
-                "Pick the same level as the host".to_owned(),
+                "The host chooses the level".to_owned(),
                 26.0,
                 DIM,
                 TextAlign::Center,
@@ -486,15 +491,13 @@ mod tests {
             m.request(),
             Err("Type the host's address, like 192.168.1.20:25600")
         );
-        nav(&mut m, NavInput::Down);
-        nav(&mut m, NavInput::Down); // address
+        nav(&mut m, NavInput::Down); // address (a joining player does not pick the level)
         assert!(m.typing());
         m.handle(WizardInput::Text("10.0.0.5:25601".into()));
         let r = m.request().unwrap();
         assert!(!r.host);
         assert_eq!(r.address, "10.0.0.5:25601");
         // back to host: the port field filters letters.
-        nav(&mut m, NavInput::Up);
         nav(&mut m, NavInput::Up);
         nav(&mut m, NavInput::Left);
         nav(&mut m, NavInput::Down);

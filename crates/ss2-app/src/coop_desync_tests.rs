@@ -322,8 +322,8 @@ fn check(o: &Outcome) {
 fn the_replica_matches_the_host_after_a_scripted_session_over_the_loopback() {
     let (ht, ct) = LoopbackNet::pair();
     let server = ht.peer_id();
-    let hrt = host_over(ht, LEVEL);
-    let crt = client_over(ct, server, "Ann", LEVEL, 0);
+    let hrt = host_over(ht);
+    let crt = client_over(ct, server, "Ann", 0);
     let o = run_script(hrt, crt, 240);
     report("loopback", &o);
     check(&o);
@@ -339,8 +339,8 @@ fn the_replica_matches_the_host_after_a_scripted_session_over_a_lossy_link() {
     };
     let (ht, ct) = LoopbackNet::pair();
     let server = ht.peer_id();
-    let hrt = host_over(Impaired::new(ht, link.clone(), 21), LEVEL);
-    let crt = client_over(Impaired::new(ct, link, 22), server, "Ann", LEVEL, 0);
+    let hrt = host_over(Impaired::new(ht, link.clone(), 21));
+    let crt = client_over(Impaired::new(ct, link, 22), server, "Ann", 0);
     let o = run_script(hrt, crt, 900);
     report("100 ms, 5 % loss", &o);
     check(&o);
@@ -352,12 +352,11 @@ fn the_replica_matches_the_host_over_crowded_wireless() {
     for seed in [1_u64, 2, 3] {
         let (ht, ct) = LoopbackNet::pair();
         let server = ht.peer_id();
-        let hrt = host_over(Impaired::new(ht, LinkConfig::bad_wifi(), seed), LEVEL);
+        let hrt = host_over(Impaired::new(ht, LinkConfig::bad_wifi(), seed));
         let crt = client_over(
             Impaired::new(ct, LinkConfig::bad_wifi(), seed + 100),
             server,
             "Ann",
-            LEVEL,
             0,
         );
         let o = run_script(hrt, crt, 900);

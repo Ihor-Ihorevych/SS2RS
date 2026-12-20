@@ -11,7 +11,7 @@ use ss2_world::collision::build_static;
 use ss2_world::scene::LevelScene;
 
 use crate::coop_net::{
-    AppClock, NetHostLink, client_frame, client_over, handshake, host_frame, level_hash,
+    AppClock, MOD_HASH, NetHostLink, client_frame, client_over, handshake, host_frame,
 };
 use crate::coop_runtime::{ConnState, HostRuntime, net_from_play};
 
@@ -49,9 +49,9 @@ fn a_client_session_ends_up_with_the_hosts_puppets_and_a_second_player() {
     let (ht, ct) = LoopbackNet::pair();
     let server = ht.peer_id();
     let mut cfg = HostConfig::new(handshake());
-    cfg.mod_hash = level_hash("test_room");
+    cfg.mod_hash = MOD_HASH;
     let mut hrt = HostRuntime::new(NetHostLink::new(HostEndpoint::new(ht, cfg)));
-    let mut crt = client_over(ct, server, "Ann", "test_room", 0);
+    let mut crt = client_over(ct, server, "Ann", 0);
 
     // The frames run on the clock of the real time; the loopback needs only that time passes, so the frames are paced.
     let clock = AppClock::new();
