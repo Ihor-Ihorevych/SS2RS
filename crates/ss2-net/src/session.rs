@@ -496,6 +496,8 @@ pub struct SessionServer {
     events: Vec<ServerEvent>,
     server_tick: u64,
     keepalive_seq: u32,
+    reserved: BTreeSet<u8>,
+    preferred: BTreeMap<PeerId, u8>,
 }
 
 fn name_is_valid(name: &str) -> bool {
@@ -525,6 +527,22 @@ impl SessionServer {
             events: Vec::new(),
             server_tick: 0,
             keepalive_seq: 0,
+            reserved: BTreeSet::new(),
+            preferred: BTreeMap::new(),
+        }
+    }
+
+    /// Slots held for players who dropped (see `ss2_net::reconnect`): they count as occupied for a new
+    /// player, so nobody else is given them. Replaces the earlier list.
+    pub fn set_reserved_slots(&mut self, slots: &[u8]) {
+        self.reserved = slots.iter().copied().collect();
+    }
+
+    /// The next hello from `peer` takes `slot` (a reserved one) instead of the lowest free slot, if that
+    /// slot is not in use. Used when the caller has recognised a returning player.
+    pub fn prefer_slot(&mut self, peer: PeerId, slot: u8) {
+        if self.preferred.len() < 64 {
+            self.preferred.insert(peer, slot);
         }
     }
 
@@ -610,7 +628,11 @@ impl SessionServer {
                 name,
                 password,
                 token,
-            } => self.on_hello(peer, handshake, mod_hash, name, &password, &token, now_us),
+            } => {
+                let out = self.on_hello(peer, handshake, mod_hash, name, &password, &token, now_us);
+                self.preferred.remove(&peer);
+                out
+            }
             Message::Keepalive(_) => {
                 if let Some(p) = self.peers.get_mut(&peer) {
                     p.last_heard = now_us;
@@ -687,7 +709,16 @@ impl SessionServer {
             self.record_failure(peer, now);
             return Self::refuse(peer, RefuseReason::BadPassword);
         }
-        if self.peers.len() >= usize::from(self.cfg.max_players) {
+        let preferred = self
+            .preferred
+            .remove(&peer)
+            .filter(|s| !self.peers.values().any(|p| p.slot == *s));
+        let held_others = self
+            .reserved
+            .iter()
+            .filter(|s| Some(**s) != preferred)
+            .count();
+        if self.peers.len() + held_others >= usize::from(self.cfg.max_players) {
             return Self::refuse(peer, RefuseReason::ServerFull);
         }
         if let Some(check) = &mut self.authenticator
@@ -695,9 +726,12 @@ impl SessionServer {
         {
             return Self::refuse(peer, RefuseReason::AuthFailed);
         }
-        let slot = (0..self.cfg.max_players)
-            .find(|s| !self.peers.values().any(|p| p.slot == *s))
-            .expect("there is room: counted above");
+        let slot = preferred.unwrap_or_else(|| {
+            (0..self.cfg.max_players)
+                .find(|s| !self.peers.values().any(|p| p.slot == *s) && !self.reserved.contains(s))
+                .expect("there is room: counted above")
+        });
+        self.reserved.remove(&slot);
         let welcome = Message::Welcome {
             handshake: self.cfg.handshake,
             mod_hash: self.cfg.mod_hash,
@@ -1973,6 +2007,27 @@ mod tests {
         }
         assert_eq!((s.connected(), s.tracked_failures()), (0, 0));
         assert!(s.take_events().is_empty());
+    }
+
+    #[test]
+    fn reserved_slots_are_not_given_away_and_a_preferred_slot_is_taken() {
+        let mut s = SessionServer::new(server_config()); // max 2 (see server_config)
+        let max = server_config().max_players;
+        assert!(max >= 2);
+        s.set_reserved_slots(&[0]);
+        s.handle(PeerId(1), hello_with("A", b""), 0);
+        let slot_a = s.take_events().iter().find_map(|e| match e {
+            ServerEvent::Joined { slot, .. } => Some(*slot),
+            _ => None,
+        });
+        assert_eq!(slot_a, Some(1), "slot 0 is held for somebody else");
+        s.prefer_slot(PeerId(2), 0);
+        s.handle(PeerId(2), hello_with("B", b""), 0);
+        let slot_b = s.take_events().iter().find_map(|e| match e {
+            ServerEvent::Joined { slot, .. } => Some(*slot),
+            _ => None,
+        });
+        assert_eq!(slot_b, Some(0), "the returning player gets the held slot");
     }
 
     #[test]

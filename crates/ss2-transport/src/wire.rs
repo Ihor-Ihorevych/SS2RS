@@ -26,6 +26,7 @@ const TAG_EVENT_ACK: u8 = 0x13;
 const TAG_SNAPSHOT: u8 = 0x14;
 const TAG_PING: u8 = 0x15;
 const TAG_PONG: u8 = 0x16;
+const TAG_SNAPSHOT_ACK: u8 = 0x17;
 
 /// One reliable event on the wire.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,6 +90,11 @@ pub enum Wire {
         client_us: u64,
         /// The host's clock.
         server_us: u64,
+    },
+    /// Client to host: the newest snapshot completed (rebuilt in full); a valid baseline for deltas.
+    SnapshotAck {
+        /// The host tick of that snapshot.
+        tick: u32,
     },
 }
 
@@ -198,6 +204,10 @@ pub fn encode(msg: &Wire) -> Vec<u8> {
             o.extend_from_slice(&client_us.to_le_bytes());
             o.extend_from_slice(&server_us.to_le_bytes());
         }
+        Wire::SnapshotAck { tick } => {
+            o.push(TAG_SNAPSHOT_ACK);
+            o.extend_from_slice(&tick.to_le_bytes());
+        }
     }
     debug_assert!(o.len() <= MAX_DATAGRAM, "wire datagram too large");
     o
@@ -262,6 +272,7 @@ pub fn decode(bytes: &[u8]) -> Result<Wire, WireError> {
             client_us: r.u64()?,
             server_us: r.u64()?,
         },
+        TAG_SNAPSHOT_ACK => Wire::SnapshotAck { tick: r.u32()? },
         _ => return Err(WireError::BadTag),
     })
 }
@@ -299,6 +310,7 @@ mod tests {
                 client_us: 5,
                 server_us: 6,
             },
+            Wire::SnapshotAck { tick: 12 },
         ];
         for m in msgs {
             assert_eq!(decode(&encode(&m)), Ok(m));

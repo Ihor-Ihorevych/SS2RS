@@ -1,0 +1,342 @@
+//! The snapshot stream over a bad link: deltas, lost baselines, reconnecting to the same seat.
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use ss2_net::netsim::LinkConfig;
+use ss2_net::protocol::{Handshake, ProtocolVersion};
+use ss2_net::session::PeerId;
+use ss2_transport::{
+    ClientConfig, ClientEndpoint, ClientEvent, HostConfig, HostEndpoint, HostEvent, Impaired,
+    Impairment, LoopbackNet, LoopbackTransport, Transport, TransportError,
+};
+
+const STEP: u64 = 16_667;
+const BLOB: usize = 20_000;
+
+fn hs() -> Handshake {
+    Handshake {
+        version: ProtocolVersion::new(1, 0),
+        schema_hash: 7,
+    }
+}
+
+/// A transport that can be switched to drop everything it sends.
+struct Gate {
+    inner: LoopbackTransport,
+    blackout: Rc<Cell<bool>>,
+}
+
+impl Transport for Gate {
+    fn send(&mut self, to: PeerId, bytes: &[u8]) -> Result<(), TransportError> {
+        if self.blackout.get() {
+            return Ok(());
+        }
+        self.inner.send(to, bytes)
+    }
+    fn recv(&mut self) -> Option<(PeerId, Vec<u8>)> {
+        self.inner.recv()
+    }
+    fn forget(&mut self, peer: PeerId) {
+        self.inner.forget(peer);
+    }
+}
+
+/// A blob that changes a little every tick, deterministically.
+fn blob(tick: u32) -> Vec<u8> {
+    let mut b: Vec<u8> = (0..BLOB as u32).map(|i| (i * 7 % 253) as u8).collect();
+    for t in 0..=tick {
+        for k in 0..12u32 {
+            let at = ((t * 7919 + k * 1543) as usize) % BLOB;
+            b[at] = b[at].wrapping_add(1 + (t % 5) as u8);
+        }
+    }
+    b
+}
+
+struct Rig<H: Transport, C: Transport> {
+    host: HostEndpoint<H>,
+    client: ClientEndpoint<C>,
+    now: u64,
+    host_events: Vec<HostEvent>,
+    client_events: Vec<ClientEvent>,
+}
+
+impl<H: Transport, C: Transport> Rig<H, C> {
+    fn step(&mut self) {
+        self.now += STEP;
+        self.host_events.extend(self.host.poll(self.now));
+        self.client_events.extend(self.client.poll(self.now));
+        self.host.flush(self.now);
+        self.client.flush(self.now);
+    }
+}
+
+fn rig(imp: Impairment) -> Rig<LoopbackTransport, LoopbackTransport> {
+    let net = LoopbackNet::with_impairment(imp);
+    let (ht, ct) = (net.node(), net.node());
+    let server = ht.peer_id();
+    Rig {
+        host: HostEndpoint::new(ht, HostConfig::new(hs())),
+        client: ClientEndpoint::connect(ct, server, ClientConfig::new(hs(), "Sam"), 0),
+        now: 0,
+        host_events: Vec::new(),
+        client_events: Vec::new(),
+    }
+}
+
+fn snapshots(ev: &[ClientEvent]) -> Vec<(u32, &Vec<u8>)> {
+    ev.iter()
+        .filter_map(|e| match e {
+            ClientEvent::Snapshot { tick, bytes, .. } => Some((*tick, bytes)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_slowly_changing_blob_arrives_intact_under_loss_and_reorder_in_a_small_fraction_of_the_bytes() {
+    let mut r = rig(Impairment {
+        loss_permille: 100,
+        duplicate_permille: 20,
+        reorder_permille: 100,
+        seed: 11,
+    });
+    for _ in 0..30 {
+        r.step();
+    }
+    for tick in 0..300u32 {
+        r.host.send_snapshot(1, tick, 0, &blob(tick));
+        r.step();
+    }
+    for _ in 0..30 {
+        r.step();
+    }
+    let got = snapshots(&r.client_events);
+    println!("{:?}\n{:?}", r.host.stats(), r.client.stats());
+    assert!(got.len() > 150, "only {} snapshots arrived", got.len());
+    for (tick, bytes) in &got {
+        assert_eq!(**bytes, blob(*tick), "tick {tick} is wrong");
+    }
+    let s = r.host.stats();
+    assert!(s.delta_snapshots > 150, "{s:?}");
+    let ratio = s.snapshot_payload_bytes as f64 / s.snapshot_raw_bytes as f64;
+    println!(
+        "delta ratio {ratio:.4} (full {} delta {})",
+        s.full_snapshots, s.delta_snapshots
+    );
+    assert!(ratio < 0.12, "{ratio}");
+    let c = r.client.stats();
+    assert!(c.delta_snapshots > 100 && c.full_snapshots >= 1);
+    assert!(c.interpolation_delay_us >= 20_000);
+}
+
+#[test]
+fn a_lost_baseline_recovers_with_a_full_snapshot() {
+    let blackout = Rc::new(Cell::new(false));
+    let net = LoopbackNet::new();
+    let (ht, ct) = (net.node(), net.node());
+    let server = ht.peer_id();
+    let mut r = Rig {
+        host: HostEndpoint::new(ht, HostConfig::new(hs())),
+        client: ClientEndpoint::connect(
+            Gate {
+                inner: ct,
+                blackout: blackout.clone(),
+            },
+            server,
+            ClientConfig::new(hs(), "Sam"),
+            0,
+        ),
+        now: 0,
+        host_events: Vec::new(),
+        client_events: Vec::new(),
+    };
+    for _ in 0..10 {
+        r.step();
+    }
+    let mut tick = 0u32;
+    for _ in 0..40 {
+        r.host.send_snapshot(1, tick, 0, &blob(tick));
+        r.step();
+        tick += 1;
+    }
+    assert!(r.client.last_baseline_tick() != u32::MAX, "deltas flow");
+    // The client's acknowledgements stop for a long while: the host runs out of baselines.
+    blackout.set(true);
+    for _ in 0..200 {
+        r.host.send_snapshot(1, tick, 0, &blob(tick));
+        r.step();
+        tick += 1;
+    }
+    blackout.set(false);
+    r.client_events.clear();
+    for _ in 0..120 {
+        r.host.send_snapshot(1, tick, 0, &blob(tick));
+        r.step();
+        tick += 1;
+    }
+    let got = snapshots(&r.client_events);
+    assert!(!got.is_empty(), "the stream recovered");
+    for (t, bytes) in &got {
+        assert_eq!(**bytes, blob(*t));
+    }
+    assert!(got.len() > 60, "{}", got.len());
+}
+
+#[test]
+fn a_client_back_within_the_hold_gets_its_seat_and_one_back_later_a_new_one() {
+    for (away_us, same_seat) in [(30_000_000u64, true), (95_000_000, false)] {
+        let blackout = Rc::new(Cell::new(false));
+        let net = LoopbackNet::new();
+        let (ht, ct) = (net.node(), net.node());
+        let server = ht.peer_id();
+        let mut r = Rig {
+            host: HostEndpoint::new(ht, HostConfig::new(hs())),
+            client: ClientEndpoint::connect(
+                Gate {
+                    inner: ct,
+                    blackout: blackout.clone(),
+                },
+                server,
+                ClientConfig::new(hs(), "Sam"),
+                0,
+            ),
+            now: 0,
+            host_events: Vec::new(),
+            client_events: Vec::new(),
+        };
+        for _ in 0..30 {
+            r.step();
+        }
+        assert!(r.client.is_connected());
+        r.host_events.clear();
+        // Nothing the client sends gets through for a while; both sides go on polling.
+        blackout.set(true);
+        let until = r.now + away_us;
+        while r.now < until {
+            r.now += 250_000;
+            r.host_events.extend(r.host.poll(r.now));
+            r.client_events.extend(r.client.poll(r.now));
+        }
+        if same_seat {
+            assert!(
+                !r.host_events
+                    .iter()
+                    .any(|e| matches!(e, HostEvent::Left { .. })),
+                "{:?}",
+                r.host_events
+            );
+        } else {
+            assert!(r.host_events.contains(&HostEvent::Left { slot: 1 }));
+        }
+        assert!(r.client_events.contains(&ClientEvent::Reconnecting));
+        r.client_events.clear();
+        r.host_events.clear();
+        blackout.set(false);
+        for _ in 0..1500 {
+            r.step();
+            if r.client.is_connected() {
+                break;
+            }
+        }
+        for _ in 0..30 {
+            r.step();
+        }
+        assert!(r.client.is_connected(), "{:?}", r.client_events);
+        assert!(
+            r.client_events
+                .contains(&ClientEvent::Connected { slot: 1 })
+        );
+        if same_seat {
+            assert!(
+                r.host_events.contains(&HostEvent::Rejoined { slot: 1 }),
+                "{:?}",
+                r.host_events
+            );
+        } else {
+            assert!(
+                r.host_events.contains(&HostEvent::Joined {
+                    slot: 1,
+                    name: "Sam".to_owned()
+                }),
+                "{:?}",
+                r.host_events
+            );
+        }
+        // And the stream works again, from a full snapshot.
+        r.client_events.clear();
+        for t in 0..30u32 {
+            r.host.send_snapshot(1, 5000 + t, 0, &blob(t));
+            r.step();
+        }
+        let got = snapshots(&r.client_events);
+        assert!(got.len() > 20, "{}", got.len());
+        assert_eq!(got[0].1, &blob(got[0].0 - 5000));
+    }
+}
+
+#[test]
+fn a_held_seat_is_not_given_to_somebody_else() {
+    let net = LoopbackNet::new();
+    let (ht, c1, c2) = (net.node(), net.node(), net.node());
+    let server = ht.peer_id();
+    let mut hc = HostConfig::new(hs());
+    hc.max_players = 2; // the host and one client
+    let mut host = HostEndpoint::new(ht, hc);
+    let mut a = ClientEndpoint::connect(c1, server, ClientConfig::new(hs(), "Sam"), 0);
+    let mut now = 0;
+    for _ in 0..10 {
+        now += STEP;
+        host.poll(now);
+        a.poll(now);
+    }
+    assert!(a.is_connected());
+    // Sam goes dark; the host times him out and holds the seat.
+    while now < 15_000_000 {
+        now += 500_000;
+        host.poll(now);
+    }
+    let mut b = ClientEndpoint::connect(c2, server, ClientConfig::new(hs(), "Max"), now);
+    let mut refused = false;
+    for _ in 0..30 {
+        now += STEP;
+        host.poll(now);
+        refused |= b
+            .poll(now)
+            .iter()
+            .any(|e| matches!(e, ClientEvent::Refused { .. }));
+    }
+    assert!(refused && !b.is_connected());
+    assert_eq!(host.stats().held_seats, 1);
+}
+
+#[test]
+fn the_impaired_link_delays_a_whole_session() {
+    let net = LoopbackNet::new();
+    let (ht, ct) = (net.node(), net.node());
+    let server = ht.peer_id();
+    let link = LinkConfig {
+        latency_us: 50_000,
+        ..LinkConfig::default()
+    };
+    let mut r = Rig {
+        host: HostEndpoint::new(ht, HostConfig::new(hs())),
+        client: ClientEndpoint::connect(
+            Impaired::new(ct, link, 3),
+            server,
+            ClientConfig::new(hs(), "Sam"),
+            0,
+        ),
+        now: 0,
+        host_events: Vec::new(),
+        client_events: Vec::new(),
+    };
+    for _ in 0..120 {
+        r.step();
+    }
+    assert!(r.client.is_connected());
+    // Pings cross the delayed link both ways: about 100 ms round trip.
+    let rtt = r.client.rtt_us().expect("measured");
+    assert!((90_000..=140_000).contains(&rtt), "{rtt}");
+}

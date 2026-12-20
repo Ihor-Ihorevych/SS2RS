@@ -6,19 +6,27 @@
 //!
 //! Time is an argument (`now_us`, one monotonic clock per endpoint); nothing here reads a clock.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
+use std::hash::{BuildHasher, Hasher, RandomState};
 
 use ss2_net::events::{EventConfig, EventCursor, EventEntry, EventLog, EventPacket, EventReceiver};
 use ss2_net::inputstream::{
     InputBuffer, InputConfig, InputFrame, InputPacket, InputSender, InputTake,
 };
+use ss2_net::netstats::LinkMeter;
 use ss2_net::protocol::Handshake;
+use ss2_net::reconnect::{
+    Backoff, BackoffPolicy, Claim, Outcome, Retry, SeatKeeper, SeatPolicy, Token,
+};
 use ss2_net::session::{
     self, ClientConfig as SessionClientConfig, ClientEvent as SessionClientEvent, DisconnectReason,
     Message, Outgoing, PeerId, ServerConfig, ServerEvent, SessionClient, SessionServer,
 };
+use ss2_net::snapshots::{DelayConfig, InterpolationDelay};
 use ss2_net::timesync::{ClockSync, SyncConfig};
 
+use crate::counted::Counted;
+use crate::delta::{apply_delta, encode_delta};
 use crate::wire::{
     self, FIRST_WIRE_TAG, FRAGMENT_PAYLOAD, MAX_EVENT_BYTES, MAX_FRAGMENTS, MAX_INPUT_BYTES,
     NO_BASELINE, Wire, WireEvent,
@@ -29,6 +37,19 @@ use crate::{MAX_DATAGRAM, Transport};
 const MAX_CATCH_UP_TICKS: u32 = 120;
 /// Snapshots being reassembled at once; older partial ones are dropped.
 const MAX_PARTIAL_SNAPSHOTS: usize = 4;
+/// How many sent snapshots the host keeps per client as possible baselines, and how many rebuilt
+/// ones the client keeps.
+const SNAPSHOT_HISTORY: usize = 64;
+/// With no acknowledgement progress for this long the host stops trusting its baseline and sends full snapshots.
+const STALL_US: u64 = 2_000_000;
+/// With no usable baseline the same whole snapshot is sent again after this long (the client merges the
+/// fragments it lacks), up to `MAX_FULL_RESENDS` times.
+const FULL_RESEND_US: u64 = 80_000;
+const MAX_FULL_RESENDS: u8 = 4;
+/// After those resends a fresh whole snapshot waits this long.
+const FULL_CYCLE_US: u64 = 1_000_000;
+/// How long one reconnect attempt waits for the host before the next backoff step.
+const RECONNECT_ATTEMPT_US: u64 = 3_000_000;
 
 fn send_wire<T: Transport>(t: &mut T, to: PeerId, w: &Wire) {
     let _ = t.send(to, &wire::encode(w));
@@ -53,10 +74,13 @@ pub struct HostConfig {
     pub mod_hash: u64,
     /// A client silent for longer than this (microseconds) is dropped.
     pub idle_timeout_us: u64,
+    /// How long the seat of a client that went silent is held for it to come back with its token
+    /// (microseconds); [`HostEvent::Left`] is reported when the hold ends. 0 frees the seat at once.
+    pub seat_hold_us: u64,
 }
 
 impl HostConfig {
-    /// Four players, no password, 60 Hz, a 10 s idle timeout.
+    /// Four players, no password, 60 Hz, a 10 s idle timeout, seats held 60 s.
     pub fn new(handshake: Handshake) -> Self {
         Self {
             handshake,
@@ -65,6 +89,7 @@ impl HostConfig {
             tick_hz: 60,
             mod_hash: 0,
             idle_timeout_us: 10_000_000,
+            seat_hold_us: 60_000_000,
         }
     }
 }
@@ -79,7 +104,13 @@ pub enum HostEvent {
         /// The player's name.
         name: String,
     },
-    /// A client left, was kicked or went silent.
+    /// A client that had gone silent came back with its token and has its seat again. The app should
+    /// resend whatever state the client missed (its next snapshot is a full one).
+    Rejoined {
+        /// The seat.
+        slot: u8,
+    },
+    /// A client left, was kicked, or stayed away past the seat hold.
     Left {
         /// The seat that is free again.
         slot: u8,
@@ -95,21 +126,79 @@ pub enum HostEvent {
     },
 }
 
+/// What the host has sent and received, for an overlay and for tests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HostNetStats {
+    /// Bytes sent in the last full second.
+    pub bytes_out_per_sec: u64,
+    /// Bytes received in the last full second.
+    pub bytes_in_per_sec: u64,
+    /// Bytes sent in all.
+    pub bytes_out_total: u64,
+    /// Bytes received in all.
+    pub bytes_in_total: u64,
+    /// Snapshots sent whole.
+    pub full_snapshots: u64,
+    /// Snapshots sent as deltas.
+    pub delta_snapshots: u64,
+    /// What the snapshots sent would have cost whole, in bytes.
+    pub snapshot_raw_bytes: u64,
+    /// What they cost as sent (deltas or full), in bytes of payload.
+    pub snapshot_payload_bytes: u64,
+    /// Seats held for clients that went silent.
+    pub held_seats: usize,
+}
+
+/// The snapshots sent to one client, and which of them it has confirmed.
+struct SnapshotHistory {
+    sent: VecDeque<(u32, Vec<u8>)>,
+    acked: Option<u32>,
+    last_full_us: Option<u64>,
+    pending_full: Option<u32>,
+    resends: u8,
+    last_progress_us: u64,
+}
+
+impl SnapshotHistory {
+    fn new(now_us: u64) -> Self {
+        Self {
+            sent: VecDeque::new(),
+            acked: None,
+            last_full_us: None,
+            pending_full: None,
+            resends: 0,
+            last_progress_us: now_us,
+        }
+    }
+}
+
 struct HostClient {
     slot: u8,
     cursor: EventCursor,
     inputs: Option<InputBuffer<Vec<u8>>>,
     next_tick: u32,
+    snaps: SnapshotHistory,
+}
+
+fn token_of(bytes: &[u8]) -> Option<Token> {
+    Token::try_from(bytes).ok()
 }
 
 /// The host side: sessions, inputs in, snapshots and reliable events out.
 pub struct HostEndpoint<T: Transport> {
-    transport: T,
+    transport: Counted<T>,
     server: SessionServer,
     clients: BTreeMap<PeerId, HostClient>,
+    /// Clients that went silent, by slot, kept while their seat is held.
+    held_clients: BTreeMap<u8, HostClient>,
+    seats: SeatKeeper,
+    /// The slot a hello being handled is resuming, and the token it carried.
+    resume: Option<(PeerId, u8)>,
+    hello_token: Option<(PeerId, Token)>,
     log: EventLog<Vec<u8>>,
     tick: u32,
     pending: Vec<HostEvent>,
+    stats: HostNetStats,
 }
 
 impl<T: Transport> HostEndpoint<T> {
@@ -121,19 +210,46 @@ impl<T: Transport> HostEndpoint<T> {
         sc.tick_hz = cfg.tick_hz;
         sc.mod_hash = cfg.mod_hash;
         sc.idle_timeout_us = cfg.idle_timeout_us;
+        let policy = SeatPolicy {
+            grace_us: cfg.seat_hold_us,
+            max_held: if cfg.seat_hold_us == 0 {
+                0
+            } else {
+                usize::from(sc.max_players)
+            },
+            ..SeatPolicy::default()
+        };
         Self {
-            transport,
+            transport: Counted::new(transport),
             server: SessionServer::new(sc),
             clients: BTreeMap::new(),
+            held_clients: BTreeMap::new(),
+            seats: SeatKeeper::new(policy),
+            resume: None,
+            hello_token: None,
             log: EventLog::new(EventConfig::default()),
             tick: 0,
             pending: Vec::new(),
+            stats: HostNetStats::default(),
         }
     }
 
     /// The transport (for its local address and the like).
     pub fn transport(&self) -> &T {
-        &self.transport
+        &self.transport.inner
+    }
+
+    /// Traffic and snapshot counters.
+    pub fn stats(&self) -> HostNetStats {
+        let now = self.transport.now_us;
+        HostNetStats {
+            bytes_out_per_sec: self.transport.out.per_sec(now),
+            bytes_in_per_sec: self.transport.inn.per_sec(now),
+            bytes_out_total: self.transport.out.total(),
+            bytes_in_total: self.transport.inn.total(),
+            held_seats: self.seats.held_count(),
+            ..self.stats
+        }
     }
 
     /// Tells the endpoint the next tick the host will simulate. [`poll`](Self::poll) hands out
@@ -162,31 +278,93 @@ impl<T: Transport> HostEndpoint<T> {
         }
     }
 
+    fn sync_reserved(&mut self) {
+        let held: Vec<u8> = self
+            .seats
+            .held_slots()
+            .into_iter()
+            .map(|s| s.saturating_sub(1))
+            .collect();
+        self.server.set_reserved_slots(&held);
+    }
+
     fn drain_server_events(&mut self) {
+        let now = self.transport.now_us;
         for ev in self.server.take_events() {
             match ev {
                 ServerEvent::Joined { peer, slot, name } => {
+                    let slot = slot + 1;
+                    if self.resume == Some((peer, slot)) {
+                        self.resume = None;
+                        if let Some(mut c) = self.held_clients.remove(&slot) {
+                            c.snaps = SnapshotHistory::new(now);
+                            self.clients.insert(peer, c);
+                            self.pending.push(HostEvent::Rejoined { slot });
+                            self.sync_reserved();
+                            continue;
+                        }
+                    }
+                    if let Some((_, token)) = self.hello_token.filter(|(p, _)| *p == peer) {
+                        self.seats.player_joined(slot, &name, token);
+                    }
                     self.clients.insert(
                         peer,
                         HostClient {
-                            slot: slot + 1,
+                            slot,
                             cursor: self.log.join_cursor(),
                             inputs: None,
                             next_tick: 0,
+                            snaps: SnapshotHistory::new(now),
                         },
                     );
-                    self.pending.push(HostEvent::Joined {
-                        slot: slot + 1,
-                        name,
-                    });
+                    self.pending.push(HostEvent::Joined { slot, name });
                 }
-                ServerEvent::Left { peer, slot, .. } => {
-                    self.clients.remove(&peer);
+                ServerEvent::Left {
+                    peer, slot, reason, ..
+                } => {
+                    let slot = slot + 1;
+                    let client = self.clients.remove(&peer);
                     self.transport.forget(peer);
-                    self.pending.push(HostEvent::Left { slot: slot + 1 });
+                    let acked = client
+                        .as_ref()
+                        .and_then(|c| c.snaps.acked)
+                        .map_or(0, u64::from);
+                    if self.seats.player_left(slot, reason, now, acked) == Outcome::Held {
+                        if let Some(c) = client {
+                            self.held_clients.insert(slot, c);
+                        }
+                        self.sync_reserved();
+                    } else {
+                        self.pending.push(HostEvent::Left { slot });
+                    }
                 }
             }
         }
+    }
+
+    fn on_hello(&mut self, peer: PeerId, msg: Message, now_us: u64) {
+        if let Message::Hello { token, name, .. } = &msg
+            && !self.clients.contains_key(&peer)
+            && let Some(token) = token_of(token)
+        {
+            self.hello_token = Some((peer, token));
+            if let Claim::Resume { slot, .. } = self.seats.claim(&token, name, now_us) {
+                self.server.prefer_slot(peer, slot.saturating_sub(1));
+                self.resume = Some((peer, slot));
+            }
+        }
+        let out = self.server.handle(peer, msg, now_us);
+        self.send_outgoing(out);
+        self.drain_server_events();
+        // A claimed seat whose hello was then refused (wrong password and the like) is held again.
+        if let Some((p, slot)) = self.resume.take()
+            && p == peer
+        {
+            self.seats
+                .player_left(slot, ss2_net::session::LeaveReason::TimedOut, now_us, 0);
+            self.sync_reserved();
+        }
+        self.hello_token = None;
     }
 
     fn on_datagram(&mut self, peer: PeerId, bytes: &[u8], now_us: u64) {
@@ -194,9 +372,7 @@ impl<T: Transport> HostEndpoint<T> {
         if tag < FIRST_WIRE_TAG {
             match session::decode(bytes) {
                 Ok(msg) => {
-                    let out = self.server.handle(peer, msg, now_us);
-                    self.send_outgoing(out);
-                    self.drain_server_events();
+                    self.on_hello(peer, msg, now_us);
                 }
                 Err(_) => {
                     if !self.clients.contains_key(&peer) {
@@ -241,6 +417,19 @@ impl<T: Transport> HostEndpoint<T> {
                     c.cursor.ack(seq);
                 }
             }
+            Wire::SnapshotAck { tick } => {
+                if let Some(c) = self.clients.get_mut(&peer) {
+                    let s = &mut c.snaps;
+                    if s.acked.is_none_or(|a| tick > a) && s.sent.iter().any(|(t, _)| *t == tick) {
+                        s.acked = Some(tick);
+                        s.pending_full = None;
+                        s.last_progress_us = now_us;
+                        while s.sent.front().is_some_and(|(t, _)| *t < tick) {
+                            s.sent.pop_front();
+                        }
+                    }
+                }
+            }
             Wire::Ping { client_us } => send_wire(
                 &mut self.transport,
                 peer,
@@ -255,12 +444,21 @@ impl<T: Transport> HostEndpoint<T> {
 
     /// Receives everything that arrived, runs the session and its timeouts, and returns what happened.
     pub fn poll(&mut self, now_us: u64) -> Vec<HostEvent> {
+        self.transport.advance(now_us);
         while let Some((peer, bytes)) = self.transport.recv() {
             self.on_datagram(peer, &bytes, now_us);
         }
         let out = self.server.tick(now_us, u64::from(self.tick));
         self.send_outgoing(out);
         self.drain_server_events();
+        let gone = self.seats.expire(now_us);
+        if !gone.is_empty() {
+            for slot in gone {
+                self.held_clients.remove(&slot);
+                self.pending.push(HostEvent::Left { slot });
+            }
+            self.sync_reserved();
+        }
         let mut events = std::mem::take(&mut self.pending);
         let upto = self.tick;
         for c in self.clients.values_mut() {
@@ -285,13 +483,89 @@ impl<T: Transport> HostEndpoint<T> {
 
     /// Sends the snapshot of `tick` to the client in `slot`, split over datagrams. `acked_input_tick`
     /// (see [`input_ack`](Self::input_ack)) tells the client which of its inputs the host has.
-    /// A blob that would need more than 1024 fragments is dropped.
+    ///
+    /// The blob is sent as a delta (XOR and zero-run coding, [`crate::delta`]) against the newest snapshot
+    /// the client has confirmed, when that is smaller; otherwise whole. With no usable baseline (a new
+    /// client, a lost one, no confirmation for 2 s) a whole snapshot goes out and is repeated (same tick, the client merges the
+    /// fragments it lacks) up to 4 times 80 ms apart; the calls in between send nothing new. A blob that would need more than 1024 fragments is dropped.
     pub fn send_snapshot(&mut self, slot: u8, tick: u32, acked_input_tick: u32, bytes: &[u8]) {
-        self.send_snapshot_delta(slot, tick, acked_input_tick, NO_BASELINE, bytes);
+        self.tick = self.tick.max(tick.saturating_add(1));
+        let now = self.transport.now_us;
+        let Some((&peer, c)) = self.clients.iter_mut().find(|(_, c)| c.slot == slot) else {
+            return;
+        };
+        let s = &mut c.snaps;
+        let stalled = now.saturating_sub(s.last_progress_us) >= STALL_US;
+        let base = if stalled {
+            None
+        } else {
+            s.acked.and_then(|a| s.sent.iter().find(|(t, _)| *t == a))
+        };
+        if base.is_none()
+            && let (Some(ft), Some(last)) = (s.pending_full, s.last_full_us)
+        {
+            let since = now.saturating_sub(last);
+            if s.resends < MAX_FULL_RESENDS {
+                if since >= FULL_RESEND_US
+                    && let Some((_, old)) = s.sent.iter().find(|(t, _)| *t == ft)
+                {
+                    s.resends += 1;
+                    s.last_full_us = Some(now);
+                    let old = old.clone();
+                    send_fragments(
+                        &mut self.transport,
+                        peer,
+                        ft,
+                        acked_input_tick,
+                        NO_BASELINE,
+                        &old,
+                    );
+                } else if since >= FULL_RESEND_US {
+                    s.pending_full = None;
+                }
+                return;
+            }
+            if since < FULL_CYCLE_US {
+                return;
+            }
+        }
+        let mut payload = None;
+        if let Some((bt, bb)) = base {
+            let d = encode_delta(bb, bytes);
+            if d.len() < bytes.len() {
+                payload = Some((d, *bt));
+            }
+        }
+        let (payload, baseline) = payload.unwrap_or_else(|| (bytes.to_vec(), NO_BASELINE));
+        if payload.len().div_ceil(FRAGMENT_PAYLOAD).max(1) > MAX_FRAGMENTS {
+            return;
+        }
+        if baseline == NO_BASELINE {
+            s.last_full_us = Some(now);
+            s.pending_full = Some(tick);
+            s.resends = 0;
+            self.stats.full_snapshots += 1;
+        } else {
+            self.stats.delta_snapshots += 1;
+        }
+        self.stats.snapshot_raw_bytes += bytes.len() as u64;
+        self.stats.snapshot_payload_bytes += payload.len() as u64;
+        s.sent.push_back((tick, bytes.to_vec()));
+        while s.sent.len() > SNAPSHOT_HISTORY {
+            s.sent.pop_front();
+        }
+        send_fragments(
+            &mut self.transport,
+            peer,
+            tick,
+            acked_input_tick,
+            baseline,
+            &payload,
+        );
     }
 
-    /// As [`send_snapshot`](Self::send_snapshot), for a blob that is a delta against `baseline_tick`
-    /// (the endpoint only carries the number; T08-039 does the deltas).
+    /// As [`send_snapshot`](Self::send_snapshot) but sends `bytes` exactly as given, for a blob the
+    /// caller has already made a delta of against `baseline_tick` (no history is kept for it).
     pub fn send_snapshot_delta(
         &mut self,
         slot: u8,
@@ -304,27 +578,17 @@ impl<T: Transport> HostEndpoint<T> {
         let Some((&peer, _)) = self.clients.iter().find(|(_, c)| c.slot == slot) else {
             return;
         };
-        let count = bytes.len().div_ceil(FRAGMENT_PAYLOAD).max(1);
-        if count > MAX_FRAGMENTS {
+        if bytes.len().div_ceil(FRAGMENT_PAYLOAD).max(1) > MAX_FRAGMENTS {
             return;
         }
-        let count16 = u16::try_from(count).unwrap_or(u16::MAX);
-        for i in 0..count {
-            let lo = i * FRAGMENT_PAYLOAD;
-            let hi = (lo + FRAGMENT_PAYLOAD).min(bytes.len());
-            send_wire(
-                &mut self.transport,
-                peer,
-                &Wire::Snapshot {
-                    tick,
-                    acked_input_tick,
-                    baseline_tick,
-                    index: u16::try_from(i).unwrap_or(u16::MAX),
-                    count: count16,
-                    data: bytes[lo.min(hi)..hi].to_vec(),
-                },
-            );
-        }
+        send_fragments(
+            &mut self.transport,
+            peer,
+            tick,
+            acked_input_tick,
+            baseline_tick,
+            bytes,
+        );
     }
 
     /// Queues a reliable, ordered event for every client (delivered by [`flush`](Self::flush) and repeated until
@@ -346,7 +610,8 @@ impl<T: Transport> HostEndpoint<T> {
     }
 
     /// Sends what is queued: unacknowledged events and input acknowledgements.
-    pub fn flush(&mut self, _now_us: u64) {
+    pub fn flush(&mut self, now_us: u64) {
+        self.transport.advance(now_us);
         self.log.prune(u64::from(self.tick));
         for (peer, c) in &self.clients {
             let packet = self.log.packet(&c.cursor);
@@ -358,6 +623,7 @@ impl<T: Transport> HostEndpoint<T> {
                 send_wire(&mut self.transport, *peer, &Wire::InputAck { tick });
             }
         }
+        self.transport.advance(now_us);
     }
 
     /// Tells every client the host is stopping.
@@ -365,6 +631,34 @@ impl<T: Transport> HostEndpoint<T> {
         let out = self.server.shutdown();
         self.send_outgoing(out);
         self.drain_server_events();
+    }
+}
+
+fn send_fragments<T: Transport>(
+    t: &mut T,
+    peer: PeerId,
+    tick: u32,
+    acked_input_tick: u32,
+    baseline_tick: u32,
+    bytes: &[u8],
+) {
+    let count = bytes.len().div_ceil(FRAGMENT_PAYLOAD).max(1);
+    let count16 = u16::try_from(count).unwrap_or(u16::MAX);
+    for i in 0..count {
+        let lo = i * FRAGMENT_PAYLOAD;
+        let hi = (lo + FRAGMENT_PAYLOAD).min(bytes.len());
+        send_wire(
+            t,
+            peer,
+            &Wire::Snapshot {
+                tick,
+                acked_input_tick,
+                baseline_tick,
+                index: u16::try_from(i).unwrap_or(u16::MAX),
+                count: count16,
+                data: bytes[lo.min(hi)..hi].to_vec(),
+            },
+        );
     }
 }
 
@@ -401,10 +695,16 @@ pub struct ClientConfig {
     pub mod_hash: u64,
     /// The host silent for longer than this (microseconds) ends the connection.
     pub idle_timeout_us: u64,
+    /// The secret that lets this client take its seat back after a drop (16 bytes). Empty: the endpoint
+    /// makes a random one.
+    pub token: Vec<u8>,
+    /// How the client retries after a lost connection (`None`: it does not, and reports
+    /// [`ClientEvent::Disconnected`] at once).
+    pub reconnect: Option<BackoffPolicy>,
 }
 
 impl ClientConfig {
-    /// No password, a 10 s idle timeout.
+    /// No password, a 10 s idle timeout, a random seat token, reconnecting with the default backoff.
     pub fn new(handshake: Handshake, name: &str) -> Self {
         Self {
             handshake,
@@ -412,6 +712,8 @@ impl ClientConfig {
             password: Vec::new(),
             mod_hash: 0,
             idle_timeout_us: 10_000_000,
+            token: Vec::new(),
+            reconnect: Some(BackoffPolicy::default()),
         }
     }
 }
@@ -419,7 +721,7 @@ impl ClientConfig {
 /// What happened on the client.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClientEvent {
-    /// The host admitted us to `slot` (1 or more).
+    /// The host admitted us to `slot` (1 or more). Reported again after a successful reconnect.
     Connected {
         /// Our seat.
         slot: u8,
@@ -429,13 +731,16 @@ pub enum ClientEvent {
         /// A sentence for the player.
         reason: String,
     },
-    /// A complete snapshot, newer than any before it.
+    /// The host went silent; the client keeps trying to get its seat back. [`ClientEvent::Connected`]
+    /// follows on success, [`ClientEvent::Disconnected`] when it gives up.
+    Reconnecting,
+    /// A complete snapshot (a delta is already applied), newer than any before it.
     Snapshot {
         /// The host tick.
         tick: u32,
         /// The host has our inputs up to this tick.
         acked_input_tick: u32,
-        /// The game's bytes (see [`ClientEndpoint::last_baseline_tick`] for deltas).
+        /// The game's bytes, whole.
         bytes: Vec<u8>,
     },
     /// A reliable event, once, in order.
@@ -450,6 +755,39 @@ pub enum ClientEvent {
     },
 }
 
+/// What the client has measured, for an overlay and for the renderer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClientNetStats {
+    /// Bytes received in the last full second.
+    pub bytes_in_per_sec: u64,
+    /// Bytes sent in the last full second.
+    pub bytes_out_per_sec: u64,
+    /// Bytes received in all.
+    pub bytes_in_total: u64,
+    /// Bytes sent in all.
+    pub bytes_out_total: u64,
+    /// Snapshots completed that were sent whole.
+    pub full_snapshots: u64,
+    /// Snapshots completed that were deltas.
+    pub delta_snapshots: u64,
+    /// The payload size of the latest whole snapshot.
+    pub last_full_bytes: usize,
+    /// The payload size of the latest delta.
+    pub last_delta_bytes: usize,
+    /// Deltas thrown away because their baseline was missing or they did not apply.
+    pub dropped_deltas: u64,
+    /// Snapshots that never completed or were thrown away, of the latest ones, in parts per thousand.
+    pub loss_permille: Option<u32>,
+    /// The round trip to the host, once measured (microseconds).
+    pub rtt_us: Option<u64>,
+    /// How unevenly snapshots arrive (microseconds).
+    pub snapshot_jitter_us: u64,
+    /// How far behind the host's clock to render (microseconds).
+    pub interpolation_delay_us: u64,
+    /// Failed attempts of the current reconnect (0 when connected).
+    pub reconnect_attempts: u32,
+}
+
 struct Partial {
     acked_input_tick: u32,
     baseline_tick: u32,
@@ -458,46 +796,90 @@ struct Partial {
     parts: Vec<Option<Vec<u8>>>,
 }
 
+struct Reconnect {
+    backoff: Backoff,
+    trying: bool,
+}
+
 /// The client side: inputs out, snapshots and events in, a clock synced to the host's.
 pub struct ClientEndpoint<T: Transport> {
-    transport: T,
+    transport: Counted<T>,
     server: PeerId,
+    session_cfg: SessionClientConfig,
     session: SessionClient,
+    policy: Option<BackoffPolicy>,
+    reconnect: Option<Reconnect>,
     connected: bool,
+    tick_hz: u32,
     sender: InputSender<Vec<u8>>,
     sent_input_since_flush: bool,
     receiver: EventReceiver<Vec<u8>>,
     clock: ClockSync,
     partial: BTreeMap<u32, Partial>,
+    baselines: BTreeMap<u32, Vec<u8>>,
     last_snapshot: Option<u32>,
     last_baseline: u32,
     pending: Vec<ClientEvent>,
+    stats: ClientNetStats,
+    link: LinkMeter,
+    delay: InterpolationDelay,
+    prev_arrival: Option<(u32, u64)>,
+    interval_us: u64,
+}
+
+fn random_token(name: &str) -> Vec<u8> {
+    let state = RandomState::new();
+    let mut out = Vec::with_capacity(16);
+    for i in 0..2u64 {
+        let mut h = state.build_hasher();
+        h.write_u64(i);
+        h.write(name.as_bytes());
+        out.extend_from_slice(&h.finish().to_le_bytes());
+    }
+    out
 }
 
 impl<T: Transport> ClientEndpoint<T> {
     /// Starts joining the host at `server`; the hello goes out at once and is repeated until answered.
-    pub fn connect(mut transport: T, server: PeerId, cfg: ClientConfig, now_us: u64) -> Self {
+    pub fn connect(transport: T, server: PeerId, cfg: ClientConfig, now_us: u64) -> Self {
+        let mut transport = Counted::new(transport);
+        transport.advance(now_us);
         let mut sc = SessionClientConfig::new(cfg.handshake, &cfg.name);
         sc.password = cfg.password;
         sc.mod_hash = cfg.mod_hash;
         sc.idle_timeout_us = cfg.idle_timeout_us;
-        let mut session = SessionClient::new(sc);
+        sc.token = if cfg.token.len() == 16 {
+            cfg.token
+        } else {
+            random_token(&cfg.name)
+        };
+        let mut session = SessionClient::new(sc.clone());
         for m in session.start(now_us) {
             send_session(&mut transport, server, &m);
         }
         Self {
             transport,
             server,
+            session_cfg: sc,
             session,
+            policy: cfg.reconnect,
+            reconnect: None,
             connected: false,
+            tick_hz: 60,
             sender: InputSender::new(InputConfig::default()),
             sent_input_since_flush: false,
             receiver: EventReceiver::new(EventCursor::new()),
             clock: ClockSync::new(SyncConfig::default()),
             partial: BTreeMap::new(),
+            baselines: BTreeMap::new(),
             last_snapshot: None,
             last_baseline: NO_BASELINE,
             pending: Vec::new(),
+            stats: ClientNetStats::default(),
+            link: LinkMeter::new(32, 128),
+            delay: InterpolationDelay::new(DelayConfig::default()),
+            prev_arrival: None,
+            interval_us: 1_000_000 / 60,
         }
     }
 
@@ -506,9 +888,41 @@ impl<T: Transport> ClientEndpoint<T> {
         self.connected
     }
 
+    /// Whether the connection was lost and the client is trying to get its seat back.
+    pub fn is_reconnecting(&self) -> bool {
+        self.reconnect.is_some()
+    }
+
     /// The baseline tick of the latest snapshot returned (`u32::MAX` if it was a full one).
     pub fn last_baseline_tick(&self) -> u32 {
         self.last_baseline
+    }
+
+    /// How unevenly snapshots arrive, in microseconds: a running mean of how far the gap between two
+    /// snapshots was from what their ticks say.
+    pub fn snapshot_jitter_us(&self) -> u64 {
+        self.stats.snapshot_jitter_us
+    }
+
+    /// How far behind the host's clock the renderer should draw, in microseconds (see
+    /// `ss2_net::snapshots::InterpolationDelay`): it rises at once and falls slowly.
+    pub fn interpolation_delay_us(&self) -> u64 {
+        self.stats.interpolation_delay_us
+    }
+
+    /// Traffic, snapshot size, loss and timing numbers for an overlay.
+    pub fn stats(&self) -> ClientNetStats {
+        let now = self.transport.now_us;
+        ClientNetStats {
+            bytes_in_per_sec: self.transport.inn.per_sec(now),
+            bytes_out_per_sec: self.transport.out.per_sec(now),
+            bytes_in_total: self.transport.inn.total(),
+            bytes_out_total: self.transport.out.total(),
+            loss_permille: self.link.loss_permille(),
+            rtt_us: self.clock.rtt_us(),
+            reconnect_attempts: self.reconnect.as_ref().map_or(0, |r| r.backoff.attempts()),
+            ..self.stats
+        }
     }
 
     fn on_wire(&mut self, msg: Wire, now_us: u64) {
@@ -543,11 +957,20 @@ impl<T: Transport> ClientEndpoint<T> {
                 index,
                 count,
                 data,
-            } => self.on_fragment(tick, acked_input_tick, baseline_tick, index, count, data),
+            } => self.on_fragment(
+                tick,
+                acked_input_tick,
+                baseline_tick,
+                index,
+                count,
+                data,
+                now_us,
+            ),
             _ => {}
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn on_fragment(
         &mut self,
         tick: u32,
@@ -556,6 +979,7 @@ impl<T: Transport> ClientEndpoint<T> {
         index: u16,
         count: u16,
         data: Vec<u8>,
+        now_us: u64,
     ) {
         if self.last_snapshot.is_some_and(|l| tick <= l) {
             return;
@@ -576,11 +1000,40 @@ impl<T: Transport> ClientEndpoint<T> {
         p.got += 1;
         if p.got == p.count {
             let p = self.partial.remove(&tick).expect("just seen");
-            let bytes: Vec<u8> = p.parts.into_iter().flatten().flatten().collect();
+            let payload: Vec<u8> = p.parts.into_iter().flatten().flatten().collect();
+            // Older snapshots still incomplete will never be used.
+            for _ in self.partial.range(..tick) {
+                self.link.record_packet(false);
+            }
+            self.partial = self.partial.split_off(&tick.saturating_add(1));
+            let whole = if p.baseline_tick == NO_BASELINE {
+                Some(payload.clone())
+            } else {
+                self.baselines
+                    .get(&p.baseline_tick)
+                    .and_then(|b| apply_delta(b, &payload))
+            };
+            let Some(bytes) = whole else {
+                // The host will notice there is no acknowledgement and send a whole one.
+                self.stats.dropped_deltas += 1;
+                self.link.record_packet(false);
+                return;
+            };
+            self.link.record_packet(true);
+            if p.baseline_tick == NO_BASELINE {
+                self.stats.full_snapshots += 1;
+                self.stats.last_full_bytes = payload.len();
+            } else {
+                self.stats.delta_snapshots += 1;
+                self.stats.last_delta_bytes = payload.len();
+            }
+            self.note_arrival(tick, now_us);
             self.last_snapshot = Some(tick);
             self.last_baseline = p.baseline_tick;
-            // A newer snapshot completed: older partial ones will never be used.
-            self.partial = self.partial.split_off(&tick.saturating_add(1));
+            self.baselines.insert(tick, bytes.clone());
+            while self.baselines.len() > SNAPSHOT_HISTORY {
+                self.baselines.pop_first();
+            }
             self.pending.push(ClientEvent::Snapshot {
                 tick,
                 acked_input_tick: p.acked_input_tick,
@@ -589,12 +1042,39 @@ impl<T: Transport> ClientEndpoint<T> {
         } else {
             while self.partial.len() > MAX_PARTIAL_SNAPSHOTS {
                 self.partial.pop_first();
+                self.link.record_packet(false);
             }
         }
     }
 
+    fn note_arrival(&mut self, tick: u32, now_us: u64) {
+        let period = 1_000_000 / u64::from(self.tick_hz.max(1));
+        if let Some((pt, pn)) = self.prev_arrival
+            && tick > pt
+        {
+            let ticks = u64::from(tick - pt);
+            let expected = ticks * period;
+            let actual = now_us.saturating_sub(pn);
+            let dev = actual.abs_diff(expected);
+            let j = self.stats.snapshot_jitter_us;
+            self.stats.snapshot_jitter_us = if dev >= j {
+                j + (dev - j) / 8
+            } else {
+                j - (j - dev) / 8
+            };
+            self.interval_us = (self.interval_us * 7 + expected) / 8;
+        }
+        self.prev_arrival = Some((tick, now_us));
+        let jitter = self
+            .stats
+            .snapshot_jitter_us
+            .max(self.clock.jitter_us().unwrap_or(0));
+        self.stats.interpolation_delay_us = self.delay.update(jitter, self.interval_us);
+    }
+
     /// Receives everything that arrived, runs the session and its timeouts, and returns what happened.
     pub fn poll(&mut self, now_us: u64) -> Vec<ClientEvent> {
+        self.transport.advance(now_us);
         while let Some((peer, bytes)) = self.transport.recv() {
             if peer != self.server {
                 continue;
@@ -618,26 +1098,79 @@ impl<T: Transport> ClientEndpoint<T> {
             send_session(&mut self.transport, self.server, &m);
         }
         self.drain_session_events();
+        self.drive_reconnect(now_us);
         std::mem::take(&mut self.pending)
     }
 
+    fn drive_reconnect(&mut self, now_us: u64) {
+        let Some(mut r) = self.reconnect.take() else {
+            return;
+        };
+        if !r.trying {
+            match r.backoff.poll(now_us) {
+                Retry::Now => {
+                    let mut sc = self.session_cfg.clone();
+                    sc.connect_timeout_us = RECONNECT_ATTEMPT_US;
+                    self.session = SessionClient::new(sc);
+                    for m in self.session.start(now_us) {
+                        send_session(&mut self.transport, self.server, &m);
+                    }
+                    r.trying = true;
+                }
+                Retry::WaitUntil(_) => {}
+                Retry::GiveUp => {
+                    self.pending.push(ClientEvent::Disconnected {
+                        reason: "the host stopped answering".to_owned(),
+                    });
+                    return;
+                }
+            }
+        }
+        self.reconnect = Some(r);
+    }
+
     fn drain_session_events(&mut self) {
+        let now = self.transport.now_us;
         for ev in self.session.take_events() {
             match ev {
-                SessionClientEvent::Connected { slot, .. } => {
+                SessionClientEvent::Connected {
+                    slot, tick_hz: hz, ..
+                } => {
+                    if self.reconnect.take().is_some() {
+                        // The host has forgotten what we had: start the snapshot stream over.
+                        self.baselines.clear();
+                        self.partial.clear();
+                        self.prev_arrival = None;
+                    }
+                    self.tick_hz = hz.max(1);
                     self.connected = true;
                     self.pending.push(ClientEvent::Connected { slot: slot + 1 });
                 }
                 SessionClientEvent::Refused(_) | SessionClientEvent::Incompatible(_) => {
-                    self.pending.push(ClientEvent::Refused {
-                        reason: self
-                            .session
-                            .refusal_text()
-                            .unwrap_or_else(|| "refused".to_owned()),
-                    });
+                    let reason = self
+                        .session
+                        .refusal_text()
+                        .unwrap_or_else(|| "refused".to_owned());
+                    if let Some(mut r) = self.reconnect.take() {
+                        if let SessionClientEvent::Refused(why) = &ev {
+                            r.backoff.refused(now, why);
+                        } else {
+                            r.backoff
+                                .refused(now, &session::RefuseReason::SchemaMismatch);
+                        }
+                        r.trying = false;
+                        if r.backoff.stopped().is_none() {
+                            self.reconnect = Some(r);
+                            continue;
+                        }
+                        self.pending.push(ClientEvent::Disconnected { reason });
+                    } else {
+                        self.pending.push(ClientEvent::Refused { reason });
+                    }
                 }
                 SessionClientEvent::Disconnected(reason) => {
                     self.connected = false;
+                    self.reconnect = None;
                     self.pending.push(ClientEvent::Disconnected {
                         reason: match reason {
                             DisconnectReason::Quit => "left".to_owned(),
@@ -648,17 +1181,31 @@ impl<T: Transport> ClientEndpoint<T> {
                     });
                 }
                 SessionClientEvent::TimedOut => {
+                    if let Some(r) = self.reconnect.as_mut() {
+                        // One attempt got no answer.
+                        r.trying = false;
+                        r.backoff.attempt_failed(now);
+                        continue;
+                    }
                     let was = self.connected;
                     self.connected = false;
-                    self.pending.push(if was {
-                        ClientEvent::Disconnected {
-                            reason: "the host stopped answering".to_owned(),
-                        }
+                    if was && let Some(policy) = self.policy {
+                        self.reconnect = Some(Reconnect {
+                            backoff: Backoff::new(policy, now),
+                            trying: false,
+                        });
+                        self.pending.push(ClientEvent::Reconnecting);
                     } else {
-                        ClientEvent::Refused {
-                            reason: "no answer from the host".to_owned(),
-                        }
-                    });
+                        self.pending.push(if was {
+                            ClientEvent::Disconnected {
+                                reason: "the host stopped answering".to_owned(),
+                            }
+                        } else {
+                            ClientEvent::Refused {
+                                reason: "no answer from the host".to_owned(),
+                            }
+                        });
+                    }
                 }
             }
         }
@@ -699,15 +1246,17 @@ impl<T: Transport> ClientEndpoint<T> {
 
     /// Leaves the session.
     pub fn disconnect(&mut self) {
+        self.reconnect = None;
         for m in self.session.disconnect() {
             send_session(&mut self.transport, self.server, &m);
         }
         self.drain_session_events();
     }
 
-    /// Sends what is queued: the event acknowledgement, a time-sync ping when due, and (if
+    /// Sends what is queued: the event and snapshot acknowledgements, a time-sync ping when due, and (if
     /// `send_input` was not called since the last flush) the unacknowledged inputs again.
     pub fn flush(&mut self, now_us: u64) {
+        self.transport.advance(now_us);
         if !self.connected {
             return;
         }
@@ -717,6 +1266,13 @@ impl<T: Transport> ClientEndpoint<T> {
                 &mut self.transport,
                 self.server,
                 &Wire::EventAck { seq: ack },
+            );
+        }
+        if let Some(tick) = self.last_snapshot {
+            send_wire(
+                &mut self.transport,
+                self.server,
+                &Wire::SnapshotAck { tick },
             );
         }
         if self.clock.ping_due(now_us) {
@@ -731,5 +1287,6 @@ impl<T: Transport> ClientEndpoint<T> {
             self.send_input_packet();
         }
         self.sent_input_since_flush = false;
+        self.transport.advance(now_us);
     }
 }
