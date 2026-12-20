@@ -95,7 +95,7 @@ fn a_dead_player_watches_a_living_teammate() {
     let mate = s.player_info(PlayerSlot(1)).unwrap();
     let view = s.rendered_camera(1.5).position;
     assert!(
-        (view - mate.feet).length() < 3.0,
+        (view - mate.feet).length() < 6.0,
         "watching {view:?}, teammate at {:?}",
         mate.feet
     );
@@ -209,4 +209,90 @@ fn the_dead_flag_and_the_stats_of_a_seat_reach_the_replica() {
     assert!(!client.player_info(PlayerSlot(1)).unwrap().alive);
     // The client's own seat lies dead and the host's lives: its camera follows the host.
     assert_eq!(client.spectated_slot(), Some(PlayerSlot(0)));
+}
+
+// T08-061: choosing whom a dead player watches.
+
+fn team_of_three() -> PlaySession {
+    let mut s = team();
+    assert!(s.seat_player(PlayerSlot(2), "Three"));
+    for _ in 0..150 {
+        s.step_seats(&[], DT);
+    }
+    s
+}
+
+fn press(s: &mut PlaySession, alt_fire: bool, jump: bool) {
+    let down = PlayInput {
+        alt_fire,
+        jump,
+        ..PlayInput::default()
+    };
+    s.update(&down, DT);
+    s.update(&PlayInput::default(), DT);
+}
+
+#[test]
+fn secondary_fire_and_jump_cycle_the_living_teammates() {
+    let mut s = team_of_three();
+    s.set_respawn_on_fire(true);
+    kill(&mut s);
+    assert_eq!(s.spectated_slot(), Some(PlayerSlot(1)));
+    press(&mut s, true, false);
+    assert_eq!(s.spectated_slot(), Some(PlayerSlot(2)));
+    press(&mut s, true, false);
+    assert_eq!(
+        s.spectated_slot(),
+        Some(PlayerSlot(1)),
+        "wraps, skipping me"
+    );
+    press(&mut s, false, true);
+    assert_eq!(s.spectated_slot(), Some(PlayerSlot(2)), "previous wraps");
+    // Held keys do not cycle again.
+    let held = PlayInput {
+        alt_fire: true,
+        ..PlayInput::default()
+    };
+    s.update(&held, DT);
+    s.update(&held, DT);
+    s.update(&held, DT);
+    assert_eq!(s.spectated_slot(), Some(PlayerSlot(1)));
+}
+
+#[test]
+fn a_watched_teammate_who_dies_moves_the_view_to_the_next_living_one() {
+    let mut s = team_of_three();
+    s.set_respawn_on_fire(true);
+    kill(&mut s);
+    assert_eq!(s.spectated_slot(), Some(PlayerSlot(1)));
+    s.update(&PlayInput::default(), DT);
+    s.as_player(PlayerSlot(1), kill);
+    assert_eq!(s.spectated_slot(), Some(PlayerSlot(2)));
+    s.as_player(PlayerSlot(2), kill);
+    assert_eq!(s.spectated_slot(), None, "nobody alive: the death view");
+}
+
+#[test]
+fn the_choice_is_forgotten_when_the_player_is_alive_again() {
+    let mut s = team_of_three();
+    s.set_respawn_on_fire(true);
+    kill(&mut s);
+    press(&mut s, true, false);
+    assert_eq!(s.spectated_slot(), Some(PlayerSlot(2)));
+    s.respawn_in_team();
+    s.update(&PlayInput::default(), DT);
+    assert_eq!(s.spectated_slot(), None);
+    kill(&mut s);
+    assert_eq!(s.spectated_slot(), Some(PlayerSlot(1)), "a fresh start");
+}
+
+#[test]
+fn a_lone_player_has_nobody_to_watch_and_the_keys_do_nothing() {
+    let room = Arc::new(LevelScene::test_room());
+    let physics = build_static(&room).unwrap();
+    let mut s = PlaySession::new(room, physics);
+    s.set_respawn_on_fire(true);
+    kill(&mut s);
+    press(&mut s, true, true);
+    assert_eq!(s.spectated_slot(), None);
 }

@@ -790,3 +790,7 @@ impl PlaySession {
 #[cfg(test)]
 #[path = "coop_predict_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "coop_hit_fairness_tests.rs"]
+mod hit_fairness_tests;

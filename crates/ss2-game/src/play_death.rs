@@ -12,13 +12,25 @@
 //! the level deals the lethal abyss damage through the normal death path (a life is spent).
 
 use ss2_core::math::{Quat, Vec3};
+use ss2_physics::ballistics;
+use ss2_physics::query::QueryFilter;
 use ss2_render_api::Camera;
+
+use crate::third_person::{PROBE_RADIUS, WALL_GAP};
 
 use super::{Mode, PlayInput, PlaySession};
 use crate::chapter_start::PlayerBoot;
 use crate::damage::{Damage, Dealer};
 use crate::entities::KILL_SENTINEL;
 use crate::projectile::DamageType;
+
+/// What a dead local player of a team chose to watch (T08-061).
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct SpectateChoice {
+    pub(super) pick: Option<crate::coop::PlayerSlot>,
+    pub(super) alt_before: bool,
+    pub(super) jump_before: bool,
+}
 
 /// How long the view takes to reach its place over the body, and how long fire is ignored.
 pub const DEATH_VIEW_SECONDS: f32 = 1.0;
@@ -51,22 +63,80 @@ impl PlaySession {
         self.dying.is_some() || (self.replica.is_some() && !self.vitals.is_alive())
     }
 
-    /// The living teammate a dead player of a team watches: the next living seat after this one
-    /// in slot order (T08-052). `None` for a lone player, a living one, or when nobody lives.
+    /// The living teammate a dead player of a team watches (T08-052, T08-061): the one chosen
+    /// with the next/previous keys while they live, otherwise the next living seat after the
+    /// chosen one (or after this seat) in slot order, wrapping. `None` for a lone player, a
+    /// living one, or when nobody lives.
     #[must_use]
     pub fn spectated_slot(&self) -> Option<crate::coop::PlayerSlot> {
         if !self.is_coop() || !self.lies_dead() {
             return None;
         }
+        let from = match self.spectate.pick {
+            Some(p) if self.active == self.local => {
+                // The choice stands while that player lives.
+                if self.mate_lives(p.index()) {
+                    return Some(p);
+                }
+                p.index()
+            }
+            _ => self.active.index(),
+        };
+        self.living_mate_after(from, true)
+    }
+
+    /// Whether the seat `i` other than the active one has a living body.
+    fn mate_lives(&self, i: usize) -> bool {
+        i != self.active.index()
+            && self.seat_info.get(i).is_some_and(Option::is_some)
+            && self
+                .parked
+                .get(i)
+                .and_then(Option::as_ref)
+                .is_some_and(|p| p.vitals.is_alive())
+    }
+
+    /// The living teammate after (`forward`) or before the seat `from` in slot order, wrapping;
+    /// `from` itself comes last (so a lone survivor stays chosen).
+    fn living_mate_after(&self, from: usize, forward: bool) -> Option<crate::coop::PlayerSlot> {
         let me = self.active.index();
         let count = self.seat_info.len();
-        (1..count)
-            .map(|step| (me + step) % count)
-            .find(|&i| {
-                self.seat_info[i].is_some()
-                    && self.parked[i].as_ref().is_some_and(|p| p.vitals.is_alive())
+        (1..=count)
+            .map(|step| {
+                if forward {
+                    (from + step) % count
+                } else {
+                    (from + count - step % count) % count
+                }
             })
+            .find(|&i| i != me && self.mate_lives(i))
             .map(|i| crate::coop::PlayerSlot(i as u8))
+    }
+
+    /// T08-061: a dead player of a team presses secondary fire for the next living teammate and
+    /// jump for the previous one; alive again (a respawn, or the chapter restarted), the choice
+    /// is forgotten. Only the local seat has a view to choose; a lone player is untouched.
+    pub(super) fn step_spectate(&mut self, input: &PlayInput) {
+        if !self.is_coop() || self.active != self.local {
+            return;
+        }
+        let next = input.alt_fire && !self.spectate.alt_before;
+        let previous = input.jump && !self.spectate.jump_before;
+        self.spectate.alt_before = input.alt_fire;
+        self.spectate.jump_before = input.jump;
+        if !self.lies_dead() {
+            self.spectate.pick = None;
+            return;
+        }
+        let current = self.spectated_slot();
+        self.spectate.pick = current;
+        if let Some(current) = current
+            && (next || previous)
+        {
+            self.spectate.pick = self
+                .living_mate_after(current.index(), next)
+                .or(Some(current));
+        }
     }
 
     /// Whether a seat other than the active one has a living body.
@@ -196,6 +266,37 @@ impl PlaySession {
         camera
     }
 
+    /// The view behind a teammate whose view is `eyes`: the third-person rig of the player's own
+    /// camera, stopped at the level's geometry (the same probe as [`Self::step_third_person`]).
+    fn follow_camera(&self, eyes: &crate::freefly::FreeFlyCamera) -> Camera {
+        let mut camera = eyes.camera();
+        let (target, wanted) =
+            self.player_cameras
+                .place(camera.position, camera.forward(), eyes.pitch());
+        let length = (wanted - target).length();
+        let ratio = if length > f32::EPSILON {
+            ballistics::sweep_hit(
+                &self.physics,
+                PROBE_RADIUS,
+                target,
+                wanted,
+                &QueryFilter {
+                    dynamics: false,
+                    ..QueryFilter::default()
+                },
+            )
+            .ok()
+            .flatten()
+            .map_or(1.0, |h| {
+                ((h.distance - WALL_GAP).max(0.0) / length).min(1.0)
+            })
+        } else {
+            1.0
+        };
+        camera.position = target + (wanted - target) * ratio;
+        camera
+    }
+
     /// The view of a player lying dead, on foot; `None` alive (or in a ride).
     pub(super) fn death_camera(&self) -> Option<Camera> {
         let seconds = self.dying.or_else(|| {
@@ -206,9 +307,9 @@ impl PlaySession {
             && let Some(slot) = self.spectated_slot()
             && let Some(Some(mate)) = self.parked.get(slot.index())
         {
-            // T08-052: the dead player of a team watches a living teammate's eyes until the
-            // respawn (a plain stand-in for T08-024b's follow camera).
-            return Some(mate.camera.camera());
+            // T08-052, T08-061: the dead player of a team watches a living teammate from behind,
+            // the camera pulled in where a wall is in the way.
+            return Some(self.follow_camera(&mate.camera));
         }
         if self.drive.is_some() || self.mode != Mode::Walk {
             return None;

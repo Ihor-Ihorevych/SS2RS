@@ -49,6 +49,7 @@ pub(crate) mod counted;
 pub mod delta;
 pub mod endpoint;
 pub mod impaired;
+pub mod link_quality;
 pub mod loopback;
 pub mod udp;
 pub mod wire;
@@ -58,5 +59,6 @@ pub use endpoint::{
     HostNetStats,
 };
 pub use impaired::Impaired;
+pub use link_quality::LinkQuality;
 pub use loopback::{Impairment, LoopbackNet, LoopbackTransport};
 pub use udp::UdpTransport;

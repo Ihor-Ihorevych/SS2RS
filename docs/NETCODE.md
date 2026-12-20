@@ -168,6 +168,37 @@ the predicted path, and side effects such as sounds triggered by predicted movem
 - **A real network** is not tested anywhere yet: the socket-level conditioner (T08-017b) and the transport (RFC 0006) are missing.
   Every number in these pages comes from a simulation.
 
+### Hit fairness (T08-064)
+
+A client sees the puppets about 100 ms in the past (interpolation delay) plus the trip of its input to the host. It stamps every
+input with `NetInput::view_tick`: the host tick of the render time its link derives (`CoopLink::render_time_us`: newest snapshot
+tick, plus the time since it arrived, minus the interpolation delay; the same time `set_render_time_us` draws at), not the newest
+snapshot tick. The host steps each remote seat in `ss2-app/src/seat_weapons.rs` and wraps **every** shot in
+`PlaySession::with_rewound_world(input.view_tick, ..)`; `LagHistory::at` serves the colliders of that tick (16 ticks kept, at most
+15 = 250 ms back; `0`, `now` and the future mean the live world; older than the limit is taken as the limit). Only the target
+colliders are rewound; static geometry and the damage itself are live (nothing is hit through a wall that exists now, and a
+puppet that is already dead cannot be hit).
+
+| Weapon kind of a remote seat | Where the hit is resolved | Rewound |
+|---|---|---|
+| Hitscan (Colt, shotguns incl. every pellet, minigun, sniper) | `fire_weapon_shot_from` rays against `shot_colliders()` | yes |
+| Circular saw (melee cut) | same call, `SawCut` volume against `shot_colliders()` | yes |
+| Beam gun (one damage tick per shot) | same call, beam against `shot_colliders()` | yes |
+| Projectile weapons (rocket, grenade launcher, plasma, zap, cannon, flamer) | launched by the same call at the seat's live eye; the missile then flies and explodes in the live world | launch only: no cast; **live** |
+| Hand grenade | `throw_hand_grenade`, live eye, flies live | live |
+| Serious Bomb | blast on the host at the fuse's end, hits what lives now | live (no aim) |
+| Pickups, use key | live | live |
+
+Why projectiles stay live: a missile is judged by its flight, which the client shows with its own prediction; the client's shown
+missile and the host's start from the same eye and direction, so a hit on a target that runs sideways can differ by the target's
+distance in the interpolation delay (T08-066).
+
+`coop_hit_fairness_tests.rs` (ss2-game, no game data) models the whole chain with the real `LagHistory` and `RemoteInterpolator`
+over `NetSim` links of 100 ms round trip and 1 % loss each way: a scripted client aims at what its interpolation shows of a puppet
+at 5 m/s; the host registers 200 of 200 shots (100 %), against 0 % when judged in the live world, and none (0 %) of
+those aimed 1 m behind. A hostile `view_tick` (`0`, `u32::MAX`, `1`, the future) gains at most the 250 ms limit. Cost: 1000
+rewound casts with 4 seats and 100 puppets took 0.33 s in a debug build (0.33 ms per cast, copy of 100 colliders included; measured, not a release number).
+
 ## 7. What the player sees when something goes wrong
 
 | Event | Effect | Handled by |
