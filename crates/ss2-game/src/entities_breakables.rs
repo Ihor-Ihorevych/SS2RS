@@ -515,7 +515,10 @@ impl GameplayWorld {
         }
         let mut made = 0;
         if !disabled {
-            if let Some(spawner) = self.scenery.death_spawners.remove(&id) {
+            // T08-037: a replica's break spawns nothing; the host's spawnees come in a snapshot.
+            if let Some(spawner) = self.scenery.death_spawners.remove(&id)
+                && !self.replica_mode
+            {
                 let _ = self.death_spawn(spawner, placement);
             }
             while let Some(s) = self.scenery.roster.get_mut(&id) {

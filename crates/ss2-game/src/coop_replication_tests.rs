@@ -177,6 +177,8 @@ fn two_snapshots_of_a_quiet_world_differ_in_few_bytes() {
 #[test]
 fn events_make_the_round_trip() {
     let (mut host, mut replica) = pair();
+    let bytes = encode_snapshot(&host, PlayerSlot(1));
+    apply_snapshot(&mut replica, 1, 0, &bytes);
     queue_event(&mut host, &NetEvent::Message("hello".into()));
     queue_event(
         &mut host,
@@ -187,12 +189,273 @@ fn events_make_the_round_trip() {
     );
     let events = take_events(&mut host);
     assert_eq!(events.len(), 2);
-    assert!(take_events(&mut host).is_empty());
+    assert!(take_events(&mut host).is_empty(), "drained once");
     for e in &events {
         replica.apply_event(e);
     }
-    assert_eq!(replica.take_replica_messages(), vec!["hello".to_string()]);
-    assert_eq!(replica.take_replica_sounds().len(), 1);
+    let got = replica.take_replica_events();
+    assert_eq!(got.len(), 2);
+    assert_eq!(got[0], NetEvent::Message("hello".into()));
+    assert!(replica.take_replica_events().is_empty());
+}
+
+fn every_kind() -> Vec<NetEvent> {
+    let at = Vec3::new(1.0, 2.0, -3.0);
+    let up = Vec3::Y;
+    vec![
+        NetEvent::Message("m".into()),
+        NetEvent::Sound {
+            name: "s.wav".into(),
+            at,
+        },
+        NetEvent::Broke {
+            model: "a.mdl".into(),
+            at,
+        },
+        NetEvent::Spawned {
+            sound: "s.wav".into(),
+            at,
+        },
+        NetEvent::Voice {
+            sound: "v.wav".into(),
+            at,
+            volume: 0.5,
+            pitch: 1.0,
+            variation: 0.25,
+        },
+        NetEvent::Delivered {
+            projectile: "p.ep".into(),
+            at,
+        },
+        NetEvent::Click {
+            sound: "c.wav".into(),
+            at,
+        },
+        NetEvent::PuppetSound {
+            entity: 7,
+            params_path: Some("x.ep".into()),
+            scheme: "War".into(),
+            at,
+        },
+        NetEvent::Burst {
+            source: 9,
+            fire_power: 0.5,
+            at,
+            direction: up,
+            contact: Some((at, up, 3)),
+        },
+        NetEvent::Impact {
+            surface: NetSurface::Model("b.mdl".into()),
+            point: at,
+            normal: up,
+            direction: -up,
+        },
+        NetEvent::Death {
+            entity: 4,
+            params_path: "d.ep".into(),
+            transform: Mat4::from_translation(at),
+            stretch: 1.0,
+            impulse: 2.0,
+            up_ratio: 0.5,
+            hotspot: 1.0,
+            falloff: 3.0,
+        },
+        NetEvent::ModelBroke {
+            model: "m.mdl".into(),
+            position: at,
+            rotation: Quat::IDENTITY,
+            stretch: 1.0,
+        },
+        NetEvent::CorpseSink {
+            position: at,
+            size: 2.0,
+        },
+        NetEvent::ModelFlame { point: at },
+        NetEvent::PuppetDied { id: 5 },
+        NetEvent::PuppetHit { id: 5, heavy: true },
+        NetEvent::PickedUp {
+            slot: PlayerSlot(1),
+            model: "i.mdl".into(),
+        },
+        NetEvent::PlayerDied {
+            slot: PlayerSlot(1),
+        },
+        NetEvent::PlayerRespawned {
+            slot: PlayerSlot(1),
+        },
+        NetEvent::PlayerHurt {
+            slot: PlayerSlot(1),
+            amount: 20,
+        },
+        NetEvent::WeaponFired {
+            slot: PlayerSlot(0),
+            weapon: 3,
+        },
+        NetEvent::Checkpoint,
+        NetEvent::LevelExit("next.wld".into()),
+        NetEvent::Say(crate::entities::ScriptMessage {
+            player: EntityId::from_u64(3),
+            speaker: crate::entities::Speaker::Player,
+            sound: Some("v.wav".into()),
+            text: "hi".into(),
+            stay: 2.0,
+            jingle: None,
+            clear: false,
+        }),
+    ]
+}
+
+#[test]
+fn every_event_kind_round_trips_within_the_size_limit() {
+    for e in every_kind() {
+        let bytes = e.encode();
+        assert!(bytes.len() <= MAX_EVENT_BYTES);
+        let back = NetEvent::decode(&bytes).expect("decodes");
+        assert_eq!(back.encode(), bytes, "{e:?}");
+    }
+    let long = NetEvent::Message("x".repeat(5000));
+    assert!(long.encode().len() <= MAX_EVENT_BYTES);
+    assert!(NetEvent::decode(&[250]).is_none());
+}
+
+#[test]
+fn a_one_seat_session_makes_no_events() {
+    let (mut host, _) = pair();
+    host.gameplay_mut()
+        .queue_world_sound(crate::world_sounds::WorldSound::Spawned {
+            sound: "a.wav".into(),
+            position: Vec3::ZERO,
+        });
+    run(&mut host, 3);
+    assert!(!host.coop_events_on());
+    assert!(take_events(&mut host).is_empty());
+}
+
+#[test]
+fn a_host_with_a_remote_seat_tells_sounds_and_players() {
+    let (mut host, mut replica) = pair();
+    run(&mut host, 2);
+    assert!(host.seat_player(PlayerSlot(1), "Two"));
+    host.step_seats(&[], DT);
+    assert!(host.coop_events_on());
+    let _ = take_events(&mut host);
+    let bytes = encode_snapshot(&host, PlayerSlot(1));
+    apply_snapshot(&mut replica, 3, 0, &bytes);
+
+    host.gameplay_mut()
+        .queue_world_sound(crate::world_sounds::WorldSound::Spawned {
+            sound: "a.wav".into(),
+            position: Vec3::new(1.0, 0.0, 1.0),
+        });
+    // The same sound twice in one tick is one event.
+    host.gameplay_mut()
+        .queue_world_sound(crate::world_sounds::WorldSound::Spawned {
+            sound: "a.wav".into(),
+            position: Vec3::new(1.0, 0.0, 1.0),
+        });
+    host.step_seats(&[], DT);
+    let events = take_events(&mut host);
+    assert_eq!(events.len(), 1, "merged");
+    assert!(take_events(&mut host).is_empty());
+    replica.apply_event(&events[0]);
+    let heard = replica.gameplay_mut().take_world_sounds();
+    assert!(matches!(
+        heard.as_slice(),
+        [crate::world_sounds::WorldSound::Spawned { .. }]
+    ));
+    assert!(replica.take_replica_events().is_empty());
+}
+
+#[test]
+fn a_player_hurt_and_killed_is_told() {
+    let (mut host, _) = pair();
+    host.seat_player(PlayerSlot(1), "Two");
+    host.step_seats(&[], DT);
+    let _ = take_events(&mut host);
+    host.as_player(PlayerSlot(1), |s| s.vitals.set_replicated(60.0, 0.0, true));
+    host.step_seats(&[], DT);
+    let got: Vec<_> = take_events(&mut host)
+        .iter()
+        .filter_map(|b| NetEvent::decode(b))
+        .collect();
+    assert!(
+        got.contains(&NetEvent::PlayerHurt {
+            slot: PlayerSlot(1),
+            amount: 40
+        }),
+        "{got:?}"
+    );
+    host.as_player(PlayerSlot(1), |s| s.vitals.set_replicated(0.0, 0.0, false));
+    host.step_seats(&[], DT);
+    let got: Vec<_> = take_events(&mut host)
+        .iter()
+        .filter_map(|b| NetEvent::decode(b))
+        .collect();
+    assert!(
+        got.contains(&NetEvent::PlayerDied {
+            slot: PlayerSlot(1)
+        }),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn a_burst_of_events_is_capped_and_key_events_survive() {
+    let mut events: Vec<NetEvent> = (0..300)
+        .map(|i| NetEvent::Sound {
+            name: format!("{i}.wav"),
+            at: Vec3::ZERO,
+        })
+        .collect();
+    events.push(NetEvent::PlayerDied {
+        slot: PlayerSlot(1),
+    });
+    let (out, dropped) = events::merge_and_cap(events);
+    assert_eq!(out.len(), MAX_EVENTS_PER_TICK);
+    assert_eq!(dropped, 301 - MAX_EVENTS_PER_TICK);
+    assert!(
+        out.iter()
+            .any(|b| matches!(NetEvent::decode(b), Some(NetEvent::PlayerDied { .. })))
+    );
+}
+
+#[test]
+fn a_new_seat_has_a_moment_without_damage() {
+    let (mut host, _) = pair();
+    host.seat_player(PlayerSlot(1), "Two");
+    let hurt = host
+        .as_player(PlayerSlot(1), |s| {
+            let before = s.vitals.health();
+            s.apply_damage_to_player(crate::damage::Damage {
+                amount: 10.0,
+                damage_type: crate::projectile::DamageType::Piercing,
+                dealer: crate::damage::Dealer::World,
+                direction: Vec3::X,
+                point: Vec3::ZERO,
+            });
+            before - s.vitals.health()
+        })
+        .unwrap();
+    assert_eq!(hurt, 0.0);
+    for _ in 0..120 {
+        host.step_seats(&[], DT);
+    }
+    assert!(
+        host.as_player(PlayerSlot(1), |s| s.spawn_protection)
+            .unwrap()
+            <= 0.0
+    );
+}
+
+#[test]
+fn events_before_the_first_snapshot_are_not_replayed() {
+    let (host, mut replica) = pair();
+    let bytes = NetEvent::Message("old".into()).encode();
+    replica.apply_event(&bytes);
+    assert_eq!(replica.replica_events_before_join(), 1);
+    let snap = encode_snapshot(&host, PlayerSlot(1));
+    apply_snapshot(&mut replica, 1, 0, &snap);
+    assert!(replica.take_replica_events().is_empty());
 }
 
 #[test]
