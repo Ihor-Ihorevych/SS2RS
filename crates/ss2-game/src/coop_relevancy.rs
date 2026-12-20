@@ -21,12 +21,27 @@
 //! more (the starvation guard, best effort), then by class, time since sent, how far it moved
 //! and distance.
 //!
-//! **Layout.** Records are sorted by id and keep their size, so a puppet that is skipped moves
-//! nothing before it by more than its own record; the XOR delta against the acknowledged
-//! snapshot stays small for the steady near set. **Stand-ins:** no screen cone (a far puppet in
-//! view is still sent at the far rate); corpses and projectiles are not filtered.
+//! **Acknowledgements** (T08-056). The app tells the session which snapshots each client
+//! confirmed ([`CoopViews::set_client_ack`]). An entity counts as *had* once the snapshot it was
+//! last sent in is confirmed; a changed entity is sent as above, an unchanged one that was sent
+//! but not confirmed within [`Budget::resend_lag`] snapshots is sent again (a lost snapshot), and
+//! a *had* one is only refreshed every [`Budget::ack_refresh`] snapshots. A client whose
+//! confirmations stop for [`Budget::whole_lag`] snapshots gets a whole snapshot. Without
+//! acknowledgements (a link that cannot tell) the old blind pattern runs: repeat a change three
+//! times, refresh every [`Budget::refresh`].
+//!
+//! **Screen cone.** A far entity within [`Budget::cone_m`] of a player and within the player's
+//! view direction counts as near. Corpses and projectiles beyond [`Budget::reach_m`] of every
+//! player are left out of a partial snapshot.
+//!
+//! **Layout** (stable slots, snapshot VERSION 3). A partial snapshot has one slot per entity of
+//! the host's list (id order) in each section: a presence bitmap, then every record, where an
+//! entity not sent now repeats the record last sent to that client. Between two snapshots a
+//! slot that did not change is byte-identical, so the XOR delta against the acknowledged
+//! snapshot is zero there (a skipped far puppet costs nothing); the cap counts the records that
+//! are *present* (what a delta carries), not the repeated ones.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use ss2_core::math::Vec3;
 use ss2_sim::EntityId;
@@ -47,8 +62,22 @@ pub struct Budget {
     pub far_every: u32,
     /// No changed entity waits longer than this many snapshots.
     pub max_skip: u32,
-    /// An unchanged entity is told again after this many snapshots.
+    /// Without acknowledgements: an unchanged entity is told again after this many snapshots.
     pub refresh: u32,
+    /// With acknowledgements: a confirmed entity is told again after this many snapshots (safety).
+    pub ack_refresh: u32,
+    /// With acknowledgements: an entity sent and not confirmed is sent again after this many.
+    pub resend_lag: u32,
+    /// With acknowledgements: a client whose confirmations stopped this many snapshots ago gets a
+    /// whole snapshot (1.5 s at 30 Hz).
+    pub whole_lag: u32,
+    /// A far entity within this distance and in a player's view counts as near (metres).
+    pub cone_m: f32,
+    /// The cosine of the half angle of that view cone.
+    pub cone_cos: f32,
+    /// Corpses and projectiles farther than this from every player are left out of a partial
+    /// snapshot (metres).
+    pub reach_m: f32,
 }
 
 impl Default for Budget {
@@ -60,6 +89,12 @@ impl Default for Budget {
             far_every: 4,
             max_skip: 8,
             refresh: 32,
+            ack_refresh: 120,
+            resend_lag: 6,
+            whole_lag: 45,
+            cone_m: 150.0,
+            cone_cos: 0.64,
+            reach_m: 150.0,
         }
     }
 }
@@ -67,10 +102,13 @@ impl Default for Budget {
 /// How long a destroyed id stays in the list, snapshots (a client that missed more is resynced).
 const DESTROYED_KEEP: u32 = 60;
 
+/// How many snapshots back the host remembers which tick each was sent under.
+const TICK_HISTORY: usize = 160;
+
 /// What the host last did for one client, for the diagnostics.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BudgetStats {
-    /// The size of the last snapshot, bytes.
+    /// The cost of the last snapshot, bytes: its overhead and the records that are present.
     pub bytes: usize,
     /// The entities in it.
     pub sent: usize,
@@ -100,6 +138,15 @@ impl CoopViews {
         self.viewers.get(&slot).map(|v| v.stats)
     }
 
+    /// The client in `slot` confirmed the snapshots of these host ticks; the next snapshot is sent
+    /// under `send_tick` (T08-056).
+    pub fn set_client_ack(&mut self, slot: u8, send_tick: u32, acked_ticks: &[u32]) {
+        self.viewers
+            .entry(slot)
+            .or_default()
+            .note_acks(send_tick, acked_ticks);
+    }
+
     pub(super) fn viewer(&mut self, slot: u8) -> (Budget, &mut ViewerState) {
         (self.config, self.viewers.entry(slot).or_default())
     }
@@ -111,6 +158,8 @@ struct Sent {
     /// The snapshot in which the record last differed from the one before.
     changed_at: u32,
     record: Vec<u8>,
+    /// The animation blob that goes with a puppet record (empty for the others).
+    blob: Vec<u8>,
     pos: Vec3,
 }
 
@@ -123,15 +172,51 @@ pub struct ViewerState {
     roster: BTreeSet<EntityId>,
     destroyed: Vec<(EntityId, u32)>,
     stats: BudgetStats,
+    /// Whether the app tells which snapshots the client confirmed.
+    ack_mode: bool,
+    /// The host tick the coming snapshot is sent under.
+    pending_tick: u32,
+    /// The host tick of each of the last snapshots, by snapshot number.
+    snap_ticks: VecDeque<(u32, u32)>,
+    /// The snapshot numbers the client confirmed.
+    acked: BTreeSet<u32>,
+    last_ack_snap: u32,
+    ack_seen: bool,
 }
 
-/// What goes into one partial snapshot: indices into the [`WorldNet`] lists, ascending.
+/// One entity's place in a section of a partial snapshot.
+#[derive(Debug, Default, Clone)]
+pub struct Slot {
+    /// Whether the record is new (the replica applies it) or a repeat of the last one sent.
+    pub present: bool,
+    /// The fixed-size record.
+    pub record: Vec<u8>,
+    /// The animation blob that goes with it (puppets).
+    pub blob: Vec<u8>,
+}
+
+/// What goes into one partial snapshot: a slot for every entity of the host's lists.
 #[derive(Debug, Default)]
 pub struct Selected {
-    pub puppets: Vec<usize>,
-    pub items: Vec<usize>,
-    pub props: Vec<usize>,
+    pub puppets: Vec<Slot>,
+    pub items: Vec<Slot>,
+    pub props: Vec<Slot>,
     pub destroyed: Vec<EntityId>,
+    /// Corpses and projectiles beyond this from every player are left out.
+    pub reach_m: Option<f32>,
+}
+
+impl Selected {
+    /// What the present records cost on the wire (the part a delta carries).
+    #[must_use]
+    pub fn present_bytes(&self) -> usize {
+        [&self.puppets, &self.items, &self.props]
+            .into_iter()
+            .flatten()
+            .filter(|s| s.present)
+            .map(|s| s.record.len() + s.blob.len() + 4)
+            .sum()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -146,13 +231,14 @@ struct Cand {
     idx: usize,
     id: EntityId,
     record: Vec<u8>,
+    blob: Vec<u8>,
     pos: Vec3,
     cost: usize,
     score: f32,
     changed_at: u32,
 }
 
-/// An entity that stopped changing is told again every this many snapshots...
+/// Without acknowledgements: an entity that stopped changing is told again every this many snapshots...
 const REPEAT_EVERY: u32 = 3;
 /// ... for this many snapshots after its last change.
 const REPEAT_FOR: u32 = 13;
@@ -163,10 +249,87 @@ fn overdue(age: u32, cfg: &Budget) -> f32 {
     if age >= cfg.max_skip { 5_000.0 } else { 0.0 }
 }
 
+/// Whether `at` is within `cfg.cone_m` of `p` and within its view cone.
+pub(super) fn in_cone(p: &PlayerNet, at: Vec3, cfg: &Budget) -> bool {
+    let d = at - p.feet;
+    let flat = (d.x * d.x + d.z * d.z).sqrt();
+    if flat < 0.001 {
+        return true;
+    }
+    if d.length() > cfg.cone_m {
+        return false;
+    }
+    let fwd = (-p.yaw.sin(), -p.yaw.cos());
+    (d.x * fwd.0 + d.z * fwd.1) / flat >= cfg.cone_cos
+}
+
+/// Whether `at` is within `radius` of any of `players`.
+#[must_use]
+pub fn near_any(players: &[PlayerNet], at: Vec3, radius: f32) -> bool {
+    players.is_empty() || players.iter().any(|p| (p.feet - at).length() <= radius)
+}
+
+pub(super) fn puppet_bytes(p: &crate::entities::replica::PuppetNet) -> (Vec<u8>, Vec<u8>) {
+    let mut w = Writer::default();
+    w.puppet(p);
+    let blob = rmp_serde::to_vec(&(p.intent, &p.locomotion)).unwrap_or_default();
+    (w.0, blob)
+}
+
+pub(super) fn body_bytes(b: &crate::entities::replica::BodyNet) -> (Vec<u8>, Vec<u8>) {
+    let mut w = Writer::default();
+    w.body(b);
+    (w.0, Vec::new())
+}
+
 impl ViewerState {
     /// Whether the next snapshot is the first (whole) one.
     pub(super) fn is_new(&self) -> bool {
         !self.started
+    }
+
+    /// Records which snapshots the client confirmed (T08-056).
+    fn note_acks(&mut self, send_tick: u32, acked_ticks: &[u32]) {
+        self.ack_mode = true;
+        self.pending_tick = send_tick;
+        for t in acked_ticks {
+            if let Some((snap, _)) = self.snap_ticks.iter().find(|(_, tk)| tk == t) {
+                self.acked.insert(*snap);
+                self.last_ack_snap = self.last_ack_snap.max(*snap);
+                self.ack_seen = true;
+            }
+        }
+        let floor = self.snap.saturating_sub(TICK_HISTORY as u32 * 2);
+        self.acked.retain(|s| *s >= floor);
+    }
+
+    /// Whether the client's confirmations stopped so long ago that it gets a whole snapshot.
+    pub(super) fn lagging(&self, cfg: &Budget) -> bool {
+        self.started
+            && self.ack_mode
+            && self.ack_seen
+            && self.snap.saturating_sub(self.last_ack_snap) > cfg.whole_lag
+    }
+
+    /// Forgets what was sent (the next snapshot is whole) but keeps the acknowledgement mode.
+    pub(super) fn restart(&mut self) {
+        *self = Self {
+            ack_mode: self.ack_mode,
+            pending_tick: self.pending_tick,
+            ..Self::default()
+        };
+    }
+
+    fn note_snapshot(&mut self) {
+        self.snap_ticks.push_back((self.snap, self.pending_tick));
+        while self.snap_ticks.len() > TICK_HISTORY {
+            self.snap_ticks.pop_front();
+        }
+    }
+
+    /// Whether the client has the record sent in snapshot `snap`.
+    fn had(&self, snap: u32) -> bool {
+        self.acked.contains(&snap)
     }
 
     /// The first snapshot goes whole: remember all of it.
@@ -176,30 +339,35 @@ impl ViewerState {
         self.sent.clear();
         self.roster.clear();
         self.destroyed.clear();
+        self.snap_ticks.clear();
+        self.acked.clear();
+        self.last_ack_snap = 0;
+        self.ack_seen = false;
+        self.note_snapshot();
         let now = self.snap;
         for p in &net.puppets {
-            let mut w = Writer::default();
-            w.puppet(p);
+            let (record, blob) = puppet_bytes(p);
             self.sent.insert(
                 p.id,
                 Sent {
                     snap: now,
                     changed_at: now,
-                    record: w.0,
+                    record,
+                    blob,
                     pos: p.position,
                 },
             );
             self.roster.insert(p.id);
         }
         for b in net.items.iter().chain(&net.props) {
-            let mut w = Writer::default();
-            w.body(b);
+            let (record, blob) = body_bytes(b);
             self.sent.insert(
                 b.id,
                 Sent {
                     snap: now,
                     changed_at: now,
-                    record: w.0,
+                    record,
+                    blob,
                     pos: b.position,
                 },
             );
@@ -214,6 +382,7 @@ impl ViewerState {
     /// Starts the next partial snapshot: counts it, and works out what is gone since the last.
     pub(super) fn advance(&mut self, net: &WorldNet) -> Vec<EntityId> {
         self.snap += 1;
+        self.note_snapshot();
         let now = self.snap;
         let current: BTreeSet<EntityId> = net
             .puppets
@@ -250,11 +419,13 @@ impl ViewerState {
                 .map(|p| (p.feet - at).length())
                 .fold(f32::INFINITY, f32::min)
         };
+        let ack_mode = self.ack_mode;
         let mut consider = |kind: u8,
                             idx: usize,
                             id: EntityId,
                             pos: Vec3,
                             record: Vec<u8>,
+                            blob: Vec<u8>,
                             extra: usize,
                             urgent: bool| {
             let dist = if players.is_empty() {
@@ -264,7 +435,7 @@ impl ViewerState {
             };
             let class = if urgent || dist < cfg.always_m {
                 Class::Always
-            } else if dist < cfg.near_m {
+            } else if dist < cfg.near_m || players.iter().any(|p| in_cone(p, pos, cfg)) {
                 Class::Near
             } else {
                 Class::Far
@@ -273,26 +444,44 @@ impl ViewerState {
             let age = prev.map_or(u32::MAX, |s| now.saturating_sub(s.snap));
             let changed = prev.is_none_or(|s| s.record != record);
             let moved = prev.map_or(0.0, |s| (s.pos - pos).length());
-            let cost = record.len() + extra;
+            let cost = record.len() + blob.len() + extra;
             let urgency = age.min(64) as f32 * 4.0 + moved.min(10.0) * 3.0 - dist * 0.05;
             let changed_at = match prev {
                 Some(s) if !changed => s.changed_at,
                 _ => now,
             };
-            let (is_must, score) = if prev.is_none() {
-                (true, 0.0)
-            } else if !changed {
-                // The last change is told again a few times (the snapshots are not
-                // acknowledged here, a lost one would leave the replica wrong for good), then
-                // rarely.
-                let repeat = now.saturating_sub(changed_at) < REPEAT_FOR && age >= REPEAT_EVERY;
-                if repeat {
-                    (false, 50.0 + urgency)
-                } else if age >= cfg.refresh {
-                    (false, 1.0 + urgency)
+            let (is_must, score) = if let Some(s) = prev
+                && !changed
+            {
+                if ack_mode {
+                    // Exact: what the client confirmed is not told again (but rarely, as a
+                    // safety); what was sent and not confirmed is told again once it is late.
+                    if self.had(s.snap) {
+                        if age >= cfg.ack_refresh {
+                            (false, 1.0 + urgency)
+                        } else {
+                            return;
+                        }
+                    } else if age > cfg.resend_lag {
+                        (false, 50.0 + urgency)
+                    } else {
+                        return;
+                    }
                 } else {
-                    return;
+                    // The snapshots are not acknowledged here, a lost one would leave the
+                    // replica wrong for good: the last change is told again a few times, then
+                    // rarely.
+                    let repeat = now.saturating_sub(changed_at) < REPEAT_FOR && age >= REPEAT_EVERY;
+                    if repeat {
+                        (false, 50.0 + urgency)
+                    } else if age >= cfg.refresh {
+                        (false, 1.0 + urgency)
+                    } else {
+                        return;
+                    }
                 }
+            } else if prev.is_none() {
+                (true, 0.0)
             } else {
                 match class {
                     Class::Always => (true, 0.0),
@@ -313,6 +502,7 @@ impl ViewerState {
                 idx,
                 id,
                 record,
+                blob,
                 pos,
                 cost,
                 score,
@@ -324,17 +514,27 @@ impl ViewerState {
                 may.push(cand);
             }
         };
+        // The fresh bytes of every entity, kept for the slots.
+        let fresh_p: Vec<(Vec<u8>, Vec<u8>)> = net.puppets.iter().map(puppet_bytes).collect();
+        let fresh_i: Vec<(Vec<u8>, Vec<u8>)> = net.items.iter().map(body_bytes).collect();
+        let fresh_r: Vec<(Vec<u8>, Vec<u8>)> = net.props.iter().map(body_bytes).collect();
         for (i, p) in net.puppets.iter().enumerate() {
-            let mut w = Writer::default();
-            w.puppet(p);
-            let blob = rmp_serde::to_vec(&(p.intent, &p.locomotion)).map_or(0, |b| b.len());
-            consider(0, i, p.id, p.position, w.0, 4 + blob, p.urgent || !p.alive);
+            let (record, blob) = fresh_p[i].clone();
+            consider(
+                0,
+                i,
+                p.id,
+                p.position,
+                record,
+                blob,
+                4,
+                p.urgent || !p.alive,
+            );
         }
-        for (kind, list) in [(1, &net.items), (2, &net.props)] {
+        for (kind, list, fresh) in [(1, &net.items, &fresh_i), (2, &net.props, &fresh_r)] {
             for (i, b) in list.iter().enumerate() {
-                let mut w = Writer::default();
-                w.body(b);
-                consider(kind, i, b.id, b.position, w.0, 0, false);
+                let (record, blob) = fresh[i].clone();
+                consider(kind, i, b.id, b.position, record, blob, 0, false);
             }
         }
         let forced = must.len();
@@ -350,37 +550,61 @@ impl ViewerState {
                 dropped += 1;
             }
         }
-        let mut sel = Selected {
-            destroyed,
-            ..Selected::default()
-        };
         let sent = chosen.len();
-        for c in chosen {
-            match c.kind {
-                0 => sel.puppets.push(c.idx),
-                1 => sel.items.push(c.idx),
-                _ => sel.props.push(c.idx),
+        // One slot per entity: the fresh record when chosen, else what was last sent.
+        let mut slots = [
+            vec![Slot::default(); net.puppets.len()],
+            vec![Slot::default(); net.items.len()],
+            vec![Slot::default(); net.props.len()],
+        ];
+        for (kind, ids) in [
+            (0usize, net.puppets.iter().map(|p| p.id).collect::<Vec<_>>()),
+            (1, net.items.iter().map(|b| b.id).collect()),
+            (2, net.props.iter().map(|b| b.id).collect()),
+        ] {
+            let fresh = [&fresh_p, &fresh_i, &fresh_r][kind];
+            for (i, id) in ids.iter().enumerate() {
+                let (record, blob) = self
+                    .sent
+                    .get(id)
+                    .map_or_else(|| fresh[i].clone(), |s| (s.record.clone(), s.blob.clone()));
+                slots[kind][i] = Slot {
+                    present: false,
+                    record,
+                    blob,
+                };
             }
+        }
+        for c in chosen {
+            let slot = &mut slots[usize::from(c.kind)][c.idx];
+            slot.present = true;
+            slot.record.clone_from(&c.record);
+            slot.blob.clone_from(&c.blob);
             self.sent.insert(
                 c.id,
                 Sent {
                     snap: now,
                     changed_at: c.changed_at,
                     record: c.record,
+                    blob: c.blob,
                     pos: c.pos,
                 },
             );
         }
-        sel.puppets.sort_unstable();
-        sel.items.sort_unstable();
-        sel.props.sort_unstable();
+        let [puppets, items, props] = slots;
         self.stats = BudgetStats {
             bytes: 0,
             sent,
             dropped,
             forced: if used > pool_bytes { forced } else { 0 },
         };
-        sel
+        Selected {
+            puppets,
+            items,
+            props,
+            destroyed,
+            reach_m: Some(cfg.reach_m),
+        }
     }
 
     pub(super) fn note_bytes(&mut self, bytes: usize) {

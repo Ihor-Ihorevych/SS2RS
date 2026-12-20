@@ -924,6 +924,23 @@ impl ProjectileWorld {
         rmp_serde::to_vec(&self.live).unwrap_or_default()
     }
 
+    /// As [`Self::replicate`], only the projectiles within `radius` metres of any of `centres`
+    /// (a partial co-op snapshot, T08-056).
+    #[must_use]
+    pub(crate) fn replicate_near(&self, centres: &[Vec3], radius: f32) -> Vec<u8> {
+        let r2 = radius * radius;
+        let near: Vec<&Projectile> = self
+            .live
+            .iter()
+            .filter(|p| {
+                centres
+                    .iter()
+                    .any(|c| (*c - p.position).length_squared() <= r2)
+            })
+            .collect();
+        rmp_serde::to_vec(&near).unwrap_or_default()
+    }
+
     /// Replaces the flying projectiles with what [`Self::replicate`] gave; `false` (and nothing
     /// changed) when the bytes are not that.
     pub(crate) fn apply_replicated(&mut self, bytes: &[u8]) -> bool {

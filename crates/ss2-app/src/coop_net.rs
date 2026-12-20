@@ -115,6 +115,10 @@ impl<T: Transport> HostLink for NetHostLink<T> {
         self.ep.send_snapshot(slot, tick, acked_input_tick, bytes);
     }
 
+    fn acked_snapshots(&self, slot: u8) -> Vec<u32> {
+        self.ep.acked_snapshot_ticks(slot)
+    }
+
     fn send_event(&mut self, bytes: &[u8]) {
         self.ep.send_event(bytes);
     }

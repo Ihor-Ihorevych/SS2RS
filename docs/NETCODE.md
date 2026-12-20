@@ -112,14 +112,39 @@ each puppet, item and prop, and sorts them by distance to the nearest player and
 | always | bosses, shooters, scripted, knocked out, dead, within 35 m of a player, new ones | whenever changed, even over the cap |
 | near | within 80 m | whenever changed, until the cap is reached |
 | far | the rest | when changed, every 4th snapshot (spread by id) |
-| asleep | unchanged | not at all, except a change is told again every 3rd snapshot for 13 snapshots (snapshots are not acknowledged to the game layer) and a low-priority refresh every 32 |
+| asleep | unchanged | not at all (see acknowledgements below) |
 
 The payload cap defaults to 6000 bytes (`PlaySession::set_coop_budget`). Beyond the always class, entities are taken by
 priority until it is full: first those that waited 8 snapshots or more (starvation guard, best effort), then near before
-far, then by time since sent, distance moved and distance. Layout rule: records stay fixed-size and sorted by id, and
-variable parts stay after the fixed sections, so the byte delta against the acknowledged snapshot stays small for the
-steady near set. Not done yet: a screen cone (a far puppet in view is still far), filtering corpses and projectiles.
-Measured (unit tests, synthetic world): whole 26 kB for 300 puppets and 69 kB for 800; budgeted at most 5.9 kB.
+far, then by time since sent, distance moved and distance. The cap counts the records that are *present* in a snapshot (what a
+delta carries), not the repeated ones of the stable layout below.
+
+**Acknowledgements (T08-056).** `HostEndpoint::acked_snapshot_tick(slot)` is the newest snapshot tick a client confirmed and
+`acked_snapshot_ticks(slot)` the last 64 confirmed ticks (a lost one is missing even when a later one arrived). The host loop
+(`coop_runtime`) hands them to the game before each snapshot (`CoopHost::set_client_ack`, a defaulted trait method), and
+the relevancy state keeps, per entity, the snapshot it was last sent in. An entity counts as had only when that snapshot is
+confirmed. An unchanged entity that was sent and is not confirmed 6 snapshots later is sent again (priority); a confirmed one
+is refreshed only every 120 snapshots (safety). A client whose confirmations stop for 45 snapshots (1.5 s at 30 Hz) gets a
+whole snapshot (flag byte 0, the replica prunes what is absent). A link that cannot tell (no acks) keeps the blind pattern
+(repeat a change every 3rd snapshot for 13, refresh every 32).
+
+**Stable layout (snapshot VERSION 3).** Each of the puppet, item and prop sections is `u16 n | bitmap (n bits, 1 = present) |
+n fixed-size records`, with one slot per entity of the host's list in id order; an entity not sent now repeats the record last
+sent to that client, so unchanged slots are byte-identical between snapshots and a skipped far puppet costs the XOR delta
+nothing. The animation blobs are slotted the same way. Whole snapshots use the same layout with every bit set, so the step
+from the whole to the first partial one is a small delta too. Raw partial snapshots are therefore as large as whole ones
+(26 kB for 300 puppets, 69 kB for 800); only the delta against the confirmed snapshot goes on the wire. Mean delta of
+consecutive snapshots of the synthetic horde (unit test `run_horde`): 300 puppets 839 B -> 229 B, 800 puppets 750 B -> 238 B
+(packed layout of T08-051 -> stable slots).
+
+**Screen cone and reach.** A far puppet, item or prop within 150 m of a player and within about 50 degrees of that player's
+view yaw counts as near. In partial snapshots the corpses and the flying projectiles farther than 150 m from every player are
+left out (the replica then does not show them; a whole snapshot has all). Stand-in: a corpse that is out of reach vanishes on
+the replica and returns when a player comes near, instead of being refreshed rarely.
+
+**Join measurement** (`coop_desync_tests`, 800 synthetic puppets, `Impaired` 50 ms each way, 5 % loss, 3 seeds): the client
+had the whole world 23-29 ticks (0.4-0.5 s) after connecting; the host sent 212-282 kB in that time (the whole 69 kB snapshot
+plus up to 3 repeats of its fragments). No transport change was needed.
 
 ### Writing predicted code (planned: T08-009)
 

@@ -116,6 +116,12 @@ pub trait CoopHost {
     /// The state of the world as `viewer` needs it, whole (not a delta).
     fn snapshot(&self, viewer: PlayerSlot) -> Vec<u8>;
 
+    /// Tells the host game, before each [`Self::snapshot`] of `slot`, which snapshots that client
+    /// confirmed (T08-056): `send_tick` is the host tick the coming snapshot is sent under, and
+    /// `acked_ticks` are the ticks of the confirmed ones (oldest first). A game that ignores it
+    /// (the default) must resend blindly.
+    fn set_client_ack(&mut self, _slot: u8, _send_tick: u32, _acked_ticks: &[u32]) {}
+
     /// One-shot things that happened since the last call and must reach every client once and in
     /// order (a sound, an effect, a death, a message).
     fn take_events(&mut self) -> Vec<Vec<u8>>;
