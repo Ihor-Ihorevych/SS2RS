@@ -311,9 +311,36 @@ impl CoopApp {
         }
     }
 
+    /// Leaves the co-op game: a host tells its clients it is stopping, a client says goodbye (T08-058).
+    fn leave(&mut self) {
+        let now = self.clock.now_us();
+        match &mut self.live {
+            Live::Host { rt, .. } => rt.shutdown(now),
+            Live::Client { rt, .. } => {
+                rt.disconnect();
+                rt.idle(now);
+            }
+        }
+    }
+
+    /// A client's connection state (tests).
+    #[cfg(test)]
+    fn live_state(&self) -> &ConnState {
+        match &self.live {
+            Live::Client { rt, .. } => rt.state(),
+            Live::Host { .. } => panic!("a host has no connection state"),
+        }
+    }
+
     /// The connection in words, for the window title and the log.
     pub(crate) fn status(&self) -> String {
         status_of(&self.live)
+    }
+}
+
+impl Drop for CoopApp {
+    fn drop(&mut self) {
+        self.leave();
     }
 }
 
