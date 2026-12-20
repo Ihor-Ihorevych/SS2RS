@@ -1,0 +1,169 @@
+//! The co-op contract (T08-034): the few types the game, the network and the app agree on.
+//!
+//! Model: **the host decides everything** (enemies, damage, pickups, scripts, progress). A client
+//! runs the same [`crate::play::PlaySession`] as a *replica*: no AI, no spawners, no scripts; its
+//! world is overwritten by what the host sends, and only the local player is predicted.
+//!
+//! What crosses the wire between the two is opaque here on purpose: a snapshot and an event are
+//! byte blobs that the game encodes and decodes ([`CoopHost::snapshot`],
+//! [`CoopReplica::apply_snapshot`]). The network layer may compress, delta and split them, and
+//! never looks inside, so the game can change what it replicates without a protocol change
+//! elsewhere.
+
+use serde::{Deserialize, Serialize};
+
+/// The most players a session holds.
+pub const MAX_PLAYERS: usize = 8;
+
+/// The player limit a host starts with unless told otherwise.
+pub const DEFAULT_PLAYERS: usize = 4;
+
+/// The simulation and input rate of a co-op session, steps per second.
+pub const TICK_HZ: u32 = 60;
+
+/// How many snapshots a second the host sends to each client.
+pub const SNAPSHOT_HZ: u32 = 30;
+
+/// A seat in the session, `0..MAX_PLAYERS`. Slot 0 is the host's own player.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub struct PlayerSlot(pub u8);
+
+impl PlayerSlot {
+    /// The host's own player.
+    pub const HOST: Self = Self(0);
+
+    /// The slot as an index.
+    pub fn index(self) -> usize {
+        usize::from(self.0)
+    }
+}
+
+/// Bits of [`NetInput::buttons`]: keys that are held.
+pub mod held {
+    /// Jump.
+    pub const JUMP: u16 = 1 << 0;
+    /// Crouch.
+    pub const CROUCH: u16 = 1 << 1;
+    /// Sprint.
+    pub const SPRINT: u16 = 1 << 2;
+    /// Fire.
+    pub const FIRE: u16 = 1 << 3;
+    /// Secondary fire.
+    pub const ALT_FIRE: u16 = 1 << 4;
+}
+
+/// Bits of [`NetInput::pressed`]: keys that went down on this tick.
+pub mod pressed {
+    /// Use.
+    pub const USE: u16 = 1 << 0;
+    /// Reload.
+    pub const RELOAD: u16 = 1 << 1;
+    /// Throw a hand grenade.
+    pub const GRENADE: u16 = 1 << 2;
+    /// Set off a serious bomb.
+    pub const BOMB: u16 = 1 << 3;
+    /// Respawn (the fire key of a dead player).
+    pub const RESPAWN: u16 = 1 << 4;
+}
+
+/// What one player does on one tick, as sent to the host.
+///
+/// The view is **absolute** (not a mouse delta), so a lost packet cannot turn a player the wrong
+/// way, and the host can check it. Movement is quantized so both sides step the same numbers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct NetInput {
+    /// Right, up, forward; each `-127..=127` for -1 to 1.
+    pub movement: [i8; 3],
+    /// View yaw, radians.
+    pub yaw: f32,
+    /// View pitch, radians.
+    pub pitch: f32,
+    /// [`held`] bits.
+    pub buttons: u16,
+    /// [`pressed`] bits.
+    pub pressed: u16,
+    /// The weapon slot the player wants in hand; `0` for no change.
+    pub weapon: u8,
+    /// The host tick whose world the player was looking at when they fired (lag compensation);
+    /// `0` when unknown.
+    pub view_tick: u32,
+}
+
+impl NetInput {
+    /// Whether the values are ones an honest client can send.
+    pub fn is_sane(&self) -> bool {
+        self.yaw.is_finite()
+            && self.pitch.is_finite()
+            && self.pitch.abs() <= std::f32::consts::FRAC_PI_2 + 0.01
+            && self.movement.iter().all(|m| *m != i8::MIN)
+    }
+}
+
+/// The host side of a session: what the app calls on the authoritative game.
+pub trait CoopHost {
+    /// Seats a player and spawns their body. `false` when the slot is taken or out of range.
+    fn add_player(&mut self, slot: PlayerSlot, name: &str) -> bool;
+
+    /// Removes a player and their body.
+    fn remove_player(&mut self, slot: PlayerSlot);
+
+    /// Steps the whole game one tick with every seated player's input. A seated player with no
+    /// entry repeats their last input.
+    fn step(&mut self, inputs: &[(PlayerSlot, NetInput)], dt: f32);
+
+    /// The state of the world as `viewer` needs it, whole (not a delta).
+    fn snapshot(&self, viewer: PlayerSlot) -> Vec<u8>;
+
+    /// One-shot things that happened since the last call and must reach every client once and in
+    /// order (a sound, an effect, a death, a message).
+    fn take_events(&mut self) -> Vec<Vec<u8>>;
+}
+
+/// The client side of a session: what the app calls on a replica game.
+pub trait CoopReplica {
+    /// Turns the game into a replica that plays `local`.
+    fn become_replica(&mut self, local: PlayerSlot);
+
+    /// Predicts the local player one tick ahead of the host with `input`.
+    fn predict(&mut self, tick: u32, input: &NetInput, dt: f32);
+
+    /// Applies the host's state of tick `tick`. `acked_input_tick` is the last local input the
+    /// host had used by then: later predicted inputs are replayed on top.
+    fn apply_snapshot(&mut self, tick: u32, acked_input_tick: u32, bytes: &[u8]);
+
+    /// Applies one host event ([`CoopHost::take_events`]).
+    fn apply_event(&mut self, bytes: &[u8]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sane_input_is_accepted_and_a_broken_one_refused() {
+        assert!(NetInput::default().is_sane());
+        assert!(
+            !NetInput {
+                yaw: f32::NAN,
+                ..Default::default()
+            }
+            .is_sane()
+        );
+        assert!(
+            !NetInput {
+                pitch: 3.0,
+                ..Default::default()
+            }
+            .is_sane()
+        );
+        assert!(
+            !NetInput {
+                movement: [i8::MIN, 0, 0],
+                ..Default::default()
+            }
+            .is_sane()
+        );
+    }
+}
