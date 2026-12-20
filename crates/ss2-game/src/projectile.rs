@@ -81,6 +81,10 @@ use crate::free_body::{Surface, SurfaceTable, bounce_over, solid_filter};
 /// give.
 pub const PROBE_RADIUS: f32 = 0.1;
 
+/// How long a missile launched by a remote seat is judged against the targets where that seat saw
+/// them (T08-066, [`ProjectileWorld::step_lagged`]); afterwards it flies in the live world.
+pub const LAG_FLIGHT_SECONDS: f32 = 1.0;
+
 /// The share of the friction that slows a body rolling along a surface. **Stand-in**.
 const ROLL_SLOWING: f32 = 0.2;
 
@@ -713,6 +717,10 @@ struct Projectile {
     /// The seat that launched it ([`ProjectileWorld::set_launch_slot`]).
     #[serde(default)]
     shooter: u8,
+    /// T08-066: the ticks the shooter's view was behind the host when a remote seat launched it
+    /// (0: none). Not replicated, not saved: the host alone judges the touch with it.
+    #[serde(skip)]
+    lag_ticks: u8,
     fire_power: f32,
     damage_multiplier: f32,
     age: f32,
@@ -804,12 +812,22 @@ pub struct ProjectileWorld {
     /// The seat the next [`Self::spawn`] belongs to (T08-052).
     #[serde(default)]
     launch_slot: u8,
+    /// The lag in ticks of the next [`Self::spawn`] (T08-066, [`Self::set_launch_lag`]).
+    #[serde(skip)]
+    launch_lag: u8,
 }
 
 impl ProjectileWorld {
     /// Say which seat launches what is spawned next (T08-052).
     pub fn set_launch_slot(&mut self, slot: u8) {
         self.launch_slot = slot;
+    }
+
+    /// Say how many host ticks behind the shooter's view is, for what is spawned next (T08-066):
+    /// a missile of a remote seat meets the targets where that seat saw them, for the first
+    /// [`LAG_FLIGHT_SECONDS`] of its flight ([`Self::step_lagged`]). `0` is the live world.
+    pub fn set_launch_lag(&mut self, ticks: u8) {
+        self.launch_lag = ticks;
     }
 
     /// An empty world.
@@ -824,6 +842,7 @@ impl ProjectileWorld {
             deliveries: Vec::new(),
             touches: Vec::new(),
             launch_slot: 0,
+            launch_lag: 0,
         }
     }
 
@@ -1044,6 +1063,7 @@ impl ProjectileWorld {
             facing: direction.try_normalize().unwrap_or(Vec3::NEG_Z),
             owner: event.owner,
             shooter: self.launch_slot,
+            lag_ticks: self.launch_lag,
             fire_power: event.fire_power.clamp(0.0, 1.0),
             damage_multiplier: event.damage_multiplier,
             age: 0.0,
@@ -1399,9 +1419,46 @@ impl ProjectileWorld {
         gravity: Vec3,
         targets: &[&dyn DamageTarget],
     ) -> Vec<Explosion> {
+        self.step_lagged(dt, world, gravity, targets, &|_| None)
+    }
+
+    /// [`Self::step`], where a projectile launched with a lag ([`Self::set_launch_lag`]) meets
+    /// the *moving* colliders `past(lag)` gives (the targets of that many ticks ago) instead of
+    /// the live ones, while it is younger than [`LAG_FLIGHT_SECONDS`]; the static world is always
+    /// `world`'s. Colliders of targets that no longer exist are left out (a dead puppet is not
+    /// hit). The explosion and its damage are the live ones, as ever (T08-066).
+    pub fn step_lagged(
+        &mut self,
+        dt: f32,
+        world: &dyn SpatialQuery,
+        gravity: Vec3,
+        targets: &[&dyn DamageTarget],
+        past: &dyn Fn(u8) -> Option<Vec<ss2_physics::query::DynamicCollider>>,
+    ) -> Vec<Explosion> {
         let mut explosions = Vec::new();
+        let mut views: Vec<(u8, Option<crate::projectile_lag::LagView<'_>>)> = Vec::new();
         let mut i = 0;
         while i < self.live.len() {
+            let lag = self.live[i].lag_ticks;
+            let lagged = lag > 0 && self.live[i].age < LAG_FLIGHT_SECONDS;
+            if lagged && !views.iter().any(|(l, _)| *l == lag) {
+                let view = past(lag).map(|colliders| {
+                    let ids: Vec<_> = targets.iter().map(|t| t.collider_id()).collect();
+                    crate::projectile_lag::LagView::new(
+                        world,
+                        colliders
+                            .into_iter()
+                            .filter(|c| ids.contains(&c.id))
+                            .collect(),
+                    )
+                });
+                views.push((lag, view));
+            }
+            let flight_world: &dyn SpatialQuery =
+                match views.iter().find(|(l, _)| lagged && *l == lag) {
+                    Some((_, Some(view))) => view,
+                    _ => world,
+                };
             // A player's own shot looks for puppets (it needs the player's id, as its owner).
             let seek = match self.player {
                 Some(pl) if pl.id == self.live[i].owner => self.player,
@@ -1410,7 +1467,7 @@ impl ProjectileWorld {
             let outcome = Self::step_one(
                 &mut self.live[i],
                 dt,
-                world,
+                flight_world,
                 gravity,
                 targets,
                 seek,
