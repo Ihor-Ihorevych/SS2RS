@@ -90,7 +90,12 @@ pub struct ReplicaState {
     /// The host's world epoch of the last snapshot applied (T08-057): it grows by one each time
     /// the host makes its world again after a team wipe.
     epoch: u8,
+    /// The names the host told that no body is seated for yet (T08-069).
+    names: BTreeMap<u8, String>,
 }
+
+/// Calls of [`take_events`] (one per host tick) between two sendings of the roster of names.
+const ROSTER_EVERY: u32 = 60;
 
 /// The most typed events a replica keeps for the app.
 const MAX_REPLICA_EVENTS: usize = 512;
@@ -109,6 +114,8 @@ pub struct HostEvents {
     fire: BTreeMap<u8, f32>,
     exit_told: bool,
     dropped: usize,
+    /// Calls of [`take_events`] until the names are sent again (T08-069); `0` sends them now.
+    roster_in: u32,
 }
 
 impl HostEvents {
@@ -174,7 +181,8 @@ pub mod events;
 #[path = "coop_relevancy.rs"]
 pub mod relevancy;
 pub use events::{
-    FIRE_REPEAT, HEAVY_HIT, MAX_EVENT_BYTES, MAX_EVENTS_PER_TICK, NetEvent, NetSurface,
+    FIRE_REPEAT, HEAVY_HIT, MAX_EVENT_BYTES, MAX_EVENTS_PER_TICK, MAX_NAME_CHARS, NetEvent,
+    NetSurface,
     ReplicaEvent,
 };
 
@@ -197,6 +205,21 @@ pub fn take_events(session: &mut PlaySession) -> Vec<Vec<u8>> {
     session.coop_host.dropped += dropped;
     let mut out = std::mem::take(&mut session.coop_events);
     out.extend(made);
+    // T08-069: the names of the seats, on a change and every couple of seconds (a client that joined late or loaded
+    // another level has none of them).
+    if session.coop_host.on {
+        if session.coop_host.roster_in == 0 {
+            session.coop_host.roster_in = ROSTER_EVERY;
+            let names = session
+                .seated()
+                .into_iter()
+                .filter_map(|s| Some((s, session.player_name(s)?.to_owned())))
+                .collect();
+            out.push(NetEvent::Roster(names).encode());
+        } else {
+            session.coop_host.roster_in -= 1;
+        }
+    }
     out
 }
 
@@ -425,7 +448,11 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
             continue;
         }
         if session.player_name(p.slot).is_none() {
-            let name = format!("Player {}", u16::from(p.slot.0) + 1);
+            let told = session
+                .replica
+                .as_mut()
+                .and_then(|r| r.names.remove(&p.slot.0));
+            let name = told.unwrap_or_else(|| format!("Player {}", u16::from(p.slot.0) + 1));
             session.seat_player(p.slot, &name);
         }
         session.set_held_weapon(p.slot, p.weapon);
@@ -493,6 +520,23 @@ pub fn apply_event(session: &mut PlaySession, bytes: &[u8]) {
         );
         return;
     };
+    // T08-069: names do not depend on the world: taken before the first snapshot too.
+    if let NetEvent::Roster(names) = &event {
+        if session.replica.is_none() {
+            return;
+        }
+        for (slot, name) in names.iter().cloned() {
+            if slot.index() >= crate::coop::MAX_PLAYERS {
+                continue;
+            }
+            if session.player_name(slot).is_some() {
+                session.set_player_name(slot, &name);
+            } else if let Some(r) = session.replica.as_mut() {
+                r.names.insert(slot.0, name);
+            }
+        }
+        return;
+    }
     let Some(replica) = session.replica.as_mut() else {
         return;
     };
@@ -863,6 +907,11 @@ impl PlaySession {
     }
 
     /// Records `event` for the clients when this is a host with remote players seated.
+    /// Sends the roster of names with the next [`take_events`] (T08-069).
+    pub(super) fn coop_roster_now(&mut self) {
+        self.coop_host.roster_in = 0;
+    }
+
     pub(super) fn coop_note(&mut self, event: NetEvent) {
         if self.coop_host.on && self.coop_host.pending.len() < MAX_PENDING_EVENTS {
             self.coop_host.pending.push(event);

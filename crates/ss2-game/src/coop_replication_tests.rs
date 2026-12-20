@@ -303,6 +303,7 @@ pub(super) fn every_kind() -> Vec<NetEvent> {
             slot: PlayerSlot(1),
         },
         NetEvent::Checkpoint,
+        NetEvent::Roster(vec![(PlayerSlot(0), "Host".into()), (PlayerSlot(1), "Ann".into())]),
         NetEvent::LevelExit("next.wld".into()),
         NetEvent::Say(crate::entities::ScriptMessage {
             player: EntityId::from_u64(3),
@@ -1106,4 +1107,54 @@ fn the_left_hand_weapon_of_a_seat_goes_through_the_snapshot() {
 fn a_body_in_the_test_room_is_out_of_water() {
     let (host, _) = pair();
     assert!(host.wading_at(Vec3::new(0.0, 0.0, 0.0)).is_none());
+}
+
+/// T08-069: the host's name, the clients' names and the own name reach every machine, a late joiner too.
+#[test]
+fn the_roster_of_names_reaches_a_replica_before_and_after_its_first_snapshot() {
+    let (mut host, mut replica) = pair();
+    assert!(host.set_player_name(PlayerSlot::HOST, "Host"));
+    assert!(host.seat_player(PlayerSlot(1), "Ann"));
+    host.step_seats(&[], DT);
+    let events = take_events(&mut host);
+    let roster = events
+        .iter()
+        .filter(|b| matches!(NetEvent::decode(b), Some(NetEvent::Roster(_))))
+        .count();
+    assert_eq!(roster, 1, "told on the first tick of the seat");
+    // Applied before the first snapshot: the names do not wait for the world.
+    for e in &events {
+        replica.apply_event(e);
+    }
+    let snap = encode_snapshot(&host, PlayerSlot(1));
+    apply_snapshot(&mut replica, 1, 0, &snap);
+    assert_eq!(replica.player_name(PlayerSlot::HOST), Some("Host"));
+    assert_eq!(replica.player_name(PlayerSlot(1)), Some("Ann"));
+    // A rename is told at once, the rest only now and then.
+    assert!(take_events(&mut host).is_empty());
+    host.set_player_name(PlayerSlot::HOST, "Boss");
+    let again = take_events(&mut host);
+    assert_eq!(again.len(), 1);
+    replica.apply_event(&again[0]);
+    assert_eq!(replica.player_name(PlayerSlot::HOST), Some("Boss"));
+}
+
+#[test]
+fn a_name_is_cut_and_a_roster_is_told_again_every_couple_of_seconds() {
+    let (mut host, _replica) = pair();
+    assert!(host.seat_player(PlayerSlot(1), "Ann"));
+    host.step_seats(&[], DT);
+    let _ = take_events(&mut host);
+    let long = "x".repeat(60);
+    assert!(host.set_player_name(PlayerSlot(1), &long));
+    assert_eq!(host.player_name(PlayerSlot(1)).unwrap().chars().count(), 24);
+    assert!(!host.set_player_name(PlayerSlot(5), "Nobody"));
+    let mut told = 0;
+    for _ in 0..200 {
+        told += take_events(&mut host)
+            .iter()
+            .filter(|b| matches!(NetEvent::decode(b), Some(NetEvent::Roster(_))))
+            .count();
+    }
+    assert!((3..=4).contains(&told), "{told}");
 }
