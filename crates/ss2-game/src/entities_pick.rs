@@ -168,7 +168,11 @@ impl GameplayWorld {
     /// The entity `holder` has as its foe.
     fn foe_entity(&self, holder: EntityId) -> Option<EntityId> {
         match self.puppets.get(&holder)?.blackboard.foe? {
-            Foe::Player(slot) => u32::try_from(slot).ok().map(super::player_entity_id),
+            Foe::Player(index) => {
+                let slot = self.ai_player_slots.get(index).copied();
+                slot.or_else(|| u32::try_from(index).ok())
+                    .map(super::player_entity_id)
+            }
             Foe::Puppet(id) => Some(id),
         }
     }

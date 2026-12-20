@@ -445,6 +445,9 @@ pub struct Explosion {
     pub range_damage_owner_multiplier: f32,
     /// [`ProjectileClass::direct_damage_owner_multiplier`].
     pub direct_damage_owner_multiplier: f32,
+    /// The seat of the player who launched it (T08-052; `0` for the host and for what no player
+    /// launched): a player-owned blast is "own" only for that seat.
+    pub shooter: u8,
 }
 
 /// A fully-addressed hit for [`DamageTarget::receive_damage`] (`crate::damage` module docs):
@@ -707,6 +710,9 @@ struct Projectile {
     /// The launch direction, for the presentation ([`ProjectileView::facing`]).
     facing: Vec3,
     owner: TargetId,
+    /// The seat that launched it ([`ProjectileWorld::set_launch_slot`]).
+    #[serde(default)]
+    shooter: u8,
     fire_power: f32,
     damage_multiplier: f32,
     age: f32,
@@ -795,9 +801,17 @@ pub struct ProjectileWorld {
     /// What flames flew through a puppet this step ([`Self::take_touches`]); not saved.
     #[serde(skip)]
     touches: Vec<Explosion>,
+    /// The seat the next [`Self::spawn`] belongs to (T08-052).
+    #[serde(default)]
+    launch_slot: u8,
 }
 
 impl ProjectileWorld {
+    /// Say which seat launches what is spawned next (T08-052).
+    pub fn set_launch_slot(&mut self, slot: u8) {
+        self.launch_slot = slot;
+    }
+
     /// An empty world.
     pub fn new() -> Self {
         Self {
@@ -809,6 +823,7 @@ impl ProjectileWorld {
             surfaces: SurfaceTable::default(),
             deliveries: Vec::new(),
             touches: Vec::new(),
+            launch_slot: 0,
         }
     }
 
@@ -1011,6 +1026,7 @@ impl ProjectileWorld {
             velocity,
             facing: direction.try_normalize().unwrap_or(Vec3::NEG_Z),
             owner: event.owner,
+            shooter: self.launch_slot,
             fire_power: event.fire_power.clamp(0.0, 1.0),
             damage_multiplier: event.damage_multiplier,
             age: 0.0,
@@ -1400,6 +1416,7 @@ impl ProjectileWorld {
                         damage_type: p.class.damage_type,
                         range_damage_owner_multiplier: p.class.range_damage_owner_multiplier,
                         direct_damage_owner_multiplier: p.class.direct_damage_owner_multiplier,
+                        shooter: p.shooter,
                     });
                     i += 1;
                 }
@@ -1418,6 +1435,7 @@ impl ProjectileWorld {
                         damage_type: p.class.damage_type,
                         range_damage_owner_multiplier: p.class.range_damage_owner_multiplier,
                         direct_damage_owner_multiplier: p.class.direct_damage_owner_multiplier,
+                        shooter: p.shooter,
                     });
                     // `swap_remove` moved the last element into `i`; re-examine it next iteration
                     // without incrementing (it has not been stepped yet this tick if it was not
@@ -1493,6 +1511,7 @@ impl ProjectileWorld {
             damage_type: p.class.damage_type,
             range_damage_owner_multiplier: p.class.range_damage_owner_multiplier,
             direct_damage_owner_multiplier: p.class.direct_damage_owner_multiplier,
+            shooter: p.shooter,
         })
     }
 }

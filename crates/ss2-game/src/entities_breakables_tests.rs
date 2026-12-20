@@ -298,6 +298,7 @@ fn a_blast_breaks_only_what_the_data_and_the_record_let_break() {
         damage_type: DamageType::Impact,
         range_damage_owner_multiplier: 1.0,
         direct_damage_owner_multiplier: 1.0,
+        shooter: 0,
     };
     let physics = ss2_physics::query::QueryWorld::new();
     apply_explosion(&blast, &physics, &mut world.damage_targets_mut());
@@ -346,6 +347,7 @@ fn blast_by(world: &mut GameplayWorld, owner: TargetId) {
         damage_type: DamageType::Impact,
         range_damage_owner_multiplier: 1.0,
         direct_damage_owner_multiplier: 1.0,
+        shooter: 0,
     };
     let physics = ss2_physics::query::QueryWorld::new();
     apply_explosion(&blast, &physics, &mut world.damage_targets_mut());

@@ -573,3 +573,169 @@ fn the_power_up_timers_of_a_seat_go_through_the_snapshot() {
     assert!((seconds - 60.0).abs() < 0.01);
     assert!(!client.is_active(crate::items::PowerUpIndex::Jump, 20.0));
 }
+
+// ---- relevancy and the byte budget (T08-051) -------------------------------------------------
+
+const HORDE_STEP: f32 = 0.1;
+
+/// What a horde run measured.
+struct HordeRun {
+    full: usize,
+    first: usize,
+    max: usize,
+    mean: usize,
+    worst_age: u32,
+    worst_near_age: u32,
+    dropped: usize,
+}
+
+/// `total` puppets round one player: 12 within 30 m, 28 within 80 m, the rest far. The near ones
+/// and the first `far_moving` far ones move every tick; the others sleep.
+fn run_horde(total: usize, far_moving: usize, cap: usize, ticks: u32) -> HordeRun {
+    let mut host = session();
+    let mut replica = session();
+    let feet = host.player_info(PlayerSlot::HOST).unwrap().feet;
+    let mut records = Vec::new();
+    let mut at = Vec::new();
+    for i in 0..total {
+        let (r, a) = match i {
+            0..12 => (18.0 + i as f32, i as f32 * 0.5),
+            12..40 => (45.0 + (i - 12) as f32, i as f32 * 0.7),
+            _ => (100.0 + (i % 60) as f32 * 6.0, i as f32 * 0.9),
+        };
+        let p = [feet.x + r * a.cos(), feet.y, feet.z + r * a.sin()];
+        at.push(p);
+        records.push(puppet(1000 + i as u32, p));
+    }
+    host.gameplay_mut().spawn_records(&records);
+    replica.gameplay_mut().spawn_records(&records);
+    replica.become_replica(PlayerSlot(1));
+    host.set_coop_budget(relevancy::Budget {
+        cap_bytes: cap,
+        ..relevancy::Budget::default()
+    });
+    let ids: Vec<_> = host.gameplay().alive_puppets().map(|p| p.entity).collect();
+    assert_eq!(ids.len(), total);
+    let full = encode_snapshot(&host, PlayerSlot(1)).len();
+    let first = encode_snapshot_budgeted(&host, PlayerSlot(1));
+    apply_snapshot(&mut replica, 1, 0, &first);
+    let (mut max, mut sum, mut dropped) = (0, 0, 0);
+    let (mut worst_age, mut worst_near_age) = (0, 0);
+    for t in 1..=ticks {
+        for (k, id) in ids.iter().enumerate() {
+            let moving = k < 40 || k < 40 + far_moving;
+            if moving {
+                let p = host.gameplay_mut().puppet_mut(*id).unwrap();
+                p.position.x = at[k][0] + HORDE_STEP * t as f32;
+            }
+        }
+        let bytes = encode_snapshot_budgeted(&host, PlayerSlot(1));
+        max = max.max(bytes.len());
+        sum += bytes.len();
+        dropped += host.coop_budget_stats(PlayerSlot(1)).unwrap().dropped;
+        apply_snapshot(&mut replica, 1 + t, 0, &bytes);
+        if t > 20 {
+            for (k, id) in ids.iter().enumerate() {
+                if k < 40 + far_moving {
+                    let seen = replica
+                        .gameplay()
+                        .puppet(*id)
+                        .expect("never lost")
+                        .position
+                        .x;
+                    let sent_t = ((seen - at[k][0]) / HORDE_STEP).round() as i64;
+                    let age = (i64::from(t) - sent_t).max(0) as u32;
+                    worst_age = worst_age.max(age);
+                    if k < 40 {
+                        worst_near_age = worst_near_age.max(age);
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(replica.gameplay().puppet_count(), total, "none was lost");
+    println!(
+        "{total} puppets ({far_moving} far moving), cap {cap}: whole {full} B, first {} B, \
+         steady max {max} B, mean {} B, worst age {worst_age}, near {worst_near_age}, \
+         dropped/snapshot {}",
+        first.len(),
+        sum / ticks as usize,
+        dropped / ticks as usize
+    );
+    HordeRun {
+        full,
+        first: first.len(),
+        max,
+        mean: sum / ticks as usize,
+        worst_age,
+        worst_near_age,
+        dropped,
+    }
+}
+
+#[test]
+fn a_horde_of_300_stays_under_the_cap() {
+    let r = run_horde(300, 100, 6000, 60);
+    assert!(r.full > 6000, "whole is {} B", r.full);
+    assert!(r.first >= r.full - 64, "the first one is whole");
+    assert!(r.max <= 6000, "max {} B", r.max);
+    assert!(
+        r.worst_near_age <= 1,
+        "near puppets: age {}",
+        r.worst_near_age
+    );
+    assert!(r.worst_age <= 8, "worst age {}", r.worst_age);
+}
+
+#[test]
+fn a_horde_of_800_stays_under_the_cap() {
+    let r = run_horde(800, 150, 6000, 60);
+    assert!(r.full > 6000 * 4, "whole is {} B", r.full);
+    assert!(r.max <= 6000, "max {} B", r.max);
+    assert!(
+        r.worst_near_age <= 1,
+        "near puppets: age {}",
+        r.worst_near_age
+    );
+    assert!(r.worst_age <= 8, "worst age {}", r.worst_age);
+    assert!(r.mean < r.max + 1);
+}
+
+#[test]
+fn a_horde_that_all_moves_keeps_the_cap_and_the_near_ones() {
+    // Worse than a real fight: 760 far puppets all move every tick. The guard cannot hold, the
+    // cap and the near set must.
+    let r = run_horde(800, 760, 6000, 60);
+    assert!(r.max <= 6000, "max {} B", r.max);
+    assert!(
+        r.worst_near_age <= 1,
+        "near puppets: age {}",
+        r.worst_near_age
+    );
+    println!("far starvation without room: {} snapshots", r.worst_age);
+    assert!(r.dropped > 0);
+}
+
+#[test]
+fn a_partial_snapshot_never_removes_a_far_puppet_but_a_death_does() {
+    let (mut host, mut replica) = pair();
+    run(&mut host, 5);
+    let first = encode_snapshot_budgeted(&host, PlayerSlot(1));
+    apply_snapshot(&mut replica, 1, 0, &first);
+    assert_eq!(replica.gameplay().puppet_count(), 3);
+    // A quiet snapshot sends (almost) no puppet, and the replica keeps all three.
+    run(&mut host, 2);
+    let quiet = encode_snapshot_budgeted(&host, PlayerSlot(1));
+    apply_snapshot(&mut replica, 2, 0, &quiet);
+    assert_eq!(replica.gameplay().puppet_count(), 3, "absent is not gone");
+    assert!(quiet.len() < first.len());
+    // A death is named.
+    let victim = host.gameplay().alive_puppets().next().unwrap().entity;
+    host.gameplay_mut().puppet_mut(victim).unwrap().alive = false;
+    host.gameplay_mut().sync_deaths();
+    run(&mut host, 2);
+    let after = encode_snapshot_budgeted(&host, PlayerSlot(1));
+    apply_snapshot(&mut replica, 3, 0, &after);
+    assert_eq!(replica.gameplay().puppet_count(), 2);
+    assert!(replica.gameplay().puppet(victim).is_none());
+}

@@ -1055,6 +1055,7 @@ fn shots_to_kill(vfs: &dyn Vfs, weapon: u16, target: &PuppetRuntime) -> u32 {
                 damage_type: class.damage_type,
                 range_damage_owner_multiplier: class.range_damage_owner_multiplier,
                 direct_damage_owner_multiplier: class.direct_damage_owner_multiplier,
+                shooter: 0,
             };
             apply_explosion(&explosion, &QueryWorld::new(), &mut [&mut puppet]);
         } else {

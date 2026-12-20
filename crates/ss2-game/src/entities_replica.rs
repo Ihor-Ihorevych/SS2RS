@@ -79,6 +79,9 @@ pub struct PuppetNet {
     pub intent: AnimIntent,
     /// Its movement animation.
     pub locomotion: moving_anim::Locomotion,
+    /// Host only (not sent): a boss, or one that attacks or plays a script; the relevancy filter
+    /// (T08-051) never sends such a puppet at a reduced rate.
+    pub urgent: bool,
 }
 
 /// One item pickup, or one prop, as the host has it.
@@ -130,6 +133,11 @@ pub struct WorldNet {
     pub corpses: Vec<Corpse>,
     /// The level's progress.
     pub progress: ProgressNet,
+    /// A partial snapshot (T08-051): `puppets`, `items` and `props` list only what the host chose
+    /// to send, so what is not listed stays as it is; what is gone is in [`Self::destroyed`].
+    pub partial: bool,
+    /// The host's ids of puppets and items that no longer exist (partial snapshots only).
+    pub destroyed: Vec<EntityId>,
 }
 
 impl GameplayWorld {
@@ -154,6 +162,15 @@ impl GameplayWorld {
                 hidden: p.hidden,
                 intent: p.anim,
                 locomotion: p.locomotion.clone(),
+                urgent: p.script.boss
+                    || p.ai.phase == crate::ai::AiPhase::Attack
+                    || matches!(
+                        p.anim,
+                        AnimIntent::AttackMelee
+                            | AnimIntent::AttackShoot
+                            | AnimIntent::Scripted
+                            | AnimIntent::KnockedOut
+                    ),
             })
             .collect();
         let items = self
@@ -201,6 +218,8 @@ impl GameplayWorld {
                 counter: self.counter,
                 timer: self.timer.map(|left| (left, self.timer_total)),
             },
+            partial: false,
+            destroyed: Vec::new(),
         }
     }
 
@@ -255,8 +274,8 @@ impl GameplayWorld {
         // catches up) is not played: only the host's events are.
         let quiet = self.replica_quiet_mark();
         let mut missed = 0;
-        missed += self.replica_apply_puppets(&net.puppets);
-        missed += self.replica_apply_items(&net.items);
+        missed += self.replica_apply_puppets(&net.puppets, net.partial, &net.destroyed);
+        missed += self.replica_apply_items(&net.items, net.partial, &net.destroyed);
         missed += self.replica_apply_props(&net.props);
         self.replica_apply_scenery(&net.breakables);
         for (id, door) in &net.doors {
@@ -363,7 +382,12 @@ impl GameplayWorld {
         self.flow_push_message(message);
     }
 
-    fn replica_apply_puppets(&mut self, puppets: &[PuppetNet]) -> usize {
+    fn replica_apply_puppets(
+        &mut self,
+        puppets: &[PuppetNet],
+        partial: bool,
+        destroyed: &[EntityId],
+    ) -> usize {
         let mut missed = 0;
         let mut seen = BTreeSet::new();
         for n in puppets {
@@ -380,12 +404,20 @@ impl GameplayWorld {
             seen.insert(local);
             apply_puppet(p, n);
         }
-        let gone: Vec<EntityId> = self
-            .puppets
-            .keys()
-            .filter(|id| !seen.contains(id))
-            .copied()
-            .collect();
+        let gone: Vec<EntityId> = if partial {
+            // T08-051: what is not listed is unchanged; only the named ones are gone.
+            destroyed
+                .iter()
+                .map(|h| self.replica_local_id(h.to_u64()))
+                .filter(|id| self.puppets.contains_key(id))
+                .collect()
+        } else {
+            self.puppets
+                .keys()
+                .filter(|id| !seen.contains(id))
+                .copied()
+                .collect()
+        };
         if !gone.is_empty() {
             for id in &gone {
                 self.puppets.remove(id);
@@ -397,7 +429,12 @@ impl GameplayWorld {
         missed
     }
 
-    fn replica_apply_items(&mut self, items: &[BodyNet]) -> usize {
+    fn replica_apply_items(
+        &mut self,
+        items: &[BodyNet],
+        partial: bool,
+        destroyed: &[EntityId],
+    ) -> usize {
         let mut missed = 0;
         let mut seen = BTreeSet::new();
         let mut changed = false;
@@ -434,12 +471,19 @@ impl GameplayWorld {
                 changed = true;
             }
         }
-        let gone: Vec<EntityId> = self
-            .items
-            .keys()
-            .filter(|id| !seen.contains(id))
-            .copied()
-            .collect();
+        let gone: Vec<EntityId> = if partial {
+            destroyed
+                .iter()
+                .map(|h| self.replica_local_id(h.to_u64()))
+                .filter(|id| self.items.contains_key(id))
+                .collect()
+        } else {
+            self.items
+                .keys()
+                .filter(|id| !seen.contains(id))
+                .copied()
+                .collect()
+        };
         for id in &gone {
             self.items.remove(id);
             self.picked_items.insert(*id);

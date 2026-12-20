@@ -2692,6 +2692,10 @@ pub struct GameplayWorld {
     /// platform's prop (T09-529, [`plates_glue::HingeDrive`]).
     hinge_drives: BTreeMap<EntityId, plates_glue::HingeDrive>,
     carried: Option<EntityId>,
+    /// The slot of the player who carries [`Self::carried`] (T08-052).
+    carrier_slot: u32,
+    /// The slot of each player the AI was given, by index (T08-052).
+    ai_player_slots: Vec<u32>,
     /// A co-op replica's map from the host's entity (as 64 bits) to the one made here for it
     /// (T08-036, module `replica`); empty on a host.
     #[serde(skip)]
@@ -2944,6 +2948,8 @@ impl GameplayWorld {
             motors: BTreeMap::new(),
             hinge_drives: BTreeMap::new(),
             carried: None,
+            carrier_slot: 0,
+            ai_player_slots: Vec::new(),
             replica_ids: BTreeMap::new(),
             replica_mode: false,
             tap_messages: None,

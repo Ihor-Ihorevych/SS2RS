@@ -319,6 +319,19 @@ impl GameplayWorld {
         found
     }
 
+    /// The slot of the player who holds the carried prop (T08-052).
+    #[must_use]
+    pub fn carrier_slot(&self) -> u32 {
+        self.carrier_slot
+    }
+
+    /// Say who takes the next prop (a prop already carried keeps its carrier).
+    pub fn set_carrier_slot(&mut self, slot: u32) {
+        if self.carried.is_none() {
+            self.carrier_slot = slot;
+        }
+    }
+
     /// The mass of what the player has in its hands, kilograms.
     fn carried_mass(&self) -> f32 {
         self.carried
@@ -484,7 +497,7 @@ impl GameplayWorld {
         // What lay on it falls.
         self.wake_props_on(under.as_slice());
         self.raise_spawner_event("BeenTaken", id);
-        self.raise_spawner_event("ObjectTaken", player_entity_id(0));
+        self.raise_spawner_event("ObjectTaken", player_entity_id(self.carrier_slot));
         true
     }
 
@@ -541,7 +554,7 @@ impl GameplayWorld {
             self.items_revision += 1;
         }
         self.raise_spawner_event("BeenThrown", id);
-        self.raise_spawner_event("ObjectThrown", player_entity_id(0));
+        self.raise_spawner_event("ObjectThrown", player_entity_id(self.carrier_slot));
         true
     }
 
@@ -744,7 +757,7 @@ impl GameplayWorld {
     pub(super) fn drop_if_dead(&mut self) {
         if self
             .players
-            .get(&player_entity_id(0))
+            .get(&player_entity_id(self.carrier_slot))
             .is_some_and(|p| !p.alive)
         {
             self.release_prop(Vec3::ZERO);
