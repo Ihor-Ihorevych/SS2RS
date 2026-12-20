@@ -440,6 +440,20 @@ impl Locomotion {
         self.changes
     }
 
+    /// This with how far every clip has played set to zero: what stays equal between a host and a replica, whose
+    /// replica plays the clips on between two snapshots (T08-050).
+    #[must_use]
+    pub fn without_phase(&self) -> Self {
+        let mut l = self.clone();
+        if let Some(p) = &mut l.playing {
+            p.phase = 0.0;
+        }
+        if let Some(b) = &mut l.body {
+            b.phase = 0.0;
+        }
+        l
+    }
+
     /// Plays the clips on by `dt` seconds without choosing anything: what a co-op replica does
     /// between two snapshots of the host (T08-036), which chooses.
     pub fn advance(&mut self, dt: f32) {
