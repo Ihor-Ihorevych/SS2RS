@@ -888,6 +888,24 @@ impl PlaySession {
             self.last_explosions = if dt > 0.0 {
                 // T09-395: a force field in the level pushes the grenades in the air.
                 self.gameplay.push_projectiles(&mut self.projectiles, dt);
+                // T08-041: the other living players of a team, each with an id of its own.
+                if self.is_coop() {
+                    let me = self.active;
+                    let mut others = Vec::new();
+                    for slot in self.seated().into_iter().filter(|s| *s != me) {
+                        let seen = self.as_player(slot, |s| {
+                            s.vitals.is_alive().then(|| projectile::SeekPoint {
+                                id: TargetId(u64::MAX - u64::from(slot.0)),
+                                position: s.camera.position(),
+                                velocity: s.player_velocity(),
+                            })
+                        });
+                        others.extend(seen.flatten());
+                    }
+                    self.projectiles.set_other_players(others);
+                } else {
+                    self.projectiles.set_other_players(Vec::new());
+                }
                 let targets = self.gameplay.damage_target_refs();
                 // T09-015: a homing projectile of a puppet finds the player, one of the player's does not.
                 self.projectiles.set_player(Some(projectile::SeekPoint {
@@ -1854,10 +1872,24 @@ impl PlaySession {
             self.walker.grounded = false;
         }
         // T09-166: a launch pad throws the player (and the puppets that walk onto it).
-        let on_foot = player.map(|hull| (hull, self.walker.velocity));
-        // T07-089: the pad's own air-control window goes with the throw.
-        if world && let Some((velocity, air_control)) = self.gameplay.step_bouncers(on_foot, dt) {
-            self.walker.launch(velocity, air_control);
+        // T07-089: the pad's own air-control window goes with the throw. T08-041: in a team the
+        // pads look at every seat at once, and each seat is thrown as itself.
+        if world {
+            let mut team: Vec<(u32, PlayerHull, Vec3)> = Vec::new();
+            for slot in self.seated() {
+                let on_foot = self.as_player(slot, |s| {
+                    (s.mode == Mode::Walk && s.vitals.is_alive() && dt > 0.0)
+                        .then(|| (s.player_hull(), s.walker.velocity))
+                });
+                if let Some(Some((hull, velocity))) = on_foot {
+                    team.push((slot.0.into(), hull, velocity));
+                }
+            }
+            for (slot, velocity, air_control) in self.gameplay.step_bouncers_team(&team, dt) {
+                self.as_player(crate::coop::PlayerSlot(slot as u8), |s| {
+                    s.walker.launch(velocity, air_control);
+                });
+            }
         }
         // T09-346: a force field (a river's current, an updraught) pushes the player along it.
         let on_foot = player.map(|hull| (hull, self.walker.velocity));
