@@ -42,7 +42,7 @@ use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_sim::EntityId;
 
 use super::PlaySession;
-use crate::coop::{CoopReplica, NetInput, PlayerSlot};
+use crate::coop::{CoopReplica, NetInput, PlayerSlot, held};
 use crate::entities::replica::{BodyNet, PuppetNet, WorldNet};
 use crate::mechanisms::{DoorRuntime, MoverRuntime};
 use crate::puppet_anim::AnimIntent;

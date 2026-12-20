@@ -11,7 +11,7 @@ impl GameplayWorld {
     /// The puppet of this world that stands for the host's entity `host` (a replica; level-placed
     /// puppets keep the host's id).
     #[must_use]
-    pub fn replica_local_id(&self, host: EntityId) -> Option<EntityId> {
+    pub fn replica_puppet_id(&self, host: EntityId) -> Option<EntityId> {
         if let Some(&local) = self.replica_ids.get(&host.to_u64()) {
             return Some(local);
         }
@@ -26,7 +26,7 @@ impl GameplayWorld {
         position: Vec3,
         transform: Mat4,
     ) -> bool {
-        let Some(local) = self.replica_local_id(host) else {
+        let Some(local) = self.replica_puppet_id(host) else {
             return false;
         };
         let Some(p) = self.puppets.get_mut(&local) else {
