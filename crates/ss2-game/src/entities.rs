@@ -874,6 +874,9 @@ pub struct PuppetRuntime {
     /// How it stands on the level's floor (T09-125, [`crate::ground`]).
     #[serde(default)]
     pub ground: crate::ground::Ground,
+    /// It is on a launch arc this tick (T09-131: the fall pose; set by [`GameplayWorld::think_ai`]).
+    #[serde(default)]
+    pub on_arc: bool,
     /// The mover's part it stands on and where that part was a tick ago (T07-061): the part's
     /// motion since then carries it.
     #[serde(default)]
@@ -941,6 +944,12 @@ pub const ACCUMULATED_DAMAGE_SECONDS: f32 = 0.25;
 const MAX_TRACKED_SPEED: f32 = 80.0;
 
 impl PuppetRuntime {
+    /// Whether it is in the air: falling off a ledge or from a jump, or on a launch arc (T09-131).
+    #[must_use]
+    pub fn in_the_air(&self) -> bool {
+        self.ground.is_falling() || self.on_arc
+    }
+
     /// Work out how fast the puppet moved since the last tick ([`Self::velocity`]); a jump of
     /// more than [`MAX_TRACKED_SPEED`] is no motion.
     fn note_velocity(&mut self, dt: f32) {
@@ -3211,6 +3220,7 @@ impl GameplayWorld {
             nav: Navigator::default(),
             patrol: crate::patrol::PatrolState::new(id.to_u64()),
             ground: crate::ground::Ground::default(),
+            on_arc: false,
             riding: None,
             hull: crate::hull::Hull::STAND_IN,
             steer: crate::steer::Steering::for_key(id.to_u64()),
@@ -5655,6 +5665,7 @@ impl GameplayWorld {
             .filter(|p| p.present() && p.vanish_at.is_none())
         {
             puppet.forget_damage(dt);
+            puppet.on_arc = in_flight.contains_key(&puppet.entity);
             puppet.death_motion.tick(puppet.position, dt);
             // The shove of the hits it took (`DeathMotion::push`), stopped by a wall.
             let shove = puppet.death_motion.shove_step(dt);
@@ -6966,6 +6977,9 @@ fn moving_selector(puppet: &PuppetRuntime, direction: i32, speed: i32) -> moving
     let status = &puppet.actions.status;
     let pose = status.forced_pose.map_or_else(
         || match puppet.medium() {
+            // T09-131: a land puppet in the air (walked off a ledge, jumped, thrown) is in the
+            // fall pose.
+            Medium::Land if puppet.in_the_air() => moving_anim::pose::FALL,
             Medium::Land if status.crouching() => moving_anim::pose::CROUCH,
             Medium::Land => moving_anim::pose::STAND,
             Medium::Air => moving_anim::pose::FLY,
