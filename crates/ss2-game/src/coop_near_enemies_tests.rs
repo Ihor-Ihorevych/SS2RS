@@ -121,6 +121,11 @@ fn client_input(tick: u32) -> NetInput {
 
 /// Runs `ticks` client ticks and returns what the prediction counted.
 fn run(scene: &mut Scene, ticks: u32) -> PredictionStats {
+    run_hit(scene, ticks, None)
+}
+
+/// `run`, with a hit that shoves the seat by `hit` m/s (as `apply_damage_to_player` does) every 120 ticks.
+fn run_hit(scene: &mut Scene, ticks: u32, hit: Option<Vec3>) -> PredictionStats {
     let Scene {
         host,
         replica,
@@ -155,6 +160,11 @@ fn run(scene: &mut Scene, ticks: u32) -> PredictionStats {
                     p.position = Vec3::new(x, start.y, start.z);
                 }
             }
+        }
+        if let Some(dv) = hit
+            && tick % 120 == 60
+        {
+            host.as_seat(PlayerSlot(1), |s| s.walker.velocity += dv);
         }
         host.step(&[(PlayerSlot(1), used.unwrap_or_default())], DT);
         let bytes = encode_snapshot(host, PlayerSlot(1));
@@ -245,4 +255,14 @@ fn a_dead_client_does_not_predict_walking() {
     let d = s.replica.walker.position - start;
     let moved = Vec3::new(d.x, 0.0, d.z).length();
     assert!(moved < 0.05, "a dead player walked {moved} m");
+}
+
+#[test]
+fn hits_on_the_seat_cause_at_most_two_corrections_each() {
+    let mut s = scene(&ring(Walk::Stand, 5000.0));
+    let stats = run_hit(&mut s, TICKS, Some(Vec3::new(3.0, 0.0, 4.0)));
+    let hits = TICKS / 120;
+    report("hits", &stats, TICKS);
+    assert_eq!(stats.snaps, 0, "{stats:?}");
+    assert!(stats.corrections <= u64::from(hits) * 2, "{stats:?}");
 }
