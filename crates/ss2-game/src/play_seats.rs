@@ -751,6 +751,16 @@ impl coop::CoopHost for PlaySession {
         self.coop_set_client_ack(slot, send_tick, acked_ticks);
     }
 
+    fn resync_client(&mut self, slot: u8) {
+        self.coop_resync(PlayerSlot(slot));
+    }
+
+    fn protect_joiner(&mut self, slot: u8) {
+        self.as_player(PlayerSlot(slot), |s| {
+            s.spawn_protection = s.spawn_protection.max(SPAWN_PROTECTION);
+        });
+    }
+
     fn step(&mut self, inputs: &[(PlayerSlot, NetInput)], dt: f32) {
         self.step_seats(inputs, dt);
         // Pickups go to whoever touches them. The local player's are the app's (it owns the

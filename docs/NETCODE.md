@@ -150,6 +150,10 @@ view yaw counts as near. In partial snapshots the corpses and the flying project
 left out (the replica then does not show them; a whole snapshot has all). Stand-in: a corpse that is out of reach vanishes on
 the replica and returns when a player comes near, instead of being refreshed rarely.
 
+**Join in progress (T08-013b).** A joiner's stream is held until its game says it is built for the level (`Wire::Ready`,
+`docs/PROTOCOL.md`), then starts with a whole snapshot; a whole snapshot of more than 32 fragments is paced (32 at once, then about 1000 a
+second). No snapshot layout changed, so VERSION stays 7. Details and gaps: `docs/JOIN.md`.
+
 **Join measurement** (`coop_desync_tests`, 800 synthetic puppets, `Impaired` 50 ms each way, 5 % loss, 3 seeds): the client
 had the whole world 23-29 ticks (0.4-0.5 s) after connecting; the host sent 212-282 kB in that time (the whole 69 kB snapshot
 plus up to 3 repeats of its fragments). No transport change was needed.

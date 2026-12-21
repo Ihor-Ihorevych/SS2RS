@@ -115,6 +115,7 @@ impl<T: Transport> HostLink for NetHostLink<T> {
             .filter_map(|e| match e {
                 HostEvent::Joined { slot, name } => Some(HostLinkEvent::Joined { slot, name }),
                 HostEvent::Left { slot } => Some(HostLinkEvent::Left { slot }),
+                HostEvent::Ready { slot, stamp } => Some(HostLinkEvent::Ready { slot, stamp }),
                 HostEvent::Input { slot, tick, bytes } => {
                     Some(HostLinkEvent::Input { slot, tick, bytes })
                 }
@@ -150,6 +151,10 @@ impl<T: Transport> HostLink for NetHostLink<T> {
 
     fn reset_baselines(&mut self) {
         self.ep.reset_snapshot_baselines();
+    }
+
+    fn reset_baseline(&mut self, slot: u8) {
+        self.ep.reset_snapshot_baseline(slot);
     }
 
     fn shutdown(&mut self, now_us: u64) {
@@ -282,6 +287,10 @@ impl<T: Transport> ClientLink for NetClientLink<T> {
 
     fn flush(&mut self, now_us: u64) {
         self.ep.flush(now_us);
+    }
+
+    fn set_ready(&mut self, stamp: Option<u32>) {
+        self.ep.set_ready(stamp);
     }
 }
 

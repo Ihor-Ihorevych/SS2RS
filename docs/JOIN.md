@@ -1,6 +1,6 @@
 # Joining a game in progress
 
-`ss2_net::join` (T08-013) is the machinery for letting a player into a session that is already running: **streaming the full state** to them, **tracking where each joiner is**, and **keeping the events consistent** across the hand-over from snapshot to live play. It is pure logic like the rest of `ss2-net` (time is a number of microseconds passed in, no randomness, no `HashMap`) and it carries **no messages yet** (see the end).
+`ss2_net::join` (T08-013) is the machinery for letting a player into a session that is already running: **streaming the full state** to them, **tracking where each joiner is**, and **keeping the events consistent** across the hand-over from snapshot to live play. It is pure logic like the rest of `ss2-net` (time is a number of microseconds passed in, no randomness, no `HashMap`) and the app uses it as a toolbox, not as its wire: see "How a join works in the game today" below.
 
 ## Chunked transfer
 
@@ -28,9 +28,47 @@ One more failure: if the log was **pruned** past the first event the joiner need
 
 Twenty-two unit tests and two doctests: blobs of eleven awkward sizes round-tripping, the lossy channel above, the cycling of repeats (and that only the one missing chunk is repeated), a dozen kinds of bad chunk and a bad header, a corrupt blob, impossible blobs and foreign acknowledgements, acknowledgement bits beyond the total, the checksum against the published FNV-1a values, every phase in order, every out-of-order step, the placement limits, a level mismatch, the queue order, the exact times of the three timeouts, a failed join making room in the same tick, a snapshot too old (three log positions), the event cursor against a real log, a level change, and a joiner ahead of the server. **Twenty-six deliberate breakages: twenty-two failed a test and one was caught by hanging; three survived my first tests**: two real (the bounds of `ChunkAck::has`, and exactly the allowed number of ticks behind), now covered, and one equivalent (dropping the sender after the snapshot is applied only frees memory). The first run of the tests also found a **real bug in my first `next_chunks`**: it recomputed the scan position from a cursor that the loop itself was moving, so it skipped chunks.
 
-## Not covered (follow-up T08-013b)
+## How a join works in the game today (T08-013b)
 
-- **No messages.** The session protocol has no `Chunk`, `ChunkAck` or "level ready" message, and no channel for them; nothing calls `JoinManager`. Adding them is a protocol change (`docs/PROTOCOL.md`) that also needs the transport (RFC 0006, not approved or built).
-- **The full state itself.** Nothing encodes the world into the blob or applies it: that needs the entity store (T08-002) and a way to encode and decode everything replicated (`ss2_sim::save` is the likely basis, unchecked).
-- **Spawn rules are not done** (where and when the joining player appears, with what, how they are protected for a moment): that is gameplay, T09. **This is why its GitHub issue is left open**: its title promises them.
-- **No bandwidth control**: how many chunks to send per tick is the caller's choice (`next_chunks(max)`), with no estimate of the joiner's bandwidth and no pacing against the live snapshot stream. The limits (2 at a time, the timeouts, 1,024 bytes) are my numbers.
+`ss2_net::join` stays the tested toolbox (chunks, selective acknowledgements, the `JoinManager` phases and the event
+baseline). The app does **not** call it: the co-op transport already cuts a whole snapshot into fragments, merges the ones
+that arrive, repeats a whole snapshot four times, and the whole snapshot **is** the join state (see "What a whole snapshot
+holds" below), so a second chunk protocol would only send the same bytes twice. What was missing was the order of things:
+
+1. **Seat.** The host seats the joiner at once (`add_player`: the current chapter's start place, a step to the side per
+   seat, the chapter's weapons and vitals, 1.5 s of protection) and sends the level announcement. From then on the seat is
+   **loading**: the host sends it **no snapshots**, and while it loads, its body is kept protected every tick
+   (`CoopHost::protect_joiner`), because nobody is steering it yet.
+2. **Load.** The client loads the announced level itself (as before). Its transport used to confirm the host's snapshots
+   while the game threw them away, so the host believed the world had been delivered and sent only changes: the joiner saw
+   an empty world that filled in over seconds. Now the host sends nothing until step 3.
+3. **Ready.** When the client's game is built for the level start (`session_counter` set, the announcement adopted or the
+   game rebound), it sends the wire message `Ready { stamp }` (the level-start counter) with every flush until its first
+   snapshot of that level start arrives. The host takes the first matching one: the seat stops loading, the seat's relevancy
+   state is reset (`CoopHost::resync_client`) and so is its transport baseline (`reset_snapshot_baseline`), so the next
+   snapshot is a **whole** one. A `Ready` of another level start, from a seat that is not loading, or a repeat is ignored.
+4. **Pace.** A whole snapshot of more than 32 fragments (32 kB) goes out as 32 fragments at once and the rest at about
+   1000 fragments a second (at most 64 per flush); nothing newer is started for that client until it is out (the other
+   clients' streams are not touched). A level change does the same for every client (`begin_level` marks them loading).
+5. **Give up.** A seat that never says it is ready (another build) is streamed to anyway after 120 s.
+
+**What a whole snapshot holds** (`docs/NETCODE.md`): every player (vitals, position, weapon), puppets (alive or not, hidden,
+animation), items (with who took them), props, the phase of breakable models, **doors and animated movers**, corpses,
+projectiles, the chapter, the script counter and timer and the level exit. Scripts themselves are not replicated: a replica
+runs none, so what a script did to the world is seen through the entities it changed.
+
+**A joiner that drops** while its snapshot is still going out costs the host nothing more than the rest of that one
+snapshot; its seat is held 60 s like any other. **A joiner on a slow link** gets its whole snapshot at the host's pace and
+nobody else notices.
+
+## Not covered
+
+- The chunk machinery above is not on the wire: the snapshot's own fragments carry the join. `JoinManager`'s phases are not
+  driven by the app (the host's `loading` flag is the app's version of its `LoadingLevel` phase).
+- **Secrets found** are not replicated (the client's count of them stays 0; the level's totals come from its own copy of
+  the level). A stand-in gap; it would be one more number in the progress block (snapshot VERSION 8).
+- **Music state and scripted lighting** are not in a snapshot: a joiner hears the level's default music until the host's
+  scripts change it again.
+- The offset of the joiner's body from the chapter's start place is a step to the side per seat; the original has a table of
+  17 offsets (`docs/re/chapter-restore-players.md`, case 9): a stand-in.
+- Not tried in a game (the owner plays): only fake games over real UDP sockets and the real replication on synthetic worlds.

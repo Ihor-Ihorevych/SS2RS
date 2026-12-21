@@ -28,6 +28,7 @@ const TAG_PING: u8 = 0x15;
 const TAG_PONG: u8 = 0x16;
 const TAG_SNAPSHOT_ACK: u8 = 0x17;
 const TAG_UNKNOWN: u8 = 0x18;
+const TAG_READY: u8 = 0x19;
 
 /// One reliable event on the wire.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -103,6 +104,14 @@ pub enum Wire {
     /// Host to client: "I do not know you (any more); join again with your token". One byte, sent
     /// in reply to a datagram from an address that has no connection (for example after a long stall).
     Unknown,
+    /// Client to host (T08-013b): "my game is built for the level start `stamp` and can use a snapshot now". Sent
+    /// again with every flush until the first snapshot arrives; the host then starts the client's stream over with a
+    /// whole snapshot. (A client that is still loading its level must not get a stream: it would confirm snapshots
+    /// its game threw away.)
+    Ready {
+        /// The game's own number of the level start (opaque here).
+        stamp: u32,
+    },
 }
 
 /// Why bytes are not a wire message.
@@ -217,6 +226,10 @@ pub fn encode(msg: &Wire) -> Vec<u8> {
             o.extend_from_slice(&recent.to_le_bytes());
         }
         Wire::Unknown => o.push(TAG_UNKNOWN),
+        Wire::Ready { stamp } => {
+            o.push(TAG_READY);
+            o.extend_from_slice(&stamp.to_le_bytes());
+        }
     }
     debug_assert!(o.len() <= MAX_DATAGRAM, "wire datagram too large");
     o
@@ -291,6 +304,7 @@ pub fn decode(bytes: &[u8]) -> Result<Wire, WireError> {
             recent: r.u64()?,
         },
         TAG_UNKNOWN => Wire::Unknown,
+        TAG_READY => Wire::Ready { stamp: r.u32()? },
         _ => return Err(WireError::BadTag),
     })
 }
@@ -333,6 +347,7 @@ mod tests {
                 recent: 0b101,
             },
             Wire::Unknown,
+            Wire::Ready { stamp: 7 },
         ];
         for m in msgs {
             assert_eq!(decode(&encode(&m)), Ok(m));

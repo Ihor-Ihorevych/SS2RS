@@ -29,6 +29,13 @@ struct FakeHost {
     inputs: Vec<(u8, f32)>,
     events: Vec<Vec<u8>>,
     sent: RefCell<Vec<(u8, Vec<u8>)>>,
+    /// T08-013b: the seats whose client said it was ready, and the ticks a loading joiner's body was protected.
+    resynced: Vec<u8>,
+    protected: u32,
+    /// Snapshots made for a seat before its client was ready (there must be none).
+    unsynced: std::cell::Cell<u32>,
+    /// The size of the fake world; 0 is [`BLOB`].
+    blob: usize,
 }
 
 impl CoopHost for FakeHost {
@@ -54,7 +61,11 @@ impl CoopHost for FakeHost {
     }
     fn snapshot(&self, viewer: PlayerSlot) -> Vec<u8> {
         // Mostly steady bytes with a changing head, like a real world.
-        let mut b: Vec<u8> = (0..BLOB)
+        if !self.resynced.contains(&viewer.0) {
+            self.unsynced.set(self.unsynced.get() + 1);
+        }
+        let len = if self.blob == 0 { BLOB } else { self.blob };
+        let mut b: Vec<u8> = (0..len)
             .map(|i| (i as u32).wrapping_mul(2_654_435_761).to_le_bytes()[2])
             .collect();
         b[0] = viewer.0;
@@ -64,6 +75,12 @@ impl CoopHost for FakeHost {
     }
     fn take_events(&mut self) -> Vec<Vec<u8>> {
         std::mem::take(&mut self.events)
+    }
+    fn resync_client(&mut self, slot: u8) {
+        self.resynced.push(slot);
+    }
+    fn protect_joiner(&mut self, _slot: u8) {
+        self.protected += 1;
     }
 }
 
@@ -97,6 +114,8 @@ struct Client<T: Transport> {
     g: FakeReplica,
     yaw: f32,
     paused: bool,
+    /// The app is loading the level: it only keeps the connection alive (`idle`), as `CoopApp` does.
+    loading: bool,
 }
 
 struct Rig<T: Transport> {
@@ -127,6 +146,7 @@ impl<T: Transport> Rig<T> {
             g: FakeReplica::default(),
             yaw: 0.0,
             paused: false,
+            loading: false,
         });
         self.clients.len() - 1
     }
@@ -140,7 +160,9 @@ impl<T: Transport> Rig<T> {
                 .frame(&mut self.hg, &NetInput::default(), dt, self.now);
         }
         for c in &mut self.clients {
-            if !c.paused {
+            if c.loading && !c.paused {
+                c.rt.idle(self.now);
+            } else if !c.paused {
                 c.yaw += 0.001;
                 let input = NetInput {
                     yaw: c.yaw,
@@ -254,7 +276,10 @@ fn check_streams<T: Transport>(rig: &Rig<T>, i: usize, slot: u8) {
         .collect();
     let mut at = 0;
     for (tick, _, bytes) in &c.g.snapshots {
-        assert_eq!(bytes.len(), BLOB);
+        assert_eq!(
+            bytes.len(),
+            rig.hg.blob.max(BLOB * usize::from(rig.hg.blob == 0))
+        );
         let found = sent[at..].iter().position(|s| *s == bytes);
         let Some(k) = found else {
             panic!("the snapshot of tick {tick} is not what the host sent (or out of order)");
@@ -682,4 +707,173 @@ fn a_network_that_drops_for_a_while_comes_back_by_itself() {
         );
         assert_eq!(rig.hg.added, 1, "the same seat, not a new player");
     }
+}
+
+// ---- T08-013b: joining a running game --------------------------------------------------------------------------------
+
+/// A client whose game is still loading the level: its connection lives, its game applies nothing.
+fn join_loading(rig: &mut Rig<UdpTransport>, addr: &str, name: &str) -> usize {
+    let i = join_udp(rig, addr, name);
+    rig.clients[i].loading = true;
+    i
+}
+
+/// The loading ends: the game is built and follows the announced level (what `CoopApp::level_started` does).
+fn finish_loading<T: Transport>(rig: &mut Rig<T>, i: usize) {
+    let c = &mut rig.clients[i];
+    c.loading = false;
+    c.rt.rebind(&mut c.g);
+}
+
+#[test]
+fn a_joiner_mid_level_gets_no_stream_while_it_loads_and_a_whole_world_when_ready() {
+    let mut rig = udp_rig();
+    let addr = format!("127.0.0.1:{}", rig.port);
+    let a = join_udp(&mut rig, &addr, "Ann");
+    assert!(rig.run_until(400, |r| r.connected(a) == Some(1)));
+    finish_loading(&mut rig, a);
+    assert!(rig.run_until(300, |r| r.clients[a].g.snapshots.len() > 10));
+    assert_eq!(
+        rig.hg.resynced,
+        [1],
+        "Ann's stream started when she was ready"
+    );
+
+    // Bob joins the running game; his game takes 3 s to load.
+    let b = join_loading(&mut rig, &addr, "Bob");
+    assert!(rig.run_until(400, |r| r.connected(b) == Some(2)));
+    let a_before = rig.clients[a].g.snapshots.len();
+    rig.run(180);
+    assert_eq!(rig.host.loading().collect::<Vec<_>>(), [2]);
+    assert!(
+        !rig.hg.sent.borrow().iter().any(|(v, _)| *v == 2),
+        "not one snapshot was made for a loading joiner"
+    );
+    assert!(
+        rig.hg.protected > 100,
+        "his body was kept safe: {}",
+        rig.hg.protected
+    );
+    assert!(rig.clients[b].g.snapshots.is_empty());
+    assert!(
+        rig.clients[a].g.snapshots.len() > a_before + 60,
+        "the others' stream goes on"
+    );
+
+    // His game is built: he says so, and gets the whole world at once.
+    finish_loading(&mut rig, b);
+    assert!(
+        rig.run_until(300, |r| !r.clients[b].g.snapshots.is_empty()),
+        "the first snapshot arrives after he is ready"
+    );
+    assert_eq!(rig.hg.resynced, [1, 2]);
+    assert_eq!(rig.host.loading().count(), 0);
+    assert_eq!(
+        rig.hg.unsynced.get(),
+        0,
+        "nothing was streamed before a seat was ready"
+    );
+    // The first thing he applied is a snapshot the host made after he was ready: a whole one (a new baseline).
+    let first = &rig.clients[b].g.snapshots[0];
+    assert_eq!(first.2.len(), BLOB);
+    rig.run(120);
+    check_streams(&rig, b, 2);
+}
+
+fn slow_link() -> LinkConfig {
+    LinkConfig {
+        latency_us: 20_000,
+        bandwidth_bytes_per_sec: Some(120_000),
+        queue_limit_bytes: 400_000,
+        ..LinkConfig::default()
+    }
+}
+
+/// A host and an ordinary client over perfect `Impaired` sockets, and a joiner behind a slow link.
+fn slow_rig(world: usize) -> (Rig<Impaired<UdpTransport>>, usize) {
+    let t = UdpTransport::bind("127.0.0.1:0").unwrap();
+    let port = t.local_addr().unwrap().port();
+    let host = host_over(Impaired::new(t, LinkConfig::default(), 1));
+    let mut rig = Rig::new(host, port);
+    rig.hg.blob = world;
+    let (a, _) = (join_with(&mut rig, "Ann", LinkConfig::default(), 2), ());
+    assert!(rig.run_until(400, |r| r.connected(a) == Some(1)));
+    finish_loading(&mut rig, a);
+    assert!(rig.run_until(600, |r| r.clients[a].g.snapshots.len() > 10));
+    (rig, a)
+}
+
+fn join_with(
+    rig: &mut Rig<Impaired<UdpTransport>>,
+    name: &str,
+    cfg: LinkConfig,
+    seed: u64,
+) -> usize {
+    let remote: SocketAddr = format!("127.0.0.1:{}", rig.port).parse().unwrap();
+    let mut t = UdpTransport::bind_for(remote).unwrap();
+    let server = t.connect_to(remote);
+    let rt = client_over(Impaired::new(t, cfg, seed), server, name, rig.now);
+    rig.push_client(rt)
+}
+
+#[test]
+fn a_joiner_on_a_slow_link_does_not_stall_the_others() {
+    // A 60 kB world: 15 times what a snapshot of the steady stream costs, to a joiner who can take 120 kB/s.
+    let (mut rig, a) = slow_rig(60_000);
+    let n0 = rig.clients[a].g.snapshots.len();
+    rig.run(120);
+    let steady = rig.clients[a].g.snapshots.len() - n0;
+    let b = join_with(&mut rig, "Bob", slow_link(), 3);
+    assert!(rig.run_until(600, |r| r.connected(b) == Some(2)));
+    finish_loading(&mut rig, b);
+    let n1 = rig.clients[a].g.snapshots.len();
+    let steps0 = rig.hg.steps;
+    let got = rig.run_until(1500, |r| !r.clients[b].g.snapshots.is_empty());
+    let frames_taken = (rig.hg.steps - steps0) as usize;
+    assert!(got, "the slow joiner gets the world in the end");
+    assert!(frames_taken > 30, "it took a while: {frames_taken} ticks");
+    // The world he got is whole and exactly the host's.
+    assert_eq!(rig.clients[b].g.snapshots[0].2.len(), 60_000);
+    // Ann's stream, over the same stretch of time, was at the pace it had before (within a fifth).
+    let during = rig.clients[a].g.snapshots.len() - n1;
+    let expected = steady * frames_taken / 120;
+    assert!(
+        during * 5 >= expected * 4,
+        "Ann got {during} snapshots in {frames_taken} ticks, {expected} expected"
+    );
+    // The host never fell behind: one step per frame.
+    assert!(rig.hg.steps >= steps0 + frames_taken as u32);
+}
+
+#[test]
+fn a_joiner_that_drops_mid_transfer_leaves_the_host_and_the_others_alone() {
+    let (mut rig, a) = slow_rig(60_000);
+    let b = join_with(&mut rig, "Bob", slow_link(), 3);
+    assert!(rig.run_until(600, |r| r.connected(b) == Some(2)));
+    finish_loading(&mut rig, b);
+    // The transfer is on its way (the host has started his whole snapshot), then Bob's machine goes dark.
+    assert!(rig.run_until(300, |r| r.hg.resynced.contains(&2)));
+    rig.run(5);
+    assert!(rig.clients[b].g.snapshots.is_empty(), "not there yet");
+    rig.clients[b].paused = true;
+    let n = rig.clients[a].g.snapshots.len();
+    let steps = rig.hg.steps;
+    rig.run(180);
+    assert_eq!(rig.hg.steps, steps + 180, "the host steps every frame");
+    assert!(
+        rig.clients[a].g.snapshots.len() > n + 60,
+        "Ann's stream is untouched"
+    );
+    // Silent for 10 s, the seat is held for 60 s more and then free.
+    rig.jump(75_000_000);
+    assert_eq!(rig.hg.left, [2]);
+    assert_eq!(rig.hg.seated, [1]);
+    let m = rig.clients[a].g.snapshots.len();
+    rig.run(120);
+    assert!(rig.clients[a].g.snapshots.len() > m + 40);
+    // A newcomer takes the free seat and is served the same way.
+    let c = join_with(&mut rig, "Cid", LinkConfig::default(), 5);
+    assert!(rig.run_until(600, |r| r.connected(c) == Some(2)));
+    finish_loading(&mut rig, c);
+    assert!(rig.run_until(600, |r| !r.clients[c].g.snapshots.is_empty()));
 }

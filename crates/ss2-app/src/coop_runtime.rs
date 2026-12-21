@@ -24,6 +24,10 @@ const MAX_CATCH_UP: u32 = 5;
 /// The most inputs of one remote player kept waiting; older ones are merged away so a late burst cannot lag them.
 const MAX_QUEUED_INPUTS: usize = 6;
 
+/// How long the host holds a joiner's stream while its game loads the level before it gives up waiting for its
+/// "ready" and streams anyway (T08-013b); a very slow disk can take a minute.
+const READY_TIMEOUT_US: u64 = 120_000_000;
+
 /// What this process does in a co-op game, from the command line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CoopRole {
@@ -265,6 +269,13 @@ pub enum HostLinkEvent {
         /// Its seat.
         slot: u8,
     },
+    /// A client says its game is built for the level start `stamp` (T08-013b); repeated until its first snapshot.
+    Ready {
+        /// Its seat.
+        slot: u8,
+        /// The level-start counter it follows.
+        stamp: u32,
+    },
     /// One input of a client.
     Input {
         /// Its seat.
@@ -297,6 +308,8 @@ pub trait HostLink {
     fn set_tick(&mut self, _next_tick: u32) {}
     /// Forgets what the clients confirmed, so their next snapshot is a whole one (a new level starts: T08-049).
     fn reset_baselines(&mut self) {}
+    /// Forgets what the client in `slot` confirmed, so its next snapshot is a whole one (it became ready: T08-013b).
+    fn reset_baseline(&mut self, _slot: u8) {}
     /// Tells every client the host is stopping (T08-058), so they leave at once instead of timing out.
     fn shutdown(&mut self, _now_us: u64) {}
 }
@@ -345,6 +358,9 @@ pub trait ClientLink {
     fn disconnect(&mut self);
     /// Pushes out what was queued.
     fn flush(&mut self, now_us: u64);
+    /// Tells the host, with everything sent from now on, that the game follows the level start `stamp` and can take a
+    /// snapshot; `None` stops (T08-013b).
+    fn set_ready(&mut self, _stamp: Option<u32>) {}
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -439,6 +455,9 @@ struct RemoteInputs {
     used_tick: u32,
     /// The player's name, kept for the next level's session.
     name: String,
+    /// T08-013b: since when (the app clock) the client's game is loading the level; it gets no snapshots and its body
+    /// is protected until it says it is ready. `None`: streaming.
+    loading_since: Option<u64>,
 }
 
 /// The host's loop: collects inputs, steps the game at [`TICK_HZ`], sends snapshots and events.
@@ -451,6 +470,8 @@ pub struct HostRuntime<L: HostLink> {
     level: Option<LevelAnnounce>,
     /// Joins and leaves seen while the app was loading, handled by the next frame.
     deferred: Vec<HostLinkEvent>,
+    /// The app clock at the last frame or idle call (T08-013b: when a joiner started loading).
+    now_us: u64,
 }
 
 impl<L: HostLink> HostRuntime<L> {
@@ -467,7 +488,16 @@ impl<L: HostLink> HostRuntime<L> {
                 level: String::new(),
             }),
             deferred: Vec::new(),
+            now_us: 0,
         }
+    }
+
+    /// The seats whose clients are still loading the level and get no snapshots yet (T08-013b).
+    pub fn loading(&self) -> impl Iterator<Item = u8> + '_ {
+        self.remotes
+            .iter()
+            .filter(|(_, r)| r.loading_since.is_some())
+            .map(|(s, _)| *s)
     }
 
     /// The level announced to the clients.
@@ -501,6 +531,8 @@ impl<L: HostLink> HostRuntime<L> {
                 if let Some(seat) = self.remotes.get_mut(&slot) {
                     seat.queue.clear();
                     seat.last = NetInput::default();
+                    // The client loads the new level: no stream until it says it is ready for it.
+                    seat.loading_since = Some(self.now_us);
                 }
             } else {
                 tracing::warn!(slot, "co-op: no room for a player in the new level");
@@ -522,6 +554,7 @@ impl<L: HostLink> HostRuntime<L> {
     /// While the app does something else than play (a level loads, the statistics are read): keeps the connections
     /// alive. Joins and leaves wait for the next frame.
     pub fn idle(&mut self, now_us: u64) {
+        self.now_us = now_us;
         self.link.set_tick(self.tick);
         for event in self.link.poll(now_us) {
             if !matches!(event, HostLinkEvent::Input { .. }) {
@@ -559,6 +592,7 @@ impl<L: HostLink> HostRuntime<L> {
 
     /// One app frame: `dt` seconds passed, `local` is the host player's input of this frame.
     pub fn frame<G: CoopHost>(&mut self, game: &mut G, local: &NetInput, dt: f32, now_us: u64) {
+        self.now_us = now_us;
         self.link.set_tick(self.tick);
         let mut events = std::mem::take(&mut self.deferred);
         events.extend(self.link.poll(now_us));
@@ -572,6 +606,8 @@ impl<L: HostLink> HostRuntime<L> {
                             slot,
                             RemoteInputs {
                                 name,
+                                // T08-013b: it loads the level first; its stream starts when it says so.
+                                loading_since: Some(now_us),
                                 ..RemoteInputs::default()
                             },
                         );
@@ -586,6 +622,19 @@ impl<L: HostLink> HostRuntime<L> {
                     if self.remotes.remove(&slot).is_some() {
                         game.remove_player(PlayerSlot(slot));
                         tracing::info!(slot, "co-op: player left");
+                    }
+                }
+                HostLinkEvent::Ready { slot, stamp } => {
+                    let current = self.level.as_ref().map(|l| l.counter);
+                    if let Some(seat) = self.remotes.get_mut(&slot)
+                        && seat.loading_since.is_some()
+                        && current == Some(stamp)
+                    {
+                        seat.loading_since = None;
+                        // Its first snapshot is the whole world as it is now.
+                        game.resync_client(slot);
+                        self.link.reset_baseline(slot);
+                        tracing::info!(slot, "co-op: a joining player's game is ready");
                     }
                 }
                 HostLinkEvent::Input { slot, tick, bytes } => {
@@ -638,6 +687,9 @@ impl<L: HostLink> HostRuntime<L> {
     fn run_tick<G: CoopHost>(&mut self, game: &mut G, local: NetInput, dt: f32) {
         let mut inputs: Vec<(PlayerSlot, NetInput)> = vec![(PlayerSlot::HOST, local)];
         for (slot, seat) in &mut self.remotes {
+            if seat.loading_since.is_some() {
+                game.protect_joiner(*slot);
+            }
             if let Some((tick, input)) = seat.queue.pop_front() {
                 seat.used_tick = tick;
                 seat.last = input;
@@ -655,7 +707,17 @@ impl<L: HostLink> HostRuntime<L> {
         }
         if self.tick.is_multiple_of((TICK_HZ / SNAPSHOT_HZ).max(1)) {
             let counter = self.level.as_ref().map_or(0, |l| l.counter as u8);
-            for (slot, seat) in &self.remotes {
+            for (slot, seat) in &mut self.remotes {
+                if let Some(since) = seat.loading_since {
+                    if self.now_us.saturating_sub(since) < READY_TIMEOUT_US {
+                        continue;
+                    }
+                    // Never said it was ready (another build, or a load that never ends): stream anyway.
+                    tracing::warn!(slot, "co-op: a joining player never said it was ready");
+                    seat.loading_since = None;
+                    game.resync_client(*slot);
+                    self.link.reset_baseline(*slot);
+                }
                 game.set_client_ack(*slot, self.tick, &self.link.acked_snapshots(*slot));
                 // The first byte says which start of the level the snapshot is of (the client drops the others).
                 let mut bytes = vec![counter];
@@ -697,6 +759,8 @@ pub struct ClientRuntime<L: ClientLink> {
     /// The app decides whether the first announcement is the level it loaded (see [`ClientRuntime::adopt_announced`]); else the
     /// first one is followed at once.
     manual_adopt: bool,
+    /// T08-013b: a snapshot of the level start the game follows has been applied, so the host knows we are ready.
+    heard_snapshot: bool,
 }
 
 /// The most host events a client reads in one frame; more are dropped (an honest host sends a few per tick).
@@ -725,6 +789,7 @@ impl<L: ClientLink> ClientRuntime<L> {
             announced: None,
             session_counter: 0,
             manual_adopt: false,
+            heard_snapshot: false,
         }
     }
 
@@ -777,6 +842,7 @@ impl<L: ClientLink> ClientRuntime<L> {
     pub fn adopt_announced(&mut self) {
         if let Some(a) = &self.announced {
             self.session_counter = a.counter;
+            self.heard_snapshot = false;
         }
     }
 
@@ -795,6 +861,8 @@ impl<L: ClientLink> ClientRuntime<L> {
             ClientLinkEvent::Connected { slot } => {
                 tracing::info!(slot, "co-op: connected to the host");
                 self.state = ConnState::Connected(PlayerSlot(slot));
+                // A new seat (or the same one won back): the host starts our stream over once it hears we are ready.
+                self.heard_snapshot = false;
                 Some(Delivery::Seat(slot))
             }
             ClientLinkEvent::Refused { reason } => {
@@ -814,14 +882,17 @@ impl<L: ClientLink> ClientRuntime<L> {
             } => {
                 // Only the snapshots of the level start the game follows: the first byte is the host's counter.
                 let (&c, rest) = bytes.split_first()?;
-                (matches!(self.state, ConnState::Connected(_))
+                let wanted = matches!(self.state, ConnState::Connected(_))
                     && self.session_counter != 0
-                    && c == self.session_counter as u8)
-                    .then(|| Delivery::Snapshot {
-                        tick,
-                        acked_input_tick,
-                        bytes: rest.to_vec(),
-                    })
+                    && c == self.session_counter as u8;
+                if wanted {
+                    self.heard_snapshot = true;
+                }
+                wanted.then(|| Delivery::Snapshot {
+                    tick,
+                    acked_input_tick,
+                    bytes: rest.to_vec(),
+                })
             }
             ClientLinkEvent::Event { bytes } => {
                 if let Some(a) = LevelAnnounce::decode(&bytes) {
@@ -904,6 +975,13 @@ impl<L: ClientLink> ClientRuntime<L> {
                 game.predict(self.input_tick, &input, step_dt);
             }
         }
+        // T08-013b: until the first snapshot of this level start arrives, the host hears that the game is ready for it.
+        let want = (matches!(self.state, ConnState::Connected(_))
+            && self.session_counter != 0
+            && !self.heard_snapshot
+            && self.pending_level().is_none())
+        .then_some(self.session_counter);
+        self.link.set_ready(want);
         self.link.flush(now_us);
     }
 
