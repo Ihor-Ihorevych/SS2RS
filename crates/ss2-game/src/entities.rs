@@ -5534,6 +5534,23 @@ impl GameplayWorld {
             gravity: self.gravity,
             platforms: self.has_mover_parts(),
         };
+        // T09-132: a door or a lift that closed on a puppet standing still puts it out of its way.
+        if self.has_closing_colliders() {
+            for puppet in self.puppets.values_mut() {
+                if !(puppet.present() && puppet.walks_on_ground()) {
+                    continue;
+                }
+                let limits = puppet.nav.settings.ground_limits(puppet.motion.as_ref());
+                let hull = puppet.hull;
+                if let Some(free) =
+                    puppet
+                        .ground
+                        .unwedge(&ground_env, &limits, &hull, puppet.position)
+                {
+                    place_puppet(&mut self.model, puppet, free, 0.0);
+                }
+            }
+        }
         // T09-130: the puppets that keep each other out, and the players ([`crate::hull::Crowd`]).
         let mut crowd = crate::hull::Crowd::new();
         // T09-235, **stand-in** (T09-172): a boss whose model hull is wider than

@@ -505,6 +505,11 @@ impl GameplayWorld {
         }
     }
 
+    /// T09-132: whether a door or a mover's part can come down on a puppet that stands still.
+    pub(super) fn has_closing_colliders(&self) -> bool {
+        self.has_mover_parts() || (self.door_collision && !self.doors.is_empty())
+    }
+
     /// Whether any placement is carried by a mover: nothing can ride without one.
     pub(super) fn has_mover_parts(&self) -> bool {
         !self.mover_parts.parts.is_empty()
