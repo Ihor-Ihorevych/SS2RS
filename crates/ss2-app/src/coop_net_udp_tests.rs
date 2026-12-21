@@ -105,6 +105,8 @@ struct Rig<T: Transport> {
     clients: Vec<Client<T>>,
     now: u64,
     port: u16,
+    /// The host does not run any more (it vanished without a goodbye).
+    host_gone: bool,
 }
 
 impl<T: Transport> Rig<T> {
@@ -115,6 +117,7 @@ impl<T: Transport> Rig<T> {
             clients: Vec::new(),
             now: 0,
             port,
+            host_gone: false,
         }
     }
 
@@ -132,8 +135,10 @@ impl<T: Transport> Rig<T> {
     fn step(&mut self, dt: f32, advance_us: u64) {
         self.now += advance_us;
         std::thread::sleep(Duration::from_millis(1));
-        self.host
-            .frame(&mut self.hg, &NetInput::default(), dt, self.now);
+        if !self.host_gone {
+            self.host
+                .frame(&mut self.hg, &NetInput::default(), dt, self.now);
+        }
         for c in &mut self.clients {
             if !c.paused {
                 c.yaw += 0.001;
@@ -453,4 +458,228 @@ fn over_a_lossy_link_two_clients_are_seated() {
     let mut seats = [rig.connected(a).unwrap(), rig.connected(b).unwrap()];
     seats.sort_unstable();
     assert_eq!(seats, [1, 2]);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// T08-074: what goes wrong when joining or playing, and what the connection says then.
+// ---------------------------------------------------------------------------------------------------------------
+
+/// A UDP transport whose link can be cut: while `down`, nothing is sent and what arrives is thrown away.
+struct Blackout {
+    inner: UdpTransport,
+    down: std::rc::Rc<std::cell::Cell<bool>>,
+}
+
+impl Transport for Blackout {
+    fn send(&mut self, to: PeerId, bytes: &[u8]) -> Result<(), ss2_transport::TransportError> {
+        if self.down.get() {
+            return Ok(());
+        }
+        self.inner.send(to, bytes)
+    }
+    fn recv(&mut self) -> Option<(PeerId, Vec<u8>)> {
+        let got = self.inner.recv();
+        if self.down.get() { None } else { got }
+    }
+    fn forget(&mut self, peer: PeerId) {
+        self.inner.forget(peer);
+    }
+    fn advance(&mut self, now_us: u64) {
+        self.inner.advance(now_us);
+    }
+}
+
+fn refusal_of(rig: &Rig<UdpTransport>, i: usize) -> Option<String> {
+    match rig.clients[i].rt.state() {
+        ConnState::Refused(r) => Some(r.clone()),
+        _ => None,
+    }
+}
+
+#[test]
+fn nobody_listening_ends_in_no_answer_after_the_connect_timeout() {
+    // A port that was free a moment ago and has nobody on it.
+    let port = {
+        let t = UdpTransport::bind("127.0.0.1:0").unwrap();
+        t.local_addr().unwrap().port()
+    };
+    let addr = format!("127.0.0.1:{port}");
+    let mut rt = udp_client(&addr, "Ann", 0).unwrap();
+    rt.idle(1_000_000);
+    assert_eq!(*rt.state(), ConnState::Connecting);
+    let mut now = 1_000_000;
+    while now < 12_000_000 && *rt.state() == ConnState::Connecting {
+        now += 250_000;
+        rt.idle(now);
+    }
+    let ConnState::Refused(why) = rt.state() else {
+        panic!("{:?}", rt.state())
+    };
+    assert!(
+        now <= 11_000_000,
+        "it gives up after the 10 s timeout: {now}"
+    );
+    let text = ss2_ui::coop_addr::refused_text(why, &addr);
+    assert_eq!(
+        text,
+        format!("No answer from {addr}. Is the host running and the port open?")
+    );
+}
+
+#[test]
+fn a_second_client_with_the_same_name_is_refused_in_words() {
+    let mut rig = udp_rig();
+    let addr = format!("127.0.0.1:{}", rig.port);
+    let a = join_udp(&mut rig, &addr, "Ann");
+    assert!(rig.run_until(400, |r| r.connected(a) == Some(1)));
+    let b = join_udp(&mut rig, &addr, "Ann");
+    assert!(rig.run_until(400, |r| refusal_of(r, b).is_some()));
+    let text = ss2_ui::coop_addr::refused_text(&refusal_of(&rig, b).unwrap(), &addr);
+    assert!(text.starts_with("That name is taken"), "{text}");
+    assert_eq!(rig.hg.seated, [1], "the refused one has no seat");
+    assert_eq!(rig.connected(a), Some(1));
+}
+
+#[test]
+fn a_full_host_says_so() {
+    let t = UdpTransport::bind("127.0.0.1:0").unwrap();
+    let port = t.local_addr().unwrap().port();
+    let mut cfg = HostConfig::new(handshake());
+    cfg.max_players = 2; // the host's own seat and one client
+    cfg.tick_hz = TICK_HZ;
+    cfg.mod_hash = MOD_HASH;
+    let host = HostRuntime::new(NetHostLink::new(HostEndpoint::new(t, cfg)));
+    let mut rig = Rig::new(host, port);
+    let addr = format!("127.0.0.1:{port}");
+    let a = join_udp(&mut rig, &addr, "Ann");
+    assert!(rig.run_until(400, |r| r.connected(a).is_some()));
+    let b = join_udp(&mut rig, &addr, "Bob");
+    assert!(rig.run_until(400, |r| refusal_of(r, b).is_some()));
+    let text = ss2_ui::coop_addr::refused_text(&refusal_of(&rig, b).unwrap(), &addr);
+    assert!(text.starts_with("The host is full"), "{text}");
+}
+
+#[test]
+fn a_host_of_another_version_is_refused_and_says_which_side_is_older() {
+    let t = UdpTransport::bind("127.0.0.1:0").unwrap();
+    let port = t.local_addr().unwrap().port();
+    let mut hs = handshake();
+    hs.version = ProtocolVersion::new(0, 9); // newer than this build
+    let mut cfg = HostConfig::new(hs);
+    cfg.max_players = MAX_PLAYERS;
+    cfg.tick_hz = TICK_HZ;
+    cfg.mod_hash = MOD_HASH;
+    let host = HostRuntime::new(NetHostLink::new(HostEndpoint::new(t, cfg)));
+    let mut rig = Rig::new(host, port);
+    let addr = format!("127.0.0.1:{port}");
+    let a = join_udp(&mut rig, &addr, "Ann");
+    assert!(rig.run_until(400, |r| refusal_of(r, a).is_some()));
+    let text = ss2_ui::coop_addr::refused_text(&refusal_of(&rig, a).unwrap(), &addr);
+    assert!(
+        text.starts_with("Different version: the host is newer")
+            && text.ends_with("Update this game"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_host_that_says_goodbye_ends_the_client_at_once() {
+    let mut rig = udp_rig();
+    let addr = format!("127.0.0.1:{}", rig.port);
+    let a = join_udp(&mut rig, &addr, "Ann");
+    assert!(rig.run_until(400, |r| r.connected(a) == Some(1)));
+    rig.host.shutdown(rig.now);
+    rig.host_gone = true;
+    rig.run(60);
+    let ConnState::Lost(why) = rig.clients[a].rt.state() else {
+        panic!("{:?}", rig.clients[a].rt.state())
+    };
+    assert_eq!(
+        ss2_ui::coop_addr::lost_text(why),
+        "The host stopped the game"
+    );
+}
+
+#[test]
+fn a_host_that_vanishes_is_given_up_after_the_idle_time_and_the_tries() {
+    let mut rig = udp_rig();
+    let addr = format!("127.0.0.1:{}", rig.port);
+    let a = join_udp(&mut rig, &addr, "Ann");
+    assert!(rig.run_until(400, |r| r.connected(a) == Some(1)));
+    rig.run(60);
+    rig.host_gone = true;
+    let gone_at = rig.now;
+    // Within the idle time the client is still waiting; the banner says it is reconnecting.
+    rig.jump(5_000_000);
+    assert_eq!(rig.connected(a), Some(1));
+    let end = gone_at + 50_000_000;
+    while rig.now < end && rig.connected(a).is_some() {
+        rig.step(0.0, 250_000);
+    }
+    let ConnState::Lost(why) = rig.clients[a].rt.state() else {
+        panic!("{:?}", rig.clients[a].rt.state())
+    };
+    assert!(
+        rig.now - gone_at < 45_000_000,
+        "it must not wait for minutes: {} s",
+        (rig.now - gone_at) / 1_000_000
+    );
+    assert!(ss2_ui::coop_addr::lost_text(why).starts_with("Lost the host"));
+}
+
+#[test]
+fn a_network_that_drops_for_a_while_comes_back_by_itself() {
+    for seconds in [5_u64, 14] {
+        let mut rig: Rig<Blackout> = {
+            let t = UdpTransport::bind("127.0.0.1:0").unwrap();
+            let port2 = t.local_addr().unwrap().port();
+            let never = std::rc::Rc::new(std::cell::Cell::new(false));
+            let mut cfg = HostConfig::new(handshake());
+            cfg.max_players = MAX_PLAYERS;
+            cfg.tick_hz = TICK_HZ;
+            cfg.mod_hash = MOD_HASH;
+            let h = HostRuntime::new(NetHostLink::new(HostEndpoint::new(
+                Blackout {
+                    inner: t,
+                    down: never,
+                },
+                cfg,
+            )));
+            Rig::new(h, port2)
+        };
+        let down = std::rc::Rc::new(std::cell::Cell::new(false));
+        let remote: SocketAddr = format!("127.0.0.1:{}", rig.port).parse().unwrap();
+        let mut t = UdpTransport::bind_for(remote).unwrap();
+        let server = t.connect_to(remote);
+        let rt = client_over(
+            Blackout {
+                inner: t,
+                down: down.clone(),
+            },
+            server,
+            "Ann",
+            rig.now,
+        );
+        let a = rig.push_client(rt);
+        assert!(rig.run_until(400, |r| r.connected(a) == Some(1)));
+        rig.run(120);
+        let before = rig.clients[a].g.snapshots.len();
+        down.set(true);
+        rig.jump(seconds * 1_000_000);
+        assert!(
+            !matches!(
+                rig.clients[a].rt.state(),
+                ConnState::Lost(_) | ConnState::Refused(_)
+            ),
+            "it keeps trying and says nothing final"
+        );
+        down.set(false);
+        assert!(
+            rig.run_until(900, |r| r.connected(a) == Some(1)
+                && r.clients[a].g.snapshots.len() > before + 10),
+            "{seconds} s: back without the player doing anything: {:?}",
+            rig.clients[a].rt.state()
+        );
+        assert_eq!(rig.hg.added, 1, "the same seat, not a new player");
+    }
 }

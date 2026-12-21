@@ -59,6 +59,8 @@ pub enum AddressError {
     BadPort,
     /// A space or other character that cannot be in an address.
     BadCharacter,
+    /// Several colons that are not an IPv6 address (`a:b:c`).
+    Malformed,
 }
 
 impl AddressError {
@@ -68,6 +70,9 @@ impl AddressError {
             Self::Empty => "Type the host's address, like 192.168.1.20:25600",
             Self::BadPort => "The port after the colon is a number from 1 to 65535",
             Self::BadCharacter => "The address has a character it cannot have (a space?)",
+            Self::Malformed => {
+                "That is not an address. Use HOST or HOST:PORT, like 192.168.1.20:25600"
+            }
         }
     }
 }
@@ -113,8 +118,9 @@ pub fn parse_address(text: &str, default_port: u16) -> Result<(String, u16), Add
             }
             Ok((host.to_owned(), port(p)?))
         }
-        // A bare IPv6 address without brackets: no port can be told apart.
-        _ => Ok((text.to_owned(), default_port)),
+        // A bare IPv6 address without brackets: no port can be told apart. `a:b:c` is no address at all.
+        _ if text.parse::<std::net::Ipv6Addr>().is_ok() => Ok((text.to_owned(), default_port)),
+        _ => Err(AddressError::Malformed),
     }
 }
 
@@ -135,6 +141,54 @@ pub fn explain_end(raw: &str) -> String {
         return "Could not open a network connection on this PC".to_owned();
     }
     raw.to_owned()
+}
+
+/// T08-074: what the player reads when the host refused the join (`reason` is the host's sentence, `addr` what was typed).
+pub fn refused_text(reason: &str, addr: &str) -> String {
+    let r = reason.to_ascii_lowercase();
+    let side = |what: &str, fix: &str| {
+        let numbers = reason
+            .split_once('(')
+            .and_then(|(_, t)| t.split_once(')'))
+            .map_or(String::new(), |(n, _)| format!(" ({n})"));
+        format!("Different version: the host is {what}{numbers}. {fix}")
+    };
+    if r.contains("no answer") {
+        format!("No answer from {addr}. Is the host running and the port open?")
+    } else if r.contains("already using that name") {
+        "That name is taken on this host. Pick another name and join again".to_owned()
+    } else if r.contains("name cannot be used") {
+        "That name cannot be used. Pick another name".to_owned()
+    } else if r.contains("is full") {
+        "The host is full. Try again when someone leaves".to_owned()
+    } else if r.contains("is newer") {
+        side("newer", "Update this game")
+    } else if r.contains("is older") {
+        side("older", "The host needs to update")
+    } else if r.contains("message formats") {
+        "Different version: the builds are not from the same source".to_owned()
+    } else if r.contains("banned") {
+        "You are banned from this host".to_owned()
+    } else {
+        format!("Refused: {reason}")
+    }
+}
+
+/// T08-074: what the player reads when an established connection ended (`reason` as the endpoint worded it).
+pub fn lost_text(reason: &str) -> String {
+    match reason {
+        "the host stopped" => "The host stopped the game".to_owned(),
+        "the host stopped answering" => {
+            "Lost the host: no answer for 10 seconds. Check your network, then join again"
+                .to_owned()
+        }
+        "banned" => "You are banned from this host".to_owned(),
+        "left" => "You left the game".to_owned(),
+        _ => match reason.strip_prefix("kicked: ") {
+            Some(why) => format!("The host removed you: {why}"),
+            None => format!("Connection lost: {reason}"),
+        },
+    }
 }
 
 #[cfg(test)]
@@ -194,6 +248,60 @@ mod tests {
         assert_eq!(parse_address("a:", 9), Err(AddressError::BadPort));
         assert_eq!(parse_address("a b", 9), Err(AddressError::BadCharacter));
         assert_eq!(parse_address(":25600", 9), Err(AddressError::Empty));
+    }
+
+    #[test]
+    fn malformed_addresses_are_told_at_once() {
+        assert_eq!(parse_address("a:b:c", 9), Err(AddressError::Malformed));
+        assert_eq!(parse_address("1:2:3:4", 9), Err(AddressError::Malformed));
+        assert_eq!(parse_address("a:99999", 9), Err(AddressError::BadPort));
+        assert_eq!(parse_address("   ", 9), Err(AddressError::Empty));
+        // A host name is fine here; whether it resolves is known only when connecting.
+        assert!(parse_address("my-pc.local", 9).is_ok());
+        for e in [
+            AddressError::Empty,
+            AddressError::BadPort,
+            AddressError::BadCharacter,
+            AddressError::Malformed,
+        ] {
+            assert!(!e.text().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_refusal_says_what_to_do() {
+        let a = "10.0.0.5:25600";
+        assert_eq!(
+            refused_text("no answer from the host", a),
+            "No answer from 10.0.0.5:25600. Is the host running and the port open?"
+        );
+        assert!(refused_text("the server is full", a).starts_with("The host is full"));
+        assert!(refused_text("someone is already using that name", a).contains("name is taken"));
+        let newer = refused_text(
+            "the server is newer (protocol 0.3, this build speaks 0.2): update this game",
+            a,
+        );
+        assert_eq!(
+            newer,
+            "Different version: the host is newer (protocol 0.3, this build speaks 0.2). Update this game"
+        );
+        let older = refused_text(
+            "the server is older (protocol 0.1, this build speaks 0.2): the host needs to update",
+            a,
+        );
+        assert!(older.contains("the host is older") && older.contains("host needs to update"));
+        assert!(refused_text("the builds report the same protocol version but disagree about the message formats", a).starts_with("Different version"));
+        assert_eq!(refused_text("odd", a), "Refused: odd");
+        // The join screen keeps the sentence as it is.
+        assert_eq!(explain_end(&newer), newer);
+    }
+
+    #[test]
+    fn a_lost_connection_says_who_ended_it() {
+        assert_eq!(lost_text("the host stopped"), "The host stopped the game");
+        assert!(lost_text("the host stopped answering").starts_with("Lost the host"));
+        assert_eq!(lost_text("kicked: afk"), "The host removed you: afk");
+        assert_eq!(lost_text("weird"), "Connection lost: weird");
     }
 
     #[test]
