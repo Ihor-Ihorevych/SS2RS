@@ -474,3 +474,25 @@ fn a_cutscene_frame_is_cheap() {
     eprintln!("cutscene frame: {each:.1} us each (unoptimised build)");
     assert!(each < 2000.0, "{each} us per frame");
 }
+
+/// T08-075: on a client the camera starts and ends by the host's messages, a few frames after the press that skips it:
+/// that press is still held when the end arrives, and it does not shoot.
+#[test]
+fn a_clients_skip_press_held_until_the_hosts_end_does_not_shoot() {
+    let held = PlayInput {
+        fire: true,
+        ..PlayInput::default()
+    };
+    let mut lock = CutsceneLock::default();
+    lock.step(false, false);
+    // The host's camera arrives; the player presses fire to skip and keeps it down while the host answers.
+    lock.step(true, false);
+    for _ in 0..5 {
+        lock.step(true, true);
+    }
+    // The end arrives with the key still down.
+    lock.step(false, true);
+    assert!(!lock.filter(held).fire);
+    lock.step(false, false);
+    assert!(lock.filter(held).fire, "a new press fires");
+}

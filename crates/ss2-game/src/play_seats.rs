@@ -521,12 +521,19 @@ impl PlaySession {
     /// The lowest seat steps the world.
     pub fn step_seats(&mut self, inputs: &[(PlayerSlot, NetInput)], dt: f32) {
         let slots = self.seated();
+        let mut skip = false;
         for (slot, input) in inputs {
             if let Some(Some(seat)) = self.seat_info.get_mut(slot.index())
                 && input.is_sane()
             {
+                // T08-075: any player's fire press breaks the camera (the original's client sends `UserBreak` to the host).
+                skip |= input.pressed & pressed::SKIP_CAMERA != 0
+                    && seat.last_input.pressed & pressed::SKIP_CAMERA == 0;
                 seat.last_input = *input;
             }
+        }
+        if skip && let Some(current) = self.gameplay.current_camera() {
+            self.gameplay.camera_user_break(current.entity);
         }
         // T08-037: copy what the clients need while more than one seat is taken.
         self.coop_tap_refresh();

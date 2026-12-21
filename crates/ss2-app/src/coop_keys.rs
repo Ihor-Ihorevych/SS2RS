@@ -45,6 +45,8 @@ pub struct CoopKeys {
     weapon: u8,
     weapon_left: f32,
     grenade_left: f32,
+    /// T08-075: how long the camera skip stays in the input.
+    skip_left: f32,
     /// T08-070: the fire sequence of the predicted grenade of the press, until the input that carries the press took it.
     grenade_seq: u8,
 }
@@ -68,6 +70,11 @@ impl CoopKeys {
         self.grenade_seq = seq;
     }
 
+    /// T08-075: the fire key went down while the host's camera sequence plays.
+    pub fn note_skip(&mut self) {
+        self.skip_left = HOLD;
+    }
+
     /// Age the presses by `dt` and write what is still held into `input`.
     pub fn apply(&mut self, input: &mut NetInput, dt: f32) {
         if self.weapon_left > 0.0 {
@@ -80,6 +87,10 @@ impl CoopKeys {
                 input.fire_seq = std::mem::take(&mut self.grenade_seq);
             }
             self.grenade_left -= dt;
+        }
+        if self.skip_left > 0.0 {
+            input.pressed |= pressed::SKIP_CAMERA;
+            self.skip_left -= dt;
         }
     }
 }
@@ -125,6 +136,20 @@ mod tests {
         let mut gone = NetInput::default();
         keys.apply(&mut gone, 0.05);
         assert_eq!(gone.weapon, 0);
+        assert_eq!(gone.pressed, 0);
+    }
+
+    #[test]
+    fn a_camera_skip_is_held_a_short_while() {
+        let mut keys = CoopKeys::default();
+        keys.note_skip();
+        let mut input = NetInput::default();
+        keys.apply(&mut input, 0.05);
+        assert_eq!(input.pressed, pressed::SKIP_CAMERA);
+        keys.apply(&mut NetInput::default(), 0.05);
+        keys.apply(&mut NetInput::default(), 0.05);
+        let mut gone = NetInput::default();
+        keys.apply(&mut gone, 0.05);
         assert_eq!(gone.pressed, 0);
     }
 

@@ -313,6 +313,11 @@ pub(super) fn every_kind() -> Vec<NetEvent> {
         ]),
         NetEvent::LevelExit("next.wld".into()),
         NetEvent::CampaignEnd("END.ogv".into()),
+        NetEvent::CameraStarted {
+            camera: 77,
+            clip: "Intro".into(),
+        },
+        NetEvent::CameraEnded,
         NetEvent::Say(crate::entities::ScriptMessage {
             player: EntityId::from_u64(3),
             speaker: crate::entities::Speaker::Player,
@@ -1189,4 +1194,166 @@ fn a_name_is_cut_and_a_roster_is_told_again_every_couple_of_seconds() {
             .count();
     }
     assert!((3..=4).contains(&told), "{told}");
+}
+
+// ---- T08-075: camera sequences ------------------------------------------------------------------
+
+fn camera_record(id: u32) -> Record {
+    Record::new(id, "SCameraEntity")
+        .member(
+            "CEntityProperties",
+            "4",
+            RecordValue::Text(format!("Cam{id}")),
+        )
+        .member("CEntity", "1", RecordValue::Int(id.into()))
+        .member(
+            "SCameraProperties",
+            "1",
+            RecordValue::Text("Default".into()),
+        )
+}
+
+fn camera_clip(name: &str) -> ss2_format_ans::Animation {
+    ss2_format_ans::Animation {
+        name: name.into(),
+        first_frame: 0,
+        last_frame: 300,
+        seconds_per_frame: 1.0 / 30.0,
+        fps: 30.0,
+        translations: Vec::new(),
+        rotations: Vec::new(),
+        scalars: Vec::new(),
+        events: Vec::new(),
+    }
+}
+
+/// A host and a replica with one camera (id 10) that knows the clip `Default` (`known_on_replica`: the replica too).
+fn camera_pair(known_on_replica: bool) -> (PlaySession, PlaySession, EntityId) {
+    let (mut host, mut replica) = pair();
+    let mut id = None;
+    for (session, known) in [(&mut host, true), (&mut replica, known_on_replica)] {
+        let report = session.gameplay_mut().spawn_records(&[camera_record(10)]);
+        let cam = report.entities[0].1.unwrap();
+        if known {
+            session
+                .gameplay_mut()
+                .set_camera_animations(cam, vec![camera_clip("Default")]);
+        }
+        id = Some(cam);
+    }
+    (host, replica, id.unwrap())
+}
+
+fn joined(host: &mut PlaySession, replica: &mut PlaySession) {
+    run(host, 2);
+    assert!(host.seat_player(PlayerSlot(1), "Two"));
+    host.step_seats(&[], DT);
+    let _ = take_events(host);
+    let bytes = encode_snapshot(host, PlayerSlot(1));
+    apply_snapshot(replica, 3, 0, &bytes);
+}
+
+fn skip_input() -> NetInput {
+    NetInput {
+        pressed: crate::coop::pressed::SKIP_CAMERA,
+        ..NetInput::default()
+    }
+}
+
+fn deliver(host: &mut PlaySession, replica: &mut PlaySession) -> usize {
+    let events = take_events(host);
+    for e in &events {
+        replica.apply_event(e);
+    }
+    events.len()
+}
+
+/// The host's camera reaches the client once, plays there from its own clip, and its end reaches it once.
+#[test]
+fn the_hosts_camera_is_shown_to_the_client_and_ended_once() {
+    let (mut host, mut replica, cam) = camera_pair(true);
+    joined(&mut host, &mut replica);
+    assert!(host.gameplay_mut().play_camera(cam, "Default"));
+    for _ in 0..3 {
+        host.step_seats(&[], DT);
+    }
+    assert_eq!(deliver(&mut host, &mut replica), 1, "told once");
+    let shown = replica.gameplay().current_camera().expect("shown");
+    assert_eq!(shown.entity, cam);
+    assert!(shown.clip_known);
+    host.step_seats(&[], DT);
+    assert_eq!(deliver(&mut host, &mut replica), 0, "not told again");
+
+    host.gameplay_mut().camera_user_break(cam);
+    host.step_seats(&[], DT);
+    assert_eq!(deliver(&mut host, &mut replica), 1);
+    assert!(replica.gameplay().current_camera().is_none());
+    host.step_seats(&[], DT);
+    assert_eq!(deliver(&mut host, &mut replica), 0);
+}
+
+/// A client's skip reaches the host and breaks the camera for the script, once per press.
+#[test]
+fn a_clients_skip_breaks_the_hosts_camera() {
+    let (mut host, mut replica, cam) = camera_pair(true);
+    joined(&mut host, &mut replica);
+    host.gameplay_mut().play_camera(cam, "Default");
+    for _ in 0..3 {
+        host.step_seats(&[], DT);
+    }
+    deliver(&mut host, &mut replica);
+    assert!(host.gameplay().current_camera().is_some());
+    host.step_seats(&[(PlayerSlot(1), skip_input())], DT);
+    assert!(host.gameplay().current_camera().is_none(), "broken");
+    assert!(host.gameplay().camera_was_interrupted(cam));
+    assert_eq!(deliver(&mut host, &mut replica), 1);
+    assert!(replica.gameplay().current_camera().is_none());
+
+    // The press held on into the next camera does not break it: only a new press does.
+    host.gameplay_mut().play_camera(cam, "Default");
+    for _ in 0..3 {
+        host.step_seats(&[(PlayerSlot(1), skip_input())], DT);
+    }
+    assert!(host.gameplay().current_camera().is_some());
+    host.step_seats(&[(PlayerSlot(1), NetInput::default())], DT);
+    host.step_seats(&[(PlayerSlot(1), skip_input())], DT);
+    assert!(host.gameplay().current_camera().is_none());
+}
+
+/// A skip with no camera playing does nothing; a client that leaves mid-sequence ends nothing on the host.
+#[test]
+fn a_skip_without_a_camera_and_a_client_that_leaves_change_nothing() {
+    let (mut host, mut replica, cam) = camera_pair(true);
+    joined(&mut host, &mut replica);
+    host.step_seats(&[(PlayerSlot(1), skip_input())], DT);
+    assert!(host.gameplay().current_camera().is_none());
+    host.gameplay_mut().play_camera(cam, "Default");
+    for _ in 0..3 {
+        host.step_seats(&[], DT);
+    }
+    host.unseat_player(PlayerSlot(1));
+    host.step_seats(&[], DT);
+    assert!(host.gameplay().current_camera().is_some());
+}
+
+/// A camera or clip the client does not have shows nothing there, and a late end is harmless.
+#[test]
+fn a_camera_the_client_cannot_show_shows_nothing() {
+    let (mut host, mut replica, cam) = camera_pair(false);
+    joined(&mut host, &mut replica);
+    host.gameplay_mut().play_camera(cam, "Default");
+    for _ in 0..3 {
+        host.step_seats(&[], DT);
+    }
+    assert_eq!(deliver(&mut host, &mut replica), 1);
+    assert!(replica.gameplay().current_camera().is_none());
+    replica.apply_event(
+        &NetEvent::CameraStarted {
+            camera: 9999,
+            clip: "x".into(),
+        }
+        .encode(),
+    );
+    assert!(replica.gameplay().current_camera().is_none());
+    replica.apply_event(&NetEvent::CameraEnded.encode());
 }

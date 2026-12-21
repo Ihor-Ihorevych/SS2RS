@@ -117,6 +117,8 @@ pub struct HostEvents {
     exit_told: bool,
     /// T09-269: the campaign's end was told.
     end_told: bool,
+    /// T08-075: the camera the clients were told plays, and the macro tick its clip began at.
+    camera_told: Option<(EntityId, u64)>,
     dropped: usize,
     /// Calls of [`take_events`] until the names are sent again (T08-069); `0` sends them now.
     roster_in: u32,
@@ -568,6 +570,15 @@ pub fn apply_event(session: &mut PlaySession, bytes: &[u8]) {
         return;
     }
     match event {
+        // T08-075: the host's camera sequence plays here from this world's own camera data; the app reads the
+        // world's current camera as it does on the host. A camera or clip this world lacks shows nothing.
+        NetEvent::CameraStarted { camera, clip } => {
+            let id = session.gameplay.replica_local_id(camera);
+            if !session.gameplay.replica_camera_start(id, &clip) {
+                tracing::debug!("T08-075: the host's camera cannot be shown here; ignored");
+            }
+        }
+        NetEvent::CameraEnded => session.gameplay.replica_camera_stop(),
         NetEvent::PuppetSound {
             entity,
             params_path,
@@ -1061,6 +1072,25 @@ impl PlaySession {
         {
             made.push(NetEvent::CampaignEnd(movie.to_owned()));
             self.coop_host.end_told = true;
+        }
+        // T08-075: a script camera begins or ends (told once each; a clip the camera does not know has nothing to show).
+        let camera = self
+            .gameplay
+            .current_camera()
+            .filter(|c| c.clip_known)
+            .map(|c| (c.entity, c.started_tick));
+        if camera != self.coop_host.camera_told {
+            if let Some((entity, _)) = camera
+                && let Some(clip) = self.gameplay.camera_clip_name(entity)
+            {
+                made.push(NetEvent::CameraStarted {
+                    camera: entity.to_u64(),
+                    clip: clip.to_owned(),
+                });
+            } else {
+                made.push(NetEvent::CameraEnded);
+            }
+            self.coop_host.camera_told = camera;
         }
         for e in made {
             self.coop_note(e);

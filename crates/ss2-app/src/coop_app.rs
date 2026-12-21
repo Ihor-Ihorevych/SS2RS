@@ -308,6 +308,11 @@ impl CoopApp {
         self.keys.note_grenade(seq);
     }
 
+    /// T08-075: a fire press while the host's camera sequence plays on this client (sent with the next inputs).
+    pub(crate) fn note_skip(&mut self) {
+        self.keys.note_skip();
+    }
+
     /// A client was told the host's level is over: the snapshots stop while the host reads its statistics (T08-048).
     pub(crate) fn note_host_level_over(&mut self) {
         self.host_on_stats = true;

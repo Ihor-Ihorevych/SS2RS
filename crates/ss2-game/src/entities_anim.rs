@@ -1250,6 +1250,56 @@ impl GameplayWorld {
         Some(sample_camera(anim, elapsed, &camera.defaults))
     }
 
+    /// The clip the current play of camera `id` asked for (T08-075: what the host tells its clients). `None`
+    /// unless the camera plays.
+    #[must_use]
+    pub fn camera_clip_name(&self, id: EntityId) -> Option<&str> {
+        let camera = self.anims.cameras.get(&id)?;
+        (camera.state == CameraState::Playing).then_some(camera.asked.as_str())
+    }
+
+    /// T08-075: a client shows the host's camera: camera `id` plays `clip` from its own data, from the world's
+    /// macro clock now, and becomes the current camera. No script, event or end time comes with it: the host's end
+    /// message stops it ([`Self::replica_camera_stop`]). `false` (and nothing shown) when this world has no such
+    /// camera or the camera has no such clip.
+    pub fn replica_camera_start(&mut self, id: EntityId, clip: &str) -> bool {
+        let Some(camera) = self.anims.cameras.get_mut(&id) else {
+            return false;
+        };
+        let position = camera
+            .animations
+            .iter()
+            .position(|a| a.name == clip)
+            .or_else(|| {
+                camera
+                    .animations
+                    .iter()
+                    .position(|a| a.name.eq_ignore_ascii_case(clip))
+            });
+        let Some(position) = position else {
+            return false;
+        };
+        camera.asked = clip.to_string();
+        camera.state = CameraState::Playing;
+        camera.interrupted = false;
+        camera.playing_clip = Some(position);
+        camera.started_tick = self.anims.clock;
+        self.anims.current_camera = Some(id);
+        true
+    }
+
+    /// T08-075: the host's camera ended: whatever camera a client shows goes idle (no event, no script step). Does
+    /// nothing while none is shown.
+    pub fn replica_camera_stop(&mut self) {
+        let Some(id) = self.anims.current_camera.take() else {
+            return;
+        };
+        if let Some(camera) = self.anims.cameras.get_mut(&id) {
+            camera.state = CameraState::Idle;
+            camera.playing_clip = None;
+        }
+    }
+
     /// `UserBreak1`/`UserBreak2` of the camera: while it plays it records that the last play was
     /// interrupted and raises the event `UserBreak` (sent to the camera); when user break is
     /// enabled (`EnableUserBreak`, on at the start) it then stops at once like `Stop`. Returns

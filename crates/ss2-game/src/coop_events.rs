@@ -252,6 +252,16 @@ pub enum NetEvent {
     /// host's own screen decides what comes next; a restore ([`Self::ChapterRestored`]) or a
     /// player's return ends it.
     TeamOutOfLives,
+    /// T08-075: a script camera began to play (the host's `current_camera`): the camera entity (the level's own
+    /// id, the same on every machine) and the clip it plays. A client plays the clip from its own data. A key event.
+    CameraStarted {
+        /// The camera entity.
+        camera: u64,
+        /// The clip's name.
+        clip: String,
+    },
+    /// T08-075: the camera that played stopped (it ended, a break stopped it, or the script did). A key event.
+    CameraEnded,
     /// The level is over: the next one's path.
     LevelExit(String),
     /// T09-269: the scripts ended the campaign (`macTheEndSequence`): every screen plays the outro, the
@@ -507,6 +517,12 @@ impl NetEvent {
             }
             Self::Checkpoint => w.u8(22),
             Self::TeamOutOfLives => w.u8(30),
+            Self::CameraStarted { camera, clip: name } => {
+                w.u8(31);
+                w.u64(*camera);
+                w.string(clip(name));
+            }
+            Self::CameraEnded => w.u8(32),
             Self::ChapterRestored { chapter } => {
                 w.u8(27);
                 w.u64(*chapter);
@@ -687,6 +703,11 @@ impl NetEvent {
             },
             22 => Self::Checkpoint,
             30 => Self::TeamOutOfLives,
+            31 => Self::CameraStarted {
+                camera: r.u64()?,
+                clip: r.string()?,
+            },
+            32 => Self::CameraEnded,
             28 => {
                 let n = r.u8()?;
                 let mut names = Vec::new();
