@@ -29,7 +29,7 @@ code it says so ("not verified"). Architecture is in [`NETCODE.md`](NETCODE.md),
   and the client loads it, and when the host changes level (exit, chapter change, restart) the clients follow with their
   seats (T08-049). If you join before the host has chosen, you see "Waiting for the host to choose the level...".
 - If the connection fails or ends, you return to the Join form with the reason in words: "Could not resolve that address",
-  "Refused: <reason>" (full, name taken, ...), "Different version: <what differs>", "Connection lost: <reason>".
+  the sentence of the table "When something goes wrong" (section 6), and the address you typed stays in the field.
 
 **From the command line.**
 
@@ -131,11 +131,32 @@ ss2-app --level 1_1_jungle --connect 127.0.0.1:25600 --name Ann --bad-network ba
 `co-op: a broken input was dropped`, `co-op: simulated bad network`.
 
 **On the screen** a client shows a banner: "Connecting to ADDRESS...", "Waiting for the host to choose the level...",
-"Waiting for the host's first snapshot...", "Connection interrupted, trying to reach the host...", "Waiting for the host...",
-"The host refused: REASON", "Connection lost: REASON". About 3 s after a refusal or a loss the client returns to the menu.
+"Waiting for the host's first snapshot...", "Reconnecting to the host...", "Waiting for the host...",
+the sentence of the table in section 6 (refusal or loss). About 3 s after a refusal or a loss the client returns to the menu.
 The window title states: not verified.
 
 ## 6. Troubleshooting by symptom
+
+### When something goes wrong (T08-074)
+
+Every case ends in words on the screen, and a client that came from the Join form lands on that form again about 3 s later with the
+address kept (Enter joins again). Nothing waits longer than the times below. Checked by real-UDP loopback tests
+(`coop_net::udp_tests`) for the connection outcome and by unit tests for the sentence; nobody played them.
+
+| Case | Before | Now |
+|---|---|---|
+| No host answering | "Connecting to ADDR..." for 10 s, then "The host refused: no answer from the host" | after 10 s: "No answer from ADDR. Is the host running and the port open?", then the Join form |
+| Host full | "Refused: the server is full" | "The host is full. Try again when someone leaves" |
+| Different protocol version | "Different version: the server is newer (protocol ..): update this game" | "Different version: the host is newer (protocol ..). Update this game" / "... the host is older (...). The host needs to update" |
+| Host stops while you play (goodbye) | "Connection lost: the host stopped" | at once: "The host stopped the game" |
+| Host vanishes without goodbye | 10 s silence, then up to 90 s of "Connection interrupted..." | "Reconnecting to the host..." after 1.5 s of silence; given up after about 35 s: "Lost the host: no answer for 10 seconds. Check your network, then join again" |
+| Your own network drops for 5 s | the connection survives (the 10 s idle limit is not reached) | same, with "Reconnecting to the host..." on the strip after 1.5 s; no action needed |
+| Your network drops for 14 s | the client reconnects with its token | same; the seat is held 60 s by the host |
+| Name already taken | "Refused: someone is already using that name" | "That name is taken on this host. Pick another name and join again" |
+| Address: empty / port 0 / port 99999 / `a:` | explained at once on the form | unchanged |
+| Address `a:b:c` | accepted, then "Could not resolve" | at once: "That is not an address. Use HOST or HOST:PORT, like 192.168.1.20:25600" |
+| Address without a port | port 25600 | same; a bare IPv6 address now gets its brackets (it used to read `:25600` as part of it) |
+| Host name that does not exist | "Could not resolve that address..." | unchanged |
 
 - **"Connecting..." forever.** The packets do not arrive: a firewall (allow `ss2-app`, UDP), a wrong address or port, the router
   not forwarding UDP, or the host not running yet. On one PC try `127.0.0.1`. A different build usually gives a refusal, but a

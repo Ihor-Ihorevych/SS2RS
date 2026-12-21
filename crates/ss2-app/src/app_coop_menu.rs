@@ -231,4 +231,14 @@ mod tests {
             }
         );
     }
+
+    #[test]
+    fn a_bare_ipv6_address_gets_brackets_before_the_port() {
+        use crate::coop_runtime::with_default_port;
+        assert_eq!(with_default_port("fe80::1"), "[fe80::1]:25600");
+        assert_eq!(with_default_port("[::1]"), "[::1]:25600");
+        assert_eq!(with_default_port("[::1]:27000"), "[::1]:27000");
+        assert_eq!(with_default_port("host:27000"), "host:27000");
+        assert_eq!(with_default_port("host"), "host:25600");
+    }
 }
