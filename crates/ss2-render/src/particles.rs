@@ -14,7 +14,7 @@ use std::ops::Range;
 use ss2_core::math::Mat4;
 use ss2_render_api::particles::{ParticleBlend, ParticleFactor, ParticleVertex};
 
-use crate::world::{DEPTH_FORMAT, multisample};
+use crate::world::{DEPTH_FORMAT, fog_neutral, multisample};
 
 /// The wgpu blend factor of a particle blend factor.
 pub(crate) fn wgpu_factor(f: ParticleFactor) -> wgpu::BlendFactor {
@@ -69,6 +69,9 @@ pub fn transparency_blend_state(
     })
 }
 
+/// The floats of the pass's camera uniform (`Camera` in `particles.wgsl`).
+const CAMERA_FLOATS: usize = 36;
+
 struct GpuParticleDraw {
     pipeline: usize,
     group: u32,
@@ -105,7 +108,7 @@ impl ParticlesGpu {
         });
         let camera_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("particles camera"),
-            size: 80,
+            size: (CAMERA_FLOATS * 4) as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -166,6 +169,7 @@ impl ParticlesGpu {
             .iter()
             .map(|&mode| {
                 let blend = blend_state(mode);
+                let towards = [("FOG_TOWARDS", f64::from(fog_neutral(mode)))];
                 device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                     label: Some("particles"),
                     layout: Some(&layout),
@@ -182,7 +186,10 @@ impl ParticlesGpu {
                         } else {
                             "fs_cutout"
                         }),
-                        compilation_options: Default::default(),
+                        compilation_options: wgpu::PipelineCompilationOptions {
+                            constants: &towards,
+                            ..Default::default()
+                        },
                         targets: &[Some(wgpu::ColorTargetState {
                             format,
                             blend,
@@ -240,11 +247,18 @@ impl ParticlesGpu {
         self.draws.clear();
     }
 
-    /// Write this frame's view-projection matrix.
-    pub(crate) fn update_camera(&self, queue: &wgpu::Queue, view_projection: Mat4) {
-        let mut u = [0f32; 20];
+    /// Write this frame's view-projection matrix and `fog`: the world camera's view direction, eye, fog colour and
+    /// strength, and fog range (four numbers each, as `world.wgsl` has them); all zero is no fog.
+    pub(crate) fn update_camera(
+        &self,
+        queue: &wgpu::Queue,
+        view_projection: Mat4,
+        fog: &[f32; 16],
+    ) {
+        let mut u = [0f32; CAMERA_FLOATS];
         u[..16].copy_from_slice(&view_projection.to_cols_array());
         u[16] = if self.srgb { 1.0 } else { 0.0 };
+        u[20..].copy_from_slice(fog);
         queue.write_buffer(&self.camera_buffer, 0, bytemuck::cast_slice(&u));
     }
 

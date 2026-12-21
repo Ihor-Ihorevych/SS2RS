@@ -5,6 +5,7 @@
 use ss2_core::math::{Mat4, Vec3};
 use ss2_render_api::Camera;
 use ss2_render_api::particles::{ParticleBlend, ParticleFrame};
+use ss2_render_api::scene_data::Fog;
 use ss2_render_api::scene_data::{MeshData, MeshVertex, TexelFormat, TextureData};
 use ss2_ui::Color;
 
@@ -113,6 +114,38 @@ fn alpha_and_additive_blends_at_a_known_pixel() {
         // The target's alpha is left as it was (opaque).
         assert!(close(got, want, 3), "{blend:?}: {got:?}, want {want:?}");
         assert_eq!(px(&img, 0, 0), SKY_PX, "{blend:?}: outside the quad");
+    }
+}
+
+#[test]
+fn fog_fades_each_blend_the_way_it_can_take_it() {
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((64, 64)) else {
+        return;
+    };
+    // Full fog from 2 m on, so a particle 3 m away is wholly in it; black, to tell it from the sky behind.
+    r.set_fog(Some(Fog {
+        colour: [0.0; 3],
+        near: 1.0,
+        far: 2.0,
+        strength: 1.0,
+    }))
+    .unwrap();
+    for (blend, color) in [
+        (ParticleBlend::Alpha, [255, 0, 0, 255]),
+        (ParticleBlend::Additive, [0, 200, 0, 255]),
+        (ParticleBlend::Darken, [128, 0, 64, 255]),
+        (ParticleBlend::Modulate2x, [128, 64, 0, 255]),
+    ] {
+        let mut frame = ParticleFrame::default();
+        quad(&mut frame, None, blend, -3.0, 1.0, color);
+        r.set_particles(&frame).unwrap();
+        let img = r
+            .render_world_to_image(&Camera::default(), None, SKY)
+            .unwrap();
+        // Modulate2x's neutral 0.5 is not exact in eight bits.
+        let got = px(&img, 32, 32);
+        assert!(close(got, SKY_PX, 3), "{blend:?}: {got:?}");
     }
 }
 

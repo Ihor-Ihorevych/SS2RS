@@ -421,7 +421,7 @@ fn material_uniform(
 }
 
 /// What fog fades a surface blended with `blend` towards: the value that leaves the frame as it is (-1: the fog colour).
-fn fog_neutral(blend: ParticleBlend) -> f32 {
+pub(crate) fn fog_neutral(blend: ParticleBlend) -> f32 {
     match blend {
         ParticleBlend::Additive | ParticleBlend::AdditiveAlpha | ParticleBlend::Darken => 0.0,
         ParticleBlend::Multiply => 1.0,
@@ -2454,8 +2454,10 @@ impl WorldGpu {
         );
         self.debug_lines
             .update_camera(queue, camera.view_projection(aspect));
+        let mut particle_fog = [0f32; 16];
+        particle_fog.copy_from_slice(&uniform[16..32]);
         self.particles
-            .update_camera(queue, camera.view_projection(aspect));
+            .update_camera(queue, camera.view_projection(aspect), &particle_fog);
         if let Some(sky) = &self.sky {
             // Centred on the camera, except that the viewer sits `viewer_offset` above the cube's centre; turned by the
             // level's rotation; never closer whatever the camera does.
@@ -2829,7 +2831,7 @@ impl WorldGpu {
         );
         // The pass's particles see through the same camera (its view matrix is the identity).
         self.viewmodel_particles
-            .update_camera(queue, camera.view_projection(aspect));
+            .update_camera(queue, camera.view_projection(aspect), &[0.0; 16]);
         self.ensure_msaa_colour(device, view, size);
         let Some((depth, _)) = &self.viewmodel_depth else {
             return;
