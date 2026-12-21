@@ -231,6 +231,10 @@ pub struct FireOutcome {
     /// [`crate::projectile::ProjectileWorld::step`]/[`crate::projectile::apply_explosion`]
     /// actually detonates it).
     pub kills: Vec<KillCredit>,
+    /// What one hitscan pellet of this call does to what it hits, and its kind (T08-023b: a
+    /// pellet that meets another player's body, with friendly fire on); `None` for any other
+    /// weapon.
+    pub pellet_damage: Option<(f32, DamageType)>,
 }
 
 /// Fire `count` shots of `weapon_index` at `fire_power` (`WeaponEvent::Fired`'s own fields,
@@ -417,6 +421,10 @@ pub fn fire_weapon_aimed(
             Ok(FireOutcome {
                 hitscan,
                 kills,
+                pellet_damage: Some((
+                    (class.damage * damage_multiplier).trunc(),
+                    class.damage_type,
+                )),
                 ..FireOutcome::default()
             })
         }

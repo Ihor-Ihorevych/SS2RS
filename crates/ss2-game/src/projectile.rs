@@ -1753,6 +1753,36 @@ impl ProjectileWorld {
         })
     }
 
+    /// [`Self::detonate_where`] for a shot of another player's seat (T08-023b, friendly fire):
+    /// ends the first live projectile fired by a seat other than `slot` (and owned by
+    /// `player_owner`) whose position `touch` says is on the target.
+    pub fn detonate_seat_shot_where(
+        &mut self,
+        player_owner: TargetId,
+        slot: u8,
+        touch: impl Fn(Vec3) -> Option<Vec3>,
+    ) -> Option<Explosion> {
+        let index = self.live.iter().position(|p| {
+            p.owner == player_owner && p.shooter != slot && touch(p.position).is_some()
+        })?;
+        let at = touch(self.live[index].position)?;
+        let p = self.live.swap_remove(index);
+        self.note_burst(&p, at, None);
+        Some(Explosion {
+            position: at,
+            owner: p.owner,
+            direct_hit: None,
+            direct_damage: p.class.direct_damage.lerp(p.fire_power) * p.damage_multiplier,
+            area_damage: p.class.area_damage.lerp(p.fire_power) * p.damage_multiplier,
+            damage_hotspot: p.class.damage_hotspot.lerp(p.fire_power),
+            damage_falloff: p.class.damage_falloff.lerp(p.fire_power),
+            damage_type: p.class.damage_type,
+            range_damage_owner_multiplier: p.class.range_damage_owner_multiplier,
+            direct_damage_owner_multiplier: p.class.direct_damage_owner_multiplier,
+            shooter: p.shooter,
+        })
+    }
+
     /// [`Self::detonate_near`] for a target that is not a point: ends the first live projectile
     /// not owned by `exclude_owner` for whose position `touch` answers with the place of the
     /// touch, which becomes the [`Explosion`]'s `position`.
