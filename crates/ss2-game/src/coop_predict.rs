@@ -100,6 +100,9 @@ pub struct PredictionStats {
     /// Rewinds whose position was within [`POSITION_TOLERANCE`] and only the velocity differed (T08-071: a body
     /// pressed against another one: nothing is seen of them, so they are not counted in `corrections`).
     pub velocity_fixes: u64,
+    /// Mismatches that went away when the acknowledged steps were run again with the puppet poses that had
+    /// arrived by then (T08-071: nothing is seen of them either).
+    pub resims: u64,
     /// Corrections that were too big to smooth (the player was put at the host's place).
     pub snaps: u64,
     /// Mean position error of the corrections, metres.
@@ -116,6 +119,9 @@ pub struct PredictionStats {
 #[derive(Debug, Default)]
 pub struct Prediction {
     history: VecDeque<Predicted>,
+    /// The state after the last acknowledged tick, as judged (T08-071: the start of a re-judgement).
+    base: Option<Predicted>,
+    resims: u64,
     /// What is added to the true position to get the drawn one; decays to zero.
     offset: Vec3,
     clock: f64,
@@ -170,6 +176,7 @@ impl Prediction {
             checks: self.checks,
             corrections: self.corrections,
             velocity_fixes: self.velocity_fixes,
+            resims: self.resims,
             snaps: self.snaps,
             mean_error: if self.corrections == 0 {
                 0.0
@@ -258,7 +265,14 @@ fn reconcile_with(s: &mut PlaySession, pred: &mut Prediction, acked: u32, host: 
         }
         return;
     };
-    // The host has seen everything up to `acked`.
+    // The steps the host has seen, and the state before them.
+    let base = pred.base.take();
+    let steps: Vec<Predicted> = pred
+        .history
+        .iter()
+        .filter(|e| e.tick <= acked)
+        .cloned()
+        .collect();
     while pred.history.front().is_some_and(|e| e.tick <= acked) {
         pred.history.pop_front();
     }
@@ -270,17 +284,60 @@ fn reconcile_with(s: &mut PlaySession, pred: &mut Prediction, acked: u32, host: 
         return;
     }
     if error <= POSITION_TOLERANCE && velocity_error <= VELOCITY_TOLERANCE {
+        pred.base = Some(stored);
         return;
     }
-    // Rewind to the host's state of the acknowledged tick and replay what it has not seen.
     let drawn = s.walker.position + pred.offset;
+    // T08-071: the stored steps were taken with puppet poses carried past the newest snapshot; now the
+    // snapshots up to the acknowledged tick have arrived, so run them again with the exact poses and
+    // judge that.
+    if let Some(base) = base
+        && steps.first().is_some_and(|f| f.tick == base.tick + 1)
+        && steps.windows(2).all(|w| w[1].tick == w[0].tick + 1)
+    {
+        s.walker = base.walker;
+        s.grip = base.grip;
+        for e in &steps {
+            step_local_among(s, e.tick, &e.input, e.dt);
+        }
+        let again = position_error(s.walker.position, host.feet);
+        let again_v = (s.walker.velocity - host.velocity).length();
+        if again <= POSITION_TOLERANCE && again_v <= VELOCITY_TOLERANCE {
+            pred.base = Some(Predicted {
+                walker: s.walker.clone(),
+                grip: s.grip.clone(),
+                ..stored
+            });
+            for entry in &mut pred.history {
+                step_local_among(s, entry.tick, &entry.input, entry.dt);
+                entry.walker = s.walker.clone();
+                entry.grip = s.grip.clone();
+            }
+            let offset = drawn - s.walker.position;
+            pred.offset = if offset.length() > SNAP_DISTANCE {
+                Vec3::ZERO
+            } else {
+                offset
+            };
+            let eye = s.walker.eye(&s.walk) + pred.offset;
+            s.camera.set_position(eye);
+            pred.resims += 1;
+            return;
+        }
+    }
+    // Rewind to the host's state of the acknowledged tick and replay what it has not seen.
     let position = rewind_position(stored.walker.position, host.feet);
     let mut walker = stored.walker;
     walker.position = position;
     walker.velocity = host.velocity;
     walker.grounded = host.grounded;
     s.walker = walker;
-    s.grip = stored.grip;
+    s.grip = stored.grip.clone();
+    pred.base = Some(Predicted {
+        walker: s.walker.clone(),
+        grip: stored.grip,
+        ..stored
+    });
     for entry in &mut pred.history {
         step_local_among(s, entry.tick, &entry.input, entry.dt);
         entry.walker = s.walker.clone();
@@ -332,6 +389,7 @@ fn snap(s: &mut PlaySession, pred: &mut Prediction, host: &PlayerNet, error: f32
     s.walker.velocity = host.velocity;
     s.walker.grounded = host.grounded;
     pred.history.clear();
+    pred.base = None;
     pred.offset = Vec3::ZERO;
     pred.note_correction(error, true);
 }
