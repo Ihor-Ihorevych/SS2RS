@@ -158,23 +158,98 @@ impl Default for Surface {
 #[serde(default)]
 pub struct SurfaceTable {
     surfaces: Vec<Surface>,
+    /// What standing on each material costs (`sm_slApplyDamageAmount` and friends), by the same
+    /// ids; empty for a table made from surfaces alone (T09-056).
+    damages: Vec<MaterialDamage>,
+}
+
+/// The damage a physical material deals to what stands on it (`ApplyMaterialDamage`,
+/// `docs/re/puppet-damage.md` section 6.2; `lava` 50 every second, `swampdeadly` 5 every half).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MaterialDamage {
+    /// Damage per tick (`sm_slApplyDamageAmount`), above 0.
+    pub amount: f32,
+    /// Seconds between ticks (`sm_fDamageApplyPeriod`).
+    pub period: f32,
+    /// Only players take it (`sm_bApplyDamageOnPlayersOnly`).
+    pub players_only: bool,
+}
+
+impl MaterialDamage {
+    /// The damage of `material`, `None` when it deals none.
+    #[must_use]
+    pub fn of_material(material: &ss2_format_mat::PhysicalMaterial) -> Option<Self> {
+        (material.damage_amount > 0).then(|| Self {
+            amount: material.damage_amount as f32,
+            period: if material.damage_period.is_finite() && material.damage_period > 0.0 {
+                material.damage_period
+            } else {
+                1.0
+            },
+            players_only: material.damage_players_only,
+        })
+    }
 }
 
 impl SurfaceTable {
     /// A table of `surfaces`, the first for material id 1.
     #[must_use]
     pub fn new(surfaces: Vec<Surface>) -> Self {
-        Self { surfaces }
+        Self {
+            surfaces,
+            damages: Vec::new(),
+        }
+    }
+
+    /// The same table with the touch damage of its materials, `damages[i]` for material id
+    /// `i + 1` (T09-056).
+    #[must_use]
+    pub fn with_damages(mut self, damages: Vec<Option<MaterialDamage>>) -> Self {
+        // Kept as a dense list: a material with none is an amount-0 entry that `damage` skips.
+        self.damages = damages
+            .into_iter()
+            .map(|d| {
+                d.unwrap_or(MaterialDamage {
+                    amount: 0.0,
+                    period: 1.0,
+                    players_only: false,
+                })
+            })
+            .collect();
+        self
+    }
+
+    /// What standing on material `id` costs, `None` when it costs nothing.
+    #[must_use]
+    pub fn damage(&self, id: PhysMaterialId) -> Option<MaterialDamage> {
+        usize::from(id.0)
+            .checked_sub(1)
+            .and_then(|i| self.damages.get(i))
+            .copied()
+            .filter(|d| d.amount > 0.0)
     }
 
     /// The table of the materials `paths` name (a file that cannot be read is the default
     /// surface).
     #[must_use]
     pub fn read(vfs: &dyn ss2_vfs::Vfs, paths: &[String]) -> Self {
+        let materials: Vec<Option<ss2_format_mat::PhysicalMaterial>> = paths
+            .iter()
+            .map(|p| {
+                let bytes = vfs.read(&ss2_vfs::VfsPath::new(p).ok()?).ok()?;
+                ss2_format_mat::PhysicalMaterial::from_bytes(&bytes).ok()
+            })
+            .collect();
         Self::new(
-            paths
+            materials
                 .iter()
-                .map(|p| Surface::read(vfs, p).unwrap_or(Surface::DEFAULT))
+                .map(|m| m.as_ref().map_or(Surface::DEFAULT, Surface::of_material))
+                .collect(),
+        )
+        .with_damages(
+            materials
+                .iter()
+                .map(|m| m.as_ref().and_then(MaterialDamage::of_material))
                 .collect(),
         )
     }

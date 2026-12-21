@@ -227,6 +227,10 @@ mod hazard_glue;
 
 pub use hazard_glue::KillerHits;
 
+// T09-056: the touch damage of physical materials (`ApplyMaterialDamage`).
+#[path = "entities_material.rs"]
+mod material_glue;
+
 // Bouncers.
 #[path = "entities_bouncers.rs"]
 mod bounce_glue;
@@ -2634,6 +2638,10 @@ pub struct GameplayWorld {
     fluids: BTreeMap<EntityId, crate::fluids::Fluid>,
     /// The simulation seconds the killers have run.
     hazard_clock: f64,
+    /// The simulation seconds the touch damage of materials has run, and when each entity last
+    /// took it (`en_tmLastDamageAppliedByMaterial`; module `material_glue`).
+    material_clock: f64,
+    material_last: BTreeMap<EntityId, f64>,
     /// The level's bouncers (module `bounce_glue`).
     bouncers: BTreeMap<EntityId, crate::bouncers::Bouncer>,
     /// The simulation seconds the bouncers have run.
@@ -2942,6 +2950,8 @@ impl GameplayWorld {
             zones: Vec::new(),
             fluids: BTreeMap::new(),
             hazard_clock: 0.0,
+            material_clock: 0.0,
+            material_last: BTreeMap::new(),
             bouncers: BTreeMap::new(),
             bounce_clock: 0.0,
             diamonds: diamonds_glue::DiamondWorld::default(),

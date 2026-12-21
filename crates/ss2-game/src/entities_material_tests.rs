@@ -1,0 +1,122 @@
+use ss2_core::math::Vec3;
+use ss2_physics::query::PhysMaterialId;
+use ss2_sim::{Record, RecordValue, Transform};
+
+use super::*;
+use crate::free_body::{Surface, SurfaceTable};
+
+fn puppet(id: u32, at: [f32; 3], health: i64) -> Record {
+    Record {
+        placement: Some(Transform::from_translation(at)),
+        ..Record::new(id, "SLeggedCharacterEntity")
+    }
+    .member("CEntityProperties", "4", RecordValue::Text("Grunt".into()))
+    .member("CEntity", "1", RecordValue::Int(id.into()))
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(health))
+    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(health))
+    .member("SPuppetEntity", "en_slArmor", RecordValue::Int(0))
+    .member("SPuppetEntity", "en_slArmorMax", RecordValue::Int(0))
+    .member("SPuppetEntity", "en_baAlignment", RecordValue::Int(1))
+}
+
+/// Material 1 is plain, 2 burns 50 a second, 3 deals 5 every half second to players only.
+fn world_with_materials(at: [f32; 3]) -> GameplayWorld {
+    let mut world = GameplayWorld::new();
+    world.spawn_records(&[puppet(1, at, 1000)]);
+    let burn = |amount, period, players_only| {
+        Some(MaterialDamage {
+            amount,
+            period,
+            players_only,
+        })
+    };
+    world.surfaces = SurfaceTable::new(vec![Surface::DEFAULT; 3]).with_damages(vec![
+        None,
+        burn(50.0, 1.0, false),
+        burn(5.0, 0.5, true),
+    ]);
+    world
+}
+
+fn on(material: u16) -> impl Fn(Vec3) -> Option<PhysMaterialId> {
+    move |_| Some(PhysMaterialId(material))
+}
+
+#[test]
+fn a_player_on_lava_takes_its_amount_at_once_and_then_once_a_period() {
+    let mut world = world_with_materials([500.0, 0.0, 0.0]);
+    let ground = on(2);
+    let feet = [(0, Vec3::ZERO)];
+    let mut taken = Vec::new();
+    for _ in 0..250 {
+        taken.extend(world.step_material_damage(&feet, 0.01, &ground).0);
+    }
+    // 2.5 s: at the first step, and 1 s and 2 s later.
+    assert_eq!(taken, vec![(0, 50.0, DamageType::Unset); 3]);
+}
+
+#[test]
+fn plain_ground_and_no_ground_cost_nothing() {
+    let mut world = world_with_materials([500.0, 0.0, 0.0]);
+    let feet = [(0, Vec3::ZERO)];
+    assert!(world.step_material_damage(&feet, 1.0, &on(1)).0.is_empty());
+    assert!(
+        world
+            .step_material_damage(&feet, 1.0, &|_| None)
+            .0
+            .is_empty()
+    );
+    // Material 0 (or past the table) is the default surface: no damage.
+    assert!(world.step_material_damage(&feet, 1.0, &on(0)).0.is_empty());
+    assert!(world.step_material_damage(&feet, 1.0, &on(9)).0.is_empty());
+}
+
+#[test]
+fn a_puppet_on_lava_is_hurt_and_one_on_a_players_only_material_is_not() {
+    let mut world = world_with_materials([500.0, 0.0, 0.0]);
+    let id = world.puppets.keys().next().copied().unwrap();
+    let health = |w: &GameplayWorld| w.puppet(id).unwrap().health;
+    let before = health(&world);
+    world.step_material_damage(&[], 0.1, &on(3));
+    assert_eq!(
+        health(&world),
+        before,
+        "players-only damage spares a puppet"
+    );
+    world.step_material_damage(&[], 0.1, &on(2));
+    assert!(health(&world) < before, "lava hurts it");
+}
+
+#[test]
+fn a_puppet_lava_kills_is_counted() {
+    let mut world = world_with_materials([500.0, 0.0, 0.0]);
+    for puppet in world.puppets.values_mut() {
+        puppet.health = 10.0;
+    }
+    let (_, killed) = world.step_material_damage(&[], 0.1, &on(2));
+    assert_eq!(killed, 1);
+}
+
+#[test]
+fn stepping_off_the_material_gives_the_next_touch_a_fresh_clock() {
+    let mut world = world_with_materials([500.0, 0.0, 0.0]);
+    let feet = [(0, Vec3::ZERO)];
+    assert_eq!(world.step_material_damage(&feet, 0.1, &on(2)).0.len(), 1);
+    assert!(world.step_material_damage(&feet, 0.1, &on(2)).0.is_empty());
+    world.step_material_damage(&feet, 0.1, &on(1));
+    assert_eq!(world.step_material_damage(&feet, 0.1, &on(2)).0.len(), 1);
+}
+
+#[test]
+fn a_swamp_ticks_every_half_second_for_two_seats_independently() {
+    let mut world = world_with_materials([500.0, 0.0, 0.0]);
+    let feet = [(0, Vec3::ZERO), (1, Vec3::X)];
+    let ground = on(3);
+    let mut taken = Vec::new();
+    for _ in 0..110 {
+        taken.extend(world.step_material_damage(&feet, 0.01, &ground).0);
+    }
+    // 1.1 s: at 0, 0.5 and 1.0 s for each of the two seats.
+    assert_eq!(taken.len(), 6);
+    assert!(taken.iter().all(|&(_, a, _)| a == 5.0));
+}
