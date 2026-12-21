@@ -45,6 +45,8 @@ pub struct NetTapped {
     pub voices: Vec<crate::action_run::SoundRequest>,
     /// The lines scripts made players say.
     pub messages: Vec<super::ScriptMessage>,
+    /// The commands scripts gave the level's sound entities (T06-015b).
+    pub statics: Vec<super::StaticSoundCommand>,
 }
 
 #[derive(Clone, Copy)]
@@ -347,6 +349,11 @@ impl GameplayWorld {
             (false, true) => self.tap_messages = None,
             _ => {}
         }
+        match (on, self.tap_statics.is_some()) {
+            (true, false) => self.tap_statics = Some(Vec::new()),
+            (false, true) => self.tap_statics = None,
+            _ => {}
+        }
     }
 
     /// The seat the sounds made from now on belong to.
@@ -362,6 +369,11 @@ impl GameplayWorld {
             voices,
             messages: self
                 .tap_messages
+                .as_mut()
+                .map(std::mem::take)
+                .unwrap_or_default(),
+            statics: self
+                .tap_statics
                 .as_mut()
                 .map(std::mem::take)
                 .unwrap_or_default(),

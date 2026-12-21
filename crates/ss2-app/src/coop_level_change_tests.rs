@@ -8,7 +8,7 @@ use std::sync::Arc;
 use ss2_game::coop::{CoopReplica, NetInput, PlayerSlot};
 use ss2_game::play::PlaySession;
 use ss2_game::play::coop_debug::first_difference;
-use ss2_sim::{Record, RecordValue, Transform};
+use ss2_sim::{EntityId, Record, RecordValue, Transform};
 use ss2_transport::{LoopbackNet, Transport};
 use ss2_world::collision::build_static;
 use ss2_world::scene::LevelScene;
@@ -379,4 +379,39 @@ fn a_joiner_gets_the_secrets_and_the_scripted_music_of_the_host() {
         rs.s.gameplay().music().slot_sound(MusicType::Continuous),
         Some("Sounds/Music/boss.ogg")
     );
+}
+
+/// T06-015b: the level's sound entities are commanded by scripts only, which a client does not run: it queues what the
+/// host's audio layer was given, and a client that joins later gets the loops that play.
+#[test]
+fn a_client_queues_the_level_sounds_the_hosts_scripts_play() {
+    use ss2_game::entities::StaticSoundCommand as C;
+    let (looped, once) = (EntityId::from_u64(501), EntityId::from_u64(502));
+    let mut r = rig();
+    let mut host = session(&[1]);
+    // A loop started before anyone joined; the host's app has long taken the command.
+    host.gameplay_mut()
+        .inject_static_sound(C::PlayLooping(looped));
+    let _ = host.gameplay_mut().take_static_sound_commands();
+    let mut cs = Some(r.join(&mut host, "1_1_jungle", &[1]));
+    r.run(&mut host, &mut cs, 200);
+    let heard = |cs: &mut Option<Rep>| {
+        cs.as_mut()
+            .unwrap()
+            .s
+            .gameplay_mut()
+            .take_static_sound_commands()
+    };
+    // Told again and again, started once.
+    assert_eq!(heard(&mut cs), [C::PlayLooping(looped)]);
+
+    for command in [C::PlayOnce(once), C::Stop(looped)] {
+        host.gameplay_mut().inject_static_sound(command);
+        // As the app does once a frame.
+        let _ = host.gameplay_mut().take_static_sound_commands();
+        r.run(&mut host, &mut cs, 10);
+        assert_eq!(heard(&mut cs), [command]);
+    }
+    r.run(&mut host, &mut cs, 200);
+    assert_eq!(heard(&mut cs), []);
 }
