@@ -481,6 +481,12 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
     ) {
         tracing::warn!("T08-036: the projectiles of a snapshot could not be read");
     }
+    // T08-071: what the walker collides with is the host's now. A broken static model leaves the
+    // static world, the movers stand where their clips have them, and the moving colliders (doors,
+    // movers, props) are made again.
+    session.settle_scenery();
+    session.gameplay.place_movers();
+    session.physics.set_dynamic(session.gameplay.colliders());
     session.kills = kills;
     session.play_time = play_time;
     session

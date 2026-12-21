@@ -302,3 +302,71 @@ impl GameplayWorld {
 #[cfg(test)]
 #[path = "entities_doors_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+impl GameplayWorld {
+    /// T08-071 harness: a door whose one leaf, a box of half extents `half` standing on `at`, slides
+    /// `slide` metres along +X in one second when it opens. It collides as a level's door does.
+    pub(crate) fn test_add_sliding_door(&mut self, id: EntityId, at: Vec3, half: Vec3, slide: f32) {
+        use ss2_render_api::skinning::{BoneTransform, SkeletonBone};
+        use ss2_world::scene::{AnimKey, BoneTrack};
+
+        let mut body = DoorBody {
+            stretch: Vec3::ONE,
+            hulls: Vec::new(),
+            template: vec![TemplateHull {
+                kind: crate::prop_hulls::HullKind::Box { half },
+                position: Vec3::new(0.0, half.y, 0.0),
+                rotation: Quat::IDENTITY,
+                part: "Leaf".to_string(),
+                body: true,
+                hinged: false,
+            }],
+            at,
+            turn: Quat::IDENTITY,
+            rig: None,
+            posed: None,
+            detector: false,
+        };
+        body.pose();
+        self.door_bodies.insert(id, body);
+        self.doors.insert(
+            id,
+            crate::mechanisms::DoorRuntime::new(false, 1000.0, false),
+        );
+        self.set_door_collision(true);
+        let skeleton = SkeletonData::new(vec![SkeletonBone {
+            id: 0,
+            parent: None,
+            rest: BoneTransform::IDENTITY,
+            inverse_bind: Mat4::IDENTITY,
+        }])
+        .and_then(|s| s.with_bone_names(["Leaf"]))
+        .expect("one bone");
+        let key = |time: f32, x: f32| AnimKey {
+            time,
+            value: [x, 0.0, 0.0],
+        };
+        let open = SkeletalAnimation {
+            name: "Open".into(),
+            duration: 1.0,
+            tracks: vec![BoneTrack {
+                bone: 0,
+                translations: vec![key(0.0, 0.0), key(1.0, slide)],
+                rotations: Vec::new(),
+            }],
+        };
+        self.set_door_rig(id, &skeleton, &open);
+    }
+}
+
+#[cfg(test)]
+impl GameplayWorld {
+    /// T08-071 harness: the door `id` starts to close.
+    pub(crate) fn test_close_door(&mut self, id: EntityId) {
+        if let Some(d) = self.doors.get_mut(&id) {
+            d.locked = false;
+            d.do_closing();
+        }
+    }
+}

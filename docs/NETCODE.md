@@ -200,6 +200,17 @@ the walker against the enemy that hit him (its speed falls from 7 to 0 within 5 
 with the puppet a centimetre elsewhere, is not held: 2 to 5 cm mismatches every 2 ticks. Open; a wider
 tolerance beside a puppet was tried and made it worse.
 
+**Solid things that are not characters (T08-071 part 6).** The replica's predicted step collides with its
+own static and moving colliders, and a snapshot changed only the state they are made from: a broken static
+model stayed solid, a door stayed where the level put it, a moved, broken or carried prop kept its old
+collision. A snapshot now settles the scenery, places the movers, moves a prop's hulls with its model, lets
+a carried prop through (the prop record's "taken" byte) and rebuilds the moving colliders. Test room,
+117 ms, corrections a minute before -> after (biggest): door opening and closing on the walker 84 (42 cm) ->
+10 (5 cm); pushed 100 kg prop 92 (19 cm) -> 0; carried prop 30 (12 cm) -> 0; prop the host breaks 36
+(12 cm) -> 0; wall the host breaks 117 (57 cm, over the 7 s after the start) -> 0; a fixed solid prop 0 -> 0.
+What is left at a door is its position being a
+`lead` behind. Not replicated: the substitute model of a broken prop (its old hulls stay).
+
 ### Writing predicted code (planned: T08-009)
 
 Predicted code is a **pure function of (state, input)**. It may read only replicated state, so that the server, which has exactly that
