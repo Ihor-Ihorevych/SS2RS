@@ -535,3 +535,47 @@ fn the_tools_that_fly_off_are_named_for_loading_ahead() {
     assert_eq!(flying.items, ["gun_item.mdl".to_string()].into());
     assert!(flying.breaking.is_empty());
 }
+
+/// T09-270: a body with armour of its own is not hurt by what it dealt itself (the Pyramid's
+/// fireballs burst on its own slopes), where another puppet's hit, a script's and the kill
+/// sentinel still count.
+#[test]
+fn a_body_with_armour_of_its_own_is_not_hurt_by_its_own_shots() {
+    use crate::projectile::NO_DEALER;
+    let (mut world, id, _) = world();
+    let p = world.puppet_mut(id).unwrap();
+    p.solids = vec![Primitive {
+        kind: 1,
+        centre: Vec3::new(0.0, 1.0, -1.0),
+        axes: [Vec3::X, Vec3::Y, Vec3::Z],
+        size: [2.0, 2.0, 0.2],
+        part: part_id("Door_Left"),
+    }]
+    .into();
+    p.alignment = crate::entities::Alignment::Evil;
+    p.tools.loadout = Some(Arc::new(Loadout {
+        mounted: Vec::new(),
+        shields: vec![Shield {
+            tool: String::new(),
+            part: part_id("Door_Left"),
+        }],
+        throws: Vec::new(),
+    }));
+    let own = p.target_id;
+    // The blast's centre is far off every part, so the armour of the part would not stop it.
+    let far = p.position + Vec3::new(40.0, 30.0, 40.0);
+    let health = p.health;
+    let mut blast = |dealer| {
+        let p = world.puppet_mut(id).unwrap();
+        p.receive_damage(DamageHit {
+            amount: 50.0,
+            damage_type: DamageType::Impact,
+            dealer,
+            direction: Vec3::ZERO,
+            point: far,
+        });
+        p.health
+    };
+    assert_eq!(blast(own), health, "its own shot");
+    assert!(blast(NO_DEALER) < health, "a script's damage");
+}

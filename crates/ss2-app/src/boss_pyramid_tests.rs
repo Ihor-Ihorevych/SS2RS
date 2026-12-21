@@ -210,7 +210,50 @@ fn pyramid_probe() {
         }
     }
     let shoot = std::env::var("PY_SHOOT").is_ok();
+    let mut said_tactic = false;
+    let (mut lost, mut ride_min, mut hits) = (0.0f32, f32::MAX, 0u32);
+    let mut ended: std::collections::BTreeMap<String, (Vec3, f32)> = Default::default();
     while d.time() < secs && d.frame() {
+        // The drive sets the vitals before each frame: what is missing now was taken in this one.
+        let missing = 200.0 - d.session().health() + 200.0 - d.session().armor();
+        if missing > 0.0 {
+            lost += missing;
+            hits += 1;
+            println!("   t {:.2} player lost {missing}", d.time());
+        }
+        if std::env::var("PY_LAUNCH").is_ok() {
+            let pyr_at = pyramid(&d).map(|p| p.1);
+            let now: Vec<(String, Vec3, f32)> = d
+                .session()
+                .projectiles()
+                .views()
+                .map(|v| (format!("{:?}", v.id), v.position, v.age))
+                .collect();
+            for (k, (at, age)) in &ended {
+                if !now.iter().any(|n| &n.0 == k) {
+                    println!(
+                        "   END t {:.2} at {:?} age {:.2} player {:?} pyramid {:?} pyr hp {:?}",
+                        d.time(),
+                        at,
+                        age,
+                        d.session().feet(),
+                        pyr_at,
+                        pyramid(&d).map(|p| p.2)
+                    );
+                }
+            }
+            ended = now.into_iter().map(|(k, a, g)| (k, (a, g))).collect();
+        }
+        if let Some(r) = d
+            .session()
+            .riding()
+            .and_then(|r| d.session().gameplay().puppet(r))
+        {
+            if r.health < ride_min {
+                println!("   t {:.2} ride hp {}", d.time(), r.health);
+            }
+            ride_min = ride_min.min(r.health);
+        }
         if shoot && let Some((id, ..)) = pyramid(&d) {
             let g = d.session().gameplay();
             let p = g.puppet(id).expect("puppet");
@@ -220,17 +263,34 @@ fn pyramid_probe() {
             d.playing_mut().session.look_at(crystal);
             d.set_firing(true);
         }
+        if !said_tactic
+            && let Some((id, ..)) = pyramid(&d)
+            && let Some(t) = d
+                .session()
+                .gameplay()
+                .puppet(id)
+                .and_then(|p| p.patrol.current_tactic)
+        {
+            said_tactic = true;
+            println!("   TACTIC {:?}", d.session().gameplay().tactic(t));
+        }
         if d.time() >= printed {
             printed += 2.0;
             let g = d.session().gameplay();
             let p = pyramid(&d).and_then(|(id, ..)| g.puppet(id));
+            println!("   player lost {lost} in {hits} frames, ride min {ride_min}");
             println!(
-                "t {:5.1} shots {} player {:?} hp {} riding {:?} boss {:?} pyr {:?}",
+                "t {:5.1} shots {} player {:?} hp {} riding {:?} ridehp {:?} boss {:?} pyr {:?}",
                 d.time(),
                 d.session().projectiles().views().count(),
                 d.session().feet(),
                 d.session().health(),
                 d.session().riding(),
+                d.session().riding().and_then(|r| g.puppet(r)).map(|r| (
+                    r.health,
+                    r.max_health,
+                    r.alive
+                )),
                 g.boss().map(|b| b.0),
                 p.map(|p| (
                     p.position,
@@ -239,7 +299,12 @@ fn pyramid_probe() {
                     p.blackboard.state,
                     p.actions.status.emotion,
                     p.moved_parts.len(),
-                    p.actions.animation().map(str::to_string)
+                    p.actions.animation().map(str::to_string),
+                    (
+                        p.patrol.default_tactic,
+                        p.patrol.desired_tactic,
+                        p.patrol.current_tactic
+                    )
                 )),
             );
             if std::env::var("PY_SHOTS").is_ok() {

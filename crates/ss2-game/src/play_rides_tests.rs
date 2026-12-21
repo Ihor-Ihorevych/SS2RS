@@ -1195,3 +1195,27 @@ fn a_walker_with_a_narrow_angle_turns_before_it_walks() {
     let late = s.gameplay.puppet(ride).unwrap().position;
     assert!(late.x < early.x - 2.0, "then it walked: {early} {late}");
 }
+
+/// T09-270: a craft that hovers high over its ground contact is what the enemy's blasts and shots meet,
+/// not the walker's capsule down on the ground (the rider of the Pyramid fight never felt a fireball).
+#[test]
+fn a_rider_is_met_where_his_ride_hovers() {
+    let (mut s, ride) = session();
+    press_use(&mut s);
+    assert_eq!(s.riding(), Some(ride));
+    let ground = s.player_hull();
+    assert_eq!(s.hit_hull().feet.x, ground.feet.x);
+    // The craft floats a dozen metres over the walker's contact.
+    s.gameplay.puppet_mut(ride).unwrap().position += Vec3::Y * 12.0;
+    let craft = s.gameplay.puppet(ride).unwrap().position;
+    let hull = s.hit_hull();
+    let points = hull.blast_points();
+    assert!(
+        points.iter().any(|p| (p.y - craft.y).abs() < 3.0),
+        "{points:?} for a craft at {craft}"
+    );
+    assert!(ground.blast_points().iter().all(|p| p.y < craft.y - 8.0));
+    // Out of the ride it is the walker's own.
+    press_use(&mut s);
+    assert_eq!(s.hit_hull(), s.player_hull());
+}
