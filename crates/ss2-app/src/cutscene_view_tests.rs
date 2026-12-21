@@ -293,9 +293,39 @@ fn nothing_of_the_players_input_reaches_him_while_a_camera_is_the_view() {
     assert_eq!(got.movement, ss2_core::math::Vec3::ZERO);
     assert_eq!(got.look, ss2_core::math::Vec2::ZERO);
     assert!(!got.jump && !got.fire && !got.alt_fire && !got.use_object);
-    // The clip runs out on its own: everything is back, a held trigger too.
+    // The clip runs out on its own: everything is back. The trigger held since the start stays
+    // let go (T09-129), and fires again after a new press.
+    lock.step(false, true);
+    assert!(!lock.filter(held).fire);
+    lock.step(false, false);
     lock.step(false, true);
     assert!(lock.fire_allowed());
+    assert!(lock.filter(held).fire);
+}
+
+#[test]
+fn a_fire_key_held_at_the_start_of_a_camera_does_not_shoot_at_its_end() {
+    let held = PlayInput {
+        fire: true,
+        ..PlayInput::default()
+    };
+    // Held while the camera starts and for its whole length.
+    let mut lock = CutsceneLock::default();
+    lock.step(false, true);
+    assert!(
+        lock.filter(held).fire,
+        "before the camera it fires as usual"
+    );
+    for _ in 0..3 {
+        lock.step(true, true);
+    }
+    lock.step(false, true);
+    assert!(!lock.filter(held).fire);
+    // Let go during the shot: the end is clear at once.
+    let mut lock = CutsceneLock::default();
+    lock.step(true, true);
+    lock.step(true, false);
+    lock.step(false, false);
     assert!(lock.filter(held).fire);
 }
 

@@ -2592,12 +2592,16 @@ impl App {
                     playing.session.update(&input, dt);
                 }
                 // T06-024: the ears at the camera, the sound entities' commands, the weapon's delayed sounds.
+                let ears = playing
+                    .cutscene
+                    .listener(playing.session.gameplay(), playing.animation_time as f32);
                 self.sound.frame(
                     &mut playing.sounds,
                     &mut playing.session,
                     playing.weapons.as_ref().and_then(PlayerWeapons::current),
                     self.levels.vfs(),
                     dt,
+                    ears.as_ref(),
                 );
                 // T09-073: lines a level script made the player say (`SayNetricsa`/`SayPlayer`):
                 // queued on the HUD (T10-003), which shows each for its stay.
