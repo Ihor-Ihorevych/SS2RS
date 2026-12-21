@@ -244,14 +244,22 @@ impl GameplayWorld {
                         bouncer.thrown_air_control(),
                     ));
                 } else {
-                    // A puppet's own velocity is not tracked (module docs of `bouncers`).
-                    thrown_puppets
-                        .push((toucher.entity, bouncer.exit_velocity(direction, Vec3::ZERO)));
+                    // T09-253: the puppet's own velocity (what it moved over the last tick) is
+                    // the one the normal and parallel multipliers act on.
+                    let own = self
+                        .puppets
+                        .get(&toucher.entity)
+                        .map_or(Vec3::ZERO, |p| p.velocity);
+                    thrown_puppets.push((
+                        toucher.entity,
+                        bouncer.exit_velocity(direction, own),
+                        bouncer.thrown_air_control(),
+                    ));
                 }
             }
         }
-        for (id, velocity) in thrown_puppets {
-            self.launch_puppet(id, velocity, false);
+        for (id, velocity, air) in thrown_puppets {
+            self.throw_puppet(id, velocity, air);
         }
         thrown_players.retain(|(_, v, _)| v.is_finite());
         thrown_players

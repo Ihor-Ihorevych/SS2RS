@@ -160,3 +160,72 @@ fn the_pad_hands_its_air_control_window_to_the_player_it_throws() {
         }
     );
 }
+
+fn flat_floor() -> ss2_physics::query::QueryWorld {
+    let mesh = ss2_physics::spatial::TriMesh::new(
+        &[
+            Vec3::new(-200.0, 0.0, -200.0),
+            Vec3::new(200.0, 0.0, -200.0),
+            Vec3::new(200.0, 0.0, 200.0),
+            Vec3::new(-200.0, 0.0, 200.0),
+        ],
+        &[0, 2, 1, 0, 3, 2],
+    )
+    .unwrap();
+    let mut physics = ss2_physics::query::QueryWorld::new();
+    physics
+        .set_static(mesh, vec![Default::default(); 2])
+        .unwrap();
+    physics
+}
+
+/// A puppet thrown up by `pad_air` that wishes to walk along x for a second of its flight:
+/// its horizontal speed at the end.
+fn sideways_speed_after_a_throw(air: AirControl) -> f32 {
+    let mut world = GameplayWorld::new();
+    world.set_gravity(Vec3::new(0.0, -30.0, 0.0));
+    let report = world.spawn_records(&[carrier(1, [0.0, 0.0, 0.0]), puppet(2, [0.0, 0.0, 0.0])]);
+    let (pad_id, puppet_id) = (report.entities[0].1.unwrap(), report.entities[1].1.unwrap());
+    let mut b = pad();
+    b.air_control = air;
+    world.insert_bouncer(pad_id, b);
+    world.puppet_mut(puppet_id).unwrap().hull = crate::hull::Hull {
+        radius: 0.5,
+        bottom: 0.0,
+        top: 2.0,
+        reach: 0.5,
+    };
+    world.step_bouncers(None, 0.05);
+    assert!(world.is_in_flight(puppet_id));
+    let physics = flat_floor();
+    for _ in 0..30 {
+        world.air_wishes.insert(puppet_id, Vec3::new(6.0, 0.0, 0.0));
+        world.step_flights(&physics, 1.0 / 60.0);
+    }
+    world.flight_velocity(puppet_id).map_or(0.0, |v| v.x)
+}
+
+#[test]
+fn a_thrown_puppet_steers_by_its_walk_while_the_pad_s_window_is_open() {
+    let open = AirControl {
+        period: 10_000.0,
+        factor: 1.0,
+        velocity_multiplier: 1.0,
+    };
+    assert!(sideways_speed_after_a_throw(open) > 1.0);
+    // Factor 0: no steering at all; no window: the same.
+    assert_eq!(
+        sideways_speed_after_a_throw(AirControl {
+            factor: 0.0,
+            ..open
+        }),
+        0.0
+    );
+    assert_eq!(
+        sideways_speed_after_a_throw(AirControl {
+            period: 0.0,
+            ..open
+        }),
+        0.0
+    );
+}

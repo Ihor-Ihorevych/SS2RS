@@ -13,10 +13,13 @@
 //! walker's air window then uses until it lands ([`ss2_physics::controller::Walker::launch`]):
 //! 10000 s is the whole flight, 0 s no window, a factor of 0 no steering at all.
 //!
-//! **Stand-ins, labelled.** A thrown puppet flies its arc as any thrown puppet does
-//! ([`crate::entities`]'s flights) and has no air control. A puppet's own velocity is not
-//! tracked, so a pad with a normal multiplier (one pad of `7_1_city_part_i`) sees it as 0. The
-//! data has stray velocity multipliers (a NaN, a denormal and one of 1e32); a number that is not
+//! A puppet that walks the level is thrown on its arc ([`crate::entities`]'s flights) with the
+//! same numbers and steers by its brain's walk while the window lasts ([`crate::puppet_air`],
+//! T09-253); the velocity the multipliers act on is the puppet's own last-tick velocity.
+//!
+//! **Stand-ins, labelled.** A puppet's steering force numbers are the player's air numbers, not
+//! its own record's. Only the player and walking puppets are thrown (no props, items or
+//! projectiles). The data has stray velocity multipliers (a NaN, a denormal and one of 1e32); a number that is not
 //! finite or is over [`MAX_AIR_VELOCITY_MULTIPLIER`] counts as 1.
 //!
 //! Sim-safe: deterministic, no clock of its own, no hash maps.
