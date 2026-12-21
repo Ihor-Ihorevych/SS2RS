@@ -639,6 +639,46 @@ pub fn item_hull_axis(model_transform: Mat4, hull: &Hull) -> (Vec3, Vec3) {
     (at(middle - half), at(middle + half))
 }
 
+/// The bit of seat `slot` in an item's "taken" mask (T09-052): one bit per seat, up to
+/// [`crate::coop::MAX_PLAYERS`] seats. A seat out of range has no bit (0).
+#[must_use]
+pub const fn seat_bit(slot: u32) -> u8 {
+    if slot < 8 { 1 << slot } else { 0 }
+}
+
+/// Whether the item with the "taken" mask `taken` is hidden for seat `slot`.
+#[must_use]
+pub const fn taken_by(taken: u8, slot: u32) -> bool {
+    taken & seat_bit(slot) != 0
+}
+
+/// Whether a co-op pickup of this effect stays for the other seats when one took it (T09-052,
+/// `docs/re/item-classes.md` section 5 rules 4 and 5): `rules` is the session's, `None` for a
+/// session of one seat (the item is then simply gone). Weapons, ammunition and health/armour
+/// follow their three options; the classes whose record says "only the first player picks"
+/// (treasure, the extra life, the story item, serious damage and jump, the serious bomb) always go
+/// for everybody; the other power-ups stay (the record's flag is 0 for every placed one).
+#[must_use]
+pub fn stays_for_others(effect: &ItemEffect, rules: Option<&crate::coop_rules::CoopRules>) -> bool {
+    use crate::coop_rules::PickupKind;
+    let Some(rules) = rules else {
+        return false;
+    };
+    match effect {
+        ItemEffect::Health { .. } | ItemEffect::Armor { .. } => {
+            rules.pickup_stays(PickupKind::HealthArmor)
+        }
+        ItemEffect::Ammo { .. } | ItemEffect::AmmoPack { .. } => {
+            rules.pickup_stays(PickupKind::Ammo)
+        }
+        ItemEffect::Weapon { ammo_kind, .. } => {
+            *ammo_kind != Some(AmmoKind::SeriousBombs) && rules.pickup_stays(PickupKind::Weapon)
+        }
+        ItemEffect::PowerUp(index) => !matches!(index, PowerUpIndex::Damage | PowerUpIndex::Jump),
+        ItemEffect::Treasure { .. } | ItemEffect::Life | ItemEffect::Key => false,
+    }
+}
+
 /// Whether `player`'s hull touches the pickup hull of an item placed by `model_transform`
 /// (module docs).
 #[must_use]

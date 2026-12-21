@@ -292,6 +292,12 @@ fn body_difference(h: &BodyNet, r: &BodyNet) -> Option<String> {
             h.destroyed, r.destroyed
         ));
     }
+    if h.taken != r.taken {
+        return Some(format!(
+            "taken by seats: host {:#b} replica {:#b}",
+            h.taken, r.taken
+        ));
+    }
     if !near(h.position, r.position, POS_TOL) {
         return Some(format!(
             "position: host {:?} replica {:?}",

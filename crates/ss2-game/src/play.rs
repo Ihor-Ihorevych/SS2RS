@@ -3053,6 +3053,10 @@ impl PlaySession {
         }
         self.gameplay.net_tap_slot(self.active.0);
         self.gameplay.set_local_slot(u32::from(self.local.0));
+        // T09-052: with more than one seat a pickup that stays is hidden for its taker only.
+        self.gameplay.set_pickup_rules(
+            (self.player_count > 1).then_some(crate::coop_rules::CoopRules::ORIGINAL),
+        );
         // T10-020b: a body lying where it fell takes nothing.
         if !self.vitals.is_alive() {
             return Vec::new();

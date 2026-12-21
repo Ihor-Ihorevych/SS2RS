@@ -55,7 +55,7 @@ use crate::mechanisms::{DoorRuntime, MoverRuntime};
 use crate::puppet_anim::AnimIntent;
 
 /// The first byte of every snapshot; a snapshot of another version is ignored.
-pub const VERSION: u8 = 6;
+pub const VERSION: u8 = 7;
 
 /// Positions are sent in units of this many metres.
 pub const POSITION_UNIT: f32 = 1.0 / 64.0;
@@ -1241,10 +1241,16 @@ impl Writer {
         self.u64(b.spawner.to_u64());
         self.pos(b.position);
         self.transform(&b.transform);
-        self.u8(u8::from(b.destroyed) | (u8::from(b.made_as.is_some()) << 1));
+        // Bit 2 says a "taken" mask follows (T09-052): an item nobody took costs nothing.
+        self.u8(u8::from(b.destroyed)
+            | (u8::from(b.made_as.is_some()) << 1)
+            | (u8::from(b.taken != 0) << 2));
         if let Some((class, model)) = &b.made_as {
             self.string(class);
             self.string(model.as_deref().unwrap_or(""));
+        }
+        if b.taken != 0 {
+            self.u8(b.taken);
         }
     }
 }
@@ -1414,6 +1420,7 @@ impl<'a> Reader<'a> {
         } else {
             None
         };
+        let taken = if flags & 4 != 0 { self.u8()? } else { 0 };
         Some(BodyNet {
             id,
             spawner,
@@ -1421,6 +1428,7 @@ impl<'a> Reader<'a> {
             transform,
             destroyed: flags & 1 != 0,
             made_as,
+            taken,
         })
     }
 }
@@ -1428,6 +1436,10 @@ impl<'a> Reader<'a> {
 #[cfg(test)]
 #[path = "coop_replication_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "coop_pickups_tests.rs"]
+mod pickups_tests;
 
 #[cfg(test)]
 #[path = "coop_hardening_tests.rs"]
