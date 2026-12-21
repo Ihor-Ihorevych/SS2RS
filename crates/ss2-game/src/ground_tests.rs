@@ -1538,3 +1538,59 @@ fn a_puppet_in_the_air_or_somewhere_else_is_not_unwedged() {
         None
     );
 }
+
+/// Walks +X at 8 m/s over a ledge 2 m deep, then wishes to go +Z; the z reached after `air_ticks`
+/// ticks in the air.
+fn z_after_leaving_the_edge(air_ticks: usize, leap: bool) -> f32 {
+    let mut level = Level::default();
+    level.floor(0.0, (-50.0, 10.0), (-50.0, 50.0));
+    level.floor(-2.0, (10.0, 60.0), (-50.0, 50.0));
+    let world = level.world();
+    let env = GroundEnv {
+        physics: &world,
+        nav: None,
+        gravity: DEFAULT_GRAVITY,
+        platforms: false,
+    };
+    let mut ground = Ground::default();
+    let mut at = Vec3::new(0.0, 0.0, 0.0);
+    let mut in_air = 0;
+    for _ in 0..400 {
+        let wish = if in_air > 0 || ground.is_falling() {
+            Vec3::Z
+        } else {
+            Vec3::X
+        };
+        if leap && at.x > 9.9 && !ground.is_falling() {
+            ground.leap(at, 5.0);
+        }
+        let to = at + wish * 8.0 * DT;
+        at = ground.resolve(&env, &LIMITS, at, to, DT);
+        if ground.is_falling() {
+            in_air += 1;
+            if in_air > air_ticks {
+                break;
+            }
+        }
+    }
+    at.z
+}
+
+#[test]
+fn a_puppet_that_walks_off_a_ledge_cannot_steer_at_first() {
+    // The first 0.2 s in the air (12 ticks): it goes on straight on.
+    let z = z_after_leaving_the_edge(10, false);
+    assert!(z.abs() < 1e-3, "it steered at once: {z}");
+}
+
+#[test]
+fn it_steers_in_the_window_of_the_air_control() {
+    let z = z_after_leaving_the_edge(20, false);
+    assert!(z > 0.3, "{z}");
+}
+
+#[test]
+fn a_leap_has_its_own_move_in_the_air() {
+    let z = z_after_leaving_the_edge(10, true);
+    assert!(z > 0.5, "a leap is steered by its move: {z}");
+}
