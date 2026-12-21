@@ -34,6 +34,7 @@ impl GameplayWorld {
     pub(super) fn prop_is_free(&self, prop: &PropRuntime) -> bool {
         prop.present()
             && !prop.carried
+            && !prop.held_elsewhere
             && prop.mass > 0.0
             && !prop.physics_off
             && prop.slider.is_none()

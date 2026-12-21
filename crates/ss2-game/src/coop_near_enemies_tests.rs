@@ -126,6 +126,23 @@ fn run(scene: &mut Scene, ticks: u32) -> PredictionStats {
 
 /// `run`, with a hit that shoves the seat by `hit` m/s (as `apply_damage_to_player` does) every 120 ticks.
 fn run_hit(scene: &mut Scene, ticks: u32, hit: Option<Vec3>) -> PredictionStats {
+    run_with(scene, ticks, client_input, |host, host_tick| {
+        if let Some(dv) = hit
+            && host_tick % 120 == 60
+        {
+            host.as_seat(PlayerSlot(1), |s| s.walker.velocity += dv);
+        }
+    })
+}
+
+/// Runs `ticks` client ticks of `drive`, with `world` doing what the host's level does before each
+/// of its ticks (the host's tick is the client's), and returns what the prediction counted.
+fn run_with(
+    scene: &mut Scene,
+    ticks: u32,
+    drive: fn(u32) -> NetInput,
+    mut world: impl FnMut(&mut PlaySession, u32),
+) -> PredictionStats {
     let Scene {
         host,
         replica,
@@ -137,7 +154,7 @@ fn run_hit(scene: &mut Scene, ticks: u32, hit: Option<Vec3>) -> PredictionStats 
     let mut host_tick = 0u32;
     for tick in 1..=ticks {
         // The client.
-        let input = client_input(tick);
+        let input = drive(tick);
         replica.predict(tick, &input, DT);
         to_host.push_back((tick + UP, tick, input));
         // The host, one tick per client tick, with the newest input that has arrived.
@@ -161,11 +178,7 @@ fn run_hit(scene: &mut Scene, ticks: u32, hit: Option<Vec3>) -> PredictionStats 
                 }
             }
         }
-        if let Some(dv) = hit
-            && tick % 120 == 60
-        {
-            host.as_seat(PlayerSlot(1), |s| s.walker.velocity += dv);
-        }
+        world(host, host_tick);
         host.step(&[(PlayerSlot(1), used.unwrap_or_default())], DT);
         let bytes = encode_snapshot(host, PlayerSlot(1));
         to_client.push_back((tick + DOWN, host_tick, acked, bytes));
@@ -270,4 +283,209 @@ fn hits_on_the_seat_cause_at_most_two_corrections_each() {
     report("hits", &stats, TICKS);
     assert_eq!(stats.snaps, 0, "{stats:?}");
     assert!(stats.corrections <= u64::from(hits) * 2, "{stats:?}");
+}
+
+// ---- T08-071 part 6: solid things that are not characters ----------------------------------------
+
+/// Makes the same things in the host's and the replica's world and puts both seats' walkers at
+/// `start`.
+fn furnish(scene: &mut Scene, start: Vec3, make: impl Fn(&mut PlaySession)) {
+    for s in [&mut scene.host, &mut scene.replica] {
+        make(s);
+        let colliders = s.gameplay().colliders();
+        s.physics.set_dynamic(colliders);
+    }
+    scene.host.as_seat(PlayerSlot(1), |s| s.teleport(start));
+    scene.replica.teleport(start);
+}
+
+/// Forward for two seconds, back for two, swaying.
+fn pace_input(tick: u32) -> NetInput {
+    let forward = if (tick / 120).is_multiple_of(2) {
+        127
+    } else {
+        -127
+    };
+    let strafe = match (tick / 180) % 4 {
+        1 => 40,
+        3 => -40,
+        _ => 0,
+    };
+    NetInput {
+        movement: [strafe, 0, forward],
+        ..NetInput::default()
+    }
+}
+
+fn forward_input(_: u32) -> NetInput {
+    NetInput {
+        movement: [0, 0, 127],
+        ..NetInput::default()
+    }
+}
+
+/// A spot of the test room with nothing on its floor to the north.
+const OPEN_SPOT: Vec3 = Vec3::new(-0.5, 0.0, 4.0);
+
+fn judge(name: &str, stats: &PredictionStats, limit: f32) {
+    let per_minute = report(name, stats, TICKS);
+    assert_eq!(stats.snaps, 0, "{stats:?}");
+    assert!(per_minute < limit, "{stats:?}");
+}
+
+#[test]
+fn a_solid_prop_causes_few_corrections() {
+    let mut s = scene(&[]);
+    furnish(&mut s, OPEN_SPOT, |p| {
+        p.gameplay_mut().test_add_box_prop(
+            100,
+            Vec3::new(-0.3, 1.5, 1.0),
+            Vec3::new(0.5, 1.5, 0.5),
+            2000.0,
+        );
+    });
+    let stats = run_with(&mut s, TICKS, pace_input, |_, _| {});
+    judge("solid prop", &stats, 5.0);
+}
+
+#[test]
+fn a_pushed_prop_causes_few_corrections() {
+    let mut s = scene(&[]);
+    furnish(&mut s, OPEN_SPOT, |p| {
+        p.gameplay_mut()
+            .test_add_box_prop(100, Vec3::new(-0.5, 0.5, 2.0), Vec3::splat(0.5), 100.0);
+    });
+    let stats = run_with(&mut s, TICKS, pace_input, |_, _| {});
+    report("pushed prop", &stats, TICKS);
+    assert_eq!(stats.snaps, 0, "{stats:?}");
+}
+
+#[test]
+fn a_door_that_opens_and_closes_on_the_walker_causes_few_corrections() {
+    let door = EntityId::from_u64(9_000);
+    let mut s = scene(&[]);
+    furnish(&mut s, OPEN_SPOT, |p| {
+        p.gameplay_mut().test_add_sliding_door(
+            door,
+            Vec3::new(-0.5, 0.0, 1.0),
+            Vec3::new(1.5, 1.5, 0.2),
+            3.5,
+        );
+    });
+    // Closed for two seconds, open for two, so it opens in front of the walker and shuts on him.
+    let stats = run_with(&mut s, TICKS, pace_input, |host, tick| {
+        if tick % 240 == 90 {
+            host.gameplay_mut().door_open(door);
+        }
+        if tick % 240 == 210 {
+            host.gameplay_mut().test_close_door(door);
+        }
+    });
+    judge("door", &stats, 30.0);
+}
+
+#[test]
+fn a_prop_the_host_breaks_is_not_solid_on_the_client() {
+    let mut s = scene(&[]);
+    let made = std::cell::Cell::new(None);
+    furnish(&mut s, OPEN_SPOT, |p| {
+        made.set(Some(p.gameplay_mut().test_add_box_prop(
+            100,
+            Vec3::new(-0.5, 1.5, 1.0),
+            Vec3::new(1.0, 1.5, 0.5),
+            2000.0,
+        )));
+    });
+    let id = made.get().unwrap();
+    let stats = run_with(&mut s, TICKS, forward_input, |host, tick| {
+        if tick == 300 {
+            host.gameplay_mut().break_prop(id, true);
+            assert!(host.gameplay_mut().sync_deaths() > 0);
+            let colliders = host.gameplay().colliders();
+            host.physics.set_dynamic(colliders);
+        }
+    });
+    judge("broken prop", &stats, 5.0);
+    assert!(
+        s.replica.walker.position.z < -2.0,
+        "{:?}",
+        s.replica.walker.position
+    );
+}
+
+#[test]
+fn a_model_the_host_breaks_is_not_solid_on_the_client() {
+    // The room's north wall (z = -10) as a model that breaks: its triangles are the second cube's.
+    // The floor ends there, so the run stops soon after the walker is through.
+    let mut s = scene(&[]);
+    let made = std::cell::Cell::new(None);
+    furnish(&mut s, Vec3::new(-0.5, 0.0, -6.0), |p| {
+        let model = Record {
+            placement: Some(Transform::from_translation([0.0, 1.5, -10.0])),
+            ..Record::new(100, "CStaticModelEntity")
+        }
+        .member("CEntity", "1", RecordValue::Int(100));
+        let id = p.gameplay_mut().spawn_records(&[model]).entities[0]
+            .1
+            .unwrap();
+        let around =
+            ss2_render_api::Aabb::new(Vec3::new(-10.1, 0.0, -10.1), Vec3::new(10.1, 3.0, -9.9));
+        assert_eq!(
+            p.gameplay_mut()
+                .register_static_breakables(vec![crate::entities::StaticSetup {
+                    serial: 100,
+                    phases: vec![crate::props::PhaseData {
+                        model: "block".into(),
+                        custom: None,
+                        breaks: true,
+                    }],
+                    bounds: vec![around],
+                    triangles: std::iter::once(12..24).collect(),
+                    scene_index: None,
+                    stretch: 1.0,
+                }]),
+            1
+        );
+        made.set(Some(id));
+    });
+    let id = made.get().unwrap();
+    let stats = run_with(&mut s, 400, forward_input, |host, tick| {
+        if tick == 300 {
+            assert!(host.gameplay_mut().break_static(id, true));
+        }
+    });
+    report("broken model", &stats, 400);
+    assert_eq!(stats.snaps, 0, "{stats:?}");
+    assert!(stats.corrections <= 1, "{stats:?}");
+    assert!(
+        s.replica.walker.position.z < -10.5,
+        "{:?}",
+        s.replica.walker.position
+    );
+}
+
+#[test]
+fn a_carried_prop_is_not_in_the_carriers_way() {
+    let mut s = scene(&[]);
+    let made = std::cell::Cell::new(None);
+    furnish(&mut s, OPEN_SPOT, |p| {
+        made.set(Some(p.gameplay_mut().test_add_box_prop(
+            100,
+            Vec3::new(-0.5, 1.5, 1.0),
+            Vec3::new(1.0, 1.5, 0.5),
+            100.0,
+        )));
+    });
+    let id = made.get().unwrap();
+    let stats = run_with(&mut s, TICKS, forward_input, |host, tick| {
+        if tick == 1 {
+            host.gameplay_mut().test_set_carried(id, true);
+        }
+    });
+    judge("carried prop", &stats, 5.0);
+    assert!(
+        s.replica.walker.position.z < -2.0,
+        "{:?}",
+        s.replica.walker.position
+    );
 }
