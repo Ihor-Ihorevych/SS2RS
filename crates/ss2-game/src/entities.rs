@@ -1406,9 +1406,10 @@ impl ResolveFiles {
 }
 
 /// The widest hull radius, metres, a boss has and still collides with the scenery as any character does
-/// (T09-262): Kleerofski's is 1.0 m, the Transformer's 1.9 m (a hanging prop of its arena stops it for good),
-/// Kwongo's 130 m.
-const ORDINARY_BOSS_RADIUS: f32 = 1.5;
+/// (T09-262). At the size they are placed: Kleerofski's is 3.0 m (one capsule), ZumZum's 5.3 m, the
+/// Transformer's 8.3 m (a hanging prop of its arena stops it for good), Prince Chan's 13 m and Kwongo's
+/// 129 m.
+const ORDINARY_BOSS_RADIUS: f32 = 3.5;
 
 /// What a puppet model's default mechanism gives: the hull it collides with, every primitive
 /// hull of it and its mass.
@@ -5573,7 +5574,7 @@ impl GameplayWorld {
         let mut crowd = crate::hull::Crowd::new();
         // T09-235, **stand-in** (T09-172): a boss whose model hull is wider than
         // [`ORDINARY_BOSS_RADIUS`] is not in it (T09-262: the others are as any character). Its hull
-        // is taken from its model (130 m of radius for Kwongo), so the characters around it were
+        // is taken from its model (129 m of radius for Kwongo), so the characters around it were
         // pushed out of it a metre a tick and the catapults' crews shook in place; nothing stops
         // such a boss either (below).
         for puppet in self
@@ -6667,7 +6668,7 @@ impl GameplayWorld {
                 // T09-020a, **stand-in**: nothing stops a boss on its path, nor turns it aside.
                 // The hull taken from its model (130 m of radius for the first one) catches on
                 // the arena's scenery and on every puppet around it.
-                // T09-262: a boss of an ordinary size (Kleerofski, ZumZum) is stopped by the walls, the
+                // T09-262: a boss of an ordinary size (Kleerofski) is stopped by the walls, the
                 // bodies and the props as every character is.
                 let free = puppet.walks_free();
                 let statics = !free;

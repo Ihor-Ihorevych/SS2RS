@@ -1367,3 +1367,60 @@ fn kleerofski_is_beaten_with_real_bullets_at_the_hands() {
         playing.name
     );
 }
+
+/// T09-262: the five machine guns of Kwongo's arena are manned with the use key, shoot with the
+/// fire key and are left with the use key again.
+#[test]
+#[ignore = "drives the arena for over 20 s"]
+fn kwongo_s_machine_guns_are_manned_with_the_use_key() {
+    let Some(mut d) = Driver::start("1_8_bossarena") else {
+        return;
+    };
+    d.refill_to_the_most();
+    d.wait(1.0);
+    let guns: Vec<(EntityId, Vec3)> = d
+        .session()
+        .gameplay()
+        .alive_puppets()
+        .filter(|p| {
+            p.params_path
+                .as_deref()
+                .is_some_and(|s| s.ends_with("Kwongo_MachineGun.ep"))
+        })
+        .map(|p| (p.entity, p.position))
+        .collect();
+    assert_eq!(guns.len(), 5);
+    let key = d.use_key();
+    for (gun, at) in guns {
+        d.teleport(at + Vec3::new(0.0, 0.5, -2.5));
+        d.wait(0.5);
+        d.playing_mut().session.look_at(at + Vec3::Y);
+        d.key(key, true);
+        d.frame();
+        d.key(key, false);
+        d.wait(3.0);
+        assert_eq!(d.session().riding(), Some(gun), "not in the gun at {at}");
+        let target = d.session().camera().position + Vec3::new(0.0, 10.0, 100.0);
+        d.playing_mut().session.look_at(target);
+        d.set_firing(true);
+        let (mut shots, end) = (0, d.time() + 2.0);
+        while d.time() < end && d.frame() {
+            shots += usize::from(
+                d.session()
+                    .gameplay()
+                    .macro_animations(gun)
+                    .iter()
+                    .any(|a| a.clip == "Fire"),
+            );
+        }
+        d.set_firing(false);
+        assert!(shots > 0, "the gun at {at} never fired");
+        d.key(key, true);
+        d.frame();
+        d.key(key, false);
+        assert!(
+            d.run_until(5.0, |d| d.session().riding().is_none()),
+            "stuck in the gun at {at}"
+        );
+    }
+}
