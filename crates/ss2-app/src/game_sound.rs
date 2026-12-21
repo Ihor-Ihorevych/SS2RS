@@ -357,6 +357,7 @@ impl LevelSounds {
                 velocity: Vec3::ZERO,
                 min_distance: min,
                 max_distance: max.max(min * 1.01),
+                front_blend: false,
             });
         }
         params
