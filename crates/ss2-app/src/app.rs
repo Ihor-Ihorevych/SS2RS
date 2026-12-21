@@ -2554,8 +2554,17 @@ impl App {
                         use ss2_game::play::coop_replication::NetEvent;
                         for event in playing.session.take_replica_events() {
                             match event {
-                                NetEvent::PlayerHurt { slot, amount } if slot == local => {
-                                    self.hud.hit(f32::from(amount), None);
+                                NetEvent::PlayerHurt { slot, amount, from } if slot == local => {
+                                    // T08-079: the flash is on the side the harm came from, as in one's own game.
+                                    let camera = playing.session.camera();
+                                    let towards = from.map(|d| {
+                                        [
+                                            d.dot(camera.right()),
+                                            d.dot(camera.up()),
+                                            d.dot(camera.forward()),
+                                        ]
+                                    });
+                                    self.hud.hit(f32::from(amount), towards);
                                 }
                                 // T08-045: what the host seat took, with the amount it gave.
                                 NetEvent::ItemTaken { slot, effect, full } if slot == local => {

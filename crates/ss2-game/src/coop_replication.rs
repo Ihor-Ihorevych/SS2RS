@@ -56,7 +56,7 @@ use crate::mechanisms::{DoorRuntime, MoverRuntime};
 use crate::puppet_anim::AnimIntent;
 
 /// The first byte of every snapshot; a snapshot of another version is ignored.
-pub const VERSION: u8 = 8;
+pub const VERSION: u8 = 9;
 
 /// Positions are sent in units of this many metres.
 pub const POSITION_UNIT: f32 = 1.0 / 64.0;
@@ -667,7 +667,7 @@ pub fn apply_event(session: &mut PlaySession, bytes: &[u8]) {
             session.gameplay.inject_world_sound(sound);
         }
         // T08-063: pain and death cries, from the host's edges (the host seat makes the same ones itself).
-        NetEvent::PlayerHurt { slot, amount } => {
+        NetEvent::PlayerHurt { slot, amount, from } => {
             let now = session.play_time;
             let mine = slot == local_slot(session);
             let feet = replica_feet(session, slot);
@@ -681,7 +681,7 @@ pub fn apply_event(session: &mut PlaySession, bytes: &[u8]) {
                         .inject_world_sound(voice_of(mine, event, feet));
                 }
             }
-            keep_for_app(session, NetEvent::PlayerHurt { slot, amount });
+            keep_for_app(session, NetEvent::PlayerHurt { slot, amount, from });
         }
         NetEvent::PlayerDied { slot } => {
             let mine = slot == local_slot(session);
@@ -1195,6 +1195,8 @@ impl PlaySession {
         self.coop_host.puppets = now;
         // Players hurt, dead or back.
         for slot in self.seated() {
+            // T08-079: taken every tick, so that no old hit gives a later one its direction.
+            let from = self.take_remote_hit_direction(slot);
             let Some(i) = self.player_info(slot) else {
                 continue;
             };
@@ -1207,6 +1209,7 @@ impl PlaySession {
                     made.push(NetEvent::PlayerHurt {
                         slot,
                         amount: (before - i.health).min(f32::from(u16::MAX)) as u16,
+                        from,
                     });
                 }
             }

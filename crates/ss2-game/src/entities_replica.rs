@@ -12,9 +12,9 @@
 //! same spawner's template (`replica_find_or_make`), and the two ids are tied
 //! together in `replica_ids`. An entity the host no longer has is removed here.
 //!
-//! **Stand-ins:** the bodies' physics stay where the replica's own world put them, and a prop the
-//! host has turned into its substitute model keeps the hulls of the model it had; the spawnee of a spawner with several templates takes the template whose
-//! parameter file matches (the first one when none does).
+//! **Stand-ins:** the bodies' physics stay where the replica's own world put them; the spawnee of a
+//! spawner with several templates takes the template whose parameter file matches (the first one when
+//! none does).
 
 use std::collections::BTreeSet;
 
@@ -205,8 +205,9 @@ impl GameplayWorld {
                 transform: p.model_transform,
                 destroyed: p.destroyed,
                 made_as: None,
-                // T08-071: for a prop, whether a player holds it.
-                taken: u8::from(p.carried),
+                // T08-071: for a prop, whether a player holds it (bit 0); T08-079: how many
+                // times it has turned into a substitute model (the other bits).
+                taken: u8::from(p.carried) | (p.substituted.min(127) << 1),
             })
             .collect();
         let breakables = self
@@ -540,12 +541,16 @@ impl GameplayWorld {
                 missed += 1;
                 continue;
             };
-            let Some(prop) = self.props.get_mut(&local) else {
+            // Out of the list, so that its new model's data can be read.
+            let Some(mut prop) = self.props.remove(&local) else {
                 missed += 1;
                 continue;
             };
-            prop.held_elsewhere = n.taken != 0;
-            if prop.position != n.position
+            prop.held_elsewhere = n.taken & 1 != 0;
+            // T08-079: a broken prop shows, and collides as, the host's substitute model.
+            let substituted = self.catch_up_substitute(&mut prop, n.taken >> 1);
+            if substituted
+                || prop.position != n.position
                 || prop.model_transform != n.transform
                 || prop.destroyed != n.destroyed
             {
@@ -555,6 +560,7 @@ impl GameplayWorld {
                 prop.destroyed = n.destroyed;
                 changed = true;
             }
+            self.props.insert(local, prop);
         }
         if changed {
             self.props_revision += 1;

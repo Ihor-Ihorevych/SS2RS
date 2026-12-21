@@ -1174,6 +1174,19 @@ fn the_tail_dies_away_after_the_listener_leaves_the_environment() {
     assert!(quiet.iter().all(|s| *s == 0.0));
 }
 
+#[test]
+fn a_suspend_silences_the_tail_as_well() {
+    let mut m = mixer_with(8);
+    m.add_sound(id(1), constant(0.5, 48_000));
+    m.set_environment(13);
+    m.play(id(1), &PlayParams::sfx()).unwrap();
+    let _ = render(&mut m, 24_000);
+    m.set_suspended(true);
+    let _ = render(&mut m, 4800);
+    let after = render(&mut m, 4800);
+    assert!(after.iter().all(|s| *s == 0.0));
+}
+
 // ---- the original's voice policy (T06-022) ----------------------------------------------------------
 
 fn one_shots(m: &mut Mixer, sound: u32, n: usize, volume: f32, priority: Priority) -> Vec<VoiceId> {

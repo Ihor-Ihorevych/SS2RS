@@ -161,6 +161,18 @@ impl PlaySession {
         );
     }
 
+    /// T08-079: takes the hits the player in `slot` took and says where the hardest one with a
+    /// direction came from. Only of a parked seat: the hits of the seat at play are its own HUD's
+    /// ([`PlaySession::take_player_hits`]). Nobody else drains a parked seat's.
+    pub(super) fn take_remote_hit_direction(&mut self, slot: PlayerSlot) -> Option<Vec3> {
+        let state = self.parked.get_mut(slot.index())?.as_mut()?;
+        std::mem::take(&mut state.player_hits)
+            .into_iter()
+            .filter_map(|h| h.towards_source.map(|d| (h.amount, d)))
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, d)| d)
+    }
+
     /// Make `slot` the seat whose state is in the session's fields. A slot nobody sits in is
     /// refused (`false`).
     fn switch_active(&mut self, slot: PlayerSlot) -> bool {

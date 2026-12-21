@@ -298,6 +298,12 @@ pub(super) fn every_kind() -> Vec<NetEvent> {
         NetEvent::PlayerHurt {
             slot: PlayerSlot(1),
             amount: 20,
+            from: Some(Vec3::Z),
+        },
+        NetEvent::PlayerHurt {
+            slot: PlayerSlot(2),
+            amount: 1,
+            from: None,
         },
         NetEvent::WeaponFired {
             slot: PlayerSlot(0),
@@ -447,6 +453,69 @@ fn a_host_with_a_remote_seat_tells_sounds_and_players() {
 }
 
 #[test]
+fn a_hurt_seat_is_told_where_the_hardest_blow_came_from() {
+    let (mut host, mut replica) = pair();
+    host.seat_player(PlayerSlot(1), "Two");
+    host.step_seats(&[], DT);
+    let _ = take_events(&mut host);
+    let blow = |amount, direction| crate::damage::Damage {
+        amount,
+        damage_type: crate::projectile::DamageType::Bullet,
+        dealer: crate::damage::Dealer::World,
+        direction,
+        point: Vec3::ZERO,
+    };
+    host.as_player(PlayerSlot(1), |s| {
+        s.spawn_protection = 0.0;
+        s.apply_damage_to_player(blow(5.0, Vec3::X));
+        // It pushes towards -Z: it came from +Z.
+        s.apply_damage_to_player(blow(30.0, Vec3::NEG_Z));
+    });
+    host.step_seats(&[], DT);
+    let events = take_events(&mut host);
+    let from = events.iter().find_map(|b| match NetEvent::decode(b) {
+        Some(NetEvent::PlayerHurt { from, .. }) => Some(from),
+        _ => None,
+    });
+    let from = from.expect("told").expect("a direction");
+    assert!((from - Vec3::Z).length() < 1.0e-3, "{from}");
+
+    // Over the loopback: the client keeps the direction for its HUD.
+    apply_snapshot(&mut replica, 1, 0, &encode_snapshot(&host, PlayerSlot(1)));
+    for event in &events {
+        replica.apply_event(event);
+    }
+    assert!(replica.take_replica_events().iter().any(|e| matches!(
+        e,
+        NetEvent::PlayerHurt { from: Some(d), .. } if (*d - Vec3::Z).length() < 1.0e-3
+    )));
+
+    // The hits were used up: a later loss with no blow has no direction.
+    host.as_player(PlayerSlot(1), |s| s.vitals.set_replicated(10.0, 0.0, true));
+    host.step_seats(&[], DT);
+    assert!(take_events(&mut host).iter().any(|b| matches!(
+        NetEvent::decode(b),
+        Some(NetEvent::PlayerHurt { from: None, .. })
+    )));
+}
+
+/// The direction is a tail: without it the event is the five bytes an older build sends and reads.
+#[test]
+fn a_hurt_event_without_a_direction_keeps_the_old_layout() {
+    let hurt = |from| NetEvent::PlayerHurt {
+        slot: PlayerSlot(1),
+        amount: 7,
+        from,
+    };
+    let old = hurt(None).encode();
+    assert_eq!(old, [20, 1, 7, 0]);
+    let new = hurt(Some(Vec3::Y)).encode();
+    assert_eq!(new.len(), old.len() + 6);
+    assert_eq!(new[..old.len()], old[..]);
+    assert_eq!(NetEvent::decode(&old), Some(hurt(None)));
+}
+
+#[test]
 fn a_player_hurt_and_killed_is_told() {
     let (mut host, _) = pair();
     host.seat_player(PlayerSlot(1), "Two");
@@ -461,7 +530,8 @@ fn a_player_hurt_and_killed_is_told() {
     assert!(
         got.contains(&NetEvent::PlayerHurt {
             slot: PlayerSlot(1),
-            amount: 40
+            amount: 40,
+            from: None
         }),
         "{got:?}"
     );
@@ -1046,6 +1116,7 @@ fn a_pain_cry_of_another_player_is_placed_and_not_repeated_within_the_gap() {
         NetEvent::PlayerHurt {
             slot: PlayerSlot(0),
             amount,
+            from: None,
         }
         .encode()
     };
@@ -1087,6 +1158,7 @@ fn the_own_cries_are_the_listeners_and_a_death_is_heard_once() {
         &NetEvent::PlayerHurt {
             slot: PlayerSlot(1),
             amount: 3,
+            from: None,
         }
         .encode(),
     );

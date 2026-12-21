@@ -139,6 +139,10 @@ pub struct PropRuntime {
     pub accumulator: Accumulator,
     /// The prop is gone (hidden, no collision): its last phase broke.
     pub destroyed: bool,
+    /// How many times a break has turned it into a substitute model; a co-op replica catches up by
+    /// it (T08-079).
+    #[serde(default)]
+    pub(super) substituted: u8,
     /// A hit broke it and [`GameplayWorld::sync_deaths`] has not yet made the break: whether
     /// every remaining phase goes at once.
     pending_break: Option<bool>,
@@ -398,6 +402,7 @@ impl GameplayWorld {
             mechanism,
             accumulator: Accumulator::FRESH,
             destroyed: false,
+            substituted: 0,
             pending_break: None,
             hulls: Vec::new(),
             rest_hulls: Vec::new(),
@@ -466,6 +471,39 @@ impl GameplayWorld {
             _ => Vec::new(),
         };
         prop.hulls.clone_from(&prop.rest_hulls);
+    }
+
+    /// The model `prop` turns into when its present one breaks.
+    fn substitute_of(&self, prop: &PropRuntime) -> Substitute {
+        prop.model_path
+            .as_ref()
+            .and_then(|m| self.prop_models.get(m))
+            .and_then(Option::as_ref)
+            .map_or(Substitute::None, |d| d.substitute.clone())
+    }
+
+    /// The host's prop has turned into a substitute model `times` times (T08-079, a co-op replica):
+    /// this one does the same, without the effects of a break (the host's events carry those).
+    /// Returns whether it changed; the caller then puts its collision where the host's model is.
+    pub(super) fn catch_up_substitute(&self, prop: &mut PropRuntime, times: u8) -> bool {
+        let mut changed = false;
+        while prop.substituted < times {
+            let Substitute::Model(path) = self.substitute_of(prop) else {
+                break;
+            };
+            prop.model_path = Some(path);
+            prop.substituted += 1;
+            prop.accumulator = Accumulator::FRESH;
+            changed = true;
+        }
+        if changed {
+            // The hulls are placed where the level put the prop, for `follow` to move from.
+            let at = prop.position;
+            prop.position = prop.rest_transform.w_axis.truncate();
+            self.fit_prop(prop);
+            prop.position = at;
+        }
+        changed
     }
 
     fn mechanism_of(&self, prop: &PropRuntime) -> Option<Result<&PropMechanism, NoHull>> {
@@ -1112,16 +1150,10 @@ impl GameplayWorld {
                     );
                     self.note_model_break(id, prop.collider_id, broke, range);
                 }
-                let next = prop
-                    .model_path
-                    .as_ref()
-                    .and_then(|m| self.prop_models.get(m))
-                    .and_then(Option::as_ref)
-                    .map(|d| d.substitute.clone())
-                    .unwrap_or(Substitute::None);
-                match next {
+                match self.substitute_of(&prop) {
                     Substitute::Model(path) => {
                         prop.model_path = Some(path);
+                        prop.substituted = prop.substituted.saturating_add(1);
                         prop.accumulator = Accumulator::FRESH;
                         self.fit_prop(&mut prop);
                         if !every_phase {
@@ -1259,6 +1291,39 @@ impl GameplayWorld {
         self.fit_prop(&mut prop);
         self.props.insert(id, prop);
         id
+    }
+
+    /// T08-079 harness: a break turns the box prop `id` into a box of `half` extents, `aside` of
+    /// where the first one stood.
+    pub(crate) fn test_give_substitute(&mut self, id: EntityId, aside: Vec3, half: Vec3) {
+        let Some(path) = self.props.get(&id).and_then(|p| p.model_path.clone()) else {
+            return;
+        };
+        let next = format!("{path}.broken");
+        self.prop_models.insert(
+            path,
+            Some(crate::props::ModelDestruction {
+                min: Vec3::ZERO,
+                max: Vec3::ZERO,
+                custom: None,
+                substitute: Substitute::Model(next.clone()),
+                breakable: true,
+            }),
+        );
+        self.prop_mechanisms.insert(
+            (next, DEFAULT_MECHANISM.to_string()),
+            Ok(PropMechanism {
+                hulls: vec![crate::prop_hulls::TemplateHull {
+                    kind: crate::prop_hulls::HullKind::Box { half },
+                    position: aside,
+                    rotation: Quat::IDENTITY,
+                    part: String::new(),
+                    body: true,
+                    hinged: false,
+                }],
+                ..PropMechanism::default()
+            }),
+        );
     }
 
     /// T08-071 harness: the prop `id` is in a player's hands.
