@@ -835,6 +835,23 @@ impl ClipTable {
         }
     }
 
+    /// The clip the model spells `name`, among every resolved one; `None` when none of them is
+    /// it.
+    #[must_use]
+    pub fn clip_called(&self, name: &str) -> Option<PickedClip> {
+        let a = self
+            .entries
+            .values()
+            .flatten()
+            .chain(self.plain.values())
+            .find(|a| a.seconds.is_some() && a.clip.eq_ignore_ascii_case(name))?;
+        Some(PickedClip {
+            clip: a.clip.clone(),
+            seconds: a.seconds?,
+            blasts: a.blasts.clone(),
+        })
+    }
+
     /// Draw the clip for `id`: `None` when the id was not resolved here or the model does not have
     /// the drawn clip (the original refuses to play it).
     pub fn pick(&self, id: &str, unit: impl FnOnce() -> f32) -> Option<PickedClip> {

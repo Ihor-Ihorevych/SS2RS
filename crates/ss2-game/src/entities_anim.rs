@@ -948,6 +948,7 @@ impl GameplayWorld {
         let swing = self.puppets.get_mut(&id).and_then(|p| {
             let record = p.brain.as_ref()?.attacks.swing_named(attack)?.clone();
             let (picked, lerp) = p.actions.swing_clip(&record.animation)?;
+            p.actions.set_last_melee(attack);
             Some((record, picked, lerp))
         });
         let Some((record, picked, lerp)) = swing else {

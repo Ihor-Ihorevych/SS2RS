@@ -70,6 +70,8 @@ pub struct ScriptState {
     pub deaf: bool,
     /// `macNotifyIdle`: an `Idle` event is owed.
     pub notify_idle: bool,
+    /// `macNotifyAIEnabled` (T09-259): an `AIEnabled` event is owed once the AI is on.
+    pub notify_ai_enabled: bool,
     /// `ExecuteAIMoment`: the named moment to run when the brain can.
     pub forced_moment: Option<String>,
     /// The placed puppet's own moment handler.
@@ -388,8 +390,9 @@ impl GameplayWorld {
     }
 
     /// The boss a health bar is for: the one the script registered; on a co-op replica, which runs no script (T09-262),
-    /// the living, hurt character of the `bosses` folder of the character files that stands nearest the front of the
-    /// map (**stand-in**: the host's registration is not sent; the bar shows from the boss's first wound).
+    /// the living character of the `bosses` folder of the character files with the most health, of at least
+    /// [`LEAST_BOSS_HEALTH`], that is in the world (**stand-in**: the host's registration is not sent; the bar shows
+    /// as soon as the boss is there, T09-259).
     fn bar_boss(&self) -> Option<(EntityId, &str)> {
         if let Some(found) = self.boss() {
             return Some(found);
@@ -400,13 +403,12 @@ impl GameplayWorld {
         self.puppets
             .values()
             .filter(|p| {
-                p.alive
-                    && p.max_health > 0.0
-                    && p.health < p.max_health
+                p.present()
+                    && p.max_health >= LEAST_BOSS_HEALTH
                     && p.params_path.as_deref().is_some_and(is_boss_character)
             })
+            .max_by(|a, b| a.max_health.total_cmp(&b.max_health))
             .map(|p| (p.entity, ""))
-            .next()
     }
 
     /// What a boss health bar shows: the name the script gave the registered boss (empty when it gave none: the HUD
@@ -609,28 +611,25 @@ impl GameplayWorld {
         self.owe(seconds, Due::Swing(blow));
     }
 
-    /// T09-020c: the clip a script's `ExecuteAIMoment` started (Prince Chan's `LeftSweep` and
-    /// `RightSweep`, which his scheme maps to the clips of his two sweeps) lands the melee blasts
-    /// it carries, on everything within their reach, like a scripted swing (T09-198): that is
-    /// how his sweeps break the houses in his way. The original finds a blast in the attack the
-    /// puppet ran last (`docs/re/puppet-attacks.md` section 7); **stand-in**: here it is found in
-    /// the melee attack that plays the same clip.
+    /// T09-020c: the clip a script's `ExecuteAIMoment` started as a plain animation (Prince
+    /// Chan's `LeftSweep` and `RightSweep`, which his scheme maps to the clips of his two
+    /// sweeps) lands its melee blasts on everything within their reach, like a scripted swing
+    /// (T09-198). T09-259: as in the original, each blast is looked up in the attack the puppet
+    /// ran last ([`crate::action_run::ActionRunner::last_melee`]), not in whichever attack plays
+    /// the clip: after a series of shots, or for a blast that attack does not have, nothing
+    /// lands.
     pub(super) fn land_moment_swing(&mut self, id: EntityId, clip: &str) {
         let Some(puppet) = self.puppets.get_mut(&id) else {
             return;
         };
-        let swings: Vec<_> = puppet
-            .brain
-            .as_ref()
-            .map(|b| b.attacks.swings.iter().map(|(_, s)| s.clone()).collect())
-            .unwrap_or_default();
-        let Some((swing, (picked, lerp))) = swings.into_iter().find_map(|swing| {
-            let found = puppet
-                .actions
-                .swing_clip(&swing.animation)
-                .filter(|(p, _)| p.clip.eq_ignore_ascii_case(clip))?;
-            Some((swing, found))
-        }) else {
+        let swing = puppet.actions.last_melee().and_then(|attack| {
+            let attacks = &puppet.brain.as_ref()?.attacks;
+            attacks
+                .swing_named(attack)
+                .or_else(|| attacks.run_over_named(attack).map(|r| &r.kick))
+                .cloned()
+        });
+        let (Some(swing), Some((picked, lerp))) = (swing, puppet.actions.clip_called(clip)) else {
             return;
         };
         let length = (picked.seconds - lerp).max(0.0);
@@ -694,6 +693,19 @@ impl GameplayWorld {
                     }
                 }
             }
+        }
+        // T09-259: `macNotifyAIEnabled` is answered as soon as the brain's AI is on.
+        let enabled: Vec<EntityId> = self
+            .puppets
+            .values_mut()
+            .filter(|p| p.script.notify_ai_enabled && p.alive && !p.script.ai_disabled)
+            .map(|p| {
+                p.script.notify_ai_enabled = false;
+                p.entity
+            })
+            .collect();
+        for id in enabled {
+            self.boss_send(id, "AIEnabled");
         }
         let idle: Vec<EntityId> = self
             .puppets
@@ -765,8 +777,7 @@ impl GameplayWorld {
             // T09-020d: Kleerofski flies to his diamond and to the hands he closes.
             "macEnableMovingAbility",
             "macDisableMovingAbility",
-            // T09-020c: the original sends a script event once the brain's AI is on; its one use
-            // (`3_5_bossarena`) has no script waiting for it, so it is taken and nothing is sent.
+            // T09-259: an `AIEnabled` event once the AI is on.
             "macNotifyAIEnabled",
             "macDisableAI",
             "macEnableAI",
@@ -888,6 +899,7 @@ impl GameplayWorld {
                     }
                 }
                 "macNotifyIdle" => puppet.script.notify_idle = true,
+                "macNotifyAIEnabled" => puppet.script.notify_ai_enabled = true,
                 // `CPuppetEntity::macEnableMovingAbility`/`macDisableMovingAbility`: one bit of the
                 // abilities by its name; an unknown name changes nothing.
                 "macEnableMovingAbility" | "macDisableMovingAbility" => {
@@ -1013,6 +1025,10 @@ impl GameplayWorld {
         }
     }
 }
+
+/// The least health of the seven bosses (`docs/re/bosses.md`: 5,000 to 1,000,000): the other
+/// files of the `bosses` folder are their helpers.
+const LEAST_BOSS_HEALTH: f32 = 5_000.0;
 
 /// Whether the parameter file `path` is one of the `bosses` folder (a boss's character).
 fn is_boss_character(path: &str) -> bool {

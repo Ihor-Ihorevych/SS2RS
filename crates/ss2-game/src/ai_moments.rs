@@ -453,7 +453,7 @@ pub fn raise_forced(puppet: &mut PuppetRuntime, env: &MomentEnv<'_>) -> Option<S
         );
     }
     puppet.brain = Some(brain);
-    puppet.actions.animation().map(str::to_string)
+    puppet.actions.plain_animation().map(str::to_string)
 }
 
 /// Everything the brain raises as an event this tick, in the order the original meets them

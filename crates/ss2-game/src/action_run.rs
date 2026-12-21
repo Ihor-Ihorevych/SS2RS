@@ -413,6 +413,9 @@ pub struct ActionRunner {
     picked_throw: Option<String>,
     /// The shots its series spent since the last [`Self::take_ammo_use`] (T09-246).
     ammo_use: attack_run::AmmoUse,
+    /// T09-259: the attack the puppet ran last, while it is one with melee blasts
+    /// ([`Self::last_melee`]).
+    last_melee: Option<String>,
 }
 
 impl Default for ActionRunner {
@@ -440,6 +443,7 @@ impl ActionRunner {
             sounds: Vec::new(),
             picked_throw: None,
             ammo_use: attack_run::AmmoUse::default(),
+            last_melee: None,
         }
     }
 
@@ -455,6 +459,41 @@ impl ActionRunner {
         let rng = &mut self.rng;
         let picked = table.pick(term, || rng.next_unit())?;
         Some((picked, table.lerp()))
+    }
+
+    /// The attack whose blast list a clip's `Melee blast` events are looked up in when no
+    /// running attack plays the clip (`docs/re/puppet-attacks.md` section 7 step 2): the melee
+    /// attack swung last. A melee attack's id stays after its swing; a series of shots, a leap
+    /// and a run-over leave none (the shots and the run-over clear it when they end, the leap's
+    /// id is in neither list).
+    #[must_use]
+    pub fn last_melee(&self) -> Option<&str> {
+        self.last_melee.as_deref()
+    }
+
+    /// Note the melee attack a swing was started with.
+    pub(crate) fn set_last_melee(&mut self, id: &str) {
+        self.last_melee = Some(id.to_string());
+    }
+
+    /// The clip a running plain animation behaviour plays (not an attack's: that lands its own
+    /// blows).
+    #[must_use]
+    pub(crate) fn plain_animation(&self) -> Option<&str> {
+        fn find(l: &Latent) -> Option<&str> {
+            match l {
+                Latent::Animation { id, .. } => Some(id),
+                Latent::List { child, .. } => child.as_deref().and_then(find),
+                _ => None,
+            }
+        }
+        self.latent.as_ref().and_then(find)
+    }
+
+    /// The clip called `clip` among those resolved for the puppet's model, and the blend time.
+    pub(crate) fn clip_called(&self, clip: &str) -> Option<(PickedClip, f32)> {
+        let table = self.clips.as_ref()?;
+        Some((table.clip_called(clip)?, table.lerp()))
     }
 
     /// Whether a generic behaviour is running.
@@ -574,6 +613,7 @@ impl ActionRunner {
             && let Some(run) = self.ordered_series(brain, &attack, shots, ctx)
         {
             self.interrupt();
+            self.last_melee = None;
             self.latent = Some(Latent::Shoot(Box::new(run)));
             self.starts = self.starts.wrapping_add(1);
         }
@@ -694,7 +734,10 @@ impl ActionRunner {
                 };
                 let swing = brain.attacks.swing_named(id);
                 match MeleeRun::start(attack, swing, self.clips.as_ref(), &mut self.rng, ctx) {
-                    Some(run) => Started::Latent(Latent::Melee(Box::new(run))),
+                    Some(run) => {
+                        self.set_last_melee(id);
+                        Started::Latent(Latent::Melee(Box::new(run)))
+                    }
                     None => Started::Refused,
                 }
             }
@@ -711,29 +754,42 @@ impl ActionRunner {
                     &mut self.rng,
                 );
                 match ShootRun::start(process, series, self.clips.as_ref(), draw, ctx) {
-                    Some(run) => Started::Latent(Latent::Shoot(Box::new(run))),
+                    Some(run) => {
+                        self.last_melee = None;
+                        Started::Latent(Latent::Shoot(Box::new(run)))
+                    }
                     None => Started::Refused,
                 }
             }
-            ActionKind::LeapOntoFoe { id } => brain
-                .attacks
-                .leap_named(id)
-                .filter(|_| ctx.legged && !ctx.airborne)
-                .and_then(|record| LeapRun::start(record, ctx))
-                .map_or(Started::Refused, |run| {
-                    Started::Latent(Latent::Leap(Box::new(run)))
-                }),
+            ActionKind::LeapOntoFoe { id } => {
+                let run = brain
+                    .attacks
+                    .leap_named(id)
+                    .filter(|_| ctx.legged && !ctx.airborne)
+                    .and_then(|record| LeapRun::start(record, ctx));
+                match run {
+                    Some(run) => {
+                        self.last_melee = None;
+                        Started::Latent(Latent::Leap(Box::new(run)))
+                    }
+                    None => Started::Refused,
+                }
+            }
             ActionKind::RunOverFoe { id, .. } => {
                 let emotion = self.status.emotion;
                 let rng = &mut self.rng;
-                brain
+                let run = brain
                     .attacks
                     .run_over_named(id)
                     .filter(|_| ctx.legged)
-                    .and_then(|record| RunOverRun::start(record, emotion, ctx, rng))
-                    .map_or(Started::Refused, |run| {
+                    .and_then(|record| RunOverRun::start(record, emotion, ctx, rng));
+                match run {
+                    Some(run) => {
+                        self.last_melee = None;
                         Started::Latent(Latent::RunOver(Box::new(run)))
-                    })
+                    }
+                    None => Started::Refused,
+                }
             }
             ActionKind::Animation { id, move_during } => {
                 let _ = move_during;

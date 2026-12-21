@@ -15,8 +15,9 @@
 //! dinosaur's is its record's running speed.
 //!
 //! **Here** a driven ride kicks what is within [`REACH`] of its hull: the characters by their
-//! capsule, the props and the breakable scenery by their nearest blast point. Its side is its
-//! driver's, the player's: it kicks the evil characters (all of them with `ka_bKickAllPuppets`),
+//! capsule, the props and the breakable scenery by their nearest point to the hull's upright
+//! axis. Its side is its driver's, the player's: it kicks the evil characters (all of them with
+//! `ka_bKickAllPuppets`),
 //! never its own riders. With `ka_bAllowTrampling` it also kicks a character it lands on. A character that lives through the kick and walks is thrown on the arc
 //! of a launched spawnee (`GameplayWorld::launch_puppet`).
 //!
@@ -148,8 +149,9 @@ impl GameplayWorld {
             .iter()
             .map(|v| -v.y / nominal)
             .fold(f32::MIN, f32::max);
-        // The lowest point of the ride's hull.
+        // The lowest and the highest point of the ride's hull.
         let underside = kicker.position.y + hull.bottom;
+        let top = kicker.position.y + hull.top;
         // The way from the centre to `at`, level; `None` straight over or under.
         let away = |at: Vec3| Vec3::new(at.x - centre.x, 0.0, at.z - centre.z).try_normalize();
         let riders: BTreeSet<EntityId> = self.riders_of(ride).into_iter().collect();
@@ -234,8 +236,13 @@ impl GameplayWorld {
             if struck || id == ride_target || characters.contains(&id) || corpses.contains(&id) {
                 continue;
             }
-            let near = target.kick_point_at(centre);
-            if near.distance(centre) - hull.radius > REACH {
+            // T09-259: measured from the hull's upright axis, not from its middle: a tall
+            // kicker (Prince Chan) meets a house lower than half his height.
+            let first = target.kick_point_at(centre);
+            let level = Vec3::new(centre.x, first.y.min(top).max(underside), centre.z);
+            let near = target.kick_point_at(level);
+            let flat = Vec3::new(near.x - centre.x, 0.0, near.z - centre.z).length();
+            if flat - hull.radius > REACH || near.y < underside - REACH || near.y > top + REACH {
                 continue;
             }
             let Some(direction) = away(near) else {
