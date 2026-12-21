@@ -75,6 +75,8 @@ pub(crate) struct HudView {
     /// Seconds since the player was last booted (a level start, a respawn, a continue, a restored checkpoint): the black
     /// that clears over the first half second of it (T09-492).
     boot_age: f32,
+    /// Whether the player was dead at the last [`HudView::update`].
+    was_dead: bool,
 }
 
 /// The marker on the aimed enemy (T09-191), placed by its share of the window.
@@ -202,6 +204,7 @@ impl HudView {
             scope_frame: HudFrame::default(),
             glare: None,
             boot_age: 0.0,
+            was_dead: false,
         }
     }
 
@@ -222,6 +225,7 @@ impl HudView {
         self.scope = None;
         self.glare = None;
         self.boot_age = 0.0;
+        self.was_dead = false;
     }
 
     /// The player was booted again (a respawn, a continue, a restored checkpoint): the view fades in from black once
@@ -437,6 +441,14 @@ impl HudView {
     /// Advance the HUD by `dt` seconds with this frame's values.
     pub(crate) fn update(&mut self, dt: f32, state: &HudState) {
         self.hud.update(dt, state);
+        // T04-031b: a player back from the dead comes out of black with no old flashes, however he was respawned (a
+        // co-op respawn in place puts no chapter back, and a client only sees his health return).
+        let dead = state.health <= 0.0;
+        if self.was_dead && !dead {
+            self.restart_fade();
+            self.hud.damage.clear();
+        }
+        self.was_dead = dead;
         self.boot_age += dt;
         self.target_age += dt;
         self.netricsa_left = (self.netricsa_left - dt).max(0.0);
@@ -876,6 +888,36 @@ mod tests {
         assert!(ss2_game::spawn_fade::color_at(view.boot_age).is_some());
         view.reset();
         assert_eq!(view.boot_age, 0.0);
+    }
+
+    #[test]
+    fn a_respawn_fades_from_black_and_forgets_the_damage_flashes() {
+        let alive = HudState {
+            health: 100.0,
+            ..HudState::default()
+        };
+        let dead = HudState {
+            health: 0.0,
+            ..HudState::default()
+        };
+        let mut view = HudView::new();
+        view.update(1.0, &alive);
+        view.hit(30.0, None);
+        view.update(0.1, &alive);
+        assert!(view.hud.damage.any(), "being hurt is no respawn");
+        assert!(ss2_game::spawn_fade::color_at(view.boot_age).is_none());
+        view.hit(100.0, None);
+        view.update(0.1, &dead);
+        assert!(ss2_game::spawn_fade::color_at(view.boot_age).is_none());
+        view.update(0.1, &alive);
+        assert!(ss2_game::spawn_fade::color_at(view.boot_age).is_some());
+        assert!(!view.hud.damage.any());
+        // A new level does not remember a death in the one before.
+        view.update(0.1, &dead);
+        view.reset();
+        view.hit(5.0, None);
+        view.update(0.1, &alive);
+        assert!(view.hud.damage.any());
     }
 
     #[test]

@@ -27,8 +27,19 @@ Colours are **linear RGBA, not premultiplied**: a quad of colour `c` and alpha `
 
 Sixteen unit tests and a doctest: the flash curve at its start, middle and end and that it never gets stronger, re-triggering, kind order, useless and out-of-range flash inputs, the fade's smoothstep at three points, holding and reversing, jumps, clamping, the underwater blend both ways and mid-blend, the letterbox maths on a 1920 x 1080 screen (the picture really is 2:1), sliding in and out, screens too wide or too small, everything at once and robust to bad time steps, and determinism. **Twenty-six deliberate breakages: twenty-two failed a test at once and four survived**: one real gap (the fade alpha was not clamped; now tested) and three equivalent ones (`>=` against `>` at the exact end of a fade, where the formula reaches the same value; a guard against a zero-alpha flash quad that the removal of finished flashes already makes unreachable; and the clearing of the remembered aspect after the bars left, which changed nothing visible, so I **removed that code**).
 
-## Not covered (follow-up T04-031b)
+## What the game draws (T04-031b)
 
-- **Nothing draws it**: no full-screen quad pass, no distortion shader (the underwater warp needs a post pass and the HDR target, T04-012), no letterbox bars drawn, and the game does not trigger any of it (damage events, the water volume test, cutscenes).
-- **The numbers are mine**: the flash curve, the 0.35 s underwater blend, the tint and its 35 % alpha, and the 0.6 s letterbox slide are reasonable defaults, not measured against the original game or tuned on screen.
-- **No pillarbox**, no fades to a texture or a per-vignette (low health) effect, and no stacking of several fades.
+**The game does not use `ScreenEffects`.** By the time it was to be wired up, what the original shows on screen was
+already drawn by other code, ported from the original's behaviour, which this module's default curves are not:
+
+| Effect | Drawn by |
+| --- | --- |
+| Damage flash, towards the source | `ss2_ui::hud::DamageFlashes` (a red band and arrow on one screen edge) |
+| Black that clears after a level start or respawn | `ss2_game::spawn_fade`, in `ss2-app`'s `hud_view` |
+| The Serious Bomb's white-out | `ss2_game::bomb_glare`, in `hud_view` |
+| Cutscene letterbox and fade | `ss2-app`'s `cutscene_view` |
+| Picking something up | the HUD's pickup line; the original flashes nothing |
+| Eye under water | nothing of its own: the original has no water overlay or warp, only the level's haze fog (`docs/re/environment.md`) |
+
+Each is local to the player at that screen. A co-op client flashes on the host's `PlayerHurt` for its own seat;
+that event carries no direction, so its flash is always on the bottom edge.
