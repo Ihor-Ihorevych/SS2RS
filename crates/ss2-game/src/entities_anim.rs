@@ -232,6 +232,14 @@ pub(super) struct MacroAnims {
     report: AnimationReport,
     /// What the last [`GameplayWorld::resolve_animation_lengths`] did.
     lengths: AnimationLengths,
+    /// T08-077: the entities whose clips changed since the level's authored loops started (what a co-op host tells).
+    touched: BTreeSet<EntityId>,
+    /// T08-077, replica: the host's clips each entity was last given (name and host start tick).
+    #[serde(skip)]
+    replica_told: BTreeMap<EntityId, Vec<(String, u32)>>,
+    /// T08-077, replica: the part of a tick its clock is ahead.
+    #[serde(skip)]
+    replica_part: f32,
 }
 
 /// How long a play lasts, as far as the world knows.
@@ -444,6 +452,8 @@ impl GameplayWorld {
                 None,
                 0.0,
             );
+            // T08-077: not a change to tell: a co-op replica starts this loop on its own.
+            self.anims.touched.remove(&id);
         }
     }
 
@@ -524,6 +534,7 @@ impl GameplayWorld {
                         && let Some(list) = self.anims.playing.get_mut(&entity)
                     {
                         list.retain(|a| a.clip != clip);
+                        self.anims.touched.insert(entity);
                     }
                     self.anims.ended.push(entity);
                 }
@@ -605,12 +616,14 @@ impl GameplayWorld {
         let clip = args.first().and_then(MacroValue::as_str).unwrap_or("");
         match name {
             "StopAnim" => {
+                self.anims.touched.insert(id);
                 if let Some(list) = self.anims.playing.get_mut(&id) {
                     list.retain(|a| !a.clip.eq_ignore_ascii_case(clip));
                 }
                 false
             }
             "StopAllAnims" => {
+                self.anims.touched.insert(id);
                 self.anims.playing.remove(&id);
                 false
             }
@@ -726,6 +739,7 @@ impl GameplayWorld {
             Length::Known(s) => Some(s),
             _ => None,
         };
+        self.anims.touched.insert(id);
         let list = self.anims.playing.entry(id).or_default();
         list.retain(|a| a.clip != clip);
         list.push(MacroAnimation {
@@ -793,6 +807,7 @@ impl GameplayWorld {
 
     /// `id` stops playing `clip` (a ride's looping gun clip once the shooting stops).
     pub(super) fn stop_clip(&mut self, id: EntityId, clip: &str) {
+        self.anims.touched.insert(id);
         if let Some(list) = self.anims.playing.get_mut(&id) {
             list.retain(|a| !a.clip.eq_ignore_ascii_case(clip));
         }
@@ -825,6 +840,13 @@ impl GameplayWorld {
             .map(|e| e.seconds)
     }
 
+    /// A script's animation `command` (`PlayAnim`, `PlayAnimStay`, `PlayAnimLoop`, `StopAnim`, ...) on static model or
+    /// character `id`, directly (for tests and tools). `false` when `id` takes no such command.
+    pub fn script_anim_command(&mut self, id: EntityId, command: &str, clip: &str) -> bool {
+        self.macro_anim_action(&[id], command, &[MacroValue::Str(clip.to_string())])
+            .is_some()
+    }
+
     /// Play `clip` once on character `id`'s macro layer, as a script's `PlayAnim` does.
     pub(super) fn start_script_clip(&mut self, id: EntityId, clip: &str) {
         self.puppet_command(id, "PlayAnim", &[MacroValue::Str(clip.to_string())]);
@@ -850,6 +872,7 @@ impl GameplayWorld {
             return self.finish_wait_at_once(id, wait);
         }
         if name == "StopAnim" {
+            self.anims.touched.insert(id);
             self.anims.playing.remove(&id);
             self.owe_clip_events(id, Vec::new());
             return false;
@@ -890,6 +913,7 @@ impl GameplayWorld {
         });
         self.owe_clip_events(id, events);
         // The macro layer holds one clip: the layer is cleared first.
+        self.anims.touched.insert(id);
         self.anims.playing.remove(&id);
         if !clip.is_empty() {
             self.start_clip(id, (clip_name, length), mode, None, offset);
@@ -1436,6 +1460,9 @@ impl GameplayWorld {
         }
     }
 }
+
+#[path = "entities_anim_net.rs"]
+pub mod net;
 
 #[cfg(test)]
 #[path = "entities_anim_tests.rs"]

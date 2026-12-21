@@ -81,6 +81,9 @@ pub struct PuppetNet {
     pub intent: AnimIntent,
     /// Its movement animation.
     pub locomotion: moving_anim::Locomotion,
+    /// T08-077: 0 when it does not burn, else its number of flames plus one (the flames are the session's, not the
+    /// world's: the co-op host fills this in).
+    pub burning: u8,
     /// Host only (not sent): a boss, or one that attacks or plays a script; the relevancy filter
     /// (T08-051) never sends such a puppet at a reduced rate.
     pub urgent: bool,
@@ -167,6 +170,7 @@ impl GameplayWorld {
                 hidden: p.hidden,
                 intent: p.anim,
                 locomotion: p.locomotion.clone(),
+                burning: self.replica_burning.get(&id).map_or(0, |&f| f + 1),
                 urgent: p.script.boss
                     || p.ai.phase == crate::ai::AiPhase::Attack
                     || matches!(
@@ -421,6 +425,10 @@ impl GameplayWorld {
             };
             seen.insert(local);
             apply_puppet(p, n);
+            match n.burning {
+                0 => self.replica_burning.remove(&local),
+                b => self.replica_burning.insert(local, b - 1),
+            };
         }
         let gone: Vec<EntityId> = if partial {
             // T08-051: what is not listed is unchanged; only the named ones are gone.
@@ -439,6 +447,7 @@ impl GameplayWorld {
         if !gone.is_empty() {
             for id in &gone {
                 self.puppets.remove(id);
+                self.replica_burning.remove(id);
                 let _ = self.model.destroy(*id);
             }
             self.roster_serial += 1;
@@ -576,11 +585,30 @@ fn apply_puppet(p: &mut PuppetRuntime, n: &PuppetNet) {
 }
 
 impl GameplayWorld {
+    /// The puppets the host says burn (T08-077), for the replica's presentation.
+    #[must_use]
+    pub fn replica_burning_puppets(&self) -> Vec<crate::combat_fx::BurningPuppet> {
+        self.replica_burning
+            .iter()
+            .filter_map(|(id, &flames)| {
+                let puppet = self.puppets.get(id).filter(|p| p.present())?;
+                Some(crate::combat_fx::BurningPuppet {
+                    entity: puppet.entity,
+                    params_path: puppet.params_path.clone(),
+                    transform: puppet.world_from_model(),
+                    stretch: puppet.puppet_stretch(),
+                    flames: usize::from(flames),
+                })
+            })
+            .collect()
+    }
+
     /// The replica's own cosmetic step between two snapshots: the clips of the puppets go on
     /// playing, so a body does not stand still for the 33 ms to the next snapshot.
     pub fn replica_advance(&mut self, dt: f32) {
         for p in self.puppets.values_mut() {
             p.locomotion.advance(dt);
         }
+        self.replica_advance_anims(dt);
     }
 }

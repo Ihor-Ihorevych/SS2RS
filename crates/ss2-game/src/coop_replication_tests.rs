@@ -348,6 +348,24 @@ pub(super) fn every_kind() -> Vec<NetEvent> {
         )),
         NetEvent::StaticLoops(vec![]),
         NetEvent::StaticLoops((1..=100).collect()),
+        NetEvent::ScriptClips(vec![
+            crate::entities::NetClips {
+                entity: 7,
+                clips: vec![crate::entities::NetClip {
+                    clip: "Open".into(),
+                    mode: crate::entities::MacroAnimMode::Stay,
+                    start: 90,
+                    age: 1.5,
+                    offset: 0.25,
+                    seconds: Some(2.0),
+                    speed: 1.0,
+                }],
+            },
+            crate::entities::NetClips {
+                entity: 8,
+                clips: Vec::new(),
+            },
+        ]),
         NetEvent::PropLand {
             surface: crate::play::coop_replication::NetSurface::World(2),
             point: Vec3::new(1.0, 2.0, 3.0),
@@ -1556,4 +1574,31 @@ fn a_joiner_stands_on_the_chapters_table_spot() {
     let b = host.player_info(PlayerSlot(1)).unwrap().feet;
     let d = Vec3::new(b.x - a.x, 0.0, b.z - a.z).length();
     assert!((d - 2.0_f32.sqrt()).abs() < 0.05, "distance {d}");
+}
+
+/// T08-077: many entities' clips are split so that each event fits.
+#[test]
+fn script_clips_are_packed_into_events_that_fit() {
+    let entity = |entity| crate::entities::NetClips {
+        entity,
+        clips: vec![
+            crate::entities::NetClip {
+                clip: "x".repeat(150),
+                mode: crate::entities::MacroAnimMode::Once,
+                start: 1,
+                age: 0.0,
+                offset: 0.0,
+                seconds: None,
+                speed: 1.0,
+            };
+            6
+        ],
+    };
+    let lists: Vec<_> = events::pack_clips((0..20).map(entity)).collect();
+    assert_eq!(lists.iter().map(Vec::len).sum::<usize>(), 20);
+    for list in lists {
+        let bytes = NetEvent::ScriptClips(list).encode();
+        assert!(bytes.len() <= MAX_EVENT_BYTES, "{}", bytes.len());
+        assert!(NetEvent::decode(&bytes).is_some());
+    }
 }

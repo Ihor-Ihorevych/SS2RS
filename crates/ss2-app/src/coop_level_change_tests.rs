@@ -415,3 +415,102 @@ fn a_client_queues_the_level_sounds_the_hosts_scripts_play() {
     r.run(&mut host, &mut cs, 200);
     assert_eq!(heard(&mut cs), []);
 }
+
+/// A static model entity, as the level file would place it.
+fn gate(s: &mut PlaySession, id: u32) -> EntityId {
+    let record = Record {
+        placement: Some(Transform::from_translation([0.0, 0.0, -8.0])),
+        ..Record::new(id, "CStaticModelEntity")
+    }
+    .member(
+        "CStaticModelProperties",
+        "1",
+        RecordValue::Text("Models/Gate.mdl".into()),
+    );
+    let report = s.gameplay_mut().spawn_records(&[record]);
+    report.entities[0].1.unwrap()
+}
+
+/// The puppet of [`session`]`(&[1])`.
+fn the_puppet(s: &PlaySession) -> EntityId {
+    s.gameplay().alive_puppets().next().unwrap().entity
+}
+
+/// T08-077: scripts run on the host alone, so a client is told the clips they start on static models and characters,
+/// also when it joins after they started, and its macro clock runs so that they play on.
+#[test]
+fn a_client_plays_the_clips_the_hosts_scripts_start() {
+    let clips = |s: &PlaySession, id| -> Vec<String> {
+        s.gameplay()
+            .macro_animations(id)
+            .iter()
+            .map(|a| a.clip.clone())
+            .collect()
+    };
+    let level = || {
+        let mut s = session(&[1]);
+        let model = gate(&mut s, 2);
+        (s, model)
+    };
+    let mut r = rig();
+    let (mut host, model) = level();
+    let puppet = the_puppet(&host);
+    // Opened before anyone joined.
+    assert!(
+        host.gameplay_mut()
+            .script_anim_command(model, "PlayAnimStay", "Open")
+    );
+    r.host.begin_level(&mut host, "1_1_jungle");
+    let mut none = None;
+    r.run(&mut host, &mut none, 60);
+    let mut rs = Rep::new(level().0);
+    r.client.adopt_announced();
+    r.client.rebind(&mut rs);
+    let mut cs = Some(rs);
+    r.run(&mut host, &mut cs, 200);
+    let client = &cs.as_ref().unwrap().s;
+    assert_eq!(clips(client, model), ["Open"]);
+    assert!(clips(client, puppet).is_empty());
+    // Told again and again, started once.
+    let started = client.gameplay().macro_animations(model)[0].started_tick;
+    let clock = client.gameplay().macro_clock_seconds();
+    r.run(&mut host, &mut cs, 200);
+    let client = &cs.as_ref().unwrap().s;
+    assert_eq!(
+        client.gameplay().macro_animations(model)[0].started_tick,
+        started
+    );
+    assert!(client.gameplay().macro_clock_seconds() > clock + 2.0);
+
+    assert!(
+        host.gameplay_mut()
+            .script_anim_command(puppet, "PlayAnimLoop", "Wave")
+    );
+    assert!(
+        host.gameplay_mut()
+            .script_anim_command(model, "StopAllAnims", "")
+    );
+    r.run(&mut host, &mut cs, 10);
+    let client = &cs.as_ref().unwrap().s;
+    assert_eq!(clips(client, puppet), ["Wave"]);
+    assert!(clips(client, model).is_empty());
+}
+
+/// T08-077: a puppet the host's flamer set alight burns on the client too, for a late joiner as well.
+#[test]
+fn a_client_sees_the_hosts_puppets_burn() {
+    let mut r = rig();
+    let mut host = session(&[1]);
+    r.host.begin_level(&mut host, "1_1_jungle");
+    let puppet = the_puppet(&host);
+    assert!(host.ignite_puppet(puppet));
+    let mut cs = Some(r.join(&mut host, "1_1_jungle", &[1]));
+    r.run(&mut host, &mut cs, 30);
+    let burning = cs.as_ref().unwrap().s.burning_puppets();
+    assert_eq!(burning.len(), 1);
+    assert_eq!(burning[0].flames, 1);
+    // The fire entity's life ends on the host.
+    r.run(&mut host, &mut cs, 1800);
+    assert!(host.burning_puppets().is_empty());
+    assert!(cs.as_ref().unwrap().s.burning_puppets().is_empty());
+}

@@ -173,6 +173,7 @@ pub use usage::{USAGE_DISTANCE, UsageTarget};
 
 #[path = "entities_anim.rs"]
 mod macro_anim;
+pub use macro_anim::net::{NetClip, NetClips};
 
 #[path = "entities_queries.rs"]
 mod queries;
@@ -2761,6 +2762,9 @@ pub struct GameplayWorld {
     /// (T08-036, module `replica`); empty on a host.
     #[serde(skip)]
     replica_ids: BTreeMap<u64, EntityId>,
+    /// T08-077, replica: the puppets the host says burn, each with its number of flames; empty on a host.
+    #[serde(skip)]
+    replica_burning: BTreeMap<EntityId, u8>,
     /// Set on a co-op replica (T08-037): the host owns what a break spawns and says, so the
     /// replica's own copy of those side effects stays off.
     #[serde(skip)]
@@ -3021,6 +3025,7 @@ impl GameplayWorld {
             carrier_slot: 0,
             ai_player_slots: Vec::new(),
             replica_ids: BTreeMap::new(),
+            replica_burning: BTreeMap::new(),
             replica_mode: false,
             tap_messages: None,
             tap_statics: None,

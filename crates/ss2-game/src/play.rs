@@ -3432,9 +3432,22 @@ impl PlaySession {
         &self.physics
     }
 
+    /// Sets puppet `id` alight as a flamer's touch does (for tests and tools). `false` when there is no such puppet.
+    pub fn ignite_puppet(&mut self, id: ss2_sim::EntityId) -> bool {
+        let Some(puppet) = self.gameplay.puppet(id) else {
+            return false;
+        };
+        let target = puppet.target_id();
+        self.flames.ignite(target, Vec3::Y);
+        true
+    }
+
     /// The puppets burning right now (T09-015c's flames), for the presentation.
     #[must_use]
     pub fn burning_puppets(&self) -> Vec<BurningPuppet> {
+        if self.replica.is_some() {
+            return self.gameplay.replica_burning_puppets();
+        }
         self.gameplay.burning_puppets(self.flames.burning())
     }
 
