@@ -115,6 +115,8 @@ pub struct HostEvents {
     players: BTreeMap<u8, (bool, f32)>,
     fire: BTreeMap<u8, f32>,
     exit_told: bool,
+    /// T09-269: the campaign's end was told.
+    end_told: bool,
     dropped: usize,
     /// Calls of [`take_events`] until the names are sent again (T08-069); `0` sends them now.
     roster_in: u32,
@@ -1052,6 +1054,13 @@ impl PlaySession {
         {
             made.push(NetEvent::LevelExit(path.to_owned()));
             self.coop_host.exit_told = true;
+        }
+        // T09-269: the campaign's end (told once; the app takes the world's queue after the tick).
+        if !self.coop_host.end_told
+            && let Some(movie) = self.gameplay.pending_end_sequence()
+        {
+            made.push(NetEvent::CampaignEnd(movie.to_owned()));
+            self.coop_host.end_told = true;
         }
         for e in made {
             self.coop_note(e);

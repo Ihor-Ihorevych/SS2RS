@@ -561,6 +561,8 @@ struct App {
     boot_movies: bool,
     /// The ending movie the scripts asked for, played after the statistics.
     pending_end_movie: Option<String>,
+    /// T09-269: the campaign's end sequence runs (outro, statistics, ending movie); it ends in the main menu.
+    campaign_ending: bool,
     /// The level being loaded is a campaign start or a level change: its episode and intro movies play once it is in.
     entry_movies: bool,
     /// The finger that stands for the mouse in the menus, scrolls a list and long-presses (T03-004, T03-051, `app_touch`).
@@ -918,6 +920,7 @@ impl App {
             movies_on: false,
             boot_movies: false,
             pending_end_movie: None,
+            campaign_ending: false,
             entry_movies: false,
             touch_path: settings_path
                 .as_deref()
@@ -1429,7 +1432,8 @@ impl App {
                 // The next level of the campaign: its episode and intro movies play once it is in.
                 self.entry_movies = true;
             }
-            None if self.pending_end_movie.is_some() => self.play_pending_end_movie(),
+            // T09-269: the campaign's end: the ending movie, then the main menu.
+            None if self.campaign_ending => self.play_pending_end_movie(),
             None => self.capture_cursor(true),
         }
     }
@@ -2282,6 +2286,13 @@ impl App {
     fn advance(&mut self, dt: f32) {
         // T08-043: a co-op client whose host is gone (or changed level) goes back to the menu, with the reason in the title.
         if let Some(reason) = self.coop_leave.take() {
+            // T09-269: the host left after the campaign's end: this screen plays its own end sequence to the menu.
+            if self.campaign_ending {
+                tracing::info!("co-op: the host is gone; the end sequence goes on alone: {reason}");
+                self.coop = None;
+                self.coop_done = true;
+                return;
+            }
             tracing::warn!("co-op: leaving the game: {reason}");
             self.coop_wait = false;
             self.coop = None;
@@ -2335,6 +2346,7 @@ impl App {
         }
         let standing = self.state.scene == Scene::Playing && self.netricsa_open();
         let mut follow_level: Option<String> = None;
+        let mut client_end: Option<String> = None; // T09-269
         match &mut self.phase {
             Some(Phase::Loading(loading)) => {
                 if let Some(coop) = &mut self.coop {
@@ -2474,6 +2486,11 @@ impl App {
                                 // T08-049: the host's next level is announced by the host loop; this client follows it.
                                 // T08-048: the host's statistics screen follows: its silence is not a lost connection.
                                 NetEvent::LevelExit(_) => coop.note_host_level_over(),
+                                // T09-269: the host ended the campaign: this screen plays the same sequence.
+                                NetEvent::CampaignEnd(movie) => {
+                                    coop.note_host_level_over();
+                                    client_end = Some(movie);
+                                }
                                 // T08-048: a Serious Bomb's white-out: full for the own bomb, weaker for another's.
                                 NetEvent::BombExploded { slot } => {
                                     if let Some(vfs) = self.levels.vfs() {
@@ -3062,6 +3079,9 @@ impl App {
         if let Some(level) = follow_level {
             tracing::info!(%level, "co-op: following the host to its level");
             self.start_loading(&level);
+        }
+        if let Some(movie) = client_end {
+            self.level_over(None, Some(movie));
         }
     }
 
