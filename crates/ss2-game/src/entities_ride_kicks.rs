@@ -36,6 +36,9 @@
 //! is a kicker itself takes `ka_fKickedDamageMultiplier` of the damage. The damage is credited
 //! to the kicker.
 //!
+//! A prop that holds under the kick is thrown off as a body by the kick's impulse, swung out and raised
+//! as a character's is (T09-124; `Kick::push` with a mass of 1: the body divides by its own).
+//!
 //! **Stand-ins, labelled:** the touch is measured to the capsule, the hulls' box of a prop and the blast points, not to the
 //! collision shapes; the speed is the ride's speed before or after its step, whichever runs more
 //! into the thing (the walker the ride moves as stops at a body, which the original's physics
@@ -218,6 +221,8 @@ impl GameplayWorld {
             return out;
         }
         let mut struck = false;
+        // T09-124: what a prop is kicked by, when it is one.
+        let mut kicked_at = None;
         // The bodies of the dead are passed through by the living, but a ride rolls over them.
         let corpses: BTreeSet<TargetId> = if side == Kicker::PlayersRide {
             BTreeSet::new()
@@ -253,6 +258,19 @@ impl GameplayWorld {
             });
             out.kicked += 1;
             struck = true;
+            kicked_at = Some((id, direction));
+        }
+        // T09-124: a kicked prop is thrown off as a body: the kick's impulse, swung out and raised
+        // as a character's is (a prop that is not free forgets it).
+        if let Some((id, direction)) = kicked_at {
+            let impulse = kick.push(direction, forward, 1.0);
+            if let Some(prop) = self
+                .props
+                .values_mut()
+                .find(|p| DamageTarget::target_id(*p) == id && !p.carried)
+            {
+                prop.push += impulse;
+            }
         }
         if struck && let Some(kicker) = self.puppets.get_mut(&ride) {
             kicker.vigour.kicked_other(kick.period_non_puppets);

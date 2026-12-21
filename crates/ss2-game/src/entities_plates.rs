@@ -761,6 +761,7 @@ impl GameplayWorld {
             self.items_revision += 1;
         }
         self.meet_with_props(physics, &flew, dt);
+        self.bump_props(&flew);
         for (id, before) in tumbling {
             self.tumble_prop(id, before, dt);
         }

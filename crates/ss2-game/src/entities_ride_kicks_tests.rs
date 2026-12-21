@@ -571,13 +571,12 @@ fn a_kicker_that_stands_or_runs_away_kicks_nobody() {
     assert_eq!(world.puppet(victim).unwrap().health, 500.0);
 }
 
-/// T09-204: a crate in the way of a kicker is kicked too, once in the period for things that are
-/// not characters, by the environment's multiple of the damage.
-#[test]
-fn a_walker_that_runs_into_a_crate_breaks_it_with_its_environment_damage() {
+const CRATE: &str = "Models/Crate.mdl";
+
+/// The walker of [`walker_and_victim`] with a crate of `health` 1.2 m ahead of it, and nobody else.
+fn walker_and_crate(health: i32) -> (GameplayWorld, EntityId, EntityId) {
     use crate::prop_hulls::{DEFAULT_MECHANISM, HullKind, PropMechanism, TemplateHull};
     use crate::props::{Custom, ModelDestruction, Substitute};
-    const CRATE: &str = "Models/Crate.mdl";
     let (mut world, walker, victim) = walker_and_victim(walker_kick(), 500);
     // The victim is out of the way: nobody to kick but the crate, 1.2 m ahead.
     world.puppets.get_mut(&victim).unwrap().position = Vec3::new(30.0, 0.0, 0.0);
@@ -597,7 +596,7 @@ fn a_walker_that_runs_into_a_crate_breaks_it_with_its_environment_damage() {
         max: Vec3::new(0.5, 1.0, 0.5),
         custom: Some(Custom {
             range: None,
-            health: 400,
+            health,
             body_type: 0,
         }),
         substitute: Substitute::None,
@@ -623,10 +622,30 @@ fn a_walker_that_runs_into_a_crate_breaks_it_with_its_environment_damage() {
     let mut prop = world.props.remove(&crate_id).unwrap();
     world.fit_prop(&mut prop);
     world.props.insert(crate_id, prop);
+    (world, walker, crate_id)
+}
+
+/// T09-204: a crate in the way of a kicker is kicked too, once in the period for things that are
+/// not characters, by the environment's multiple of the damage.
+#[test]
+fn a_walker_that_runs_into_a_crate_breaks_it_with_its_environment_damage() {
+    let (mut world, walker, _) = walker_and_crate(400);
     walk(&mut world, walker, 1.0);
     assert_eq!(world.sync_deaths(), 0, "too slow");
     // 50 times the environment's 10: 500 of the crate's 400.
     walk(&mut world, walker, 6.0);
     assert_eq!(world.sync_deaths(), 1, "broken");
     assert_eq!(world.prop_count(), 0);
+}
+
+/// T09-124: a crate that takes the kick and holds is thrown off along the kick, by its impulse.
+#[test]
+fn a_kicked_crate_that_holds_is_pushed_away_from_the_kicker() {
+    let (mut world, walker, crate_id) = walker_and_crate(1_000_000);
+    walk(&mut world, walker, 1.0);
+    assert_eq!(world.props[&crate_id].push, Vec3::ZERO, "too slow");
+    walk(&mut world, walker, 6.0);
+    let push = world.props[&crate_id].push;
+    assert!(push.z < -100.0, "away from the walker, along -Z: {push:?}");
+    assert!(push.y > 0.0, "and raised by the launch angle: {push:?}");
 }
