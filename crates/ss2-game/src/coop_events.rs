@@ -229,6 +229,9 @@ pub enum NetEvent {
         slot: PlayerSlot,
         /// How many points were lost.
         amount: u16,
+        /// A unit vector towards what hurt them, in the world's frame; `None` for harm with no
+        /// direction (T08-079).
+        from: Option<Vec3>,
     },
     /// A player's weapon fires: the sound and the flash of it.
     WeaponFired {
@@ -606,10 +609,14 @@ impl NetEvent {
                 w.u8(19);
                 w.u8(slot.0);
             }
-            Self::PlayerHurt { slot, amount } => {
+            Self::PlayerHurt { slot, amount, from } => {
                 w.u8(20);
                 w.u8(slot.0);
                 w.u16(*amount);
+                // T08-079: a tail an older build does not read, left out when there is none.
+                if let Some(from) = from {
+                    w.dir(*from);
+                }
             }
             Self::WeaponFired { slot, weapon } => {
                 w.u8(21);
@@ -869,6 +876,7 @@ impl NetEvent {
             20 => Self::PlayerHurt {
                 slot: slot(&mut r)?,
                 amount: r.u16()?,
+                from: r.dir(),
             },
             21 => Self::WeaponFired {
                 slot: slot(&mut r)?,

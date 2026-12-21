@@ -822,8 +822,14 @@ impl Mixer {
                 self.reverb_level = 0.0;
             }
             if let Some(params) = self.environment.or(self.reverb_params) {
-                self.reverb
-                    .process(&send, out, &params, from, self.reverb_level);
+                // A suspend silences the tail with the rest, not only what feeds it.
+                self.reverb.process(
+                    &send,
+                    out,
+                    &params,
+                    from * suspend_from,
+                    self.reverb_level * suspend_to,
+                );
             }
         }
         self.send = send;

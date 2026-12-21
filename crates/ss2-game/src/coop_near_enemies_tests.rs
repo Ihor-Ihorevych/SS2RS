@@ -414,6 +414,44 @@ fn a_prop_the_host_breaks_is_not_solid_on_the_client() {
 }
 
 #[test]
+fn a_prop_the_host_turns_into_its_substitute_changes_its_collision_on_the_client() {
+    let mut s = scene(&[]);
+    let made = std::cell::Cell::new(None);
+    furnish(&mut s, OPEN_SPOT, |p| {
+        let id = p.gameplay_mut().test_add_box_prop(
+            100,
+            Vec3::new(-0.5, 1.5, 1.0),
+            Vec3::new(1.0, 1.5, 0.5),
+            2000.0,
+        );
+        // The wreck is small and lies far to the side: the way is free.
+        p.gameplay_mut()
+            .test_give_substitute(id, Vec3::new(6.0, -1.25, 0.0), Vec3::splat(0.25));
+        made.set(Some(id));
+    });
+    let id = made.get().unwrap();
+    let stats = run_with(&mut s, TICKS, forward_input, |host, tick| {
+        if tick == 300 {
+            host.gameplay_mut().break_prop(id, false);
+            assert!(host.gameplay_mut().sync_deaths() > 0);
+            let colliders = host.gameplay().colliders();
+            host.physics.set_dynamic(colliders);
+        }
+    });
+    judge("substituted prop", &stats, 5.0);
+    let shown = |p: &PlaySession| {
+        let prop = p.gameplay().prop(id).unwrap();
+        (prop.model_path.clone(), prop.hulls()[0].position)
+    };
+    assert_eq!(shown(&s.replica), shown(&s.host));
+    assert!(
+        s.replica.walker.position.z < -2.0,
+        "{:?}",
+        s.replica.walker.position
+    );
+}
+
+#[test]
 fn a_model_the_host_breaks_is_not_solid_on_the_client() {
     // The room's north wall (z = -10) as a model that breaks: its triangles are the second cube's.
     // The floor ends there, so the run stops soon after the walker is through.
