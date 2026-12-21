@@ -1474,6 +1474,12 @@ impl App {
         if matches!(&self.phase, Some(Phase::Playing(p)) if p.session.game_over()) {
             self.menu.open_game_over();
         } else {
+            // T08-073: the Quit question is worded for the co-op role.
+            self.menu.set_coop_role(match &self.coop {
+                Some(c) if c.is_client() => ss2_ui::CoopRole::Client,
+                Some(_) => ss2_ui::CoopRole::Host,
+                None => ss2_ui::CoopRole::None,
+            });
             self.menu.open_pause();
         }
         self.controls.release_all();
@@ -1484,10 +1490,12 @@ impl App {
     }
 
     fn leave_game(&mut self) {
-        if std::mem::take(&mut self.coop_from_menu) {
-            // A game started from the co-op screen ends with the visit to the menu.
+        // T08-073: a co-op game (from the screen or the flags) ends with the visit to the menu; dropping the `CoopApp`
+        // says goodbye (a host: stopping; a client: leaving).
+        if std::mem::take(&mut self.coop_from_menu) || self.coop.is_some() {
             self.coop = None;
             self.coop_done = true;
+            self.coop_wait = false;
         }
         self.stop_movies();
         self.hud.close_netricsa();
@@ -1647,7 +1655,14 @@ impl App {
                         self.capture_cursor(true);
                     }
                 }
-                MenuCommand::QuitToMenu => self.leave_game(),
+                MenuCommand::QuitToMenu => {
+                    // T08-073: a client that left goes back to the Join form (its last address is remembered).
+                    let was_client = self.coop.as_ref().is_some_and(|c| c.is_client());
+                    self.leave_game();
+                    if was_client {
+                        self.open_coop_menu();
+                    }
+                }
                 MenuCommand::ContinueGame => self.continue_game(),
                 MenuCommand::SaveGame => self.open_slots(SlotMode::Save),
                 MenuCommand::LoadGame => self.open_slots(SlotMode::Load),

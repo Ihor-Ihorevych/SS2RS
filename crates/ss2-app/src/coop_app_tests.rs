@@ -426,6 +426,26 @@ fn the_exit_hook_of_a_client_frees_its_seat_without_dropping_the_app() {
     drop(kept);
 }
 
+/// T08-073: leaving to the main menu drops the host's `CoopApp` (`App::leave_game`): the client sees "host stopped" within 2 s.
+#[test]
+fn dropping_the_host_app_like_leave_to_menu_tells_the_client() {
+    let mut host_app0 = host_app("1_1_jungle");
+    let port = host_port(&host_app0);
+    let mut hs = session();
+    host_app0.level_started(&mut hs, "1_1_jungle");
+    let mut host = Some((host_app0, hs));
+    let mut client = ClientSide::new(port, Duration::from_millis(10));
+    assert!(run_until(&mut host, &mut client, 20, in_sync));
+    drop(host.take());
+    let started = Instant::now();
+    assert!(run_until(&mut host, &mut client, 5, |_, c| matches!(
+        c.app().live_state(),
+        ConnState::Lost(_)
+    )));
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert!(matches!(client.app().live_state(), ConnState::Lost(r) if r.contains("host stopped")));
+}
+
 /// T08-069: a screen over the game (Netricsa, a menu, the console) on either machine for longer than the host's idle
 /// timeout (10 s): nobody is dropped, nobody has to rejoin (the run of 2026-12-20 did, after the client opened
 /// Netricsa), the world goes on behind the screen and the snapshots keep arriving.

@@ -441,6 +441,27 @@ pub(crate) fn set_slider(s: &mut Settings, which: SliderSetting, v: f32) {
     }
 }
 
+/// T08-073: this machine's part in a co-op game, which words the pause menu's Quit question.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CoopRole {
+    /// Single player (or no game).
+    #[default]
+    None,
+    /// Hosting: leaving ends the game for the clients.
+    Host,
+    /// Connected to a host.
+    Client,
+}
+
+/// T08-073: the question the pause menu's Quit asks for this role (the original's, in single player).
+pub fn leave_question(role: CoopRole) -> Question {
+    match role {
+        CoopRole::None => Question::LeaveGame,
+        CoopRole::Host => Question::LeaveCoopHost,
+        CoopRole::Client => Question::LeaveCoopClient,
+    }
+}
+
 /// The menu state machine. Headless: it only consumes [`UiInput`] and produces [`MenuCommand`]s.
 #[derive(Debug, Clone)]
 pub struct Menu {
@@ -456,6 +477,8 @@ pub struct Menu {
     pub(crate) options: Option<OptionsPanel>,
     /// The yes/no question over the screen, if one is open (T10-090).
     question: Option<Asked>,
+    /// T08-073: the co-op part of this machine (words the Quit question of the pause menu).
+    coop_role: CoopRole,
 }
 
 impl Menu {
@@ -470,9 +493,15 @@ impl Menu {
             original: false,
             options: None,
             question: None,
+            coop_role: CoopRole::None,
         };
         m.reset_focus();
         m
+    }
+
+    /// T08-073: tell the menu whether this machine hosts or has joined a co-op game.
+    pub fn set_coop_role(&mut self, role: CoopRole) {
+        self.coop_role = role;
     }
 
     /// Show the pause screen (used when the player presses Escape in game).
@@ -675,7 +704,9 @@ impl Menu {
                     self.question = None;
                     match question {
                         Question::QuitProgram => self.perform(Action::Quit),
-                        Question::LeaveGame => self.perform(Action::QuitToMenu),
+                        Question::LeaveGame
+                        | Question::LeaveCoopClient
+                        | Question::LeaveCoopHost => self.perform(Action::QuitToMenu),
                         // The options panel asks these itself; the menu never holds them.
                         Question::ApplyChanges
                         | Question::ApplySettings
@@ -819,6 +850,11 @@ impl Menu {
             Action::Coop => vec![MenuCommand::OpenCoop],
             Action::Ask(question) => {
                 self.pressed = None;
+                let question = if question == Question::LeaveGame {
+                    leave_question(self.coop_role)
+                } else {
+                    question
+                };
                 self.question = Some(Asked::new(question));
                 Vec::new()
             }
@@ -1123,5 +1159,26 @@ mod tests {
         m.open_game_over();
         assert!(nav(&mut m, NavInput::Back).is_empty());
         assert_eq!(m.screen(), ScreenId::GameOver);
+    }
+
+    #[test]
+    fn leave_question_follows_the_co_op_role() {
+        assert_eq!(leave_question(CoopRole::None), Question::LeaveGame);
+        assert_eq!(leave_question(CoopRole::Client), Question::LeaveCoopClient);
+        assert_eq!(leave_question(CoopRole::Host), Question::LeaveCoopHost);
+    }
+
+    #[test]
+    fn pause_quit_in_co_op_asks_the_co_op_question_and_yes_leaves() {
+        let mut m = Menu::new(Settings::default());
+        m.open_pause();
+        m.set_coop_role(CoopRole::Host);
+        let quit = m.perform(Action::Ask(Question::LeaveGame));
+        assert!(quit.is_empty());
+        assert!(m.question_focus().is_some());
+        assert_eq!(
+            m.question.as_ref().map(|a| a.question),
+            Some(Question::LeaveCoopHost)
+        );
     }
 }
