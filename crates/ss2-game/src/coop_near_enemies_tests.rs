@@ -183,8 +183,13 @@ fn report(name: &str, stats: &PredictionStats, ticks: u32) -> f32 {
     let minutes = ticks as f32 / 3600.0;
     let per_minute = stats.corrections as f32 / minutes;
     eprintln!(
-        "T08-071 {name}: corrections {} ({per_minute:.1}/min) velocity-only {} snaps {} checks {} max_error {:.3}",
-        stats.corrections, stats.velocity_fixes, stats.snaps, stats.checks, stats.max_error
+        "T08-071 {name}: corrections {} ({per_minute:.1}/min) velocity-only {} resims {} snaps {} checks {} max_error {:.3}",
+        stats.corrections,
+        stats.velocity_fixes,
+        stats.resims,
+        stats.snaps,
+        stats.checks,
+        stats.max_error
     );
     per_minute
 }
@@ -226,8 +231,8 @@ fn pacing_heavy_characters_around_the_seat_cause_few_corrections() {
     let stats = run(&mut s, TICKS);
     let per_minute = report("pacing heavy", &stats, TICKS);
     assert_eq!(stats.snaps, 0, "{stats:?}");
-    // Open (T08-071): a body that paces to and fro at 2 m/s into the seat still costs about 16 small
-    // corrections a minute (5 to 9 cm, at the turns; was 48): the puppets' snapshot poses come in 1.6 cm
+    // Open (T08-071): a body that paces to and fro at 2 m/s into the seat still costs about 8 small
+    // corrections a minute (5 to 9 cm, at the turns; was 48, then 16 before the acknowledged steps were judged again with the exact poses): the puppets' snapshot poses come in 1.6 cm
     // steps and a sinusoid is not a straight line.
     assert!(stats.max_error < 0.2, "{stats:?}");
     assert!(per_minute < 30.0, "{stats:?}");
