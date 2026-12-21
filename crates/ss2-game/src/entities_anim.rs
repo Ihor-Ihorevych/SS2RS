@@ -452,9 +452,9 @@ impl GameplayWorld {
                 None,
                 0.0,
             );
+            // T08-077: not a change to tell: a co-op replica starts this loop on its own.
+            self.anims.touched.remove(&id);
         }
-        // T08-077: a co-op replica starts these on its own.
-        self.anims.touched.clear();
     }
 
     /// What the last [`Self::resolve_animation_lengths`] did.
