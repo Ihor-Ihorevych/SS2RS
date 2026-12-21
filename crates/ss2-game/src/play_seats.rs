@@ -560,7 +560,8 @@ impl PlaySession {
     /// Put each seated player's record in the world (position, hull, health) for the scripts.
     pub(super) fn sync_player_record(&mut self) {
         let slot = self.active_slot();
-        self.gameplay.set_player_hull(slot, self.player_hull());
+        // T09-271: the hull the foes see is the ride's, in a tall ride (the walker's where it is low).
+        self.gameplay.set_player_hull(slot, self.hit_hull());
         self.gameplay
             .sync_player(slot, self.feet(), self.vitals.is_alive(), self.health());
     }

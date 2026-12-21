@@ -595,6 +595,14 @@ impl GameplayWorld {
         }
     }
 
+    /// Takes back the clip events still owed by puppet `id` (T09-271: a looping clip owes its
+    /// rounds ahead; the end of the shooting stops them).
+    pub(super) fn drop_owed_clip_events(&mut self, id: EntityId) {
+        self.boss
+            .due
+            .retain(|(_, d)| !matches!(d, Due::ClipEvent(e, ..) if *e == id));
+    }
+
     /// A script's swing owes the blow `blow` of `damage` in `seconds`; what the puppet plays
     /// next ([`Self::owe_clip_events`]) takes it back.
     pub(super) fn owe_blow(&mut self, seconds: f32, blow: ScriptBlow) {

@@ -372,7 +372,13 @@ fn a_motor_held_by_the_world_slides_its_prop_along_the_driven_axis() {
     .member("CGenericMotorEntity", "5", RecordValue::Ref(Some(1)));
     let mut world = GameplayWorld::new();
     world.set_gravity(Vec3::new(0.0, -30.0, 0.0));
-    let report = world.spawn_records(&[prop(1, [0.0, 10.0, -60.0], GONG), motor]);
+    // T09-259: its effect (a child of the gong) rides out with it.
+    let effect = Record {
+        parent: Some(1),
+        placement: Some(Transform::from_translation([0.0, 2.0, 0.0])),
+        ..Record::new(3, "CStaticModelEntity")
+    };
+    let report = world.spawn_records(&[prop(1, [0.0, 10.0, -60.0], GONG), motor, effect]);
     let ids: Vec<EntityId> = report.entities.iter().filter_map(|&(_, e)| e).collect();
     world.prop_mechanisms.insert(
         (GONG.into(), DEFAULT_MECHANISM.into()),
@@ -413,10 +419,20 @@ fn a_motor_held_by_the_world_slides_its_prop_along_the_driven_axis() {
         (out - Vec3::new(0.0, 10.0, 0.0)).length() < 0.1,
         "out: {out:?}"
     );
+    let child = world.model.world_transform(ids[2]).unwrap().translation;
+    assert!(
+        (Vec3::from(child) - Vec3::new(0.0, 12.0, 0.0)).length() < 0.1,
+        "the effect went out with the gong: {child:?}"
+    );
     world.motor_action(&[ids[1]], "SetPositionX", &[MacroValue::Int(0)]);
     run(&mut world, &mut physics, 5.0);
     let back = world.prop(ids[0]).unwrap().position;
     assert!((back.z + 60.0).abs() < 0.1, "back: {back:?}");
+    let child = world.model.world_transform(ids[2]).unwrap().translation;
+    assert!(
+        (child[2] + 60.0).abs() < 0.1,
+        "the effect came back: {child:?}"
+    );
 }
 
 #[test]
