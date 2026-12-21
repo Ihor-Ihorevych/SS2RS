@@ -1357,3 +1357,42 @@ fn a_camera_the_client_cannot_show_shows_nothing() {
     assert!(replica.gameplay().current_camera().is_none());
     replica.apply_event(&NetEvent::CameraEnded.encode());
 }
+
+/// T08-013b: a joiner whose client is still loading is protected every tick, and the host starts its stream over
+/// with a whole snapshot when it is ready.
+#[test]
+fn a_loading_joiner_is_protected_and_ready_means_a_whole_snapshot() {
+    use crate::coop::CoopHost;
+    let (mut host, mut replica) = pair();
+    run(&mut host, 2);
+    assert!(host.seat_player(PlayerSlot(1), "Two"));
+    // A first snapshot is whole, the next ones are not.
+    let first = encode_snapshot_budgeted(&host, PlayerSlot(1));
+    assert_eq!(first[3], 0, "the first one is whole");
+    host.step_seats(&[], DT);
+    let steady = encode_snapshot_budgeted(&host, PlayerSlot(1));
+    assert_eq!(steady[3], 1, "then partial");
+    // The client loads for a long while: its body is kept safe every tick.
+    for _ in 0..600 {
+        host.protect_joiner(1);
+        host.step_seats(&[], DT);
+    }
+    let left = host
+        .as_player(PlayerSlot(1), |s| s.spawn_protection)
+        .unwrap();
+    assert!(left > 1.0, "still protected after 10 s of loading: {left}");
+    // It is ready: whole again, and the replica takes the world from it.
+    host.resync_client(1);
+    let whole = encode_snapshot_budgeted(&host, PlayerSlot(1));
+    assert_eq!(whole[3], 0);
+    apply_snapshot(&mut replica, 3, 0, &whole);
+    assert_eq!(replica.replica_players().len(), 2);
+    // Once nobody asks, the protection runs out in its own time.
+    for _ in 0..180 {
+        host.step_seats(&[], DT);
+    }
+    let left = host
+        .as_player(PlayerSlot(1), |s| s.spawn_protection)
+        .unwrap();
+    assert!(left <= 0.0, "{left}");
+}

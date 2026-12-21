@@ -142,13 +142,16 @@ fn a_client_follows_the_host_to_the_next_level_over_the_loopback() {
         seen,
         "nothing of the new level reaches the old game"
     );
-    assert!(host.link().endpoint().stats().full_snapshots > fulls);
+    // T08-013b: nothing is streamed to a client that is still loading the new level.
+    assert_eq!(host.link().endpoint().stats().full_snapshots, fulls);
 
     let mut fresh = Replica::default();
     client.rebind(&mut fresh);
     assert_eq!(fresh.local, Some(1));
     frame(&mut host, &mut next, &mut client, &mut fresh, 60);
     assert!(!fresh.snapshots.is_empty());
+    // It said it was ready and got a whole snapshot.
+    assert!(host.link().endpoint().stats().full_snapshots > fulls);
     assert_eq!(*client.state(), ConnState::Connected(PlayerSlot(1)));
     assert!(host.clients().eq([1]));
 }

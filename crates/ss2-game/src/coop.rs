@@ -128,6 +128,15 @@ pub trait CoopHost {
     /// (the default) must resend blindly.
     fn set_client_ack(&mut self, _slot: u8, _send_tick: u32, _acked_ticks: &[u32]) {}
 
+    /// The client in `slot` is ready for its stream (T08-013b): its game is built for the level and can take a snapshot.
+    /// The next snapshot of that client must be a whole one. A game that ignores it (the default) must make the
+    /// first snapshot of a seat whole by itself.
+    fn resync_client(&mut self, _slot: u8) {}
+
+    /// Called every tick for a seat whose client is still loading the level (T08-013b): its body stands in the world
+    /// and must not be hurt before the player can even see it.
+    fn protect_joiner(&mut self, _slot: u8) {}
+
     /// One-shot things that happened since the last call and must reach every client once and in
     /// order (a sound, an effect, a death, a message).
     fn take_events(&mut self) -> Vec<Vec<u8>>;

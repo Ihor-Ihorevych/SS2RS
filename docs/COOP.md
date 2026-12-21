@@ -94,8 +94,11 @@ Co-op uses **plain UDP**, one port, default **25600**. Only the host needs to be
 - **A player freezes or drops.** The host forgets a silent client after 10 s but **holds the seat for 60 s**. The client reconnects
   by itself with its seat token and gets the same seat back. If it comes back later than that, the seat is free and it joins as a new
   player.
-- **Joining a running game** works at any time while there is a free seat: the new player gets the whole world in one go
-  (about half a second on a good link).
+- **Joining a running game** works at any time while there is a free seat: the new player loads the host's level, says
+  it is ready, and then gets the whole world in one go (about half a second on a good link; a big world is sent at a pace
+  that leaves the other players' stream alone). He appears at the current chapter's start place, a step to the side of
+  the others there, with the chapter's weapons and 1.5 s of protection; while his game is still loading his body is
+  protected and he gets no snapshots (T08-013b, `docs/JOIN.md`). Secrets found so far and scripted music are not carried over.
 
 ## 5. Diagnostics
 

@@ -54,6 +54,14 @@ const STALL_US: u64 = 2_000_000;
 /// fragments it lacks), up to `MAX_FULL_RESENDS` times.
 const FULL_RESEND_US: u64 = 80_000;
 const MAX_FULL_RESENDS: u8 = 4;
+/// A whole snapshot of more fragments than this is not sent in one burst (T08-013b): the first
+/// `WHOLE_BURST_FRAGMENTS` go at once, the rest follow with each `flush`, at about `DRIP_FRAGMENTS_PER_SEC`
+/// (a joiner's world must not flood the host's uplink and starve the other clients' live stream).
+const WHOLE_BURST_FRAGMENTS: usize = 32;
+/// The pace of the rest of a big whole snapshot: fragments per second (about 8 Mbit/s).
+const DRIP_FRAGMENTS_PER_SEC: u64 = 1000;
+/// The most fragments one `flush` sends of such a snapshot.
+const DRIP_MAX_PER_FLUSH: usize = 64;
 /// After those resends a fresh whole snapshot waits this long.
 const FULL_CYCLE_US: u64 = 1_000_000;
 /// How long one reconnect attempt waits for the host before the next backoff step.
@@ -129,6 +137,15 @@ pub enum HostEvent {
         /// The seat that is free again.
         slot: u8,
     },
+    /// The client in `slot` says its game is built for the level start `stamp` and can take a snapshot (T08-013b,
+    /// [`ClientEndpoint::set_ready`]). Reported each time it is heard (the client repeats it until its first
+    /// snapshot arrives): the app acts on the first one and ignores the rest.
+    Ready {
+        /// The seat.
+        slot: u8,
+        /// The client's number of the level start.
+        stamp: u32,
+    },
     /// The input of `slot` for `tick`, handed out once, in tick order. A late or missing input is not reported.
     Input {
         /// The seat.
@@ -173,6 +190,19 @@ struct SnapshotHistory {
     pending_full: Option<u32>,
     resends: u8,
     last_progress_us: u64,
+    /// The rest of a big whole snapshot that is being sent at a pace (T08-013b).
+    drip: Option<Drip>,
+}
+
+/// A whole snapshot whose fragments go out over several flushes.
+struct Drip {
+    tick: u32,
+    acked_input_tick: u32,
+    payload: Vec<u8>,
+    /// The next fragment to send.
+    next: usize,
+    /// When fragments were last sent (microseconds).
+    last_us: u64,
 }
 
 impl SnapshotHistory {
@@ -185,6 +215,7 @@ impl SnapshotHistory {
             pending_full: None,
             resends: 0,
             last_progress_us: now_us,
+            drip: None,
         }
     }
 }
@@ -288,6 +319,20 @@ impl<T: Transport> HostEndpoint<T> {
             .clients
             .values_mut()
             .chain(self.held_clients.values_mut())
+        {
+            c.snaps = SnapshotHistory::new(now);
+        }
+    }
+
+    /// Forgets what the client in `slot` confirmed (T08-013b): its next snapshot is a whole one. Used when its game
+    /// became ready for the level.
+    pub fn reset_snapshot_baseline(&mut self, slot: u8) {
+        let now = self.transport.now_us;
+        for c in self
+            .clients
+            .values_mut()
+            .chain(self.held_clients.values_mut())
+            .filter(|c| c.slot == slot)
         {
             c.snaps = SnapshotHistory::new(now);
         }
@@ -527,6 +572,14 @@ impl<T: Transport> HostEndpoint<T> {
                     }
                 }
             }
+            Wire::Ready { stamp } => {
+                if let Some(c) = self.clients.get(&peer) {
+                    self.pending.push(HostEvent::Ready {
+                        slot: c.slot,
+                        stamp,
+                    });
+                }
+            }
             Wire::Ping { client_us } => send_wire(
                 &mut self.transport,
                 peer,
@@ -611,6 +664,10 @@ impl<T: Transport> HostEndpoint<T> {
             return;
         };
         let s = &mut c.snaps;
+        if s.drip.is_some() {
+            // The last whole snapshot is still going out at its pace; nothing newer is started until it is out.
+            return;
+        }
         let stalled = now.saturating_sub(s.last_progress_us) >= STALL_US;
         let base = if stalled {
             None
@@ -628,14 +685,7 @@ impl<T: Transport> HostEndpoint<T> {
                     s.resends += 1;
                     s.last_full_us = Some(now);
                     let old = old.clone();
-                    send_fragments(
-                        &mut self.transport,
-                        peer,
-                        ft,
-                        acked_input_tick,
-                        NO_BASELINE,
-                        &old,
-                    );
+                    start_whole(&mut self.transport, peer, s, ft, acked_input_tick, old, now);
                 } else if since >= FULL_RESEND_US {
                     s.pending_full = None;
                 }
@@ -671,14 +721,26 @@ impl<T: Transport> HostEndpoint<T> {
             s.sent.pop_front();
         }
         c.quality.note_sent(tick, now);
-        send_fragments(
-            &mut self.transport,
-            peer,
-            tick,
-            acked_input_tick,
-            baseline,
-            &payload,
-        );
+        if baseline == NO_BASELINE {
+            start_whole(
+                &mut self.transport,
+                peer,
+                &mut c.snaps,
+                tick,
+                acked_input_tick,
+                payload,
+                now,
+            );
+        } else {
+            send_fragments(
+                &mut self.transport,
+                peer,
+                tick,
+                acked_input_tick,
+                baseline,
+                &payload,
+            );
+        }
     }
 
     /// As [`send_snapshot`](Self::send_snapshot) but sends `bytes` exactly as given, for a blob the
@@ -732,7 +794,8 @@ impl<T: Transport> HostEndpoint<T> {
     pub fn flush(&mut self, now_us: u64) {
         self.transport.advance(now_us);
         self.log.prune(u64::from(self.tick));
-        for (peer, c) in &self.clients {
+        for (peer, c) in &mut self.clients {
+            pump_drip(&mut self.transport, *peer, &mut c.snaps, now_us);
             let packet = self.log.packet(&c.cursor);
             if !packet.events.is_empty() {
                 send_wire(&mut self.transport, *peer, &events_wire(packet));
@@ -762,8 +825,30 @@ fn send_fragments<T: Transport>(
     bytes: &[u8],
 ) {
     let count = bytes.len().div_ceil(FRAGMENT_PAYLOAD).max(1);
+    send_fragment_range(
+        t,
+        peer,
+        tick,
+        acked_input_tick,
+        baseline_tick,
+        bytes,
+        0..count,
+    );
+}
+
+/// Sends the fragments `range` of `bytes` (of all `bytes.len() / FRAGMENT_PAYLOAD` rounded up).
+fn send_fragment_range<T: Transport>(
+    t: &mut T,
+    peer: PeerId,
+    tick: u32,
+    acked_input_tick: u32,
+    baseline_tick: u32,
+    bytes: &[u8],
+    range: std::ops::Range<usize>,
+) {
+    let count = bytes.len().div_ceil(FRAGMENT_PAYLOAD).max(1);
     let count16 = u16::try_from(count).unwrap_or(u16::MAX);
-    for i in 0..count {
+    for i in range {
         let lo = i * FRAGMENT_PAYLOAD;
         let hi = (lo + FRAGMENT_PAYLOAD).min(bytes.len());
         send_wire(
@@ -778,6 +863,70 @@ fn send_fragments<T: Transport>(
                 data: bytes[lo.min(hi)..hi].to_vec(),
             },
         );
+    }
+}
+
+/// Starts sending a whole snapshot: all at once when it is small, else the first fragments now and the rest from
+/// [`pump_drip`] (T08-013b).
+fn start_whole<T: Transport>(
+    t: &mut T,
+    peer: PeerId,
+    s: &mut SnapshotHistory,
+    tick: u32,
+    acked_input_tick: u32,
+    payload: Vec<u8>,
+    now_us: u64,
+) {
+    let count = payload.len().div_ceil(FRAGMENT_PAYLOAD).max(1);
+    if count <= WHOLE_BURST_FRAGMENTS {
+        send_fragments(t, peer, tick, acked_input_tick, NO_BASELINE, &payload);
+        return;
+    }
+    send_fragment_range(
+        t,
+        peer,
+        tick,
+        acked_input_tick,
+        NO_BASELINE,
+        &payload,
+        0..WHOLE_BURST_FRAGMENTS,
+    );
+    s.drip = Some(Drip {
+        tick,
+        acked_input_tick,
+        payload,
+        next: WHOLE_BURST_FRAGMENTS,
+        last_us: now_us,
+    });
+}
+
+/// Sends what the pace allows of the whole snapshot that is going out in parts.
+fn pump_drip<T: Transport>(t: &mut T, peer: PeerId, s: &mut SnapshotHistory, now_us: u64) {
+    let Some(d) = &mut s.drip else { return };
+    let elapsed = now_us.saturating_sub(d.last_us);
+    let allowed = usize::try_from(elapsed * DRIP_FRAGMENTS_PER_SEC / 1_000_000)
+        .unwrap_or(usize::MAX)
+        .min(DRIP_MAX_PER_FLUSH);
+    if allowed == 0 {
+        return;
+    }
+    let count = d.payload.len().div_ceil(FRAGMENT_PAYLOAD).max(1);
+    let end = (d.next + allowed).min(count);
+    send_fragment_range(
+        t,
+        peer,
+        d.tick,
+        d.acked_input_tick,
+        NO_BASELINE,
+        &d.payload,
+        d.next..end,
+    );
+    d.next = end;
+    d.last_us = now_us;
+    if end >= count {
+        s.drip = None;
+        // The resend clock runs from the last fragment.
+        s.last_full_us = Some(now_us);
     }
 }
 
@@ -946,6 +1095,8 @@ pub struct ClientEndpoint<T: Transport> {
     delay: InterpolationDelay,
     prev_arrival: Option<(u32, u64)>,
     interval_us: u64,
+    /// T08-013b: the stamp sent to the host with every flush until the first snapshot arrives.
+    ready: Option<u32>,
 }
 
 fn random_token(name: &str) -> Vec<u8> {
@@ -1002,7 +1153,15 @@ impl<T: Transport> ClientEndpoint<T> {
             delay: InterpolationDelay::new(DelayConfig::default()),
             prev_arrival: None,
             interval_us: 1_000_000 / 60,
+            ready: None,
         }
+    }
+
+    /// Tells the host, with every flush from now on, that this client's game is built for the level start `stamp`
+    /// (T08-013b); `None` stops. A host that holds a joiner's stream until it is ready then starts it with a whole
+    /// snapshot. The app clears it when the first snapshot of that level start arrives.
+    pub fn set_ready(&mut self, stamp: Option<u32>) {
+        self.ready = stamp;
     }
 
     /// Whether the host has admitted us and the connection is up.
@@ -1426,6 +1585,9 @@ impl<T: Transport> ClientEndpoint<T> {
                 self.server,
                 &Wire::EventAck { seq: ack },
             );
+        }
+        if let Some(stamp) = self.ready {
+            send_wire(&mut self.transport, self.server, &Wire::Ready { stamp });
         }
         if let Some(tick) = self.last_snapshot {
             send_wire(

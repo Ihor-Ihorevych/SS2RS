@@ -287,3 +287,67 @@ fn oversize_datagrams_are_refused_by_every_transport() {
     let p = t.connect_to("127.0.0.1:9".parse().unwrap());
     assert!(t.send(p, &vec![0; 2000]).is_err());
 }
+
+#[test]
+fn a_ready_stamp_reaches_the_host_until_it_is_cleared() {
+    let mut r = rig(Impairment::default(), None, b"");
+    for _ in 0..5 {
+        r.step();
+    }
+    r.client.set_ready(Some(9));
+    for _ in 0..3 {
+        r.step();
+    }
+    let ready = |r: &Rig| {
+        r.host_events
+            .iter()
+            .filter(|e| matches!(e, HostEvent::Ready { slot: 1, stamp: 9 }))
+            .count()
+    };
+    assert!(ready(&r) >= 2, "repeated with every flush: {}", ready(&r));
+    r.client.set_ready(None);
+    r.step();
+    let seen = ready(&r);
+    for _ in 0..5 {
+        r.step();
+    }
+    assert_eq!(ready(&r), seen, "nothing more once it is cleared");
+}
+
+#[test]
+fn a_big_whole_snapshot_goes_out_at_a_pace_and_arrives_whole() {
+    let mut r = rig(Impairment::default(), None, b"");
+    for _ in 0..5 {
+        r.step();
+    }
+    // 150 fragments of poorly compressible bytes.
+    let blob: Vec<u8> = (0..150_000u32)
+        .map(|i| i.wrapping_mul(2_654_435_761).to_le_bytes()[2])
+        .collect();
+    let before = r.host.stats().bytes_out_total;
+    r.host.send_snapshot(1, 10, 0, &blob);
+    let burst = r.host.stats().bytes_out_total - before;
+    assert!(
+        burst < 40_000,
+        "only the first fragments go at once: {burst} B"
+    );
+    // Nothing newer is started while the rest is on its way.
+    r.host.send_snapshot(1, 11, 0, &blob);
+    assert_eq!(r.host.stats().bytes_out_total - before, burst);
+    let mut steps = 0;
+    while !r
+        .client_events
+        .iter()
+        .any(|e| matches!(e, ClientEvent::Snapshot { tick: 10, .. }))
+    {
+        steps += 1;
+        assert!(steps < 90, "the snapshot arrives");
+        r.step();
+    }
+    assert!(steps >= 3, "it took a few flushes, not one: {steps}");
+    assert!(
+        r.client_events
+            .iter()
+            .any(|e| matches!(e, ClientEvent::Snapshot { tick: 10, bytes, .. } if *bytes == blob))
+    );
+}

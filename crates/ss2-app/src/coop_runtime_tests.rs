@@ -7,6 +7,7 @@ struct FakeHostLink {
     events: Vec<Vec<u8>>,
     kicked: Vec<u8>,
     resets: u32,
+    slot_resets: Vec<u8>,
 }
 
 impl HostLink for FakeHostLink {
@@ -26,6 +27,9 @@ impl HostLink for FakeHostLink {
     fn reset_baselines(&mut self) {
         self.resets += 1;
     }
+    fn reset_baseline(&mut self, slot: u8) {
+        self.slot_resets.push(slot);
+    }
 }
 
 #[derive(Default)]
@@ -35,6 +39,8 @@ struct FakeGame {
     full: bool,
     pending_events: Vec<Vec<u8>>,
     names: Vec<String>,
+    resynced: Vec<u8>,
+    protected: Vec<u8>,
 }
 
 impl CoopHost for FakeGame {
@@ -57,6 +63,12 @@ impl CoopHost for FakeGame {
     }
     fn take_events(&mut self) -> Vec<Vec<u8>> {
         std::mem::take(&mut self.pending_events)
+    }
+    fn resync_client(&mut self, slot: u8) {
+        self.resynced.push(slot);
+    }
+    fn protect_joiner(&mut self, slot: u8) {
+        self.protected.push(slot);
     }
 }
 
@@ -165,6 +177,7 @@ fn snapshots_go_out_at_the_snapshot_rate_with_the_acked_input() {
             slot: 1,
             name: "A".into(),
         },
+        HostLinkEvent::Ready { slot: 1, stamp: 1 },
         input_event(1, 1, 0.0),
     ]);
     // One second of frames at 60 Hz.
@@ -383,10 +396,13 @@ fn a_joining_client_is_told_the_level_before_its_first_snapshot() {
     let mut rt = HostRuntime::new(FakeHostLink::default());
     let mut game = FakeGame::default();
     rt.begin_level(&mut game, "1_1_jungle");
-    rt.link_mut().incoming.push(HostLinkEvent::Joined {
-        slot: 1,
-        name: "Ann".into(),
-    });
+    rt.link_mut().incoming.extend([
+        HostLinkEvent::Joined {
+            slot: 1,
+            name: "Ann".into(),
+        },
+        HostLinkEvent::Ready { slot: 1, stamp: 2 },
+    ]);
     for _ in 0..6 {
         rt.frame(&mut game, &NetInput::default(), TICK, 0);
     }
@@ -630,4 +646,117 @@ fn input_decoding_refuses_everything_an_honest_client_cannot_send() {
         i.pitch = bad;
         assert_eq!(decode_input(&encode_input(&i)), None);
     }
+}
+
+// ---- T08-013b: a joiner's stream waits for its "ready" ------------------------------------------------------------
+
+fn join(rt: &mut HostRuntime<FakeHostLink>, game: &mut FakeGame, slot: u8) {
+    rt.link_mut().incoming.push(HostLinkEvent::Joined {
+        slot,
+        name: "Ann".into(),
+    });
+    rt.frame(game, &NetInput::default(), TICK, 0);
+}
+
+#[test]
+fn a_joiner_gets_no_snapshots_and_is_protected_until_it_is_ready() {
+    let mut rt = HostRuntime::new(FakeHostLink::default());
+    let mut game = FakeGame::default();
+    rt.begin_level(&mut game, "1_1_jungle");
+    join(&mut rt, &mut game, 1);
+    assert_eq!(rt.loading().collect::<Vec<_>>(), [1]);
+    for _ in 0..60 {
+        rt.frame(&mut game, &NetInput::default(), TICK, 0);
+    }
+    assert!(
+        rt.link().snapshots.is_empty(),
+        "nothing is streamed to a loading client"
+    );
+    assert!(
+        game.protected.len() >= 60,
+        "its body is kept safe every tick"
+    );
+    assert!(game.resynced.is_empty());
+    // Ready for another level start, or from a seat that is not here: ignored.
+    rt.link_mut().incoming.extend([
+        HostLinkEvent::Ready { slot: 1, stamp: 1 },
+        HostLinkEvent::Ready { slot: 3, stamp: 2 },
+    ]);
+    rt.frame(&mut game, &NetInput::default(), TICK, 0);
+    assert_eq!(rt.loading().collect::<Vec<_>>(), [1]);
+    // The right stamp: the stream starts over with a whole snapshot.
+    rt.link_mut()
+        .incoming
+        .push(HostLinkEvent::Ready { slot: 1, stamp: 2 });
+    rt.frame(&mut game, &NetInput::default(), TICK, 0);
+    assert_eq!(rt.loading().count(), 0);
+    assert_eq!(game.resynced, [1]);
+    assert_eq!(rt.link().slot_resets, [1]);
+    let protected = game.protected.len();
+    for _ in 0..30 {
+        rt.frame(&mut game, &NetInput::default(), TICK, 0);
+    }
+    assert_eq!(
+        game.protected.len(),
+        protected,
+        "protection by the host's rule only, from now on"
+    );
+    assert!(!rt.link().snapshots.is_empty());
+    // A repeated Ready changes nothing.
+    rt.link_mut()
+        .incoming
+        .push(HostLinkEvent::Ready { slot: 1, stamp: 2 });
+    rt.frame(&mut game, &NetInput::default(), TICK, 0);
+    assert_eq!(game.resynced, [1]);
+}
+
+#[test]
+fn a_level_change_holds_every_clients_stream_until_it_is_ready_for_the_new_level() {
+    let mut rt = HostRuntime::new(FakeHostLink::default());
+    let mut old = FakeGame::default();
+    rt.begin_level(&mut old, "1_1_jungle");
+    join(&mut rt, &mut old, 1);
+    rt.link_mut()
+        .incoming
+        .push(HostLinkEvent::Ready { slot: 1, stamp: 2 });
+    for _ in 0..10 {
+        rt.frame(&mut old, &NetInput::default(), TICK, 0);
+    }
+    assert!(!rt.link().snapshots.is_empty());
+    let mut next = FakeGame::default();
+    rt.begin_level(&mut next, "1_2_ApproachingVillage");
+    assert_eq!(rt.loading().collect::<Vec<_>>(), [1]);
+    let sent = rt.link().snapshots.len();
+    for _ in 0..30 {
+        rt.frame(&mut next, &NetInput::default(), TICK, 0);
+    }
+    assert_eq!(rt.link().snapshots.len(), sent);
+    // Ready for the old start does not count.
+    rt.link_mut()
+        .incoming
+        .push(HostLinkEvent::Ready { slot: 1, stamp: 2 });
+    rt.frame(&mut next, &NetInput::default(), TICK, 0);
+    assert_eq!(rt.loading().count(), 1);
+    rt.link_mut()
+        .incoming
+        .push(HostLinkEvent::Ready { slot: 1, stamp: 3 });
+    rt.frame(&mut next, &NetInput::default(), TICK, 0);
+    assert_eq!(rt.loading().count(), 0);
+    assert_eq!(next.resynced, [1]);
+}
+
+#[test]
+fn a_joiner_that_never_says_ready_is_streamed_to_after_the_timeout() {
+    let mut rt = HostRuntime::new(FakeHostLink::default());
+    let mut game = FakeGame::default();
+    join(&mut rt, &mut game, 1);
+    for _ in 0..10 {
+        rt.frame(&mut game, &NetInput::default(), TICK, 1_000_000);
+    }
+    assert!(rt.link().snapshots.is_empty());
+    for _ in 0..10 {
+        rt.frame(&mut game, &NetInput::default(), TICK, READY_TIMEOUT_US + 10);
+    }
+    assert!(!rt.link().snapshots.is_empty());
+    assert_eq!(game.resynced, [1]);
 }
