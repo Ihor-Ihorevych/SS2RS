@@ -805,8 +805,15 @@ impl PlaySession {
         // T10-020b: a dead player keeps nothing of the input but the key that respawns him.
         let input = &if host {
             self.step_death(input, dt)
-        } else {
+        } else if self.vitals.is_alive() {
             *input
+        } else {
+            // T08-071: the replica's predicted step of a player the host says is dead: the host
+            // takes no walking from him (the real run's rewind after rewind of a dead client).
+            PlayInput {
+                fire: input.fire,
+                ..PlayInput::default()
+            }
         };
         // T09-158: the fire key winds up and lets go a carried prop.
         if host {

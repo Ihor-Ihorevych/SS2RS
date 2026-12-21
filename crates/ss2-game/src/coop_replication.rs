@@ -422,6 +422,9 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
     };
     replica.last_tick = tick;
     replica.acked_input_tick = acked_input_tick;
+    if acked_input_tick != 0 {
+        replica.remote.lead_ticks = tick.saturating_sub(acked_input_tick);
+    }
     replica.applied += 1;
     let local = replica.local;
     replica.players.clone_from(&decoded.players);
@@ -447,6 +450,30 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
     if delta != 0 {
         session.game_mode.add_score(delta);
     }
+    // T08-042: the others are drawn between snapshots; without a render time, at this one.
+    let puppets: Vec<super::coop_predict::PuppetRef> = decoded
+        .world
+        .puppets
+        .iter()
+        .map(|p| super::coop_predict::PuppetRef {
+            id: p.id,
+            position: p.position,
+            transform: p.transform,
+        })
+        .collect();
+    let destroyed: Vec<u64> = decoded
+        .world
+        .destroyed
+        .iter()
+        .map(|id| id.to_u64())
+        .collect();
+    session.remote_push(
+        tick,
+        &decoded.players,
+        &puppets,
+        decoded.world.partial,
+        &destroyed,
+    );
     for p in &decoded.players {
         // A slot past the seats the game has is a lie (or a newer host): not seated, not touched.
         if p.slot.index() >= crate::coop::MAX_PLAYERS {
@@ -483,30 +510,6 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
             }
         });
     }
-    // T08-042: the others are drawn between snapshots; without a render time, at this one.
-    let puppets: Vec<super::coop_predict::PuppetRef> = decoded
-        .world
-        .puppets
-        .iter()
-        .map(|p| super::coop_predict::PuppetRef {
-            id: p.id,
-            position: p.position,
-            transform: p.transform,
-        })
-        .collect();
-    let destroyed: Vec<u64> = decoded
-        .world
-        .destroyed
-        .iter()
-        .map(|id| id.to_u64())
-        .collect();
-    session.remote_push(
-        tick,
-        &decoded.players,
-        &puppets,
-        decoded.world.partial,
-        &destroyed,
-    );
     session.place_remote();
 }
 
