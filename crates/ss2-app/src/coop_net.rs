@@ -24,6 +24,8 @@ use crate::coop_runtime::{
     ClientLink, ClientLinkEvent, ClientRuntime, HostLink, HostLinkEvent, HostRuntime,
 };
 
+/// How long a client keeps trying to win its seat back after the host fell silent (T08-074).
+pub const RECONNECT_GIVE_UP_US: u64 = 25_000_000;
 /// Ticks of margin an input is sent ahead of the host tick it is expected to meet.
 const INPUT_LEAD_TICKS: u64 = 3;
 /// How far ahead of the estimate the labels may run before a tick's input is not sent (a clock drift guard).
@@ -367,6 +369,12 @@ pub fn client_over<T: Transport>(
 ) -> ClientRuntime<NetClientLink<T>> {
     let mut cfg = ClientConfig::new(handshake(), name);
     cfg.mod_hash = MOD_HASH;
+    // T08-074: a host that is really gone is given up after about 35 s (10 s idle, then 25 s of tries), not 100 s; the seat
+    // is held for 60 s on the host's side.
+    cfg.reconnect = Some(ss2_net::reconnect::BackoffPolicy {
+        give_up_after_us: RECONNECT_GIVE_UP_US,
+        ..ss2_net::reconnect::BackoffPolicy::default()
+    });
     ClientRuntime::new(NetClientLink::new(ClientEndpoint::connect(
         transport, server, cfg, now_us,
     )))

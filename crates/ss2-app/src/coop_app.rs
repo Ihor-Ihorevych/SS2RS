@@ -330,17 +330,15 @@ impl CoopApp {
         }
         match rt.state() {
             ConnState::Connecting => Some((format!("Connecting to {addr}..."), true)),
-            ConnState::Refused(r) => Some((format!("The host refused: {r}"), true)),
-            ConnState::Lost(r) => Some((format!("Connection lost: {r}"), true)),
+            // T08-074: the sentence says what happened and what to do.
+            ConnState::Refused(r) => Some((ss2_ui::coop_addr::refused_text(r, addr), true)),
+            ConnState::Lost(r) => Some((ss2_ui::coop_addr::lost_text(r), true)),
             ConnState::Connected(_) => match rt.link().snapshot_age_us() {
                 None => Some(("Waiting for the host's first snapshot...".into(), true)),
                 Some(age) if age > 1_500_000 && self.host_on_stats => {
                     Some(("Waiting for the host...".into(), false))
                 }
-                Some(age) if age > 1_500_000 => Some((
-                    "Connection interrupted, trying to reach the host...".into(),
-                    false,
-                )),
+                Some(age) if age > 1_500_000 => Some(("Reconnecting to the host...".into(), false)),
                 Some(_) => None,
             },
         }
@@ -352,13 +350,15 @@ impl CoopApp {
 
     /// Why the run is over: a refused or lost connection that stayed so for a few seconds (the app goes back to the menu).
     pub(crate) fn ended(&self) -> Option<String> {
-        let Live::Client { rt, .. } = &self.live else {
+        let Live::Client { addr, rt } = &self.live else {
             return None;
         };
         match rt.state() {
-            ConnState::Refused(r) if self.ended_for > ENDED_AFTER => Some(format!("Refused: {r}")),
+            ConnState::Refused(r) if self.ended_for > ENDED_AFTER => {
+                Some(ss2_ui::coop_addr::refused_text(r, addr))
+            }
             ConnState::Lost(r) if self.ended_for > ENDED_AFTER => {
-                Some(format!("Connection lost: {r}"))
+                Some(ss2_ui::coop_addr::lost_text(r))
             }
             _ => None,
         }

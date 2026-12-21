@@ -124,6 +124,10 @@ pub(crate) fn with_default_port(addr: &str) -> String {
         Some(rest) => rest.contains("]:"),
         None => addr.matches(':').count() == 1,
     };
+    // T08-074: a bare IPv6 address (`fe80::1`) gets brackets, else `:25600` would be read as part of it.
+    if addr.matches(':').count() > 1 && !addr.starts_with('[') {
+        return format!("[{addr}]:{DEFAULT_PORT}");
+    }
     if has_port {
         addr.to_owned()
     } else {
