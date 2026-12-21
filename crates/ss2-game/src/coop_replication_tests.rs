@@ -7,7 +7,7 @@ use ss2_world::collision::build_static;
 use ss2_world::scene::LevelScene;
 
 use super::*;
-use crate::coop::{CoopReplica, PlayerSlot};
+use crate::coop::{CoopReplica, NetInput, PlayerSlot};
 use crate::play::PlayInput;
 
 const DT: f32 = 1.0 / 60.0;
@@ -652,6 +652,25 @@ fn a_replica_does_not_run_the_hosts_part_of_the_game() {
     // The host's own puppets do act.
     run(&mut host, 120);
     assert!(replica.is_replica() && !host.is_replica());
+}
+
+#[test]
+fn a_replicas_music_fades_in_to_what_the_host_plays() {
+    let (_, mut replica) = pair();
+    let mut slots: [(Option<String>, f32); 6] = std::array::from_fn(|_| (None, 1.0));
+    slots[0].0 = Some("Music/relax.ogg".into());
+    replica
+        .gameplay_mut()
+        .apply_music_sync(&crate::music::MusicSync {
+            current: Some(0),
+            slots,
+        });
+    // A client's frames only predict; it never calls `update`.
+    for tick in 1..=1200 {
+        CoopReplica::predict(&mut replica, tick, &NetInput::default(), DT);
+    }
+    let view = replica.gameplay().music_view();
+    assert!(view.slots[0].gain > 0.99, "gain {}", view.slots[0].gain);
 }
 
 #[test]
