@@ -380,11 +380,33 @@ impl GameplayWorld {
             .map(|(id, n)| (*id, n.as_str()))
     }
 
-    /// The parameter file of the registered boss's character, for its HUD picture (`rides::boss_icon`).
+    /// The parameter file of the boss the bar shows, for its HUD picture (`rides::boss_icon`).
     #[must_use]
     pub fn boss_params_path(&self) -> Option<&str> {
-        let (id, _) = self.boss()?;
+        let (id, _) = self.bar_boss()?;
         self.puppets.get(&id)?.params_path.as_deref()
+    }
+
+    /// The boss a health bar is for: the one the script registered; on a co-op replica, which runs no script (T09-262),
+    /// the living, hurt character of the `bosses` folder of the character files that stands nearest the front of the
+    /// map (**stand-in**: the host's registration is not sent; the bar shows from the boss's first wound).
+    fn bar_boss(&self) -> Option<(EntityId, &str)> {
+        if let Some(found) = self.boss() {
+            return Some(found);
+        }
+        if !self.replica_mode {
+            return None;
+        }
+        self.puppets
+            .values()
+            .filter(|p| {
+                p.alive
+                    && p.max_health > 0.0
+                    && p.health < p.max_health
+                    && p.params_path.as_deref().is_some_and(is_boss_character)
+            })
+            .map(|p| (p.entity, ""))
+            .next()
     }
 
     /// What a boss health bar shows: the name the script gave the registered boss (empty when it gave none: the HUD
@@ -392,7 +414,7 @@ impl GameplayWorld {
     /// alive.
     #[must_use]
     pub fn boss_bar(&self) -> Option<(String, f32)> {
-        let (id, title) = self.boss()?;
+        let (id, title) = self.bar_boss()?;
         let puppet = self
             .puppets
             .get(&id)
@@ -982,6 +1004,13 @@ impl GameplayWorld {
             _ => None,
         }
     }
+}
+
+/// Whether the parameter file `path` is one of the `bosses` folder (a boss's character).
+fn is_boss_character(path: &str) -> bool {
+    path.replace('\\', "/")
+        .to_ascii_lowercase()
+        .contains("/puppets/bosses/")
 }
 
 /// What a character tool (`.ctl`) becomes when thrown: the item of its item creator, else the

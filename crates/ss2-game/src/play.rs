@@ -80,10 +80,6 @@ pub const PLAYER_TARGET: TargetId = TargetId(0);
 /// not a reading.
 pub const ENEMY_SHOT_HIT_RADIUS: f32 = 0.6;
 
-/// The launch pitch in degrees of the throw a script orders (`macThrowToolAtTargetEntity`):
-/// the value of the catapults' throw description. **Stand-in**: not read from the thrower.
-const THROWN_TOOL_PITCH: f32 = 20.0;
-
 /// How far below its eyes a character's throwing hand is, metres (T09-213). **Stand-in**.
 const THROWING_HAND_DROP: f32 = 0.5;
 
@@ -2127,10 +2123,13 @@ impl PlaySession {
                 return;
             }
         };
-        let Some(target) = self.gameplay.puppet(throw.target) else {
-            return;
+        let to = match self.gameplay.puppet(throw.target) {
+            Some(target) => target.shoot_target(),
+            None => match self.gameplay.entity_position(throw.target) {
+                Some(at) => at,
+                None => return,
+            },
         };
-        let to = target.shoot_target();
         let Some(from) = self.gameplay.puppet(throw.from) else {
             return;
         };
@@ -2143,18 +2142,22 @@ impl PlaySession {
         let offset = to - origin;
         let flat = Vec3::new(offset.x, 0.0, offset.z);
         let distance = flat.length().max(0.1);
-        // The original solves for the speed that lands on the target at the pitch the
-        // thrower's throw description gives; a projectile that does not fall flies straight.
+        // T09-262: the original's throw reads the thrower's own throw description (the pitch added to
+        // the elevation, the under-hit, the lead and the speed window); a projectile that does not
+        // fall flies straight.
         let velocity = if class.falls_under_gravity && gravity > 0.0 {
-            let mut pitch = THROWN_TOOL_PITCH.to_radians();
-            while distance * pitch.tan() <= offset.y + 1.0 && pitch < 1.5 {
-                pitch += 0.1;
-            }
-            let drop = (distance * pitch.tan() - offset.y).max(1.0);
-            let over_ground = distance * (gravity / (2.0 * drop)).sqrt();
+            let target_velocity = self
+                .gameplay
+                .puppet(throw.target)
+                .map_or(self.walker.velocity, |p| p.velocity);
+            let velocity = self
+                .gameplay
+                .throw_description(throw.from, throw.description.as_deref())
+                .launch_velocity(origin, to, target_velocity, gravity);
             // The flight must not end in mid-air.
+            let over_ground = Vec3::new(velocity.x, 0.0, velocity.z).length().max(0.1);
             class.life_time = class.life_time.max(distance / over_ground + 1.0);
-            flat / distance * over_ground + Vec3::Y * (over_ground * pitch.tan())
+            velocity
         } else {
             offset.normalize_or_zero() * class.flying_speed.max(1.0)
         };

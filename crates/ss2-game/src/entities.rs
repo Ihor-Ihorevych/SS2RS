@@ -1395,6 +1395,11 @@ impl ResolveFiles {
     }
 }
 
+/// The widest hull radius, metres, a boss has and still collides with the scenery as any character does
+/// (T09-262): Kleerofski's is 1.0 m, the Transformer's 1.9 m (a hanging prop of its arena stops it for good),
+/// Kwongo's 130 m.
+const ORDINARY_BOSS_RADIUS: f32 = 1.5;
+
 /// What a puppet model's default mechanism gives: the hull it collides with, every primitive
 /// hull of it and its mass.
 type ModelHulls = (
@@ -1545,6 +1550,14 @@ impl PuppetRuntime {
             direction: Vec3::ZERO,
             point: self.position,
         })
+    }
+}
+
+impl PuppetRuntime {
+    /// Whether nothing stops this puppet on its way: a boss whose model hull is wider than
+    /// [`ORDINARY_BOSS_RADIUS`] (T09-262; **stand-in**, the hull of such a boss catches on the scenery).
+    fn walks_free(&self) -> bool {
+        self.script.boss && self.hull.radius > ORDINARY_BOSS_RADIUS
     }
 }
 
@@ -5519,13 +5532,15 @@ impl GameplayWorld {
         };
         // T09-130: the puppets that keep each other out, and the players ([`crate::hull::Crowd`]).
         let mut crowd = crate::hull::Crowd::new();
-        // T09-235, **stand-in** (T09-172): a boss is not in it. Its hull is taken from its model
-        // (130 m of radius for Kwongo), so the characters around it were pushed out of it a metre
-        // a tick and the catapults' crews shook in place; nothing stops a boss either (below).
+        // T09-235, **stand-in** (T09-172): a boss whose model hull is wider than
+        // [`ORDINARY_BOSS_RADIUS`] is not in it (T09-262: the others are as any character). Its hull
+        // is taken from its model (130 m of radius for Kwongo), so the characters around it were
+        // pushed out of it a metre a tick and the catapults' crews shook in place; nothing stops
+        // such a boss either (below).
         for puppet in self
             .puppets
             .values()
-            .filter(|p| p.present() && !p.script.boss)
+            .filter(|p| p.present() && !p.walks_free())
         {
             if puppet.walks_on_ground() {
                 crowd.add_puppet(
@@ -6608,7 +6623,9 @@ impl GameplayWorld {
                 // T09-020a, **stand-in**: nothing stops a boss on its path, nor turns it aside.
                 // The hull taken from its model (130 m of radius for the first one) catches on
                 // the arena's scenery and on every puppet around it.
-                let free = puppet.script.boss;
+                // T09-262: a boss of an ordinary size (Kleerofski, ZumZum) is stopped by the walls, the
+                // bodies and the props as every character is.
+                let free = puppet.walks_free();
                 let statics = !free;
                 let me = crate::hull::Body {
                     feet: from,
