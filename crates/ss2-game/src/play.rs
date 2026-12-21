@@ -42,8 +42,8 @@ use crate::debug_viz::ImpactMarks;
 use crate::difficulty::{CoopScaling, Difficulty, DifficultyTable, Effective, Modifiers};
 use crate::enemy_bullets::{self, BulletShot, DrawnPairs, PlayerBody, RayContext, RayEnd};
 use crate::entities::{
-    AttackTarget, BarrierMover, EffectEvent, GameplayError, GameplayWorld, USAGE_DISTANCE,
-    UsageTarget,
+    AttackTarget, BarrierMover, EffectEvent, GameplayError, GameplayWorld, ResetKind,
+    USAGE_DISTANCE, UsageTarget,
 };
 use crate::flames::Flames;
 use crate::freefly::{FreeFlyCamera, FreeFlyConfig, FreeFlyInput};
@@ -1338,7 +1338,7 @@ impl PlaySession {
             return;
         }
         if self.return_pending {
-            self.return_to_chapter(true);
+            self.return_to_chapter(ResetKind::Death);
             // The team starts the chapter again together.
             if self.is_coop() {
                 self.revive_if_out();
@@ -3290,7 +3290,7 @@ impl PlaySession {
         for info in self.seat_info.iter_mut().flatten() {
             info.lives = None;
         }
-        self.return_to_chapter(false);
+        self.return_to_chapter(ResetKind::Continue);
         self.boot = Some(PlayerBoot::Continue);
         if self.is_coop() {
             for slot in self.seated() {
@@ -3320,7 +3320,12 @@ impl PlaySession {
         let before = match boot {
             PlayerBoot::Respawn => saved.unwrap_or(before),
             PlayerBoot::Continue => before,
+            // The player as the chapter began; a chapter without a saved player starts from the chapter.
+            PlayerBoot::Restart => saved.unwrap_or(before),
         };
+        if boot == PlayerBoot::Restart && saved.is_some() {
+            return saved.cloned();
+        }
         Some(chapter.reboot(boot, before, self.gameplay.earlier_chapter_weapons()))
     }
 

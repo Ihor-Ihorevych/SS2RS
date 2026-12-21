@@ -25,6 +25,8 @@ pub enum Question {
     LeaveCoopClient,
     /// T08-073: the pause menu's Quit while hosting a co-op game: it ends the game for everybody.
     LeaveCoopHost,
+    /// T09-241: the pause menu's Restart Chapter (`ETRSInGameMenu`): the chapter starts again.
+    RestartChapter,
     /// An options page left (or another opened from it) with edits waiting for Apply: asked by the options panel,
     /// never by the menu.
     ApplyChanges,
@@ -43,6 +45,10 @@ impl Question {
             Question::QuitProgram => &["Are you serious?"],
             Question::LeaveGame => &[
                 "Do you want to leave the game?",
+                "All progress in this chapter will be lost.",
+            ],
+            Question::RestartChapter => &[
+                "Are you sure you want to restart this chapter?",
                 "All progress in this chapter will be lost.",
             ],
             Question::LeaveCoopClient => &["Leave the game?"],

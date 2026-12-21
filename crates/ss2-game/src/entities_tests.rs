@@ -5544,6 +5544,30 @@ fn a_reset_to_a_chapter_boots_the_level_again_without_the_chapters_before() {
     assert!(!world.items.contains_key(&since));
 }
 
+/// T09-241: a restart of the chapter gives the secrets back as the chapter began and the treasure with them;
+/// a death leaves the secrets found.
+#[test]
+fn a_chapter_restart_gives_the_secrets_back() {
+    use crate::entities::ResetKind;
+
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&chapter_chain_records(1, [10, 11, 12], 20));
+    let second = report.entities[2].1.unwrap();
+    let level = world.clone();
+    world.set_start_chapter(second);
+    world.boot_macros();
+    let mut save = world.chapter_save().unwrap();
+    world.restore_secrets(&super::chapters::SecretSave {
+        found: std::collections::BTreeMap::new(),
+        count: 3,
+    });
+
+    world.reset_to_chapter_as(&level, &mut save, ResetKind::Death);
+    assert_eq!(world.secrets_found(), 3, "a death leaves the secrets found");
+    world.reset_to_chapter_as(&level, &mut save, ResetKind::Restart);
+    assert_eq!(world.secrets_found(), 0, "a restart takes them back");
+}
+
 #[test]
 fn chapter_start_finishes_the_chapters_passed_and_starts_the_target() {
     use ss2_sim::wld_macro::{MacroStatement, ObjExpr};

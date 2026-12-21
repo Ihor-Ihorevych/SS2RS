@@ -1384,6 +1384,20 @@ impl GameplayWorld {
         self.flow.secrets_found = other.flow.secrets_found;
     }
 
+    /// Which secrets are found now, for the chapter save (T09-241).
+    pub(super) fn secret_save(&self) -> super::chapters::SecretSave {
+        super::chapters::SecretSave {
+            found: self.flow.secrets.clone(),
+            count: self.flow.secrets_found,
+        }
+    }
+
+    /// Put the secrets back as `save` kept them (T09-241).
+    pub(super) fn restore_secrets(&mut self, save: &super::chapters::SecretSave) {
+        self.flow.secrets.clone_from(&save.found);
+        self.flow.secrets_found = save.count;
+    }
+
     /// The objectives' and beacons' states now, for the chapter save (T09-210).
     pub(super) fn objective_save(&self) -> ObjectiveSave {
         ObjectiveSave {

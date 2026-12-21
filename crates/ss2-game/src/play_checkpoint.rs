@@ -26,9 +26,11 @@ use ss2_sim::EntityId;
 
 use super::PlaySession;
 use crate::campaign::PlayerCarry;
-use crate::entities::{ChapterPlacement, ChapterSave};
+use crate::chapter_start::PlayerBoot;
+use crate::entities::{ChapterPlacement, ChapterSave, ResetKind};
 use crate::flames::Flames;
 use crate::items::PlayerPickups;
+use crate::player::PlayerVitals;
 
 /// How far above a chapter's placement the search for the ground starts, metres
 /// (`chapter-restore-players.md` section 2.8).
@@ -45,6 +47,11 @@ pub(super) struct Checkpoint {
     kills: u32,
     /// What the player held, once the owner of the inventory has said.
     pub(super) carry: Option<PlayerCarry>,
+    /// The lives left, whether they are out, and the score when the chapter began (T09-241).
+    #[serde(default)]
+    lives: Option<(u32, bool)>,
+    #[serde(default)]
+    score: i64,
 }
 
 impl PlaySession {
@@ -101,6 +108,8 @@ impl PlaySession {
             pickups: self.pickups.clone(),
             kills: self.kills,
             carry: None,
+            lives: Some(self.game_mode.lives_state()),
+            score: self.game_mode.score(),
         });
         self.coop_note(super::coop_replication::NetEvent::Checkpoint);
     }
@@ -108,7 +117,7 @@ impl PlaySession {
     /// Reset the level to the current chapter and put the player at its placement; a level
     /// without chapters only puts the player back at its start. `death` says whether the treasure
     /// taken since the chapter began stays taken (a death or a fall, not a continue).
-    pub(super) fn return_to_chapter(&mut self, death: bool) {
+    pub(super) fn return_to_chapter(&mut self, kind: ResetKind) {
         self.return_pending = false;
         self.dying = None;
         self.abyss_fall = None;
@@ -122,7 +131,7 @@ impl PlaySession {
             return;
         };
         self.gameplay
-            .reset_to_chapter(level, &mut checkpoint.save, death);
+            .reset_to_chapter_as(level, &mut checkpoint.save, kind);
         self.pickups = checkpoint.pickups.clone();
         self.kills = checkpoint.kills;
         // Nothing the player rode or held is left of the world before.
@@ -153,6 +162,51 @@ impl PlaySession {
             chapter: chapter.to_u64(),
         });
         self.respawn();
+    }
+
+    /// "Restart Chapter" of the in-game menu (T09-241, boot type 3, `chapter-restore-players.md` row 3):
+    /// the world goes back to the current chapter as on a death, but the secrets and the treasure
+    /// come back too, and every seated player is rebuilt as the chapter began: health, armour,
+    /// ammunition and weapons (the owner of the inventory takes them from [`Self::boot_inventory`]),
+    /// lives, score and kills. A replica never restarts (the host decides); `false` then, and for a
+    /// level without a chapter chain.
+    pub fn restart_chapter(&mut self) -> bool {
+        if self.is_replica() || self.checkpoint.is_none() || self.level_boot.is_none() {
+            return false;
+        }
+        self.return_to_chapter(ResetKind::Restart);
+        self.rebuild_player();
+        if self.is_coop() {
+            let lives = self.checkpoint.as_ref().and_then(|c| c.lives);
+            for info in self.seat_info.iter_mut().flatten() {
+                info.lives = lives;
+            }
+            for slot in self.seated() {
+                if slot != self.active {
+                    self.as_player(slot, |s| {
+                        s.respawn_in_team();
+                        s.rebuild_player();
+                    });
+                }
+            }
+        }
+        true
+    }
+
+    /// The active player as the chapter's saved player had him: vitals, lives and score.
+    fn rebuild_player(&mut self) {
+        let Some(checkpoint) = &self.checkpoint else {
+            return;
+        };
+        let (lives, score) = (checkpoint.lives, checkpoint.score);
+        if let Some(carry) = &checkpoint.carry {
+            self.vitals = PlayerVitals::spawn(carry.health as f32, carry.armor as f32);
+        }
+        if let Some((left, over)) = lives {
+            self.game_mode.set_lives_state(left, over);
+        }
+        self.game_mode.set_score(score);
+        self.boot = Some(PlayerBoot::Restart);
     }
 
     /// Where a player starts now, feet and heading: the current chapter's placement, or the

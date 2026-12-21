@@ -52,7 +52,8 @@ impl AppState {
             | MenuCommand::Resume
             | MenuCommand::ContinueGame
             | MenuCommand::ContinuePlaying
-            | MenuCommand::RestartLevel => self.scene = Scene::Playing,
+            | MenuCommand::RestartLevel
+            | MenuCommand::RestartChapter => self.scene = Scene::Playing,
             // The menu stays the scene: the wizard shows over it until it closes (`app`).
             MenuCommand::QuitToMenu | MenuCommand::ChooseGameFolder => self.scene = Scene::Menu,
             MenuCommand::Quit => fx.exit = true,
@@ -106,7 +107,11 @@ mod tests {
     /// what to do with the session: reset lives and respawn, or build a fresh one).
     #[test]
     fn continue_playing_and_restart_level_enter_playing() {
-        for cmd in [MenuCommand::ContinuePlaying, MenuCommand::RestartLevel] {
+        for cmd in [
+            MenuCommand::ContinuePlaying,
+            MenuCommand::RestartLevel,
+            MenuCommand::RestartChapter,
+        ] {
             let mut s = state();
             s.scene = Scene::Menu;
             assert_eq!(s.apply(cmd), Effects::default());

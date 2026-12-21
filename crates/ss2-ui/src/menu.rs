@@ -78,6 +78,9 @@ pub enum MenuCommand {
     ContinuePlaying,
     /// "Restart Level" on the game-over screen: boot type 5, a fresh session of the same level.
     RestartLevel,
+    /// "Restart Chapter" of the in-game menu, once the question was answered yes (T09-241, boot type 3): the world
+    /// goes back to the current chapter and the player to the chapter's saved player. Never sent on a co-op client.
+    RestartChapter,
     /// "Single Player" of the original's main menu: the host shows the profile list first and, when the player has chosen
     /// a profile, calls [`Menu::open_single`] (T10-094).
     OpenProfiles,
@@ -121,6 +124,8 @@ pub(crate) enum Action {
     ContinuePlaying,
     RestartLevel,
     NewCampaign(u8),
+    /// The in-game menu's "Restart Chapter": asks first, and does nothing on a co-op client (T09-241).
+    AskRestartChapter,
     Open(ScreenId),
     /// The profile list before the single player screen (T10-094).
     Profiles,
@@ -394,6 +399,10 @@ pub(crate) fn items(screen: ScreenId) -> &'static [Item] {
             Item::Button {
                 label: "OPTIONS",
                 action: Open(ScreenId::Options),
+            },
+            Item::Button {
+                label: "RESTART CHAPTER",
+                action: AskRestartChapter,
             },
             Item::Button {
                 label: "QUIT",
@@ -743,6 +752,7 @@ impl Menu {
                     self.question = None;
                     match question {
                         Question::QuitProgram => self.perform(Action::Quit),
+                        Question::RestartChapter => vec![MenuCommand::RestartChapter],
                         Question::LeaveGame
                         | Question::LeaveCoopClient
                         | Question::LeaveCoopHost => self.perform(Action::QuitToMenu),
@@ -865,6 +875,14 @@ impl Menu {
             Action::ChooseGameFolder => vec![MenuCommand::ChooseGameFolder],
             Action::ContinuePlaying => vec![MenuCommand::ContinuePlaying],
             Action::RestartLevel => vec![MenuCommand::RestartLevel],
+            Action::AskRestartChapter => {
+                // Only the host decides a restart in a co-op game (T09-241).
+                if self.coop_role != CoopRole::Client {
+                    self.pressed = None;
+                    self.question = Some(Asked::new(Question::RestartChapter));
+                }
+                Vec::new()
+            }
             Action::NewCampaign(difficulty) => vec![MenuCommand::NewCampaign(difficulty)],
             Action::QuitToMenu => {
                 self.open_main();
@@ -1219,5 +1237,58 @@ mod tests {
             m.question.as_ref().map(|a| a.question),
             Some(Question::LeaveCoopHost)
         );
+    }
+
+    /// The in-game menu with the original's labels, the cursor on "RESTART CHAPTER".
+    fn restart_chapter_focused(role: CoopRole) -> Menu {
+        let mut m = Menu::new(Settings::default());
+        m.set_original(true);
+        m.open_pause();
+        m.set_coop_role(role);
+        nav_n(&mut m, NavInput::Down, 4);
+        assert_eq!(
+            items(m.screen())[m.focused().unwrap()],
+            Item::Button {
+                label: "RESTART CHAPTER",
+                action: Action::AskRestartChapter
+            }
+        );
+        m
+    }
+
+    #[test]
+    fn restart_chapter_asks_first_and_only_yes_restarts() {
+        let mut m = restart_chapter_focused(CoopRole::None);
+        assert!(nav(&mut m, NavInput::Activate).is_empty());
+        assert_eq!(
+            m.question().map(|q| q.lines),
+            Some(Question::RestartChapter.lines())
+        );
+        assert!(
+            Question::RestartChapter.lines()[0]
+                .starts_with("Are you sure you want to restart this chapter")
+        );
+        // The question opens on "No": Back is swallowed and Enter cancels.
+        assert!(nav(&mut m, NavInput::Back).is_empty());
+        assert!(nav(&mut m, NavInput::Activate).is_empty());
+        assert!(m.question().is_none(), "cancelled");
+
+        nav(&mut m, NavInput::Activate);
+        nav(&mut m, NavInput::Left);
+        assert_eq!(
+            nav(&mut m, NavInput::Activate),
+            vec![MenuCommand::RestartChapter]
+        );
+    }
+
+    #[test]
+    fn a_co_op_host_may_restart_the_chapter_but_a_client_may_not() {
+        let mut host = restart_chapter_focused(CoopRole::Host);
+        nav(&mut host, NavInput::Activate);
+        assert!(host.question().is_some());
+
+        let mut client = restart_chapter_focused(CoopRole::Client);
+        assert!(nav(&mut client, NavInput::Activate).is_empty());
+        assert!(client.question().is_none(), "nothing is asked");
     }
 }
