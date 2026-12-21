@@ -312,12 +312,14 @@ fn run_level(id: &str, budget_s: f64) {
         );
         eprintln!("T08-054 {id}: a moving puppet lags: {d}");
     }
-    // T08-057: a team wipe. Both players die, press fire to come back, the level goes back to its chapter,
+    // T08-057: the host makes its world again (a team out of lives, "Continue playing" on the game-over
+    // screen, T08-023b). Both players die, the host continues, the level goes back to its chapter,
     // and the replica has to follow: after a settle the two worlds are the same.
     let epoch_before = hg.0.world_epoch();
     for slot in [PlayerSlot(0), PlayerSlot(1)] {
         hg.0.as_seat(slot, |s| s.hurt_by_world(1.0e6));
     }
+    hg.0.continue_after_game_over();
     for k in 0..600u32 {
         now += FRAME_US;
         let press = NetInput {

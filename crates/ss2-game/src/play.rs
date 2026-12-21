@@ -1090,6 +1090,7 @@ impl PlaySession {
             // so arrival here is a proximity check instead (`ProjectileWorld::detonate_near`'s own
             // module docs), not a second physics sweep.
             self.for_each_player(Self::catch_enemy_shots);
+            self.for_each_player(Self::catch_friendly_shots);
             // T09-311: the spawnees that carrying projectiles brought appear where those ended.
             let mut delivered = false;
             for (token, at) in self.projectiles.take_deliveries() {
@@ -1379,6 +1380,76 @@ impl PlaySession {
                     dealer: Dealer::Puppet(explosion.owner),
                     direction: Vec3::ZERO,
                     point: explosion.position,
+                });
+            }
+        }
+    }
+
+    /// T08-023b: with friendly fire on, a projectile of another player's seat that reaches this
+    /// player's hull hits it as an enemy's does (the original refuses it with the option off:
+    /// `ReceivesDamageFrom`). The blast that follows is the explosion path's.
+    fn catch_friendly_shots(&mut self) {
+        if !self.friendly_fire_on() || !self.vitals.is_alive() {
+            return;
+        }
+        let hull = self.hit_hull();
+        while let Some(explosion) =
+            self.projectiles
+                .detonate_seat_shot_where(PLAYER_TARGET, self.active.0, |at| {
+                    (hull.axis_distance(at) <= ENEMY_SHOT_HIT_RADIUS).then_some(at)
+                })
+        {
+            self.impact_marks.record(explosion.position);
+            let amount = explosion.direct_damage + explosion.area_damage;
+            if amount > 0.0 {
+                self.apply_damage_to_player(Damage {
+                    amount,
+                    damage_type: explosion.damage_type,
+                    dealer: Dealer::Puppet(explosion.owner),
+                    direction: Vec3::ZERO,
+                    point: explosion.position,
+                });
+            }
+        }
+    }
+
+    /// T08-023b: with friendly fire on, a hitscan pellet of the active seat that reaches another
+    /// seat's body before whatever stopped it hurts that player.
+    fn hurt_seats_with_pellets(&mut self, outcome: &FireOutcome) {
+        let Some((amount, damage_type)) = outcome.pellet_damage else {
+            return;
+        };
+        if amount <= 0.0 || !self.is_coop() || !self.friendly_fire_on() {
+            return;
+        }
+        let shooter = self.active;
+        for slot in self.seated() {
+            if slot == shooter {
+                continue;
+            }
+            let Some(Some(hull)) = self.as_player(slot, |s| {
+                (s.vitals.is_alive() && s.mode == Mode::Walk).then(|| s.hit_hull())
+            }) else {
+                continue;
+            };
+            let (low, high) = hull.bounds();
+            let target = Aabb::new(low, high);
+            for pellet in &outcome.hitscan {
+                let Some(entry) = ray_into_box(pellet.origin, pellet.direction, target) else {
+                    continue;
+                };
+                if entry > pellet.distance {
+                    continue;
+                }
+                let point = pellet.origin + pellet.direction * entry;
+                self.as_player(slot, |s| {
+                    s.apply_damage_to_player(Damage {
+                        amount,
+                        damage_type,
+                        dealer: Dealer::Puppet(PLAYER_TARGET),
+                        direction: pellet.direction,
+                        point,
+                    });
                 });
             }
         }
@@ -1853,7 +1924,7 @@ impl PlaySession {
             // seat it is friendly fire, which a team has off by default.
             let by_player = explosion.owner == PLAYER_TARGET;
             let own = by_player && explosion.shooter == self.active.0;
-            if by_player && !own && !self.coop_friendly_fire {
+            if by_player && !own && !self.friendly_fire_on() {
                 continue;
             }
             let reached = points
@@ -2418,6 +2489,10 @@ impl PlaySession {
                     tracing::info!(dealer = ?damage.dealer, "T09-002: the player died with no lives left; game over");
                     // T10-044: the view sinks over the body as in any death; no fire press respawns.
                     self.lie_dead();
+                    // T08-023b: the last player with a life died: the clients are told.
+                    if self.is_coop() && self.game_over() {
+                        self.coop_note(coop_replication::NetEvent::TeamOutOfLives);
+                    }
                 }
             }
         }
@@ -3514,6 +3589,8 @@ impl PlaySession {
         if self.gameplay.sync_deaths() > 0 {
             self.physics.set_dynamic(self.gameplay.colliders());
         }
+        // T08-023b: friendly fire on, a pellet that met another player's body hurts him.
+        self.hurt_seats_with_pellets(&outcome);
         // T09-039: a fading mark at every hitscan pellet's own end point — the hit point, or the
         // ray's full range when nothing was hit (`crate::hitscan::HitscanHit::point` docs); marking
         // a miss's own end point too is a simplification (module docs), not a limitation of the

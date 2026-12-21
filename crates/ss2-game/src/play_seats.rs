@@ -146,6 +146,12 @@ impl PlaySession {
         };
         self.exchange(&mut state);
         self.parked[self.active.index()] = Some(state);
+        // T08-023b: a life given to the seat that was active (an extra-life item, the score)
+        // goes to every other seat too.
+        let shared = self.game_mode.take_shared_lives();
+        if shared > 0 && self.seat_count() > 1 {
+            self.share_lives(shared);
+        }
         // T08-055: the lives go with the seat.
         let held = self.game_mode.lives_state();
         if let Some(Some(info)) = self.seat_info.get_mut(self.active.index()) {
@@ -163,6 +169,26 @@ impl PlaySession {
         self.projectiles.set_launch_slot(slot.0);
         self.gameplay.set_acting_slot(u32::from(slot.0));
         true
+    }
+
+    /// Give `n` extra lives to every seated player except the active seat, which already has
+    /// them (T08-023b). A seat that had run out of lives gets its life as the one its next
+    /// respawn uses, so it can come back.
+    fn share_lives(&mut self, n: u32) {
+        let active = self.active.index();
+        let max = self.game_mode.rules().max_lives();
+        for (i, seat) in self.seat_info.iter_mut().enumerate() {
+            let Some(info) = seat else { continue };
+            if i == active {
+                continue;
+            }
+            let (lives, over) = info.lives.unwrap_or((max, false));
+            info.lives = Some(if over {
+                (n - 1, false)
+            } else {
+                (lives.saturating_add(n), false)
+            });
+        }
     }
 
     /// Run `f` with `slot`'s state in the session's fields, then put the previous seat back.
@@ -245,6 +271,14 @@ impl PlaySession {
     /// Whether the blasts of one player hurt the others (T08-052; off by default).
     pub fn set_coop_friendly_fire(&mut self, on: bool) {
         self.coop_friendly_fire = on;
+    }
+
+    /// Whether a player's shots, blasts and kicks hurt the other players: the session option
+    /// `sgp_bFriendlyFire` (the host's [`GameRuleToggles`](crate::rules::GameRuleToggles)) or
+    /// [`Self::set_coop_friendly_fire`]. Off by default (T08-023b).
+    #[must_use]
+    pub fn friendly_fire_on(&self) -> bool {
+        self.coop_friendly_fire || self.game_mode.rules().friendly_fire()
     }
 
     /// Credit a kill worth `score` to the seat `slot` (T08-052).
@@ -421,6 +455,8 @@ impl PlaySession {
         // T08-051: a new client gets a whole snapshot first.
         self.coop_resync(slot);
         self.parked[slot.index()] = Some(Box::new(PlayerState::new(self.scene.start().position)));
+        // Lives given while this was a lone player's session are not a team's to share.
+        self.game_mode.take_shared_lives();
         self.player_count = u8::try_from(self.seat_count()).unwrap_or(1).max(1);
         // T09-055: the enemies' strength follows the seats connected right now, on every hit
         // (`push_session_rules`), not a factor frozen into the enemies' health at spawn.
