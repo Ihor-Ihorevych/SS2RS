@@ -43,15 +43,16 @@ fn puppet(id: u32, at: [f32; 3]) -> Record {
     .member("SPuppetEntity", "en_baAlignment", RecordValue::Int(1))
 }
 
+/// A treasure: it goes for everybody when taken, as the host alone has this item (a pack that stays would not).
 fn item(id: u32, at: [f32; 3]) -> Record {
     Record {
         placement: Some(Transform::from_translation(at)),
-        ..Record::new(id, "SHealthItemMEntity")
+        ..Record::new(id, "STreasureItemSEntity")
     }
     .member(
         "CEntityProperties",
         "4",
-        RecordValue::Text("SHealthItemMEntity".into()),
+        RecordValue::Text("STreasureItemSEntity".into()),
     )
     .member("CEntity", "1", RecordValue::Int(id.into()))
 }
