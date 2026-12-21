@@ -689,7 +689,7 @@ impl Ground {
     /// crush rule; here (a **stand-in**, the same one [`Self::resolve_with`] uses for a puppet
     /// that was put into a wall) the puppet is moved to the nearest place round it where the hull
     /// is free, and looks for its floor again there. `None` when it does not stand, stands free,
-    /// or nothing within [`PUSH_REACH`] is free (it stays where it is).
+    /// or nothing within `PUSH_REACH` is free (it stays where it is).
     pub fn unwedge<S: SpatialQuery + ?Sized>(
         &mut self,
         env: &GroundEnv<'_, S>,
