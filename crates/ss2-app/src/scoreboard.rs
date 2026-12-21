@@ -40,14 +40,10 @@ pub(crate) fn cells(row: &Row) -> [String; 5] {
     ]
 }
 
-/// The rows, the best first (most kills; unknown kills last, then by name so the order does not jump).
+/// The rows by seat (T08-073): the host (slot 0) first on every machine, so the order is the same everywhere and does
+/// not jump while kills change; the own row is marked "(you)".
 pub(crate) fn sorted(mut rows: Vec<Row>) -> Vec<Row> {
-    rows.sort_by(|a, b| {
-        b.kills
-            .cmp(&a.kills)
-            .then_with(|| a.deaths.cmp(&b.deaths))
-            .then_with(|| a.name.cmp(&b.name))
-    });
+    rows.sort_by_key(|r| r.slot);
     rows
 }
 
@@ -140,14 +136,21 @@ mod tests {
     }
 
     #[test]
-    fn the_best_player_is_first_and_unknown_kills_last() {
+    fn rows_are_in_slot_order_with_the_host_first_on_every_machine() {
+        let at = |slot: u8, name: &str, local: bool| {
+            let mut r = row(name, Some(u32::from(slot) * 9), 0, local);
+            r.slot = slot;
+            r
+        };
+        // A client's own row (slot 2) arrives in any order; the host is first.
         let rows = sorted(vec![
-            row("b", None, 0, false),
-            row("a", Some(1), 3, false),
-            row("c", Some(4), 1, true),
+            at(2, "c", true),
+            at(0, "host", false),
+            at(1, "b", false),
         ]);
-        let names: Vec<_> = rows.iter().map(|r| r.name.as_str()).collect();
-        assert_eq!(names, ["c", "a", "b"]);
+        let slots: Vec<_> = rows.iter().map(|r| r.slot).collect();
+        assert_eq!(slots, [0, 1, 2]);
+        assert!(cells(&rows[2])[0].ends_with("(you)"));
     }
 
     #[test]

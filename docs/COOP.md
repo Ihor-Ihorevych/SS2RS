@@ -196,3 +196,5 @@ Data-gated tests on real levels need the game: set `SS2_DATA_DIR` to the game fo
 **Desync detector:** `ss2_game::coop_debug::first_difference(&host, &replica)` compares a host session with a replica session
 (players, puppets, items, props, doors, corpses, progress) and returns the first differing field with both values, or `None`.
 The tests in `coop_desync_tests.rs`, `coop_coverage_tests.rs` and `coop_real_level_tests.rs` call it after scripted runs.
+
+**Leaving a game (T08-073):** Esc, QUIT asks "Leave the game?" (a host: "Leave? This ends the game for everybody."), says goodbye and returns to the main menu; a client lands on the Join form with its last address. The F2 scoreboard lists players by seat, the host first, on every machine.

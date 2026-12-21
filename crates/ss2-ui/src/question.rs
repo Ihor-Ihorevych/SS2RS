@@ -21,6 +21,10 @@ pub enum Question {
     QuitProgram,
     /// The pause menu's Quit: leave the level for the main menu.
     LeaveGame,
+    /// T08-073: the pause menu's Quit while connected to a co-op host: leave for the main menu.
+    LeaveCoopClient,
+    /// T08-073: the pause menu's Quit while hosting a co-op game: it ends the game for everybody.
+    LeaveCoopHost,
     /// An options page left (or another opened from it) with edits waiting for Apply: asked by the options panel,
     /// never by the menu.
     ApplyChanges,
@@ -41,6 +45,8 @@ impl Question {
                 "Do you want to leave the game?",
                 "All progress in this chapter will be lost.",
             ],
+            Question::LeaveCoopClient => &["Leave the game?"],
+            Question::LeaveCoopHost => &["Leave? This ends the game for everybody."],
             // `ETRSVideoOptionsMenu.Changed`, in the box's width on two lines.
             Question::ApplyChanges => &[
                 "A change has been detected.",
