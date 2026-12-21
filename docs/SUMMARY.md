@@ -36,6 +36,7 @@
 - [Reliable events](EVENTS.md)
 - [Netcode architecture guide](NETCODE.md)
 - [Co-op player guide](COOP.md)
+- [Co-op rules](COOP_RULES.md)
 - [Net statistics](NETSTATS.md)
 - [Replay files](REPLAY.md)
 - [Session discovery](DISCOVERY.md)

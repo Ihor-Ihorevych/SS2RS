@@ -296,3 +296,38 @@ fn a_lone_player_has_nobody_to_watch_and_the_keys_do_nothing() {
     press(&mut s, true, true);
     assert_eq!(s.spectated_slot(), None);
 }
+
+#[test]
+fn a_second_seat_makes_enemies_tougher_and_one_player_does_not() {
+    let room = Arc::new(LevelScene::test_room());
+    let physics = build_static(&room).unwrap();
+    let mut s = PlaySession::new(room, physics);
+    let solo = s.effective_difficulty().enemy_health(1000);
+    assert!(s.seat_player(PlayerSlot(1), "Two"));
+    let duo = s.effective_difficulty().enemy_health(1000);
+    assert!(duo > solo, "solo {solo}, duo {duo}");
+    assert_eq!(
+        duo * 2,
+        solo * 3,
+        "half as tough again: solo {solo}, duo {duo}"
+    );
+}
+
+#[test]
+fn a_dead_player_comes_back_where_he_died_with_a_teammate_alive() {
+    let mut s = team();
+    let slot = PlayerSlot(1);
+    let fell_at = s.player_info(slot).unwrap().feet;
+    s.as_player(slot, |s| {
+        kill(s);
+        s.ask_respawn();
+        s.respawn_in_team();
+    });
+    let now = s.player_info(slot).unwrap();
+    assert!(now.alive);
+    assert!(
+        (now.feet - fell_at).length() < 0.01,
+        "{:?} vs {fell_at:?}",
+        now.feet
+    );
+}

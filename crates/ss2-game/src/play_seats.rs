@@ -422,6 +422,10 @@ impl PlaySession {
         self.coop_resync(slot);
         self.parked[slot.index()] = Some(Box::new(PlayerState::new(self.scene.start().position)));
         self.player_count = u8::try_from(self.seat_count()).unwrap_or(1).max(1);
+        // T08-023: enemies get tougher with every extra player, as the original's formula says.
+        if self.player_count > 1 && self.coop_scaling == crate::difficulty::CoopScaling::NONE {
+            self.coop_scaling = crate::coop_rules::CoopRules::ORIGINAL.scaling();
+        }
         self.as_player(slot, |s| {
             s.respawn();
             // T08-037: a moment with no damage for a player who just came in. A stand-in: the
@@ -528,7 +532,15 @@ impl PlaySession {
     /// The player `respawn_due` brings back, in a team: no world reset, fresh values (T08-035).
     pub(super) fn respawn_in_team(&mut self) {
         self.respawn_due = false;
+        // T08-023: the original's co-op respawn is in place (`sgp_bRespawnInPlaceInCoop`) unless
+        // the death was a fall into an abyss: the player comes back where his body lay.
+        let died_at = self.walker.position;
+        let place = crate::coop_rules::CoopRules::ORIGINAL
+            .respawn_place(self.abyss_fall.is_some() || self.drive.is_some());
         self.respawn();
+        if place == crate::coop_rules::RespawnPlace::InPlace && died_at.is_finite() {
+            self.teleport(died_at);
+        }
         self.boot = Some(crate::chapter_start::PlayerBoot::Respawn);
         self.power_ups = PowerUpTimers::new();
         self.throw_wound = None;
