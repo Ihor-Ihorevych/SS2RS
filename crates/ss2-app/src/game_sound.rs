@@ -1134,6 +1134,7 @@ impl AppAudio {
         weapon: Option<u16>,
         vfs: Option<&dyn Vfs>,
         dt: f32,
+        ears: Option<&Camera>,
     ) {
         let commands = session.gameplay_mut().take_static_sound_commands();
         // The enemies' behaviour sounds and the weapons' touches are drained even with no sound
@@ -1170,7 +1171,9 @@ impl AppAudio {
                 );
             }
         }
-        if let Err(why) = audio.set_listener(&listener_from(&session.camera())) {
+        // T09-129: while a cutscene camera plays the ears are at its shot.
+        let heard = ears.copied().unwrap_or_else(|| session.camera());
+        if let Err(why) = audio.set_listener(&listener_from(&heard)) {
             tracing::debug!("listener not set: {why}");
         }
         // The reverb of the box the ears are in (a `CEnvSFXEntity`, T09-426).

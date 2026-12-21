@@ -24,8 +24,14 @@
 //! * **Skip.** The primary fire command raises `UserBreak1` and the secondary one `UserBreak2`
 //!   (T09-581), which stop the camera when user break is enabled
 //!   (`GameplayWorld::camera_user_break`). On the pad those are the triggers (the south button is
-//!   jump and does not skip). The press that skipped does not fire the weapon. Esc and Start open
+//!   jump and does not skip). The press that skipped does not fire the weapon, and a fire key
+//!   held when a camera starts is let go (`OnCameraStarted`): it fires again after a new press. Esc and Start open
 //!   the pause menu as in play: the original's menu key is read apart from the camera.
+//! * **Ears.** The sound listener sits at the camera while one plays ([`CutsceneView::listener`]).
+//! * **A camera's own text** (`SetText`): only one retail level uses it, for a placeholder caption
+//!   (T09-540); not drawn.
+//! * **HUD.** Over a shot only the elements flagged "render on camera" show: the conversation
+//!   line and the Netricsa icon (T09-582); the other messages wait on the HUD queue.
 //! * **Stand-in:** the original's HUD gets a "camera active" flag whose effect was not followed;
 //!   the app draws no HUD while a camera plays (script messages included until T09-092 draws
 //!   them).
@@ -73,6 +79,11 @@ impl CutsceneLock {
     /// Take this frame's state: whether a camera is the view, and whether primary or secondary
     /// fire is held.
     pub(crate) fn step(&mut self, camera: bool, fire_held: bool) {
+        // `OnCameraStarted` lets go of the fire buttons (T09-129): a key held when a camera starts
+        // does not fire when the shot ends, only a new press does.
+        if camera && !self.camera {
+            self.wait_for_release = true;
+        }
         self.camera = camera;
         if !camera && !fire_held {
             self.wait_for_release = false;
@@ -255,6 +266,14 @@ pub(crate) struct CutsceneView {
 }
 
 impl CutsceneView {
+    /// Where the ears are while a camera plays (T09-129): the shot's own position and rotation as a
+    /// camera, `None` while none plays. It ties the play to the app clock like [`Self::frame`], so
+    /// the ears and the picture agree.
+    pub(crate) fn listener(&mut self, world: &GameplayWorld, now: f32) -> Option<Camera> {
+        self.frame(world, now, (1280.0, 720.0), 0.1)
+            .map(|f| f.camera)
+    }
+
     /// The frame to show now, or `None` while no camera plays (the player's own view shows).
     /// `now` is the app's animation clock, `window` its size in pixels, `near` the near plane the
     /// player's own camera uses. A new play is tied to the app clock the first time it is seen, at
