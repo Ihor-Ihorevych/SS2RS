@@ -2386,7 +2386,19 @@ impl App {
                 if let Some(coop) = &mut self.coop {
                     // T08-043: a client's grenade is thrown by the host: the press goes with the input.
                     if coop.is_client() && self.controls.take_throw_grenade() {
-                        coop.note_grenade();
+                        // T08-070: the grenade leaves the hand at once; the host's replaces it.
+                        let seq = if playing.session.gameplay().current_camera().is_none()
+                            && let Some(vfs) = self.levels.vfs()
+                            && let Some(weapons) = playing.weapons.as_ref()
+                        {
+                            playing
+                                .session
+                                .predict_hand_grenade(weapons.ammo(), vfs)
+                                .unwrap_or(None)
+                        } else {
+                            None
+                        };
+                        coop.note_grenade(seq.unwrap_or(0));
                     }
                     // T08-045: the host seat's inventory is the truth. The host tells its clients what its own
                     // player owns; a client's weapons and ammunition are overwritten from the snapshot, but the

@@ -138,8 +138,12 @@ impl SeatWeapons {
         }
         if crate::coop_keys::rising(seen_pressed, input.pressed, pressed::GRENADE) {
             // T08-066: the grenade is judged against the targets where the thrower saw them.
+            // T08-070: it carries the sequence of the client's predicted grenade, for that one to be replaced.
             let thrown = session.with_rewound_world(input.view_tick, |world| {
-                world.as_seat(slot, |s| s.throw_hand_grenade(weapons.ammo_mut(), vfs))
+                world.set_launch_shot(input.fire_seq);
+                let thrown = world.as_seat(slot, |s| s.throw_hand_grenade(weapons.ammo_mut(), vfs));
+                world.set_launch_shot(0);
+                thrown
             });
             if let Some(Err(e)) = thrown {
                 tracing::warn!(?slot, error = %e, "a seat's hand grenade could not be thrown");

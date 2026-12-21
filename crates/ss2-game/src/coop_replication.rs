@@ -558,6 +558,10 @@ pub fn apply_event(session: &mut PlaySession, bytes: &[u8]) {
     }
     let gameplay = &session.gameplay;
     if let Some(fx) = event.to_fx(&|host| gameplay.replica_local_id(host)) {
+        // T08-070: the host's burst ends the missile this client predicted of it, at once.
+        if let crate::combat_fx::CombatFx::Burst(b) = &fx {
+            session.projectiles.end_predicted_at(b.source, b.position);
+        }
         session.fx.push(fx);
         return;
     }

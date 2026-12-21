@@ -791,6 +791,8 @@ pub const PREDICTED_GRACE_TICKS: u32 = 15;
 pub const BLEND_TAU: f32 = 0.03;
 /// The host's missile older than this, seconds, is not matched with the shot before its own (T08-067).
 const FALLBACK_MATCH_AGE: f32 = 0.3;
+/// A predicted missile this close to the host's burst, metres, is the one that burst (T08-070).
+pub const BURST_MATCH_RADIUS: f32 = 4.0;
 /// A blend longer than this, metres, is not worth showing: the missile is just drawn where the host has it.
 const MAX_BLEND: f32 = 12.0;
 
@@ -880,6 +882,27 @@ impl ProjectileWorld {
     #[must_use]
     pub fn predicted_len(&self) -> usize {
         self.live.iter().filter(|p| p.predicted.is_some()).count()
+    }
+
+    /// The host's burst of a missile of `source` at `at` arrived as an event (T08-070): the predicted missile of that
+    /// kind nearest to it, within [`BURST_MATCH_RADIUS`], ends at once, without a word (the burst is drawn from the
+    /// host's event, so it never bursts twice). `true` when one ended.
+    pub fn end_predicted_at(&mut self, source: ProjectileSource, at: Vec3) -> bool {
+        let found = self
+            .live
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.predicted.is_some() && p.class.source == source)
+            .map(|(i, p)| (i, (p.position - at).length()))
+            .filter(|(_, d)| *d <= BURST_MATCH_RADIUS)
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+        match found {
+            Some((i, _)) => {
+                self.live.remove(i);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Fly the predicted missiles by `dt` (T08-067): straight, with gravity for what falls; one that meets
