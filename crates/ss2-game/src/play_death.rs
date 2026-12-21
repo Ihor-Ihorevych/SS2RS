@@ -139,15 +139,6 @@ impl PlaySession {
         }
     }
 
-    /// Whether a seat other than the active one has a living body.
-    pub(super) fn teammate_alive(&self) -> bool {
-        self.seat_info.iter().enumerate().any(|(i, seat)| {
-            seat.is_some()
-                && i != self.active.index()
-                && self.parked[i].as_ref().is_some_and(|p| p.vitals.is_alive())
-        })
-    }
-
     /// Hurts the active seat's player as the world does (a hazard, not a fight), for tests that
     /// need a death or a team wipe (T08-057).
     pub fn hurt_by_world(&mut self, amount: f32) {
@@ -180,10 +171,12 @@ impl PlaySession {
     }
 
     pub(super) fn ask_respawn(&mut self) {
-        // T08-035: in a team a player comes back alone; the world is not reset for it.
-        // With everybody dead the team starts the chapter again, as a lone player's death does
-        // (T08-052).
-        if self.is_coop() && self.teammate_alive() {
+        // T08-035, T08-023b: in a team a player comes back alone, where the original does it
+        // too: a networked respawn boots only that player, the world is never reset, not even
+        // when every player lay dead at once (each comes back as his own fire press asks).
+        // A team out of lives is a game over for the host's screen
+        // ([`PlaySession::game_over`]), not a restart that nobody asked for.
+        if self.is_coop() {
             self.respawn_due = true;
             return;
         }

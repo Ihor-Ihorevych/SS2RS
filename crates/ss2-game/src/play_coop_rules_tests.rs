@@ -102,7 +102,7 @@ fn a_dead_player_watches_a_living_teammate() {
 }
 
 #[test]
-fn a_death_with_a_living_teammate_respawns_alone_and_a_team_wipe_restarts() {
+fn a_death_respawns_that_player_alone_even_when_everybody_lies_dead() {
     let mut s = team();
     // The second seat dies: the first is alive, so it comes back alone.
     s.as_player(PlayerSlot(1), |s| {
@@ -110,13 +110,14 @@ fn a_death_with_a_living_teammate_respawns_alone_and_a_team_wipe_restarts() {
         s.ask_respawn();
         assert!(s.respawn_due && !s.return_pending);
     });
-    // Everybody is dead now: the host's death restarts the chapter.
-    s.as_player(PlayerSlot(1), |s| s.respawn_due = false);
+    // Everybody is dead now (T08-023b): as in the original's networked game, nothing resets the
+    // world; each player comes back alone, where his own fire press asks.
     s.as_player(PlayerSlot(0), |s| {
         kill(s);
         s.ask_respawn();
-        assert!(s.return_pending && !s.respawn_due);
+        assert!(s.respawn_due && !s.return_pending);
     });
+    assert!(!s.game_over(), "lives are left");
 }
 
 #[test]
@@ -159,12 +160,11 @@ fn lives_are_the_seats_own_and_a_team_is_over_when_all_are_out() {
         assert!(s.seat_out() && !s.respawn_due, "out of lives: no respawn");
     });
     // The other seat has all its lives, so it is not out; with the host's body lying dead its
-    // fall is a wipe, and the team starts the chapter again.
+    // fall does not restart the chapter either.
     s.as_player(PlayerSlot(1), |s| {
         assert!(!s.seat_out());
         kill(s);
-        assert!(s.return_pending && !s.seat_out());
-        s.return_pending = false;
+        assert!(s.respawn_due && !s.return_pending && !s.seat_out());
         s.respawn_in_team();
     });
     assert!(!s.game_over());
@@ -172,7 +172,6 @@ fn lives_are_the_seats_own_and_a_team_is_over_when_all_are_out() {
     s.as_player(PlayerSlot(1), |s| {
         for _ in 1..max {
             kill(s);
-            s.return_pending = false;
             s.respawn_in_team();
         }
         kill(s);
@@ -334,4 +333,117 @@ fn a_dead_player_comes_back_where_he_died_with_a_teammate_alive() {
         "{:?} vs {fell_at:?}",
         now.feet
     );
+}
+
+// ---- T08-023b: friendly fire for direct shots, extra lives, a team out of lives ---------------
+
+fn pellet_at(s: &mut PlaySession, victim: PlayerSlot) -> crate::weapon_fire::FireOutcome {
+    let feet = s.as_player(victim, |s| s.feet()).unwrap();
+    let origin = feet + Vec3::new(-5.0, 1.0, 0.0);
+    crate::weapon_fire::FireOutcome {
+        hitscan: vec![crate::hitscan::HitscanHit {
+            pellet: 0,
+            origin,
+            direction: Vec3::X,
+            point: origin + Vec3::X * 100.0,
+            distance: 100.0,
+            target: None,
+            killed: false,
+            thick: None,
+        }],
+        pellet_damage: Some((10.0, DamageType::Bullet)),
+        ..crate::weapon_fire::FireOutcome::default()
+    }
+}
+
+fn health_of(s: &mut PlaySession, slot: PlayerSlot) -> f32 {
+    s.as_player(slot, |s| s.health()).unwrap()
+}
+
+#[test]
+fn a_pellet_of_one_player_hurts_the_other_only_with_friendly_fire() {
+    let mut s = team();
+    let outcome = pellet_at(&mut s, PlayerSlot(1));
+    let before = health_of(&mut s, PlayerSlot(1));
+    s.hurt_seats_with_pellets(&outcome);
+    assert_eq!(health_of(&mut s, PlayerSlot(1)), before, "off by default");
+    s.set_coop_friendly_fire(true);
+    s.hurt_seats_with_pellets(&outcome);
+    assert!(health_of(&mut s, PlayerSlot(1)) < before, "on: it hurts");
+    assert_eq!(s.active, PlayerSlot(0), "the shooter is not hurt");
+}
+
+#[test]
+fn the_rule_toggle_turns_friendly_fire_on_too() {
+    let mut s = team();
+    assert!(!s.friendly_fire_on());
+    s.game_mode_mut().rules_mut().set_friendly_fire(true);
+    assert!(s.friendly_fire_on());
+}
+
+#[test]
+fn a_shot_that_stopped_before_the_player_misses_him() {
+    let mut s = team();
+    s.set_coop_friendly_fire(true);
+    let mut outcome = pellet_at(&mut s, PlayerSlot(1));
+    outcome.hitscan[0].distance = 2.0;
+    let before = health_of(&mut s, PlayerSlot(1));
+    s.hurt_seats_with_pellets(&outcome);
+    assert_eq!(health_of(&mut s, PlayerSlot(1)), before);
+}
+
+#[test]
+fn an_extra_life_goes_to_every_seat() {
+    let mut s = team();
+    let max = s.game_mode_mut().rules().max_lives();
+    s.game_mode_mut().grant_life(1);
+    // Taking the other seat's turn hands the life on.
+    let other = s
+        .as_player(PlayerSlot(1), |s| s.game_mode().lives_state())
+        .unwrap();
+    assert_eq!(other, (max + 1, false));
+    assert_eq!(
+        s.game_mode().lives_state(),
+        (max + 1, false),
+        "the taker keeps his"
+    );
+}
+
+#[test]
+fn an_extra_life_lets_a_seat_that_was_out_come_back() {
+    let mut s = team();
+    let max = s.game_mode_mut().rules().max_lives();
+    s.as_player(PlayerSlot(1), |s| {
+        for _ in 0..=max {
+            kill(s);
+            if !s.seat_out() {
+                s.respawn_in_team();
+            }
+        }
+        assert!(s.seat_out());
+    });
+    s.game_mode_mut().grant_life(1);
+    s.as_player(PlayerSlot(1), |s| {
+        assert!(!s.seat_out(), "it may respawn again");
+    });
+}
+
+#[test]
+fn a_team_out_of_lives_is_a_game_over_and_the_host_continue_refills_everybody() {
+    let mut s = team();
+    let max = s.game_mode_mut().rules().max_lives();
+    for slot in [PlayerSlot(0), PlayerSlot(1)] {
+        s.as_player(slot, |s| {
+            for _ in 0..=max {
+                kill(s);
+                if !s.seat_out() {
+                    s.respawn_in_team();
+                }
+            }
+        });
+    }
+    assert!(s.game_over());
+    s.continue_after_game_over();
+    assert!(!s.game_over());
+    assert_eq!(s.game_mode().lives_left(), Some(max));
 }

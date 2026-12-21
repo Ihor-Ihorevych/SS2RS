@@ -332,6 +332,10 @@ pub struct SinglePlayerCampaign {
     /// Whether the last life added came from the score's threshold (the HUD pulses the score then; not saved).
     #[serde(skip)]
     last_life_by_score: bool,
+    /// Lives added since [`Self::take_shared_lives`] last asked: in co-op every added life is
+    /// given to every seat, and the session hands these on (T08-023b; not saved).
+    #[serde(skip)]
+    shared_lives: u32,
 }
 
 impl SinglePlayerCampaign {
@@ -346,6 +350,7 @@ impl SinglePlayerCampaign {
             score: 0,
             lives_added: 0,
             last_life_by_score: false,
+            shared_lives: 0,
         }
     }
 
@@ -397,6 +402,7 @@ impl SinglePlayerCampaign {
         let granted = u32::try_from((after - before).max(0)).unwrap_or(u32::MAX);
         self.lives_left = self.lives_left.saturating_add(granted);
         self.lives_added = self.lives_added.saturating_add(granted);
+        self.shared_lives = self.shared_lives.saturating_add(granted);
         if granted > 0 {
             self.last_life_by_score = true;
         }
@@ -410,6 +416,7 @@ impl SinglePlayerCampaign {
     pub fn grant_life(&mut self, n: u32) {
         self.lives_left += n;
         self.lives_added += n;
+        self.shared_lives += n;
         self.last_life_by_score = false;
     }
 
@@ -417,6 +424,12 @@ impl SinglePlayerCampaign {
     #[must_use]
     pub const fn last_life_by_score(&self) -> bool {
         self.last_life_by_score
+    }
+
+    /// The lives added since this was last called, for a team to hand to the other seats
+    /// (T08-023b: the original gives an extra life, by item or by score, to every player).
+    pub fn take_shared_lives(&mut self) -> u32 {
+        std::mem::take(&mut self.shared_lives)
     }
 
     /// How many lives were added, by score or directly, since this was last called (T10-099: the

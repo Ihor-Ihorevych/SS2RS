@@ -178,6 +178,8 @@ struct Playing {
     sniper_zoom: Option<SniperZoom>,
     /// The Serious Bomb's white-out in progress (T09-015k): how it looks and the seconds since the bomb went off.
     bomb_glare: Option<(ss2_game::bomb_glare::SeriousBombGlare, f32, f32)>,
+    /// T08-023b: the host said every player is out of lives; this client reads "Game over" until the host goes on.
+    team_out: bool,
     /// Debug visuals for live shots (T09-039): a cross per live projectile and a fading mark per
     /// hitscan/explosion impact, redrawn fresh from `session`'s own state every frame in
     /// `App::redraw`. Kept here, not on `App`, so leaving the level drops it along with
@@ -1370,6 +1372,7 @@ impl App {
             left_muzzle: Muzzle::default(),
             sniper_zoom: None,
             bomb_glare: None,
+            team_out: false,
             debug_draw,
             puppet_cache: PuppetModelCache::new(),
             puppet_draws: PuppetDraws::default(),
@@ -2530,6 +2533,12 @@ impl App {
                                 // T08-049: the host's next level is announced by the host loop; this client follows it.
                                 // T08-048: the host's statistics screen follows: its silence is not a lost connection.
                                 NetEvent::LevelExit(_) => coop.note_host_level_over(),
+                                // T08-023b: every player is out of lives; the host's screen decides what next.
+                                NetEvent::TeamOutOfLives => playing.team_out = true,
+                                NetEvent::ChapterRestored { .. } => playing.team_out = false,
+                                NetEvent::PlayerRespawned { slot } if slot == local => {
+                                    playing.team_out = false;
+                                }
                                 // T09-269: the host ended the campaign: this screen plays the same sequence.
                                 NetEvent::CampaignEnd(movie) => {
                                     coop.note_host_level_over();
@@ -3875,7 +3884,8 @@ impl App {
                     .controls
                     .keys()
                     .first_name(controls::FIRE, "Mouse Button 1");
-                self.hud.set_game_over(playing.session.game_over());
+                self.hud
+                    .set_game_over(playing.session.game_over() || playing.team_out);
                 self.hud.set_announcements(
                     playing.session.waiting_to_respawn(),
                     playing.the_end > 0.0,

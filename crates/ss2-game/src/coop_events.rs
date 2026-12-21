@@ -248,6 +248,10 @@ pub enum NetEvent {
         /// The chapter the level went back to (the null id: the level has none).
         chapter: u64,
     },
+    /// Every player is out of lives (T08-023b): a key event for the clients' "Game over". The
+    /// host's own screen decides what comes next; a restore ([`Self::ChapterRestored`]) or a
+    /// player's return ends it.
+    TeamOutOfLives,
     /// The level is over: the next one's path.
     LevelExit(String),
     /// T09-269: the scripts ended the campaign (`macTheEndSequence`): every screen plays the outro, the
@@ -502,6 +506,7 @@ impl NetEvent {
                 w.u8(slot.0);
             }
             Self::Checkpoint => w.u8(22),
+            Self::TeamOutOfLives => w.u8(30),
             Self::ChapterRestored { chapter } => {
                 w.u8(27);
                 w.u64(*chapter);
@@ -681,6 +686,7 @@ impl NetEvent {
                 slot: slot(&mut r)?,
             },
             22 => Self::Checkpoint,
+            30 => Self::TeamOutOfLives,
             28 => {
                 let n = r.u8()?;
                 let mut names = Vec::new();
