@@ -107,6 +107,9 @@ fn joint_place(record: &Record) -> Vec3 {
         .map_or(Vec3::ZERO, |t| Vec3::from_array(t.translation))
 }
 
+/// A model matrix from a snapshot this close to another, entry by entry, is the same one rounded.
+const SNAPSHOT_ROUNDING: f32 = 0.02;
+
 /// One placed prop (module docs).
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct PropRuntime {
@@ -165,6 +168,9 @@ pub struct PropRuntime {
     pub(super) loose: Option<FreeBody>,
     /// The player is carrying it: it collides with nothing and weighs on the player.
     pub(super) carried: bool,
+    /// On a co-op replica: the host says a player holds it, so it is in nobody's way (T08-071).
+    #[serde(skip)]
+    pub(super) held_elsewhere: bool,
     /// How it is turned to the view of the player carrying it (T09-176).
     pub(super) grip: Option<Quat>,
     /// Where the player took hold of it, from the middle of its hulls (T09-298): a heavy prop
@@ -210,6 +216,31 @@ impl PropRuntime {
     #[must_use]
     pub fn slider_offset(&self) -> Option<f32> {
         self.slider.map(|s| s.offset)
+    }
+
+    /// The host says its model is at `transform` now (T08-071, a co-op replica): its collision goes
+    /// with it, by the same motion from where the level put it.
+    pub(super) fn follow(&mut self, transform: Mat4) {
+        self.model_transform = transform;
+        // Where the level put it, but for the snapshot's rounding: its own hulls, not rounded ones.
+        if transform.abs_diff_eq(self.rest_transform, SNAPSHOT_ROUNDING) {
+            self.hulls.clone_from(&self.rest_hulls);
+            return;
+        }
+        let motion = transform * self.rest_transform.inverse();
+        if !motion.is_finite() {
+            return;
+        }
+        let (_, turn, _) = motion.to_scale_rotation_translation();
+        self.hulls = self
+            .rest_hulls
+            .iter()
+            .map(|h| PlacedHull {
+                position: motion.transform_point3(h.position),
+                rotation: (turn * h.rotation).normalize(),
+                ..*h
+            })
+            .collect();
     }
 
     /// Move the whole prop by `by`.
@@ -389,6 +420,7 @@ impl GameplayWorld {
             water_idle: crate::fluids::SPLASH_GAP * 4.0,
             touch_wait: 0.0,
             carried: false,
+            held_elsewhere: false,
             grip: None,
             grab: Vec3::ZERO,
             spin: Vec3::ZERO,
@@ -1008,7 +1040,10 @@ impl GameplayWorld {
 
     /// The hulls of the props still there, as moving colliders; a prop's hulls share its id.
     pub(super) fn prop_colliders(&self) -> impl Iterator<Item = DynamicCollider> + '_ {
-        let there = self.props.values().filter(|p| p.present() && !p.carried);
+        let there = self
+            .props
+            .values()
+            .filter(|p| p.present() && !p.carried && !p.held_elsewhere);
         there.flat_map(|p| {
             // T07-068: a free prop stops the player and is stood on (he pushes it).
             let free = self.prop_is_free(p);
@@ -1181,3 +1216,55 @@ impl DamageTarget for PropRuntime {
 #[cfg(test)]
 #[path = "entities_props_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+impl GameplayWorld {
+    /// T08-071 harness: a prop that is one box of half extents `half` and `mass` kilograms, its
+    /// middle at `at`.
+    pub(crate) fn test_add_box_prop(
+        &mut self,
+        record: u32,
+        at: Vec3,
+        half: Vec3,
+        mass: f32,
+    ) -> EntityId {
+        let path = format!("test/box_{record}.mdl");
+        let prop = Record {
+            placement: Some(ss2_sim::Transform::from_translation(at.to_array())),
+            ..Record::new(record, "SPropEntity")
+        }
+        .member("SPropEntity", "200", RecordValue::File(path.clone()));
+        let id = self
+            .spawn_records(&[prop])
+            .entities
+            .iter()
+            .find_map(|e| e.1)
+            .expect("a prop record spawns");
+        self.prop_mechanisms.insert(
+            (path, DEFAULT_MECHANISM.to_string()),
+            Ok(PropMechanism {
+                hulls: vec![crate::prop_hulls::TemplateHull {
+                    kind: crate::prop_hulls::HullKind::Box { half },
+                    position: Vec3::ZERO,
+                    rotation: Quat::IDENTITY,
+                    part: String::new(),
+                    body: true,
+                    hinged: false,
+                }],
+                mass,
+                ..PropMechanism::default()
+            }),
+        );
+        let mut prop = self.props.remove(&id).expect("spawned as a prop");
+        self.fit_prop(&mut prop);
+        self.props.insert(id, prop);
+        id
+    }
+
+    /// T08-071 harness: the prop `id` is in a player's hands.
+    pub(crate) fn test_set_carried(&mut self, id: EntityId, carried: bool) {
+        if let Some(p) = self.props.get_mut(&id) {
+            p.carried = carried;
+        }
+    }
+}

@@ -12,8 +12,8 @@
 //! same spawner's template (`replica_find_or_make`), and the two ids are tied
 //! together in `replica_ids`. An entity the host no longer has is removed here.
 //!
-//! **Stand-ins:** a prop's hulls, a door's hulls and the bodies' physics stay where the replica's
-//! own world put them; the spawnee of a spawner with several templates takes the template whose
+//! **Stand-ins:** the bodies' physics stay where the replica's own world put them, and a prop the
+//! host has turned into its substitute model keeps the hulls of the model it had; the spawnee of a spawner with several templates takes the template whose
 //! parameter file matches (the first one when none does).
 
 use std::collections::BTreeSet;
@@ -201,7 +201,8 @@ impl GameplayWorld {
                 transform: p.model_transform,
                 destroyed: p.destroyed,
                 made_as: None,
-                taken: 0,
+                // T08-071: for a prop, whether a player holds it.
+                taken: u8::from(p.carried),
             })
             .collect();
         let breakables = self
@@ -534,12 +535,14 @@ impl GameplayWorld {
                 missed += 1;
                 continue;
             };
+            prop.held_elsewhere = n.taken != 0;
             if prop.position != n.position
                 || prop.model_transform != n.transform
                 || prop.destroyed != n.destroyed
             {
                 prop.position = n.position;
-                prop.model_transform = n.transform;
+                // T08-071: the collision goes where the model went.
+                prop.follow(n.transform);
                 prop.destroyed = n.destroyed;
                 changed = true;
             }
