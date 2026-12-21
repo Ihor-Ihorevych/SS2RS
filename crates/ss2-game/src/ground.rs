@@ -683,6 +683,36 @@ impl Ground {
         }
     }
 
+    /// A puppet that stands at rest where a door or a mover's part has closed on it (T09-132): the
+    /// resolve leaves a standing puppet alone, so the moving collider that came into its hull was
+    /// never looked at. The original's solver pushes the body out of a kinematic part and has no
+    /// crush rule; here (a **stand-in**, the same one [`Self::resolve_with`] uses for a puppet
+    /// that was put into a wall) the puppet is moved to the nearest place round it where the hull
+    /// is free, and looks for its floor again there. `None` when it does not stand, stands free,
+    /// or nothing within `PUSH_REACH` is free (it stays where it is).
+    pub fn unwedge<S: SpatialQuery + ?Sized>(
+        &mut self,
+        env: &GroundEnv<'_, S>,
+        limits: &Limits,
+        hull: &Hull,
+        at: Vec3,
+    ) -> Option<Vec3> {
+        if self.at != Some(at) || !matches!(self.footing, Footing::Standing(_)) {
+            return None;
+        }
+        if !Self::inside(env, limits, hull, at) {
+            return None;
+        }
+        let free = Self::pushed_out(env, limits, hull, at);
+        if free == at {
+            return None;
+        }
+        self.footing = Footing::Unknown;
+        self.wait = 0;
+        self.at = Some(free);
+        Some(free)
+    }
+
     /// Whether [`Self::resolve`] has anything to do for a puppet at `at` that wants to stay
     /// there: nothing, for one that stands on a known floor where it was left.
     #[must_use]

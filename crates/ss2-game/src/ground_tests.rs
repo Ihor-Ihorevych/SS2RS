@@ -1471,3 +1471,70 @@ fn a_puppet_sliding_down_a_steep_face_that_it_cannot_leave_stands_where_it_is() 
         ground.footing()
     );
 }
+
+// ---- T09-132: a door that closes on a puppet standing still ------------------------------------
+
+#[test]
+fn a_door_that_closes_on_a_standing_puppet_pushes_it_out() {
+    let mut level = Level::default();
+    level.floor(0.0, (-100.0, 100.0), (-100.0, 100.0));
+    let mut physics = level.world();
+    let env = GroundEnv {
+        physics: &physics,
+        nav: None,
+        gravity: DEFAULT_GRAVITY,
+        platforms: false,
+    };
+    let hull = Hull::STAND_IN;
+    let mut ground = Ground::default();
+    let at = Vec3::new(0.0, 0.0, 0.0);
+    // It stands and settles.
+    let at = ground.resolve(&env, &LIMITS, at, at, DT);
+    assert!(ground.is_settled_at(at));
+    assert_eq!(ground.unwedge(&env, &LIMITS, &hull, at), None, "free");
+    // A door leaf closes on it: a wall 0.4 m thick across x = 0.
+    physics.set_dynamic(vec![ss2_physics::query::DynamicCollider {
+        id: ss2_physics::query::ColliderId(900),
+        layers: ss2_physics::spatial::Layers::BODY,
+        shape: ss2_physics::query::Shape::Box {
+            half_extents: Vec3::new(0.2, 1.5, 3.0),
+        },
+        position: Vec3::new(0.0, 1.5, 0.0),
+        material: PhysMaterialId(0),
+    }]);
+    let env = GroundEnv {
+        physics: &physics,
+        nav: None,
+        gravity: DEFAULT_GRAVITY,
+        platforms: false,
+    };
+    let free = ground
+        .unwedge(&env, &LIMITS, &hull, at)
+        .expect("pushed out of the door");
+    assert!(free.x.abs() > 0.2, "out of the leaf's thickness: {free:?}");
+    assert!(!Ground::inside(&env, &LIMITS, &hull, free));
+    // It looks for its floor again from there, and is not pushed twice.
+    assert_eq!(ground.footing(), Footing::Unknown);
+    let settled = ground.resolve(&env, &LIMITS, free, free, DT);
+    assert_eq!(settled.y, 0.0);
+    assert_eq!(ground.unwedge(&env, &LIMITS, &hull, settled), None);
+}
+
+#[test]
+fn a_puppet_in_the_air_or_somewhere_else_is_not_unwedged() {
+    let mut level = Level::default();
+    level.floor(0.0, (-100.0, 100.0), (-100.0, 100.0));
+    let world = level.world();
+    let env = GroundEnv {
+        physics: &world,
+        nav: None,
+        gravity: DEFAULT_GRAVITY,
+        platforms: false,
+    };
+    let mut ground = Ground::default();
+    // Never resolved: nothing is known of where it stands.
+    assert_eq!(
+        ground.unwedge(&env, &LIMITS, &Hull::STAND_IN, Vec3::ZERO),
+        None
+    );
+}
