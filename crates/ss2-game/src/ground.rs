@@ -255,6 +255,11 @@ pub const JUMP_LOOK_AHEAD: f32 = 1.5;
 pub const JUMP_OVERSHOOT: f32 = 1.1;
 /// A top less than this above the feet is not jumped onto, metres (read: 0.01).
 pub const JUMP_LEAST: f32 = 0.01;
+/// Seconds in the air before a walker that pushes has air control (`en_tmLastAirControlDesired`
+/// minus the last floor touch, more than 0.2 s).
+pub const AIR_CONTROL_FROM: f32 = 0.2;
+/// Seconds in the air after which the control window (`en_fAirControlTime`, 0.5 s) is over.
+pub const AIR_CONTROL_UNTIL: f32 = 0.5;
 /// Seconds after a jump before the next auto-jump (read: the wall touched is forgotten for 1 s).
 pub const JUMP_COOLDOWN: f32 = 1.0;
 /// Seconds a puppet whose auto-jump test failed waits before it tests again (**stand-in**, a
@@ -593,6 +598,9 @@ pub struct Ground {
     sliding: Option<[f32; 2]>,
     /// Seconds the puppet has slid down faces since it last stood (T09-760).
     slid: f32,
+    /// What a puppet that walked off a ledge carries through the air: its horizontal speed at the
+    /// edge (x, z, metres per second) and the seconds it has been in the air (T09-131).
+    carry: Option<[f32; 3]>,
 }
 
 impl Default for Ground {
@@ -611,6 +619,7 @@ impl Default for Ground {
             no_climb: None,
             sliding: None,
             slid: 0.0,
+            carry: None,
         }
     }
 }
@@ -729,6 +738,7 @@ impl Ground {
             speed,
             peak: from.y,
         };
+        self.carry = None;
         self.at = Some(from);
     }
 
@@ -874,6 +884,7 @@ impl Ground {
         if !flat.is_finite() {
             return from;
         }
+        flat = self.in_the_air(flat, dt);
         let moved = flat.length() > MOVE_EPSILON;
         let standing = matches!(self.footing, Footing::Standing(_));
         if !moved && standing {
@@ -1171,7 +1182,36 @@ impl Ground {
             speed: 0.0,
             peak: from.y,
         };
+        if standing && dt.is_finite() && dt > 0.0 {
+            // T09-131: it leaves the edge at the pace it walked.
+            self.carry = Some([(target.x - from.x) / dt, (target.z - from.z) / dt, 0.0]);
+        }
         self.fall(env, limits, from, target, (0.0, from.y), dt)
+    }
+
+    /// The horizontal move of a step in the air (T09-131): a puppet that walked off a ledge has
+    /// no force to steer or brake with (its motion joint's limits are 0 in the air), so it goes on
+    /// at the pace it left the edge, except in the window the original's air control opens (it
+    /// has been pushing for 0.2 s and the window of 0.5 s since it left the floor is not over),
+    /// when it follows its wish. A **stand-in**: the wish is followed at full force, the original
+    /// steers at the control factor's share of it. A jump or a leap has its own horizontal move.
+    fn in_the_air(&mut self, wish: Vec3, dt: f32) -> Vec3 {
+        let Footing::Falling { .. } = self.footing else {
+            self.carry = None;
+            return wish;
+        };
+        let Some(carry) = &mut self.carry else {
+            return wish;
+        };
+        let age = carry[2];
+        if dt.is_finite() && dt > 0.0 {
+            carry[2] += dt;
+        }
+        if (AIR_CONTROL_FROM..=AIR_CONTROL_UNTIL).contains(&age) {
+            wish
+        } else {
+            Vec3::new(carry[0] * dt, 0.0, carry[1] * dt)
+        }
     }
 
     /// A puppet rising from `from` to `to` (a jump) with `hull`: the move up is swept with the
