@@ -393,3 +393,61 @@ fn a_pose_without_a_change_clip_or_a_model_without_the_clip_changes_at_once() {
     assert!(!state.follow_pose(&clips, &stand, step(0.0, 0.1), 1));
     assert!(!state.follow_pose(&clips, &crouch, step(0.0, 0.1), 1));
 }
+
+#[test]
+fn a_puppet_in_the_air_takes_the_fall_clip_and_the_landing_plays_its_change_clip() {
+    let mut chain = biped();
+    let mut falling = record("FallLoop", -1.0, ANY, ANY);
+    falling.pose = pose::FALL;
+    chain[0].animations.push(falling);
+    chain[0].transitions = vec![
+        change(pose::STAND, pose::FALL, "Jump", false),
+        change(pose::FALL, pose::STAND, "Land", false),
+    ];
+    let clips = ModelClips::with_clips(
+        [
+            ("Idle", 1.0),
+            ("Run", 1.0),
+            ("FallLoop", 1.0),
+            ("Jump", 1.0),
+            ("Land", 1.0),
+        ]
+        .map(|(n, s)| (n.to_string(), s)),
+    )
+    .with_moving_schemes(chain);
+    let mut state = Locomotion::default();
+    let run = selector(direction::FORWARD, speed::FAST);
+    let air = Selector {
+        pose: pose::FALL,
+        ..run.clone()
+    };
+    assert!(!state.follow_pose(&clips, &run, step(8.0, 0.1), 1));
+    state.update(&clips, run.clone(), step(8.0, 0.1), 1);
+    assert_eq!(state.playing().unwrap().clip, "Run");
+    // The edge: the take-off clip, then the fall clip, not the run.
+    let mut guard = 0;
+    while state.follow_pose(&clips, &air, step(8.0, 0.1), 1) {
+        assert_eq!(state.playing().unwrap().clip, "Jump");
+        guard += 1;
+        assert!(guard < 20);
+    }
+    state.update(&clips, air.clone(), step(8.0, 0.1), 1);
+    assert_eq!(state.playing().unwrap().clip, "FallLoop");
+    // The floor: the landing clip.
+    assert!(state.follow_pose(&clips, &run, step(8.0, 0.1), 1));
+    assert_eq!(state.playing().unwrap().clip, "Land");
+}
+
+#[test]
+fn a_model_without_a_fall_record_keeps_moving_in_the_air() {
+    let chain = biped();
+    let air = Selector {
+        pose: pose::FALL,
+        ..selector(direction::FORWARD, speed::FAST)
+    };
+    // The stand records still answer: nothing is left without a clip.
+    assert_eq!(
+        choose(&chain, &air).map(|r| r.animation.as_str()),
+        Some("Run")
+    );
+}

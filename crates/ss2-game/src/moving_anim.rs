@@ -35,6 +35,8 @@ pub mod pose {
     pub const SWIM: i32 = 3;
     /// Flying.
     pub const FLY: i32 = 4;
+    /// Falling (`PP_FALL`: in the air on a land puppet's own legs, or thrown).
+    pub const FALL: i32 = 5;
     /// Knocked out.
     pub const KNOCKED_OUT: i32 = 7;
     /// Dead (the pose a few bosses name instead of knocked out).
@@ -376,12 +378,16 @@ struct PoseChange {
     left: f32,
 }
 
-/// Whether a change from pose `from` to `to` is the stand and crouch pair, the only one a land
-/// puppet's pose follows without its medium changing.
+/// Whether a change from pose `from` to `to` is the stand and crouch pair or the stand and fall
+/// pair (T09-131: the scheme's (stand, fall) and (fall, stand) pose-change clips, the take-off
+/// and the landing), the ones a land puppet's pose follows without its medium changing.
 fn is_crouch_change(from: i32, to: i32) -> bool {
     matches!(
         (from, to),
-        (pose::STAND, pose::CROUCH) | (pose::CROUCH, pose::STAND)
+        (pose::STAND, pose::CROUCH)
+            | (pose::CROUCH, pose::STAND)
+            | (pose::STAND, pose::FALL)
+            | (pose::FALL, pose::STAND)
     )
 }
 
