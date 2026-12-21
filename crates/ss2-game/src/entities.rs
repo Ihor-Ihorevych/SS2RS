@@ -2661,6 +2661,9 @@ pub struct GameplayWorld {
     refused_items: BTreeMap<EntityId, f64>,
     /// The puppets in the air on their launch (module `flight`).
     flights: BTreeMap<EntityId, flight::Flight>,
+    /// The velocity each puppet in flight asked its legs for this tick (T09-253, not saved).
+    #[serde(skip)]
+    air_wishes: BTreeMap<EntityId, Vec3>,
     /// What each launched spawnee left its spawner with ([`Self::launch_velocity`]).
     launch_velocities: BTreeMap<EntityId, Vec3>,
     /// T09-159: the puppet each spawner's spawnees come out of (`SetSpawnSource`).
@@ -2961,6 +2964,7 @@ impl GameplayWorld {
             pickup_rules: None,
             refused_items: BTreeMap::new(),
             flights: BTreeMap::new(),
+            air_wishes: BTreeMap::new(),
             launch_velocities: BTreeMap::new(),
             spawn_sources: BTreeMap::new(),
             picked_items: BTreeSet::new(),
@@ -6473,6 +6477,10 @@ impl GameplayWorld {
                 0.0,
                 new_position.z - puppet.position.z,
             );
+            // T09-253: a puppet a launch pad threw steers by this while its air window is open.
+            if in_flight.contains_key(&puppet.entity) && dt > 0.0 {
+                self.air_wishes.insert(puppet.entity, asked / dt);
+            }
             // A fixed mount never changes place: whatever the chase mover asked for is dropped and
             // the gun turns towards the foe instead (`crate::turret`).
             let free_flight = puppet.flies_free()

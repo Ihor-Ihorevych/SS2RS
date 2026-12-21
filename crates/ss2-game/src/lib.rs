@@ -80,6 +80,7 @@ mod projectile_lag;
 pub mod prop_hulls;
 pub mod prop_push;
 pub mod props;
+pub mod puppet_air;
 pub mod puppet_anim;
 pub mod puppet_body;
 pub mod puppet_tools;

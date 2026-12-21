@@ -11,8 +11,8 @@
 //! [`crate::ground`] has it again. The brain goes on as for any puppet, but where the legs would
 //! take the puppet meanwhile is overruled by the arc.
 //!
-//! **Stand-ins, labelled.** No air control (the original's legged puppets steer a little while
-//! they fall, T09-131); a thrown puppet passes through the other puppets; a puppet that does not
+//! **Stand-ins, labelled.** A spawner's launch has no air control (a launch pad's throw has,
+//! [`crate::puppet_air`], T09-253); a thrown puppet passes through the other puppets; a puppet that does not
 //! walk (a flier's own motor takes over at once) is not carried by its launch velocity.
 //!
 //! Sim-safe: deterministic, no clock, no hash maps.
@@ -25,8 +25,10 @@ use super::GameplayWorld;
 use super::force_field_glue::LiveField;
 use crate::free_body::{FreeBody, Surface, auto_fall_position};
 use crate::hull::Hull;
+use crate::puppet_air::AirFlight;
 use crate::solid_bodies::PLAYER_MASS;
 use crate::triggers::Toucher;
+use ss2_physics::controller::AirControl;
 
 /// A puppet in the air on its launch.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
@@ -37,6 +39,9 @@ pub(super) struct Flight {
     /// What the spawner asked for and has not been done yet: the ground search.
     auto_fall: bool,
     velocity: Vec3,
+    /// The air window a launch pad handed over (T09-253): `None` for any other launch.
+    #[serde(default)]
+    air: Option<AirFlight>,
 }
 
 /// The hull a puppet is thrown with: its own, no wider than half its height (the walls' sweep
@@ -66,8 +71,18 @@ impl GameplayWorld {
                 at: puppet.position,
                 auto_fall,
                 velocity: if thrown { velocity } else { Vec3::ZERO },
+                air: None,
             },
         );
+    }
+
+    /// A launch pad threw the puppet `id` at `velocity` and handed it the air window `air`
+    /// (T09-253): it steers on its arc by its brain's walk while the window lasts.
+    pub(super) fn throw_puppet(&mut self, id: EntityId, velocity: Vec3, air: AirControl) {
+        self.launch_puppet(id, velocity, false);
+        if let Some(flight) = self.flights.get_mut(&id) {
+            flight.air = Some(AirFlight::new(air));
+        }
     }
 
     /// Let the new puppet `id`, released in the air by a spawn source, fall from where it is (one
@@ -81,6 +96,7 @@ impl GameplayWorld {
             at: puppet.position,
             auto_fall: false,
             velocity: Vec3::ZERO,
+            air: None,
         });
     }
 
@@ -120,6 +136,18 @@ impl GameplayWorld {
                 flight.body.launch(flight.velocity, false);
             }
             flight.velocity = Vec3::ZERO;
+            // T09-253: what the brain's walk asked for this tick steers a puppet a pad threw.
+            if let Some(air) = flight.air.as_mut() {
+                let wish = self.air_wishes.get(&id).copied().unwrap_or(Vec3::ZERO);
+                let v = flight.body.velocity();
+                let steered = air.steer(v, wish, dt);
+                if steered != v {
+                    flight.body.set_velocity(steered);
+                }
+                if air.is_over() {
+                    flight.air = None;
+                }
+            }
             let hull = flight_hull(&puppet.hull);
             if !fields.is_empty() {
                 let toucher = Toucher::puppet(id, &puppet.hull, flight.at);
@@ -153,7 +181,14 @@ impl GameplayWorld {
         }
         for id in done {
             self.flights.remove(&id);
+            self.air_wishes.remove(&id);
         }
+    }
+
+    /// The velocity of the puppet `id` on its arc, `None` when it is not in flight.
+    #[must_use]
+    pub fn flight_velocity(&self, id: EntityId) -> Option<Vec3> {
+        self.flights.get(&id).map(|f| f.body.velocity())
     }
 
     /// Whether the puppet `id` is still in the air on its launch.
