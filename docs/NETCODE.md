@@ -166,6 +166,8 @@ and is kept in each predicted tick and restored on a rewind. In the test room (`
 are 5 to 9 cm position errors at the turns of a body that paces to and fro (the snapshot poses come in 1.6 cm
 steps).
 
+Tried and dropped (T08-071 part 4), all measured in the same harness (baseline: pacing heavy 8 corrections in 30 s, hits 16 for 15 hits, standing and shoved 0): (a) a softer contact rule in `solid_bodies::limit` (allowed approach speed capped at 20 per second times the gap instead of gap/dt) made it worse (pacing 12, shoved 4, standing 1); (b) finer snapshot positions (1/512 m instead of 1/64) did not help (pacing 11), so the quantisation is not the cause; a shorter or longer velocity window for the pose carry (2 or 4 ticks instead of 6) is noise (7 to 11). The residual mismatches are a body that changes speed inside the 7-tick carry (a 2 cm error from the pose carried past the newest snapshot, plus the delay of the speed window): the walker is held by it on the host and by a body a few cm elsewhere on the client, 3 m/s of velocity on 5 cm of position. Sending the host's contact state would not remove that: the carried poses of each predicted tick would still differ from the host's. The remaining way is to re-evaluate each acknowledged step with the exact puppet poses (which are all there when the snapshot arrives) before judging it; it has to replay a step with the session's side effects undone, so it was not started.
+
 The big one was a dead client: the host takes no walking from a dead player (`step_death` keeps only the fire
 key), but only the host ran that, so the replica's predicted step kept walking (about 1.5 m/s into a wall) and
 rewound at every snapshot for as long as the player lay dead. The replica now drops the input of a player the
