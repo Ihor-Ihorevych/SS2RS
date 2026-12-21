@@ -323,6 +323,11 @@ pub struct GameplaySettings {
     pub combo_weapons: bool,
     /// `sgp_bEnableSprinting`: the sprint key works (the original's "Enable sprinting" option of the game page, off unless chosen; T10-130).
     pub sprinting: bool,
+    /// The profile's "Auto aim" (`en_bAutoAiming`, `opslAutoAim`; T09-240): shots bend towards a puppet near the view ray (`crate::auto_aim`). On unless
+    /// chosen otherwise (the engine's own default; the original's profile default was not read).
+    pub auto_aiming: bool,
+    /// The profile's "Prefers third person view" (`en_bPrefersThirdPersonView`, `opslPrefersThirdPersonView`; T09-224): a level starts with the camera behind Sam.
+    pub prefers_third_person: bool,
     /// The profile option "weapons list": `false` is the list across the top of the screen (the original's default), `true` the list at the right edge
     /// (T09-186).
     pub vertical_weapons_list: bool,
@@ -344,6 +349,8 @@ impl Default for GameplaySettings {
             difficulty: Difficulty::default(),
             combo_weapons: false,
             sprinting: false,
+            auto_aiming: true,
+            prefers_third_person: false,
             vertical_weapons_list: false,
             mouse_sensitivity: 1.0,
             invert_mouse: false,
@@ -717,7 +724,7 @@ pub const AUDIO_ROWS: [&str; 6] = [
 ];
 
 /// The names of the rows of the Gameplay tab (T09-002, T09-192, T09-186, T04-052), in screen order.
-pub const GAMEPLAY_ROWS: [&str; 22] = [
+pub const GAMEPLAY_ROWS: [&str; 24] = [
     "difficulty",
     "netricsa_voice",
     "netricsa_subtitles",
@@ -727,6 +734,8 @@ pub const GAMEPLAY_ROWS: [&str; 22] = [
     "npc_subtitles",
     "combo_weapons",
     "sprinting",
+    "auto_aim",
+    "prefers_third_person",
     "vertical_weapons_list",
     "crosshair_picture",
     "crosshair_color",
@@ -1200,6 +1209,18 @@ fn gameplay_rows() -> Vec<RowSpec> {
             on_off(defaults.sprinting),
         ),
         RowSpec::new(
+            "auto_aim",
+            "Auto aim",
+            RowKind::Toggle,
+            on_off(defaults.auto_aiming),
+        ),
+        RowSpec::new(
+            "prefers_third_person",
+            "Prefers third person view",
+            RowKind::Toggle,
+            on_off(defaults.prefers_third_person),
+        ),
+        RowSpec::new(
             "vertical_weapons_list",
             "Vertical weapons list",
             RowKind::Toggle,
@@ -1448,6 +1469,11 @@ fn values_of(settings: &GameSettings) -> Vec<(String, String)> {
         on_off(g.combo_weapons).to_owned(),
     ));
     out.push(("sprinting".to_owned(), on_off(g.sprinting).to_owned()));
+    out.push(("auto_aim".to_owned(), on_off(g.auto_aiming).to_owned()));
+    out.push((
+        "prefers_third_person".to_owned(),
+        on_off(g.prefers_third_person).to_owned(),
+    ));
     let r = &settings.rules;
     let clamped = |v: i32, max: u32| v.clamp(0, i32::try_from(max).unwrap_or(i32::MAX));
     for (id, text) in [
@@ -1821,6 +1847,8 @@ fn read_back(
         .ok_or_else(|| format!("difficulty {difficulty:?} is not a difficulty level"))?;
     s.gameplay.combo_weapons = get("combo_weapons")? == "on";
     s.gameplay.sprinting = get("sprinting")? == "on";
+    s.gameplay.auto_aiming = get("auto_aim")? == "on";
+    s.gameplay.prefers_third_person = get("prefers_third_person")? == "on";
     s.gameplay.vertical_weapons_list = get("vertical_weapons_list")? == "on";
     let whole_i = |id: &str| -> Result<i32, String> {
         get(id)?

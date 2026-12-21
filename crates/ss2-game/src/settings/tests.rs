@@ -55,6 +55,8 @@ fn everything_different() -> GameSettings {
         difficulty: Difficulty::Serious,
         combo_weapons: true,
         sprinting: true,
+        auto_aiming: false,
+        prefers_third_person: true,
         vertical_weapons_list: true,
         mouse_sensitivity: 2.5,
         invert_mouse: true,
@@ -1929,4 +1931,24 @@ fn a_value_a_row_cannot_show_stays_until_the_row_moves() {
         applied_settings_over(&screen, &base).unwrap().rules,
         base.rules
     );
+}
+
+#[test]
+fn the_auto_aim_and_third_person_rows_start_on_and_off_and_are_kept_in_the_options_text() {
+    let mut screen = default_screen();
+    assert_eq!(screen.row("auto_aim").unwrap().default, "on");
+    assert_eq!(screen.row("prefers_third_person").unwrap().default, "off");
+    screen.set_text("auto_aim", "off").unwrap();
+    screen.set_text("prefers_third_person", "on").unwrap();
+    let g = pending_settings(&screen).unwrap().gameplay;
+    assert!(!g.auto_aiming && g.prefers_third_person);
+    let mut s = GameSettings::default();
+    s.gameplay.auto_aiming = false;
+    s.gameplay.prefers_third_person = true;
+    let text = s.options_text();
+    let back = GameSettings::default().with_options_text(&text);
+    assert!(!back.gameplay.auto_aiming && back.gameplay.prefers_third_person);
+    // A file from before the rows keeps the defaults.
+    let old = GameSettings::default().with_options_text("fov = \"90\"\n");
+    assert!(old.gameplay.auto_aiming && !old.gameplay.prefers_third_person);
 }

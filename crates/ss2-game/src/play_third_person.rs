@@ -40,6 +40,14 @@ impl PlaySession {
         self.third_person.ratio = 1.0;
     }
 
+    /// Put the view behind the player on or off without the key: the profile's "Prefers third person view" (`en_bPrefersThirdPersonView`, T09-224)
+    /// gives a level its first view this way.
+    pub fn set_third_person(&mut self, on: bool) {
+        if self.third_person.on != on {
+            self.toggle_third_person();
+        }
+    }
+
     /// Whether the view key's flag is on (whatever is drawn now).
     #[must_use]
     pub fn third_person(&self) -> bool {

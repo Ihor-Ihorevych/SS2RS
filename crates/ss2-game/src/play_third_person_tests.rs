@@ -111,3 +111,17 @@ fn the_use_reach_is_longer_by_a_quarter_of_the_camera_distance_behind_the_player
     toggle(&mut s);
     assert_eq!(s.usage_reach(), crate::entities::USAGE_DISTANCE);
 }
+
+#[test]
+fn the_profile_preference_sets_the_view_without_the_key_and_the_key_still_turns_it() {
+    let mut s = session_at(Vec3::ZERO);
+    s.set_third_person(true);
+    s.update(&PlayInput::default(), DT);
+    assert!(s.renders_in_third_person());
+    s.set_third_person(true);
+    assert!(s.third_person(), "setting it again does not turn it over");
+    toggle(&mut s);
+    assert!(!s.third_person());
+    s.set_third_person(false);
+    assert!(!s.third_person());
+}

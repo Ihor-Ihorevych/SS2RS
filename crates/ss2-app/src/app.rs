@@ -1317,6 +1317,8 @@ impl App {
             .game_mode_mut()
             .rules_mut()
             .set_sprint_enabled(self.game.gameplay.sprinting);
+        // T09-224: the options' "Prefers third person view" is the view a level starts with.
+        session.set_third_person(self.game.gameplay.prefers_third_person);
         // T06-024: the level's sound entities and the weapon's sounds, registered with the audio (the loads run in the background; a moment is
         // given them here so that the first sound of the level is not lost to a file still being read).
         let sounds = self.sound.begin_level(
@@ -2808,6 +2810,10 @@ impl App {
                 if let Some(vfs) = self.levels.vfs() {
                     self.sound.sniper_zoom(&mut playing.sounds, vfs, zoom_full);
                 }
+                // T09-240: the options' "Auto aim" (local to this player; a client's shot is bent here before it is sent).
+                playing
+                    .session
+                    .set_auto_aiming(self.game.gameplay.auto_aiming);
                 // T09-236: the shot and the marker bend by what the two hands hold.
                 playing
                     .session
