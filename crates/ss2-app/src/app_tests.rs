@@ -1976,9 +1976,19 @@ fn drop_saves(dir: &std::path::Path) {
 fn a_chapter_that_has_begun_is_autosaved_on_the_next_frame() {
     let (mut a, dir) = playing_with_saves("chapter-autosave");
     let file = dir.join(saves::AUTO_SAVE);
+    // Let the save of the level's start happen and land (it is written on a thread of its own, and
+    // tests running side by side share its queue), then clear it: the file may be missing when
+    // the writer was quick or slow, which is not what this test is about.
+    for _ in 0..8 {
+        if !a.autosave_due {
+            break;
+        }
+        a.advance(0.01);
+    }
     crate::save_writer::flush();
-    std::fs::remove_file(&file).expect("the save of the level's start");
+    let _ = std::fs::remove_file(&file);
     a.advance(0.01);
+    crate::save_writer::flush();
     assert!(!file.exists(), "nothing is saved without a new chapter");
     a.autosave_due = true;
     a.advance(0.01);
