@@ -33,6 +33,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ss2_audio_api::{Bus, Listener, PlayParams, Priority, SoundId, VoiceId, VoiceUpdate};
+use ss2_core::math::Vec3;
 use ss2_core::{Error, Result};
 
 use crate::reverb::{Reverb, ReverbParams, reverb_for_environment};
@@ -548,7 +549,13 @@ impl Mixer {
             .cross(self.listener.up)
             .normalize_or_zero();
         let pan = if distance > 1e-6 {
-            (to / distance).dot(right).clamp(-1.0, 1.0)
+            let dir = to / distance;
+            if s.front_blend {
+                let t = front_blend_amount(distance, s.min_distance, s.max_distance);
+                blended_pan(dir, self.listener.forward.normalize_or_zero(), right, t)
+            } else {
+                dir.dot(right).clamp(-1.0, 1.0)
+            }
         } else {
             0.0
         };
@@ -997,4 +1004,29 @@ pub fn render_offline(mixer: &mut Mixer, frames: usize, block_frames: usize) -> 
         done += n;
     }
     out
+}
+
+/// How far a voice's direction has moved from the listener's front towards where it is (T06-049, the original's channel update):
+/// 0 inside the hot spot, 1 at a third of the way to the fall-off and beyond, linear in between. A range without a span is 1.
+pub fn front_blend_amount(distance: f32, hot_spot: f32, fall_off: f32) -> f32 {
+    let span = fall_off - hot_spot;
+    if span <= 0.0 {
+        return 1.0;
+    }
+    (((distance - hot_spot) / span) * 3.0).clamp(0.0, 1.0)
+}
+
+/// The pan (-1 left to 1 right) of a voice in unit direction `dir` once its direction is turned from `front` towards `dir` by the
+/// fraction `t` of the angle between them (a spherical blend, as the original does); `right` is the listener's unit right.
+pub fn blended_pan(dir: Vec3, front: Vec3, right: Vec3, t: f32) -> f32 {
+    let side = dir.dot(right);
+    let angle = dir.dot(front).clamp(-1.0, 1.0).acos();
+    let sin = angle.sin();
+    let blended = if sin < 1e-4 {
+        // Straight ahead or straight behind: nothing to turn through, so the side stays what it is.
+        side * t
+    } else {
+        side * (t * angle).sin() / sin
+    };
+    blended.clamp(-1.0, 1.0)
 }

@@ -735,6 +735,33 @@ mod tests {
         assert!(later.abs_diff_eq(on_it, 1e-4), "{later} {on_it}");
     }
 
+    /// Data-gated (T04-063): a weapon pickup draws every visible model on it, not the first only: the Uzi's
+    /// pickup holds two Uzis, side by side, and the biggest armour's own model (a render mesh with no level of
+    /// detail for the PC) is drawn through the models attached to it.
+    #[test]
+    fn a_pickup_with_several_children_draws_each_of_them() {
+        let dir = ss2_testkit::require_game_data!();
+        let vfs = ss2_vfs::mount_install(&dir).unwrap();
+        let shown =
+            |path: &str| resolve_prop_models(&vfs, &format!("Content/SeriousSam2/Models/{path}"));
+        let uzis = shown("Weapons/Uzi/Uzi_Item.mdl");
+        assert_eq!(uzis.len(), 2, "both Uzis");
+        assert_eq!(uzis[0].path, uzis[1].path);
+        assert!(
+            !uzis[0].local_offset.abs_diff_eq(uzis[1].local_offset, 1e-4),
+            "side by side, not one on the other"
+        );
+        // The armour and the gloves of the super pickup, and the biggest armour without a model of its own.
+        let super_item = shown("Items/Armor/Super_Item.mdl");
+        assert!(super_item.iter().any(|p| p.path.ends_with("/Super.mdl")));
+        assert!(super_item.iter().any(|p| p.path.ends_with("/Large.mdl")));
+        let extra_large = shown("Items/Armor/ExtraLarge.mdl");
+        assert!(
+            extra_large.len() >= 2,
+            "no level of detail of its own: drawn through what is attached to it"
+        );
+    }
+
     /// A model of one triangle part with the given corners.
     fn triangle(corners: [[f32; 3]; 3]) -> ModelData {
         use ss2_render_api::scene_data::{MeshData, MeshVertex};

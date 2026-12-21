@@ -43,6 +43,7 @@ fn at(position: Vec3) -> PlayParams {
             velocity: Vec3::ZERO,
             min_distance: 2.0,
             max_distance: 10.0,
+            front_blend: false,
         }),
         ..PlayParams::sfx()
     }
@@ -1389,4 +1390,79 @@ fn the_policy_settings_are_validated() {
     }
     let d = MixerConfig::default();
     assert_eq!((d.max_same_sound, d.voice_attenuation), (5.0, 0.9));
+}
+
+// ---- the front blend of a voice near its hot spot (T06-049) ----------------------------------
+
+const FRONT: Vec3 = Vec3::new(0.0, 0.0, -1.0);
+const RIGHT: Vec3 = Vec3::X;
+
+#[test]
+fn the_blend_is_none_in_the_hot_spot_and_full_a_third_of_the_way_out() {
+    use ss2_audio::mixer::front_blend_amount as amount;
+    assert_eq!(amount(1.0, 2.0, 11.0), 0.0);
+    assert_eq!(amount(2.0, 2.0, 11.0), 0.0);
+    assert!(near(amount(3.5, 2.0, 11.0), 0.5, 1e-6));
+    assert_eq!(amount(5.0, 2.0, 11.0), 1.0);
+    assert_eq!(amount(500.0, 2.0, 11.0), 1.0);
+    assert_eq!(amount(3.0, 5.0, 5.0), 1.0, "no span: no blend");
+}
+
+#[test]
+fn a_blended_pan_is_front_at_the_hot_spot_and_the_plain_direction_at_the_end() {
+    use ss2_audio::mixer::blended_pan;
+    let dir = Vec3::new(1.0, 0.0, -1.0).normalize();
+    assert!(near(blended_pan(dir, FRONT, RIGHT, 0.0), 0.0, 1e-6));
+    assert!(near(
+        blended_pan(dir, FRONT, RIGHT, 1.0),
+        dir.dot(RIGHT),
+        1e-5
+    ));
+    // Straight to the side: halfway round it is at sin 45 degrees.
+    assert!(near(
+        blended_pan(Vec3::X, FRONT, RIGHT, 0.5),
+        0.5_f32.sqrt(),
+        1e-5
+    ));
+    // Ahead and behind stay centred whatever the blend.
+    for t in [0.0, 0.5, 1.0] {
+        assert!(near(blended_pan(FRONT, FRONT, RIGHT, t), 0.0, 1e-6));
+        assert!(near(blended_pan(-FRONT, FRONT, RIGHT, t), 0.0, 1e-3));
+    }
+}
+
+#[test]
+fn a_blended_pan_moves_smoothly_and_one_way_as_the_voice_goes_out() {
+    use ss2_audio::mixer::{blended_pan, front_blend_amount};
+    let dir = Vec3::new(1.0, 0.0, -0.3).normalize();
+    let (hot, fall) = (2.0_f32, 30.0_f32);
+    let mut last = blended_pan(dir, FRONT, RIGHT, front_blend_amount(hot, hot, fall));
+    for step in 1..=2000 {
+        let distance = hot + (fall - hot) * step as f32 / 2000.0;
+        let pan = blended_pan(dir, FRONT, RIGHT, front_blend_amount(distance, hot, fall));
+        assert!(pan >= last - 1e-6, "never turns back: {pan} after {last}");
+        assert!(pan - last < 0.02, "no pop at {distance}: {last} to {pan}");
+        last = pan;
+    }
+    assert!(near(last, dir.dot(RIGHT), 1e-5));
+}
+
+#[test]
+fn a_voice_with_the_blend_on_is_centred_in_the_hot_spot_and_one_without_is_not() {
+    let play = |blend: bool| {
+        let mut p = at(Vec3::new(1.5, 0.0, 0.0));
+        if let Some(s) = p.spatial.as_mut() {
+            s.front_blend = blend;
+        }
+        let mut m = mixer_with(8);
+        m.add_sound(id(1), constant(1.0, 48_000));
+        m.play(id(1), &p).unwrap();
+        render(&mut m, 480);
+        let out = render(&mut m, 480);
+        (out[0], out[1])
+    };
+    let (l, r) = play(true);
+    assert!(near(l, CENTRE, 1e-4) && near(r, CENTRE, 1e-4), "{l} {r}");
+    let (l, r) = play(false);
+    assert!(near(l, 0.0, 1e-4) && near(r, 1.0, 1e-4), "{l} {r}");
 }

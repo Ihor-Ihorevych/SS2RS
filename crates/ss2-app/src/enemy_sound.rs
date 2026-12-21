@@ -205,6 +205,7 @@ impl EnemyAudio {
                 velocity: Vec3::ZERO,
                 min_distance: range.0,
                 max_distance: range.1,
+                front_blend: false,
             });
         }
         if entity != EntityId::NULL

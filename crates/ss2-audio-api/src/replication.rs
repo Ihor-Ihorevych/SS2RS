@@ -188,6 +188,7 @@ impl<'a> Reader<'a> {
                     velocity: Vec3::ZERO,
                     min_distance,
                     max_distance,
+                    front_blend: false,
                 })
             }
             _ => {
@@ -899,6 +900,7 @@ mod tests {
                 velocity: Vec3::ZERO,
                 min_distance: 3.0,
                 max_distance: 80.0,
+                front_blend: false,
             }),
         };
         let AudioEvent::OneShot { sound, params: got } = round(AudioEvent::OneShot {

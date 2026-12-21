@@ -79,6 +79,10 @@ pub struct Spatial {
     /// Beyond this distance the sound is silent (and may be culled). The curve between the two
     /// is the audio system's business (from the original game's behavior, T01-034).
     pub max_distance: f32,
+    /// The original's `SndFlags` bit 4 (T06-049): between the hot spot and a third of the way to the fall-off the
+    /// voice's direction is blended from the listener's front towards where it really is, so a near sound does
+    /// not jump from ear to ear. Off for an ordinary voice (not replicated: a replica plays without it).
+    pub front_blend: bool,
 }
 
 impl Spatial {
@@ -90,6 +94,7 @@ impl Spatial {
             velocity: Vec3::ZERO,
             min_distance: 2.0,
             max_distance: 60.0,
+            front_blend: false,
         }
     }
 }

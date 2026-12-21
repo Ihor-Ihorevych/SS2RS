@@ -674,6 +674,7 @@ fn contact_params(chosen: &Alternative, point: Vec3, range: (f32, f32), u: f32) 
             velocity: Vec3::ZERO,
             min_distance: range.0,
             max_distance: range.1,
+            front_blend: false,
         });
     }
     params
