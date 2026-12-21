@@ -66,6 +66,9 @@ pub mod pressed {
     pub const BOMB: u16 = 1 << 3;
     /// Respawn (the fire key of a dead player).
     pub const RESPAWN: u16 = 1 << 4;
+    /// T08-075: a fire press while a camera sequence plays on this client (the original's `UserBreak` call to the
+    /// host): the host breaks the camera as if its own player had pressed fire.
+    pub const SKIP_CAMERA: u16 = 1 << 5;
 }
 
 /// What one player does on one tick, as sent to the host.

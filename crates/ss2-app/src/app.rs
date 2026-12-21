@@ -2175,6 +2175,14 @@ impl App {
     /// `UserBreak` of the camera that plays (T09-107): the world stops it when user break is enabled
     /// (`EnableUserBreak`, on by default) and returns the player's view.
     fn skip_cutscene(&mut self) {
+        // T08-075: a client's camera is the host's; the press goes to the host, which breaks the camera and tells the
+        // end (the original sends `UserBreak` to the host).
+        if let Some(coop) = self.coop.as_mut()
+            && coop.is_client()
+        {
+            coop.note_skip();
+            return;
+        }
         let Some(Phase::Playing(playing)) = &mut self.phase else {
             return;
         };
