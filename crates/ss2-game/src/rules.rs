@@ -78,6 +78,21 @@ pub struct GameRuleToggles {
     /// `sgp_ctMaxLives`. [`GameRules::new`] raises 0 to 1 (module docs: a game that can never
     /// respawn once is not a reading of any boot type).
     pub max_lives: u32,
+    /// `sgp_iEnemyMultiplier` (T09-053): the session's enemy multiplier; below 1 means "not set"
+    /// (default -1), read as 1.
+    pub enemy_multiplier: i32,
+    /// `sgp_iEnemyMultiplierPerPlayer` (T09-053): per cent of one more enemy per player in a co-op
+    /// game (default -1, "not set", read as 0).
+    pub enemy_multiplier_per_player: i32,
+    /// `sgp_iEnemyMaxMultiplier` (T09-053): the "enemy max multiplier" slider, per cent (default
+    /// 100). Stored and replicated with the rest; no consumer was found in the original's code
+    /// that was read, so nothing in the engine reads it yet.
+    pub enemy_max_multiplier: i32,
+    /// `sgp_iExtraEnemyStrength` (T09-055): per cent of extra toughness of every enemy (default 0).
+    pub extra_enemy_strength: i32,
+    /// `sgp_iEnemyStrengthPerPlayer` (T09-055): per cent of extra toughness per extra player in a
+    /// co-op game (default 50).
+    pub enemy_strength_per_player: i32,
 }
 
 impl GameRuleToggles {
@@ -91,6 +106,11 @@ impl GameRuleToggles {
         infinite_ammo: false,
         use_lives: true,
         max_lives: 3,
+        enemy_multiplier: -1,
+        enemy_multiplier_per_player: -1,
+        enemy_max_multiplier: 100,
+        extra_enemy_strength: 0,
+        enemy_strength_per_player: 50,
     };
 }
 
@@ -238,6 +258,28 @@ impl GameRules {
     #[must_use]
     pub const fn max_lives(&self) -> u32 {
         self.toggles.max_lives
+    }
+
+    /// `GetEnemyMultiplier()` for a game with `players` seated (T09-053): how many times over a
+    /// spawner makes its enemies. See [`crate::coop_rules::enemy_multiplier`]; 1 with the defaults.
+    #[must_use]
+    pub fn enemy_multiplier(&self, players: u8) -> i32 {
+        crate::coop_rules::enemy_multiplier(
+            self.toggles.enemy_multiplier,
+            self.toggles.enemy_multiplier_per_player,
+            players,
+        )
+    }
+
+    /// The enemy-strength settings for `players` seated (T09-055), as [`crate::damage`] reads them
+    /// on every hit.
+    #[must_use]
+    pub fn coop_enemy_strength(&self, players: u8) -> crate::damage::CoopEnemyStrength {
+        crate::damage::CoopEnemyStrength {
+            players: u32::from(players.max(1)),
+            extra_enemy_strength: self.toggles.extra_enemy_strength,
+            enemy_strength_per_player: self.toggles.enemy_strength_per_player,
+        }
     }
 }
 

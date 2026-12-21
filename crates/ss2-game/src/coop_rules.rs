@@ -6,6 +6,36 @@
 
 use crate::difficulty::{CoopScaling, Milli};
 
+/// The original's `GetEnemyMultiplier` (T09-053): the number of times a spawner makes its enemies.
+/// `base` is `sgp_iEnemyMultiplier` (below 1 is read as 1); with more than one player seated the
+/// per-player term is added: `trunc(per_player * 0.01 * players)`, never below 0 (a "not set" -1
+/// adds nothing). One player is the single-player game: `max(1, base)`.
+///
+/// The original computes the term on the x87 stack with the constant 0.01 held as a 32-bit float
+/// (0.0099999998), so a result that would be a whole number comes out a hair below it and the
+/// truncation drops it: 100 per cent with 2 players adds 1, with 1 player nothing. Reproduced here
+/// with the same constant in double precision. Note that the original also counts a lone host of a
+/// co-op session as a co-op player; here one seat is a single-player game (**stand-in**).
+#[must_use]
+pub fn enemy_multiplier(base: i32, per_player: i32, players: u8) -> i32 {
+    let base = base.max(1);
+    if players <= 1 {
+        return base;
+    }
+    let term = (f64::from(per_player) * f64::from(0.01_f32) * f64::from(players)).trunc();
+    // The term is small: at most 1000 per cent times 8 players.
+    #[allow(clippy::cast_possible_truncation)]
+    let term = term.max(0.0) as i32;
+    base.saturating_add(term)
+}
+
+/// Who may change the difficulty of a co-op game (T09-237): the host only. The difficulty is the
+/// host's game rule; a client is a replica and takes what the host runs.
+#[must_use]
+pub const fn may_change_difficulty(is_client: bool) -> bool {
+    !is_client
+}
+
 /// Which pickups a co-op "stays" option is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PickupKind {
@@ -134,6 +164,34 @@ mod tests {
             ..CoopRules::ORIGINAL
         };
         assert!((1.0 / two.enemy_toughness(2) - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_enemy_multiplier_is_one_in_single_player_and_with_the_defaults() {
+        assert_eq!(enemy_multiplier(-1, -1, 1), 1);
+        assert_eq!(enemy_multiplier(0, -1, 4), 1);
+        assert_eq!(
+            enemy_multiplier(3, 500, 1),
+            3,
+            "one seat: the per-player term is off"
+        );
+        assert_eq!(enemy_multiplier(-1, -1, 4), 1, "-1 adds nothing");
+    }
+
+    #[test]
+    fn the_enemy_multiplier_adds_a_term_per_player() {
+        assert_eq!(enemy_multiplier(2, 100, 2), 3);
+        assert_eq!(enemy_multiplier(1, 200, 3), 6);
+        assert_eq!(enemy_multiplier(1, 500, 4), 20);
+        // The float constant of the original drops a whole result by a hair.
+        assert_eq!(enemy_multiplier(1, 25, 4), 1);
+        assert_eq!(enemy_multiplier(1, 50, 2), 1);
+    }
+
+    #[test]
+    fn only_the_host_may_change_the_difficulty() {
+        assert!(may_change_difficulty(false));
+        assert!(!may_change_difficulty(true));
     }
 
     #[test]

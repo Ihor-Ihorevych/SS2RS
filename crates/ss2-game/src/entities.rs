@@ -798,6 +798,10 @@ pub struct PuppetRuntime {
     /// Who damaged it since the foe manager last looked.
     #[serde(default)]
     pub(crate) damaged_by: Option<TargetId>,
+    /// The session's co-op enemy strength (T09-055), set by [`GameplayWorld::set_coop_strength`]
+    /// before every update from the seats that are connected right now; every hit reads it.
+    #[serde(skip)]
+    pub(crate) coop_strength: damage::CoopEnemyStrength,
     /// A spawner made it and it has not had a think tick yet.
     #[serde(default)]
     pub(crate) just_spawned: bool,
@@ -1641,6 +1645,7 @@ impl DamageTarget for PuppetRuntime {
         };
         let ctx = damage::ReceiveContext {
             enemies_can_fight_each_other: true,
+            coop_enemy_strength: self.coop_strength,
             ..damage::ReceiveContext::single_player(1.0)
         };
         let outcome = damage::receive_damage(&damage, dealer_alignment, self, &ctx);
@@ -3153,6 +3158,7 @@ impl GameplayWorld {
             kind: crate::foe::Kind::default(),
             foes: crate::foe::FoeMemory::default(),
             damaged_by: None,
+            coop_strength: damage::CoopEnemyStrength::SOLO,
             just_spawned: false,
             examine: None,
             friends: Arc::default(),

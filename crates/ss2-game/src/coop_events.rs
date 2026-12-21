@@ -250,6 +250,9 @@ pub enum NetEvent {
     },
     /// The level is over: the next one's path.
     LevelExit(String),
+    /// T09-269: the scripts ended the campaign (`macTheEndSequence`): every screen plays the outro, the
+    /// statistics and this ending movie (an install path; empty: none), then goes back to the menu.
+    CampaignEnd(String),
     /// A line a script made a player say.
     Say(ScriptMessage),
     /// The names of the seated players (T08-069): sent when seats change and now and then, so a client that loaded
@@ -507,6 +510,10 @@ impl NetEvent {
                 w.u8(23);
                 w.string(clip(path));
             }
+            Self::CampaignEnd(movie) => {
+                w.u8(29);
+                w.string(clip(movie));
+            }
             Self::Roster(names) => {
                 w.u8(28);
                 w.u8(u8::try_from(names.len().min(32)).unwrap_or(32));
@@ -686,6 +693,7 @@ impl NetEvent {
             }
             27 => Self::ChapterRestored { chapter: r.u64()? },
             23 => Self::LevelExit(r.string()?),
+            29 => Self::CampaignEnd(r.string()?),
             24 => {
                 let player = EntityId::from_u64(r.u64()?);
                 let speaker = match r.u8()? {

@@ -4,8 +4,8 @@
 //! then the next level loads; when a level has loaded for a new campaign or a level change, the **episode movie** (the
 //! first level of an episode has one) and then the level's **intro movie** play before the world starts. A restart, a
 //! loaded save and a level picked from the list play no movie. The campaign's end (`macTheEndSequence`) is the last
-//! level's outro, the statistics, then the ending movie (`END.ogv`, with the credits); after it the player is back in the
-//! level, as in the original. A movie can be skipped after its first second; the original's `sam_bSkipMovies` switch is
+//! level's outro, the statistics, then the ending movie (`END.ogv`, with the credits); after it the game is finished and the
+//! main menu is back (T09-269; the original's credits file, if any, is a stand-in: none is shown, the movie carries them). A movie can be skipped after its first second; the original's `sam_bSkipMovies` switch is
 //! `SS2_SKIP_MOVIES=1` here, and a run with a frame limit (`--smoke-frames`, the headless runs) plays none.
 //!
 //! The pictures, the sound and the skip are [`crate::movie_screen`]'s; this file is the app's side: the queue, the input
@@ -25,6 +25,8 @@ pub(crate) enum MovieAfter {
     Resume,
     /// Nothing: back to where the player was.
     Nothing,
+    /// T09-269: the campaign is over; the main menu.
+    MainMenu,
 }
 
 /// The movies a level's `.nfo` names (`EPISODE_MOVIE`, `INTRO_MOVIE`, `OUTRO_MOVIE`), each if it names one.
@@ -94,8 +96,9 @@ impl App {
     /// The level's exit was taken or the scripts asked for the campaign's end: the level's outro, then the statistics,
     /// then (at the end of the campaign) the ending movie.
     pub(crate) fn level_over(&mut self, next: Option<String>, end_movie: Option<String>) {
-        if let Some(movie) = end_movie.filter(|m| !m.trim().is_empty()) {
-            self.pending_end_movie = Some(movie);
+        if let Some(movie) = end_movie {
+            self.campaign_ending = true;
+            self.pending_end_movie = Some(movie).filter(|m| !m.trim().is_empty());
         }
         let outro = match &self.phase {
             Some(Phase::Playing(playing)) => self.movies_of_level(&playing.level_id).outro,
@@ -122,6 +125,7 @@ impl App {
                 self.controls.release_all();
                 self.capture_cursor(true);
             }
+            MovieAfter::MainMenu => self.finish_campaign(),
             MovieAfter::Nothing => {
                 self.controls.release_all();
                 self.capture_cursor(matches!(self.phase, Some(Phase::Playing(_))));
@@ -131,8 +135,30 @@ impl App {
 
     /// The statistics are left and the campaign has ended: its ending movie plays.
     pub(crate) fn play_pending_end_movie(&mut self) {
-        if let Some(movie) = self.pending_end_movie.take() {
-            self.play_movies(vec![movie], MovieAfter::Nothing);
+        match self.pending_end_movie.take() {
+            Some(movie) => self.play_movies(vec![movie], MovieAfter::MainMenu),
+            None => self.finish_campaign(),
+        }
+    }
+
+    /// T09-269: the ending movie is over (or skipped, or there is none): the game is finished and the main menu is back.
+    /// "Continue" must not drop into the dead boss's arena, so the automatic save is removed (stand-in: the original's
+    /// exact handling of its chapter save at the end is unread; a finished game offers no automatic "Continue" here).
+    /// A co-op host's leave drops the session; a client goes back to the Join form.
+    pub(crate) fn finish_campaign(&mut self) {
+        let was_client = self.coop.as_ref().is_some_and(|c| c.is_client());
+        self.campaign_ending = false;
+        if !was_client {
+            crate::save_writer::flush();
+            if let Some(path) = self.save_path_of_auto() {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+        self.leave_game();
+        self.state.scene = crate::state::Scene::Menu;
+        self.menu.open_main();
+        if was_client {
+            self.open_coop_menu();
         }
     }
 
@@ -157,6 +183,7 @@ impl App {
         }
         self.movie_after = MovieAfter::Nothing;
         self.pending_end_movie = None;
+        self.campaign_ending = false;
         self.entry_movies = false;
     }
 

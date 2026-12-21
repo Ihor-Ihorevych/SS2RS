@@ -85,6 +85,11 @@ impl App {
             .map(|(_, path)| path)
     }
 
+    /// The automatic save's file (T09-269: the campaign's end removes it).
+    pub(super) fn save_path_of_auto(&self) -> Option<PathBuf> {
+        self.save_path(AUTO_SAVE)
+    }
+
     /// Offer "Continue" on the main menu if there is a save.
     pub(super) fn refresh_continue(&mut self) {
         let can = self.newest_save().is_some();
