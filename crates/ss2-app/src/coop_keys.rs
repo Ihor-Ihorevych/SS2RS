@@ -45,6 +45,8 @@ pub struct CoopKeys {
     weapon: u8,
     weapon_left: f32,
     grenade_left: f32,
+    /// T08-070: the fire sequence of the predicted grenade of the press, until the input that carries the press took it.
+    grenade_seq: u8,
 }
 
 impl CoopKeys {
@@ -58,8 +60,12 @@ impl CoopKeys {
     }
 
     /// The grenade key went down.
-    pub fn note_grenade(&mut self) {
+    ///
+    /// `seq` is the fire sequence of the grenade this client predicted for the press (`0`: none); the input that first
+    /// carries the press carries it too, for the host to stamp its grenade with (T08-070).
+    pub fn note_grenade(&mut self, seq: u8) {
         self.grenade_left = HOLD;
+        self.grenade_seq = seq;
     }
 
     /// Age the presses by `dt` and write what is still held into `input`.
@@ -70,6 +76,9 @@ impl CoopKeys {
         }
         if self.grenade_left > 0.0 {
             input.pressed |= pressed::GRENADE;
+            if self.grenade_seq != 0 {
+                input.fire_seq = std::mem::take(&mut self.grenade_seq);
+            }
             self.grenade_left -= dt;
         }
     }
@@ -105,7 +114,7 @@ mod tests {
     fn a_press_is_held_a_short_while() {
         let mut keys = CoopKeys::default();
         keys.note_switch(SwitchRequest::Slot(4));
-        keys.note_grenade();
+        keys.note_grenade(0);
         let mut input = NetInput::default();
         keys.apply(&mut input, 0.05);
         assert_eq!(input.weapon, 4);

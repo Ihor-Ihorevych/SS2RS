@@ -1371,3 +1371,114 @@ fn the_sequence_costs_one_byte_a_missile_in_a_snapshot_and_almost_nothing_in_a_d
     );
     assert!(with <= without + 1);
 }
+
+// ---------------------------------------------------------------------------------------------
+// T08-070: the hand grenade of a co-op client, and the host's burst that ends a predicted missile.
+// ---------------------------------------------------------------------------------------------
+
+/// A grenade class (falls) with the parameter key `source`.
+fn grenade_with_source(source: u64) -> ProjectileClass {
+    let mut class = grenade_class(3.0);
+    class.source = crate::combat_fx::ProjectileSource(source);
+    class
+}
+
+/// A client's world with a predicted grenade of `shot` thrown at input tick `tick`.
+fn client_with_predicted_grenade(shot: u8, tick: u32, source: u64) -> ProjectileWorld {
+    let mut client = ProjectileWorld::new();
+    client.set_launch_predicted(Some((shot, tick)));
+    client.spawn(basic_spawn(
+        grenade_with_source(source),
+        Vec3::ZERO,
+        Vec3::NEG_Z,
+    ));
+    client.set_launch_predicted(None);
+    client
+}
+
+#[test]
+fn a_predicted_grenade_appears_at_the_throw_and_the_hosts_takes_its_place() {
+    let mut client = client_with_predicted_grenade(7, 20, 9);
+    assert_eq!(client.predicted_len(), 1);
+    assert_eq!(client.views().count(), 1, "on the throw tick already");
+    let empty = QueryWorld::new();
+    for _ in 0..6 {
+        client.step_predicted(DT, &empty, GRAVITY);
+    }
+    let ahead = client.views().next().unwrap().position;
+    // The host's grenade of the same throw, stamped like its missiles are.
+    let mut host = ProjectileWorld::new();
+    host.set_launch_slot(1);
+    host.set_launch_shot(7);
+    host.spawn(basic_spawn(grenade_with_source(9), Vec3::ZERO, Vec3::NEG_Z));
+    host.set_launch_shot(0);
+    for _ in 0..4 {
+        host.step(DT, &empty, GRAVITY, &[]);
+    }
+    assert!(client.apply_replicated_for(&host.replicate(), Some(1), 20));
+    assert_eq!(client.predicted_len(), 0);
+    assert_eq!(client.views().count(), 1, "one grenade, not two");
+    let first = client.views().next().unwrap().position;
+    assert!(
+        (first - ahead).length() < 0.01,
+        "no pop: {first:?} vs {ahead:?}"
+    );
+    // A predicted grenade makes no burst and no explosion of its own.
+    assert!(client.take_bursts().is_empty());
+}
+
+#[test]
+fn a_grenade_the_host_refused_disappears_quietly() {
+    let mut client = client_with_predicted_grenade(2, 50, 9);
+    let nothing = ProjectileWorld::new();
+    assert!(client.apply_replicated_for(&nothing.replicate(), Some(1), 50 + PREDICTED_GRACE_TICKS));
+    assert_eq!(
+        client.predicted_len(),
+        0,
+        "the host's snapshot has no grenade of it"
+    );
+    assert!(client.take_bursts().is_empty());
+    // Without any acknowledgement it is gone by its own age.
+    let mut client = client_with_predicted_grenade(2, 50, 9);
+    let empty = QueryWorld::new();
+    for _ in 0..((PREDICTED_LIFE / DT) as usize + 2) {
+        client.step_predicted(DT, &empty, GRAVITY);
+    }
+    assert!(client.is_empty());
+}
+
+#[test]
+fn the_hosts_burst_ends_the_predicted_missile_at_once_and_only_the_one_that_burst() {
+    let mut client = client_with_predicted_grenade(1, 5, 9);
+    // A second one of another kind and one of the same kind far away stay.
+    client.set_launch_predicted(Some((2, 6)));
+    client.spawn(basic_spawn(grenade_with_source(4), Vec3::ZERO, Vec3::NEG_Z));
+    client.spawn(basic_spawn(
+        grenade_with_source(9),
+        Vec3::new(0.0, 0.0, -50.0),
+        Vec3::NEG_Z,
+    ));
+    client.set_launch_predicted(None);
+    assert_eq!(client.predicted_len(), 3);
+    let source = crate::combat_fx::ProjectileSource(9);
+    // A burst of that kind far from every one of them ends none.
+    assert!(!client.end_predicted_at(source, Vec3::new(100.0, 0.0, 0.0)));
+    assert_eq!(client.predicted_len(), 3);
+    // The one that burst at its place ends, once: a second event of it finds nothing near.
+    assert!(client.end_predicted_at(source, Vec3::new(0.5, 0.0, 0.0)));
+    assert_eq!(client.predicted_len(), 2);
+    assert!(!client.end_predicted_at(source, Vec3::new(0.5, 0.0, 0.0)));
+    assert_eq!(client.predicted_len(), 2);
+    // No burst of its own was made.
+    assert!(client.take_bursts().is_empty());
+}
+
+#[test]
+fn the_hosts_burst_does_not_touch_replicated_missiles() {
+    let host = host_with_rocket(1, 3, 1);
+    let mut client = ProjectileWorld::new();
+    assert!(client.apply_replicated_for(&host.replicate(), Some(1), 1));
+    let at = client.views().next().unwrap().position;
+    assert!(!client.end_predicted_at(crate::combat_fx::ProjectileSource::NONE, at));
+    assert_eq!(client.len(), 1);
+}

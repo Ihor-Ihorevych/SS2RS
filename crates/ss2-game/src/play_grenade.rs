@@ -54,7 +54,48 @@ impl PlaySession {
         if !ammo.take(AmmoKind::HandGrenades, 1) {
             return Ok(None);
         }
-        // T09-222: behind the player, thrown at what the crosshair is on.
+        Ok(Some(self.launch_grenade(&data)))
+    }
+
+    /// On a co-op client, its own throw key went down (T08-070): the grenade of this throw is spawned at once as a
+    /// predicted one (see `ProjectileWorld::set_launch_predicted`), the way T08-067 does a missile, tagged with the
+    /// fire sequence the throw's input carries. The host decides everything: nothing is taken from `ammo` (the host's
+    /// count comes with the snapshots), and a throw that the host refuses leaves a grenade that disappears by itself.
+    /// `Ok(None)` off a replica, or when the throw is not possible here (the same checks as the host's).
+    ///
+    /// # Errors
+    /// The throw's data cannot be read from `vfs`.
+    pub fn predict_hand_grenade(
+        &mut self,
+        ammo: &Inventory,
+        vfs: &dyn Vfs,
+    ) -> Result<Option<u8>, String> {
+        if self.replica.is_none()
+            || !self.vitals.is_alive()
+            || self.riding().is_some()
+            || self.gameplay.carried_prop().is_some()
+            || self.grenade.wait > 1.0e-4
+        {
+            return Ok(None);
+        }
+        let data = match self.grenade.data {
+            Some(data) => data,
+            None => *self.grenade.data.insert(HandGrenade::load(vfs)?),
+        };
+        self.grenade.wait = data.interval;
+        if ammo.count(AmmoKind::HandGrenades) == 0 {
+            return Ok(None);
+        }
+        let Some(seq) = self.begin_predicted_shot() else {
+            return Ok(None);
+        };
+        self.launch_grenade(&data);
+        self.end_predicted_shot(true);
+        Ok(Some(seq))
+    }
+
+    /// The grenade leaves the eye: behind the player, thrown at what the crosshair is on (T09-222).
+    fn launch_grenade(&mut self, data: &HandGrenade) -> ProjectileId {
         let camera = self.aim_camera();
         let rotation: Quat = camera.rotation;
         let (direction, speed) = data.launch(rotation * Vec3::NEG_Z, rotation * Vec3::X);
@@ -63,7 +104,7 @@ impl PlaySession {
         } else {
             1.0
         };
-        Ok(Some(self.projectiles.spawn(ProjectileSpawn {
+        self.projectiles.spawn(ProjectileSpawn {
             class: data.class,
             position: camera.position,
             direction,
@@ -74,7 +115,7 @@ impl PlaySession {
             damage_multiplier,
             homing_target: None,
             max_bounces: u32::MAX,
-        })))
+        })
     }
 }
 

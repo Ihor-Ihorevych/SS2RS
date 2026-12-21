@@ -263,8 +263,21 @@ Now the shot is predicted like the sound and the flash:
   blob of 271 bytes becomes 272, and a one-tick delta stays 15 bytes (the stamp does not change while it flies).
 * **Single player, the host's own view and other players' missiles** do not change (no stamp, no prediction).
 
-Not done (T08-070): the hand grenade (thrown by its own key) is not predicted; and a predicted missile does not vanish at an
-explosion of the host that no snapshot shows it for until the grace above is over.
+### The client's own hand grenade and the host's burst (T08-070)
+
+* **Grenade.** The throw key is its own press, not the weapon. When a client presses it (`predict_hand_grenade`, same checks as the
+  host's: alive, not riding, nothing carried, the interval, one grenade in the last known inventory) the grenade is spawned at once
+  as a predicted one, with the next fire sequence. The press's first input carries that sequence in `fire_seq` (`CoopKeys`), the host
+  stamps the grenade it throws on that rising edge with it (`seat_weapons.rs`), and the snapshot replaces the predicted one exactly
+  as for a missile (same blend, same fallback to the sequence before, same grace). Nothing is taken from the client's ammunition and
+  the predicted one does no damage and no burst: the host stays the only one that throws for real. No snapshot layout change.
+* **Refused throw** (no grenade on the host, dead there): the host makes none, so the predicted one goes when a snapshot
+  acknowledges its tick plus 250 ms, and at the latest by its age of 1.5 s.
+* **Burst.** When the host's `Burst` event of a kind arrives, the nearest predicted missile of that kind within 4 m ends at once
+  (`end_predicted_at`, in `apply_event`), without waiting for the next snapshot. A predicted missile never bursts itself, so the
+  burst is drawn once, from the event.
+
+Not done: a predicted grenade flies straight with gravity and ends at a wall; it does not bounce before the host's replaces it.
 
 `coop_hit_fairness_tests.rs` (ss2-game, no game data) models the whole chain with the real `LagHistory` and `RemoteInterpolator`
 over `NetSim` links of 100 ms round trip and 1 % loss each way: a scripted client aims at what its interpolation shows of a puppet
