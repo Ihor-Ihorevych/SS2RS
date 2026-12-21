@@ -24,7 +24,10 @@ use ss2_vfs::{Vfs, VfsPath};
 use super::solid_glue::solid_of;
 use super::{Alignment, GameplayWorld};
 use crate::macros::{ActionOutcome, MacroValue};
-use crate::rides::{self, RideProfile, SEAT_NO_PLAYER, SEAT_WAY_POINT};
+use crate::rides::{
+    self, RideProfile, SEAT_NO_PLAYER, SEAT_NON_PLAYER_INVULNERABLE, SEAT_RIDER_DIES,
+    SEAT_WAY_POINT,
+};
 
 /// The patrol speed of a vehicle whose record gives none, metres per second.
 const PATROL_SPEED: f32 = 15.0;
@@ -36,6 +39,23 @@ struct Mount {
     behavior: Option<String>,
     seat: String,
 }
+
+/// A character on its way to a seat it was told to enter (`CPossessRideEntity`, T09-170).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Approach {
+    ride: EntityId,
+    seat: usize,
+    /// How long it has walked, seconds.
+    walked: f32,
+}
+
+/// How fast a character walks to its seat, metres a second (stand-in: the original sends it to
+/// the seat's enter point with the brain's own movement).
+const SEAT_WALK_SPEED: f32 = 4.0;
+
+/// A character that has not reached its seat after this long is put in it (stand-in for the
+/// original's brain, which would walk on as long as the ride lives), seconds.
+const SEAT_WALK_LIMIT: f32 = 20.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Seated {
@@ -51,6 +71,19 @@ pub(super) struct RideState {
     profiles: BTreeMap<String, Arc<RideProfile>>,
     /// The health a rider's parameter file gives it.
     rider_health: BTreeMap<String, i64>,
+    /// The side (`cb_baAligment`) each mounted rider's behaviour file declares, by path (T09-170).
+    #[serde(default)]
+    rider_sides: BTreeMap<String, u32>,
+    /// The rides a script closed with `DisableUsage` (T09-170): nobody gets into them by the use
+    /// key until `EnableUsage`.
+    #[serde(default)]
+    usage_closed: BTreeSet<EntityId>,
+    /// The riders a seat with `SF_NON_PLAYER_IS_INVOULNERABLE` made invulnerable (T09-170).
+    #[serde(default)]
+    shielded: BTreeSet<EntityId>,
+    /// The characters a script's `EnterRide` sent walking to their seat (T09-170).
+    #[serde(default)]
+    approaching: BTreeMap<EntityId, Approach>,
     riders: BTreeMap<EntityId, Seated>,
     /// What `fixed_mount` was of each seated puppet: seated, it neither walks nor stands in the
     /// others' way.
@@ -239,9 +272,14 @@ impl GameplayWorld {
                 self.rides.profiles.insert(path, Arc::new(profile));
             }
         }
-        for (params, _) in self.mount_kinds() {
+        for (params, behavior) in self.mount_kinds() {
             if let Some(health) = rides::nominal_health(vfs, &params) {
                 self.rides.rider_health.insert(params, health);
+            }
+            if let Some(path) = behavior
+                && let Some(side) = rides::behavior_side(vfs, &path)
+            {
+                self.rides.rider_sides.insert(path, side);
             }
         }
     }
@@ -363,6 +401,7 @@ impl GameplayWorld {
         self.puppets
             .get(&ride)
             .is_some_and(super::PuppetRuntime::present)
+            && !self.rides.usage_closed.contains(&ride)
             && profile.seats.get(seat).is_some_and(|s| {
                 s.flags & (SEAT_WAY_POINT | SEAT_NO_PLAYER) == 0
                     && self.rider_on_seat(ride, &s.name).is_none()
@@ -444,9 +483,23 @@ impl GameplayWorld {
             .ride_profile(ride)
             .and_then(|p| p.seats.get(seat).map(|s| s.at))
             .and_then(|at| self.ride_point(ride, at));
+        self.rides.approaching.remove(&rider);
+        let shield = self
+            .ride_profile(ride)
+            .and_then(|p| {
+                p.seats
+                    .get(seat)
+                    .map(|s| s.flags & SEAT_NON_PLAYER_INVULNERABLE != 0)
+            })
+            .unwrap_or(false);
         if let Some(puppet) = self.puppets.get_mut(&rider) {
-            self.rides.walked.insert(rider, puppet.fixed_mount);
+            // Already walking to its seat: the flag it had before is kept.
+            self.rides.walked.entry(rider).or_insert(puppet.fixed_mount);
             puppet.fixed_mount = true;
+            if shield && !puppet.invulnerable {
+                puppet.invulnerable = true;
+                self.rides.shielded.insert(rider);
+            }
             if let Some(at) = at {
                 self.place_upright(rider, at, yaw);
             }
@@ -456,6 +509,16 @@ impl GameplayWorld {
         self.raise_spawner_event("StartedRiding", rider);
         self.raise_spawner_event("NewRider", ride);
         true
+    }
+
+    /// `EnableUsage` / `DisableUsage` of a ride (T09-170): a ride a script closed is not offered
+    /// to the use key.
+    pub(super) fn set_ride_usage(&mut self, id: EntityId, open: bool) {
+        if open {
+            self.rides.usage_closed.remove(&id);
+        } else {
+            self.rides.usage_closed.insert(id);
+        }
     }
 
     /// Take `rider` out of its seat; a puppet is put at the seat's enter point.
@@ -478,6 +541,11 @@ impl GameplayWorld {
             && let Some(puppet) = self.puppets.get_mut(&rider)
         {
             puppet.fixed_mount = fixed;
+        }
+        if self.rides.shielded.remove(&rider)
+            && let Some(puppet) = self.puppets.get_mut(&rider)
+        {
+            puppet.invulnerable = false;
         }
         Some(seated)
     }
@@ -687,23 +755,42 @@ impl GameplayWorld {
     /// `AllRidersSittingInRide`, carry the riders along, and drive the vehicles on patrol.
     pub fn think_rides<S: SpatialQuery>(&mut self, physics: &S, dt: f32) {
         self.mount_waiting();
-        let lost: Vec<EntityId> = self
+        let lost: Vec<(EntityId, bool)> = self
             .rides
             .riders
             .iter()
-            .filter(|(rider, seated)| {
+            .filter_map(|(rider, seated)| {
                 let rider_gone = !self.players.contains_key(rider)
                     && !self.puppets.get(rider).is_some_and(|p| p.alive);
                 let ride_gone = !self.puppets.get(&seated.ride).is_some_and(|p| p.alive);
-                rider_gone || ride_gone
+                (rider_gone || ride_gone).then_some((*rider, ride_gone && !rider_gone))
             })
-            .map(|(&rider, _)| rider)
             .collect();
-        for rider in lost {
+        for (rider, ride_died) in lost {
+            let flags = self.rides.riders.get(&rider).and_then(|s| {
+                self.ride_profile(s.ride)
+                    .and_then(|p| p.seats.get(s.seat).map(|seat| seat.flags))
+            });
             if let Some(seated) = self.unseat(rider) {
                 self.raise_spawner_event("RiderLost", seated.ride);
             }
+            // T09-170: `DoDying` of the ride: a rider on a seat that dies with its ride dies; the
+            // others fall out.
+            if ride_died
+                && flags.is_some_and(|f| f & SEAT_RIDER_DIES != 0)
+                && let Some(puppet) = self.puppets.get_mut(&rider)
+            {
+                let hit = crate::projectile::DamageHit {
+                    amount: super::queries::INSTAKILL_DAMAGE,
+                    damage_type: crate::projectile::DamageType::Unset,
+                    dealer: crate::projectile::NO_DEALER,
+                    direction: Vec3::ZERO,
+                    point: puppet.position,
+                };
+                crate::projectile::DamageTarget::receive_damage(puppet, hit);
+            }
         }
+        self.walk_to_seats(physics, dt);
         let full: BTreeSet<EntityId> = self
             .rides
             .riders
@@ -885,6 +972,63 @@ impl GameplayWorld {
         (to, touched)
     }
 
+    /// One step of every character a script sent to a seat (T09-170): it walks straight to the
+    /// seat's enter point and, once there, sits (`CPossessRideEntity`; the climb is not played).
+    fn walk_to_seats<S: SpatialQuery>(&mut self, physics: &S, dt: f32) {
+        let walkers: Vec<(EntityId, Approach)> = self
+            .rides
+            .approaching
+            .iter()
+            .map(|(&id, &a)| (id, a))
+            .collect();
+        for (id, approach) in walkers {
+            let ride_alive = self.puppets.get(&approach.ride).is_some_and(|p| p.alive);
+            let alive = self.puppets.get(&id).is_some_and(|p| p.alive);
+            if !ride_alive || !alive || self.rides.riders.contains_key(&id) {
+                self.stop_walking(id);
+                continue;
+            }
+            let Some(goal) = self
+                .ride_profile(approach.ride)
+                .and_then(|p| p.seats.get(approach.seat).map(|s| s.enter.unwrap_or(s.at)))
+                .and_then(|local| self.ride_point(approach.ride, local))
+            else {
+                self.stop_walking(id);
+                continue;
+            };
+            let Some(puppet) = self.puppets.get_mut(&id) else {
+                continue;
+            };
+            let from = puppet.position;
+            let flat = Vec3::new(goal.x - from.x, 0.0, goal.z - from.z);
+            let walked = approach.walked + dt;
+            if flat.length() <= crate::tactics::GOAL_REACHED_RADIUS || walked >= SEAT_WALK_LIMIT {
+                self.board(id, approach.ride, approach.seat);
+                self.rides.approaching.remove(&id);
+                continue;
+            }
+            let lift = (-puppet.hull.bottom).max(0.0);
+            let step = (SEAT_WALK_SPEED * dt).min(flat.length());
+            let mut to = from + flat.normalize_or_zero() * step;
+            to.y = floor_under(physics, to + Vec3::Y * 2.0, 8.0).map_or(from.y, |y| y + lift);
+            let yaw = crate::turret::yaw_towards(from, goal);
+            self.place_upright(id, to, yaw);
+            if let Some(a) = self.rides.approaching.get_mut(&id) {
+                a.walked = walked;
+            }
+        }
+    }
+
+    /// Give up the walk of `id` to its seat.
+    fn stop_walking(&mut self, id: EntityId) {
+        self.rides.approaching.remove(&id);
+        if let Some(fixed) = self.rides.walked.remove(&id)
+            && let Some(puppet) = self.puppets.get_mut(&id)
+        {
+            puppet.fixed_mount = fixed;
+        }
+    }
+
     fn mount_waiting(&mut self) {
         for (ride, list, record) in std::mem::take(&mut self.rides.waiting) {
             let Some(mounts) = self.rides.mounts.get(&list).cloned() else {
@@ -950,14 +1094,21 @@ impl GameplayWorld {
             set(&mut record, owner, name, value);
         }
         let id = self.spawn_copy(&record, position, [0.0, 0.0, 0.0, 1.0])?;
-        // Stand-in: the side a mounted character is on is its class's default, not read.
+        // T09-170: the side is the one its behaviour file declares (`cb_baAligment`, as a placed
+        // character's is); a rider with no behaviour has no side to read: stand-in, by the folder
+        // of its parameter file.
+        let read = mount
+            .behavior
+            .as_ref()
+            .and_then(|b| self.rides.rider_sides.get(b))
+            .map(|&side| Alignment::from_raw(side as i32));
         let friendly = mount.params.to_ascii_lowercase().contains("/npcs/");
         if let Some(puppet) = self.puppets.get_mut(&id) {
-            puppet.alignment = if friendly {
+            puppet.alignment = read.unwrap_or(if friendly {
                 Alignment::Good
             } else {
                 Alignment::Evil
-            };
+            });
         }
         Some(id)
     }
@@ -1029,7 +1180,8 @@ impl GameplayWorld {
                     self.leave_ride(rider);
                 }
             }
-            // Immediate: the walk to the seat and the climb are not played.
+            // `macMountRide` is immediate (the original's too); `EnterRide` of a character walks
+            // to the seat first (T09-170), and a player's brain teleports (the use key).
             "EnterRide" | "macMountRide" => {
                 let ride = args.first().and_then(MacroValue::entity)?;
                 let profile = self.ride_profile(ride)?;
@@ -1039,7 +1191,30 @@ impl GameplayWorld {
                     .and_then(|n| profile.seats.iter().position(|s| s.name == n))
                     .unwrap_or(0);
                 for &rider in targets {
-                    self.board(rider, ride, seat);
+                    let walks = name == "EnterRide"
+                        && self.puppets.contains_key(&rider)
+                        && !self.players.contains_key(&rider)
+                        && !self.rides.riders.contains_key(&rider)
+                        && !self.rides.approaching.contains_key(&rider)
+                        && self.puppets.get(&ride).is_some_and(|p| p.alive)
+                        && profile.seats.get(seat).is_some()
+                        && self.puppets.get(&rider).is_some_and(|p| p.alive);
+                    if walks {
+                        if let Some(puppet) = self.puppets.get_mut(&rider) {
+                            self.rides.walked.insert(rider, puppet.fixed_mount);
+                            puppet.fixed_mount = true;
+                        }
+                        self.rides.approaching.insert(
+                            rider,
+                            Approach {
+                                ride,
+                                seat,
+                                walked: 0.0,
+                            },
+                        );
+                    } else {
+                        self.board(rider, ride, seat);
+                    }
                 }
             }
             _ => return None,

@@ -57,6 +57,8 @@ pub const SEAT_NO_PLAYER: u32 = 16;
 pub const SEAT_PLAYER_DAMAGED: u32 = 32;
 /// `SF_PLAYER_CANT_EXIT`.
 pub const SEAT_NO_EXIT: u32 = 128;
+/// `SF_NON_PLAYER_IS_INVOULNERABLE`: whoever but a player sits there cannot be hurt.
+pub const SEAT_NON_PLAYER_INVULNERABLE: u32 = 64;
 
 /// `ggp_fAllowedPlayerDistanceFromSeat`.
 pub const SEAT_REACH: f32 = 8.0;
@@ -957,6 +959,16 @@ pub fn nominal_health(vfs: &dyn Vfs, path: &str) -> Option<i64> {
         .as_object()?
         .get("SPuppetHealthParams", "1")?
         .as_i64()
+}
+
+/// The side (`cb_baAligment`: 0 good, 1 evil, 2 neutral, 3 semi-neutral) the behaviour file at
+/// `path` declares (T09-170); `None` when it cannot be read.
+#[must_use]
+pub fn behavior_side(vfs: &dyn Vfs, path: &str) -> Option<u32> {
+    let bytes = vfs.read(&VfsPath::new(path).ok()?).ok()?;
+    ss2_format_cb::CharacterBehavior::from_bytes(&bytes)
+        .ok()
+        .map(|cb| cb.alignment)
 }
 
 /// `FindBestSeat`'s score of a seat at `seat` seen from `eye` along the unit vector `forward`:
