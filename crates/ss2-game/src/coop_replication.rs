@@ -50,6 +50,7 @@ use ss2_sim::EntityId;
 use super::PlaySession;
 use crate::coop::{CoopReplica, NetInput, PlayerSlot, held};
 use crate::entities::replica::{BodyNet, PuppetNet, WorldNet};
+use crate::entities::{GameplayWorld, StaticSoundCommand};
 use crate::flames::Flames;
 use crate::mechanisms::{DoorRuntime, MoverRuntime};
 use crate::puppet_anim::AnimIntent;
@@ -122,6 +123,8 @@ pub struct HostEvents {
     dropped: usize,
     /// Calls of [`take_events`] until the names are sent again (T08-069); `0` sends them now.
     roster_in: u32,
+    /// T06-015b: whether the clients were told of a looping sound that the next roster turn must take back.
+    loops_told: bool,
     /// T08-076: the music state the clients were last told (a change is told at once).
     music_told: Option<crate::music::MusicSync>,
 }
@@ -228,6 +231,17 @@ pub fn take_events(session: &mut PlaySession) -> Vec<Vec<u8>> {
             let music = session.gameplay.music_sync();
             session.coop_host.music_told = Some(music.clone());
             out.push(NetEvent::Music(music).encode());
+            // T06-015b: and the sounds scripts left looping (an empty list once, after the last one stopped).
+            let loops = session.gameplay.looping_static_sounds();
+            if !loops.is_empty() || session.coop_host.loops_told {
+                session.coop_host.loops_told = !loops.is_empty();
+                let ids = loops
+                    .iter()
+                    .take(events::MAX_STATIC_LOOPS)
+                    .map(|id| id.to_u64())
+                    .collect();
+                out.push(NetEvent::StaticLoops(ids).encode());
+            }
         } else {
             session.coop_host.roster_in -= 1;
         }
@@ -593,6 +607,13 @@ pub fn apply_event(session: &mut PlaySession, bytes: &[u8]) {
         NetEvent::CameraEnded => session.gameplay.replica_camera_stop(),
         // T08-076: the music the host's scripts and fights chose.
         NetEvent::Music(sync) => session.gameplay.apply_music_sync(&sync),
+        // T06-015b: the level's sound entities, which only the host's scripts command.
+        NetEvent::StaticSound(command) => {
+            session
+                .gameplay
+                .inject_static_sound(local_command(&session.gameplay, command));
+        }
+        NetEvent::StaticLoops(ids) => follow_loops(&mut session.gameplay, &ids),
         NetEvent::PuppetSound {
             entity,
             params_path,
@@ -654,6 +675,35 @@ pub fn apply_event(session: &mut PlaySession, bytes: &[u8]) {
                 replica.events.push(other);
             }
         }
+    }
+}
+
+/// The host's `command` with this world's entity (the same id for what the level placed).
+fn local_command(gameplay: &GameplayWorld, command: StaticSoundCommand) -> StaticSoundCommand {
+    use StaticSoundCommand as C;
+    let local = |id: EntityId| gameplay.replica_local_id(id.to_u64());
+    match command {
+        C::PlayOnce(id) => C::PlayOnce(local(id)),
+        C::PlayOnceWait(id, fade_in, fade_out) => C::PlayOnceWait(local(id), fade_in, fade_out),
+        C::PlayLooping(id) => C::PlayLooping(local(id)),
+        C::Stop(id) => C::Stop(local(id)),
+        C::StopLooping(id) => C::StopLooping(local(id)),
+    }
+}
+
+/// Makes the looping sound entities here those of the host's list.
+fn follow_loops(gameplay: &mut GameplayWorld, ids: &[u64]) {
+    let wanted: Vec<EntityId> = ids.iter().map(|&h| gameplay.replica_local_id(h)).collect();
+    // A full list may have been cut: nothing is stopped on its word.
+    if wanted.len() < events::MAX_STATIC_LOOPS {
+        for id in gameplay.looping_static_sounds() {
+            if !wanted.contains(&id) {
+                gameplay.inject_static_sound(StaticSoundCommand::Stop(id));
+            }
+        }
+    }
+    for id in wanted {
+        gameplay.inject_static_sound(StaticSoundCommand::PlayLooping(id));
     }
 }
 
@@ -1037,6 +1087,7 @@ impl PlaySession {
             });
         }
         made.extend(tapped.messages.into_iter().map(NetEvent::Say));
+        made.extend(tapped.statics.into_iter().map(NetEvent::StaticSound));
         for fx in self.fx.take_tap() {
             made.extend(NetEvent::from_fx(&fx));
         }

@@ -1,5 +1,7 @@
 # Replicated audio events (co-op)
 
+**Not used by the game.** The co-op built in T08-035 to T08-042 forwards game events and state and lets every machine choose its own sounds (`docs/NETCODE.md`, "Sounds"). This API stays as a library that nothing calls.
+
 `ss2_audio_api::replication` (T06-015) is how sounds that one player causes reach the other players' speakers in co-op: **who hears what**, **one-shots against loops**, and **what a late joiner gets**. It is device-free and **transport-free**: nothing here sends a packet. The server side (`AudioReplicator`) decides, `AudioEvent` is the message with a compact validated byte form, and the client side (`AudioEventPlayer`) turns messages into `Audio` calls.
 
 ## The messages

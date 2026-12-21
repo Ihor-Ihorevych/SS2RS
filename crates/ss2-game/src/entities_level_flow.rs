@@ -1450,7 +1450,45 @@ impl GameplayWorld {
 
     /// Take the accepted `PlayOnce`/`PlayLooping`/`Stop`/`StopLooping` commands since the last call, in order (the audio layer plays them).
     pub fn take_static_sound_commands(&mut self) -> Vec<StaticSoundCommand> {
-        std::mem::take(&mut self.flow.sound_commands)
+        let commands = std::mem::take(&mut self.flow.sound_commands);
+        // T06-015b: copied for the co-op clients as they are handed to the audio layer.
+        if let Some(tap) = &mut self.tap_statics {
+            let room = crate::world_sounds::MAX_QUEUED.saturating_sub(tap.len());
+            tap.extend(commands.iter().take(room).copied());
+        }
+        commands
+    }
+
+    /// T06-015b: the static sounds a script left looping, in id order.
+    #[must_use]
+    pub fn looping_static_sounds(&self) -> Vec<EntityId> {
+        self.flow
+            .sounds
+            .iter()
+            .filter(|&(_, &mode)| mode == StaticSoundMode::Looping)
+            .map(|(&id, _)| id)
+            .collect()
+    }
+
+    /// T06-015b: a host's command to a static sound, followed here (a co-op replica runs no
+    /// scripts). A loop that already plays is not started again.
+    pub fn inject_static_sound(&mut self, command: StaticSoundCommand) {
+        use StaticSoundCommand as C;
+        let (C::PlayOnce(id)
+        | C::PlayOnceWait(id, ..)
+        | C::PlayLooping(id)
+        | C::Stop(id)
+        | C::StopLooping(id)) = command;
+        let mode = self.flow.sounds.entry(id).or_default();
+        let now = match command {
+            C::PlayOnce(_) => StaticSoundMode::Once,
+            C::PlayOnceWait(..) => StaticSoundMode::OnceWait,
+            C::PlayLooping(_) if *mode == StaticSoundMode::Looping => return,
+            C::PlayLooping(_) => StaticSoundMode::Looping,
+            C::Stop(_) | C::StopLooping(_) => StaticSoundMode::Stopped,
+        };
+        *mode = now;
+        self.flow.sound_commands.push(command);
     }
 
     /// Whether `EnableUsage` switched usage on for `id` (and `DisableUsage` has not since).

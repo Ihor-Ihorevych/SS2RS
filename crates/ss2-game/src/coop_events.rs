@@ -28,11 +28,11 @@ use ss2_sim::EntityId;
 use super::{Reader, Writer};
 use crate::combat_fx::{
     CombatFx, CorpseSink, DeathBurst, ProjectileBurst, ProjectileContact, ProjectileSource,
-    Surface, SurfaceImpact,
+    PropLanding, Surface, SurfaceImpact,
 };
 use crate::coop::PlayerSlot;
 use crate::debris::ModelBreak;
-use crate::entities::{ScriptMessage, Speaker};
+use crate::entities::{ScriptMessage, Speaker, StaticSoundCommand};
 use crate::projectile::ProjectileId;
 use crate::world_sounds::WorldSound;
 use ss2_physics::query::PhysMaterialId;
@@ -275,7 +275,28 @@ pub enum NetEvent {
     /// T08-076: the host's music (which slot plays, what each slot starts with and how loud), told when it
     /// changes and with the roster, so a client that joined late hears what the host's scripts started. A key event.
     Music(crate::music::MusicSync),
+    /// T06-015b: a command a script gave one of the level's sound entities (the level's own id). A key event.
+    StaticSound(StaticSoundCommand),
+    /// T06-015b: every sound entity the host has looping, told with the roster, so a client that joined late or
+    /// missed a command agrees. At most [`MAX_STATIC_LOOPS`]. A key event.
+    StaticLoops(Vec<u64>),
+    /// T06-015b: a prop landed hard (its particles and its sound).
+    PropLand {
+        /// What it met.
+        surface: NetSurface,
+        /// Where.
+        point: Vec3,
+        /// The surface's normal.
+        normal: Vec3,
+        /// The size of the effect.
+        stretch: f32,
+        /// How hard, 0 to 1.
+        strength: f32,
+    },
 }
+
+/// The most loops of one [`NetEvent::StaticLoops`] (they must fit [`MAX_EVENT_BYTES`]).
+pub const MAX_STATIC_LOOPS: usize = 100;
 
 /// The longest music track path of a [`NetEvent::Music`], bytes (six of them must fit [`MAX_EVENT_BYTES`]).
 const MAX_MUSIC_PATH: usize = 110;
@@ -292,6 +313,50 @@ pub enum NetSurface {
     Puppet(String),
     /// A prop, a door or a mover: its model.
     Model(String),
+}
+
+impl NetSurface {
+    fn of(surface: &Surface) -> Self {
+        match surface {
+            Surface::World(m) => Self::World(m.0),
+            Surface::Puppet(s) => Self::Puppet(s.clone()),
+            Surface::Model(s) => Self::Model(s.clone()),
+        }
+    }
+
+    fn local(&self) -> Surface {
+        match self {
+            Self::World(m) => Surface::World(PhysMaterialId(*m)),
+            Self::Puppet(s) => Surface::Puppet(s.clone()),
+            Self::Model(s) => Surface::Model(s.clone()),
+        }
+    }
+}
+
+fn write_surface(w: &mut Writer, surface: &NetSurface) {
+    match surface {
+        NetSurface::World(m) => {
+            w.u8(0);
+            w.u16(*m);
+        }
+        NetSurface::Puppet(s) => {
+            w.u8(1);
+            w.string(clip(s));
+        }
+        NetSurface::Model(s) => {
+            w.u8(2);
+            w.string(clip(s));
+        }
+    }
+}
+
+fn read_surface(r: &mut Reader<'_>) -> Option<NetSurface> {
+    Some(match r.u8()? {
+        0 => NetSurface::World(r.u16()?),
+        1 => NetSurface::Puppet(r.string()?),
+        2 => NetSurface::Model(r.string()?),
+        _ => return None,
+    })
 }
 
 /// What an app reads from a replica: the same type as what crosses the network.
@@ -330,6 +395,7 @@ impl NetEvent {
                 | Self::ModelFlame { .. }
                 | Self::PuppetHit { .. }
                 | Self::WeaponFired { .. }
+                | Self::PropLand { .. }
         )
     }
 
@@ -420,20 +486,7 @@ impl NetEvent {
                 direction,
             } => {
                 w.u8(10);
-                match surface {
-                    NetSurface::World(m) => {
-                        w.u8(0);
-                        w.u16(*m);
-                    }
-                    NetSurface::Puppet(s) => {
-                        w.u8(1);
-                        w.string(clip(s));
-                    }
-                    NetSurface::Model(s) => {
-                        w.u8(2);
-                        w.string(clip(s));
-                    }
-                }
+                write_surface(&mut w, surface);
                 w.pos(*point);
                 w.dir(*normal);
                 w.dir(*direction);
@@ -563,6 +616,45 @@ impl NetEvent {
                     w.string(&short);
                 }
             }
+            Self::StaticSound(command) => {
+                use StaticSoundCommand as C;
+                w.u8(34);
+                let (kind, id) = match *command {
+                    C::PlayOnce(id) => (0, id),
+                    C::PlayOnceWait(id, ..) => (1, id),
+                    C::PlayLooping(id) => (2, id),
+                    C::Stop(id) => (3, id),
+                    C::StopLooping(id) => (4, id),
+                };
+                w.u8(kind);
+                w.u64(id.to_u64());
+                if let C::PlayOnceWait(_, fade_in, fade_out) = *command {
+                    w.f32(fade_in);
+                    w.f32(fade_out);
+                }
+            }
+            Self::StaticLoops(ids) => {
+                w.u8(35);
+                let count = ids.len().min(MAX_STATIC_LOOPS);
+                w.u8(u8::try_from(count).unwrap_or(0));
+                for &id in &ids[..count] {
+                    w.u64(id);
+                }
+            }
+            Self::PropLand {
+                surface,
+                point,
+                normal,
+                stretch,
+                strength,
+            } => {
+                w.u8(36);
+                write_surface(&mut w, surface);
+                w.pos(*point);
+                w.dir(*normal);
+                w.f32(*stretch);
+                w.f32(*strength);
+            }
             Self::Say(m) => {
                 w.u8(24);
                 w.u64(m.player.to_u64());
@@ -648,12 +740,7 @@ impl NetEvent {
                 }
             }
             10 => {
-                let surface = match r.u8()? {
-                    0 => NetSurface::World(r.u16()?),
-                    1 => NetSurface::Puppet(r.string()?),
-                    2 => NetSurface::Model(r.string()?),
-                    _ => return None,
-                };
+                let surface = read_surface(&mut r)?;
                 Self::Impact {
                     surface,
                     point: r.pos()?,
@@ -735,6 +822,33 @@ impl NetEvent {
                 })
             }
             30 => Self::TeamOutOfLives,
+            34 => {
+                use StaticSoundCommand as C;
+                let kind = r.u8()?;
+                let id = EntityId::from_u64(r.u64()?);
+                Self::StaticSound(match kind {
+                    0 => C::PlayOnce(id),
+                    1 => C::PlayOnceWait(id, r.f32()?, r.f32()?),
+                    2 => C::PlayLooping(id),
+                    3 => C::Stop(id),
+                    4 => C::StopLooping(id),
+                    _ => return None,
+                })
+            }
+            35 => {
+                let n = usize::from(r.u8()?);
+                if n > MAX_STATIC_LOOPS {
+                    return None;
+                }
+                Self::StaticLoops((0..n).map(|_| r.u64()).collect::<Option<_>>()?)
+            }
+            36 => Self::PropLand {
+                surface: read_surface(&mut r)?,
+                point: r.pos()?,
+                normal: r.dir()?,
+                stretch: r.f32()?,
+                strength: r.f32()?,
+            },
             31 => Self::CameraStarted {
                 camera: r.u64()?,
                 clip: r.string()?,
@@ -841,12 +955,15 @@ impl NetEvent {
                 direction: b.direction,
                 contact: b.contact.map(|c| (c.point, c.normal, c.material.0)),
             },
+            CombatFx::PropLand(l) => Self::PropLand {
+                surface: NetSurface::of(&l.surface),
+                point: l.point,
+                normal: l.normal,
+                stretch: l.stretch,
+                strength: l.strength,
+            },
             CombatFx::Impact(i) => Self::Impact {
-                surface: match &i.surface {
-                    Surface::World(m) => NetSurface::World(m.0),
-                    Surface::Puppet(s) => NetSurface::Puppet(s.clone()),
-                    Surface::Model(s) => NetSurface::Model(s.clone()),
-                },
+                surface: NetSurface::of(&i.surface),
                 point: i.point,
                 normal: i.normal,
                 direction: i.direction,
@@ -906,14 +1023,23 @@ impl NetEvent {
                 normal,
                 direction,
             } => CombatFx::Impact(SurfaceImpact {
-                surface: match surface {
-                    NetSurface::World(m) => Surface::World(PhysMaterialId(*m)),
-                    NetSurface::Puppet(s) => Surface::Puppet(s.clone()),
-                    NetSurface::Model(s) => Surface::Model(s.clone()),
-                },
+                surface: surface.local(),
                 point: *point,
                 normal: *normal,
                 direction: *direction,
+            }),
+            Self::PropLand {
+                surface,
+                point,
+                normal,
+                stretch,
+                strength,
+            } => CombatFx::PropLand(PropLanding {
+                surface: surface.local(),
+                point: *point,
+                normal: *normal,
+                stretch: *stretch,
+                strength: *strength,
             }),
             Self::Death {
                 entity,

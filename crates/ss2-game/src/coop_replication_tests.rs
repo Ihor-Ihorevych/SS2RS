@@ -329,6 +329,32 @@ pub(super) fn every_kind() -> Vec<NetEvent> {
             clip: "Intro".into(),
         },
         NetEvent::CameraEnded,
+        NetEvent::StaticSound(crate::entities::StaticSoundCommand::PlayOnce(
+            EntityId::from_u64(9),
+        )),
+        NetEvent::StaticSound(crate::entities::StaticSoundCommand::PlayOnceWait(
+            EntityId::from_u64(9),
+            0.5,
+            1.0,
+        )),
+        NetEvent::StaticSound(crate::entities::StaticSoundCommand::PlayLooping(
+            EntityId::from_u64(9),
+        )),
+        NetEvent::StaticSound(crate::entities::StaticSoundCommand::Stop(
+            EntityId::from_u64(9),
+        )),
+        NetEvent::StaticSound(crate::entities::StaticSoundCommand::StopLooping(
+            EntityId::from_u64(9),
+        )),
+        NetEvent::StaticLoops(vec![]),
+        NetEvent::StaticLoops((1..=100).collect()),
+        NetEvent::PropLand {
+            surface: crate::play::coop_replication::NetSurface::World(2),
+            point: Vec3::new(1.0, 2.0, 3.0),
+            normal: Vec3::Y,
+            stretch: 1.5,
+            strength: 0.5,
+        },
         NetEvent::Say(crate::entities::ScriptMessage {
             player: EntityId::from_u64(3),
             speaker: crate::entities::Speaker::Player,
