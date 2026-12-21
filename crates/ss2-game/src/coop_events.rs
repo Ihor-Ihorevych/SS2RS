@@ -283,7 +283,7 @@ pub enum NetEvent {
     /// missed a command agrees. At most [`MAX_STATIC_LOOPS`]. A key event.
     StaticLoops(Vec<u64>),
     /// T08-077: what the host's scripts play on static models and characters, an entry per entity (no clips: stopped).
-    /// Told when it changes and again with the roster; made by [`pack_clips`]. A key event.
+    /// Told when it changes and again with the roster; made by `pack_clips`. A key event.
     ScriptClips(Vec<NetClips>),
     /// T06-015b: a prop landed hard (its particles and its sound).
     PropLand {
