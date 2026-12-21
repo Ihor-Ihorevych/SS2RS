@@ -49,6 +49,12 @@ pub enum RowKind {
     /// The keys and buttons bound to an action, as their names joined by ` / ` (empty: none). Stepping does nothing: the owner of the screen asks the
     /// player for a key (`OptionsPanel::capturing`) and sets the text.
     Key,
+    /// A short text the player types (a name): at most `max` characters, no control characters, may be empty. Stepping does nothing: the owner of the
+    /// screen lets the player type (`OptionsPanel::editing`) and sets the text.
+    Text {
+        /// The most characters it takes.
+        max: usize,
+    },
 }
 
 impl RowKind {
@@ -61,6 +67,7 @@ impl RowKind {
             Self::Count { min, max, .. } => format!("a whole number from {min} to {max}"),
             Self::Toggle => "on or off".to_owned(),
             Self::Key => "key names".to_owned(),
+            Self::Text { max } => format!("text of up to {max} characters"),
         }
     }
 
@@ -87,6 +94,8 @@ impl RowKind {
                 _ => None,
             },
             Self::Key => Some(t.to_owned()),
+            Self::Text { max } => (t.chars().count() <= *max && !t.chars().any(char::is_control))
+                .then(|| t.to_owned()),
         }
     }
 
@@ -123,6 +132,7 @@ impl RowKind {
                 ok(*step >= 1, "a count step must be at least 1")
             }
             Self::Toggle | Self::Key => Ok(()),
+            Self::Text { max } => ok(*max >= 1, "a text row must take at least one character"),
         }
     }
 }
@@ -154,6 +164,8 @@ pub struct RowSpec {
     pub format: ValueFormat,
     /// Whether changing it can leave the player unable to see the screen (a resolution, a window mode): it starts a confirmation on apply.
     pub risky: bool,
+    /// One line the screen shows under the rows while the row has the focus (empty: the screen's own line).
+    pub hint: &'static str,
 }
 
 impl RowSpec {
@@ -166,7 +178,14 @@ impl RowSpec {
             default: default.to_owned(),
             format: ValueFormat::Plain,
             risky: false,
+            hint: "",
         }
+    }
+
+    /// The line to show under the rows while this row has the focus.
+    pub fn hint(mut self, hint: &'static str) -> Self {
+        self.hint = hint;
+        self
     }
 
     /// Show the value in this way.
@@ -660,7 +679,7 @@ impl SettingsScreen {
         let text = &self.pending[i];
         match &self.rows[i].kind {
             RowKind::Choice(_) | RowKind::Toggle => (true, true),
-            RowKind::Key => (false, false),
+            RowKind::Key | RowKind::Text { .. } => (false, false),
             RowKind::Range { min, max, .. } => {
                 let v: f32 = text.parse().unwrap_or(*min);
                 (v > *min, v < *max)
@@ -945,13 +964,15 @@ fn format_value(row: &RowSpec, text: &str) -> String {
         RowKind::Count { .. } => format!("{text}{suffix}"),
         RowKind::Key if text.is_empty() => "Not set".to_owned(),
         RowKind::Key => text.to_owned(),
+        RowKind::Text { .. } if text.is_empty() => "Default".to_owned(),
+        RowKind::Text { .. } => text.to_owned(),
     }
 }
 
 fn step_value(kind: &RowKind, current: &str, step: Step) -> String {
     let up = step == Step::Increase;
     match kind {
-        RowKind::Key => current.to_owned(),
+        RowKind::Key | RowKind::Text { .. } => current.to_owned(),
         RowKind::Toggle => if current == "on" { "off" } else { "on" }.to_owned(),
         RowKind::Choice(words) => {
             let at = words.iter().position(|w| w == current).unwrap_or(0);

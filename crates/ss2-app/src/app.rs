@@ -101,6 +101,8 @@ use ss2_ui::statistics_screen::StatisticsSound;
 mod coop_flow;
 #[path = "app_movies.rs"]
 pub(crate) mod movies;
+#[path = "app_net_options.rs"]
+mod net_flow;
 #[path = "app_netricsa.rs"]
 pub(crate) mod netricsa;
 #[path = "app_profiles.rs"]
@@ -906,7 +908,7 @@ impl App {
         // T10-011: the install's language for the HUD's own texts.
         let mut hud = HudView::new();
         hud.set_strings(levels.vfs().map(crate::strings::load).unwrap_or_default());
-        Self {
+        let mut app = Self {
             state: AppState::new(settings.clone()),
             menu: Menu::new(settings),
             draw_list: DrawList::default(),
@@ -1014,7 +1016,9 @@ impl App {
             debug_shots: false,
             combo_weapons: false,
             stats: None,
-        }
+        };
+        app.apply_net_prefs();
+        app
     }
 
     /// A new dynamic-resolution controller for the ceiling `self.quality` sets (a fresh one starts at the ceiling).
@@ -1304,6 +1308,8 @@ impl App {
                 }
             }
         }
+        // T10-012b: the Game page's rules (lives, rocket jumping, enemy multipliers, ...).
+        self.set_session_rules(&mut session);
         // T10-130: the options' "Enable sprinting" (a saved game's own rules do not decide it).
         session
             .game_mode_mut()
@@ -1716,6 +1722,11 @@ impl App {
                 .as_ref()
                 .map(|r| r.report().default_quality_tier()),
             self.hud.strings(),
+            &options::NetShown {
+                prefs: &self.coop_ux.prefs,
+                net_graph: self.dev.net_graph_on(),
+                hosting: self.hosting_coop(),
+            },
         ) {
             self.menu.set_options_panel(panel);
         }
@@ -1764,6 +1775,7 @@ impl App {
         if touch != self.touch_prefs.settings {
             self.set_touch_settings(touch);
         }
+        self.net_options_applied();
         if keys != *self.controls.keys() {
             if let Some(path) = &self.bindings_path
                 && let Err(e) = keys.save(path)
@@ -1820,6 +1832,12 @@ impl App {
             playing
                 .session
                 .set_difficulty(self.game.gameplay.difficulty);
+        }
+        if old.rules != self.game.rules
+            && let Some(Phase::Playing(mut playing)) = self.phase.take()
+        {
+            self.set_session_rules(&mut playing.session);
+            self.phase = Some(Phase::Playing(playing));
         }
         if old.gameplay.sprinting != self.game.gameplay.sprinting
             && let Some(Phase::Playing(playing)) = &mut self.phase
@@ -1937,6 +1955,32 @@ impl App {
         let PlatformEvent::Input(input) = event else {
             return false;
         };
+        // T10-012b: a text row (the player's name) takes typed text, Backspace, Enter and Esc.
+        if self.menu.options_typing() {
+            use ss2_ui::TextEdit;
+            let edit = match input {
+                InputEvent::Text(text) => TextEdit::Text(text),
+                InputEvent::Key {
+                    key: KeyCode::Backspace,
+                    pressed: true,
+                    ..
+                } => TextEdit::Backspace,
+                InputEvent::Key {
+                    key: KeyCode::Enter,
+                    pressed: true,
+                    repeat: false,
+                } => TextEdit::Finish(true),
+                InputEvent::Key {
+                    key: KeyCode::Escape,
+                    pressed: true,
+                    ..
+                } => TextEdit::Finish(false),
+                _ => return false,
+            };
+            let commands = self.menu.options_edit(edit);
+            self.run_menu_commands(commands);
+            return true;
+        }
         let (name, clear) = match *input {
             InputEvent::Key {
                 key: KeyCode::Escape,
@@ -2986,7 +3030,14 @@ impl App {
                     && self.controls.scoreboard_held()
                 {
                     // T08-062: ping and loss per seat.
-                    let rows = coop_flow::rows_of(coop, &playing.session);
+                    let mut rows = coop_flow::rows_of(coop, &playing.session);
+                    if !self.coop_ux.prefs.scoreboard_ping_on() {
+                        // T10-012b: the Network page's "Ping and loss in scoreboard" is off.
+                        for row in &mut rows {
+                            row.ping_us = None;
+                            row.loss_permille = None;
+                        }
+                    }
                     self.scoreboard = crate::scoreboard::sorted(rows);
                 }
                 let aimed = playing

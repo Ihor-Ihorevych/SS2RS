@@ -481,6 +481,17 @@ pub struct Menu {
     coop_role: CoopRole,
 }
 
+/// One step of typing into a text row of the options screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextEdit<'a> {
+    /// Typed characters.
+    Text(&'a str),
+    /// Backspace.
+    Backspace,
+    /// Enter (`true`: keep what was typed) or Esc (`false`).
+    Finish(bool),
+}
+
 impl Menu {
     /// A menu showing the main screen with the first item focused.
     pub fn new(settings: Settings) -> Menu {
@@ -643,7 +654,35 @@ impl Menu {
             && self
                 .options
                 .as_ref()
-                .is_some_and(|p| p.capturing().is_some())
+                .is_some_and(|p| p.capturing().is_some() || p.editing().is_some())
+    }
+
+    /// Whether the options screen waits for typed text (a text row, `OptionsPanel::editing`) rather than a key to bind.
+    pub fn options_typing(&self) -> bool {
+        self.shows_options_panel() && self.options.as_ref().is_some_and(|p| p.editing().is_some())
+    }
+
+    /// Typed text, Backspace, Enter (`keep`) or Esc while [`Menu::options_typing`].
+    pub fn options_edit(&mut self, edit: TextEdit<'_>) -> Vec<MenuCommand> {
+        let Some(panel) = self.options.as_mut() else {
+            return Vec::new();
+        };
+        let outcome = match edit {
+            TextEdit::Text(t) => {
+                panel.edit_text(t);
+                return Vec::new();
+            }
+            TextEdit::Backspace => {
+                panel.edit_backspace();
+                return Vec::new();
+            }
+            TextEdit::Finish(keep) => panel.edit_finish(keep),
+        };
+        if outcome.applied {
+            vec![MenuCommand::OptionsApplied]
+        } else {
+            Vec::new()
+        }
     }
 
     /// The key or button `name` was pressed while [`Menu::options_capturing`] (`None`: Esc, nothing changes; `clear`: Delete, the row loses its keys).

@@ -1274,3 +1274,45 @@ fn a_bad_preset_description_is_refused_at_build_time() {
     });
     assert!(matches!(err, Err(SettingsError::Build(_))));
 }
+
+#[test]
+fn a_text_row_takes_short_text_without_control_characters_and_never_steps() {
+    let kind = RowKind::Text { max: 4 };
+    assert_eq!(kind.canonical("  Ann "), Some("Ann".to_owned()));
+    assert_eq!(kind.canonical(""), Some(String::new()));
+    assert_eq!(kind.canonical("abcde"), None, "too long");
+    assert_eq!(kind.canonical("a\tb"), None, "a control character");
+    assert_eq!(kind.expected(), "text of up to 4 characters");
+    let mut s = SettingsScreen::new(
+        vec![TabSpec::new(
+            "Net",
+            vec![RowSpec::new("name", "Name", kind, "Sam")],
+        )],
+        15.0,
+    )
+    .unwrap();
+    assert_eq!(s.view(0)[0].value, "Sam");
+    assert!(!s.view(0)[0].can_decrease && !s.view(0)[0].can_increase);
+    s.set_text("name", "").unwrap();
+    assert_eq!(
+        s.view(0)[0].value,
+        "Default",
+        "an empty text reads as the default"
+    );
+    let err = s.set_text("name", "toolong").unwrap_err().to_string();
+    assert!(
+        err.contains("name takes text of up to 4 characters"),
+        "{err}"
+    );
+    // A zero limit is no row.
+    assert!(
+        SettingsScreen::new(
+            vec![TabSpec::new(
+                "Net",
+                vec![RowSpec::new("n", "N", RowKind::Text { max: 0 }, "")]
+            )],
+            15.0
+        )
+        .is_err()
+    );
+}

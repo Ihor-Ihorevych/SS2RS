@@ -100,6 +100,11 @@ pub struct CoopMenu {
 }
 
 impl CoopMenu {
+    /// The port the Host form starts with (the options screen's host port).
+    pub fn set_port(&mut self, port: u16) {
+        self.port.set(&port.to_string());
+    }
+
     /// A screen offering `levels`, starting on `default_level` when it is one of them.
     pub fn new(levels: Vec<PickerEntry>, default_level: &str, name: &str) -> Self {
         let level = levels

@@ -32,11 +32,62 @@ pub(crate) fn lan_addresses() -> Vec<Ipv4Addr> {
     ss2_ui::coop_addr::usable_lan(&found)
 }
 
+fn parse_flag(text: &str) -> Option<bool> {
+    match text {
+        "true" | "on" => Some(true),
+        "false" | "off" => Some(false),
+        _ => None,
+    }
+}
+
 /// What is remembered between runs: the last address joined and the player's name.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct CoopPrefs {
     pub(crate) address: Option<String>,
     pub(crate) name: Option<String>,
+    /// The UDP port a hosted game listens on (the options screen's Network page, T10-012b).
+    pub(crate) port: Option<u16>,
+    /// The most players of a hosted game, the host's seat included.
+    pub(crate) max_players: Option<u8>,
+    /// Whether the `net_graph` overlay starts on.
+    pub(crate) net_graph: Option<bool>,
+    /// Whether the scoreboard shows ping and loss.
+    pub(crate) scoreboard_ping: Option<bool>,
+}
+
+/// The port of a hosted game when none was chosen.
+pub(crate) const DEFAULT_HOST_PORT: u16 = crate::coop_runtime::DEFAULT_PORT;
+/// The fewest and the most players a hosted game takes.
+pub(crate) const PLAYER_LIMITS: (u8, u8) = (2, 8);
+/// The most players of a hosted game when none was chosen.
+pub(crate) const DEFAULT_MAX_PLAYERS: u8 = 4;
+/// The lowest port the screen offers (below it the system's own ports).
+pub(crate) const LOWEST_PORT: u16 = 1024;
+
+impl CoopPrefs {
+    /// The port to host on: the chosen one if it is a usable port, else the default.
+    pub(crate) fn host_port(&self) -> u16 {
+        self.port
+            .filter(|p| *p >= LOWEST_PORT)
+            .unwrap_or(DEFAULT_HOST_PORT)
+    }
+
+    /// The most players of a hosted game, within [`PLAYER_LIMITS`].
+    pub(crate) fn host_max_players(&self) -> u8 {
+        self.max_players
+            .unwrap_or(DEFAULT_MAX_PLAYERS)
+            .clamp(PLAYER_LIMITS.0, PLAYER_LIMITS.1)
+    }
+
+    /// Whether the net graph starts on (off unless chosen).
+    pub(crate) fn net_graph_on(&self) -> bool {
+        self.net_graph.unwrap_or(false)
+    }
+
+    /// Whether the scoreboard shows ping and loss (on unless switched off).
+    pub(crate) fn scoreboard_ping_on(&self) -> bool {
+        self.scoreboard_ping.unwrap_or(true)
+    }
 }
 
 impl CoopPrefs {
@@ -54,6 +105,10 @@ impl CoopPrefs {
             match key.trim() {
                 "address" => prefs.address = Some(value),
                 "name" => prefs.name = Some(value),
+                "port" => prefs.port = value.parse().ok(),
+                "max_players" => prefs.max_players = value.parse().ok(),
+                "net_graph" => prefs.net_graph = parse_flag(&value),
+                "scoreboard_ping" => prefs.scoreboard_ping = parse_flag(&value),
                 _ => {}
             }
         }
@@ -69,6 +124,18 @@ impl CoopPrefs {
         }
         if let Some(n) = &self.name {
             out.push_str(&format!("name = \"{}\"\n", clean(n)));
+        }
+        if let Some(p) = self.port {
+            out.push_str(&format!("port = {p}\n"));
+        }
+        if let Some(n) = self.max_players {
+            out.push_str(&format!("max_players = {n}\n"));
+        }
+        if let Some(on) = self.net_graph {
+            out.push_str(&format!("net_graph = {on}\n"));
+        }
+        if let Some(on) = self.scoreboard_ping {
+            out.push_str(&format!("scoreboard_ping = {on}\n"));
         }
         out
     }
@@ -97,9 +164,30 @@ mod tests {
         let p = CoopPrefs {
             address: Some("192.168.1.20:25600".into()),
             name: Some("Ann".into()),
+            port: Some(26000),
+            max_players: Some(6),
+            net_graph: Some(true),
+            scoreboard_ping: Some(false),
         };
         assert_eq!(CoopPrefs::parse(&p.render()), p);
         assert_eq!(CoopPrefs::parse("junk\nname = \n"), CoopPrefs::default());
+    }
+
+    #[test]
+    fn the_host_values_are_kept_inside_what_the_screen_offers() {
+        let none = CoopPrefs::default();
+        assert_eq!(none.host_port(), 25600);
+        assert_eq!(none.host_max_players(), 4);
+        assert!(!none.net_graph_on());
+        assert!(none.scoreboard_ping_on());
+        let odd = CoopPrefs::parse(
+            "port = 80\nmax_players = 200\nnet_graph = maybe\nscoreboard_ping = off\n",
+        );
+        assert_eq!(odd.host_port(), 25600, "a system port is not used");
+        assert_eq!(odd.host_max_players(), 8);
+        assert_eq!(odd.net_graph, None);
+        assert!(!odd.scoreboard_ping_on());
+        assert_eq!(CoopPrefs::parse("max_players = 1").host_max_players(), 2);
     }
 
     #[test]

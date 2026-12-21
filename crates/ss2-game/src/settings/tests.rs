@@ -61,6 +61,18 @@ fn everything_different() -> GameSettings {
         mouse_smoothing: false,
         controller_dead_zone: 0.8,
     };
+    s.rules = RulesSettings {
+        rocket_jumping: true,
+        infinite_ammo: true,
+        use_lives: false,
+        max_lives: 7,
+        enemy_multiplier: 3,
+        extra_enemy_strength: 40,
+        friendly_fire: true,
+        enemy_multiplier_per_player: 150,
+        enemy_strength_per_player: 80,
+        enemy_max_multiplier: 100,
+    };
     s.crosshair = CrosshairSettings {
         picture: Some(11),
         color: Some(4),
@@ -1798,4 +1810,123 @@ fn every_row_with_a_key_has_the_originals_key_shape_and_pages_translate_by_title
     assert_eq!(screen.row("quality_preset").unwrap().label, "QUALITY");
     assert_eq!(screen.row("fov").unwrap().label, "Field of view");
     assert!(hub.pages.iter().any(|p| p.title == "VIDEO OPTIONS"));
+}
+
+#[test]
+fn the_rule_rows_start_at_the_originals_defaults() {
+    let screen = default_screen();
+    let defaults = GameRuleToggles::SINGLE_PLAYER;
+    let text = |id: &str| screen.applied(id).unwrap().to_owned();
+    assert_eq!(text("rocket_jumping"), "off");
+    assert_eq!(text("infinite_ammo"), "off");
+    assert_eq!(text("use_lives"), "on");
+    assert_eq!(text("max_lives"), defaults.max_lives.to_string());
+    assert_eq!(text("enemy_multiplier"), "1", "-1 (not set) reads as 1");
+    assert_eq!(text("extra_enemy_strength"), "0");
+    assert_eq!(text("friendly_fire"), "off");
+    assert_eq!(
+        text("enemy_multiplier_per_player"),
+        "0",
+        "-1 (not set) reads as 0"
+    );
+    assert_eq!(text("enemy_strength_per_player"), "50");
+    // Nothing moved: the settings read back exactly as they were, the "not set" values included.
+    let back = applied_settings(&screen).unwrap();
+    assert_eq!(back.rules, RulesSettings::default());
+    assert_eq!(
+        RulesSettings::default().over(GameRuleToggles::default()),
+        defaults
+    );
+}
+
+#[test]
+fn the_coop_rule_rows_show_only_when_asked_for() {
+    let game = GameSettings::default();
+    let alone = build_screen_without(&game, &SIZES, 15.0, &COOP_ONLY_ROWS).unwrap();
+    let hosting = build_screen_without(&game, &SIZES, 15.0, &[]).unwrap();
+    for id in COOP_ONLY_ROWS {
+        assert!(alone.row(id).is_none(), "{id} shows without a host");
+        assert!(hosting.row(id).is_some(), "{id} is missing for a host");
+    }
+    for id in RULE_ROWS.iter().filter(|id| !COOP_ONLY_ROWS.contains(id)) {
+        assert!(alone.row(id).is_some(), "{id} must always show");
+    }
+    // A hidden row keeps its value from the settings in force.
+    let mut custom = GameSettings::default();
+    custom.rules.friendly_fire = true;
+    custom.rules.enemy_strength_per_player = 120;
+    let hidden = build_screen_without(&custom, &SIZES, 15.0, &COOP_ONLY_ROWS).unwrap();
+    let back = applied_settings_over(&hidden, &custom).unwrap();
+    assert_eq!(back.rules, custom.rules);
+}
+
+#[test]
+fn the_rule_rows_have_a_hint_and_the_coop_ones_say_co_op() {
+    let screen = default_screen();
+    for id in RULE_ROWS {
+        let row = screen.row(id).unwrap();
+        assert!(!row.hint.is_empty(), "{id} has no hint");
+    }
+    for id in COOP_ONLY_ROWS {
+        assert!(screen.row(id).unwrap().label.contains("co-op"), "{id}");
+    }
+}
+
+#[test]
+fn editing_the_rule_rows_reaches_the_toggles() {
+    let mut screen = default_screen();
+    screen.set_text("rocket_jumping", "on").unwrap();
+    screen.set_text("use_lives", "off").unwrap();
+    screen.set_text("max_lives", "9").unwrap();
+    screen.set_text("enemy_multiplier", "4").unwrap();
+    screen.set_text("friendly_fire", "on").unwrap();
+    assert!(
+        screen.set_text("max_lives", "0").is_err(),
+        "at least one life"
+    );
+    assert!(screen.set_text("max_lives", "100").is_err());
+    screen.apply(0.0).unwrap();
+    let rules = applied_settings(&screen).unwrap().rules;
+    let toggles = rules.over(GameRuleToggles {
+        sprint_enabled: true,
+        use_combo_weapons: true,
+        ..GameRuleToggles::SINGLE_PLAYER
+    });
+    assert!(toggles.rocket_jumping_enabled && toggles.friendly_fire && !toggles.use_lives);
+    assert_eq!((toggles.max_lives, toggles.enemy_multiplier), (9, 4));
+    assert!(
+        toggles.sprint_enabled && toggles.use_combo_weapons,
+        "sprinting and combo weapons are not these rules'"
+    );
+}
+
+#[test]
+fn the_rules_round_trip_through_the_options_text() {
+    let s = everything_different();
+    let text = s.options_text();
+    for id in RULE_ROWS {
+        assert!(options_text_has_row(&text, id), "{id} is not saved");
+    }
+    let back = GameSettings::default().with_options_text(&text);
+    assert_eq!(back.rules, s.rules);
+    // An older file has no rule lines: the defaults.
+    let old = GameSettings::default().with_options_text("fov = \"90\"\n");
+    assert_eq!(old.rules, RulesSettings::default());
+    // A value outside a row is refused and leaves the default.
+    let bad =
+        GameSettings::default().with_options_text("max_lives = \"0\"\nuse_lives = \"maybe\"\n");
+    assert_eq!(bad.rules, RulesSettings::default());
+}
+
+#[test]
+fn a_value_a_row_cannot_show_stays_until_the_row_moves() {
+    let mut base = GameSettings::default();
+    base.rules.enemy_multiplier = 0;
+    base.rules.enemy_multiplier_per_player = 900;
+    let screen = screen_for(&base);
+    assert_eq!(screen.applied("enemy_multiplier_per_player"), Some("500"));
+    assert_eq!(
+        applied_settings_over(&screen, &base).unwrap().rules,
+        base.rules
+    );
 }

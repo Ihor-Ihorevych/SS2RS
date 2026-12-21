@@ -26,6 +26,7 @@ use ss2_core::settings::Settings;
 
 use crate::difficulty::Difficulty;
 use crate::entities::Speaker;
+use crate::rules::GameRuleToggles;
 use ss2_platform_api::{DisplayRequest, WindowMode};
 use ss2_render_api::quality::{OptionDesc, OptionKind, QualitySettings, QualityTier};
 use ss2_ui::accessibility::{AccessibilitySettings, OPTION_NAMES};
@@ -352,6 +353,99 @@ impl Default for GameplaySettings {
     }
 }
 
+/// The session rules the Game page lets the player set (the `sgp_*` options of `crate::rules::GameRuleToggles`), apart from sprinting and the combo weapons
+/// which have rows of their own in [`GameplaySettings`]. Values as the original holds them (`-1` is its "not set"); the defaults are those of
+/// [`GameRuleToggles::SINGLE_PLAYER`]. The rows shown for a field are in [`RULE_ROWS`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RulesSettings {
+    /// `sgp_bEnableRocketJumping`.
+    pub rocket_jumping: bool,
+    /// `sgp_bInfiniteAmmo`.
+    pub infinite_ammo: bool,
+    /// `sgp_bUseLives`.
+    pub use_lives: bool,
+    /// `sgp_ctMaxLives`.
+    pub max_lives: u32,
+    /// `sgp_iEnemyMultiplier`: the row shows 1 for anything below 1 ("not set").
+    pub enemy_multiplier: i32,
+    /// `sgp_iExtraEnemyStrength`, per cent.
+    pub extra_enemy_strength: i32,
+    /// `sgp_bFriendlyFire` (co-op).
+    pub friendly_fire: bool,
+    /// `sgp_iEnemyMultiplierPerPlayer`, per cent of one more enemy per player (co-op): the row shows 0 for the "not set" `-1`.
+    pub enemy_multiplier_per_player: i32,
+    /// `sgp_iEnemyStrengthPerPlayer`, per cent of extra toughness per extra player (co-op).
+    pub enemy_strength_per_player: i32,
+    /// `sgp_iEnemyMaxMultiplier`: no row (nothing reads it yet); kept as it is.
+    pub enemy_max_multiplier: i32,
+}
+
+impl Default for RulesSettings {
+    fn default() -> Self {
+        let d = GameRuleToggles::SINGLE_PLAYER;
+        Self {
+            rocket_jumping: d.rocket_jumping_enabled,
+            infinite_ammo: d.infinite_ammo,
+            use_lives: d.use_lives,
+            max_lives: d.max_lives,
+            enemy_multiplier: d.enemy_multiplier,
+            extra_enemy_strength: d.extra_enemy_strength,
+            friendly_fire: d.friendly_fire,
+            enemy_multiplier_per_player: d.enemy_multiplier_per_player,
+            enemy_strength_per_player: d.enemy_strength_per_player,
+            enemy_max_multiplier: d.enemy_max_multiplier,
+        }
+    }
+}
+
+impl RulesSettings {
+    /// `base` (the toggles in force, which also hold sprinting and the combo weapons) with these rules over it.
+    #[must_use]
+    pub fn over(&self, base: GameRuleToggles) -> GameRuleToggles {
+        GameRuleToggles {
+            rocket_jumping_enabled: self.rocket_jumping,
+            infinite_ammo: self.infinite_ammo,
+            use_lives: self.use_lives,
+            max_lives: self.max_lives,
+            enemy_multiplier: self.enemy_multiplier,
+            extra_enemy_strength: self.extra_enemy_strength,
+            friendly_fire: self.friendly_fire,
+            enemy_multiplier_per_player: self.enemy_multiplier_per_player,
+            enemy_strength_per_player: self.enemy_strength_per_player,
+            enemy_max_multiplier: self.enemy_max_multiplier,
+            ..base
+        }
+    }
+}
+
+/// The rule rows at the end of the Game page, in screen order, and the three of them that only a co-op game uses ([`COOP_ONLY_ROWS`]).
+pub const RULE_ROWS: [&str; 9] = [
+    "rocket_jumping",
+    "infinite_ammo",
+    "use_lives",
+    "max_lives",
+    "enemy_multiplier",
+    "extra_enemy_strength",
+    "friendly_fire",
+    "enemy_multiplier_per_player",
+    "enemy_strength_per_player",
+];
+/// The rows of [`RULE_ROWS`] that matter only in a co-op game: a host leaves them in `hidden` of [`build_screen_without`] unless the player is hosting.
+pub const COOP_ONLY_ROWS: [&str; 3] = [
+    "friendly_fire",
+    "enemy_multiplier_per_player",
+    "enemy_strength_per_player",
+];
+/// The largest values of the rule rows (their ends).
+const MAX_LIVES_ROW: u32 = 99;
+const ENEMY_MULTIPLIER_ROW: u32 = 10;
+const STRENGTH_ROW: u32 = 300;
+const PER_PLAYER_MULTIPLIER_ROW: u32 = 500;
+const PER_PLAYER_STRENGTH_ROW: u32 = 200;
+fn row_end(max: u32) -> i32 {
+    i32::try_from(max).unwrap_or(i32::MAX)
+}
+
 /// How many crosshair pictures the options screen offers (`PlayerCrosshairs.rsc` holds twenty).
 pub const CROSSHAIR_PICTURES: u8 = 20;
 /// The words of the crosshair colour row, in the order of the original's colour box.
@@ -516,6 +610,8 @@ pub struct GameSettings {
     pub audio: AudioSettings,
     /// The campaign difficulty (T09-002).
     pub gameplay: GameplaySettings,
+    /// The session rules of the Game page (lives, rocket jumping, enemy multipliers, ...).
+    pub rules: RulesSettings,
     /// Which speakers are heard and written.
     pub speech: SpeechSettings,
     /// Accessibility options.
@@ -621,7 +717,7 @@ pub const AUDIO_ROWS: [&str; 6] = [
 ];
 
 /// The names of the rows of the Gameplay tab (T09-002, T09-192, T09-186, T04-052), in screen order.
-pub const GAMEPLAY_ROWS: [&str; 13] = [
+pub const GAMEPLAY_ROWS: [&str; 22] = [
     "difficulty",
     "netricsa_voice",
     "netricsa_subtitles",
@@ -635,6 +731,15 @@ pub const GAMEPLAY_ROWS: [&str; 13] = [
     "crosshair_picture",
     "crosshair_color",
     "crosshair_size",
+    "rocket_jumping",
+    "infinite_ammo",
+    "use_lives",
+    "max_lives",
+    "enemy_multiplier",
+    "extra_enemy_strength",
+    "friendly_fire",
+    "enemy_multiplier_per_player",
+    "enemy_strength_per_player",
 ];
 /// The names of the rows of the Network tab, in screen order.
 pub const NETWORK_ROWS: [&str; 3] = ["connection_type", "max_bps_down", "max_bps_up"];
@@ -1129,6 +1234,87 @@ fn gameplay_rows() -> Vec<RowSpec> {
         )
         .format(ValueFormat::Percent),
     ]
+    .into_iter()
+    .chain(rule_rows())
+    .collect()
+}
+
+/// The rule rows of the Game page, with the original's default values and a line of hint each.
+fn rule_rows() -> Vec<RowSpec> {
+    let d = RulesSettings::default();
+    let count = |id: &str, label: &str, (min, max, step): (u32, u32, u32), default: i64, hint| {
+        RowSpec::new(
+            id,
+            label,
+            RowKind::Count { min, max, step },
+            &default.to_string(),
+        )
+        .hint(hint)
+    };
+    let toggle = |id: &str, label: &str, default: bool, hint| {
+        RowSpec::new(id, label, RowKind::Toggle, on_off(default)).hint(hint)
+    };
+    vec![
+        toggle(
+            "rocket_jumping",
+            "Rocket jumping",
+            d.rocket_jumping,
+            "Your own rockets throw you into the air. Applies at once.",
+        ),
+        toggle(
+            "infinite_ammo",
+            "Infinite ammo",
+            d.infinite_ammo,
+            "Shooting costs no ammunition. Applies at once.",
+        ),
+        toggle(
+            "use_lives",
+            "Use lives",
+            d.use_lives,
+            "Off: you come back after every death without losing anything but time.",
+        ),
+        count(
+            "max_lives",
+            "Lives",
+            (1, MAX_LIVES_ROW, 1),
+            i64::from(d.max_lives),
+            "How many lives a new game starts with (only when lives are used).",
+        ),
+        count(
+            "enemy_multiplier",
+            "Enemy multiplier",
+            (1, ENEMY_MULTIPLIER_ROW, 1),
+            i64::from(d.enemy_multiplier.max(1)),
+            "How many times each spawner makes its enemies. From the next level.",
+        ),
+        count(
+            "extra_enemy_strength",
+            "Extra enemy strength %",
+            (0, STRENGTH_ROW, 10),
+            i64::from(d.extra_enemy_strength),
+            "Per cent of extra toughness of every enemy. From the next level.",
+        ),
+        toggle(
+            "friendly_fire",
+            "Friendly fire (co-op)",
+            d.friendly_fire,
+            "Co-op only: players can hurt each other.",
+        ),
+        count(
+            "enemy_multiplier_per_player",
+            "Enemies per player % (co-op)",
+            (0, PER_PLAYER_MULTIPLIER_ROW, 25),
+            i64::from(d.enemy_multiplier_per_player.max(0)),
+            "Co-op only: per cent of one more enemy for each player in the game.",
+        ),
+        count(
+            "enemy_strength_per_player",
+            "Strength per player % (co-op)",
+            (0, PER_PLAYER_STRENGTH_ROW, 10),
+            i64::from(d.enemy_strength_per_player),
+            "Co-op only: per cent of extra enemy toughness for each extra player.",
+        ),
+    ]
 }
 
 /// The row text of a crosshair picture (counted from 1), or `None` for one the screen does not have.
@@ -1262,6 +1448,35 @@ fn values_of(settings: &GameSettings) -> Vec<(String, String)> {
         on_off(g.combo_weapons).to_owned(),
     ));
     out.push(("sprinting".to_owned(), on_off(g.sprinting).to_owned()));
+    let r = &settings.rules;
+    let clamped = |v: i32, max: u32| v.clamp(0, i32::try_from(max).unwrap_or(i32::MAX));
+    for (id, text) in [
+        ("rocket_jumping", on_off(r.rocket_jumping).to_owned()),
+        ("infinite_ammo", on_off(r.infinite_ammo).to_owned()),
+        ("use_lives", on_off(r.use_lives).to_owned()),
+        ("max_lives", r.max_lives.clamp(1, MAX_LIVES_ROW).to_string()),
+        (
+            "enemy_multiplier",
+            r.enemy_multiplier
+                .clamp(1, i32::try_from(ENEMY_MULTIPLIER_ROW).unwrap_or(1))
+                .to_string(),
+        ),
+        (
+            "extra_enemy_strength",
+            clamped(r.extra_enemy_strength, STRENGTH_ROW).to_string(),
+        ),
+        ("friendly_fire", on_off(r.friendly_fire).to_owned()),
+        (
+            "enemy_multiplier_per_player",
+            clamped(r.enemy_multiplier_per_player, PER_PLAYER_MULTIPLIER_ROW).to_string(),
+        ),
+        (
+            "enemy_strength_per_player",
+            clamped(r.enemy_strength_per_player, PER_PLAYER_STRENGTH_ROW).to_string(),
+        ),
+    ] {
+        out.push((id.to_owned(), text));
+    }
     out.push((
         "vertical_weapons_list".to_owned(),
         on_off(g.vertical_weapons_list).to_owned(),
@@ -1379,6 +1594,32 @@ pub fn build_screen_with_host_rows(
     key_rows: Vec<RowSpec>,
     host_rows: Vec<RowSpec>,
 ) -> Result<SettingsScreen, SettingsError> {
+    build_screen_with_all_rows(
+        current,
+        resolutions,
+        confirm_secs,
+        hidden,
+        key_rows,
+        host_rows,
+        Vec::new(),
+    )
+}
+
+/// [`build_screen_with_host_rows`] with `network_rows_of_host` more rows of the host's own at the end of the Network tab (the player name, host port and the
+/// other co-op preferences the host keeps in its own file, T10-012b). Their values are the host's to [`SettingsScreen::load`] and to read back from
+/// [`SettingsScreen::applied`]; [`applied_settings_over`] does not read them, so their ids must not be one of the settings screen's own.
+///
+/// # Errors
+/// As [`build_screen_with_host_rows`].
+pub fn build_screen_with_all_rows(
+    current: &GameSettings,
+    resolutions: &[(u32, u32)],
+    confirm_secs: f32,
+    hidden: &[&str],
+    key_rows: Vec<RowSpec>,
+    host_rows: Vec<RowSpec>,
+    network_rows_of_host: Vec<RowSpec>,
+) -> Result<SettingsScreen, SettingsError> {
     if let Some(bad) = key_rows.iter().find(|r| !r.id.starts_with(KEY_ROW_PREFIX)) {
         return Err(SettingsError::Build(format!(
             "key row {:?} must start with {KEY_ROW_PREFIX:?}",
@@ -1433,7 +1674,11 @@ pub fn build_screen_with_host_rows(
                     .collect(),
             ),
         ),
-        TabSpec::new(Section::Network.title(), visible(network_rows())),
+        TabSpec::new(Section::Network.title(), {
+            let mut rows = visible(network_rows());
+            rows.extend(network_rows_of_host);
+            rows
+        }),
     ];
     let mut screen = SettingsScreen::new(tabs, confirm_secs)?;
     for (id, text) in values_of(current) {
@@ -1577,6 +1822,54 @@ fn read_back(
     s.gameplay.combo_weapons = get("combo_weapons")? == "on";
     s.gameplay.sprinting = get("sprinting")? == "on";
     s.gameplay.vertical_weapons_list = get("vertical_weapons_list")? == "on";
+    let whole_i = |id: &str| -> Result<i32, String> {
+        get(id)?
+            .parse::<i32>()
+            .map_err(|_| format!("{id} is not a whole number"))
+    };
+    // A value the row cannot show (the original's "not set" -1, or a number past the row's end) stays as `base` has it until the player moves the row.
+    let kept = |shown: i32, base_value: i32, id: &str| -> Result<i32, String> {
+        let now = whole_i(id)?;
+        Ok(if now == shown { base_value } else { now })
+    };
+    s.rules = RulesSettings {
+        rocket_jumping: get("rocket_jumping")? == "on",
+        infinite_ammo: get("infinite_ammo")? == "on",
+        use_lives: get("use_lives")? == "on",
+        max_lives: get("max_lives")?
+            .parse::<u32>()
+            .map_err(|_| "max_lives is not a whole number".to_owned())?,
+        enemy_multiplier: kept(
+            base.rules
+                .enemy_multiplier
+                .clamp(1, i32::try_from(ENEMY_MULTIPLIER_ROW).unwrap_or(1)),
+            base.rules.enemy_multiplier,
+            "enemy_multiplier",
+        )?,
+        extra_enemy_strength: kept(
+            base.rules
+                .extra_enemy_strength
+                .clamp(0, row_end(STRENGTH_ROW)),
+            base.rules.extra_enemy_strength,
+            "extra_enemy_strength",
+        )?,
+        friendly_fire: get("friendly_fire")? == "on",
+        enemy_multiplier_per_player: kept(
+            base.rules
+                .enemy_multiplier_per_player
+                .clamp(0, row_end(PER_PLAYER_MULTIPLIER_ROW)),
+            base.rules.enemy_multiplier_per_player,
+            "enemy_multiplier_per_player",
+        )?,
+        enemy_strength_per_player: kept(
+            base.rules
+                .enemy_strength_per_player
+                .clamp(0, row_end(PER_PLAYER_STRENGTH_ROW)),
+            base.rules.enemy_strength_per_player,
+            "enemy_strength_per_player",
+        )?,
+        enemy_max_multiplier: base.rules.enemy_max_multiplier,
+    };
     s.gameplay.mouse_sensitivity = number("mouse_sensitivity")?;
     s.gameplay.invert_mouse = get("invert_mouse")? == "on";
     s.gameplay.mouse_smoothing = get("mouse_smoothing")? == "on";
