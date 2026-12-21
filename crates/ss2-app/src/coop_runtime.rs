@@ -885,8 +885,10 @@ impl<L: ClientLink> ClientRuntime<L> {
                 let wanted = matches!(self.state, ConnState::Connected(_))
                     && self.session_counter != 0
                     && c == self.session_counter as u8;
-                if wanted {
+                if wanted && !self.heard_snapshot {
                     self.heard_snapshot = true;
+                    // With the time of this line, how long the join took.
+                    tracing::info!(tick, "co-op: first snapshot of the level");
                 }
                 wanted.then(|| Delivery::Snapshot {
                     tick,

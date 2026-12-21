@@ -218,6 +218,14 @@ cargo test -p ss2-game coop
 Data-gated tests on real levels need the game: set `SS2_DATA_DIR` to the game folder and run for example
 `cargo test -p ss2-app coop_real_level -- --test-threads=1` (they skip without the variable, and take minutes).
 
+**Two-process smoke run (T08-078, 2026-12-22, `1_1_jungle`, loopback):** host and client for 75 s, a join 30 s after the
+start, two clients with one killed and started again. No errors or unreadable snapshots, 0 % loss, no dropped deltas, at
+most one correction (0.29 m) per client, about 5 s from connecting to the first snapshot (almost all of it the level load).
+Found: a client's music never faded in (fixed). Seen: a killed player's seat is held 60 s, so a restarted game with the same
+name is seated anew once the host has dropped the old connection (10 s) and refused as "name taken" before that. Not run:
+`--bad-network`, a level change (nothing starts one without input). The log now has `co-op client link`, `co-op host link`
+(every 5 s) and `co-op: first snapshot of the level`.
+
 **Desync detector:** `ss2_game::coop_debug::first_difference(&host, &replica)` compares a host session with a replica session
 (players, puppets, items, props, doors, corpses, progress) and returns the first differing field with both values, or `None`.
 The tests in `coop_desync_tests.rs`, `coop_coverage_tests.rs` and `coop_real_level_tests.rs` call it after scripted runs.
