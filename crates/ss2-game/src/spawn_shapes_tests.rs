@@ -161,6 +161,7 @@ fn markers_are_picked_by_their_weights_and_only_count_slots_are_reachable() {
     let list = MarkerList {
         items: vec![(marker(0.0), 1), (marker(1.0), 2)],
         follow: Vec::new(),
+        own: Vec::new(),
         randomise: false,
         closest_to_player: false,
     };
@@ -174,6 +175,7 @@ fn markers_are_picked_by_their_weights_and_only_count_slots_are_reachable() {
     let empty = MarkerList {
         items: vec![],
         follow: Vec::new(),
+        own: Vec::new(),
         randomise: false,
         closest_to_player: false,
     };
@@ -186,6 +188,7 @@ fn a_markers_formation_with_no_marker_leaves_the_base_alone() {
     let f = plain(Shape::Markers(MarkerList {
         items: vec![],
         follow: Vec::new(),
+        own: Vec::new(),
         randomise: false,
         closest_to_player: false,
     }));
@@ -201,6 +204,7 @@ fn a_closest_to_player_list_always_gives_the_marker_nearest_the_player() {
     let list = MarkerList {
         items: vec![(marker(0.0), 1), (marker(10.0), 1), (marker(20.0), 1)],
         follow: Vec::new(),
+        own: Vec::new(),
         randomise: false,
         closest_to_player: true,
     };
@@ -273,6 +277,7 @@ fn a_markers_launcher_throws_to_the_marker_and_lands_on_it() {
         list: MarkerList {
             items: vec![(Placement::at(Vec3::new(0.0, 0.0, -20.0)), 1)],
             follow: Vec::new(),
+            own: Vec::new(),
             randomise: false,
             closest_to_player: false,
         },
@@ -289,6 +294,7 @@ fn a_markers_launcher_throws_to_the_marker_and_lands_on_it() {
         list: MarkerList {
             items: vec![],
             follow: Vec::new(),
+            own: Vec::new(),
             randomise: false,
             closest_to_player: false,
         },
@@ -327,6 +333,7 @@ fn a_marker_that_follows_a_mover_is_read_where_the_mover_has_taken_it() {
     let list = MarkerList {
         items: vec![(marker(0.0), 1), (marker(10.0), 1)],
         follow: vec![None, Some(mover_child)],
+        own: Vec::new(),
         randomise: false,
         closest_to_player: false,
     };
@@ -336,6 +343,7 @@ fn a_marker_that_follows_a_mover_is_read_where_the_mover_has_taken_it() {
     assert_eq!(moved.items[1].0, marker(40.0));
     let still = MarkerList {
         follow: vec![None, None],
+        own: Vec::new(),
         ..list.clone()
     };
     assert!(still.moved(&now).is_none());
@@ -349,4 +357,32 @@ fn a_marker_that_follows_a_mover_is_read_where_the_mover_has_taken_it() {
     assert!(plain(Shape::Line { length: 1.0 }).moved(&now).is_none());
     let launcher = Launcher::Markers { power: 1.0, list };
     assert!(launcher.moved(&now).is_some());
+}
+
+#[test]
+fn spawnees_that_picked_a_marker_with_its_own_formation_are_spread_by_it() {
+    // T09-114, test vector 6: weights 1 and 2, count 6: indices 1, 2, 4, 5 pick the second marker,
+    // which has a line formation of length 6 (group 4, ranks 0..3); the first marker has none.
+    let list = MarkerList {
+        items: vec![(marker(0.0), 1), (marker(100.0), 2)],
+        follow: Vec::new(),
+        own: vec![None, Some(Box::new(plain(Shape::Line { length: 6.0 })))],
+        randomise: false,
+        closest_to_player: false,
+    };
+    let table = SpawnTable::new(1);
+    let ctx = ctx(&table);
+    let mut fresh = SpawnRng::new(1);
+    let xs: Vec<f32> = (0..6)
+        .map(|i| list.spread(&ctx, &mut fresh, i, 6).unwrap().position.x)
+        .collect();
+    let third = 6.0 / 3.0;
+    let want = [0.0, 97.0, 97.0 + third, 0.0, 97.0 + 2.0 * third, 103.0];
+    for (got, want) in xs.iter().zip(want) {
+        assert!((got - want).abs() < 1e-3, "{xs:?}");
+    }
+    // Through the formation: the spawnee's index runs the same way.
+    let f = plain(Shape::Markers(list));
+    let at = f.placement(&ctx, &mut fresh, Placement::at(Vec3::ZERO), 5, 6);
+    assert!((at.position.x - 103.0).abs() < 1e-3);
 }

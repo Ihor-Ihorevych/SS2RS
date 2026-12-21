@@ -1579,11 +1579,14 @@ fn world_placement(records: &[Record], id: u32) -> Option<Placement> {
 fn marker_list(
     value: &RecordValue,
     records: &[Record],
+    objects: &BTreeMap<u32, Record>,
+    depth: u8,
     follow: &dyn Fn(u32) -> Option<EntityId>,
 ) -> MarkerList {
     let mut list = MarkerList {
         items: Vec::new(),
         follow: Vec::new(),
+        own: Vec::new(),
         randomise: false,
         closest_to_player: false,
     };
@@ -1607,6 +1610,9 @@ fn marker_list(
             if let Some(at) = marker.and_then(|id| world_placement(records, id)) {
                 list.items.push((at, weight));
                 list.follow.push(marker.and_then(follow));
+                list.own.push(marker.and_then(|id| {
+                    marker_own_formation(id, records, objects, depth, follow).map(Box::new)
+                }));
             }
         }
     }
@@ -1614,6 +1620,31 @@ fn marker_list(
     list.closest_to_player =
         matches!(parts.get(2).map(|m| &m.value), Some(RecordValue::Int(v)) if *v != 0);
     list
+}
+
+/// A formation marker's own formation (`CFormationMarkerEntity` member `.2`, or the same member of
+/// its properties record): the spawnees that picked the marker are spread by it. A markers
+/// formation inside a marker is read one level deep only (the data has one; a loop is not meant).
+fn marker_own_formation(
+    marker: u32,
+    records: &[Record],
+    objects: &BTreeMap<u32, Record>,
+    depth: u8,
+    follow: &dyn Fn(u32) -> Option<EntityId>,
+) -> Option<Formation> {
+    if depth >= 1 {
+        return None;
+    }
+    let record = records.iter().find(|r| r.id == marker)?;
+    let id = record.members.iter().find_map(|m| {
+        let owner_ok =
+            m.owner == "CFormationMarkerEntity" || m.owner == "CFormationMarkerProperties";
+        match (&m.value, owner_ok && m.name == "2") {
+            (RecordValue::Ref(Some(id)), true) => Some(*id),
+            _ => None,
+        }
+    })?;
+    formation_of(objects.get(&id)?, records, objects, depth + 1, follow)
 }
 
 fn first_struct(record: &Record) -> Option<&RecordValue> {
@@ -1628,6 +1659,8 @@ fn first_struct(record: &Record) -> Option<&RecordValue> {
 fn formation_of(
     object: &Record,
     records: &[Record],
+    objects: &BTreeMap<u32, Record>,
+    depth: u8,
     follow: &dyn Fn(u32) -> Option<EntityId>,
 ) -> Option<Formation> {
     let shape = match object.class.as_str() {
@@ -1654,6 +1687,8 @@ fn formation_of(
                 .find(&MemberKey::named("CMarkersFormation", "1"))
                 .or_else(|| first_struct(object))?,
             records,
+            objects,
+            depth,
             follow,
         )),
         _ => return None,
@@ -1670,6 +1705,7 @@ fn formation_of(
 fn launcher_of(
     object: &Record,
     records: &[Record],
+    objects: &BTreeMap<u32, Record>,
     follow: &dyn Fn(u32) -> Option<EntityId>,
 ) -> Option<Launcher> {
     match object.class.as_str() {
@@ -1687,7 +1723,7 @@ fn launcher_of(
             };
             Some(Launcher::Markers {
                 power,
-                list: marker_list(first_struct(object)?, records, follow),
+                list: marker_list(first_struct(object)?, records, objects, 1, follow),
             })
         }
         _ => None,
@@ -1901,9 +1937,9 @@ impl GameplayWorld {
                 .and_then(|_| self.record_entities.get(&marker).copied())
         };
         let formation = object(reference(record, "SSpawnerEntity", "54"))
-            .and_then(|o| formation_of(o, records, &follow));
+            .and_then(|o| formation_of(o, records, &self.spawner_objects, 0, &follow));
         let launcher = object(reference(record, "SSpawnerEntity", "32"))
-            .and_then(|o| launcher_of(o, records, &follow));
+            .and_then(|o| launcher_of(o, records, &self.spawner_objects, &follow));
         let multi = reference(template, "SMultiSpawnerProperties", "2")
             .and_then(|id| self.spawner_objects.get(&id))
             .map(|provider| {

@@ -197,6 +197,10 @@ pub struct MarkerList {
     /// spawnee is placed ([`Self::moved`]). Empty (or shorter than `items`) for a list whose
     /// markers stand still.
     pub follow: Vec<Option<EntityId>>,
+    /// For each item, the marker's own formation (T09-114; `CFormationMarkerEntity.2`, 70 markers):
+    /// the spawnees that picked the marker are spread by it ([`Self::spread`]). Empty (or shorter
+    /// than `items`) for a list whose markers have none.
+    pub own: Vec<Option<Box<Formation>>>,
     /// `.2`: permute the slot order.
     pub randomise: bool,
     /// `wfm_bClosestToPlayer`.
@@ -268,6 +272,46 @@ impl MarkerList {
         }
         self.pick(table, rnd, index, count).map(|i| self.items[i].0)
     }
+
+    /// [`Self::placement`] with the picked marker's own formation (T09-114): the spawnees that
+    /// picked the same marker are spread by it, around the marker's placement, in the order of
+    /// their indices (`group`: how many of the `count` indices picked the marker, `rank`: this
+    /// one's position among them). A marker without a formation gives its own placement.
+    pub fn spread(
+        &self,
+        ctx: &SpawnCtx,
+        fresh: &mut SpawnRng,
+        index: usize,
+        count: usize,
+    ) -> Option<Placement> {
+        let pick = |i: usize| {
+            if self.closest_to_player
+                && let Some(player) = ctx.closest
+            {
+                return self
+                    .items
+                    .iter()
+                    .enumerate()
+                    .min_by(|a, b| {
+                        (a.1.0.position - player)
+                            .length_squared()
+                            .total_cmp(&(b.1.0.position - player).length_squared())
+                    })
+                    .map(|(n, _)| n);
+            }
+            self.pick(ctx.table, ctx.rnd, i, count)
+        };
+        let item = pick(index)?;
+        let at = self.items[item].0;
+        let Some(Some(own)) = self.own.get(item) else {
+            return Some(at);
+        };
+        let group = (0..count).filter(|&j| pick(j) == Some(item)).count().max(1);
+        let rank = (0..index.min(count))
+            .filter(|&j| pick(j) == Some(item))
+            .count();
+        Some(own.placement(ctx, fresh, at, rank, group))
+    }
 }
 
 /// A formation: a [`Shape`] and the flags of `CFormation` (spec section 3).
@@ -309,16 +353,14 @@ impl Formation {
         index: usize,
         count: usize,
     ) -> Placement {
-        let (table, rnd, closest) = (ctx.table, ctx.rnd, ctx.closest);
+        let (table, rnd) = (ctx.table, ctx.rnd);
         let count = count.max(1);
         if let Shape::Markers(list) = &self.shape {
             let mut i = index % count;
             if self.reverse {
                 i = count - 1 - i;
             }
-            return list
-                .placement(table, rnd, i, count, closest)
-                .unwrap_or(base);
+            return list.spread(ctx, fresh, i, count).unwrap_or(base);
         }
         let mut i = index % count;
         if self.reverse {

@@ -1182,3 +1182,40 @@ fn a_marker_under_a_mover_places_the_spawnee_where_the_mover_has_taken_it() {
     assert!((rest - 2.0).abs() < 1e-4, "{rest}");
     assert!((spawnee_x_with_the_mover_at(40.0) - 42.0).abs() < 1e-4);
 }
+
+#[test]
+fn spawnees_that_picked_a_marker_are_spread_by_the_markers_own_formation() {
+    // T09-114: the one marker (2 m on x) has a line formation 6 m long: the three spawnees stand
+    // at x = -1, 2 and 5 instead of all on the marker.
+    let (records, formation) = marker_records();
+    let marker = with_member(
+        records[1].clone(),
+        "CFormationMarkerEntity",
+        "2",
+        RecordValue::Ref(Some(901)),
+    );
+    let line = object(
+        901,
+        "CLineFormation",
+        &[("CLineFormation", "1", RecordValue::Float(6.0))],
+    );
+    let mut world = GameplayWorld::new();
+    world.set_spawner_objects([formation, (901, line)].into());
+    let spawner = with_member(
+        spawner(100, 200, &Spec::new(3, 1)),
+        "SSpawnerEntity",
+        "54",
+        RecordValue::Ref(Some(900)),
+    );
+    let all = vec![records[0].clone(), marker, spawner, puppet(200)];
+    let report = world.spawn_records(&all);
+    let spawner = report.entities[2].1.expect("the spawner is spawned");
+    assert!(world.trigger_spawner_simple(spawner, &effective()));
+    let made = run_for(&mut world, 3.0);
+    assert_eq!(made.len(), 3);
+    let mut xs: Vec<f32> = made.iter().map(|m| x_of(&world, m.1)).collect();
+    xs.sort_by(f32::total_cmp);
+    for (got, want) in xs.iter().zip([-1.0, 2.0, 5.0]) {
+        assert!((got - want).abs() < 1e-3, "{xs:?}");
+    }
+}
