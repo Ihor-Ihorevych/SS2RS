@@ -159,3 +159,110 @@ fn falling_out_of_the_level_is_an_abyss_death_that_takes_a_life() {
     assert!(s.gameplay.puppet(enemy).is_some());
     assert!((s.feet() - s.scene().start().position).length() < 0.1);
 }
+
+#[test]
+fn restarting_the_chapter_rebuilds_the_player_and_brings_everything_back() {
+    let (mut s, second, enemy) = level();
+    s.update(&PlayInput::default(), DT);
+    s.set_checkpoint_carry(carry("1"));
+    assert!(s.gameplay.activate_chapter(second));
+    s.update(&PlayInput::default(), DT);
+    let mut saved = carry("2");
+    (saved.health, saved.armor) = (55, 20);
+    s.set_checkpoint_carry(saved.clone());
+    let lives = s.game_mode().lives_state();
+    let score = s.game_mode().score();
+
+    // Since: the enemy dies, both items are taken, points are made and the health is down.
+    kill(&mut s, enemy);
+    s.teleport(s.scene().start().position);
+    assert_eq!(s.collect_pickups(None).len(), 2);
+    s.game_mode_mut().add_score(500);
+    s.game_mode_mut().set_lives_state(0, false);
+    s.apply_damage_to_player(Damage {
+        amount: 30.0,
+        damage_type: DamageType::Unset,
+        dealer: Dealer::World,
+        direction: Vec3::ZERO,
+        point: Vec3::ZERO,
+    });
+
+    assert!(s.restart_chapter());
+
+    assert!(s.take_restored());
+    assert!(s.gameplay.puppet(enemy).is_some(), "the enemy is back");
+    assert_eq!(s.gameplay.item_count(), 2, "the treasure too");
+    assert_eq!(s.gameplay.current_chapter(), Some(second));
+    assert_eq!((s.health(), s.armor()), (55.0, 20.0), "the saved player");
+    assert_eq!(s.game_mode().lives_state(), lives);
+    assert_eq!(s.game_mode().score(), score);
+    assert_eq!(s.deaths(), 0, "no death was counted");
+    assert_eq!(s.take_boot(), Some(PlayerBoot::Restart));
+    let given = s.boot_inventory(PlayerBoot::Restart, &carry("9")).unwrap();
+    assert_eq!(given, saved, "the weapons are the saved ones");
+
+    // A death afterwards still puts the treasure taken after the restart out of play.
+    s.teleport(s.scene().start().position);
+    assert_eq!(s.collect_pickups(None).len(), 2);
+    kill_player(&mut s);
+    assert_eq!(s.gameplay.item_count(), 1);
+}
+
+/// T09-241: a client's session is reset after the host restarts the chapter: the host's world epoch grows, the
+/// `ChapterRestored` event is sent, and the client's world is made again from its own copy of the level.
+#[test]
+fn a_client_is_reset_after_the_host_restarts_the_chapter() {
+    use crate::coop::{CoopReplica, PlayerSlot};
+    use crate::play::coop_replication::{NetEvent, apply_snapshot, encode_snapshot_budgeted};
+
+    let (mut host, _, enemy) = level();
+    let (mut client, _, _) = level();
+    client.become_replica(PlayerSlot(1));
+    host.update(&PlayInput::default(), DT);
+    host.set_checkpoint_carry(carry("1"));
+    assert!(host.seat_player(PlayerSlot(1), "Client"));
+    host.step_seats(&[], DT);
+    let _ = crate::play::coop_replication::take_events(&mut host);
+
+    apply_snapshot(
+        &mut client,
+        1,
+        0,
+        &encode_snapshot_budgeted(&host, PlayerSlot(1)),
+    );
+    // The enemy dies on the host and so on the client.
+    kill(&mut host, enemy);
+    host.update(&PlayInput::default(), DT);
+    apply_snapshot(
+        &mut client,
+        2,
+        0,
+        &encode_snapshot_budgeted(&host, PlayerSlot(1)),
+    );
+    assert!(client.gameplay.puppet(enemy).is_none());
+    let epoch = host.world_epoch();
+
+    assert!(host.restart_chapter(), "the host restarts");
+    assert!(!client.restart_chapter(), "a client never does");
+    assert_ne!(host.world_epoch(), epoch);
+    let told: Vec<_> = crate::play::coop_replication::take_events(&mut host)
+        .iter()
+        .filter_map(|e| NetEvent::decode(e))
+        .collect();
+    assert!(
+        told.iter()
+            .any(|e| matches!(e, NetEvent::ChapterRestored { .. })),
+        "the clients are told, got {told:?}"
+    );
+    apply_snapshot(
+        &mut client,
+        3,
+        0,
+        &encode_snapshot_budgeted(&host, PlayerSlot(1)),
+    );
+    assert!(
+        client.gameplay.puppet(enemy).is_some(),
+        "the client's world is the chapter's again"
+    );
+    assert!(client.take_restored());
+}

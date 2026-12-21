@@ -388,6 +388,11 @@ impl SinglePlayerCampaign {
         self.score
     }
 
+    /// Put the running score back to `score` (T09-241: "Restart Chapter" takes the chapter's saved one).
+    pub fn set_score(&mut self, score: i64) {
+        self.score = score;
+    }
+
     /// Add `delta` to the running score (a kill's own [`crate::kill_score`] or a pickup's
     /// [`crate::items::PickedUp::score`], both non-negative in every call site today) and grant
     /// one extra life for every multiple of [`EXTRA_LIFE_SCORE`] just crossed

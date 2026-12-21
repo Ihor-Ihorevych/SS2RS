@@ -91,6 +91,29 @@ pub(crate) struct ChapterSave {
     /// `scs_ceidUnableToResurrect`: the placed treasure and extra lives taken since the chapter
     /// began.
     unable_to_resurrect: BTreeSet<EntityId>,
+    /// The secrets found when the chapter began (T09-241: "Restart Chapter" gives them back; a save
+    /// from before it has none and a restart then leaves the secrets as they are).
+    #[serde(default)]
+    secrets: Option<SecretSave>,
+}
+
+/// Which secrets were found, as the chapter began.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct SecretSave {
+    pub(super) found: std::collections::BTreeMap<EntityId, bool>,
+    pub(super) count: u32,
+}
+
+/// What a reset to a chapter does besides putting the world back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ResetKind {
+    /// A death or a fall: the treasure and extra lives taken since the chapter began stay taken.
+    Death,
+    /// "Continue Playing": the treasure comes back.
+    Continue,
+    /// "Restart Chapter" of the in-game menu (T09-241): the treasure comes back and so do the
+    /// secrets as the chapter began.
+    Restart,
 }
 
 impl ChapterSave {
@@ -314,6 +337,7 @@ impl GameplayWorld {
             objectives: self.objective_save(),
             picked_before: self.picked_items.clone(),
             unable_to_resurrect: BTreeSet::new(),
+            secrets: Some(self.secret_save()),
         })
     }
 
@@ -335,21 +359,49 @@ impl GameplayWorld {
     /// (`scs_ceidUnableToResurrect`, section 3.3). What the presentation told this world (door
     /// models and collision) is kept and every counter a renderer watches goes on, so that all is
     /// drawn anew.
+    #[cfg(test)]
     pub(crate) fn reset_to_chapter(
         &mut self,
         level: &Self,
         save: &mut ChapterSave,
         skip_taken: bool,
     ) {
+        let kind = if skip_taken {
+            ResetKind::Death
+        } else {
+            ResetKind::Continue
+        };
+        self.reset_to_chapter_as(level, save, kind);
+    }
+
+    /// [`Self::reset_to_chapter`] for a [`ResetKind`].
+    pub(crate) fn reset_to_chapter_as(
+        &mut self,
+        level: &Self,
+        save: &mut ChapterSave,
+        kind: ResetKind,
+    ) {
+        let skip_taken = kind == ResetKind::Death;
         let mut next = level.clone();
         if !next.set_start_chapter(save.chapter) {
             tracing::warn!(chapter = ?save.chapter, "the chapter to reset to is not on the level's chain");
         }
         self.carry_into_reset(&mut next);
         next.restore_objectives(&save.objectives);
+        if kind == ResetKind::Restart {
+            // The restart is a fresh start of the chapter: what was taken before stays forgotten.
+            save.unable_to_resurrect.clear();
+            if let Some(secrets) = &save.secrets {
+                next.restore_secrets(secrets);
+            }
+        }
         // A placed treasure or extra life taken since the chapter began; what a spawner made is not
         // in the level file.
-        for &id in self.picked_items.difference(&save.picked_before) {
+        for &id in self
+            .picked_items
+            .difference(&save.picked_before)
+            .filter(|_| kind != ResetKind::Restart)
+        {
             let lasting = next.items.get(&id).is_some_and(|i| {
                 matches!(i.effect, ItemEffect::Treasure { .. } | ItemEffect::Life)
             }) && !next.spawned_by.contains_key(&id);

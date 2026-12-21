@@ -166,7 +166,7 @@ mod solid_glue;
 pub use aimed::AimedPuppet;
 pub use breakables::{StaticBreakable, StaticSetup};
 pub use chapters::ChapterPlacement;
-pub(crate) use chapters::ChapterSave;
+pub(crate) use chapters::{ChapterSave, ResetKind};
 #[path = "entities_use.rs"]
 mod usage;
 pub use usage::{USAGE_DISTANCE, UsageTarget};

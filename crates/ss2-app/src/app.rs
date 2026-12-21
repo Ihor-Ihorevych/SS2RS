@@ -1682,6 +1682,7 @@ impl App {
                 MenuCommand::ChooseGameFolder => self.choose_game_folder(),
                 MenuCommand::ContinuePlaying => self.continue_after_game_over(),
                 MenuCommand::RestartLevel => self.restart_level(),
+                MenuCommand::RestartChapter => self.restart_chapter(),
                 MenuCommand::OpenOptions => self.open_options(),
                 MenuCommand::OpenProfiles => self.open_profiles(),
                 MenuCommand::OpenCoop => self.open_coop_menu(),
@@ -1908,6 +1909,26 @@ impl App {
             return;
         };
         playing.session.continue_after_game_over();
+        if drop_what_was_restored(playing) {
+            self.hud.restart_fade();
+        }
+        let combo = combo_option(self.combo_weapons, &self.state.settings);
+        reboot_player(playing, self.levels.vfs(), combo);
+        if self.is_playing() {
+            self.capture_cursor(true);
+        }
+    }
+
+    /// "Restart Chapter" of the in-game menu (T09-241, boot type 3): the session puts the world back to the current
+    /// chapter and rebuilds the players from the chapter's saved player (a co-op host tells the clients by
+    /// `ChapterRestored`), then what is held (weapons) is built again as after a death.
+    fn restart_chapter(&mut self) {
+        let Some(Phase::Playing(playing)) = &mut self.phase else {
+            return;
+        };
+        if !playing.session.restart_chapter() {
+            return;
+        }
         if drop_what_was_restored(playing) {
             self.hud.restart_fade();
         }

@@ -49,6 +49,8 @@ pub enum PlayerBoot {
     Respawn,
     /// "Continue Playing" after the last life.
     Continue,
+    /// "Restart Chapter" of the in-game menu (T09-241): the player as the chapter began.
+    Restart,
 }
 
 /// What one chapter gives.
@@ -199,7 +201,7 @@ impl ChapterStart {
             .collect();
         let weapons = match boot {
             PlayerBoot::Respawn => 0,
-            PlayerBoot::Continue => self.weapons | earlier,
+            PlayerBoot::Continue | PlayerBoot::Restart => self.weapons | earlier,
         };
         let chapter = Self {
             weapons,
@@ -209,7 +211,7 @@ impl ChapterStart {
         let in_hand = before.preferred_weapon.clone();
         out.preferred_weapon = match boot {
             PlayerBoot::Respawn => in_hand.or(out.preferred_weapon),
-            PlayerBoot::Continue => out.preferred_weapon.or(in_hand),
+            PlayerBoot::Continue | PlayerBoot::Restart => out.preferred_weapon.or(in_hand),
         };
         out
     }
