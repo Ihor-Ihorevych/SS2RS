@@ -1052,6 +1052,28 @@ impl PlaySession {
         }
     }
 
+    /// The hull enemy shots and blasts meet (T09-270): the player's own, except in a ride, where it is the
+    /// ride's body. The walker of a ride sits on the ground under it (the pickups of the ground are his), so a
+    /// craft that hovers high over it (the fighter of the Pyramid fight, a dozen metres up) was out of reach
+    /// of the blasts of everything that hit it, and its rider never felt a fireball.
+    pub(super) fn hit_hull(&self) -> crate::player_hull::PlayerHull {
+        let ride = self
+            .drive
+            .as_ref()
+            .map(|d| d.ride)
+            .and_then(|r| self.gameplay.puppet(r));
+        match ride {
+            Some(ride) => {
+                let (low, high) = ride.hit_extent();
+                crate::player_hull::PlayerHull {
+                    feet: ride.position + Vec3::Y * low,
+                    height: (high - low).max(crate::player_hull::PLAYER_HULL_HEIGHT),
+                }
+            }
+            None => self.player_hull(),
+        }
+    }
+
     /// What reaches a player in a seat it cannot be hurt in reaches the ride. `true` when `damage`
     /// was dealt with here.
     pub(super) fn ride_takes(&mut self, damage: &Damage) -> bool {

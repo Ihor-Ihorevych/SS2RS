@@ -1604,6 +1604,14 @@ impl DamageTarget for PuppetRuntime {
         {
             return false;
         }
+        // T09-270: a body with armour of its own (the Pyramid) is not hurt by what it dealt itself:
+        // its fireballs burst on its own slopes, and a blast whose centre is off every part is
+        // not stopped by the armour above (stand-in: the original's range damage was not read
+        // for the hull it hands the victim), so the six-fold of an evil dealer on an evil victim
+        // used to take 300 points a fireball off the boss with nobody shooting at it.
+        if hit.dealer == self.target_id && hit.amount < KILL_SENTINEL && self.tools.has_armour() {
+            return false;
+        }
         // T09-227: the side rule (`ReceivesDamageFrom`): a character that is not evil takes
         // hits only from an evil dealer, so the player cannot hurt the Simbas.
         if !self.receives_damage_from(&hit) {

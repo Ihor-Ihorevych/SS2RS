@@ -1348,7 +1348,7 @@ impl PlaySession {
 
     /// A puppet-owned projectile that has arrived at this player's hull hits it (T09-048).
     fn catch_enemy_shots(&mut self) {
-        let hull = self.player_hull();
+        let hull = self.hit_hull();
         while let Some(explosion) = self.projectiles.detonate_where(PLAYER_TARGET, |at| {
             (hull.axis_distance(at) <= ENEMY_SHOT_HIT_RADIUS).then_some(at)
         }) {
@@ -1511,7 +1511,7 @@ impl PlaySession {
                 self.as_player(slot, |s| {
                     // The player: the nearest of its hull's three points that the blast reaches.
                     let nearest = s
-                        .player_hull()
+                        .hit_hull()
                         .blast_points()
                         .into_iter()
                         .filter(|p| (*p - centre).length() <= e.falloff)
@@ -1833,7 +1833,7 @@ impl PlaySession {
     /// player is no collider a projectile can touch: [`PlaySession::update`] finds a shot that
     /// reaches the hull, and ends it there).
     fn hurt_player_with_explosions(&mut self) {
-        let points = self.player_hull().blast_points();
+        let points = self.hit_hull().blast_points();
         let explosions: Vec<Explosion> = self.last_explosions.clone();
         for explosion in explosions {
             // T08-052: a player's blast is "own" only for the seat that fired it; for any other
