@@ -175,6 +175,13 @@ corrections went from 565 (max error 0.24 m) to 89, no snap. What is left happen
 player: the host's hit impulses and the enemies' fast charge are not in the client's step, so each hit costs a
 run of 2 to 20 cm corrections (not predicted yet).
 
+**Hits.** A hit's knockback is added to the seat's velocity on the host before its step; the replica needs no
+copy of it, because a rewind starts from the host's velocity of the acknowledged tick (test room, a hit every
+2 s at 117 ms: one correction per hit). What does follow a hit on the village is the host's hull rule holding
+the walker against the enemy that hit him (its speed falls from 7 to 0 within 5 ticks) while the replayed step,
+with the puppet a centimetre elsewhere, is not held: 2 to 5 cm mismatches every 2 ticks. Open; a wider
+tolerance beside a puppet was tried and made it worse.
+
 ### Writing predicted code (planned: T08-009)
 
 Predicted code is a **pure function of (state, input)**. It may read only replicated state, so that the server, which has exactly that
