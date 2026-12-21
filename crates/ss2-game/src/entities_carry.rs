@@ -12,7 +12,7 @@
 use std::f32::consts::{PI, TAU};
 
 use ss2_core::math::{Mat4, Quat, Vec3};
-use ss2_physics::geometry::Ray;
+use ss2_physics::geometry::{Aabb, Ray};
 use ss2_physics::query::{QueryFilter, Shape, SpatialQuery};
 use ss2_sim::EntityId;
 
@@ -170,10 +170,87 @@ fn collide(velocity: Vec3, normal: Vec3, mass: f32, other: f32) -> Option<(Vec3,
     Some((normal * (impulse / mass), -normal * (impulse / other)))
 }
 
+/// How close two props' boxes are to count as touching, metres.
+const BUMP_GAP: f32 = 0.1;
+/// The least speed a prop goes into another with to push it, m/s.
+const BUMP_SPEED: f32 = 0.5;
+
+/// The way from prop `b` to prop `a` (level, unit, along the axis they overlap least on) when `a`,
+/// going at `velocity`, runs into the side of `b`; `None` when they do not touch at the side
+/// (apart, or one only lies on the other) or `a` goes away from `b`.
+fn bump_normal(a: &Aabb, b: &Aabb, velocity: Vec3) -> Option<Vec3> {
+    let (wide, near) = (a.expanded(BUMP_GAP), b);
+    let apart = |lo: f32, hi: f32, lo2: f32, hi2: f32| hi < lo2 || hi2 < lo;
+    if apart(wide.min.x, wide.max.x, near.min.x, near.max.x)
+        || apart(wide.min.z, wide.max.z, near.min.z, near.max.z)
+    {
+        return None;
+    }
+    // Side by side, not one on the other: the boxes share some height of their own.
+    if a.max.y.min(b.max.y) - a.min.y.max(b.min.y) <= 0.05 {
+        return None;
+    }
+    let d = a.center() - b.center();
+    let reach = a.half_extents() + b.half_extents();
+    let normal = if d.x.abs() / reach.x.max(1.0e-4) >= d.z.abs() / reach.z.max(1.0e-4) {
+        Vec3::new(d.x.signum(), 0.0, 0.0)
+    } else {
+        Vec3::new(0.0, 0.0, d.z.signum())
+    };
+    (-velocity.dot(normal) > BUMP_SPEED).then_some(normal)
+}
+
 impl GameplayWorld {
     /// Take the hard touches of props since the last call.
     pub fn take_prop_landings(&mut self) -> Vec<PropLanding> {
         std::mem::take(&mut self.prop_landings)
+    }
+
+    /// A prop that flew into the side of another (`flew`: each with where its middle was and how
+    /// fast it went before the step) gives it its momentum, as it does a puppet (T09-124: a
+    /// crate shoved into a stack of crates moves them). **Stand-in**: the bounce of
+    /// [`FOE_BOUNCE`], no turning; the one hit is woken as a free body and what lay on it too.
+    pub(super) fn bump_props(&mut self, flew: &[(EntityId, Vec3, Vec3)]) {
+        for &(id, _, before) in flew {
+            let Some((a, mass)) = self
+                .props
+                .get(&id)
+                .and_then(|p| Some((bounds_of(p.hulls())?, p.mass)))
+            else {
+                continue;
+            };
+            let Some((other, normal)) = self
+                .props
+                .values()
+                .filter(|p| p.entity != id && self.prop_is_free(p))
+                .find_map(|p| Some((p.entity, bump_normal(&a, &bounds_of(p.hulls())?, before)?)))
+            else {
+                continue;
+            };
+            let Some(other_mass) = self.props.get(&other).map(|p| p.mass) else {
+                continue;
+            };
+            let Some((own, their)) = collide(before, normal, mass, other_mass) else {
+                continue;
+            };
+            let Some(prop) = self.props.get_mut(&id) else {
+                continue;
+            };
+            if let Some(body) = prop.loose.as_mut() {
+                // It was stopped by the other: what it kept along the way in is what it lost.
+                body.kick(own + normal * before.dot(normal));
+            }
+            if let Some(body) = self.wake_prop(other) {
+                body.kick(their);
+                let moved: Vec<Aabb> = self
+                    .props
+                    .get(&other)
+                    .and_then(|p| bounds_of(p.hulls()))
+                    .into_iter()
+                    .collect();
+                self.wake_props_on(&moved);
+            }
+        }
     }
 
     /// The props that flew this step (each with where its middle was before it and how fast it
@@ -331,5 +408,38 @@ mod tests {
         for forward in [Vec3::X, Vec3::new(0.5, 0.5, -0.7).normalize()] {
             assert!((view_turn(forward) * Vec3::NEG_Z - forward).length() < 1e-4);
         }
+    }
+    #[test]
+    fn a_prop_that_runs_into_the_side_of_another_has_a_way_from_it() {
+        let a = Aabb::new(Vec3::new(1.05, 0.0, 0.0), Vec3::new(2.05, 1.0, 1.0));
+        let b = Aabb::new(Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 1.0, 1.0));
+        let n = bump_normal(&a, &b, Vec3::new(-3.0, 0.0, 0.0)).expect("touching");
+        assert_eq!(n, Vec3::X);
+        assert!(
+            bump_normal(&a, &b, Vec3::new(3.0, 0.0, 0.0)).is_none(),
+            "going away"
+        );
+        assert!(
+            bump_normal(&a, &b, Vec3::new(-0.2, 0.0, 0.0)).is_none(),
+            "too slow"
+        );
+        let far = Aabb::new(Vec3::new(3.0, 0.0, 0.0), Vec3::new(4.0, 1.0, 1.0));
+        assert!(
+            bump_normal(&far, &b, Vec3::new(-3.0, 0.0, 0.0)).is_none(),
+            "apart"
+        );
+        let on_top = Aabb::new(Vec3::new(0.0, 1.0, 0.0), Vec3::new(1.0, 2.0, 1.0));
+        assert!(
+            bump_normal(&on_top, &b, Vec3::new(0.0, 0.0, -3.0)).is_none(),
+            "lying on it"
+        );
+    }
+
+    #[test]
+    fn a_heavy_prop_moves_a_light_one_it_runs_into_more_than_itself() {
+        let (own, their) =
+            collide(Vec3::new(-4.0, 0.0, 0.0), Vec3::X, 100.0, 20.0).expect("closing");
+        assert!(their.x < 0.0 && their.x.abs() > own.x.abs());
+        assert!((own * 100.0 + their * 20.0).length() < 1e-3);
     }
 }
