@@ -801,8 +801,13 @@ impl GameplayWorld {
         let no_multiplier = setup.limit_type == 4
             || self.slots.arena_level
             || tweaked.as_ref().is_some_and(|t| t.no_multiplier);
+        // T09-053: with the session's multiplier at 2 or more the count is the base times it, as
+        // the original's `GetMultiplier` returns; below that the older co-op count step of
+        // `effective` stays (it is 1 unless a caller sets a step).
         let mut total = if no_multiplier {
             base_total
+        } else if self.slots.multiplier >= 2 {
+            base_total.saturating_mul(self.slots.multiplier.unsigned_abs())
         } else {
             effective.spawn_count(base_total)
         };
@@ -1031,6 +1036,19 @@ impl GameplayWorld {
     /// `PlaySession::spawn_gameplay_entities` already did for T09-018's own stopgap.
     pub fn set_spawn_effective(&mut self, effective: Effective) {
         self.spawn_effective = effective;
+    }
+
+    /// The co-op enemy strength every puppet reads on each hit it takes (T09-055): the number of
+    /// seats connected right now and the session's two strength settings. [`PlaySession`] sets it
+    /// every update, so a player who joins or leaves changes the next hit, for enemies already
+    /// alive too. [`CoopEnemyStrength::SOLO`] (one seat) is a factor of exactly 1.
+    ///
+    /// [`PlaySession`]: crate::play::PlaySession
+    /// [`CoopEnemyStrength::SOLO`]: crate::damage::CoopEnemyStrength::SOLO
+    pub fn set_coop_strength(&mut self, strength: crate::damage::CoopEnemyStrength) {
+        for puppet in self.puppets.values_mut() {
+            puppet.coop_strength = strength;
+        }
     }
 
     /// How many recognised spawners no level script ever starts: [`Self::boot_macros`] counts the

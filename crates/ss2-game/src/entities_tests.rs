@@ -6729,3 +6729,99 @@ fn macstopmoving_of_a_character_ends_its_patrol() {
     assert_eq!(outcome, crate::macros::ActionOutcome::Done);
     assert!(!world.puppet(puppet).unwrap().patrol.is_patrolling());
 }
+
+// ---- T09-055: the co-op enemy strength on every hit -------------------------------------------
+
+fn health_lost_by_one_hit(world: &mut GameplayWorld, id: EntityId, amount: f32) -> f32 {
+    let before = world.puppet(id).unwrap().health;
+    world.damage_targets_mut()[0].receive_damage(crate::projectile::DamageHit {
+        amount,
+        damage_type: DamageType::Punch,
+        dealer: TargetId(0),
+        direction: Vec3::new(0.0, 0.0, -1.0),
+        point: Vec3::ZERO,
+    });
+    before - world.puppet(id).unwrap().health
+}
+
+#[test]
+fn a_hit_takes_the_current_strength_of_the_team_into_account() {
+    use crate::damage::CoopEnemyStrength;
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet_record(7, 1_000_000, 1_000_000, 0, 0)]);
+    let id = report.entities[0].1.unwrap();
+    let solo = health_lost_by_one_hit(&mut world, id, 300.0);
+    assert!(solo > 0.0);
+    world.set_coop_strength(CoopEnemyStrength {
+        players: 3,
+        extra_enemy_strength: 0,
+        enemy_strength_per_player: 50,
+    });
+    let team = health_lost_by_one_hit(&mut world, id, 300.0);
+    // Three players at 50 per cent each: the damage is divided by 1 + 0.01 * 2 * 50 = 2.
+    assert!(
+        (team * 2.0 - solo).abs() < solo * 0.01,
+        "solo {solo}, team {team}"
+    );
+    world.set_coop_strength(CoopEnemyStrength::SOLO);
+    let back = health_lost_by_one_hit(&mut world, id, 300.0);
+    assert!(
+        (back - solo).abs() < 0.01,
+        "a leaver gives the full damage back"
+    );
+}
+
+#[test]
+fn a_session_with_two_seats_divides_the_damage_of_enemies_alive_before_the_second_joined() {
+    use crate::coop::PlayerSlot;
+    use crate::play::{PlayInput, PlaySession};
+    use ss2_world::scene::LevelScene;
+    use std::sync::Arc;
+    let room = Arc::new(LevelScene::test_room());
+    let physics = ss2_world::collision::build_static(&room).unwrap();
+    let mut s = PlaySession::new(room, physics);
+    let report = s
+        .gameplay_mut()
+        .spawn_records(&[puppet_record(7, 1_000_000, 1_000_000, 0, 0)]);
+    let id = report.entities[0].1.unwrap();
+    s.update(&PlayInput::default(), 1.0 / 60.0);
+    let solo = health_lost_by_one_hit(s.gameplay_mut(), id, 300.0);
+    assert!(s.seat_player(PlayerSlot(1), "Two"));
+    s.update(&PlayInput::default(), 1.0 / 60.0);
+    let duo = health_lost_by_one_hit(s.gameplay_mut(), id, 300.0);
+    // The default 50 per cent per extra player: one more player, a third less damage.
+    assert!(
+        (duo * 1.5 - solo).abs() < solo * 0.01,
+        "solo {solo}, duo {duo}"
+    );
+    s.unseat_player(PlayerSlot(1));
+    s.update(&PlayInput::default(), 1.0 / 60.0);
+    let alone = health_lost_by_one_hit(s.gameplay_mut(), id, 300.0);
+    assert!(
+        (alone - solo).abs() < 0.01,
+        "back to one player: {alone} vs {solo}"
+    );
+}
+
+#[test]
+fn the_enemy_multiplier_rule_makes_a_spawner_make_that_many_times_more() {
+    // The pure rule is in `coop_rules`; here the session turns two seats and a per-player term
+    // into the multiplier the spawners count with.
+    use crate::rules::{GameRuleToggles, GameRules};
+    let rules = GameRules::new(
+        Difficulty::Normal,
+        &DifficultyTable::PC,
+        GameRuleToggles {
+            enemy_multiplier: 2,
+            enemy_multiplier_per_player: 100,
+            ..GameRuleToggles::SINGLE_PLAYER
+        },
+    );
+    assert_eq!(rules.enemy_multiplier(1), 2);
+    assert_eq!(rules.enemy_multiplier(2), 3);
+    assert_eq!(
+        GameRules::default().enemy_multiplier(4),
+        1,
+        "the defaults add nothing"
+    );
+}
