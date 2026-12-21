@@ -163,6 +163,11 @@ impl GameplayWorld {
 
     /// Advance the world's music by `dt` seconds (once per update, after the scripts ran).
     pub fn step_music(&mut self, dt: f32) {
+        // T08-076: a co-op replica plays what the host told it, it does not watch fights itself.
+        if self.replica_mode {
+            self.music.music.step_follow(dt);
+            return;
+        }
         let fight = self.puppet_with_foe_exists();
         self.music.music.step(dt, fight);
     }
@@ -171,6 +176,22 @@ impl GameplayWorld {
     #[must_use]
     pub fn music_view(&self) -> MusicView {
         self.music.music.view()
+    }
+
+    /// T08-076: the music state a client is told.
+    #[must_use]
+    pub fn music_sync(&self) -> crate::music::MusicSync {
+        self.music.music.sync_state()
+    }
+
+    /// T08-076: a client follows the host's music.
+    pub fn apply_music_sync(&mut self, sync: &crate::music::MusicSync) {
+        self.music.music.apply_sync(sync);
+    }
+
+    /// The state machine, for tests and tools that play the part of a script.
+    pub fn music_mut(&mut self) -> &mut WorldMusic {
+        &mut self.music.music
     }
 
     /// The world's music, to look at.

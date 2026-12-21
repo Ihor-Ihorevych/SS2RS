@@ -139,6 +139,16 @@ pub struct MusicSlotView {
     pub looped: bool,
 }
 
+/// What a co-op client needs to hear what the host hears (T08-076): which slot is current and
+/// what each slot would start with (what `SetMusic` and `ForceMusic` set) and how loud.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MusicSync {
+    /// The current slot, 0 to 5 ([`MusicType::index`]); `None` before the first crossfade.
+    pub current: Option<u8>,
+    /// Each slot's track and its own volume.
+    pub slots: [(Option<String>, f32); 6],
+}
+
 /// All six slots.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MusicView {
@@ -325,6 +335,45 @@ impl WorldMusic {
                 }
             }),
         }
+    }
+
+    /// The state a client is told (T08-076).
+    #[must_use]
+    pub fn sync_state(&self) -> MusicSync {
+        MusicSync {
+            current: self.current.map(|c| c.index() as u8),
+            slots: std::array::from_fn(|i| (self.slots[i].sound.clone(), self.slots[i].volume)),
+        }
+    }
+
+    /// Follow the host (T08-076): take its tracks and volumes, and crossfade to its current slot
+    /// when it is not this one. Idempotent: the same state again changes nothing.
+    pub fn apply_sync(&mut self, sync: &MusicSync) {
+        for (slot, (sound, volume)) in self.slots.iter_mut().zip(&sync.slots) {
+            if sound.is_some() {
+                slot.sound.clone_from(sound);
+            }
+            if volume.is_finite() {
+                slot.volume = volume.clamp(0.0, 1.0);
+            }
+        }
+        let wanted = sync
+            .current
+            .and_then(|i| MusicType::ALL.get(usize::from(i)).copied());
+        if let Some(kind) = wanted
+            && self.current != Some(kind)
+        {
+            self.crossfade(kind, true);
+        }
+    }
+
+    /// One step of a client's music (T08-076): the fades run, but what is playing is the host's
+    /// choice ([`apply_sync`](Self::apply_sync)), not this world's own fight watch.
+    pub fn step_follow(&mut self, dt: f32) {
+        if dt.is_finite() && dt > 0.0 {
+            self.clock += f64::from(dt);
+        }
+        self.fade_volumes();
     }
 
     /// The track a slot would start with now (what `SetMusic` set), for tests and tools.

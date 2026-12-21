@@ -55,7 +55,7 @@ use crate::mechanisms::{DoorRuntime, MoverRuntime};
 use crate::puppet_anim::AnimIntent;
 
 /// The first byte of every snapshot; a snapshot of another version is ignored.
-pub const VERSION: u8 = 7;
+pub const VERSION: u8 = 8;
 
 /// Positions are sent in units of this many metres.
 pub const POSITION_UNIT: f32 = 1.0 / 64.0;
@@ -122,6 +122,8 @@ pub struct HostEvents {
     dropped: usize,
     /// Calls of [`take_events`] until the names are sent again (T08-069); `0` sends them now.
     roster_in: u32,
+    /// T08-076: the music state the clients were last told (a change is told at once).
+    music_told: Option<crate::music::MusicSync>,
 }
 
 impl HostEvents {
@@ -221,6 +223,11 @@ pub fn take_events(session: &mut PlaySession) -> Vec<Vec<u8>> {
                 .filter_map(|s| Some((s, session.player_name(s)?.to_owned())))
                 .collect();
             out.push(NetEvent::Roster(names).encode());
+            // T08-076: the music again with the names, for a client that came in since (events before its
+            // first snapshot are dropped, so it is never told once only).
+            let music = session.gameplay.music_sync();
+            session.coop_host.music_told = Some(music.clone());
+            out.push(NetEvent::Music(music).encode());
         } else {
             session.coop_host.roster_in -= 1;
         }
@@ -309,6 +316,8 @@ fn write_snapshot(
     w.u32(stats.kills);
     w.i64(stats.score);
     w.u32((stats.time.max(0.0) * 1000.0) as u32);
+    // T08-076: the secrets found so far (the level's own total is the same on every machine).
+    w.u32(session.gameplay().secrets_found());
     w.u64(net.progress.chapter.to_u64());
     w.u8(u8::from(net.progress.counter.is_some()));
     let (a, b) = net.progress.counter.unwrap_or((0, 0));
@@ -449,6 +458,9 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
     }
     session.kills = kills;
     session.play_time = play_time;
+    session
+        .gameplay_mut()
+        .replica_set_secrets_found(decoded.secrets);
     // A hostile host may send any number: keep the arithmetic far from overflow.
     let delta = score.saturating_sub(session.game_mode.score());
     if delta != 0 {
@@ -579,6 +591,8 @@ pub fn apply_event(session: &mut PlaySession, bytes: &[u8]) {
             }
         }
         NetEvent::CameraEnded => session.gameplay.replica_camera_stop(),
+        // T08-076: the music the host's scripts and fights chose.
+        NetEvent::Music(sync) => session.gameplay.apply_music_sync(&sync),
         NetEvent::PuppetSound {
             entity,
             params_path,
@@ -684,6 +698,7 @@ struct Decoded {
     kills: u32,
     score: i64,
     play_time: f32,
+    secrets: u32,
     world: WorldNet,
     projectiles: Vec<u8>,
 }
@@ -701,6 +716,7 @@ fn decode_snapshot(bytes: &[u8]) -> Option<Decoded> {
     let kills = r.u32()?;
     let score = r.i64()?.clamp(-MAX_SCORE, MAX_SCORE);
     let play_time = r.u32()? as f32 / 1000.0;
+    let secrets = r.u32()?;
     let mut world = WorldNet {
         partial,
         ..WorldNet::default()
@@ -775,6 +791,7 @@ fn decode_snapshot(bytes: &[u8]) -> Option<Decoded> {
         kills,
         score,
         play_time,
+        secrets,
         world,
         projectiles,
     })
@@ -1091,6 +1108,12 @@ impl PlaySession {
                 made.push(NetEvent::CameraEnded);
             }
             self.coop_host.camera_told = camera;
+        }
+        // T08-076: the music, when a script or a fight changed what plays (the roster's turn tells it again).
+        let music = self.gameplay.music_sync();
+        if self.coop_host.music_told.as_ref() != Some(&music) {
+            self.coop_host.music_told = Some(music.clone());
+            made.push(NetEvent::Music(music));
         }
         for e in made {
             self.coop_note(e);

@@ -307,6 +307,17 @@ pub(super) fn every_kind() -> Vec<NetEvent> {
             slot: PlayerSlot(1),
         },
         NetEvent::Checkpoint,
+        NetEvent::Music(crate::music::MusicSync {
+            current: Some(5),
+            slots: [
+                (Some("Music/relax.ogg".into()), 1.0),
+                (None, 0.5),
+                (Some("Music/fight.ogg".into()), 1.0),
+                (None, 1.0),
+                (None, 1.0),
+                (Some("Music/boss.ogg".into()), 0.75),
+            ],
+        }),
         NetEvent::Roster(vec![
             (PlayerSlot(0), "Host".into()),
             (PlayerSlot(1), "Ann".into()),
@@ -1171,8 +1182,11 @@ fn the_roster_of_names_reaches_a_replica_before_and_after_its_first_snapshot() {
     assert!(take_events(&mut host).is_empty());
     host.set_player_name(PlayerSlot::HOST, "Boss");
     let again = take_events(&mut host);
-    assert_eq!(again.len(), 1);
-    replica.apply_event(&again[0]);
+    // The roster, and the music with it (a state event repeated with the names).
+    assert!(again.len() <= 2);
+    for e in &again {
+        replica.apply_event(e);
+    }
     assert_eq!(replica.player_name(PlayerSlot::HOST), Some("Boss"));
 }
 
@@ -1395,4 +1409,125 @@ fn a_loading_joiner_is_protected_and_ready_means_a_whole_snapshot() {
         .as_player(PlayerSlot(1), |s| s.spawn_protection)
         .unwrap();
     assert!(left <= 0.0, "{left}");
+}
+
+/// T08-076: the secrets found so far reach a replica in every snapshot: a joiner's whole one, a later
+/// find while it plays, and never more than the level has.
+#[test]
+fn the_secrets_found_reach_a_joiner_and_follow_later_finds() {
+    let secret = |id: u32| Record {
+        placement: Some(Transform::from_translation([0.0, 0.0, 0.0])),
+        ..Record::new(id, "CSecretEntity")
+    };
+    let records = [secret(11), secret(12), secret(13)];
+    let (mut host, mut replica) = (session(), session());
+    let report = host.gameplay_mut().spawn_records(&records);
+    replica.gameplay_mut().spawn_records(&records);
+    replica.become_replica(PlayerSlot(1));
+    let find = |host: &mut PlaySession, index: usize| {
+        let id = report.entities[index].1.unwrap();
+        let outcome = host.gameplay_mut().action_for_test(
+            crate::macros::MacroValue::Entity(id),
+            "MarkFulfilled",
+            &[],
+        );
+        assert!(!matches!(
+            outcome,
+            crate::macros::ActionOutcome::Unsupported
+        ));
+    };
+    find(&mut host, 0);
+    find(&mut host, 1);
+    assert_eq!(host.gameplay().secrets_found(), 2);
+    assert_eq!(replica.gameplay().secrets_found(), 0);
+    // The joiner's whole snapshot carries them.
+    assert!(host.seat_player(PlayerSlot(1), "Two"));
+    host.step_seats(&[], DT);
+    let whole = encode_snapshot(&host, PlayerSlot(1));
+    apply_snapshot(&mut replica, 1, 0, &whole);
+    assert_eq!(replica.gameplay().secrets_found(), 2);
+    assert_eq!(replica.gameplay().secrets_total(), 3);
+    // One more while the client plays.
+    find(&mut host, 2);
+    let next = encode_snapshot(&host, PlayerSlot(1));
+    apply_snapshot(&mut replica, 2, 0, &next);
+    assert_eq!(replica.gameplay().secrets_found(), 3);
+    assert_eq!(
+        replica.level_statistics(0).secrets,
+        host.level_statistics(0).secrets
+    );
+}
+
+/// T08-076: the music a script started on the host is started at the same track on a client that came
+/// later, and a change is followed.
+#[test]
+fn the_hosts_scripted_music_reaches_a_joiner_and_follows_changes() {
+    use crate::music::{ForceSound, MusicType};
+    let (mut host, mut replica) = pair();
+    run(&mut host, 2);
+    host.gameplay_mut().music_mut().force_music(
+        "Continuous",
+        &ForceSound::Given(Some("Sounds/Music/boss.ogg".into())),
+    );
+    host.gameplay_mut().step_music(0.1);
+    assert!(host.seat_player(PlayerSlot(1), "Two"));
+    host.step_seats(&[], DT);
+    let first = take_events(&mut host);
+    // The joiner has no snapshot yet: the first telling is lost to it.
+    for e in &first {
+        replica.apply_event(e);
+    }
+    assert_eq!(replica.gameplay().music().current(), None);
+    let whole = encode_snapshot(&host, PlayerSlot(1));
+    apply_snapshot(&mut replica, 1, 0, &whole);
+    // The roster's turn comes again within a couple of seconds.
+    let mut told = false;
+    for _ in 0..=ROSTER_EVERY {
+        for e in take_events(&mut host) {
+            told |= matches!(NetEvent::decode(&e), Some(NetEvent::Music(_)));
+            replica.apply_event(&e);
+        }
+    }
+    assert!(told);
+    assert_eq!(
+        host.gameplay().music().current(),
+        Some(MusicType::Continuous)
+    );
+    let music = replica.gameplay().music();
+    assert_eq!(music.current(), Some(MusicType::Continuous));
+    assert_eq!(
+        music.slot_sound(MusicType::Continuous),
+        Some("Sounds/Music/boss.ogg")
+    );
+    let view = replica.gameplay().music_view();
+    assert_eq!(
+        view.slots[MusicType::Continuous.index()].sound.as_deref(),
+        Some("Sounds/Music/boss.ogg")
+    );
+    // A change on the host is told at once, and the client's own fight watch does not undo it.
+    host.gameplay_mut()
+        .music_mut()
+        .force_music("Relaxing", &ForceSound::Absent);
+    for e in take_events(&mut host) {
+        replica.apply_event(&e);
+    }
+    replica.gameplay_mut().step_music(10.0);
+    assert_eq!(
+        replica.gameplay().music().current(),
+        Some(MusicType::Relaxing)
+    );
+}
+
+/// T08-076: a joiner stands on the original's table spot (1 m left, 1 m back for slot 1), not a step to the side.
+#[test]
+fn a_joiner_stands_on_the_chapters_table_spot() {
+    assert_eq!(crate::play::seats::chapter_spot(1), (-1.0, 1.0));
+    assert_eq!(crate::play::seats::chapter_spot(15), (2.0, 2.0));
+    let (mut host, _) = pair();
+    run(&mut host, 2);
+    assert!(host.seat_player(PlayerSlot(1), "Two"));
+    let a = host.player_info(PlayerSlot::HOST).unwrap().feet;
+    let b = host.player_info(PlayerSlot(1)).unwrap().feet;
+    let d = Vec3::new(b.x - a.x, 0.0, b.z - a.z).length();
+    assert!((d - 2.0_f32.sqrt()).abs() < 0.05, "distance {d}");
 }
