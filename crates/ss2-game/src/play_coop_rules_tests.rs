@@ -298,19 +298,23 @@ fn a_lone_player_has_nobody_to_watch_and_the_keys_do_nothing() {
 }
 
 #[test]
-fn a_second_seat_makes_enemies_tougher_and_one_player_does_not() {
+fn a_second_seat_changes_the_strength_and_the_multiplier_the_world_is_given_and_one_does_not() {
     let room = Arc::new(LevelScene::test_room());
     let physics = build_static(&room).unwrap();
     let mut s = PlaySession::new(room, physics);
+    // One player: the health of a new enemy is the difficulty's alone and the strength is 1.
     let solo = s.effective_difficulty().enemy_health(1000);
     assert!(s.seat_player(PlayerSlot(1), "Two"));
-    let duo = s.effective_difficulty().enemy_health(1000);
-    assert!(duo > solo, "solo {solo}, duo {duo}");
     assert_eq!(
-        duo * 2,
-        solo * 3,
-        "half as tough again: solo {solo}, duo {duo}"
+        s.effective_difficulty().enemy_health(1000),
+        solo,
+        "the enemy's health is not scaled at spawn any more"
     );
+    let rules = s.game_mode().rules();
+    assert_eq!(rules.coop_enemy_strength(2).players, 2);
+    assert!((rules.coop_enemy_strength(2).multiplier() - 1.0 / 1.5).abs() < 1e-6);
+    assert!((rules.coop_enemy_strength(1).multiplier() - 1.0).abs() < f32::EPSILON);
+    assert_eq!(rules.enemy_multiplier(2), 1, "the defaults add no enemies");
 }
 
 #[test]

@@ -1802,7 +1802,15 @@ impl App {
             self.sound
                 .set_voice_attenuation(self.game.audio.voice_attenuation());
         }
-        if old.gameplay.difficulty != self.game.gameplay.difficulty
+        // T09-237: the difficulty of a co-op game is the host's; a client's own setting waits
+        // for its next game of its own.
+        let may_change_difficulty = ss2_game::coop_rules::may_change_difficulty(
+            self.coop
+                .as_ref()
+                .is_some_and(crate::coop_app::CoopApp::is_client),
+        );
+        if may_change_difficulty
+            && old.gameplay.difficulty != self.game.gameplay.difficulty
             && let Some(Phase::Playing(playing)) = &mut self.phase
         {
             playing
