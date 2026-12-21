@@ -32,6 +32,10 @@ fn puppet(id: u32, at: [f32; 3]) -> Record {
     .member("SPuppetEntity", "en_baAlignment", RecordValue::Int(1))
 }
 
+pub(super) fn item_record(id: u32, at: [f32; 3]) -> Record {
+    item(id, at)
+}
+
 fn item(id: u32, at: [f32; 3]) -> Record {
     Record {
         placement: Some(Transform::from_translation(at)),

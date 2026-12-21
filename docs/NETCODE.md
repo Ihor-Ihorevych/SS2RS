@@ -134,6 +134,8 @@ whole snapshot (flag byte 0, the replica prunes what is absent). A link that can
 
 **Left-hand weapon (T08-065, snapshot VERSION 5).** The player record ends with one byte more, the weapon in the left hand of a seat with two (255: none), so other players' dual weapons show on their bodies; it changes rarely and costs a delta of about 9 bytes when it does. The water a body stands in is not sent: every machine reads it from the level's water boxes at the replicated feet.
 
+**Pickups that stay (T09-052, snapshot VERSION 7).** In a session of more than one seat a weapon, ammunition, health/armour or (most) power-up pickup is not removed when a seat takes it (`docs/COOP_RULES.md`): the host gives it to that seat only and sets the seat's bit in the item's *taken* mask. An item record's flag byte gets bit 2 when a mask byte follows (only when it is not 0, so an untaken item and a delta of an unchanged world cost nothing more; one taken item adds 1 byte to a whole snapshot). Each replica hides an item whose bit for its own seat is set (`GameplayWorld::alive_items`), so seat A's client hides it while seat B's still shows it. The hide arrives with the next snapshot (a client takes nothing itself), together with the pickup event's sound. The classes the record marks "only the first player picks" (treasure, extra life, the story item, serious damage/jump/bomb) and the case of one seat are still removed for everybody. Nothing respawns in co-op (the original's respawn timer is deathmatch only).
+
 **Stable layout (snapshot VERSION 4, was 3 before T08-057).** Each of the puppet, item and prop sections is `u16 n | bitmap (n bits, 1 = present) |
 n fixed-size records`, with one slot per entity of the host's list in id order; an entity not sent now repeats the record last
 sent to that client, so unchanged slots are byte-identical between snapshots and a skipped far puppet costs the XOR delta
@@ -246,7 +248,7 @@ Now the shot is predicted like the sound and the flash:
   client (`PlaySession::next_fire_seq`: 1 to 255, never 0, wraps; the counter moves only when a shot made a missile).
   The host stamps every missile a seat's weapon shot makes from that input with it (`Projectile::shot`, set around the shot
   in `seat_weapons.rs`; the hand grenade is not stamped). The owner seat is the missile's `shooter`, which was replicated
-  already. Snapshot `VERSION` 6.
+  already. Snapshot `VERSION` 7.
 * **Client.** `fire_weapon_shot_from` on a replica spawns the shot's missiles as *predicted* ones (same class, speed and
   model as the host's), tagged with the sequence and the input tick. Each predicted tick they fly straight (gravity for a
   grenade) and meet only the static world (`ProjectileWorld::step_predicted`); they die silently at a wall, after 1.5 s, and

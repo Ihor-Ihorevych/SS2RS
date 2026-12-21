@@ -1,0 +1,147 @@
+//! T09-052: a co-op pickup that stays is hidden for its taker only, on the host and on every client.
+
+use super::tests::{item_record, pair, run};
+use super::*;
+use crate::items::{self, ItemEffect, PowerUpIndex};
+use crate::player::PlayerVitals;
+
+const DT: f32 = 1.0 / 60.0;
+
+const A: PlayerSlot = PlayerSlot(1);
+const B: PlayerSlot = PlayerSlot(2);
+
+/// A host with seats A and B, a client of each, one health pack lying where A stands. Returns the
+/// host, A's client, B's client and where the pack lies.
+fn team() -> (PlaySession, PlaySession, PlaySession, Vec3) {
+    let (mut host, mut client_a) = pair();
+    run(&mut host, 2);
+    assert!(host.seat_player(A, "A"));
+    assert!(host.seat_player(B, "B"));
+    host.step_seats(&[], DT);
+    let (_, mut client_b) = pair();
+    client_b.become_replica(B);
+    let at = host.as_player(A, |s| s.feet()).unwrap();
+    let pack = item_record(9, [at.x, at.y + 0.5, at.z]);
+    for s in [&mut host, &mut client_a, &mut client_b] {
+        s.gameplay_mut().spawn_records(std::slice::from_ref(&pack));
+    }
+    host.as_player(B, |s| s.teleport(at));
+    (host, client_a, client_b, Vec3::new(at.x, at.y + 0.5, at.z))
+}
+
+fn send(host: &PlaySession, client: &mut PlaySession, tick: u32, slot: PlayerSlot) {
+    let bytes = encode_snapshot(host, slot);
+    apply_snapshot(client, tick, 0, &bytes);
+}
+
+/// Whether the pack at `at` is listed for this screen's seat.
+fn sees(s: &PlaySession, at: Vec3) -> bool {
+    s.gameplay()
+        .alive_items()
+        .any(|i| (i.position - at).length() < 0.6)
+}
+
+#[test]
+fn the_mask_logic_is_per_seat() {
+    assert_eq!(items::seat_bit(0), 1);
+    assert_eq!(items::seat_bit(7), 128);
+    assert_eq!(items::seat_bit(8), 0, "no seat 8");
+    assert!(items::taken_by(0b101, 2) && !items::taken_by(0b101, 1));
+    assert!(!items::taken_by(0xFF, 9));
+}
+
+#[test]
+fn which_pickups_stay_follows_the_three_options_and_the_record() {
+    use crate::coop_rules::CoopRules;
+    let on = CoopRules::ORIGINAL;
+    let off = CoopRules {
+        weapons_stay: false,
+        ammo_stays: false,
+        health_armor_stay: false,
+        ..on
+    };
+    let health = items::effect_for_class("SHealthItemMEntity").unwrap();
+    assert!(items::stays_for_others(&health, Some(&on)));
+    assert!(!items::stays_for_others(&health, Some(&off)));
+    assert!(!items::stays_for_others(&health, None), "one seat: removed");
+    assert!(items::stays_for_others(
+        &ItemEffect::PowerUp(PowerUpIndex::Speed),
+        Some(&on)
+    ));
+    assert!(!items::stays_for_others(
+        &ItemEffect::PowerUp(PowerUpIndex::Damage),
+        Some(&on)
+    ));
+    assert!(!items::stays_for_others(&ItemEffect::Life, Some(&on)));
+    assert!(!items::stays_for_others(
+        &ItemEffect::Treasure { score: 100 },
+        Some(&on)
+    ));
+}
+
+#[test]
+fn seat_a_takes_a_health_pack_and_seat_b_still_can() {
+    let (mut host, mut client_a, mut client_b, at) = team();
+    let take = |host: &mut PlaySession, slot| {
+        host.as_player(slot, |s| {
+            s.vitals = PlayerVitals::spawn(50.0, 0.0);
+            let n = s.collect_pickups(None).len();
+            (n, s.vitals.health())
+        })
+        .unwrap()
+    };
+    assert!(sees(&client_a, at) || client_a.gameplay().item_count() > 2);
+    let (n, health) = take(&mut host, A);
+    assert_eq!((n, health > 50.0), (1, true));
+    assert_eq!(
+        host.gameplay().item_count(),
+        3,
+        "the pack stays in the world"
+    );
+    assert_eq!(take(&mut host, A).0, 0, "A cannot take it twice");
+    send(&host, &mut client_a, 10, A);
+    send(&host, &mut client_b, 10, B);
+    assert!(!sees(&client_a, at), "A's client hides it");
+    assert!(sees(&client_b, at), "B's client still shows it");
+    let (n, health) = take(&mut host, B);
+    assert_eq!((n, health > 50.0), (1, true), "B takes it once as well");
+    send(&host, &mut client_b, 11, B);
+    assert!(!sees(&client_b, at));
+    assert_eq!(take(&mut host, B).0, 0);
+}
+
+#[test]
+fn a_one_seat_pickup_is_removed_as_before() {
+    let (mut host, _) = pair();
+    run(&mut host, 2);
+    let at = host.feet();
+    host.gameplay_mut()
+        .spawn_records(&[item_record(9, [at.x, at.y + 0.5, at.z])]);
+    host.vitals = PlayerVitals::spawn(50.0, 0.0);
+    let before = host.gameplay().item_count();
+    assert_eq!(host.collect_pickups(None).len(), 1);
+    assert_eq!(host.gameplay().item_count(), before - 1);
+}
+
+#[test]
+fn an_untaken_item_costs_no_bytes_and_a_delta_does_not_grow() {
+    let (mut host, _, _, _) = team();
+    host.step_seats(&[], DT);
+    let a = encode_snapshot(&host, PlayerSlot(1));
+    run(&mut host, 2);
+    let b = encode_snapshot(&host, PlayerSlot(1));
+    assert_eq!(a.len(), b.len());
+    // Taking sets one byte on that item and nothing else.
+    host.as_player(A, |s| s.vitals = PlayerVitals::spawn(50.0, 0.0));
+    assert_eq!(
+        host.as_player(A, |s| s.collect_pickups(None).len()),
+        Some(1)
+    );
+    let c = encode_snapshot(&host, PlayerSlot(1));
+    println!(
+        "snapshot {} bytes untaken, {} with one mask byte",
+        b.len(),
+        c.len()
+    );
+    assert!(c.len() <= b.len() + 1);
+}

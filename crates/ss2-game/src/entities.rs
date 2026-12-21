@@ -1856,6 +1856,11 @@ pub struct ItemRuntime {
     /// no spawner to copy such an item from, the snapshot says it this way instead (T08-054).
     #[serde(default)]
     pub(crate) made_as: Option<(String, Option<String>)>,
+    /// T09-052: the seats that took this item and may not take it again (bit `n` for seat `n`,
+    /// [`items::seat_bit`]); only a co-op pickup that stays for the others sets one, the original's
+    /// `en_ulVisible` seen the other way round. The item is hidden for those seats.
+    #[serde(default)]
+    pub taken: u8,
 }
 
 /// The classes this module registers, by family (`docs/re/wld-entities.md`'s own families).
@@ -2628,6 +2633,9 @@ pub struct GameplayWorld {
     shake_clock: f64,
     /// The shakes that breaking models started (T09-201): where, and the shaker. Not saved: a shake lasts seconds.
     burst_shakes: Vec<(Vec3, crate::shaker::Shaker)>,
+    /// T09-052: the co-op rules for pickups (`None` with one seat: a taken item is removed).
+    #[serde(skip)]
+    pickup_rules: Option<crate::coop_rules::CoopRules>,
     /// When each item a player touches without needing it last said so (module `item_hulls`).
     refused_items: BTreeMap<EntityId, f64>,
     /// The puppets in the air on their launch (module `flight`).
@@ -2927,6 +2935,7 @@ impl GameplayWorld {
             shakers: BTreeMap::new(),
             shake_clock: 0.0,
             burst_shakes: Vec::new(),
+            pickup_rules: None,
             refused_items: BTreeMap::new(),
             flights: BTreeMap::new(),
             launch_velocities: BTreeMap::new(),
@@ -3279,6 +3288,7 @@ impl GameplayWorld {
             riding: None,
             thrown: false,
             made_as: None,
+            taken: 0,
         })
     }
 
@@ -5058,8 +5068,19 @@ impl GameplayWorld {
     /// does not), falling back to [`crate::debug_viz::draw_items`]'s debug box for any it could
     /// not resolve or load — the same split [`GameplayWorld::alive_puppets`] already offers for
     /// puppets.
+    ///
+    /// T09-052: an item this screen's seat has taken in co-op (and that stays for the others) is
+    /// not listed: it is hidden for that seat only.
     pub fn alive_items(&self) -> impl Iterator<Item = &ItemRuntime> + '_ {
-        self.items.values()
+        let seat = self.local_slot;
+        self.items
+            .values()
+            .filter(move |i| !items::taken_by(i.taken, seat))
+    }
+
+    /// T09-052: sets the co-op pickup rules (`None`: one seat, a taken item is removed).
+    pub fn set_pickup_rules(&mut self, rules: Option<crate::coop_rules::CoopRules>) {
+        self.pickup_rules = rules;
     }
 
     /// Every item pickup still in the world, with the effect its own leaf class would grant
@@ -5119,6 +5140,7 @@ impl GameplayWorld {
         for (&id, item) in &self.items {
             // T09-175: what a character holds is out of the player's reach.
             if self.picks.is_held(id)
+                || items::taken_by(item.taken, self.acting_slot)
                 || !items::touches_item(item.model_transform, &item.hull, player)
             {
                 continue;
@@ -5144,7 +5166,19 @@ impl GameplayWorld {
             for id in &granted {
                 // T06-030: the item's own pickup sound.
                 // T08-063: a pickup of another seat is heard where the item lay, not as the own.
-                let item = self.items.remove(id);
+                // T09-052: in co-op a pickup that stays is hidden for the taker only.
+                let stays = self.items.get(id).is_some_and(|i| {
+                    items::stays_for_others(&i.effect, self.pickup_rules.as_ref())
+                });
+                let item = if stays {
+                    let seat = self.acting_slot;
+                    self.items.get_mut(id).map(|i| {
+                        i.taken |= items::seat_bit(seat);
+                        i.clone()
+                    })
+                } else {
+                    self.items.remove(id)
+                };
                 let at = item.as_ref().map(|i| i.model_transform.w_axis.truncate());
                 if let Some(model) = item.and_then(|i| i.model_path) {
                     let sound = if self.acting_slot == self.local_slot {
@@ -5164,7 +5198,11 @@ impl GameplayWorld {
                 self.credit_spawnee_pick(*id);
                 // T09-142: and the item itself says so (`item-classes.md` section 5 rule 3).
                 self.raise_spawner_event("Picked", *id);
-                let _ = self.model.destroy(*id);
+                if stays {
+                    self.items_revision += 1;
+                } else {
+                    let _ = self.model.destroy(*id);
+                }
             }
             self.model.flush_destroyed();
         }
