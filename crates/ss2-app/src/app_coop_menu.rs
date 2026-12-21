@@ -33,7 +33,7 @@ pub(crate) fn args_of(request: &CoopRequest) -> CoopArgs {
 pub(super) struct CoopUx {
     /// `coop.toml` beside the settings file.
     path: Option<std::path::PathBuf>,
-    prefs: CoopPrefs,
+    pub(super) prefs: CoopPrefs,
     /// The connection in progress was started from the Join form (a failure returns to it).
     joined: bool,
 }
@@ -49,6 +49,13 @@ impl CoopUx {
             path,
             prefs,
             joined: false,
+        }
+    }
+
+    /// Write `coop.toml` again after the options screen changed a value of it.
+    pub(super) fn save_prefs(&self) {
+        if let Some(path) = &self.path {
+            self.prefs.save(path);
         }
     }
 }
@@ -89,6 +96,7 @@ impl App {
             .or_else(|| self.coop_ux.prefs.name.clone())
             .unwrap_or_else(|| "Sam".to_owned());
         let mut screen = CoopMenu::new(self.levels.entries(), DEFAULT_LEVEL, &name);
+        screen.set_port(self.coop_ux.prefs.host_port());
         screen.set_own_addresses(crate::coop_lan::lan_addresses());
         if let Some(address) = &self.coop_ux.prefs.address {
             screen.set_remembered_address(address);

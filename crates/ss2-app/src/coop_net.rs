@@ -30,8 +30,19 @@ pub const RECONNECT_GIVE_UP_US: u64 = 25_000_000;
 const INPUT_LEAD_TICKS: u64 = 3;
 /// How far ahead of the estimate the labels may run before a tick's input is not sent (a clock drift guard).
 const MAX_AHEAD_TICKS: u64 = 8;
-/// Players at most, the host's seat included.
+/// Players at most, the host's seat included, until the options screen says otherwise.
 const MAX_PLAYERS: u8 = 4;
+/// The most players the next hosted game takes (the Network page's row, T10-012b).
+static HOST_LIMIT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(MAX_PLAYERS);
+
+/// Set how many players the games hosted from now on take, the host's seat included (2 to 8).
+pub fn set_max_players(n: u8) {
+    HOST_LIMIT.store(n.clamp(2, 8), std::sync::atomic::Ordering::Relaxed);
+}
+
+fn max_players() -> u8 {
+    HOST_LIMIT.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 /// What this build speaks: bumped with the wire layout of the co-op messages.
 pub fn handshake() -> Handshake {
@@ -291,7 +302,7 @@ pub fn udp_host(port: u16) -> Result<HostRuntime<NetHostLink<UdpTransport>>, Str
 /// A host runtime over any transport (the tests use the loopback and impaired sockets).
 pub fn host_over<T: Transport>(transport: T) -> HostRuntime<NetHostLink<T>> {
     let mut cfg = HostConfig::new(handshake());
-    cfg.max_players = MAX_PLAYERS;
+    cfg.max_players = max_players();
     cfg.tick_hz = TICK_HZ;
     cfg.mod_hash = MOD_HASH;
     HostRuntime::new(NetHostLink::new(HostEndpoint::new(transport, cfg)))
@@ -331,7 +342,7 @@ pub fn app_host(port: u16) -> Result<HostRuntime<NetHostLink<AppTransport>>, Str
     let udp = UdpTransport::bind(("0.0.0.0", port))
         .map_err(|e| format!("--host: cannot listen on UDP port {port}: {e}"))?;
     let mut cfg = HostConfig::new(handshake());
-    cfg.max_players = MAX_PLAYERS;
+    cfg.max_players = max_players();
     cfg.tick_hz = TICK_HZ;
     cfg.mod_hash = MOD_HASH;
     Ok(HostRuntime::new(NetHostLink::new(HostEndpoint::new(

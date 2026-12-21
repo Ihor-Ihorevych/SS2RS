@@ -125,6 +125,11 @@ fn the_panel_hides_what_the_app_cannot_use_and_reads_back_with_it_intact() {
         None,
         None,
         &StringTable::new(),
+        &crate::options::NetShown {
+            prefs: &crate::coop_lan::CoopPrefs::default(),
+            net_graph: false,
+            hosting: false,
+        },
     )
     .unwrap();
     let screen = panel.screen();
@@ -209,6 +214,11 @@ fn the_touch_rows_are_on_the_controls_tab_only_while_the_touch_controls_are_on()
             touch,
             None,
             &StringTable::new(),
+            &crate::options::NetShown {
+                prefs: &crate::coop_lan::CoopPrefs::default(),
+                net_graph: false,
+                hosting: false,
+            },
         )
         .unwrap();
         let screen = panel.screen();
@@ -252,6 +262,11 @@ fn the_video_page_has_an_auto_detect_button_that_chooses_the_detected_tier() {
             None,
             detected,
             &StringTable::new(),
+            &crate::options::NetShown {
+                prefs: &crate::coop_lan::CoopPrefs::default(),
+                net_graph: false,
+                hosting: false,
+            },
         )
         .unwrap()
     };
@@ -300,6 +315,11 @@ fn the_captions_come_from_the_installs_text_tables_where_it_has_them() {
             None,
             None,
             strings,
+            &crate::options::NetShown {
+                prefs: &crate::coop_lan::CoopPrefs::default(),
+                net_graph: false,
+                hosting: false,
+            },
         )
         .unwrap()
     };
@@ -333,4 +353,46 @@ fn the_captions_come_from_the_installs_text_tables_where_it_has_them() {
         .collect();
     assert!(titles.contains(&"VIDEOOPTIONEN".to_owned()), "{titles:?}");
     assert!(titles.contains(&"AUDIO OPTIONS".to_owned()));
+}
+
+#[test]
+fn the_rules_of_a_co_op_game_show_on_the_game_page_only_for_a_host() {
+    use ss2_game::settings::COOP_ONLY_ROWS;
+    let build = |hosting| {
+        let prefs = crate::coop_lan::CoopPrefs::default();
+        panel(
+            &GameSettings::default(),
+            &[(1920, 1080)],
+            &KeyMap::standard(),
+            &KeyMap::standard(),
+            None,
+            None,
+            &StringTable::new(),
+            &crate::options::NetShown {
+                prefs: &prefs,
+                net_graph: false,
+                hosting,
+            },
+        )
+        .unwrap()
+    };
+    let has = |p: &OptionsPanel, id: &str| {
+        (0..p.screen().tab_names().len()).any(|t| p.screen().rows_in(t).iter().any(|r| r.id == id))
+    };
+    let (alone, host) = (build(false), build(true));
+    for id in COOP_ONLY_ROWS {
+        assert!(!has(&alone, id), "{id} shows without a host");
+        assert!(has(&host, id), "{id} is missing for a host");
+    }
+    assert!(has(&alone, "max_lives") && has(&alone, "rocket_jumping"));
+    // The Network page has the co-op preferences either way.
+    for id in [
+        "player_name",
+        "host_port",
+        "max_players",
+        "net_graph",
+        "scoreboard_ping",
+    ] {
+        assert!(has(&alone, id), "{id}");
+    }
 }

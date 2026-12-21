@@ -144,6 +144,14 @@ impl DevConsole {
         self.flag("net_graph")
     }
 
+    /// Switch the `net_graph` overlay (the options screen's Net graph row).
+    pub(crate) fn set_net_graph(&mut self, on: bool) {
+        let _ = self
+            .console
+            .cvars_mut()
+            .set("net_graph", if on { "true" } else { "false" });
+    }
+
     /// The figures of the `net_graph` overlay; empty when there is no network session.
     pub(crate) fn set_net_lines(&mut self, lines: Vec<String>) {
         self.net_lines = lines;

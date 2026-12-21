@@ -11,8 +11,8 @@ use ss2_core::settings::Settings;
 use ss2_game::player_view::{MAIN_FOV_X_AT_4_3_DEG, main_view_fov_y, main_view_fov_y_for};
 use ss2_game::settings::labels;
 use ss2_game::settings::{
-    GameSettings, GameplaySettings, QUALITY_PRESET_ROW, build_screen_with_host_rows, options_hub,
-    options_text_has_quality, options_text_has_row,
+    COOP_ONLY_ROWS, GameSettings, GameplaySettings, QUALITY_PRESET_ROW, build_screen_with_all_rows,
+    options_hub, options_text_has_quality, options_text_has_row,
 };
 use ss2_platform::touch_controls::TouchSettings;
 use ss2_platform_api::{MonitorInfo, resolution_list, select_monitor};
@@ -114,9 +114,19 @@ pub(crate) fn resolutions(monitors: &[MonitorInfo]) -> Vec<(u32, u32)> {
     }
 }
 
+/// What the Network page and the co-op rules need to know besides the settings: the co-op preferences in force and whether a co-op game is being hosted.
+pub(crate) struct NetShown<'a> {
+    pub(crate) prefs: &'a crate::coop_lan::CoopPrefs,
+    /// Whether the `net_graph` overlay is on now (the console may have switched it).
+    pub(crate) net_graph: bool,
+    /// Whether the player is hosting a co-op game (the rows that matter only to a host show).
+    pub(crate) hosting: bool,
+}
+
 /// The options screen showing `game`; `None` (and a warning) if it cannot be built, which leaves the menu on its built-in rows.
 /// `touch` is the touch controls' settings in force when they are on (a phone, or `SS2_TOUCH=1`): the Controls tab then has their rows
 /// (T03-052); `None` leaves them out.
+#[allow(clippy::too_many_arguments)] // what the screen shows is many independent things the caller holds
 pub(crate) fn panel(
     game: &GameSettings,
     resolutions: &[(u32, u32)],
@@ -125,16 +135,23 @@ pub(crate) fn panel(
     touch: Option<TouchSettings>,
     detected: Option<QualityTier>,
     strings: &StringTable,
+    net: &NetShown<'_>,
 ) -> Option<OptionsPanel> {
-    let built = build_screen_with_host_rows(
+    // The co-op rules (friendly fire, per-player scaling) show only while hosting; the others always.
+    let mut hidden: Vec<&str> = HIDDEN_ROWS.to_vec();
+    if !net.hosting {
+        hidden.extend(COOP_ONLY_ROWS);
+    }
+    let built = build_screen_with_all_rows(
         game,
         resolutions,
         CONFIRM_SECS,
-        &HIDDEN_ROWS,
+        &hidden,
         key_defaults.rows(),
         touch
             .map(|_| crate::touch_options::rows())
             .unwrap_or_default(),
+        crate::net_options::rows(),
     );
     match built.and_then(|mut screen| {
         for info in &crate::controls::ACTIONS {
@@ -143,6 +160,7 @@ pub(crate) fn panel(
         if let Some(touch) = touch {
             crate::touch_options::load(&mut screen, touch);
         }
+        crate::net_options::load(&mut screen, net.prefs, net.net_graph);
         Ok(screen)
     }) {
         Ok(mut screen) => match options_hub(&screen) {

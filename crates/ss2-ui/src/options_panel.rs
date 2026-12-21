@@ -118,6 +118,9 @@ pub struct OptionsPanel {
     original: bool,
     /// The key row waiting for a key (the host feeds the next key or button to [`OptionsPanel::capture`]).
     capturing: Option<String>,
+    /// The text row being typed into and what is typed so far (the host feeds typed text, Backspace, Enter and Esc to [`OptionsPanel::edit_text`] and the
+    /// methods after it).
+    editing: Option<(String, String)>,
     /// The time of the last [`OptionsPanel::tick`], what applying and the countdown use.
     now: f32,
     /// The hub of pages in front of the rows, instead of the strip of tabs (T10-092).
@@ -143,6 +146,7 @@ impl OptionsPanel {
             scroll: 0,
             original: false,
             capturing: None,
+            editing: None,
             now: 0.0,
             hub: None,
             page: 0,
@@ -172,6 +176,47 @@ impl OptionsPanel {
     /// [`OptionsPanel::capture`] instead of [`OptionsPanel::handle`].
     pub fn capturing(&self) -> Option<&str> {
         self.capturing.as_deref()
+    }
+
+    /// The text row being typed into, and what stands in it so far.
+    pub fn editing(&self) -> Option<(&str, &str)> {
+        self.editing
+            .as_ref()
+            .map(|(id, t)| (id.as_str(), t.as_str()))
+    }
+
+    /// Typed text while a text row is being edited: control characters are dropped and the row's limit holds.
+    pub fn edit_text(&mut self, typed: &str) {
+        let Some((id, buffer)) = self.editing.as_mut() else {
+            return;
+        };
+        let max = match self.screen.row(id).map(|r| &r.kind) {
+            Some(RowKind::Text { max }) => *max,
+            _ => 0,
+        };
+        for c in typed.chars().filter(|c| !c.is_control()) {
+            if buffer.chars().count() < max {
+                buffer.push(c);
+            }
+        }
+    }
+
+    /// Backspace while a text row is being edited.
+    pub fn edit_backspace(&mut self) {
+        if let Some((_, buffer)) = self.editing.as_mut() {
+            buffer.pop();
+        }
+    }
+
+    /// Enter (`keep`) or Esc (not `keep`) while a text row is being edited: the text becomes the row's value and is applied, or is thrown away.
+    pub fn edit_finish(&mut self, keep: bool) -> PanelOutcome {
+        let Some((id, text)) = self.editing.take() else {
+            return PanelOutcome::NONE;
+        };
+        if !keep || self.screen.set_text(&id, text.trim()).is_err() {
+            return PanelOutcome::NONE;
+        }
+        self.apply_ordinary()
     }
 
     /// The player pressed `name` (or `None`: cancelled) while a row waited for a key. The key becomes the row's first one (the one it had before is kept as
@@ -219,11 +264,11 @@ impl OptionsPanel {
             .collect()
     }
 
-    /// Whether the focused row is one of keys.
+    /// Whether the focused row is one of keys or of text (Enter starts a capture or typing instead of a step).
     fn focused_is_key(&self) -> bool {
         self.screen
             .row(self.screen.focused())
-            .is_some_and(|r| r.kind == RowKind::Key)
+            .is_some_and(|r| matches!(r.kind, RowKind::Key | RowKind::Text { .. }))
     }
 
     /// The first row of the tab that shows, and how many rows the tab has.
@@ -279,6 +324,14 @@ impl OptionsPanel {
     fn handle_input(&mut self, input: UiInput) -> PanelOutcome {
         if self.asking.is_some() {
             return self.answer_question(input);
+        }
+        if self.editing.is_some() {
+            // A click while typing ends it as Enter does; Back drops the text. The keys come through `edit_text` and the others.
+            return match input {
+                UiInput::Nav(NavInput::Back) => self.edit_finish(false),
+                UiInput::PointerPressed(_) => self.edit_finish(true),
+                _ => PanelOutcome::NONE,
+            };
         }
         if self.capturing.is_some() {
             // A click or a direction while waiting for a key: the host's keys come through `capture`; this stops the wait.
@@ -391,7 +444,13 @@ impl OptionsPanel {
     fn edit_row(&mut self, input: NavInput) -> PanelOutcome {
         if self.focused_is_key() {
             if input == NavInput::Activate {
-                self.capturing = Some(self.screen.focused().to_owned());
+                let id = self.screen.focused().to_owned();
+                if let Some(RowKind::Text { .. }) = self.screen.row(&id).map(|r| &r.kind) {
+                    let now = self.screen.pending(&id).unwrap_or_default().to_owned();
+                    self.editing = Some((id, now));
+                } else {
+                    self.capturing = Some(id);
+                }
             }
             return PanelOutcome::NONE;
         }
@@ -840,13 +899,16 @@ impl OptionsPanel {
                 Self::label(list, r, r.x + RIGHT_ARROW_X, ">", TextAlign::Center);
             }
             let waiting = self.capturing.as_deref() == Some(row.id.as_str());
-            let value = if waiting {
-                "Press a key...".to_owned()
-            } else if row.changed {
-                format!("{} *", row.value)
-            } else {
-                row.value.clone()
-            };
+            let value =
+                if let Some((_, typed)) = self.editing.as_ref().filter(|(id, _)| *id == row.id) {
+                    format!("{typed}_")
+                } else if waiting {
+                    "Press a key...".to_owned()
+                } else if row.changed {
+                    format!("{} *", row.value)
+                } else {
+                    row.value.clone()
+                };
             list.texts.push(TextRun {
                 pos: Vec2 {
                     x: r.x + VALUE_X,
@@ -931,8 +993,24 @@ impl OptionsPanel {
 
     /// The line under the buttons: what the focused part does.
     fn hint(&self) -> &'static str {
-        if self.capturing.is_some() {
+        if self.editing.is_some() {
+            "Type the text. Enter keeps it, Esc leaves it as it was."
+        } else if self.capturing.is_some() {
             "Press the key or mouse button to use. Delete takes the keys away, Esc keeps them."
+        } else if self.slot == Slot::Row
+            && let Some(hint) = self
+                .screen
+                .row(self.screen.focused())
+                .map(|r| r.hint)
+                .filter(|h| !h.is_empty())
+        {
+            hint
+        } else if self
+            .screen
+            .row(self.screen.focused())
+            .is_some_and(|r| matches!(r.kind, RowKind::Text { .. }))
+        {
+            "Enter then type; Enter keeps the text."
         } else if self.focused_is_key() {
             "Enter then a key rebinds it: the new key goes first, the one before stays second, and no other action keeps it."
         } else if self.screen.has_changes() {
@@ -989,7 +1067,11 @@ impl OptionsPanel {
             .map(|(i, row)| ViewRow {
                 rect: self.row_rect(i),
                 label: row.label.clone(),
-                value: if self.capturing.as_deref() == Some(row.id.as_str()) {
+                value: if let Some((_, typed)) =
+                    self.editing.as_ref().filter(|(id, _)| *id == row.id)
+                {
+                    format!("{typed}_")
+                } else if self.capturing.as_deref() == Some(row.id.as_str()) {
                     "Press a key...".to_owned()
                 } else if row.changed {
                     format!("{} *", row.value)
@@ -998,7 +1080,8 @@ impl OptionsPanel {
                 },
                 focused: self.slot == Slot::Row && row.focused,
                 changed: row.changed,
-                waiting: self.capturing.as_deref() == Some(row.id.as_str()),
+                waiting: self.capturing.as_deref() == Some(row.id.as_str())
+                    || self.editing.as_ref().is_some_and(|(id, _)| *id == row.id),
                 fraction: self.fraction(row),
                 can_decrease: row.can_decrease,
                 can_increase: row.can_increase,

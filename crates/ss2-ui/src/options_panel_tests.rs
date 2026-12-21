@@ -1138,3 +1138,76 @@ fn a_panel_without_a_detection_has_no_such_button() {
     press(&mut p, NavInput::Activate);
     assert!(!button_labels(&p).iter().any(|l| l.contains("AUTO")));
 }
+
+// ------------------------------------------------------------------ T10-012b: text rows and row hints
+
+fn text_panel() -> OptionsPanel {
+    let rows = vec![
+        RowSpec::new("name", "Player name", RowKind::Text { max: 5 }, "Sam")
+            .hint("Your name in a co-op game."),
+        RowSpec::new("fire", "Friendly fire", RowKind::Toggle, "off")
+            .hint("Players hurt each other."),
+    ];
+    OptionsPanel::new(SettingsScreen::new(vec![TabSpec::new("Network", rows)], 15.0).unwrap())
+}
+
+#[test]
+fn a_text_row_is_typed_into_kept_with_enter_and_dropped_with_escape() {
+    let mut p = text_panel();
+    into_rows(&mut p);
+    assert_eq!(press(&mut p, NavInput::Activate), PanelOutcome::NONE);
+    assert_eq!(p.editing(), Some(("name", "Sam")));
+    assert!(texts(&p).iter().any(|t| t == "Sam_"), "the cursor shows");
+    p.edit_backspace();
+    p.edit_backspace();
+    p.edit_backspace();
+    p.edit_backspace(); // nothing left, no panic
+    p.edit_text("An\nn");
+    assert_eq!(
+        p.editing(),
+        Some(("name", "Ann")),
+        "control characters are dropped"
+    );
+    // Esc leaves the old name.
+    assert_eq!(press(&mut p, NavInput::Back), PanelOutcome::NONE);
+    assert_eq!(p.editing(), None);
+    assert_eq!(p.screen().applied("name"), Some("Sam"));
+    // Typing again and Enter applies it.
+    press(&mut p, NavInput::Activate);
+    p.edit_backspace();
+    p.edit_text("ara");
+    assert!(p.edit_finish(true).applied);
+    assert_eq!(p.screen().applied("name"), Some("Saara"));
+}
+
+#[test]
+fn a_text_row_stops_at_its_limit_and_a_click_ends_the_typing() {
+    let mut p = text_panel();
+    into_rows(&mut p);
+    press(&mut p, NavInput::Activate);
+    p.edit_text("abcdefghij");
+    assert_eq!(
+        p.editing(),
+        Some(("name", "Samab")),
+        "five characters at most"
+    );
+    let out = p.handle(UiInput::PointerPressed(Vec2 { x: 5.0, y: 5.0 }));
+    assert!(out.applied);
+    assert_eq!(p.screen().applied("name"), Some("Samab"));
+    // Typed text with nothing being edited does nothing.
+    p.edit_text("zzz");
+    p.edit_backspace();
+    assert_eq!(p.screen().applied("name"), Some("Samab"));
+}
+
+#[test]
+fn the_focused_rows_hint_is_the_line_under_the_rows() {
+    let mut p = text_panel();
+    into_rows(&mut p);
+    assert_eq!(p.view().hint, "Your name in a co-op game.");
+    press(&mut p, NavInput::Down);
+    assert_eq!(p.view().hint, "Players hurt each other.");
+    press(&mut p, NavInput::Up);
+    press(&mut p, NavInput::Activate);
+    assert!(p.view().hint.starts_with("Type the text"));
+}
