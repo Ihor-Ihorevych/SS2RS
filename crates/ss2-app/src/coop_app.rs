@@ -18,6 +18,8 @@ use crate::coop_runtime::{
 const ENDED_AFTER: f32 = 3.0;
 /// Seconds the host's "join here" banner stays on the screen.
 const HOST_NOTE_SECONDS: f32 = 12.0;
+/// T08-078: how often the link figures go to the log.
+const STATS_LOG_SECONDS: f32 = 5.0;
 
 #[allow(clippy::large_enum_variant)] // one value per run
 enum Live {
@@ -189,6 +191,18 @@ impl CoopApp {
                     }
                 }
                 coop_net::host_frame(rt, &self.clock, session, &local, dt);
+                self.stats_log += dt;
+                if self.stats_log >= STATS_LOG_SECONDS {
+                    self.stats_log = 0.0;
+                    let s = rt.link().endpoint().stats();
+                    tracing::info!(
+                        clients = rt.clients().count(),
+                        full = s.full_snapshots,
+                        delta = s.delta_snapshots,
+                        out_per_sec = s.bytes_out_per_sec,
+                        "co-op host link"
+                    );
+                }
             }
             Live::Client { rt, .. } => {
                 // T08-043: the host tick the player is looking at (what a shot is judged against).
@@ -206,8 +220,18 @@ impl CoopApp {
                     session.set_render_time_us(t);
                 }
                 self.stats_log += dt;
-                if self.stats_log >= 5.0 {
+                if self.stats_log >= STATS_LOG_SECONDS {
                     self.stats_log = 0.0;
+                    let s = rt.link().endpoint().stats();
+                    tracing::info!(
+                        full = s.full_snapshots,
+                        delta = s.delta_snapshots,
+                        dropped_deltas = s.dropped_deltas,
+                        loss_permille = ?s.loss_permille,
+                        rtt_us = ?s.rtt_us,
+                        jitter_us = s.snapshot_jitter_us,
+                        "co-op client link"
+                    );
                     let p = session.prediction_stats();
                     tracing::info!(
                         corrections = p.corrections,

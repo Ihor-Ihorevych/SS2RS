@@ -218,6 +218,8 @@ fn step_local(s: &mut PlaySession, input: &NetInput, dt: f32) {
 pub(super) fn predict(s: &mut PlaySession, tick: u32, input: &NetInput, dt: f32) {
     step_local_among(s, tick, input, dt);
     s.gameplay_mut().replica_advance(dt);
+    // T08-078: the fades of the host's music run here (`update` steps them on a host only).
+    s.gameplay_mut().step_music(dt);
     // T08-067: the missiles this client made itself fly on its screen until the host's replace them.
     s.projectiles
         .step_predicted(dt, &s.physics, s.scene.gravity);
