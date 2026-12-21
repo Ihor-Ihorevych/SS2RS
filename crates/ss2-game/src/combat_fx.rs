@@ -303,6 +303,7 @@ impl FxQueue {
                     | CombatFx::Broke(_)
                     | CombatFx::CorpseSink(_)
                     | CombatFx::ModelFlame { .. }
+                    | CombatFx::PropLand(_)
             )
         {
             tap.push(event.clone());
