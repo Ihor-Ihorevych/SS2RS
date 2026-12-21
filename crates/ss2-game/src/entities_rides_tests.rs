@@ -135,3 +135,101 @@ fn a_puppet_placed_with_a_rider_gets_it_and_a_script_throws_it_off() {
     );
     assert_eq!(world.open_seat(ride), Some(0));
 }
+
+fn walker_record(id: u32, at: [f32; 3]) -> Record {
+    let mut record = ride_record(id);
+    record.placement = Some(Transform::from_translation(at));
+    record.member(
+        "SPuppetEntity",
+        "en_pppPuppetParams",
+        RecordValue::File("Content/Test/NPCs/Walker.ep".into()),
+    )
+}
+
+#[test]
+fn a_ride_a_script_disabled_is_not_offered_until_enabled() {
+    let (mut world, ride) = world_with(0, ride_record(1));
+    assert!(world.open_seat(ride).is_some());
+    world.action_for_test(MacroValue::Entity(ride), "DisableUsage", &[]);
+    assert_eq!(world.open_seat(ride), None);
+    assert_eq!(world.ride_to_board(Vec3::Y, Vec3::NEG_Z), None);
+    world.action_for_test(MacroValue::Entity(ride), "EnableUsage", &[]);
+    assert_eq!(world.open_seat(ride), Some(0));
+}
+
+#[test]
+fn a_character_told_to_enter_a_ride_walks_to_it_first() {
+    let (mut world, ride) = world_with(0, ride_record(1));
+    let rider = world
+        .spawn_records(&[walker_record(2, [20.0, 0.0, -3.0])])
+        .entities[0]
+        .1
+        .expect("spawned");
+    let physics = QueryWorld::new();
+    world.ride_action(
+        &[rider],
+        "EnterRide",
+        &[MacroValue::Entity(ride), MacroValue::Str("Seat".into())],
+    );
+    assert_eq!(world.ride_of(rider), None, "not at once");
+    world.think_rides(&physics, DT);
+    let moved = world.puppet(rider).expect("puppet").position;
+    assert!(moved.x < 20.0 && moved.x > 19.0, "{moved}");
+    assert_eq!(world.ride_of(rider), None);
+    for _ in 0..400 {
+        world.think_rides(&physics, DT);
+    }
+    assert_eq!(world.ride_of(rider), Some((ride, 0)), "sat down on arrival");
+}
+
+#[test]
+fn a_walk_to_a_ride_that_dies_ends_without_a_seat() {
+    let (mut world, ride) = world_with(0, ride_record(1));
+    let rider = world
+        .spawn_records(&[walker_record(2, [20.0, 0.0, -3.0])])
+        .entities[0]
+        .1
+        .expect("spawned");
+    let physics = QueryWorld::new();
+    world.ride_action(&[rider], "EnterRide", &[MacroValue::Entity(ride)]);
+    world.puppet_mut(ride).unwrap().alive = false;
+    world.think_rides(&physics, DT);
+    world.think_rides(&physics, DT);
+    assert_eq!(world.ride_of(rider), None);
+    assert!(!world.puppet(rider).unwrap().fixed_mount);
+}
+
+fn kill_ride(world: &mut GameplayWorld, ride: EntityId) {
+    world.puppet_mut(ride).unwrap().alive = false;
+    world.think_rides(&QueryWorld::new(), DT);
+}
+
+#[test]
+fn a_rider_dies_with_its_ride_by_the_seat_flag_and_falls_out_otherwise() {
+    for (flags, dies) in [(SEAT_RIDER_DIES, true), (0, false)] {
+        let (mut world, ride) = world_with(flags, ride_record(1));
+        let rider = world
+            .spawn_records(&[walker_record(2, [0.0, 0.0, -3.0])])
+            .entities[0]
+            .1
+            .expect("spawned");
+        assert!(world.board(rider, ride, 0));
+        kill_ride(&mut world, ride);
+        assert_eq!(world.ride_of(rider), None);
+        assert_eq!(world.puppet(rider).is_some(), !dies, "flags {flags}");
+    }
+}
+
+#[test]
+fn a_seat_that_shields_non_players_makes_its_rider_invulnerable_while_seated() {
+    let (mut world, ride) = world_with(SEAT_NON_PLAYER_INVULNERABLE, ride_record(1));
+    let rider = world
+        .spawn_records(&[walker_record(2, [0.0, 0.0, -3.0])])
+        .entities[0]
+        .1
+        .expect("spawned");
+    assert!(world.board(rider, ride, 0));
+    assert!(world.puppet(rider).unwrap().invulnerable);
+    world.leave_ride(rider);
+    assert!(!world.puppet(rider).unwrap().invulnerable);
+}

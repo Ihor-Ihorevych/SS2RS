@@ -798,6 +798,7 @@ impl GameplayWorld {
                     } else {
                         self.flow.usage.remove(&t);
                     }
+                    self.set_ride_usage(t, name == "EnableUsage");
                 }
                 return Some(ActionOutcome::Done);
             }
