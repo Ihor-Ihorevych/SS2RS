@@ -32,7 +32,9 @@ use crate::combat_fx::{
 };
 use crate::coop::PlayerSlot;
 use crate::debris::ModelBreak;
-use crate::entities::{ScriptMessage, Speaker, StaticSoundCommand};
+use crate::entities::{
+    MacroAnimMode, NetClip, NetClips, ScriptMessage, Speaker, StaticSoundCommand,
+};
 use crate::projectile::ProjectileId;
 use crate::world_sounds::WorldSound;
 use ss2_physics::query::PhysMaterialId;
@@ -280,6 +282,9 @@ pub enum NetEvent {
     /// T06-015b: every sound entity the host has looping, told with the roster, so a client that joined late or
     /// missed a command agrees. At most [`MAX_STATIC_LOOPS`]. A key event.
     StaticLoops(Vec<u64>),
+    /// T08-077: what the host's scripts play on static models and characters, an entry per entity (no clips: stopped).
+    /// Told when it changes and again with the roster; made by [`pack_clips`]. A key event.
+    ScriptClips(Vec<NetClips>),
     /// T06-015b: a prop landed hard (its particles and its sound).
     PropLand {
         /// What it met.
@@ -297,6 +302,47 @@ pub enum NetEvent {
 
 /// The most loops of one [`NetEvent::StaticLoops`] (they must fit [`MAX_EVENT_BYTES`]).
 pub const MAX_STATIC_LOOPS: usize = 100;
+
+/// The most clips of one entity that are sent (the newest ones).
+const MAX_ENTITY_CLIPS: usize = 4;
+
+/// The bytes of an entry of [`NetEvent::ScriptClips`].
+fn clips_size(clips: &NetClips) -> usize {
+    clips
+        .clips
+        .iter()
+        .map(|c| 4 + clip(&c.clip).len() + 21)
+        .sum::<usize>()
+        + 9
+}
+
+/// `entities` in as few lists as fit [`MAX_EVENT_BYTES`] each, one [`NetEvent::ScriptClips`] a list, in order.
+pub(super) fn pack_clips(
+    entities: impl IntoIterator<Item = NetClips>,
+) -> impl Iterator<Item = Vec<NetClips>> {
+    let mut entities = entities.into_iter().map(|mut e| {
+        let extra = e.clips.len().saturating_sub(MAX_ENTITY_CLIPS);
+        e.clips.drain(..extra);
+        e
+    });
+    let mut held = None;
+    std::iter::from_fn(move || {
+        let mut list = Vec::new();
+        // The tag and the count.
+        let mut size = 2;
+        while let Some(e) = held.take().or_else(|| entities.next()) {
+            if !list.is_empty()
+                && (size + clips_size(&e) > MAX_EVENT_BYTES || list.len() == usize::from(u8::MAX))
+            {
+                held = Some(e);
+                break;
+            }
+            size += clips_size(&e);
+            list.push(e);
+        }
+        (!list.is_empty()).then_some(list)
+    })
+}
 
 /// The longest music track path of a [`NetEvent::Music`], bytes (six of them must fit [`MAX_EVENT_BYTES`]).
 const MAX_MUSIC_PATH: usize = 110;
@@ -641,6 +687,30 @@ impl NetEvent {
                     w.u64(id);
                 }
             }
+            Self::ScriptClips(entities) => {
+                w.u8(37);
+                let count = entities.len().min(usize::from(u8::MAX));
+                w.u8(u8::try_from(count).unwrap_or(0));
+                for e in &entities[..count] {
+                    w.u64(e.entity);
+                    let clips = e.clips.len().min(MAX_ENTITY_CLIPS);
+                    w.u8(u8::try_from(clips).unwrap_or(0));
+                    for c in &e.clips[..clips] {
+                        w.string(clip(&c.clip));
+                        w.u8(match c.mode {
+                            MacroAnimMode::Once => 0,
+                            MacroAnimMode::Stay => 1,
+                            MacroAnimMode::Loop => 2,
+                        });
+                        w.u32(c.start);
+                        w.f32(c.age);
+                        w.f32(c.offset);
+                        // Below zero: the length is not known.
+                        w.f32(c.seconds.unwrap_or(-1.0));
+                        w.f32(c.speed);
+                    }
+                }
+            }
             Self::PropLand {
                 surface,
                 point,
@@ -841,6 +911,42 @@ impl NetEvent {
                     return None;
                 }
                 Self::StaticLoops((0..n).map(|_| r.u64()).collect::<Option<_>>()?)
+            }
+            37 => {
+                let n = r.u8()?;
+                let mut entities = Vec::new();
+                for _ in 0..n {
+                    let entity = r.u64()?;
+                    let count = usize::from(r.u8()?);
+                    if count > MAX_ENTITY_CLIPS {
+                        return None;
+                    }
+                    let mut clips = Vec::with_capacity(count);
+                    for _ in 0..count {
+                        let name = r.string()?;
+                        let mode = match r.u8()? {
+                            0 => MacroAnimMode::Once,
+                            1 => MacroAnimMode::Stay,
+                            2 => MacroAnimMode::Loop,
+                            _ => return None,
+                        };
+                        let start = r.u32()?;
+                        let age = r.f32()?;
+                        let offset = r.f32()?;
+                        let seconds = r.f32()?;
+                        clips.push(NetClip {
+                            clip: name,
+                            mode,
+                            start,
+                            age,
+                            offset,
+                            seconds: (seconds >= 0.0).then_some(seconds),
+                            speed: r.f32()?,
+                        });
+                    }
+                    entities.push(NetClips { entity, clips });
+                }
+                Self::ScriptClips(entities)
             }
             36 => Self::PropLand {
                 surface: read_surface(&mut r)?,

@@ -127,7 +127,14 @@ pub struct HostEvents {
     loops_told: bool,
     /// T08-076: the music state the clients were last told (a change is told at once).
     music_told: Option<crate::music::MusicSync>,
+    /// T08-077: the script clips each entity was last told with (name and start tick).
+    clips_told: BTreeMap<EntityId, Vec<(String, u64)>>,
+    /// T08-077: where the next retelling of the clips begins.
+    clips_next: Option<EntityId>,
 }
+
+/// The most [`NetEvent::ScriptClips`] of one retelling; what is left over comes with the next.
+const RETELL_CLIP_EVENTS: usize = 6;
 
 impl HostEvents {
     /// How many events were dropped by the per-tick cap since the session began.
@@ -242,6 +249,8 @@ pub fn take_events(session: &mut PlaySession) -> Vec<Vec<u8>> {
                     .collect();
                 out.push(NetEvent::StaticLoops(ids).encode());
             }
+            // T08-077: and the clips scripts left on static models and characters.
+            out.extend(session.retell_clips());
         } else {
             session.coop_host.roster_in -= 1;
         }
@@ -253,7 +262,8 @@ pub fn take_events(session: &mut PlaySession) -> Vec<Vec<u8>> {
 /// absent. This is the join snapshot; [`encode_snapshot_budgeted`] is the steady one.
 #[must_use]
 pub fn encode_snapshot(session: &PlaySession, viewer: PlayerSlot) -> Vec<u8> {
-    let net = session.gameplay().replica_capture();
+    let mut net = session.gameplay().replica_capture();
+    session.mark_burning(&mut net);
     let players = session_players(session);
     write_snapshot(session, viewer, &net, &players, None)
 }
@@ -263,6 +273,7 @@ pub fn encode_snapshot(session: &PlaySession, viewer: PlayerSlot) -> Vec<u8> {
 #[must_use]
 pub fn encode_snapshot_budgeted(session: &PlaySession, viewer: PlayerSlot) -> Vec<u8> {
     let mut net = session.gameplay().replica_capture();
+    session.mark_burning(&mut net);
     let players = session_players(session);
     let mut views = session
         .coop_views
@@ -614,6 +625,12 @@ pub fn apply_event(session: &mut PlaySession, bytes: &[u8]) {
                 .inject_static_sound(local_command(&session.gameplay, command));
         }
         NetEvent::StaticLoops(ids) => follow_loops(&mut session.gameplay, &ids),
+        // T08-077: the clips the host's scripts started.
+        NetEvent::ScriptClips(told) => {
+            for entity in &told {
+                session.gameplay.replica_set_clips(entity);
+            }
+        }
         NetEvent::PuppetSound {
             entity,
             params_path,
@@ -848,6 +865,20 @@ fn decode_snapshot(bytes: &[u8]) -> Option<Decoded> {
 }
 
 impl PlaySession {
+    /// T08-077: the flames are the session's: written into the host's puppet records.
+    fn mark_burning(&self, net: &mut WorldNet) {
+        if self.flames.is_empty() {
+            return;
+        }
+        for (id, flames) in self.flames.burning() {
+            if let Some(entity) = self.gameplay.puppet_of_target(id)
+                && let Ok(at) = net.puppets.binary_search_by_key(&entity, |p| p.id)
+            {
+                net.puppets[at].burning = u8::try_from(flames).unwrap_or(6).min(6) + 1;
+            }
+        }
+    }
+
     /// This session's own player as the snapshot sends them.
     fn player_net(&self, slot: PlayerSlot) -> Option<PlayerNet> {
         let i = self.player_info(slot)?;
@@ -922,6 +953,7 @@ impl PlaySession {
             return;
         };
         self.gameplay.replica_reset(level);
+        self.gameplay.replica_start_anims();
         let solidity = self.gameplay.static_solidity();
         self.physics.set_static_solid(&solidity);
         self.projectiles = Default::default();
@@ -1067,6 +1099,52 @@ impl PlaySession {
         }
     }
 
+    /// T08-077: the script clips that changed since the clients were last told.
+    fn collect_clips(&mut self, made: &mut Vec<NetEvent>) {
+        let gameplay = &self.gameplay;
+        let told = &mut self.coop_host.clips_told;
+        let mut changed = Vec::new();
+        let ids: std::collections::BTreeSet<EntityId> = gameplay
+            .net_clips_touched()
+            .chain(told.keys().copied())
+            .collect();
+        for id in ids {
+            let Some(key) = gameplay.net_clips_key(id) else {
+                told.remove(&id);
+                continue;
+            };
+            if told.get(&id) != Some(&key) {
+                told.insert(id, key);
+                changed.push(gameplay.net_clips(id));
+            }
+        }
+        made.extend(events::pack_clips(changed).map(NetEvent::ScriptClips));
+    }
+
+    /// T08-077: the clips again, for a client that came in since (events before its first snapshot are dropped).
+    fn retell_clips(&mut self) -> Vec<Vec<u8>> {
+        let gameplay = &self.gameplay;
+        let all: Vec<EntityId> = gameplay
+            .net_clips_touched()
+            .filter(|&id| gameplay.net_clips_worth_retelling(id))
+            .collect();
+        let from = self
+            .coop_host
+            .clips_next
+            .map_or(0, |next| all.partition_point(|&id| id < next));
+        let order = all[from..].iter().chain(&all[..from]);
+        let mut packed = events::pack_clips(order.map(|&id| gameplay.net_clips(id)));
+        let out: Vec<Vec<u8>> = packed
+            .by_ref()
+            .take(RETELL_CLIP_EVENTS)
+            .map(|c| NetEvent::ScriptClips(c).encode())
+            .collect();
+        self.coop_host.clips_next = packed
+            .next()
+            .and_then(|c| c.first().map(|c| EntityId::from_u64(c.entity)));
+        out
+    }
+
     /// Reads what the world made and what changed into events (host with remote players only).
     pub(super) fn coop_collect(&mut self) {
         if !self.coop_host.on {
@@ -1166,6 +1244,7 @@ impl PlaySession {
             self.coop_host.music_told = Some(music.clone());
             made.push(NetEvent::Music(music));
         }
+        self.collect_clips(&mut made);
         for e in made {
             self.coop_note(e);
         }
@@ -1179,6 +1258,8 @@ impl CoopReplica for PlaySession {
         if self.level_boot.is_none() {
             self.level_boot = Some(Box::new(self.gameplay.clone()));
         }
+        // T08-077: after the copy, so a rebuild starts them again.
+        self.gameplay.replica_start_anims();
         self.replica = Some(ReplicaState {
             local,
             ..ReplicaState::default()
@@ -1336,7 +1417,8 @@ impl Writer {
         self.pos(p.position);
         self.transform(&p.transform);
         self.f32(p.health);
-        self.u8(u8::from(p.alive) | (u8::from(p.hidden) << 1));
+        // T08-077: bits 2 to 4 say whether it burns and with how many flames ([`PuppetNet::burning`]).
+        self.u8(u8::from(p.alive) | (u8::from(p.hidden) << 1) | ((p.burning & 7) << 2));
         // What its animation is about: the host's relevancy filter sees a change of it.
         self.u8(p.intent as u8);
     }
@@ -1508,6 +1590,7 @@ impl<'a> Reader<'a> {
             hidden: flags & 2 != 0,
             intent: AnimIntent::default(),
             locomotion: crate::moving_anim::Locomotion::default(),
+            burning: (flags >> 2) & 7,
             urgent: false,
         })
     }
