@@ -422,10 +422,9 @@ impl PlaySession {
         self.coop_resync(slot);
         self.parked[slot.index()] = Some(Box::new(PlayerState::new(self.scene.start().position)));
         self.player_count = u8::try_from(self.seat_count()).unwrap_or(1).max(1);
-        // T08-023: enemies get tougher with every extra player, as the original's formula says.
-        if self.player_count > 1 && self.coop_scaling == crate::difficulty::CoopScaling::NONE {
-            self.coop_scaling = crate::coop_rules::CoopRules::ORIGINAL.scaling();
-        }
+        // T09-055: the enemies' strength follows the seats connected right now, on every hit
+        // (`push_session_rules`), not a factor frozen into the enemies' health at spawn.
+        self.push_session_rules();
         self.as_player(slot, |s| {
             s.respawn();
             // T08-037: a moment with no damage for a player who just came in. A stand-in: the
@@ -479,6 +478,7 @@ impl PlaySession {
         self.parked[slot.index()] = None;
         self.gameplay.remove_player(slot.0.into());
         self.player_count = u8::try_from(self.seat_count()).unwrap_or(1).max(1);
+        self.push_session_rules();
     }
 
     /// One tick for every seat with `inputs` (a seat without an entry repeats its last input).

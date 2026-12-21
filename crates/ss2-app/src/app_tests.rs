@@ -1849,27 +1849,37 @@ fn the_statistics_screen_holds_the_game_until_continue() {
 /// game data here, or movies off) nothing blocks: the statistics come at once and "Continue" ends the sequence.
 #[test]
 fn a_level_end_without_a_playable_movie_goes_straight_to_the_statistics() {
-    let mut a = app();
-    a.start_level = Some(TEST_ROOM_ID.to_string());
-    until_playing(&mut a);
-    for on in [false, true] {
+    for (on, ending) in [
+        (false, "Content/SeriousSam2/Movies/NTSC/END.ogv"),
+        (true, "Content/SeriousSam2/Movies/NTSC/END.ogv"),
+        // T09-269: a sequence with no ending movie still ends in the menu.
+        (true, ""),
+    ] {
+        let mut a = app();
+        a.start_level = Some(TEST_ROOM_ID.to_string());
+        until_playing(&mut a);
         a.movies_on = on;
-        a.level_over(None, Some("Content/SeriousSam2/Movies/NTSC/END.ogv".into()));
+        a.level_over(None, Some(ending.into()));
         assert!(
             a.movie.is_none(),
             "no movie can be opened here (movies on: {on})"
         );
         assert!(a.level_end.is_some() && !a.is_playing());
-        assert!(
+        assert!(a.campaign_ending);
+        assert_eq!(
             a.pending_end_movie.is_some(),
+            !ending.is_empty(),
             "the ending waits for the statistics"
         );
         run_script(&mut a, tap(KeyCode::Enter));
-        assert!(a.level_end.is_none() && a.is_playing());
+        // T09-269: with the ending over the game is finished: the main menu, no level left.
+        assert!(a.level_end.is_none() && !a.is_playing());
         assert!(
             a.pending_end_movie.is_none(),
             "the ending was asked for once"
         );
+        assert!(!a.campaign_ending);
+        assert_eq!(a.state.scene, Scene::Menu);
         assert!(a.movie.is_none());
     }
 }

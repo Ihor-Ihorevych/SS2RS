@@ -65,8 +65,19 @@ impl GameplayWorld {
             return None;
         }
         let movie = args.first().and_then(MacroValue::as_str).unwrap_or("");
-        self.campaign_end.end_sequences.push(movie.to_string());
+        self.queue_end_sequence(movie);
         Some(ActionOutcome::Done)
+    }
+
+    /// Queue the campaign's end with `movie` (what `macTheEndSequence` does).
+    pub(crate) fn queue_end_sequence(&mut self, movie: &str) {
+        self.campaign_end.end_sequences.push(movie.to_string());
+    }
+
+    /// The movie of the first end sequence not taken yet (T09-269: the host tells its clients).
+    #[must_use]
+    pub fn pending_end_sequence(&self) -> Option<&str> {
+        self.campaign_end.end_sequences.first().map(String::as_str)
     }
 
     /// The end sequences the scripts asked for since the last call, each by the movie it ends

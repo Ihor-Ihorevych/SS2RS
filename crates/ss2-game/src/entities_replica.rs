@@ -99,6 +99,9 @@ pub struct BodyNet {
     pub destroyed: bool,
     /// For an item a character threw: its class and model, which the replica makes it from (no spawner made it).
     pub made_as: Option<(String, Option<String>)>,
+    /// For an item: the seats that took it and may not take it again (T09-052, bit `n` for seat
+    /// `n`); the replica hides it for its own seat when that bit is set. 0 for a prop.
+    pub taken: u8,
 }
 
 /// The level's progress numbers.
@@ -183,6 +186,7 @@ impl GameplayWorld {
                 transform: i.model_transform,
                 destroyed: false,
                 made_as: i.made_as.clone(),
+                taken: i.taken,
             })
             .collect();
         let props = self
@@ -195,6 +199,7 @@ impl GameplayWorld {
                 transform: p.model_transform,
                 destroyed: p.destroyed,
                 made_as: None,
+                taken: 0,
             })
             .collect();
         let breakables = self
@@ -465,6 +470,10 @@ impl GameplayWorld {
                 continue;
             };
             seen.insert(local);
+            if item.taken != n.taken {
+                item.taken = n.taken;
+                changed = true;
+            }
             if item.position != n.position || item.model_transform != n.transform {
                 item.position = n.position;
                 item.model_transform = n.transform;

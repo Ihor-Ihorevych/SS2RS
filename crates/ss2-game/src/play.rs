@@ -611,8 +611,7 @@ impl PlaySession {
         // "trigger every spawner" stopgap and its fallback for unreferenced ones are gone (they
         // made enemies appear at load that the original never creates), and a placed puppet or
         // item a spawner owns stays a dormant template (`GameplayWorld::dormant_puppet_templates`).
-        self.gameplay
-            .set_spawn_effective(self.effective_difficulty());
+        self.push_session_rules();
     }
 
     /// Seconds since the Use key was last pressed (infinite before the first press): how strong and how pulsed the
@@ -620,6 +619,21 @@ impl PlaySession {
     #[must_use]
     pub const fn since_use(&self) -> f32 {
         self.since_use
+    }
+
+    /// Hand the spawners and every puppet what the session's rules say now (T09-053, T09-055):
+    /// the scaling of [`Self::effective_difficulty`], the enemy multiplier and the co-op enemy
+    /// strength, all from the seats seated right now. Called wherever those can change, so a
+    /// player who joins or leaves is reflected at once.
+    pub(crate) fn push_session_rules(&mut self) {
+        let players = self.player_count.max(1);
+        let rules = self.game_mode.rules();
+        let multiplier = rules.enemy_multiplier(players);
+        let strength = rules.coop_enemy_strength(players);
+        self.gameplay
+            .set_spawn_effective(self.effective_difficulty());
+        self.gameplay.set_enemy_multiplier(multiplier);
+        self.gameplay.set_coop_strength(strength);
     }
 
     /// This session's own [`Effective`] (difficulty modifiers, the co-op scaling table
@@ -786,8 +800,7 @@ impl PlaySession {
         // must not be missed) — set before `think_triggers` below, which is what actually runs
         // the scripts (and, on the very first call, the chapter boot).
         if world {
-            self.gameplay
-                .set_spawn_effective(self.effective_difficulty());
+            self.push_session_rules();
         }
         // T09-031b: Tourist's health recharging.
         let recharging = self.game_mode.rules().modifiers().health_recharging();
@@ -3040,6 +3053,10 @@ impl PlaySession {
         }
         self.gameplay.net_tap_slot(self.active.0);
         self.gameplay.set_local_slot(u32::from(self.local.0));
+        // T09-052: with more than one seat a pickup that stays is hidden for its taker only.
+        self.gameplay.set_pickup_rules(
+            (self.player_count > 1).then_some(crate::coop_rules::CoopRules::ORIGINAL),
+        );
         // T10-020b: a body lying where it fell takes nothing.
         if !self.vitals.is_alive() {
             return Vec::new();
@@ -3102,8 +3119,7 @@ impl PlaySession {
         self.game_mode
             .rules_mut()
             .set_difficulty(difficulty, &self.difficulty_table);
-        self.gameplay
-            .set_spawn_effective(self.effective_difficulty());
+        self.push_session_rules();
     }
 
     /// The difficulty table this session plays by (T09-031b).

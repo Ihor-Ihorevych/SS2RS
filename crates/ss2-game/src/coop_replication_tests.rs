@@ -32,6 +32,10 @@ fn puppet(id: u32, at: [f32; 3]) -> Record {
     .member("SPuppetEntity", "en_baAlignment", RecordValue::Int(1))
 }
 
+pub(super) fn item_record(id: u32, at: [f32; 3]) -> Record {
+    item(id, at)
+}
+
 fn item(id: u32, at: [f32; 3]) -> Record {
     Record {
         placement: Some(Transform::from_translation(at)),
@@ -308,6 +312,7 @@ pub(super) fn every_kind() -> Vec<NetEvent> {
             (PlayerSlot(1), "Ann".into()),
         ]),
         NetEvent::LevelExit("next.wld".into()),
+        NetEvent::CampaignEnd("END.ogv".into()),
         NetEvent::Say(crate::entities::ScriptMessage {
             player: EntityId::from_u64(3),
             speaker: crate::entities::Speaker::Player,
@@ -460,6 +465,30 @@ fn a_new_seat_has_a_moment_without_damage() {
             .unwrap()
             <= 0.0
     );
+}
+
+/// T09-269: the host's end of the campaign reaches the client once, with the ending movie.
+#[test]
+fn the_campaigns_end_is_told_to_the_client_once() {
+    let (mut host, mut replica) = pair();
+    run(&mut host, 2);
+    assert!(host.seat_player(PlayerSlot(1), "Two"));
+    host.step_seats(&[], DT);
+    let _ = take_events(&mut host);
+    let bytes = encode_snapshot(&host, PlayerSlot(1));
+    apply_snapshot(&mut replica, 3, 0, &bytes);
+
+    host.gameplay_mut().queue_end_sequence("END.ogv");
+    host.step_seats(&[], DT);
+    host.step_seats(&[], DT);
+    let events = take_events(&mut host);
+    assert_eq!(events.len(), 1, "told once");
+    replica.apply_event(&events[0]);
+    assert_eq!(
+        replica.take_replica_events(),
+        [NetEvent::CampaignEnd("END.ogv".into())]
+    );
+    assert!(take_events(&mut host).is_empty());
 }
 
 #[test]
