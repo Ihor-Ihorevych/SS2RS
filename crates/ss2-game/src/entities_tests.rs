@@ -6685,6 +6685,22 @@ fn nobody_is_pushed_out_of_a_bosss_model_wide_hull() {
     );
 }
 
+/// T09-262: the hull is measured at the size the boss is placed at; Kleerofski's 3 m capsule
+/// collides as a character's does, the Transformer's 8.3 m does not (stand-in).
+#[test]
+fn only_a_wide_boss_hull_walks_free() {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet_record(1, 100, 100, 0, 0)]);
+    let puppet = world.puppet_mut(report.entities[0].1.unwrap()).unwrap();
+    puppet.script.boss = true;
+    puppet.hull.radius = 3.0;
+    assert!(!puppet.walks_free());
+    puppet.hull.radius = 8.3;
+    assert!(puppet.walks_free());
+    puppet.script.boss = false;
+    assert!(!puppet.walks_free());
+}
+
 /// T09-309: a corpse sinks with the timing of its puppet's own configuration, and its disappear
 /// effect has the size the file sets.
 #[test]
