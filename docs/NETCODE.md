@@ -152,7 +152,9 @@ the replica and returns when a player comes near, instead of being refreshed rar
 
 **Join in progress (T08-013b).** A joiner's stream is held until its game says it is built for the level (`Wire::Ready`,
 `docs/PROTOCOL.md`), then starts with a whole snapshot; a whole snapshot of more than 32 fragments is paced (32 at once, then about 1000 a
-second). No snapshot layout changed, so VERSION stays 7. Details and gaps: `docs/JOIN.md`.
+second). No snapshot layout changed by that task. Details and gaps: `docs/JOIN.md`.
+
+**Secrets and music for joiners (T08-076, snapshot VERSION 8).** The progress block of every snapshot (whole or partial) holds one more `u32`, the secrets found so far; a replica sets its counter to it (never above the level's own total), so the HUD and the statistics agree with the host for a joiner, after a level change and when a secret is found while the client plays (the next snapshot, at most a tick later). The key event `Music` (tag 33) carries the host's music state (current slot, each slot's track and volume); it is sent when the state changes and again with every roster (about every 2 s, because events before a client's first snapshot are dropped), and a replica's own fight watch is off: it follows the host (`WorldMusic::apply_sync`).
 
 **Join measurement** (`coop_desync_tests`, 800 synthetic puppets, `Impaired` 50 ms each way, 5 % loss, 3 seeds): the client
 had the whole world 23-29 ticks (0.4-0.5 s) after connecting; the host sent 212-282 kB in that time (the whole 69 kB snapshot

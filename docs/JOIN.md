@@ -65,10 +65,12 @@ nobody else notices.
 
 - The chunk machinery above is not on the wire: the snapshot's own fragments carry the join. `JoinManager`'s phases are not
   driven by the app (the host's `loading` flag is the app's version of its `LoadingLevel` phase).
-- **Secrets found** are not replicated (the client's count of them stays 0; the level's totals come from its own copy of
-  the level). A stand-in gap; it would be one more number in the progress block (snapshot VERSION 8).
-- **Music state and scripted lighting** are not in a snapshot: a joiner hears the level's default music until the host's
-  scripts change it again.
-- The offset of the joiner's body from the chapter's start place is a step to the side per seat; the original has a table of
-  17 offsets (`docs/re/chapter-restore-players.md`, case 9): a stand-in.
+- **Secrets and music (T08-076)** now reach a joiner: the secrets found are one number in every snapshot (VERSION 8), and the
+  host's music state is a key event sent on every change and with every roster (about every 2 s), so a joiner hears the track
+  the host's scripts started within seconds of its first snapshot. **Scripted lighting** is still not replicated.
+- **Audit (T08-076):** the level timer (play time) and kills are in the snapshot already; the kill and secret totals come
+  from the joiner's own copy of the level (the same data). Not replicated: the pending message queue (not needed); the
+  objectives and beacons of a joiner were not audited; the statistics screen has no treasure total.
+- The joiner's body stands at the chapter's start shifted by the original's table of 17 offsets (`docs/re/door-mover-rules.md`
+  section 10), slot by slot; the host (slot 0) stands on the start itself. A spot inside a wall falls back to half the way.
 - Not tried in a game (the owner plays): only fake games over real UDP sockets and the real replication on synthetic worlds.

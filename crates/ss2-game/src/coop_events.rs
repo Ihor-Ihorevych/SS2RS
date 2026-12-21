@@ -272,7 +272,13 @@ pub enum NetEvent {
     /// The names of the seated players (T08-069): sent when seats change and now and then, so a client that loaded
     /// a level or joined late learns them. Each name is at most [`MAX_NAME_CHARS`] characters.
     Roster(Vec<(PlayerSlot, String)>),
+    /// T08-076: the host's music (which slot plays, what each slot starts with and how loud), told when it
+    /// changes and with the roster, so a client that joined late hears what the host's scripts started. A key event.
+    Music(crate::music::MusicSync),
 }
+
+/// The longest music track path of a [`NetEvent::Music`], bytes (six of them must fit [`MAX_EVENT_BYTES`]).
+const MAX_MUSIC_PATH: usize = 110;
 
 /// The longest player name of a [`NetEvent::Roster`], characters.
 pub const MAX_NAME_CHARS: usize = 24;
@@ -516,6 +522,19 @@ impl NetEvent {
                 w.u8(slot.0);
             }
             Self::Checkpoint => w.u8(22),
+            Self::Music(sync) => {
+                w.u8(33);
+                w.u8(sync.current.unwrap_or(u8::MAX));
+                for (sound, volume) in &sync.slots {
+                    let text = sound.as_deref().unwrap_or("");
+                    let mut end = text.len().min(MAX_MUSIC_PATH);
+                    while !text.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    w.string(&text[..end]);
+                    w.f32(*volume);
+                }
+            }
             Self::TeamOutOfLives => w.u8(30),
             Self::CameraStarted { camera, clip: name } => {
                 w.u8(31);
@@ -702,6 +721,19 @@ impl NetEvent {
                 slot: slot(&mut r)?,
             },
             22 => Self::Checkpoint,
+            33 => {
+                let current = r.u8()?;
+                let mut slots: [(Option<String>, f32); 6] = Default::default();
+                for slot in &mut slots {
+                    let text = r.string()?;
+                    slot.0 = (!text.is_empty()).then_some(text);
+                    slot.1 = r.f32()?;
+                }
+                Self::Music(crate::music::MusicSync {
+                    current: (current != u8::MAX).then_some(current),
+                    slots,
+                })
+            }
             30 => Self::TeamOutOfLives,
             31 => Self::CameraStarted {
                 camera: r.u64()?,

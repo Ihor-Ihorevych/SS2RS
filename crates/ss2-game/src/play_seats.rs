@@ -122,6 +122,32 @@ macro_rules! exchange_fields {
     };
 }
 
+/// The original's offset (right, back) in metres of a player from the chapter's start place, by
+/// slot: two rings around it, and (2, 2) for the slots past the table (`docs/re/door-mover-rules.md`
+/// section 10). The table's slot 0 is the first player; here that is the host, who stands on the
+/// start itself, so a seat of slot 1 or more uses it.
+#[must_use]
+pub(crate) fn chapter_spot(slot: u8) -> (f32, f32) {
+    const TABLE: [(f32, f32); 15] = [
+        (-1.0, 0.0),
+        (-1.0, 1.0),
+        (0.0, 1.0),
+        (1.0, 1.0),
+        (1.0, 0.0),
+        (1.0, -1.0),
+        (0.0, -1.0),
+        (-1.0, -1.0),
+        (-2.0, -1.0),
+        (-2.0, 0.0),
+        (-2.0, 1.0),
+        (-2.0, 2.0),
+        (-1.0, 2.0),
+        (0.0, 2.0),
+        (1.0, 2.0),
+    ];
+    TABLE.get(usize::from(slot)).copied().unwrap_or((2.0, 2.0))
+}
+
 impl PlaySession {
     /// Swap the session's per-player fields with `state`.
     fn exchange(&mut self, state: &mut PlayerState) {
@@ -466,15 +492,21 @@ impl PlaySession {
             // T08-037: a moment with no damage for a player who just came in. A stand-in: the
             // original's value is not known.
             s.spawn_protection = SPAWN_PROTECTION;
-            // Not on top of each other: a step to the side per seat.
-            let side = if slot.0 % 2 == 1 { 1.0 } else { -1.0 };
-            let step = 0.8 * f32::from(slot.0.div_ceil(2));
-            let (sin, cos) = s.camera.yaw().sin_cos();
-            let right = Vec3::new(cos, 0.0, -sin);
+            // T08-076: not on top of each other: the original's table of whole metres around the
+            // chapter's start (`docs/re/door-mover-rules.md` section 10), in the chapter's frame.
             if slot.0 > 0 {
-                let to = s.walker.position + right * (side * step);
-                if s.physics_free_at(to) {
-                    s.teleport(to);
+                let (a, b) = chapter_spot(slot.0);
+                let (sin, cos) = s.camera.yaw().sin_cos();
+                let right = Vec3::new(cos, 0.0, -sin);
+                let back = Vec3::new(sin, 0.0, cos);
+                let offset = right * a + back * b;
+                // A spot inside a wall: half the way, else where the chapter puts the body.
+                for scale in [1.0, 0.5] {
+                    let to = s.walker.position + offset * scale;
+                    if s.physics_free_at(to) {
+                        s.teleport(to);
+                        break;
+                    }
                 }
             }
         });

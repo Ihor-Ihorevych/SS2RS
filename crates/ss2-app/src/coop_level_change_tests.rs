@@ -332,3 +332,51 @@ fn the_announcement_names_the_level_and_the_start() {
     };
     assert_eq!(LevelAnnounce::decode(&a.encode()), Some(a));
 }
+
+/// T08-076: a client that joins a game in progress is shown the secrets the host found and hears the music the host's
+/// script started, over the real endpoints (the roster of the host repeats the music for a joiner).
+#[test]
+fn a_joiner_gets_the_secrets_and_the_scripted_music_of_the_host() {
+    use ss2_game::music::{ForceSound, MusicType};
+    let secrets = |mut s: PlaySession| {
+        let records: Vec<Record> = (21..24)
+            .map(|id| Record {
+                placement: Some(Transform::from_translation([0.0, 0.0, 0.0])),
+                ..Record::new(id, "CSecretEntity")
+            })
+            .collect();
+        s.gameplay_mut().spawn_records(&records);
+        s
+    };
+    let mut r = rig();
+    let mut host = secrets(session(&[1]));
+    r.host.begin_level(&mut host, "1_1_jungle");
+    let mut none = None;
+    r.run(&mut host, &mut none, 60);
+    // The host's play goes on: two secrets found, a script's boss music.
+    host.gameplay_mut().replica_set_secrets_found(2);
+    host.gameplay_mut().music_mut().force_music(
+        "Continuous",
+        &ForceSound::Given(Some("Sounds/Music/boss.ogg".into())),
+    );
+    let mut rs = Rep::new(secrets(session(&[1])));
+    r.client.adopt_announced();
+    r.client.rebind(&mut rs);
+    let mut cs = Some(rs);
+    r.run(&mut host, &mut cs, 400);
+    let rs = cs.unwrap();
+    assert!(rs.applied > 0);
+    assert_eq!(rs.s.gameplay().secrets_found(), 2);
+    assert_eq!(
+        rs.s.level_statistics(0).secrets,
+        host.level_statistics(0).secrets
+    );
+    assert_eq!(
+        rs.s.gameplay().music().current(),
+        Some(MusicType::Continuous)
+    );
+    assert_eq!(
+        rs.s.gameplay().music().slot_sound(MusicType::Continuous),
+        Some("Sounds/Music/boss.ogg")
+    );
+}

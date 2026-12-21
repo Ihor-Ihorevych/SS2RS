@@ -1314,6 +1314,13 @@ impl GameplayWorld {
         self.flow.secrets_found
     }
 
+    /// T08-076: a co-op client shows the host's count of secrets found (it runs no scripts, so
+    /// it finds none itself); never more than the level has.
+    pub fn replica_set_secrets_found(&mut self, found: u32) {
+        let total = u32::try_from(self.flow.secrets.len()).unwrap_or(u32::MAX);
+        self.flow.secrets_found = found.min(total);
+    }
+
     /// How many secrets this level has (the total the found counter is shown against).
     #[must_use]
     pub fn secrets_total(&self) -> usize {
