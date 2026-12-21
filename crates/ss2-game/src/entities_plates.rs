@@ -405,10 +405,24 @@ impl GameplayWorld {
                 if let Some(prop) = self.props.get_mut(&moved) {
                     prop.shift(by);
                 }
+                self.shift_children(moved, by);
             }
             if by.length() > MOVED {
                 self.items_revision += 1;
             }
+        }
+    }
+
+    /// The entities parented to the prop `id` (the gong's effect and sound of `3_5_bossarena`) ride
+    /// with it when it slides by `by` (T09-259): the prop's own placement is its record, so the model
+    /// entity is moved too, and what hangs from it follows.
+    fn shift_children(&mut self, id: EntityId, by: Vec3) {
+        if self.model.children_of(id).is_ok_and(|c| c.is_empty()) {
+            return;
+        }
+        if let Ok(mut at) = self.model.world_transform(id) {
+            at.translation = (Vec3::from(at.translation) + by).to_array();
+            let _ = self.model.set_world_transform(id, at);
         }
     }
 

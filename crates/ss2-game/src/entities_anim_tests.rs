@@ -688,3 +688,17 @@ fn a_static_model_s_sounds_are_heard_as_far_as_its_record_says() {
     assert_eq!(range(0), (10.0, 50.0));
     assert_eq!(range(1), (10.0, 20.0));
 }
+
+/// T09-271: a looping clip sends its events in every round, not in the first only.
+#[test]
+fn a_looping_clip_owes_its_events_every_round() {
+    let one = vec![(0.5, "ArrowFired".to_string(), Vec::new())];
+    let rounds = super::repeat_moments(one.clone(), 2.0);
+    assert!(rounds.len() >= 50, "{}", rounds.len());
+    assert!((rounds[1].0 - 2.5).abs() < 1e-4 && (rounds[2].0 - 4.5).abs() < 1e-4);
+    // No period, no rounds to come; no events, nothing.
+    assert_eq!(super::repeat_moments(one.clone(), 0.0), one);
+    assert!(super::repeat_moments(Vec::new(), 2.0).is_empty());
+    // A very short clip is capped.
+    assert_eq!(super::repeat_moments(one, 0.01).len(), 400);
+}

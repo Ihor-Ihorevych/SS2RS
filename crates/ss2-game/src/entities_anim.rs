@@ -771,13 +771,21 @@ impl GameplayWorld {
         }
         // T09-020e: the clip's script events (`CSamMacroEvent`), once a play: the crossbow
         // turret's `Fire` clip sends `ArrowFired`, on which `5_7_bossarena` puts the shot arrow
-        // away and draws the next. **Stand-in**: a looping clip sends them in its first round only.
+        // away and draws the next. A looping clip sends them in every round (T09-271): the rounds
+        // are owed ahead, up to [`LOOP_ROUNDS_AHEAD_SECONDS`] of play, and the end of the shooting
+        // takes back what is left ([`Self::stop_clip`]).
         let events = self
             .puppets
             .get(&id)
             .and_then(|p| p.params_path.as_deref())
             .and_then(|p| self.anims.puppet_clips.get(p))
             .map_or_else(Vec::new, |(clips, _)| clip_moments(clips, clip, 0.0, speed));
+        let events = if looped {
+            let period = if seconds > 0.0 { seconds / speed } else { 0.0 };
+            repeat_moments(events, period)
+        } else {
+            events
+        };
         if !events.is_empty() {
             self.owe_clip_events(id, events);
         }
@@ -788,6 +796,8 @@ impl GameplayWorld {
         if let Some(list) = self.anims.playing.get_mut(&id) {
             list.retain(|a| !a.clip.eq_ignore_ascii_case(clip));
         }
+        // The rounds still owed of a looping clip are not sent (T09-271).
+        self.drop_owed_clip_events(id);
     }
 
     /// The length of `clip` of the model of puppet `id`, at its own pace, when its clips are
@@ -1303,6 +1313,30 @@ impl GameplayWorld {
 /// The script events (`CSamMacroEvent`) of `clip` among `clips`, each when it comes in a play
 /// from `offset` seconds in at `speed` times its own pace, with where the model's attachments are
 /// then (model space).
+/// How far ahead the rounds of a looping clip's events are owed (seconds of play).
+const LOOP_ROUNDS_AHEAD_SECONDS: f32 = 120.0;
+
+/// `moments` of one round of a clip that loops every `period` seconds, repeated for every round
+/// within [`LOOP_ROUNDS_AHEAD_SECONDS`] (at most 400): a looping clip sends its events each time
+/// it comes round (T09-271). A `period` that is not positive keeps the first round only.
+fn repeat_moments(
+    moments: Vec<super::boss::ClipMoment>,
+    period: f32,
+) -> Vec<super::boss::ClipMoment> {
+    if moments.is_empty() || !period.is_finite() || period <= 0.0 {
+        return moments;
+    }
+    let rounds = ((LOOP_ROUNDS_AHEAD_SECONDS / period) as usize).clamp(1, 400);
+    (0..rounds)
+        .flat_map(|k| {
+            let shift = period * k as f32;
+            moments
+                .iter()
+                .map(move |(t, name, places)| (t + shift, name.clone(), places.clone()))
+        })
+        .collect()
+}
+
 fn clip_moments(
     clips: &crate::model_clips::ModelClips,
     clip: &str,

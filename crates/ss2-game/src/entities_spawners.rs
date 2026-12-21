@@ -1275,8 +1275,9 @@ impl GameplayWorld {
             return;
         };
         let limit_type = self.spawners[i].limit_type;
-        self.count_one_gone(spawner, ["OnePicked", "GroupPicked", "AllPicked"]);
+        // T09-271: the slot is released before the count, as the original does.
         self.wake_first_waiting(limit_type);
+        self.count_one_gone(spawner, ["OnePicked", "GroupPicked", "AllPicked"]);
         self.spawnee_gone_notification(spawner);
     }
 
