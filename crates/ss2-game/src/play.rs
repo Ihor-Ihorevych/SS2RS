@@ -1914,8 +1914,21 @@ impl PlaySession {
                     team.push((slot.0.into(), hull));
                 }
             }
-            let (hurt, killed) = self.gameplay.step_killers_team(&team, dt);
+            let (mut hurt, killed) = self.gameplay.step_killers_team(&team, dt);
             hits.puppets_killed = killed;
+            // T09-056: what the ground under the feet does to whoever stands on it.
+            let feet: Vec<(u32, Vec3)> = team.iter().map(|(s, h)| (*s, h.feet)).collect();
+            let physics = &self.physics;
+            let (burnt, burnt_puppets) = self.gameplay.step_material_damage(&feet, dt, &|at| {
+                let ray = Ray::new(at + Vec3::Y * 0.5, Vec3::NEG_Y)?;
+                let filter = QueryFilter {
+                    dynamics: false,
+                    ..QueryFilter::default()
+                };
+                physics.raycast(&ray, 1.5, &filter).map(|h| h.material)
+            });
+            hurt.extend(burnt);
+            hits.puppets_killed += burnt_puppets;
             let me = self.active;
             self.killer_hits.clear();
             for (slot, amount, damage_type) in hurt {
