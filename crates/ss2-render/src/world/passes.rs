@@ -333,6 +333,10 @@ impl PassesGpu {
         let instance_stride = (INSTANCE_FLOATS * 4) as u64;
         let mesh_attributes =
             wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2];
+        // The same 32 bytes as two inputs, which leaves the program's one for the tangent: a device need not have more
+        // than 16 (`passes.wgsl`, `VertexIn`).
+        let packed_mesh_attributes = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4];
+        let tangent = wgpu::vertex_attr_array![2 => Float32x4];
         let skinned_attributes = wgpu::vertex_attr_array![
             0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 8 => Uint16x4, 9 => Float32x4
         ];
@@ -380,8 +384,11 @@ impl PassesGpu {
                 buffer(super::WIDE_UV_STRIDE, Vertex, &skinned_second_uv),
             ],
             (PassShader::Program, false) => vec![
-                buffer(vertex, Vertex, &mesh_attributes),
+                buffer(vertex, Vertex, &packed_mesh_attributes),
                 buffer(instance_stride, Instance, &pass_instance),
+                None,
+                None,
+                buffer(16, Vertex, &tangent),
             ],
             (PassShader::Program, true) => vec![
                 buffer(skinned_vertex, Vertex, &program_skinned_attributes),
@@ -428,6 +435,9 @@ impl PassesGpu {
         })
     }
 }
+
+/// The vertex buffer slot of a static mesh's tangents; those before it are the world pipeline's.
+pub(super) const TANGENT_SLOT: u32 = 4;
 
 /// A program pass's uniform (`Pass` in `passes.wgsl`).
 fn pass_uniform(

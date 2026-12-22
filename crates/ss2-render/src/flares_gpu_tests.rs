@@ -61,6 +61,7 @@ fn a_flare_is_hidden_behind_the_world() {
             vertices: vec![v(-1.0, -1.0), v(1.0, -1.0), v(1.0, 1.0), v(-1.0, 1.0)],
             indices: vec![0, 1, 2, 0, 2, 3],
             lightmap_uvs: None,
+            tangents: None,
         })
         .unwrap();
     let white = r

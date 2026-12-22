@@ -81,6 +81,12 @@ pub struct Vigour {
     /// A rolling ball's own top speed, before the difficulty's and the brain's shares.
     #[serde(default)]
     ball_top: f32,
+    /// The horizontal velocity of a walking puppet's own walk in its last step (T09-099, `crate::inertia`).
+    #[serde(default)]
+    walk: Vec3,
+    /// When that step was, seconds.
+    #[serde(default)]
+    walked_at: f32,
     /// An aircraft's pitch and bank as it flies (T09-513).
     #[serde(default)]
     lean: crate::air_lean::Lean,
@@ -90,6 +96,22 @@ impl Vigour {
     /// The velocity of its flight, or of its rolling.
     pub(super) fn velocity(&self) -> Vec3 {
         self.velocity
+    }
+
+    /// The velocity of its walking step in the tick before `now` (T09-099); zero when it did not walk then (it was
+    /// knocked out, thrown or carried).
+    pub(super) fn walk(&self, now: f32, dt: f32) -> Vec3 {
+        if (0.0..=1.5 * dt).contains(&(now - self.walked_at)) {
+            self.walk
+        } else {
+            Vec3::ZERO
+        }
+    }
+
+    /// Note the velocity of its walking step at `now`.
+    pub(super) fn set_walk(&mut self, velocity: Vec3, now: f32) {
+        self.walk = velocity;
+        self.walked_at = now;
     }
 
     /// The lean of an aircraft in flight.

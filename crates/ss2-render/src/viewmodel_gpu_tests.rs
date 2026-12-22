@@ -112,6 +112,7 @@ fn world_quad(half_extent: f32) -> MeshData {
         vertices: vec![v(-h, -h), v(h, -h), v(h, h), v(-h, h)],
         indices: vec![0, 1, 2, 0, 2, 3],
         lightmap_uvs: None,
+        tangents: None,
     }
 }
 

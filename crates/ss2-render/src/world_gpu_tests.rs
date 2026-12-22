@@ -48,6 +48,7 @@ fn square() -> MeshData {
         vertices: vec![v(-1.0, -1.0), v(1.0, -1.0), v(1.0, 1.0), v(-1.0, 1.0)],
         indices: vec![0, 1, 2, 0, 2, 3],
         lightmap_uvs: None,
+        tangents: None,
     }
 }
 
@@ -702,6 +703,88 @@ fn the_pipelines_of_the_passes_are_made_ready_one_at_a_time() {
     eprintln!("milliseconds: {times:?}");
     assert_eq!(times.len(), 16);
     assert!(!r.prepare_pipelines());
+}
+
+/// The bump map of a static mesh's reflection is turned by the mesh's tangents (RFC 0013 amendment 44): a normal tilted
+/// 45 degrees, 30 degrees off the coordinates' `u`, mirrors the view to the cube's +X; with tangents turned 40 degrees
+/// further, to its -Y.
+#[test]
+fn a_static_meshs_tangents_turn_the_bump_map_of_a_reflection() {
+    use ss2_render_api::particles::ParticleBlend;
+    use ss2_render_api::scene_data::{ReflectionMaterial, TiledTexture};
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((64, 64)) else {
+        return;
+    };
+    let mut texture = |texels: &[[u8; 4]], cube: bool| {
+        r.create_texture(&TextureData {
+            width: 1,
+            height: 1,
+            format: TexelFormat::Rgba8,
+            mips: vec![texels.concat()],
+            repeat_u: !cube,
+            repeat_v: !cube,
+            cube,
+        })
+        .unwrap()
+    };
+    let (red, green, blue) = ([255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]);
+    let cube = texture(&[green, red, red, blue, red, red], true);
+    let stored = |c: f32| ((c * 0.5 + 0.5) * 255.0).round() as u8;
+    let (tilt, off) = (std::f32::consts::FRAC_1_SQRT_2, 30.0_f32.to_radians());
+    let bump = texture(
+        &[[
+            stored(tilt * off.cos()),
+            stored(tilt * off.sin()),
+            stored(tilt),
+            255,
+        ]],
+        false,
+    );
+    let mut seen = |tangents: Option<Vec<[f32; 4]>>| {
+        let mesh = r
+            .create_mesh(&MeshData {
+                tangents,
+                ..square()
+            })
+            .unwrap();
+        r.set_world(vec![WorldBatch {
+            passes: vec![crate::PassLook {
+                texture: None,
+                alpha_cutoff: None,
+                program: crate::PassLookProgram::Reflection(ReflectionMaterial {
+                    colour: [0.5, 0.5, 0.5, 1.0],
+                    cube: Some(cube),
+                    fresnel: [0.0, 1.0],
+                    bump: Some(TiledTexture {
+                        texture: bump,
+                        uv: [1.0, 1.0, 0.0, 0.0],
+                    }),
+                    bump_power: 1.0,
+                    shade: None,
+                    shade_strength: 0.5,
+                    height: None,
+                    full_bright: true,
+                    blend: ParticleBlend::Opaque,
+                }),
+                replaces_base: true,
+            }],
+            ..batch(mesh, RED, -3.0)
+        }])
+        .unwrap();
+        let img = r.render_world_to_image(&camera(), None, SKY).unwrap();
+        px(&img, 32, 32)
+    };
+    let own = seen(None);
+    // A cube of one texel a face blends its faces: the one looked at shows most.
+    assert!(own[1] > 150 && own[2] < 100, "no tangents: {own:?}");
+    let turn = -40.0_f32.to_radians();
+    let turned = seen(Some(vec![[turn.cos(), turn.sin(), 0.0, 1.0]; 4]));
+    assert!(
+        turned[2] > 150 && turned[1] < 100,
+        "turned tangents: {turned:?}"
+    );
+    assert!(own[0] < 20 && turned[0] < 20, "{own:?} {turned:?}");
 }
 
 /// A specular pass (RFC 0013 amendment 26) adds the highlight of the light around the model: a sun behind the camera

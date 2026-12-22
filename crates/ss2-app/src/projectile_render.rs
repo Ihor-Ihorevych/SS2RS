@@ -268,6 +268,7 @@ fn baked(
                 let Ok(bones) = skin_matrices(&palette, &part.mesh.inverse_bind) else {
                     continue;
                 };
+                let mut tangents = Vec::with_capacity(part.mesh.vertices.len());
                 let vertices: Vec<MeshVertex> = part
                     .mesh
                     .vertices
@@ -287,6 +288,12 @@ fn baked(
                                 })
                                 .sum()
                         };
+                        let [x, y, z, side] = v.tangent;
+                        tangents.push(
+                            moved(Vec3::new(x, y, z), 0.0)
+                                .try_normalize()
+                                .map_or([0.0; 4], |t| t.extend(side).to_array()),
+                        );
                         MeshVertex {
                             position: moved(Vec3::from(v.position), 1.0).to_array(),
                             normal: moved(Vec3::from(v.normal), 0.0)
@@ -334,6 +341,7 @@ fn baked(
                             vertices,
                             indices: part.mesh.indices.clone(),
                             lightmap_uvs: None,
+                            tangents: Some(tangents),
                         },
                         texture,
                         tint: material.base_color,

@@ -224,6 +224,17 @@ fn palette_joints(
         .collect()
 }
 
+/// The tangent of vertex `i` of `surface` (T04-083; unit, with the bitangent's sign); zeros when it has none.
+pub(super) fn tangent_of(surface: &Surface, i: usize) -> [f32; 4] {
+    surface
+        .tangents
+        .as_ref()
+        .and_then(|t| t.get(i))
+        .copied()
+        .filter(|t| t.iter().all(|c| c.is_finite()) && t[3].abs() > 0.5)
+        .unwrap_or([0.0; 4])
+}
+
 /// Append one surface to a skinned `mesh` (whose bone list is `skeleton`'s), with the base UVs from the stream of map
 /// id `uv_map` (else the first) and, when `lightmap_stream` names one, that position's stream as the lightmap UVs
 /// (the loader's module docs, "Lightmaps": the same rule as a static mesh's). Weights are the stored bytes over 255
@@ -277,14 +288,7 @@ pub(super) fn append_skinned_surface(
             uv,
             joints: [0; 4],
             weights: [0.0; 4],
-            // T04-083: the tangent stream, when the surface has one (unit, with the bitangent's sign).
-            tangent: surface
-                .tangents
-                .as_ref()
-                .and_then(|t| t.get(i))
-                .copied()
-                .filter(|t| t.iter().all(|c| c.is_finite()) && t[3].abs() > 0.5)
-                .unwrap_or([0.0; 4]),
+            tangent: tangent_of(surface, i),
         };
         if !joints.is_empty()
             && let (Some(w), Some(j)) = (
