@@ -1181,6 +1181,12 @@ pass as the disc of amendment 38; the renderer only draws the picture:
 - `ParticleBatch::tiled` is new: its texture repeats outside 0 to 1. Without it the edge is held, in the world's particles
   and, from now on, in the viewmodel pass's too (which repeated for every batch before). A beam sets it.
 
+### Amendment 44: tangents of static meshes (T04-105)
+
+- `MeshData::tangents: Option<Vec<[f32; 4]>>` is new: one tangent per vertex as in `SkinnedVertex::tangent` (amendment 36),
+  zeros for a vertex without one. The loader gives them to the parts whose material has passes; the bump-mapped passes
+  turn their maps by them as they do on a skinned mesh, and fall back to screen-space derivatives without.
+
 ## Open questions
 
 - The UV v-direction and front-face winding of meshes are not yet verified (`docs/re/bmf.md`). The first
