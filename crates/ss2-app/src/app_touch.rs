@@ -25,7 +25,9 @@ use ss2_platform_api::{
 };
 
 use super::{App, Phase, Scene};
-use crate::controls::{ALT_FIRE, CROUCH, DISPLAY_NETRICSA, FIRE, GRENADE, JUMP, PING, SPRINT, USE};
+use crate::controls::{
+    ALT_FIRE, CHAT, CROUCH, DISPLAY_NETRICSA, FIRE, GRENADE, JUMP, PING, SPRINT, USE,
+};
 use ss2_ui::level_select::LevelPicker;
 
 /// The id the mouse's finger has when the mouse stands in for one.
@@ -48,6 +50,7 @@ fn action_of(button: TouchButton) -> Option<&'static str> {
         TouchButton::NextWeapon => "next_weapon",
         TouchButton::Netricsa => DISPLAY_NETRICSA,
         TouchButton::Mark => PING,
+        TouchButton::Chat => CHAT,
         TouchButton::Pause => return None,
     })
 }
@@ -161,6 +164,9 @@ impl PageScroll {
 impl App {
     /// One finger report. Returns what the app answers to the loop.
     pub(super) fn touch_event(&mut self, id: u64, phase: TouchPhase, x: f32, y: f32) -> AppControl {
+        if self.keyboard_finger(id, phase, x, y) {
+            return self.control();
+        }
         if self.is_playing() {
             return if self.touch_prefs.enabled {
                 self.touch_play(id, phase, x, y)
@@ -568,6 +574,7 @@ mod tests {
             TouchButton::NextWeapon,
             TouchButton::Netricsa,
             TouchButton::Mark,
+            TouchButton::Chat,
         ] {
             let action = action_of(button).expect("an action");
             let keys = crate::controls::KeyMap::standard();

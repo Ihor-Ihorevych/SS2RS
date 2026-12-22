@@ -188,6 +188,14 @@ Also **untried on a device**. The pure parts are in `ss2-platform` (`touch`, `to
 | Switch on | Always on Android. On a PC set `SS2_TOUCH=1`: the mouse then stands in for one finger in a level and the cursor is not captured. |
 | Look | `touch.toml` beside the settings file: `enabled`, `scale` (0.6 to 1.4), `opacity` (0.1 to 1, 0.75 unless set), `left_handed`, `look_gain`; the environment (`SS2_TOUCH_SCALE`, `SS2_TOUCH_OPACITY`, `SS2_TOUCH_LEFT`, `SS2_TOUCH_LOOK`) wins over the file. The same four values are rows (size, opacity, left-handed layout, look speed) on the **Controls** page of the options screen, shown only while the touch controls are on; a change applies at once and is written to `touch.toml`. Layout presets, an edit mode and a haptic tick are T03-073. |
 
+### Typing (T10-153)
+
+With the touch controls on, every text field brings up a keyboard of our own over the lower part of the screen
+(`ss2_ui::touch_keyboard`, `app_keyboard.rs`): the address of a co-op game, the names of players, profiles and saves, the data
+folder and the chat, which has a CHAT button in a co-op game. ENTER takes the text, "cancel" drops it, a held "delete"
+repeats. It types ASCII; other scripts need the system keyboard, which this kind of Android window does not give (T03-021).
+To see it on a PC: `SS2_SHOT_KEYBOARD=1 SS2_SHOT_COOP=address ss2-app --screenshot main out.png --size 2400x1080`.
+
 ## GPU notes (Mali)
 
 First run on a POCO X6 Pro (Mali-G615 MC6, Vulkan through wgpu): surface formats `Rgba8UnormSrgb`, `Rgba8Unorm`, `Rgba16Float`,

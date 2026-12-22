@@ -6,6 +6,9 @@ use ss2_platform_api::{InputEvent, KeyCode};
 use ss2_ui::DrawList;
 use ss2_ui::coop_overlays::{ChatBox, ChatCommand, ChatConfig, ChatKey, ChatKind};
 
+/// Where the lines end on a phone, canvas units: above the team's buttons and the move stick.
+const TOUCH_BOTTOM: f32 = 300.0;
+
 /// Ticks a second of the box's times.
 const TICKS: f32 = 60.0;
 
@@ -18,14 +21,27 @@ pub(crate) struct Chat {
     owed: f32,
 }
 
+/// The box for a PC, or for a phone (`touch`).
+fn config(touch: bool) -> ChatConfig {
+    let pc = ChatConfig {
+        max_message_chars: ss2_game::play::coop_replication::MAX_CHAT_CHARS,
+        ..ChatConfig::default()
+    };
+    if touch {
+        ChatConfig {
+            bottom: TOUCH_BOTTOM,
+            max_rows: 5,
+            ..pc
+        }
+    } else {
+        pc
+    }
+}
+
 impl Default for Chat {
     fn default() -> Self {
-        let config = ChatConfig {
-            max_message_chars: ss2_game::play::coop_replication::MAX_CHAT_CHARS,
-            ..ChatConfig::default()
-        };
         Self {
-            lines: ChatBox::new(config),
+            lines: ChatBox::new(config(false)),
             said: None,
             owed: 0.0,
         }
@@ -33,6 +49,11 @@ impl Default for Chat {
 }
 
 impl Chat {
+    /// Whether the touch controls are on: the lines keep out of their way.
+    pub(crate) fn set_touch(&mut self, touch: bool) {
+        self.lines.set_config(config(touch));
+    }
+
     /// Open the line to type in.
     pub(crate) fn open(&mut self) {
         self.lines.open(false);

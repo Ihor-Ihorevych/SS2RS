@@ -24,7 +24,7 @@ const MAX_PIXELS: u32 = 2048;
 const PRESSED_STYLE: &str = ".idle{display:none}.pressed{display:inline}";
 
 /// The drawings, at the number [`drawing_of`] gives.
-const DRAWINGS: [&str; 14] = [
+const DRAWINGS: [&str; 15] = [
     include_str!("../assets/touch/fire.svg"),
     include_str!("../assets/touch/alt_fire.svg"),
     include_str!("../assets/touch/jump.svg"),
@@ -39,6 +39,7 @@ const DRAWINGS: [&str; 14] = [
     include_str!("../assets/touch/mark.svg"),
     include_str!("../assets/touch/stick_base.svg"),
     include_str!("../assets/touch/stick_thumb.svg"),
+    include_str!("../assets/touch/chat.svg"),
 ];
 
 /// The drawing of a control in [`DRAWINGS`], and whether it is held.
@@ -58,6 +59,7 @@ fn drawing_of(kind: ShapeKind) -> (u8, bool) {
                 TouchButton::Netricsa => 9,
                 TouchButton::Pause => 10,
                 TouchButton::Mark => 11,
+                TouchButton::Chat => 14,
             };
             (drawing, held)
         }
