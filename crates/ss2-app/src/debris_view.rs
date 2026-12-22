@@ -16,10 +16,11 @@ use ss2_game::model_clips::puppet_model_path;
 use ss2_game::shaker::ShakingParams;
 use ss2_physics::controller::FluidColumn;
 use ss2_physics::query::SpatialQuery;
-use ss2_render::{Renderer, WorldBatch};
+use ss2_render::Renderer;
 use ss2_vfs::Vfs;
 
 use crate::item_render::ItemModelCache;
+use crate::projectile_render::Bodies;
 
 /// Where the named bones of a puppet that burst were: bone-to-model matrices by lower-case name.
 pub(crate) type BonePoses<'a> = dyn Fn(&DeathBurst, &[String]) -> Vec<(String, Mat4)> + 'a;
@@ -224,8 +225,8 @@ impl DebrisView {
         }
     }
 
-    /// Move the pieces `dt` seconds on `world` (`water(feet, height)`: the fluid a body is in, T07-064) and give the
-    /// batches that draw them.
+    /// Move the pieces `dt` seconds on `world` (`water(feet, height)`: the fluid a body is in, T07-064) and add the
+    /// batches that draw them to `bodies`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn draw(
         &mut self,
@@ -235,7 +236,8 @@ impl DebrisView {
         water: &dyn Fn(Vec3, f32) -> Option<FluidColumn>,
         gravity: Vec3,
         dt: f32,
-    ) -> Vec<WorldBatch> {
+        bodies: &mut Bodies,
+    ) {
         self.debris.step_in_water(world, gravity, dt, water);
         self.keep_up(renderer);
         let mut placed: BTreeMap<&str, Vec<Mat4>> = BTreeMap::new();
@@ -248,11 +250,15 @@ impl DebrisView {
                 ),
             );
         }
-        let mut batches = Vec::new();
         for (model, instances) in placed {
-            self.models
-                .push(renderer, vfs, model, &instances, &mut batches);
+            self.models.push(
+                renderer,
+                vfs,
+                model,
+                &instances,
+                &mut bodies.batches,
+                &mut bodies.glass,
+            );
         }
-        batches
     }
 }

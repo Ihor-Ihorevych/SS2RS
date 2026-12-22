@@ -2040,6 +2040,61 @@ fn a_refracting_surface_shows_the_picture_behind_moved_by_its_bump_map() {
     );
 }
 
+/// What flies about refracts too (RFC 0013 amendment 41, T04-087): its batches are drawn after the level's, and
+/// replacing either list leaves the other alone.
+#[test]
+fn moving_glass_is_drawn_with_the_levels_and_goes_away_alone() {
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((128, 128)) else {
+        return;
+    };
+    let mesh = r.create_mesh(&square()).unwrap();
+    r.set_world(vec![WorldBatch {
+        instances: vec![
+            Mat4::from_translation(Vec3::new(0.0, 0.0, -6.0)) * Mat4::from_scale(Vec3::splat(10.0)),
+        ],
+        ..batch(mesh, GREEN, -6.0)
+    }])
+    .unwrap();
+    let pane = square();
+    let layered = r
+        .create_layered_mesh(&pane, &vec![[0.0; 2]; pane.vertices.len()])
+        .unwrap();
+    // A pane that darkens what is behind it, left or right of the middle.
+    let at_x = |x: f32| crate::RefractionBatch {
+        mesh: layered,
+        bounds: ss2_render_api::Aabb::new(Vec3::new(-1.0, -1.0, 0.0), Vec3::new(1.0, 1.0, 0.0)),
+        look: crate::RefractionLook {
+            bump: None,
+            mask: None,
+            colour: [0.5, 0.0, 0.5, 1.0],
+            distortion: 0.0,
+            ripple: 0.0,
+            two_sided: false,
+            animation: None,
+        },
+        instances: vec![Mat4::from_translation(Vec3::new(x, 0.0, -4.0))],
+    };
+    let dark = |r: &mut Renderer| {
+        let img = r.render_world_to_image(&camera(), None, SKY).unwrap();
+        [px(&img, 40, 64)[1] < 220, px(&img, 88, 64)[1] < 220]
+    };
+    assert_eq!(dark(&mut r), [false, false]);
+    r.set_moving_refraction(&[at_x(1.2)]).unwrap();
+    assert_eq!(dark(&mut r), [false, true], "the moving one alone");
+    r.set_refraction(vec![at_x(-1.2)]).unwrap();
+    assert_eq!(
+        dark(&mut r),
+        [true, true],
+        "the level's keeps the moving one"
+    );
+    r.set_moving_refraction(&[]).unwrap();
+    assert_eq!(dark(&mut r), [true, false], "the moving one is gone");
+    r.set_moving_refraction(&[at_x(1.2)]).unwrap();
+    r.set_refraction(Vec::new()).unwrap();
+    assert_eq!(dark(&mut r), [false, true], "the level's is gone");
+}
+
 #[test]
 fn refraction_filters_the_stored_picture_colors_on_an_srgb_target() {
     let _gpu = gpu_test_guard();

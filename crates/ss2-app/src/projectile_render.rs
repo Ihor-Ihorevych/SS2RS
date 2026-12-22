@@ -14,7 +14,7 @@
 //! * The model's `Alive` animation (through its animation scheme) loops from the launch.
 //!
 //! **Drawn** as plain world batches; surfaces whose material blends (laser bolts, plasma and fire balls) go to the
-//! particle layer with their own blend mode. An animated model is baked into a few poses of its `Alive` loop, up to
+//! particle layer with their own blend mode, and glass ones (Prince Chan's breath) to the refraction pass. An animated model is baked into a few poses of its `Alive` loop, up to
 //! [`POSES_PER_SECOND`] a second, rather than skinned on the GPU. Two models have no mesh for the PC (the flames):
 //! their projectiles are their particle trails alone.
 //!
@@ -33,7 +33,9 @@ use ss2_format_mtr::{Material, MaterialFile, Param};
 use ss2_game::combat_fx::{ProjectileSource, ProjectileView};
 use ss2_game::combat_fx_data::{self, ProjectileVisual};
 use ss2_game::model_clips::ModelClips;
-use ss2_render::{MeshHandle, PassLook, Renderer, ShadeLook, TextureHandle, WorldBatch};
+use ss2_render::{
+    MeshHandle, PassLook, RefractionBatch, Renderer, ShadeLook, TextureHandle, WorldBatch,
+};
 use ss2_render_api::particles::{ParticleBlend, ParticleVertex};
 use ss2_render_api::scene_data::{AlphaMode, MaterialData, MeshData, MeshVertex, TextureData};
 use ss2_render_api::skinning::skin_matrices;
@@ -41,7 +43,7 @@ use ss2_vfs::{Vfs, VfsPath};
 use ss2_world::load::{LoadOptions, StandaloneModel, load_standalone_model};
 use ss2_world::scene::{AnimationPlayer, SkinnedModelData};
 
-use crate::level_session::{alpha_cutoff, pass_looks, shade_look};
+use crate::level_session::{GlassPart, alpha_cutoff, is_glass, pass_looks, shade_look};
 use crate::particles_view::read_texture;
 
 /// The poses baked per second of an animated model's loop.
@@ -128,11 +130,20 @@ pub(crate) struct Glow {
     pub(crate) corners: Vec<(Vec3, [f32; 2])>,
 }
 
+/// A glass part of a pose (T04-087).
+pub(crate) struct Glass {
+    pub(crate) mesh: MeshData,
+    /// The coordinates of its shade mask.
+    pub(crate) mask_uvs: Option<Vec<[f32; 2]>>,
+    pub(crate) material: MaterialData,
+}
+
 /// One pose of a model.
 #[derive(Default)]
 pub(crate) struct Pose {
     pub(crate) solid: Vec<Solid>,
     pub(crate) glow: Vec<Glow>,
+    pub(crate) glass: Vec<Glass>,
 }
 
 /// What one projectile file's body is, read from the data.
@@ -373,7 +384,13 @@ pub(crate) fn look_of(vfs: &dyn Vfs, path: &str) -> Result<Look, String> {
         let Some(material) = built.materials.get(part.material as usize) else {
             continue;
         };
-        if material.alpha != AlphaMode::Blend {
+        if is_glass(material) {
+            pose.glass.push(Glass {
+                mesh: part.mesh.clone(),
+                mask_uvs: part.mask_uvs.clone(),
+                material: material.clone(),
+            });
+        } else if material.alpha != AlphaMode::Blend {
             pose.solid.push(Solid {
                 mesh: part.mesh.clone(),
                 texture: material.base_texture.map(|t| t as usize),
@@ -398,7 +415,7 @@ pub(crate) fn look_of(vfs: &dyn Vfs, path: &str) -> Result<Look, String> {
             corners: surface.corners,
         });
     }
-    if !pose.solid.is_empty() || !pose.glow.is_empty() {
+    if !pose.solid.is_empty() || !pose.glow.is_empty() || !pose.glass.is_empty() {
         look.poses.push(pose);
     }
     Ok(look)
@@ -418,6 +435,7 @@ struct GpuSolid {
 struct GpuPose {
     solid: Vec<GpuSolid>,
     glow: Vec<(Option<TextureHandle>, Glow)>,
+    glass: Vec<GlassPart>,
 }
 
 struct Body {
@@ -444,6 +462,8 @@ fn upload(renderer: &mut Renderer, look: Look) -> Body {
                 .ok()
         })
         .collect();
+    // A glass look names its textures by index: it is drawn only when all of them were uploaded.
+    let glass_textures: Option<Vec<TextureHandle>> = textures.iter().copied().collect();
     let texture = |i: Option<usize>| i.and_then(|i| textures.get(i).copied().flatten());
     let poses = look
         .poses
@@ -473,6 +493,22 @@ fn upload(renderer: &mut Renderer, look: Look) -> Body {
                 .into_iter()
                 .map(|g| (texture(g.texture), g))
                 .collect(),
+            glass: pose
+                .glass
+                .iter()
+                .filter_map(|g| {
+                    GlassPart::upload(
+                        renderer,
+                        &g.mesh,
+                        g.mask_uvs.as_deref(),
+                        &g.material,
+                        glass_textures.as_deref()?,
+                    )
+                    .inspect_err(|e| tracing::warn!(error = %e, "projectile glass not uploaded"))
+                    .ok()
+                    .flatten()
+                })
+                .collect(),
         })
         .collect();
     Body {
@@ -496,6 +532,8 @@ pub(crate) struct Bodies {
     pub(crate) batches: Vec<WorldBatch>,
     /// The blended parts, to send with the particles.
     pub(crate) glow: Vec<GlowRun>,
+    /// The glass parts, for the refraction pass (T04-087).
+    pub(crate) glass: Vec<RefractionBatch>,
     /// How many projectiles have a body this frame.
     pub(crate) drawn: usize,
 }
@@ -613,6 +651,8 @@ impl ProjectileModels {
                 shade: s.shade.clone(),
                 passes: s.passes.clone(),
             }));
+            out.glass
+                .extend(pose.glass.iter().map(|g| g.batch(instances.clone())));
             for (texture, glow) in &pose.glow {
                 let vertices = instances
                     .iter()
