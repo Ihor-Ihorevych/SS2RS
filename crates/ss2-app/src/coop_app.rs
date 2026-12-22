@@ -54,6 +54,8 @@ pub(crate) struct CoopApp {
     host_note: Option<(String, f32)>,
     /// T08-069: the name of the local player (`--name`, the menu field or the saved preference).
     name: String,
+    /// T08-019b: a host answers the LAN search while this lives.
+    beacon: Option<crate::coop_discovery::HostBeacon>,
     /// T08-072: the goodbye has been sent (it goes out once, whichever exit path asks first).
     left: bool,
 }
@@ -89,7 +91,12 @@ impl CoopApp {
             }
             Live::Client { .. } => None,
         };
+        let beacon = match &live {
+            Live::Host { port, .. } => crate::coop_discovery::HostBeacon::open(*port),
+            Live::Client { .. } => None,
+        };
         Ok(Self {
+            beacon,
             clock,
             live,
             level: level.to_owned(),
@@ -164,10 +171,20 @@ impl CoopApp {
         } else {
             self.ended_for = 0.0;
         }
+        self.announce(now);
         match &mut self.live {
             Live::Host { rt, .. } => rt.idle(now),
             Live::Client { rt, .. } => rt.idle(now),
         }
+    }
+
+    /// T08-019b: answers LAN searches with what the hosted game is now.
+    fn announce(&mut self, now_us: u64) {
+        let (Some(beacon), Live::Host { rt, .. }) = (&mut self.beacon, &self.live) else {
+            return;
+        };
+        let players = rt.clients().count() + 1;
+        beacon.poll(now_us, &self.name, &self.level, players);
     }
 
     /// One playing frame: instead of `session.update`, the session is stepped by the co-op loop (the host steps every
@@ -179,6 +196,7 @@ impl CoopApp {
         } else {
             self.ended_for = 0.0;
         }
+        self.announce(self.clock.now_us());
         let (yaw, pitch) = session.turn_view(input.look);
         let mut local: NetInput = net_from_play(input, yaw, pitch, 0, 0, 0);
         self.keys.apply(&mut local, dt);
@@ -413,6 +431,7 @@ impl CoopApp {
         if std::mem::replace(&mut self.left, true) {
             return;
         }
+        self.beacon = None;
         let now = self.clock.now_us();
         match &mut self.live {
             Live::Host { rt, .. } => rt.shutdown(now),

@@ -40,7 +40,7 @@ pub fn set_max_players(n: u8) {
     HOST_LIMIT.store(n.clamp(2, 8), std::sync::atomic::Ordering::Relaxed);
 }
 
-fn max_players() -> u8 {
+pub(crate) fn max_players() -> u8 {
     HOST_LIMIT.load(std::sync::atomic::Ordering::Relaxed)
 }
 

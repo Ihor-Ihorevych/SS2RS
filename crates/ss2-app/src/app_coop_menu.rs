@@ -36,6 +36,8 @@ pub(super) struct CoopUx {
     pub(super) prefs: CoopPrefs,
     /// The connection in progress was started from the Join form (a failure returns to it).
     joined: bool,
+    /// T08-019b: the LAN search of the Join form.
+    search: Option<crate::coop_discovery::LanSearch>,
 }
 
 impl CoopUx {
@@ -49,6 +51,7 @@ impl CoopUx {
             path,
             prefs,
             joined: false,
+            search: None,
         }
     }
 
@@ -102,6 +105,20 @@ impl App {
             screen.set_remembered_address(address);
         }
         self.coop_screen = Some(screen);
+        self.coop_ux.search = None;
+    }
+
+    /// T08-019b: while the Join form is up, looks for games on the network and lists them on it.
+    pub(super) fn poll_lan_games(&mut self) {
+        let Some(screen) = &mut self.coop_screen else {
+            return;
+        };
+        if screen.joining() {
+            let search = self.coop_ux.search.get_or_insert_default();
+            screen.set_found_games(search.poll());
+        } else {
+            self.coop_ux.search = None;
+        }
     }
 
     /// T08-062: the Join form again, with why the last try failed in words.
@@ -170,7 +187,10 @@ impl App {
             return;
         };
         match command {
-            CoopMenuCommand::Back => self.coop_screen = None,
+            CoopMenuCommand::Back => {
+                self.coop_screen = None;
+                self.coop_ux.search = None;
+            }
             CoopMenuCommand::Start(request) => self.coop_start(&request),
         }
     }
@@ -194,6 +214,7 @@ impl App {
         self.coop_from_menu = true;
         self.coop_menu_args = Some(args.clone());
         self.coop_screen = None;
+        self.coop_ux.search = None;
         self.pending_carry = None;
         if request.host {
             self.start_loading(&request.level);

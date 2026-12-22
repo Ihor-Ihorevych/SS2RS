@@ -25,6 +25,8 @@ pub const DEFAULT_PORT: u16 = 25600;
 pub const MAX_NAME_CHARS: usize = 16;
 /// The longest address, in characters.
 pub const MAX_ADDRESS_CHARS: usize = 64;
+/// The most games of the network search the Join form lists.
+pub const MAX_LISTED_GAMES: usize = 4;
 
 const BAD: Color = Color([1.0, 0.45, 0.40, 1.0]);
 const DIM: Color = Color([0.75, 0.77, 0.82, 1.0]);
@@ -33,6 +35,10 @@ const ROW_W: f32 = 1200.0;
 const ROW_H: f32 = 72.0;
 const ROW_STEP: f32 = 86.0;
 const TOP: f32 = 200.0;
+/// Where the found games start, and their row height and step.
+const GAMES_TOP: f32 = 840.0;
+const GAME_H: f32 = 44.0;
+const GAME_STEP: f32 = 50.0;
 
 /// What the player chose.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,6 +53,23 @@ pub struct CoopRequest {
     pub address: String,
     /// The player's name.
     pub name: String,
+}
+
+/// A game the network search found (T08-019b), listed on the Join form.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FoundGame {
+    /// Where to join, `ADDRESS:PORT`.
+    pub address: String,
+    /// The host's name.
+    pub name: String,
+    /// The level id the host plays.
+    pub level: String,
+    /// Players now.
+    pub players: u8,
+    /// Player slots.
+    pub max_players: u8,
+    /// Whether this build can talk to it.
+    pub compatible: bool,
 }
 
 /// What the app must do.
@@ -67,6 +90,8 @@ enum Row {
     Name,
     Start,
     Back,
+    /// A found game, by its place in the list.
+    Game(usize),
 }
 
 /// Reads a port from 1 to 65535.
@@ -95,6 +120,8 @@ pub struct CoopMenu {
     problem: Option<String>,
     /// The LAN addresses of this machine, for the host form (T08-062).
     own_addresses: Vec<std::net::Ipv4Addr>,
+    /// The games on the network, for the join form (T08-019b).
+    games: Vec<FoundGame>,
     /// Seconds the screen has been up (the cursor blinks).
     time: f32,
 }
@@ -126,6 +153,7 @@ impl CoopMenu {
             pressed: None,
             problem: None,
             own_addresses: Vec::new(),
+            games: Vec::new(),
             time: 0.0,
         }
     }
@@ -134,6 +162,56 @@ impl CoopMenu {
     /// shows them with the port.
     pub fn set_own_addresses(&mut self, addrs: Vec<std::net::Ipv4Addr>) {
         self.own_addresses = addrs;
+    }
+
+    /// Whether the Join form is shown (the app searches the network then).
+    pub fn joining(&self) -> bool {
+        !self.host
+    }
+
+    /// Replaces the list of found games. The focus stays on the same game when it is still there.
+    pub fn set_found_games(&mut self, games: Vec<FoundGame>) {
+        let old = std::mem::replace(&mut self.games, games);
+        let shown = &self.games[..self.listed()];
+        let follow = |row: Row| match row {
+            Row::Game(i) => old
+                .get(i)
+                .and_then(|g| shown.iter().position(|n| n.address == g.address))
+                .map(Row::Game),
+            other => Some(other),
+        };
+        let focus = follow(self.focus).unwrap_or(Row::Address);
+        let pressed = self.pressed.and_then(follow);
+        self.focus = focus;
+        self.pressed = pressed;
+    }
+
+    fn listed(&self) -> usize {
+        self.games.len().min(MAX_LISTED_GAMES)
+    }
+
+    /// The level as the player knows it, or the id when this build does not list it.
+    fn level_label<'a>(&'a self, id: &'a str) -> &'a str {
+        self.levels
+            .iter()
+            .find(|l| l.id.eq_ignore_ascii_case(id) && !l.label.is_empty())
+            .map_or(id, |l| &l.label)
+    }
+
+    /// The line of one found game.
+    fn game_line(&self, game: &FoundGame) -> String {
+        let mark = if game.compatible {
+            ""
+        } else {
+            "   DIFFERENT VERSION"
+        };
+        format!(
+            "{}   {}   {}/{}{mark}",
+            game.name,
+            self.level_label(&game.level),
+            game.players,
+            game.max_players
+        )
     }
 
     /// The last address typed in an earlier run (T08-062), put in the join field.
@@ -170,11 +248,21 @@ impl CoopMenu {
                 Row::Back,
             ]
         } else {
-            vec![Row::Mode, Row::Address, Row::Name, Row::Start, Row::Back]
+            let mut rows = vec![Row::Mode, Row::Address, Row::Name, Row::Start, Row::Back];
+            rows.extend((0..self.listed()).map(Row::Game));
+            rows
         }
     }
 
-    fn rect_of(index: usize) -> Rect {
+    fn rect_of(index: usize, row: Row) -> Rect {
+        if let Row::Game(i) = row {
+            return Rect {
+                x: ROW_X,
+                y: GAMES_TOP + GAME_STEP * i as f32,
+                w: ROW_W,
+                h: GAME_H,
+            };
+        }
         Rect {
             x: ROW_X,
             y: TOP + ROW_STEP * index as f32,
@@ -187,7 +275,7 @@ impl CoopMenu {
         self.rows()
             .into_iter()
             .enumerate()
-            .find(|(i, _)| Self::rect_of(*i).contains(p))
+            .find(|(i, r)| Self::rect_of(*i, *r).contains(p))
             .map(|(_, r)| r)
     }
 
@@ -262,6 +350,7 @@ impl CoopMenu {
                 }
             },
             Row::Back => Some(CoopMenuCommand::Back),
+            Row::Game(i) => self.join_game(i),
             Row::Mode | Row::Level => {
                 self.change(1);
                 None
@@ -277,6 +366,29 @@ impl CoopMenu {
                     None
                 }
             },
+        }
+    }
+
+    /// Fills in the address of a found game and joins it.
+    fn join_game(&mut self, index: usize) -> Option<CoopMenuCommand> {
+        let game = self.games.get(index)?;
+        if !game.compatible {
+            self.problem = Some(format!(
+                "Different version: {} runs another build. Use the same one",
+                game.name
+            ));
+            return None;
+        }
+        self.address.set(&game.address);
+        match self.request() {
+            Ok(request) => {
+                self.problem = None;
+                Some(CoopMenuCommand::Start(request))
+            }
+            Err(problem) => {
+                self.problem = Some(problem.to_owned());
+                None
+            }
         }
     }
 
@@ -321,7 +433,7 @@ impl CoopMenu {
                 let pressed = self.pressed.take();
                 if pressed.is_some() && pressed == self.row_at(p) {
                     self.focus = pressed.unwrap_or(Row::Mode);
-                    if matches!(self.focus, Row::Mode | Row::Level | Row::Start | Row::Back) {
+                    if !self.typing() {
                         return self.activate();
                     }
                 }
@@ -398,6 +510,12 @@ impl CoopMenu {
                         if self.host { "START HOSTING" } else { "JOIN" }.to_owned(),
                     ),
                     Row::Back => ("", "BACK".to_owned()),
+                    Row::Game(i) => (
+                        "",
+                        self.games
+                            .get(i)
+                            .map_or_else(String::new, |g| self.game_line(g)),
+                    ),
                 };
                 (label, value, on)
             })
@@ -429,8 +547,13 @@ impl CoopMenu {
             theme::TEXT,
             TextAlign::Center,
         );
-        for (i, (label, value, focused)) in self.lines().into_iter().enumerate() {
-            let rect = Self::rect_of(i);
+        let rows = self.rows();
+        for (i, (row, (label, value, focused))) in rows.into_iter().zip(self.lines()).enumerate() {
+            let rect = Self::rect_of(i, row);
+            let (size, drop) = match row {
+                Row::Game(_) => (28.0, 6.0),
+                _ => (34.0, 16.0),
+            };
             out.quads.push(Quad {
                 rect,
                 color: if focused { theme::FOCUSED } else { theme::IDLE },
@@ -439,9 +562,9 @@ impl CoopMenu {
                 text(
                     out,
                     rect.x + rect.w / 2.0,
-                    rect.y + 16.0,
+                    rect.y + drop,
                     value,
-                    34.0,
+                    size,
                     theme::TEXT,
                     TextAlign::Center,
                 );
@@ -498,6 +621,24 @@ impl CoopMenu {
                 DIM,
             );
             line(out, 1.0, "The host chooses the level".to_owned(), DIM);
+        }
+        if !self.host {
+            let title = match self.games.len() {
+                0 => "Looking for games on your network...".to_owned(),
+                n if n > MAX_LISTED_GAMES => {
+                    format!("Games on your network (first {MAX_LISTED_GAMES} of {n})")
+                }
+                _ => "Games on your network".to_owned(),
+            };
+            text(
+                out,
+                CANVAS_W / 2.0,
+                GAMES_TOP - 40.0,
+                title,
+                26.0,
+                theme::TEXT,
+                TextAlign::Center,
+            );
         }
     }
 }
@@ -571,6 +712,44 @@ mod tests {
             Some(CoopMenuCommand::Start(_))
         ));
         assert_eq!(nav(&mut m, NavInput::Back), Some(CoopMenuCommand::Back));
+    }
+
+    #[test]
+    fn a_found_game_is_listed_and_selecting_it_joins() {
+        let game = |address: &str, compatible| FoundGame {
+            address: address.into(),
+            name: "Ann".into(),
+            level: "1_1_jungle".into(),
+            players: 1,
+            max_players: 4,
+            compatible,
+        };
+        let mut m = menu();
+        nav(&mut m, NavInput::Right); // Join
+        assert!(m.joining());
+        m.set_found_games(vec![game("10.0.0.2:25600", false)]);
+        nav(&mut m, NavInput::Up); // wraps to the last game
+        assert_eq!(
+            m.lines().last().unwrap().1,
+            "Ann   Jungle   1/4   DIFFERENT VERSION"
+        );
+        assert_eq!(nav(&mut m, NavInput::Activate), None, "another build");
+        // The focus follows the game when the list changes.
+        m.set_found_games(vec![
+            game("10.0.0.1:25600", true),
+            game("10.0.0.2:25600", true),
+        ]);
+        assert!(matches!(
+            nav(&mut m, NavInput::Activate),
+            Some(CoopMenuCommand::Start(r)) if !r.host && r.address == "10.0.0.2:25600"
+        ));
+        m.set_found_games(Vec::new());
+        assert!(m.typing(), "the game is gone: back on the address field");
+        // Every row and every listed game stays on the screen.
+        m.set_found_games(vec![game("10.0.0.3:1", true); 9]);
+        assert_eq!(m.lines().len(), 5 + MAX_LISTED_GAMES);
+        let last = CoopMenu::rect_of(8, Row::Game(MAX_LISTED_GAMES - 1));
+        assert!(last.y + last.h <= crate::geometry::CANVAS_H);
     }
 
     #[test]

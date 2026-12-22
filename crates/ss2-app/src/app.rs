@@ -3229,6 +3229,7 @@ impl App {
             }
             (Scene::Menu, _) if self.coop_screen.is_some() => {
                 self.draw_list.clear();
+                self.poll_lan_games(); // T08-019b
                 if let Some(screen) = &mut self.coop_screen {
                     screen.set_time(menu_time); // T08-062: the cursor blinks
                     screen.draw(&mut self.draw_list);

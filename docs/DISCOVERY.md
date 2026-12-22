@@ -1,7 +1,8 @@
 # Session discovery: LAN scan, direct addresses, invite codes
 
 `ss2_net::discovery` (T08-019) is how a player finds a game to join. It is **pure logic over datagrams**, like the rest of `ss2-net`: no sockets, no clock, no randomness (the caller passes time, a nonce and the source
-address). The socket that broadcasts the query and receives the replies is the transport's (RFC 0006); it does not exist yet.
+address). The sockets are `ss2_transport::lan` (T08-019b): a hosting game listens on UDP **25599**, the co-op Join form broadcasts
+and lists what answers (`docs/COOP.md`; packet layout in `docs/PROTOCOL.md`).
 
 ## LAN scan
 
@@ -21,7 +22,7 @@ The info fields are checked on both ends: a name that is not empty, at most 32 b
 A UDP service that answers a **spoofed** source address with more bytes than it received is a weapon against a third party. So:
 
 - a query must be **padded to 256 bytes**, and the largest reply that can be encoded is smaller (a test encodes the worst case); **a reply is never longer than the query that caused it**, so there is no amplification;
-- an `Announcer` limits answers **per source address** (default: a burst of 4, then 2 per second) and **overall** (a burst of 200, then 100 per second), with integer token buckets; a request refused by the overall limit does not use up
+- an `Announcer` limits answers **per source IP address** (whatever the port) (default: a burst of 4, then 2 per second) and **overall** (a burst of 200, then 100 per second), with integer token buckets; a request refused by the overall limit does not use up
   the source's token; the table of sources is **bounded** (1,024; the one seen longest ago is forgotten);
 - unpadded queries, other traffic and info messages get **no answer at all**.
 
@@ -39,8 +40,8 @@ A UDP service that answers a **spoofed** source address with more bytes than it 
 - **Authenticate who answered.** Anyone on the LAN can answer a scan, and an invite code carries no key. The list is a convenience; the **connection pins the host's key or certificate** (RFC 0006, `docs/THREAT_MODEL_NET.md`), it does not
   trust the list.
 - **The relay or rendezvous server** for invite codes over the internet, **NAT traversal and hole punching**, and a master server: none exists. The codes here are addresses, so they work for a host that can be reached directly.
-- **A socket.** Broadcasting, the discovery port number, IPv6 multicast and platform quirks (Windows firewalls, Android multicast locks) are the transport's and untested.
-- **A screen.** The lobby UI is T10-018.
+- **IPv6 multicast and Android multicast locks.** The sockets are IPv4 broadcast only, and nothing was tried between two machines.
+- **The lobby screen.** The co-op Join form lists the games; the lobby UI is T10-018.
 - **Server name hygiene beyond control characters** (profanity, impersonation of another server's name): a name is shown as the server sent it.
 
 ## How it was tested
@@ -54,7 +55,6 @@ stays bounded and that a code that reads encodes back to the same address: **60 
 
 ## Not covered (follow-up T08-019b)
 
-- **The sockets**: broadcast on the LAN, the discovery port, and answering from the real server (the dedicated server T08-020 has no discovery yet).
+- **The dedicated server** (T08-020) does not answer searches: it does not serve a co-op game over the network yet (T08-020b).
 - **The relay or rendezvous server, NAT traversal, hole punching, a master server** (the roadmap line lists them; each is its own piece).
 - **Invite codes that carry the host's key fingerprint** (RFC 0006 pins it "learned from the invite or the discovery step"): a short code cannot hold a 32-byte fingerprint, so an invite *link* or a rendezvous lookup is needed.
-- **The lobby UI** (T10-018) and **a server browser's refresh policy** (how often to scan, when to expire).
