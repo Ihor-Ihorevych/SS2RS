@@ -1045,6 +1045,8 @@ pub(crate) fn upload_with(
         rotation: sky.rotation,
         size: sky.size,
         viewer_height: sky.viewer_height,
+        wall_depth: sky.wall_depth,
+        wall_v: sky.wall_v,
     });
     report.sky = sky.is_some();
     renderer.set_sky(sky).map_err(|e| e.to_string())?;

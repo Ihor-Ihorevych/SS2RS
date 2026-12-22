@@ -484,6 +484,12 @@ pub struct SkyData {
     /// The viewer's height inside the cube, relative to its centre, in the same units as `size`: positive puts the
     /// viewer above the centre, so the horizon drops (the game raises the background viewer by it, T04-069).
     pub viewer_height: f32,
+    /// How far down the four ring walls reach, as a share of the half-extent below the centre: 1 for a plain cube
+    /// (54 of 58 skies), 0 when they stop at the centre's height (the record's `.4`, T04-074).
+    pub wall_depth: f32,
+    /// The texture coordinate `v` the walls' images are shown down to: 1 for a whole image, less for a wall that is
+    /// cut short (`(wall_depth + 1) / 2`, which a wide image doubles because it already is the upper half).
+    pub wall_v: f32,
 }
 
 impl SkyData {
@@ -1186,6 +1192,14 @@ impl LevelScene {
             if !sky.rotation.is_finite() || (sky.rotation.length_squared() - 1.0).abs() > 1e-3 {
                 return bad(format!("sky rotation {:?}", sky.rotation));
             }
+            if !(sky.wall_depth.is_finite() && (0.0..=1.0).contains(&sky.wall_depth))
+                || !(sky.wall_v.is_finite() && sky.wall_v > 0.0 && sky.wall_v <= 1.0)
+            {
+                return bad(format!(
+                    "sky walls: depth {} and v {}",
+                    sky.wall_depth, sky.wall_v
+                ));
+            }
             if !(sky.size.is_finite() && sky.size > 0.0) || !sky.viewer_height.is_finite() {
                 return bad(format!(
                     "sky size {} and viewer height {}",
@@ -1620,6 +1634,8 @@ impl LevelScene {
                 rotation: Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
                 size: SkyData::UNPLACED_SIZE,
                 viewer_height: 0.0,
+                wall_depth: 1.0,
+                wall_v: 1.0,
             }),
             hazes: vec![TEST_HAZE],
             blooms: vec![TEST_BLOOM],

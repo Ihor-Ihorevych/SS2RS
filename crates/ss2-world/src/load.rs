@@ -1196,6 +1196,14 @@ fn scene_of_world(
             });
         }
         let (rotation, size, viewer_height) = sky_placement(s, &mut loader.skipped);
+        let (wall_depth, wall_v) = sky_walls(
+            s.flag_4,
+            faces[0..6]
+                .iter()
+                .flatten()
+                .next()
+                .map(|&t| &textures[t as usize]),
+        );
         SkyData {
             faces,
             tint: sky::tint(s.color),
@@ -1203,6 +1211,8 @@ fn scene_of_world(
             // The entity's size is the cube's edge: the engine draws its faces half of it from the centre (T04-069).
             size: SKY_EXTENT_PER_SIZE * size,
             viewer_height,
+            wall_depth,
+            wall_v,
         }
     });
 
@@ -1486,6 +1496,21 @@ fn sky_placement(s: &Sky, skipped: &mut Vec<String>) -> (Quat, f32, f32) {
         0.0
     };
     (rotation, size, viewer_height)
+}
+
+/// How far down a sky's ring walls reach and how much of their images they show (T04-074): the record's `.4` is the
+/// share of the half-extent the walls go down below the centre (1 for a plain cube, 0: they stop at the centre's
+/// height), and their images' vertical coordinate runs from 0 to `(.4 + 1) / 2`, doubled when the image is wider than
+/// tall (it already is the upper half; `docs/re/environment.md`, "The cube's extent and the background view").
+fn sky_walls(flag_4: f32, image: Option<&TextureData>) -> (f32, f32) {
+    let depth = if flag_4.is_finite() {
+        flag_4.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let wide = image.is_some_and(|t| t.width > t.height);
+    let v = (depth + 1.0) / 2.0 * if wide { 2.0 } else { 1.0 };
+    (depth, v.min(1.0))
 }
 
 /// The markers the spawn points come from, first the start (`chapter-restore-players.md`

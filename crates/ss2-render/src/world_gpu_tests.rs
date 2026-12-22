@@ -980,6 +980,8 @@ fn test_sky(r: &mut Renderer) {
         rotation: Quat::IDENTITY,
         size: 64.0,
         viewer_height: 0.0,
+        wall_depth: 1.0,
+        wall_v: 1.0,
     }))
     .unwrap();
 }
@@ -1079,6 +1081,49 @@ fn the_sky_is_behind_the_world_and_never_comes_closer() {
     assert!(close(px(&img, 1, 32), left, 2));
 }
 
+/// T04-074: a sky whose ring walls stop at the centre's height shows its upper halves only, and the floor is left open
+/// below them.
+#[test]
+fn walls_that_stop_at_the_centre_leave_the_lower_half_of_the_view_open() {
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((64, 64)) else {
+        return;
+    };
+    let mut faces = CubeFace::ALL.map(|f| Some(r.create_texture(&test_sky_face(f)).unwrap()));
+    faces[CubeFace::NegY.index()] = None;
+    let sky = |wall_depth, wall_v| SkyBatch {
+        faces,
+        tint: [1.0; 4],
+        rotation: Quat::IDENTITY,
+        size: 64.0,
+        viewer_height: 0.0,
+        wall_depth,
+        wall_v,
+    };
+    let fov = 90.0;
+    let wall = test_sky_colour(CubeFace::NegZ);
+    for (depth, v) in [(1.0, 1.0), (0.0, 0.5)] {
+        r.set_sky(Some(sky(depth, v))).unwrap();
+        let img = r
+            .render_world_to_image(&facing(CubeFace::NegZ, Vec3::ZERO, fov), None, SKY)
+            .unwrap();
+        let above = pixel_towards(&img, -0.5, -0.2, fov);
+        let below = pixel_towards(&img, -0.5, 0.3, fov);
+        assert!(
+            close(above, wall, 3),
+            "above the horizon at {depth}: {above:?}"
+        );
+        if depth == 1.0 {
+            assert!(
+                close(below, wall, 3),
+                "a plain cube goes on below: {below:?}"
+            );
+        } else {
+            assert_eq!(below, SKY_PX, "the walls end at the horizon");
+        }
+    }
+}
+
 #[test]
 fn a_face_without_a_texture_shows_the_tint_and_bad_skies_are_refused() {
     let _gpu = gpu_test_guard();
@@ -1091,6 +1136,8 @@ fn a_face_without_a_texture_shows_the_tint_and_bad_skies_are_refused() {
         rotation: Quat::IDENTITY,
         size: 64.0,
         viewer_height: 0.0,
+        wall_depth: 1.0,
+        wall_v: 1.0,
     }))
     .unwrap();
     let img = r
@@ -1108,6 +1155,8 @@ fn a_face_without_a_texture_shows_the_tint_and_bad_skies_are_refused() {
             rotation: Quat::IDENTITY,
             size: 64.0,
             viewer_height: 0.0,
+            wall_depth: 1.0,
+            wall_v: 1.0,
         }))
         .is_err()
     );
@@ -1124,6 +1173,8 @@ fn a_face_without_a_texture_shows_the_tint_and_bad_skies_are_refused() {
             rotation: Quat::IDENTITY,
             size: 64.0,
             viewer_height: 0.0,
+            wall_depth: 1.0,
+            wall_v: 1.0,
         }))
         .is_err(),
         "a texture from before clear_world"
@@ -1257,6 +1308,8 @@ fn placed_test_sky(r: &mut Renderer, rotation: Quat, viewer_height: f32) {
         rotation,
         size: 64.0,
         viewer_height,
+        wall_depth: 1.0,
+        wall_v: 1.0,
     }))
     .unwrap();
 }
@@ -1290,6 +1343,8 @@ fn a_turned_sky_keeps_its_turn_in_the_world() {
         rotation: Quat::from_xyzw(0.0, 0.0, 0.0, 2.0),
         size: 64.0,
         viewer_height: 0.0,
+        wall_depth: 1.0,
+        wall_v: 1.0,
     };
     assert!(r.set_sky(Some(bad)).is_err());
 }
@@ -1414,6 +1469,8 @@ fn a_missing_floor_is_left_open_under_a_ceiling_and_tinted_without_one() {
         rotation: Quat::IDENTITY,
         size: 64.0,
         viewer_height: 0.0,
+        wall_depth: 1.0,
+        wall_v: 1.0,
     }))
     .unwrap();
     let img = r.render_world_to_image(&down, None, black).unwrap();
@@ -1425,6 +1482,8 @@ fn a_missing_floor_is_left_open_under_a_ceiling_and_tinted_without_one() {
         rotation: Quat::IDENTITY,
         size: 64.0,
         viewer_height: 0.0,
+        wall_depth: 1.0,
+        wall_v: 1.0,
     }))
     .unwrap();
     let img = r.render_world_to_image(&down, None, black).unwrap();

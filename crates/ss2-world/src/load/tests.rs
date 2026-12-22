@@ -3385,3 +3385,22 @@ fn a_shade_pass_whose_base_is_on_another_map_swaps_with_its_layer_on_the_own_map
         ss2_render_api::scene_data::ShadeMaterial::mapping([10.0, 10.0], [0.0, 0.0], 0.0)
     );
 }
+
+#[test]
+fn a_sky_whose_walls_stop_at_the_centre_shows_the_upper_half_of_its_images() {
+    let image = |width, height| TextureData {
+        width,
+        height,
+        format: TexelFormat::Rgba8,
+        mips: vec![vec![0; (width * height * 4) as usize]],
+        repeat_u: false,
+        repeat_v: false,
+        cube: false,
+    };
+    assert_eq!(sky_walls(1.0, Some(&image(64, 64))), (1.0, 1.0));
+    assert_eq!(sky_walls(0.0, Some(&image(64, 64))), (0.0, 0.5));
+    // A wide image already is the upper half.
+    assert_eq!(sky_walls(0.0, Some(&image(128, 64))), (0.0, 1.0));
+    assert_eq!(sky_walls(0.0, None), (0.0, 0.5));
+    assert_eq!(sky_walls(f32::NAN, None), (1.0, 1.0));
+}
