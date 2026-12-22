@@ -27,6 +27,7 @@ use ss2_render_api::particles::ParticleVertex;
 
 use super::*;
 use crate::muzzle::{Flare, flare_of};
+use crate::outline_shadow::Pose;
 use crate::projectile_render::GlowRun;
 use crate::script_anim::{lay_over, mix_pose};
 
@@ -431,6 +432,15 @@ impl PlayerBody {
         Ok(())
     }
 
+    /// What his shadow is made of while his body is seen (T04-011): his model's box, his place, and the skinned
+    /// instances and bones of his pose.
+    pub(crate) fn shadow(&self, cache: &PuppetModelCache) -> Option<(Aabb, Mat4, Pose)> {
+        let (first, parts) = self.slot.filter(|_| self.shown)?;
+        let bounds = cache.models.get(PLAYER_MODEL)?.as_ref()?.bounds?;
+        let points = crate::combat_particles::bone_points(self.transform, &self.palette);
+        (points.len() > 1).then(|| (bounds, self.transform, (first..first + parts, points)))
+    }
+
     /// The clips the body plays (tests).
     #[cfg(test)]
     pub(crate) fn animation(&self) -> Option<&BodyAnimation> {
@@ -713,6 +723,16 @@ mod remote_flash_tests {
         // It does not fall at once, and does not move once down.
         assert!(fall_progress(0.1) < 0.1);
         assert_eq!(fall_progress(FALL_SECONDS), fall_progress(99.0));
+    }
+
+    #[test]
+    fn a_hidden_body_casts_no_shadow() {
+        let body = PlayerBody {
+            slot: Some((0, 1)),
+            shown: false,
+            ..PlayerBody::default()
+        };
+        assert!(body.shadow(&PuppetModelCache::new()).is_none());
     }
 
     #[test]

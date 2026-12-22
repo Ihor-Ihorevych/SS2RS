@@ -1889,7 +1889,9 @@ pub(crate) fn take_level_screenshot(
                 )?;
                 shadow_casters = puppet_draws.shadow_casters(&puppet_cache, &gameplay);
                 shadow_poses.extend(shadow_casters.iter().filter_map(|c| {
-                    let id = c.puppet?;
+                    let Some(crate::blob_shadow::Character::Puppet(id)) = c.character else {
+                        return None;
+                    };
                     Some((id, puppet_draws.pose_of(&puppet_cache, id, view.script)?))
                 }));
                 for (id, (_, bones)) in shadow_poses.iter().take(40) {
@@ -2012,7 +2014,10 @@ pub(crate) fn take_level_screenshot(
         {
             let ground = crate::blob_shadow::ground_in(&physics);
             let aspect = size.0 as f32 / size.1 as f32;
-            let pose = |id| shadow_poses.get(&id).cloned();
+            let pose = |who| match who {
+                crate::blob_shadow::Character::Puppet(id) => shadow_poses.get(&id).cloned(),
+                crate::blob_shadow::Character::Player(_) => None,
+            };
             let outlines = std::env::var_os("SS2_BLOB_SHADOWS")
                 .is_none()
                 .then(|| {

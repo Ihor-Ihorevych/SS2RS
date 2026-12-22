@@ -523,7 +523,7 @@ pub(crate) fn shadow_casters(
             Some(crate::blob_shadow::Caster {
                 transform,
                 bounds,
-                puppet: None,
+                character: None,
             })
         })
         .collect()
