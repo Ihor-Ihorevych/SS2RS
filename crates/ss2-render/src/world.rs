@@ -552,6 +552,23 @@ impl GpuSkinnedMesh {
     }
 }
 
+/// What tells two textures apart: size, how it is read, how much there is of it, and a hash of the texels.
+type TextureKey = (u32, u32, [bool; 3], usize, u64);
+
+fn texture_key(texture: &TextureData) -> TextureKey {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    std::mem::discriminant(&texture.format).hash(&mut hasher);
+    texture.mips.hash(&mut hasher);
+    (
+        texture.width,
+        texture.height,
+        [texture.cube, texture.repeat_u, texture.repeat_v],
+        texture.mips.iter().map(Vec::len).sum(),
+        hasher.finish(),
+    )
+}
+
 /// Everything the world pass owns on one device.
 pub(crate) struct WorldGpu {
     pipeline: wgpu::RenderPipeline,
@@ -619,6 +636,9 @@ pub(crate) struct WorldGpu {
     decoded_budget: u64,
     /// What the uploaded textures take on the GPU (an estimate from their sizes).
     texture_memory: crate::bc::TextureMemory,
+    /// The textures uploaded so far by what they hold: the same one asked for again is not decoded and stored twice
+    /// (T03-095; the weapons, the enemies, the shots and their pieces share many).
+    known_textures: HashMap<TextureKey, u32>,
     /// The debug-line pass (T04-018b): drawn in this same render pass, after the world's own geometry, so
     /// depth-tested lines are hidden behind whatever this frame drew.
     debug_lines: DebugLinesGpu,
@@ -1148,6 +1168,7 @@ impl WorldGpu {
                 std::env::var(crate::bc::BUDGET_ENV).ok().as_deref(),
             ),
             texture_memory: crate::bc::TextureMemory::default(),
+            known_textures: HashMap::new(),
             debug_lines: DebugLinesGpu::new(device, format, samples),
             particles: ParticlesGpu::new(device, format, samples),
             flares: FlaresGpu::new(device, format, samples),
@@ -1201,6 +1222,7 @@ impl WorldGpu {
         self.meshes.clear();
         self.textures.clear();
         self.texture_memory = crate::bc::TextureMemory::default();
+        self.known_textures.clear();
         self.batches.clear();
         self.instances = None;
         self.sky = None;
@@ -1280,6 +1302,13 @@ impl WorldGpu {
         texture
             .validate()
             .map_err(|e| RenderError::World(e.to_string()))?;
+        let key = texture_key(texture);
+        if let Some(&index) = self.known_textures.get(&key) {
+            return Ok(TextureHandle {
+                index,
+                generation: self.generation,
+            });
+        }
         // A GPU without block compression (a phone's Mali) gets the decoded levels (T04-130).
         let decoded;
         let mut dropped_levels = 0;
@@ -1384,6 +1413,7 @@ impl WorldGpu {
             repeat_u: texture.repeat_u,
             repeat_v: texture.repeat_v,
         });
+        self.known_textures.insert(key, index);
         Ok(TextureHandle {
             index,
             generation: self.generation,

@@ -552,14 +552,21 @@ pub(crate) struct ProjectileModels {
 }
 
 impl ProjectileModels {
-    /// Read and upload every projectile file's body now. Returns how many there are.
-    pub(crate) fn preload(&mut self, renderer: &mut Renderer, vfs: &dyn Vfs) -> usize {
+    /// Every projectile file there is, for [`Self::load`].
+    pub(crate) fn sources(&mut self, renderer: &Renderer, vfs: &dyn Vfs) -> Vec<ProjectileSource> {
         self.keep_up(renderer);
-        let sources: Vec<ProjectileSource> = self.files(vfs).keys().copied().collect();
-        for source in &sources {
-            self.body(renderer, vfs, *source);
-        }
-        sources.len()
+        self.files(vfs).keys().copied().collect()
+    }
+
+    /// Read and upload the body of the file of `source` now.
+    pub(crate) fn load(
+        &mut self,
+        renderer: &mut Renderer,
+        vfs: &dyn Vfs,
+        source: ProjectileSource,
+    ) {
+        self.keep_up(renderer);
+        self.body(renderer, vfs, source);
     }
 
     /// Forget the uploads of a renderer world that is gone.

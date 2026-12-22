@@ -1,0 +1,334 @@
+//! Entering a level in steps (T03-095): once its files are read, the level still has to go to the GPU, and the models
+//! play shows later have to be read. Done in one frame that took a phone half a minute, in which no touch was
+//! answered, and Android put up "isn't responding" every five seconds. Here every frame does a [`FRAME_BUDGET`] of it
+//! behind the loading screen and the event loop runs in between.
+
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+use ss2_game::combat_fx::ProjectileSource;
+use ss2_render::Renderer;
+use ss2_render_api::scene_data::TextureData;
+use ss2_ui::Rect;
+use ss2_vfs::Vfs;
+
+use super::{Playing, combo_option};
+use crate::door_render::{DoorDraws, DoorModelCache};
+use crate::game_sound::AppAudio;
+use crate::item_render::{ItemDraws, ItemModelCache};
+use crate::level_preload::{self, PlayStep};
+use crate::level_session::{TextureUpload, upload_world};
+use crate::puppet_render::{PuppetDraws, PuppetModelCache};
+use crate::viewmodel::ViewModelCache;
+
+/// How long a frame works on the entry before the picture and the player's input have their turn. A step is not cut, so
+/// a frame can take one step longer.
+const FRAME_BUDGET: Duration = Duration::from_millis(80);
+/// The longest the entry waits for the level's sounds.
+const SOUND_WAIT: Duration = Duration::from_secs(5);
+/// The share of the loading bar that reading the level fills; the entry fills the rest.
+pub(super) const READING_SHARE: f32 = 0.6;
+/// The share of the entry's part of the bar that the textures fill.
+const TEXTURE_SHARE: f32 = 0.3;
+
+/// One thing to read and upload.
+enum Step {
+    Projectile(ProjectileSource),
+    /// Find the pieces a model breaks into: they become steps of their own.
+    Breaking(String),
+    /// The same for the model of a kind of enemy, by its parameter file.
+    BreakingKind(String),
+    Piece(String),
+    Item(String),
+    Play(PlayStep),
+}
+
+/// A level on its way to the GPU.
+pub(super) struct Entry {
+    /// The renderer's world the uploads so far belong to.
+    generation: u64,
+    /// The level's textures, dropped once they are uploaded.
+    textures: Vec<TextureData>,
+    upload: Option<TextureUpload>,
+    steps: VecDeque<Step>,
+    done: usize,
+    /// Since when only the sounds are waited for.
+    waiting: Option<Instant>,
+    started: Instant,
+    frames: u32,
+    longest: (Duration, &'static str),
+}
+
+impl Entry {
+    /// Start it: the world of `renderer` is emptied.
+    pub(super) fn start(
+        renderer: &mut Renderer,
+        playing: &Playing,
+        textures: Vec<TextureData>,
+    ) -> Result<Self, String> {
+        let upload = TextureUpload::begin(renderer, playing.session.scene())?;
+        Ok(Self {
+            generation: renderer.world_generation(),
+            textures,
+            upload: Some(upload),
+            steps: VecDeque::new(),
+            done: 0,
+            waiting: None,
+            started: Instant::now(),
+            frames: 0,
+            longest: (Duration::ZERO, ""),
+        })
+    }
+
+    /// Whether its uploads are still there (a GPU device rebuild drops them).
+    pub(super) fn belongs_to(&self, renderer: &Renderer) -> bool {
+        self.generation == renderer.world_generation()
+    }
+
+    /// The textures it holds, for an entry that starts over.
+    pub(super) fn into_textures(self) -> Vec<TextureData> {
+        self.textures
+    }
+
+    /// The loading bar, 0 to 1.
+    pub(super) fn displayed(&self) -> f32 {
+        let own = match &self.upload {
+            Some(upload) => upload.share() * TEXTURE_SHARE,
+            None => {
+                let all = (self.done + self.steps.len()).max(1);
+                TEXTURE_SHARE + (1.0 - TEXTURE_SHARE) * self.done as f32 / all as f32
+            }
+        };
+        READING_SHARE + (1.0 - READING_SHARE) * own
+    }
+
+    /// Work for a frame's share of time. `true` once the level is ready to play.
+    pub(super) fn frame(
+        &mut self,
+        renderer: &mut Renderer,
+        vfs: Option<&dyn Vfs>,
+        playing: &mut Playing,
+        sound: &mut AppAudio,
+        combo: bool,
+    ) -> Result<bool, String> {
+        let began = Instant::now();
+        self.frames += 1;
+        while began.elapsed() < FRAME_BUDGET {
+            let step = Instant::now();
+            let what = if let Some(upload) = self.upload.as_mut() {
+                if upload.step(renderer, playing.session.scene(), &self.textures) {
+                    "texture"
+                } else {
+                    self.finish_world(renderer, vfs, playing, combo)?;
+                    "world"
+                }
+            } else if let Some(next) = self.steps.pop_front() {
+                self.done += 1;
+                match vfs {
+                    Some(vfs) => self.run(next, renderer, vfs, playing),
+                    None => "nothing",
+                }
+            } else {
+                let since = *self.waiting.get_or_insert_with(Instant::now);
+                if !sound.level_loaded(FRAME_BUDGET / 2, since.elapsed() >= SOUND_WAIT) {
+                    return Ok(false);
+                }
+                tracing::info!(
+                    ms = self.started.elapsed().as_millis(),
+                    frames = self.frames,
+                    steps = self.done,
+                    longest_ms = self.longest.0.as_millis(),
+                    longest = self.longest.1,
+                    "level entered in steps"
+                );
+                return Ok(true);
+            };
+            self.longest = self.longest.max((step.elapsed(), what));
+        }
+        Ok(false)
+    }
+
+    /// The textures are up: the rest of the world, and the list of what is to be read for play.
+    fn finish_world(
+        &mut self,
+        renderer: &mut Renderer,
+        vfs: Option<&dyn Vfs>,
+        playing: &mut Playing,
+        combo: bool,
+    ) -> Result<(), String> {
+        let Some(upload) = self.upload.take() else {
+            return Ok(());
+        };
+        let uploaded = upload_world(renderer, playing.session.scene(), upload)?;
+        self.textures = Vec::new();
+        tracing::info!(level = %playing.name, report = ?uploaded.report, "level on the GPU");
+        // RFC 0013 amendment 18: the bloom bias the original's options hold.
+        if let Some(vfs) = vfs {
+            renderer.set_bloom_bias(crate::level_session::bloom_bias(vfs));
+        }
+        playing.uploaded = Some(renderer.world_generation());
+        playing.world = Some(uploaded);
+        playing.forget_uploads();
+        let Some(vfs) = vfs else {
+            return Ok(());
+        };
+        // T09-282: what can fly is read now, not in the frame it appears.
+        let gameplay = playing.session.gameplay();
+        let flying = gameplay.flying_models();
+        let kinds = gameplay.puppet_kinds();
+        let steps = &mut self.steps;
+        steps.extend(
+            (playing.projectile_models.sources(renderer, vfs).into_iter()).map(Step::Projectile),
+        );
+        steps.extend(flying.pieces.iter().cloned().map(Step::Piece));
+        steps.extend(flying.breaking.iter().cloned().map(Step::Breaking));
+        steps.extend(kinds.iter().map(|(p, _)| Step::BreakingKind(p.clone())));
+        steps.extend(flying.items.iter().cloned().map(Step::Item));
+        // The models the placed items and props show, and a broken prop's next phase.
+        steps.extend(
+            crate::item_render::warm_paths(gameplay, &flying.substitutes)
+                .into_iter()
+                .map(Step::Item),
+        );
+        // T03-047: and what a spawner or a weapon switch would read in play.
+        steps.extend(
+            level_preload::steps(gameplay, playing.weapons.as_ref(), combo)
+                .into_iter()
+                .map(Step::Play),
+        );
+        Ok(())
+    }
+
+    fn run(
+        &mut self,
+        step: Step,
+        renderer: &mut Renderer,
+        vfs: &dyn Vfs,
+        playing: &mut Playing,
+    ) -> &'static str {
+        match step {
+            Step::Projectile(source) => {
+                playing.projectile_models.load(renderer, vfs, source);
+                "projectile"
+            }
+            Step::Breaking(model) => {
+                let pieces = playing.debris.pieces_of(vfs, &model);
+                self.steps.extend(pieces.into_iter().map(Step::Piece));
+                "destruction"
+            }
+            Step::BreakingKind(params) => {
+                let pieces = playing.debris.pieces_of_kind(vfs, &params);
+                self.steps.extend(pieces.into_iter().map(Step::Piece));
+                "destruction"
+            }
+            Step::Piece(model) => {
+                playing.debris.load_piece(renderer, vfs, &model);
+                "piece"
+            }
+            Step::Item(model) => {
+                playing.item_cache.load(renderer, vfs, &model);
+                "item"
+            }
+            Step::Play(step) => {
+                step.run(
+                    renderer,
+                    vfs,
+                    &mut playing.puppet_cache,
+                    &mut playing.weapon_cache,
+                    &mut playing.viewmodels,
+                );
+                step.name()
+            }
+        }
+    }
+}
+
+impl Playing {
+    /// The renderer's world is a new one: every handle the caches hold belongs to the old one, so everything drawn is
+    /// resolved and drawn again (T09-040, T09-061, T07-055).
+    fn forget_uploads(&mut self) {
+        self.puppet_cache = PuppetModelCache::new();
+        self.puppet_draws = PuppetDraws::default();
+        self.puppet_alive_at_build = None;
+        self.item_cache = ItemModelCache::new();
+        self.item_batches = Vec::new();
+        self.item_draws = ItemDraws::default();
+        self.item_count_at_build = None;
+        self.door_cache = DoorModelCache::new();
+        self.door_batches = Vec::new();
+        self.door_draws = DoorDraws::default();
+        self.door_built = false;
+        self.script_draw.reset();
+        self.pose_memo.clear();
+        self.viewmodels = ViewModelCache::default();
+    }
+}
+
+impl super::App {
+    /// Whether a level is being entered: the world stands and the loading screen is up.
+    pub(super) fn entering(&self) -> bool {
+        matches!(&self.phase, Some(super::Phase::Playing(p)) if p.entry.is_some())
+    }
+
+    /// Let go of every finger and key when input was answered without being looked at
+    /// ([`ss2_platform::system_ui::answer_input`]): the end of a press may have been in it.
+    pub(super) fn forget_dropped_input(&mut self) {
+        if ss2_platform::system_ui::take_dropped_input() {
+            self.controls.release_all();
+            self.release_touch();
+            self.release_play_touch();
+        }
+    }
+
+    /// The frame's part of putting the level on the GPU. `true` while there is more to do: the loading screen is this
+    /// frame's picture then.
+    pub(super) fn enter_step(&mut self, visible: Option<Rect>) -> Result<bool, String> {
+        let (Some(renderer), Some(super::Phase::Playing(playing))) =
+            (self.renderer.as_mut(), self.phase.as_mut())
+        else {
+            return Ok(false);
+        };
+        let vfs = self.levels.vfs();
+        let fresh = playing.uploaded != Some(renderer.world_generation());
+        let mut entry = match playing.entry.take() {
+            Some(entry) if entry.belongs_to(renderer) => entry,
+            old if fresh => {
+                // T02-021: the first upload takes the level's textures, which are dropped once on the GPU; a later
+                // one (the device was rebuilt) reads them again.
+                let again = playing.uploaded.is_some() || old.is_some();
+                let mut textures = std::mem::take(&mut playing.textures);
+                if textures.is_empty() {
+                    textures = old.map(Entry::into_textures).unwrap_or_default();
+                }
+                if textures.is_empty() && again {
+                    textures = self.levels.reload_textures(&playing.level_id);
+                }
+                // The original's anti-aliasing option, before the level (a change of the count drops the world).
+                if let Some(vfs) = vfs {
+                    crate::level_session::apply_anti_aliasing(
+                        renderer,
+                        vfs,
+                        self.game.video.anti_aliasing,
+                    );
+                }
+                Entry::start(renderer, playing, textures)
+                    .map_err(|e| format!("cannot upload {}: {e}", playing.name))?
+            }
+            _ => return Ok(false),
+        };
+        let combo = combo_option(self.combo_weapons, &self.state.settings);
+        if entry
+            .frame(renderer, vfs, playing, &mut self.sound, combo)
+            .map_err(|e| format!("cannot upload {}: {e}", playing.name))?
+        {
+            self.forget_dropped_input();
+            return Ok(false);
+        }
+        self.loading_screen
+            .prepare(renderer, &self.levels, &playing.level_id);
+        self.loading_screen
+            .build(&playing.name, entry.displayed(), &self.menu_view, visible);
+        playing.entry = Some(entry);
+        Ok(true)
+    }
+}

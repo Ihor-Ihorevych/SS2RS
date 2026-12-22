@@ -2416,3 +2416,32 @@ fn a_new_list_keeps_the_looks_it_holds_and_draws_as_a_full_build_does() {
     assert!(picture(&mut kept, 0.0).pixels == held.pixels);
     assert_eq!(kept.batch_looks_built(), 9);
 }
+
+/// T03-095: a texture asked for twice is stored once; another one, or a new world, is not mistaken for it.
+#[test]
+fn the_same_texture_is_uploaded_once() {
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((32, 32)) else {
+        return;
+    };
+    r.clear_world();
+    let red = TextureData::solid([255, 0, 0, 255]);
+    let first = r.create_texture(&red).unwrap();
+    assert_eq!(r.create_texture(&red).unwrap(), first);
+    assert_eq!(r.texture_memory().textures, 1);
+    let blue = TextureData::solid([0, 0, 255, 255]);
+    assert_ne!(r.create_texture(&blue).unwrap(), first);
+    let clamped = TextureData {
+        repeat_u: false,
+        ..red.clone()
+    };
+    assert_ne!(
+        r.create_texture(&clamped).unwrap(),
+        first,
+        "read another way"
+    );
+    assert_eq!(r.texture_memory().textures, 3);
+    r.clear_world();
+    assert_ne!(r.create_texture(&red).unwrap(), first, "a new world");
+    assert_eq!(r.texture_memory().textures, 1);
+}

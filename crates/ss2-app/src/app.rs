@@ -74,7 +74,7 @@ use crate::input::{WizardKeys, nav_for_button, nav_for_key};
 use crate::item_render::{self, ItemDraws, ItemModelCache};
 use crate::level_end::LevelEnd;
 use crate::level_session::{
-    PoseMemo, SKY, WorldUpload, pose_attachments, pose_skinned_memo, send_static_world, upload_with,
+    PoseMemo, SKY, WorldUpload, pose_attachments, pose_skinned_memo, send_static_world,
 };
 use crate::loading_screen::LoadingScreen;
 use crate::menu_view::{self, MenuView, Place};
@@ -99,6 +99,8 @@ use ss2_ui::statistics_screen::StatisticsSound;
 
 #[path = "app_coop_menu.rs"]
 mod coop_flow;
+#[path = "app_entry.rs"]
+mod entry;
 #[path = "app_keyboard.rs"]
 mod keyboard;
 #[path = "app_movies.rs"]
@@ -143,6 +145,8 @@ struct Playing {
     /// The renderer's world generation right after this level was uploaded; another value means it must be
     /// uploaded again (a GPU device rebuild dropped it).
     uploaded: Option<u64>,
+    /// The upload and the reading of models still going on (T03-095): the world stands until it is done.
+    entry: Option<entry::Entry>,
     /// What [`upload_with`] put on the GPU, kept to re-pose attachments every frame ([`pose_attachments`]) without
     /// recreating any mesh; `None` before the first upload.
     world: Option<WorldUpload>,
@@ -813,6 +817,7 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
     let settings = effective_settings(settings_path.as_deref(), options.overrides)?;
     let mut config = WindowConfig {
         fullscreen: settings.fullscreen,
+        icon: crate::app_icon::window_icon(),
         ..WindowConfig::default()
     };
     let mut app = App::new(
@@ -1403,6 +1408,7 @@ impl App {
             coop.level_started(&mut session, &level_id);
         }
         let static_casters = crate::blob_shadow::static_casters(session.scene());
+        self.forget_dropped_input();
         tracing::info!(?laps, level = %level_id, "level entered on the main thread (ms since the call began)");
         self.phase = Some(Phase::Playing(Box::new(Playing {
             session,
@@ -1411,6 +1417,7 @@ impl App {
             level_id,
             textures,
             uploaded: None,
+            entry: None,
             world: None,
             animation_time: 0.0,
             weapons,
@@ -2532,6 +2539,12 @@ impl App {
                     }
                 }
             }
+            // T03-095: the world stands until the level is on the GPU.
+            Some(Phase::Playing(playing)) if playing.entry.is_some() => {
+                if let Some(coop) = &mut self.coop {
+                    coop.idle();
+                }
+            }
             // T08-069: in a co-op run no screen over the game stops the connection: the world goes on behind it for the
             // others (the player of this machine stands still), the snapshots keep coming in and the acknowledgements
             // go out. Without that a client was silent for the host's idle timeout and had to rejoin.
@@ -3430,6 +3443,21 @@ impl App {
         }
         let window_now = self.window.as_ref().map_or((1280, 720), |w| w.size());
         self.menu_view.set_window(window_now);
+        // T03-095: a level just loaded goes to the GPU a few steps a frame.
+        let entering = if self.is_playing() && self.wizard.is_none() {
+            let visible =
+                ScreenMetrics::for_window(window_now.0, window_now.1).map(|m| m.visible_area());
+            match self.enter_step(visible) {
+                Ok(more) => more,
+                Err(e) => {
+                    self.failure = Some(e);
+                    self.exit = true;
+                    return;
+                }
+            }
+        } else {
+            false
+        };
         // Whether the frame of `menu_view` is this frame's picture.
         let mut skinned = false;
         let menu_time = self.clock.as_secs_f32();
@@ -3498,107 +3526,18 @@ impl App {
                 }
                 let visible =
                     ScreenMetrics::for_window(window_now.0, window_now.1).map(|m| m.visible_area());
-                self.loading_screen.build(loading, &self.menu_view, visible);
+                let share = loading.displayed() * entry::READING_SHARE;
+                self.loading_screen
+                    .build(&loading.name, share, &self.menu_view, visible);
+                loading_shown = true;
+                Color([0.0, 0.0, 0.0, 1.0])
+            }
+            (Scene::Playing, Some(Phase::Playing(_))) if entering => {
+                self.draw_list.clear();
                 loading_shown = true;
                 Color([0.0, 0.0, 0.0, 1.0])
             }
             (Scene::Playing, Some(Phase::Playing(playing))) => {
-                if let Some(renderer) = self.renderer.as_mut()
-                    && playing.uploaded != Some(renderer.world_generation())
-                {
-                    // T02-021: the first upload takes the level's textures, which are dropped once on the GPU; a later
-                    // one (the device was rebuilt) reads them again.
-                    let textures = if playing.textures.is_empty() && playing.uploaded.is_some() {
-                        self.levels.reload_textures(&playing.level_id)
-                    } else {
-                        std::mem::take(&mut playing.textures)
-                    };
-                    // The original's anti-aliasing option, before the level (a change of the count drops the world).
-                    if let Some(vfs) = self.levels.vfs() {
-                        crate::level_session::apply_anti_aliasing(
-                            renderer,
-                            vfs,
-                            self.game.video.anti_aliasing,
-                        );
-                    }
-                    let result = upload_with(renderer, playing.session.scene(), &textures);
-                    drop(textures);
-                    match result {
-                        Ok(uploaded) => {
-                            tracing::info!(level = %playing.name, report = ?uploaded.report, "level on the GPU");
-                            // RFC 0013 amendment 18: the bloom bias the original's options hold.
-                            if let Some(vfs) = self.levels.vfs() {
-                                renderer.set_bloom_bias(crate::level_session::bloom_bias(vfs));
-                            }
-                            playing.uploaded = Some(renderer.world_generation());
-                            playing.world = Some(uploaded);
-                            // T09-040: a device rebuild (or the first upload) drops every mesh/texture
-                            // handle `puppet_cache` and `puppet_draws` hold too, and `base_skinned` just
-                            // changed, so puppets must be resolved and drawn again from scratch.
-                            playing.puppet_cache = PuppetModelCache::new();
-                            playing.puppet_draws = PuppetDraws::default();
-                            playing.puppet_alive_at_build = None;
-                            // T09-061: a device rebuild drops every item mesh/texture handle
-                            // `item_cache` holds too, same reasoning as the puppet reset above.
-                            playing.item_cache = ItemModelCache::new();
-                            playing.item_batches = Vec::new();
-                            playing.item_draws = ItemDraws::default();
-                            playing.item_count_at_build = None;
-                            // T07-055: same reasoning, for doors.
-                            playing.door_cache = DoorModelCache::new();
-                            playing.door_batches = Vec::new();
-                            playing.door_draws = DoorDraws::default();
-                            playing.door_built = false;
-                            playing.script_draw.reset();
-                            playing.pose_memo.clear();
-                            playing.viewmodels = ViewModelCache::default();
-                            // T09-282: what can fly is read now, not in the frame it appears.
-                            if let Some(vfs) = self.levels.vfs() {
-                                let start = std::time::Instant::now();
-                                let flying = playing.session.gameplay().flying_models();
-                                let projectiles = playing.projectile_models.preload(renderer, vfs);
-                                let kinds = playing.session.gameplay().puppet_kinds();
-                                let pieces = playing.debris.preload(renderer, vfs, &flying, &kinds);
-                                for model in &flying.items {
-                                    playing.item_cache.load(renderer, vfs, model);
-                                }
-                                // The models the placed items and props show, and a broken prop's next phase:
-                                // the first frame and the first break read them here, not in play.
-                                playing.item_cache.warm(
-                                    renderer,
-                                    vfs,
-                                    playing.session.gameplay(),
-                                    &flying.substitutes,
-                                );
-                                tracing::info!(
-                                    projectiles,
-                                    pieces,
-                                    items = flying.items.len(),
-                                    ms = start.elapsed().as_millis(),
-                                    "flying models loaded"
-                                );
-                                // T03-047: and what a spawner or a weapon switch would read in play.
-                                crate::level_preload::preload(
-                                    renderer,
-                                    vfs,
-                                    playing.session.gameplay(),
-                                    &mut playing.puppet_cache,
-                                    &mut playing.weapon_cache,
-                                    &mut playing.viewmodels,
-                                    playing.weapons.as_ref(),
-                                    combo_option(self.combo_weapons, &self.state.settings),
-                                );
-                            }
-                            // T07-091: the level's sounds were loading beside all of the above.
-                            self.sound.finish_level_load();
-                        }
-                        Err(e) => {
-                            self.failure = Some(format!("cannot upload {}: {e}", playing.name));
-                            self.exit = true;
-                            return;
-                        }
-                    }
-                }
                 // T09-040/T09-061: resolve and draw every living puppet's and still-in-the-world
                 // item's own model, falling back to `debug_viz::draw_puppets`/`draw_items`'s box
                 // for any left unresolved. Items never spawn mid-level (only ever lose members,
@@ -4879,7 +4818,7 @@ impl AppHandler for App {
         profiling::frame();
         let started = Instant::now();
         // The frame that enters a level (spawning, the first upload) is not one of play.
-        let was_playing = self.is_playing();
+        let was_playing = self.is_playing() && !self.entering();
         // T10-123: the options' controller dead zone reaches the pad reader at once, in menus and in play.
         ss2_platform::gamepad::shared_stick_dead_zone().set(
             ss2_platform::gamepad::stick_dead_zone_of_slider(

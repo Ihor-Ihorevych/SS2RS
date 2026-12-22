@@ -268,3 +268,16 @@ Roadmap track T03: a run on the emulator and a device, the AAB and a release key
 follow-ups (T03-060 to T03-062, T03-064); a run of the lifecycle work above on a device (T03-050); touch follow-ups (T03-071 to T03-073); input glue and `GameActivity` for the soft keyboard (T03-021); signing and policy notes (T03-024);
 thermal and memory behaviour (T03-022, T03-023). The renderer's Vulkan path, the audio device (`cpal`, AAudio) and the
 frame time on a phone are now seen ("Phone play notes" above).
+
+## The icon
+
+`crates/ss2-app/assets/app_icon.svg` is the drawing. The launcher's pictures in `crates/ss2-android/res` are made from it; after a change run
+`cargo test -p ss2-app --lib write_the_android_pictures -- --ignored` and commit them.
+
+## "Isn't responding"
+
+Android shows that window when a touch or a key has waited five seconds. What the app was doing then is on record, with the phone on USB:
+`adb shell dumpsys activity exit-info io.github.ihorihorevych.ss2rs`, `adb shell dumpsys dropbox --print data_app_anr` (every thread's stack; look
+for `android_main`). The release library has no names: build the same commit with `CARGO_PROFILE_ANDROID_STRIP=none` and
+`CARGO_PROFILE_ANDROID_DEBUG=line-tables-only` and give the addresses to the NDK's `llvm-symbolizer`. Work on the game's thread that takes
+longer than a moment belongs on another thread or in steps over several frames (`ss2-app/src/app_entry.rs`).

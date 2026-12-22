@@ -3,7 +3,7 @@
 //! the characters (T09-215: the neanderthal's shield, a body's club) are such pieces too, and the
 //! body parts and flesh of a puppet that burst apart as it died.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ss2_core::math::{Mat4, Vec3};
 use ss2_format_mdl::{DestructionDebris, DestructionShaker};
@@ -11,7 +11,6 @@ use ss2_game::combat_fx::{CombatFx, DeathBurst};
 use ss2_game::debris::{
     BlastPush, Debris, ModelBreak, Piece, PieceBody, destruction_of, piece_body,
 };
-use ss2_game::entities::FlyingModels;
 use ss2_game::model_clips::puppet_model_path;
 use ss2_game::shaker::ShakingParams;
 use ss2_physics::controller::FluidColumn;
@@ -46,36 +45,28 @@ pub(crate) struct DebrisView {
 }
 
 impl DebrisView {
-    /// Read and upload now what `flying` can throw (T09-282) and what the `kinds` of puppet burst
-    /// into (parameter file first), so that the first break or death does not stop the frame for
-    /// it. Returns how many piece models there are.
-    pub(crate) fn preload(
-        &mut self,
-        renderer: &mut Renderer,
-        vfs: &dyn Vfs,
-        flying: &FlyingModels,
-        kinds: &[(String, Option<String>)],
-    ) -> usize {
+    /// The models of the pieces the model at `model` breaks into, for [`Self::load_piece`].
+    pub(crate) fn pieces_of(&mut self, vfs: &dyn Vfs, model: &str) -> BTreeSet<String> {
+        self.effects_of(vfs, model)
+            .iter()
+            .flat_map(|effect| effect.alternatives.iter().map(|a| a.model.clone()))
+            .collect()
+    }
+
+    /// [`Self::pieces_of`] the model of the characters of the parameter file `params`.
+    pub(crate) fn pieces_of_kind(&mut self, vfs: &dyn Vfs, params: &str) -> BTreeSet<String> {
+        self.model_of(vfs, params)
+            .map(|model| self.pieces_of(vfs, &model))
+            .unwrap_or_default()
+    }
+
+    /// Read and upload the piece `model` now, not in the frame it first flies.
+    pub(crate) fn load_piece(&mut self, renderer: &mut Renderer, vfs: &dyn Vfs, model: &str) {
         self.keep_up(renderer);
-        let mut pieces = flying.pieces.clone();
-        let mut breaking = flying.breaking.clone();
-        breaking.extend(
-            kinds
-                .iter()
-                .filter_map(|(params, _)| self.model_of(vfs, params)),
-        );
-        for model in &breaking {
-            for effect in self.effects_of(vfs, model) {
-                pieces.extend(effect.alternatives.iter().map(|a| a.model.clone()));
-            }
-        }
-        for model in &pieces {
-            self.bodies
-                .entry(model.to_ascii_lowercase())
-                .or_insert_with(|| piece_body(vfs, model).unwrap_or_default());
-            self.models.load(renderer, vfs, model);
-        }
-        pieces.len()
+        self.bodies
+            .entry(model.to_ascii_lowercase())
+            .or_insert_with(|| piece_body(vfs, model).unwrap_or_default());
+        self.models.load(renderer, vfs, model);
     }
 
     /// Forget the uploads of a renderer world that is gone.
