@@ -1141,6 +1141,19 @@ impl App {
             match request {
                 ConsoleRequest::Quit => self.exit = true,
                 ConsoleRequest::Players => self.print_players(), // T08-062
+                ConsoleRequest::Kick(slot) => {
+                    let (text, kind) = match &mut self.coop {
+                        Some(coop) if !coop.is_client() => match coop.kick(slot) {
+                            Some(name) => (format!("{name} was thrown out"), LineKind::Output),
+                            None => (format!("nobody sits in slot {slot}"), LineKind::Error),
+                        },
+                        _ => (
+                            "only the host of a co-op game can do that".to_owned(),
+                            LineKind::Error,
+                        ),
+                    };
+                    self.dev.print(text, kind);
+                }
                 ConsoleRequest::Map(id) => {
                     let known = self
                         .levels
