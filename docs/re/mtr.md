@@ -209,6 +209,28 @@ times the vertex colour (the light probe times the constant colour; alpha the fr
 (n · v)` times the colour's alpha, times a fog factor) times the reflection times 8 is the result. The flat program
 (no waves) passes the normal unchanged.
 
+### Blend layers (T04-133, from the shipped `BlendLayersShader_*` programs in `Bin/GPU-Programs.asm`, `shaders.md` and the retail materials)
+
+`CBlendShaderArgs`: `.1` colour; the texture groups `.10`, `.20`, `.30` are texture, UV map (+1), **mask** (+2),
+**mask as shade** (+3), stretch U/V (+4, +5), offset U/V (+6, +7), rotation (+9); `.40` is texture, UV map, stretch U/V
+(+2, +3), offset U/V (+4, +5). The mask-as-shade switch is also set on textures that are no mask, where it does nothing.
+
+The surface is lit and coloured as the shade class: colour x light x 4 (x 2 when full bright), in stored values. With
+`Tn` the texture of slot `n`:
+
+- slot 1 is a mask: the surface is `T2`, its opacity `T1.a x T2.a x colour.a`;
+- slot 2 is a mask: the surface is `T1` with `T3` laid over it by `T2.a x T3.a`, its opacity `T1.a x colour.a`;
+- slot 3 is a mask (with slot 1): `T4` is laid over `T2` by `T3.a x T4.a`;
+- a mask that is a shade, and a texture no mask lays over anything, multiply the result by twice their colour.
+
+The class is the only config of 18 of the 28 retail models with it (the swamp's banks, the snowy rocks and mountain,
+the lava falls, a canyon part, a waterfall, the grass edges of wooden platforms, which no level places) and a later one
+of 10 (`cave_16`, 7, over a terrain config; the `dm_towers` towers, 3, over a shade config).
+
+**Argument names (inferred).** `N texture`, `N stretch U` and so on with N counted from 0 as in the shade class: the
+towers' configs have `2 texture` and `2 uvmap` modifiers where slot 3 is empty (their lightmap as a shade), and the lava
+scrolls `0 offset V` and `2 offset V`, its two pictures, not its mask.
+
 ### Refraction (T04-078, from the refraction shader's code and the shipped `RefractionShader_*` programs in `Bin/GPU-Programs.asm`)
 
 Members of `CRefractionShaderArgs` (display names from the string table of `Shaders.dll`; numbers checked against the

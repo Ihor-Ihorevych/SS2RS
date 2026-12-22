@@ -1160,6 +1160,17 @@ pass as the disc of amendment 38; the renderer only draws the picture:
   it (amendment 19) in place of a constant, or by a half light when full bright or without lights; without a mask texture
   the mask is mid grey.
 
+### Amendment 42: blend-layers materials (T04-133)
+
+- `ShadeMaterial::layers: Option<BlendLayers>` is new, and `ss2_render::ShadeLook::layers` with it: the game's
+  blend-layers class (`docs/re/mtr.md`, "Blend layers") is a shade material whose base and shade textures are combined by
+  masks in place of being multiplied. `BlendLayers` says which of the first three textures are masks, which of those
+  shade too, and which of the part's coordinates the base texture is read on (a pass's may be on the second or third ones;
+  `ShadeMaterial::reads_second_uvs` and `reads_third_uvs` count it). A renderer that ignores it draws the base texture
+  times the others.
+- The later configs of a layered ground (amendment 15) are drawn now: the app sends them as a world batch of passes
+  alone, the first with `replaces_base`. The part's second coordinates stay the ground's mask's.
+
 ## Open questions
 
 - The UV v-direction and front-face winding of meshes are not yet verified (`docs/re/bmf.md`). The first

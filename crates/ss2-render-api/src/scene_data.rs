@@ -419,12 +419,70 @@ pub struct ShadeMaterial {
     /// As [`ShadeMaterial::second_uv`], for the textures on a third UV map: the part's third coordinates (the part's
     /// `third_uvs` in `ss2-world`; RFC 0013 amendment 35, T04-086: `Stain06`). A texture is on one set at most.
     pub third_uv: [bool; 4],
+    /// The game's blend-layers material (RFC 0013 amendment 42, T04-133): how the base texture and the shade textures
+    /// are combined, in place of multiplying them all; `None` for a shade material.
+    pub layers: Option<BlendLayers>,
     /// What the material's modifiers change over time (RFC 0013 amendment 22); `None` for a still material. The
     /// numbers above are its look before any modifier runs.
     pub animation: Option<Arc<ShadeAnimation>>,
 }
 
+/// How the game's blend-layers material (`CBlendShaderArgs`, `docs/re/mtr.md` "Blend layers") combines its up to four
+/// textures, the base texture the first and the shade textures the others; lit and coloured as a shade material.
+///
+/// A **mask** is seen by its alpha alone: a mask in slot 2 or 3 lays the texture after it over the one before it, by the
+/// two alphas' product. With a mask in slot 1 the second texture is the surface and that product is its opacity;
+/// otherwise the first texture is the surface and its opacity its own. A mask that is also a **shade** multiplies the
+/// result by twice its colour, and so does a texture that no mask lays over anything.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BlendLayers {
+    /// Which of the first three textures are masks.
+    pub masks: [bool; 3],
+    /// Which of those masks shade the result with their colour too.
+    pub mask_shades: [bool; 3],
+    /// The first texture is read on the part's second coordinates.
+    pub base_second_uv: bool,
+    /// The first texture is read on the part's third coordinates.
+    pub base_third_uv: bool,
+}
+
+impl BlendLayers {
+    /// The textures the masks need: a mask in the first or second place one more after the next, a mask in the third
+    /// a fourth. `textures` counts them all, the first included.
+    pub fn is_drawable(&self, textures: usize) -> bool {
+        let [first, second, third] = self.masks;
+        textures >= 2
+            && !(first && second)
+            && !(second && third)
+            && (first || second)
+            && (!second || textures >= 3)
+            && (!third || textures >= 4)
+    }
+
+    /// The flags as the renderer's shader reads them: the masks in bits 0 to 2, those that shade in bits 3 to 5, the
+    /// first texture's coordinates in bits 6 (second) and 7 (third).
+    pub fn bits(&self) -> u32 {
+        self.masks
+            .iter()
+            .chain(&self.mask_shades)
+            .chain([&self.base_second_uv, &self.base_third_uv])
+            .enumerate()
+            .map(|(i, b)| u32::from(*b) << i)
+            .sum()
+    }
+}
+
 impl ShadeMaterial {
+    /// Whether a texture of it is read on the part's second coordinates.
+    pub fn reads_second_uvs(&self) -> bool {
+        self.second_uv.contains(&true) || self.layers.is_some_and(|l| l.base_second_uv)
+    }
+
+    /// Whether a texture of it is read on the part's third coordinates.
+    pub fn reads_third_uvs(&self) -> bool {
+        self.third_uv.contains(&true) || self.layers.is_some_and(|l| l.base_third_uv)
+    }
+
     /// The identity mapping of [`ShadeMaterial::base_uv`].
     pub const IDENTITY_UV: [f32; 6] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
 
