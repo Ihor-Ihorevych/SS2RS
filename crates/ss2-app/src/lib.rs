@@ -22,6 +22,7 @@ mod coop_lan;
 mod coop_net;
 #[allow(dead_code)]
 mod coop_runtime;
+mod coop_upnp;
 mod crosshair;
 mod cutscene_view;
 mod data_location;

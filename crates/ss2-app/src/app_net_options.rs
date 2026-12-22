@@ -11,6 +11,7 @@ impl App {
         let prefs = &self.coop_ux.prefs;
         self.dev.set_net_graph(prefs.net_graph_on());
         crate::coop_net::set_max_players(prefs.host_max_players());
+        crate::coop_upnp::set_enabled(prefs.router_port_on());
     }
 
     /// The Network page's co-op rows changed: read them, keep the preferences in `coop.toml` and put them to work.
@@ -35,6 +36,7 @@ impl App {
         self.coop_ux.prefs = new;
         self.dev.set_net_graph(graph_row);
         crate::coop_net::set_max_players(self.coop_ux.prefs.host_max_players());
+        crate::coop_upnp::set_enabled(self.coop_ux.prefs.router_port_on());
         if moved {
             self.coop_ux.save_prefs();
         }

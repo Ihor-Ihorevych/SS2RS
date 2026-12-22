@@ -53,6 +53,8 @@ pub(crate) struct CoopPrefs {
     pub(crate) net_graph: Option<bool>,
     /// Whether the scoreboard shows ping and loss.
     pub(crate) scoreboard_ping: Option<bool>,
+    /// Whether a hosted game asks the router to forward its UDP port (UPnP, T08-087). Off unless chosen: it opens a port to the internet.
+    pub(crate) open_router_port: Option<bool>,
 }
 
 /// The port of a hosted game when none was chosen.
@@ -88,6 +90,11 @@ impl CoopPrefs {
     pub(crate) fn scoreboard_ping_on(&self) -> bool {
         self.scoreboard_ping.unwrap_or(true)
     }
+
+    /// Whether a hosted game asks the router to forward its port (off unless chosen).
+    pub(crate) fn router_port_on(&self) -> bool {
+        self.open_router_port.unwrap_or(false)
+    }
 }
 
 impl CoopPrefs {
@@ -109,6 +116,7 @@ impl CoopPrefs {
                 "max_players" => prefs.max_players = value.parse().ok(),
                 "net_graph" => prefs.net_graph = parse_flag(&value),
                 "scoreboard_ping" => prefs.scoreboard_ping = parse_flag(&value),
+                "open_router_port" => prefs.open_router_port = parse_flag(&value),
                 _ => {}
             }
         }
@@ -136,6 +144,9 @@ impl CoopPrefs {
         }
         if let Some(on) = self.scoreboard_ping {
             out.push_str(&format!("scoreboard_ping = {on}\n"));
+        }
+        if let Some(on) = self.open_router_port {
+            out.push_str(&format!("open_router_port = {on}\n"));
         }
         out
     }
@@ -168,6 +179,7 @@ mod tests {
             max_players: Some(6),
             net_graph: Some(true),
             scoreboard_ping: Some(false),
+            open_router_port: Some(true),
         };
         assert_eq!(CoopPrefs::parse(&p.render()), p);
         assert_eq!(CoopPrefs::parse("junk\nname = \n"), CoopPrefs::default());
@@ -180,6 +192,7 @@ mod tests {
         assert_eq!(none.host_max_players(), 4);
         assert!(!none.net_graph_on());
         assert!(none.scoreboard_ping_on());
+        assert!(!none.router_port_on(), "a port is never opened unasked");
         let odd = CoopPrefs::parse(
             "port = 80\nmax_players = 200\nnet_graph = maybe\nscoreboard_ping = off\n",
         );

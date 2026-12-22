@@ -17,6 +17,7 @@ pub(crate) const PORT: &str = "host_port";
 pub(crate) const MAX_PLAYERS: &str = "max_players";
 pub(crate) const NET_GRAPH: &str = "net_graph";
 pub(crate) const SCOREBOARD_PING: &str = "scoreboard_ping";
+pub(crate) const OPEN_ROUTER_PORT: &str = "open_router_port";
 
 /// The name a player has until he types one (the CO-OP screen's own first name).
 pub(crate) const DEFAULT_NAME: &str = "Sam";
@@ -70,6 +71,13 @@ pub(crate) fn rows() -> Vec<RowSpec> {
             "on",
         )
         .hint("The scoreboard (held in a co-op game) lists each player's ping and loss."),
+        RowSpec::new(
+            OPEN_ROUTER_PORT,
+            "Open port on router",
+            RowKind::Toggle,
+            "off",
+        )
+        .hint("Host only: asks your router (UPnP) to forward the host port while you host. From the next game."),
     ]
 }
 
@@ -91,6 +99,7 @@ pub(crate) fn load(screen: &mut SettingsScreen, prefs: &CoopPrefs, net_graph_now
             SCOREBOARD_PING,
             on_off(prefs.scoreboard_ping_on()).to_owned(),
         ),
+        (OPEN_ROUTER_PORT, on_off(prefs.router_port_on()).to_owned()),
     ];
     for (id, text) in values {
         if screen.row(id).is_some()
@@ -134,6 +143,11 @@ pub(crate) fn prefs_over(screen: &SettingsScreen, base: &CoopPrefs) -> CoopPrefs
     {
         out.scoreboard_ping = Some(on);
     }
+    if let Some(on) = screen.applied(OPEN_ROUTER_PORT).map(|t| t == "on")
+        && on != base.router_port_on()
+    {
+        out.open_router_port = Some(on);
+    }
     out
 }
 
@@ -153,6 +167,11 @@ mod tests {
         assert_eq!(s.applied(NAME), Some("Sam"));
         assert_eq!(s.applied(PORT), Some("25600"));
         assert_eq!(s.applied(MAX_PLAYERS), Some("4"));
+        assert_eq!(
+            s.applied(OPEN_ROUTER_PORT),
+            Some("off"),
+            "off unless chosen"
+        );
         assert_eq!(prefs_over(&s, &CoopPrefs::default()), CoopPrefs::default());
     }
 
@@ -164,6 +183,7 @@ mod tests {
             max_players: Some(6),
             net_graph: Some(true),
             scoreboard_ping: Some(false),
+            open_router_port: Some(true),
             ..CoopPrefs::default()
         };
         let mut s = screen();
@@ -173,6 +193,7 @@ mod tests {
         assert_eq!(s.applied(MAX_PLAYERS), Some("6"));
         assert_eq!(s.applied(NET_GRAPH), Some("on"));
         assert_eq!(s.applied(SCOREBOARD_PING), Some("off"));
+        assert_eq!(s.applied(OPEN_ROUTER_PORT), Some("on"));
         assert_eq!(prefs_over(&s, &base), base, "nothing moved");
         // Edit and apply: the name, the port and the toggles.
         s.set_text(NAME, "Bob").unwrap();
@@ -180,6 +201,7 @@ mod tests {
         s.set_text(MAX_PLAYERS, "8").unwrap();
         s.set_text(NET_GRAPH, "off").unwrap();
         s.set_text(SCOREBOARD_PING, "on").unwrap();
+        s.set_text(OPEN_ROUTER_PORT, "off").unwrap();
         s.apply(0.0).unwrap();
         let out = prefs_over(&s, &base);
         assert_eq!(out.name.as_deref(), Some("Bob"));
@@ -187,6 +209,7 @@ mod tests {
         assert_eq!(out.max_players, Some(8));
         assert_eq!(out.net_graph, Some(false));
         assert_eq!(out.scoreboard_ping, Some(true));
+        assert_eq!(out.open_router_port, Some(false));
         // And the file round-trips.
         assert_eq!(CoopPrefs::parse(&out.render()), out);
     }

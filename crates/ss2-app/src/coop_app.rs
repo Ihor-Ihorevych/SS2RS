@@ -18,6 +18,8 @@ use crate::coop_runtime::{
 const ENDED_AFTER: f32 = 3.0;
 /// Seconds the host's "join here" banner stays on the screen.
 const HOST_NOTE_SECONDS: f32 = 12.0;
+/// T08-087: seconds the banner stays when the router's answer arrives (the host needs time to read an address).
+const ROUTER_NOTE_SECONDS: f32 = 20.0;
 /// T08-078: how often the link figures go to the log.
 const STATS_LOG_SECONDS: f32 = 5.0;
 
@@ -52,6 +54,10 @@ pub(crate) struct CoopApp {
     host_on_stats: bool,
     /// T08-062: a host's addresses to join, shown in a banner for the first seconds.
     host_note: Option<(String, f32)>,
+    /// T08-087: the router is asked to forward the host's port while this lives.
+    mapper: Option<ss2_transport::upnp::PortMapper>,
+    /// T08-087: what the router said, as the banner's second line, and the version of the status it was made from.
+    router_line: Option<(String, u64)>,
     /// T08-069: the name of the local player (`--name`, the menu field or the saved preference).
     name: String,
     /// T08-019b: a host answers the LAN search while this lives.
@@ -91,6 +97,16 @@ impl CoopApp {
             }
             Live::Client { .. } => None,
         };
+        let mapper = match &live {
+            Live::Host { port, .. } => crate::coop_upnp::start(*port),
+            Live::Client { .. } => None,
+        };
+        let router_line = match (&mapper, &live) {
+            (Some(m), Live::Host { port, .. }) => {
+                Some((crate::coop_upnp::lines(m.status().1, *port).0, m.status().0))
+            }
+            _ => None,
+        };
         let beacon = match &live {
             Live::Host { port, .. } => crate::coop_discovery::HostBeacon::open(*port),
             Live::Client { .. } => None,
@@ -107,6 +123,8 @@ impl CoopApp {
             ended_for: 0.0,
             host_on_stats: false,
             host_note,
+            mapper,
+            router_line,
             name: coop_runtime::sanitize_player_name(&args.name, 0),
             left: false,
         })
@@ -172,6 +190,7 @@ impl CoopApp {
             self.ended_for = 0.0;
         }
         self.announce(now);
+        self.poll_router();
         match &mut self.live {
             Live::Host { rt, .. } => rt.idle(now),
             Live::Client { rt, .. } => rt.idle(now),
@@ -187,6 +206,33 @@ impl CoopApp {
         beacon.poll(now_us, &self.name, &self.level, players);
     }
 
+    /// T08-087: shows what the router said when it says something new. The public address goes to the screen, never to the log.
+    fn poll_router(&mut self) {
+        let (Some(mapper), Live::Host { port, .. }) = (&self.mapper, &self.live) else {
+            return;
+        };
+        let (version, status) = mapper.status();
+        if self
+            .router_line
+            .as_ref()
+            .is_some_and(|(_, v)| *v == version)
+        {
+            return;
+        }
+        let (line, log) = crate::coop_upnp::lines(status, *port);
+        tracing::info!("co-op: {log}");
+        self.router_line = Some((line, version));
+        // The banner comes back for the answer.
+        let base = self.host_note.take().map_or_else(
+            || {
+                let addrs = crate::coop_lan::lan_addresses();
+                ss2_ui::coop_addr::banner_line(&addrs, *port)
+            },
+            |(text, _)| text,
+        );
+        self.host_note = Some((base, ROUTER_NOTE_SECONDS));
+    }
+
     /// One playing frame: instead of `session.update`, the session is stepped by the co-op loop (the host steps every
     /// seat, the client predicts its own and applies the host's snapshots). `input.look` turns the view first, so the
     /// loop works with the absolute view a [`NetInput`] carries.
@@ -197,6 +243,7 @@ impl CoopApp {
             self.ended_for = 0.0;
         }
         self.announce(self.clock.now_us());
+        self.poll_router();
         let (yaw, pitch) = session.turn_view(input.look);
         let mut local: NetInput = net_from_play(input, yaw, pitch, 0, 0, 0);
         self.keys.apply(&mut local, dt);
@@ -373,7 +420,10 @@ impl CoopApp {
             return self
                 .host_note
                 .as_ref()
-                .map(|(text, _)| (text.clone(), false));
+                .map(|(text, _)| match &self.router_line {
+                    Some((line, _)) => (format!("{text}\n{line}"), false),
+                    None => (text.clone(), false),
+                });
         };
         if self.level.is_empty() && matches!(rt.state(), ConnState::Connected(_)) {
             return Some(("Waiting for the host to choose the level...".into(), true));
@@ -440,6 +490,8 @@ impl CoopApp {
                 rt.idle(now);
             }
         }
+        // T08-087: the clients were told first; now the router forgets the port (a few seconds at most).
+        self.mapper = None;
     }
 
     /// A client's connection state (tests).
@@ -492,13 +544,18 @@ pub(crate) fn requested() -> Option<&'static CoopArgs> {
 #[path = "coop_app_tests.rs"]
 mod tests;
 
-/// Draw `text` over the screen: on a black picture when `cover` (no world to show yet), else on a strip.
+/// Draw `text` over the screen: on a black picture when `cover` (no world to show yet), else on a strip. A `\n` starts another line
+/// (T08-087: the host's banner has the router's answer on a second one, in smaller type).
 pub(crate) fn draw_banner(list: &mut ss2_ui::DrawList, text: &str, cover: bool) {
     use ss2_ui::{CANVAS_H, CANVAS_W, Color, Quad, Rect, TextAlign, TextRun, Vec2};
+    const STEP: f32 = 46.0;
+    let lines: Vec<&str> = text.lines().collect();
+    let extra = lines.len().saturating_sub(1) as f32 * STEP;
+    let first_y = CANVAS_H * 0.46 - extra / 2.0;
     let (y, h, alpha) = if cover {
         (0.0, CANVAS_H, 1.0)
     } else {
-        (CANVAS_H * 0.42, 140.0, 0.6)
+        (first_y - 0.04 * CANVAS_H, 140.0 + extra, 0.6)
     };
     list.quads.push(Quad {
         rect: Rect {
@@ -509,14 +566,16 @@ pub(crate) fn draw_banner(list: &mut ss2_ui::DrawList, text: &str, cover: bool) 
         },
         color: Color([0.0, 0.0, 0.0, alpha]),
     });
-    list.texts.push(TextRun {
-        pos: Vec2 {
-            x: CANVAS_W / 2.0,
-            y: CANVAS_H * 0.46,
-        },
-        text: text.to_owned().into(),
-        size: 48.0,
-        color: Color([1.0, 0.9, 0.5, 1.0]),
-        align: TextAlign::Center,
-    });
+    for (i, line) in lines.iter().enumerate() {
+        list.texts.push(TextRun {
+            pos: Vec2 {
+                x: CANVAS_W / 2.0,
+                y: first_y + STEP * i as f32,
+            },
+            text: (*line).to_owned().into(),
+            size: if i == 0 { 48.0 } else { 34.0 },
+            color: Color([1.0, 0.9, 0.5, 1.0]),
+            align: TextAlign::Center,
+        });
+    }
 }
