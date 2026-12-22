@@ -7,5 +7,6 @@ pub mod geometry;
 pub mod lagcomp;
 pub mod query;
 pub mod spatial;
+pub mod stride;
 mod turned;
 pub mod visibility;

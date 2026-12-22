@@ -25,6 +25,7 @@ mod author.
 
 ### Fixed
 
+- Footsteps come at the pace of the original's animations (about five a second at a run, not eight), slower when you crouch.
 - Enemies carry on after a load exactly as they would have without it; they all used to look around again at once.
 - `--chapter NAME` puts the player where that chapter starts, not at the start of the level.
 - Y on a gamepad no longer makes you fly. Flying is on L, and can be bound to a button in the controls.
