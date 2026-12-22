@@ -651,6 +651,7 @@ fn an_outline_is_drawn_into_its_tile_and_darkens_what_it_is_laid_on() {
     r.set_particles(&ParticleFrame {
         vertices: vec![a, b, c, a, c, d],
         batches: vec![ParticleBatch {
+            tiled: false,
             texture: Some(atlas.texture),
             blend: ParticleBlend::Darken,
             vertices: 0..6,

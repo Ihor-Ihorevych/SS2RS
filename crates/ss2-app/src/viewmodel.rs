@@ -80,7 +80,7 @@ const ZAP_GUN: u16 = 1;
 const MINIGUN: u16 = 5;
 
 /// The beam gun's beam model (`bwp_pmcModel` of its parameter file); `None` (logged) when it cannot be read.
-fn beam_model(vfs: &dyn Vfs) -> Option<BeamModel> {
+pub(crate) fn beam_model(vfs: &dyn Vfs) -> Option<BeamModel> {
     let path = ss2_game::beam_gun::load_beam_params(vfs, false)
         .ok()?
         .model?;

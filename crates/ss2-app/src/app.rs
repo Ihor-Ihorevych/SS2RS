@@ -2749,7 +2749,13 @@ impl App {
                                         );
                                         // T08-048: and the flash at their muzzle.
                                         if let Some(body) = playing.seat_bodies.get_mut(&slot) {
-                                            body.remote_fired(playing.animation_time as f32);
+                                            let now = playing.animation_time as f32;
+                                            body.remote_fired(now);
+                                            // T09-730: the word of a held trigger comes before the
+                                            // beam does.
+                                            let data = playing.weapon_cache.get(vfs, weapon);
+                                            let delay = data.map_or(0.0, |d| d.timing.spin_up_time);
+                                            body.remote_beam(weapon, now, delay);
                                         }
                                     }
                                 }
@@ -3012,6 +3018,18 @@ impl App {
                             }
                             continue;
                         }
+                        // T09-730: and so does the one the view behind him shows.
+                        match event {
+                            InventoryEvent::Weapon {
+                                event: WeaponEvent::BeamStarted,
+                                ..
+                            } => playing.player_body.beam_switched(true, time),
+                            InventoryEvent::Weapon {
+                                event: WeaponEvent::BeamStopped { .. },
+                                ..
+                            } => playing.player_body.beam_switched(false, time),
+                            _ => {}
+                        }
                         // T09-156: the beam gun's beam on screen starts and stops with the beam.
                         match event {
                             InventoryEvent::Weapon {
@@ -3145,7 +3163,9 @@ impl App {
                         }
                         // T08-048: and the flash at their muzzle.
                         if let Some(body) = playing.seat_bodies.get_mut(&slot) {
-                            body.remote_fired(playing.animation_time as f32);
+                            let now = playing.animation_time as f32;
+                            body.remote_fired(now);
+                            body.remote_beam(weapon, now, 0.0);
                         }
                     }
                 }
@@ -4348,6 +4368,22 @@ impl App {
                                 &playing.puppet_cache,
                                 playing.animation_time as f32,
                             ));
+                        }
+                    }
+                    // T09-730: the beams of the beam guns in the players' hands.
+                    if let (Some(renderer), Some(vfs)) = (self.renderer.as_mut(), self.levels.vfs())
+                    {
+                        let (session, cache) = (&playing.session, &playing.puppet_cache);
+                        let time = playing.animation_time as f32;
+                        let me = session.local_player();
+                        let bodies = std::iter::once((me, &mut playing.player_body))
+                            .chain(playing.seat_bodies.iter_mut().map(|(s, b)| (*s, b)));
+                        for (seat, body) in bodies {
+                            let Some(info) = session.player_info(seat) else {
+                                continue;
+                            };
+                            let world = session.collision_world();
+                            glow.extend(body.beam_glow(renderer, vfs, cache, world, &info, time));
                         }
                     }
                     // T09-014: the tracers, in the same blended pass.

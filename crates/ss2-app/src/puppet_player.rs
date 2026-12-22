@@ -144,6 +144,8 @@ pub(crate) struct PlayerBody {
     last_remote_flash: Option<f32>,
     /// The next flash of another player's shot is on the left-hand weapon (dual weapons alternate; T08-048).
     next_flash_left: bool,
+    /// The beam gun's beam (T09-730).
+    beam: beam::BodyBeam,
     /// T09-009: who this player chose to look like, and the character when it is not Sam.
     look_id: String,
     look: Option<PlayerLook>,
@@ -601,6 +603,15 @@ impl PlayerBody {
         left
     }
 
+    /// The textures of another world are gone.
+    fn forget_old_textures(&mut self, renderer: &Renderer) {
+        let generation = renderer.world_generation();
+        if self.textures_for != Some(generation) {
+            self.textures.clear();
+            self.textures_for = Some(generation);
+        }
+    }
+
     /// The flare's texture at `path` on the GPU, loaded the first time (drawn white when it cannot be).
     fn texture(
         &mut self,
@@ -608,11 +619,7 @@ impl PlayerBody {
         vfs: &dyn Vfs,
         path: &str,
     ) -> Option<TextureHandle> {
-        let generation = renderer.world_generation();
-        if self.textures_for != Some(generation) {
-            self.textures.clear();
-            self.textures_for = Some(generation);
-        }
+        self.forget_old_textures(renderer);
         *self
             .textures
             .entry(path.to_ascii_lowercase())
@@ -679,6 +686,7 @@ impl PlayerBody {
             let (blend, texture) = (flare.blend, flare.texture.clone());
             let texture = texture.and_then(|t| self.texture(renderer, vfs, &t));
             runs.push(GlowRun {
+                tiled: false,
                 texture,
                 blend,
                 vertices,
@@ -690,6 +698,9 @@ impl PlayerBody {
 
 #[path = "puppet_player_ride.rs"]
 mod ride;
+
+#[path = "puppet_player_beam.rs"]
+mod beam;
 
 #[cfg(test)]
 mod fade_tests {

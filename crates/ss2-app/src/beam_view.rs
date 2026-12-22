@@ -17,8 +17,10 @@
 //! (the viewmodel pass's particle sampler repeats). The colour is the surface's constant colour; the particle
 //! program doubles it, as the original's shade program does.
 //!
-//! **Not done:** the same beam in the world for other views (the original makes a second model there at the
-//! beam's placement); the model's own light.
+//! **In the world** (T09-730) every other view shows the same model, from the gun in the hand of the player's body
+//! ([`crate::puppet_render::PlayerBody::beam_glow`]).
+//!
+//! **Not done:** the model's own light.
 
 use ss2_core::math::{Mat4, Vec3};
 use ss2_render_api::material_animation::ShadeFrame;
