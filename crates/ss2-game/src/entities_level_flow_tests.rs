@@ -570,14 +570,36 @@ fn static_sounds_carry_their_placement_and_numbers() {
 }
 
 #[test]
-fn portals_do_nothing_in_single_player_and_usage_is_a_flag() {
-    let (mut world, ids) = spawn(&[plain(1, "CPortalEntity"), plain(2, "SDoorEntity")]);
-    act(&mut world, ids[0], "Activate", &[]);
-    assert!(!world.usage_enabled(ids[1]));
-    act(&mut world, ids[1], "EnableUsage", &[]);
-    assert!(world.usage_enabled(ids[1]));
-    act(&mut world, ids[1], "DisableUsage", &[]);
-    assert!(!world.usage_enabled(ids[1]));
+fn a_portal_leads_to_its_chapters_start_by_seat_while_it_is_active() {
+    let mut chapter = plain(1, "CChapterInfoEntity");
+    chapter.placement = Some(Transform::from_translation([10.0, 0.0, 20.0]));
+    let portal =
+        plain(2, "CPortalEntity").member("SBaseProperties", "1", RecordValue::Ref(Some(1)));
+    let (mut world, ids) = spawn(&[chapter, portal]);
+    let at = |world: &GameplayWorld, feet, slot| {
+        world.portal_destination(feet, slot).map(|p| p.position)
+    };
+    assert_eq!(at(&world, Vec3::ZERO, 0), None, "not switched on");
+    act(&mut world, ids[1], "Activate", &[]);
+    assert!(world.portal_active(ids[1]));
+    assert_eq!(at(&world, Vec3::ZERO, 0), Some(Vec3::new(9.0, 0.0, 20.0)));
+    assert_eq!(at(&world, Vec3::ZERO, 3), Some(Vec3::new(11.0, 0.0, 21.0)));
+    assert_eq!(at(&world, Vec3::ZERO, 16), Some(Vec3::new(10.0, 0.0, 20.0)));
+    assert_eq!(at(&world, Vec3::ZERO, 40), Some(Vec3::new(12.0, 0.0, 22.0)));
+    assert_eq!(at(&world, Vec3::new(4.0, 0.0, 0.0), 0), None, "not touched");
+    assert_eq!(world.portal_models().len(), 1);
+    act(&mut world, ids[1], "Deactivate", &[]);
+    assert_eq!(at(&world, Vec3::ZERO, 0), None);
+}
+
+#[test]
+fn usage_is_a_flag() {
+    let (mut world, ids) = spawn(&[plain(1, "SDoorEntity")]);
+    assert!(!world.usage_enabled(ids[0]));
+    act(&mut world, ids[0], "EnableUsage", &[]);
+    assert!(world.usage_enabled(ids[0]));
+    act(&mut world, ids[0], "DisableUsage", &[]);
+    assert!(!world.usage_enabled(ids[0]));
 }
 
 #[test]

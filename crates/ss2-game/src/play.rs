@@ -863,6 +863,8 @@ impl PlaySession {
                     s.look_at(s.camera.position() + Vec3::new(-sin, 0.0, -cos));
                 });
             }
+            // T08-084: a team's players step into the co-op portals.
+            self.step_portals();
             // T06-005: the world's music follows the fights (after the scripts, which may force a track).
             self.gameplay.step_music(dt);
             // T07-012: advance every door's and animated mover's own state machine

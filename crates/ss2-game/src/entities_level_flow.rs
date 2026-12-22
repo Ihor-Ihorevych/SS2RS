@@ -427,6 +427,8 @@ pub(super) struct ObjectiveSave {
 #[serde(default)]
 pub(super) struct LevelFlow {
     kinds: BTreeMap<EntityId, Kind>,
+    /// The co-op portals (T08-084).
+    pub(super) portals: super::portals::Portals,
     /// The macro runtime's tick at the last [`GameplayWorld::flow_advance`].
     clock: u64,
     /// Each entity's one pending think (module docs).
@@ -556,6 +558,10 @@ impl GameplayWorld {
             };
             let flow = &mut self.flow;
             flow.kinds.insert(id, kind);
+            if kind == Kind::Portal {
+                self.flow.portals.add(id, record, report);
+            }
+            let flow = &mut self.flow;
             match kind {
                 Kind::Objective => {
                     flow.objectives.insert(
@@ -836,12 +842,8 @@ impl GameplayWorld {
             Kind::Objective => self.flow_objective_action(targets, name),
             Kind::Beacon => self.flow_beacon_action(targets, name),
             Kind::Secret => self.flow_secret_action(targets, name, args),
-            // `CPortalEntity::Activate`/`Deactivate` test `samIsSinglePlayer` first and do
-            // nothing when it is true (`door-mover-rules.md` section 10); this engine is single
-            // player until co-op lands.
-            Kind::Portal => {
-                matches!(name, "Activate" | "Deactivate").then_some(ActionOutcome::Done)
-            }
+            // T08-084 (`crate::entities::portals`): kept always; only a team is moved by it.
+            Kind::Portal => self.flow.portals.action(targets, name),
             Kind::Effect => self.flow_effect_action(targets, name),
             Kind::StaticSound => self.flow_sound_action(targets, name, args),
             Kind::Barrier | Kind::ForceField => self.barrier_action(targets, name),

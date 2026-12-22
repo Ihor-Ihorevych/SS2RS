@@ -582,6 +582,13 @@ pub(crate) fn rebuild(
             .iter()
             .map(|(entity, model, transform)| (Some(*model), *transform, *entity)),
     );
+    // T08-084: the co-op portals stand where the level put them, active or not.
+    let drawn = drawn.chain(
+        world
+            .portal_models()
+            .into_iter()
+            .map(|(entity, model, transform)| (Some(model), transform, entity)),
+    );
     for (model_path, transform, entity) in drawn {
         report.total += 1;
         let Some(model_path) = model_path.map(str::to_string) else {
