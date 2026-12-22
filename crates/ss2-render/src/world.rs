@@ -38,6 +38,7 @@ pub(crate) mod crumbs;
 mod kept;
 pub(crate) mod layered;
 pub(crate) mod lighting;
+pub(crate) mod outlines;
 pub(crate) mod passes;
 pub(crate) mod refraction;
 pub(crate) mod water;
@@ -594,6 +595,8 @@ pub(crate) struct WorldGpu {
     water: water::WaterGpu,
     /// The refracting surfaces (RFC 0013 amendment 25, T04-078), drawn over fresh crops of the picture before water.
     refraction: refraction::RefractionGpu,
+    /// The outlines the shadows are made of (T04-011).
+    outlines: outlines::OutlinesGpu,
     /// The particles of the viewmodel pass, in its own camera space ([`WorldGpu::set_viewmodel_particles`], T04-050).
     viewmodel_particles: ParticlesGpu,
     /// The level's own lights ([`WorldGpu::set_lights`], RFC 0013 amendment 19); `None`: the flat camera light.
@@ -793,6 +796,7 @@ impl WorldGpu {
                 },
             ],
         });
+        let outlines = outlines::OutlinesGpu::new(device, &palette_layout);
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("world layout"),
             bind_group_layouts: &[Some(&camera_layout), Some(&material_layout)],
@@ -1111,6 +1115,7 @@ impl WorldGpu {
             layered,
             water,
             refraction,
+            outlines,
             viewmodel_particles: ParticlesGpu::new(device, format, samples, false),
             lights: None,
             lights_generation: 0,
@@ -1170,6 +1175,7 @@ impl WorldGpu {
         self.layered.clear();
         self.water.clear();
         self.refraction.clear();
+        self.outlines.clear();
         self.lights = None;
         self.lights_generation += 1;
         self.sh_cache.clear();

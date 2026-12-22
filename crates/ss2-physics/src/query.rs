@@ -404,6 +404,17 @@ impl QueryWorld {
         }
     }
 
+    /// Call `visit` with the corners of every triangle of the static world that shares a point with `region`, among those
+    /// on a layer of `mask`, in no particular order.
+    pub fn static_triangles(&self, region: &Aabb, mask: Layers, visit: &mut impl FnMut([Vec3; 3])) {
+        if let Some(mesh) = &self.statics {
+            mesh.query_box(region, mask, &mut |i| {
+                let t = mesh.triangle(i);
+                visit([t.a, t.b, t.c]);
+            });
+        }
+    }
+
     /// Set the static world: a mesh and **one material per triangle**.
     pub fn set_static(
         &mut self,
@@ -1068,6 +1079,21 @@ mod tests {
 
     fn down(from: Vec3) -> Ray {
         Ray::new(from, Vec3::NEG_Y).unwrap()
+    }
+
+    #[test]
+    fn the_static_triangles_near_a_box_are_given_with_their_corners() {
+        let world = floor_world();
+        let mut near = Vec::new();
+        let around = |at: Vec3| Aabb::from_center_half(at, Vec3::splat(0.5));
+        world.static_triangles(&around(Vec3::ZERO), Layers::ALL, &mut |t| near.push(t));
+        assert!(!near.is_empty());
+        assert!(near.iter().flatten().all(|p| p.is_finite()));
+        let mut far = 0;
+        world.static_triangles(&around(Vec3::Y * 500.0), Layers::ALL, &mut |_| far += 1);
+        assert_eq!(far, 0);
+        QueryWorld::new().static_triangles(&around(Vec3::ZERO), Layers::ALL, &mut |_| far += 1);
+        assert_eq!(far, 0, "a world with no level");
     }
 
     #[test]

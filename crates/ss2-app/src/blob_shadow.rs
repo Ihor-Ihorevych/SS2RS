@@ -22,7 +22,10 @@
 //! square in the plane of the surface it hit, which floats on one side of a slope or kerb); a turning pickup casts from
 //! its resting box; the disc's picture is ours (a flat core with a soft rim; the original's is a texture of the engine's);
 //! the box of an animated puppet is its model's box in its idle pose, where the engine's follows the animation; the
-//! quality levels 2 and 3 (the disc projected on the world's surfaces, and a rendered outline) draw the same disc.
+//! quality level 2 (the disc projected on the world's surfaces) is not drawn.
+//!
+//! Above the low setting a puppet has its outline for a shadow (T04-011, [`crate::outline_shadow`]); the disc is what
+//! everything else has, and the puppets for which there is no room.
 //!
 //! Drawing: the discs are quads of the particle pass (blend type 506 is one of its modes), so they are depth tested
 //! against the world and never written to depth, like everything blended. On a target that blends in linear values
@@ -30,12 +33,14 @@
 
 use ss2_core::math::{Mat4, Vec3};
 use ss2_physics::geometry::Ray;
-use ss2_physics::query::{QueryFilter, SpatialQuery};
+use ss2_physics::query::{QueryFilter, QueryWorld, SpatialQuery};
 use ss2_render::{Renderer, TextureHandle};
 use ss2_render_api::particles::{ParticleBlend, ParticleVertex};
 use ss2_render_api::scene_data::{TexelFormat, TextureData};
 use ss2_render_api::{Aabb, Camera, Projection};
+use ss2_sim::EntityId;
 
+use crate::outline_shadow::{self, Pose, Style};
 use crate::projectile_render::GlowRun;
 
 /// A thing that casts a blob shadow: its model-to-world matrix and its model's own box.
@@ -43,6 +48,8 @@ use crate::projectile_render::GlowRun;
 pub(crate) struct Caster {
     pub(crate) transform: Mat4,
     pub(crate) bounds: Aabb,
+    /// The puppet it is, when it can have an outline for a shadow.
+    pub(crate) puppet: Option<EntityId>,
 }
 
 /// The casters among the level's own static models (T05-102): the placements whose record's shadow setting is 1
@@ -65,6 +72,7 @@ pub(crate) fn static_casters(scene: &ss2_world::scene::LevelScene) -> Vec<Caster
             Some(Caster {
                 transform: i.transform.matrix(),
                 bounds,
+                puppet: None,
             })
         })
         .collect()
@@ -74,6 +82,8 @@ pub(crate) fn static_casters(scene: &ss2_world::scene::LevelScene) -> Vec<Caster
 const CULL_SIZE: f32 = 0.05;
 /// The share from which a shadow is as strong as the light makes it; between the two it fades in.
 const FADE_SIZE: f32 = 0.1;
+/// The most outline shadows at once.
+const MAX_OUTLINES: usize = 64;
 /// How far the ray reaches, in box heights.
 const REACH: f32 = 4.0;
 /// Below this height above the surface (in box heights) the shadow fades out towards the surface itself.
@@ -120,6 +130,16 @@ fn screen_share(diagonal: f32, depth: f32, camera: &Camera, aspect: f32) -> f32 
         return 0.0;
     };
     0.5 * diagonal / (depth * (fov_y * 0.5).tan() * aspect)
+}
+
+/// How much of the screen's width `caster` takes; `None` behind the camera.
+fn share_of(caster: &Caster, camera: &Camera, aspect: f32) -> Option<f32> {
+    let size = (caster.bounds.max - caster.bounds.min) * scales(caster.transform);
+    let centre = caster
+        .transform
+        .transform_point3((caster.bounds.min + caster.bounds.max) * 0.5);
+    let depth = (centre - camera.position).dot(camera.forward());
+    (depth > 0.01).then(|| screen_share(size.length(), depth, camera, aspect))
 }
 
 /// The scale of a matrix along each model axis.
@@ -271,6 +291,88 @@ pub(crate) fn disc_texture() -> TextureData {
     }
 }
 
+/// What the outline shadows need: how they are drawn, the level they fall on and how each puppet is posed now.
+pub(crate) struct Outlines<'a> {
+    pub(crate) style: Style,
+    pub(crate) world: &'a QueryWorld,
+    pub(crate) pose: &'a dyn Fn(EntityId) -> Option<Pose>,
+}
+
+/// The shadows of the puppets among `casters` that have an outline, largest on the screen first, and the indices of
+/// those casters.
+fn outline_run(
+    renderer: &mut Renderer,
+    casters: &[Caster],
+    outlines: &Outlines<'_>,
+    camera: &Camera,
+    aspect: f32,
+) -> (Option<GlowRun>, Vec<usize>) {
+    let style = &outlines.style;
+    let mut seen: Vec<(f32, usize, EntityId)> = casters
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| {
+            let share = share_of(c, camera, aspect)?;
+            (share >= style.cull).then_some((share, i, c.puppet?))
+        })
+        .collect();
+    seen.sort_by(|a, b| b.0.total_cmp(&a.0));
+    seen.truncate(MAX_OUTLINES);
+    let mut casts = Vec::new();
+    let mut whose = Vec::new();
+    for (share, i, id) in seen {
+        let caster = &casters[i];
+        let Some((direction, colour)) = renderer.average_light(caster.transform, caster.bounds)
+        else {
+            continue;
+        };
+        let light = Light {
+            towards: Vec3::from(direction),
+            colour,
+        };
+        let fade = if share < style.fade {
+            (share - style.cull) / (style.fade - style.cull)
+        } else {
+            1.0
+        };
+        if let Some(cast) =
+            (outlines.pose)(id).and_then(|p| outline_shadow::cast(p, light, fade, style))
+        {
+            casts.push(cast);
+            whose.push(i);
+        }
+    }
+    let wanted: Vec<_> = casts.iter().map(|c| c.outline.clone()).collect();
+    let atlas = match renderer.draw_outlines(style.side, &wanted) {
+        Ok(Some(atlas)) => atlas,
+        Ok(None) => return (None, Vec::new()),
+        Err(e) => {
+            tracing::debug!(error = %e, "outline shadows not drawn");
+            return (None, Vec::new());
+        }
+    };
+    whose.truncate((atlas.tiles * atlas.tiles) as usize);
+    let srgb = renderer.target_is_srgb();
+    let mut vertices = Vec::new();
+    for ((tile, cast), _) in (0u32..).zip(&casts).zip(&whose) {
+        outline_shadow::project(
+            &cast.view,
+            &outline_shadow::surfaces(outlines.world, &cast.view),
+            cast.colour,
+            (tile, atlas.tiles),
+            camera.position,
+            srgb,
+            &mut vertices,
+        );
+    }
+    let run = (!vertices.is_empty()).then_some(GlowRun {
+        texture: Some(atlas.texture),
+        blend: ParticleBlend::Darken,
+        vertices,
+    });
+    (run, whose)
+}
+
 /// The blob shadows of the level being played.
 #[derive(Default)]
 pub(crate) struct BlobShadows {
@@ -279,7 +381,8 @@ pub(crate) struct BlobShadows {
 }
 
 impl BlobShadows {
-    /// The discs of `casters` for the particle pass: `ground` casts a ray into the level's collision.
+    /// The shadows of `casters` for the particle pass: `ground` casts a ray into the level's collision. The puppets have
+    /// their outline when `outlines` is given, everything else the disc.
     pub(crate) fn runs(
         &mut self,
         renderer: &mut Renderer,
@@ -287,6 +390,7 @@ impl BlobShadows {
         ground: &Ground<'_>,
         camera: &Camera,
         aspect: f32,
+        outlines: Option<&Outlines<'_>>,
     ) -> Vec<GlowRun> {
         if casters.is_empty() {
             return Vec::new();
@@ -303,8 +407,15 @@ impl BlobShadows {
             return Vec::new();
         };
         let srgb = renderer.target_is_srgb();
+        let (outlined, drawn) = outlines.map_or_else(Default::default, |o| {
+            outline_run(renderer, casters, o, camera, aspect)
+        });
+        let mut runs: Vec<GlowRun> = outlined.into_iter().collect();
         let mut quads = Vec::new();
-        for caster in casters {
+        for (i, caster) in casters.iter().enumerate() {
+            if drawn.contains(&i) {
+                continue;
+            }
             let Some((direction, colour)) = renderer.average_light(caster.transform, caster.bounds)
             else {
                 continue;
@@ -317,14 +428,14 @@ impl BlobShadows {
                 quads.extend(vertices(&shadow, srgb));
             }
         }
-        if quads.is_empty() {
-            return Vec::new();
+        if !quads.is_empty() {
+            runs.push(GlowRun {
+                texture: Some(texture),
+                blend: ParticleBlend::Darken,
+                vertices: quads,
+            });
         }
-        vec![GlowRun {
-            texture: Some(texture),
-            blend: ParticleBlend::Darken,
-            vertices: quads,
-        }]
+        runs
     }
 }
 

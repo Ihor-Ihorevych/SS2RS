@@ -1759,6 +1759,18 @@ impl Renderer {
             .set_viewmodel_particles(&self.device, &self.queue, frame)
     }
 
+    /// Draw the outlines of skinned instances as they are posed now, in white on black, each into its own tile of `side`
+    /// pixels of one texture, for shadows (RFC 0013 amendment 39, T04-011). As many as fit are drawn, the first ones;
+    /// `None`: nothing was. The texture is good until the next call or until the world is dropped.
+    pub fn draw_outlines(
+        &mut self,
+        side: u32,
+        outlines: &[crate::Outline],
+    ) -> Result<Option<crate::OutlineAtlas>, RenderError> {
+        self.world
+            .draw_outlines(&self.device, &self.queue, side, outlines)
+    }
+
     /// Draw `lines` (typically `DebugDraw::lines()`, roadmap T04-018b, `docs/DEBUG_DRAW.md`) from the next frame
     /// on, in the debug-overlay stage after the world's own geometry: a depth-tested line
     /// ([`ss2_render_api::DebugLine::depth_test`]) is hidden behind whatever the world and skinned draws put in

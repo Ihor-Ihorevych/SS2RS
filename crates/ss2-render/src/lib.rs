@@ -53,6 +53,7 @@ pub use ui_frame::{Filter, ImageDraw, ImageHandle, NineSliceDraw, UiCommand, UiF
 pub use viewmodel::{ViewModel, widen_fov_x};
 pub use world::crumbs::{CrumbField, CrumbInstance, CrumbLighting, CrumbPart, CrumbRun, CrumbTile};
 pub use world::layered::{LayerTexture, LayeredBatch};
+pub use world::outlines::{Outline, OutlineAtlas};
 pub use world::passes::{PassLook, PassLookProgram};
 pub use world::refraction::{RefractionBatch, RefractionLook};
 pub use world::water::WaterBatch;
