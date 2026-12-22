@@ -2499,6 +2499,7 @@ fn a_pending_tactic_replaces_the_band_mover_of_a_puppet_with_a_foe() {
             kind: TacticMoverKind::Steer(SteerSpec {
                 mover: crate::movers::MoverKind::DontMove,
                 ranges: None,
+                air: None,
             }),
             speed_multiplier: 1.0,
             look_at_foe: true,

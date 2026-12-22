@@ -129,6 +129,9 @@ pub struct ExecContext {
     /// `MR_AREA`): a shooting process then does not force its own mover on the puppet
     /// (`PrepareForCGS`, T09-020b).
     pub mover_held: bool,
+    /// The pitch of a legged flier's look, radians, positive up (0 for an aircraft and for a
+    /// walker; [`crate::air_pass`]).
+    pub look_pitch: f32,
     /// The puppet is a legged one (emotion and shield actions refuse otherwise; here: not a
     /// fixed mount).
     pub legged: bool,

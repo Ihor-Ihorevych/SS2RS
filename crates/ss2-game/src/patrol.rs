@@ -71,6 +71,8 @@ pub struct PatrolOutput {
 #[derive(Default, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct PatrolState {
+    /// The passes of a tactic's air-attack mover, while it runs ([`crate::air_pass`]).
+    pub air: Option<crate::air_pass::AirPass>,
     /// `en_henDefaultTacticEntity` (from the placed record's `ep_henTacticEntity`).
     pub default_tactic: Option<EntityId>,
     /// `en_henDesiredTacticEntity`: taken at the next call of the brain's mover choice.
@@ -108,6 +110,7 @@ impl PatrolState {
     #[must_use]
     pub fn new(key: u64) -> Self {
         Self {
+            air: None,
             default_tactic: None,
             desired_tactic: None,
             current_tactic: None,

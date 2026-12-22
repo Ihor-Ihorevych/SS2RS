@@ -31,7 +31,8 @@
 //!
 //! * **Random numbers** come from [`MoverRng`], a stream of the puppet's own key, not the engine's
 //!   global generator, so a replay draws the same numbers.
-//! * **`CMCAirAttack`** (one tactic in the data, T09-121) walks straight at the foe.
+//! * **`CMCAirAttack`** (one tactic in the data, T09-121) flies [`crate::air_pass`]'s passes at
+//!   its foe's height (it stores no altitude graph); a puppet that does not fly walks at him.
 //! * **The marker's position** is its primitive's, not read from the 51 markers whose primitive
 //!   is elsewhere ([`crate::markers`]).
 //! * **"The puppet reached its goal point"** is the caller's report ([`GOAL_REACHED_RADIUS`]);
@@ -172,6 +173,10 @@ pub struct SteerSpec {
     /// Its own inner and outer range (a circle's or a stay-in-area's): used **instead of** the
     /// band's.
     pub ranges: Option<(f32, f32)>,
+    /// `CMCAirAttack`: its altitude factor, freeze distance and fly-away limit
+    /// ([`crate::air_pass::AirPass::flat`]).
+    #[serde(default)]
+    pub air: Option<(f32, f32, f32)>,
 }
 
 /// Which mover a tactic holds.
@@ -284,15 +289,24 @@ impl MoverSpec {
                 TacticMoverKind::Steer(SteerSpec {
                     mover: MoverKind::TowardsFoe,
                     ranges: None,
+                    air: (class == "CMCAirAttack").then(|| {
+                        (
+                            own("mc_fAltitudeCorrectingFactor", 0.5),
+                            own("mc_fFreezeDirectionDistance", 20.0),
+                            own("mc_fMaxFlyAwayDistanceDistance", -1.0),
+                        )
+                    }),
                 })
             }
             "CMCDontMove" | "CMCDummy" => TacticMoverKind::Steer(SteerSpec {
                 mover: MoverKind::DontMove,
                 ranges: None,
+                air: None,
             }),
             "CMCAwayFromFoe" => TacticMoverKind::Steer(SteerSpec {
                 mover: MoverKind::AwayFromFoe,
                 ranges: None,
+                air: None,
             }),
             "CMCCircleAroundFoe" => TacticMoverKind::Steer(SteerSpec {
                 mover: MoverKind::CircleAroundFoe {
@@ -301,10 +315,12 @@ impl MoverSpec {
                     circle_right: int(record, class, "en_icdInitialDirection", 0) == 2,
                 },
                 ranges: Some((own("mc_fInnerRange", 8.0), own("mc_fOuterRange", 16.0))),
+                air: None,
             }),
             "CMCStayInArea" => TacticMoverKind::Steer(SteerSpec {
                 mover: MoverKind::StayInArea,
                 ranges: Some((own("mc_fInnerRange", 8.0), own("mc_fOuterRange", 16.0))),
+                air: None,
             }),
             "CMCPatternMoving" => {
                 // The weave is `scale x sin(2 pi phase)`: the sine graph's own scale
@@ -322,6 +338,7 @@ impl MoverSpec {
                         scale_degrees: scale,
                     },
                     ranges: None,
+                    air: None,
                 })
             }
             _ => return None,
