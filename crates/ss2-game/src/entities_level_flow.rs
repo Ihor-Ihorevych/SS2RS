@@ -422,6 +422,25 @@ pub(super) struct ObjectiveSave {
     beacons: BTreeMap<EntityId, bool>,
 }
 
+/// The most objectives of one [`MissionSync`] (an entry is 13 bytes; the whole must fit a co-op event).
+pub const MAX_SYNC_OBJECTIVES: usize = 40;
+/// The most beacons of one [`MissionSync`].
+pub const MAX_SYNC_BEACONS: usize = 24;
+/// The most players of one [`MissionSync`]'s icon list.
+pub const MAX_SYNC_ICONS: usize = 8;
+
+/// What a co-op client needs of the mission to show it (T09-775): it runs no scripts, so without this its Netricsa
+/// page lists nothing and the Use key marks no objective or beacon. Level entities, the same ids on every machine.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MissionSync {
+    /// Every objective that is not in state 0: its entity, its state (1 to 3) and its slot.
+    pub objectives: Vec<(u64, u8, i32)>,
+    /// The active beacons.
+    pub beacons: Vec<u64>,
+    /// The players whose Netricsa icon is up.
+    pub icons: Vec<u64>,
+}
+
 /// The level-flow state of one [`GameplayWorld`] (module docs).
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -1448,6 +1467,68 @@ impl GameplayWorld {
                 *active = *saved;
             }
         }
+    }
+
+    /// The mission as a co-op host tells it to its clients ([`MissionSync`]).
+    #[must_use]
+    pub fn mission_sync(&self) -> MissionSync {
+        MissionSync {
+            objectives: self
+                .flow
+                .objectives
+                .iter()
+                .filter_map(|(id, o)| {
+                    let state = match o.state {
+                        ObjectiveState::None => return None,
+                        ObjectiveState::Activated => 1,
+                        ObjectiveState::Accomplished => 2,
+                        ObjectiveState::Failed => 3,
+                    };
+                    Some((id.to_u64(), state, o.slot))
+                })
+                .take(MAX_SYNC_OBJECTIVES)
+                .collect(),
+            beacons: self
+                .active_beacons()
+                .take(MAX_SYNC_BEACONS)
+                .map(EntityId::to_u64)
+                .collect(),
+            icons: self
+                .flow
+                .icon_shown
+                .iter()
+                .take(MAX_SYNC_ICONS)
+                .map(|id| id.to_u64())
+                .collect(),
+        }
+    }
+
+    /// Make this world's mission the host's (a co-op client). An entity this world has no objective or beacon of is
+    /// ignored.
+    pub fn apply_mission_sync(&mut self, sync: &MissionSync) {
+        for objective in self.flow.objectives.values_mut() {
+            objective.state = ObjectiveState::None;
+        }
+        for &(id, state, slot) in &sync.objectives {
+            if let Some(o) = self.flow.objectives.get_mut(&EntityId::from_u64(id)) {
+                o.state = match state {
+                    1 => ObjectiveState::Activated,
+                    2 => ObjectiveState::Accomplished,
+                    3 => ObjectiveState::Failed,
+                    _ => ObjectiveState::None,
+                };
+                o.slot = slot;
+            }
+        }
+        for active in self.flow.beacons.values_mut() {
+            *active = false;
+        }
+        for &id in &sync.beacons {
+            if let Some(active) = self.flow.beacons.get_mut(&EntityId::from_u64(id)) {
+                *active = true;
+            }
+        }
+        self.flow.icon_shown = sync.icons.iter().map(|&i| EntityId::from_u64(i)).collect();
     }
 
     /// Tell the audio layer again where the sounds stand, after a load: the loops that play, and

@@ -33,7 +33,8 @@ use crate::combat_fx::{
 use crate::coop::PlayerSlot;
 use crate::debris::ModelBreak;
 use crate::entities::{
-    MacroAnimMode, NetClip, NetClips, ScriptMessage, Speaker, StaticSoundCommand,
+    MAX_SYNC_BEACONS, MAX_SYNC_ICONS, MAX_SYNC_OBJECTIVES, MacroAnimMode, MissionSync, NetClip,
+    NetClips, ScriptMessage, Speaker, StaticSoundCommand,
 };
 use crate::projectile::ProjectileId;
 use crate::world_sounds::WorldSound;
@@ -42,7 +43,7 @@ use ss2_physics::query::PhysMaterialId;
 /// Revision of the bytes of the events. **Raise it (never lower it) with every new tag and every changed layout**: it is
 /// part of the number the connect handshake carries (T08-080). The test `the_event_layout_is_pinned` fails when the
 /// bytes change without it.
-pub const LAYOUT: u16 = 1;
+pub const LAYOUT: u16 = 2;
 
 /// The most bytes of one event (the transport carries at most 900).
 pub const MAX_EVENT_BYTES: usize = 900;
@@ -279,6 +280,9 @@ pub enum NetEvent {
     CampaignEnd(String),
     /// A line a script made a player say.
     Say(ScriptMessage),
+    /// T09-775: the host's mission (objectives, beacons, Netricsa's icon), told when it changes and with the roster.
+    /// A key event.
+    Mission(MissionSync),
     /// The names of the seated players (T08-069): sent when seats change and now and then, so a client that loaded
     /// a level or joined late learns them. Each name is at most [`MAX_NAME_CHARS`] characters.
     Roster(Vec<(PlayerSlot, String)>),
@@ -647,6 +651,26 @@ impl NetEvent {
                 }
             }
             Self::TeamOutOfLives => w.u8(30),
+            Self::Mission(sync) => {
+                w.u8(38);
+                let objectives = sync.objectives.len().min(MAX_SYNC_OBJECTIVES);
+                w.u8(objectives as u8);
+                for &(id, state, slot) in &sync.objectives[..objectives] {
+                    w.u64(id);
+                    w.u8(state);
+                    w.u32(slot as u32);
+                }
+                for (list, most) in [
+                    (&sync.beacons, MAX_SYNC_BEACONS),
+                    (&sync.icons, MAX_SYNC_ICONS),
+                ] {
+                    let count = list.len().min(most);
+                    w.u8(count as u8);
+                    for &id in &list[..count] {
+                        w.u64(id);
+                    }
+                }
+            }
             Self::CameraStarted { camera, clip: name } => {
                 w.u8(31);
                 w.u64(*camera);
@@ -905,6 +929,30 @@ impl NetEvent {
                 })
             }
             30 => Self::TeamOutOfLives,
+            38 => {
+                let mut sync = MissionSync::default();
+                let count = usize::from(r.u8()?);
+                if count > MAX_SYNC_OBJECTIVES {
+                    return None;
+                }
+                for _ in 0..count {
+                    let (id, state) = (r.u64()?, r.u8()?);
+                    sync.objectives.push((id, state, r.u32()? as i32));
+                }
+                for (list, most) in [
+                    (&mut sync.beacons, MAX_SYNC_BEACONS),
+                    (&mut sync.icons, MAX_SYNC_ICONS),
+                ] {
+                    let count = usize::from(r.u8()?);
+                    if count > most {
+                        return None;
+                    }
+                    for _ in 0..count {
+                        list.push(r.u64()?);
+                    }
+                }
+                Self::Mission(sync)
+            }
             34 => {
                 use StaticSoundCommand as C;
                 let kind = r.u8()?;

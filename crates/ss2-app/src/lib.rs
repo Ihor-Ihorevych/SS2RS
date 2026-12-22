@@ -85,6 +85,7 @@ mod spectate_hud;
 mod speech_sound;
 mod state;
 mod strings;
+mod team_notes;
 #[cfg(test)]
 mod test_frames;
 mod touch_options;

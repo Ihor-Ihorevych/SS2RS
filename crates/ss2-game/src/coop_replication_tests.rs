@@ -1858,3 +1858,60 @@ fn the_static_sound_tap_is_not_saved() {
     let _ = host.gameplay_mut().take_static_sound_commands();
     assert_eq!(host.gameplay_mut().net_tap_take().statics.len(), 1);
 }
+
+/// T09-775: a client's Netricsa page and way markers are the host's mission, and only changes are told.
+#[test]
+fn the_hosts_mission_reaches_the_client() {
+    use crate::entities::{MissionSync, ObjectiveState};
+    let records = [
+        Record::new(21, "SMissionObjectiveEntity"),
+        Record::new(22, "SNavigationalBeaconEntity"),
+    ];
+    let mut host = session();
+    let mut replica = session();
+    let report = host.gameplay_mut().spawn_records(&records);
+    replica.gameplay_mut().spawn_records(&records);
+    replica.become_replica(PlayerSlot(1));
+    let id = |i| crate::entities::player_entity_id(i).to_u64();
+    assert_eq!(host.gameplay().mission_sync(), MissionSync::default());
+    let objective = report.entities[0].1.expect("the objective");
+    let beacon = report.entities[1].1.expect("the beacon");
+    let told = MissionSync {
+        objectives: vec![(objective.to_u64(), 1, 4)],
+        beacons: vec![beacon.to_u64(), 999],
+        icons: vec![id(1)],
+    };
+    apply_snapshot(&mut replica, 1, 0, &encode_snapshot(&host, PlayerSlot(1)));
+    replica.apply_event(&NetEvent::Mission(told).encode());
+    let world = replica.gameplay();
+    assert_eq!(
+        world.objective(objective).unwrap().state,
+        ObjectiveState::Activated
+    );
+    assert_eq!(world.objective(objective).unwrap().slot, 4);
+    assert!(world.beacon_active(beacon));
+    assert!(world.netricsa_icon_shown(crate::entities::player_entity_id(1)));
+    // An empty one takes it all back.
+    replica.apply_event(&NetEvent::Mission(MissionSync::default()).encode());
+    assert!(!replica.gameplay().beacon_active(beacon));
+    assert_eq!(replica.gameplay().mission_sync(), MissionSync::default());
+}
+
+/// T09-775: a client that died reads the prompt, and one with no life left does not; its lives are the host's.
+#[test]
+fn a_clients_respawn_prompt_and_lives_follow_the_host() {
+    let (mut host, mut replica) = replica_with_two();
+    assert!(!replica.waiting_to_respawn());
+    host.as_player(PlayerSlot(1), |s| {
+        s.vitals.set_replicated(0.0, 0.0, false);
+        s.game_mode.set_lives_state(2, false);
+    });
+    apply_snapshot(&mut replica, 4, 0, &encode_snapshot(&host, PlayerSlot(1)));
+    assert_eq!(replica.game_mode().lives_state(), (2, false));
+    assert!(replica.waiting_to_respawn());
+    assert!(!replica.out_of_lives_in_team());
+    host.as_player(PlayerSlot(1), |s| s.game_mode.set_lives_state(0, true));
+    apply_snapshot(&mut replica, 5, 0, &encode_snapshot(&host, PlayerSlot(1)));
+    assert!(!replica.waiting_to_respawn());
+    assert!(replica.out_of_lives_in_team());
+}
