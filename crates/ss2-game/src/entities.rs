@@ -113,6 +113,8 @@ mod chapters;
 
 #[path = "entities_level_flow.rs"]
 mod level_flow;
+#[path = "entities_portals.rs"]
+mod portals;
 
 #[path = "entities_music.rs"]
 mod music_glue;

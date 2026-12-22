@@ -310,7 +310,15 @@ impl GameplayWorld {
     /// a level without a chapter chain.
     #[must_use]
     pub fn current_chapter_placement(&self) -> Option<ChapterPlacement> {
-        let id = self.chapters.current?;
+        self.chapter_placement(self.chapters.current?)
+    }
+
+    /// Where a player of chapter `id` starts it; `None` if `id` is not one of the level's chapters.
+    #[must_use]
+    pub(super) fn chapter_placement(&self, id: EntityId) -> Option<ChapterPlacement> {
+        if !self.chapters.contains(id) {
+            return None;
+        }
         let t = self.model.world_transform(id).ok()?;
         let [x, y, z, w] = t.rotation;
         let forward = Quat::from_xyzw(x, y, z, w).normalize() * Vec3::NEG_Z;

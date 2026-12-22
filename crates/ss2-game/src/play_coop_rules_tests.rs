@@ -447,3 +447,39 @@ fn a_team_out_of_lives_is_a_game_over_and_the_host_continue_refills_everybody() 
     assert!(!s.game_over());
     assert_eq!(s.game_mode().lives_left(), Some(max));
 }
+
+#[test]
+fn a_player_of_a_team_who_touches_an_active_portal_is_moved_to_its_chapter() {
+    use ss2_sim::{Record, RecordValue, Transform};
+    let mut s = team();
+    let from = s.as_player(PlayerSlot(1), |s| s.feet()).unwrap();
+    let record = |id: u32, class: &str, at: Vec3| {
+        Record {
+            placement: Some(Transform::from_translation(at.to_array())),
+            ..Record::new(id, class)
+        }
+        .member("CEntity", "1", RecordValue::Int(id.into()))
+    };
+    let goal = from + Vec3::new(6.0, 0.0, 0.0);
+    let report = s.gameplay_mut().spawn_records(&[
+        record(9001, "CChapterInfoEntity", goal),
+        record(9002, "CPortalEntity", from).member(
+            "SBaseProperties",
+            "1",
+            RecordValue::Ref(Some(9001)),
+        ),
+    ]);
+    let portal = report.entities[1].1.unwrap();
+    let host = s.feet();
+    s.step_portals();
+    assert_eq!(s.as_player(PlayerSlot(1), |s| s.feet()), Some(from), "off");
+    s.gameplay_mut()
+        .action_for_test(crate::macros::MacroValue::Entity(portal), "Activate", &[]);
+    let near = (host - from).length() < 1.5;
+    s.step_portals();
+    // Seat 1 arrives 1 m left of and 1 m behind the chapter's marker.
+    let arrived = s.as_player(PlayerSlot(1), |s| s.feet()).unwrap();
+    assert!((arrived.x - (goal.x - 1.0)).abs() < 0.01, "{arrived}");
+    assert!((arrived.z - (goal.z + 1.0)).abs() < 0.01, "{arrived}");
+    assert_eq!(s.feet() == host, !near, "only who touches it");
+}

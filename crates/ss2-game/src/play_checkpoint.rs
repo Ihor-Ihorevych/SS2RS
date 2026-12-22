@@ -250,6 +250,26 @@ impl PlaySession {
         }
     }
 
+    /// T08-084: every living player of a team who touches an active co-op portal is moved to
+    /// the start of the portal's chapter ([`crate::entities`], `entities_portals`).
+    pub(super) fn step_portals(&mut self) {
+        if !self.is_coop() {
+            return;
+        }
+        self.for_each_player(|s| {
+            if !s.vitals.is_alive() {
+                return;
+            }
+            let Some(place) = s.gameplay.portal_destination(s.feet(), s.active.0) else {
+                return;
+            };
+            let feet = s.on_ground(place);
+            s.teleport(feet);
+            let (sin, cos) = place.yaw.sin_cos();
+            s.look_at(s.camera.position() + Vec3::new(-sin, 0.0, -cos));
+        });
+    }
+
     /// `place` put on the ground under it, if it asks for that and there is any: the static
     /// world and whatever else stands there, but no character.
     fn on_ground(&mut self, place: ChapterPlacement) -> Vec3 {
