@@ -47,7 +47,18 @@ pub fn banner_line(addrs: &[Ipv4Addr], port: u16) -> String {
 
 /// The note on playing over the internet.
 pub fn internet_note(port: u16) -> String {
-    format!("Over the internet: forward UDP port {port} on your router (see docs/COOP.md)")
+    format!("Over the internet: forward UDP port {port} on your router, or run: ngrok tcp {port}")
+}
+
+/// What a tunnel's address starts with (T08-086): `tcp://0.tcp.eu.ngrok.io:12345`, as `ngrok tcp` prints it.
+pub const TUNNEL_PREFIX: &str = "tcp://";
+
+/// The `HOST:PORT` of a tunnel address, `None` for an ordinary one.
+pub fn tunnel_target(text: &str) -> Option<&str> {
+    let text = text.trim();
+    let head = text.get(..TUNNEL_PREFIX.len())?;
+    head.eq_ignore_ascii_case(TUNNEL_PREFIX)
+        .then(|| &text[TUNNEL_PREFIX.len()..])
 }
 
 /// What is wrong with a typed join address.
@@ -77,11 +88,18 @@ impl AddressError {
     }
 }
 
-/// Reads `HOST`, `HOST:PORT`, `[V6]` or `[V6]:PORT`; returns the host part and the port (`default_port` when none is typed).
+/// Reads `HOST`, `HOST:PORT`, `[V6]` or `[V6]:PORT`, or a tunnel's `tcp://HOST:PORT` (which needs its port); returns the host part and the port (`default_port` when none is typed).
 ///
 /// # Errors
 /// See [`AddressError`].
 pub fn parse_address(text: &str, default_port: u16) -> Result<(String, u16), AddressError> {
+    if let Some(target) = tunnel_target(text) {
+        // A tunnel's port is never ours: 0, which no address has, stands for "none typed".
+        return match parse_address(target, 0)? {
+            (_, 0) => Err(AddressError::BadPort),
+            found => Ok(found),
+        };
+    }
     let text = text.trim();
     if text.is_empty() {
         return Err(AddressError::Empty);
@@ -248,6 +266,34 @@ mod tests {
         assert_eq!(parse_address("a:", 9), Err(AddressError::BadPort));
         assert_eq!(parse_address("a b", 9), Err(AddressError::BadCharacter));
         assert_eq!(parse_address(":25600", 9), Err(AddressError::Empty));
+    }
+
+    #[test]
+    fn a_tunnel_address_keeps_its_own_port() {
+        let ngrok = "tcp://0.tcp.eu.ngrok.io:12345";
+        assert_eq!(tunnel_target(ngrok), Some("0.tcp.eu.ngrok.io:12345"));
+        assert_eq!(tunnel_target(" TCP://h:1 "), Some("h:1"));
+        assert_eq!(tunnel_target("192.168.1.20:25600"), None);
+        assert_eq!(tunnel_target("t\u{e9}l\u{e9}phone"), None);
+        assert_eq!(
+            parse_address(ngrok, 25600),
+            Ok(("0.tcp.eu.ngrok.io".into(), 12345))
+        );
+        assert_eq!(parse_address("tcp://host", 9), Err(AddressError::BadPort));
+        assert_eq!(parse_address("tcp://", 9), Err(AddressError::Empty));
+        assert_eq!(
+            parse_address("tcp://a/b:1", 9),
+            Err(AddressError::BadCharacter)
+        );
+        assert_eq!(
+            parse_address("http://a:1", 9),
+            Err(AddressError::BadCharacter)
+        );
+        assert_eq!(
+            parse_address("tcp://tcp://a:1", 9),
+            Ok(("a".into(), 1)),
+            "pasted twice over the prefix"
+        );
     }
 
     #[test]

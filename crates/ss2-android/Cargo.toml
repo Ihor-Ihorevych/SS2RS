@@ -50,6 +50,10 @@ theme = "@android:style/Theme.NoTitleBar.Fullscreen"
 orientation = "sensorLandscape"
 config_changes = "orientation|keyboardHidden|screenSize|screenLayout|uiMode|smallestScreenSize|density|keyboard|navigation"
 
+# Co-op (T08-086): without it Android refuses every socket, on the local network too.
+[[package.metadata.android.uses_permission]]
+name = "android.permission.INTERNET"
+
 [[package.metadata.android.uses_permission]]
 name = "android.permission.MANAGE_EXTERNAL_STORAGE"
 

@@ -91,6 +91,11 @@ pub trait SystemUi: Send + Sync {
 
     /// The insets now (they change with the orientation and when the bars come and go).
     fn safe_insets(&self) -> SafeInsets;
+
+    /// The text on the system clipboard, if there is any and the platform has one.
+    fn clipboard_text(&self) -> Option<String> {
+        None
+    }
 }
 
 static SYSTEM_UI: OnceLock<Box<dyn SystemUi>> = OnceLock::new();

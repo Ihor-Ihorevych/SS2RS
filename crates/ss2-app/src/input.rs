@@ -70,6 +70,11 @@ impl WizardKeys {
         }
     }
 
+    /// The text on the clipboard now (a paste button).
+    pub(crate) fn clipboard_text(&mut self) -> Option<String> {
+        self.clipboard.text()
+    }
+
     /// The wizard input for `event`, if any. Pointer, gamepad and stick input go through the menu's `UiInput` path instead.
     pub(crate) fn map(&mut self, event: &InputEvent, typing: bool) -> Option<WizardInput> {
         match event {

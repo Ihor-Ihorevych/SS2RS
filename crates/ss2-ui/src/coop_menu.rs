@@ -88,6 +88,8 @@ pub enum Build {
 /// What the app must do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CoopMenuCommand {
+    /// Read the clipboard and hand it to [`CoopMenu::paste_address`].
+    Paste,
     /// Start the game as asked.
     Start(CoopRequest),
     /// Back to the main menu.
@@ -100,6 +102,8 @@ enum Row {
     Level,
     Port,
     Address,
+    /// T08-086: a button that puts the clipboard into the address (a touch screen has no Ctrl+V).
+    Paste,
     Name,
     Start,
     Back,
@@ -135,6 +139,8 @@ pub struct CoopMenu {
     own_addresses: Vec<std::net::Ipv4Addr>,
     /// The games on the network, for the join form (T08-019b).
     games: Vec<FoundGame>,
+    /// Whether the join form has the paste button.
+    paste_button: bool,
     /// Seconds the screen has been up (the cursor blinks).
     time: f32,
 }
@@ -167,6 +173,7 @@ impl CoopMenu {
             problem: None,
             own_addresses: Vec::new(),
             games: Vec::new(),
+            paste_button: false,
             time: 0.0,
         }
     }
@@ -233,6 +240,24 @@ impl CoopMenu {
         self.address.set(address);
     }
 
+    /// Shows a paste button on the join form (T08-086, for a machine without a keyboard).
+    pub fn set_paste_button(&mut self, on: bool) {
+        self.paste_button = on;
+    }
+
+    /// The clipboard's text for the address field ([`CoopMenuCommand::Paste`]), in place of what is there.
+    pub fn paste_address(&mut self, text: Option<&str>) {
+        match text.map(str::trim).filter(|t| !t.is_empty()) {
+            Some(text) => {
+                self.address.set(text);
+                self.problem = coop_addr::parse_address(self.address.text(), DEFAULT_PORT)
+                    .err()
+                    .map(|e| e.text().to_owned());
+            }
+            None => self.problem = Some("There is no text on the clipboard".to_owned()),
+        }
+    }
+
     /// Opens the screen in join mode with a sentence on top: why the last connection failed.
     pub fn show_join_problem(&mut self, text: String) {
         self.host = false;
@@ -262,7 +287,11 @@ impl CoopMenu {
                 Row::Back,
             ]
         } else {
-            let mut rows = vec![Row::Mode, Row::Address, Row::Name, Row::Start, Row::Back];
+            let mut rows = vec![Row::Mode, Row::Address];
+            if self.paste_button {
+                rows.push(Row::Paste);
+            }
+            rows.extend([Row::Name, Row::Start, Row::Back]);
             rows.extend((0..self.listed()).map(Row::Game));
             rows
         }
@@ -364,6 +393,7 @@ impl CoopMenu {
                 }
             },
             Row::Back => Some(CoopMenuCommand::Back),
+            Row::Paste => Some(CoopMenuCommand::Paste),
             Row::Game(i) => self.join_game(i),
             Row::Mode | Row::Level => {
                 self.change(1);
@@ -521,6 +551,7 @@ impl CoopMenu {
                     }
                     Row::Port => ("Port (UDP)", field(&self.port, on)),
                     Row::Address => ("Host address", field(&self.address, on)),
+                    Row::Paste => ("", "PASTE ADDRESS".to_owned()),
                     Row::Name => ("Your name", field(&self.name, on)),
                     Row::Start => (
                         "",
@@ -767,6 +798,32 @@ mod tests {
         assert_eq!(m.lines().len(), 5 + MAX_LISTED_GAMES);
         let last = CoopMenu::rect_of(8, Row::Game(MAX_LISTED_GAMES - 1));
         assert!(last.y + last.h <= crate::geometry::CANVAS_H);
+    }
+
+    #[test]
+    fn the_paste_button_fills_in_the_address() {
+        let mut m = menu();
+        m.set_remembered_address("10.0.0.5");
+        nav(&mut m, NavInput::Right); // join
+        assert!(!m.rows().contains(&Row::Paste), "only when asked for");
+        m.set_paste_button(true);
+        nav(&mut m, NavInput::Down);
+        nav(&mut m, NavInput::Down);
+        assert!(!m.typing());
+        assert_eq!(
+            nav(&mut m, NavInput::Activate),
+            Some(CoopMenuCommand::Paste)
+        );
+        m.paste_address(None);
+        assert!(m.problem.is_some());
+        m.paste_address(Some("tcp://0.tcp.eu.ngrok.io:12345\n"));
+        assert_eq!(m.problem, None);
+        assert_eq!(
+            m.request().unwrap().address,
+            "tcp://0.tcp.eu.ngrok.io:12345"
+        );
+        m.paste_address(Some("some other text"));
+        assert!(m.problem.is_some());
     }
 
     #[test]
