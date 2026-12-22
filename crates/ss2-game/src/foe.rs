@@ -231,6 +231,11 @@ pub struct FoeMemory {
     /// What the last look answered while a foe is held: `Some(line of sight)` when the foe was
     /// in view, `None` when it was not. The ticks between two looks repeat it.
     pub last_look: Option<bool>,
+    /// The player foe was lost because that player is gone from the list the AI is given (died, left,
+    /// out of lives; T09-322): the next look takes the nearest player left at once, with no reaction
+    /// delay and without waiting for the sleep. Not saved: the list is rebuilt on a load.
+    #[serde(skip)]
+    pub retarget: bool,
 }
 
 /// A request to fight somebody.
@@ -351,6 +356,14 @@ impl FoeMemory {
     /// Nobody waits any more (the waiting character is gone).
     pub fn cancel_pending(&mut self) {
         self.pending = None;
+    }
+
+    /// The character waiting for its reaction delay is somebody else now (`map` gives it, `None`: it is
+    /// gone and nobody waits).
+    pub fn remap_pending(&mut self, map: impl Fn(Foe) -> Option<Foe>) {
+        self.pending = self
+            .pending
+            .and_then(|(foe, rank, due)| map(foe).map(|foe| (foe, rank, due)));
     }
 
     /// The character that waits for its reaction delay.

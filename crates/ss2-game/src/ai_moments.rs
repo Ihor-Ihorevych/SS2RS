@@ -204,6 +204,12 @@ impl MomentLog {
         self.foe_died = true;
     }
 
+    /// Whether the next think tick raises `AllFoesDied` ([`Self::foes_died`] was called).
+    #[must_use]
+    pub fn foes_died_pending(&self) -> bool {
+        self.foe_died
+    }
+
     /// How many hits wait for their `Damage` moment.
     #[must_use]
     pub fn pending_hits(&self) -> usize {

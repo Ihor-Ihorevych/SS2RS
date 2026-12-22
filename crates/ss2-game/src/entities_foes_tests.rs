@@ -293,3 +293,60 @@ fn after_an_attack_the_other_player_is_taken_by_chance() {
         assert_eq!(foe(&world, ids[0]), Some(Foe::Player(expected)), "{chance}");
     }
 }
+
+/// T09-322: a puppet with a real behaviour (so its foe manager sleeps between looks).
+fn with_brain(world: &mut GameplayWorld, id: EntityId) {
+    let cb = crate::behavior::tests::sample_behavior();
+    world.puppet_mut(id).unwrap().brain = Some(crate::brain::PuppetBrain {
+        def: std::sync::Arc::new(crate::behavior::CompiledBehavior::compile(&cb).unwrap()),
+        attacks: crate::enemy_attacks::AttackTables::default(),
+    });
+}
+
+/// T09-322: the player a puppet hunts goes (died, left, out of lives: the list the AI is given
+/// shrinks); a puppet asleep between two looks takes the player left on the very next tick, and no
+/// `AllFoesDied` is raised while a player is left.
+#[test]
+fn a_puppet_whose_player_went_takes_the_next_one_at_once_even_asleep() {
+    let (mut world, ids) = world_of(&[puppet(1, Vec3::ZERO, EVIL)]);
+    let id = ids[0];
+    with_brain(&mut world, id);
+    let physics = QueryWorld::new();
+    let profile = AiProfile::default();
+    let both = [Vec3::new(0.0, 1.0, -6.0), Vec3::new(4.0, 1.0, -6.0)];
+    let mut at = 0.0;
+    while foe(&world, id).is_none() && at < 5.0 {
+        let _ = world.think_ai(&physics, &both, &profile, 1.0 / 60.0);
+        at += 1.0 / 60.0;
+    }
+    assert!(foe(&world, id).is_some_and(Foe::is_player), "a player foe");
+    // Hold the foe on the second player and let the manager sleep.
+    world.puppet_mut(id).unwrap().blackboard.foe = Some(Foe::Player(1));
+    world.puppet_mut(id).unwrap().foes.look_at = Some(1.0e6);
+    // The second player is gone from the list; the first stays (and is index 0 still).
+    world.remap_foe_players(|i| (i == 0).then_some(0));
+    let _ = world.think_ai(&physics, &both[..1], &profile, 1.0 / 60.0);
+    assert_eq!(foe(&world, id), Some(Foe::Player(0)), "the next player");
+    assert!(!world.puppet(id).unwrap().moments.foes_died_pending());
+}
+
+/// T09-322: the first player of a team went and the second is the only one left: indexes shift, the
+/// foe follows its player; and with nobody left the puppet has no foe (the death of the last player
+/// is `player_died`).
+#[test]
+fn the_foe_follows_its_player_when_the_list_shifts() {
+    let (mut world, ids) = world_of(&[puppet(1, Vec3::ZERO, EVIL)]);
+    let id = ids[0];
+    with_brain(&mut world, id);
+    world.puppet_mut(id).unwrap().blackboard.foe = Some(Foe::Player(1));
+    world.remap_foe_players(|i| i.checked_sub(1));
+    assert_eq!(foe(&world, id), Some(Foe::Player(0)));
+    world.remap_foe_players(|_| None);
+    assert_eq!(foe(&world, id), None);
+    assert!(!world.puppet(id).unwrap().moments.foes_died_pending());
+    world.player_died();
+    assert!(
+        !world.puppet(id).unwrap().moments.foes_died_pending(),
+        "no foe, nobody to see die"
+    );
+}
