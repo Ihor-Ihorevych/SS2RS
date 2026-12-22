@@ -118,7 +118,7 @@ use crate::level_session::{
     alpha_cutoff, create_part_mesh, create_skinned_part_mesh, pass_looks, shade_look,
     skinned_part_uvs, skinned_refraction,
 };
-use crate::script_anim::{Action, Layers, ScriptAnims, base_pose, lay_over, mix_pose};
+use crate::script_anim::{Action, Base, Faded, Fades, Layers, ScriptAnims, base_pose, lay_over};
 
 /// Position of `SPuppetBodyParams` among `SPuppetParams`'s own 18 declared members (module docs;
 /// `ep-schema.md`'s `SPuppetParams.2`).
@@ -646,8 +646,8 @@ struct Slot {
     moving: bool,
     /// The upper-body override over the movement clip, while there is one.
     body: Option<AnimationPlayer>,
-    /// The movement clips being faded out, and the time the fade started.
-    fade: Option<(Layers, f32)>,
+    /// The clips it played before, fading out.
+    fades: Fades,
     /// The palette of this frame when it is not `player`'s alone: the upper-body override over
     /// it, a level script's clip (T09-106, `crate::script_anim`) or a cross-fade of two movement
     /// clips. Its held models and tools follow it too.
@@ -663,6 +663,25 @@ impl Slot {
             player: self.player,
             body: self.body,
             action: self.action,
+        }
+    }
+
+    /// Take over what `old`, the same puppet's slot in the last build, was playing; `died` is when it died, for a
+    /// corpse that was alive in `old`.
+    fn go_on_from(&mut self, old: &Slot, died: f32) {
+        self.fades = old.fades.clone();
+        match (self.living_intent, old.living_intent) {
+            (Some(_), Some(intent)) => {
+                self.player = old.player;
+                self.action = old.action;
+                self.living_intent = Some(intent);
+                self.scripted = old.scripted.clone();
+                self.moving = old.moving;
+                self.body = old.body;
+                self.seated = old.seated;
+            }
+            (None, Some(_)) => self.fades.replace(old.layers(), died),
+            (_, None) => {}
         }
     }
 }
@@ -725,22 +744,21 @@ impl PuppetDraws {
         (points.len() > 1).then(|| (slot.first..slot.first + slot.parts, points))
     }
 
-    /// T09-324: a puppet killed since `before` was built has a corpse slot here that starts its death clip: fade
-    /// it in from what the living puppet was playing, over the puppet's lerp time, as any other clip change is
-    /// (T09-226). `time` is the animation time now.
-    pub(crate) fn carry_deaths(&mut self, before: &PuppetDraws, world: &GameplayWorld, time: f32) {
-        for corpse in world.corpses() {
-            let (Some(new), Some(old)) = (
-                self.slots.get_mut(&corpse.entity),
-                before.slots.get(&corpse.entity),
-            ) else {
+    /// Go on with what was shown before the build that made these draws (`before`): every one is new in it, though
+    /// all that happened is that something else died or appeared (T09-128). A living puppet keeps its clips, their
+    /// times and its fades; a corpse keeps its fades.
+    ///
+    /// T09-324: a puppet killed since then has a corpse slot here that starts its death clip: it fades in from what
+    /// the living puppet was playing, over the puppet's lerp time, as any other clip change does (T09-226). `time`
+    /// is the animation time now.
+    pub(crate) fn carry_over(&mut self, before: &PuppetDraws, world: &GameplayWorld, time: f32) {
+        for (id, new) in &mut self.slots {
+            let Some(old) = before.slots.get(id) else {
                 continue;
             };
-            if new.living_intent.is_none()
-                && old.living_intent.is_some()
-                && new.ep_path == old.ep_path
-            {
-                new.fade = Some((old.layers(), time - corpse.age()));
+            if new.ep_path == old.ep_path {
+                let died = world.corpses().find(|c| c.entity == *id);
+                new.go_on_from(old, died.map_or(time, |c| time - c.age()));
             }
         }
     }
@@ -857,7 +875,7 @@ pub(crate) fn rebuild(
                 scripted: None,
                 moving: false,
                 body: None,
-                fade: None,
+                fades: Fades::default(),
                 blended: None,
                 seated: false,
             },
@@ -892,7 +910,7 @@ pub(crate) fn rebuild(
                 scripted: None,
                 moving: false,
                 body: None,
-                fade: None,
+                fades: Fades::default(),
                 blended: None,
                 seated: false,
             },
@@ -994,7 +1012,7 @@ pub(crate) fn pose(
         if let Some(clip) = seat_clip {
             if !slot.seated || slot.player.animation != clip {
                 slot.player = AnimationPlayer::looping(clip, time);
-                slot.fade = None;
+                slot.fades.clear();
             }
             slot.seated = true;
             slot.body = None;
@@ -1048,7 +1066,7 @@ pub(crate) fn pose(
                 let changed = slot.player.animation != animation
                     || slot.body.map(|b| b.animation) != body.map(|b| b.animation);
                 if acted || (slot.moving && changed) {
-                    slot.fade = Some((before, time));
+                    slot.fades.replace(before, time);
                 }
                 slot.player = AnimationPlayer::looping(animation, time - at);
             } else {
@@ -1065,9 +1083,9 @@ pub(crate) fn pose(
                 // T09-226: a clip that replaces another (a wound over a walk, a stand after a blow) is
                 // cross-faded from it over the puppet's lerp time; a seat's clip is not.
                 if acted || (restart && !slot.seated) {
-                    slot.fade = Some((before, time));
+                    slot.fades.replace(before, time);
                 } else if restart {
-                    slot.fade = None;
+                    slot.fades.clear();
                 }
             }
             slot.body = body;
@@ -1077,24 +1095,19 @@ pub(crate) fn pose(
             slot.scripted = key;
             slot.seated = false;
         }
+        let fading = slot.fades.settle(time, fade_seconds);
+        let now = slot.layers();
+        let shown = || Faded {
+            fades: &slot.fades,
+            now,
+            seconds: fade_seconds,
+        };
         // T09-106: a clip a level script started shows over the puppet's own animation.
         slot.blended = if slot.living_intent.is_some() {
-            scripts.palette(world, id, &model.skinned, slot.layers(), fade_seconds, time)
+            scripts.palette(world, id, &model.skinned, shown(), fade_seconds, time)
         } else {
             None
         };
-        // The cross-fade from what was shown before, while it lasts.
-        let mut faded = None;
-        if let Some((from, since)) = slot.fade {
-            let factor = crate::script_anim::state_factor(time - since, fade_seconds);
-            if factor >= 1.0 {
-                slot.fade = None;
-            } else {
-                let mut pose = from.pose(&model.skinned, time);
-                mix_pose(&mut pose, &slot.layers().pose(&model.skinned, time), factor);
-                faded = Some(pose);
-            }
-        }
         // T09-020g: the upper-body override that moved parts out of the way (the Pyramid's open
         // doors) shows over the rest, held at its end, so what a shot meets is what is seen.
         // T09-225: a turret's gun is tilted to the way it aims.
@@ -1106,9 +1119,9 @@ pub(crate) fn pose(
                 .and_then(|p| p.opening_clip.as_deref());
             let pitch = world.gun_pitch(id).filter(|_| living);
             let layered = slot.body.is_some() || slot.action.is_some();
-            let own = layered || opening.is_some() || pitch.is_some();
-            let pose = faded.or_else(|| own.then(|| slot.layers().pose(&model.skinned, time)));
-            if let Some(mut pose) = pose {
+            // The cross-fade from what was shown before, while it lasts.
+            if fading || layered || opening.is_some() || pitch.is_some() {
+                let mut pose = shown().base_pose(&model.skinned, time);
                 if let Some(clip) = opening {
                     open_over(&mut pose, &model.skinned, clip);
                 }
@@ -1774,6 +1787,50 @@ mod tests {
     /// only for a living slot whose puppet has moved (a corpse slot, a standing puppet and a
     /// vanished one all stay put). Without the follow, the model stayed at its last-rebuild
     /// position while the real puppet attacked from elsewhere.
+    /// T09-128: a death or a spawn builds every draw anew; a blow the others are in the middle of goes on.
+    #[test]
+    fn a_new_build_goes_on_with_the_clips_of_the_living() {
+        let model = model_with_clips(&["Idle", "Attack"]);
+        let slot = |living: bool| Slot {
+            first: 0,
+            parts: 1,
+            transform: Mat4::IDENTITY,
+            ep_path: String::new(),
+            player: model.default_player(),
+            action: None,
+            living_intent: living.then_some(AnimIntent::Idle),
+            scripted: None,
+            moving: false,
+            body: None,
+            fades: Fades::default(),
+            blended: None,
+            seated: false,
+        };
+        let mut old = slot(true);
+        old.living_intent = Some(AnimIntent::AttackMelee);
+        old.player = AnimationPlayer::looping(0, 3.0);
+        old.action = Some(Action {
+            player: AnimationPlayer::once(1, 4.0),
+            speed: 1.0,
+        });
+        old.fades.replace(slot(true).layers(), 4.0);
+
+        let mut new = slot(true);
+        new.first = 7;
+        new.go_on_from(&old, 5.0);
+        assert_eq!(new.first, 7, "its place in the new pool is its own");
+        assert_eq!(new.living_intent, Some(AnimIntent::AttackMelee));
+        assert_eq!(new.player.start, 3.0);
+        assert!(new.action.expect("the blow").same(&old.action.unwrap()));
+        assert!(new.fades.settle(4.1, 0.2));
+
+        // One that died fades from the blow, and keeps its own death clip.
+        let mut dead = slot(false);
+        dead.go_on_from(&old, 5.0);
+        assert!(dead.living_intent.is_none() && dead.action.is_none());
+        assert!(dead.fades.settle(5.1, 0.2));
+    }
+
     #[test]
     fn a_living_slot_follows_its_puppet_and_a_corpse_slot_does_not() {
         let model = model_with_clips(&["Idle"]);
@@ -1808,7 +1865,7 @@ mod tests {
             scripted: None,
             moving: false,
             body: None,
-            fade: None,
+            fades: Fades::default(),
             blended: None,
             seated: false,
         };
@@ -2009,7 +2066,7 @@ mod tests {
                 scripted: None,
                 moving: false,
                 body: None,
-                fade: None,
+                fades: Fades::default(),
                 blended: None,
                 seated: false,
             },
@@ -2110,7 +2167,7 @@ mod tests {
             scripted: None,
             moving: false,
             body: None,
-            fade: None,
+            fades: Fades::default(),
             blended: None,
             seated: false,
         };
