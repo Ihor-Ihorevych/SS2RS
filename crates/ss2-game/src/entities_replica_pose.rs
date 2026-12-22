@@ -40,7 +40,23 @@ impl GameplayWorld {
     /// Move the replica's puppet `host` to `position` alone (the pose of a predicted step, T08-071)
     /// and give back where it stood.
     pub fn replica_set_puppet_position(&mut self, host: EntityId, position: Vec3) -> Option<Vec3> {
+        self.replica_set_puppet_pose(host, position, false)
+    }
+
+    /// [`Self::replica_set_puppet_position`]; `guess`: the pose is carried past the newest snapshot, so
+    /// the predicted step shoves that body itself (a snapshot's pose is shoved already).
+    pub fn replica_set_puppet_pose(
+        &mut self,
+        host: EntityId,
+        position: Vec3,
+        guess: bool,
+    ) -> Option<Vec3> {
         let local = self.replica_puppet_id(host)?;
+        if guess {
+            self.replica_shovable.insert(local);
+        } else {
+            self.replica_shovable.remove(&local);
+        }
         let p = self.puppets.get_mut(&local)?;
         Some(std::mem::replace(&mut p.position, position))
     }
