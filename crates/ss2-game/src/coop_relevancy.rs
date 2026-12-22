@@ -129,7 +129,10 @@ pub struct CoopViews {
 impl CoopViews {
     /// Forget every viewer: the next snapshot of each is whole (T08-057).
     pub fn resync_all(&mut self) {
-        self.viewers.clear();
+        for v in self.viewers.values_mut() {
+            v.restart();
+            v.confirm_whole = true;
+        }
     }
 
     /// Forget `slot`: its next snapshot is whole.
@@ -187,6 +190,8 @@ pub struct ViewerState {
     acked: BTreeSet<u32>,
     last_ack_snap: u32,
     ack_seen: bool,
+    /// T08-081: the world was made again: whole snapshots until one is confirmed.
+    confirm_whole: bool,
 }
 
 /// One entity's place in a section of a partial snapshot.
@@ -378,6 +383,41 @@ impl ViewerState {
             );
         }
         self.roster.extend(net.items.iter().map(|b| b.id));
+        self.stats = BudgetStats {
+            sent: net.puppets.len() + net.items.len() + net.props.len(),
+            ..BudgetStats::default()
+        };
+    }
+
+    /// T08-081: whether the world was made again and the client, which confirms snapshots, has confirmed none of it.
+    pub(super) fn unconfirmed(&self) -> bool {
+        self.started && self.confirm_whole && self.ack_mode && !self.ack_seen
+    }
+
+    /// T08-081: one more whole snapshot: counted as the next one, everything in it as sent.
+    pub(super) fn repeat_whole(&mut self, net: &WorldNet) {
+        // Keeps the destroyed list: an earlier whole one may be the only one that arrives.
+        self.advance(net);
+        let now = self.snap;
+        let all = net
+            .puppets
+            .iter()
+            .map(|p| (p.id, puppet_bytes(p), p.position));
+        let bodies = net.items.iter().chain(&net.props);
+        for (id, (record, blob), pos) in
+            all.chain(bodies.map(|b| (b.id, body_bytes(b), b.position)))
+        {
+            self.sent.insert(
+                id,
+                Sent {
+                    snap: now,
+                    changed_at: now,
+                    record,
+                    blob,
+                    pos,
+                },
+            );
+        }
         self.stats = BudgetStats {
             sent: net.puppets.len() + net.items.len() + net.props.len(),
             ..BudgetStats::default()

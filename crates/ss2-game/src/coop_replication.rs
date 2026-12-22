@@ -96,6 +96,8 @@ pub struct ReplicaState {
     epoch: u8,
     /// The names the host told that no body is seated for yet (T08-069).
     names: BTreeMap<u8, String>,
+    /// T08-081: the camera the host last said plays (its id and clip), shown again on a world that was just made.
+    camera: Option<(u64, String)>,
     /// How many shots with a missile this client has predicted (wraps; T08-067).
     pub(super) shots: u8,
 }
@@ -252,6 +254,8 @@ pub fn take_events(session: &mut PlaySession) -> Vec<Vec<u8>> {
                     .collect();
                 out.push(NetEvent::StaticLoops(ids).encode());
             }
+            // T08-081: and the camera that plays (or that none does): a client that was loading or away missed it.
+            out.push(session.camera_now().encode());
             // T08-077: and the clips scripts left on static models and characters.
             out.extend(session.retell_clips());
         } else {
@@ -289,6 +293,14 @@ pub fn encode_snapshot_budgeted(session: &PlaySession, viewer: PlayerSlot) -> Ve
     }
     if st.is_new() {
         st.begin(&net);
+        let bytes = write_snapshot(session, viewer, &net, &players, None);
+        st.note_bytes(bytes.len());
+        return bytes;
+    }
+    // T08-081: after the world was made again every snapshot is whole until the client confirms one. A lost first one
+    // would otherwise be followed by partial ones only, which the client drops: it stayed frozen.
+    if st.unconfirmed() {
+        st.repeat_whole(&net);
         let bytes = write_snapshot(session, viewer, &net, &players, None);
         st.note_bytes(bytes.len());
         return bytes;
@@ -441,6 +453,7 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
         );
         return;
     };
+    let mut new_world = replica.applied == 0;
     if replica.applied == 0 {
         // A client that joins late takes the host's epoch as it is: nothing to rebuild.
         replica.epoch = decoded.epoch;
@@ -454,6 +467,7 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
                 return;
             }
             replica.epoch = decoded.epoch;
+            new_world = true;
             session.replica_rebuild();
         }
         std::cmp::Ordering::Equal => {}
@@ -561,6 +575,20 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
         });
     }
     session.place_remote();
+    if new_world {
+        show_host_camera(session);
+    }
+}
+
+/// T08-081: the camera the host said plays, on a world made after the message (the first snapshot, a rebuild).
+fn show_host_camera(session: &mut PlaySession) {
+    let Some((camera, clip)) = session.replica.as_ref().and_then(|r| r.camera.clone()) else {
+        return;
+    };
+    let id = session.gameplay.replica_local_id(camera);
+    if !session.gameplay.replica_camera_start(id, &clip) {
+        tracing::debug!("T08-075: the host's camera cannot be shown here; ignored");
+    }
 }
 
 fn slot_is_remote(slot: PlayerSlot, local: PlayerSlot) -> bool {
@@ -598,6 +626,12 @@ pub fn apply_event(session: &mut PlaySession, bytes: &[u8]) {
     let Some(replica) = session.replica.as_mut() else {
         return;
     };
+    // T08-081: what the host's camera does is remembered, so that a world made later shows it too.
+    match &event {
+        NetEvent::CameraStarted { camera, clip } => replica.camera = Some((*camera, clip.clone())),
+        NetEvent::CameraEnded => replica.camera = None,
+        _ => {}
+    }
     if replica.applied == 0 {
         replica.events_before_join = replica.events_before_join.saturating_add(1);
         return;
@@ -618,12 +652,7 @@ pub fn apply_event(session: &mut PlaySession, bytes: &[u8]) {
     match event {
         // T08-075: the host's camera sequence plays here from this world's own camera data; the app reads the
         // world's current camera as it does on the host. A camera or clip this world lacks shows nothing.
-        NetEvent::CameraStarted { camera, clip } => {
-            let id = session.gameplay.replica_local_id(camera);
-            if !session.gameplay.replica_camera_start(id, &clip) {
-                tracing::debug!("T08-075: the host's camera cannot be shown here; ignored");
-            }
-        }
+        NetEvent::CameraStarted { .. } => show_host_camera(session),
         NetEvent::CameraEnded => session.gameplay.replica_camera_stop(),
         // T08-076: the music the host's scripts and fights chose.
         NetEvent::Music(sync) => session.gameplay.apply_music_sync(&sync),
@@ -1108,6 +1137,20 @@ impl PlaySession {
         }
     }
 
+    /// T08-075: what the clients are to show of the camera the host last told.
+    fn camera_now(&self) -> NetEvent {
+        if let Some((entity, _)) = self.coop_host.camera_told
+            && let Some(clip) = self.gameplay.camera_clip_name(entity)
+        {
+            NetEvent::CameraStarted {
+                camera: entity.to_u64(),
+                clip: clip.to_owned(),
+            }
+        } else {
+            NetEvent::CameraEnded
+        }
+    }
+
     /// T08-077: the script clips that changed since the clients were last told.
     fn collect_clips(&mut self, made: &mut Vec<NetEvent>) {
         let gameplay = &self.gameplay;
@@ -1238,17 +1281,14 @@ impl PlaySession {
             .filter(|c| c.clip_known)
             .map(|c| (c.entity, c.started_tick));
         if camera != self.coop_host.camera_told {
-            if let Some((entity, _)) = camera
-                && let Some(clip) = self.gameplay.camera_clip_name(entity)
-            {
-                made.push(NetEvent::CameraStarted {
-                    camera: entity.to_u64(),
-                    clip: clip.to_owned(),
-                });
-            } else {
+            let before = self.coop_host.camera_told;
+            self.coop_host.camera_told = camera;
+            let now = self.camera_now();
+            // T08-081: an end before every change, so that a client tells a new play from the same one told again.
+            if before.is_some() && now != NetEvent::CameraEnded {
                 made.push(NetEvent::CameraEnded);
             }
-            self.coop_host.camera_told = camera;
+            made.push(now);
         }
         // T08-076: the music, when a script or a fight changed what plays (the roster's turn tells it again).
         let music = self.gameplay.music_sync();

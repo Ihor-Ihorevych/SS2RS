@@ -500,6 +500,12 @@ impl<L: HostLink> HostRuntime<L> {
             .map(|(s, _)| *s)
     }
 
+    /// How many link events wait for the next frame.
+    #[cfg(test)]
+    fn deferred_len(&self) -> usize {
+        self.deferred.len()
+    }
+
     /// The level announced to the clients.
     pub fn level(&self) -> Option<&LevelAnnounce> {
         self.level.as_ref()
@@ -558,6 +564,13 @@ impl<L: HostLink> HostRuntime<L> {
         self.link.set_tick(self.tick);
         for event in self.link.poll(now_us) {
             if !matches!(event, HostLinkEvent::Input { .. }) {
+                // T08-081: a waiting client says "ready" with every frame; one of each seat is kept, however long
+                // the host stays on its statistics screen.
+                if let HostLinkEvent::Ready { slot, .. } = event {
+                    self.deferred.retain(
+                        |e| !matches!(e, HostLinkEvent::Ready { slot: s, .. } if *s == slot),
+                    );
+                }
                 self.deferred.push(event);
             }
         }

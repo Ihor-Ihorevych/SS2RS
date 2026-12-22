@@ -1304,6 +1304,13 @@ impl GameplayWorld {
         let Some(position) = position else {
             return false;
         };
+        // T08-081: the host retells it: the play goes on, it does not start over.
+        if self.anims.current_camera == Some(id)
+            && camera.state == CameraState::Playing
+            && camera.asked == clip
+        {
+            return true;
+        }
         camera.asked = clip.to_string();
         camera.state = CameraState::Playing;
         camera.interrupted = false;
