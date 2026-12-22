@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>Netricsa</title>
+  <!-- Original artwork of the SS2RS project. The finger's circle has radius 96; the rest is room for the shadow and the glow. -->
+  <defs>
+    <linearGradient id="face" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#c77bff"/><stop offset="1" stop-color="#6a1fc4"/></linearGradient>
+    <linearGradient id="hot" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f0d6ff"/><stop offset="0.75" stop-color="#a844ff"/></linearGradient>
+    <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0.62"/><stop offset="1" stop-color="#fff" stop-opacity="0.06"/></linearGradient>
+    <radialGradient id="shadow"><stop offset="0.7" stop-color="#0a0410" stop-opacity="0.42"/><stop offset="0.85" stop-color="#0a0410" stop-opacity="0.13"/><stop offset="1" stop-color="#0a0410" stop-opacity="0"/></radialGradient>
+    <radialGradient id="glow"><stop offset="0.62" stop-color="#e0a8ff" stop-opacity="0.95"/><stop offset="0.8" stop-color="#e0a8ff" stop-opacity="0.45"/><stop offset="1" stop-color="#e0a8ff" stop-opacity="0"/></radialGradient>
+    <path id="cap" d="M105.5 48Q128 35 150.5 48L186 68.5Q208.5 81.5 208.5 107.5L208.5 148.5Q208.5 174.5 186 187.5L150.5 208Q128 221 105.5 208L70 187.5Q47.5 174.5 47.5 148.5L47.5 107.5Q47.5 81.5 70 68.5Z"/>
+    <clipPath id="on-cap"><use href="#cap"/></clipPath>
+    <g id="icon" stroke-linecap="round" stroke-linejoin="round">
+      <g transform="translate(128 128) scale(0.86) translate(-128 -128)">
+      <path d="M106 60V196M128 60V196M150 60V196M60 106H196M60 128H196M60 150H196" stroke="#26111c" stroke-width="20" fill="none"/><path d="M106 60V196M128 60V196M150 60V196M60 106H196M60 128H196M60 150H196" stroke="#ffd22e" stroke-width="8" fill="none"/>
+      <path d="M88 78H168Q178 78 178 88V168Q178 178 168 178H88Q78 178 78 168V88Q78 78 88 78Z" fill="#2b1550" stroke="#26111c" stroke-width="12"/>
+      <path d="M88 128Q128 84 168 128Q128 172 88 128Z" fill="#fff4d6"/><circle cx="128" cy="128" r="19" fill="#12b5c9"/><circle cx="128" cy="128" r="9" fill="#26111c"/><circle cx="121" cy="120" r="6" fill="#fff"/>
+      </g>
+    </g>
+  </defs>
+  <g class="idle">
+    <circle cx="128" cy="136" r="118" fill="url(#shadow)"/>
+    <use href="#cap" y="7" fill="#330b6b" stroke="#26111c" stroke-width="13" stroke-linejoin="round"/>
+    <use href="#cap" y="-3" fill="#26111c" stroke="#26111c" stroke-width="13" stroke-linejoin="round"/>
+    <use href="#cap" y="6" fill="#330b6b"/>
+    <g transform="translate(0 -3)">
+      <use href="#cap" fill="url(#face)"/>
+      <g clip-path="url(#on-cap)">
+
+        <path d="M20 20H236V84Q128 122 20 84Z" fill="url(#gloss)"/>
+        <use href="#cap" fill="none" stroke="#fff" stroke-opacity="0.5" stroke-width="7"/>
+      </g>
+      <use href="#icon"/>
+    </g>
+  </g>
+  <g class="pressed" display="none">
+    <circle cx="128" cy="130" r="126" fill="url(#glow)"/>
+    <use href="#cap" y="5" fill="#26111c" stroke="#26111c" stroke-width="13" stroke-linejoin="round"/>
+    <g transform="translate(0 5)">
+      <use href="#cap" fill="url(#hot)"/>
+      <g clip-path="url(#on-cap)">
+
+        <use href="#cap" fill="none" stroke="#fff" stroke-width="13"/>
+      </g>
+      <use href="#icon" transform="translate(128 128) scale(1.08) translate(-128 -128)"/>
+    </g>
+  </g>
+</svg>

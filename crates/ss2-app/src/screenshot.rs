@@ -20,6 +20,11 @@ use crate::play::Levels;
 /// (`SS2_DATA_DIR`, or an install that is found) the menus are the original's, else the placeholder's.
 pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<(), String> {
     let mut renderer = Renderer::new_offscreen(size).map_err(|e| e.to_string())?;
+    // A diagnostic: `SS2_SHOT_TOUCH=1` draws the touch controls (T03-094) at rest over bands of colour, `SS2_SHOT_TOUCH=held` with a
+    // finger on every one; the `SS2_TOUCH_*` settings apply.
+    if let Ok(what) = std::env::var("SS2_SHOT_TOUCH") {
+        return touch_shot(what == "held", &mut renderer, size, out);
+    }
     let game = data_dir(None).and_then(|dir| GameData::open(&dir)).ok();
     let mut view = MenuView::default();
     if let Some(game) = &game {
@@ -173,6 +178,69 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
         }
         renderer.render_to_image(&list, theme::BACKGROUND)
     };
+    save_png(out, &image.map_err(|e| e.to_string())?)
+}
+
+/// The touch controls of a co-op game over a sky, a jungle and a cave, `held` with a finger on every one of them.
+fn touch_shot(
+    held: bool,
+    renderer: &mut Renderer,
+    size: (u32, u32),
+    out: &Path,
+) -> Result<(), String> {
+    use ss2_platform::touch::Point;
+    use ss2_platform::touch_controls::{ShapeKind, TouchControls};
+    use ss2_platform_api::TouchPhase;
+    use ss2_ui::hud::{HudCmd, HudFrame};
+    let env = |name: &str| std::env::var(name).ok();
+    let settings = crate::touch_overlay::TouchPrefs::from(None, &env, true).settings;
+    let mut controls = TouchControls::new(settings, size.0, size.1);
+    controls.set_team(true);
+    if held {
+        for (finger, shape) in (0..).zip(controls.overlay()) {
+            let at = shape.center;
+            match shape.kind {
+                ShapeKind::StickBase { .. } => {
+                    controls.event(finger, TouchPhase::Started, at, 0.0);
+                    let pushed = Point::new(at.x + shape.radius * 0.5, at.y - shape.radius * 0.6);
+                    controls.event(finger, TouchPhase::Moved, pushed, 0.1);
+                }
+                ShapeKind::StickThumb { .. } => {}
+                ShapeKind::Button { .. } => controls.event(finger, TouchPhase::Started, at, 0.0),
+            }
+        }
+    }
+    let shapes = controls.overlay();
+    let mut art = crate::touch_art::TouchArt::default();
+    art.prepare(renderer, &shapes);
+    let (w, h) = (size.0 as f32, size.1 as f32);
+    let mut backdrop = HudFrame::default();
+    for (i, color) in [
+        [0.55, 0.80, 0.98, 1.0],
+        [0.93, 0.89, 0.55, 1.0],
+        [0.33, 0.58, 0.16, 1.0],
+        [0.07, 0.06, 0.09, 1.0],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        backdrop.cmds.push(HudCmd::Quad {
+            rect: ss2_ui::Rect {
+                x: 0.0,
+                y: h * i as f32 / 4.0,
+                w,
+                h: h / 4.0,
+            },
+            color: ss2_ui::Color(color),
+        });
+    }
+    let mut hud = crate::hud_view::HudView::new();
+    hud.add_overlay(&backdrop, size, &|_| None);
+    let image_of = |image| art.handle(image);
+    let mut frame = HudFrame::default();
+    crate::touch_overlay::fill(&shapes, &image_of, &mut frame);
+    hud.add_overlay(&frame, size, &image_of);
+    let image = renderer.render_frame_to_image(hud.frame(), theme::BACKGROUND);
     save_png(out, &image.map_err(|e| e.to_string())?)
 }
 

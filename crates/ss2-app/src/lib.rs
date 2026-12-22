@@ -91,6 +91,7 @@ mod strings;
 mod team_notes;
 #[cfg(test)]
 mod test_frames;
+mod touch_art;
 mod touch_options;
 mod touch_overlay;
 mod tracers;

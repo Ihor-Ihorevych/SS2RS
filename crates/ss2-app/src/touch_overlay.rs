@@ -1,8 +1,8 @@
 //! The touch controls on the screen (T03-009): the shapes of [`ss2_platform::touch_controls::TouchControls::overlay`] as a
 //! [`HudFrame`] in window pixels, which the HUD turns into canvas units with the rest of its commands.
 //!
-//! A button is a dark translucent disc with a light rim and its word, the stick a larger disc with a light thumb in it.
-//! A disc is a stack of horizontal strips (the renderer draws rectangles and text, no circles): about one strip every
+//! Every control is its own picture ([`crate::touch_art`]). One whose picture could not be made is drawn plainly: a button is a
+//! dark translucent disc with a light rim and its word, the stick a larger disc with a light thumb in it. A disc is a stack of horizontal strips (the renderer draws rectangles and text, no circles): about one strip every
 //! two and a half pixels of radius, which is smooth enough for a thumb-sized control.
 //!
 //! The settings file `touch.toml` and the environment ([`TouchPrefs`]) say whether the controls are on at all, and how big,
@@ -10,7 +10,8 @@
 
 use ss2_platform::touch::Point;
 use ss2_platform::touch_controls::{Shape, ShapeKind, TouchSettings};
-use ss2_ui::hud::{HAlign, HudCmd, HudFrame};
+use ss2_render::ImageHandle;
+use ss2_ui::hud::{HAlign, HudCmd, HudFrame, HudImage};
 use ss2_ui::{Color, Rect, Vec2};
 
 /// The fewest and most strips of a disc.
@@ -47,17 +48,41 @@ fn dark(alpha: f32) -> Color {
     Color([0.0, 0.0, 0.0, alpha.clamp(0.0, 1.0)])
 }
 
-/// Put `shapes` into `out` (which is cleared first), back to front.
-pub(crate) fn fill(shapes: &[Shape], out: &mut HudFrame) {
+/// The picture of `shape`, laid on whole pixels so that each of its texels is one of the screen's.
+fn picture(shape: &Shape) -> HudCmd {
+    let size = crate::touch_art::pixels(shape.radius) as f32;
+    HudCmd::Image {
+        image: crate::touch_art::image_of(shape.kind),
+        rect: Rect {
+            x: (shape.center.x - size / 2.0).round(),
+            y: (shape.center.y - size / 2.0).round(),
+            w: size,
+            h: size,
+        },
+        uv: [0.0, 0.0, 1.0, 1.0],
+        tint: white(shape.alpha),
+    }
+}
+
+/// Put `shapes` into `out` (which is cleared first), back to front: the pictures `image_of` has, plain discs for the rest.
+pub(crate) fn fill(
+    shapes: &[Shape],
+    image_of: &dyn Fn(HudImage) -> Option<ImageHandle>,
+    out: &mut HudFrame,
+) {
     out.clear();
     for shape in shapes {
+        if image_of(crate::touch_art::image_of(shape.kind)).is_some() {
+            out.cmds.push(picture(shape));
+            continue;
+        }
         let (center, radius, a) = (shape.center, shape.radius, shape.alpha);
         match shape.kind {
-            ShapeKind::StickBase => {
+            ShapeKind::StickBase { .. } => {
                 disc(out, center, radius, white(a * 0.55));
                 disc(out, center, radius * 0.94, dark(a * 0.75));
             }
-            ShapeKind::StickThumb => disc(out, center, radius, white(a * 0.8)),
+            ShapeKind::StickThumb { .. } => disc(out, center, radius, white(a * 0.8)),
             ShapeKind::Button { button, held } => {
                 disc(out, center, radius, white(a * 0.8));
                 if held {
@@ -178,10 +203,10 @@ mod tests {
     }
 
     #[test]
-    fn the_overlay_is_drawn_inside_the_window_with_a_word_on_every_button() {
+    fn without_pictures_the_overlay_is_discs_inside_the_window_with_a_word_on_every_button() {
         let controls = TouchControls::new(TouchSettings::default(), 2400, 1080);
         let mut frame = HudFrame::default();
-        fill(&controls.overlay(), &mut frame);
+        fill(&controls.overlay(), &|_| None, &mut frame);
         let words: Vec<_> = frame
             .cmds
             .iter()
@@ -208,6 +233,27 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_lies_on_whole_pixels_around_its_control_with_its_opacity() {
+        let shape = Shape {
+            kind: ShapeKind::Button {
+                button: TouchButton::Fire,
+                held: false,
+            },
+            center: Point::new(200.4, 100.7),
+            radius: 60.2,
+            alpha: 0.75,
+        };
+        let HudCmd::Image { rect, tint, .. } = picture(&shape) else {
+            panic!("a picture");
+        };
+        assert_eq!((rect.w, rect.h), (161.0, 161.0));
+        assert_eq!((rect.x.fract(), rect.y.fract()), (0.0, 0.0));
+        assert!((rect.x + rect.w / 2.0 - shape.center.x).abs() <= 0.5);
+        assert!((rect.y + rect.h / 2.0 - shape.center.y).abs() <= 0.5);
+        assert_eq!(tint, white(0.75));
+    }
+
+    #[test]
     fn a_disc_is_round() {
         let mut frame = HudFrame::default();
         disc(&mut frame, Point::new(100.0, 100.0), 40.0, white(1.0));
@@ -230,6 +276,5 @@ mod tests {
         disc(&mut none, Point::new(0.0, 0.0), 0.0, white(1.0));
         disc(&mut none, Point::new(0.0, 0.0), 10.0, white(0.0));
         assert!(none.cmds.is_empty());
-        let _ = TouchButton::Fire;
     }
 }

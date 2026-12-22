@@ -585,6 +585,8 @@ struct App {
     touch_controls: Option<TouchControls>,
     /// The frame the controls are drawn into each frame.
     touch_frame: ss2_ui::hud::HudFrame,
+    /// Their pictures (T03-094).
+    touch_art: crate::touch_art::TouchArt,
     /// What the touch controls feed in is the app's own, not the player's: the mouse stand-in leaves it alone.
     touch_synthetic: bool,
     /// The left mouse button is down as a finger (the mouse stands in for one).
@@ -958,6 +960,7 @@ impl App {
             ),
             touch_controls: None,
             touch_frame: ss2_ui::hud::HudFrame::default(),
+            touch_art: crate::touch_art::TouchArt::default(),
             touch_synthetic: false,
             mouse_finger_down: false,
             window_focused: true,
