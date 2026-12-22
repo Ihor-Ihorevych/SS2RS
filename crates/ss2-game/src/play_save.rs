@@ -142,6 +142,9 @@ session_state! {
         recharge: Recharge,
         auto_aiming: bool,
         auto_aim_hands: bool,
+        // T09-780: without it the first tick after a load takes the player for a new one, and every
+        // enemy looks around again at once.
+        foe_slots: Vec<crate::coop::PlayerSlot>,
     }
     kept: {
         shake_strength,
@@ -178,7 +181,6 @@ session_state! {
         parked,
         seat_info,
         world_phase,
-        foe_slots,
         respawn_due,
         killer_hits,
     }
