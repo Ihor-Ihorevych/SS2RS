@@ -32,6 +32,7 @@ mod author.
 
 ### Fixed
 
+- The flags in Prince Chan's arena show their cloth and pattern, and lamps, light panels and bouncers their own colour, instead of plain grey.
 - The relief on shiny things (weapons, armour, machines, waterfalls) is lit from the right side and smoothly: bumps looked like dents.
 - Debris tumbles, slides and comes to lie on a side; beams and planks used to stop dead standing on end or at a slant. Lower detail keeps fewer pieces.
 - The voices of characters and enemies move with them, and stop when they die. What a character says no longer overlaps its own last line.

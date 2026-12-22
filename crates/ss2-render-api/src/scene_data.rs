@@ -557,6 +557,9 @@ pub struct WaterMaterial {
     pub flatness: f32,
     /// Not lit: a constant half light instead of the light around it (RFC 0013 amendment 40).
     pub full_bright: bool,
+    /// Drawn over what is behind it, whatever its translucency (RFC 0013 amendment 45): the material's blend type is
+    /// "none". The game uses the class for the cloth of flags, flesh and painted windows too.
+    pub opaque: bool,
     /// What the material's modifiers change over time; `None` for a still surface. The numbers above are its look
     /// before any modifier runs.
     pub animation: Option<Arc<WaterAnimation>>,
