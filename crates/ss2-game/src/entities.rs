@@ -2777,6 +2777,9 @@ pub struct GameplayWorld {
     /// T08-077, replica: the puppets the host says burn, each with its number of flames; empty on a host.
     #[serde(skip)]
     replica_burning: BTreeMap<EntityId, u8>,
+    /// T09-103, replica: the puppets the host says look at a player, each with that player's slot; empty on a host.
+    #[serde(skip)]
+    replica_looks: BTreeMap<EntityId, u8>,
     /// Set on a co-op replica (T08-037): the host owns what a break spawns and says, so the
     /// replica's own copy of those side effects stays off.
     #[serde(skip)]
@@ -3044,6 +3047,7 @@ impl GameplayWorld {
             ai_player_slots: Vec::new(),
             replica_ids: BTreeMap::new(),
             replica_burning: BTreeMap::new(),
+            replica_looks: BTreeMap::new(),
             replica_mode: false,
             replica_shovable: BTreeSet::new(),
             tap_messages: None,

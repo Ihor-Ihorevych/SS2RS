@@ -1609,8 +1609,12 @@ impl Writer {
         self.pos(p.position);
         self.transform(&p.transform);
         self.f32(p.health);
-        // T08-077: bits 2 to 4 say whether it burns and with how many flames ([`PuppetNet::burning`]).
-        self.u8(u8::from(p.alive) | (u8::from(p.hidden) << 1) | ((p.burning & 7) << 2));
+        // T08-077: bits 2 to 4 say whether it burns and with how many flames ([`PuppetNet::burning`]); T09-103: bits 5
+        // to 7 which player it looks at ([`PuppetNet::looks_at`]).
+        self.u8(u8::from(p.alive)
+            | (u8::from(p.hidden) << 1)
+            | ((p.burning & 7) << 2)
+            | ((p.looks_at & 7) << 5));
         // What its animation is about: the host's relevancy filter sees a change of it.
         self.u8(p.intent as u8);
     }
@@ -1792,6 +1796,7 @@ impl<'a> Reader<'a> {
             intent: AnimIntent::default(),
             locomotion: crate::moving_anim::Locomotion::default(),
             burning: (flags >> 2) & 7,
+            looks_at: flags >> 5,
             urgent: false,
         })
     }

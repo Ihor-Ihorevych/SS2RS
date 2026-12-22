@@ -283,6 +283,19 @@ fn handler_ref(record: &Record) -> Option<u32> {
 }
 
 impl GameplayWorld {
+    /// The slot of the player `puppet` looks at. The brain numbers the players it was given, which leaves out the dead
+    /// and the unseen; the slots are the session's.
+    pub(super) fn looked_at_slot(&self, puppet: &super::PuppetRuntime) -> Option<u32> {
+        match puppet.look_target()? {
+            LookTarget::Foe(Foe::Player(i)) => self
+                .ai_player_slots
+                .get(i)
+                .copied()
+                .or_else(|| u32::try_from(i).ok()),
+            _ => None,
+        }
+    }
+
     /// Where the living puppet `id` wants to look, as a world heading and a pitch from its eyes in radians: at its
     /// look target ([`super::PuppetRuntime::look_target`]), a player's head or a puppet's shoot target. `None`
     /// without one: it looks straight ahead ([`crate::spine_look`]).
@@ -298,9 +311,16 @@ impl GameplayWorld {
                 })
                 .or_else(|| self.entity_position(id))
         };
-        let point = match puppet.look_target()? {
-            LookTarget::Foe(Foe::Player(i)) => at(player_entity_id(u32::try_from(i).ok()?)),
-            LookTarget::Foe(Foe::Puppet(other)) | LookTarget::Entity(other) => at(other),
+        // A co-op client's puppets have no brain: the host says which player each looks at.
+        let slot = self
+            .looked_at_slot(puppet)
+            .or_else(|| self.replica_looks.get(&id).map(|slot| u32::from(*slot)));
+        let point = match (slot, puppet.look_target()) {
+            (Some(slot), _) => at(player_entity_id(slot)),
+            (None, Some(LookTarget::Foe(Foe::Puppet(other)) | LookTarget::Entity(other))) => {
+                at(other)
+            }
+            (None, _) => None,
         }?;
         let eye = puppet.eye_point(crate::ai::AiProfile::default().eye_height);
         crate::spine_look::direction_to(eye, point)

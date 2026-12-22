@@ -104,6 +104,40 @@ fn a_replica_takes_the_hosts_puppets_and_items() {
     assert_eq!(replica.replica_players().len(), 1);
 }
 
+/// T09-103: a client's puppets have no brain, so the host says whom each looks at, by the player's slot and not by
+/// its number in the brain's list.
+#[test]
+fn a_replica_knows_which_player_a_puppet_looks_at() {
+    let (mut host, mut replica) = pair();
+    run(&mut host, 2);
+    let world = host.gameplay_mut();
+    let ids: Vec<_> = world.alive_puppets().map(|p| p.entity).collect();
+    for id in &ids {
+        world.puppet_mut(*id).unwrap().blackboard.foe = None;
+    }
+    // Only the player in slot 1 is left for the brain to see.
+    world.set_ai_player_slots(vec![1]);
+    world.puppet_mut(ids[0]).unwrap().blackboard.foe = Some(crate::foe::Foe::Player(0));
+    let far = Vec3::new(40.0, 0.0, 0.0);
+    replica.gameplay_mut().sync_player(1, far, true, 100.0);
+
+    let bytes = encode_snapshot(&host, PlayerSlot(1));
+    apply_snapshot(&mut replica, 2, 0, &bytes);
+    let looks = |s: &PlaySession, id| s.gameplay().look_direction(id);
+    assert!(looks(&replica, ids[0]).is_some());
+    assert_eq!(looks(&replica, ids[1]), None);
+
+    // It lets go of the player.
+    host.gameplay_mut()
+        .puppet_mut(ids[0])
+        .unwrap()
+        .blackboard
+        .foe = None;
+    let bytes = encode_snapshot(&host, PlayerSlot(1));
+    apply_snapshot(&mut replica, 3, 0, &bytes);
+    assert_eq!(looks(&replica, ids[0]), None);
+}
+
 #[test]
 fn a_puppet_that_died_on_the_host_disappears_from_the_replica() {
     let (mut host, mut replica) = pair();
