@@ -13,6 +13,16 @@
 //! of its own numbers where its slot is at that moment, and the shake stays there. [`PuppetEffectsView::follow`]
 //! returns them for the game to start. **Chosen here**: one whose slot is not found shakes from the puppet's place.
 //!
+//! **The effects a living puppet keeps** (T04-111, `SpawnAlliveEffects`): the model's scheme event `Alive` plays at the
+//! model itself and `Alive01` to `Alive05` each at the model's attachment of that name, from the puppet's first drawn
+//! frame while it lives, and they go with it ([`PuppetEffectsView::follow`] ends them when the puppet is dead, no
+//! longer drawn or far away): the engine trails of dropships, saucers, hover fighters and cars, a broom, the flying
+//! Kleer's wings, the Cerberus' head fire, the big spider's dust. `Alive` is stretched by the puppet's
+//! `pfx_fAliveEffectStretch` ([`combat_fx_data::AliveLook`]), the others by their scheme entry's scale. **Chosen
+//! here**: an attachment the model does not have plays at the model's origin; `pfx_fAliveEffectPower` is read but
+//! not played by (the particle system has no power); only puppets within [`SIGHT`] start theirs and
+//! [`MAX_ALIVE`] puppets keep some.
+//!
 //! It follows what is drawn (`crate::puppet_render::playing`) and plays into the level's particle system.
 //! **Presentation only.** **Chosen here**: which of an event's weighted alternatives plays (a counter); an effect is
 //! grown by the puppet's stretch; effects farther than [`SIGHT`] from the eye are left out.
@@ -22,7 +32,7 @@ use std::collections::BTreeMap;
 use ss2_core::math::{Mat4, Vec3};
 use ss2_format_ans::{AnimEvent, AnimSet, Animation, EventValue};
 use ss2_format_mdl::{AnimSetSource, AttachedModel, Model};
-use ss2_game::combat_fx_data::{self, Weighted};
+use ss2_game::combat_fx_data::{self, AliveLook, Weighted};
 use ss2_game::shaker::ShakingParams;
 use ss2_particles::{EffectHandle, ParticleSystem};
 use ss2_sim::EntityId;
@@ -42,6 +52,9 @@ const SHAKE_EVENT: &str = "CSamShakeEffectAnimEvent";
 const MAX_EFFECTS: usize = 96;
 /// How far from the eye an effect is still started, metres. **Chosen.**
 const SIGHT: f32 = 250.0;
+
+/// How many puppets keep their alive effects at once. **Chosen.**
+const MAX_ALIVE: usize = 40;
 
 /// One effect or shake event of an animation.
 #[derive(Clone, Debug, PartialEq)]
@@ -121,6 +134,55 @@ fn held_slot(vfs: &dyn Vfs, path: &VfsPath, name: &str) -> Option<Mat4> {
         Some(*rest.get(slot.bone)? * own)
     });
     Some(on_bone.unwrap_or(own))
+}
+
+/// One of the effects a living puppet keeps.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct AliveCue {
+    /// Where on the puppet it plays.
+    pub(crate) at: SlotAt,
+    /// The scheme event's alternatives.
+    pub(crate) effects: Vec<Weighted>,
+    /// Whether it is the event `Alive` (its stretch is the parameter file's) and not a numbered one.
+    pub(crate) own_stretch: bool,
+}
+
+/// What a puppet model keeps playing while it lives.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct AliveSet {
+    /// How big `Alive` is.
+    pub(crate) look: AliveLook,
+    /// The effects, `Alive` first.
+    pub(crate) cues: Vec<AliveCue>,
+}
+
+/// The alive effects of the model file `model`; `look` is its parameter file's.
+pub(crate) fn alive_of(vfs: &dyn Vfs, model: &str, look: AliveLook) -> Result<AliveSet, String> {
+    let bytes = read(vfs, model)?;
+    let parsed = Model::from_bytes(&bytes).map_err(|e| format!("{model}: {e}"))?;
+    let origin = SlotAt {
+        attachment: None,
+        local: Mat4::IDENTITY,
+    };
+    let mut cues = Vec::new();
+    for name in combat_fx_data::ALIVE_EVENTS {
+        let effects = combat_fx_data::model_effects(vfs, &bytes, name).unwrap_or_default();
+        if effects.is_empty() {
+            continue;
+        }
+        let own_stretch = name == combat_fx_data::ALIVE_EVENTS[0];
+        let at = if own_stretch {
+            origin.clone()
+        } else {
+            slot_at(vfs, &parsed, name).unwrap_or_else(|| origin.clone())
+        };
+        cues.push(AliveCue {
+            at,
+            effects,
+            own_stretch,
+        });
+    }
+    Ok(AliveSet { look, cues })
 }
 
 /// A model's effect events by animation name (lower case).
@@ -260,11 +322,20 @@ struct Attached {
 /// Where a slot of a drawn puppet is in the world: its placement, stretch included.
 pub(crate) type SlotPlace<'a> = dyn Fn(EntityId, &SlotAt) -> Option<Mat4> + 'a;
 
+/// The effects one living puppet keeps.
+struct Living {
+    effects: Vec<Attached>,
+}
+
 /// The animation effects of the level being played.
 #[derive(Default)]
 pub(crate) struct PuppetEffectsView {
     /// By parameter file.
     tables: BTreeMap<String, Table>,
+    /// What each parameter file's puppets keep playing while they live.
+    alive: BTreeMap<String, AliveSet>,
+    /// The puppets that have theirs running.
+    living: BTreeMap<EntityId, Living>,
     /// Each puppet's animation and how far it was followed.
     seen: BTreeMap<EntityId, (String, f32)>,
     /// Oldest first; `attached` ones are moved with their slot.
@@ -279,15 +350,32 @@ impl PuppetEffectsView {
         if self.tables.contains_key(params) {
             return;
         }
-        let table = VfsPath::new(params)
+        let model = VfsPath::new(params)
             .ok()
-            .and_then(|p| resolve_model_path(vfs, &p))
+            .and_then(|p| resolve_model_path(vfs, &p));
+        let table = model
+            .as_deref()
             .and_then(|model| {
-                table_of(vfs, &model)
+                table_of(vfs, model)
                     .map_err(|e| tracing::debug!(error = %e, "puppet effects not read"))
                     .ok()
             })
             .unwrap_or_default();
+        let alive = model
+            .as_deref()
+            .and_then(|model| {
+                let look = combat_fx_data::puppet_alive_look(vfs, params);
+                alive_of(vfs, model, look)
+                    .map_err(|e| tracing::debug!(error = %e, "alive effects not read"))
+                    .ok()
+            })
+            .unwrap_or_default();
+        for cue in &alive.cues {
+            for w in &cue.effects {
+                load_file(files, vfs, &w.effect);
+            }
+        }
+        self.alive.insert(params.to_owned(), alive);
         for cue in table.values().flatten() {
             for w in &cue.effects {
                 load_file(files, vfs, &w.effect);
@@ -311,6 +399,11 @@ impl PuppetEffectsView {
         self.effects.retain(|h| system.instance(*h).is_some());
         self.attached
             .retain(|a| system.instance(a.handle).is_some());
+        for living in self.living.values_mut() {
+            living
+                .effects
+                .retain(|a| system.instance(a.handle).is_some());
+        }
         for attached in &self.attached {
             if let Some(owner) = place(attached.puppet, &attached.at).and_then(owner_of) {
                 system.set_owner(attached.handle, owner);
@@ -322,6 +415,7 @@ impl PuppetEffectsView {
             let before = self.seen.get(&now.id).filter(|(clip, _)| clip == now.clip);
             let (from, mark) = passed(before.map(|b| b.1), now.phase, now.looped);
             seen.insert(now.id, (now.clip.to_owned(), mark));
+            self.keep_alive(&now, place, eye, system, files, vfs);
             if now.position.distance(eye) > SIGHT {
                 continue;
             }
@@ -373,8 +467,89 @@ impl PuppetEffectsView {
                 }
             }
         }
+        // A puppet no longer drawn keeps nothing.
+        let gone: Vec<EntityId> = self
+            .living
+            .keys()
+            .filter(|id| !seen.contains_key(id))
+            .copied()
+            .collect();
+        for id in gone {
+            self.end_alive(id, system);
+        }
         self.seen = seen;
         shakes
+    }
+
+    /// Start, move or end the alive effects of the puppet `now`.
+    fn keep_alive(
+        &mut self,
+        now: &Playing<'_>,
+        place: &SlotPlace<'_>,
+        eye: Vec3,
+        system: &mut ParticleSystem,
+        files: &mut EffectFiles,
+        vfs: &dyn Vfs,
+    ) {
+        let distance = now.position.distance(eye);
+        if self.living.contains_key(&now.id) {
+            if !now.alive || distance > SIGHT * 1.5 {
+                self.end_alive(now.id, system);
+            } else if let Some(living) = self.living.get(&now.id) {
+                for attached in &living.effects {
+                    if let Some(owner) = place(now.id, &attached.at).and_then(owner_of) {
+                        system.set_owner(attached.handle, owner);
+                    }
+                }
+            }
+            return;
+        }
+        if !now.alive || distance > SIGHT || self.living.len() >= MAX_ALIVE {
+            return;
+        }
+        let Some(set) = self.alive.get(now.ep_path) else {
+            return;
+        };
+        let mut living = Living {
+            effects: Vec::new(),
+        };
+        for cue in &set.cues {
+            let Some(matrix) = place(now.id, &cue.at) else {
+                continue;
+            };
+            let Some(owner) = owner_of(matrix) else {
+                continue;
+            };
+            self.rolls += 1;
+            let Some(chosen) = combat_fx_data::pick(&cue.effects, self.rolls) else {
+                continue;
+            };
+            let Some(effect) = load_file(files, vfs, &chosen.effect) else {
+                continue;
+            };
+            let own = if cue.own_stretch {
+                set.look.stretch
+            } else if chosen.scale.is_finite() && chosen.scale > 0.0 {
+                chosen.scale
+            } else {
+                1.0
+            };
+            let stretch = matrix.x_axis.truncate().length() * own;
+            let handle = system.spawn(effect, owner, stretch, self.rolls, true, false);
+            living.effects.push(Attached {
+                handle,
+                puppet: now.id,
+                at: cue.at.clone(),
+            });
+        }
+        self.living.insert(now.id, living);
+    }
+
+    /// The puppet `id` no longer keeps its effects: they stop emitting and go once their particles have died out.
+    fn end_alive(&mut self, id: EntityId, system: &mut ParticleSystem) {
+        for attached in self.living.remove(&id).map_or_else(Vec::new, |l| l.effects) {
+            system.terminate(attached.handle);
+        }
     }
 }
 

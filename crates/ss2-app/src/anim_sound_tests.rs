@@ -42,6 +42,7 @@ fn a_retail_soldier_s_animation_is_heard() {
             looped: false,
             position: Vec3::ZERO,
             evil: true,
+            alive: true,
             wading: None,
         };
         anims.hear(audio, &vfs, Vec3::ZERO, &|_| None, std::iter::once(now));
@@ -108,6 +109,7 @@ fn a_puppet_s_step_in_water_splashes_by_its_own_stretch() {
             looped: true,
             position: Vec3::new(4.0, 1.0, -2.0),
             evil: true,
+            alive: true,
             wading,
         };
         anims.hear(audio, &vfs, Vec3::ZERO, &|_| None, std::iter::once(now))
@@ -162,6 +164,7 @@ fn a_retail_turret_s_fire_loop_goes_on_until_its_clip_ends() {
             looped,
             position: Vec3::ZERO,
             evil: false,
+            alive: true,
             wading: None,
         };
         anims.hear(audio, &vfs, Vec3::ZERO, &|_| None, std::iter::once(now));
@@ -217,6 +220,7 @@ fn a_puppet_s_step_on_the_ground_raises_the_materials_step_effect() {
                 looped: true,
                 position: at,
                 evil: true,
+                alive: true,
                 wading: None,
             };
             anims.hear(
