@@ -180,17 +180,9 @@ fn every_projectile_of_the_game_has_its_body_resolved() {
     );
     println!("slowest to read: {:?} ({})", slowest.0, slowest.1);
     assert_eq!(files.len(), 94);
-    // The flames' two models have no mesh for the PC, and Prince Chan's breath is a refracting
-    // shape only (no colour of its own; refraction is not drawn). Their trails are what is seen.
-    assert_eq!(
-        nothing,
-        [
-            "dragonmouthflame.ep",
-            "princchan_breath.ep",
-            "flame.ep",
-            "flamer.ep"
-        ]
-    );
+    // The flames' two models have no mesh for the PC: their trails are what is seen. (Prince Chan's breath is a
+    // refracting shape only, drawn by the refraction pass: T04-087.)
+    assert_eq!(nothing, ["dragonmouthflame.ep", "flame.ep", "flamer.ep"]);
     assert_eq!(spinning, 9);
     assert!(animated >= 8, "{animated}");
 }

@@ -61,7 +61,7 @@ use ss2_format_mdl::{AttachedModel, MeshSource, Model};
 use ss2_game::entities::GameplayWorld;
 use ss2_game::items::ItemEffect;
 use ss2_game::model_attach::{SlotMotion, slot_at_rest};
-use ss2_render::{MeshHandle, Renderer, TextureHandle, WorldBatch};
+use ss2_render::{MeshHandle, RefractionBatch, Renderer, TextureHandle, WorldBatch};
 use ss2_render_api::Aabb;
 use ss2_render_api::scene_data::{MaterialData, TextureData};
 use ss2_sim::EntityId;
@@ -72,7 +72,7 @@ use ss2_world::load::{
 use ss2_world::scene::ModelData;
 
 use crate::level_session::{
-    alpha_cutoff, create_part_mesh, model_part_uvs, pass_looks, shade_look,
+    GlassPart, alpha_cutoff, create_part_mesh, model_part_uvs, pass_looks, shade_look,
 };
 
 /// One model of an item, uploaded once and shared by every item whose record names it (module
@@ -82,6 +82,8 @@ use crate::level_session::{
 struct ItemModel {
     model: ModelData,
     meshes: Vec<MeshHandle>,
+    /// What draws each part in the refraction pass (T04-087); `None` for one that is not glass.
+    glass: Vec<Option<GlassPart>>,
     textures: Vec<TextureHandle>,
     materials: Vec<MaterialData>,
     local_offset: Mat4,
@@ -283,6 +285,7 @@ fn upload(
         textures.push(handle);
     }
     let mut meshes = Vec::with_capacity(built.model.parts.len());
+    let mut glass = Vec::with_capacity(built.model.parts.len());
     for part in &built.model.parts {
         let Some(material) = built.materials.get(part.material as usize) else {
             tracing::warn!(model = model_path, "item part without a material");
@@ -295,11 +298,26 @@ fn upload(
                 return None;
             }
         }
+        glass.push(
+            GlassPart::upload(
+                renderer,
+                &part.mesh,
+                part.mask_uvs.as_deref(),
+                material,
+                &textures,
+            )
+            .inspect_err(
+                |e| tracing::warn!(model = model_path, error = %e, "item glass not uploaded"),
+            )
+            .ok()
+            .flatten(),
+        );
     }
     let bounds = placed_bounds(&built.model, local_offset);
     Some(ItemModel {
         model: built.model,
         meshes,
+        glass,
         textures,
         materials: built.materials,
         local_offset,
@@ -340,23 +358,29 @@ fn push_batches(batches: &mut Vec<WorldBatch>, model: &ItemModel, instances: &[M
 
 /// One batch per part of `model`, its mesh drawn at each of `placed`.
 fn push_placed(batches: &mut Vec<WorldBatch>, model: &ItemModel, placed: &[Mat4]) {
-    for (part, mesh) in model.model.parts.iter().zip(&model.meshes) {
-        let material = &model.materials[part.material as usize];
-        batches.push(WorldBatch {
-            mesh: *mesh,
-            texture: material.base_texture.map(|t| model.textures[t as usize]),
-            tint: material.base_color,
-            alpha_cutoff: alpha_cutoff(material),
-            instances: placed.to_vec(),
-            lightmap: None,
-            // T04-084: the mesh carries its second coordinates exactly when the material reads them.
-            shade: shade_look(material, model_part_uvs(material, part), |t| {
-                model.textures.get(t as usize).copied()
-            }),
-            passes: pass_looks(material, model_part_uvs(material, part), |t| {
-                model.textures.get(t as usize).copied()
-            }),
-        });
+    for i in 0..model.meshes.len() {
+        batches.push(part_batch(model, i, placed));
+    }
+}
+
+/// The batch of part `i` of `model` at each of `placed`.
+fn part_batch(model: &ItemModel, i: usize, placed: &[Mat4]) -> WorldBatch {
+    let part = &model.model.parts[i];
+    let material = &model.materials[part.material as usize];
+    WorldBatch {
+        mesh: model.meshes[i],
+        texture: material.base_texture.map(|t| model.textures[t as usize]),
+        tint: material.base_color,
+        alpha_cutoff: alpha_cutoff(material),
+        instances: placed.to_vec(),
+        lightmap: None,
+        // T04-084: the mesh carries its second coordinates exactly when the material reads them.
+        shade: shade_look(material, model_part_uvs(material, part), |t| {
+            model.textures.get(t as usize).copied()
+        }),
+        passes: pass_looks(material, model_part_uvs(material, part), |t| {
+            model.textures.get(t as usize).copied()
+        }),
     }
 }
 
@@ -380,8 +404,8 @@ impl ItemModelCache {
         Self::default()
     }
 
-    /// Add to `batches` the model at `model_path` at every one of `instances` (T09-160's debris);
-    /// nothing for a model that cannot be loaded.
+    /// Add to `batches` the model at `model_path` at every one of `instances` (T09-160's debris), and to `glass` its
+    /// glass parts (T04-087); nothing for a model that cannot be loaded.
     pub(crate) fn push(
         &mut self,
         renderer: &mut Renderer,
@@ -389,9 +413,16 @@ impl ItemModelCache {
         model_path: &str,
         instances: &[Mat4],
         batches: &mut Vec<WorldBatch>,
+        glass: &mut Vec<RefractionBatch>,
     ) {
         for model in self.get_or_load(renderer, vfs, model_path) {
-            push_batches(batches, model, instances);
+            let placed: Vec<Mat4> = instances.iter().map(|t| *t * model.local_offset).collect();
+            for (i, part) in model.glass.iter().enumerate() {
+                match part {
+                    Some(part) => glass.push(part.batch(placed.clone())),
+                    None => batches.push(part_batch(model, i, &placed)),
+                }
+            }
         }
     }
 
@@ -819,6 +850,7 @@ mod tests {
         let item = |bounds: Option<Aabb>| ItemModel {
             model: triangle([[0.0; 3]; 3]),
             meshes: Vec::new(),
+            glass: Vec::new(),
             textures: Vec::new(),
             materials: Vec::new(),
             local_offset: Mat4::IDENTITY,

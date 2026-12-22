@@ -1604,6 +1604,16 @@ impl Renderer {
         self.world.set_refraction(&self.device, batches)
     }
 
+    /// Replace the refracting surfaces of what flies about (RFC 0013 amendment 41, T04-087: a projectile's body, the
+    /// shards of a broken glass), drawn after those of [`Self::set_refraction`], which they leave alone. Sent every
+    /// frame there are any, and once empty when there are none left. Nothing changes if it returns an error.
+    pub fn set_moving_refraction(
+        &mut self,
+        batches: &[crate::RefractionBatch],
+    ) -> Result<(), RenderError> {
+        self.world.set_moving_refraction(&self.device, batches)
+    }
+
     /// Set the refraction copy's resolution bias (`sha_iRefractionMip`, T04-081). Each step halves the scratch
     /// dimensions before their size limits are applied. The bias is clamped to 0–3 and defaults to 0.
     pub fn set_refraction_mip(&mut self, mip: u32) {
