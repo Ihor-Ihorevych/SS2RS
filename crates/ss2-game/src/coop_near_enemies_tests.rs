@@ -273,6 +273,10 @@ fn report(name: &str, stats: &PredictionStats, ticks: u32) -> f32 {
 
 const TICKS: u32 = 1800;
 
+/// Where the seats of the test room start on X (the ring stands in their lane: before T08-071 part 8 it
+/// stood 1 m beside it and the pacing characters were never met).
+const START_X: f32 = -1.0;
+
 fn ring(walk: Walk, mass: f32) -> Vec<(Vec3, f32, Walk)> {
     // The seat stands at the room's start; the characters are in front of it and to its sides.
     [
@@ -283,7 +287,7 @@ fn ring(walk: Walk, mass: f32) -> Vec<(Vec3, f32, Walk)> {
         (1.0, -4.4),
     ]
     .iter()
-    .map(|&(x, z)| (Vec3::new(x, 0.0, z), mass, walk))
+    .map(|&(x, z)| (Vec3::new(x + START_X, 0.0, z), mass, walk))
     .collect()
 }
 
@@ -295,6 +299,8 @@ fn standing_heavy_characters_around_the_seat_cause_few_corrections() {
     s.motion.report("standing heavy");
     assert_eq!(stats.snaps, 0, "{stats:?}");
     assert!(per_minute < 5.0, "{stats:?}");
+    // The seat did meet the ring: it held him (velocity-only rewinds are the contact's mark).
+    assert!(stats.velocity_fixes > 0, "{stats:?}");
 }
 
 #[test]
@@ -310,11 +316,12 @@ fn pacing_heavy_characters_around_the_seat_cause_few_corrections() {
     let per_minute = report("pacing heavy", &stats, TICKS);
     s.motion.report("pacing heavy");
     assert_eq!(stats.snaps, 0, "{stats:?}");
-    // Open (T08-071): a body that paces to and fro at 2 m/s into the seat still costs about 8 small
-    // corrections a minute (5 to 9 cm, at the turns; was 48, then 16 before the acknowledged steps were judged again with the exact poses): the puppets' snapshot poses come in 1.6 cm
-    // steps and a sinusoid is not a straight line.
-    assert!(stats.max_error < 0.2, "{stats:?}");
-    assert!(per_minute < 30.0, "{stats:?}");
+    // A body that paces to and fro at 2 m/s into the seat: 4 a minute at 2 cm (T08-071 part 8; the
+    // older 48, 16 and 8 were measured before the ring stood in the seat's lane, see `START_X`).
+    assert!(stats.max_error < 0.05, "{stats:?}");
+    assert!(per_minute < 5.0, "{stats:?}");
+    // And the bodies were met at all (the scenario went unnoticed for weeks with a ring the seat ran past).
+    assert!(stats.resims > 0, "{stats:?}");
 }
 
 #[test]
@@ -325,6 +332,10 @@ fn shoved_light_characters_around_the_seat_cause_few_corrections() {
     s.motion.report("light shoved");
     assert_eq!(stats.snaps, 0, "{stats:?}");
     assert!(per_minute < 5.0, "{stats:?}");
+    // T08-071 part 8: shoving a body whose pose came from a snapshot moved it twice: 3 corrections, 11 cm.
+    assert!(stats.max_error < 0.05, "{stats:?}");
+    // T08-071 part 8: shoving a body whose pose came from a snapshot moved it twice: 3 corrections, 11 cm.
+    assert!(stats.max_error < 0.05, "{stats:?}");
 }
 
 #[test]

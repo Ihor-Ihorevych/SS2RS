@@ -40,6 +40,13 @@ impl GameplayWorld {
         by: Vec3,
         dt: f32,
     ) -> Vec3 {
+        // T08-071 part 8: a replica shoves only a body whose pose its predicted step guessed (carried
+        // past the newest snapshot). A pose that came from a snapshot is the host's already shoved one
+        // (the host's walker limits against the shifted body too); shoving it again on top of that
+        // moved the body a shove's length away every tick of a contact.
+        if self.replica_mode && !self.replica_shovable.contains(&EntityId::from_u64(id)) {
+            return Vec3::ZERO;
+        }
         let barriers = self.barrier_set();
         let env = crate::ground::GroundEnv {
             physics,

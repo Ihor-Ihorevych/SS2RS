@@ -2781,6 +2781,9 @@ pub struct GameplayWorld {
     /// replica's own copy of those side effects stays off.
     #[serde(skip)]
     replica_mode: bool,
+    /// The bodies a replica's predicted step may shove: those whose pose is a guess (T08-071).
+    #[serde(skip)]
+    replica_shovable: BTreeSet<EntityId>,
     /// Lines scripts made players say, copied for the clients while a co-op host has seated
     /// remote players (T08-037); `None` otherwise (zero cost).
     #[serde(skip)]
@@ -3042,6 +3045,7 @@ impl GameplayWorld {
             replica_ids: BTreeMap::new(),
             replica_burning: BTreeMap::new(),
             replica_mode: false,
+            replica_shovable: BTreeSet::new(),
             tap_messages: None,
             tap_statics: None,
             props_revision: 0,

@@ -227,6 +227,28 @@ correction motion rms / biggest frame, before -> after: a hit every 2 s 37 mm / 
 light bodies 20 / 408 -> 3.7 / 39; standing heavy 3.1 / 58 -> 1.2 / 12; pacing heavy 1.9 / 58 -> 0.5 / 12; the
 weapon bob's biggest step 25 -> 8 mm. The correction count is the same. Not checked in a real game.
 
+**Part 8 (T08-071, hit shove and enemy contact; one attempt).** Two findings and one kept change.
+(1) The harness had stopped testing contact: the seat's lane in the test room now starts at x = -1.0 and runs at
+7.5 m/s, but the ring of characters was built around x = 0, so the seat ran past the pacing ones (0 corrections, 0
+resims: the "8 a minute" of part 5 could not be reproduced and the scenario proved nothing). The ring now stands in
+the lane (`START_X`) and the pacing and standing tests assert that the bodies were met. Baseline of the repaired
+harness, 117 ms, 30 s, corrections a minute (biggest error): standing heavy 2 (2 cm), pacing heavy 4 (2 cm; 8
+resims), light shoved 6 (11 cm; 3 corrections), a hit every 2 s 34 (8 cm; 15 hits, 17 corrections).
+(2) Light shoved bodies: the replica's predicted step shoved a body that it had just placed at the host's
+snapshot pose, which is already shoved (the host's walker limits against the shifted body, `walk_among`). So the
+body went away a second time every tick of a contact and the client's walker advanced a shove's length further
+than the host's: a velocity of 1.5 m/s against a body that holds the host's walker still, and an overshoot of up to
+12 cm at the first touch. A replica now shoves only bodies whose pose is a guess (carried past the newest
+snapshot, where the shove of that very tick is not in any snapshot yet): `GameplayWorld::replica_shovable`,
+set by `place_bodies_for_prediction`. Light shoved: 6 -> 2 corrections a minute, 11 -> 2.5 cm; standing, pacing and
+hits unchanged. (Not shoving at all was tried first: 14 a minute, worse, because a carried pose has not had its
+own tick's shove.)
+What is left: the hit shove. A hit's knockback is added by the host and nothing the client has before the
+snapshot says so; each hit costs one correction (15 hits, 17 corrections), which is the floor without predicting
+the enemy's blow, so the scenario keeps its bound of 2 a hit and the target of under 5 a minute holds for
+fights where the player is hit less than about every 12 s (it is 34 a minute at a hit every 2 s). Not played, not
+measured on the village (data-gated).
+
 ### Writing predicted code (planned: T08-009)
 
 Predicted code is a **pure function of (state, input)**. It may read only replicated state, so that the server, which has exactly that

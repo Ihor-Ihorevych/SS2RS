@@ -476,12 +476,12 @@ impl PlaySession {
         let ahead = tick.saturating_add(r.remote.lead_ticks);
         let here = self.walker.position;
         let w = &r.remote.puppets;
-        let poses: Vec<(u64, Vec3)> = w
+        let poses: Vec<(u64, Vec3, bool)> = w
             .keys()
             .filter_map(|k| {
                 let (newest, pose) = w.newest_with_tick(k)?;
-                let position = if ahead <= newest {
-                    w.placement(k, tick_time_us(ahead))?.position
+                let (position, guess) = if ahead <= newest {
+                    (w.placement(k, tick_time_us(ahead))?.position, false)
                 } else {
                     // Past the newest snapshot: its position carried on at the speed of the last
                     // few snapshots (one pair's quantised steps would make a noisy speed).
@@ -489,18 +489,18 @@ impl PlaySession {
                     let before = w.placement(k, tick_time_us(newest - span))?.position;
                     let per_tick = (pose.position - before) / span.max(1) as f32;
                     let carry = (ahead - newest).min(MAX_CARRY_TICKS) as f32;
-                    pose.position + per_tick * carry
+                    (pose.position + per_tick * carry, true)
                 };
-                Some((k, position))
+                Some((k, position, guess))
             })
-            .filter(|(_, p)| (*p - here).length() < BODY_REACH)
+            .filter(|(_, p, _)| (*p - here).length() < BODY_REACH)
             .collect();
         let mut moved = Vec::new();
-        for (id, position) in poses {
+        for (id, position, guess) in poses {
             let id = EntityId::from_u64(id);
             if let Some(old) = self
                 .gameplay_mut()
-                .replica_set_puppet_position(id, position)
+                .replica_set_puppet_pose(id, position, guess)
             {
                 moved.push((id, old));
             }
