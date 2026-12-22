@@ -42,12 +42,15 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_net::snapshots::{Interpolate, Sample, SnapshotBuffer, SnapshotConfig, SnapshotFlags};
 use ss2_physics::controller::Walker;
-use ss2_physics::query::DynamicCollider;
+use ss2_physics::geometry::Ray;
+use ss2_physics::query::{DynamicCollider, QueryFilter, SpatialQuery as _};
+use ss2_physics::spatial::Layers;
 use ss2_sim::EntityId;
 
 use super::PlaySession;
 use super::coop_replication::{POSITION_UNIT, PlayerNet};
 use crate::coop::{NetInput, PlayerSlot, TICK_HZ};
+use crate::entities::replica::BodyNet;
 
 /// How many predicted ticks are kept (about two seconds).
 pub const HISTORY: usize = 128;
@@ -218,6 +221,13 @@ fn step_local_among(s: &mut PlaySession, tick: u32, input: &NetInput, dt: f32) {
     s.restore_bodies(&moved);
 }
 
+/// A step run again after a snapshot: the lifts and doors near the walker are where they were on that
+/// tick (T08-015).
+fn replay_step(s: &mut PlaySession, tick: u32, input: &NetInput, dt: f32) {
+    s.mechanisms_for(tick, true);
+    step_local_among(s, tick, input, dt);
+}
+
 fn step_local(s: &mut PlaySession, input: &NetInput, dt: f32) {
     s.camera.set_view(input.yaw, input.pitch);
     let mut play = super::seats::play_input_of(input);
@@ -228,6 +238,7 @@ fn step_local(s: &mut PlaySession, input: &NetInput, dt: f32) {
 
 /// `CoopReplica::predict`: step the local player and remember the step.
 pub(super) fn predict(s: &mut PlaySession, tick: u32, input: &NetInput, dt: f32) {
+    s.mechanisms_for(tick, false);
     step_local_among(s, tick, input, dt);
     s.gameplay_mut().replica_advance(dt);
     // T08-078: the fades of the host's music run here (`update` steps them on a host only).
@@ -362,8 +373,9 @@ fn reconcile_with(s: &mut PlaySession, pred: &mut Prediction, acked: u32, host: 
     {
         s.walker = base.walker;
         s.grip = base.grip;
+        s.stand_at(base.tick);
         for e in &steps {
-            step_local_among(s, e.tick, &e.input, e.dt);
+            replay_step(s, e.tick, &e.input, e.dt);
         }
         let again = position_error(s.walker.position, host.feet);
         let again_v = (s.walker.velocity - host.velocity).length();
@@ -374,7 +386,7 @@ fn reconcile_with(s: &mut PlaySession, pred: &mut Prediction, acked: u32, host: 
                 ..stored
             });
             for entry in &mut pred.history {
-                step_local_among(s, entry.tick, &entry.input, entry.dt);
+                replay_step(s, entry.tick, &entry.input, entry.dt);
                 entry.walker = s.walker.clone();
                 entry.grip = s.grip.clone();
             }
@@ -391,13 +403,14 @@ fn reconcile_with(s: &mut PlaySession, pred: &mut Prediction, acked: u32, host: 
     walker.grounded = host.grounded;
     s.walker = walker;
     s.grip = stored.grip.clone();
+    s.stand_at(acked);
     pred.base = Some(Predicted {
         walker: s.walker.clone(),
         grip: stored.grip,
         ..stored
     });
     for entry in &mut pred.history {
-        step_local_among(s, entry.tick, &entry.input, entry.dt);
+        replay_step(s, entry.tick, &entry.input, entry.dt);
         entry.walker = s.walker.clone();
         entry.grip = s.grip.clone();
     }
@@ -457,6 +470,8 @@ fn snap(s: &mut PlaySession, pred: &mut Prediction, host: &PlayerNet, error: f32
     pred.note_correction(error, true);
 }
 
+/// How far over and under the feet of another player the lift he stands on is looked for, metres.
+const LIFT_PROBE: f32 = 0.5;
 /// Puppets farther than this from the local player are not moved for a predicted step, metres.
 const BODY_REACH: f32 = 8.0;
 /// Over how many host ticks the speed of a puppet is taken for the prediction.
@@ -506,6 +521,92 @@ impl PlaySession {
             }
         }
         moved
+    }
+
+    /// Put the doors and movers where the host will have them when it takes the step of client tick
+    /// `tick` (T08-015), and the moving colliders with them. `near`: only if one near the walker moves.
+    fn mechanisms_for(&mut self, tick: u32, near: bool) {
+        let Some(gap) = self.replica.as_ref().and_then(|r| r.remote.clock_gap) else {
+            return;
+        };
+        let at = (i64::from(tick) + gap) as f64;
+        self.mechanisms_at(at, near.then_some(self.walker.position));
+        if !near && let Some(r) = self.replica.as_mut() {
+            r.remote.mechanisms_at = Some(at);
+        }
+    }
+
+    /// Whether anything moved.
+    fn mechanisms_at(&mut self, host_tick: f64, near: Option<Vec3>) -> bool {
+        let moved = self.gameplay.replica_mechanisms_at(host_tick, near);
+        if moved {
+            self.physics.set_dynamic(self.gameplay.colliders());
+        }
+        moved
+    }
+
+    /// Back to the tick the local player was last predicted at, after a snapshot or a replay.
+    pub(super) fn mechanisms_to_newest(&mut self) {
+        let newest = self
+            .replica
+            .as_ref()
+            .and_then(|r| r.predict.history.back())
+            .map(|e| e.tick);
+        if let Some(tick) = newest {
+            self.mechanisms_for(tick, false);
+        }
+    }
+
+    /// The walker was put back to the end of client tick `tick`: what he stood on then carries him from
+    /// where it was then.
+    fn stand_at(&mut self, tick: u32) {
+        self.mechanisms_for(tick, true);
+        let ground = self.walker.ground_collider();
+        self.rider = self.gameplay.rider_on(ground);
+        self.door_rider = self.gameplay.door_rider_on(ground, self.walker.position);
+    }
+
+    /// The other players are drawn at the render time, the lifts later, with the local player: one who
+    /// stands on a lift is drawn on it, not under or over it (T08-015).
+    fn keep_on_lifts(&mut self, players: &mut [(u8, PlayerPose)]) {
+        let Some((render, drawn)) = self.replica.as_ref().and_then(|r| {
+            let t = r.remote.render_time_us? as f64 * f64::from(TICK_HZ) / 1.0e6;
+            Some((t, r.remote.mechanisms_at?))
+        }) else {
+            return;
+        };
+        let mut moved = false;
+        let mut riding = Vec::new();
+        for (i, (_, pose)) in players.iter().enumerate() {
+            if !pose.grounded {
+                continue;
+            }
+            moved |= self.mechanisms_at(render, Some(pose.feet));
+            // Nothing near him moves.
+            if !moved {
+                continue;
+            }
+            let Some(ray) = Ray::new(pose.feet + Vec3::Y * LIFT_PROBE, Vec3::NEG_Y) else {
+                continue;
+            };
+            let filter = QueryFilter {
+                mask: Layers::PLATFORM,
+                ..QueryFilter::default()
+            };
+            let ground = self.physics.raycast(&ray, 2.0 * LIFT_PROBE, &filter);
+            if let Some(on) = self.gameplay.rider_on(ground.and_then(|h| h.collider)) {
+                riding.push((i, on));
+            }
+        }
+        if !moved {
+            return;
+        }
+        self.mechanisms_at(drawn, None);
+        for (i, on) in riding {
+            if let Some((to, _)) = self.gameplay.carry_rider(on, players[i].1.feet) {
+                players[i].1.feet = to;
+            }
+        }
     }
 
     /// Put back what [`Self::place_bodies_for_prediction`] moved.
@@ -592,6 +693,7 @@ impl PlaySession {
         tick: u32,
         players: &[PlayerNet],
         puppets: &[PuppetRef],
+        props: &[BodyNet],
         partial: bool,
         destroyed: &[u64],
     ) {
@@ -615,6 +717,12 @@ impl PlaySession {
         } else {
             w.puppets.push_all(tick, &bodies);
         }
+        // T08-015: a prop that no snapshot lists any more has not moved.
+        let bodies: Vec<(u64, BodyPose)> = props
+            .iter()
+            .map(|p| (p.id.to_u64(), BodyPose::of(p.position, &p.transform)))
+            .collect();
+        w.props.push_some(tick, &bodies, &[]);
     }
 
     /// Put the remote players and the puppets where the interpolators say they are at the render
@@ -625,7 +733,7 @@ impl PlaySession {
         };
         let at = r.remote.render_time_us;
         let local = r.local;
-        let players: Vec<(u8, PlayerPose)> = r
+        let mut players: Vec<(u8, PlayerPose)> = r
             .remote
             .players
             .keys()
@@ -646,6 +754,28 @@ impl PlaySession {
                     .collect()
             })
             .unwrap_or_default();
+        // T08-015: never past the newest pose: a prop that lies still is not listed again.
+        let props: Vec<(u64, Mat4)> = at
+            .map(|t| {
+                let w = &r.remote.props;
+                w.keys()
+                    .filter_map(|k| {
+                        let (newest, last) = w.newest_with_tick(k)?;
+                        let pose = if t >= tick_time_us(newest) {
+                            last
+                        } else {
+                            w.placement(k, t)?
+                        };
+                        Some((k, pose.transform()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (id, transform) in props {
+            self.gameplay_mut()
+                .replica_show_prop(EntityId::from_u64(id), transform);
+        }
+        self.keep_on_lifts(&mut players);
         for (id, pose) in bodies {
             self.gameplay_mut().replica_place_puppet(
                 EntityId::from_u64(id),
@@ -803,7 +933,13 @@ impl<K: Ord + Copy, P: Placement> RemoteInterpolator<K, P> {
 pub struct RemoteWorld {
     pub(super) players: RemoteInterpolator<u8, PlayerPose>,
     pub(super) puppets: RemoteInterpolator<u64, BodyPose>,
+    pub(super) props: RemoteInterpolator<u64, BodyPose>,
     pub(super) render_time_us: Option<u64>,
+    /// The host's tick minus the client's tick of the same step (T08-015); `None` before the first
+    /// acknowledged input.
+    pub(super) clock_gap: Option<i64>,
+    /// The host tick the doors and movers are drawn at.
+    mechanisms_at: Option<f64>,
     /// How many host ticks an input waits between the client's tick and the host's step
     /// (newest snapshot's tick minus the input tick it acknowledges, T08-071).
     pub(super) lead_ticks: u32,
@@ -1041,6 +1177,10 @@ impl PlaySession {
 #[cfg(test)]
 #[path = "coop_predict_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "coop_between_tests.rs"]
+mod between_tests;
 
 #[cfg(test)]
 #[path = "coop_hit_fairness_tests.rs"]

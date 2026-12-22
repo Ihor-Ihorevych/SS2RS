@@ -1,0 +1,203 @@
+//! Tests of what a co-op client shows between two snapshots (T08-015): lifts, the players on them, props.
+
+use std::collections::{BTreeSet, VecDeque};
+use std::sync::Arc;
+
+use ss2_format_ans::{Animation, Key, RotationTrack, TranslationTrack};
+use ss2_sim::{Record, RecordValue, Transform};
+use ss2_world::collision::build_static;
+use ss2_world::scene::LevelScene;
+
+use super::*;
+use crate::coop::{CoopHost, CoopReplica};
+use crate::play::coop_replication::{apply_snapshot, encode_snapshot};
+
+const DT: f32 = 1.0 / 60.0;
+/// The platform's serial in the level and the scene.
+const SERIAL: u32 = 700;
+/// Ticks between the client's step and the snapshot that answers it.
+const TRIP: usize = 6;
+/// The host's tick runs this far ahead of the client's count.
+const GAP: u32 = 200;
+
+/// Four seconds up at 1.5 m/s.
+fn lift() -> Animation {
+    let key = |frame, value| Key { frame, value };
+    let still = [0.0, 0.0, 0.0, 1.0];
+    Animation {
+        name: "Up".into(),
+        first_frame: 0,
+        last_frame: 120,
+        seconds_per_frame: 1.0 / 30.0,
+        fps: 30.0,
+        translations: vec![TranslationTrack {
+            target: "AnimatedMover".into(),
+            target_id: 1,
+            inverse_bone_length: 0.0,
+            keys: vec![key(0, [0.0; 3]), key(120, [0.0, 6.0, 0.0])],
+        }],
+        rotations: vec![RotationTrack {
+            target: "AnimatedMover".into(),
+            target_id: 1,
+            keys: vec![
+                Key {
+                    frame: 0,
+                    value: still,
+                },
+                Key {
+                    frame: 120,
+                    value: still,
+                },
+            ],
+        }],
+        scalars: Vec::new(),
+        events: Vec::new(),
+    }
+}
+
+/// The test room with a 4 x 0.4 x 4 platform on a mover, its top at 0.4.
+fn lift_session() -> (PlaySession, EntityId) {
+    let at = Vec3::new(0.0, 0.2, 0.0);
+    let records = [
+        Record {
+            placement: Some(Transform::from_translation([0.0; 3])),
+            ..Record::new(1, "SAnimatedMoverEntity")
+        }
+        .member("CEntity", "1", RecordValue::Int(1)),
+        Record {
+            parent: Some(1),
+            placement: Some(Transform::from_translation(at.to_array())),
+            ..Record::new(2, "CStaticModelEntity")
+        }
+        .member("CEntity", "1", RecordValue::Int(SERIAL.into())),
+    ];
+    let mut scene = LevelScene::test_room();
+    let mut platform = scene.instances[5];
+    platform.transform = ss2_render_api::Transform {
+        translation: at,
+        rotation: Quat::IDENTITY,
+        scale: Vec3::new(4.0, 0.4, 4.0),
+    };
+    platform.collidable = true;
+    platform.lightmap = None;
+    platform.entity = Some(SERIAL);
+    scene.instances.push(platform);
+    assert_eq!(scene.detach_entities(&BTreeSet::from([SERIAL])), 1);
+    let physics = build_static(&scene).unwrap();
+    let mut s = PlaySession::new(Arc::new(scene.clone()), physics);
+    let world = s.gameplay_mut();
+    let mover = world.spawn_records(&records).entities[0].1.unwrap();
+    world.set_mover_envelope(mover, lift());
+    world.register_mover_parts(&scene);
+    let colliders = s.gameplay().colliders();
+    s.physics.set_dynamic(colliders);
+    (s, mover)
+}
+
+/// How high the platform's top is.
+fn top(s: &PlaySession) -> f32 {
+    let m = s.gameplay().mover_part_matrix(0);
+    m.w_axis.y + 0.2
+}
+
+#[test]
+fn a_client_rides_a_lift_without_corrections_and_his_friend_stands_on_it() {
+    let (mut host, mover) = lift_session();
+    host.seat_player(PlayerSlot(1), "Client");
+    host.seat_player(PlayerSlot(2), "Friend");
+    let (mut replica, _) = lift_session();
+    replica.become_replica(PlayerSlot(1));
+    let mine = Vec3::new(1.0, 0.4, 0.0);
+    host.as_player(PlayerSlot(1), |s| s.teleport(mine));
+    host.as_player(PlayerSlot(2), |s| s.teleport(Vec3::new(-1.0, 0.4, 0.0)));
+    replica.teleport(mine);
+
+    let mut snapshots = VecDeque::new();
+    let mut before = replica.prediction_stats();
+    let mut last = 0.0;
+    for tick in 1..=200u32 {
+        if tick == 40 {
+            host.gameplay_mut().mover_play(mover, 4.0);
+        }
+        let input = NetInput::default();
+        host.step(&[(PlayerSlot(1), input), (PlayerSlot(2), input)], DT);
+        if tick % 2 == 0 {
+            snapshots.push_back((tick, encode_snapshot(&host, PlayerSlot(1))));
+        }
+        if snapshots.len() > TRIP / 2 {
+            let (acked, bytes) = snapshots.pop_front().unwrap();
+            apply_snapshot(&mut replica, GAP + acked, acked, &bytes);
+        }
+        replica.predict(tick, &input, DT);
+        replica.set_render_time_us(tick_time_us(GAP + tick - 12.min(tick)));
+        // The order reached the client by now.
+        if tick == 60 {
+            before = replica.prediction_stats();
+        }
+        if tick > 60 {
+            let height = top(&replica);
+            assert!(
+                (height - last - 1.5 * DT).abs() < 2.0e-3,
+                "tick {tick}: the lift goes {} m",
+                height - last
+            );
+            assert!((height - top(&host)).abs() < 2.0e-3, "where the host's is");
+            let feet = replica.feet().y;
+            assert!((feet - height).abs() < 0.03, "tick {tick}: {feet} {height}");
+            let friend = replica.player_info(PlayerSlot(2)).unwrap().feet.y;
+            assert!(
+                (friend - height).abs() < 0.05,
+                "tick {tick}: the friend at {friend}, the lift at {height}"
+            );
+        }
+        last = top(&replica);
+    }
+    let stats = replica.prediction_stats();
+    assert!(last > 3.0, "it went up: {last}");
+    assert_eq!(stats.corrections, before.corrections, "{stats:?}");
+    assert_eq!(stats.snaps, 0, "{stats:?}");
+}
+
+#[test]
+fn a_moving_prop_is_drawn_between_two_snapshots_and_collides_at_the_newest() {
+    let room = Arc::new(LevelScene::test_room());
+    let make = || {
+        let physics = build_static(&room).unwrap();
+        let mut s = PlaySession::new(room.clone(), physics);
+        let id = s.gameplay_mut().test_add_box_prop(
+            100,
+            Vec3::new(0.0, 5.0, 0.0),
+            Vec3::splat(0.5),
+            100.0,
+        );
+        (s, id)
+    };
+    let (mut host, id) = make();
+    host.seat_player(PlayerSlot(1), "Client");
+    let (mut replica, _) = make();
+    replica.become_replica(PlayerSlot(1));
+    for (tick, x) in [(6, 0.0), (12, 1.0)] {
+        let mut net = host.gameplay().replica_capture();
+        for p in &mut net.props {
+            p.position.x = x;
+            p.transform.w_axis.x = x;
+        }
+        host.gameplay_mut().replica_apply(&net);
+        let bytes = encode_snapshot(&host, PlayerSlot(1));
+        apply_snapshot(&mut replica, tick, 0, &bytes);
+    }
+    let x = |s: &PlaySession| {
+        let p = s.gameplay().prop(id).unwrap();
+        (p.drawn_transform().w_axis.x, p.hulls()[0].position.x)
+    };
+    let hull = x(&replica).1;
+    replica.set_render_time_us(tick_time_us(9));
+    let half = x(&replica);
+    assert!((half.0 - 0.5).abs() < 0.02, "{half:?}");
+    assert_eq!(half.1, hull, "the collision stays at the newest snapshot");
+    // Long after the last word it lies where the host left it: it does not slide on.
+    for later in [13, 16, 60] {
+        replica.set_render_time_us(tick_time_us(later));
+        assert!((x(&replica).0 - 1.0).abs() < 0.02, "{:?}", x(&replica));
+    }
+}

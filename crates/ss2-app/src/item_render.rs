@@ -546,7 +546,7 @@ pub(crate) fn shadow_casters(
     let props = world
         .alive_props()
         .filter(|p| p.casts_shadow && p.swung_part().is_none())
-        .map(|p| (p.model_path.as_deref(), p.model_transform));
+        .map(|p| (p.model_path.as_deref(), p.drawn_transform()));
     weapons
         .chain(props)
         .filter_map(|(path, transform)| {
@@ -608,7 +608,7 @@ pub(crate) fn rebuild(
                 .alive_props()
                 // A swung platform is drawn in parts, below.
                 .filter(|p| p.swung_part().is_none())
-                .map(|p| (p.model_path.as_deref(), p.model_transform, p.entity)),
+                .map(|p| (p.model_path.as_deref(), p.drawn_transform(), p.entity)),
         );
     // T09-020d: the diamond hands of `4_4_bossarena`, their crystals and the beams between them.
     let hands = world.diamond_models();
@@ -681,7 +681,7 @@ pub(crate) fn rebuild(
         };
         report.total += 1;
         if let Some([rest, moving]) = cache.get_or_load_parted(renderer, vfs, model_path, bone) {
-            push_batches(&mut batches, rest, &[prop.model_transform]);
+            push_batches(&mut batches, rest, &[prop.drawn_transform()]);
             push_batches(&mut batches, moving, &[swung]);
         } else {
             let models = cache.get_or_load(renderer, vfs, model_path);
@@ -689,7 +689,7 @@ pub(crate) fn rebuild(
                 continue;
             }
             for model in models {
-                push_batches(&mut batches, model, &[prop.model_transform]);
+                push_batches(&mut batches, model, &[prop.drawn_transform()]);
             }
         }
         resolved.insert(prop.entity);

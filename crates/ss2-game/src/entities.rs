@@ -158,6 +158,8 @@ mod aimed;
 mod breakables;
 #[path = "entities_replica.rs"]
 pub mod replica;
+#[path = "entities_replica_mechanisms.rs"]
+mod replica_mechanisms;
 #[path = "entities_replica_pose.rs"]
 mod replica_pose;
 #[path = "entities_rides.rs"]
@@ -2787,6 +2789,9 @@ pub struct GameplayWorld {
     /// The bodies a replica's predicted step may shove: those whose pose is a guess (T08-071).
     #[serde(skip)]
     replica_shovable: BTreeSet<EntityId>,
+    /// The doors and movers of the last snapshots (T08-015, module `replica_mechanisms`); empty on a host.
+    #[serde(skip)]
+    replica_mechanisms: replica_mechanisms::MechanismHistory,
     /// Lines scripts made players say, copied for the clients while a co-op host has seated
     /// remote players (T08-037); `None` otherwise (zero cost).
     #[serde(skip)]
@@ -3050,6 +3055,7 @@ impl GameplayWorld {
             replica_looks: BTreeMap::new(),
             replica_mode: false,
             replica_shovable: BTreeSet::new(),
+            replica_mechanisms: Default::default(),
             tap_messages: None,
             tap_statics: None,
             props_revision: 0,

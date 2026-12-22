@@ -772,6 +772,9 @@ struct Projectile {
     /// predicted missile to the host's one.
     #[serde(skip)]
     blend: Vec3,
+    /// T08-015: on a co-op client, how long it has flown on by itself since the last snapshot, seconds.
+    #[serde(skip)]
+    coasted: f32,
 }
 
 /// What a predicted missile remembers (T08-067).
@@ -789,6 +792,8 @@ pub const PREDICTED_GRACE_TICKS: u32 = 15;
 /// The time constant of the blend from a predicted missile to the host's, seconds (T08-067): about
 /// 100 ms until it is gone.
 pub const BLEND_TAU: f32 = 0.03;
+/// How long the host's projectile flies on by itself on a client when no snapshot comes, seconds (T08-015).
+pub const MAX_COAST: f32 = 0.15;
 /// The host's missile older than this, seconds, is not matched with the shot before its own (T08-067).
 const FALLBACK_MATCH_AGE: f32 = 0.3;
 /// A predicted missile this close to the host's burst, metres, is the one that burst (T08-070).
@@ -907,7 +912,8 @@ impl ProjectileWorld {
 
     /// Fly the predicted missiles by `dt` (T08-067): straight, with gravity for what falls; one that meets
     /// the static `world`, or is older than [`PREDICTED_LIFE`], is gone without a word (the host's events
-    /// draw the explosion). Also lets the blends of replicated missiles fade.
+    /// draw the explosion). The host's own fly on until the next snapshot, [`MAX_COAST`] at most (T08-015),
+    /// and their blends fade.
     pub fn step_predicted(&mut self, dt: f32, world: &dyn SpatialQuery, gravity: Vec3) {
         if !dt.is_finite() || dt <= 0.0 {
             return;
@@ -920,12 +926,24 @@ impl ProjectileWorld {
                     p.blend = Vec3::ZERO;
                 }
             }
-            if p.predicted.is_none() {
-                return true;
+            // T08-015: the host's projectile goes on between two snapshots.
+            let hosts = p.predicted.is_none();
+            if hosts {
+                if p.coasted >= MAX_COAST {
+                    return true;
+                }
+                p.coasted += dt;
+                if p.spin != Vec3::ZERO {
+                    p.turned = (Quat::from_scaled_axis(p.spin * dt) * p.turned).normalize();
+                }
             }
             p.age += dt;
-            if p.age >= PREDICTED_LIFE {
+            if !hosts && p.age >= PREDICTED_LIFE {
                 return false;
+            }
+            // What lies still (a projectile that has come to rest) stays.
+            if hosts && p.velocity == Vec3::ZERO {
+                return true;
             }
             if p.class.falls_under_gravity {
                 p.velocity += gravity * dt;
@@ -941,7 +959,9 @@ impl ProjectileWorld {
             let hit = sweep_hit(world, PROBE_RADIUS, p.position, p.position + delta, &filter)
                 .unwrap_or(None);
             if hit.is_some_and(|h| h.distance <= delta.length()) {
-                return false;
+                // The host says what its own does there (a burst, a bounce): it waits at the wall.
+                p.coasted = MAX_COAST;
+                return hosts;
             }
             p.position += delta;
             true
@@ -1120,10 +1140,14 @@ impl ProjectileWorld {
         let mut predicted: Vec<Projectile> = Vec::new();
         let mut old = std::mem::take(&mut self.live);
         if let Some(local) = local {
-            // A blend still fading belongs to the same missile of the new list.
+            // The same projectile in the new list: drawn where it was drawn, the difference fades (T08-015: it
+            // flew on by itself since the last snapshot).
             for p in &mut live {
                 if let Some(o) = old.iter().find(|o| o.id == p.id && o.predicted.is_none()) {
-                    p.blend = o.blend;
+                    let jump = o.position + o.blend - p.position;
+                    if jump.length() <= MAX_BLEND {
+                        p.blend = jump;
+                    }
                 }
             }
             old.retain_mut(|o| {
@@ -1282,6 +1306,7 @@ impl ProjectileWorld {
                 .launch_predicted
                 .map(|(_, fired_tick)| Predicted { fired_tick }),
             blend: Vec3::ZERO,
+            coasted: 0.0,
         });
         id
     }

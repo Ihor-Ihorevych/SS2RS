@@ -40,7 +40,9 @@
 //! items and props that changed and matter to that viewer within a byte cap, and a destroyed-ids
 //! list after the blobs. What is not listed on a partial snapshot stays as it is.
 //!
-//! **Not yet:** the hulls of moved props and doors on the replica.
+//! **Doors, movers, props and projectiles** (T08-015): their collision follows every snapshot; between two
+//! snapshots the doors and movers run on by their own clocks (`entities_replica_mechanisms`), projectiles
+//! fly on, and moving props are drawn between two poses.
 
 use std::collections::BTreeMap;
 
@@ -520,12 +522,14 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
     replica.acked_input_tick = acked_input_tick;
     if acked_input_tick != 0 {
         replica.remote.lead_ticks = tick.saturating_sub(acked_input_tick);
+        replica.remote.clock_gap = Some(i64::from(tick) - i64::from(acked_input_tick));
     }
     replica.applied += 1;
     let local = replica.local;
     replica.players.clone_from(&decoded.players);
     let (kills, play_time, score) = (decoded.kills, decoded.play_time, decoded.score);
     let missed = session.gameplay_mut().replica_apply(&decoded.world);
+    session.gameplay.replica_keep_mechanisms(tick);
     if missed > 0 {
         tracing::debug!(
             missed,
@@ -576,6 +580,7 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
         tick,
         &decoded.players,
         &puppets,
+        &decoded.world.props,
         decoded.world.partial,
         &destroyed,
     );
@@ -617,6 +622,8 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
             }
         });
     }
+    // T08-015: the lifts and doors are drawn with the local player, at his newest predicted tick.
+    session.mechanisms_to_newest();
     session.place_remote();
     if new_world {
         show_host_camera(session);

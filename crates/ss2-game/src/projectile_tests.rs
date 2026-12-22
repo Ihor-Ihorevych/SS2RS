@@ -1213,7 +1213,7 @@ fn a_predicted_missile_flies_at_once_and_is_replaced_by_the_hosts_never_drawn_tw
     let ahead = client.views().next().unwrap().position;
     assert!((ahead.z + 4.0).abs() < 0.05, "40 m/s for 0.1 s: {ahead:?}");
     // The host's missile of the same shot arrives (3 ticks old: it left later than the client's).
-    let host = host_with_rocket(1, 3, 3);
+    let mut host = host_with_rocket(1, 3, 3);
     assert!(client.apply_replicated_for(&host.replicate(), Some(1), 10));
     assert_eq!(client.predicted_len(), 0);
     assert_eq!(client.views().count(), 1, "one missile, not two");
@@ -1221,8 +1221,10 @@ fn a_predicted_missile_flies_at_once_and_is_replaced_by_the_hosts_never_drawn_tw
     let first = client.views().next().unwrap().position;
     assert!((first - ahead).length() < 0.01, "{first:?} vs {ahead:?}");
     let empty = QueryWorld::new();
-    for _ in 0..20 {
+    // Both fly on (T08-015).
+    for _ in 0..8 {
         client.step_predicted(DT, &empty, GRAVITY);
+        host.step(DT, &empty, GRAVITY, &[]);
     }
     let settled = client.views().next().unwrap().position;
     let hosts = host.views().next().unwrap().position;
@@ -1230,6 +1232,47 @@ fn a_predicted_missile_flies_at_once_and_is_replaced_by_the_hosts_never_drawn_tw
         (settled - hosts).length() < 0.05,
         "{settled:?} vs {hosts:?}"
     );
+}
+
+/// T08-015: the snapshots come 30 times a second; what is drawn moves on every tick.
+#[test]
+fn the_hosts_projectile_flies_evenly_between_snapshots_and_waits_at_a_wall() {
+    let empty = QueryWorld::new();
+    let mut host = host_with_rocket(0, 0, 3);
+    let mut client = ProjectileWorld::new();
+    let at = |w: &ProjectileWorld| w.views().next().unwrap().position.z;
+    let mut last = None;
+    for tick in 0..30 {
+        if tick % 2 == 0 {
+            assert!(client.apply_replicated_for(&host.replicate(), Some(1), 1));
+        }
+        client.step_predicted(DT, &empty, GRAVITY);
+        host.step(DT, &empty, GRAVITY, &[]);
+        let now = at(&client);
+        assert!((now - at(&host)).abs() < 0.01, "tick {tick}");
+        if let Some(last) = last {
+            let step: f32 = now - last;
+            assert!((step + 40.0 * DT).abs() < 0.01, "tick {tick}: {step}");
+        }
+        last = Some(now);
+    }
+    // No snapshot any more: it goes on for a moment and then waits.
+    let from = at(&client);
+    for _ in 0..60 {
+        client.step_predicted(DT, &empty, GRAVITY);
+    }
+    let gone = from - at(&client);
+    assert!(gone > 1.0 && gone < 40.0 * (MAX_COAST + DT), "{gone}");
+    // A wall: it stops there, still shown, until the host tells what became of it.
+    let host = host_with_rocket(0, 0, 1);
+    let mut client = ProjectileWorld::new();
+    assert!(client.apply_replicated_for(&host.replicate(), Some(1), 1));
+    let wall = wall_at_z(-3.0);
+    for _ in 0..12 {
+        client.step_predicted(DT, &wall, GRAVITY);
+    }
+    assert_eq!(client.len(), 1);
+    assert!(at(&client) > -3.0, "{}", at(&client));
 }
 
 #[test]
