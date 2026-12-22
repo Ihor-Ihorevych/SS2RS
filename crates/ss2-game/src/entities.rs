@@ -5870,6 +5870,15 @@ impl GameplayWorld {
                 mover_held: false,
                 legged: !puppet.fixed_mount,
                 forward: puppet_forward(puppet),
+                // T09-121: a legged flier's look goes up and down with its flight; an aircraft's
+                // front is level.
+                look_pitch: if puppet.flies()
+                    && self.rides.air_lean(puppet.params_path.as_deref()).is_none()
+                {
+                    crate::air_pass::look_pitch(puppet.vigour.velocity())
+                } else {
+                    0.0
+                },
                 foe_direction: target
                     .map(|t| Vec3::new(t.x - puppet.position.x, 0.0, t.z - puppet.position.z))
                     .and_then(Vec3::try_normalize),
@@ -6186,10 +6195,41 @@ impl GameplayWorld {
                     NavCommand::Mover
                 }
             };
+            // T09-121: a tactic's air-attack mover flies its passes; a walker walks at its foe.
+            let air_spec = match patrol.drive {
+                patrol_glue::Drive::Steer(spec)
+                    if nav_command == NavCommand::Mover && puppet.medium() == Medium::Air =>
+                {
+                    spec.air
+                }
+                _ => None,
+            };
+            let air_goal = match air_spec {
+                Some((factor, freeze, fly_away)) => {
+                    let ctx = crate::brain::ExecContext {
+                        position: puppet.position,
+                        forward: puppet_forward(puppet),
+                        foe_point: target,
+                        nominal_speed: nominal,
+                        ..Default::default()
+                    };
+                    puppet
+                        .patrol
+                        .air
+                        .get_or_insert_with(|| {
+                            crate::air_pass::AirPass::flat(factor, freeze, fly_away)
+                        })
+                        .goal(&ctx)
+                }
+                None => {
+                    puppet.patrol.air = None;
+                    None
+                }
+            };
             let movement_goal_override = match (nav_command, patrol.drive) {
                 (NavCommand::Goto(goal), _) => Some(goal),
                 (NavCommand::Mover, patrol_glue::Drive::Goal(goal)) => Some(goal),
-                _ => None,
+                _ => air_goal,
             };
             // T09-046: a tactic's circle or stay-in-area mover reads its own ranges.
             let band_ranges = (
@@ -6587,7 +6627,7 @@ impl GameplayWorld {
                 // T09-020d: a scripted patrol flies its markers even with the AI off (Kleerofski
                 // to his diamond), as the brain's patrol does not need the AI.
                 let goal = match (steering.mover, steering.movement_goal_override) {
-                    (_, Some(marker)) => Some((marker, false)),
+                    (_, Some(marker)) => Some((marker, puppet.patrol.air.is_some())),
                     (MoverKind::DontMove, _) => None,
                     // `CMCTowardsFoe`: at the foe, at the altitude over him, on through him.
                     (MoverKind::TowardsFoe, None) => {
@@ -6619,7 +6659,7 @@ impl GameplayWorld {
                     }
                 };
                 // A scripted flight to a marker goes where it is sent.
-                if steering.movement_goal_override.is_some() {
+                if steering.movement_goal_override.is_some() && puppet.patrol.air.is_none() {
                     to
                 } else {
                     let floor = aloft.map_or(to.y, |(feet, _)| feet.y - puppet.hull.bottom);
@@ -6824,7 +6864,9 @@ impl GameplayWorld {
                         .and_then(|m| m.environment(Medium::Air))
                         .map_or((0.0, 0.0), |env| (env.acceleration, env.deceleration));
                     let flown = if steered {
-                        let aim = crate::air_flight::aim(&flight);
+                        let mut aim = crate::air_flight::aim(&flight);
+                        // T09-121: a pass is flown through its point, not braked for it.
+                        aim.pass |= pass.is_some() || puppet.patrol.air.is_some();
                         air::fly(
                             &mut puppet.vigour,
                             from,
@@ -6857,7 +6899,13 @@ impl GameplayWorld {
                     if kept != clear {
                         puppet.vigour.stop_flying();
                     }
-                    kept
+                    match target {
+                        Some(foe) if pass.is_some() || puppet.patrol.air.is_some() => {
+                            let floor = foe_floor(foe, &player_feet).y - puppet.hull.bottom;
+                            crate::air_pass::above_floor(from.y, kept, floor)
+                        }
+                        _ => kept,
+                    }
                 } else {
                     new_position
                 };

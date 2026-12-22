@@ -4,9 +4,13 @@
 //! its heading and flies straight on. Without it the flier ran at its foe and stayed there, over
 //! his head.
 //!
+//! **The front** (T09-121) is the puppet's facing with its pitch: an aircraft's is level, a legged
+//! flier's (dragon, transformer, zumzum) goes up and down with its look.
+//!
 //! **Stand-ins, labelled:** the graphs are read as [`crate::air_flight`] reads them; no
-//! horizontal offset graph (none is stored); the front is the puppet's horizontal facing; a
-//! flier over its target commits to the way it is going (T09-266, [`AirPass::goal`]).
+//! horizontal offset graph (none is stored); a legged flier's pitch is that of its flight
+//! velocity ([`look_pitch`]), and its body is not drawn pitched; a flier over its target commits
+//! to the way it is going (T09-266, [`AirPass::goal`]).
 //!
 //! Sim-safe: no clock, no hash maps.
 
@@ -15,6 +19,30 @@ use ss2_format_cb::{Graph, Mover, MoverKind};
 
 use crate::air_flight::{MOVE_PERIOD, wanted_height};
 use crate::brain::ExecContext;
+
+/// The steepest a legged flier's look follows its flight, radians.
+const MAX_LOOK_PITCH: f32 = 75.0 * std::f32::consts::PI / 180.0;
+
+/// The pitch a flier that looks where it flies has at `velocity`, radians, positive up.
+#[must_use]
+pub fn look_pitch(velocity: Vec3) -> f32 {
+    let level = velocity.x.hypot(velocity.z);
+    if level.hypot(velocity.y) > 1e-3 {
+        velocity
+            .y
+            .atan2(level)
+            .clamp(-MAX_LOOK_PITCH, MAX_LOOK_PITCH)
+    } else {
+        0.0
+    }
+}
+
+/// `to`, not below `lowest` for a flier that comes from height `from_y` (a pass never takes it
+/// under the floor its foe stands on; one already under it is not thrown up).
+#[must_use]
+pub fn above_floor(from_y: f32, to: Vec3, lowest: f32) -> Vec3 {
+    Vec3::new(to.x, to.y.max(lowest.min(from_y)), to.z)
+}
 
 /// One flier's passes, with the record's members.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -43,16 +71,26 @@ impl AirPass {
         else {
             return None;
         };
-        Some(Self {
-            altitude: altitude.clone(),
-            max_altitude: max_altitude.clone(),
-            factor: *altitude_factor,
-            freeze: *freeze_distance,
-            fly_away: *max_fly_away,
+        let mut pass = Self::flat(*altitude_factor, *freeze_distance, *max_fly_away);
+        pass.altitude = altitude.clone();
+        pass.max_altitude = max_altitude.clone();
+        Some(pass)
+    }
+
+    /// The passes without altitude graphs (a tactic's mover, which stores none): at the foe's
+    /// height.
+    #[must_use]
+    pub fn flat(factor: f32, freeze: f32, fly_away: f32) -> Self {
+        Self {
+            altitude: None,
+            max_altitude: None,
+            factor,
+            freeze,
+            fly_away,
             frozen_foe: None,
             frozen_front: None,
             mostly_front: false,
-        })
+        }
     }
 
     fn height(&self, at: f32) -> f32 {
@@ -88,7 +126,11 @@ impl AirPass {
             self.frozen_foe = Some(foe);
         }
         let target = self.frozen_foe.unwrap_or(foe);
-        let ahead = from + front * reach;
+        // The front with the puppet's pitch; its level part is shorter the steeper it is.
+        let (up, along) = ctx.look_pitch.sin_cos();
+        let pitched = front * along + Vec3::Y * up;
+        let level = front * along;
+        let ahead = from + pitched * reach;
         let height = self.height((ahead - target).length());
         let d = target - from;
         let way = Vec3::new(d.x, 0.0, d.z).try_normalize().unwrap_or(front);
@@ -110,9 +152,9 @@ impl AirPass {
         if !self.mostly_front {
             self.mostly_front = flat
                 .try_normalize()
-                .is_some_and(|f| front.dot(f) > std::f32::consts::FRAC_1_SQRT_2);
-        } else if front.dot(to_foe) > 0.0
-            && (foe - (from + front * (0.5 * ctx.nominal_speed))).dot(front) < 0.0
+                .is_some_and(|f| pitched.dot(f) > std::f32::consts::FRAC_1_SQRT_2);
+        } else if level.dot(to_foe) > 0.0
+            && (foe - (from + level * (0.5 * ctx.nominal_speed))).dot(level) < 0.0
         {
             self.frozen_front = Some(front);
         }
@@ -155,6 +197,81 @@ mod tests {
         // 400 m flown from 200 m out: well past the foe, up at the graph's height.
         assert!(ctx.position.z < -150.0, "{}", ctx.position);
         assert!((ctx.position.y - 10.0).abs() < 3.0, "{}", ctx.position);
+    }
+
+    /// The rising altitude graph of the data: 10 m over the foe, 15 m at 100 m out.
+    fn rising(fly_away: f32) -> AirPass {
+        let mut pass = AirPass::flat(0.5, 20.0, fly_away);
+        pass.altitude = Some(Graph::Linear {
+            x_scale: 1.0,
+            y_scale: 1.0,
+            points: vec![(0.0, 10.0), (100.0, 15.0)],
+        });
+        pass
+    }
+
+    /// Fly `pass` from `from` at the foe at the origin for `ticks`: each tick's position.
+    fn flown(pass: &mut AirPass, from: Vec3, pitched: bool, ticks: usize) -> Vec<Vec3> {
+        let mut ctx = ExecContext {
+            position: from,
+            forward: Vec3::NEG_Z,
+            foe_point: Some(Vec3::ZERO),
+            nominal_speed: 50.0,
+            ..ExecContext::default()
+        };
+        let mut way = Vec3::NEG_Z;
+        (0..ticks)
+            .map(|_| {
+                let goal = pass.goal(&ctx).unwrap();
+                way = (goal - ctx.position).normalize_or(way);
+                ctx.position += way * (ctx.nominal_speed * MOVE_PERIOD);
+                ctx.forward = Vec3::new(way.x, 0.0, way.z).normalize_or(ctx.forward);
+                if pitched {
+                    ctx.look_pitch = look_pitch(way);
+                }
+                ctx.position
+            })
+            .collect()
+    }
+
+    #[test]
+    fn it_approaches_passes_and_turns_back_within_its_heights() {
+        for pitched in [false, true] {
+            let mut pass = rising(100.0);
+            let way = flown(&mut pass, Vec3::new(0.0, 40.0, 150.0), pitched, 600);
+            // Over the foe and out the far side, then back again.
+            let out = way.iter().position(|p| p.z < -80.0).expect("it passes");
+            assert!(way[out..].iter().any(|p| p.z > 0.0), "it turns back");
+            for p in &way {
+                assert!(p.y > 5.0 && p.y <= 41.0, "height {p} (pitched {pitched})");
+                assert!(p.z.abs() < 220.0, "it does not leave: {p}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_pass_never_goes_under_the_floor() {
+        let at = |from_y, to_y| above_floor(from_y, Vec3::new(1.0, to_y, 2.0), 3.0).y;
+        assert_eq!(at(10.0, -5.0), 3.0);
+        assert_eq!(at(10.0, 7.0), 7.0);
+        // Already under it: it goes no further down, and is not thrown up.
+        assert_eq!(at(1.0, -5.0), 1.0);
+        assert_eq!(at(1.0, 2.0), 2.0);
+    }
+
+    #[test]
+    fn a_look_follows_the_flight_up_to_its_limit() {
+        assert_eq!(look_pitch(Vec3::ZERO), 0.0);
+        assert!((look_pitch(Vec3::new(0.0, 1.0, -1.0)) - std::f32::consts::FRAC_PI_4).abs() < 1e-5);
+        assert_eq!(look_pitch(Vec3::NEG_Y), -MAX_LOOK_PITCH);
+    }
+
+    #[test]
+    fn a_pass_without_graphs_still_passes() {
+        let mut pass = AirPass::flat(0.8, 20.0, -1.0);
+        let way = flown(&mut pass, Vec3::new(0.0, 20.0, 100.0), false, 60);
+        let end = way[way.len() - 1];
+        assert!(end.z < -80.0 && end.y >= -0.1, "{end}");
     }
 
     /// T09-266: a flier that starts its pass a few metres from its foe, never facing him (its
