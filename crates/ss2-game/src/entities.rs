@@ -179,6 +179,7 @@ pub use macro_anim::net::{NetClip, NetClips};
 
 #[path = "entities_queries.rs"]
 mod queries;
+pub(crate) use queries::INSTAKILL_DAMAGE;
 
 #[path = "entities_doors.rs"]
 mod doors_glue;

@@ -368,6 +368,26 @@ fn drop_dead_of_a_player_is_a_blow_that_nothing_survives() {
     );
 }
 
+/// T09-773: a script's `macSetHealth` and `BeInvulnerable` of a player reach the session.
+#[test]
+fn a_script_sets_a_player_s_health_and_invulnerability() {
+    use crate::entities::player_entity_id;
+    let mut world = GameplayWorld::new();
+    let player = MacroValue::Entity(player_entity_id(0));
+    let outcome = world.action_for_test(player.clone(), "macSetHealth", &[MacroValue::Int(60)]);
+    assert_eq!(outcome, ActionOutcome::Done);
+    assert_eq!(world.take_script_player_health_for(1), None, "another seat");
+    assert_eq!(world.take_script_player_health_for(0), Some(60.0));
+    assert_eq!(world.take_script_player_health_for(0), None);
+
+    let outcome = world.action_for_test(player.clone(), "BeInvulnerable", &[]);
+    assert_eq!(outcome, ActionOutcome::Done);
+    assert!(world.player_script_invulnerable(0));
+    assert!(!world.player_script_invulnerable(1));
+    world.action_for_test(player, "BeInvulnerable", &[MacroValue::Int(0)]);
+    assert!(!world.player_script_invulnerable(0));
+}
+
 /// T09-262: the boss characters are the files of the `bosses` folder, whatever the slashes and case.
 #[test]
 fn a_boss_character_is_a_file_of_the_bosses_folder() {

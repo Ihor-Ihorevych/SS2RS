@@ -422,11 +422,19 @@ impl GameplayWorld {
             }
             // T09-027a (`CPuppetEntity::macSetHealth`): the health and the most it can have.
             "macSetHealth" => {
-                if !targets.iter().all(|&t| self.puppets.contains_key(&t)) {
+                if !targets
+                    .iter()
+                    .all(|&t| self.puppets.contains_key(&t) || super::player_slot_of(t).is_some())
+                {
                     return None;
                 }
                 let health = args.first().and_then(MacroValue::number)? as f32;
                 for &t in targets {
+                    // T09-773: a player is a puppet too; his vitals are the session's.
+                    if let Some(slot) = super::player_slot_of(t) {
+                        self.script_sets_player_health(slot, health);
+                        continue;
+                    }
                     if let Some(p) = self.puppets.get_mut(&t) {
                         p.health = health;
                         p.max_health = health;
@@ -502,15 +510,20 @@ impl GameplayWorld {
                 Some(ActionOutcome::Done)
             }
             "BeInvulnerable" => {
-                if !targets
-                    .iter()
-                    .all(|&t| self.puppets.contains_key(&t) || self.is_dormant_puppet(t))
-                {
+                if !targets.iter().all(|&t| {
+                    self.puppets.contains_key(&t)
+                        || self.is_dormant_puppet(t)
+                        || super::player_slot_of(t).is_some()
+                }) {
                     return None;
                 }
                 // A missing argument is "on"; a given one is its truth value.
                 let on = args.first().is_none_or(MacroValue::truthy);
                 for &t in targets {
+                    if let Some(slot) = super::player_slot_of(t) {
+                        self.script_sets_player_invulnerable(slot, on);
+                        continue;
+                    }
                     if let Some(p) = self.puppets.get_mut(&t) {
                         p.invulnerable = on;
                     }
