@@ -211,6 +211,20 @@ a carried prop through (the prop record's "taken" byte) and rebuilds the moving 
 What is left at a door is its position being a
 `lead` behind. Not replicated: the substitute model of a broken prop (its old hulls stay).
 
+**What a correction looks like (T08-071 part 7).** The harness now also measures, per client frame, the drawn
+eye's step minus the walker's own predicted step (the landing dip left out): what the corrections alone move on
+screen. It found three faults outside the simulation. (1) The offset was added twice: the prediction put it
+into the camera and `rendered_camera` added it again, so each correction jumped the view by its whole size the
+wrong way and shots left from the offset eye. The camera is now the true eye; only `rendered_camera` adds the
+offset. (2) A replay ran the presentation again: the walk bob and landing dip moved on by the replayed ticks,
+footsteps and cries played twice, and the view went back to the last sent tick's angles (mouse movement of the
+frames since was lost, in the aim too). `Feel` puts all of that back after a reconcile. (3) The decay took 38 %
+of the offset in the first frame; it is now `SMOOTH_TAU` 70 ms and no faster than `SLIDE_SPEED` 1.5 m/s (3 per
+second of the offset when that is more). The offset is measured at the eye, not the feet. Test room, 117 ms,
+correction motion rms / biggest frame, before -> after: a hit every 2 s 37 mm / 328 mm -> 7 mm / 25 mm; shoved
+light bodies 20 / 408 -> 3.7 / 39; standing heavy 3.1 / 58 -> 1.2 / 12; pacing heavy 1.9 / 58 -> 0.5 / 12; the
+weapon bob's biggest step 25 -> 8 mm. The correction count is the same. Not checked in a real game.
+
 ### Writing predicted code (planned: T08-009)
 
 Predicted code is a **pure function of (state, input)**. It may read only replicated state, so that the server, which has exactly that
