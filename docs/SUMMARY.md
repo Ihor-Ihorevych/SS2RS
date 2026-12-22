@@ -109,6 +109,7 @@
 - [Testing strategy](TESTING.md)
 - [Data-gated CI design](DATA_GATED_CI.md)
 - [Parity with the original game](PARITY.md)
+  - [7_2_City_Part_II (partial)](parity/level/7_2_City_Part_II.md)
 - [Performance budgets and benchmarks](PERF_BUDGETS.md)
 - [Profiling](PROFILING.md)
 - [Releasing](RELEASING.md)
