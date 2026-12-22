@@ -71,6 +71,40 @@ wire format) and belongs there.
 | 0.0 (event) | T08-079: event tag 20 `PlayerHurt` (slot, `u16` amount) gets an optional tail of three `i16`: a unit vector in the world's frame towards what hurt the player, left out for harm with no direction. An event's reader ignores bytes after what it knows, so an older client reads the new event as before, and a newer client reads an older one as having no direction. No transport or blob change, the snapshot VERSION is unchanged. |
 | 0.0 (game blob) | T08-079: co-op snapshot blob VERSION 9: the "taken" byte of a prop record (present only when not 0) holds in bit 0 whether a player holds the prop, as before, and in bits 1 to 7 how many times a break has turned it into a substitute model; a replica switches its prop to that model and its collision. Same record layout, but an older build would read a broken prop as a held one, so the version goes up. A host and client of different blob versions ignore each other's snapshots. |
 
+## LAN discovery packets (T08-019b)
+
+A separate, small protocol beside the game connection, over plain UDP on **port 25599** (`ss2_transport::DISCOVERY_PORT`).
+The codec is `ss2_net::discovery`, the sockets `ss2_transport::lan`. Numbers are little-endian; a text is one length byte
+and that many bytes of UTF-8.
+
+Every packet starts with the magic `SS2D`, a discovery wire version (`u8`, **1**) and a kind (`u8`).
+
+| Query (kind 1), client to the broadcast address | bytes |
+|---|---|
+| magic, version, kind | 6 |
+| nonce (`u64`) | 8 |
+| protocol major, minor (`u16` each) | 4 |
+| zero padding up to **256 bytes** (required) | 238 |
+
+| Info (kind 2), host to the sender of the query | bytes |
+|---|---|
+| magic, version, kind | 6 |
+| the query's nonce (`u64`) | 8 |
+| protocol major, minor (`u16` each) | 4 |
+| schema hash (`u64`), mods hash (`u64`) | 16 |
+| players, max players (`u8` each) | 2 |
+| game port (`u16`) | 2 |
+| password needed (`u8`) | 1 |
+| host name (at most 32), level id (at most 48), game mode (at most 24; `coop`) | 3 + up to 104 |
+
+Rules: a reply is at most 146 bytes, so never longer than the 256-byte query; anything that is not a padded query gets no
+answer; a host answers one source address 4 times at once and then 2 per second, and everyone together 200 at once and
+then 100 per second. The client accepts only an info packet with the nonce of its running scan, joins the **address the
+reply came from** with the port in the packet, and marks a different protocol version or schema hash. Nothing is
+authenticated: anyone on the network can answer.
+
+A change of this layout bumps the discovery wire version, not the protocol version.
+
 ## Not covered
 
 - The messages, the handshake exchange and the retry or timeout behaviour (T08-006).

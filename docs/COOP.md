@@ -28,6 +28,10 @@ code it says so ("not verified"). Architecture is in [`NETCODE.md`](NETCODE.md),
   remembered in `coop.toml` beside the settings file. A joining player does not pick a level: the host announces its level
   and the client loads it, and when the host changes level (exit, chapter change, restart) the clients follow with their
   seats (T08-049). If you join before the host has chosen, you see "Waiting for the host to choose the level...".
+- *Games on your network* (T08-019b): while the Join form is open it asks the network every 2 seconds and lists up to 4
+  hosted games under the form: host name, level, players and slots, and `DIFFERENT VERSION` for a build you cannot join.
+  Select one (Down past BACK, or click it) and the address is filled in and the game joins. A game that stops answering
+  leaves the list after about 7 s. Typing the address still works.
 - If the connection fails or ends, you return to the Join form with the reason in words: "Could not resolve that address",
   the sentence of the table "When something goes wrong" (section 6), and the address you typed stays in the field.
 
@@ -49,13 +53,20 @@ Co-op uses **plain UDP**, one port, default **25600**. Only the host needs to be
 
 - **Same room (LAN).** Give the others the host's local address (for example `192.168.1.20`). Windows asks once whether
   `ss2-app` may use the network: allow it on private networks, or the clients see "Connecting..." forever.
+- **Finding the game.** A hosting game answers searches on **UDP port 25599**; the players search by broadcast, so it
+  works within one network. Over a VPN it may well list nothing (not tried): type the address. It only replies,
+  only while hosting and after the level has loaded. **Firewall:** the host's PC must let `ss2-app` receive UDP 25599
+  as well as the game port (the Windows question for `ss2-app` on private networks covers both), and the searching PC must
+  let the replies in. An empty list with a reachable host usually means a firewall, a guest Wi-Fi that isolates devices or
+  a broadcast that does not cross your network: type the address. Only one hosted game per PC can be listed (the first
+  one holds the port).
 - **Over the internet.** The host forwards **UDP** port 25600 (or the chosen one) on the router to its PC, allows the port in
   the firewall, and gives the others its public IP address. Some providers share one address between many customers
   (carrier-grade NAT); forwarding does not work there.
 - **VPN tools** (Hamachi, ZeroTier, Tailscale and the like) work because they carry plain UDP: everyone joins the same
   virtual network, and the clients use the host's virtual address. Often the easiest way.
-- **Not available yet:** NAT traversal (hole punching), a relay, invite codes, a server list, LAN discovery. The host's
-  address must be given to the others by hand.
+- **Not available yet:** NAT traversal (hole punching), a relay, invite codes, an internet server list. Over the internet
+  the host's address must be given to the others by hand.
 - **Traffic:** a few kB per second per player. A snapshot is capped at about 6 kB per client; far enemies are sent less often.
   Read `net_graph 1` (section 5) for the real figures.
 - **Player limit:** 4 players (the app sets it, `MAX_PLAYERS` in `coop_net.rs`). The game layer allows up to 8 seats
@@ -187,7 +198,9 @@ address kept (Enter joins again). Nothing waits longer than the times below. Che
 ## 7. Known gaps
 
 - No text chat (the event type exists in the roadmap, no UI).
-- No internet relay, NAT traversal, invite codes or LAN discovery; the app has no server list.
+- No internet relay, NAT traversal, invite codes or internet server list; the game search covers the local network only.
+- The list's `DIFFERENT VERSION` mark compares the same protocol version and message layout as the join; two builds that
+  differ only in the snapshot format are not marked. The search has not been tried between two real machines.
 - No encryption or authentication (T08-027 is not done): everything is plain UDP, a person who can see the traffic can read it and
   a forged packet is only checked for sanity. Do not host for strangers on a network you do not trust.
 - The dedicated server `ss2-server` does not yet serve a co-op game over the network (T08-020b); the host is always a player.

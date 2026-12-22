@@ -379,7 +379,7 @@ pub enum Handled {
 pub struct Announcer {
     info: ServerInfo,
     limit: RateLimit,
-    sources: BTreeMap<SocketAddr, Bucket>,
+    sources: BTreeMap<IpAddr, Bucket>,
     total: Bucket,
     answered: u64,
     ignored: u64,
@@ -445,10 +445,12 @@ impl Announcer {
         let Ok(reply) = encode_info(nonce, &self.info) else {
             return Handled::Ignored(Ignored::BadInfo);
         };
+        // Limited per address, not per port: a sender cannot get more answers by changing its port.
+        let source = from.ip();
         // Both buckets must have a token; a token is taken from both only when the answer is sent.
         self.total
             .refill(now_us, self.limit.total_per_second, self.limit.total_burst);
-        if self.sources.len() >= MAX_TRACKED_SOURCES && !self.sources.contains_key(&from) {
+        if self.sources.len() >= MAX_TRACKED_SOURCES && !self.sources.contains_key(&source) {
             // Make room: forget the source that was seen longest ago.
             if let Some(oldest) = self
                 .sources
@@ -459,7 +461,7 @@ impl Announcer {
                 self.sources.remove(&oldest);
             }
         }
-        let bucket = self.sources.entry(from).or_insert(Bucket {
+        let bucket = self.sources.entry(source).or_insert(Bucket {
             micro_tokens: self.limit.per_source_burst.saturating_mul(MICRO),
             last_us: now_us,
         });
@@ -1103,6 +1105,11 @@ mod tests {
         assert!(!answers(&mut a, 400_000), "0.4 s is 0.8 of a token");
         assert!(answers(&mut a, 500_000), "half a second brings one token");
         assert!(!answers(&mut a, 500_000));
+        assert_eq!(
+            a.handle(500_000, addr("10.0.0.1:2"), &q),
+            Handled::Ignored(Ignored::SourceLimited),
+            "another port of the same address is the same source"
+        );
         // Another source is not affected.
         assert!(matches!(
             a.handle(500_000, addr("10.0.0.2:1"), &q),
