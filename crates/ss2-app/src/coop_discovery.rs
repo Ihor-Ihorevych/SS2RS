@@ -8,7 +8,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use ss2_net::discovery::{MAX_MAP, MAX_NAME, ServerInfo};
 use ss2_net::protocol::Compat;
 use ss2_transport::{DISCOVERY_PORT, LanBrowser, LanResponder};
-use ss2_ui::coop_menu::FoundGame;
+use ss2_ui::coop_menu::{Build, FoundGame};
 
 use crate::coop_net::{self, AppClock, MOD_HASH};
 
@@ -27,6 +27,16 @@ fn clip(text: &str, max: usize) -> String {
         out.push(c);
     }
     out
+}
+
+/// The mark of a found game (T08-080).
+fn build_of(compat: &Compat) -> Build {
+    match compat {
+        Compat::Compatible(_) => Build::Same,
+        Compat::VersionMismatch { local, remote } if remote < local => Build::Older,
+        Compat::VersionMismatch { .. } => Build::Newer,
+        Compat::SchemaMismatch { .. } => Build::Other,
+    }
 }
 
 /// What a hosted game answers.
@@ -139,12 +149,16 @@ impl LanSearch {
                 level: e.info.map.clone(),
                 players: e.info.players,
                 max_players: e.info.max_players,
-                compatible: matches!(e.compat, Compat::Compatible(_)),
+                build: build_of(&e.compat),
             })
             .collect();
         // Joinable first, then by name: the order does not jump from scan to scan.
         games.sort_by(|a, b| {
-            (!a.compatible, &a.name, &a.address).cmp(&(!b.compatible, &b.name, &b.address))
+            (a.build != Build::Same, &a.name, &a.address).cmp(&(
+                b.build != Build::Same,
+                &b.name,
+                &b.address,
+            ))
         });
         games
     }
@@ -153,6 +167,7 @@ impl LanSearch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ss2_net::protocol::{Handshake, check_handshake};
 
     #[test]
     fn what_a_host_answers_is_always_valid() {
@@ -161,5 +176,24 @@ mod tests {
         assert_eq!(info.validate(), Ok(()));
         assert_eq!((info.players, info.max_players), (4, 4));
         assert_eq!(host_info(25600, "\n", "", 1, 4).name, "Sam");
+    }
+
+    #[test]
+    fn a_host_of_another_build_is_marked_with_the_side_that_is_behind() {
+        let ours = coop_net::handshake();
+        let reply = host_info(25600, "Ann", "", 1, 4);
+        let mark = |minor: u16, hash: u64| {
+            let mut theirs = Handshake {
+                version: reply.protocol,
+                schema_hash: hash,
+            };
+            theirs.version.minor = minor;
+            build_of(&check_handshake(&ours, &theirs))
+        };
+        let (minor, hash) = (reply.protocol.minor, reply.schema_hash);
+        assert_eq!(mark(minor, hash), Build::Same);
+        assert_eq!(mark(1, hash), Build::Older);
+        assert_eq!(mark(minor + 1, hash), Build::Newer);
+        assert_eq!(mark(minor, hash ^ 1), Build::Other);
     }
 }

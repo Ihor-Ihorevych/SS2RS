@@ -12,6 +12,7 @@ use std::net::{SocketAddr, ToSocketAddrs};
 use std::time::Instant;
 
 use ss2_game::coop::{CoopHost, CoopReplica, NetInput, TICK_HZ};
+use ss2_game::play::coop_replication::{self, events as coop_events};
 use ss2_net::protocol::{Handshake, ProtocolVersion, Schema};
 use ss2_net::session::PeerId;
 use ss2_transport::{
@@ -44,20 +45,34 @@ pub(crate) fn max_players() -> u8 {
     HOST_LIMIT.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// What this build speaks: bumped with the wire layout of the co-op messages.
+/// The parts of the wire format, each with the constant to raise when it changes. Every constant only ever grows.
+const WIRE_PARTS: [(&str, u16); 4] = [
+    ("transport", ss2_transport::wire::LAYOUT),
+    ("input", ss2_game::coop::INPUT_LAYOUT),
+    ("snapshot", coop_replication::VERSION as u16),
+    ("event", coop_events::LAYOUT),
+];
+
+/// The one number of the wire format (T08-080): the sum of [`WIRE_PARTS`], so it grows with any of them and a higher
+/// number is a newer build. Builds before it said 1, which every sum is above.
+pub const WIRE_REVISION: u16 = {
+    let mut sum = 0;
+    let mut i = 0;
+    while i < WIRE_PARTS.len() {
+        sum += WIRE_PARTS[i].1;
+        i += 1;
+    }
+    sum
+};
+
+/// What this build speaks, for the connect handshake and the LAN reply: protocol `0.`[`WIRE_REVISION`] (before 1.0 the
+/// minors must match), and a hash of the single parts, so two builds whose sums happen to agree are still refused.
 pub fn handshake() -> Handshake {
-    let schema = Schema::new().message(
-        "coop",
-        &[
-            ("input", "NetInput[20]"),
-            // T08-049: a snapshot starts with the host's level-start counter; an event may be a level announcement.
-            ("snapshot", "u8 level_counter, bytes"),
-            ("event", "bytes"),
-        ],
-    );
+    let parts = WIRE_PARTS.map(|(name, revision)| (name, revision.to_string()));
+    let fields = parts.each_ref().map(|(name, r)| (*name, r.as_str()));
     Handshake {
-        version: ProtocolVersion::new(0, 1),
-        schema_hash: schema.hash(),
+        version: ProtocolVersion::new(0, WIRE_REVISION),
+        schema_hash: Schema::new().message("coop", &fields).hash(),
     }
 }
 

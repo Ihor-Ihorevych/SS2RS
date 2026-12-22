@@ -584,12 +584,10 @@ fn a_full_host_says_so() {
     assert!(text.starts_with("The host is full"), "{text}");
 }
 
-#[test]
-fn a_host_of_another_version_is_refused_and_says_which_side_is_older() {
+/// What a client of this build reads from a host announcing `hs`; the host seats nobody.
+fn refused_by(hs: ss2_net::protocol::Handshake) -> String {
     let t = UdpTransport::bind("127.0.0.1:0").unwrap();
     let port = t.local_addr().unwrap().port();
-    let mut hs = handshake();
-    hs.version = ProtocolVersion::new(0, 9); // newer than this build
     let mut cfg = HostConfig::new(hs);
     cfg.max_players = MAX_PLAYERS;
     cfg.tick_hz = TICK_HZ;
@@ -599,12 +597,67 @@ fn a_host_of_another_version_is_refused_and_says_which_side_is_older() {
     let addr = format!("127.0.0.1:{port}");
     let a = join_udp(&mut rig, &addr, "Ann");
     assert!(rig.run_until(400, |r| refusal_of(r, a).is_some()));
-    let text = ss2_ui::coop_addr::refused_text(&refusal_of(&rig, a).unwrap(), &addr);
+    assert!(rig.hg.seated.is_empty());
+    ss2_ui::coop_addr::refused_text(&refusal_of(&rig, a).unwrap(), &addr)
+}
+
+#[test]
+fn a_host_of_a_newer_build_is_refused_and_says_so() {
+    let mut hs = handshake();
+    hs.version.minor += 1;
+    let text = refused_by(hs);
     assert!(
         text.starts_with("Different version: the host is newer")
             && text.ends_with("Update this game"),
         "{text}"
     );
+}
+
+#[test]
+fn a_host_from_before_the_wire_number_is_refused_as_older() {
+    let mut hs = handshake();
+    hs.version = ProtocolVersion::new(0, 1);
+    let text = refused_by(hs);
+    assert!(
+        text.starts_with("Different version: the host is older"),
+        "{text}"
+    );
+}
+
+/// The other direction: the host refuses an older and a newer client with a version mismatch naming its own version,
+/// which every build (the ones before T08-080 too) reads.
+#[test]
+fn a_client_of_another_build_is_refused_by_the_host() {
+    use ss2_net::session::{
+        ClientConfig as SessionClientConfig, RefuseReason, ServerConfig, SessionClient,
+        SessionServer,
+    };
+    let ours = handshake();
+    for minor in [1, ours.version.minor + 1] {
+        let mut theirs = ours;
+        theirs.version.minor = minor;
+        let mut server = SessionServer::new(ServerConfig::new(ours));
+        let mut client = SessionClient::new(SessionClientConfig::new(theirs, "Ann"));
+        let mut refused = false;
+        for hello in client.start(0) {
+            for out in server.handle(PeerId(1), hello, 0) {
+                refused = out.message
+                    == ss2_net::session::Message::Refused(RefuseReason::VersionMismatch {
+                        server: ours.version,
+                    });
+                client.handle(out.message, 0);
+            }
+        }
+        assert!(refused, "0.{minor}");
+        assert_eq!(server.connected(), 0);
+        let text = client.refusal_text().unwrap();
+        let side = if minor < ours.version.minor {
+            "the server is newer"
+        } else {
+            "the server is older"
+        };
+        assert!(text.starts_with(side), "{text}");
+    }
 }
 
 #[test]

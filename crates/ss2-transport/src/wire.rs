@@ -6,6 +6,10 @@
 
 use crate::MAX_DATAGRAM;
 
+/// Revision of the co-op datagrams (this module and `delta`) and of the session messages (`ss2_net::session`). Raise it
+/// (never lower it) with every change of their bytes: it is part of the number the connect handshake carries (T08-080).
+pub const LAYOUT: u16 = 1;
+
 /// The first tag that belongs to this module (session messages use the ones below it).
 pub const FIRST_WIRE_TAG: u8 = 0x10;
 /// "No baseline": the snapshot is a full one.

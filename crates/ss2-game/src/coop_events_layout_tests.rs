@@ -1,0 +1,202 @@
+//! T08-080: the bytes of the events are pinned, so a new tag or a changed layout cannot go out without raising
+//! [`LAYOUT`] (and with it the number two builds compare when they connect).
+
+use super::*;
+
+/// One event of every variant, `Option`s filled.
+fn samples() -> Vec<NetEvent> {
+    let p = Vec3::new(1.0, 2.0, 3.0);
+    let s = || "a".to_owned();
+    let slot = PlayerSlot(1);
+    let surface = || NetSurface::World(3);
+    let entity = EntityId::from_u64(1);
+    vec![
+        NetEvent::Message(s()),
+        NetEvent::Sound { name: s(), at: p },
+        NetEvent::Broke { model: s(), at: p },
+        NetEvent::Spawned { sound: s(), at: p },
+        NetEvent::Voice {
+            sound: s(),
+            at: p,
+            volume: 0.5,
+            pitch: 1.5,
+            variation: 0.25,
+        },
+        NetEvent::Delivered {
+            projectile: s(),
+            at: p,
+        },
+        NetEvent::Click { sound: s(), at: p },
+        NetEvent::PuppetSound {
+            entity: 7,
+            params_path: Some(s()),
+            scheme: s(),
+            at: p,
+        },
+        NetEvent::Burst {
+            source: 7,
+            fire_power: 0.5,
+            at: p,
+            direction: Vec3::X,
+            contact: Some((p, Vec3::Y, 3)),
+        },
+        NetEvent::Impact {
+            surface: surface(),
+            point: p,
+            normal: Vec3::Y,
+            direction: Vec3::X,
+        },
+        NetEvent::Death {
+            entity: 7,
+            params_path: s(),
+            transform: ss2_core::math::Mat4::IDENTITY,
+            stretch: 1.0,
+            impulse: 2.0,
+            up_ratio: 3.0,
+            hotspot: 4.0,
+            falloff: 5.0,
+        },
+        NetEvent::ModelBroke {
+            model: s(),
+            position: p,
+            rotation: Quat::IDENTITY,
+            stretch: 1.0,
+        },
+        NetEvent::CorpseSink {
+            position: p,
+            size: 1.0,
+        },
+        NetEvent::ModelFlame { point: p },
+        NetEvent::PuppetDied { id: 7 },
+        NetEvent::PuppetHit { id: 7, heavy: true },
+        NetEvent::PickedUp { slot, model: s() },
+        NetEvent::ItemTaken {
+            slot,
+            effect: crate::items::ItemEffect::Health {
+                amount: 10.0,
+                fills_above_half: true,
+            },
+            full: true,
+        },
+        NetEvent::PlayerDied { slot },
+        NetEvent::PlayerRespawned { slot },
+        NetEvent::PlayerHurt {
+            slot,
+            amount: 5,
+            from: Some(Vec3::X),
+        },
+        NetEvent::WeaponFired { slot, weapon: 2 },
+        NetEvent::BombExploded { slot },
+        NetEvent::Checkpoint,
+        NetEvent::ChapterRestored { chapter: 7 },
+        NetEvent::TeamOutOfLives,
+        NetEvent::CameraStarted {
+            camera: 7,
+            clip: s(),
+        },
+        NetEvent::CameraEnded,
+        NetEvent::LevelExit(s()),
+        NetEvent::CampaignEnd(s()),
+        NetEvent::Say(ScriptMessage {
+            player: entity,
+            speaker: Speaker::Player,
+            sound: Some(s()),
+            text: s(),
+            stay: 1.0,
+            jingle: Some(s()),
+            clear: true,
+        }),
+        NetEvent::Roster(vec![(slot, s())]),
+        NetEvent::Music(crate::music::MusicSync {
+            current: Some(1),
+            slots: Default::default(),
+        }),
+        NetEvent::StaticSound(StaticSoundCommand::PlayOnceWait(entity, 1.0, 2.0)),
+        NetEvent::StaticLoops(vec![7]),
+        NetEvent::ScriptClips(vec![NetClips {
+            entity: 7,
+            clips: vec![NetClip {
+                clip: s(),
+                mode: MacroAnimMode::Loop,
+                start: 1,
+                age: 1.0,
+                offset: 2.0,
+                seconds: Some(3.0),
+                speed: 4.0,
+            }],
+        }]),
+        NetEvent::PropLand {
+            surface: surface(),
+            point: p,
+            normal: Vec3::Y,
+            stretch: 1.0,
+            strength: 0.5,
+        },
+    ]
+}
+
+/// A new variant does not compile here: give it a sample above and raise [`LAYOUT`].
+fn has_a_sample(event: &NetEvent) {
+    match event {
+        NetEvent::Message { .. }
+        | NetEvent::Sound { .. }
+        | NetEvent::Broke { .. }
+        | NetEvent::Spawned { .. }
+        | NetEvent::Voice { .. }
+        | NetEvent::Delivered { .. }
+        | NetEvent::Click { .. }
+        | NetEvent::PuppetSound { .. }
+        | NetEvent::Burst { .. }
+        | NetEvent::Impact { .. }
+        | NetEvent::Death { .. }
+        | NetEvent::ModelBroke { .. }
+        | NetEvent::CorpseSink { .. }
+        | NetEvent::ModelFlame { .. }
+        | NetEvent::PuppetDied { .. }
+        | NetEvent::PuppetHit { .. }
+        | NetEvent::PickedUp { .. }
+        | NetEvent::ItemTaken { .. }
+        | NetEvent::PlayerDied { .. }
+        | NetEvent::PlayerRespawned { .. }
+        | NetEvent::PlayerHurt { .. }
+        | NetEvent::WeaponFired { .. }
+        | NetEvent::BombExploded { .. }
+        | NetEvent::Checkpoint
+        | NetEvent::ChapterRestored { .. }
+        | NetEvent::TeamOutOfLives
+        | NetEvent::CameraStarted { .. }
+        | NetEvent::CameraEnded
+        | NetEvent::LevelExit { .. }
+        | NetEvent::CampaignEnd { .. }
+        | NetEvent::Say { .. }
+        | NetEvent::Roster { .. }
+        | NetEvent::Music { .. }
+        | NetEvent::StaticSound { .. }
+        | NetEvent::StaticLoops { .. }
+        | NetEvent::ScriptClips { .. }
+        | NetEvent::PropLand { .. } => {}
+    }
+}
+
+#[test]
+fn the_event_layout_is_pinned() {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut tags = std::collections::BTreeSet::new();
+    for event in samples() {
+        has_a_sample(&event);
+        let bytes = event.encode();
+        assert_eq!(NetEvent::decode(&bytes), Some(event));
+        tags.insert(bytes[0]);
+        for b in (bytes.len() as u32).to_le_bytes().into_iter().chain(bytes) {
+            hash = (hash ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    // The tags are numbered from 1 without holes, so none is missing a sample.
+    let highest = *tags.last().unwrap();
+    assert!((1..=highest).eq(tags.iter().copied()), "{tags:?}");
+    assert_eq!(
+        (LAYOUT, hash),
+        (1, 0x8f51_fa82_fd52_ba45),
+        "the bytes of the events changed: raise `LAYOUT` and pin the new pair"
+    );
+}

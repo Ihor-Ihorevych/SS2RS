@@ -26,6 +26,28 @@ The build keeps its schema next to the message definitions and a test pins the h
 bumping the version fails the build. (The pinned value in `crates/ss2-net/src/protocol.rs` is a test of the hash function and the
 encoding; the game's real schema does not exist yet.)
 
+## The co-op wire number (T08-080)
+
+The co-op game announces protocol **0.N**, where N is the sum of four revisions (`ss2-app`'s `coop_net::WIRE_PARTS`):
+
+| Part | Constant | Raise it when |
+|---|---|---|
+| datagrams and session messages | `ss2_transport::wire::LAYOUT` | a byte of `wire`, `delta` or `ss2_net::session` changes |
+| input | `ss2_game::coop::INPUT_LAYOUT` | `NetInput` or the meaning of one of its bits changes |
+| snapshot | `coop_replication::VERSION` | the snapshot layout changes |
+| events | `coop_events::LAYOUT` | a tag is added or a layout changes (the test `the_event_layout_is_pinned` fails until then) |
+
+A constant is only ever raised, so **a higher N is a newer build**; a change that an older peer could ignore counts too.
+The schema hash is made of the four single revisions, so two builds with the same sum from different changes (two
+branches) are refused as "not from the same source".
+
+- **Join:** the host refuses a different N with `VersionMismatch { server }`; the client says whether the host is newer
+  ("Update this game") or older ("The host needs to update").
+- **LAN list:** the discovery reply carries the same version and hash; the Join form marks the game `OLDER VERSION`,
+  `NEWER VERSION` or `DIFFERENT VERSION` (hash only) and does not join it.
+- **Builds before T08-080** announce 0.1. They read the refusal and the reply as they are, so they refuse and are
+  refused cleanly.
+
 ## The handshake check
 
 Each peer sends `Handshake { version, schema_hash }` first. `check_handshake(local, remote)` answers:
@@ -70,6 +92,7 @@ wire format) and belongs there.
 | 0.0 (event, game blob) | T08-077: new event tag 37 `ScriptClips` (`u8` n, then per entity `u64` id, `u8` m at most 4, per clip: name, mode byte, `u32` host start tick, `f32` age, `f32` offset, `f32` length or below 0 when unknown, `f32` speed), key. The puppet record's flags byte uses bits 2 to 4 for burning (0 none, else flames plus one). The record layout and the snapshot VERSION are unchanged; older peers ignore the tag and the bits. |
 | 0.0 (event) | T08-079: event tag 20 `PlayerHurt` (slot, `u16` amount) gets an optional tail of three `i16`: a unit vector in the world's frame towards what hurt the player, left out for harm with no direction. An event's reader ignores bytes after what it knows, so an older client reads the new event as before, and a newer client reads an older one as having no direction. No transport or blob change, the snapshot VERSION is unchanged. |
 | 0.0 (game blob) | T08-079: co-op snapshot blob VERSION 9: the "taken" byte of a prop record (present only when not 0) holds in bit 0 whether a player holds the prop, as before, and in bits 1 to 7 how many times a break has turned it into a substitute model; a replica switches its prop to that model and its collision. Same record layout, but an older build would read a broken prop as a held one, so the version goes up. A host and client of different blob versions ignore each other's snapshots. |
+| 0.12 | T08-080: the co-op game announces protocol `0.<wire number>` (below) instead of `0.1`, so builds that cannot read each other refuse each other. No byte layout changed: the handshake, the refusal and the discovery reply already carry the version and the hash. |
 
 ## LAN discovery packets (T08-019b)
 

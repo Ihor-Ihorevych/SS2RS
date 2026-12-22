@@ -71,6 +71,10 @@ pub mod pressed {
     pub const SKIP_CAMERA: u16 = 1 << 5;
 }
 
+/// Revision of the bytes of [`NetInput`] on the wire. Raise it (never lower it) when a field or the meaning of a bit
+/// changes: it is part of the number the connect handshake carries (T08-080).
+pub const INPUT_LAYOUT: u16 = 1;
+
 /// What one player does on one tick, as sent to the host.
 ///
 /// The view is **absolute** (not a mouse delta), so a lost packet cannot turn a player the wrong
