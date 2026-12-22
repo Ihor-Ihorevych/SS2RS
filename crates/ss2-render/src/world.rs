@@ -20,7 +20,7 @@ use ss2_render_api::flares::Flare;
 use ss2_render_api::material_animation::{ShadeAnimation, ShadeFrame};
 use ss2_render_api::particles::ParticleBlend;
 use ss2_render_api::scene_data::{
-    CubeFace, Fog, MeshData, MeshVertex, SceneLight, TexelFormat, TextureData,
+    BlendLayers, CubeFace, Fog, MeshData, MeshVertex, SceneLight, TexelFormat, TextureData,
 };
 use ss2_render_api::skinning::{MAX_BONES, SkinnedMeshData, SkinnedVertex};
 use ss2_render_api::{Aabb, Camera, DebugLine, Frustum, Visibility};
@@ -169,12 +169,23 @@ pub struct ShadeLook {
     /// [`crate::Renderer::create_shade_mesh`] given third ones (RFC 0013 amendment 35, T04-086); a draw that flags one
     /// on a mesh without them is an error. A layer is flagged in one of the two at most.
     pub third_uv: [bool; 4],
+    /// The blend-layers combine of the base and shade textures (RFC 0013 amendment 42, T04-133) in place of
+    /// multiplying them all, on the coordinates it names for the base texture; `None` for a shade look.
+    pub layers: Option<BlendLayers>,
     /// What the material's modifiers change every frame, at the clock of [`crate::Renderer::set_animation_time`]
     /// (RFC 0013 amendment 22); `None` for a still look.
     pub animation: Option<Arc<ShadeAnimation>>,
 }
 
 impl ShadeLook {
+    fn reads_second_uvs(&self) -> bool {
+        self.second_uv.contains(&true) || self.layers.is_some_and(|l| l.base_second_uv)
+    }
+
+    fn reads_third_uvs(&self) -> bool {
+        self.third_uv.contains(&true) || self.layers.is_some_and(|l| l.base_third_uv)
+    }
+
     /// The numbers its modifiers change, as given.
     fn frame(&self) -> ShadeFrame {
         let mut layer_uv = [[1.0, 1.0, 0.0, 0.0]; 4];
@@ -423,7 +434,8 @@ fn material_uniform(
     let Some(GpuShadeLook { look, views }) = shade else {
         return u;
     };
-    u[7] = 1.0;
+    // A blend-layers look says how its textures combine in the same number, from 2 up.
+    u[7] = look.layers.map_or(1.0, |l| 2.0 + l.bits() as f32);
     u[12] = flag(look.full_bright);
     // The shade textures in use; the shader multiplies by the first `count` of them.
     let count = shade_count(views);
@@ -1463,12 +1475,12 @@ impl WorldGpu {
             }
             let wide = self.meshes[mesh as usize].wide_uvs.as_ref();
             if let Some(shade) = &b.shade {
-                if shade.second_uv.contains(&true) && wide.is_none() {
+                if shade.reads_second_uvs() && wide.is_none() {
                     return Err(RenderError::World(format!(
                         "batch {i} reads second coordinates its mesh does not have"
                     )));
                 }
-                if shade.third_uv.contains(&true) && !wide.is_some_and(|w| w.third) {
+                if shade.reads_third_uvs() && !wide.is_some_and(|w| w.third) {
                     return Err(RenderError::World(format!(
                         "batch {i} reads third coordinates its mesh does not have"
                     )));
@@ -1974,16 +1986,12 @@ impl WorldGpu {
         };
         let shade = d.shade.as_ref().map(|s| self.shade_look(s)).transpose()?;
         let wide = self.skinned_meshes[mesh as usize].wide_uvs.as_ref();
-        if d.shade
-            .as_ref()
-            .is_some_and(|s| s.second_uv.contains(&true))
-            && wide.is_none()
-        {
+        if d.shade.as_ref().is_some_and(ShadeLook::reads_second_uvs) && wide.is_none() {
             return Err(RenderError::World(
                 "a skinned draw reads second coordinates its mesh does not have".into(),
             ));
         }
-        if d.shade.as_ref().is_some_and(|s| s.third_uv.contains(&true))
+        if d.shade.as_ref().is_some_and(ShadeLook::reads_third_uvs)
             && !wide.is_some_and(|w| w.third)
         {
             return Err(RenderError::World(
@@ -3423,6 +3431,7 @@ mod skinned_culling_tests {
             add: None,
             second_uv: [false; 4],
             third_uv: [false; 4],
+            layers: None,
             animation: None,
         };
         let plain = material_uniform([1.0; 4], 0.5, false, false, true, None);

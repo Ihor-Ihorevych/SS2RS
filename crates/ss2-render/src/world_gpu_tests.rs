@@ -162,6 +162,7 @@ fn an_additive_shade_surface_adds_its_colour_to_what_is_behind() {
             add: None,
             second_uv: [false; 4],
             third_uv: [false; 4],
+            layers: None,
             animation: None,
         }),
         passes: Vec::new(),
@@ -200,8 +201,98 @@ fn shade_on(
         add: None,
         second_uv: [second, false, false, false],
         third_uv: [false; 4],
+        layers: None,
         animation: None,
     }
+}
+
+/// RFC 0013 amendment 42, T04-133: a blend-layers look combines its textures by its masks' alpha, as the game's
+/// programs do: a mask in the second place lays the third texture over the first by the two alphas' product (and
+/// shades both when it is told to), one in the first place cuts the second texture out.
+#[test]
+fn blend_layers_combine_by_their_masks() {
+    use ss2_render_api::particles::ParticleBlend;
+    use ss2_render_api::scene_data::BlendLayers;
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((64, 64)) else {
+        return;
+    };
+    let mut texel = |c: [u8; 4]| {
+        r.create_texture(&TextureData {
+            width: 1,
+            height: 1,
+            format: TexelFormat::Rgba8,
+            mips: vec![c.to_vec()],
+            repeat_u: true,
+            repeat_v: true,
+            cube: false,
+        })
+        .unwrap()
+    };
+    let (red, green) = (texel([200, 0, 0, 255]), texel([0, 200, 0, 255]));
+    // Masks of alpha 0, one half and 1, in a dark colour of 64 (a shade of one half).
+    let [none, half, all] = [0u8, 128, 255].map(|a| texel([64, 64, 64, a]));
+    let mesh = r.create_mesh(&square()).unwrap();
+    let mut shown = |textures: [TextureHandle; 3], masks, mask_shades, cutoff| {
+        let layer = |texture| {
+            Some(crate::LayerTexture {
+                texture,
+                colour: [0.5; 4],
+                uv: [1.0, 1.0, 0.0, 0.0],
+            })
+        };
+        let look = crate::ShadeLook {
+            shades: [layer(textures[1]), layer(textures[2]), None],
+            layers: Some(BlendLayers {
+                masks,
+                mask_shades,
+                ..BlendLayers::default()
+            }),
+            ..shade_on(textures[0], false, ParticleBlend::Opaque)
+        };
+        r.set_world(vec![WorldBatch {
+            texture: Some(textures[0]),
+            alpha_cutoff: cutoff,
+            shade: Some(look),
+            ..batch(mesh, [1.0; 4], -3.0)
+        }])
+        .unwrap();
+        let img = r.render_world_to_image(&camera(), None, SKY).unwrap();
+        px(&img, 32, 32)
+    };
+    let second = [false, true, false];
+    let off = [false; 3];
+    let checks = [
+        (
+            "no mask",
+            shown([red, none, green], second, off, None),
+            [200, 0, 0, 255],
+        ),
+        (
+            "half",
+            shown([red, half, green], second, off, None),
+            [100, 100, 0, 255],
+        ),
+        (
+            "all",
+            shown([red, all, green], second, off, None),
+            [0, 200, 0, 255],
+        ),
+        (
+            "shading",
+            shown([red, all, green], second, second, None),
+            [0, 100, 0, 255],
+        ),
+    ];
+    for (name, got, want) in checks {
+        assert!(close(got, want, 4), "{name}: {got:?}, not {want:?}");
+    }
+    // A mask in the first place, alpha tested: the second texture (times the third, a shade) or nothing.
+    let first = [true, false, false];
+    let kept = shown([all, green, half], first, off, Some(0.5));
+    assert!(close(kept, [0, 100, 0, 255], 4), "{kept:?}");
+    let cut = shown([none, green, half], first, off, Some(0.5));
+    assert!(cut[1] != 100, "the mask cuts it out: {cut:?}");
 }
 
 /// T04-072: a shade texture on the mesh's second coordinates is read there, not at the base texture's: the square's
@@ -277,6 +368,7 @@ fn a_shade_texture_is_read_on_the_mesh_s_third_coordinates() {
         .unwrap();
     let third = |look: crate::ShadeLook| crate::ShadeLook {
         third_uv: [true, false, false, false],
+        layers: None,
         ..look
     };
     let mesh = r
@@ -334,6 +426,7 @@ fn alpha_blended_shade_surfaces_are_drawn_back_to_front() {
             add: None,
             second_uv: [false; 4],
             third_uv: [false; 4],
+            layers: None,
             animation: None,
         }),
         ..batch(mesh, [1.0; 4], z)
@@ -385,6 +478,7 @@ fn a_shade_look_s_gradient_runs_at_the_animation_clock() {
             add: None,
             second_uv: [false; 4],
             third_uv: [false; 4],
+            layers: None,
             animation: Some(std::sync::Arc::new(animation)),
         }),
         passes: Vec::new(),
@@ -423,6 +517,7 @@ fn a_shade_surface_is_lit_by_the_level_s_sun_from_the_front_only() {
             add: None,
             second_uv: [false; 4],
             third_uv: [false; 4],
+            layers: None,
             animation: None,
         }),
         passes: Vec::new(),
@@ -485,6 +580,7 @@ fn a_later_config_lands_on_its_first_configs_pixels() {
             add: None,
             second_uv: [false; 4],
             third_uv: [false; 4],
+            layers: None,
             animation: None,
         }),
         replaces_base: false,
@@ -2189,6 +2285,7 @@ fn a_new_list_keeps_the_looks_it_holds_and_draws_as_a_full_build_does() {
         add: None,
         second_uv: [false; 4],
         third_uv: [false; 4],
+        layers: None,
         animation,
     };
     let pulse = std::sync::Arc::new(ShadeAnimation {

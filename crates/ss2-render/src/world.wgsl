@@ -20,7 +20,8 @@ struct Material {
     tint: vec4<f32>,
     // x: alpha cutoff (texels below it are not drawn; 0 keeps all; negative: screen-door, a share of the pixels equal
     // to the alpha is drawn); y: 1 = unlit (the sky), 0 = lit;
-    // z: 1 = lightmapped (full bright: base x lightmap, no light term), 0 = not; w: 1 = a shade look (below).
+    // z: 1 = lightmapped (full bright: base x lightmap, no light term), 0 = not; w: 1 = a shade look (below),
+    // 2 and more = a blend-layers one, 2 plus its flags (`blend_layers`).
     params: vec4<f32>,
     // The rest is a shade material's look (RFC 0013 amendment 17): its stored colour (RGB doubled).
     colour: vec4<f32>,
@@ -199,6 +200,56 @@ fn layer_uv(f: VertexOut, bit: u32) -> vec2<f32> {
     return select(own, f.third_uv, ((flags >> 4u) & 1u) == 1u);
 }
 
+// The game's blend-layers programs (`docs/re/mtr.md`, "Blend layers"; RFC 0013 amendment 42): the base texel and up to
+// three more textures combined into one texel, in sampled values. The flags: bits 0 to 2 the first three textures are
+// masks, bits 3 to 5 those masks shade too.
+fn blend_layers(f: VertexOut, base: vec4<f32>, flags: u32) -> vec4<f32> {
+    let t2 = textureSample(shade_1, tiled, tile(layer_uv(f, 0u), material.shade_uv[0]));
+    let t3 = textureSample(shade_2, tiled, tile(layer_uv(f, 1u), material.shade_uv[1]));
+    let t4 = textureSample(shade_3, tiled, tile(layer_uv(f, 2u), material.shade_uv[2]));
+    let count = material.look.y;
+    let s1 = stored(base.rgb);
+    let s2 = stored(t2.rgb);
+    let s3 = stored(t3.rgb);
+    let s4 = stored(t4.rgb);
+    var colour = s1;
+    var alpha = base.a;
+    if (flags & 1u) != 0u {
+        // The second texture seen through the first one's alpha.
+        colour = s2;
+        alpha = base.a * t2.a;
+        if (flags & 4u) != 0u {
+            colour = mix(s2, s4, clamp(t3.a * t4.a, 0.0, 1.0));
+        } else {
+            if count > 1.5 {
+                colour = colour * 2.0 * s3;
+            }
+            if count > 2.5 {
+                colour = colour * 2.0 * s4;
+            }
+        }
+        if (flags & 8u) != 0u {
+            colour = colour * 2.0 * s1;
+        }
+        if (flags & 32u) != 0u {
+            colour = colour * 2.0 * s3;
+        }
+    } else {
+        // The third texture laid over the first one where the second one's alpha says.
+        colour = mix(s1, s3, clamp(t2.a * t3.a, 0.0, 1.0));
+        if (flags & 16u) != 0u {
+            colour = colour * 2.0 * s2;
+        }
+        if count > 2.5 {
+            colour = colour * 2.0 * s4;
+        }
+    }
+    if material.look.z > 0.5 {
+        colour = pow(colour, vec3<f32>(2.2));
+    }
+    return vec4<f32>(colour, alpha);
+}
+
 // Set by the pipelines that draw into a multisampled target with alpha-to-coverage on (the opaque ones): an
 // alpha-tested material then writes its edge as coverage instead of discarding texels below the cutoff.
 override A2C: bool = false;
@@ -206,12 +257,23 @@ override A2C: bool = false;
 @fragment
 fn fs_main(f: VertexOut) -> @location(0) vec4<f32> {
     let shaded = material.params.w > 0.5;
+    let layered = material.params.w > 1.5;
+    let flags = u32(max(material.params.w - 1.5, 0.0));
     var uv = f.uv;
+    if layered && (flags & 64u) != 0u {
+        uv = f.second_uv;
+    }
+    if layered && (flags & 128u) != 0u {
+        uv = f.third_uv;
+    }
     if shaded {
-        let p = vec3<f32>(f.uv, 1.0);
+        let p = vec3<f32>(uv, 1.0);
         uv = vec2<f32>(dot(material.base_u.xyz, p), dot(material.base_v.xyz, p));
     }
     var texel = textureSample(base_texture, base_sampler, uv) * material.tint;
+    if layered {
+        texel = blend_layers(f, texel, flags);
+    }
     if shaded {
         texel.a = texel.a * material.colour.a;
     }
@@ -266,7 +328,7 @@ fn fs_main(f: VertexOut) -> @location(0) vec4<f32> {
             c = stored(texel.rgb) * 4.0
                 * clamp(f.level * material.colour.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
         }
-        let count = material.look.y;
+        let count = select(material.look.y, 0.0, layered);
         if count > 0.5 {
             c = c * 2.0 * stored(textureSample(shade_1, tiled, tile(layer_uv(f, 0u), material.shade_uv[0])).rgb);
         }

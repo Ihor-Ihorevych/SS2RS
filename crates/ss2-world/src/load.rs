@@ -356,8 +356,8 @@ use ss2_render_api::material_animation::{
 };
 use ss2_render_api::particles::ParticleBlend;
 use ss2_render_api::scene_data::{
-    AlphaMode, CubeFace, HeightMap, LayeredMaterial, MaterialData, MaterialLayer, MaterialPass,
-    MeshData, MeshVertex, NormalMappedMaterial, PassProgram, ReflectionMaterial,
+    AlphaMode, BlendLayers, CubeFace, HeightMap, LayeredMaterial, MaterialData, MaterialLayer,
+    MaterialPass, MeshData, MeshVertex, NormalMappedMaterial, PassProgram, ReflectionMaterial,
     RefractionMaterial, SceneLight, SceneLightKind, ShadeMaterial, ShadowMap, SpecularMaterial,
     TexelFormat, TextureData, TiledTexture, WaterMaterial,
 };
@@ -2636,10 +2636,16 @@ impl Loader<'_> {
             Some(r) if water.is_some() => Some(self.refraction(&frame::effective(r, outer))),
             _ => None,
         };
-        let second = second_uv_map(config, uv_map);
+        // A layered ground's second coordinates are its mask's (`mask_uv_map`): a pass over it finds them there (T04-133).
+        let second = if layered.is_some() {
+            config.uv_map_of(1).filter(|m| Some(*m) != uv_map)
+        } else {
+            second_uv_map(config, uv_map)
+        };
         let third = third_uv_map(config, uv_map, second);
         let shade = match config.args_class.as_str() {
             "CShadeShaderArgs" => self.shade(config, uv_map, (second, third)),
+            "CBlendShaderArgs" => self.blend_layers(config, uv_map, (second, third)),
             _ => None,
         };
         // T04-082: a first config of the specular or reflection class is drawn by its own program in place of the
@@ -2691,14 +2697,14 @@ impl Loader<'_> {
                 let second = second.or_else(|| {
                     later
                         .iter()
-                        .filter(|c| c.uv_map_of(10) == uv_map)
+                        .filter(|c| c.uv_map_of(10) == uv_map || is_blend_layers(c))
                         .find_map(|c| second_uv_map(c, uv_map))
                         .or_else(|| swapped_base_map(&later, uv_map))
                 });
                 let third = third.or_else(|| {
                     later
                         .iter()
-                        .filter(|c| c.uv_map_of(10) == uv_map)
+                        .filter(|c| c.uv_map_of(10) == uv_map || is_blend_layers(c))
                         .find_map(|c| third_uv_map(c, uv_map, second))
                 });
                 let passes = later
@@ -2797,6 +2803,10 @@ impl Loader<'_> {
                     Some(texture),
                     PassProgram::Shade(self.shade(config, uv_map, extra)?),
                 )
+            }
+            "CBlendShaderArgs" => {
+                let look = self.blend_layers(config, uv_map, extra)?;
+                (self.texture_param(config, 10), PassProgram::Shade(look))
             }
             "CPixelightShaderArgs" => {
                 // Its diffuse texture is on the mesh's coordinates only (T04-106).
@@ -3057,6 +3067,103 @@ impl Loader<'_> {
             add,
             second_uv,
             third_uv,
+            layers: None,
+            animation,
+        })
+    }
+
+    /// A blend-layers config (`CBlendShaderArgs`, `mtr.md` "Blend layers"; T04-133) as a shade material that combines
+    /// its textures its own way, the first one the base texture. `None` when a texture its masks need is missing or on
+    /// coordinates the part does not carry (`uv_map` the mesh's, then its second and third ones).
+    fn blend_layers(
+        &mut self,
+        config: &ShaderConfig,
+        uv_map: Option<u32>,
+        (second, third): (Option<u32>, Option<u32>),
+    ) -> Option<ShadeMaterial> {
+        let float = |member: u32, default: f32| match config.param(member) {
+            Some(Param::Float(v)) if v.is_finite() => *v,
+            _ => default,
+        };
+        let on = |member: u32| matches!(config.param(member), Some(Param::Bool(true)));
+        // Which coordinates a texture is on: neither flag for the mesh's own.
+        let set = |group: u32| {
+            let map = config.uv_map_of(group);
+            if map == uv_map {
+                Some((false, false))
+            } else if second.is_some() && map == second {
+                Some((true, false))
+            } else if third.is_some() && map == third {
+                Some((false, true))
+            } else {
+                None
+            }
+        };
+        self.texture_param(config, 10)?;
+        let (base_second_uv, base_third_uv) = set(10)?;
+        let mut shades = [None; 3];
+        let mut second_uv = [false; 4];
+        let mut third_uv = [false; 4];
+        let mut textures = 1;
+        for (i, group) in [20, 30, 40].into_iter().enumerate() {
+            let Some(texture) = self.texture_param(config, group) else {
+                break;
+            };
+            (second_uv[i], third_uv[i]) = set(group)?;
+            let tiling = if group == 40 { group + 2 } else { group + 4 };
+            shades[i] = Some(MaterialLayer {
+                texture,
+                colour: [0.5; 4],
+                uv: [
+                    float(tiling, 1.0),
+                    float(tiling + 1, 1.0),
+                    float(tiling + 2, 0.0),
+                    float(tiling + 3, 0.0),
+                ],
+            });
+            textures += 1;
+        }
+        let masks = [10, 20, 30].map(|g| on(g + 2));
+        let layers = BlendLayers {
+            masks,
+            mask_shades: [10, 20, 30].map(|g| on(g + 2) && on(g + 3)),
+            base_second_uv,
+            base_third_uv,
+        };
+        if !layers.is_drawable(textures) {
+            return None;
+        }
+        let colour = match config.param(1) {
+            Some(Param::Color(c)) => *c,
+            _ => 0xFF7F_7F7F,
+        };
+        let base = (
+            [float(14, 1.0), float(15, 1.0)],
+            [float(16, 0.0), float(17, 0.0)],
+            float(19, 0.0),
+        );
+        let animation = shade_animation(config, base, |name| {
+            shade_target(name, |group| match group {
+                10 => Some(ShadeLayer::Base),
+                g => {
+                    let i = (g / 10 - 2) as usize;
+                    shades[i].map(|_| ShadeLayer::Shade(i as u8))
+                }
+            })
+        });
+        Some(ShadeMaterial {
+            colour: [16, 8, 0, 24].map(|s| ((colour >> s) & 0xFF) as f32 / 255.0),
+            full_bright: matches!(config.common_param(8), Some(Param::Bool(true))),
+            blend: match config.common_param(1) {
+                Some(Param::BlendType(b)) => ParticleBlend::from_gfu(*b),
+                _ => ParticleBlend::Opaque,
+            },
+            base_uv: ShadeMaterial::mapping(base.0, base.1, base.2),
+            shades,
+            add: None,
+            second_uv,
+            third_uv,
+            layers: Some(layers),
             animation,
         })
     }
@@ -3532,12 +3639,12 @@ fn material_uv_ids(material: &Material) -> Vec<u32> {
 /// Whether `material` reads a shade or add texture on the part's second coordinates: its own shade look or that of a
 /// shade pass (T04-072, T04-084).
 fn reads_second_uvs(material: &MaterialData) -> bool {
-    reads_uvs(material, |s| s.second_uv.contains(&true))
+    reads_uvs(material, ShadeMaterial::reads_second_uvs)
 }
 
 /// Whether `material` reads a shade or add texture on the part's third coordinates (T04-086).
 fn reads_third_uvs(material: &MaterialData) -> bool {
-    reads_uvs(material, |s| s.third_uv.contains(&true))
+    reads_uvs(material, ShadeMaterial::reads_third_uvs)
 }
 
 /// Whether `shade` holds for the shade look of `material` or of one of its shade passes.
@@ -3610,13 +3717,22 @@ fn third_uv_map(config: &ShaderConfig, uv_map: Option<u32>, second: Option<u32>)
     other_uv_map(config, |m| m != uv_map && m != second)
 }
 
+/// Whether `config` is of the blend-layers class (`mtr.md`, "Blend layers").
+fn is_blend_layers(config: &ShaderConfig) -> bool {
+    config.args_class == "CBlendShaderArgs"
+}
+
 /// The first named UV map of a shade config's shade or add textures that `wanted` accepts.
 fn other_uv_map(config: &ShaderConfig, wanted: impl Fn(Option<u32>) -> bool) -> Option<u32> {
-    if config.args_class != "CShadeShaderArgs" {
-        return None;
-    }
-    [20, 30, 40]
-        .into_iter()
+    // A blend-layers config's first texture may be on other coordinates than the mesh's own too, as a pass.
+    let groups: &[u32] = match config.args_class.as_str() {
+        "CShadeShaderArgs" => &[20, 30, 40],
+        "CBlendShaderArgs" => &[10, 20, 30, 40],
+        _ => return None,
+    };
+    groups
+        .iter()
+        .copied()
         .filter(|g| {
             matches!(
                 config.param(*g),
