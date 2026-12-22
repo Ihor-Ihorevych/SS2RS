@@ -23,6 +23,8 @@ mod author.
   come back after a lost connection. They used to lose everything but the level's starting weapons.
 - Co-op: only the host can save, load or restart the level. The quick load key used to take a joined player out of the game.
 - A saved co-op game can be continued alone without enemies made for two and a second player who is not there.
+- Pits, lava and other deadly places kill where they are: most of them stood somewhere else, so a player could be left alive at the
+  bottom of the pit of the temple level (`1_6`), or die beside the flying platform of the sky islands (`5_6`).
 - Co-op: at a level's end a joined player waits for the host instead of loading the next level alone, follows at once when the host
   goes on, and no longer has the automatic save of their own campaign replaced by the host's game.
 - Co-op: a joined player rides lifts smoothly instead of being shaken by corrections, and doors, thrown props and other people's and

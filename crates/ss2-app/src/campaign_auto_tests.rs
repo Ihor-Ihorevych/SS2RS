@@ -193,7 +193,7 @@ fn drive(level: &str, seconds: f32) -> (City, Report) {
                 if let Some(&(_, last)) = trail.back() {
                     let g = s.gameplay();
                     for (id, killer, placement) in g.killers() {
-                        let centre = (placement * killer.offset).w_axis.truncate();
+                        let centre = placement.w_axis.truncate();
                         if centre.distance(last) < 40.0 {
                             eprintln!(
                                 "[{level}]   killer {} at {centre:?} kind {} sizes {:?} instant {} period {} amount {} abyss {}",

@@ -4,8 +4,8 @@
 //! stands in them: lava, abysses, crushers. One with `ep_bKillInstantly` 0 and a damaging period
 //! above 0 deals its amount (`DMT_KILLER`) once a period, the first time one period after the
 //! first touch ([`Killer::periodic_damage`]); every other one deals lethal damage to puppets
-//! ([`Killer::lethal_type`]). The volume is the killer's own primitive hull, and a killer a mover
-//! carries moves with it.
+//! ([`Killer::lethal_type`]). The volume is a primitive that stands where the killer's entity does
+//! ([`Killer::touches`]), and a killer a mover carries moves with it.
 //!
 //! **Freezing zones** (`CEnvironmentDamagerEntity`, 23 in two worlds) are boxes read only by the
 //! player: its centre inside a damaging box, and inside no healing one, freezes it over
@@ -39,8 +39,6 @@ pub struct Killer {
     pub kind: i64,
     /// Its three sizes.
     pub sizes: [f32; 3],
-    /// The primitive's placement in the killer's own.
-    pub offset: Mat4,
     /// `ep_bKillInstantly`.
     pub instant: bool,
     /// `ep_fDamagingPeriod`, seconds.
@@ -54,13 +52,12 @@ pub struct Killer {
 }
 
 impl Killer {
-    /// An instant killer with the primitive `kind` of `sizes` at `offset`.
+    /// An instant killer with the primitive `kind` of `sizes`.
     #[must_use]
-    pub fn new(kind: i64, sizes: [f32; 3], offset: Mat4) -> Self {
+    pub fn new(kind: i64, sizes: [f32; 3]) -> Self {
         Self {
             kind,
             sizes,
-            offset,
             instant: true,
             period: 1.0,
             amount: 0.0,
@@ -88,7 +85,7 @@ impl Killer {
     /// Whether `toucher` touches the volume of a killer whose entity stands at `placement`.
     #[must_use]
     pub fn touches(&self, placement: Mat4, toucher: &Toucher) -> bool {
-        volume_touches(self.kind, self.sizes, self.offset, placement, toucher)
+        volume_touches(self.kind, self.sizes, Mat4::IDENTITY, placement, toucher)
     }
 
     /// A periodic killer touched by `entity` at `now`: the amount to deal now, if a period has

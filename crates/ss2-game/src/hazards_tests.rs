@@ -8,7 +8,7 @@ fn id(i: u32) -> EntityId {
 #[test]
 fn a_killer_s_volume_moves_and_turns_with_its_placement() {
     // A box 10 wide, 2 high, 4 deep.
-    let killer = Killer::new(1, [10.0, 2.0, 4.0], Mat4::IDENTITY);
+    let killer = Killer::new(1, [10.0, 2.0, 4.0]);
     let at = |p: Vec3| Toucher::point(id(1), p, false);
     assert!(killer.touches(Mat4::IDENTITY, &at(Vec3::new(4.9, 0.0, 0.0))));
     assert!(!killer.touches(Mat4::IDENTITY, &at(Vec3::new(0.0, 0.0, 2.5))));
@@ -23,7 +23,7 @@ fn a_killer_s_volume_moves_and_turns_with_its_placement() {
 #[test]
 fn a_periodic_killer_deals_its_first_damage_a_period_after_the_first_touch() {
     // `trigger-area-rules.md` test vector 1: period 1, amount 10.
-    let mut killer = Killer::new(0, [2.0, 0.0, 0.0], Mat4::IDENTITY);
+    let mut killer = Killer::new(0, [2.0, 0.0, 0.0]);
     killer.instant = false;
     killer.amount = 10.0;
     assert!(killer.is_periodic());
@@ -44,7 +44,7 @@ fn a_periodic_killer_deals_its_first_damage_a_period_after_the_first_touch() {
 
 #[test]
 fn a_killer_without_a_period_kills_with_the_abyss_type_when_it_is_one() {
-    let mut killer = Killer::new(0, [2.0, 0.0, 0.0], Mat4::IDENTITY);
+    let mut killer = Killer::new(0, [2.0, 0.0, 0.0]);
     assert!(!killer.is_periodic());
     assert_eq!(killer.lethal_type(), DamageType::Killer);
     killer.abyss = true;
