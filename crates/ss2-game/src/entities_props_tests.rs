@@ -453,8 +453,7 @@ fn a_killer_breaks_the_prop_that_stands_in_it() {
     }
     .member("CEntity", "1", RecordValue::Int(9));
     let (mut world, ids) = world_with(&[prop(1, [0.0; 3]), carrier], &models);
-    let mut killer =
-        crate::hazards::Killer::new(0, [40.0, 0.0, 0.0], ss2_core::math::Mat4::IDENTITY);
+    let mut killer = crate::hazards::Killer::new(0, [40.0, 0.0, 0.0]);
     killer.instant = true;
     world.insert_killer(ids[1], killer.clone());
     assert_eq!(world.prop_count(), 1);

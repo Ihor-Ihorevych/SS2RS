@@ -1,4 +1,4 @@
-use ss2_core::math::{Mat4, Vec3};
+use ss2_core::math::Vec3;
 use ss2_sim::{Record, RecordValue, Transform};
 
 use super::*;
@@ -29,7 +29,7 @@ fn carrier(id: u32, at: [f32; 3]) -> Record {
 
 /// A ball of 2 m radius.
 fn ball() -> Killer {
-    Killer::new(0, [4.0, 0.0, 0.0], Mat4::IDENTITY)
+    Killer::new(0, [4.0, 0.0, 0.0])
 }
 
 #[test]
