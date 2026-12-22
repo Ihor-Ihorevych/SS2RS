@@ -64,8 +64,9 @@ pub const DEFAULT_BULLET_REACH: f32 = 160.0;
 /// one half, `docs/re/hitscan-shot.md` section 2): how far from the line an entity is still hit.
 pub const RAY_RADIUS: f32 = 0.5;
 
-/// How far before what stands between the eye and the muzzle a projectile is made (**chosen**).
-pub const WALL_BACK_OFF: f32 = 0.1;
+/// How far before what stands between the eye and the muzzle a puppet's projectile is made
+/// (`FireProjectile`, `docs/re/puppet-attacks.md` section 5.3: back along the way from the eye).
+pub const WALL_BACK_OFF: f32 = 0.5;
 
 /// The speed a bullet's hit gives the player's body: the impulse `bp_fDefaultBulletForceImpulse`
 /// (250) along the bullet's way with `bp_fBulletUpImpulseRatio` (0.5) of up added, over the
