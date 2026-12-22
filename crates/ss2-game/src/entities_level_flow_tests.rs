@@ -588,8 +588,29 @@ fn a_portal_leads_to_its_chapters_start_by_seat_while_it_is_active() {
     assert_eq!(at(&world, Vec3::ZERO, 40), Some(Vec3::new(12.0, 0.0, 22.0)));
     assert_eq!(at(&world, Vec3::new(4.0, 0.0, 0.0), 0), None, "not touched");
     assert_eq!(world.portal_models().len(), 1);
+    // T08-085: it stands; for a team it comes up out of the ground in the time of its animation.
+    assert_eq!(
+        world.portal_open(ids[1]),
+        Some(1.0),
+        "alone nothing steps it"
+    );
+    world.set_portal_anim_len(ids[1], 2.0);
+    world.step_portal_looks(0.5);
+    assert_eq!(world.portal_open(ids[1]), Some(0.25));
+    // A player who joins now sees it as it is.
+    let mut late = world.clone();
+    act(&mut late, ids[1], "Deactivate", &[]);
+    late.step_portal_looks(9.0);
+    assert_eq!(late.portal_open(ids[1]), Some(0.0));
+    late.replica_apply(&world.replica_capture());
+    assert!(late.portal_active(ids[1]));
+    assert_eq!(late.portal_open(ids[1]), Some(0.25));
+    world.step_portal_looks(9.0);
+    assert_eq!(world.portal_open(ids[1]), Some(1.0));
     act(&mut world, ids[1], "Deactivate", &[]);
     assert_eq!(at(&world, Vec3::ZERO, 0), None);
+    world.step_portal_looks(1.5);
+    assert_eq!(world.portal_open(ids[1]), Some(0.25), "and goes down again");
 }
 
 #[test]

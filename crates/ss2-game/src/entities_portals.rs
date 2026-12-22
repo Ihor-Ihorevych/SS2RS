@@ -8,10 +8,14 @@
 //!
 //! The host alone decides; a client sees its player jump, which its prediction snaps to.
 //!
+//! A portal stands where the level put it. For a team it also shows what happens to it (T08-085):
+//! `Activate` plays the model's animation of that name (the portal comes up out of the ground), and
+//! `Deactivate` plays it backwards (it goes down and stays there). How far it has got is in every
+//! snapshot, so a player who joins later sees it as it is.
+//!
 //! **Stand-ins.** The detector is an upright cylinder about the portal ([`REACH`], [`BELOW`],
 //! [`ABOVE`]) instead of the box of the model's `playerdetector` mechanism. `Deactivate` switches
-//! the portal off at once (the original plays the opening backwards). The model is drawn at rest:
-//! the `Activate` animation is not played.
+//! the portal off at once, not at the end of its animation.
 
 use std::collections::BTreeMap;
 
@@ -54,13 +58,42 @@ const SPOTS: [(i8, i8); 17] = [
 ];
 
 /// One placed portal.
-#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 struct Portal {
     /// The entities the record refers to; the one that is a chapter is the portal's link.
     links: Vec<Option<EntityId>>,
     model: String,
     active: bool,
+    /// How far the `Activate` animation is, 0 (in the ground) to 1 (standing).
+    open: f32,
+    /// How long it takes, seconds; 0 while the app has not said.
+    seconds: f32,
+    /// Switched on or off since the last step: the animation starts anew.
+    switched: bool,
+}
+
+impl Default for Portal {
+    fn default() -> Self {
+        Self {
+            links: Vec::new(),
+            model: MODEL.to_string(),
+            active: false,
+            open: 1.0,
+            seconds: 0.0,
+            switched: false,
+        }
+    }
+}
+
+impl Portal {
+    fn step(&mut self, dt: f32) {
+        if std::mem::take(&mut self.switched) {
+            self.open = if self.active { 0.0 } else { 1.0 };
+        }
+        let way = if self.active { dt } else { -dt };
+        self.open = (self.open + way / self.seconds.max(1e-3)).clamp(0.0, 1.0);
+    }
 }
 
 /// The portals of one world.
@@ -71,10 +104,7 @@ pub(super) struct Portals(BTreeMap<EntityId, Portal>);
 impl Portals {
     /// The record of portal `id`, spawned with the records of `report`.
     pub(super) fn add(&mut self, id: EntityId, record: &Record, report: &SpawnReport) {
-        let mut portal = Portal {
-            model: MODEL.to_string(),
-            ..Portal::default()
-        };
+        let mut portal = Portal::default();
         for member in &record.members {
             match &member.value {
                 RecordValue::Ref(Some(oid)) => portal.links.push(
@@ -103,9 +133,36 @@ impl Portals {
         for target in targets {
             if let Some(portal) = self.0.get_mut(target) {
                 portal.active = active;
+                portal.switched = true;
             }
         }
         Some(ActionOutcome::Done)
+    }
+
+    /// `dt` seconds of their animations.
+    pub(super) fn step(&mut self, dt: f32) {
+        for portal in self.0.values_mut() {
+            portal.step(dt);
+        }
+    }
+
+    /// Which are on and how far each is, for a snapshot.
+    pub(super) fn net(&self) -> Vec<(EntityId, bool, f32)> {
+        self.0
+            .iter()
+            .map(|(&id, p)| (id, p.active, p.open))
+            .collect()
+    }
+
+    /// Make them what [`Self::net`] of the host says.
+    pub(super) fn apply(&mut self, net: &[(EntityId, bool, f32)]) {
+        for &(id, active, open) in net {
+            if let Some(portal) = self.0.get_mut(&id)
+                && open.is_finite()
+            {
+                (portal.active, portal.open) = (active, open.clamp(0.0, 1.0));
+            }
+        }
     }
 }
 
@@ -114,6 +171,24 @@ impl GameplayWorld {
     #[must_use]
     pub fn portal_active(&self, id: EntityId) -> bool {
         self.flow.portals.0.get(&id).is_some_and(|p| p.active)
+    }
+
+    /// How far the `Activate` animation of portal `id` is, 0 (in the ground) to 1 (standing); `None` for anything else.
+    #[must_use]
+    pub fn portal_open(&self, id: EntityId) -> Option<f32> {
+        self.flow.portals.0.get(&id).map(|p| p.open)
+    }
+
+    /// The `Activate` animation of portal `id` takes `seconds`.
+    pub fn set_portal_anim_len(&mut self, id: EntityId, seconds: f32) {
+        if let Some(portal) = self.flow.portals.0.get_mut(&id) {
+            portal.seconds = seconds;
+        }
+    }
+
+    /// `dt` seconds of the portals' animations (a team's only: alone nothing switches a portal on).
+    pub(crate) fn step_portal_looks(&mut self, dt: f32) {
+        self.flow.portals.step(dt);
     }
 
     /// Every portal as it is drawn: its entity, model and placement.

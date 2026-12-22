@@ -251,11 +251,12 @@ impl PlaySession {
     }
 
     /// T08-084: every living player of a team who touches an active co-op portal is moved to
-    /// the start of the portal's chapter ([`crate::entities`], `entities_portals`).
-    pub(super) fn step_portals(&mut self) {
+    /// the start of the portal's chapter ([`crate::entities`], `entities_portals`), and `dt` seconds of their animations pass.
+    pub(super) fn step_portals(&mut self, dt: f32) {
         if !self.is_coop() {
             return;
         }
+        self.gameplay.step_portal_looks(dt);
         self.for_each_player(|s| {
             if !s.vitals.is_alive() {
                 return;

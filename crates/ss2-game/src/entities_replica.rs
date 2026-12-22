@@ -146,6 +146,8 @@ pub struct WorldNet {
     pub doors: Vec<(EntityId, DoorRuntime)>,
     /// The animated movers, by id.
     pub movers: Vec<(EntityId, MoverRuntime)>,
+    /// The co-op portals, by id: whether each is on and how far its animation is (T08-085).
+    pub portals: Vec<(EntityId, bool, f32)>,
     /// The bodies that lie, in the order of the world.
     pub corpses: Vec<Corpse>,
     /// The level's progress.
@@ -238,6 +240,7 @@ impl GameplayWorld {
             breakables,
             doors: self.doors.iter().map(|(&id, d)| (id, *d)).collect(),
             movers: self.movers.iter().map(|(&id, m)| (id, *m)).collect(),
+            portals: self.flow.portals.net(),
             corpses: self.corpses.clone(),
             progress: ProgressNet {
                 chapter: self.chapters.current.unwrap_or(EntityId::NULL),
@@ -318,6 +321,7 @@ impl GameplayWorld {
                 *m = *mover;
             }
         }
+        self.flow.portals.apply(&net.portals);
         self.corpses.clone_from(&net.corpses);
         self.chapters.current = (!net.progress.chapter.is_null()).then_some(net.progress.chapter);
         self.chapters

@@ -96,6 +96,7 @@ wire format) and belongs there.
 | 0.12 | T08-080: the co-op game announces protocol `0.<wire number>` (below) instead of `0.1`, so builds that cannot read each other refuse each other. No byte layout changed: the handshake, the refusal and the discovery reply already carry the version and the hash. |
 | 0.0 (event, input) | T09-012: new key event tag 39 `Ping` (slot, position, a byte that is 1 when an enemy stands there): a player marked a place for the team. New `NetInput::pressed` bit `1 << 6` (`PING`): the host marks what that seat looks at on its rising edge. `coop_events::LAYOUT` 4, `INPUT_LAYOUT` 2. |
 | 0.0 (wire, event) | T10-014b: wire tags `0x1A` `Say` (client to host: `u32` number from 1, then a length and at most 800 bytes; repeated every 200 ms until confirmed, one at a time) and `0x1B` `SayAck` (host to client: that `u32`). New key event tag 40 `Chat` (slot, text of at most 200 characters). `wire::LAYOUT` 2, `coop_events::LAYOUT` 5. |
+| 0.0 (snapshot 11) | T08-085: a blob after the movers: every co-op portal as (`u64` id, on, how far its animation is). `coop_replication::VERSION` 11. |
 
 ## LAN discovery packets (T08-019b)
 
