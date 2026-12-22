@@ -14,7 +14,7 @@ use ss2_game::way_markers::{self, WayMarker, WayMarkerKind};
 use ss2_game::weapon_data::AmmoKind;
 use ss2_game::weapon_slots::WeaponSelection;
 use ss2_game::weapon_switch::strength_rank;
-use ss2_render::{Renderer, UiFrame};
+use ss2_render::{ImageHandle, Renderer, UiFrame};
 use ss2_render_api::{Camera, Projection};
 use ss2_sim::EntityId;
 use ss2_ui::hud::{
@@ -596,10 +596,16 @@ impl HudView {
         }
     }
 
-    /// Draw `overlay` (window pixels: the touch controls, T03-009) over this frame's HUD, after [`HudView::build`].
-    pub(crate) fn add_overlay(&mut self, overlay: &HudFrame, window: (u32, u32)) {
+    /// Draw `overlay` (window pixels: the touch controls, T03-009) over this frame's HUD, after [`HudView::build`], with the
+    /// pictures `image_of` knows.
+    pub(crate) fn add_overlay(
+        &mut self,
+        overlay: &HudFrame,
+        window: (u32, u32),
+        image_of: &dyn Fn(HudImage) -> Option<ImageHandle>,
+    ) {
         if let Some(canvas) = crate::window_canvas(window.0, window.1) {
-            ss2_render::push_hud_frame(overlay, &canvas, &|_| None, &mut self.ui);
+            ss2_render::push_hud_frame(overlay, &canvas, image_of, &mut self.ui);
         }
     }
 

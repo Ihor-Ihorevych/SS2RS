@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>Move stick, the well</title>
+  <!-- Original artwork of the SS2RS project. The well has radius 96; the rest is room for the glow. -->
+  <defs>
+    <radialGradient id="well"><stop offset="0" stop-color="#160a1c"/><stop offset="0.7" stop-color="#2a1636"/><stop offset="1" stop-color="#4a2a58"/></radialGradient>
+    <radialGradient id="glow"><stop offset="0.7" stop-color="#ffb028" stop-opacity="0.8"/><stop offset="1" stop-color="#ffb028" stop-opacity="0"/></radialGradient>
+    <path id="way" d="M128 40L146 62Q128 54 110 62Z"/>
+  </defs>
+  <g class="idle">
+    <circle cx="128" cy="128" r="92" fill="url(#well)" fill-opacity="0.55"/>
+    <circle cx="128" cy="128" r="91" fill="none" stroke="#26111c" stroke-width="12"/>
+    <circle cx="128" cy="128" r="91" fill="none" stroke="#fff4d6" stroke-width="6"/>
+    <circle cx="128" cy="128" r="50" fill="none" stroke="#fff4d6" stroke-opacity="0.35" stroke-width="3" stroke-dasharray="5 10.7"/>
+    <g fill="#fff4d6" stroke="#26111c" stroke-width="9" stroke-linejoin="round" paint-order="stroke"><use href="#way" transform="rotate(0 128 128)"/><use href="#way" transform="rotate(90 128 128)"/><use href="#way" transform="rotate(180 128 128)"/><use href="#way" transform="rotate(270 128 128)"/></g>
+  </g>
+  <g class="pressed" display="none">
+    <circle cx="128" cy="128" r="124" fill="url(#glow)"/>
+    <circle cx="128" cy="128" r="92" fill="url(#well)" fill-opacity="0.7"/>
+    <circle cx="128" cy="128" r="91" fill="none" stroke="#26111c" stroke-width="12"/>
+    <circle cx="128" cy="128" r="91" fill="none" stroke="#ffc629" stroke-width="6"/>
+    <circle cx="128" cy="128" r="50" fill="none" stroke="#fff4d6" stroke-opacity="0.35" stroke-width="3" stroke-dasharray="5 10.7"/>
+    <g fill="#ffd22e" stroke="#26111c" stroke-width="9" stroke-linejoin="round" paint-order="stroke"><use href="#way" transform="rotate(0 128 128)"/><use href="#way" transform="rotate(90 128 128)"/><use href="#way" transform="rotate(180 128 128)"/><use href="#way" transform="rotate(270 128 128)"/></g>
+  </g>
+</svg>

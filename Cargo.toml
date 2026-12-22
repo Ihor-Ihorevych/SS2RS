@@ -37,6 +37,8 @@ glyphon = "0.12"
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "1"
 png = "0.18"
+# The touch controls' own drawings (T03-094); only shapes: no text, fonts or pictures.
+resvg = { version = "0.47", default-features = false }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 glam = "0.34"

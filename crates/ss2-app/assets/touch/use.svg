@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>Use</title>
+  <!-- Original artwork of the SS2RS project. The finger's circle has radius 96; the rest is room for the shadow and the glow. -->
+  <defs>
+    <linearGradient id="face" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5fa8ff"/><stop offset="1" stop-color="#2b3fd0"/></linearGradient>
+    <linearGradient id="hot" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#d6e8ff"/><stop offset="0.75" stop-color="#4a7dff"/></linearGradient>
+    <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0.62"/><stop offset="1" stop-color="#fff" stop-opacity="0.06"/></linearGradient>
+    <radialGradient id="shadow"><stop offset="0.7" stop-color="#0a0410" stop-opacity="0.42"/><stop offset="0.85" stop-color="#0a0410" stop-opacity="0.13"/><stop offset="1" stop-color="#0a0410" stop-opacity="0"/></radialGradient>
+    <radialGradient id="glow"><stop offset="0.62" stop-color="#9cc8ff" stop-opacity="0.95"/><stop offset="0.8" stop-color="#9cc8ff" stop-opacity="0.45"/><stop offset="1" stop-color="#9cc8ff" stop-opacity="0"/></radialGradient>
+    <path id="cap" d="M38 128a90 90 0 1 1 180 0a90 90 0 1 1 -180 0Z"/>
+    <clipPath id="on-cap"><use href="#cap"/></clipPath>
+    <g id="icon" stroke-linecap="round" stroke-linejoin="round">
+      <g transform="translate(128 128) scale(0.86) translate(-135 -124)">
+      <path d="M94 88A32 32 0 1 1 154 88" fill="none" stroke="#26111c" stroke-width="23"/><path d="M94 88A32 32 0 1 1 154 88" fill="none" stroke="#ffd22e" stroke-width="10"/>
+      <path d="M112 74C112 58 136 58 136 74V112C140 104 156 105 157 116C162 109 176 111 176 122C182 117 193 121 193 131V152C193 178 176 192 150 192C126 192 116 182 106 166L84 134C76 121 92 110 102 120L112 131Z" fill="#fff4d6" stroke="#26111c" stroke-width="14"/>
+      <path d="M136 112V130M157 118V132M176 124V134" fill="none" stroke="#26111c" stroke-width="6"/>
+      </g>
+    </g>
+  </defs>
+  <g class="idle">
+    <circle cx="128" cy="136" r="118" fill="url(#shadow)"/>
+    <use href="#cap" y="7" fill="#151c6e" stroke="#26111c" stroke-width="13" stroke-linejoin="round"/>
+    <use href="#cap" y="-3" fill="#26111c" stroke="#26111c" stroke-width="13" stroke-linejoin="round"/>
+    <use href="#cap" y="6" fill="#151c6e"/>
+    <g transform="translate(0 -3)">
+      <use href="#cap" fill="url(#face)"/>
+      <g clip-path="url(#on-cap)">
+
+        <path d="M20 20H236V84Q128 122 20 84Z" fill="url(#gloss)"/>
+        <use href="#cap" fill="none" stroke="#fff" stroke-opacity="0.5" stroke-width="7"/>
+      </g>
+      <use href="#icon"/>
+    </g>
+  </g>
+  <g class="pressed" display="none">
+    <circle cx="128" cy="130" r="126" fill="url(#glow)"/>
+    <use href="#cap" y="5" fill="#26111c" stroke="#26111c" stroke-width="13" stroke-linejoin="round"/>
+    <g transform="translate(0 5)">
+      <use href="#cap" fill="url(#hot)"/>
+      <g clip-path="url(#on-cap)">
+
+        <use href="#cap" fill="none" stroke="#fff" stroke-width="13"/>
+      </g>
+      <use href="#icon" transform="translate(128 128) scale(1.08) translate(-128 -128)"/>
+    </g>
+  </g>
+</svg>
