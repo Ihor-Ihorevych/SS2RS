@@ -683,20 +683,24 @@ impl CombatParticles {
         let bursts = effects.death.clone();
         let (_, rotation, _) = death.transform.to_scale_rotation_translation();
         for burst in bursts {
-            let Some((path, scale)) = self.choose(&burst.alternatives) else {
-                continue;
-            };
-            let position = death.transform.transform_point3(burst.translation);
             let turned = (rotation * burst.rotation).normalize();
-            if !position.is_finite() || !turned.is_finite() {
-                continue;
+            for off in spread_places(burst.spread, &mut self.places) {
+                let Some((path, scale)) = self.choose(&burst.alternatives) else {
+                    continue;
+                };
+                let position = death
+                    .transform
+                    .transform_point3(burst.translation + burst.rotation * off);
+                if !position.is_finite() || !turned.is_finite() {
+                    continue;
+                }
+                self.one_shot(
+                    &path,
+                    owner_at(position, turned),
+                    scale * death.stretch,
+                    play,
+                );
             }
-            self.one_shot(
-                &path,
-                owner_at(position, turned),
-                scale * death.stretch,
-                play,
-            );
         }
     }
 

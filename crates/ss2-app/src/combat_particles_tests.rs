@@ -214,6 +214,7 @@ fn bench() -> Bench {
                 alternatives: one("boom.pfx"),
                 translation: Vec3::Y,
                 rotation: ss2_core::math::Quat::IDENTITY,
+                spread: ss2_format_mdl::Spread::Point,
             }],
             height: 2.0,
         },
@@ -438,6 +439,42 @@ fn impacts_death_bursts_and_unknown_things() {
     );
     b.run(1.0);
     assert_eq!(b.system.len(), 0, "once");
+}
+
+#[test]
+fn a_death_burst_with_a_spread_plays_once_at_every_place() {
+    let mut b = bench();
+    b.combat.add_puppet(
+        "long.ep",
+        PuppetEffects {
+            trails: Vec::new(),
+            model: "long.mdl".into(),
+            surface: None,
+            death: vec![BurstEffect {
+                alternatives: one("boom.pfx"),
+                translation: Vec3::ZERO,
+                rotation: ss2_core::math::Quat::IDENTITY,
+                spread: ss2_format_mdl::Spread::Line {
+                    length: 6.0,
+                    radius: 0.0,
+                    count: 4,
+                },
+            }],
+            height: 2.0,
+        },
+    );
+    let death = CombatFx::Death(DeathBurst {
+        entity: EntityId::default(),
+        params_path: "long.ep".into(),
+        transform: Mat4::from_translation(Vec3::new(3.0, 0.0, -9.0)),
+        stretch: 1.0,
+        impulse: 0.0,
+        up_ratio: 0.0,
+        hotspot: 0.0,
+        falloff: 0.0,
+    });
+    b.frame(vec![death], Vec::new(), Vec::new());
+    assert_eq!(b.system.len(), 4, "one burst for each place of the line");
 }
 
 #[test]

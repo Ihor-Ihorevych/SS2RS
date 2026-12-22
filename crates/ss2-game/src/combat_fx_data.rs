@@ -580,6 +580,8 @@ pub struct BurstEffect {
     pub translation: Vec3,
     /// Turned how.
     pub rotation: Quat,
+    /// How it is spread round that placement (T04-058: a point, or a box, a line or a sphere of places).
+    pub spread: ss2_format_mdl::Spread,
 }
 
 /// What a puppet looks like when shot and when it explodes.
@@ -615,6 +617,7 @@ pub fn puppet_effects(vfs: &dyn Vfs, params_path: &str) -> Result<PuppetEffects,
                     alternatives,
                     translation: Vec3::ZERO,
                     rotation: Quat::IDENTITY,
+                    spread: ss2_format_mdl::Spread::Point,
                 });
             }
         }
@@ -648,6 +651,7 @@ pub fn puppet_effects(vfs: &dyn Vfs, params_path: &str) -> Result<PuppetEffects,
                 alternatives,
                 translation: p.translation,
                 rotation: p.rotation,
+                spread: p.spread,
             })
         }));
     }
