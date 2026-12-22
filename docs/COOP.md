@@ -112,7 +112,7 @@ Co-op uses **plain UDP**, one port, default **25600** (and TCP through a tunnel,
 - **Names** (T08-069): the host's own seat uses the host's name (`--name`, the menu field or the saved one, `Sam` if
   none), a client's seat the name in its join. The host sends the names of all seats as a roster event when seats change
   and every couple of seconds, so a late joiner and a client that loaded another level learn them too (24 characters at
-  most). Your own row says "<name> (you)". The names of the other players float above their heads.
+  most). Your own row says "<name> (you)". The names of the other players float above their heads with a bar of their health (T10-014b), through walls too.
 - **Screens over the game** (Netricsa, the pause menu, the console, the scoreboard): in a co-op game the world and the
   connection go on behind them (T08-069). Your own player stands still; the others are not stopped and nobody is dropped
   for being silent (before, a client that opened Netricsa for more than the host's 10 s idle timeout had to rejoin). A

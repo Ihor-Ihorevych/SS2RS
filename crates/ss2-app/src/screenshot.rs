@@ -201,6 +201,13 @@ fn marks_shot(renderer: &mut Renderer, size: (u32, u32), out: &Path) -> Result<(
         h: ss2_ui::CANVAS_H,
     };
     marks.draw(&mut list, area);
+    let mates = [
+        ("Ann".to_owned(), Vec3::new(4.0, -2.0, -9.0), false, 100.0),
+        ("Bo".to_owned(), Vec3::new(1.0, -2.0, -12.0), false, 45.0),
+        ("Mia".to_owned(), Vec3::new(-5.0, -2.0, -14.0), true, 12.0),
+    ];
+    let tags = crate::name_tags::name_tags(&ss2_render_api::Camera::default(), aspect, &mates);
+    crate::name_tags::draw(&tags, &mut list, area);
     let mut chat = crate::chat::Chat::default();
     chat.heard("Ann", "There is a secret behind the waterfall, come here!");
     chat.heard("Bo", "On my way");

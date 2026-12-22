@@ -3186,7 +3186,7 @@ impl App {
                                 return None;
                             }
                             let name = playing.session.player_name(slot)?.to_owned();
-                            Some((name, info.feet, info.crouched))
+                            Some((name, info.feet, info.crouched, info.health))
                         })
                         .collect();
                     self.name_tags = crate::name_tags::name_tags(&camera, aspect, &others);
@@ -4462,18 +4462,7 @@ impl App {
                 ss2_ui::scale::ScreenMetrics::for_window(window_px.0, window_px.1)
         {
             let area = metrics.visible_area();
-            for tag in &self.name_tags {
-                self.draw_list.texts.push(ss2_ui::TextRun {
-                    pos: ss2_ui::Vec2 {
-                        x: area.x + tag.at.0 * area.w,
-                        y: area.y + tag.at.1 * area.h - 30.0,
-                    },
-                    text: tag.text.clone().into(),
-                    size: 30.0,
-                    color: Color([1.0, 0.95, 0.6, tag.alpha]),
-                    align: ss2_ui::TextAlign::Center,
-                });
-            }
+            crate::name_tags::draw(&self.name_tags, &mut self.draw_list, area);
         }
         // T08-061 begin: the watched teammate's name and the switch keys.
         if self.state.scene == Scene::Playing
