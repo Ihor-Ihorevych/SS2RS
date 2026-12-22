@@ -233,3 +233,37 @@ fn a_seat_that_shields_non_players_makes_its_rider_invulnerable_while_seated() {
     world.leave_ride(rider);
     assert!(!world.puppet(rider).unwrap().invulnerable);
 }
+
+/// T09-771: a character whose seat was taken while it walked, or that was told to leave on the
+/// way, is not left standing for good.
+#[test]
+fn a_walk_that_ends_without_a_seat_lets_the_character_go_again() {
+    let (mut world, ride) = world_with(0, ride_record(1));
+    let ids: Vec<EntityId> = world
+        .spawn_records(&[
+            walker_record(2, [20.0, 0.0, -3.0]),
+            walker_record(3, [30.0, 0.0, -3.0]),
+        ])
+        .entities
+        .iter()
+        .map(|e| e.1.expect("spawned"))
+        .collect();
+    let physics = QueryWorld::new();
+    world.ride_action(&ids, "EnterRide", &[MacroValue::Entity(ride)]);
+    for _ in 0..500 {
+        world.think_rides(&physics, DT);
+    }
+    assert_eq!(world.ride_of(ids[0]), Some((ride, 0)));
+    assert_eq!(world.ride_of(ids[1]), None);
+    assert!(!world.puppet(ids[1]).unwrap().fixed_mount, "free to move");
+
+    world.leave_ride(ids[0]);
+    world.ride_action(&ids[1..], "EnterRide", &[MacroValue::Entity(ride)]);
+    world.think_rides(&physics, DT);
+    world.leave_ride(ids[1]);
+    assert!(!world.puppet(ids[1]).unwrap().fixed_mount, "called back");
+    for _ in 0..500 {
+        world.think_rides(&physics, DT);
+    }
+    assert_eq!(world.ride_of(ids[1]), None);
+}

@@ -50,8 +50,9 @@ pub(super) struct Checkpoint {
     /// The lives left, whether they are out, and the score when the chapter began (T09-241).
     #[serde(default)]
     lives: Option<(u32, bool)>,
+    /// `None` in a save from before it was kept (T09-771): the score is then left as it is.
     #[serde(default)]
-    score: i64,
+    score: Option<i64>,
 }
 
 impl PlaySession {
@@ -109,7 +110,7 @@ impl PlaySession {
             kills: self.kills,
             carry: None,
             lives: Some(self.game_mode.lives_state()),
-            score: self.game_mode.score(),
+            score: Some(self.game_mode.score()),
         });
         self.coop_note(super::coop_replication::NetEvent::Checkpoint);
     }
@@ -205,7 +206,9 @@ impl PlaySession {
         if let Some((left, over)) = lives {
             self.game_mode.set_lives_state(left, over);
         }
-        self.game_mode.set_score(score);
+        if let Some(score) = score {
+            self.game_mode.set_score(score);
+        }
         self.boot = Some(PlayerBoot::Restart);
     }
 

@@ -1520,6 +1520,51 @@ fn a_door_that_closes_on_a_standing_puppet_pushes_it_out() {
     assert_eq!(ground.unwedge(&env, &LIMITS, &hull, settled), None);
 }
 
+/// T09-771: a puppet nothing is free around is not searched for again every tick.
+#[test]
+fn a_puppet_that_cannot_be_freed_waits_before_it_is_looked_at_again() {
+    let mut level = Level::default();
+    level.floor(0.0, (-100.0, 100.0), (-100.0, 100.0));
+    let mut physics = level.world();
+    let env = GroundEnv {
+        physics: &physics,
+        nav: None,
+        gravity: DEFAULT_GRAVITY,
+        platforms: false,
+    };
+    let hull = Hull::STAND_IN;
+    let mut ground = Ground::default();
+    let at = ground.resolve(&env, &LIMITS, Vec3::ZERO, Vec3::ZERO, DT);
+    let block = |half: f32| ss2_physics::query::DynamicCollider {
+        id: ss2_physics::query::ColliderId(900),
+        layers: ss2_physics::spatial::Layers::BODY,
+        shape: ss2_physics::query::Shape::Box {
+            half_extents: Vec3::new(half, 1.5, half),
+        },
+        position: Vec3::new(0.0, 1.5, 0.0),
+        material: PhysMaterialId(0),
+    };
+    // Far wider than the search reaches, then a leaf it can get out of.
+    physics.set_dynamic(vec![block(5.0)]);
+    let env = GroundEnv {
+        physics: &physics,
+        nav: None,
+        gravity: DEFAULT_GRAVITY,
+        platforms: false,
+    };
+    assert_eq!(ground.unwedge(&env, &LIMITS, &hull, at), None);
+    physics.set_dynamic(vec![block(0.2)]);
+    let env = GroundEnv {
+        physics: &physics,
+        nav: None,
+        gravity: DEFAULT_GRAVITY,
+        platforms: false,
+    };
+    assert_eq!(ground.unwedge(&env, &LIMITS, &hull, at), None, "waiting");
+    let freed = (0..40).any(|_| ground.unwedge(&env, &LIMITS, &hull, at).is_some());
+    assert!(freed, "looked again after the wait");
+}
+
 #[test]
 fn a_puppet_in_the_air_or_somewhere_else_is_not_unwedged() {
     let mut level = Level::default();

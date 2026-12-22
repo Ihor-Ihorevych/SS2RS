@@ -6697,6 +6697,8 @@ fn only_a_wide_boss_hull_walks_free() {
     assert!(!puppet.walks_free());
     puppet.hull.radius = 8.3;
     assert!(puppet.walks_free());
+    // T09-771: no closing door moves it (it would be put metres away, out of the scenery).
+    assert!(!puppet.can_be_wedged());
     puppet.script.boss = false;
     assert!(!puppet.walks_free());
 }
