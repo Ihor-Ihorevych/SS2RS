@@ -8,6 +8,7 @@ fn person() -> Caster {
     Caster {
         transform: Mat4::IDENTITY,
         bounds: Aabb::new(Vec3::new(-0.4, 0.0, -0.4), Vec3::new(0.4, 1.8, 0.4)),
+        puppet: None,
     }
 }
 
@@ -261,6 +262,7 @@ fn log() -> Caster {
             Vec3::new(-6.06, -0.61, -25.55),
             Vec3::new(5.95, 10.4, 25.55),
         ),
+        puppet: None,
     }
 }
 

@@ -520,7 +520,11 @@ pub(crate) fn shadow_casters(
         .chain(props)
         .filter_map(|(path, transform)| {
             let bounds = cache.bounds_of(path?)?;
-            Some(crate::blob_shadow::Caster { transform, bounds })
+            Some(crate::blob_shadow::Caster {
+                transform,
+                bounds,
+                puppet: None,
+            })
         })
         .collect()
 }

@@ -66,6 +66,7 @@ mod muzzle;
 mod name_tags;
 mod net_options;
 mod options;
+mod outline_shadow;
 mod particles_view;
 mod play;
 mod play_input;

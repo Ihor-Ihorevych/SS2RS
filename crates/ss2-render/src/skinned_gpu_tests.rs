@@ -606,3 +606,68 @@ fn a_shared_palette_is_written_when_its_draw_is_seen() {
     assert!(lazy.set_bone_palette_shared(0, &nan).is_err());
     assert!(lazy.set_bone_palette_shared(7, &shared).is_err());
 }
+
+/// T04-011: the outline of a draw is white where the light sees it, in its own tile, posed as the draw is, and the
+/// tile laid on a quad darkens it there only.
+#[test]
+fn an_outline_is_drawn_into_its_tile_and_darkens_what_it_is_laid_on() {
+    use ss2_render_api::particles::{ParticleBatch, ParticleBlend, ParticleFrame, ParticleVertex};
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen() else {
+        return;
+    };
+    let s = skeleton();
+    let mesh = r.create_skinned_mesh(&skinned_bar(&s)).unwrap();
+    let palette = s.model_transforms(&s.rest_pose()).unwrap();
+    // Behind the camera: only its shadow is seen.
+    let mut hidden = draw(mesh, palette);
+    hidden.transform = Mat4::from_translation(Vec3::new(0.0, 0.0, 50.0));
+    r.set_skinned(vec![hidden]).unwrap();
+    // The bar is 0.4 wide and 2 tall; the tile shows 2 by 4 metres of it.
+    let view_projection = Mat4::from_cols(
+        Vec3::new(1.0, 0.0, 0.0).extend(0.0),
+        Vec3::new(0.0, 0.5, 0.0).extend(0.0),
+        Vec3::ZERO.extend(0.0),
+        Vec3::new(0.0, 0.0, 0.5).extend(1.0),
+    );
+    let outline = crate::Outline {
+        instances: 0..1,
+        view_projection,
+    };
+    let atlas = r
+        .draw_outlines(64, &[outline.clone(), outline.clone()])
+        .unwrap()
+        .unwrap();
+    let step = 1.0 / atlas.tiles as f32;
+    // The second tile on a quad of 2 by 2 metres.
+    let corner = |x: f32, y: f32| ParticleVertex {
+        position: point(x, y).to_array(),
+        uv: [step + (x * 0.5 + 0.5) * step, (0.5 - y * 0.5) * step],
+        color: [128, 128, 128, 255],
+    };
+    let [a, b, c, d] =
+        [(-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0), (1.0, 1.0)].map(|(x, y)| corner(x, y));
+    r.set_particles(&ParticleFrame {
+        vertices: vec![a, b, c, a, c, d],
+        batches: vec![ParticleBatch {
+            texture: Some(atlas.texture),
+            blend: ParticleBlend::Darken,
+            vertices: 0..6,
+        }],
+    })
+    .unwrap();
+    let img = r
+        .render_world_to_image(&Camera::default(), None, SKY)
+        .unwrap();
+    assert!(
+        close(at(&img, point(0.0, 0.0)), [0, 0, 0, 255]),
+        "under the bar"
+    );
+    assert!(close(at(&img, point(0.6, 0.0)), SKY_PX), "beside it");
+    assert!(close(at(&img, point(0.0, 0.8)), SKY_PX), "above it");
+    let none = crate::Outline {
+        instances: 0..2,
+        ..outline
+    };
+    assert!(r.draw_outlines(64, &[none]).is_err(), "only one is drawn");
+}
