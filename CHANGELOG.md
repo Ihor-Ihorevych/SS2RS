@@ -33,6 +33,7 @@ mod author.
 ### Fixed
 
 - Debris tumbles, slides and comes to lie on a side; beams and planks used to stop dead standing on end or at a slant. Lower detail keeps fewer pieces.
+- The voices of characters and enemies move with them, and stop when they die. What a character says no longer overlaps its own last line.
 - Android: "isn't responding" no longer comes up every few seconds while a level starts. The loading screen stays up, with its bar moving,
   until everything is ready.
 - Footsteps come at the pace of the original's animations (about five a second at a run, not eight), slower when you crouch.
@@ -51,6 +52,7 @@ mod author.
   enemies' projectiles move evenly instead of in jerks.
 - A damaged save is loaded from a backup of the one before it, a save that could not be written is reported on screen, and a new save
   no longer takes the place of a damaged one.
+- Levels full of animated props (swaying plants and the like) take less of each frame: props that move the same way share one pose.
 
 ## [0.1.0] - 2026-12-22
 

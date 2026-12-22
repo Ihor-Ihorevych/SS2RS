@@ -1249,6 +1249,7 @@ fn a_character_s_play_sound_is_a_voice_where_it_stands() {
     let heard = world.take_world_sounds();
     let [
         crate::world_sounds::WorldSound::Voice {
+            entity,
             sound,
             position,
             volume,
@@ -1259,6 +1260,8 @@ fn a_character_s_play_sound_is_a_voice_where_it_stands() {
     else {
         panic!("{heard:?}");
     };
+    assert_eq!(*entity, id);
+    assert_eq!(world.puppet_voice_place(id), Some((*position, true)));
     assert_eq!(sound, "Content/Sounds/Yoohoo.wav");
     assert!((position - Vec3::new(3.0, 0.0, 4.0)).length() < 1.0e-4);
     assert_eq!((*volume, *pitch, *variation), (1.0, 1.25, 0.5));

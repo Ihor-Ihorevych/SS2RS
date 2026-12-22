@@ -16,6 +16,7 @@ fn samples() -> Vec<NetEvent> {
         NetEvent::Broke { model: s(), at: p },
         NetEvent::Spawned { sound: s(), at: p },
         NetEvent::Voice {
+            entity: 1,
             sound: s(),
             at: p,
             volume: 0.5,
@@ -218,7 +219,7 @@ fn the_event_layout_is_pinned() {
     assert!((1..=highest).eq(tags.iter().copied()), "{tags:?}");
     assert_eq!(
         (LAYOUT, hash),
-        (6, 0x07a4_72d1_6c56_7b8d),
+        (7, 0x8c56_1ce7_8f53_c56c),
         "the bytes of the events changed: raise `LAYOUT` and pin the new pair"
     );
 }

@@ -9,6 +9,7 @@ use std::collections::VecDeque;
 use ss2_core::math::Vec3;
 use ss2_format_rsc::ResourceDatabase;
 use ss2_physics::query::PhysMaterialId;
+use ss2_sim::EntityId;
 use ss2_vfs::{Vfs, VfsPath};
 
 use crate::action_run::SoundRequest;
@@ -36,8 +37,10 @@ pub enum WorldSound {
         position: Vec3,
     },
     /// A script made a character say something (`PlaySound` of a puppet, T09-255): a sound file
-    /// from the puppet's own place.
+    /// from the puppet's own voice, which moves with it.
     Voice {
+        /// Who says it.
+        entity: EntityId,
         /// The sound file.
         sound: String,
         /// Where the puppet stood.
