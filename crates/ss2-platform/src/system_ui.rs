@@ -7,7 +7,10 @@
 //! window has no insets. For a try-out on a PC, `SS2_SAFE_INSETS=left,top,right,bottom` (pixels) stands in for a
 //! phone's cut-outs.
 
+use std::cell::Cell;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 /// The environment variable that gives the insets on a platform that has none of its own.
 pub const SAFE_INSETS_ENV: &str = "SS2_SAFE_INSETS";
@@ -96,6 +99,11 @@ pub trait SystemUi: Send + Sync {
     fn clipboard_text(&self) -> Option<String> {
         None
     }
+
+    /// Take every touch and key that waits and answer it unseen ([`answer_input`]). Returns how many there were.
+    fn answer_input(&self) -> usize {
+        0
+    }
 }
 
 static SYSTEM_UI: OnceLock<Box<dyn SystemUi>> = OnceLock::new();
@@ -108,6 +116,39 @@ pub fn set_system_ui(ui: Box<dyn SystemUi>) {
 /// The registered [`SystemUi`], if the platform has one.
 pub fn system_ui() -> Option<&'static dyn SystemUi> {
     SYSTEM_UI.get().map(|ui| &**ui)
+}
+
+/// How often [`answer_input`] asks the platform.
+const ANSWER_EVERY: Duration = Duration::from_millis(100);
+
+thread_local! {
+    static ANSWERED: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+static DROPPED: AtomicBool = AtomicBool::new(false);
+
+/// For work on the window thread that takes long and cannot be split over frames (T03-095): call it between its parts.
+/// Android shows "isn't responding" when a touch or a key has waited five seconds; this answers those that wait, unseen.
+/// Afterwards [`take_dropped_input`] tells whether any was lost. Cheap to call often, and nothing on a PC.
+pub fn answer_input() {
+    let Some(ui) = system_ui() else {
+        return;
+    };
+    let now = Instant::now();
+    if ANSWERED
+        .get()
+        .is_some_and(|at| now.duration_since(at) < ANSWER_EVERY)
+    {
+        return;
+    }
+    ANSWERED.set(Some(now));
+    if ui.answer_input() > 0 {
+        DROPPED.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Whether [`answer_input`] threw input away since the last call: a key or a finger that went down before may be up now.
+pub fn take_dropped_input() -> bool {
+    DROPPED.swap(false, Ordering::Relaxed)
 }
 
 /// The insets of a window of `width` by `height` pixels: the platform's, or `SS2_SAFE_INSETS`, or none.

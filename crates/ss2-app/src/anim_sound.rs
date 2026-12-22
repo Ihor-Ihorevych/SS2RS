@@ -113,6 +113,7 @@ impl AnimAudio {
         for used in gameplay.animation_census() {
             if used.kind == "static model" && !used.model.is_empty() {
                 self.static_table(audio, vfs, &used.model);
+                ss2_platform::system_ui::answer_input();
             }
         }
     }

@@ -42,6 +42,7 @@ use ss2_game::weapon_contact::{BEAM_EVENT, SAW_EVENT};
 use ss2_game::weapon_state::{WeaponEvent, WeaponState};
 use ss2_game::weapon_switch::{Hand, InventoryEvent};
 use ss2_game::world_sounds::WorldSound;
+use ss2_platform::system_ui::answer_input;
 use ss2_render_api::Camera;
 use ss2_sim::EntityId;
 use ss2_vfs::Vfs;
@@ -707,8 +708,6 @@ fn finish_silent_tracks(session: &mut PlaySession) {
 const LEVEL_END_FADE: Duration = Duration::from_millis(100);
 /// How often the music's state is logged while it plays, in seconds.
 const MUSIC_LOG_EVERY: f32 = 10.0;
-/// How long a level waits at its start for its sounds to load, at most (they are small: normally a few milliseconds).
-const LEVEL_LOAD_WAIT: Duration = Duration::from_secs(5);
 
 /// The loops of the weapon in the left hand: the saw's, the minigun's, the beam's and the charge's sources, one set
 /// for that hand ([`LevelAudio`] has the right hand's).
@@ -987,25 +986,29 @@ impl AppAudio {
         }
     }
 
-    /// Wait a moment for what [`Self::begin_level`] asked for to be loaded, so that the first sound of the level is not
-    /// lost to a file still being read. Called once the level is on the GPU: the files are read beside that work.
-    pub(crate) fn finish_level_load(&mut self) {
+    /// Wait up to `wait` for what [`Self::begin_level`] asked for, so that the first sound of the level is not lost to a
+    /// file still being read. `true` once it is loaded, or when `enough` says not to wait any more; asked every frame
+    /// once the level is on the GPU (T03-095): the files are read beside that work.
+    pub(crate) fn level_loaded(&mut self, wait: Duration, enough: bool) -> bool {
         let Some(audio) = &mut self.audio else {
-            return;
+            return true;
         };
-        let loaded = audio.wait_loaded(LEVEL_LOAD_WAIT);
-        let stats = audio.bank().stats();
-        tracing::info!(
-            loaded,
-            ready = stats.ready,
-            streamed = stats.streamed,
-            failed = stats.failed,
-            "level sounds loaded"
-        );
+        let loaded = audio.wait_loaded(wait);
+        if loaded || enough {
+            let stats = audio.bank().stats();
+            tracing::info!(
+                loaded,
+                ready = stats.ready,
+                streamed = stats.streamed,
+                failed = stats.failed,
+                "level sounds loaded"
+            );
+        }
+        loaded || enough
     }
 
     /// A level's gameplay entities are spawned: register its sound entities and the weapon's and start loading them
-    /// ([`Self::finish_level_load`] waits for them).
+    /// ([`Self::level_loaded`] waits for them).
     pub(crate) fn begin_level(
         &mut self,
         session: &PlaySession,
@@ -1034,9 +1037,11 @@ impl AppAudio {
                 self.environment = 0;
                 let level = LevelSounds::register(audio, session.gameplay().static_sounds());
                 if let Some(vfs) = vfs {
+                    // T03-095: each of these reads files on this thread; a phone wants its touches answered meanwhile.
                     // T03-047: all of them, so that taking one up does not read its files in play.
                     for &(index, _) in ss2_game::weapon_data::WEAPON_STEMS {
                         weapons.prepare(audio, vfs, index);
+                        answer_input();
                     }
                 }
                 if let Some(vfs) = vfs {
@@ -1046,10 +1051,13 @@ impl AppAudio {
                     beam.prepare(audio, vfs);
                     contacts.prepare(audio, vfs, BEAM_EVENT);
                     charge.prepare(audio, vfs);
+                    answer_input();
                 }
                 if let Some(vfs) = vfs {
                     enemies.prepare(audio, vfs, session.gameplay());
+                    answer_input();
                     fight.prepare(audio, vfs);
+                    answer_input();
                     let breakables = session
                         .gameplay()
                         .alive_props()
@@ -1063,6 +1071,7 @@ impl AppAudio {
                     let kinds = session.gameplay().puppet_kinds();
                     for (params, _) in &kinds {
                         puppets.prepare(audio, vfs, params);
+                        answer_input();
                     }
                     for sound in session.gameplay().spawn_effect_sound_files() {
                         audio.resources().sound(&sound);
@@ -1072,14 +1081,20 @@ impl AppAudio {
                         .alive_items()
                         .filter_map(|i| i.model_path.clone());
                     player.prepare(audio, vfs, items);
+                    answer_input();
                     doors.prepare(audio, vfs, session.gameplay());
+                    answer_input();
                     burning.prepare(audio, vfs);
                     anims.prepare(audio, vfs, session.gameplay());
+                    answer_input();
                     anims.sync(audio, vfs, session.gameplay());
+                    answer_input();
                     // T03-047: and what the spawners' kinds say and move with, not read when the first appears.
                     for (params, _) in &kinds {
                         enemies.prepare_kind(audio, vfs, params);
+                        answer_input();
                         anims.prepare_kind(audio, vfs, params);
+                        answer_input();
                     }
                 }
                 tracing::info!(sound_entities = level.len(), "level sounds registered");
