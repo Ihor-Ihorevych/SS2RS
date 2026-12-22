@@ -341,6 +341,9 @@ pub struct NormalMappedMaterial<T = u32> {
     pub power: f32,
     /// The height map of the parallax variant, read at the normal map's coordinates; `None`: the plain variant.
     pub height: Option<HeightMap<T>>,
+    /// What the material's modifiers change over time, the normal map's tiling as the first shade texture's; `None` for
+    /// a still surface.
+    pub animation: Option<Arc<ShadeAnimation>>,
     /// How it is laid over what is behind it (the config's `GfuBlendType`).
     pub blend: ParticleBlend,
 }
@@ -718,6 +721,7 @@ impl MaterialPass {
                         .chain(n.height.iter().flat_map(|h| [&h.scale, &h.bias]))
                         .all(|c| c.is_finite())
                         && layers_ok(&[&n.normal])
+                        && n.animation.as_ref().is_none_or(|a| a.is_valid())
                 }
             }
     }

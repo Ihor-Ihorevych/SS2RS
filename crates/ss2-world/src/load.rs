@@ -164,8 +164,7 @@
 //! A material that renames its placement's lightmap away (`3 texture` to `Ignore Texture` or `Null`; T04-079,
 //! `frame::drops_lightmap`) gets [`MaterialData::drops_lightmap`]: the original's argument then finds no lightmap, so
 //! the part is drawn without it. A normal-mapped config
-//! (`CPixelightShaderArgs`) whose diffuse texture is moved this way (the jungle's waterfalls) is drawn as a shade
-//! material of its diffuse texture, so that it moves.
+//! (`CPixelightShaderArgs`) moves its diffuse and normal maps this way in its own program (the jungle's waterfalls).
 //!
 //! ## Passes
 //!
@@ -2641,7 +2640,6 @@ impl Loader<'_> {
         let third = third_uv_map(config, uv_map, second);
         let shade = match config.args_class.as_str() {
             "CShadeShaderArgs" => self.shade(config, uv_map, (second, third)),
-            "CPixelightShaderArgs" => self.scrolling_pixelight(config),
             _ => None,
         };
         // T04-082: a first config of the specular or reflection class is drawn by its own program in place of the
@@ -2653,10 +2651,6 @@ impl Loader<'_> {
                 let c = frame::effective(c, outer);
                 let uv = program_uv_map(&c).or(uv_map);
                 let pass = self.pass(&c, uv, (None, None))?;
-                // A normal-mapped config whose modifiers move its textures keeps the shade look above.
-                if matches!(pass.program, PassProgram::Shade(_)) {
-                    return None;
-                }
                 Some((
                     MaterialPass {
                         replaces_base: true,
@@ -2811,38 +2805,36 @@ impl Loader<'_> {
                 }
                 let normal = tiled(20, 22);
                 let texture = self.texture_param(config, 10)?;
-                let program = if let Some(moving) = self.scrolling_pixelight(config) {
-                    // Modifiers move or recolour it (a waterfall's layers): a shade pass, its normal map not lit.
-                    PassProgram::Shade(moving)
-                } else {
-                    // T04-134. The parallax variant's reach, as the reflection program's below.
-                    let bump_strength = float(5, 1.0).clamp(0.0, 1.0);
-                    let reach = bump_strength * float(31, 1.0).clamp(0.0, 2.0);
-                    let height = if normal.is_some() && reach > 0.0 {
-                        self.texture_param(config, 30).map(|texture| HeightMap {
-                            texture,
-                            scale: reach * 0.04,
-                            bias: reach * -0.02,
-                        })
-                    } else {
-                        None
-                    };
-                    let specular = colour(40, 0xFF7F_7F7F);
-                    PassProgram::NormalMapped(NormalMappedMaterial {
-                        colour: colour(1, 0xFF7F_7F7F),
-                        base_uv: ShadeMaterial::mapping(
-                            [float(12, 1.0), float(13, 1.0)],
-                            [float(14, 0.0), float(15, 0.0)],
-                            float(17, 0.0),
-                        ),
-                        normal,
-                        bump_strength,
-                        specular_colour: [specular[0], specular[1], specular[2]],
-                        power: float(42, 10.0).clamp(1.0, 127.0),
-                        height,
-                        blend,
+                // T04-134. The parallax variant's reach, as the reflection program's below.
+                let bump_strength = float(5, 1.0).clamp(0.0, 1.0);
+                let reach = bump_strength * float(31, 1.0).clamp(0.0, 2.0);
+                let height = if normal.is_some() && reach > 0.0 {
+                    self.texture_param(config, 30).map(|texture| HeightMap {
+                        texture,
+                        scale: reach * 0.04,
+                        bias: reach * -0.02,
                     })
+                } else {
+                    None
                 };
+                let specular = colour(40, 0xFF7F_7F7F);
+                let base = (
+                    [float(12, 1.0), float(13, 1.0)],
+                    [float(14, 0.0), float(15, 0.0)],
+                    float(17, 0.0),
+                );
+                let program = PassProgram::NormalMapped(NormalMappedMaterial {
+                    colour: colour(1, 0xFF7F_7F7F),
+                    base_uv: ShadeMaterial::mapping(base.0, base.1, base.2),
+                    normal,
+                    bump_strength,
+                    specular_colour: [specular[0], specular[1], specular[2]],
+                    power: float(42, 10.0).clamp(1.0, 127.0),
+                    height,
+                    blend,
+                    // T04-135: a waterfall's scrolling maps.
+                    animation: shade_animation(config, base, pixelight_target),
+                });
                 (Some(texture), program)
             }
             "CSpecularShaderArgs" => {
@@ -3066,46 +3058,6 @@ impl Loader<'_> {
             second_uv,
             third_uv,
             animation,
-        })
-    }
-
-    /// A normal-mapped (`CPixelightShaderArgs`) config whose diffuse texture a modifier moves or recolours, as a shade
-    /// material of its constant colour and diffuse mapping alone, a stand-in without the normal map's lighting (RFC 0013
-    /// amendment 22: the `1_1_jungle` waterfalls scroll); `None` for the others, which are drawn by their own program.
-    fn scrolling_pixelight(&self, config: &ShaderConfig) -> Option<ShadeMaterial> {
-        let float = |member: u32, default: f32| match config.param(member) {
-            Some(Param::Float(v)) if v.is_finite() => *v,
-            _ => default,
-        };
-        let base = (
-            [float(12, 1.0), float(13, 1.0)],
-            [float(14, 0.0), float(15, 0.0)],
-            float(17, 0.0),
-        );
-        if !matches!(
-            config.param(10),
-            Some(Param::Texture(TextureRef::External(_)))
-        ) {
-            return None;
-        }
-        let animation = shade_animation(config, base, pixelight_target)?;
-        let colour = match config.param(1) {
-            Some(Param::Color(c)) => *c,
-            _ => 0xFF7F_7F7F,
-        };
-        Some(ShadeMaterial {
-            colour: [16, 8, 0, 24].map(|s| ((colour >> s) & 0xFF) as f32 / 255.0),
-            full_bright: matches!(config.common_param(8), Some(Param::Bool(true))),
-            blend: match config.common_param(1) {
-                Some(Param::BlendType(b)) => ParticleBlend::from_gfu(*b),
-                _ => ParticleBlend::Opaque,
-            },
-            base_uv: ShadeMaterial::mapping(base.0, base.1, base.2),
-            shades: [None; 3],
-            add: None,
-            second_uv: [false; 4],
-            third_uv: [false; 4],
-            animation: Some(animation),
         })
     }
 
@@ -3526,9 +3478,11 @@ fn shade_target(name: &str, layer: impl Fn(u32) -> Option<ShadeLayer>) -> Option
     }
 }
 
-/// What a `CPixelightShaderArgs` argument named `name` is, for the ones its diffuse texture is drawn with.
+/// What a `CPixelightShaderArgs` argument named `name` is, for the ones that move or recolour its maps; its normal map
+/// counts as the first shade texture.
 fn pixelight_target(name: &str) -> Option<ShadeTarget> {
     let layer = ShadeLayer::Base;
+    let normal = ShadeLayer::Shade(0);
     Some(match name.to_ascii_lowercase().as_str() {
         "constant color" => ShadeTarget::Colour,
         "diffuse offset u" => ShadeTarget::Offset { layer, axis: 0 },
@@ -3536,6 +3490,22 @@ fn pixelight_target(name: &str) -> Option<ShadeTarget> {
         "diffuse stretch u" => ShadeTarget::Stretch { layer, axis: 0 },
         "diffuse stretch v" => ShadeTarget::Stretch { layer, axis: 1 },
         "diffuse rotation" => ShadeTarget::Rotation,
+        "normal offset u" => ShadeTarget::Offset {
+            layer: normal,
+            axis: 0,
+        },
+        "normal offset v" => ShadeTarget::Offset {
+            layer: normal,
+            axis: 1,
+        },
+        "normal stretch u" => ShadeTarget::Stretch {
+            layer: normal,
+            axis: 0,
+        },
+        "normal stretch v" => ShadeTarget::Stretch {
+            layer: normal,
+            axis: 1,
+        },
         _ => return None,
     })
 }

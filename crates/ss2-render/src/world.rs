@@ -201,13 +201,23 @@ impl ShadeLook {
 pub(crate) struct AnimatedMaterial {
     buffer: wgpu::Buffer,
     /// The uniform as built.
-    uniform: [f32; 44],
+    uniform: AnimatedUniform,
     /// The look's numbers before the modifiers.
     frame: ShadeFrame,
     animation: Arc<ShadeAnimation>,
-    /// How many shade textures the look draws, and whether it draws its add texture.
-    shades: usize,
-    add: bool,
+}
+
+/// The uniform an [`AnimatedMaterial`] rewrites.
+enum AnimatedUniform {
+    /// The world shader's.
+    World {
+        floats: [f32; 44],
+        /// How many shade textures the look draws, and whether it draws its add texture.
+        shades: usize,
+        add: bool,
+    },
+    /// A normal-mapped pass's (`passes.wgsl`).
+    NormalMapped([f32; passes::PASS_FLOATS]),
 }
 
 impl AnimatedMaterial {
@@ -215,9 +225,22 @@ impl AnimatedMaterial {
     fn update(&self, queue: &wgpu::Queue, time: f64) {
         let mut frame = self.frame;
         self.animation.apply(time, &mut frame);
-        let mut u = self.uniform;
-        write_frame(&mut u, &frame, self.shades, self.add);
-        queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&u));
+        match &self.uniform {
+            AnimatedUniform::World {
+                floats,
+                shades,
+                add,
+            } => {
+                let mut u = *floats;
+                write_frame(&mut u, &frame, *shades, *add);
+                queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&u));
+            }
+            AnimatedUniform::NormalMapped(floats) => {
+                let mut u = *floats;
+                passes::write_normal_mapped_frame(&mut u, &frame);
+                queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&u));
+            }
+        }
     }
 }
 
@@ -1731,11 +1754,13 @@ impl WorldGpu {
         });
         let animated = animation.map(|(s, animation)| AnimatedMaterial {
             buffer: params,
-            uniform,
+            uniform: AnimatedUniform::World {
+                floats: uniform,
+                shades: shade_count(&s.views),
+                add: s.look.add.is_some() && s.views[3].is_some(),
+            },
             frame: s.look.frame(),
             animation,
-            shades: shade_count(&s.views),
-            add: s.look.add.is_some() && s.views[3].is_some(),
         });
         (group, animated)
     }

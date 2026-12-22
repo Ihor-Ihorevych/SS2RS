@@ -53,7 +53,7 @@ What works today:
 The engine is a behaviour port: it is made to act like the original, but some places still do not.
 
 - **Scripts and special moments.** A few scripted sequences, one-shot events and rarely used script commands are missing or not exact, so a chapter can stall, or an event can fire late. A test bot has not finished `1_6`, `3_3` and `5_6`; no engine fault is proven there, but a player still has to confirm that they can be finished.
-- **Look.** The original's shaders are not translated: water, glass and some special surfaces look different.
+- **Look.** The original's shaders are not translated: glass and some special surfaces look different.
 - **Options that do nothing yet:** model detail, maximum decals.
 - **Not done:** mods, a dedicated server. **Android** is experimental: tried on one phone, with small menus. Co-op over the network works but is young: see the [co-op guide](docs/COOP.md).
 - **Departure from the original on purpose:** your own weapons cannot destroy houses, towers and walls (one switch in `crates/ss2-game/src/entities_breakables.rs`).
