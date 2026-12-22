@@ -71,7 +71,7 @@ fn a_host_that_disagrees_rewinds_and_replays_with_a_smooth_correction() {
     let (mut host, mut replica) = pair();
     let mut snapshots = std::collections::VecDeque::new();
     let mut before = Vec3::ZERO;
-    for tick in 1..=60u32 {
+    for tick in 1..=90u32 {
         let input = walk_forward(tick);
         if tick == 30 {
             // The host holds the client back (a wall the client did not know of): put the body
@@ -348,4 +348,47 @@ fn the_fire_sequence_counts_the_missile_shots_of_a_client_and_skips_zero() {
         replica.end_predicted_shot(true);
     }
     assert_eq!(replica.next_fire_seq(), 1);
+}
+
+/// T08-071 part 7: what is on the screen, not only `visual_feet`: the camera drawn from does not move
+/// when the correction comes (the offset was added twice: by the prediction to the camera and again
+/// by `rendered_camera`), and the replay leaves the view, the weapon's bob and the footsteps alone.
+#[test]
+fn a_correction_shows_neither_in_the_drawn_camera_nor_a_second_time() {
+    let (mut host, mut replica) = pair();
+    let mut snapshots = std::collections::VecDeque::new();
+    for tick in 1..=40u32 {
+        let input = walk_forward(tick);
+        if tick == 30 {
+            let at = host.player_info(PlayerSlot(1)).unwrap().feet;
+            host.as_player(PlayerSlot(1), |s| s.teleport(at + Vec3::Z * 0.5));
+        }
+        tick_both(&mut host, &mut replica, tick, input);
+        snapshots.push_back((tick, encode_snapshot(&host, PlayerSlot(1))));
+        if snapshots.len() <= 6 {
+            continue;
+        }
+        let (acked, bytes) = snapshots.pop_front().unwrap();
+        // The mouse turns the view on a frame between two ticks.
+        let turned = replica.turn_view(ss2_core::math::Vec2::new(0.1, 0.0));
+        replica.take_combat_fx();
+        let drawn = replica.rendered_camera(1.5).position;
+        let bob = replica.view();
+        apply_snapshot(&mut replica, acked, acked, &bytes);
+        assert_eq!((replica.camera.yaw(), replica.camera.pitch()), turned);
+        assert_eq!(replica.view(), bob);
+        assert!(replica.take_combat_fx().is_empty());
+        let moved = (replica.rendered_camera(1.5).position - drawn).length();
+        assert!(
+            moved < 0.01,
+            "tick {tick}: the drawn camera jumped {moved} m"
+        );
+        if replica.prediction_stats().corrections == 1 {
+            // Shots leave from the true eye, not the drawn one.
+            let eye = replica.walker.eye(&replica.walk);
+            assert_eq!(replica.camera().position, eye);
+            return;
+        }
+    }
+    panic!("no correction: {:?}", replica.prediction_stats());
 }

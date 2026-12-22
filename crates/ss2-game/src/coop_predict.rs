@@ -9,12 +9,13 @@
 //!   local player after the input `acked_input_tick`. If the stored prediction of that tick is
 //!   within [`POSITION_TOLERANCE`] and [`VELOCITY_TOLERANCE`], nothing happens. Otherwise the walker
 //!   is **rewound** to the host's position, velocity and grounded flag and every input after
-//!   the acknowledged one is **replayed** with the same controller code. The jump between where the player
-//!   was drawn and where they now are is kept as a visual offset that decays by
-//!   [`SMOOTH_TAU`] (about 100 ms to be gone); [`PlaySession::feet`] is the true predicted
-//!   position, the camera shows the smoothed one. Past [`SNAP_DISTANCE`] (a respawn, a teleport)
-//!   the player is put at the host's place at once. The view angles are never corrected: the
-//!   mouse wins.
+//!   the acknowledged one is **replayed** with the same controller code. The jump between where the player's
+//!   eye was drawn and where it now is is kept as a visual offset that decays ([`SMOOTH_TAU`], never
+//!   faster than [`SLIDE_SPEED`] while it is small). [`PlaySession::feet`] and [`PlaySession::camera`] are
+//!   the true predicted place (shots leave from it); only [`PlaySession::rendered_camera`] adds the offset.
+//!   Past [`SNAP_DISTANCE`] (a respawn, a teleport) the player is put at the host's place at once. The view
+//!   angles are never corrected: the mouse wins. Nothing a replayed step does is seen or heard a second
+//!   time (`Feel`).
 //! * Each frame, [`PlaySession::set_render_time_us`] with `server_time - interpolation_delay`
 //!   (in the host's tick clock, see [`tick_time_us`]): the other players and the puppets are then
 //!   drawn between the two snapshots around that time ([`RemoteInterpolator`]), extrapolated for at most
@@ -57,8 +58,14 @@ pub const POSITION_TOLERANCE: f32 = 0.02;
 pub const VELOCITY_TOLERANCE: f32 = 0.25;
 /// Further off than this the player is put at the host's place at once, metres.
 pub const SNAP_DISTANCE: f32 = 2.0;
-/// The time constant of the visual correction, seconds: 95 % is gone after three of them.
-pub const SMOOTH_TAU: f32 = 0.035;
+/// The time constant of the visual correction, seconds.
+pub const SMOOTH_TAU: f32 = 0.07;
+/// The fastest a small visual correction slides, metres per second (T08-071: an exponential decay alone moved
+/// the eye by up to 12 cm in the first frame after a shove).
+pub const SLIDE_SPEED: f32 = 1.5;
+/// A correction longer than [`SLIDE_SPEED`] / this slides faster, in proportion, per second: a big one must
+/// not leave the eye far from the body for long.
+const SLIDE_RATE: f32 = 3.0;
 /// How far past the newest snapshot a remote entity is guessed forward, microseconds.
 pub const MAX_EXTRAPOLATION_US: u64 = 150_000;
 /// A remote entity that moves further than this between two snapshots was teleported: no blend.
@@ -154,7 +161,10 @@ impl Prediction {
 
     fn tick(&mut self, dt: f32) {
         self.clock += f64::from(dt.max(0.0));
-        self.offset *= (-dt.max(0.0) / SMOOTH_TAU).exp();
+        let dt_s = dt.max(0.0);
+        let step = self.offset * (1.0 - (-dt_s / SMOOTH_TAU).exp());
+        let cap = SLIDE_SPEED.max(self.offset.length() * SLIDE_RATE) * dt_s;
+        self.offset -= step.clamp_length_max(cap);
         if self.offset.length_squared() < 1.0e-8 {
             self.offset = Vec3::ZERO;
         }
@@ -237,11 +247,6 @@ pub(super) fn predict(s: &mut PlaySession, tick: u32, input: &NetInput, dt: f32)
         grip,
     });
     p.tick(dt);
-    let offset = p.offset;
-    if offset != Vec3::ZERO {
-        let at = s.camera.position() + offset;
-        s.camera.set_position(at);
-    }
 }
 
 /// The host's word about the local player, after its input `acked`; the active seat of `s` is the
@@ -250,9 +255,65 @@ pub(super) fn reconcile(s: &mut PlaySession, acked: u32, host: &PlayerNet) {
     let Some(mut pred) = s.replica.as_mut().map(|r| std::mem::take(&mut r.predict)) else {
         return;
     };
+    let feel = Feel::of(s);
     reconcile_with(s, &mut pred, acked, host);
+    feel.restore(s);
     if let Some(r) = s.replica.as_mut() {
         r.predict = pred;
+    }
+}
+
+/// What the player sees and hears of his own steps (T08-071). A replay runs ticks that were already
+/// shown, so everything a step advances for the presentation is put back after it: otherwise each
+/// correction moved the walk bob and the landing dip on by the replayed ticks, played their footsteps
+/// and cries again, and set the view back to the last sent tick's (losing the mouse movement of the
+/// frames since).
+struct Feel {
+    view: crate::player_view::PlayerView,
+    angles: (f32, f32),
+    voice: crate::world_sounds::PlayerVoice,
+    breath: crate::fluids::Breath,
+    saw_shake: crate::circular_saw::SawShake,
+    third_person: crate::third_person::ThirdPerson,
+    grenade: super::grenade::Throwing,
+    spawn_protection: f32,
+    since_use: f32,
+    death_message: f32,
+    fx: usize,
+    sounds: (usize, usize),
+}
+
+impl Feel {
+    fn of(s: &PlaySession) -> Self {
+        Self {
+            view: s.view,
+            angles: (s.camera.yaw(), s.camera.pitch()),
+            voice: s.voice,
+            breath: s.breath,
+            saw_shake: s.saw_shake,
+            third_person: s.third_person,
+            grenade: s.grenade,
+            spawn_protection: s.spawn_protection,
+            since_use: s.since_use,
+            death_message: s.death_message,
+            fx: s.fx.len(),
+            sounds: s.gameplay().world_sounds_pending(),
+        }
+    }
+
+    fn restore(self, s: &mut PlaySession) {
+        s.view = self.view;
+        s.camera.set_view(self.angles.0, self.angles.1);
+        s.voice = self.voice;
+        s.breath = self.breath;
+        s.saw_shake = self.saw_shake;
+        s.third_person = self.third_person;
+        s.grenade = self.grenade;
+        s.spawn_protection = self.spawn_protection;
+        s.since_use = self.since_use;
+        s.death_message = self.death_message;
+        s.fx.truncate(self.fx);
+        s.gameplay_mut().truncate_world_sounds(self.sounds);
     }
 }
 
@@ -289,7 +350,7 @@ fn reconcile_with(s: &mut PlaySession, pred: &mut Prediction, acked: u32, host: 
         pred.base = Some(stored);
         return;
     }
-    let drawn = s.walker.position + pred.offset;
+    let drawn = s.walker.eye(&s.walk) + pred.offset;
     // T08-071: the stored steps were taken with puppet poses carried past the newest snapshot; now the
     // snapshots up to the acknowledged tick have arrived, so run them again with the exact poses and
     // judge that.
@@ -315,14 +376,7 @@ fn reconcile_with(s: &mut PlaySession, pred: &mut Prediction, acked: u32, host: 
                 entry.walker = s.walker.clone();
                 entry.grip = s.grip.clone();
             }
-            let offset = drawn - s.walker.position;
-            pred.offset = if offset.length() > SNAP_DISTANCE {
-                Vec3::ZERO
-            } else {
-                offset
-            };
-            let eye = s.walker.eye(&s.walk) + pred.offset;
-            s.camera.set_position(eye);
+            keep_drawn_eye(s, pred, drawn);
             pred.resims += 1;
             return;
         }
@@ -345,19 +399,24 @@ fn reconcile_with(s: &mut PlaySession, pred: &mut Prediction, acked: u32, host: 
         entry.walker = s.walker.clone();
         entry.grip = s.grip.clone();
     }
-    let offset = drawn - s.walker.position;
-    pred.offset = if offset.length() > SNAP_DISTANCE {
-        Vec3::ZERO
-    } else {
-        offset
-    };
-    let eye = s.walker.eye(&s.walk) + pred.offset;
-    s.camera.set_position(eye);
+    keep_drawn_eye(s, pred, drawn);
     if error <= POSITION_TOLERANCE {
         pred.velocity_fixes += 1;
     } else {
         pred.note_correction(error, false);
     }
+}
+
+/// After a replay: the camera is at the corrected eye, and the offset keeps the eye drawn where it was.
+fn keep_drawn_eye(s: &mut PlaySession, pred: &mut Prediction, drawn: Vec3) {
+    let eye = s.walker.eye(&s.walk);
+    let offset = drawn - eye;
+    pred.offset = if offset.length() > SNAP_DISTANCE {
+        Vec3::ZERO
+    } else {
+        offset
+    };
+    s.camera.set_position(eye);
 }
 
 /// How far the stored prediction is from the host's feet, metres, **after** the snapshot's own rounding is
@@ -463,7 +522,7 @@ impl PlaySession {
             .unwrap_or_default()
     }
 
-    /// Where the local player is drawn: the predicted feet plus the correction that is still
+    /// Where the local player is drawn: the predicted feet plus the correction of the view that is still
     /// fading ([`SMOOTH_TAU`]).
     #[must_use]
     pub fn visual_feet(&self) -> Vec3 {

@@ -67,6 +67,65 @@ struct Scene {
     host: PlaySession,
     replica: PlaySession,
     bodies: Vec<(EntityId, Vec3, Walk)>,
+    motion: Motion,
+}
+
+/// What the player sees of the corrections (T08-071 part 7): per client frame, how far the drawn eye
+/// moved beyond the walker's own speed, and how far the weapon's bob moved, metres.
+#[derive(Default)]
+struct Motion {
+    eye: Vec<f32>,
+    weapon: Vec<f32>,
+    /// The part of the drawn eye's step that is not the walker's own predicted step: corrections only.
+    jerk: Vec<f32>,
+    /// The walker's eye before and after this frame's predicted step.
+    own: (Vec3, Vec3),
+    last: Option<(Vec3, Vec3)>,
+    /// Footstep effects the replica queued.
+    steps: usize,
+}
+
+impl Motion {
+    fn frame(&mut self, replica: &mut PlaySession) {
+        let camera = replica.rendered_camera(16.0 / 9.0);
+        // Without the landing dip, which is the player's own.
+        let eye = camera.position - camera.up() * replica.view().camera_damping_offset();
+        let weapon = replica.view().weapon_offset(1.0);
+        if let Some((last_eye, last_weapon)) = self.last {
+            let expected = replica.walker.velocity * DT;
+            self.eye.push((eye - last_eye - expected).length());
+            self.jerk
+                .push((eye - last_eye - (self.own.1 - self.own.0)).length());
+            self.weapon.push((weapon - last_weapon).length());
+        }
+        self.last = Some((eye, weapon));
+        self.steps += replica
+            .take_combat_fx()
+            .iter()
+            .filter(|f| matches!(f, crate::combat_fx::CombatFx::Step { .. }))
+            .count();
+    }
+
+    fn report(&self, name: &str) -> (f32, usize) {
+        let rms = |v: &[f32]| (v.iter().map(|x| x * x).sum::<f32>() / v.len().max(1) as f32).sqrt();
+        let max = |v: &[f32]| v.iter().copied().fold(0.0, f32::max);
+        let over = self.eye.iter().filter(|e| **e > 0.03).count();
+        eprintln!(
+            "T08-071 {name}: eye excess rms {:.4} max {:.3} over-3cm {over}; weapon step rms {:.4} max {:.3}; footsteps {}",
+            rms(&self.eye),
+            max(&self.eye),
+            rms(&self.weapon),
+            max(&self.weapon),
+            self.steps
+        );
+        let shown = self.jerk.iter().filter(|e| **e > 0.01).count();
+        eprintln!(
+            "T08-071 {name}: correction motion rms {:.4} max {:.3} frames-over-1cm {shown}",
+            rms(&self.jerk),
+            max(&self.jerk)
+        );
+        (rms(&self.jerk), over)
+    }
 }
 
 fn scene(bodies: &[(Vec3, f32, Walk)]) -> Scene {
@@ -97,6 +156,7 @@ fn scene(bodies: &[(Vec3, f32, Walk)]) -> Scene {
         host,
         replica,
         bodies: list,
+        motion: Motion::default(),
     }
 }
 
@@ -147,6 +207,7 @@ fn run_with(
         host,
         replica,
         bodies,
+        motion,
     } = scene;
     let mut to_host: VecDeque<(u32, u32, NetInput)> = VecDeque::new();
     let mut to_client: VecDeque<(u32, u32, u32, Vec<u8>)> = VecDeque::new();
@@ -155,7 +216,9 @@ fn run_with(
     for tick in 1..=ticks {
         // The client.
         let input = drive(tick);
+        let before = replica.walker.eye(&replica.walk);
         replica.predict(tick, &input, DT);
+        motion.own = (before, replica.walker.eye(&replica.walk));
         to_host.push_back((tick + UP, tick, input));
         // The host, one tick per client tick, with the newest input that has arrived.
         host_tick += 1;
@@ -188,6 +251,7 @@ fn run_with(
         }
         let render = (tick + 1).saturating_sub(DOWN + INTERPOLATION_TICKS);
         replica.set_render_time_us(tick_time_us(render));
+        motion.frame(replica);
     }
     replica.prediction_stats()
 }
@@ -228,6 +292,7 @@ fn standing_heavy_characters_around_the_seat_cause_few_corrections() {
     let mut s = scene(&ring(Walk::Stand, 5000.0));
     let stats = run(&mut s, TICKS);
     let per_minute = report("standing heavy", &stats, TICKS);
+    s.motion.report("standing heavy");
     assert_eq!(stats.snaps, 0, "{stats:?}");
     assert!(per_minute < 5.0, "{stats:?}");
 }
@@ -243,6 +308,7 @@ fn pacing_heavy_characters_around_the_seat_cause_few_corrections() {
     ));
     let stats = run(&mut s, TICKS);
     let per_minute = report("pacing heavy", &stats, TICKS);
+    s.motion.report("pacing heavy");
     assert_eq!(stats.snaps, 0, "{stats:?}");
     // Open (T08-071): a body that paces to and fro at 2 m/s into the seat still costs about 8 small
     // corrections a minute (5 to 9 cm, at the turns; was 48, then 16 before the acknowledged steps were judged again with the exact poses): the puppets' snapshot poses come in 1.6 cm
@@ -256,6 +322,7 @@ fn shoved_light_characters_around_the_seat_cause_few_corrections() {
     let mut s = scene(&ring(Walk::Stand, 10.0));
     let stats = run(&mut s, TICKS);
     let per_minute = report("light shoved", &stats, TICKS);
+    s.motion.report("light shoved");
     assert_eq!(stats.snaps, 0, "{stats:?}");
     assert!(per_minute < 5.0, "{stats:?}");
 }
@@ -281,6 +348,7 @@ fn hits_on_the_seat_cause_at_most_two_corrections_each() {
     let stats = run_hit(&mut s, TICKS, Some(Vec3::new(3.0, 0.0, 4.0)));
     let hits = TICKS / 120;
     report("hits", &stats, TICKS);
+    s.motion.report("hits");
     assert_eq!(stats.snaps, 0, "{stats:?}");
     assert!(stats.corrections <= u64::from(hits) * 2, "{stats:?}");
 }

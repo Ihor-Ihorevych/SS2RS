@@ -11,7 +11,7 @@ use crate::projectile::{ProjectileId, ProjectileSpawn};
 use crate::weapon_data::{AmmoKind, Inventory};
 
 /// What the session keeps between two throws.
-#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub(super) struct Throwing {
     /// Read at the first throw.
