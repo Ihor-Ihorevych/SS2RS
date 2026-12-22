@@ -1786,6 +1786,15 @@ impl PlaySession {
             tracing::debug!(attacker = ?attacker, "T09-113: the shot has no solution, nothing fires");
             return;
         };
+        // `bp_bAddShooterVelocity`: a flat shot also carries how fast the shooter runs along it.
+        let speed = match shot {
+            EnemyShot::Projectile(class, _)
+                if class.add_shooter_velocity && !class.falls_under_gravity =>
+            {
+                speed.map(|s| aim::with_shooter_velocity(direction, s, puppet.velocity))
+            }
+            _ => speed,
+        };
         let frame = aim::frame_of(direction);
         let ring = aim.spec.ring_at(aim.ratio);
         // T09-116: what stands between the eye and the muzzle is hit; nothing is shot through it.

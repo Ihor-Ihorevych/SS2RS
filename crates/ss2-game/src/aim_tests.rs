@@ -381,3 +381,16 @@ fn the_barrel_clamp_turns_a_shot_at_a_foe_behind_the_puppet_only_so_far() {
         "{heading}"
     );
 }
+
+#[test]
+fn a_shot_takes_the_shooters_speed_along_its_direction() {
+    let ahead = Vec3::NEG_Z;
+    for (shooter, speed) in [
+        (Vec3::ZERO, 30.0),
+        (Vec3::new(0.0, 0.0, -10.0), 40.0),
+        (Vec3::new(0.0, 0.0, 10.0), 20.0),
+        (Vec3::new(10.0, 0.0, 0.0), 30.0),
+    ] {
+        assert!((with_shooter_velocity(ahead, 30.0, shooter) - speed).abs() < 1e-5);
+    }
+}
