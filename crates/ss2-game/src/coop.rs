@@ -69,11 +69,13 @@ pub mod pressed {
     /// T08-075: a fire press while a camera sequence plays on this client (the original's `UserBreak` call to the
     /// host): the host breaks the camera as if its own player had pressed fire.
     pub const SKIP_CAMERA: u16 = 1 << 5;
+    /// T09-012: mark the place the player looks at for the team.
+    pub const PING: u16 = 1 << 6;
 }
 
 /// Revision of the bytes of [`NetInput`] on the wire. Raise it (never lower it) when a field or the meaning of a bit
 /// changes: it is part of the number the connect handshake carries (T08-080).
-pub const INPUT_LAYOUT: u16 = 1;
+pub const INPUT_LAYOUT: u16 = 2;
 
 /// What one player does on one tick, as sent to the host.
 ///

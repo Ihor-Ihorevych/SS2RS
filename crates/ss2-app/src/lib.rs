@@ -68,6 +68,7 @@ mod net_options;
 mod options;
 mod outline_shadow;
 mod particles_view;
+mod ping_marks;
 mod play;
 mod play_input;
 mod player_sound;

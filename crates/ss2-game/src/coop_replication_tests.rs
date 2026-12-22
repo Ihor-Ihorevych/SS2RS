@@ -1859,6 +1859,26 @@ fn a_one_shot_static_sound_survives_the_replicas_rebuild() {
     assert_eq!(replica.gameplay_mut().take_static_sound_commands(), [once]);
 }
 
+/// T08-022c: a co-op save loaded by one player alone has no ghost of the other.
+#[test]
+fn a_co_op_save_loaded_alone_has_one_player() {
+    let (mut host, _) = pair();
+    host.seat_player(PlayerSlot(1), "A");
+    host.step_seats(&[], DT);
+    assert_eq!(host.player_count(), 2);
+    assert_eq!(host.gameplay().players().count(), 2);
+    let bytes = host.save_state().expect("encodes");
+    let mut alone = session();
+    alone.load_state(&bytes).expect("loads");
+    assert_eq!(alone.player_count(), 1);
+    assert_eq!(alone.gameplay().players().count(), 1);
+    // With the player there again it is two.
+    assert!(alone.seat_player(PlayerSlot(1), "A"));
+    alone.step_seats(&[], DT);
+    assert_eq!(alone.player_count(), 2);
+    assert_eq!(alone.gameplay().players().count(), 2);
+}
+
 /// T08-083: the co-op copy of the sound commands is not saved, a save that has it loads, and a host goes on copying.
 #[test]
 fn the_static_sound_tap_is_not_saved() {
@@ -1952,4 +1972,46 @@ fn a_clients_respawn_prompt_and_lives_follow_the_host() {
     apply_snapshot(&mut replica, 5, 0, &encode_snapshot(&host, PlayerSlot(1)));
     assert!(!replica.waiting_to_respawn());
     assert!(replica.out_of_lives_in_team());
+}
+
+/// T09-012: a press of the mark key marks what the player looks at, once, for everybody.
+#[test]
+fn a_mark_is_where_the_player_looks_and_is_told_once() {
+    let (mut host, _) = pair();
+    host.seat_player(PlayerSlot(1), "A");
+    let looking_down = |pressed| NetInput {
+        pitch: -1.2,
+        pressed,
+        ..NetInput::default()
+    };
+    let one = PlayerSlot(1);
+    host.step_seats(&[(one, looking_down(0))], DT);
+    let _ = take_events(&mut host);
+    for _ in 0..40 {
+        host.step_seats(&[(one, looking_down(crate::coop::pressed::PING))], DT);
+    }
+    let pings = host.take_pings();
+    assert_eq!(pings.len(), 1, "a held key is one mark");
+    assert!(pings[0].slot == one && !pings[0].enemy);
+    let feet = host.player_info(one).unwrap().feet;
+    assert!(
+        (pings[0].at.y - feet.y).abs() < 0.2,
+        "on the floor: {pings:?}"
+    );
+    assert!(pings[0].at.distance(feet) < 2.0);
+    let told = take_events(&mut host)
+        .iter()
+        .filter(|b| matches!(NetEvent::decode(b), Some(NetEvent::Ping { .. })))
+        .count();
+    assert_eq!(told, 1);
+    // Hammered, it is not a flood.
+    for i in 0..20u16 {
+        let bit = if i % 2 == 0 {
+            0
+        } else {
+            crate::coop::pressed::PING
+        };
+        host.step_seats(&[(one, looking_down(bit))], DT);
+    }
+    assert!(host.take_pings().len() <= 1);
 }

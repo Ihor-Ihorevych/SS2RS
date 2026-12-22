@@ -45,6 +45,8 @@ pub enum TouchButton {
     Netricsa,
     /// The pause menu.
     Pause,
+    /// Mark a place for the team (only in a co-op game, [`TouchControls::set_team`]).
+    Mark,
 }
 
 impl TouchButton {
@@ -62,6 +64,7 @@ impl TouchButton {
             TouchButton::NextWeapon => ">",
             TouchButton::Netricsa => "NET",
             TouchButton::Pause => "II",
+            TouchButton::Mark => "MARK",
         }
     }
 
@@ -246,7 +249,7 @@ const fn slot(button: TouchButton, corner: Corner, x: f32, y: f32, radius: f32) 
 
 /// The right-handed layout (the left-handed one is its mirror image). The thumb rests at the lower right: fire under it,
 /// the others in an arc around it.
-const SLOTS: [Slot; 11] = [
+const SLOTS: [Slot; 12] = [
     slot(TouchButton::Fire, Corner::BottomRight, 0.17, 0.27, 0.115),
     slot(TouchButton::AltFire, Corner::BottomRight, 0.37, 0.14, 0.08),
     slot(TouchButton::Jump, Corner::BottomRight, 0.12, 0.48, 0.08),
@@ -254,6 +257,7 @@ const SLOTS: [Slot; 11] = [
     slot(TouchButton::Use, Corner::BottomRight, 0.58, 0.52, 0.065),
     slot(TouchButton::Grenade, Corner::BottomRight, 0.56, 0.30, 0.055),
     slot(TouchButton::Sprint, Corner::BottomLeft, 0.10, 0.50, 0.06),
+    slot(TouchButton::Mark, Corner::BottomLeft, 0.10, 0.66, 0.05),
     slot(
         TouchButton::PreviousWeapon,
         Corner::TopMiddle,
@@ -302,6 +306,7 @@ struct Stick {
 pub struct TouchControls {
     settings: TouchSettings,
     mode: TouchMode,
+    team: bool,
     window: (f32, f32),
     insets: (f32, f32, f32, f32),
     safe: Safe,
@@ -321,6 +326,7 @@ impl TouchControls {
         let mut controls = Self {
             settings: settings.sanitized(),
             mode: TouchMode::Play,
+            team: false,
             window: (0.0, 0.0),
             insets: (0.0, 0.0, 0.0, 0.0),
             safe: Safe {
@@ -365,6 +371,11 @@ impl TouchControls {
             self.mode = mode;
             self.release_all();
         }
+    }
+
+    /// Whether this is a co-op game: only then is there a button to mark a place with.
+    pub fn set_team(&mut self, team: bool) {
+        self.team = team;
     }
 
     /// The window is `width` by `height` pixels and the system covers `insets` (left, top, right, bottom) of it.
@@ -429,7 +440,7 @@ impl TouchControls {
 
     fn live(&self, button: TouchButton) -> bool {
         match self.mode {
-            TouchMode::Play => true,
+            TouchMode::Play => self.team || button != TouchButton::Mark,
             TouchMode::NetricsaOpen => button == TouchButton::Netricsa,
         }
     }
@@ -1019,6 +1030,17 @@ mod tests {
         let at = center_of(&c, TouchButton::Netricsa);
         down(&mut c, 4, at);
         assert_eq!(c.take_outputs(), vec![pressed(TouchButton::Netricsa, true)]);
+    }
+
+    #[test]
+    fn the_mark_button_is_there_only_in_a_team() {
+        let mut c = controls();
+        let at = center_of(&c, TouchButton::Mark);
+        assert_ne!(c.button_at(at), Some(TouchButton::Mark));
+        c.set_team(true);
+        assert_eq!(c.button_at(at), Some(TouchButton::Mark));
+        c.set_mode(TouchMode::NetricsaOpen);
+        assert_ne!(c.button_at(at), Some(TouchButton::Mark));
     }
 
     #[test]

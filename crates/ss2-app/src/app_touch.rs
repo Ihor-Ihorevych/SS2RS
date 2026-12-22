@@ -25,7 +25,7 @@ use ss2_platform_api::{
 };
 
 use super::{App, Phase, Scene};
-use crate::controls::{ALT_FIRE, CROUCH, DISPLAY_NETRICSA, FIRE, GRENADE, JUMP, SPRINT, USE};
+use crate::controls::{ALT_FIRE, CROUCH, DISPLAY_NETRICSA, FIRE, GRENADE, JUMP, PING, SPRINT, USE};
 use ss2_ui::level_select::LevelPicker;
 
 /// The id the mouse's finger has when the mouse stands in for one.
@@ -47,6 +47,7 @@ fn action_of(button: TouchButton) -> Option<&'static str> {
         TouchButton::PreviousWeapon => "previous_weapon",
         TouchButton::NextWeapon => "next_weapon",
         TouchButton::Netricsa => DISPLAY_NETRICSA,
+        TouchButton::Mark => PING,
         TouchButton::Pause => return None,
     })
 }
@@ -333,9 +334,11 @@ impl App {
             TouchMode::Play
         };
         let settings = self.touch_prefs.settings;
+        let team = self.coop.is_some();
         let controls = self
             .touch_controls
             .get_or_insert_with(|| TouchControls::new(settings, width, height));
+        controls.set_team(team);
         controls.set_screen(
             width,
             height,
@@ -391,9 +394,11 @@ impl App {
             return;
         }
         let settings = self.touch_prefs.settings;
+        let team = self.coop.is_some();
         let controls = self
             .touch_controls
             .get_or_insert_with(|| TouchControls::new(settings, window.0, window.1));
+        controls.set_team(team);
         controls.set_screen(
             window.0,
             window.1,
@@ -556,6 +561,7 @@ mod tests {
             TouchButton::PreviousWeapon,
             TouchButton::NextWeapon,
             TouchButton::Netricsa,
+            TouchButton::Mark,
         ] {
             let action = action_of(button).expect("an action");
             let keys = crate::controls::KeyMap::standard();

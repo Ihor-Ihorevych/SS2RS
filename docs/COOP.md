@@ -99,6 +99,10 @@ Co-op uses **plain UDP**, one port, default **25600** (and TCP through a tunnel,
   with a bitmap of the 64 before it, and a snapshot counts as lost only when its bit stays clear, so a client that
   confirms less often than the host sends loses nothing on the board (a link with no impairment shows 0.0 %); a client
   that does not answer at all shows "-" and not a loss. The client's own figure is the measured one of `net_graph`. The key can be rebound in the controls menu (it is the scoreboard action).
+- **G** (down on a gamepad's cross, the MARK button of a touch screen; it can be rebound) marks the place you look at for the
+  team (T09-012; the original has no such thing). Every screen shows it for 6 s with your name and the distance; a place out
+  of sight sits at the edge of the screen with an arrow. A mark on an enemy is red and stays where the enemy stood. A player
+  has one mark at a time, and three a second at most. The host finds the place from the view your input carries.
 - **`players`** in the console (host and client) lists the seats: slot, name, ping, kills, alive.
 - **Names** (T08-069): the host's own seat uses the host's name (`--name`, the menu field or the saved one, `Sam` if
   none), a client's seat the name in its join. The host sends the names of all seats as a roster event when seats change
