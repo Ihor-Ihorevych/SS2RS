@@ -760,3 +760,21 @@ fn a_joiner_that_never_says_ready_is_streamed_to_after_the_timeout() {
     assert!(!rt.link().snapshots.is_empty());
     assert_eq!(game.resynced, [1]);
 }
+
+/// T08-081: a waiting client says "ready" with every frame; a host that is busy with something else keeps one.
+#[test]
+fn a_busy_host_keeps_one_ready_of_each_seat() {
+    let mut rt = HostRuntime::new(FakeHostLink::default());
+    let mut game = FakeGame::default();
+    rt.begin_level(&mut game, "1_1_jungle");
+    join(&mut rt, &mut game, 1);
+    for _ in 0..100 {
+        rt.link_mut()
+            .incoming
+            .push(HostLinkEvent::Ready { slot: 1, stamp: 2 });
+        rt.idle(0);
+    }
+    assert_eq!(rt.deferred_len(), 1);
+    rt.frame(&mut game, &NetInput::default(), TICK, 0);
+    assert_eq!(rt.loading().count(), 0);
+}

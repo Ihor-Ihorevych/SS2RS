@@ -1317,8 +1317,8 @@ fn the_roster_of_names_reaches_a_replica_before_and_after_its_first_snapshot() {
     assert!(take_events(&mut host).is_empty());
     host.set_player_name(PlayerSlot::HOST, "Boss");
     let again = take_events(&mut host);
-    // The roster, and the music with it (a state event repeated with the names).
-    assert!(again.len() <= 2);
+    // The roster, and the music and the camera with it (state events repeated with the names).
+    assert!(again.len() <= 3);
     for e in &again {
         replica.apply_event(e);
     }
@@ -1692,4 +1692,74 @@ fn script_clips_are_packed_into_events_that_fit() {
         assert!(bytes.len() <= MAX_EVENT_BYTES, "{}", bytes.len());
         assert!(NetEvent::decode(&bytes).is_some());
     }
+}
+
+// ---- T08-081: fixes of a code review ------------------------------------------------------------
+
+/// The camera is told again with the names: the client's play goes on, a client that was away ends its own, and one
+/// that was still loading shows it with its first snapshot.
+#[test]
+fn the_camera_is_retold_without_starting_over() {
+    let (mut host, mut replica, cam) = camera_pair(true);
+    joined(&mut host, &mut replica);
+    assert!(host.gameplay_mut().play_camera(cam, "Default"));
+    for _ in 0..3 {
+        host.step_seats(&[], DT);
+    }
+    deliver(&mut host, &mut replica);
+    let began = replica.gameplay().current_camera().unwrap().started_tick;
+    replica.gameplay_mut().replica_advance(1.0);
+    let mut told = Vec::new();
+    for _ in 0..70 {
+        told.extend(take_events(&mut host));
+    }
+    let started =
+        |b: &&Vec<u8>| matches!(NetEvent::decode(b), Some(NetEvent::CameraStarted { .. }));
+    let retold = told.iter().find(started).expect("retold").clone();
+    replica.apply_event(&retold);
+    assert_eq!(
+        replica.gameplay().current_camera().unwrap().started_tick,
+        began
+    );
+
+    // Still loading: the message comes before the first snapshot.
+    let (_, mut late, _) = camera_pair(true);
+    late.apply_event(&retold);
+    assert!(late.gameplay().current_camera().is_none());
+    apply_snapshot(&mut late, 9, 0, &encode_snapshot(&host, PlayerSlot(1)));
+    assert_eq!(late.gameplay().current_camera().expect("shown").entity, cam);
+
+    // The end was lost: the next telling ends it.
+    host.gameplay_mut().camera_user_break(cam);
+    host.step_seats(&[], DT);
+    let _ = take_events(&mut host);
+    for _ in 0..70 {
+        for e in take_events(&mut host) {
+            replica.apply_event(&e);
+        }
+    }
+    assert!(replica.gameplay().current_camera().is_none());
+}
+
+/// After the world was made again each snapshot is whole until one is confirmed: a lost first one would otherwise
+/// leave the client with partial ones only, which it drops.
+#[test]
+fn a_remade_world_is_sent_whole_until_a_snapshot_is_confirmed() {
+    let (mut host, _) = pair();
+    run(&mut host, 2);
+    assert!(host.seat_player(PlayerSlot(1), "Two"));
+    let partial = |host: &PlaySession, tick: u32, acked: &[u32]| {
+        host.coop_set_client_ack(1, tick, acked);
+        encode_snapshot_budgeted(host, PlayerSlot(1))[3] != 0
+    };
+    assert!(!partial(&host, 10, &[]));
+    assert!(partial(&host, 12, &[10]));
+    // The world is made again.
+    host.coop_views_resync_all();
+    assert!(
+        !partial(&host, 14, &[12]),
+        "an old confirmation does not count"
+    );
+    assert!(!partial(&host, 16, &[]), "the first one may be lost");
+    assert!(partial(&host, 18, &[14]));
 }
