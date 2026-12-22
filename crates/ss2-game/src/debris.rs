@@ -2,9 +2,10 @@
 //! destruction configuration (`docs/re/destruction.md`; the choice of a piece's place, way,
 //! speed, turning and time checked against the engine module).
 //!
-//! Presentation only: nothing in the game depends on where a piece is. **Stand-ins:** a piece is a
-//! point that falls, bounces off the static level losing most of its speed and then lies; it does
-//! not hurt and has no sound of its own.
+//! Presentation only: nothing in the game depends on where a piece is. A piece whose model has a
+//! mechanism is a box that tumbles over its corners and comes to lie on a side (`debris_box`,
+//! T07-007). **Stand-ins:** one without is a point that falls, bounces off the static level losing
+//! most of its speed and then lies; no piece hurts or has a sound of its own.
 //!
 //! **A piece breaks** (T09-201, the original's `ExplodeAndDie`): when it touches the level harder
 //! than its toughness takes ([`breaks_on_touch`]) and, if its file says so, when its time is up.
@@ -18,6 +19,9 @@
 //! heavy lump sinks, as the original's rigid pieces do under the solver's fluid force. A debris
 //! entity has no splash of its own (only props do). The lift and the drag are the stand-ins of
 //! [`crate::fluids`].
+
+#[path = "debris_box.rs"]
+mod boxes;
 
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_format_mdl::{DestructionConfig, DestructionDebris, Spread, WeightedDebris};
@@ -110,6 +114,24 @@ pub struct PieceBody {
     pub size: f32,
     /// Its mass in kilograms (T09-303: what a blast's impulse is shared by); 0 when unknown.
     pub mass: f32,
+    /// Half the box round its hulls, metres; 0 when unknown (the piece then moves as a point).
+    pub half: Vec3,
+    /// The middle of that box in the model's own space.
+    pub centre: Vec3,
+}
+
+impl PieceBody {
+    /// The same for the model drawn `stretch` times its size: the mass grows with the size, the volume with its
+    /// cube.
+    fn at_size(self, stretch: f32) -> Self {
+        Self {
+            density: self.density / (stretch * stretch),
+            size: self.size * stretch,
+            mass: self.mass * stretch,
+            half: self.half * stretch,
+            centre: self.centre * stretch,
+        }
+    }
 }
 
 /// What the model at `path` weighs, from its mechanism template (`None` for a model with none).
@@ -132,10 +154,12 @@ pub fn piece_body(vfs: &dyn Vfs, path: &str) -> Option<PieceBody> {
         },
         size: bounds.half_extents().y * 2.0,
         mass: mechanism.mass.max(0.0),
+        half: bounds.half_extents(),
+        centre: bounds.center(),
     })
 }
 
-/// The most pieces at once; the oldest goes first.
+/// The most pieces at once at full detail ([`Debris::set_limit`]); the oldest goes first.
 pub const MAX_PIECES: usize = 256;
 /// The most speed a blast's impulse adds to a piece, metres a second. A safety bound for the
 /// stepping (a piece must not cross a thin wall in one tick), not a rule of the original: the
@@ -262,18 +286,34 @@ pub struct Piece {
     /// It breaks when its time is up (`en_bExplodeOnTimer`) instead of just going.
     explode_on_timer: bool,
     resting: bool,
-    /// What it weighs against water, at its own size.
+    /// How long a box has been still on the ground, seconds.
+    still: f32,
+    /// What it weighs against water and its box, at its own size.
     body: PieceBody,
 }
 
 /// Every piece there is.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Debris {
     pieces: Vec<Piece>,
+    /// The most pieces kept.
+    limit: usize,
     rolls: Rolls,
     made: u64,
     /// The pieces that broke and are not yet taken ([`Self::take_broken`]).
     broken: Vec<ModelBreak>,
+}
+
+impl Default for Debris {
+    fn default() -> Self {
+        Self {
+            pieces: Vec::new(),
+            limit: MAX_PIECES,
+            rolls: Rolls::default(),
+            made: 0,
+            broken: Vec::new(),
+        }
+    }
 }
 
 /// One of `alternatives`, by their weights.
@@ -337,6 +377,13 @@ impl Debris {
         &self.pieces
     }
 
+    /// Keep at most this share (0 to 1) of [`MAX_PIECES`], at least one piece in eight; the oldest over it go now.
+    pub fn set_limit(&mut self, share: f32) {
+        self.limit = (MAX_PIECES as f32 * share.clamp(0.125, 1.0)) as usize;
+        let over = self.pieces.len().saturating_sub(self.limit);
+        self.pieces.drain(..over);
+    }
+
     /// Throw the pieces of `effect` of the model that broke `at`.
     pub fn spawn(&mut self, effect: &DestructionDebris, at: &ModelBreak) {
         self.spawn_weighing(effect, at, &|_| PieceBody::default());
@@ -374,7 +421,7 @@ impl Debris {
             {
                 continue;
             }
-            if self.pieces.len() >= MAX_PIECES {
+            if self.pieces.len() >= self.limit {
                 self.pieces.remove(0);
             }
             let own = body(&what.model);
@@ -392,12 +439,8 @@ impl Debris {
                 toughness: what.toughness,
                 explode_on_timer: what.explode_on_timer,
                 resting: false,
-                // Mass grows with the size, the volume with its cube.
-                body: PieceBody {
-                    density: own.density / (stretch * stretch),
-                    size: own.size * stretch,
-                    mass: own.mass * stretch,
-                },
+                still: 0.0,
+                body: own.at_size(stretch),
             });
         }
     }
@@ -438,12 +481,13 @@ impl Debris {
             let speed = (push.impulse * share / p.body.mass).min(MAX_BLAST_SPEED);
             p.velocity += way * speed;
             p.resting = false;
+            p.still = 0.0;
         }
     }
 
     /// Throw one piece of `model` (T09-215: a tool that flew off a character): from `position`
     /// turned as `rotation`, at `velocity` turning `spin` radians a second about each axis, for
-    /// `life` seconds.
+    /// `life` seconds. `body` is what its model weighs and its box ([`piece_body`]).
     #[allow(clippy::too_many_arguments)]
     pub fn fling(
         &mut self,
@@ -454,13 +498,14 @@ impl Debris {
         velocity: Vec3,
         spin: Vec3,
         life: f32,
+        body: PieceBody,
     ) {
         if !(position.is_finite() && velocity.is_finite() && spin.is_finite())
             || !(life > 0.0 && stretch > 0.0)
         {
             return;
         }
-        if self.pieces.len() >= MAX_PIECES {
+        if self.pieces.len() >= self.limit {
             self.pieces.remove(0);
         }
         self.made += 1;
@@ -477,7 +522,8 @@ impl Debris {
             toughness: 4,
             explode_on_timer: false,
             resting: false,
-            body: PieceBody::default(),
+            still: 0.0,
+            body: body.at_size(stretch),
         });
     }
 
@@ -512,7 +558,13 @@ impl Debris {
             }
             // A piece in water moves in finer steps: its lift is a stiff spring at the surface.
             let wet = p.wet(water).is_some();
-            let steps = if wet { WET_STEPS } else { 1 };
+            let steps = if wet {
+                WET_STEPS
+            } else if p.is_box() {
+                ((dt / boxes::LONGEST_STEP).ceil() as u32).clamp(1, boxes::MOST_STEPS)
+            } else {
+                1
+            };
             let h = dt / steps as f32;
             for _ in 0..steps {
                 let (lift, drag) = p.wet(water).map_or((0.0, 0.0), |(c, ratio)| {
@@ -526,6 +578,20 @@ impl Debris {
                 });
                 p.velocity += gravity * (h * (1.0 - lift));
                 p.velocity /= 1.0 + drag * h;
+                if p.is_box() {
+                    p.spin /= 1.0 + drag * h;
+                    if let Some(speed) = p.tumble(world, &statics, h)
+                        && breaks_on_touch(p.toughness, speed)
+                    {
+                        p.left = 0.0;
+                        p.explode_on_timer = true;
+                        break;
+                    }
+                    if p.resting {
+                        break;
+                    }
+                    continue;
+                }
                 let delta = p.velocity * h;
                 let hit = Ray::new(p.position, delta)
                     .and_then(|ray| world.raycast(&ray, delta.length() + SKIN, &statics));
@@ -590,7 +656,7 @@ impl Piece {
         if !size.is_finite() || size <= 0.0 {
             return None;
         }
-        let feet = self.position - Vec3::Y * (size * 0.5);
+        let feet = self.middle() - Vec3::Y * (size * 0.5);
         let column = water(feet, size)?;
         let ratio = column.height_ratio(feet.y, size);
         (ratio > 0.0).then_some((column, ratio))

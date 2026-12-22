@@ -53,6 +53,7 @@ pub mod hitscan_data;
 pub mod hover;
 pub mod hover_joint;
 pub mod hull;
+mod inertia;
 pub mod items;
 pub mod kill_score;
 pub mod level_progress;

@@ -8,7 +8,8 @@
 //!
 //! let v = |x: f32, z: f32| MeshVertex { position: [x, 0.0, z], normal: [0.0, 1.0, 0.0], uv: [x, z] };
 //! let quad = MeshData { vertices: vec![v(0.0, 0.0), v(1.0, 0.0), v(1.0, 1.0), v(0.0, 1.0)],
-//!                       indices: vec![0, 1, 2, 0, 2, 3], lightmap_uvs: None };
+//!                       indices: vec![0, 1, 2, 0, 2, 3], lightmap_uvs: None,
+//!                       tangents: None };
 //! quad.validate().unwrap();
 //! assert_eq!(quad.bounds().unwrap().max.x, 1.0);
 //! ```
@@ -44,6 +45,9 @@ pub struct MeshData {
     /// The lightmap UV of each vertex (as many as `vertices`), for meshes that are lightmapped (RFC 0013
     /// amendment 2); `None` for the others.
     pub lightmap_uvs: Option<Vec<[f32; 2]>>,
+    /// The tangent of each vertex (xyz, unit, along the texture's `u`; `w` the sign of the bitangent, 1 or -1, and 0
+    /// for a vertex without one), for meshes a bump-mapped pass draws (RFC 0013 amendment 44); `None` for the others.
+    pub tangents: Option<Vec<[f32; 4]>>,
 }
 
 impl MeshData {
@@ -83,6 +87,21 @@ impl MeshData {
             }
             if let Some(i) = uvs.iter().position(|uv| !uv.iter().all(|c| c.is_finite())) {
                 return bad(format!("lightmap UV {i} is not finite"));
+            }
+        }
+        if let Some(tangents) = &self.tangents {
+            if tangents.len() != self.vertices.len() {
+                return bad(format!(
+                    "{} tangents for {} vertices",
+                    tangents.len(),
+                    self.vertices.len()
+                ));
+            }
+            if let Some(i) = tangents
+                .iter()
+                .position(|t| !t.iter().all(|c| c.is_finite()))
+            {
+                return bad(format!("tangent {i} is not finite"));
             }
         }
         Ok(())
@@ -1062,6 +1081,7 @@ mod tests {
             vertices: vec![v(0.0, 0.0, 0.0), v(2.0, 0.0, 0.0), v(0.0, -1.0, 3.0)],
             indices: vec![0, 1, 2],
             lightmap_uvs: None,
+            tangents: None,
         }
     }
 

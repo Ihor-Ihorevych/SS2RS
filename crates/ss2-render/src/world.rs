@@ -340,6 +340,9 @@ struct GpuMesh {
     /// The second and third texture coordinates of a mesh made for shade textures on other UV maps, four floats per
     /// vertex (RFC 0013 amendments 29 and 35); `None` for the others (the world pipeline binds [`WorldGpu::blank_uvs`]).
     wide_uvs: Option<WideUvs>,
+    /// The tangents of a mesh made with them (RFC 0013 amendment 44); `None` for the others (the passes read
+    /// [`WorldGpu::blank_uvs`]: no tangent).
+    tangents: Option<wgpu::Buffer>,
     /// The box around the vertices, in the mesh's own space (what a model is lit for, RFC 0013 amendment 19).
     bounds: Aabb,
 }
@@ -1244,6 +1247,11 @@ impl WorldGpu {
         self.generation += 1;
     }
 
+    /// [`crate::Renderer::prepare_pipelines`].
+    pub(crate) fn prepare_pipelines(&self, device: &wgpu::Device) -> bool {
+        self.passes.build_next(device)
+    }
+
     pub(crate) fn create_mesh(
         &mut self,
         device: &wgpu::Device,
@@ -1283,6 +1291,13 @@ impl WorldGpu {
             index_count,
             mask_uvs: None,
             wide_uvs: None,
+            tangents: mesh.tangents.as_ref().map(|tangents| {
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("world mesh tangents"),
+                    contents: bytemuck::cast_slice(tangents),
+                    usage: wgpu::BufferUsages::VERTEX,
+                })
+            }),
             bounds: mesh
                 .bounds()
                 .unwrap_or_else(|| Aabb::new(Vec3::ZERO, Vec3::ZERO)),
@@ -3085,6 +3100,8 @@ impl WorldGpu {
         instances: Range<u32>,
     ) {
         let mesh = &self.meshes[b.mesh as usize];
+        let tangents = mesh.tangents.as_ref().unwrap_or(&self.blank_uvs);
+        pass.set_vertex_buffer(passes::TANGENT_SLOT, tangents.slice(..));
         for p in &b.look.passes {
             let Some((pipeline, _)) = self.passes.built(p) else {
                 continue;
@@ -3298,6 +3315,7 @@ fn sky_cube(device: &wgpu::Device, wall_depth: f32, wall_v: f32) -> GpuMesh {
         index_count: 36,
         mask_uvs: None,
         wide_uvs: None,
+        tangents: None,
     }
 }
 
