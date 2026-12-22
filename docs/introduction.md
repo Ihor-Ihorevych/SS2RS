@@ -2,12 +2,11 @@
 
 An open-source, clean-room rewrite in **Rust** of the engine that runs *Serious Sam 2*. It loads
 **your own copy** of the game's data and aims to play the game the way the original does, with a
-new server-authoritative co-op netcode. PC first (Windows, then Linux and macOS); Android and other
-platforms come after the PC release.
+new server-authoritative co-op netcode. PC first (Windows, then Linux and macOS); an
+Android build exists and is experimental.
 
-> **Status: pre-alpha, nothing playable yet.** The workspace builds, the contracts between the
-> major systems are defined and merged, and a placeholder menu runs. Everything else is planned in
-> the [roadmap](roadmap/README.md).
+> **Status: beta (0.1.0).** The single-player campaign and co-op can be played with your own copy of the game; rough edges are
+> listed in the repository's README. What is left is in the [roadmap](roadmap/README.md).
 
 This site is built from the `docs/` folder of the repository, so every page here is a normal
 markdown file you can also read and edit on GitHub (the "edit" button at the top of each page opens

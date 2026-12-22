@@ -217,7 +217,7 @@ jobs:
           if [ ! -s notes.md ]; then
             echo "No CHANGELOG.md section for ${version}; see the commit history." > notes.md
           fi
-          printf '\nBinaries are unsigned until 1.0, so your OS may warn. No game data is included: point the app at your own install (SS2_DATA_DIR). The Android APK (arm64-v8a and x86_64 in one file) is signed with a debug key and has not been run on a device yet; see docs/ANDROID.md.\n' >> notes.md
+          printf '\nBinaries are unsigned until 1.0, so your OS may warn. No game data is included: point the app at your own install (SS2_DATA_DIR). The Android APK (arm64-v8a and x86_64 in one file) is experimental, signed with a debug key and tried on one phone only; see docs/ANDROID.md.\n' >> notes.md
           cat notes.md
       - name: Create the draft release
         env:
