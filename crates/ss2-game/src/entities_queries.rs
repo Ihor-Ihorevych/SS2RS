@@ -399,12 +399,16 @@ impl GameplayWorld {
                         || w.is_dormant_puppet(t)
                         || w.is_static_model(t)
                         || w.props.contains_key(&t)
+                        || w.players.contains_key(&t)
                 };
                 if !targets.iter().all(|&t| takes(self, t)) {
                     return None;
                 }
                 for &t in targets {
-                    if let Some(p) = self.puppets.get_mut(&t) {
+                    if self.players.contains_key(&t) {
+                        // T09-772: told by [`Self::sync_player`].
+                        self.player_reports.insert(t);
+                    } else if let Some(p) = self.puppets.get_mut(&t) {
                         p.report_damage = true;
                     } else if let Some(prop) = self.props.get_mut(&t) {
                         // T09-166: a prop (`5_1_village`'s bridge arm) tells its first hit.

@@ -194,6 +194,32 @@ impl PlaySession {
         true
     }
 
+    /// A script's `macResetWorldToCurrentChapter` (T09-772): [`Self::restart_chapter`], with
+    /// every player of the team back on his feet where the chapter starts him. `false` when
+    /// there is nothing to restart.
+    pub(super) fn restart_from_script(&mut self) -> bool {
+        if !self.restart_chapter() {
+            return false;
+        }
+        // A death this very update is answered by the restart.
+        self.return_pending = false;
+        self.respawn_due = false;
+        if self.is_coop() {
+            self.revive_if_out();
+            for slot in self.seated() {
+                if slot != self.active {
+                    self.as_player(slot, |s| {
+                        s.revive_if_out();
+                        let (feet, _) = s.start_place();
+                        s.teleport(feet);
+                        s.sync_player_record();
+                    });
+                }
+            }
+        }
+        true
+    }
+
     /// The active player as the chapter's saved player had him: vitals, lives and score.
     fn rebuild_player(&mut self) {
         let Some(checkpoint) = &self.checkpoint else {

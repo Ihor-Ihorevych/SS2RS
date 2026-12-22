@@ -223,6 +223,8 @@ pub(super) struct BossWorld {
     player_teleport: Vec<(u32, Vec3, Vec3)>,
     /// A script sent the players to the current chapter (T09-534).
     chapter_teleport: bool,
+    /// `macResetWorldToCurrentChapter` ran and the session has not restarted the chapter yet.
+    chapter_reset: bool,
     killed: usize,
 }
 
@@ -522,12 +524,21 @@ impl GameplayWorld {
         targets: &[EntityId],
         name: &str,
     ) -> Option<ActionOutcome> {
-        if name != "TeleportPlayersToCurentChapter" {
+        if !matches!(
+            name,
+            "TeleportPlayersToCurentChapter" | "macResetWorldToCurrentChapter"
+        ) {
             return None;
         }
         let world_info = self.music.world_info?;
         if !targets.iter().all(|t| *t == world_info) {
             return None;
+        }
+        // T09-772 (co-op, `7_7_mental`): the original resets the world as the menu's "Restart
+        // Chapter" does (boot type 3).
+        if name == "macResetWorldToCurrentChapter" {
+            self.boss.chapter_reset = true;
+            return Some(ActionOutcome::Done);
         }
         // A level without a chapter chain has nowhere to send them.
         if self.current_chapter_placement().is_some() {
@@ -541,6 +552,21 @@ impl GameplayWorld {
     /// ground under it when the chapter asks for that).
     pub(crate) fn take_chapter_teleport(&mut self) -> bool {
         std::mem::take(&mut self.boss.chapter_teleport)
+    }
+
+    /// Whether `macResetWorldToCurrentChapter` ran since the last call: the session restarts the
+    /// chapter once nothing of this world is being worked on.
+    pub(crate) fn take_chapter_reset(&mut self) -> bool {
+        std::mem::take(&mut self.boss.chapter_reset)
+    }
+
+    /// The script's reset, without a level file's world info (tests).
+    #[cfg(test)]
+    pub(crate) fn ask_world_reset_for_test(&mut self) {
+        let info = EntityId::new(u32::MAX - 1, 0);
+        let kept = self.music.world_info.replace(info);
+        let _ = self.chapter_teleport_action(&[info], "macResetWorldToCurrentChapter");
+        self.music.world_info = kept;
     }
 
     /// The marker a teleport goes to: its place and the way it faces, flattened.
