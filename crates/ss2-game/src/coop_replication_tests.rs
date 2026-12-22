@@ -1763,3 +1763,98 @@ fn a_remade_world_is_sent_whole_until_a_snapshot_is_confirmed() {
     assert!(!partial(&host, 16, &[]), "the first one may be lost");
     assert!(partial(&host, 18, &[14]));
 }
+
+/// T08-083: one broken epoch byte that moved the replica ahead does not make it ignore the host for good.
+#[test]
+fn a_replica_with_a_broken_epoch_takes_the_hosts_after_a_few_newer_snapshots() {
+    let (mut host, mut replica) = pair();
+    run(&mut host, 5);
+    apply_snapshot(&mut replica, 5, 0, &encode_snapshot(&host, PlayerSlot(1)));
+    // A whole snapshot with a broken epoch byte, high: the replica follows it.
+    let mut broken = encode_snapshot(&host, PlayerSlot(1));
+    broken[1] = broken[1].wrapping_add(64);
+    apply_snapshot(&mut replica, 6, 0, &broken);
+    let applied = replica.replica_progress().1;
+    let good = encode_snapshot_budgeted(&host, PlayerSlot(1));
+    for tick in 7..10 {
+        apply_snapshot(&mut replica, tick, 0, &good);
+    }
+    assert_eq!(
+        replica.replica_progress().1,
+        applied + 1,
+        "the third is taken"
+    );
+    apply_snapshot(&mut replica, 10, 0, &good);
+    assert_eq!(replica.replica_progress().1, applied + 2);
+}
+
+/// T08-083: the same when the broken byte left the replica behind and only partial snapshots follow.
+#[test]
+fn a_replica_behind_by_a_broken_epoch_takes_partial_snapshots_after_a_few() {
+    let (mut host, mut replica) = pair();
+    run(&mut host, 5);
+    let mut broken = encode_snapshot_budgeted(&host, PlayerSlot(1));
+    broken[1] = broken[1].wrapping_sub(3);
+    apply_snapshot(&mut replica, 5, 0, &broken);
+    run(&mut host, 1);
+    let good = encode_snapshot_budgeted(&host, PlayerSlot(1));
+    let applied = replica.replica_progress().1;
+    for tick in 6..8 {
+        apply_snapshot(&mut replica, tick, 0, &good);
+    }
+    assert_eq!(replica.replica_progress().1, applied, "waits");
+    apply_snapshot(&mut replica, 8, 0, &good);
+    assert_eq!(replica.replica_progress().1, applied + 1);
+}
+
+/// T08-083: a script's one-shot sound that came with a rebuild of the world is still heard.
+#[test]
+fn a_one_shot_static_sound_survives_the_replicas_rebuild() {
+    use crate::entities::StaticSoundCommand as C;
+    let (_, mut replica) = pair();
+    let once = C::PlayOnce(EntityId::from_u64(77));
+    replica.gameplay_mut().inject_static_sound(once);
+    replica
+        .gameplay_mut()
+        .inject_static_sound(C::PlayLooping(EntityId::from_u64(78)));
+    replica.replica_rebuild();
+    assert_eq!(replica.gameplay_mut().take_static_sound_commands(), [once]);
+}
+
+/// T08-083: the co-op copy of the sound commands is not saved, a save that has it loads, and a host goes on copying.
+#[test]
+fn the_static_sound_tap_is_not_saved() {
+    let (mut host, _) = pair();
+    host.gameplay_mut().net_tap(true);
+    host.seat_player(PlayerSlot(1), "A");
+    host.coop_tap_refresh();
+    let bytes = host.save_state().expect("encodes");
+    let mut whole: rmpv::Value = rmpv::decode::read_value(&mut &*bytes).expect("reads back");
+    let rmpv::Value::Map(pairs) = &mut whole else {
+        panic!("a state is a map");
+    };
+    let rmpv::Value::Map(fields) = pairs
+        .iter_mut()
+        .find(|(key, _)| key.as_str() == Some("gameplay"))
+        .map(|(_, value)| value)
+        .expect("the world is saved")
+    else {
+        panic!("a world is a map");
+    };
+    assert!(
+        fields
+            .iter()
+            .all(|(k, _)| k.as_str() != Some("tap_statics"))
+    );
+    // An older save carries it.
+    fields.push(("tap_statics".into(), rmpv::Value::Array(Vec::new())));
+    let mut older = Vec::new();
+    rmpv::encode::write_value(&mut older, &whole).expect("encodes");
+    host.load_state(&older).expect("an older save loads");
+    host.gameplay_mut()
+        .inject_static_sound(crate::entities::StaticSoundCommand::PlayOnce(
+            EntityId::from_u64(77),
+        ));
+    let _ = host.gameplay_mut().take_static_sound_commands();
+    assert_eq!(host.gameplay_mut().net_tap_take().statics.len(), 1);
+}

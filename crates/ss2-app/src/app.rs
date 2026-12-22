@@ -712,6 +712,9 @@ struct App {
     /// `--combo-weapons`: the session's combo weapons option (T09-037), as well as the settings' own
     /// `combo_weapons` ([`combo_option`]). Off by default.
     combo_weapons: bool,
+    /// What the cursor was last asked to be (tests have no window to ask).
+    #[cfg(test)]
+    cursor_captured: std::cell::Cell<bool>,
     /// The stage times of the frames of play: for the hitches in the log, and with `SS2_FRAME_STATS=1` the whole report
     /// ([`FrameStats`]).
     stats: Option<FrameStats>,
@@ -1017,6 +1020,8 @@ impl App {
             save_dir: None,
             debug_shots: false,
             combo_weapons: false,
+            #[cfg(test)]
+            cursor_captured: std::cell::Cell::new(false),
             stats: None,
         };
         app.apply_net_prefs();
@@ -1107,6 +1112,8 @@ impl App {
         if captured && self.touch_prefs.enabled {
             return;
         }
+        #[cfg(test)]
+        self.cursor_captured.set(captured);
         if let Some(w) = &self.window
             && let Err(e) = w.set_cursor_captured(captured)
         {
@@ -1928,14 +1935,14 @@ impl App {
         let Some(Phase::Playing(playing)) = &mut self.phase else {
             return;
         };
-        if !playing.session.restart_chapter() {
-            return;
+        if playing.session.restart_chapter() {
+            if drop_what_was_restored(playing) {
+                self.hud.restart_fade();
+            }
+            let combo = combo_option(self.combo_weapons, &self.state.settings);
+            reboot_player(playing, self.levels.vfs(), combo);
         }
-        if drop_what_was_restored(playing) {
-            self.hud.restart_fade();
-        }
-        let combo = combo_option(self.combo_weapons, &self.state.settings);
-        reboot_player(playing, self.levels.vfs(), combo);
+        // T08-083: the menu is gone either way (a level without a chapter chain restarts nothing).
         if self.is_playing() {
             self.capture_cursor(true);
         }

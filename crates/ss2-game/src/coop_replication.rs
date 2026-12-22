@@ -98,6 +98,8 @@ pub struct ReplicaState {
     /// The host's world epoch of the last snapshot applied (T08-057): it grows by one each time
     /// the host makes its world again after a team wipe.
     epoch: u8,
+    /// T08-083: another epoch that newer snapshots keep carrying, and how many in a row did.
+    stray_epoch: (u8, u8),
     /// The names the host told that no body is seated for yet (T08-069).
     names: BTreeMap<u8, String>,
     /// T08-081: the camera the host last said plays (its id and clip), shown again on a world that was just made.
@@ -108,6 +110,10 @@ pub struct ReplicaState {
 
 /// Calls of [`take_events`] (one per host tick) between two sendings of the roster of names.
 const ROSTER_EVERY: u32 = 60;
+
+/// T08-083: how many newer snapshots in a row of one other epoch show that the replica's own is wrong (one broken byte
+/// that got through), so that it takes theirs instead of ignoring the host until a reconnect.
+const STRAY_EPOCH_LIMIT: u8 = 3;
 
 /// The most typed events a replica keeps for the app.
 const MAX_REPLICA_EVENTS: usize = 512;
@@ -468,10 +474,24 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
     }
     // T08-057: the epoch counts the host's world rebuilds. An older one is from before a wipe and
     // is dropped; a newer one needs a whole snapshot, and the world made again, first.
-    match (decoded.epoch.wrapping_sub(replica.epoch) as i8).cmp(&0) {
-        std::cmp::Ordering::Less => return,
+    // T08-083: an overtaken snapshot has an older tick (dropped above), so newer ones that keep disagreeing mean that
+    // the replica's epoch is the wrong one.
+    let order = (decoded.epoch.wrapping_sub(replica.epoch) as i8).cmp(&0);
+    let insisted = order != std::cmp::Ordering::Equal && tick > replica.last_tick && {
+        let (epoch, run) = replica.stray_epoch;
+        let run = if epoch == decoded.epoch { run } else { 0 };
+        replica.stray_epoch = (decoded.epoch, run.saturating_add(1));
+        run.saturating_add(1) >= STRAY_EPOCH_LIMIT
+    };
+    match order {
+        std::cmp::Ordering::Less => {
+            if !insisted {
+                return;
+            }
+            replica.epoch = decoded.epoch;
+        }
         std::cmp::Ordering::Greater => {
-            if decoded.world.partial {
+            if decoded.world.partial && !insisted {
                 return;
             }
             replica.epoch = decoded.epoch;
@@ -483,6 +503,7 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
     let Some(replica) = session.replica.as_mut() else {
         return;
     };
+    replica.stray_epoch = Default::default();
     replica.last_tick = tick;
     replica.acked_input_tick = acked_input_tick;
     if acked_input_tick != 0 {
@@ -1074,7 +1095,16 @@ impl PlaySession {
             tracing::warn!("T08-057: a replica has no copy of the level to rebuild from");
             return;
         };
+        // T08-083: a script's one-shot sound that arrived with the rebuild and was not heard yet survives it (the loops
+        // are told again by the host).
+        let unheard = self.gameplay.take_static_sound_commands();
         self.gameplay.replica_reset(level);
+        for command in unheard {
+            use crate::entities::StaticSoundCommand as C;
+            if matches!(command, C::PlayOnce(_) | C::PlayOnceWait(..)) {
+                self.gameplay.inject_static_sound(command);
+            }
+        }
         self.gameplay.replica_start_anims();
         let solidity = self.gameplay.static_solidity();
         self.physics.set_static_solid(&solidity);
