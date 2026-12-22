@@ -299,6 +299,16 @@ impl PlaySession {
         self.seat_info.iter().flatten().count()
     }
 
+    /// Whether a seat besides the active one holds a living player (T09-322): a team's foes are not
+    /// all dead while one is.
+    pub(super) fn another_player_alive(&mut self) -> bool {
+        let me = self.active;
+        self.seated()
+            .into_iter()
+            .filter(|slot| *slot != me)
+            .any(|slot| self.as_player(slot, |s| s.vitals.is_alive()) == Some(true))
+    }
+
     /// Whether more than one seat has been taken (the death rules of a team, not of a lone player).
     pub(super) fn is_coop(&self) -> bool {
         self.seat_count() > 1

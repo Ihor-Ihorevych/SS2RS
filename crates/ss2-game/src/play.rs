@@ -1140,6 +1140,9 @@ impl PlaySession {
                         let slot = old.get(i)?;
                         new_slots.iter().position(|s| s == slot)
                     });
+                } else if new_slots != self.foe_slots {
+                    // T09-322: the first player came; nobody holds a player foe yet.
+                    self.gameplay.wake_foe_managers();
                 }
                 self.gameplay
                     .set_ai_player_slots(new_slots.iter().map(|s| u32::from(s.0)).collect());
@@ -2554,7 +2557,11 @@ impl PlaySession {
             self.note_abyss_death(&damage);
             self.deaths += 1;
             self.death_message = DEATH_MESSAGE_SECONDS;
-            self.gameplay.player_died();
+            // T09-322: `AllFoesDied` only when no player is left; with another one alive the
+            // puppets that hunted this player are given the next player when the list is rebuilt.
+            if !self.another_player_alive() {
+                self.gameplay.player_died();
+            }
             match self.game_mode.on_player_death() {
                 DeathOutcome::Respawn => {
                     tracing::info!(dealer = ?damage.dealer, "T09-006/T09-002: the player died; respawning");

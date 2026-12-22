@@ -161,6 +161,7 @@ pub(super) fn choose_foe<S: SpatialQuery>(
         || puppet.damaged_by.is_some()
         || puppet.just_spawned
         || puppet.foes.pending().is_some()
+        || puppet.foes.retarget
         || puppet.examine.is_some();
     if !awake && puppet.foes.look_at.is_some_and(|at| now < at) {
         // Nobody to look for yet: nothing to answer.
@@ -289,6 +290,11 @@ fn look<S: SpatialQuery>(
         if assign(puppet, about, rank, now, delay) {
             return Some((about.foe, about.eye, false));
         }
+    }
+    // T09-322: the player foe is gone from the list (died, left, out of lives): the nearest player
+    // left is the foe at once, whatever the sleep and the reaction delay; the checks below go on from it.
+    if std::mem::take(&mut puppet.foes.retarget) && puppet.blackboard.foe.is_none() {
+        switch_to_closest_player(puppet, roster, now);
     }
     let evil = puppet.alignment == Alignment::Evil;
     let steady = auto_change_chance(puppet) <= 0.0;
@@ -453,11 +459,28 @@ impl GameplayWorld {
             {
                 match remap(foe) {
                     Some(now) => puppet.blackboard.foe = Some(now),
-                    None => puppet.blackboard.forget(),
+                    None => {
+                        puppet.blackboard.forget();
+                        // T09-322: the next player is taken at once (a puppet asleep between two
+                        // looks would stand idle for up to 5 s).
+                        puppet.foes.retarget = true;
+                    }
                 }
             }
             puppet.blackboard.heard_foe = puppet.blackboard.heard_foe.and_then(remap);
             puppet.foes.last_tested = puppet.foes.last_tested.and_then(remap);
+            puppet.foes.remap_pending(remap);
+            // Who is there to be fought changed: every manager looks again now.
+            puppet.foes.look_at = None;
+        }
+    }
+
+    /// The list of players the AI is given changed without a foe to keep (the first player came, or
+    /// returned after everybody was gone): every foe manager looks again now, so no puppet sleeps
+    /// through the arrival of a player in its range (T09-322).
+    pub fn wake_foe_managers(&mut self) {
+        for puppet in self.puppets.values_mut() {
+            puppet.foes.look_at = None;
         }
     }
 

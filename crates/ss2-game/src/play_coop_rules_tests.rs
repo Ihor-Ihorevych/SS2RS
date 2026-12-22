@@ -483,3 +483,86 @@ fn a_player_of_a_team_who_touches_an_active_portal_is_moved_to_its_chapter() {
     assert!((arrived.z - (goal.z + 1.0)).abs() < 0.01, "{arrived}");
     assert_eq!(s.feet() == host, !near, "only who touches it");
 }
+
+// T09-322: whom the puppets hunt in a team.
+
+/// An evil puppet with a behaviour, near the local player.
+fn hunter(s: &mut PlaySession) -> ss2_sim::EntityId {
+    use ss2_sim::{Record, RecordValue, Transform};
+    let at = s.feet() + Vec3::new(0.0, 0.0, -8.0);
+    let record = Record {
+        placement: Some(Transform::from_translation(at.to_array())),
+        ..Record::new(1, "SLeggedCharacterEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(1))
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(100))
+    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(100))
+    .member("SPuppetEntity", "en_baAlignment", RecordValue::Int(1));
+    let id = s.gameplay_mut().spawn_records(&[record]).entities[0]
+        .1
+        .unwrap();
+    let cb = crate::behavior::tests::sample_behavior();
+    let puppet = s.gameplay_mut().puppet_mut(id).unwrap();
+    puppet.position = at;
+    puppet.brain = Some(crate::brain::PuppetBrain {
+        def: Arc::new(crate::behavior::CompiledBehavior::compile(&cb).unwrap()),
+        attacks: crate::enemy_attacks::AttackTables::default(),
+    });
+    id
+}
+
+/// Hold the puppet's foe on the second player's place in the list and put its foe manager to sleep.
+fn hold_second_player_asleep(s: &mut PlaySession, id: ss2_sim::EntityId) {
+    for _ in 0..3 {
+        s.step_seats(&[], DT);
+    }
+    let puppet = s.gameplay_mut().puppet_mut(id).unwrap();
+    puppet.blackboard.foe = Some(crate::foe::Foe::Player(1));
+    puppet.foes.look_at = Some(1.0e6);
+}
+
+fn foe_of(s: &mut PlaySession, id: ss2_sim::EntityId) -> Option<crate::foe::Foe> {
+    s.gameplay_mut().puppet(id).unwrap().blackboard.foe
+}
+
+fn all_foes_died_pending(s: &mut PlaySession, id: ss2_sim::EntityId) -> bool {
+    s.gameplay_mut()
+        .puppet(id)
+        .unwrap()
+        .moments
+        .foes_died_pending()
+}
+
+#[test]
+fn a_puppet_whose_player_died_takes_the_other_player_and_no_all_foes_died() {
+    let mut s = team();
+    let id = hunter(&mut s);
+    hold_second_player_asleep(&mut s, id);
+    s.as_player(PlayerSlot(1), kill);
+    assert!(!all_foes_died_pending(&mut s, id), "a player is left");
+    s.step_seats(&[], DT);
+    assert_eq!(foe_of(&mut s, id), Some(crate::foe::Foe::Player(0)));
+    assert!(!all_foes_died_pending(&mut s, id));
+}
+
+#[test]
+fn a_puppet_whose_player_left_takes_the_other_player_at_once() {
+    let mut s = team();
+    let id = hunter(&mut s);
+    hold_second_player_asleep(&mut s, id);
+    s.unseat_player(PlayerSlot(1));
+    s.step_seats(&[], DT);
+    assert_eq!(foe_of(&mut s, id), Some(crate::foe::Foe::Player(0)));
+    assert!(!all_foes_died_pending(&mut s, id));
+}
+
+#[test]
+fn all_foes_died_comes_when_the_last_player_dies() {
+    let mut s = team();
+    let id = hunter(&mut s);
+    hold_second_player_asleep(&mut s, id);
+    s.as_player(PlayerSlot(1), kill);
+    assert!(!all_foes_died_pending(&mut s, id));
+    s.as_player(PlayerSlot(0), kill);
+    assert!(all_foes_died_pending(&mut s, id), "nobody is left");
+}
