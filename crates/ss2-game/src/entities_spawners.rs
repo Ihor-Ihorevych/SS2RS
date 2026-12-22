@@ -1318,16 +1318,10 @@ impl GameplayWorld {
         }
     }
 
-    /// `PauseSpawning` (T09-020a): the spawner makes nothing more until a command starts it
-    /// again. Whether `id` is a spawner.
-    pub(super) fn pause_spawner(&mut self, id: EntityId) -> bool {
-        let mut found = false;
-        for spawner in self.spawners.iter_mut().filter(|s| s.entity == id) {
-            spawner.think = None;
-            spawner.state = State::Idle;
-            found = true;
-        }
-        found || self.spawner_setups.contains_key(&id)
+    /// Whether `id` is a spawner (a running one or one that can be started). `PauseSpawning`
+    /// (T09-020a made it stop the spawner; T09-085 corrected it) only needs to know that.
+    pub(super) fn is_spawner(&self, id: EntityId) -> bool {
+        self.spawners.iter().any(|s| s.entity == id) || self.spawner_setups.contains_key(&id)
     }
 
     /// Advance every running spawner by `dt` seconds of simulation time: each pending think that
