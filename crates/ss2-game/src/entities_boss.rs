@@ -32,8 +32,7 @@
 //! events, the throw from the hand.
 //!
 //! **Stand-ins**: the draw and the throw of a tool whose file could not be read take
-//! [`TOOL_SECONDS`] each; `PauseSpawning` stops the
-//! spawner (a later spawn command starts it again); the look target `macSetLookTarget` sets
+//! [`TOOL_SECONDS`] each; the look target `macSetLookTarget` sets
 //! (T09-267, [`LookTarget`]) is what a blow needs, and is not drawn (the head and spine do not
 //! turn to it). In
 //! `GameplayWorld` a registered boss is also neither knocked back nor stopped on its path (by a
@@ -805,10 +804,10 @@ impl GameplayWorld {
             return Some(ActionOutcome::Done);
         }
         if name == "PauseSpawning" {
-            let mut any = false;
-            for &t in targets {
-                any |= self.pause_spawner(t);
-            }
+            // T09-085: the original's `PauseSpawning` is an empty function (`spawner-state-machine.md`
+            // section 5): the spawner goes on as if the command had never run. The Sirius traffic
+            // macro pauses its spawner at every chapter start and its cars must keep coming.
+            let any = targets.iter().any(|&t| self.is_spawner(t));
             return any.then_some(ActionOutcome::Done);
         }
         if name == "macSetPlacement" {

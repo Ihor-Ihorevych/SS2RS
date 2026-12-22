@@ -1219,3 +1219,158 @@ fn spawnees_that_picked_a_marker_are_spread_by_the_markers_own_formation() {
         assert!((got - want).abs() < 1e-3, "{xs:?}");
     }
 }
+
+// ---- T09-085: the Sirius traffic ---------------------------------------------------------------
+
+/// The original's `PauseSpawning` is an empty function (`spawner-state-machine.md` section 5): the
+/// traffic macro of `7_2_City_Part_II` pauses its spawner at every chapter start and the cars keep
+/// coming. The spawner here made the first spawnee and then stood still.
+#[test]
+fn pausing_a_spawner_changes_nothing() {
+    let mut spec = Spec::new(4, 4);
+    spec.single = 1.0;
+    let (mut world, id) = world_with(&spec);
+    assert!(world.trigger_spawner_simple(id, &effective()));
+    let first = run_for(&mut world, 1.5);
+    assert!(
+        !first.is_empty() && first.len() < 4,
+        "{} spawned",
+        first.len()
+    );
+    assert_eq!(
+        world.boss_action(&[id], "PauseSpawning", &[]),
+        Some(crate::macros::ActionOutcome::Done),
+        "it is a known command of a spawner"
+    );
+    let rest = run_for(&mut world, 10.0);
+    assert_eq!(first.len() + rest.len(), 4, "the spawner went on");
+    // And it is still only a command of a spawner.
+    let other = world.spawn_records(&[puppet(300)]).entities[0].1.unwrap();
+    assert_eq!(world.boss_action(&[other], "PauseSpawning", &[]), None);
+}
+
+/// A copy of a multi-spawner's aircraft template takes the template's default tactic and flies its
+/// path (the four `Sirius_Car05_*` cars: `ep_henTacticEntity` of the template's own record, a
+/// marker mover with no marker of its own, so the closest marker to the car).
+#[test]
+fn a_multi_spawner_copy_flies_the_tactic_of_its_template() {
+    use crate::markers::PathMarker;
+    use crate::tactics::TacticMoverKind;
+    use crate::tactics::{InitialDirection, MoverSpec, OnLastMarker, OrderedParams, TacticDef};
+    use ss2_physics::query::QueryWorld;
+
+    let mut world = GameplayWorld::new();
+    world.set_spawner_objects(
+        [
+            (
+                950,
+                object(
+                    950,
+                    "CSpawnTemplateProvider",
+                    &[(
+                        "CSpawnTemplateProvider",
+                        "1",
+                        RecordValue::List(vec![RecordValue::Ref(Some(951))]),
+                    )],
+                ),
+            ),
+            (
+                951,
+                object(
+                    951,
+                    "CWeightedSpawnTemplate",
+                    &[
+                        ("CWeightedSpawnTemplate", "4", RecordValue::Ref(Some(210))),
+                        ("CWeightedSpawnTemplate", "3", RecordValue::Int(10)),
+                    ],
+                ),
+            ),
+        ]
+        .into(),
+    );
+    let multi = Record::new(300, "SMultiSpawnerEntity")
+        .member("SMultiSpawnerProperties", "2", RecordValue::Ref(Some(950)))
+        .member("SMultiSpawnerProperties", "3", RecordValue::Int(0))
+        .member("SMultiSpawnerProperties", "4", RecordValue::Float(0.5));
+    let car = puppet(210)
+        .member("SPuppetEntity", "40", RecordValue::Int(1))
+        .member(
+            "SPuppetProperties",
+            "ep_henTacticEntity",
+            RecordValue::Ref(Some(400)),
+        );
+    let tactic = Record::new(400, "STacticEntity");
+    let spec = Spec::new(1, 1);
+    let report = world.spawn_records(&[spawner(100, 300, &spec), multi, car, tactic]);
+    let spawner_id = report.entities[0].1.unwrap();
+    let tactic_id = report
+        .entities
+        .iter()
+        .find(|(record, _)| *record == 400)
+        .and_then(|(_, id)| *id)
+        .expect("the tactic entity exists");
+    // A path of three markers 20 m apart along -z, the closest one 20 m from the car.
+    for k in 1..=3u32 {
+        world.insert_marker(
+            EntityId::new(1000 + k, 0),
+            PathMarker {
+                position: Vec3::new(1.0, 2.0, 3.0 - 20.0 * k as f32),
+                rotation: ss2_core::math::Quat::IDENTITY,
+                next: (k < 3).then(|| EntityId::new(1001 + k, 0)),
+                back: (k > 1).then(|| EntityId::new(999 + k, 0)),
+                number: 7000 + k,
+            },
+        );
+    }
+    world.insert_tactic(
+        tactic_id,
+        TacticDef {
+            mover: Some(MoverSpec {
+                kind: TacticMoverKind::Ordered(OrderedParams {
+                    initial: InitialDirection::Forward,
+                    change_period: -1.0,
+                    wait_min: 0.0,
+                    wait_max: 0.0,
+                    on_last: OnLastMarker::GoBack,
+                }),
+                speed_multiplier: 4.0,
+                look_at_foe: false,
+            }),
+            auto_off_time: -1.0,
+            auto_off_distance: -1.0,
+            stop_when_has_foe: false,
+            next: None,
+            marker: None,
+        },
+    );
+    assert!(world.trigger_spawner_simple(spawner_id, &effective()));
+    let made = run_for(&mut world, 1.0);
+    assert_eq!(made.len(), 1, "one car");
+    let copy = made[0].1;
+    {
+        let p = world.puppet(copy).unwrap();
+        assert_eq!(
+            p.patrol.default_tactic,
+            Some(tactic_id),
+            "the copy's tactic"
+        );
+        assert_eq!(p.patrol.desired_tactic, Some(tactic_id));
+    }
+    let start = world.puppet(copy).unwrap().position;
+    let physics = QueryWorld::new();
+    let profile = crate::entities::AiProfile::default();
+    for _ in 0..600 {
+        world.think_ai(&physics, &[], &profile, 1.0 / 60.0);
+    }
+    let p = world.puppet(copy).unwrap();
+    assert!(
+        p.position.z < start.z - 15.0,
+        "the car flew its path: {:?} from {:?}",
+        p.position,
+        start
+    );
+    assert!(
+        p.patrol.markers.last_reached.is_some(),
+        "it reached a marker"
+    );
+}
