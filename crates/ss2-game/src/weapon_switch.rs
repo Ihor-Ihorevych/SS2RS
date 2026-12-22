@@ -22,8 +22,8 @@
 //! - [`PlayerWeapons::selection`] is the on-screen list: up for [`LIST_STAY_SECONDS`] from the start
 //!   of a change.
 //!
-//! **Still this port's own rule:** [`SwitchRequest::Best`] and the auto-switch out of an empty weapon
-//! take the strongest owned weapon that can fire.
+//! **Out of an empty weapon** (T09-774), and for [`SwitchRequest::Best`]: the first owned weapon of
+//! [`FAVOURITE_ORDER`] that can fire, else the strongest one that can.
 //!
 //! The Serious Bomb's fuse state is entered by [`PlayerWeapons::step`] through
 //! [`crate::weapon_state::WeaponMachine::begin_fuse`] once the bomb's shot has been paid (T09-015).
@@ -48,7 +48,7 @@
 //! T01-114).
 
 use crate::play::coop_replication::InventoryNet;
-use crate::weapon_data::{AmmoKind, Inventory, SERIOUS_BOMB_INDEX, WeaponDataCache, ammo_cap};
+use crate::weapon_data::{AmmoKind, Inventory, SERIOUS_BOMB_INDEX, WeaponDataCache};
 use crate::weapon_slots::{SLOT_COUNT, SlotWeapon, WeaponSelection, slot_weapons};
 use crate::weapon_state::{ChargeClock, WeaponEvent, WeaponMachine, WeaponState};
 use ss2_vfs::Vfs;
@@ -94,6 +94,12 @@ struct LeftHand {
 /// module ever offers it as a switch target (no [`crate::weapon_data::load_weapon`] result exists
 /// for it to check usability against).
 pub const STRENGTH_ORDER: [u16; 17] = [0, 12, 1, 2, 3, 4, 5, 6, 7, 8, 15, 13, 9, 10, 11, 14, 16];
+
+/// What an empty weapon changes to, first choice first (the original's favourite weapons): plasma
+/// rifle, minigun, uzis, double and auto shotgun, rocket and grenade launcher, cannon, zap gun, Colt.
+/// The Serious Bomb, the Klodovik gun, the sniper, the beam gun and the saw are not among them, so
+/// running dry never arms the bomb.
+pub const FAVOURITE_ORDER: [u16; 10] = [8, 5, 4, 3, 2, 6, 7, 10, 1, 12];
 
 /// This weapon's rank in [`STRENGTH_ORDER`] (0 = weakest), or `None` for an index not in the table
 /// (there is none among 0 to 16: invariant 3 of `docs/re/weapon-pickups.md`, a permutation of all
@@ -209,7 +215,7 @@ pub enum SwitchRequest {
     Previous,
     /// The weapon chosen before this one, if it can fire ("toggle last weapon", unbound in the original).
     Last,
-    /// The strongest owned weapon that can still afford a shot (module docs).
+    /// What an empty weapon would change to (module docs).
     Best,
 }
 
@@ -838,7 +844,7 @@ impl PlayerWeapons {
                         weapon,
                         usable: self.usable(weapon, cache, vfs),
                         ammo: kind.map(|k| {
-                            (self.ammo.count(k) as f32 / ammo_cap(k) as f32).clamp(0.0, 1.0)
+                            (self.ammo.count(k) as f32 / self.ammo.most(k) as f32).clamp(0.0, 1.0)
                         }),
                     }
                 });
@@ -984,7 +990,7 @@ impl PlayerWeapons {
             }
         }
 
-        // Out of ammo: the provisional empty-weapon rule (module docs).
+        // Out of ammo (module docs).
         if self.desired.is_none()
             && self.pending_to.is_none()
             && self.machine.as_ref().map(WeaponMachine::state) == Some(WeaponState::CantFire)
@@ -1033,21 +1039,24 @@ impl PlayerWeapons {
     }
 }
 
-/// The strongest ([`STRENGTH_ORDER`], highest rank first) owned weapon whose data loads from
-/// `vfs` through `cache` and whose ammunition can still afford a shot
-/// ([`Inventory::can_use`]); `None` when nothing owned qualifies (every owned weapon is out of
-/// ammunition, or none of it loads).
+/// The weapon to change to when the held one cannot fire: of the owned weapons whose data loads from
+/// `vfs` through `cache` and whose ammunition affords a shot ([`Inventory::can_use`]), the first of
+/// [`FAVOURITE_ORDER`], else the strongest; `None` when nothing owned qualifies.
 fn best_usable(
     owned: OwnedWeapons,
     cache: &mut WeaponDataCache,
     vfs: &dyn Vfs,
     ammo: &Inventory,
 ) -> Option<u16> {
-    STRENGTH_ORDER
-        .iter()
-        .rev()
-        .copied()
-        .find(|&i| owned.contains(i) && cache.get(vfs, i).is_some_and(|d| ammo.can_use(d)))
+    empty_choice(|i| owned.contains(i) && cache.get(vfs, i).is_some_and(|d| ammo.can_use(d)))
+}
+
+/// The first of [`FAVOURITE_ORDER`] that is `usable`, else the strongest one that is.
+fn empty_choice(mut usable: impl FnMut(u16) -> bool) -> Option<u16> {
+    FAVOURITE_ORDER
+        .into_iter()
+        .find(|&i| usable(i))
+        .or_else(|| STRENGTH_ORDER.into_iter().rev().find(|&i| usable(i)))
 }
 
 #[cfg(test)]

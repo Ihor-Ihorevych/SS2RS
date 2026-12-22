@@ -74,6 +74,12 @@ the barrel too).
   empty function, so a held key only waits for its release. The code that draws it and chooses with the movement keys
   is in the game, unreachable.
 
+## Ammunition rules and the empty weapon (T09-774)
+
+- A weapon that cannot fire changes to the first owned weapon of the original's favourites that can (plasma rifle, minigun, uzi, double and auto shotgun, rocket and grenade launcher, cannon, zap gun, Colt), else to the strongest one. The Serious Bomb is not a favourite.
+- With an enemy multiplier above 1 every ammunition cap and every amount picked up is that many times larger. With infinite ammunition no weapon needs or spends any (hand grenades still do).
+- With rocket jumping on, the player's own blast also throws him while he looks more than 0.6 radians down. The limit and the three-quarter share are the original's; the impulse is a stand-in (the one a blast gives a prop, over the player's 100 kg).
+
 ## Own explosions hurt the player
 
 A projectile's splash reaches its own owner scaled by the file's `bp_fRangeDamageOwnerMultiplier`: rocket 0.5 (1.0 in deathmatch), grenade 0.25, cannon ball 0.2, Klodovik 0.1, plasma ray and zap bolt 1.0. The distance is measured from the eye; the direct-hit term never applies, the player is not something a projectile touches. The push of the explosion (`T09-122`) is not in yet.

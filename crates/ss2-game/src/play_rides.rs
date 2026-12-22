@@ -33,6 +33,8 @@ use ss2_render_api::Camera;
 use ss2_sim::EntityId;
 
 use super::{PLAYER_TARGET, PlayInput, PlaySession};
+/// How long nothing hurts a player who has just left a ride, seconds (T09-774).
+const AFTER_RIDE_PROTECTION: f32 = 1.0;
 use crate::aim;
 use crate::damage::{Damage, Dealer};
 use crate::enemy_bullets::{self, DrawnPairs, RayContext, RayEnd};
@@ -375,6 +377,10 @@ impl PlaySession {
     /// Get out of the ride: the player stands at the seat's enter point.
     pub(super) fn dismount(&mut self) {
         let drive = self.drive.take();
+        // T09-774: nothing hurts a player for a moment after he leaves a ride.
+        if drive.is_some() {
+            self.spawn_protection = self.spawn_protection.max(AFTER_RIDE_PROTECTION);
+        }
         // T09-225: a banked hovercraft rights itself.
         if let Some(drive) = &drive
             && drive.bank != 0.0

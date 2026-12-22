@@ -281,6 +281,29 @@ pub fn waves_off_own_blast(
         && damage.dealer == Dealer::Puppet(player)
 }
 
+/// How far down (radians) the player has to look for his own blast to throw him.
+const ROCKET_JUMP_PITCH: f32 = -0.6;
+/// The share of the blast's impulse the rocket-jumping option adds.
+const ROCKET_JUMP_SHARE: f32 = 0.75;
+
+/// The speed the rocket-jumping option (`sgp_bEnableRocketJumping`, T09-774) adds to a player whose
+/// own blast of `area_damage` (at his distance, before the owner's multiplier) is `away` from him,
+/// with the view at `pitch` (positive is up): nothing unless he looks well down.
+///
+/// The pitch limit and the share are the original's. **Stand-in:** the impulse itself is the one a
+/// blast gives a prop ([`crate::prop_push`]), over the player's mass, with the same up ratio.
+#[must_use]
+pub fn rocket_jump_push(pitch: f32, area_damage: f32, away: Vec3) -> Vec3 {
+    use crate::prop_push::{BLAST_IMPULSE_MAX, BLAST_IMPULSE_PER_DAMAGE, BLAST_UP_RATIO};
+    if pitch >= ROCKET_JUMP_PITCH || area_damage.is_nan() || area_damage <= 0.0 {
+        return Vec3::ZERO;
+    }
+    let impulse = (area_damage * BLAST_IMPULSE_PER_DAMAGE).min(BLAST_IMPULSE_MAX);
+    let way = away.try_normalize().unwrap_or(Vec3::Y) + Vec3::Y * BLAST_UP_RATIO;
+    way.try_normalize().unwrap_or(Vec3::Y)
+        * (impulse * ROCKET_JUMP_SHARE / crate::solid_bodies::PLAYER_MASS)
+}
+
 /// `docs/re/puppet-damage.md` section 1's order of operations, against any [`DamageReceiver`]:
 ///
 /// 1. The enemy-vs-enemy multiplier, then, for a positive amount only, `GetReceiveDamageMultiplier`
