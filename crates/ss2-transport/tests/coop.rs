@@ -351,3 +351,38 @@ fn a_big_whole_snapshot_goes_out_at_a_pace_and_arrives_whole() {
             .any(|e| matches!(e, ClientEvent::Snapshot { tick: 10, bytes, .. } if *bytes == blob))
     );
 }
+
+/// T10-014b: what a client says arrives once and in order over a link that loses, repeats and reorders.
+#[test]
+fn what_is_said_arrives_once_and_in_order_over_a_bad_link() {
+    let mut r = rig(
+        Impairment {
+            loss_permille: 300,
+            duplicate_permille: 200,
+            reorder_permille: 200,
+            ..Impairment::default()
+        },
+        None,
+        b"",
+    );
+    assert!(!r.client.say(b""), "nothing to say");
+    assert!(!r.client.say(&[1; 801]), "too long");
+    // Said before the link is up: it waits.
+    let words: Vec<Vec<u8>> = (0..8u8).map(|i| vec![i; 5]).collect();
+    for w in &words {
+        assert!(r.client.say(w));
+    }
+    assert!(!r.client.say(b"one too many"));
+    for _ in 0..900 {
+        r.step();
+    }
+    let heard: Vec<Vec<u8>> = r
+        .host_events
+        .iter()
+        .filter_map(|e| match e {
+            HostEvent::Said { slot: 1, bytes } => Some(bytes.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(heard, words);
+}

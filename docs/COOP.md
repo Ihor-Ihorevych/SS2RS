@@ -103,6 +103,9 @@ Co-op uses **plain UDP**, one port, default **25600** (and TCP through a tunnel,
   team (T09-012; the original has no such thing). Every screen shows it for 6 s with your name and the distance; a place out
   of sight sits at the edge of the screen with an arrow. A mark on an enemy is red and stays where the enemy stood. A player
   has one mark at a time, and three a second at most. The host finds the place from the view your input carries.
+- **T** opens the chat (T10-014b, it can be rebound): type, Enter says it to everybody, Esc drops it. A line shows for ten
+  seconds. While you type the keyboard does not move you; the mouse still looks. At most 200 characters; the host passes on
+  five lines at once and one a second after that from each player, and drops the rest.
 - **`players`** in the console (host and client) lists the seats: slot, name, ping, kills, alive.
 - **`kick 2`** in the host's console throws the player in slot 2 out; he reads that the host did it. He can join again: there
   is no ban list.
@@ -221,7 +224,7 @@ address kept (Enter joins again). Nothing waits longer than the times below. Che
 
 ## 7. Known gaps
 
-- No text chat (the event type exists in the roadmap, no UI).
+- No voice chat, and no typing on a phone (it shows what the others write).
 - No internet relay, NAT traversal, invite codes or internet server list; the game search covers the local network only.
 - The list's version marks compare the same number as the join. The search has not been tried between two real machines.
 - No encryption or authentication (T08-027 is not done): everything is plain UDP, a person who can see the traffic can read it and

@@ -387,6 +387,18 @@ impl CoopApp {
         }
     }
 
+    /// T10-014b: this player says `text`: a host's session tells everybody, a client's words go to the host first and come
+    /// back with everybody's. `false` when they could not be sent.
+    pub(crate) fn say(&mut self, session: &mut PlaySession, text: &str) -> bool {
+        match &mut self.live {
+            Live::Host { .. } => {
+                session.chat(session.local_player(), text);
+                true
+            }
+            Live::Client { rt, .. } => crate::coop_runtime::ClientLink::say(rt.link_mut(), text),
+        }
+    }
+
     /// T10-018b: throws the player in `slot` out of the game this machine hosts. His name, `None` when nobody sits there
     /// (or this is no host).
     pub(crate) fn kick(&mut self, slot: u8) -> Option<String> {

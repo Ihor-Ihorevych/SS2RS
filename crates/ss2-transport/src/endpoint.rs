@@ -161,6 +161,13 @@ pub enum HostEvent {
         /// The client's number of the level start.
         stamp: u32,
     },
+    /// The client in `slot` said something (T10-014b, [`ClientEndpoint::say`]); each once, in order.
+    Said {
+        /// The seat.
+        slot: u8,
+        /// The app's bytes.
+        bytes: Vec<u8>,
+    },
     /// The input of `slot` for `tick`, handed out once, in tick order. A late or missing input is not reported.
     Input {
         /// The seat.
@@ -243,6 +250,8 @@ struct HostClient {
     snaps: SnapshotHistory,
     /// T08-062: round trip and loss as the host sees them.
     quality: crate::link_quality::LinkQuality,
+    /// T10-014b: the number of the last thing the client said.
+    said: u32,
 }
 
 fn token_of(bytes: &[u8]) -> Option<Token> {
@@ -439,6 +448,7 @@ impl<T: Transport> HostEndpoint<T> {
                             next_tick: 0,
                             snaps: SnapshotHistory::new(now),
                             quality: Default::default(),
+                            said: 0,
                         },
                     );
                     self.pending.push(HostEvent::Joined { slot, name });
@@ -622,6 +632,18 @@ impl<T: Transport> HostEndpoint<T> {
                         slot: c.slot,
                         stamp,
                     });
+                }
+            }
+            Wire::Say { seq, bytes } => {
+                if let Some(c) = self.clients.get_mut(&peer) {
+                    if seq > c.said {
+                        c.said = seq;
+                        self.pending.push(HostEvent::Said {
+                            slot: c.slot,
+                            bytes,
+                        });
+                    }
+                    send_wire(&mut self.transport, peer, &Wire::SayAck { seq });
                 }
             }
             Wire::Ping { client_us } => send_wire(
@@ -1144,7 +1166,17 @@ pub struct ClientEndpoint<T: Transport> {
     interval_us: u64,
     /// T08-013b: the stamp sent to the host with every flush until the first snapshot arrives.
     ready: Option<u32>,
+    /// T10-014b: what the player said and the host has not confirmed, oldest first, the number of the first one, and when
+    /// it was last sent.
+    says: VecDeque<Vec<u8>>,
+    say_seq: u32,
+    say_sent_us: Option<u64>,
 }
+
+/// How many things said wait for the host at most; more are dropped.
+const MAX_SAYS: usize = 8;
+/// How long the host has to confirm one before it is sent again.
+const SAY_AGAIN_US: u64 = 200_000;
 
 fn random_token(name: &str) -> Vec<u8> {
     let state = RandomState::new();
@@ -1203,6 +1235,9 @@ impl<T: Transport> ClientEndpoint<T> {
             prev_arrival: None,
             interval_us: 1_000_000 / 60,
             ready: None,
+            says: VecDeque::new(),
+            say_seq: 1,
+            say_sent_us: None,
         }
     }
 
@@ -1211,6 +1246,16 @@ impl<T: Transport> ClientEndpoint<T> {
     /// snapshot. The app clears it when the first snapshot of that level start arrives.
     pub fn set_ready(&mut self, stamp: Option<u32>) {
         self.ready = stamp;
+    }
+
+    /// Says `bytes` to the host, reliably and in order (T10-014b). `false` when it is empty, too long
+    /// ([`wire::MAX_SAY_BYTES`]) or too many others still wait.
+    pub fn say(&mut self, bytes: &[u8]) -> bool {
+        let fits = (1..=wire::MAX_SAY_BYTES).contains(&bytes.len()) && self.says.len() < MAX_SAYS;
+        if fits {
+            self.says.push_back(bytes.to_vec());
+        }
+        fits
     }
 
     /// Whether the host has admitted us and the connection is up.
@@ -1297,6 +1342,11 @@ impl<T: Transport> ClientEndpoint<T> {
                 now_us,
             ),
             Wire::Unknown => self.rejoin_now(now_us),
+            Wire::SayAck { seq } if seq == self.say_seq && !self.says.is_empty() => {
+                self.says.pop_front();
+                self.say_seq += 1;
+                self.say_sent_us = None;
+            }
             _ => {}
         }
     }
@@ -1684,6 +1734,16 @@ impl<T: Transport> ClientEndpoint<T> {
         }
         if let Some(stamp) = self.ready {
             send_wire(&mut self.transport, self.server, &Wire::Ready { stamp });
+        }
+        if let Some(bytes) = self.says.front()
+            && self
+                .say_sent_us
+                .is_none_or(|t| now_us.saturating_sub(t) >= SAY_AGAIN_US)
+        {
+            let seq = self.say_seq;
+            let bytes = bytes.clone();
+            self.say_sent_us = Some(now_us);
+            send_wire(&mut self.transport, self.server, &Wire::Say { seq, bytes });
         }
         if let Some(tick) = self.last_snapshot {
             send_wire(

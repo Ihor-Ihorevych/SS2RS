@@ -572,6 +572,34 @@ fn spawn_test_puppet(s: &mut PlaySession, id: u32, at: Vec3) -> ss2_sim::EntityI
     report.entities[0].1.expect("the puppet spawned")
 }
 
+/// T09-780: the player of a loaded game is no newcomer, so an enemy that sleeps between two looks
+/// goes on sleeping.
+#[test]
+fn an_enemy_keeps_the_time_of_its_next_look_over_a_load() {
+    let mut played = session();
+    let at = played.feet() + Vec3::new(0.0, 0.0, -4.0);
+    let id = spawn_test_puppet(&mut played, 1, at);
+    let_enemies_react(&mut played);
+    for _ in 0..3 {
+        played.update(&PlayInput::default(), DT);
+    }
+    let next = Some(1.0e6);
+    played
+        .gameplay
+        .puppet_mut(id)
+        .expect("it lives")
+        .foes
+        .look_at = next;
+    let bytes = played.save_state().expect("encodes");
+
+    let mut loaded = session();
+    spawn_test_puppet(&mut loaded, 1, at);
+    loaded.load_state(&bytes).expect("loads");
+    loaded.update(&PlayInput::default(), DT);
+    let puppet = loaded.gameplay.puppet(id).expect("it is back");
+    assert_eq!(puppet.foes.look_at, next);
+}
+
 /// The enemies look at the player and wait out their reaction delay (T09-096): the next update
 /// takes him as the foe and acts on it.
 fn let_enemies_react(s: &mut PlaySession) {

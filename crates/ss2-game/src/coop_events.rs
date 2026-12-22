@@ -44,7 +44,7 @@ use ss2_physics::query::PhysMaterialId;
 /// Revision of the bytes of the events. **Raise it (never lower it) with every new tag and every changed layout**: it is
 /// part of the number the connect handshake carries (T08-080). The test `the_event_layout_is_pinned` fails when the
 /// bytes change without it.
-pub const LAYOUT: u16 = 4;
+pub const LAYOUT: u16 = 5;
 
 /// The most bytes of one event (the transport carries at most 900).
 pub const MAX_EVENT_BYTES: usize = 900;
@@ -220,6 +220,13 @@ pub enum NetEvent {
         /// The player can take no more of it now (the line says "full").
         full: bool,
     },
+    /// A player said something (T10-014b).
+    Chat {
+        /// Who.
+        slot: PlayerSlot,
+        /// The words, at most [`MAX_CHAT_CHARS`].
+        text: String,
+    },
     /// A player marked a place for the team (T09-012).
     Ping {
         /// Who.
@@ -367,6 +374,9 @@ pub(super) fn pack_clips(
         (!list.is_empty()).then_some(list)
     })
 }
+
+/// The longest thing a player can say, characters (T10-014b; four bytes each at most, within [`MAX_EVENT_BYTES`]).
+pub const MAX_CHAT_CHARS: usize = 200;
 
 /// The longest music track path of a [`NetEvent::Music`], bytes (six of them must fit [`MAX_EVENT_BYTES`]).
 const MAX_MUSIC_PATH: usize = 110;
@@ -621,6 +631,11 @@ impl NetEvent {
                 w.u8(slot.0);
                 w.u8(u8::from(*full));
                 w.blob(&rmp_serde::to_vec(effect).unwrap_or_default());
+            }
+            Self::Chat { slot, text } => {
+                w.u8(40);
+                w.u8(slot.0);
+                w.string(text);
             }
             Self::Ping { slot, at, enemy } => {
                 w.u8(39);
@@ -923,6 +938,10 @@ impl NetEvent {
                 slot: slot(&mut r)?,
                 full: r.u8()? != 0,
                 effect: super::read_blob(r.blob()?)?,
+            },
+            40 => Self::Chat {
+                slot: slot(&mut r)?,
+                text: r.string()?,
             },
             39 => Self::Ping {
                 slot: slot(&mut r)?,

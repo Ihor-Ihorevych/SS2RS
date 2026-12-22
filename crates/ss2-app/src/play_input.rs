@@ -114,6 +114,8 @@ pub(crate) struct PlayControls {
     throw_grenade: bool,
     /// The co-op mark key was pressed since it was last taken (T09-012).
     ping: bool,
+    /// The chat key was pressed since it was last taken (T10-014b).
+    chat: bool,
     /// The "3rd person view" key was pressed since the last frame (T09-222).
     toggle_view: bool,
     /// The weapon keys (T09-186), which survive [`Self::release_all`].
@@ -179,6 +181,9 @@ impl PlayControls {
                     }
                     if self.keys.has(crate::controls::PING, binding) {
                         self.ping = true;
+                    }
+                    if self.keys.has(crate::controls::CHAT, binding) {
+                        self.chat = true;
                     }
                 }
                 self.held.insert(binding);
@@ -251,6 +256,11 @@ impl PlayControls {
     /// Whether the co-op mark key was pressed since the last call (T09-012).
     pub(crate) fn take_ping(&mut self) -> bool {
         std::mem::take(&mut self.ping)
+    }
+
+    /// Whether the chat key was pressed since the last call (T10-014b).
+    pub(crate) fn take_chat(&mut self) -> bool {
+        std::mem::take(&mut self.chat)
     }
 
     /// The co-op scoreboard key, held (T08-048).

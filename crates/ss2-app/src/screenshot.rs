@@ -44,7 +44,8 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
         return profiles_shot(&what, &mut renderer, &mut view, out);
     }
     // A diagnostic: `SS2_SHOT_COOP=hub`, `hosts`, `empty`, `session`, `levels`, `address` or `problem` draws that multiplayer
-    // screen over made-up games (T10-150); `marks` the places a team marked (T09-012).
+    // screen over made-up games (T10-150); `marks` the places a team marked (T09-012) and
+    // the chat (T10-014b).
     if let Ok(what) = std::env::var("SS2_SHOT_COOP") {
         if what == "marks" {
             return marks_shot(&mut renderer, size, out);
@@ -268,6 +269,12 @@ fn marks_shot(renderer: &mut Renderer, size: (u32, u32), out: &Path) -> Result<(
         h: ss2_ui::CANVAS_H,
     };
     marks.draw(&mut list, area);
+    let mut chat = crate::chat::Chat::default();
+    chat.heard("Ann", "There is a secret behind the waterfall, come here!");
+    chat.heard("Bo", "On my way");
+    chat.open();
+    chat.input(&ss2_platform_api::InputEvent::Text("Wait for me".into()));
+    chat.draw(&mut list);
     let image = renderer.render_to_image(&list, theme::BACKGROUND);
     save_png(out, &image.map_err(|e| e.to_string())?)
 }

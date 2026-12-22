@@ -12,17 +12,20 @@ mod author.
 
 ### Added
 
-- Touch screens: every on-screen button and the move stick have their own colourful picture, sharp at every size, that lights up under the
-  thumb. In the left-handed layout the previous and next weapon buttons no longer swap sides.
+- Co-op: a text chat. T opens it, Enter sends, Esc closes; a phone shows what the others write but cannot type yet.
 - Co-op: the host can throw a player out with `kick` and the slot number in the console; `players` lists the numbers.
 - The statistics say "YOU CHEATED!" and give no bonus for a level in which you flew, as in the original.
 - Co-op: point something out to the team. G (down on a gamepad's cross, MARK on a phone) marks what you look at, and everybody sees the
   place with your name and how far it is, for six seconds; a mark on an enemy is red.
 - Co-op: the statistics at a level's end list each player's score, kills and deaths, and everybody reads how a player died (a fall,
   the cold, his own blast, another player).
+- Touch screens: every on-screen button and the move stick have their own colourful picture, sharp at every size, that lights up under the
+  thumb. In the left-handed layout the previous and next weapon buttons no longer swap sides.
 
 ### Fixed
 
+- Enemies carry on after a load exactly as they would have without it; they all used to look around again at once.
+- `--chapter NAME` puts the player where that chapter starts, not at the start of the level.
 - Y on a gamepad no longer makes you fly. Flying is on L, and can be bound to a button in the controls.
 - Co-op: joined players keep their weapons and ammunition when the next level starts, when the host loads a saved game, and when they
   come back after a lost connection. They used to lose everything but the level's starting weapons.

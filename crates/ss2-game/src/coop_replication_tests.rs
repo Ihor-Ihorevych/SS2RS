@@ -2015,3 +2015,43 @@ fn a_mark_is_where_the_player_looks_and_is_told_once() {
     }
     assert!(host.take_pings().len() <= 1);
 }
+
+/// T10-014b: what a player says is cleaned and told to everybody, the host's own screen included.
+#[test]
+fn what_is_said_is_cleaned_and_told_to_everybody() {
+    let (mut host, mut replica) = pair();
+    host.seat_player(PlayerSlot(1), "A");
+    host.step_seats(&[], DT);
+    replica.become_replica(PlayerSlot(1));
+    let blob = crate::coop::CoopHost::snapshot(&host, PlayerSlot(1));
+    replica.apply_snapshot(1, 0, &blob);
+    let _ = take_events(&mut host);
+    host.chat(PlayerSlot(1), "  over\n here\u{7} ");
+    host.chat(PlayerSlot(0), " \u{1} ");
+    host.chat(PlayerSlot(0), &"\u{1F600}".repeat(300));
+    let heard = host.take_chat();
+    assert_eq!(heard.len(), 2, "no words, no line");
+    assert_eq!(heard[0], (PlayerSlot(1), "over here".to_owned()));
+    assert_eq!(heard[1].1.chars().count(), events::MAX_CHAT_CHARS);
+    let told: Vec<_> = take_events(&mut host)
+        .iter()
+        .filter_map(|b| match NetEvent::decode(b) {
+            Some(NetEvent::Chat { slot, text }) => Some((slot, text)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(told, heard);
+    // A client hands both kinds on to its app.
+    let (slot, at) = (PlayerSlot(1), Vec3::X);
+    let enemy = false;
+    for event in [
+        NetEvent::Chat {
+            slot,
+            text: "hi".into(),
+        },
+        NetEvent::Ping { slot, at, enemy },
+    ] {
+        replica.apply_event(&event.encode());
+        assert_eq!(replica.take_replica_events(), [event]);
+    }
+}

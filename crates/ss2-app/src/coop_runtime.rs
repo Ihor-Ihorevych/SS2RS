@@ -280,6 +280,13 @@ pub enum HostLinkEvent {
         /// The level-start counter it follows.
         stamp: u32,
     },
+    /// A client's player said something (T10-014b).
+    Said {
+        /// Its seat.
+        slot: u8,
+        /// The words, UTF-8.
+        bytes: Vec<u8>,
+    },
     /// One input of a client.
     Input {
         /// Its seat.
@@ -365,6 +372,10 @@ pub trait ClientLink {
     /// Tells the host, with everything sent from now on, that the game follows the level start `stamp` and can take a
     /// snapshot; `None` stops (T08-013b).
     fn set_ready(&mut self, _stamp: Option<u32>) {}
+    /// Says `text` to the host, reliably (T10-014b); `false` when it cannot be sent.
+    fn say(&mut self, _text: &str) -> bool {
+        false
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -464,7 +475,15 @@ struct RemoteInputs {
     loading_since: Option<u64>,
     /// T08-021b: how many of the client's inputs could not be read or were nothing an honest client sends.
     refused: u32,
+    /// T10-014b: what the player said lately, as time in microseconds that has to pass ([`SAY_COST_US`] each), and when
+    /// that was worked out.
+    say_debt_us: u64,
+    say_at_us: u64,
 }
+
+/// T10-014b: a player may say one thing a second in the long run and five at once (chosen); the host drops the rest.
+const SAY_COST_US: u64 = 1_000_000;
+const MAX_SAY_DEBT_US: u64 = 5 * SAY_COST_US;
 
 /// T08-021b: a client with this many refused inputs is thrown out (chosen: an honest one has none, the transport's
 /// checksums drop damaged packets before they come here).
@@ -667,6 +686,19 @@ impl<L: HostLink> HostRuntime<L> {
                         game.resync_client(slot);
                         self.link.reset_baseline(slot);
                         tracing::info!(slot, "co-op: a joining player's game is ready");
+                    }
+                }
+                HostLinkEvent::Said { slot, bytes } => {
+                    let Some(seat) = self.remotes.get_mut(&slot) else {
+                        continue;
+                    };
+                    let passed = now_us.saturating_sub(seat.say_at_us);
+                    let debt = seat.say_debt_us.saturating_sub(passed) + SAY_COST_US;
+                    if debt <= MAX_SAY_DEBT_US
+                        && let Ok(text) = std::str::from_utf8(&bytes)
+                    {
+                        (seat.say_debt_us, seat.say_at_us) = (debt, now_us);
+                        game.say(PlayerSlot(slot), text);
                     }
                 }
                 HostLinkEvent::Input { slot, tick, bytes } => {
