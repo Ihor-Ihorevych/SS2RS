@@ -44,7 +44,7 @@ folder (`1_1_jungle`, `dm_dockingbay`) or its world file name, in any case.
 | Weapon 1 to 9 | number keys (a key shared by two weapons toggles them) | |
 | Next / previous weapon | mouse wheel up / down, `B` / `V` (on release) | right / left shoulder button |
 | Toggle last weapon | not bound by default | |
-| Switch walking / flying | F | North (Y / Triangle) |
+| Switch walking / flying (a cheat: the level then gives no bonus) | L | not bound by default |
 | Combo wielding on / off (with `--combo-weapons` or the Options row "Combo weapons" on the Gameplay tab) | Z | |
 | Choose the left hand's weapon (with combo weapons) | hold Left Alt, then a number or the wheel | |
 | Pause menu (Resume, Save Game, Load Game, Options, Quit to Menu) | Esc | Start |
