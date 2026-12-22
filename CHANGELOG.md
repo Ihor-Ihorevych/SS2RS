@@ -23,7 +23,7 @@ The first release, a **beta**: the campaign and co-op can be played, and rough e
   into a level that already runs. Difficulty and the number of players are chosen before the game starts.
 - **The original's menus**, HUD and Netricsa, drawn from your own game files, with options for video, audio, controls, gamepad
   and accessibility.
-- **The original's look and sound**: lightmapped worlds, water, skies, particles, shaped shadows, story movies, music, effects and voices.
+- **The original's look and sound**: lightmapped worlds, normal-mapped and shiny surfaces, water, skies, particles, shaped shadows, story movies, music, effects and voices.
 - **Packages** for Windows, Linux and macOS, and an experimental Android build with touch controls.
 
 ### Known issues

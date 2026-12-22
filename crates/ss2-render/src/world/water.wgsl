@@ -23,8 +23,7 @@ struct Water {
     mask_uv: vec4<f32>,
     // x: the fresnel factor, y: its bias; z: the ripple strength; w: 1 = an sRGB target.
     params: vec4<f32>,
-    // x: the light the colour is multiplied by (the game's light probe, not modelled: a constant); y: the weight of the
-    // plain bump sample against the scattered one; z: the distance at which the waves have faded out.
+    // x: 1 = a mask texture (mid grey without one); y: the weight of the plain bump sample against the scattered one; z: the distance at which the waves have faded out.
     light: vec4<f32>,
     // The four waves' heights (times the strength), frequencies (one over the length), and each wave's direction
     // (cos, 0, sin) with minus its offset.
@@ -57,7 +56,25 @@ struct VertexIn {
     @location(5) model_2: vec4<f32>,
     @location(6) model_3: vec4<f32>,
     @location(8) mask_uv: vec2<f32>,
+    // The level's light around the instance (as `world.wgsl`).
+    @location(9) sh_0: vec4<f32>,
+    @location(10) sh_1: vec4<f32>,
+    @location(11) sh_2: vec4<f32>,
+    @location(12) sh_3: vec4<f32>,
+    @location(13) sh_4: vec4<f32>,
+    @location(14) sh_5: vec4<f32>,
+    @location(15) sh_6: vec4<f32>,
 };
+
+fn level_light(s: array<vec4<f32>, 7>, n: vec3<f32>) -> vec3<f32> {
+    let b0 = vec4<f32>(1.0, n.x, n.y, n.z);
+    let b1 = vec4<f32>(n.x * n.z, n.z * n.y, n.y * n.x, 3.0 * n.z * n.z - 1.0);
+    let b8 = n.x * n.x - n.y * n.y;
+    let r = dot(s[0], b0) + dot(s[1], b1) + s[2].x * b8;
+    let g = dot(vec4<f32>(s[2].yzw, s[3].x), b0) + dot(vec4<f32>(s[3].yzw, s[4].x), b1) + s[4].y * b8;
+    let b = dot(vec4<f32>(s[4].zw, s[5].xy), b0) + dot(vec4<f32>(s[5].zw, s[6].xy), b1) + s[6].z * b8;
+    return vec3<f32>(r, g, b);
+}
 
 struct VertexOut {
     @builtin(position) clip: vec4<f32>,
@@ -66,6 +83,7 @@ struct VertexOut {
     @location(2) mask_uv: vec2<f32>,
     @location(3) world: vec3<f32>,
     @location(4) screen: vec4<f32>,
+    @location(5) light: vec3<f32>,
 };
 
 @vertex
@@ -95,6 +113,8 @@ fn vs_water(v: VertexIn) -> VertexOut {
     out.screen = vec4<f32>(out.clip.xy - n.xz * 0.75, out.clip.zw);
     out.world = world.xyz;
     out.normal = (model * vec4<f32>(n, 0.0)).xyz;
+    let sh = array<vec4<f32>, 7>(v.sh_0, v.sh_1, v.sh_2, v.sh_3, v.sh_4, v.sh_5, v.sh_6);
+    out.light = clamp(level_light(sh, normalize(out.normal)), vec3<f32>(0.0), vec3<f32>(1.0));
     let uv = vec3<f32>(v.uv, 1.0);
     out.bump_uv = vec2<f32>(dot(water.bump_u.xyz, uv), dot(water.bump_v.xyz, uv)) - n.xz * 0.01;
     out.mask_uv = v.mask_uv;
@@ -127,7 +147,8 @@ fn fs_water(f: VertexOut) -> @location(0) vec4<f32> {
     let fresnel = clamp(abs(dot(n, to_eye)) * water.params.x + water.params.y, 0.0, 1.0);
     let alpha = clamp(fresnel * water.colour.a * m.a, 0.0, 1.0);
     // The game's programs scale colour times reflection by 8.
-    var c = 8.0 * stored(m.rgb) * water.colour.rgb * water.light.x * r;
+    let shade = select(vec3<f32>(0.502), stored(m.rgb), water.light.x > 0.5);
+    var c = 8.0 * shade * water.colour.rgb * f.light * r;
     if water.params.w > 0.5 {
         c = pow(max(c, vec3<f32>(0.0)), vec3<f32>(2.2));
     }

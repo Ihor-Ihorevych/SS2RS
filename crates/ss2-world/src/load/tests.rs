@@ -3203,6 +3203,7 @@ fn a_first_specular_or_reflection_config_is_drawn_by_its_own_program() {
                 PassProgram::Shade(_) => "shade",
                 PassProgram::Specular(_) => "specular",
                 PassProgram::Reflection(_) => "reflection",
+                PassProgram::NormalMapped(_) => "normal-mapped",
             };
             (p.replaces_base, kind)
         })
@@ -3218,8 +3219,8 @@ fn a_first_specular_or_reflection_config_is_drawn_by_its_own_program() {
     let (id, _, _) = loader.material(Some(&plain));
     assert!(loader.materials[id as usize].passes.is_empty());
 
-    // T04-106: a normal-mapped (pixelight) config after the first is a shade pass of its diffuse texture, on the
-    // mesh's coordinates only.
+    // T04-106, T04-134: a normal-mapped (pixelight) config after the first is a pass of its own program, on the mesh's
+    // coordinates only.
     let windows = preset(vec![
         config(
             ShaderClass::Reflection,
@@ -3253,13 +3254,89 @@ fn a_first_specular_or_reflection_config_is_drawn_by_its_own_program() {
             PassProgram::Shade(_) => (p.replaces_base, "shade"),
             PassProgram::Specular(_) => (p.replaces_base, "specular"),
             PassProgram::Reflection(_) => (p.replaces_base, "reflection"),
+            PassProgram::NormalMapped(_) => (p.replaces_base, "normal-mapped"),
         })
         .collect();
     assert_eq!(
         kinds,
-        [(true, "reflection"), (false, "shade")],
+        [(true, "reflection"), (false, "normal-mapped")],
         "the pixelight config on the mesh's map; the one on another map is left out"
     );
+}
+
+/// T04-134: a first normal-mapped config is drawn by its own program in place of the plain draw, with the original's
+/// clamps and defaults; one whose modifiers scroll its diffuse texture keeps the moving shade look.
+#[test]
+fn a_normal_mapped_config_is_drawn_by_its_own_program() {
+    use ss2_format_mtr::{ShaderClass, ShaderConfig};
+    let vfs = MemoryVfs::new();
+    let mut loader = Loader {
+        vfs: &vfs,
+        skipped: Vec::new(),
+        materials: Vec::new(),
+        material_ids: BTreeMap::new(),
+        material_presets: BTreeMap::new(),
+        third_maps: BTreeMap::new(),
+        texture_paths: Vec::new(),
+        texture_ids: BTreeMap::new(),
+        mtr_cache: BTreeMap::new(),
+        skeleton_cache: BTreeMap::new(),
+        anim_cache: BTreeMap::new(),
+        report: LightmapReport::default(),
+    };
+    let tex = |n: &str| Param::Texture(TextureRef::External(n.into()));
+    let material = |params: Vec<(u32, Param)>| Material {
+        id: 3,
+        physical: ss2_format_mtr::PhysicalMaterial::None,
+        configs: vec![ShaderConfig {
+            shader: ShaderClass::PolyBump,
+            args_class: "CPixelightShaderArgs".into(),
+            platform_mask: 1,
+            params,
+            common: vec![],
+            modifiers: vec![],
+        }],
+    };
+    let wall = material(vec![
+        (5, Param::Float(3.0)),
+        (10, tex("Wall.tex")),
+        (11, Param::UvMap(4)),
+        (20, tex("Wall_nm.tex")),
+        (21, Param::UvMap(4)),
+        (22, Param::Float(2.0)),
+        (30, tex("Wall_h.tex")),
+        (31, Param::Float(0.5)),
+        (40, Param::Color(0xFFFF_0000)),
+        (42, Param::Float(500.0)),
+    ]);
+    let (id, uv, _) = loader.material(Some(&wall));
+    assert_eq!(uv, Some(4));
+    let [pass] = &loader.materials[id as usize].passes[..] else {
+        panic!("one pass");
+    };
+    assert!(pass.replaces_base && pass.texture.is_some() && pass.is_valid());
+    let PassProgram::NormalMapped(n) = &pass.program else {
+        panic!("a normal-mapped pass, not {:?}", pass.program);
+    };
+    assert_eq!((n.bump_strength, n.power), (1.0, 127.0));
+    assert_eq!(n.specular_colour, [1.0, 0.0, 0.0]);
+    assert_eq!(n.normal.unwrap().uv, [2.0, 1.0, 0.0, 0.0]);
+    let height = n.height.unwrap();
+    assert!((height.scale - 0.02).abs() < 1e-6 && (height.bias + 0.01).abs() < 1e-6);
+    assert_eq!(pass.textures().count(), 3);
+
+    // Without a normal map there is nothing to bump or to offset.
+    let plain = material(vec![
+        (10, tex("Wall.tex")),
+        (11, Param::UvMap(4)),
+        (30, tex("Wall_h.tex")),
+    ]);
+    let (id, _, _) = loader.material(Some(&plain));
+    let PassProgram::NormalMapped(n) = &loader.materials[id as usize].passes[0].program else {
+        panic!("a normal-mapped pass");
+    };
+    assert!(n.normal.is_none() && n.height.is_none());
+    assert_eq!(n.power, 10.0);
 }
 
 /// T04-083: a reflection config with a bump map and a height map (`.30`) is drawn by its parallax variant, with the

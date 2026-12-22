@@ -2,16 +2,17 @@
 //! game's water material does them. Up to four waves lift the surface along its normal and tilt the normal; the tilt
 //! moves the tiled bump map and the reflection image laid on the screen, which the bump map ripples; the result is
 //! tinted by the surface's colour and shade mask, its translucency rising at grazing angles. The material's modifiers
-//! (travelling waves, a scrolling bump map) run every frame at the animation clock. The light probe is not modelled
-//! (the colour is lit by a constant).
+//! (travelling waves, a scrolling bump map) run every frame at the animation clock. The colour is lit by the level's
+//! lights around the surface, as a model without a lightmap is (T04-134).
 
 use std::sync::Arc;
 
-use ss2_core::math::Mat4;
+use ss2_core::math::{Mat4, Quat};
 use ss2_render_api::material_animation::{WaterAnimation, WaterFrame};
 use ss2_render_api::scene_data::ShadeMaterial;
 use wgpu::util::DeviceExt;
 
+use super::lighting::{SH_FLOATS, Sh};
 use super::{DEPTH_FORMAT, GpuMesh, MeshHandle, TextureHandle, WorldGpu, multisample};
 use crate::context::RenderError;
 
@@ -43,6 +44,8 @@ pub struct WaterBatch {
     pub wave_strength: f32,
     /// The distance from the eye at which the waves have faded out.
     pub flatness: f32,
+    /// Not lit: a constant half light instead of the level's lights around it.
+    pub full_bright: bool,
     /// What the material's modifiers change every frame, at the clock of [`crate::Renderer::set_animation_time`];
     /// `None` for a still surface.
     pub animation: Option<Arc<WaterAnimation>>,
@@ -72,6 +75,7 @@ struct AnimatedWater {
 struct GpuWater {
     /// Which of the batches given to `set_water` it is (batches without instances are not built).
     source: usize,
+    full_bright: bool,
     mesh: u32,
     material: wgpu::BindGroup,
     params: wgpu::Buffer,
@@ -87,10 +91,21 @@ pub(super) struct WaterGpu {
     batches: Vec<GpuWater>,
 }
 
-/// The light the water's colour is multiplied by, in place of the game's light probe (not modelled): a quarter, chosen
-/// by eye on `1_2_ApproachingVillage`'s river so that the program's factor of 8 leaves the surface a tinted
-/// reflection rather than a white sheet.
-const LIGHT: f32 = 0.25;
+/// The floats of an instance: its matrix, then the level's light around it.
+const INSTANCE_FLOATS: usize = 16 + SH_FLOATS;
+
+/// The light of a surface that is not lit: a constant half light from everywhere.
+fn half_light() -> Sh {
+    std::array::from_fn(|i| if i < 27 && i % 9 == 0 { 0.5 } else { 0.0 })
+}
+
+/// An instance at `matrix` lit by `light`.
+fn instance_of(matrix: Mat4, light: &Sh) -> [f32; INSTANCE_FLOATS] {
+    let mut out = [0f32; INSTANCE_FLOATS];
+    out[..16].copy_from_slice(&matrix.to_cols_array());
+    out[16..].copy_from_slice(light);
+    out
+}
 
 /// Floats of the material uniform (13 vectors, `water.wgsl`'s `Water`).
 const UNIFORM_FLOATS: usize = 52;
@@ -150,7 +165,9 @@ impl WaterGpu {
         let vertex_attributes =
             wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2];
         let instance_attributes = wgpu::vertex_attr_array![
-            3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4
+            3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4,
+            9 => Float32x4, 10 => Float32x4, 11 => Float32x4, 12 => Float32x4, 13 => Float32x4,
+            14 => Float32x4, 15 => Float32x4
         ];
         let mask_attributes = wgpu::vertex_attr_array![8 => Float32x2];
         let buffers = [
@@ -160,7 +177,7 @@ impl WaterGpu {
                 attributes: &vertex_attributes,
             }),
             Some(wgpu::VertexBufferLayout {
-                array_stride: 64,
+                array_stride: (INSTANCE_FLOATS * 4) as u64,
                 step_mode: wgpu::VertexStepMode::Instance,
                 attributes: &instance_attributes,
             }),
@@ -236,6 +253,7 @@ impl WaterGpu {
         batch: usize,
         instance: usize,
         matrix: Mat4,
+        light: impl Fn(u32) -> Sh,
     ) -> Result<(), RenderError> {
         if !matrix.is_finite() {
             return Err(RenderError::World(
@@ -252,8 +270,15 @@ impl WaterGpu {
             })?;
         queue.write_buffer(
             &b.instances,
-            (instance * 64) as u64,
-            bytemuck::cast_slice(&matrix.to_cols_array()),
+            (instance * INSTANCE_FLOATS * 4) as u64,
+            bytemuck::cast_slice(&instance_of(
+                matrix,
+                &if b.full_bright {
+                    half_light()
+                } else {
+                    light(b.mesh)
+                },
+            )),
         );
         Ok(())
     }
@@ -300,7 +325,7 @@ fn uniform_of(b: &WaterBatch, frame: &WaterFrame, srgb: bool) -> [f32; UNIFORM_F
         0.0
     };
     u[19] = if srgb { 1.0 } else { 0.0 };
-    u[20] = LIGHT;
+    u[20] = if b.mask.is_some() { 1.0 } else { 0.0 };
     // The weight of the plain bump sample against the scattered one.
     u[21] = 1.0 - 0.75 * b.scattering.clamp(0.0, 1.0);
     u[22] = b.flatness.max(1.0);
@@ -354,7 +379,18 @@ impl WorldGpu {
         instance: usize,
         transform: Mat4,
     ) -> Result<(), RenderError> {
-        self.water.set_instance(queue, batch, instance, transform)
+        self.water
+            .set_instance(queue, batch, instance, transform, |mesh| {
+                self.water_light(mesh, transform)
+            })
+    }
+
+    /// The level's light around the water surface `mesh` drawn at `transform`; a half light without lights.
+    fn water_light(&self, mesh: u32, transform: Mat4) -> Sh {
+        let bounds = self.meshes[mesh as usize].bounds;
+        self.lights
+            .as_ref()
+            .map_or_else(half_light, |l| l.light(transform, bounds, Quat::IDENTITY).0)
     }
 
     /// Replace the water batches drawn. Nothing changes if it returns an error.
@@ -425,7 +461,18 @@ impl WorldGpu {
                     },
                 ],
             });
-            let matrices: Vec<f32> = b.instances.iter().flat_map(Mat4::to_cols_array).collect();
+            let matrices: Vec<f32> = b
+                .instances
+                .iter()
+                .flat_map(|m| {
+                    let light = if b.full_bright {
+                        half_light()
+                    } else {
+                        self.water_light(mesh, *m)
+                    };
+                    instance_of(*m, &light)
+                })
+                .collect();
             let instances = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("water instances"),
                 contents: bytemuck::cast_slice(&matrices),
@@ -441,6 +488,7 @@ impl WorldGpu {
             });
             built.push(GpuWater {
                 source: i,
+                full_bright: b.full_bright,
                 mesh,
                 material,
                 params,
@@ -489,6 +537,7 @@ mod tests {
             ],
             wave_strength: 1.0,
             flatness: 1000.0,
+            full_bright: false,
             animation: None,
             instances: vec![Mat4::IDENTITY],
         }

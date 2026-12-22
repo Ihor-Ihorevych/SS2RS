@@ -358,9 +358,9 @@ use ss2_render_api::material_animation::{
 use ss2_render_api::particles::ParticleBlend;
 use ss2_render_api::scene_data::{
     AlphaMode, CubeFace, HeightMap, LayeredMaterial, MaterialData, MaterialLayer, MaterialPass,
-    MeshData, MeshVertex, PassProgram, ReflectionMaterial, RefractionMaterial, SceneLight,
-    SceneLightKind, ShadeMaterial, ShadowMap, SpecularMaterial, TexelFormat, TextureData,
-    TiledTexture, WaterMaterial,
+    MeshData, MeshVertex, NormalMappedMaterial, PassProgram, ReflectionMaterial,
+    RefractionMaterial, SceneLight, SceneLightKind, ShadeMaterial, ShadowMap, SpecularMaterial,
+    TexelFormat, TextureData, TiledTexture, WaterMaterial,
 };
 use ss2_render_api::skinning::{BoneTransform, SkeletonData};
 use ss2_vfs::{Vfs, VfsPath};
@@ -692,6 +692,12 @@ fn with_textures_from(mut material: MaterialData, first: u32) -> MaterialData {
                 m.cube = m.cube.map(|t| t + first);
                 tiled(&mut m.bump);
                 tiled(&mut m.shade);
+                if let Some(h) = &mut m.height {
+                    h.texture += first;
+                }
+            }
+            PassProgram::NormalMapped(m) => {
+                tiled(&mut m.normal);
                 if let Some(h) = &mut m.height {
                     h.texture += first;
                 }
@@ -2647,6 +2653,10 @@ impl Loader<'_> {
                 let c = frame::effective(c, outer);
                 let uv = program_uv_map(&c).or(uv_map);
                 let pass = self.pass(&c, uv, (None, None))?;
+                // A normal-mapped config whose modifiers move its textures keeps the shade look above.
+                if matches!(pass.program, PassProgram::Shade(_)) {
+                    return None;
+                }
                 Some((
                     MaterialPass {
                         replaces_base: true,
@@ -2795,16 +2805,45 @@ impl Loader<'_> {
                 )
             }
             "CPixelightShaderArgs" => {
-                // T04-106: a normal-mapped config after the first, as a shade pass of its diffuse texture on the
-                // mesh's coordinates (a waterfall's second layer); the normal map's lighting is not modelled.
+                // Its diffuse texture is on the mesh's coordinates only (T04-106).
                 if config.uv_map_of(10) != uv_map {
                     return None;
                 }
+                let normal = tiled(20, 22);
                 let texture = self.texture_param(config, 10)?;
-                (
-                    Some(texture),
-                    PassProgram::Shade(self.pixelight_shade(config, false)?),
-                )
+                let program = if let Some(moving) = self.scrolling_pixelight(config) {
+                    // Modifiers move or recolour it (a waterfall's layers): a shade pass, its normal map not lit.
+                    PassProgram::Shade(moving)
+                } else {
+                    // T04-134. The parallax variant's reach, as the reflection program's below.
+                    let bump_strength = float(5, 1.0).clamp(0.0, 1.0);
+                    let reach = bump_strength * float(31, 1.0).clamp(0.0, 2.0);
+                    let height = if normal.is_some() && reach > 0.0 {
+                        self.texture_param(config, 30).map(|texture| HeightMap {
+                            texture,
+                            scale: reach * 0.04,
+                            bias: reach * -0.02,
+                        })
+                    } else {
+                        None
+                    };
+                    let specular = colour(40, 0xFF7F_7F7F);
+                    PassProgram::NormalMapped(NormalMappedMaterial {
+                        colour: colour(1, 0xFF7F_7F7F),
+                        base_uv: ShadeMaterial::mapping(
+                            [float(12, 1.0), float(13, 1.0)],
+                            [float(14, 0.0), float(15, 0.0)],
+                            float(17, 0.0),
+                        ),
+                        normal,
+                        bump_strength,
+                        specular_colour: [specular[0], specular[1], specular[2]],
+                        power: float(42, 10.0).clamp(1.0, 127.0),
+                        height,
+                        blend,
+                    })
+                };
+                (Some(texture), program)
             }
             "CSpecularShaderArgs" => {
                 let has = |m: u32| {
@@ -3031,16 +3070,9 @@ impl Loader<'_> {
     }
 
     /// A normal-mapped (`CPixelightShaderArgs`) config whose diffuse texture a modifier moves or recolours, as a shade
-    /// material of its constant colour and diffuse mapping alone (RFC 0013 amendment 22: the `1_1_jungle` waterfalls
-    /// scroll); `None` for the others, which keep their plain look.
-    fn scrolling_pixelight(&mut self, config: &ShaderConfig) -> Option<ShadeMaterial> {
-        self.pixelight_shade(config, true)
-    }
-
-    /// A normal-mapped (`CPixelightShaderArgs`) config as a shade material of its constant colour and diffuse mapping
-    /// alone (the normal map's lighting is not modelled): with its modifiers when it has some that move or recolour the
-    /// diffuse texture, and without them only when `animated` is not asked for (T04-106: a later config drawn as a pass).
-    fn pixelight_shade(&mut self, config: &ShaderConfig, animated: bool) -> Option<ShadeMaterial> {
+    /// material of its constant colour and diffuse mapping alone, a stand-in without the normal map's lighting (RFC 0013
+    /// amendment 22: the `1_1_jungle` waterfalls scroll); `None` for the others, which are drawn by their own program.
+    fn scrolling_pixelight(&self, config: &ShaderConfig) -> Option<ShadeMaterial> {
         let float = |member: u32, default: f32| match config.param(member) {
             Some(Param::Float(v)) if v.is_finite() => *v,
             _ => default,
@@ -3056,10 +3088,7 @@ impl Loader<'_> {
         ) {
             return None;
         }
-        let animation = shade_animation(config, base, pixelight_target);
-        if animated && animation.is_none() {
-            return None;
-        }
+        let animation = shade_animation(config, base, pixelight_target)?;
         let colour = match config.param(1) {
             Some(Param::Color(c)) => *c,
             _ => 0xFF7F_7F7F,
@@ -3076,7 +3105,7 @@ impl Loader<'_> {
             add: None,
             second_uv: [false; 4],
             third_uv: [false; 4],
-            animation,
+            animation: Some(animation),
         })
     }
 
@@ -3143,6 +3172,7 @@ impl Loader<'_> {
             waves,
             wave_strength: float(7, 0.0).clamp(0.0, 2.0),
             flatness: float(6, 1.0).max(1.0),
+            full_bright: matches!(config.common_param(8), Some(Param::Bool(true))),
             animation: (!tracks.is_empty()).then(|| Arc::new(WaterAnimation { tracks })),
         })
     }
@@ -3303,20 +3333,21 @@ fn is_glass(material: &Material) -> bool {
 }
 
 /// Whether a preset's first config is drawn by its own pass program in place of the plain base draw (module docs,
-/// "Passes"; T04-082): a specular or reflection config.
+/// "Passes"; T04-082, T04-134): a specular, reflection or normal-mapped config.
 fn program_first(config: &ShaderConfig) -> bool {
     matches!(
         config.args_class.as_str(),
-        "CSpecularShaderArgs" | "CReflectionShaderArgs"
+        "CSpecularShaderArgs" | "CReflectionShaderArgs" | "CPixelightShaderArgs"
     )
 }
 
-/// The coordinates a specular or reflection config is drawn on: those of its first texture of the diffuse, bump,
+/// The coordinates a specular, reflection or normal-mapped config is drawn on: those of its first texture of the diffuse, bump,
 /// detail and shade maps it has (`None` without one).
 fn program_uv_map(config: &ShaderConfig) -> Option<u32> {
     let members: &[u32] = match config.args_class.as_str() {
         "CSpecularShaderArgs" => &[21, 10, 30],
         "CReflectionShaderArgs" => &[20, 10],
+        "CPixelightShaderArgs" => &[10],
         _ => &[],
     };
     members

@@ -526,6 +526,7 @@ pub(crate) fn water_batch(
         waves: look.waves,
         wave_strength: look.wave_strength,
         flatness: look.flatness,
+        full_bright: look.full_bright,
         animation: look.animation.clone(),
         instances,
     }
@@ -633,6 +634,24 @@ pub(crate) fn pass_looks(
                         blend: r.blend,
                     })
                 }
+                PassProgram::NormalMapped(n) => PassLookProgram::NormalMapped(
+                    ss2_render_api::scene_data::NormalMappedMaterial {
+                        colour: n.colour,
+                        base_uv: n.base_uv,
+                        normal: tiled(n.normal),
+                        bump_strength: n.bump_strength,
+                        specular_colour: n.specular_colour,
+                        power: n.power,
+                        height: n.height.and_then(|h| {
+                            Some(ss2_render_api::scene_data::HeightMap {
+                                texture: texture(h.texture)?,
+                                scale: h.scale,
+                                bias: h.bias,
+                            })
+                        }),
+                        blend: n.blend,
+                    },
+                ),
             };
             let texture = p.texture.and_then(&texture);
             if matches!(program, PassLookProgram::Shade(_)) && texture.is_none() {

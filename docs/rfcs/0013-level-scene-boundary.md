@@ -1149,6 +1149,16 @@ pass as the disc of amendment 38; the renderer only draws the picture:
   on a device with small textures), in a submission of its own. Blended and refracting parts are left out.
 - `ss2_physics::query::QueryWorld::static_triangles(region, mask, visit)` gives the level's triangles in a box.
 
+### Amendment 40: normal-mapped materials, and water lit by the level (T04-134)
+
+- `PassProgram::NormalMapped(NormalMappedMaterial)` is new, and `ss2_render::PassLookProgram::NormalMapped` with it: the
+  original's normal-mapped lighting (`docs/re/mtr.md`, "Normal-mapped"). A first config of the class replaces its draw as a
+  specular one does (amendment 27); a later one is a pass (amendment 26). One whose modifiers move or recolour its diffuse
+  map stays the shade look of amendment 22.
+- `WaterMaterial::full_bright` and `ss2_render::WaterBatch::full_bright` are new. Water is lit by the level's lights around
+  it (amendment 19) in place of a constant, or by a half light when full bright or without lights; without a mask texture
+  the mask is mid grey.
+
 ## Open questions
 
 - The UV v-direction and front-face winding of meshes are not yet verified (`docs/re/bmf.md`). The first

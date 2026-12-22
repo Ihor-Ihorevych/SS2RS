@@ -329,6 +329,22 @@ alpha times the highlight colour times the average light's colour times `diffuse
 multiplies by the shade texel and by 16 (the neutral greys of the detail and shade maps make that the shade program's
 four). The alpha is the diffuse alpha times the colour's alpha (and the translucent fog factor, squared).
 
+### Normal-mapped (T04-134, from the normal-map shader's code and the shipped `PolyBumpShader_*` programs in `Bin/GPU-Programs.asm`)
+
+Members of `CPixelightShaderArgs` as the shader reads them: `.1` the colour, `.5` the bump strength (default 1, clamped
+to 0 … 1), `.10` to `.17` the diffuse map and its mapping (a shade config's base texture's), `.20` the normal map tiled by
+`.22` … `.25`, its alpha the gloss, `.30` a height map with its coefficient `.31` (default 1, clamped to 0 … 2), `.40` the
+highlight's colour (default `0xFF7F7F7F`) and `.42` its exponent (default 10, clamped to 1 … 127). The class does not
+read the "full bright" switch. The Colt, the double shotgun, the serious bomb and Serious Sam's own body are drawn with it.
+
+The light around the model is split in two: the average light (see "Specular"), and the light probe **with that average
+light taken out**. The probe's rest is evaluated at the smooth normal per vertex; the average light shines per pixel on
+the normal map's normal (its two sideways components times the bump strength, renormalised). The sum times the colour
+times the diffuse texel times 4 is the lit surface. The highlight is `pow(saturate(n · h), exponent)` with the bumped
+normal, times the gloss, the highlight's colour and the average light's colour, times 4, added on top. The alpha is the
+diffuse alpha times the colour's. With a height map (and bump strength times coefficient above 0) both maps' coordinates
+move as in the reflection's parallax variant.
+
 ### Reflection (T04-071, from the reflection shader's code and the shipped `ReflectionShader_*` programs in `Bin/GPU-Programs.asm`)
 
 Members of `CReflectionShaderArgs` as the shader reads them: `.1` the colour (default `0xFF7F7F7F`), `.2` the cube map,
