@@ -3555,3 +3555,148 @@ fn a_sky_whose_walls_stop_at_the_centre_shows_the_upper_half_of_its_images() {
     assert_eq!(sky_walls(0.0, None), (0.0, 0.5));
     assert_eq!(sky_walls(f32::NAN, None), (1.0, 1.0));
 }
+
+/// The blend-layers class (T04-133): the `3_x` ground (a mask in the second place that also shades) as the first config,
+/// and the `1_x` caves' (masks in the first and third place, on three UV maps) as a pass over a layered ground.
+#[test]
+fn a_blend_layers_config_keeps_every_texture_and_its_role() {
+    use ss2_format_mtr::{Modifier, ShaderClass, ShaderConfig};
+    use ss2_render_api::material_animation::{ShadeLayer, ShadeTarget};
+    use ss2_render_api::particles::ParticleBlend;
+    let vfs = MemoryVfs::new();
+    let mut loader = Loader {
+        vfs: &vfs,
+        skipped: Vec::new(),
+        materials: Vec::new(),
+        material_ids: BTreeMap::new(),
+        material_presets: BTreeMap::new(),
+        third_maps: BTreeMap::new(),
+        texture_paths: Vec::new(),
+        texture_ids: BTreeMap::new(),
+        mtr_cache: BTreeMap::new(),
+        skeleton_cache: BTreeMap::new(),
+        anim_cache: BTreeMap::new(),
+        report: LightmapReport::default(),
+    };
+    let tex = |path: &str| Param::Texture(TextureRef::External(path.into()));
+    let slot = |group: u32, path: &str, map: u32, mask: bool, shade: bool, stretch: f32| {
+        let at = if group == 40 { 42 } else { group + 4 };
+        let mut out = vec![
+            (group, tex(path)),
+            (group + 1, Param::UvMap(map)),
+            (at, Param::Float(stretch)),
+            (at + 1, Param::Float(stretch)),
+        ];
+        if group < 40 {
+            out.extend([
+                (group + 2, Param::Bool(mask)),
+                (group + 3, Param::Bool(shade)),
+            ]);
+        }
+        out
+    };
+    let config = |class: &str, blend: u32, params: Vec<(u32, Param)>| ShaderConfig {
+        shader: ShaderClass::Shade,
+        platform_mask: 3,
+        args_class: class.into(),
+        common: vec![(1, Param::BlendType(blend))],
+        params,
+        modifiers: Vec::new(),
+    };
+    let material = |configs| Material {
+        id: 4,
+        configs,
+        physical: ss2_format_mtr::PhysicalMaterial::None,
+    };
+    let mut ground = config(
+        "CBlendShaderArgs",
+        500,
+        [
+            vec![(1, Param::Color(0xFF3F_351F))],
+            slot(10, "Grass.tex", 3, false, false, 10.0),
+            slot(20, "Alpha.tex", 3, true, true, 0.8),
+            slot(30, "Gravel.tex", 3, false, true, 5.0),
+        ]
+        .concat(),
+    );
+    ground.modifiers = vec![Modifier {
+        class: "CFloatGraphShaderModifier".into(),
+        value: None,
+        target: "2 offset V".into(),
+        source: String::new(),
+        period: Some(2.0),
+        gradient: Vec::new(),
+        graph: Some(ss2_format_mtr::Graph {
+            kind: ss2_format_mtr::GraphKind::Ramp,
+            stretch: [1.0, 1.0],
+            points: vec![[0.0, 0.0], [1.0, -1.0]],
+        }),
+    }];
+    let (id, uv_map, second) = loader.material(Some(&material(vec![ground.clone()])));
+    assert_eq!((uv_map, second), (Some(3), None));
+    let look = loader.materials[id as usize].shade.clone().expect("a look");
+    let layers = look.layers.expect("blend layers");
+    assert_eq!(layers.masks, [false, true, false]);
+    // A shade flag counts only on a mask.
+    assert_eq!(layers.mask_shades, [false, true, false]);
+    assert_eq!(look.colour[0], 0x3F as f32 / 255.0);
+    assert_eq!(look.base_uv, [10.0, 0.0, 0.0, 0.0, 10.0, 0.0]);
+    assert_eq!(
+        look.shades.map(|s| s.map(|l| l.uv[0])),
+        [Some(0.8), Some(5.0), None]
+    );
+    let tracks = &look.animation.as_ref().expect("it scrolls").tracks;
+    assert_eq!(
+        tracks[0].target,
+        ShadeTarget::Offset {
+            layer: ShadeLayer::Shade(1),
+            axis: 1
+        }
+    );
+    // Without the texture its mask lays over, the grass alone, as before.
+    ground.params.retain(|(m, _)| *m != 30);
+    let (id, _, _) = loader.material(Some(&material(vec![ground])));
+    assert!(loader.materials[id as usize].shade.is_none());
+
+    let terrain = config(
+        "CTerrainShaderArgs",
+        500,
+        vec![
+            (1, tex("Mask.tex")),
+            (2, Param::UvMap(5)),
+            (10, tex("Rock.tex")),
+            (11, Param::UvMap(6)),
+        ],
+    );
+    let over = config(
+        "CBlendShaderArgs",
+        501,
+        [
+            slot(10, "Alpha_01.tex", 5, true, true, 1.0),
+            slot(20, "Rock_08.tex", 6, false, false, 0.5),
+            slot(30, "Alpha_02.tex", 5, true, false, 1.0),
+            slot(40, "Stones.tex", 3, false, false, 20.0),
+        ]
+        .concat(),
+    );
+    let (id, uv_map, second) = loader.material(Some(&material(vec![terrain, over])));
+    assert_eq!((uv_map, second), (Some(6), Some(5)));
+    assert_eq!(loader.third_maps.get(&id), Some(&3));
+    let data = &loader.materials[id as usize];
+    assert!(data.layered.is_some());
+    let [pass] = &data.passes[..] else {
+        panic!("one pass, not {:?}", data.passes);
+    };
+    let PassProgram::Shade(look) = &pass.program else {
+        panic!("a shade pass, not {:?}", pass.program);
+    };
+    assert_eq!(look.blend, ParticleBlend::Alpha);
+    let layers = look.layers.expect("blend layers");
+    assert_eq!(layers.masks, [true, false, true]);
+    assert_eq!(layers.mask_shades, [true, false, false]);
+    assert!(layers.base_second_uv && !layers.base_third_uv);
+    assert_eq!(look.second_uv, [false, true, false, false]);
+    assert_eq!(look.third_uv, [false, false, true, false]);
+    assert_eq!(look.shades[2].unwrap().uv, [20.0, 20.0, 0.0, 0.0]);
+    data.validate().unwrap();
+}

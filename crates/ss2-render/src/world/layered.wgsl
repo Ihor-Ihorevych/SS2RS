@@ -50,7 +50,8 @@ struct VertexIn {
 };
 
 struct VertexOut {
-    @builtin(position) clip: vec4<f32>,
+    // As the world shader's: a pass over the ground (T04-133) lands on exactly its depth.
+    @builtin(position) @invariant clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) lightmap_uv: vec2<f32>,
     @location(2) mask_uv: vec2<f32>,

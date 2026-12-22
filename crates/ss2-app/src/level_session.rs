@@ -362,7 +362,7 @@ fn drawn_blended(blend: ParticleBlend) -> bool {
 /// (T04-084).
 pub(crate) fn reads_second_uvs(material: &MaterialData, part_has_them: bool) -> bool {
     use ss2_render_api::scene_data::PassProgram;
-    let reads = |s: &ss2_render_api::scene_data::ShadeMaterial| s.second_uv.contains(&true);
+    let reads = ss2_render_api::scene_data::ShadeMaterial::reads_second_uvs;
     part_has_them
         && (material.shade.as_ref().is_some_and(reads)
             || material.passes.iter().any(|p| match &p.program {
@@ -375,7 +375,7 @@ pub(crate) fn reads_second_uvs(material: &MaterialData, part_has_them: bool) -> 
 /// [`reads_second_uvs`]; the part has them only together with its second ones.
 pub(crate) fn reads_third_uvs(material: &MaterialData, part_has_them: bool) -> bool {
     use ss2_render_api::scene_data::PassProgram;
-    let reads = |s: &ss2_render_api::scene_data::ShadeMaterial| s.third_uv.contains(&true);
+    let reads = ss2_render_api::scene_data::ShadeMaterial::reads_third_uvs;
     part_has_them
         && (material.shade.as_ref().is_some_and(reads)
             || material.passes.iter().any(|p| match &p.program {
@@ -442,6 +442,15 @@ pub(crate) fn shade_look(
         *slot = l;
     }
     let add = layer(s.add, s.second_uv[3], s.third_uv[3]);
+    // T04-133: a blend-layers material that lost a texture its masks need is drawn as its base texture alone.
+    let count = 1 + shades.iter().flatten().count();
+    let layers = s.layers.filter(|l| {
+        l.is_drawable(count) && (uvs.second || !l.base_second_uv) && (uvs.third || !l.base_third_uv)
+    });
+    if s.layers.is_some() && layers.is_none() {
+        shades = [None; 3];
+    }
+    let kept = |on: [bool; 4], has: bool| if has { on } else { [false; 4] };
     Some(ShadeLook {
         colour: s.colour,
         full_bright: s.full_bright,
@@ -453,8 +462,9 @@ pub(crate) fn shade_look(
         base_uv: s.base_uv,
         shades,
         add,
-        second_uv: if uvs.second { s.second_uv } else { [false; 4] },
-        third_uv: if uvs.third { s.third_uv } else { [false; 4] },
+        second_uv: kept(s.second_uv, uvs.second),
+        third_uv: kept(s.third_uv, uvs.third),
+        layers,
         animation: s.animation.clone(),
     })
 }
@@ -724,6 +734,17 @@ pub(crate) fn pass_looks(
             })
         })
         .collect()
+}
+
+/// The later configs of `material` as a surface of their own, for a first config drawn by another renderer pass (T04-133:
+/// a layered ground), whose depth they land on; `None` without any.
+fn passes_alone(material: &MaterialData) -> Option<MaterialData> {
+    let mut passes = material.passes.clone();
+    passes.first_mut()?.replaces_base = true;
+    Some(MaterialData {
+        passes,
+        ..MaterialData::FALLBACK
+    })
 }
 
 /// Where the original keeps its options (the install's own `Sam2.ini`).
@@ -999,6 +1020,33 @@ pub(crate) fn upload_with(
                         animation: look.animation.clone(),
                     });
                     layered_tags.push(placed.iter().map(|s| s.1).collect());
+                    // T04-133: the configs after the ground's (the `1_x` caves' rock and stones, blended over it) are
+                    // a surface of their own.
+                    let Some(over) = passes_alone(material) else {
+                        continue;
+                    };
+                    let uvs = model_part_uvs(&over, part);
+                    let mesh = match shaded {
+                        Some(m) => m,
+                        None => {
+                            let m = renderer
+                                .create_shade_mesh(&part.mesh, mask_uvs, part.third_uvs.as_deref())
+                                .map_err(|e| e.to_string())?;
+                            report.meshes += 1;
+                            *shaded.insert(m)
+                        }
+                    };
+                    batch_tags.push(placed.iter().map(|s| s.1).collect());
+                    batches.push(WorldBatch {
+                        mesh,
+                        texture: None,
+                        tint: [1.0; 4],
+                        alpha_cutoff: None,
+                        instances: placed.iter().map(|s| s.0).collect(),
+                        lightmap: None,
+                        shade: None,
+                        passes: pass_looks(&over, uvs, |t| textures.get(t as usize).copied()),
+                    });
                     continue;
                 }
                 // T04-066: a water surface goes to its own pass, after the opaque world; T04-078: glass to its own,
@@ -2345,6 +2393,7 @@ mod tests {
                 add: None,
                 second_uv: [true, false, false, false],
                 third_uv: [false; 4],
+                layers: None,
                 animation: None,
             }),
             refraction: None,
@@ -2389,6 +2438,7 @@ mod tests {
         pass_only.shade = Some(ShadeMaterial {
             second_uv: [false; 4],
             third_uv: [false; 4],
+            layers: None,
             ..shade.clone()
         });
         assert!(!reads_second_uvs(&pass_only, true));

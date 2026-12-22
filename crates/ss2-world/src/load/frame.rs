@@ -150,6 +150,19 @@ fn arguments(class: &str) -> Vec<(u32, String)> {
             add(50, "fade start".into());
             add(51, "fade end".into());
         }
+        // T04-133: counted from 0 as the shade class (the `dm_towers` towers hand their lightmap to `2 texture`, the
+        // third slot; the lava scrolls `0` and `2`, its two pictures).
+        "CBlendShaderArgs" => {
+            add(1, "constant color".into());
+            add(2, "color map".into());
+            for n in 0..4u32 {
+                let g = 10 * (n + 1);
+                add(g, format!("{n} texture"));
+                add(g + 1, format!("{n} uvmap"));
+                // The first three have two switches before their tiling.
+                tiling(&mut add, if n < 3 { g + 4 } else { g + 2 }, &n.to_string());
+            }
+        }
         "CPixelightShaderArgs" => {
             add(1, "constant color".into());
             add(5, "bump strength".into());
@@ -234,7 +247,7 @@ const COMMON: [(u32, &str); 6] = [
 /// the terrain's mask.
 fn needed_texture(class: &str) -> Option<u32> {
     match class {
-        "CShadeShaderArgs" | "CPixelightShaderArgs" => Some(10),
+        "CShadeShaderArgs" | "CPixelightShaderArgs" | "CBlendShaderArgs" => Some(10),
         "CWaterShaderArgs" => Some(2),
         "CTerrainShaderArgs" => Some(1),
         _ => None,
