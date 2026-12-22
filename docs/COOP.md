@@ -1,6 +1,6 @@
 # Co-op player guide
 
-How to play SS2RS together over a network. Written from the code of 2026-12-20; where a point could not be checked in
+How to play SS2RS together over a network. Written from the code of 2026-12-20, known gaps checked 2026-12-22; where a point could not be checked in
 code it says so ("not verified"). Architecture is in [`NETCODE.md`](NETCODE.md), the wire format in [`PROTOCOL.md`](PROTOCOL.md).
 
 ## 1. What co-op is here
@@ -192,8 +192,7 @@ address kept (Enter joins again). Nothing waits longer than the times below. Che
   from the host; one lost on the way is not repeated. If it is always missing for one weapon, report the weapon.
 - **Cannot pick up or switch a weapon.** The host's copy of your seat is the truth. A pickup is given by the host; a switch is a
   request that the host may refuse (no ammo, weapon not owned). Check that `ping` is not very high.
-- **The client goes back to the menu after the host's level change.** It should follow. Report it with the host's log; T08-058
-  tests this path.
+- **The client goes back to the menu after the host's level change.** It should follow (T08-049, T08-058). Report it with the host's log.
 
 ## 7. Known gaps
 
@@ -203,9 +202,16 @@ address kept (Enter joins again). Nothing waits longer than the times below. Che
 - No encryption or authentication (T08-027 is not done): everything is plain UDP, a person who can see the traffic can read it and
   a forged packet is only checked for sanity. Do not host for strangers on a network you do not trust.
 - The dedicated server `ss2-server` does not yet serve a co-op game over the network (T08-020b); the host is always a player.
-- The spawn protection value (1.5 s) and several co-op rules are stand-ins; see the roadmap lines T08-052, T08-055 and later.
-- Prediction on rough geometry may still correct more often than it should (T08-053). A level reset after a team wipe may leave
-  level-placed enemies missing on a client (T08-057). Hardening against hostile packets is in progress (T08-059).
+- The spawn protection value (1.5 s) and a few co-op rules are stand-ins (the roadmap lines T08-052 and T08-055 are done; what
+  they and `T08-068` left is listed there). The dead body of another player is a stand-in too.
+- Prediction near enemies, foliage and props still corrects more often than it should on a slow link (T08-071, partly done:
+  on the village at 117 ms the corrections fell from 565 to 89 in 27 s, the largest 0.24 m, no snap; the cause left is the
+  host's walker being held by the hull of an enemy that hit it).
+- The host's hit judgement rewinds the targets by the shooter's view tick, capped by a fixed window; clients that keep exceeding
+  it are not counted or warned yet (T08-010b).
+- A host that leaves, a level change and a level reset after a team wipe are covered by tests (T08-057, T08-058, T08-072) and one
+  two-process smoke run (T08-078, no level change in it); they have had little play on real links. Hardening against hostile
+  packets is done as far as tests go (T08-059), not reviewed from outside.
 - The snapshot cap and relevancy distances are tuned by test, not by play on real internet links.
 
 ## 8. For developers

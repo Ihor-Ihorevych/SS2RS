@@ -20,7 +20,7 @@ built yet, so the fix is to wait for them. For the install steps, see
 | Error about a path that is too long on Windows (general advice, not checked against this project) | The install is in a deep folder, and Windows limits path length. | Move the install to a shorter path, for example directly under a drive folder. |
 | `no suitable GPU adapter` at start-up, a black window, or a crash when the window opens | The graphics driver or GPU is not usable by the renderer. The project does not yet publish a list of supported GPUs. | Update the graphics driver from the GPU vendor and try again. If it still fails, file a crash report with the GPU and driver version (see below). |
 | Linker or compiler error when building from source on Windows | The C/C++ build tools are missing. | Install the Visual Studio Build Tools with "Desktop development with C++", as listed in [DEV_TOOLS.md](../DEV_TOOLS.md). |
-| The window opens, but the game does not start | There is no playable game yet. The placeholder menu is the only screen. | Expected at this stage. See [FAQ](faq.md#what-works-today). |
+| The window opens with a placeholder menu or the first-run screen, and no campaign | The program has not found your game data. | Pick the folder in the first-run screen, or set `SS2_DATA_DIR` to the folder with the `.gro` files (see [install](install.md)). |
 
 ## Where to see the log
 
