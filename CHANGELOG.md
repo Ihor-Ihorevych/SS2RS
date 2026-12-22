@@ -12,6 +12,8 @@ mod author.
 
 ### Added
 
+- Co-op: the host can throw a player out with `kick` and the slot number in the console; `players` lists the numbers.
+- The statistics say "YOU CHEATED!" and give no bonus for a level in which you flew, as in the original.
 - Co-op: point something out to the team. G (down on a gamepad's cross, MARK on a phone) marks what you look at, and everybody sees the
   place with your name and how far it is, for six seconds; a mark on an enemy is red.
 - Co-op: the statistics at a level's end list each player's score, kills and deaths, and everybody reads how a player died (a fall,
@@ -20,6 +22,7 @@ mod author.
 ### Fixed
 
 - `--chapter NAME` puts the player where that chapter starts, not at the start of the level.
+- Y on a gamepad no longer makes you fly. Flying is on L, and can be bound to a button in the controls.
 - Co-op: joined players keep their weapons and ammunition when the next level starts, when the host loads a saved game, and when they
   come back after a lost connection. They used to lose everything but the level's starting weapons.
 - Co-op: only the host can save, load or restart the level. The quick load key used to take a joined player out of the game.

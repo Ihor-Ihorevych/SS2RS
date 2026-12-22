@@ -778,3 +778,53 @@ fn a_busy_host_keeps_one_ready_of_each_seat() {
     rt.frame(&mut game, &NetInput::default(), TICK, 0);
     assert_eq!(rt.loading().count(), 0);
 }
+
+/// T10-018b: the host throws out the player of a seat, and nobody else.
+#[test]
+fn the_host_throws_a_player_out_by_his_seat() {
+    let mut rt = HostRuntime::new(FakeHostLink::default());
+    let mut game = FakeGame::default();
+    for (slot, name) in [(1, "Ann"), (2, "Bo")] {
+        let name = name.into();
+        let event = HostLinkEvent::Joined { slot, name };
+        rt.link_mut().incoming.push(event);
+    }
+    rt.frame(&mut game, &NetInput::default(), TICK, 0);
+    assert_eq!(rt.kick(3), None);
+    assert_eq!(rt.kick(0), None, "the host stays");
+    assert_eq!(rt.kick(2).as_deref(), Some("Bo"));
+    assert_eq!(rt.link().kicked, [2]);
+}
+
+/// T08-021b: broken inputs never reach the game, and a client that keeps sending them is thrown out, once.
+#[test]
+fn a_client_that_keeps_sending_broken_inputs_is_thrown_out() {
+    let mut rt = HostRuntime::new(FakeHostLink::default());
+    let mut game = FakeGame::default();
+    let mut broken = encode_input(&input(0.0)).to_vec();
+    broken[3..7].copy_from_slice(&f32::NAN.to_le_bytes());
+    rt.link_mut().incoming.push(HostLinkEvent::Joined {
+        slot: 1,
+        name: "A".into(),
+    });
+    let send = |rt: &mut HostRuntime<FakeHostLink>, ticks: std::ops::Range<u32>| {
+        for tick in ticks {
+            let bytes = broken.clone();
+            let event = HostLinkEvent::Input {
+                slot: 1,
+                tick,
+                bytes,
+            };
+            rt.link_mut().incoming.push(event);
+        }
+    };
+    send(&mut rt, 1..MAX_REFUSED_INPUTS);
+    rt.link_mut().incoming.push(input_event(1, 500, 0.7));
+    rt.frame(&mut game, &NetInput::default(), TICK, 0);
+    assert!(rt.link().kicked.is_empty(), "a few are only dropped");
+    assert_eq!(game.steps[0][1].1.yaw, 0.7, "the good one is used");
+    send(&mut rt, 501..520);
+    rt.frame(&mut game, &NetInput::default(), TICK, 0);
+    assert_eq!(rt.link().kicked, [1]);
+    assert!(game.steps.iter().flatten().all(|(_, i)| i.is_sane()));
+}
