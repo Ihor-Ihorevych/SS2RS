@@ -110,6 +110,24 @@ fn seat_a_takes_a_health_pack_and_seat_b_still_can() {
     assert_eq!(take(&mut host, B).0, 0);
 }
 
+/// T10-151: with the host's option off the first one to take an item takes it from everybody.
+#[test]
+fn with_the_option_off_the_first_taker_takes_it_for_all() {
+    let (mut host, .., at) = team();
+    let rules = host.game_mode_mut().rules_mut();
+    let toggles = crate::rules::GameRuleToggles {
+        health_armor_stay: false,
+        ..*rules.toggles()
+    };
+    rules.set_toggles(toggles);
+    let taken = host.as_player(A, |s| {
+        s.vitals = PlayerVitals::spawn(50.0, 0.0);
+        s.collect_pickups(None).len()
+    });
+    assert_eq!(taken, Some(1));
+    assert!(!sees(&host, at), "gone for B too");
+}
+
 #[test]
 fn a_one_seat_pickup_is_removed_as_before() {
     let (mut host, _) = pair();

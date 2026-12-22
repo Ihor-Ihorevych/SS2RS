@@ -1355,6 +1355,10 @@ impl App {
         }
         // T10-012b: the Game page's rules (lives, rocket jumping, enemy multipliers, ...).
         self.set_session_rules(&mut session);
+        // T10-151: a session is made with the lives of the default rules; a new game has those of these.
+        if !resumed {
+            session.game_mode_mut().continue_after_game_over();
+        }
         // T10-130: the options' "Enable sprinting" (a saved game's own rules do not decide it).
         session
             .game_mode_mut()

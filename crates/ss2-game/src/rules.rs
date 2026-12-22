@@ -93,6 +93,14 @@ pub struct GameRuleToggles {
     /// `sgp_iEnemyStrengthPerPlayer` (T09-055): per cent of extra toughness per extra player in a
     /// co-op game (default 50).
     pub enemy_strength_per_player: i32,
+    /// `sgp_bRespawnInPlaceInCoop` (T10-151): in a co-op game a player comes back where he died.
+    pub respawn_in_place: bool,
+    /// `sgp_bWeaponStaysInCoop` (T10-151): in a co-op game every player can take a weapon once.
+    pub weapons_stay: bool,
+    /// `sgp_bAmmoStaysInCoop` (T10-151), the same for ammunition.
+    pub ammo_stays: bool,
+    /// `sgp_bHealthAndArmorStayInCoop` (T10-151), the same for health and armour.
+    pub health_armor_stay: bool,
 }
 
 impl GameRuleToggles {
@@ -111,6 +119,10 @@ impl GameRuleToggles {
         enemy_max_multiplier: 100,
         extra_enemy_strength: 0,
         enemy_strength_per_player: 50,
+        respawn_in_place: true,
+        weapons_stay: true,
+        ammo_stays: true,
+        health_armor_stay: true,
     };
 }
 
@@ -235,6 +247,20 @@ impl GameRules {
     /// Set `sgp_bFriendlyFire`.
     pub fn set_friendly_fire(&mut self, enabled: bool) {
         self.toggles.friendly_fire = enabled;
+    }
+
+    /// The rules only a co-op game has (T10-151).
+    #[must_use]
+    pub fn coop(&self) -> crate::coop_rules::CoopRules {
+        let t = &self.toggles;
+        crate::coop_rules::CoopRules {
+            friendly_fire: t.friendly_fire,
+            respawn_in_place: t.respawn_in_place,
+            enemy_strength_per_player: u32::try_from(t.enemy_strength_per_player).unwrap_or(0),
+            weapons_stay: t.weapons_stay,
+            ammo_stays: t.ammo_stays,
+            health_armor_stay: t.health_armor_stay,
+        }
     }
 
     /// `sgp_bInfiniteAmmo`.

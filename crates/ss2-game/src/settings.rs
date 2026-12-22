@@ -385,6 +385,14 @@ pub struct RulesSettings {
     pub enemy_strength_per_player: i32,
     /// `sgp_iEnemyMaxMultiplier`: no row (nothing reads it yet); kept as it is.
     pub enemy_max_multiplier: i32,
+    /// `sgp_bRespawnInPlaceInCoop` (co-op, T10-151).
+    pub respawn_in_place: bool,
+    /// `sgp_bWeaponStaysInCoop` (co-op, T10-151).
+    pub weapons_stay: bool,
+    /// `sgp_bAmmoStaysInCoop` (co-op, T10-151).
+    pub ammo_stays: bool,
+    /// `sgp_bHealthAndArmorStayInCoop` (co-op, T10-151).
+    pub health_armor_stay: bool,
 }
 
 impl Default for RulesSettings {
@@ -401,6 +409,10 @@ impl Default for RulesSettings {
             enemy_multiplier_per_player: d.enemy_multiplier_per_player,
             enemy_strength_per_player: d.enemy_strength_per_player,
             enemy_max_multiplier: d.enemy_max_multiplier,
+            respawn_in_place: d.respawn_in_place,
+            weapons_stay: d.weapons_stay,
+            ammo_stays: d.ammo_stays,
+            health_armor_stay: d.health_armor_stay,
         }
     }
 }
@@ -420,13 +432,17 @@ impl RulesSettings {
             enemy_multiplier_per_player: self.enemy_multiplier_per_player,
             enemy_strength_per_player: self.enemy_strength_per_player,
             enemy_max_multiplier: self.enemy_max_multiplier,
+            respawn_in_place: self.respawn_in_place,
+            weapons_stay: self.weapons_stay,
+            ammo_stays: self.ammo_stays,
+            health_armor_stay: self.health_armor_stay,
             ..base
         }
     }
 }
 
-/// The rule rows at the end of the Game page, in screen order, and the three of them that only a co-op game uses ([`COOP_ONLY_ROWS`]).
-pub const RULE_ROWS: [&str; 9] = [
+/// The rule rows at the end of the Game page, in screen order, and those of them that only a co-op game uses ([`COOP_ONLY_ROWS`]).
+pub const RULE_ROWS: [&str; 13] = [
     "rocket_jumping",
     "infinite_ammo",
     "use_lives",
@@ -436,12 +452,20 @@ pub const RULE_ROWS: [&str; 9] = [
     "friendly_fire",
     "enemy_multiplier_per_player",
     "enemy_strength_per_player",
+    "respawn_in_place",
+    "weapons_stay",
+    "ammo_stays",
+    "health_armor_stay",
 ];
 /// The rows of [`RULE_ROWS`] that matter only in a co-op game: a host leaves them in `hidden` of [`build_screen_without`] unless the player is hosting.
-pub const COOP_ONLY_ROWS: [&str; 3] = [
+pub const COOP_ONLY_ROWS: [&str; 7] = [
     "friendly_fire",
     "enemy_multiplier_per_player",
     "enemy_strength_per_player",
+    "respawn_in_place",
+    "weapons_stay",
+    "ammo_stays",
+    "health_armor_stay",
 ];
 /// The largest values of the rule rows (their ends).
 const MAX_LIVES_ROW: u32 = 99;
@@ -724,7 +748,7 @@ pub const AUDIO_ROWS: [&str; 6] = [
 ];
 
 /// The names of the rows of the Gameplay tab (T09-002, T09-192, T09-186, T04-052), in screen order.
-pub const GAMEPLAY_ROWS: [&str; 24] = [
+pub const GAMEPLAY_ROWS: [&str; 28] = [
     "difficulty",
     "netricsa_voice",
     "netricsa_subtitles",
@@ -749,6 +773,10 @@ pub const GAMEPLAY_ROWS: [&str; 24] = [
     "friendly_fire",
     "enemy_multiplier_per_player",
     "enemy_strength_per_player",
+    "respawn_in_place",
+    "weapons_stay",
+    "ammo_stays",
+    "health_armor_stay",
 ];
 /// The names of the rows of the Network tab, in screen order.
 pub const NETWORK_ROWS: [&str; 3] = ["connection_type", "max_bps_down", "max_bps_up"];
@@ -1335,6 +1363,30 @@ fn rule_rows() -> Vec<RowSpec> {
             i64::from(d.enemy_strength_per_player),
             "Co-op only: per cent of extra enemy toughness for each extra player.",
         ),
+        toggle(
+            "respawn_in_place",
+            "Respawn in place (co-op)",
+            d.respawn_in_place,
+            "Co-op only: you come back where you died, not where the chapter starts.",
+        ),
+        toggle(
+            "weapons_stay",
+            "Weapons stay (co-op)",
+            d.weapons_stay,
+            "Co-op only: every player can take each weapon once. Off: the first one takes it.",
+        ),
+        toggle(
+            "ammo_stays",
+            "Ammo stays (co-op)",
+            d.ammo_stays,
+            "Co-op only: every player can take each ammunition pack once.",
+        ),
+        toggle(
+            "health_armor_stay",
+            "Health and armor stay (co-op)",
+            d.health_armor_stay,
+            "Co-op only: every player can take each health and armor item once.",
+        ),
     ]
 }
 
@@ -1500,6 +1552,10 @@ fn values_of(settings: &GameSettings) -> Vec<(String, String)> {
             "enemy_strength_per_player",
             clamped(r.enemy_strength_per_player, PER_PLAYER_STRENGTH_ROW).to_string(),
         ),
+        ("respawn_in_place", on_off(r.respawn_in_place).to_owned()),
+        ("weapons_stay", on_off(r.weapons_stay).to_owned()),
+        ("ammo_stays", on_off(r.ammo_stays).to_owned()),
+        ("health_armor_stay", on_off(r.health_armor_stay).to_owned()),
     ] {
         out.push((id.to_owned(), text));
     }
@@ -1897,6 +1953,10 @@ fn read_back(
             "enemy_strength_per_player",
         )?,
         enemy_max_multiplier: base.rules.enemy_max_multiplier,
+        respawn_in_place: get("respawn_in_place")? == "on",
+        weapons_stay: get("weapons_stay")? == "on",
+        ammo_stays: get("ammo_stays")? == "on",
+        health_armor_stay: get("health_armor_stay")? == "on",
     };
     s.gameplay.mouse_sensitivity = number("mouse_sensitivity")?;
     s.gameplay.invert_mouse = get("invert_mouse")? == "on";

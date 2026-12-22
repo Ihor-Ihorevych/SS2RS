@@ -24,6 +24,10 @@ code it says so ("not verified"). Architecture is in [`NETCODE.md`](NETCODE.md),
   service; an interface that has no route to a private network may be missing), and a note that play over the internet
   needs the router to forward the UDP port. When the game starts a banner repeats the address for the first 12 seconds and
   the log has the same line (`co-op: Friends on your network join with ...`), so you can copy it from there.
+- COOPERATIVE SETTINGS and COOPERATIVE ITEM SETTINGS (T10-151), from SESSION SETTINGS, have the rules of the game: lives,
+  friendly fire, respawn in place, rocket jumping, infinite ammo, more and tougher enemies per player; and whether weapons,
+  ammunition, health and armor stay for the others after one took them. They are the Game options page's own rules, so they
+  are kept, and the host can change them there while the game runs.
 - *FIND MATCH* opens GAME HOSTS (T08-019b): it asks the network every 2 seconds and lists the hosted games: host name, level,
   players and slots, and `OLDER VERSION`, `NEWER VERSION` or `DIFFERENT VERSION` for a build you cannot join. Choose one to join.
   A game that stops answering leaves the list after about 7 s. F2 specifies an address, Insert creates a match.

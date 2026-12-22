@@ -66,7 +66,7 @@ fn a_new_match_goes_through_the_settings_and_the_level_list() {
     enter_at(&mut m, 1); // the port
     assert!(m.typing());
     typed(&mut m, "x26000");
-    enter_at(&mut m, 2);
+    enter_at(&mut m, 4);
     assert_eq!(m.view().caption, "SELECT LEVEL");
     assert_eq!(m.view().list[1].right, "1_2");
     assert_eq!(level_number("dm_metropolis"), "");
@@ -81,12 +81,67 @@ fn a_new_match_goes_through_the_settings_and_the_level_list() {
 }
 
 #[test]
+fn a_host_sets_the_rules_on_two_pages_of_their_own() {
+    let mut m = menu();
+    let yes_no = |label, items| CoopRule {
+        label,
+        items,
+        value: 1,
+        range: None,
+    };
+    m.set_rules(vec![
+        yes_no("FRIENDLY FIRE", false),
+        yes_no("WEAPONS STAY", true),
+        CoopRule {
+            range: Some((0, 20, 10)),
+            ..yes_no("STRENGTH", false)
+        },
+    ]);
+    enter_at(&mut m, 1);
+    enter_at(&mut m, 4);
+    assert_eq!(m.view().caption, "COOPERATIVE SETTINGS");
+    let rows = |m: &CoopMenu| -> Vec<_> {
+        let v = m.view();
+        v.rows.into_iter().map(|r| (r.label, r.value)).collect()
+    };
+    assert_eq!(
+        rows(&m),
+        [
+            ("FRIENDLY FIRE", "YES".to_owned()),
+            ("STRENGTH", "10".to_owned())
+        ]
+    );
+    enter_at(&mut m, 0); // YES goes round to NO
+    nav(&mut m, NavInput::Down);
+    nav(&mut m, NavInput::Right);
+    assert_eq!(
+        rows(&m),
+        [
+            ("FRIENDLY FIRE", "NO".to_owned()),
+            ("STRENGTH", "20".to_owned())
+        ]
+    );
+    nav(&mut m, NavInput::Back);
+    // The focus is back on the link: the items' page is the next one.
+    enter_at(&mut m, 1);
+    assert_eq!(m.view().caption, "COOPERATIVE ITEM SETTINGS");
+    nav(&mut m, NavInput::Left);
+    assert!(!m.view().rows[0].can_decrease);
+    nav(&mut m, NavInput::Back);
+    enter_at(&mut m, 1);
+    assert!(matches!(
+        nav(&mut m, NavInput::Activate),
+        Some(CoopMenuCommand::Start(r)) if r.rules == [0, 0, 2]
+    ));
+}
+
+#[test]
 fn back_goes_up_a_screen_at_a_time() {
     let mut m = menu();
     enter_at(&mut m, 0);
     assert!(m.joining());
     assert!(m.create_from_list());
-    enter_at(&mut m, 4);
+    enter_at(&mut m, 6);
     for caption in ["SELECT LEVEL", "SESSION SETTINGS", "GAME HOSTS"] {
         assert_eq!(m.view().caption, caption);
         assert_eq!(nav(&mut m, NavInput::Back), None);

@@ -308,6 +308,7 @@ fn coop_shot(
     use ss2_ui::data_wizard::WizardInput;
     let mut screen = CoopMenu::new(Levels::new(game).entries(), "1_1_jungle", "Sam");
     screen.set_max_players(4, crate::coop_lan::PLAYER_LIMITS);
+    screen.set_rules(crate::coop_setup::offered(&Default::default()));
     screen.set_own_addresses(vec![std::net::Ipv4Addr::new(192, 168, 1, 20)]);
     let mut press = |downs: usize| {
         for _ in 0..downs {
@@ -320,7 +321,11 @@ fn coop_shot(
         "session" => press(1),
         "levels" => {
             press(1);
-            press(4);
+            press(6);
+        }
+        "rules" | "items" => {
+            press(1);
+            press(if what == "rules" { 4 } else { 5 });
         }
         "address" => press(2),
         _ => {}
