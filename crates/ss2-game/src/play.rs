@@ -37,7 +37,7 @@ use crate::aim::{self, AimInput, Foe, Payload, ShotAim, Solution};
 use crate::auto_aim::AutoAimAngle;
 use crate::circular_saw::{SawCut, SawShake};
 use crate::combat_fx::{self, BurningPuppet, CombatFx, FxQueue, Surface, SurfaceImpact};
-use crate::damage::{Damage, Dealer, KillCredit};
+use crate::damage::{Damage, DamageReceiver, Dealer, KillCredit};
 use crate::debug_viz::ImpactMarks;
 use crate::difficulty::{CoopScaling, Difficulty, DifficultyTable, Effective, Modifiers};
 use crate::enemy_bullets::{self, BulletShot, DrawnPairs, PlayerBody, RayContext, RayEnd};
@@ -2113,6 +2113,20 @@ impl PlaySession {
         {
             hits.player.push((amount, DamageType::Unset));
         }
+        // T09-773: a script's `macSetHealth` of a player.
+        if let Some(health) = self
+            .gameplay
+            .take_script_player_health_for(self.active_slot())
+            && self.vitals.is_alive()
+        {
+            if health > 0.0 {
+                let armor = self.vitals.armor();
+                self.vitals.set_health_armor(health, armor);
+            } else {
+                hits.player
+                    .push((crate::entities::INSTAKILL_DAMAGE, DamageType::Unset));
+            }
+        }
         for throw in self.gameplay.take_tool_throws() {
             self.launch_tool_throw(throw);
         }
@@ -2493,7 +2507,9 @@ impl PlaySession {
         // T08-037: a player just seated has a moment of grace (a stand-in, `SPAWN_PROTECTION`).
         let blocked = self.is_power_up_active(PowerUpIndex::Invulnerability)
             || self.spawn_protection > 0.0
-            || self.gameplay.current_camera().is_some();
+            || self.gameplay.current_camera().is_some()
+            // T09-773: a script's `BeInvulnerable`.
+            || self.gameplay.player_script_invulnerable(self.active_slot());
         if blocked && !crate::entities::pierces_invulnerability(damage.amount, damage.damage_type) {
             return;
         }

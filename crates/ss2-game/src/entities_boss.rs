@@ -217,6 +217,10 @@ pub(super) struct BossWorld {
     attachments: BTreeMap<EntityId, Vec<(String, Vec3)>>,
     throws: Vec<ToolThrow>,
     player_damage: Vec<(u32, f32)>,
+    /// The health a script's `macSetHealth` gave a player, not yet applied (T09-773).
+    player_health: Vec<(u32, f32)>,
+    /// The players a script made invulnerable (`BeInvulnerable`, T09-773).
+    player_invulnerable: std::collections::BTreeSet<u32>,
     /// The speed kicks have thrown the player off with, not yet applied.
     player_push: Vec<(u32, Vec3)>,
     /// Where a script's `macTeleport` put the player: the feet and the way to face.
@@ -478,6 +482,38 @@ impl GameplayWorld {
             s != slot
         });
         total
+    }
+
+    /// T09-773: `macSetHealth` of the player of `slot`, for the session to apply.
+    pub(super) fn script_sets_player_health(&mut self, slot: u32, health: f32) {
+        // A second order for the same seat replaces the first.
+        self.boss.player_health.retain(|&(s, _)| s != slot);
+        self.boss.player_health.push((slot, health));
+    }
+
+    /// The health scripts gave the player of `slot` since the last call.
+    pub(crate) fn take_script_player_health_for(&mut self, slot: u32) -> Option<f32> {
+        let at = self
+            .boss
+            .player_health
+            .iter()
+            .position(|&(s, _)| s == slot)?;
+        Some(self.boss.player_health.remove(at).1)
+    }
+
+    /// T09-773: `BeInvulnerable` of the player of `slot`.
+    pub(super) fn script_sets_player_invulnerable(&mut self, slot: u32, on: bool) {
+        if on {
+            self.boss.player_invulnerable.insert(slot);
+        } else {
+            self.boss.player_invulnerable.remove(&slot);
+        }
+    }
+
+    /// Whether a script's `BeInvulnerable` holds for the player of `slot`.
+    #[must_use]
+    pub fn player_script_invulnerable(&self, slot: u32) -> bool {
+        self.boss.player_invulnerable.contains(&slot)
     }
 
     /// Damage the boss and its scripts dealt the player since the last call.

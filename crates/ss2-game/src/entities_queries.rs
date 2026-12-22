@@ -36,6 +36,8 @@
 //!   (T09-020g): placements as a rotation and a position ([`MacroValue::Placement`]).
 //! * `macDivI`/`macModI` (T09-020g): C's integer quotient and remainder (towards zero); 0 for a
 //!   zero divisor, where the original faults.
+//! * `BeInvulnerable` and `macSetHealth` of a player (T09-773) reach the session: the flag is kept
+//!   with the world, the health is applied to his vitals (0 or less kills).
 //! * `BeInvulnerable(flag)` sets (flag missing or non-zero) or clears the puppet's invulnerable
 //!   bit; while it is set, [`crate::entities::PuppetRuntime`] ignores every hit except the
 //!   instant-kill amount. `ReportDamage()` arms a **one-shot**: the next hit that takes health
@@ -422,11 +424,19 @@ impl GameplayWorld {
             }
             // T09-027a (`CPuppetEntity::macSetHealth`): the health and the most it can have.
             "macSetHealth" => {
-                if !targets.iter().all(|&t| self.puppets.contains_key(&t)) {
+                if !targets
+                    .iter()
+                    .all(|&t| self.puppets.contains_key(&t) || super::player_slot_of(t).is_some())
+                {
                     return None;
                 }
                 let health = args.first().and_then(MacroValue::number)? as f32;
                 for &t in targets {
+                    // T09-773: a player is a puppet too; his vitals are the session's.
+                    if let Some(slot) = super::player_slot_of(t) {
+                        self.script_sets_player_health(slot, health);
+                        continue;
+                    }
                     if let Some(p) = self.puppets.get_mut(&t) {
                         p.health = health;
                         p.max_health = health;
@@ -502,15 +512,20 @@ impl GameplayWorld {
                 Some(ActionOutcome::Done)
             }
             "BeInvulnerable" => {
-                if !targets
-                    .iter()
-                    .all(|&t| self.puppets.contains_key(&t) || self.is_dormant_puppet(t))
-                {
+                if !targets.iter().all(|&t| {
+                    self.puppets.contains_key(&t)
+                        || self.is_dormant_puppet(t)
+                        || super::player_slot_of(t).is_some()
+                }) {
                     return None;
                 }
                 // A missing argument is "on"; a given one is its truth value.
                 let on = args.first().is_none_or(MacroValue::truthy);
                 for &t in targets {
+                    if let Some(slot) = super::player_slot_of(t) {
+                        self.script_sets_player_invulnerable(slot, on);
+                        continue;
+                    }
                     if let Some(p) = self.puppets.get_mut(&t) {
                         p.invulnerable = on;
                     }
