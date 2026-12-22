@@ -38,10 +38,14 @@ fn save_of(playing: &Playing, name: &str) -> Result<SaveGame, String> {
         level_name: playing.name.clone(),
         name: name.to_string(),
         carry: None,
+        team: playing.seat_weapons.team(),
         difficulty: Some(playing.session.game_mode().rules().difficulty()),
     };
     SaveGame::of(info, &playing.session, playing.weapons.as_ref()).map_err(|e| e.to_string())
 }
+
+/// Why a joined player cannot save or load (T08-022c).
+const ONLY_THE_HOST: &str = "only the host can do that in a co-op game";
 
 /// Whether the level is at a point a save can come back to: not with the player dead, nor on the
 /// way out of the level.
@@ -124,6 +128,9 @@ impl App {
     /// [`Self::write_save`]; with `later` the packing and the file are left to a thread (`save_writer`), and whatever
     /// reads the folder waits for it.
     fn write_save_with(&mut self, file: &str, name: &str, later: bool) -> Result<(), String> {
+        if self.is_coop_client() {
+            return Err(ONLY_THE_HOST.to_string());
+        }
         let path = self
             .save_path(file)
             .ok_or_else(|| "there is no save folder".to_string())?;
@@ -217,6 +224,7 @@ impl App {
                 level_name: name.map_or_else(|| id.to_string(), |e| e.label),
                 name: String::new(),
                 carry: Some(carry),
+                team: self.pending_team.clone(),
                 difficulty: Some(match &self.phase {
                     Some(Phase::Playing(p)) => p.session.game_mode().rules().difficulty(),
                     _ => self.game.gameplay.difficulty,
@@ -237,6 +245,10 @@ impl App {
     /// Read the save at `path` and start loading its level. The game being played stays if it
     /// cannot be read.
     pub(super) fn load_save(&mut self, path: Option<PathBuf>) -> Result<(), String> {
+        // T08-022c: a client's own save would take it out of the host's game.
+        if self.is_coop_client() {
+            return Err(ONLY_THE_HOST.to_string());
+        }
         crate::save_writer::flush();
         let path = path
             .filter(|path| path.is_file())
@@ -246,6 +258,7 @@ impl App {
         if let Some(carry) = save.info.carry.clone() {
             // T09-578: a level still to be started.
             self.pending_carry = Some(carry);
+            self.pending_team = save.info.team;
             // T09-583: the campaign's own difficulty, not the settings'.
             if let Some(difficulty) = save.info.difficulty {
                 self.game.gameplay.difficulty = difficulty;

@@ -20,6 +20,7 @@ fn play(session: &mut PlaySession, input: &PlayInput, ticks: u32) {
 
 fn info() -> SaveInfo {
     SaveInfo {
+        team: vec![("Ann".to_string(), Default::default())],
         carry: None,
         difficulty: Some(Difficulty::Hard),
         level_id: "test_room".to_string(),
@@ -328,7 +329,8 @@ fn a_save_without_a_field_of_its_weapons_or_header_still_loads() {
             .map(|_| ())
             .map_err(|e| e.to_string())
     });
-    assert_eq!(tried, 5);
+    // The six fields of the header and the six of what a teammate carries.
+    assert_eq!(tried, 12);
     assert!(refused.is_empty(), "refused:\n{}", refused.join("\n"));
 }
 

@@ -590,6 +590,7 @@ impl PlaySession {
     pub fn step_seats(&mut self, inputs: &[(PlayerSlot, NetInput)], dt: f32) {
         let slots = self.seated();
         let mut skip = false;
+        let mut pinged = Vec::new();
         for (slot, input) in inputs {
             if let Some(Some(seat)) = self.seat_info.get_mut(slot.index())
                 && input.is_sane()
@@ -597,6 +598,10 @@ impl PlaySession {
                 // T08-075: any player's fire press breaks the camera (the original's client sends `UserBreak` to the host).
                 skip |= input.pressed & pressed::SKIP_CAMERA != 0
                     && seat.last_input.pressed & pressed::SKIP_CAMERA == 0;
+                // T09-012: a new press of the mark key.
+                if input.pressed & !seat.last_input.pressed & pressed::PING != 0 {
+                    pinged.push(*slot);
+                }
                 seat.last_input = *input;
             }
         }
@@ -626,6 +631,9 @@ impl PlaySession {
                 }
                 s.world_phase = true;
             });
+        }
+        for slot in pinged {
+            self.ping(slot);
         }
         // T08-042: the targets of this tick, for the shots that were fired at it.
         self.record_lag_tick();

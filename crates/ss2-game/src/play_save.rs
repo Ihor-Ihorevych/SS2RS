@@ -134,6 +134,7 @@ session_state! {
         pickups: PlayerPickups,
         kills: u32,
         play_time: f32,
+        cheated: bool,
         power_ups: PowerUpTimers,
         player_count: u8,
         coop_scaling: CoopScaling,
@@ -220,6 +221,14 @@ impl PlaySession {
         self.put_state(state);
         // T08-083: the copies for the co-op clients are not saved; a host that loads goes on making them.
         self.gameplay.net_tap(self.coop_events_on());
+        // T08-022c: the players of the saved co-op game who are not here leave no body to hunt and no share in the
+        // enemies' strength; those who are (or come) are seated anew.
+        for slot in 1..crate::coop::MAX_PLAYERS {
+            if self.seat_info[slot].is_none() {
+                self.gameplay.remove_player(slot as u32);
+            }
+        }
+        self.player_count = u8::try_from(self.seat_count()).unwrap_or(1).max(1);
         self.restored = false;
         // The scope is the app's, which starts unzoomed.
         self.zoom_fov_multiplier = 1.0;

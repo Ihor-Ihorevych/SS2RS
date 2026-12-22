@@ -112,6 +112,8 @@ pub(crate) struct PlayControls {
     use_object: bool,
     /// The hand grenade button was pressed since it was last taken (T09-206).
     throw_grenade: bool,
+    /// The co-op mark key was pressed since it was last taken (T09-012).
+    ping: bool,
     /// The "3rd person view" key was pressed since the last frame (T09-222).
     toggle_view: bool,
     /// The weapon keys (T09-186), which survive [`Self::release_all`].
@@ -174,6 +176,9 @@ impl PlayControls {
                     }
                     if self.keys.has(GRENADE, binding) {
                         self.throw_grenade = true;
+                    }
+                    if self.keys.has(crate::controls::PING, binding) {
+                        self.ping = true;
                     }
                 }
                 self.held.insert(binding);
@@ -241,6 +246,11 @@ impl PlayControls {
     /// holding it does nothing more.
     pub(crate) fn take_throw_grenade(&mut self) -> bool {
         std::mem::take(&mut self.throw_grenade)
+    }
+
+    /// Whether the co-op mark key was pressed since the last call (T09-012).
+    pub(crate) fn take_ping(&mut self) -> bool {
+        std::mem::take(&mut self.ping)
     }
 
     /// The co-op scoreboard key, held (T08-048).
@@ -542,7 +552,8 @@ mod tests {
             Vec2::new(500.0, -500.0),
             "right and up, for half a second"
         );
-        assert!(i.jump && i.toggle_fly);
+        // T10-152: no pad button flies unless the player binds one.
+        assert!(i.jump && !i.toggle_fly);
         c.on_event(&InputEvent::GamepadDisconnected(pad));
         let i = c.frame(0.5);
         assert_eq!(

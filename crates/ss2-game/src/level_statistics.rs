@@ -24,10 +24,12 @@ pub struct LevelStatistics {
     pub playing_seconds: u32,
     /// The level's estimated time (`ETA` of its `.nfo`), seconds; 0 without one.
     pub par_seconds: u32,
+    /// A cheat was used in the level: it earns no bonus.
+    pub cheated: bool,
 }
 
 /// The five bonuses, in the order the screen counts them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Bonuses {
     /// For the difficulty.
     pub difficulty: u32,
@@ -45,6 +47,9 @@ impl LevelStatistics {
     /// The bonuses these numbers earn.
     #[must_use]
     pub fn bonuses(&self) -> Bonuses {
+        if self.cheated {
+            return Bonuses::default();
+        }
         let secrets = if self.secrets_total == 0 {
             0
         } else {
@@ -96,6 +101,7 @@ mod tests {
             lives: Some(2),
             playing_seconds: 700,
             par_seconds: seconds_of_hms("00:15:00").unwrap(),
+            cheated: false,
         };
         let b = level.bonuses();
         assert_eq!(
@@ -108,6 +114,11 @@ mod tests {
                 time: 200
             }
         );
+        let cheated = LevelStatistics {
+            cheated: true,
+            ..level
+        };
+        assert_eq!(cheated.bonuses(), Bonuses::default());
     }
 
     #[test]
@@ -122,6 +133,7 @@ mod tests {
             lives: None,
             playing_seconds: 100,
             par_seconds: 0,
+            cheated: false,
         };
         let b = level.bonuses();
         assert_eq!(
