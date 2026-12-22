@@ -462,7 +462,13 @@ struct RemoteInputs {
     /// T08-013b: since when (the app clock) the client's game is loading the level; it gets no snapshots and its body
     /// is protected until it says it is ready. `None`: streaming.
     loading_since: Option<u64>,
+    /// T08-021b: how many of the client's inputs could not be read or were nothing an honest client sends.
+    refused: u32,
 }
+
+/// T08-021b: a client with this many refused inputs is thrown out (chosen: an honest one has none, the transport's
+/// checksums drop damaged packets before they come here).
+const MAX_REFUSED_INPUTS: u32 = 120;
 
 /// The host's loop: collects inputs, steps the game at [`TICK_HZ`], sends snapshots and events.
 pub struct HostRuntime<L: HostLink> {
@@ -659,7 +665,18 @@ impl<L: HostLink> HostRuntime<L> {
                         continue;
                     };
                     let Some(input) = decode_input(&bytes) else {
-                        tracing::warn!(slot, "co-op: a broken input was dropped");
+                        // One line for the first, not one a packet: a client must not fill the host's log.
+                        seat.refused += 1;
+                        if seat.refused == 1 {
+                            tracing::warn!(slot, "co-op: a broken input was dropped");
+                        } else if seat.refused == MAX_REFUSED_INPUTS {
+                            tracing::warn!(
+                                slot,
+                                "co-op: a player who sends only broken inputs is thrown out"
+                            );
+                            self.link
+                                .kick(slot, "the host cannot read what your game sends");
+                        }
                         continue;
                     };
                     // Late or repeated inputs are of no use.
