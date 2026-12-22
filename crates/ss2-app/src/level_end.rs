@@ -1,6 +1,6 @@
 //! What a level ends with (T10-020b): the original changes level at the chapter's activation and
 //! shows its statistics screen over the change; here the screen stands between the level left and
-//! the next one loading. (Its outro movies are not played.)
+//! the next one loading. The outro movies before it are `app_movies`'s.
 
 use ss2_game::difficulty::Difficulty;
 use ss2_game::play::PlaySession;
