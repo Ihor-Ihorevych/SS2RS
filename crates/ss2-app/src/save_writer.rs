@@ -68,9 +68,10 @@ pub(crate) fn write_later(save: SaveGame, path: PathBuf) {
 
 /// Wait until every save asked for is on disk.
 pub(crate) fn flush() {
-    let pending = PENDING.lock().unwrap_or_else(|e| e.into_inner()).take();
-    if let Some(pending) = pending {
-        wait(pending);
+    // The lock is held while waiting: a second caller must not find the queue empty while the save is still written.
+    let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(running) = pending.take() {
+        wait(running);
     }
 }
 
