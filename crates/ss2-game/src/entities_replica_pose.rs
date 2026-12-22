@@ -7,6 +7,9 @@ use ss2_sim::EntityId;
 
 use super::GameplayWorld;
 
+/// A drawn prop this close to its place (each number of the matrix) is drawn at it.
+const SHOWN_AT_REST: f32 = 1.0e-3;
+
 impl GameplayWorld {
     /// The puppet of this world that stands for the host's entity `host` (a replica; level-placed
     /// puppets keep the host's id).
@@ -59,5 +62,27 @@ impl GameplayWorld {
         }
         let p = self.puppets.get_mut(&local)?;
         Some(std::mem::replace(&mut p.position, position))
+    }
+
+    /// Draw the replica's prop `host` at `transform`, the pose of the render time (T08-015). Its
+    /// collision stays where the newest snapshot has it. One a player holds, and one that has come to
+    /// rest there, is drawn where it is.
+    pub fn replica_show_prop(&mut self, host: EntityId, transform: Mat4) {
+        let local = self
+            .replica_ids
+            .get(&host.to_u64())
+            .copied()
+            .unwrap_or(host);
+        let Some(p) = self.props.get_mut(&local) else {
+            return;
+        };
+        let there = p.held_elsewhere
+            || !transform.is_finite()
+            || transform.abs_diff_eq(p.model_transform, SHOWN_AT_REST);
+        let shown = (!there).then_some(transform);
+        if p.shown != shown {
+            p.shown = shown;
+            self.props_revision += 1;
+        }
     }
 }

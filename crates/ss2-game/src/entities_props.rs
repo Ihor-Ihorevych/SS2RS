@@ -175,6 +175,9 @@ pub struct PropRuntime {
     /// On a co-op replica: the host says a player holds it, so it is in nobody's way (T08-071).
     #[serde(skip)]
     pub(super) held_elsewhere: bool,
+    /// On a co-op replica: where it is drawn, between two snapshots (T08-015); `None` where it is.
+    #[serde(skip)]
+    pub(super) shown: Option<Mat4>,
     /// How it is turned to the view of the player carrying it (T09-176).
     pub(super) grip: Option<Quat>,
     /// Where the player took hold of it, from the middle of its hulls (T09-298): a heavy prop
@@ -220,6 +223,13 @@ impl PropRuntime {
     #[must_use]
     pub fn slider_offset(&self) -> Option<f32> {
         self.slider.map(|s| s.offset)
+    }
+
+    /// Model-to-world to draw it with: [`Self::model_transform`], but on a co-op replica a moving
+    /// prop is drawn between two snapshots (T08-015).
+    #[must_use]
+    pub fn drawn_transform(&self) -> Mat4 {
+        self.shown.unwrap_or(self.model_transform)
     }
 
     /// The host says its model is at `transform` now (T08-071, a co-op replica): its collision goes
@@ -426,6 +436,7 @@ impl GameplayWorld {
             touch_wait: 0.0,
             carried: false,
             held_elsewhere: false,
+            shown: None,
             grip: None,
             grab: Vec3::ZERO,
             spin: Vec3::ZERO,
