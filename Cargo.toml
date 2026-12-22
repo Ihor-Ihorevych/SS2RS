@@ -12,7 +12,7 @@ repository = "https://github.com/Ihor-Ihorevych/SS2RS"
 [workspace.dependencies]
 thiserror = "2"
 lewton = "0.10"
-ogg = "0.8"
+ogg = "0.9"
 theora-rs = "0.1"
 cpal = "0.18"
 tracing = "0.1"
