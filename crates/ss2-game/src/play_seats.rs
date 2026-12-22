@@ -21,14 +21,16 @@
 use ss2_core::math::Vec3;
 use ss2_physics::controller::Walker;
 
-use super::{Mode, PlayInput, PlaySession};
+use super::{Mode, PLAYER_TARGET, PlayInput, PlaySession};
 use crate::coop::{self, NetInput, PlayerSlot, held, pressed};
+use crate::damage::{Damage, Dealer};
 use crate::freefly::{FreeFlyCamera, FreeFlyConfig};
 use crate::items::PlayerPickups;
 use crate::play::coop_replication::InventoryNet;
 use crate::player::{self, PlayerVitals};
 use crate::player_view::PlayerView;
 use crate::power_ups::PowerUpTimers;
+use crate::projectile::DamageType;
 use crate::rules::GameMode as _;
 
 /// Everything of a [`PlaySession`] that belongs to one player (the parked form of a seat).
@@ -696,6 +698,58 @@ pub(super) struct SeatInfo {
     /// player in the original); swapped into the game mode while the seat is the active one.
     /// `None`: a full set, not taken yet.
     pub(super) lives: Option<(u32, bool)>,
+    /// T10-077: what this seat last died of.
+    pub(super) death: DeathCause,
+}
+
+/// What a player died of, as far as the list of the team's deaths tells it (T10-077).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DeathCause {
+    /// Anything the list has no words of its own for: an enemy, a hazard, a script.
+    #[default]
+    Other,
+    /// The player's own shot or blast.
+    Own,
+    /// A fall out of the level.
+    Abyss,
+    /// The ground, too hard.
+    Fall,
+    /// The cold.
+    Cold,
+    /// Another player (friendly fire).
+    Player(PlayerSlot),
+}
+
+impl DeathCause {
+    /// The cause that `damage` is. `from` is the seat that dealt it, where that is another player's.
+    fn of(damage: &Damage, from: Option<PlayerSlot>) -> Self {
+        match (damage.dealer, damage.damage_type) {
+            (Dealer::Puppet(PLAYER_TARGET), _) => from.map_or(Self::Own, Self::Player),
+            (Dealer::World, DamageType::Abyss) => Self::Abyss,
+            (Dealer::World, DamageType::Falling) => Self::Fall,
+            (Dealer::World, DamageType::Cold) => Self::Cold,
+            _ => Self::Other,
+        }
+    }
+}
+
+impl PlaySession {
+    /// What the player in `slot` last died of (T10-077); on a client, what the host said.
+    #[must_use]
+    pub fn death_cause(&self, slot: PlayerSlot) -> DeathCause {
+        self.seat_info
+            .get(slot.index())
+            .and_then(Option::as_ref)
+            .map_or(DeathCause::Other, |seat| seat.death)
+    }
+
+    /// The active seat died of `damage`, dealt by the seat `from` where that is another player's.
+    pub(super) fn note_death_cause(&mut self, damage: &Damage, from: Option<PlayerSlot>) {
+        let (me, cause) = (self.active, DeathCause::of(damage, from));
+        if let Some(Some(seat)) = self.seat_info.get_mut(me.index()) {
+            seat.death = cause;
+        }
+    }
 }
 
 /// What one player has done (T08-052, [`PlaySession::player_stats`]).
@@ -720,6 +774,7 @@ impl SeatInfo {
             kills: 0,
             score: 0,
             lives: None,
+            death: DeathCause::Other,
         }
     }
 }

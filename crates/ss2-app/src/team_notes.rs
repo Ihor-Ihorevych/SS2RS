@@ -1,11 +1,16 @@
-//! What a co-op player is told about the team (T09-775): a teammate's death, as a short list at the top left, and, on
+//! What a co-op player is told about the team (T09-775): each player's death, as a short list at the top left, and, on
 //! a client, an extra life that the host gave the team.
 //!
 //! The place, the number of lines and their times are those of the original's death messages
-//! (`CPlayerDeathHudElement`). **Stand-in:** the words; who killed whom is not sent.
+//! (`CPlayerDeathHudElement`), and the words are its notifications' (T10-077), which the original shows in a deathmatch
+//! only. **Stand-in:** an enemy's kill has no words there, so it reads as a death by a killer area does, without the
+//! enemy's name; the weapon of another player's kill is not told.
 
 use std::collections::BTreeMap;
 
+use ss2_game::coop::PlayerSlot;
+use ss2_game::play::DeathCause;
+use ss2_ui::l10n::StringTable;
 use ss2_ui::{Color, DrawList, Rect, TextAlign, TextRun, Vec2};
 
 /// The most lines at once.
@@ -13,6 +18,46 @@ const MAX_LINES: usize = 6;
 /// How long a line stays, seconds, and how long it then takes to go.
 const STAY: f32 = 3.0;
 const FADE: f32 = 1.0;
+
+/// The line for the death of the player in `slot` of `cause`; `name` gives a seat's name.
+pub(crate) fn death_line<'a>(
+    strings: &StringTable,
+    slot: PlayerSlot,
+    cause: DeathCause,
+    name: impl Fn(PlayerSlot) -> Option<&'a str>,
+) -> String {
+    let named = |s: PlayerSlot| {
+        name(s).map_or_else(
+            || format!("Player {}", u16::from(s.0) + 1),
+            ToOwned::to_owned,
+        )
+    };
+    let (text, who, whom) = match cause {
+        DeathCause::Other => ("PlayerKilled=%1 got himself killed.", slot, None),
+        DeathCause::Own => ("PlayerKilledSelf=%1 killed himself.", slot, None),
+        DeathCause::Abyss => ("FellIntoAbyss=%1 fell into the abyss.", slot, None),
+        DeathCause::Fall => ("PlayerHitTheground=%1 hit the ground too hard.", slot, None),
+        DeathCause::Cold => ("PlayerFroze=%1 froze to death.", slot, None),
+        DeathCause::Player(killer) => ("PlayerKilledNoWeapon=%1 killed %2", killer, Some(slot)),
+    };
+    let text = strings
+        .translate(&format!("ETRSGameNotification.{text}"))
+        .into_owned();
+    // A name may hold a "%2" of its own: the text is cut at its places first.
+    let mut out = String::new();
+    for (i, part) in text.trim().split("%1").enumerate() {
+        if i > 0 {
+            out.push_str(&named(who));
+        }
+        for (j, part) in part.split("%2").enumerate() {
+            if j > 0 {
+                out.push_str(&whom.map(named).unwrap_or_default());
+            }
+            out.push_str(part);
+        }
+    }
+    out
+}
 
 /// The team as it was last seen, and the lines to show.
 #[derive(Debug, Default)]
@@ -23,25 +68,30 @@ pub(crate) struct TeamNotes {
 }
 
 impl TeamNotes {
-    /// Let `dt` seconds pass and look at the other players: `(seat, name, alive)`. A seat that was alive and is not
-    /// gets a line; a seat seen for the first time gets none.
-    pub(crate) fn update<'a>(
+    /// Let `dt` seconds pass and look at the players: `(seat, alive)`. Gives the seats that were alive and are not; a
+    /// seat seen for the first time is none.
+    pub(crate) fn update(
         &mut self,
         dt: f32,
-        others: impl IntoIterator<Item = (u8, &'a str, bool)>,
-    ) {
+        seats: impl IntoIterator<Item = (PlayerSlot, bool)>,
+    ) -> Vec<PlayerSlot> {
         for line in &mut self.lines {
             line.1 += dt;
         }
         self.lines.retain(|line| line.1 < STAY + FADE);
-        for (seat, name, alive) in others {
-            if self.alive.insert(seat, alive) == Some(true) && !alive {
-                if self.lines.len() == MAX_LINES {
-                    self.lines.remove(0);
-                }
-                self.lines.push((format!("{name} died"), 0.0));
-            }
+        seats
+            .into_iter()
+            .filter(|&(seat, alive)| self.alive.insert(seat.0, alive) == Some(true) && !alive)
+            .map(|(seat, _)| seat)
+            .collect()
+    }
+
+    /// Shows `line`; the oldest gives way when there are too many.
+    pub(crate) fn tell(&mut self, line: String) {
+        if self.lines.len() == MAX_LINES {
+            self.lines.remove(0);
         }
+        self.lines.push((line, 0.0));
     }
 
     /// Whether the player's lives, `lives`, went up by the one an extra life gives since the last call.
@@ -82,11 +132,13 @@ mod tests {
     #[test]
     fn a_teammates_death_is_told_once_and_fades() {
         let mut notes = TeamNotes::default();
+        let (ann, bob) = (PlayerSlot(1), PlayerSlot(2));
         // First sight, dead or alive: nothing to tell.
-        notes.update(0.1, [(1, "Ann", true), (2, "Bob", false)]);
-        assert_eq!(notes.shown().count(), 0);
-        notes.update(0.1, [(1, "Ann", false), (2, "Bob", false)]);
-        notes.update(0.1, [(1, "Ann", false)]);
+        assert!(notes.update(0.1, [(ann, true), (bob, false)]).is_empty());
+        assert_eq!(notes.update(0.1, [(ann, false), (bob, false)]), [ann]);
+        assert!(notes.update(0.1, [(ann, false)]).is_empty());
+        notes.tell("Ann died".into());
+        notes.update(0.1, []);
         assert_eq!(notes.shown().collect::<Vec<_>>(), [("Ann died", 1.0)]);
         notes.update(3.4, []);
         assert!((notes.shown().next().unwrap().1 - 0.5).abs() < 0.01);
@@ -97,11 +149,30 @@ mod tests {
     #[test]
     fn at_most_six_lines_stay_and_the_oldest_goes() {
         let mut notes = TeamNotes::default();
-        for seat in 0..8u8 {
-            notes.update(0.0, [(seat, "P", true)]);
-            notes.update(0.0, [(seat, "P", false)]);
+        for i in 0..8 {
+            notes.tell(i.to_string());
         }
         assert_eq!(notes.shown().count(), MAX_LINES);
+        assert_eq!(notes.shown().next(), Some(("2", 1.0)));
+    }
+
+    #[test]
+    fn a_death_is_told_in_the_originals_words() {
+        let strings = StringTable::new();
+        let line = |cause| {
+            death_line(&strings, PlayerSlot(1), cause, |s| match s.0 {
+                0 => Some("%2 Sam"),
+                1 => Some("Ann"),
+                _ => None,
+            })
+        };
+        assert_eq!(line(DeathCause::Other), "Ann got himself killed.");
+        assert_eq!(line(DeathCause::Abyss), "Ann fell into the abyss.");
+        assert_eq!(line(DeathCause::Player(PlayerSlot(0))), "%2 Sam killed Ann");
+        assert_eq!(
+            line(DeathCause::Player(PlayerSlot(5))),
+            "Player 6 killed Ann"
+        );
     }
 
     #[test]

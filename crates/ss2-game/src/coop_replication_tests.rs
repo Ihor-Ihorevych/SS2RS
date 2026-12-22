@@ -8,7 +8,7 @@ use ss2_world::scene::LevelScene;
 
 use super::*;
 use crate::coop::{CoopReplica, NetInput, PlayerSlot};
-use crate::play::PlayInput;
+use crate::play::{DeathCause, PlayInput};
 
 const DT: f32 = 1.0 / 60.0;
 
@@ -325,6 +325,7 @@ pub(super) fn every_kind() -> Vec<NetEvent> {
         },
         NetEvent::PlayerDied {
             slot: PlayerSlot(1),
+            cause: DeathCause::Other,
         },
         NetEvent::PlayerRespawned {
             slot: PlayerSlot(1),
@@ -577,7 +578,8 @@ fn a_player_hurt_and_killed_is_told() {
         .collect();
     assert!(
         got.contains(&NetEvent::PlayerDied {
-            slot: PlayerSlot(1)
+            slot: PlayerSlot(1),
+            cause: DeathCause::Other,
         }),
         "{got:?}"
     );
@@ -593,6 +595,7 @@ fn a_burst_of_events_is_capped_and_key_events_survive() {
         .collect();
     events.push(NetEvent::PlayerDied {
         slot: PlayerSlot(1),
+        cause: DeathCause::Other,
     });
     let (out, dropped) = events::merge_and_cap(events);
     assert_eq!(out.len(), MAX_EVENTS_PER_TICK);
@@ -1222,6 +1225,7 @@ fn the_own_cries_are_the_listeners_and_a_death_is_heard_once() {
     replica.apply_event(
         &NetEvent::PlayerDied {
             slot: PlayerSlot(0),
+            cause: DeathCause::Other,
         }
         .encode(),
     );

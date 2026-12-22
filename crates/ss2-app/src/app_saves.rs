@@ -165,7 +165,9 @@ impl App {
 
     /// As a level starts.
     pub(super) fn autosave(&mut self) {
+        // T10-077: a client's own campaign is not where the host's game is.
         if self.save_dir.is_some()
+            && !self.is_coop_client()
             && let Err(e) = self.write_save_with(AUTO_SAVE, "", true)
         {
             tracing::warn!("no autosave: {e}");

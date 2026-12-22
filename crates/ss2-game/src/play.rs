@@ -1410,13 +1410,15 @@ impl PlaySession {
             self.impact_marks.record(explosion.position);
             let amount = explosion.direct_damage + explosion.area_damage;
             if amount > 0.0 {
-                self.apply_damage_to_player(Damage {
+                let harm = Damage {
                     amount,
                     damage_type: explosion.damage_type,
                     dealer: Dealer::Puppet(explosion.owner),
                     direction: Vec3::ZERO,
                     point: explosion.position,
-                });
+                };
+                let from = crate::coop::PlayerSlot(explosion.shooter);
+                self.apply_damage_from_seat(harm, Some(from));
             }
         }
     }
@@ -1451,13 +1453,14 @@ impl PlaySession {
                 }
                 let point = pellet.origin + pellet.direction * entry;
                 self.as_player(slot, |s| {
-                    s.apply_damage_to_player(Damage {
+                    let harm = Damage {
                         amount,
                         damage_type,
                         dealer: Dealer::Puppet(PLAYER_TARGET),
                         direction: pellet.direction,
                         point,
-                    });
+                    };
+                    s.apply_damage_from_seat(harm, Some(shooter));
                 });
             }
         }
@@ -1973,7 +1976,7 @@ impl PlaySession {
                 self.rocket_jump(&explosion, distance, point);
             }
             if amount > 0.0 {
-                self.apply_damage_to_player(Damage {
+                let harm = Damage {
                     amount,
                     damage_type: explosion.damage_type,
                     dealer: Dealer::Puppet(explosion.owner),
@@ -1981,7 +1984,9 @@ impl PlaySession {
                         .try_normalize()
                         .unwrap_or(Vec3::ZERO),
                     point: explosion.position,
-                });
+                };
+                let from = (!own).then_some(crate::coop::PlayerSlot(explosion.shooter));
+                self.apply_damage_from_seat(harm, from);
             }
         }
     }
@@ -2498,6 +2503,11 @@ impl PlaySession {
     }
 
     fn apply_damage_to_player(&mut self, damage: Damage) {
+        self.apply_damage_from_seat(damage, None);
+    }
+
+    /// [`Self::apply_damage_to_player`]; `from` is the seat of another player who dealt it (T10-077).
+    fn apply_damage_from_seat(&mut self, damage: Damage, from: Option<crate::coop::PlayerSlot>) {
         // T09-576: on Tourist and Easy his own blast does not hurt him at all.
         if crate::damage::waves_off_own_blast(
             self.game_mode.rules().difficulty(),
@@ -2558,6 +2568,7 @@ impl PlaySession {
         }
         if outcome.died {
             self.note_abyss_death(&damage);
+            self.note_death_cause(&damage, from);
             self.deaths += 1;
             self.death_message = DEATH_MESSAGE_SECONDS;
             // T09-322: `AllFoesDied` only when no player is left; with another one alive the
@@ -3775,7 +3786,7 @@ mod checkpoint;
 
 #[path = "play_seats.rs"]
 mod seats;
-pub use seats::{PlayerInfo, PlayerStats};
+pub use seats::{DeathCause, PlayerInfo, PlayerStats};
 
 #[path = "play_save.rs"]
 mod save;
