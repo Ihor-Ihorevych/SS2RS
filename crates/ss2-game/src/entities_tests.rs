@@ -5290,6 +5290,23 @@ fn the_current_chapter_gives_its_gear_and_counts_the_earlier_weapons() {
 }
 
 #[test]
+fn a_chosen_start_chapter_places_the_player_before_the_scripts_boot() {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&chapter_chain_records(1, [10, 11, 12], 20));
+    let last = report.entities[3].1.unwrap();
+    assert!(
+        world.current_chapter_placement().is_none(),
+        "a level without a chosen chapter starts at its own start"
+    );
+    assert!(world.set_start_chapter(last));
+    let place = world.current_chapter_placement().unwrap();
+    assert!((place.position - Vec3::new(200.0, 0.0, 0.0)).length() < 1e-4);
+    world.start_first_chapter();
+    let booted = world.current_chapter_placement().unwrap();
+    assert_eq!(booted.position, place.position);
+}
+
+#[test]
 fn the_world_info_teleports_the_players_to_the_current_chapter() {
     use crate::macros::{ActionOutcome, MacroValue};
 

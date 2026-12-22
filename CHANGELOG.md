@@ -22,6 +22,7 @@ mod author.
 ### Fixed
 
 - Enemies carry on after a load exactly as they would have without it; they all used to look around again at once.
+- `--chapter NAME` puts the player where that chapter starts, not at the start of the level.
 - Y on a gamepad no longer makes you fly. Flying is on L, and can be bound to a button in the controls.
 - Co-op: joined players keep their weapons and ammunition when the next level starts, when the host loads a saved game, and when they
   come back after a lost connection. They used to lose everything but the level's starting weapons.
