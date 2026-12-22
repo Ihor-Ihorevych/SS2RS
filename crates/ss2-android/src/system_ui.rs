@@ -10,7 +10,8 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use android_activity::AndroidApp;
+use android_activity::input::{InputEvent, Keycode};
+use android_activity::{AndroidApp, InputStatus};
 use jni::errors::Result as JniResult;
 use jni::objects::{JObject, JString};
 use jni::{Env, JValue, jni_sig, jni_str};
@@ -253,6 +254,30 @@ impl SystemUi for AndroidSystemUi {
         });
         *cached = Some((now, insets));
         insets
+    }
+
+    fn answer_input(&self) -> usize {
+        // The event loop holds no iterator while it calls the app, so the queue is free here; it is an error, and
+        // nothing is done, if that ever changes.
+        let Ok(mut events) = self.app.input_events_iter() else {
+            return 0;
+        };
+        let mut answered = 0;
+        while events.next(|event| match event {
+            // The volume keys stay the system's, as in the event loop.
+            InputEvent::KeyEvent(key)
+                if matches!(
+                    key.key_code(),
+                    Keycode::VolumeUp | Keycode::VolumeDown | Keycode::VolumeMute
+                ) =>
+            {
+                InputStatus::Unhandled
+            }
+            _ => InputStatus::Handled,
+        }) {
+            answered += 1;
+        }
+        answered
     }
 
     fn clipboard_text(&self) -> Option<String> {

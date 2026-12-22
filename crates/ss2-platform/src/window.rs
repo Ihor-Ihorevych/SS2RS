@@ -25,7 +25,7 @@ use winit::dpi::LogicalSize;
 use winit::event::{DeviceEvent, DeviceId, ElementState, Ime, KeyEvent, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, OwnedDisplayHandle};
 use winit::keyboard::PhysicalKey;
-use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
+use winit::window::{CursorGrabMode, Fullscreen, Icon, Window, WindowId};
 
 use crate::display;
 use crate::gamepad::{GamepadConfig, GamepadSource};
@@ -65,6 +65,17 @@ pub struct WindowConfig {
     pub fullscreen: bool,
     /// Which window mode, monitor, resolution and refresh rate to start with.
     pub display: DisplayRequest,
+    /// The picture in the title bar and the task bar; the system's own without one, and always on Android.
+    pub icon: Option<WindowIcon>,
+}
+
+/// A square picture for [`WindowConfig::icon`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WindowIcon {
+    /// RGBA, straight alpha, row by row from the top.
+    pub rgba: Vec<u8>,
+    /// Pixels a side.
+    pub side: u32,
 }
 
 impl Default for WindowConfig {
@@ -74,6 +85,7 @@ impl Default for WindowConfig {
             size: (1280, 720),
             fullscreen: false,
             display: DisplayRequest::default(),
+            icon: None,
         }
     }
 }
@@ -433,6 +445,11 @@ impl Driver<'_> {
         }
         let attributes = Window::default_attributes()
             .with_title(self.config.title.clone())
+            .with_window_icon(self.config.icon.as_ref().and_then(|icon| {
+                Icon::from_rgba(icon.rgba.clone(), icon.side, icon.side)
+                    .inspect_err(|e| tracing::warn!("window icon not used: {e}"))
+                    .ok()
+            }))
             .with_inner_size(LogicalSize::new(f64::from(w), f64::from(h)))
             .with_fullscreen(fullscreen);
         let window = event_loop

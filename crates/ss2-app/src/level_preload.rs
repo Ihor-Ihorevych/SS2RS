@@ -2,9 +2,8 @@
 //! (T03-047): every kind of enemy the level can ever have, the spawners' among them, and the weapons the player
 //! carries or can find in it, lying or from a spawner. A model read in the frame it appears held that frame for 20
 //! to 100 ms. The sounds of these are asked for by `GameSound::begin_level`, the particles read by
-//! `LevelParticles::load_fight` and what flies by the upload itself.
-
-use std::time::Instant;
+//! `LevelParticles::load_fight` and what flies by the entry itself (`app_entry`), which runs these steps a few a
+//! frame (T03-095).
 
 use ss2_game::entities::GameplayWorld;
 use ss2_game::weapon_data::{WEAPON_STEMS, WeaponDataCache};
@@ -15,50 +14,74 @@ use ss2_vfs::Vfs;
 use crate::puppet_render::PuppetModelCache;
 use crate::viewmodel::ViewModelCache;
 
-/// Fill the caches play takes its models and weapon numbers from. `combo` is the session's combo weapons option: with
-/// it any weapon may be in the left hand, without it only the doubled ones.
-// The level, the three caches it fills and what the player holds: a struct would only be built for this one call.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn preload(
-    renderer: &mut Renderer,
-    vfs: &dyn Vfs,
+/// One model to read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PlayStep {
+    /// A kind of enemy, by its parameter file.
+    Kind(String),
+    /// A tool a character may hold.
+    Tool(String),
+    /// A weapon in one hand, by its index and whether it is the left hand.
+    Weapon(u16, bool),
+}
+
+/// What to read for the level of `gameplay`. `combo` is the session's combo weapons option: with it any weapon may be
+/// in the left hand, without it only the doubled ones.
+pub(crate) fn steps(
     gameplay: &GameplayWorld,
-    puppets: &mut PuppetModelCache,
-    weapons: &mut WeaponDataCache,
-    views: &mut ViewModelCache,
     inventory: Option<&PlayerWeapons>,
     combo: bool,
-) {
-    let start = Instant::now();
+) -> Vec<PlayStep> {
     let kinds = gameplay.puppet_kinds();
-    for (params, _) in &kinds {
-        puppets.preload(renderer, vfs, params);
-    }
-    puppets.load_tools(renderer, vfs, &gameplay.tool_paths());
-    let kinds_ms = start.elapsed().as_millis();
+    let mut out: Vec<PlayStep> = kinds
+        .iter()
+        .map(|(params, _)| PlayStep::Kind(params.clone()))
+        .collect();
+    out.extend(gameplay.tool_paths().into_iter().map(PlayStep::Tool));
     let found = gameplay.level_weapons();
     let owned = inventory.map(PlayerWeapons::owned);
-    let mut read = 0;
     for &(index, _) in WEAPON_STEMS {
         // Those he carries and those the level holds. Any other is read when it is first taken up.
         if !owned.is_some_and(|o| o.contains(index)) && !found.contains(&index) {
             continue;
         }
-        read += 1;
-        weapons.get(vfs, index);
-        views.get(renderer, vfs, index, false);
+        out.push(PlayStep::Weapon(index, false));
         // The Uzi and the Colt are in both hands.
         if combo || is_doubled(index) {
-            views.get(renderer, vfs, index, true);
+            out.push(PlayStep::Weapon(index, true));
         }
     }
-    tracing::info!(
-        kinds = kinds.len(),
-        kinds_ms,
-        weapons = read,
-        ms = start.elapsed().as_millis(),
-        "what play needs loaded"
-    );
+    out
+}
+
+impl PlayStep {
+    /// Read it into the caches play takes its models and weapon numbers from.
+    pub(crate) fn run(
+        &self,
+        renderer: &mut Renderer,
+        vfs: &dyn Vfs,
+        puppets: &mut PuppetModelCache,
+        weapons: &mut WeaponDataCache,
+        views: &mut ViewModelCache,
+    ) {
+        match self {
+            Self::Kind(params) => puppets.preload(renderer, vfs, params),
+            Self::Tool(path) => puppets.load_tools(renderer, vfs, std::slice::from_ref(path)),
+            Self::Weapon(index, left) => {
+                weapons.get(vfs, *index);
+                views.get(renderer, vfs, *index, *left);
+            }
+        }
+    }
+
+    /// What the log calls it.
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::Kind(_) => "enemy",
+            Self::Tool(_) => "tool",
+            Self::Weapon(..) => "weapon",
+        }
+    }
 }
 
 #[cfg(test)]
@@ -89,16 +112,9 @@ mod tests {
         let mut puppets = PuppetModelCache::new();
         let mut weapons = WeaponDataCache::new(false);
         let mut views = ViewModelCache::default();
-        preload(
-            &mut renderer,
-            &vfs,
-            &gameplay,
-            &mut puppets,
-            &mut weapons,
-            &mut views,
-            None,
-            false,
-        );
+        for step in steps(&gameplay, None, false) {
+            step.run(&mut renderer, &vfs, &mut puppets, &mut weapons, &mut views);
+        }
         let kinds = gameplay.puppet_kinds();
         assert!(!kinds.is_empty(), "the jungle has spawners");
         for (params, _) in &kinds {

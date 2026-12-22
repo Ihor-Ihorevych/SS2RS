@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 512 512" width="512" height="512">
+  <title>SS2RS</title>
+  <!-- Original artwork of the SS2RS project: the app's icon. Two layers, drawn apart for Android's launcher: `ground` fills the
+       square, `bomb` is the picture and stays within the middle circle of radius 236. -->
+  <defs>
+    <radialGradient id="sky" cx="0.5" cy="0.5" r="0.72"><stop offset="0" stop-color="#ffe35a"/><stop offset="0.5" stop-color="#ff9a1f"/><stop offset="1" stop-color="#d8280f"/></radialGradient>
+    <radialGradient id="iron" cx="0.36" cy="0.3" r="0.8"><stop offset="0" stop-color="#7d86a8"/><stop offset="0.32" stop-color="#3d4259"/><stop offset="0.75" stop-color="#1b1a29"/><stop offset="1" stop-color="#100c18"/></radialGradient>
+    <linearGradient id="neck" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#6c7493"/><stop offset="0.45" stop-color="#3a3f55"/><stop offset="1" stop-color="#15131f"/></linearGradient>
+    <linearGradient id="shine" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0.95"/><stop offset="1" stop-color="#fff" stop-opacity="0.12"/></linearGradient>
+    <radialGradient id="glow"><stop offset="0" stop-color="#fff7c2" stop-opacity="0.95"/><stop offset="0.45" stop-color="#ffd23c" stop-opacity="0.55"/><stop offset="1" stop-color="#ffb028" stop-opacity="0"/></radialGradient>
+    <clipPath id="ball"><circle cx="236" cy="296" r="138"/></clipPath>
+  </defs>
+  <g id="ground">
+    <rect width="512" height="512" fill="url(#sky)"/>
+    <g fill="#fff0a0" fill-opacity="0.34">
+      <path d="M256 256L215 -120H297Z"/><path d="M256 256L215 -120H297Z" transform="rotate(30 256 256)"/><path d="M256 256L215 -120H297Z" transform="rotate(60 256 256)"/>
+      <path d="M256 256L215 -120H297Z" transform="rotate(90 256 256)"/><path d="M256 256L215 -120H297Z" transform="rotate(120 256 256)"/><path d="M256 256L215 -120H297Z" transform="rotate(150 256 256)"/>
+      <path d="M256 256L215 -120H297Z" transform="rotate(180 256 256)"/><path d="M256 256L215 -120H297Z" transform="rotate(210 256 256)"/><path d="M256 256L215 -120H297Z" transform="rotate(240 256 256)"/>
+      <path d="M256 256L215 -120H297Z" transform="rotate(270 256 256)"/><path d="M256 256L215 -120H297Z" transform="rotate(300 256 256)"/><path d="M256 256L215 -120H297Z" transform="rotate(330 256 256)"/>
+    </g>
+  </g>
+  <g id="bomb" stroke-linecap="round" stroke-linejoin="round">
+    <ellipse cx="240" cy="438" rx="118" ry="17" fill="#5a1208" fill-opacity="0.38"/>
+    <!-- the fuse -->
+    <path d="M318 192C316 132 366 104 404 140" fill="none" stroke="#26111c" stroke-width="32"/>
+    <path d="M318 192C316 132 366 104 404 140" fill="none" stroke="#e9c48a" stroke-width="15"/>
+    <path d="M317 160L332 163M329 136L342 145M351 121L357 135" fill="none" stroke="#9a6a34" stroke-width="6"/>
+    <!-- the spark -->
+    <g transform="translate(410 142) scale(0.78) translate(-396 -146)">
+      <circle cx="396" cy="146" r="86" fill="url(#glow)"/>
+    <path d="M396 76L410 116L446 96L432 134L470 146L432 160L448 198L410 178L396 216L382 178L346 196L360 160L324 146L360 132L346 96L382 116Z" fill="#ff5a1a" stroke="#26111c" stroke-width="10"/>
+    <path d="M396 104L406 129L428 118L419 139L442 147L419 155L428 176L406 165L396 189L386 165L364 176L373 155L350 147L373 139L364 118L386 129Z" fill="#ffd93b"/>
+    <circle cx="396" cy="147" r="15" fill="#fffbe0"/>
+    </g>
+    <!-- the neck, turned to the fuse -->
+    <g transform="rotate(38 236 296)">
+      <rect x="194" y="132" width="84" height="52" rx="12" fill="url(#neck)" stroke="#26111c" stroke-width="14"/>
+      <path d="M206 143H238" stroke="#aeb6d2" stroke-width="7" stroke-opacity="0.8"/>
+    </g>
+    <!-- the ball -->
+    <circle cx="236" cy="296" r="138" fill="url(#iron)" stroke="#26111c" stroke-width="16"/>
+    <g clip-path="url(#ball)">
+      <path d="M98 330C120 440 330 462 378 300C372 410 300 446 236 440C160 440 104 400 98 330Z" fill="#ff7a1f" fill-opacity="0.42"/>
+      <ellipse cx="184" cy="222" rx="58" ry="34" transform="rotate(-38 184 222)" fill="url(#shine)"/>
+      <circle cx="134" cy="292" r="11" fill="#fff" fill-opacity="0.6"/>
+    </g>
+  </g>
+</svg>

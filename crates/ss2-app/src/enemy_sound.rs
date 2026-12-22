@@ -97,6 +97,7 @@ impl EnemyAudio {
             .collect();
         for path in paths {
             self.prepare_kind(audio, vfs, &path);
+            ss2_platform::system_ui::answer_input();
         }
     }
 

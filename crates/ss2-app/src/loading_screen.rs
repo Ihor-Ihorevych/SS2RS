@@ -10,7 +10,7 @@ use ss2_vfs::Vfs;
 
 use crate::hud_assets::read_texture;
 use crate::menu_view::MenuView;
-use crate::play::{Levels, Loading};
+use crate::play::Levels;
 
 /// The picture of a level whose `.nfo` names none that can be read.
 const DEFAULT_PICTURE: &str = "Content/SeriousSam2/Textures/LoadingScreens/Default.tex";
@@ -97,11 +97,17 @@ impl LoadingScreen {
         }
     }
 
-    /// Build the frame for `loading` as it stands.
+    /// Build the frame for the level called `name`, with the bar at `share` (0 to 1).
     /// With the menus' assets (`fonts`) the text is in the game's font.
     /// `visible` is what the window shows in canvas units (`ScreenMetrics::visible_area`): the picture and the
     /// overlay fill it on a wide window; `None` reads as the 16:9 reference area.
-    pub(crate) fn build(&mut self, loading: &Loading, fonts: &MenuView, visible: Option<Rect>) {
+    pub(crate) fn build(
+        &mut self,
+        name: &str,
+        share: f32,
+        fonts: &MenuView,
+        visible: Option<Rect>,
+    ) {
         let area = visible.unwrap_or(Rect {
             x: 0.0,
             y: 0.0,
@@ -144,7 +150,7 @@ impl LoadingScreen {
             },
         );
         let mut bar = rect(0.0, 384.0, 640.0, 11.0);
-        bar.w *= loading.displayed().clamp(0.0, 1.0);
+        bar.w *= share.clamp(0.0, 1.0);
         frame.quad(bar, BAR);
         let mut label = |text: String, x: f32, y: f32, size: f32, color: Color| {
             let pos = Vec2 {
@@ -163,7 +169,7 @@ impl LoadingScreen {
             frame.text(pos, text, size, color, TextAlign::Center);
         };
         label("Loading...".to_string(), 460.0, 398.0, 36.0, MESSAGE);
-        label(loading.name.clone(), 320.0, 422.0, 54.0, WHITE);
+        label(name.to_string(), 320.0, 422.0, 54.0, WHITE);
     }
 
     /// The frame last built.
@@ -179,7 +185,7 @@ mod tests {
     use ss2_render::UiCommand;
 
     use super::*;
-    use crate::play::TEST_ROOM_ID;
+    use crate::play::{Loading, TEST_ROOM_ID};
 
     #[test]
     fn without_game_data_the_bar_and_the_name_are_drawn() {
@@ -189,7 +195,12 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         let mut screen = LoadingScreen::default();
-        screen.build(&loading, &MenuView::default(), None);
+        screen.build(
+            &loading.name,
+            loading.displayed(),
+            &MenuView::default(),
+            None,
+        );
         let commands = screen.frame().commands();
         assert!(
             commands
