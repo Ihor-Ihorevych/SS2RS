@@ -32,6 +32,7 @@ mod author.
 
 ### Fixed
 
+- Debris tumbles, slides and comes to lie on a side; beams and planks used to stop dead standing on end or at a slant. Lower detail keeps fewer pieces.
 - Android: "isn't responding" no longer comes up every few seconds while a level starts. The loading screen stays up, with its bar moving,
   until everything is ready.
 - Footsteps come at the pace of the original's animations (about five a second at a run, not eight), slower when you crouch.
