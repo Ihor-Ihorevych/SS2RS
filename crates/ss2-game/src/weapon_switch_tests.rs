@@ -382,6 +382,27 @@ fn auto_switches_to_the_best_owned_weapon_once_the_held_one_runs_dry() {
     );
 }
 
+/// T10-151: a weapon the rules take away leaves the hand too.
+#[test]
+fn a_lost_weapon_gives_way_to_the_strongest_left() {
+    let d = data(0.0, 0.0, None, 0, 0);
+    let mut cache = cache_with(&[(12, d), (6, d), (11, d)]);
+    let vfs = MemoryVfs::new();
+    let mut owned = OwnedWeapons::EMPTY;
+    owned.insert(12);
+    owned.insert(6);
+    let auto = AutoChangeWeapon::Off;
+    let mut pw = PlayerWeapons::new(owned, auto, 11, &mut cache, &vfs);
+    pw.lose_weapon(11);
+    assert!(!pw.owned().contains(11));
+    for _ in 0..5 {
+        pw.step(0.01, false, &mut cache, &vfs);
+    }
+    assert_eq!(pw.current(), Some(6));
+    pw.lose_weapon(12);
+    assert!(!pw.is_switching(), "one that is not in the hand");
+}
+
 #[test]
 fn receive_weapon_auto_changes_only_when_stronger() {
     let d = data(0.0, 0.0, None, 0, 0);

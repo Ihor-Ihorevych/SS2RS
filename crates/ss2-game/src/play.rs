@@ -3279,6 +3279,10 @@ impl PlaySession {
             rules.enemy_multiplier(self.player_count.max(1)),
             rules.infinite_ammo(),
         );
+        // T10-151: whatever gave it (a chapter's start too), nobody keeps a disabled bomb.
+        if self.player_count > 1 && rules.coop().disable_serious_bombs {
+            weapons.lose_weapon(crate::weapon_data::SERIOUS_BOMB_INDEX);
+        }
     }
 
     /// How many times the player has died and respawned (T09-006). Distinct from

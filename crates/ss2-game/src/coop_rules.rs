@@ -71,6 +71,8 @@ pub struct CoopRules {
     pub ammo_stays: bool,
     /// A health or armour pickup stays (`sgp_bHealthAndArmorStayInCoop`, on).
     pub health_armor_stay: bool,
+    /// Nobody gets a Serious Bomb (`sgp_bDisableSeriousBombs`, off).
+    pub disable_serious_bombs: bool,
 }
 
 impl CoopRules {
@@ -82,6 +84,7 @@ impl CoopRules {
         weapons_stay: true,
         ammo_stays: true,
         health_armor_stay: true,
+        disable_serious_bombs: false,
     };
 
     /// The factor an enemy's toughness is multiplied by with `players` in the team: the original

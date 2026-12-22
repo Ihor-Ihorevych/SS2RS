@@ -148,6 +148,13 @@ impl OwnedWeapons {
         }
     }
 
+    /// Mark `index` not owned.
+    pub fn remove(&mut self, index: u16) {
+        if index < 32 {
+            self.0 &= !(1 << index);
+        }
+    }
+
     /// Whether no weapon at all is owned.
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -566,6 +573,19 @@ impl PlayerWeapons {
                 .filter(|w| self.owned.contains(*w))
                 .map_or(SwitchRequest::Best, SwitchRequest::Index);
             let _ = self.request_switch(req, cache, vfs);
+        }
+    }
+
+    /// The player no longer has weapon `index` (T10-151). One in the hand, or on its way there, gives way to the
+    /// strongest that is left.
+    pub fn lose_weapon(&mut self, index: u16) {
+        if !self.owned.contains(index) {
+            return;
+        }
+        self.owned.remove(index);
+        if self.desired.or(self.pending_to).or(self.current) == Some(index) {
+            let left = (0..32).filter(|&w| self.owned.contains(w));
+            self.desired = left.max_by_key(|&w| strength_rank(w));
         }
     }
 

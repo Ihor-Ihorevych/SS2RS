@@ -101,6 +101,8 @@ pub struct GameRuleToggles {
     pub ammo_stays: bool,
     /// `sgp_bHealthAndArmorStayInCoop` (T10-151), the same for health and armour.
     pub health_armor_stay: bool,
+    /// `sgp_bDisableSeriousBombs` (T10-151): in a co-op game nobody gets a Serious Bomb.
+    pub disable_serious_bombs: bool,
 }
 
 impl GameRuleToggles {
@@ -123,6 +125,7 @@ impl GameRuleToggles {
         weapons_stay: true,
         ammo_stays: true,
         health_armor_stay: true,
+        disable_serious_bombs: false,
     };
 }
 
@@ -260,6 +263,7 @@ impl GameRules {
             weapons_stay: t.weapons_stay,
             ammo_stays: t.ammo_stays,
             health_armor_stay: t.health_armor_stay,
+            disable_serious_bombs: t.disable_serious_bombs,
         }
     }
 

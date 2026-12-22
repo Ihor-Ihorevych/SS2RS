@@ -652,6 +652,14 @@ pub const fn taken_by(taken: u8, slot: u32) -> bool {
     taken & seat_bit(slot) != 0
 }
 
+impl ItemEffect {
+    /// Whether this is the pickup of the Serious Bomb.
+    #[must_use]
+    pub fn is_serious_bomb(&self) -> bool {
+        matches!(self, Self::Weapon { index, .. } if *index == SERIOUS_BOMB)
+    }
+}
+
 /// Whether a co-op pickup of this effect stays for the other seats when one took it (T09-052,
 /// `docs/re/item-classes.md` section 5 rules 4 and 5): `rules` is the session's, `None` for a
 /// session of one seat (the item is then simply gone). Weapons, ammunition and health/armour
