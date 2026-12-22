@@ -45,6 +45,21 @@ const MAX_DATAGRAMS_PER_POLL: usize = 4096;
 /// The most bytes of rebuilt snapshots a client keeps as baselines (a hostile host could otherwise
 /// make 64 of them 1 MB each).
 const MAX_BASELINE_BYTES: usize = 16 * 1024 * 1024;
+/// Addresses of refused hellos whose ids the transport keeps (so a password lockout still holds for them).
+/// The oldest is forgotten beyond this, so strangers cannot fill the transport's address table.
+const MAX_REFUSED_TRACKED: usize = 256;
+/// The most rounds of one snapshot tick a client takes: a fragment claiming a tick at or above this is nonsense
+/// (over a year of play at 60 Hz) and would make every later snapshot look old.
+const MAX_SNAPSHOT_TICK: u32 = 1 << 31;
+/// How many ticks a snapshot may be ahead of where the first snapshot of the connection and the time since then put
+/// the host, for the same reason: a broken tick stops the stream for seconds at most, not for good. Measured from the
+/// first one, so that broken ticks cannot push each other further.
+const SNAPSHOT_TICK_SLACK: u64 = 600;
+/// With no snapshot completed for this long, the next fragment is taken whatever tick it says: a broken number that
+/// got through (a first one after a connect has nothing to be measured against) stops the stream only this long.
+const SNAPSHOT_STALE_US: u64 = 5_000_000;
+/// An input tick this far before the last one sent starts the stream of inputs over (see `send_input`).
+const INPUT_RESTART_TICKS: u32 = 600;
 /// How far ahead of the host's tick the first input of a client may be; a client that starts further
 /// off is ignored until it sends a sane tick (its stream would never be stepped).
 const MAX_FIRST_INPUT_AHEAD: u32 = 600;
@@ -247,6 +262,8 @@ pub struct HostEndpoint<T: Transport> {
     hello_token: Option<(PeerId, Token)>,
     /// Strangers that were told "unknown peer", with the time of the last reply.
     strangers: BTreeMap<PeerId, u64>,
+    /// Peers whose hello was refused, oldest first ([`MAX_REFUSED_TRACKED`]).
+    refused: VecDeque<PeerId>,
     log: EventLog<Vec<u8>>,
     tick: u32,
     pending: Vec<HostEvent>,
@@ -280,6 +297,7 @@ impl<T: Transport> HostEndpoint<T> {
             resume: None,
             hello_token: None,
             strangers: BTreeMap::new(),
+            refused: VecDeque::new(),
             log: EventLog::new(EventConfig::default()),
             tick: 0,
             pending: Vec::new(),
@@ -454,6 +472,9 @@ impl<T: Transport> HostEndpoint<T> {
             && let Some(token) = token_of(token)
         {
             self.hello_token = Some((peer, token));
+            // The token is 128 random bits: nobody guesses it, while wrong tries (a new player's hello while a
+            // seat is held, or a stranger's) would lock the seat's owner out for good.
+            self.seats.reset_lockout();
             if let Claim::Resume { slot, .. } = self.seats.claim(&token, name, now_us) {
                 self.server.prefer_slot(peer, slot.saturating_sub(1));
                 self.resume = Some((peer, slot));
@@ -471,6 +492,24 @@ impl<T: Transport> HostEndpoint<T> {
             self.sync_reserved();
         }
         self.hello_token = None;
+        if !self.clients.contains_key(&peer) {
+            self.note_refused(peer);
+        }
+    }
+
+    /// Remembers a peer that was not admitted; beyond the cap the oldest one's address is forgotten.
+    fn note_refused(&mut self, peer: PeerId) {
+        if self.refused.contains(&peer) {
+            return;
+        }
+        self.refused.push_back(peer);
+        while self.refused.len() > MAX_REFUSED_TRACKED {
+            if let Some(old) = self.refused.pop_front()
+                && !self.clients.contains_key(&old)
+            {
+                self.transport.forget(old);
+            }
+        }
     }
 
     /// A datagram from an address with no connection (a client the host forgot or whose seat is held,
@@ -499,6 +538,8 @@ impl<T: Transport> HostEndpoint<T> {
                     if !self.clients.contains_key(&peer) && !matches!(msg, Message::Hello { .. }) {
                         if matches!(msg, Message::Keepalive(_)) {
                             self.tell_unknown(peer, bytes.len(), now_us);
+                        } else if !self.refused.contains(&peer) {
+                            self.transport.forget(peer);
                         }
                         return;
                     }
@@ -551,12 +592,15 @@ impl<T: Transport> HostEndpoint<T> {
             }
             Wire::EventAck { seq } => {
                 if let Some(c) = self.clients.get_mut(&peer) {
-                    c.cursor.ack(seq);
+                    // Never past what was sent: a broken number would end the client's events for good.
+                    c.cursor.ack(seq.min(self.log.latest_seq()));
                 }
             }
             Wire::SnapshotAck { tick, recent } => {
                 if let Some(c) = self.clients.get_mut(&peer) {
-                    c.quality.note_ack(tick, recent, now_us);
+                    if tick <= self.tick {
+                        c.quality.note_ack(tick, recent, now_us);
+                    }
                     let s = &mut c.snaps;
                     if s.acked.is_none_or(|a| tick > a) && s.sent.iter().any(|(t, _)| *t == tick) {
                         s.acked = Some(tick);
@@ -1080,12 +1124,15 @@ pub struct ClientEndpoint<T: Transport> {
     connected: bool,
     tick_hz: u32,
     sender: InputSender<Vec<u8>>,
+    last_input_tick: u32,
     sent_input_since_flush: bool,
     receiver: EventReceiver<Vec<u8>>,
     clock: ClockSync,
     partial: BTreeMap<u32, Partial>,
     baselines: BTreeMap<u32, Vec<u8>>,
     last_snapshot: Option<u32>,
+    /// The first snapshot of this connection and when it arrived ([`SNAPSHOT_TICK_SLACK`]).
+    anchor: Option<(u32, u64)>,
     /// The 64 snapshots before `last_snapshot` that were rebuilt, a bit each (T08-069, `Wire::SnapshotAck`).
     recent_snapshots: u64,
     last_baseline: u32,
@@ -1139,12 +1186,14 @@ impl<T: Transport> ClientEndpoint<T> {
             connected: false,
             tick_hz: 60,
             sender: InputSender::new(InputConfig::default()),
+            last_input_tick: 0,
             sent_input_since_flush: false,
             receiver: EventReceiver::new(EventCursor::new()),
             clock: ClockSync::new(SyncConfig::default()),
             partial: BTreeMap::new(),
             baselines: BTreeMap::new(),
             last_snapshot: None,
+            anchor: None,
             recent_snapshots: 0,
             last_baseline: NO_BASELINE,
             pending: Vec::new(),
@@ -1278,7 +1327,25 @@ impl<T: Transport> ClientEndpoint<T> {
         data: Vec<u8>,
         now_us: u64,
     ) {
-        if self.last_snapshot.is_some_and(|l| tick <= l) {
+        if self
+            .prev_arrival
+            .is_some_and(|(_, at)| now_us.saturating_sub(at) >= SNAPSHOT_STALE_US)
+        {
+            self.last_snapshot = None;
+            self.anchor = None;
+            self.prev_arrival = None;
+            self.recent_snapshots = 0;
+            self.partial.clear();
+        }
+        // The host makes at most `tick_hz` ticks a second (2 % more here, for clocks that differ).
+        let limit = self.anchor.map_or(u64::MAX, |(first, at)| {
+            let elapsed_ms = now_us.saturating_sub(at) / 1000;
+            u64::from(first) + SNAPSHOT_TICK_SLACK + elapsed_ms * u64::from(self.tick_hz) / 980
+        });
+        if tick >= MAX_SNAPSHOT_TICK
+            || u64::from(tick) > limit
+            || self.last_snapshot.is_some_and(|l| tick <= l)
+        {
             return;
         }
         self.sender.ack(u64::from(acked_input_tick));
@@ -1339,6 +1406,7 @@ impl<T: Transport> ClientEndpoint<T> {
                 None => 0,
             };
             self.last_snapshot = Some(tick);
+            self.anchor.get_or_insert((tick, now_us));
             self.last_baseline = p.baseline_tick;
             self.baselines.insert(tick, bytes.clone());
             let mut held: usize = self.baselines.values().map(Vec::len).sum();
@@ -1356,7 +1424,12 @@ impl<T: Transport> ClientEndpoint<T> {
             });
         } else {
             while self.partial.len() > MAX_PARTIAL_SNAPSHOTS {
-                self.partial.pop_first();
+                // The oldest, but never the one this fragment is of: unfinished ones with higher ticks (broken
+                // numbers) would otherwise push out every real one.
+                let Some(oldest) = self.partial.keys().copied().find(|t| *t != tick) else {
+                    break;
+                };
+                self.partial.remove(&oldest);
                 self.link.record_packet(false);
             }
         }
@@ -1395,6 +1468,8 @@ impl<T: Transport> ClientEndpoint<T> {
                 break;
             };
             if peer != self.server {
+                // A stranger must not stay in the transport's address table.
+                self.transport.forget(peer);
                 continue;
             }
             let Some(&tag) = bytes.first() else { continue };
@@ -1452,17 +1527,33 @@ impl<T: Transport> ClientEndpoint<T> {
         for ev in self.session.take_events() {
             match ev {
                 SessionClientEvent::Connected {
-                    slot, tick_hz: hz, ..
+                    slot,
+                    tick_hz: hz,
+                    server_tick,
                 } => {
                     if self.reconnect.take().is_some() {
-                        // The host has forgotten what we had: start the snapshot stream over.
+                        // The host has forgotten what we had: start the streams over. A host whose tick went
+                        // back was started again: its snapshot ticks and event numbers begin anew, and what we
+                        // held would make all of them look old.
+                        if self
+                            .last_snapshot
+                            .is_some_and(|l| server_tick < u64::from(l))
+                        {
+                            self.receiver = EventReceiver::new(EventCursor::new());
+                        }
+                        self.sender = InputSender::new(InputConfig::default());
+                        self.last_snapshot = None;
+                        self.anchor = None;
+                        self.recent_snapshots = 0;
                         self.baselines.clear();
                         self.partial.clear();
                         self.prev_arrival = None;
                     }
-                    self.tick_hz = hz.max(1);
+                    self.tick_hz = hz.clamp(1, 1000);
                     self.connected = true;
-                    self.pending.push(ClientEvent::Connected { slot: slot + 1 });
+                    self.pending.push(ClientEvent::Connected {
+                        slot: slot.saturating_add(1),
+                    });
                 }
                 SessionClientEvent::Refused(_) | SessionClientEvent::Incompatible(_) => {
                     let reason = self
@@ -1535,7 +1626,12 @@ impl<T: Transport> ClientEndpoint<T> {
         if !self.connected || bytes.len() > MAX_INPUT_BYTES {
             return;
         }
+        if self.last_input_tick.saturating_sub(tick) > INPUT_RESTART_TICKS {
+            // The app went back far: what it counted from was wrong (a broken snapshot tick). Start over.
+            self.sender = InputSender::new(InputConfig::default());
+        }
         if self.sender.push(u64::from(tick), bytes.to_vec()) {
+            self.last_input_tick = tick;
             self.send_input_packet();
             self.sent_input_since_flush = true;
         }

@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::OnceLock;
 
 use ss2_game::coop::{
-    CoopHost, CoopReplica, NetInput, PlayerSlot, SNAPSHOT_HZ, TICK_HZ, held, pressed,
+    CoopHost, CoopReplica, MAX_PLAYERS, NetInput, PlayerSlot, SNAPSHOT_HZ, TICK_HZ, held, pressed,
 };
 use ss2_game::play::PlayInput;
 
@@ -871,6 +871,11 @@ impl<L: ClientLink> ClientRuntime<L> {
 
     fn absorb(&mut self, event: ClientLinkEvent) -> Option<Delivery> {
         match event {
+            ClientLinkEvent::Connected { slot } if usize::from(slot) >= MAX_PLAYERS => {
+                tracing::warn!(slot, "co-op: the host gave a seat this game does not have");
+                self.state = ConnState::Refused("the host answered with a broken seat".to_owned());
+                None
+            }
             ClientLinkEvent::Connected { slot } => {
                 tracing::info!(slot, "co-op: connected to the host");
                 self.state = ConnState::Connected(PlayerSlot(slot));

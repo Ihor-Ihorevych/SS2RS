@@ -382,3 +382,192 @@ fn a_flood_in_one_poll_still_ends() {
     let _ = client.poll(1);
     let _ = client.poll(2);
 }
+
+// ---- T08-082 --------------------------------------------------------------------------------------------------
+
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+use std::rc::Rc;
+
+use ss2_transport::{ClientEvent, TransportError};
+
+/// A loopback node that notes which peers the endpoint told it to forget.
+struct Forgetful {
+    inner: LoopbackTransport,
+    known: Rc<RefCell<BTreeSet<PeerId>>>,
+}
+
+impl Transport for Forgetful {
+    fn send(&mut self, to: PeerId, bytes: &[u8]) -> Result<(), TransportError> {
+        self.inner.send(to, bytes)
+    }
+    fn recv(&mut self) -> Option<(PeerId, Vec<u8>)> {
+        let got = self.inner.recv()?;
+        self.known.borrow_mut().insert(got.0);
+        Some(got)
+    }
+    fn forget(&mut self, peer: PeerId) {
+        self.known.borrow_mut().remove(&peer);
+    }
+}
+
+fn hello(name: &str, token: u8, handshake: Handshake) -> Vec<u8> {
+    session::encode(&Message::Hello {
+        handshake,
+        mod_hash: 0,
+        name: name.into(),
+        password: Vec::new(),
+        token: vec![token; 16],
+    })
+}
+
+#[test]
+fn refused_and_nonsense_strangers_do_not_fill_the_address_table() {
+    let net = LoopbackNet::new();
+    let ht = net.node();
+    let server = ht.peer_id();
+    let known = Rc::new(RefCell::new(BTreeSet::new()));
+    let mut host = HostEndpoint::new(
+        Forgetful {
+            inner: ht,
+            known: known.clone(),
+        },
+        HostConfig::new(hs()),
+    );
+    let other_build = Handshake {
+        version: ProtocolVersion::new(9, 0),
+        schema_hash: 1,
+    };
+    let leave = session::encode(&Message::Disconnect(session::DisconnectReason::Quit));
+    for i in 0..3000u32 {
+        let mut stranger = net.node();
+        let datagram = match i % 3 {
+            0 => hello("Old", 1, other_build),
+            1 => leave.clone(),
+            _ => session::encode(&Message::Refused(session::RefuseReason::Banned)),
+        };
+        stranger.send(server, &datagram).unwrap();
+        host.poll(u64::from(i) * 1000 + 1);
+    }
+    assert!(known.borrow().len() <= 256, "{}", known.borrow().len());
+}
+
+#[test]
+fn hellos_while_a_seat_is_held_do_not_lock_its_owner_out() {
+    let net = LoopbackNet::new();
+    let ht = net.node();
+    let server = ht.peer_id();
+    let mut config = HostConfig::new(hs());
+    config.max_players = 2;
+    config.idle_timeout_us = 1_000_000;
+    let mut host = HostEndpoint::new(ht, config);
+    let mut owner = net.node();
+    owner.send(server, &hello("Ann", 7, hs())).unwrap();
+    host.poll(1);
+    host.poll(2_000_000);
+    assert_eq!(host.stats().held_seats, 1);
+    // Others knock while the only seat is held.
+    for i in 0..40u8 {
+        let mut other = net.node();
+        other.send(server, &hello("Bob", i + 8, hs())).unwrap();
+        host.poll(2_000_001 + u64::from(i));
+    }
+    owner.send(server, &hello("Ann", 7, hs())).unwrap();
+    let events = host.poll(3_000_000);
+    assert!(
+        events.contains(&HostEvent::Rejoined { slot: 1 }),
+        "{events:?}"
+    );
+}
+
+/// A host that is only a loopback node, and a client it has admitted.
+fn admitted_client() -> (LoopbackTransport, ClientEndpoint<LoopbackTransport>, PeerId) {
+    let net = LoopbackNet::new();
+    let (mut fake, ct) = (net.node(), net.node());
+    let (server, client_id) = (fake.peer_id(), ct.peer_id());
+    let mut client = ClientEndpoint::connect(ct, server, ClientConfig::new(hs(), "Sam"), 0);
+    let welcome = Message::Welcome {
+        handshake: hs(),
+        mod_hash: 0,
+        slot: u8::MAX,
+        tick_hz: u32::MAX,
+        server_tick: u64::MAX,
+    };
+    fake.send(client_id, &session::encode(&welcome)).unwrap();
+    client.poll(1);
+    assert!(client.is_connected());
+    (fake, client, client_id)
+}
+
+fn whole(tick: u32) -> Vec<u8> {
+    wire::encode(&Wire::Snapshot {
+        tick,
+        acked_input_tick: 0,
+        baseline_tick: NO_BASELINE,
+        index: 0,
+        count: 1,
+        data: vec![1, 2, 3],
+    })
+}
+
+fn snapshot_ticks(events: &[ClientEvent]) -> Vec<u32> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            ClientEvent::Snapshot { tick, .. } => Some(*tick),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_snapshot_tick_out_of_reach_does_not_stop_the_stream() {
+    let (mut fake, mut client, to) = admitted_client();
+    fake.send(to, &whole(u32::MAX)).unwrap();
+    fake.send(to, &whole(100)).unwrap();
+    fake.send(to, &whole(1 << 30)).unwrap();
+    fake.send(to, &whole(101)).unwrap();
+    assert_eq!(snapshot_ticks(&client.poll(2)), [100, 101]);
+}
+
+#[test]
+fn an_absurd_event_number_does_not_end_the_events() {
+    let (mut fake, mut client, to) = admitted_client();
+    let events = |oldest_seq, seq| {
+        wire::encode(&Wire::Events {
+            oldest_seq,
+            events: vec![WireEvent {
+                seq,
+                tick: 1,
+                bytes: vec![5],
+            }],
+        })
+    };
+    fake.send(to, &events(u64::MAX, u64::MAX)).unwrap();
+    fake.send(to, &events(1, 1)).unwrap();
+    let got = client.poll(2);
+    assert!(
+        got.contains(&ClientEvent::Event { bytes: vec![5] }),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn an_event_ack_past_what_was_sent_does_not_end_a_clients_events() {
+    let net = LoopbackNet::new();
+    let (ht, mut raw) = (net.node(), net.node());
+    let server = ht.peer_id();
+    let mut host = HostEndpoint::new(ht, HostConfig::new(hs()));
+    raw.send(server, &hello("Sam", 1, hs())).unwrap();
+    host.poll(1);
+    raw.send(server, &wire::encode(&Wire::EventAck { seq: u64::MAX }))
+        .unwrap();
+    host.poll(2);
+    while raw.recv().is_some() {}
+    host.send_event(&[9]);
+    host.flush(3);
+    let sent = std::iter::from_fn(|| raw.recv()).any(
+        |(_, b)| matches!(wire::decode(&b), Ok(Wire::Events { events, .. }) if !events.is_empty()),
+    );
+    assert!(sent);
+}

@@ -155,3 +155,137 @@ fn a_client_follows_the_host_to_the_next_level_over_the_loopback() {
     assert_eq!(*client.state(), ConnState::Connected(PlayerSlot(1)));
     assert!(host.clients().eq([1]));
 }
+
+/// T08-082: a loopback node that, while `noisy`, also hands out broken, cut and replayed copies of what arrived.
+struct Noisy {
+    inner: ss2_transport::LoopbackTransport,
+    noisy: std::rc::Rc<std::cell::Cell<bool>>,
+    rng: u64,
+    queued: std::collections::VecDeque<(PeerId, Vec<u8>)>,
+    seen: Vec<(PeerId, Vec<u8>)>,
+}
+
+impl Noisy {
+    fn new(
+        inner: ss2_transport::LoopbackTransport,
+        noisy: &std::rc::Rc<std::cell::Cell<bool>>,
+        seed: u64,
+    ) -> Self {
+        Self {
+            inner,
+            noisy: noisy.clone(),
+            rng: seed,
+            queued: std::collections::VecDeque::new(),
+            seen: Vec::new(),
+        }
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 7;
+        self.rng ^= self.rng << 17;
+        (self.rng % n.max(1) as u64) as usize
+    }
+
+    fn spoil(&mut self, mut bytes: Vec<u8>) -> Vec<u8> {
+        for _ in 0..=self.below(4) {
+            let at = self.below(bytes.len());
+            bytes[at] = match self.below(3) {
+                0 => 0xff,
+                1 => 0,
+                _ => self.below(256) as u8,
+            };
+        }
+        if self.below(4) == 0 {
+            let keep = 1 + self.below(bytes.len());
+            bytes.truncate(keep);
+        }
+        bytes
+    }
+}
+
+impl Transport for Noisy {
+    fn send(&mut self, to: PeerId, bytes: &[u8]) -> Result<(), ss2_transport::TransportError> {
+        self.inner.send(to, bytes)
+    }
+
+    fn recv(&mut self) -> Option<(PeerId, Vec<u8>)> {
+        if let Some(next) = self.queued.pop_front() {
+            return Some(next);
+        }
+        let (from, bytes) = self.inner.recv()?;
+        if self.noisy.get() {
+            self.seen.push((from, bytes.clone()));
+            for _ in 0..2 {
+                let old = self.below(self.seen.len());
+                let (who, copy) = self.seen[old].clone();
+                let copy = if self.below(5) == 0 {
+                    copy
+                } else {
+                    self.spoil(copy)
+                };
+                // A goodbye or a refusal that reads well is obeyed, rightly: not what is tried here.
+                if !matches!(copy.first(), Some(3 | 5)) {
+                    self.queued.push_back((who, copy));
+                }
+            }
+        }
+        Some((from, bytes))
+    }
+
+    fn forget(&mut self, _peer: PeerId) {}
+}
+
+#[test]
+fn broken_and_replayed_datagrams_stop_neither_the_host_nor_the_client() {
+    for seed in 1..=20u64 {
+        let noisy = std::rc::Rc::new(std::cell::Cell::new(false));
+        let (ht, ct) = LoopbackNet::pair();
+        let server = ht.peer_id();
+        let mut host = host_over(Noisy::new(ht, &noisy, seed));
+        let mut client = client_over(Noisy::new(ct, &noisy, seed ^ 0x55), server, "Ann", 0);
+        let (mut hg, mut cg) = (Host::default(), Replica::default());
+        let dt = 1.0 / 60.0;
+        let mut now = 0u64;
+        let input = NetInput {
+            yaw: 0.75,
+            ..NetInput::default()
+        };
+        let mut frames = |host: &mut HostRuntime<_>,
+                          hg: &mut Host,
+                          client: &mut ClientRuntime<_>,
+                          cg: &mut Replica,
+                          n: usize| {
+            for _ in 0..n {
+                now += 16_667;
+                host.frame(hg, &NetInput::default(), dt, now);
+                client.frame(cg, &input, dt, now);
+            }
+        };
+        frames(&mut host, &mut hg, &mut client, &mut cg, 120);
+        noisy.set(true);
+        frames(&mut host, &mut hg, &mut client, &mut cg, 1200);
+        noisy.set(false);
+        // A broken tick may hold the stream back for some seconds, never for good.
+        frames(&mut host, &mut hg, &mut client, &mut cg, 1200);
+        let (snapshots, inputs) = (cg.snapshots.len(), hg.remote_yaws.len());
+        frames(&mut host, &mut hg, &mut client, &mut cg, 120);
+        assert_eq!(
+            *client.state(),
+            ConnState::Connected(PlayerSlot(1)),
+            "{seed}"
+        );
+        assert!(
+            cg.snapshots.len() > snapshots + 20,
+            "seed {seed}: snapshots"
+        );
+        assert!(
+            hg.remote_yaws[inputs..]
+                .iter()
+                .filter(|y| **y == 0.75)
+                .count()
+                > 60,
+            "seed {seed}: inputs"
+        );
+    }
+}

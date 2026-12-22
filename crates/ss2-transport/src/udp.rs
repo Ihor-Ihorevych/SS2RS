@@ -11,6 +11,8 @@ use crate::{MAX_DATAGRAM, Transport, TransportError};
 /// The most distinct remote addresses remembered; datagrams from further new ones are dropped
 /// until some are forgotten.
 pub const MAX_ADDRESSES: usize = 4096;
+/// The most datagrams one [`Transport::recv`] throws away before it gives up, so a flood of them cannot hold it.
+const MAX_SKIPPED: usize = 1024;
 
 /// UDP, IPv4 or IPv6, never blocking.
 pub struct UdpTransport {
@@ -111,7 +113,7 @@ impl Transport for UdpTransport {
     }
 
     fn recv(&mut self) -> Option<(PeerId, Vec<u8>)> {
-        loop {
+        for _ in 0..MAX_SKIPPED {
             match self.socket.recv_from(&mut self.buf) {
                 Ok((n, addr)) => {
                     if n > MAX_DATAGRAM || n == 0 {
@@ -128,6 +130,7 @@ impl Transport for UdpTransport {
                 Err(_) => return None,
             }
         }
+        None
     }
 
     fn forget(&mut self, peer: PeerId) {

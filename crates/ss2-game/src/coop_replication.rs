@@ -72,6 +72,10 @@ pub const RECONCILE_DISTANCE: f32 = 0.75;
 const MAX_SECTION: usize = 20_000;
 /// The score a snapshot may carry (a larger one is cut; no honest game gets near it).
 const MAX_SCORE: i64 = 1 << 40;
+/// The fastest a body a snapshot tells of may move, metres per second on each axis.
+const MAX_SPEED: f32 = 10_000.0;
+/// A snapshot this many ticks before the last one applied is not an overtaken one.
+const STALE_TICKS: u32 = 600;
 
 /// What a replica session keeps of being one.
 #[derive(Debug, Default)]
@@ -442,8 +446,12 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
         return;
     };
     if tick < replica.last_tick && replica.applied > 0 {
-        // An old snapshot that was overtaken: ignore it.
-        return;
+        if replica.last_tick - tick < STALE_TICKS {
+            // An old snapshot that was overtaken: ignore it.
+            return;
+        }
+        // So far back only the transport's recovery from a broken tick goes: what was kept by tick is wrong.
+        replica.remote = Default::default();
     }
     let Some(decoded) = decode_snapshot(bytes) else {
         replica.refused += 1;
@@ -873,17 +881,20 @@ fn decode_snapshot(bytes: &[u8]) -> Option<Decoded> {
     for &on in &flags[0] {
         let blob = r.blob()?;
         if on {
-            let (intent, locomotion): (AnimIntent, _) = rmp_serde::from_slice(blob).ok()?;
+            let (intent, locomotion): (AnimIntent, _) = read_blob(blob)?;
             let p = world.puppets.get_mut(next)?;
             p.intent = intent;
             p.locomotion = locomotion;
             next += 1;
         }
     }
-    world.doors = rmp_serde::from_slice::<Vec<(EntityId, DoorRuntime)>>(r.blob()?).ok()?;
-    world.movers = rmp_serde::from_slice::<Vec<(EntityId, MoverRuntime)>>(r.blob()?).ok()?;
+    world.doors = read_blob::<Vec<(EntityId, DoorRuntime)>>(r.blob()?)?;
+    world.movers = read_blob::<Vec<(EntityId, MoverRuntime)>>(r.blob()?)?;
     let projectiles = r.blob()?.to_vec();
-    world.corpses = rmp_serde::from_slice(r.blob()?).ok()?;
+    world.corpses = read_blob::<Vec<crate::entities::Corpse>>(r.blob()?)?;
+    world
+        .corpses
+        .retain(|c| c.position.is_finite() && c.model_transform.is_finite());
     let exit = r.string()?;
     world.progress.level_exit = (!exit.is_empty()).then_some(exit);
     let n = usize::from(r.u16()?);
@@ -900,6 +911,79 @@ fn decode_snapshot(bytes: &[u8]) -> Option<Decoded> {
         world,
         projectiles,
     })
+}
+
+/// A MessagePack blob of a snapshot or an event, `None` when it is broken or holds a number that is not one.
+fn read_blob<T: serde::de::DeserializeOwned>(blob: &[u8]) -> Option<T> {
+    if !free_of_nan(blob) {
+        return None;
+    }
+    rmp_serde::from_slice(blob).ok()
+}
+
+/// Whether the MessagePack value `bytes` starts with is whole and holds no NaN (which would spread into positions
+/// and angles). Walks without recursion; infinities pass, the game itself uses them.
+pub(crate) fn free_of_nan(bytes: &[u8]) -> bool {
+    fn take<'a>(b: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
+        let (head, tail) = b.split_at_checked(n)?;
+        *b = tail;
+        Some(head)
+    }
+    fn length(b: &mut &[u8], n: usize) -> Option<usize> {
+        Some(
+            take(b, n)?
+                .iter()
+                .fold(0, |v, &x| (v << 8) | usize::from(x)),
+        )
+    }
+    fn walk(mut b: &[u8]) -> Option<()> {
+        // Values still to read: a container adds its members, each takes at least a byte.
+        let mut left: u64 = 1;
+        while left > 0 {
+            left -= 1;
+            let tag = take(&mut b, 1)?[0];
+            let (skip, more) = match tag {
+                0x00..=0x7f | 0xc0 | 0xc2 | 0xc3 | 0xe0..=0xff => (0, 0),
+                0x80..=0x8f => (0, u64::from(tag & 0x0f) * 2),
+                0x90..=0x9f => (0, u64::from(tag & 0x0f)),
+                0xa0..=0xbf => (usize::from(tag & 0x1f), 0),
+                0xc4 | 0xd9 => (length(&mut b, 1)?, 0),
+                0xc5 | 0xda => (length(&mut b, 2)?, 0),
+                0xc6 | 0xdb => (length(&mut b, 4)?, 0),
+                0xc7 => (length(&mut b, 1)?.checked_add(1)?, 0),
+                0xc8 => (length(&mut b, 2)?.checked_add(1)?, 0),
+                0xc9 => (length(&mut b, 4)?.checked_add(1)?, 0),
+                0xca => {
+                    let v = f32::from_be_bytes(take(&mut b, 4)?.try_into().ok()?);
+                    if v.is_nan() {
+                        return None;
+                    }
+                    (0, 0)
+                }
+                0xcb => {
+                    let v = f64::from_be_bytes(take(&mut b, 8)?.try_into().ok()?);
+                    if v.is_nan() {
+                        return None;
+                    }
+                    (0, 0)
+                }
+                0xcc | 0xd0 => (1, 0),
+                0xcd | 0xd1 => (2, 0),
+                0xce | 0xd2 => (4, 0),
+                0xcf | 0xd3 => (8, 0),
+                0xd4..=0xd8 => ((1_usize << (tag - 0xd4)) + 1, 0),
+                0xdc => (0, length(&mut b, 2)? as u64),
+                0xdd => (0, length(&mut b, 4)? as u64),
+                0xde => (0, length(&mut b, 2)? as u64 * 2),
+                0xdf => (0, length(&mut b, 4)? as u64 * 2),
+                0xc1 => return None,
+            };
+            take(&mut b, skip)?;
+            left = left.checked_add(more)?;
+        }
+        Some(())
+    }
+    walk(bytes).is_some()
 }
 
 impl PlaySession {
@@ -1536,6 +1620,10 @@ impl<'a> Reader<'a> {
         let v = f32::from_le_bytes(self.array()?);
         v.is_finite().then_some(v)
     }
+    /// A number of an event that only shapes what is seen or heard: kept within reason.
+    fn size(&mut self) -> Option<f32> {
+        Some(self.f32()?.clamp(-1.0e9, 1.0e9))
+    }
     fn pos(&mut self) -> Option<Vec3> {
         Some(Vec3::new(
             unquantize(self.i32()?),
@@ -1567,7 +1655,8 @@ impl<'a> Reader<'a> {
         let pitch = angle_from_u16(self.u16()?);
         let health = self.f32()?;
         let armor = self.f32()?;
-        let velocity = Vec3::new(self.f32()?, self.f32()?, self.f32()?);
+        let velocity = Vec3::new(self.f32()?, self.f32()?, self.f32()?)
+            .clamp(Vec3::splat(-MAX_SPEED), Vec3::splat(MAX_SPEED));
         let flags = self.u8()?;
         let mut inventory = InventoryNet {
             owned: self.u32()?,

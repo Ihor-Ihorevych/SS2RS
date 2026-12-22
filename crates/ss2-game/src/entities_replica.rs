@@ -26,6 +26,9 @@ use crate::mechanisms::{DoorRuntime, MoverRuntime};
 use crate::puppet_anim::AnimIntent;
 
 /// A 32-bit FNV-1a of `text`: the same for the host and the replica.
+/// The most host entities a replica makes copies of: a broken or hostile host cannot grow its world without end.
+const MAX_REPLICA_MADE: usize = 32_768;
+
 #[must_use]
 pub fn kind_hash(text: &str) -> u32 {
     let mut h: u32 = 0x811c_9dc5;
@@ -253,6 +256,9 @@ impl GameplayWorld {
             // Placed by the level: both worlds numbered it the same.
             return Some(host);
         }
+        if self.replica_ids.len() >= MAX_REPLICA_MADE {
+            return None;
+        }
         let setup = self.spawner_setups.get(&spawner)?;
         let mut candidates = vec![std::sync::Arc::clone(&setup.template)];
         if let Some(multi) = &setup.extras.multi {
@@ -470,6 +476,7 @@ impl GameplayWorld {
             if n.spawner.is_null()
                 && let Some((class, model)) = &n.made_as
                 && !self.replica_ids.contains_key(&n.id.to_u64())
+                && self.replica_ids.len() < MAX_REPLICA_MADE
             {
                 // A thrown tool: nothing placed it and no spawner made it.
                 match self.throw_item(class, model.as_deref(), n.position, Vec3::ZERO) {

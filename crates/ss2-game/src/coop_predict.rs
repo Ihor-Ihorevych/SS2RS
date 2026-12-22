@@ -74,6 +74,8 @@ pub const TELEPORT_DISTANCE: f32 = 5.0;
 pub const MAX_REWIND_TICKS: u32 = 15;
 /// How many host ticks of target positions are kept for the rewind.
 pub const LAG_HISTORY: usize = 16;
+/// The most entities one interpolator follows.
+const MAX_TRACKS: usize = 32_768;
 
 /// The host clock time of tick `tick`, microseconds. The render time given to
 /// [`PlaySession::set_render_time_us`] is in this clock.
@@ -734,6 +736,10 @@ impl<K: Ord + Copy, P: Placement> RemoteInterpolator<K, P> {
     fn push_poses(&mut self, tick: u32, entities: &[(K, P)]) {
         let time = tick_time_us(tick);
         for (key, pose) in entities {
+            // A host that names new entities without end does not grow this without end.
+            if self.tracks.len() >= MAX_TRACKS && !self.tracks.contains_key(key) {
+                continue;
+            }
             let track = self.tracks.entry(*key).or_insert_with(|| Track {
                 buffer: SnapshotBuffer::new(SnapshotConfig {
                     capacity: 32,

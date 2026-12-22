@@ -19,6 +19,8 @@ use std::collections::BTreeMap;
 
 /// The most out-of-order events a receiver buffers, whatever a server sends.
 const MAX_PENDING: u64 = 4_096;
+/// The most events a packet may say were lost. A larger jump is a broken number, which would end delivery for good.
+const MAX_SKIP: u64 = 1 << 32;
 
 /// The limits of the event stream.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -192,6 +194,9 @@ impl<E: Clone> EventReceiver<E> {
     /// says it no longer has the missing ones.
     pub fn receive(&mut self, packet: &EventPacket<E>) -> Vec<EventEntry<E>> {
         // A hostile server may send any number: nothing here may overflow.
+        if packet.oldest_seq > self.delivered_through.saturating_add(MAX_SKIP) {
+            return Vec::new();
+        }
         if packet.oldest_seq > self.delivered_through.saturating_add(1) {
             self.skipped = self
                 .skipped

@@ -105,6 +105,7 @@ impl NetInput {
     /// Whether the values are ones an honest client can send.
     pub fn is_sane(&self) -> bool {
         self.yaw.is_finite()
+            && self.yaw.abs() <= 1.0e6
             && self.pitch.is_finite()
             && self.pitch.abs() <= std::f32::consts::FRAC_PI_2 + 0.01
             && self.movement.iter().all(|m| *m != i8::MIN)
