@@ -100,6 +100,7 @@ pub mod spawn_fade;
 pub mod spawn_shapes;
 pub mod spawner_tweaks;
 pub mod spectate;
+pub mod spine_look;
 pub mod steer;
 pub mod tactics;
 pub mod think_rate;
