@@ -31,6 +31,10 @@ pub const RECONNECT_GIVE_UP_US: u64 = 25_000_000;
 const INPUT_LEAD_TICKS: u64 = 3;
 /// How far ahead of the estimate the labels may run before a tick's input is not sent (a clock drift guard).
 const MAX_AHEAD_TICKS: u64 = 8;
+/// The most local input ticks remembered before the first snapshot.
+const MAX_UNSENT: usize = 1024;
+/// Input ticks this far ahead of the host are counted anew.
+const RESTART_TICKS: u64 = 600;
 /// Players at most, the host's seat included, until the options screen says otherwise.
 const MAX_PLAYERS: u8 = 4;
 /// The most players the next hosted game takes (the Network page's row, T10-012b).
@@ -256,7 +260,14 @@ impl<T: Transport> ClientLink for NetClientLink<T> {
             out.push(match e {
                 // The endpoint is winning its seat back; the loop sees Connected or Disconnected next.
                 ClientEvent::Reconnecting => continue,
-                ClientEvent::Connected { slot } => ClientLinkEvent::Connected { slot },
+                ClientEvent::Connected { slot } => {
+                    // A new session (first, or after a drop): input ticks are counted from the host's snapshots
+                    // again, which may have started over.
+                    self.last_snapshot = None;
+                    self.last_wire = 0;
+                    self.sent.clear();
+                    ClientLinkEvent::Connected { slot }
+                }
                 ClientEvent::Refused { reason } => ClientLinkEvent::Refused { reason },
                 ClientEvent::Disconnected { reason } => ClientLinkEvent::Disconnected { reason },
                 ClientEvent::Event { bytes } => ClientLinkEvent::Event { bytes },
@@ -280,10 +291,19 @@ impl<T: Transport> ClientLink for NetClientLink<T> {
     fn send_input(&mut self, tick: u32, bytes: &[u8]) {
         let Some(expected) = self.expected_host_tick() else {
             // No host tick known yet: nothing is sent, and the input counts as acknowledged at once.
+            // No snapshot yet: nothing to aim at. Only the latest are remembered (the host may take long).
             self.sent.push_back((tick, 0));
+            while self.sent.len() > MAX_UNSENT {
+                self.sent.pop_front();
+            }
             return;
         };
         let target = expected + INPUT_LEAD_TICKS;
+        if u64::from(self.last_wire) > target + RESTART_TICKS {
+            // Counted from a snapshot tick that was wrong: the endpoint has recovered, so does this.
+            self.last_wire = 0;
+            self.sent.clear();
+        }
         let next = u64::from(self.last_wire) + 1;
         if next > target + MAX_AHEAD_TICKS {
             // Running ahead of the host: this tick is folded into the previous label.

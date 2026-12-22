@@ -159,7 +159,8 @@ impl<S: Interpolate> SnapshotBuffer<S> {
                     return Sample::Held(before.state.clone());
                 }
                 let span = (entry.time_us - before.time_us).max(1);
-                let fraction = ((render_time_us - before.time_us) * MILLION / span).min(MILLION);
+                let fraction =
+                    ((render_time_us - before.time_us).saturating_mul(MILLION) / span).min(MILLION);
                 return Sample::Interpolated(before.state.lerp(&entry.state, fraction as u32));
             }
             previous = Some(entry);

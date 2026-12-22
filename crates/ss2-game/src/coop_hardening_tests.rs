@@ -161,3 +161,38 @@ fn a_hostile_view_tick_cannot_panic_or_rewind_past_the_limit() {
         .map(|v| v.len());
     assert_eq!(a, b);
 }
+
+/// T08-082: NaN inside a MessagePack blob (doors, corpses, clips, missiles) is refused; whole values pass.
+#[test]
+fn messagepack_with_a_nan_or_cut_short_is_refused() {
+    let good =
+        rmp_serde::to_vec(&(1.5_f32, f64::INFINITY, "text", vec![3_u8; 40], Some(-7_i64))).unwrap();
+    assert!(free_of_nan(&good));
+    assert!(!free_of_nan(&rmp_serde::to_vec(&(1_u8, f32::NAN)).unwrap()));
+    assert!(!free_of_nan(
+        &rmp_serde::to_vec(&vec![(2.0_f64, f64::NAN)]).unwrap()
+    ));
+    for n in 0..good.len() {
+        assert!(!free_of_nan(&good[..n]), "{n}");
+    }
+    // A count no bytes follow, and deep nesting: no allocation, no recursion.
+    assert!(!free_of_nan(&[0xdd, 0xff, 0xff, 0xff, 0xff]));
+    assert!(!free_of_nan(&vec![0x91; 1_000_000]));
+    let mut rng = Rng(0x2468_1357_9bdf_eca1);
+    for _ in 0..5000 {
+        let n = rng.below(64);
+        let noise: Vec<u8> = (0..n).map(|_| rng.next() as u8).collect();
+        let _ = free_of_nan(&noise);
+    }
+}
+
+#[test]
+fn a_replica_takes_no_number_that_is_not_one_from_an_input() {
+    for yaw in [f32::NAN, f32::INFINITY, 1.0e30] {
+        let input = NetInput {
+            yaw,
+            ..NetInput::default()
+        };
+        assert!(!input.is_sane(), "{yaw}");
+    }
+}

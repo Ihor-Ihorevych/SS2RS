@@ -780,9 +780,9 @@ impl NetEvent {
             5 => Self::Voice {
                 sound: r.string()?,
                 at: r.pos()?,
-                volume: r.f32()?,
-                pitch: r.f32()?,
-                variation: r.f32()?,
+                volume: r.size()?,
+                pitch: r.size()?,
+                variation: r.size()?,
             },
             6 => Self::Delivered {
                 projectile: r.string()?,
@@ -805,7 +805,7 @@ impl NetEvent {
             }
             9 => {
                 let source = r.u64()?;
-                let fire_power = r.f32()?;
+                let fire_power = r.size()?;
                 let at = r.pos()?;
                 let direction = r.dir()?;
                 let contact = if r.u8()? != 0 {
@@ -834,28 +834,28 @@ impl NetEvent {
                 entity: r.u64()?,
                 params_path: r.string()?,
                 transform: r.transform()?,
-                stretch: r.f32()?,
-                impulse: r.f32()?,
-                up_ratio: r.f32()?,
-                hotspot: r.f32()?,
-                falloff: r.f32()?,
+                stretch: r.size()?,
+                impulse: r.size()?,
+                up_ratio: r.size()?,
+                hotspot: r.size()?,
+                falloff: r.size()?,
             },
             12 => Self::ModelBroke {
                 model: r.string()?,
                 position: r.pos()?,
                 rotation: {
-                    let q = Quat::from_xyzw(r.f32()?, r.f32()?, r.f32()?, r.f32()?);
-                    if q.length_squared() > 1.0e-6 {
+                    let q = Quat::from_xyzw(r.size()?, r.size()?, r.size()?, r.size()?);
+                    if q.length_squared() > 1.0e-6 && q.normalize().is_finite() {
                         q.normalize()
                     } else {
                         Quat::IDENTITY
                     }
                 },
-                stretch: r.f32()?,
+                stretch: r.size()?,
             },
             13 => Self::CorpseSink {
                 position: r.pos()?,
-                size: r.f32()?,
+                size: r.size()?,
             },
             14 => Self::ModelFlame { point: r.pos()? },
             15 => Self::PuppetDied { id: r.u64()? },
@@ -870,7 +870,7 @@ impl NetEvent {
             25 => Self::ItemTaken {
                 slot: slot(&mut r)?,
                 full: r.u8()? != 0,
-                effect: rmp_serde::from_slice(r.blob()?).ok()?,
+                effect: super::read_blob(r.blob()?)?,
             },
             18 => Self::PlayerDied {
                 slot: slot(&mut r)?,
@@ -897,7 +897,7 @@ impl NetEvent {
                 for slot in &mut slots {
                     let text = r.string()?;
                     slot.0 = (!text.is_empty()).then_some(text);
-                    slot.1 = r.f32()?;
+                    slot.1 = r.size()?;
                 }
                 Self::Music(crate::music::MusicSync {
                     current: (current != u8::MAX).then_some(current),
@@ -911,7 +911,7 @@ impl NetEvent {
                 let id = EntityId::from_u64(r.u64()?);
                 Self::StaticSound(match kind {
                     0 => C::PlayOnce(id),
-                    1 => C::PlayOnceWait(id, r.f32()?, r.f32()?),
+                    1 => C::PlayOnceWait(id, r.size()?, r.size()?),
                     2 => C::PlayLooping(id),
                     3 => C::Stop(id),
                     4 => C::StopLooping(id),
@@ -944,9 +944,9 @@ impl NetEvent {
                             _ => return None,
                         };
                         let start = r.u32()?;
-                        let age = r.f32()?;
-                        let offset = r.f32()?;
-                        let seconds = r.f32()?;
+                        let age = r.size()?;
+                        let offset = r.size()?;
+                        let seconds = r.size()?;
                         clips.push(NetClip {
                             clip: name,
                             mode,
@@ -954,7 +954,7 @@ impl NetEvent {
                             age,
                             offset,
                             seconds: (seconds >= 0.0).then_some(seconds),
-                            speed: r.f32()?,
+                            speed: r.size()?,
                         });
                     }
                     entities.push(NetClips { entity, clips });
@@ -965,8 +965,8 @@ impl NetEvent {
                 surface: read_surface(&mut r)?,
                 point: r.pos()?,
                 normal: r.dir()?,
-                stretch: r.f32()?,
-                strength: r.f32()?,
+                stretch: r.size()?,
+                strength: r.size()?,
             },
             31 => Self::CameraStarted {
                 camera: r.u64()?,
@@ -996,7 +996,7 @@ impl NetEvent {
                 let sound = r.string()?;
                 let has_sound = r.u8()? != 0;
                 let text = r.string()?;
-                let stay = r.f32()?;
+                let stay = r.size()?;
                 let jingle = r.string()?;
                 let has_jingle = r.u8()? != 0;
                 Self::Say(ScriptMessage {

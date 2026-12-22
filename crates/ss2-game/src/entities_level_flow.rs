@@ -1479,6 +1479,10 @@ impl GameplayWorld {
         | C::PlayLooping(id)
         | C::Stop(id)
         | C::StopLooping(id)) = command;
+        // A broken or hostile host may name any number of entities.
+        if self.flow.sounds.len() >= 4096 && !self.flow.sounds.contains_key(&id) {
+            return;
+        }
         let mode = self.flow.sounds.entry(id).or_default();
         let now = match command {
             C::PlayOnce(_) => StaticSoundMode::Once,

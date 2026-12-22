@@ -1104,12 +1104,19 @@ impl ProjectileWorld {
         local: Option<u8>,
         acked: u32,
     ) -> bool {
+        if !crate::play::coop_replication::free_of_nan(bytes) {
+            return false;
+        }
         let Ok(mut live) = rmp_serde::from_slice::<Vec<Projectile>>(bytes) else {
             return false;
         };
-        self.next_id = self
-            .next_id
-            .max(live.iter().map(|p| p.id.0 + 1).max().unwrap_or(0));
+        live.retain(|p| p.position.is_finite() && p.velocity.is_finite() && p.facing.is_finite());
+        self.next_id = self.next_id.max(
+            live.iter()
+                .map(|p| p.id.0.saturating_add(1))
+                .max()
+                .unwrap_or(0),
+        );
         let mut predicted: Vec<Projectile> = Vec::new();
         let mut old = std::mem::take(&mut self.live);
         if let Some(local) = local {
@@ -1233,7 +1240,7 @@ impl ProjectileWorld {
     /// reflects the real starting speed from the very first step.
     pub fn spawn(&mut self, event: ProjectileSpawn) -> ProjectileId {
         let id = ProjectileId(self.next_id);
-        self.next_id += 1;
+        self.next_id = self.next_id.wrapping_add(1);
         let speed = event.launch_velocity.unwrap_or(event.class.flying_speed);
         let direction = event.direction.try_normalize().unwrap_or(Vec3::ZERO);
         let direction = if event.class.horizontal_launch {
