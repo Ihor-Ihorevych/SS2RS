@@ -18,7 +18,7 @@
 //! blob, so that one changing size moves nothing before it.
 //!
 //! ```text
-//! u8 version | u8 viewer | u8 partial | u8 players | players * PLAYER (41 bytes)
+//! u8 version | u8 viewer | u8 partial | u8 players | players * PLAYER
 //! PROGRESS (fixed) | u16 n | bitmap | n * PUPPET (64) | u16 n | bitmap | n * BODY (55) items |
 //! u16 n | bitmap | n * BODY props
 //! u16 n | n * (u64 id, u16 phase) | blobs: puppet animation (per puppet slot), doors, movers,
@@ -59,7 +59,7 @@ use crate::puppet_anim::AnimIntent;
 ///
 /// **Bump it with every change of the snapshot layout.** It is part of the number the connect handshake and the LAN
 /// reply carry (`ss2-app`'s `coop_net::handshake`), so builds that differ are refused (T08-080). Only ever raise it.
-pub const VERSION: u8 = 9;
+pub const VERSION: u8 = 10;
 
 /// Positions are sent in units of this many metres.
 pub const POSITION_UNIT: f32 = 1.0 / 64.0;
@@ -142,6 +142,8 @@ pub struct HostEvents {
     loops_told: bool,
     /// T08-076: the music state the clients were last told (a change is told at once).
     music_told: Option<crate::music::MusicSync>,
+    /// T09-775: the mission the clients were last told.
+    mission_told: crate::entities::MissionSync,
     /// T08-077: the script clips each entity was last told with (name and start tick).
     clips_told: BTreeMap<EntityId, Vec<(String, u64)>>,
     /// T08-077: where the next retelling of the clips begins.
@@ -207,6 +209,10 @@ pub struct PlayerNet {
     pub deaths: u32,
     /// The weapon in the left hand of a seat with two (T08-065; one byte on the wire).
     pub left_weapon: Option<u16>,
+    /// Lives the seat has left (T09-775; the HUD of its client).
+    pub lives: u32,
+    /// Whether it has spent them all: dead, it does not come back.
+    pub out_of_lives: bool,
 }
 
 #[path = "coop_events.rs"]
@@ -253,6 +259,12 @@ pub fn take_events(session: &mut PlaySession) -> Vec<Vec<u8>> {
             let music = session.gameplay.music_sync();
             session.coop_host.music_told = Some(music.clone());
             out.push(NetEvent::Music(music).encode());
+            // T09-775: and the mission, once there is one (an empty one is what a freshly loaded world has).
+            let mission = session.gameplay.mission_sync();
+            if mission != Default::default() {
+                session.coop_host.mission_told = mission.clone();
+                out.push(NetEvent::Mission(mission).encode());
+            }
             // T06-015b: and the sounds scripts left looping (an empty list once, after the last one stopped).
             let loops = session.gameplay.looping_static_sounds();
             if !loops.is_empty() || session.coop_host.loops_told {
@@ -590,6 +602,8 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
             // T08-055: the record the scripts and the hunt read follows at once, not at the
             // seat's next step.
             s.sync_player_record();
+            // T09-775: and its lives.
+            s.game_mode.set_lives_state(p.lives, p.out_of_lives);
             // T08-055: the seat's stats are the host's (the scoreboard reads them).
             s.deaths = p.deaths;
             if let Some(Some(seat)) = s.seat_info.get_mut(p.slot.index()) {
@@ -715,6 +729,7 @@ pub fn apply_event(session: &mut PlaySession, bytes: &[u8]) {
                 });
         }
         NetEvent::Say(line) => session.gameplay.inject_message(line),
+        NetEvent::Mission(sync) => session.gameplay.apply_mission_sync(&sync),
         // T08-063: what the host seat took is heard by its taker, and near ones, quieter, by the others.
         NetEvent::PickedUp { slot, model } => {
             let sound = if slot == local_slot(session) {
@@ -1043,6 +1058,8 @@ impl PlaySession {
             score: stats.score,
             deaths: stats.deaths,
             left_weapon: i.held_left_weapon,
+            lives: self.seat_lives(slot).0,
+            out_of_lives: self.seat_lives(slot).1,
         })
     }
 
@@ -1410,6 +1427,12 @@ impl PlaySession {
             self.coop_host.music_told = Some(music.clone());
             made.push(NetEvent::Music(music));
         }
+        // T09-775: the mission, when a script changed it (the roster's turn tells it again).
+        let mission = self.gameplay.mission_sync();
+        if self.coop_host.mission_told != mission {
+            self.coop_host.mission_told = mission.clone();
+            made.push(NetEvent::Mission(mission));
+        }
         self.collect_clips(&mut made);
         for e in made {
             self.coop_note(e);
@@ -1547,6 +1570,9 @@ impl Writer {
         self.u32(p.deaths);
         // T08-065: the left-hand weapon closes the record (255: none).
         self.u8(p.left_weapon.map_or(u8::MAX, |w| w.min(254) as u8));
+        // T09-775: the lives.
+        self.u16(p.lives.min(u32::from(u16::MAX)) as u16);
+        self.u8(u8::from(p.out_of_lives));
     }
     /// A matrix as its translation, rotation (four 16-bit parts) and scale (three 16-bit).
     fn transform(&mut self, m: &Mat4) {
@@ -1702,6 +1728,8 @@ impl<'a> Reader<'a> {
         let score = self.i64()?;
         let deaths = self.u32()?;
         let left_weapon = Some(self.u8()?).filter(|w| *w != u8::MAX).map(u16::from);
+        let lives = u32::from(self.u16()?);
+        let out_of_lives = self.u8()? != 0;
         Some(PlayerNet {
             slot,
             alive,
@@ -1719,6 +1747,8 @@ impl<'a> Reader<'a> {
             score,
             deaths,
             left_weapon,
+            lives,
+            out_of_lives,
         })
     }
     fn transform(&mut self) -> Option<Mat4> {

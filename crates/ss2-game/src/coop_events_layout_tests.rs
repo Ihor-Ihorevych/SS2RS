@@ -113,6 +113,11 @@ fn samples() -> Vec<NetEvent> {
         }),
         NetEvent::StaticSound(StaticSoundCommand::PlayOnceWait(entity, 1.0, 2.0)),
         NetEvent::StaticLoops(vec![7]),
+        NetEvent::Mission(MissionSync {
+            objectives: vec![(7, 1, -1)],
+            beacons: vec![7],
+            icons: vec![7],
+        }),
         NetEvent::ScriptClips(vec![NetClips {
             entity: 7,
             clips: vec![NetClip {
@@ -174,7 +179,8 @@ fn has_a_sample(event: &NetEvent) {
         | NetEvent::StaticSound { .. }
         | NetEvent::StaticLoops { .. }
         | NetEvent::ScriptClips { .. }
-        | NetEvent::PropLand { .. } => {}
+        | NetEvent::PropLand { .. }
+        | NetEvent::Mission { .. } => {}
     }
 }
 
@@ -196,7 +202,7 @@ fn the_event_layout_is_pinned() {
     assert!((1..=highest).eq(tags.iter().copied()), "{tags:?}");
     assert_eq!(
         (LAYOUT, hash),
-        (1, 0x8f51_fa82_fd52_ba45),
+        (2, 0xe6d1_c1f1_7f45_6a29),
         "the bytes of the events changed: raise `LAYOUT` and pin the new pair"
     );
 }

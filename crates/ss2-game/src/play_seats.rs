@@ -209,6 +209,18 @@ impl PlaySession {
         true
     }
 
+    /// The lives the seat `slot` has left and whether it has spent them all (T09-775).
+    pub(super) fn seat_lives(&self, slot: PlayerSlot) -> (u32, bool) {
+        if slot == self.active {
+            return self.game_mode.lives_state();
+        }
+        self.seat_info
+            .get(slot.index())
+            .and_then(Option::as_ref)
+            .and_then(|i| i.lives)
+            .unwrap_or((self.game_mode.rules().max_lives(), false))
+    }
+
     /// Give `n` extra lives to every seated player except the active seat, which already has
     /// them (T08-023b). A seat that had run out of lives gets its life as the one its next
     /// respawn uses, so it can come back.

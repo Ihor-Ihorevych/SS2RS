@@ -2,15 +2,20 @@
 
 use ss2_ui::{Color, DrawList, Rect, TextAlign, TextRun, Vec2};
 
-/// The two lines: the watched player's name, and the keys. `None` when nobody is watched.
+/// The two lines: the watched player's name (with no life left to come back with, that too, T09-775), and the keys. `None` when nobody is watched.
 pub(crate) fn lines(
+    out_of_lives: bool,
     watched: Option<&str>,
     next_key: &str,
     previous_key: &str,
 ) -> Option<[String; 2]> {
     let name = watched.filter(|n| !n.is_empty())?;
     Some([
-        format!("Watching {name}"),
+        if out_of_lives {
+            format!("Out of lives - watching {name}")
+        } else {
+            format!("Watching {name}")
+        },
         format!("{next_key}: next player   {previous_key}: previous player"),
     ])
 }
@@ -40,13 +45,13 @@ mod tests {
 
     #[test]
     fn nothing_is_shown_without_a_watched_player() {
-        assert!(lines(None, "A", "B").is_none());
-        assert!(lines(Some(""), "A", "B").is_none());
+        assert!(lines(false, None, "A", "B").is_none());
+        assert!(lines(false, Some(""), "A", "B").is_none());
     }
 
     #[test]
     fn the_lines_name_the_player_and_the_keys() {
-        let l = lines(Some("Ann"), "Mouse Button 2", "Space").unwrap();
+        let l = lines(false, Some("Ann"), "Mouse Button 2", "Space").unwrap();
         assert_eq!(l[0], "Watching Ann");
         assert!(l[1].contains("Mouse Button 2: next") && l[1].contains("Space: previous"));
     }
@@ -60,7 +65,11 @@ mod tests {
             w: 1920.0,
             h: 1080.0,
         };
-        draw(&mut list, area, &lines(Some("Ann"), "A", "B").unwrap());
+        draw(
+            &mut list,
+            area,
+            &lines(true, Some("Ann"), "A", "B").unwrap(),
+        );
         assert_eq!(list.texts.len(), 2);
     }
 }

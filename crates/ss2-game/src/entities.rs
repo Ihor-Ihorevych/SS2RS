@@ -272,8 +272,9 @@ pub use barriers::{
 };
 pub(crate) use doors_glue::DoorRiding;
 pub use level_flow::{
-    EffectState, Objective, ObjectiveState, ParticleEffectSetup, ScriptMessage, Speaker,
-    StaticSoundCommand, StaticSoundMode, StaticSoundSetup,
+    EffectState, MAX_SYNC_BEACONS, MAX_SYNC_ICONS, MAX_SYNC_OBJECTIVES, MissionSync, Objective,
+    ObjectiveState, ParticleEffectSetup, ScriptMessage, Speaker, StaticSoundCommand,
+    StaticSoundMode, StaticSoundSetup,
 };
 pub use macro_anim::{
     AnimationLengths, AnimationReport, AnimationUse, CameraState, CurrentCamera, MacroAnimMode,

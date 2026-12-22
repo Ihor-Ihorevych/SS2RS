@@ -53,7 +53,14 @@ impl PlaySession {
     /// lives left nothing does ([`PlaySession::game_over`]).
     #[must_use]
     pub fn waiting_to_respawn(&self) -> bool {
-        self.dying.is_some() && !self.seat_out()
+        // T09-775: a client's replica never runs the death itself; its prompt follows the host's word.
+        self.lies_dead() && !self.seat_out()
+    }
+
+    /// Whether the player of a team is dead with no life left (T09-775: the HUD says so).
+    #[must_use]
+    pub fn out_of_lives_in_team(&self) -> bool {
+        self.is_coop() && self.lies_dead() && self.seat_out()
     }
 
     /// Whether this seat lies dead: the death the session went through, or, on a client's

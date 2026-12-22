@@ -180,6 +180,8 @@ struct Playing {
     bomb_glare: Option<(ss2_game::bomb_glare::SeriousBombGlare, f32, f32)>,
     /// T08-023b: the host said every player is out of lives; this client reads "Game over" until the host goes on.
     team_out: bool,
+    /// T09-775: the team's deaths as this player is told them.
+    team_notes: crate::team_notes::TeamNotes,
     /// Debug visuals for live shots (T09-039): a cross per live projectile and a fading mark per
     /// hitscan/explosion impact, redrawn fresh from `session`'s own state every frame in
     /// `App::redraw`. Kept here, not on `App`, so leaving the level drops it along with
@@ -1382,6 +1384,7 @@ impl App {
             sniper_zoom: None,
             bomb_glare: None,
             team_out: false,
+            team_notes: Default::default(),
             debug_draw,
             puppet_cache: PuppetModelCache::new(),
             puppet_draws: PuppetDraws::default(),
@@ -1493,7 +1496,9 @@ impl App {
         self.hud.close_netricsa();
         self.state.scene = Scene::Menu;
         // T10-044: with no lives left the way on is the game-over screen's, not the pause menu's.
-        if matches!(&self.phase, Some(Phase::Playing(p)) if p.session.game_over()) {
+        // T09-775: a co-op client's team is over when the host says so; what follows is the host's to choose.
+        let client = self.coop.as_ref().is_some_and(|c| c.is_client());
+        if !client && matches!(&self.phase, Some(Phase::Playing(p)) if p.session.game_over()) {
             self.menu.open_game_over();
         } else {
             // T08-073: the Quit question is worded for the co-op role.
@@ -3074,6 +3079,22 @@ impl App {
                         .collect();
                     self.name_tags = crate::name_tags::name_tags(&camera, aspect, &others);
                 }
+                // T09-775: a teammate's death, and the life the host gave the team.
+                if let Some(coop) = self.coop.as_ref() {
+                    let session = &playing.session;
+                    let others: Vec<_> = other_seats(session)
+                        .into_iter()
+                        .filter_map(|slot| {
+                            let alive = session.player_info(slot)?.alive;
+                            Some((slot.0, session.player_name(slot)?, alive))
+                        })
+                        .collect();
+                    playing.team_notes.update(dt, others);
+                    let lives = session.game_mode().lives_left();
+                    if playing.team_notes.extra_life(lives) && coop.is_client() {
+                        self.hud.extra_life(false);
+                    }
+                }
                 // T08-061 begin: whom a dead co-op player watches, and the keys that switch.
                 self.spectating = playing
                     .session
@@ -3082,6 +3103,7 @@ impl App {
                     .and_then(|slot| {
                         let keys = self.controls.keys();
                         crate::spectate_hud::lines(
+                            playing.session.out_of_lives_in_team(),
                             playing.session.player_name(slot),
                             &keys.first_name(controls::ALT_FIRE, "Mouse Button 2"),
                             &keys.first_name(controls::JUMP, "Space"),
@@ -3137,7 +3159,7 @@ impl App {
                 let way_marks = hud_view::way_marks(&camera, aspect, since_use, &way_markers);
                 self.hud
                     .set_way_marks(way_marks, ss2_game::way_markers::pulse(since_use));
-                let player = ss2_game::entities::player_entity_id(0);
+                let player = ss2_game::entities::player_entity_id(playing.session.local_slot());
                 let netricsa = playing.session.gameplay().netricsa_icon_shown(player);
                 self.hud.set_netricsa(netricsa);
                 let vertical = self.state.settings.vertical_weapons_list;
@@ -4223,6 +4245,16 @@ impl App {
             && self.state.scene == Scene::Playing
         {
             crate::coop_app::draw_banner(&mut self.draw_list, &text, cover);
+        }
+        // T09-775: the team's deaths.
+        if self.state.scene == Scene::Playing
+            && let Some(Phase::Playing(playing)) = &self.phase
+            && let Some(metrics) =
+                ss2_ui::scale::ScreenMetrics::for_window(window_px.0, window_px.1)
+        {
+            playing
+                .team_notes
+                .draw(&mut self.draw_list, metrics.visible_area());
         }
         // T08-044: the other players' names, over the picture.
         if self.state.scene == Scene::Playing
