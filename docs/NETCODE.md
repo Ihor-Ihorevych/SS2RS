@@ -130,6 +130,8 @@ is refreshed only every 120 snapshots (safety). A client whose confirmations sto
 whole snapshot (flag byte 0, the replica prunes what is absent). A link that cannot tell (no acks) keeps the blind pattern
 (repeat a change every 3rd snapshot for 13, refresh every 32).
 
+**After the world is made again (T08-081).** The host sends whole snapshots until the client confirms one: a lost first one would leave only partial ones, which the replica drops. The camera that plays (or that none does) is told again with the roster of names, and the replica shows it again on a world made after the message.
+
 **Team wipe (T08-057, snapshot VERSION 4).** The header is `VERSION | epoch | viewer | partial | ...`. The host bumps the `epoch` byte each time it makes its world again from the level and the chapter's save (every player died) and sends the key event `ChapterRestored { chapter }`; every client's next snapshot is a whole one. A replica drops a snapshot of an older epoch (wrapping order), waits for a whole one of a newer epoch, then rebuilds its world from its own copy of the level (so what the level placed has the same ids) and applies it.
 
 **Left-hand weapon (T08-065, snapshot VERSION 5).** The player record ends with one byte more, the weapon in the left hand of a seat with two (255: none), so other players' dual weapons show on their bodies; it changes rarely and costs a delta of about 9 bytes when it does. The water a body stands in is not sent: every machine reads it from the level's water boxes at the replicated feet.
