@@ -135,6 +135,14 @@ pub struct Particle {
     pub rand: f32,
     /// Colour this frame, `[r, g, b, a]` 0 to 1.
     pub color: [f32; 4],
+    /// The atlas frame it shows, when its effect chooses it (the special effects); `None`: by the texture's own rule.
+    pub frame: Option<u32>,
+}
+
+/// The world a particle may bounce on (the engine's ray per particle per frame, for the effects that ask for it).
+pub trait Collider {
+    /// How far from `from` along the unit `direction` the world is hit, if within `max` metres.
+    fn hit(&self, from: Vec3, direction: Vec3, max: f32) -> Option<f32>;
 }
 
 impl Particle {
@@ -189,6 +197,8 @@ pub struct EffectInstance {
     rng: Rng,
     /// Particles per emitter this instance never exceeds (the system's own cap, chosen).
     per_emitter_cap: usize,
+    /// What the clouds effect's numbers are hashed from.
+    seed: u32,
 }
 
 /// What a step may still spend: the particles the whole system may still make.
@@ -216,6 +226,7 @@ impl EffectInstance {
             emitters,
             rng: Rng::new(seed),
             per_emitter_cap,
+            seed: (seed ^ (seed >> 32)) as u32,
         }
     }
 
@@ -301,6 +312,18 @@ impl EffectInstance {
     /// Step to system time `now` for an owner at `owner` seen from `camera`: returns whether the effect is drawn this
     /// frame (it is not stepped at all, and so holds still, beyond its fade-end distance).
     pub fn step(&mut self, now: f64, owner: &Owner, camera: Vec3, budget: &mut Budget) -> bool {
+        self.step_in(now, owner, camera, budget, None)
+    }
+
+    /// [`Self::step`] in a world its particles may bounce on.
+    pub fn step_in(
+        &mut self,
+        now: f64,
+        owner: &Owner,
+        camera: Vec3,
+        budget: &mut Budget,
+        world: Option<&dyn Collider>,
+    ) -> bool {
         for e in &mut self.emitters {
             e.stepped = false;
         }
@@ -371,9 +394,6 @@ impl EffectInstance {
         );
         let effect_fall = GRAVITY * sample(&fx.placement.weight, ratio) * 0.5 * age * age;
         for (i, pe) in fx.particle_effects.iter().enumerate() {
-            let ParticleKind::Machine(m) = &pe.kind else {
-                continue;
-            };
             if !pe.member_2 {
                 continue;
             }
@@ -430,6 +450,41 @@ impl EffectInstance {
                 self.emitting = false;
             }
             let e = &mut self.emitters[i];
+            let m = match &pe.kind {
+                ParticleKind::Machine(m) => m,
+                ParticleKind::Atomic(a) => {
+                    if self.emitting {
+                        crate::special::atomic(
+                            a,
+                            pe,
+                            &e.origin,
+                            pe_age,
+                            pe_ratio,
+                            g_stretch,
+                            &mut e.particles,
+                        );
+                    } else {
+                        e.particles.clear();
+                    }
+                    continue;
+                }
+                ParticleKind::Clouds(c) => {
+                    if self.emitting {
+                        crate::special::clouds(
+                            c,
+                            pe,
+                            &e.origin,
+                            pe_age,
+                            g_stretch,
+                            self.seed,
+                            &mut e.particles,
+                        );
+                    } else {
+                        e.particles.clear();
+                    }
+                    continue;
+                }
+            };
             if self.emitting {
                 emit(
                     e,
@@ -454,7 +509,7 @@ impl EffectInstance {
             }
             let keep_order = RenderOrder::from_raw(pe.rendering.render_order).keeps_order();
             let before = e.particles.len();
-            move_particles(&mut e.particles, m, now, dtf, g_stretch, keep_order);
+            move_particles(&mut e.particles, m, now, dtf, g_stretch, keep_order, world);
             budget.remaining += before - e.particles.len();
         }
         true
@@ -605,6 +660,7 @@ fn spawn(e: &Emitter, m: &MachineEffect, cx: &EmitContext, born: f64, rng: &mut 
         life,
         rand,
         color,
+        frame: None,
     }
 }
 
@@ -685,10 +741,12 @@ fn move_particles(
     dt: f32,
     stretch: f32,
     keep_order: bool,
+    world: Option<&dyn Collider>,
 ) {
+    let world = world.filter(|_| m.collision.enabled);
     let mut i = 0;
     while i < particles.len() {
-        if move_one(&mut particles[i], m, now, dt, stretch) {
+        if move_one(&mut particles[i], m, now, dt, stretch, world) {
             i += 1;
         } else if keep_order {
             particles.remove(i);
@@ -698,7 +756,14 @@ fn move_particles(
     }
 }
 
-fn move_one(p: &mut Particle, m: &MachineEffect, now: f64, dt: f32, stretch: f32) -> bool {
+fn move_one(
+    p: &mut Particle,
+    m: &MachineEffect,
+    now: f64,
+    dt: f32,
+    stretch: f32,
+    world: Option<&dyn Collider>,
+) -> bool {
     let age = p.age(now);
     if age < 0.0 || age > p.life {
         return false;
@@ -742,9 +807,13 @@ fn move_one(p: &mut Particle, m: &MachineEffect, now: f64, dt: f32, stretch: f32
         p.up = turned * Vec3::Y;
     }
     let velocity_scale = sample(&l.velocity_multiplier, t) * stretch;
+    let before = p.position;
     p.position += p.direction * (step * velocity_scale * p.speed);
     p.position.y += step * sample(&l.rising, t) * stretch;
     p.size = sample(&l.size_multiplier, t) * p.birth_size * stretch;
+    if let Some(world) = world {
+        bounce(p, before, m.collision.member_2, world);
+    }
     p.spin -= step * sample(&l.spin_damping, t) * p.spin;
     p.angle += sample(&l.spin_multiplier, t) * step * p.spin;
     if l.member_14 != 0.0 {
@@ -754,6 +823,31 @@ fn move_one(p: &mut Particle, m: &MachineEffect, now: f64, dt: f32, stretch: f32
     }
     p.color[3] = gradient_color(&l.gradient_3, t)[3];
     true
+}
+
+/// The engine's bounce: a ray from where the particle was along its way, as long as the step and half the particle's
+/// size; on a hit the particle stops at the hit (half its size short) and goes on, for the rest of the step, along the
+/// way **mirrored in the horizontal plane** (the engine does not use the hit surface's normal), at `restitution`
+/// times its speed.
+fn bounce(p: &mut Particle, before: Vec3, restitution: f32, world: &dyn Collider) {
+    let moved = (p.position - before).length();
+    let reach = moved + p.size * 0.5;
+    if !reach.is_finite() || reach <= 0.0 || p.direction.length_squared() < 0.5 {
+        return;
+    }
+    let direction = p.direction.normalize();
+    let Some(hit) = world
+        .hit(before, direction, reach)
+        .filter(|h| h.is_finite())
+    else {
+        return;
+    };
+    let mirrored = Vec3::new(direction.x, -direction.y, direction.z);
+    p.position = before
+        + direction * (hit - p.size * 0.5).max(0.0)
+        + mirrored * ((reach - hit).max(0.0) * restitution);
+    p.speed *= restitution.max(0.0);
+    p.direction = mirrored;
 }
 
 /// The shape a particle effect draws its particles as, if it is a machine effect.

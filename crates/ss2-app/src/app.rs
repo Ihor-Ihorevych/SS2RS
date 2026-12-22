@@ -4134,7 +4134,9 @@ impl App {
                         }
                     }
                     particles.set_density(self.quality.particle_density);
-                    particles.update(playing.session.gameplay_mut(), dt, camera.position);
+                    particles.sync(playing.session.gameplay_mut());
+                    // T04-055: the particles that bounce do so on the level's static geometry.
+                    particles.step(dt, camera.position, Some(playing.session.collision_world()));
                     // T09-223: the flashes of the weapons in Sam's hands while the view is behind him.
                     let mut glow = bodies.glow;
                     if let (Some(renderer), Some(vfs)) = (self.renderer.as_mut(), self.levels.vfs())

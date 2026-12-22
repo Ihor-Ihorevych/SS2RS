@@ -10,7 +10,7 @@ use ss2_render_api::transparency::{DrawItem, sort_draws};
 use ss2_render_api::{Camera, RenderId};
 
 use crate::effect::{RenderOrder, Shape};
-use crate::sim::{Budget, EffectInstance, Emitter, Owner, Particle, shape_of};
+use crate::sim::{Budget, Collider, EffectInstance, Emitter, Owner, Particle, shape_of};
 
 /// The limits of a [`ParticleSystem`] (chosen; the original has a per-emitter count only for effects that play once and
 /// a global quality bias, no hard budget).
@@ -270,6 +270,16 @@ impl ParticleSystem {
 
     /// Advance the clock by `dt` seconds and step every effect for a camera at `camera`.
     pub fn update(&mut self, dt: f32, camera: Vec3) -> UpdateStats {
+        self.update_in(dt, camera, None)
+    }
+
+    /// [`Self::update`] in a world the particles of the effects that ask for it bounce on.
+    pub fn update_in(
+        &mut self,
+        dt: f32,
+        camera: Vec3,
+        world: Option<&dyn Collider>,
+    ) -> UpdateStats {
         let mut stats = UpdateStats::default();
         if dt.is_finite() && dt > 0.0 {
             self.now += f64::from(dt);
@@ -284,7 +294,10 @@ impl ParticleSystem {
             let Some(entry) = &mut slot.entry else {
                 continue;
             };
-            if entry.instance.step(now, &entry.owner, camera, &mut budget) {
+            if entry
+                .instance
+                .step_in(now, &entry.owner, camera, &mut budget, world)
+            {
                 stats.stepped += 1;
             }
             if entry.auto_remove && entry.instance.finished() {
@@ -424,8 +437,10 @@ fn push_emitter(
     em: &Emitter,
     texture: Option<&u32>,
 ) {
-    let ParticleKind::Machine(m) = &pe.kind else {
-        return;
+    let (shape, machine) = match &pe.kind {
+        ParticleKind::Machine(m) => (shape_of(m), Some(m.as_ref())),
+        ParticleKind::Atomic(_) => (Shape::Billboard, None),
+        ParticleKind::Clouds(_) => (Shape::Oriented, None),
     };
     let blend = ParticleBlend::from_gfu(pe.rendering.blend);
     let ps = &em.particles;
@@ -439,9 +454,8 @@ fn push_emitter(
         }
         RenderOrder::Unordered | RenderOrder::OldestFirst => {}
     }
-    let shape = shape_of(m);
     let mut prev_edge: Option<(Vec3, Vec3)> = None;
-    if shape == Shape::Trail && m.member_6 {
+    if shape == Shape::Trail && machine.is_some_and(|m| m.member_6) {
         // The trail starts at the emitter, its edge across the emitter's own side axis.
         if let Some(first) = order.first().map(|&i| &ps[i as usize]) {
             let side = em.origin.rotation * Vec3::X * (first.size * em.size_fade * 0.5);
@@ -452,7 +466,10 @@ fn push_emitter(
         let p = &ps[i as usize];
         let size = p.size * em.size_fade;
         let color = to_u8(p.color, em.color_fade);
-        let uv = atlas_rect(&pe.texture, atlas_frame(&pe.texture, p.age(now), p.rand));
+        let frame = p
+            .frame
+            .unwrap_or_else(|| atlas_frame(&pe.texture, p.age(now), p.rand));
+        let uv = atlas_rect(&pe.texture, frame);
         let h = size * 0.5;
         let corners = match shape {
             Shape::Billboard => {
@@ -462,13 +479,11 @@ fn push_emitter(
                 quad(p.position, a, b)
             }
             Shape::Line => {
-                let length = (m.collision.member_3 * p.speed + 1.0) * size;
+                let (stretch, ratio) =
+                    machine.map_or((0.0, 0.0), |m| (m.collision.member_3, m.member_4));
+                let length = (stretch * p.speed + 1.0) * size;
                 let tail = p.position - p.direction * length;
-                let width = if m.member_4 != 0.0 {
-                    size / m.member_4
-                } else {
-                    size
-                };
+                let width = if ratio != 0.0 { size / ratio } else { size };
                 let across = p.direction.cross(view.position - p.position);
                 let w = across.normalize_or(view.right) * (width * 0.5);
                 [
