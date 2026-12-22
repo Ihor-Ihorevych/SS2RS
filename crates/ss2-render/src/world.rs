@@ -276,6 +276,11 @@ pub struct SkyBatch {
     pub size: f32,
     /// The viewer's height inside the cube relative to its centre, in the units of `size` (RFC 0013 amendment 3).
     pub viewer_height: f32,
+    /// How far below the cube's centre the four ring walls reach, as a share of the half-extent: 1 for a plain cube, 0
+    /// when they stop at the centre's height (T04-074); the floor, if there is one, is at their foot.
+    pub wall_depth: f32,
+    /// The walls' images are shown from `v` 0 to this (1: whole).
+    pub wall_v: f32,
 }
 
 /// Half the size of the sky cube drawn around the camera (it never writes depth, so its size only has to clear the
@@ -983,7 +988,7 @@ impl WorldGpu {
                 ))
             })
             .collect();
-        let sky_mesh = sky_cube(device);
+        let sky_mesh = sky_cube(device, 1.0, 1.0);
         let sky_instance = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("sky instance"),
             size: (INSTANCE_FLOATS * 4) as u64,
@@ -2327,10 +2332,12 @@ impl WorldGpu {
             || (sky.rotation.length_squared() - 1.0).abs() > 1e-3
             || !(sky.size.is_finite() && sky.size > 0.0)
             || !sky.viewer_height.is_finite()
+            || !(sky.wall_depth.is_finite() && (0.0..=1.0).contains(&sky.wall_depth))
+            || !(sky.wall_v.is_finite() && sky.wall_v > 0.0 && sky.wall_v <= 1.0)
         {
             return Err(RenderError::World(format!(
-                "sky placement: rotation {:?}, size {}, viewer height {}",
-                sky.rotation, sky.size, sky.viewer_height
+                "sky placement: rotation {:?}, size {}, viewer height {}, walls {} down to v {}",
+                sky.rotation, sky.size, sky.viewer_height, sky.wall_depth, sky.wall_v
             )));
         }
         // A face without a texture is drawn in the tint alone, except the floor, which is left open while the
@@ -2358,6 +2365,7 @@ impl WorldGpu {
                 None,
             )));
         }
+        self.sky_mesh = sky_cube(device, sky.wall_depth, sky.wall_v);
         self.sky = Some(GpuSky {
             faces,
             rotation: sky.rotation.normalize(),
@@ -3183,19 +3191,29 @@ fn aabb_key(b: Aabb) -> [u32; 6] {
 }
 
 /// A unit cube (from -0.5 to 0.5) seen from inside: one quad per [`CubeFace`] in [`CubeFace::ALL`] order, its UVs
-/// following the face's orientation convention (texel (0, 0) top-left, u along `right`, v along `down`).
-fn sky_cube(device: &wgpu::Device) -> GpuMesh {
+/// following the face's orientation convention (texel (0, 0) top-left, u along `right`, v along `down`). The four ring
+/// walls reach down to `wall_depth` times half the edge below the centre, showing their images down to `wall_v`; the
+/// floor stands at their foot (T04-074).
+fn sky_cube(device: &wgpu::Device, wall_depth: f32, wall_v: f32) -> GpuMesh {
     let mut vertices = Vec::with_capacity(24);
     let mut indices: Vec<u32> = Vec::with_capacity(36);
     for face in CubeFace::ALL {
         let b = face.basis();
         let base = u32::try_from(vertices.len()).unwrap_or(0);
         for (u, v) in [(0.0f32, 0.0f32), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
-            let p = b.forward * 0.5 + b.right * (u - 0.5) + b.down * (v - 0.5);
+            let mut p = b.forward * 0.5 + b.right * (u - 0.5) + b.down * (v - 0.5);
+            let mut uv = [u, v];
+            if b.down.y.abs() > 0.5 {
+                // A ring wall: from the top down to the foot, the image cut where the wall ends.
+                p.y = 0.5 - v * (0.5 + 0.5 * wall_depth);
+                uv[1] = v * wall_v;
+            } else if face == CubeFace::NegY {
+                p.y = -0.5 * wall_depth;
+            }
             vertices.push(MeshVertex {
                 position: p.to_array(),
                 normal: (-b.forward).to_array(),
-                uv: [u, v],
+                uv,
             });
         }
         indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
