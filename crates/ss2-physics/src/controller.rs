@@ -76,10 +76,8 @@
 //! single-player defaults this off at the game-rule level, `sgp_bEnableSprinting` = 0,
 //! `docs/re/console-config.md`, which this crate has no game-rules layer to gate on yet); a
 //! **footstep event stream** ([`Walker::footsteps`], distance-accumulated while grounded and
-//! moving, so cadence scales with speed and nothing fires while airborne — the original drives
-//! footsteps from animation hot-spots this crate has no animation system to read yet,
-//! `docs/re/puppet-legged-classes.md`'s `OnAnimEventStep`, so [`WalkConfig::footstep_stride`] is a
-//! guessed distance, not a data value); and a **fall-height measurement**
+//! moving, so cadence scales with speed and nothing fires while airborne; the distances are those
+//! of the original's move animations, [`crate::stride`], T06-047); and a **fall-height measurement**
 //! ([`Walker::landed_fall_height`], the drop from the airborne peak to the landing) for
 //! `ss2_game::fall_damage`'s hook — `docs/re/puppet-damage.md` found no fall-damage formula to
 //! reproduce, so that hook always returns `None`.
@@ -332,9 +330,6 @@ const LYING_TOUCH: f32 = 0.05;
 /// How far past its lying capsule's reach a swimmer's climb onto a bank carries the body,
 /// metres (stand-in, T07-066).
 const LYING_CLIMB_EXTRA: f32 = 0.1;
-/// Horizontal speed below which no footstep distance accumulates (standing still, not a real
-/// step), metres per second.
-const MIN_FOOTSTEP_SPEED: f32 = 0.05;
 /// How many footstep events [`Walker::step`] keeps per call; far more than one frame (even the
 /// longest, [`MAX_FRAME`]) can produce at a sane stride and speed, so this is a safety cap, not a
 /// tuned limit.
@@ -394,10 +389,6 @@ pub struct WalkConfig {
     pub crouch_eye_height: f32,
     /// Ground speed multiplier while sprinting (T09-007; gated off while crouched).
     pub sprint_multiplier: f32,
-    /// Horizontal distance between footstep events while grounded and moving (T09-007); the
-    /// period between events is this divided by the current horizontal speed, so cadence scales
-    /// with speed on its own.
-    pub footstep_stride: f32,
     /// Whether the body can swim (`MA_SWIM` of its moving abilities, T07-018); one that cannot
     /// walks along the bottom of any water.
     pub can_swim: bool,
@@ -480,11 +471,6 @@ impl WalkConfig {
         // `GetSpeedMultiplier`'s sprint factor (code, medium; `docs/re/player-movement-constants.md`),
         // the same value `ss2_game::player_view::SPRINT_MULTIPLIER` uses for the cosmetic bob.
         sprint_multiplier: 1.5,
-        // Guess: no footstep stride or period is in the data (the original drives footsteps from
-        // animation hot-spots, `docs/re/puppet-legged-classes.md`'s `OnAnimEventStep`, which this
-        // crate has no animation system to read yet); tuned to feel like a walk cycle at the
-        // nominal ground speed.
-        footstep_stride: 0.9,
         // `MA_SWIM` is set in the player's moving abilities (data, high: 45 = walk, swim, ...).
         can_swim: true,
         // The player's hull, `Player.mch`'s `Default` and `Swimming` capsules (data, high),
@@ -623,7 +609,7 @@ pub struct Walker {
     ground_normal: Vec3,
     /// Distance accumulated towards the next footstep while grounded and moving, metres
     /// (T09-007).
-    footstep_phase: f32,
+    footstep_phase: crate::stride::Feet,
     /// This call's footstep events (T09-007); cleared at the start of every [`Walker::step`].
     footsteps: Vec<FootstepEvent>,
     /// The highest point reached since last leaving the ground, if currently airborne
@@ -699,7 +685,7 @@ impl Walker {
             ground_material: PhysMaterialId::default(),
             ground_collider: None,
             ground_normal: Vec3::ZERO,
-            footstep_phase: 0.0,
+            footstep_phase: Default::default(),
             footsteps: Vec::new(),
             air_peak_y: None,
             landed_fall_height: None,
@@ -1231,20 +1217,17 @@ impl Walker {
                 }
             }
             let h_speed = Vec3::new(self.velocity.x, 0.0, self.velocity.z).length();
-            if h_speed > MIN_FOOTSTEP_SPEED && cfg.footstep_stride > 1e-3 {
-                self.footstep_phase += h_speed * h;
-                while self.footstep_phase >= cfg.footstep_stride
-                    && self.footsteps.len() < MAX_FOOTSTEPS_PER_STEP
-                {
-                    self.footstep_phase -= cfg.footstep_stride;
-                    self.footsteps.push(FootstepEvent {
-                        position: self.position,
-                        material: self.ground_material,
-                        speed: h_speed,
-                        fluid_ratio: self.fluid_ratio,
-                        fluid_surface: input.fluid.map(|c| c.surface),
-                    });
-                }
+            let steps = self
+                .footstep_phase
+                .walk(self.velocity, input.yaw, self.crouched, h);
+            for _ in 0..steps.min(MAX_FOOTSTEPS_PER_STEP.saturating_sub(self.footsteps.len())) {
+                self.footsteps.push(FootstepEvent {
+                    position: self.position,
+                    material: self.ground_material,
+                    speed: h_speed,
+                    fluid_ratio: self.fluid_ratio,
+                    fluid_surface: input.fluid.map(|c| c.surface),
+                });
             }
         } else {
             self.air_peak_y = Some(
@@ -1431,7 +1414,7 @@ impl Walker {
         self.grounded = grounded_now;
         self.ground_collider = ground;
         self.ground_normal = Vec3::ZERO;
-        self.footstep_phase = 0.0;
+        self.footstep_phase = Default::default();
     }
 
     /// Move by `delta`, sliding along surfaces; `height` is this substep's effective body height

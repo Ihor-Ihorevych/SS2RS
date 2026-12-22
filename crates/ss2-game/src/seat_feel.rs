@@ -22,7 +22,7 @@
 //! Presentation only.
 
 use ss2_core::math::Vec3;
-use ss2_physics::controller::WalkConfig;
+use ss2_physics::stride::Feet;
 
 use crate::fluids::{Breath, PLAYER_BREATH_SECONDS, StepIn, Wading, step_in};
 use crate::world_sounds::PlayerVoice;
@@ -32,9 +32,6 @@ pub const WATER_GAP: f32 = 0.8;
 
 /// The least upward speed, metres per second, with which leaving the ground counts as a jump.
 pub const JUMP_SPEED: f32 = 2.0;
-
-/// The least horizontal speed at which feet step (the walker's own limit).
-const MIN_STEP_SPEED: f32 = 0.05;
 
 /// The longest frame time fed in, seconds (a stall must not make a burst of steps).
 const MAX_DT: f32 = 0.1;
@@ -49,6 +46,10 @@ pub struct SeatBody {
     pub feet: Vec3,
     /// How fast the body moves.
     pub velocity: Vec3,
+    /// Where it looks, radians.
+    pub yaw: f32,
+    /// Whether it crouches.
+    pub crouched: bool,
     /// Whether it stands on the ground.
     pub grounded: bool,
     /// Whether it lives and walks (not flying, not dead).
@@ -73,7 +74,7 @@ pub struct SeatSounds {
 /// The state of one other seat's stepping.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SeatFeel {
-    phase: f32,
+    feet: Feet,
     voice: PlayerVoice,
     was_grounded: bool,
     seen: bool,
@@ -133,14 +134,10 @@ impl SeatFeel {
         // A body first seen in the air is not "landing" later out of nothing: PlayerVoice counts the air time itself.
         out.voice = self.voice.moved(body.grounded, jumped, dt);
         self.was_grounded = body.grounded;
-        let speed = Vec3::new(body.velocity.x, 0.0, body.velocity.z).length();
-        let stride = WalkConfig::default().footstep_stride;
-        if body.grounded && speed > MIN_STEP_SPEED {
-            self.phase += speed * dt;
-            let mut n = 0;
+        if body.grounded {
             let surface = body.wading.map(|w| w.surface);
-            while self.phase >= stride && n < MAX_STEPS {
-                self.phase -= stride;
+            let steps = self.feet.walk(body.velocity, body.yaw, body.crouched, dt);
+            for n in 0..steps.min(MAX_STEPS) {
                 match step_in(body.wading) {
                     StepIn::Ground => out.steps[n] = Some(body.feet),
                     StepIn::Splash(at) => {
@@ -149,9 +146,7 @@ impl SeatFeel {
                     }
                     StepIn::Silent => {}
                 }
-                n += 1;
             }
-            self.phase = self.phase.min(stride);
         }
         out
     }
@@ -164,7 +159,9 @@ mod tests {
     fn body(speed: f32, grounded: bool, vy: f32) -> SeatBody {
         SeatBody {
             feet: Vec3::new(1.0, 0.0, 2.0),
-            velocity: Vec3::new(speed, vy, 0.0),
+            velocity: Vec3::new(0.0, vy, -speed),
+            yaw: 0.0,
+            crouched: false,
             grounded,
             walking: true,
             wading: None,
@@ -194,9 +191,9 @@ mod tests {
     #[test]
     fn walking_steps_at_the_walkers_stride() {
         let mut feel = SeatFeel::default();
-        // 4.5 m/s for 2 s is 9 m: ten strides of 0.9 m, give or take the frame in flight.
+        // 4.5 m/s for 2 s is 9 m: six running steps of 1.53 m, give or take the one in flight.
         let n = count(&mut feel, &body(4.5, true, 0.0), 2.0);
-        assert!((9..=10).contains(&n), "{n} steps");
+        assert!((5..=6).contains(&n), "{n} steps");
         // Twice as fast, twice the steps.
         let mut fast = SeatFeel::default();
         let m = count(&mut fast, &body(9.0, true, 0.0), 2.0);

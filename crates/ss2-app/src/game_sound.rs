@@ -1378,6 +1378,8 @@ fn other_players_feel(
         let body = ss2_game::seat_feel::SeatBody {
             feet: info.feet,
             velocity: info.velocity,
+            yaw: info.yaw,
+            crouched: info.crouched,
             grounded: info.grounded,
             walking: info.alive && !info.flying,
             wading: info.wading,
