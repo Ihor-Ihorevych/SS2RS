@@ -27,6 +27,9 @@ pub(crate) type BonePoses<'a> = dyn Fn(&DeathBurst, &[String]) -> Vec<(String, M
 /// Where an exploding body's blast acts above its feet, metres (T09-303).
 const BLAST_LIFT: f32 = 0.2;
 
+/// The particle density of the High quality preset.
+const HIGH_DENSITY: f32 = 0.85;
+
 /// The pieces of the level being played and what they are drawn with.
 #[derive(Default)]
 pub(crate) struct DebrisView {
@@ -128,6 +131,12 @@ impl DebrisView {
         self.debris.take_broken()
     }
 
+    /// Keep fewer pieces at a lower particle density (the quality settings, T07-007): all of them from the High preset
+    /// up.
+    pub(crate) fn set_density(&mut self, density: f32) {
+        self.debris.set_limit(density / HIGH_DENSITY);
+    }
+
     /// The pieces there are.
     pub(crate) fn pieces(&self) -> &[Piece] {
         self.debris.pieces()
@@ -140,6 +149,10 @@ impl DebrisView {
     pub(crate) fn take(&mut self, events: &[CombatFx], vfs: &dyn Vfs, poses: &BonePoses) {
         for event in events {
             if let CombatFx::ToolFlew(tool) = event {
+                let body = *self
+                    .bodies
+                    .entry(tool.model.to_ascii_lowercase())
+                    .or_insert_with(|| piece_body(vfs, &tool.model).unwrap_or_default());
                 self.debris.fling(
                     &tool.model,
                     tool.position,
@@ -148,6 +161,7 @@ impl DebrisView {
                     tool.velocity,
                     tool.spin,
                     tool.life,
+                    body,
                 );
                 continue;
             }
