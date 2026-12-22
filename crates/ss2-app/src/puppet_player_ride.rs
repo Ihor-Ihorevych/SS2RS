@@ -6,7 +6,6 @@
 use ss2_core::math::Quat;
 use ss2_game::play::PlaySession;
 use ss2_game::rides::RiderPose;
-use ss2_game::third_person::PLAYER_MODEL;
 
 use super::super::rider::seat_transform;
 use super::*;
@@ -37,7 +36,7 @@ impl PlayerBody {
         let Some((first, parts)) = self.slot else {
             return Ok(());
         };
-        let Some(Some(model)) = cache.models.get(PLAYER_MODEL) else {
+        let Some(Some(model)) = cache.models.get(self.model()) else {
             return Ok(());
         };
         let seat = seat_transform(
@@ -52,7 +51,7 @@ impl PlayerBody {
             return Ok(());
         };
         let off = Mat4::from_rotation_translation(Quat::from_rotation_y(pose.off.1), pose.off.0);
-        self.transform = blend(off, seat, pose.on);
+        self.transform = self.sized(blend(off, seat, pose.on));
         let clip = pose.clip.as_deref().and_then(|name| {
             let index = model
                 .skinned

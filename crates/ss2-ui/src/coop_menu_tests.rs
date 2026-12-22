@@ -279,3 +279,20 @@ fn the_settings_name_the_addresses_and_ports_are_checked() {
         assert!(parse_port(bad).is_err());
     }
 }
+
+/// T09-009: the character is chosen on the first page and goes with the request; without a choice there is no row.
+#[test]
+fn a_character_is_chosen_on_the_hub() {
+    let mut m = menu();
+    m.set_characters(vec!["Serious Sam".into()], 0);
+    assert!(!m.entries().contains(&Entry::Character));
+    m.set_characters(vec!["Serious Sam".into(), "Billie Bob".into()], 7);
+    let shown = |m: &CoopMenu| m.view().rows[1].value.clone();
+    assert_eq!(shown(&m), "Serious Sam", "a choice that is not there");
+    enter_at(&mut m, 4);
+    assert_eq!(shown(&m), "Billie Bob");
+    let Some(CoopMenuCommand::Start(r)) = Some(m.start(false, "")) else {
+        panic!()
+    };
+    assert_eq!(r.character, 1);
+}

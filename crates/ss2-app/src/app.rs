@@ -1189,7 +1189,8 @@ impl App {
     /// T08-049: a co-op client connects before it has a level; the screen says so until the host announces its level.
     pub(crate) fn begin_coop_wait(&mut self, args: &crate::coop_runtime::CoopArgs) {
         match crate::coop_app::CoopApp::start(args, "") {
-            Ok(coop) => {
+            Ok(mut coop) => {
+                coop.set_look(self.coop_ux.prefs.character.as_deref());
                 self.entry_movies = false;
                 self.stop_movies();
                 self.coop = Some(coop);
@@ -1391,7 +1392,10 @@ impl App {
             && let Some(args) = menu_args.as_ref().or(crate::coop_app::requested())
         {
             match crate::coop_app::CoopApp::start(args, &level_id) {
-                Ok(coop) => self.coop = Some(coop),
+                Ok(mut coop) => {
+                    coop.set_look(self.coop_ux.prefs.character.as_deref());
+                    self.coop = Some(coop);
+                }
                 Err(e) => self.failure = Some(e),
             }
         }
@@ -3607,6 +3611,13 @@ impl App {
                     if playing.puppet_alive_at_build != Some((alive, corpses))
                         || !playing.door_built
                         || !playing.seat_bodies.keys().eq(others.iter())
+                        // T09-009: somebody looks like somebody else now.
+                        || playing.player_body.look_id()
+                            != playing.session.player_look(playing.session.local_player())
+                        || playing
+                            .seat_bodies
+                            .iter()
+                            .any(|(s, b)| b.look_id() != playing.session.player_look(*s))
                     {
                         if let Some(vfs) = self.levels.vfs() {
                             let (mut after_puppets, puppet_draws, puppet_report) =
@@ -3619,6 +3630,10 @@ impl App {
                                     playing.animation_time as f32,
                                 );
                             // T09-222: Sam's body, shown while the view is behind him.
+                            let me = playing.session.local_player();
+                            playing
+                                .player_body
+                                .wear(vfs, playing.session.player_look(me));
                             playing.player_body.add(
                                 renderer,
                                 vfs,
@@ -3630,7 +3645,8 @@ impl App {
                                 .iter()
                                 .map(|s| (*s, puppet_render::PlayerBody::for_other_player()))
                                 .collect();
-                            for body in playing.seat_bodies.values_mut() {
+                            for (seat, body) in &mut playing.seat_bodies {
+                                body.wear(vfs, playing.session.player_look(*seat));
                                 body.add(
                                     renderer,
                                     vfs,

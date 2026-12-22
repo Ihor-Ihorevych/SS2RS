@@ -80,6 +80,8 @@ pub struct CoopRequest {
     pub address: String,
     /// The player's name.
     pub name: String,
+    /// Which of the characters ([`CoopMenu::set_characters`]) the player looks like.
+    pub character: usize,
     /// The values of the rules (host), in the order of [`CoopMenu::set_rules`].
     pub rules: Vec<u8>,
 }
@@ -147,6 +149,8 @@ enum Entry {
     /// T08-086: the clipboard as the address (a touch screen has no Ctrl+V).
     Paste,
     Name,
+    /// Who the player looks like (T09-009).
+    Character,
     Difficulty,
     MaxPlayers,
     Port,
@@ -315,6 +319,9 @@ pub struct CoopMenu {
     pan_rest: f32,
     /// The rules on the two pages of settings.
     rules: Vec<CoopRule>,
+    /// The names of the characters to choose from, and the chosen one.
+    characters: Vec<String>,
+    character: u8,
 }
 
 impl CoopMenu {
@@ -344,7 +351,20 @@ impl CoopMenu {
             paste_button: false,
             pan_rest: 0.0,
             rules: Vec::new(),
+            characters: Vec::new(),
+            character: 0,
         }
+    }
+
+    /// The characters a player can look like and the one chosen (at most 256; no row with fewer than two).
+    pub fn set_characters(&mut self, mut names: Vec<String>, chosen: usize) {
+        names.truncate(256);
+        self.character = if chosen < names.len() {
+            chosen as u8
+        } else {
+            0
+        };
+        self.characters = names;
     }
 
     /// The rules offered to a host.
@@ -448,6 +468,9 @@ impl CoopMenu {
                     entries.push(Entry::Paste);
                 }
                 entries.push(Entry::Name);
+                if self.characters.len() > 1 {
+                    entries.push(Entry::Character);
+                }
                 entries
             }
             Page::Session => vec![
@@ -495,7 +518,12 @@ impl CoopMenu {
         let y = slot as f32;
         Some(match self.page {
             // The links of `cmsgamespy` are 30 apart from 159; the text starts 16 above a link's middle.
-            Page::Hub if self.entries().get(index) == Some(&Entry::Name) => {
+            Page::Hub
+                if matches!(
+                    self.entries().get(index),
+                    Some(Entry::Name | Entry::Character)
+                ) =>
+            {
                 stretched(120.0, 147.0 + 30.0 * y, 400.0, 24.0)
             }
             Page::Hub => stretched(95.0, 143.0 + 30.0 * y, 450.0, 30.0),
@@ -603,6 +631,7 @@ impl CoopMenu {
                 self.address.clone()
             },
             name: self.name.clone(),
+            character: usize::from(self.character),
             rules: if host {
                 self.rules.iter().map(|r| r.value).collect()
             } else {
@@ -655,6 +684,10 @@ impl CoopMenu {
                 Some((self.max_players, self.player_limits.0, self.player_limits.1))
             }
             Entry::Difficulty => Some((self.difficulty, 0, DIFFICULTIES.len() as u8 - 1)),
+            Entry::Character => {
+                let last = self.characters.len().saturating_sub(1);
+                Some((self.character, 0, last as u8))
+            }
             Entry::Rule(i) => {
                 let rule = self.rules.get(i)?;
                 let (least, most, _) = rule.range.unwrap_or((0, 1, 1));
@@ -668,6 +701,7 @@ impl CoopMenu {
         match entry {
             Entry::MaxPlayers => self.max_players = value,
             Entry::Difficulty => self.difficulty = value,
+            Entry::Character => self.character = value,
             Entry::Rule(i) => self.rules[i].value = value,
             _ => {}
         }
@@ -692,7 +726,7 @@ impl CoopMenu {
             Entry::Port => self.ask(Field::Port, &self.port.to_string()),
             Entry::CoopSettings => self.open(Page::Rules),
             Entry::ItemSettings => self.open(Page::ItemRules),
-            entry @ (Entry::Difficulty | Entry::MaxPlayers | Entry::Rule(_)) => {
+            entry @ (Entry::Difficulty | Entry::MaxPlayers | Entry::Character | Entry::Rule(_)) => {
                 // Enter and a click on the value go round.
                 if let Some((value, least, most)) = self.range(entry) {
                     self.set_value(entry, if value >= most { least } else { value + 1 });
@@ -915,6 +949,10 @@ impl CoopMenu {
                 }
                 Entry::Rule(i) => (self.rules[i].label, self.rules[i].text()),
                 Entry::Name => ("PLAYER NAME", self.name.clone()),
+                Entry::Character => {
+                    let name = self.characters.get(usize::from(self.character));
+                    ("CHARACTER", name.cloned().unwrap_or_default())
+                }
                 Entry::Port => ("PORT (UDP)", self.port.to_string()),
                 Entry::MaxPlayers => ("MAX PLAYERS", self.max_players.to_string()),
                 Entry::Difficulty => {

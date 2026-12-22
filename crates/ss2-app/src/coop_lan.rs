@@ -45,6 +45,8 @@ fn parse_flag(text: &str) -> Option<bool> {
 pub(crate) struct CoopPrefs {
     pub(crate) address: Option<String>,
     pub(crate) name: Option<String>,
+    /// Who the player looks like ([`ss2_game::player_look`], T09-009); none is Sam.
+    pub(crate) character: Option<String>,
     /// The UDP port a hosted game listens on (the options screen's Network page, T10-012b).
     pub(crate) port: Option<u16>,
     /// The most players of a hosted game, the host's seat included.
@@ -112,6 +114,7 @@ impl CoopPrefs {
             match key.trim() {
                 "address" => prefs.address = Some(value),
                 "name" => prefs.name = Some(value),
+                "character" => prefs.character = Some(value),
                 "port" => prefs.port = value.parse().ok(),
                 "max_players" => prefs.max_players = value.parse().ok(),
                 "net_graph" => prefs.net_graph = parse_flag(&value),
@@ -132,6 +135,9 @@ impl CoopPrefs {
         }
         if let Some(n) = &self.name {
             out.push_str(&format!("name = \"{}\"\n", clean(n)));
+        }
+        if let Some(c) = &self.character {
+            out.push_str(&format!("character = \"{}\"\n", clean(c)));
         }
         if let Some(p) = self.port {
             out.push_str(&format!("port = {p}\n"));
@@ -175,6 +181,7 @@ mod tests {
         let p = CoopPrefs {
             address: Some("192.168.1.20:25600".into()),
             name: Some("Ann".into()),
+            character: Some("groovygregory".into()),
             port: Some(26000),
             max_players: Some(6),
             net_graph: Some(true),

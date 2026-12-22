@@ -1377,12 +1377,37 @@ fn the_roster_of_names_reaches_a_replica_before_and_after_its_first_snapshot() {
     assert!(take_events(&mut host).is_empty());
     host.set_player_name(PlayerSlot::HOST, "Boss");
     let again = take_events(&mut host);
-    // The roster, and the music and the camera with it (state events repeated with the names).
-    assert!(again.len() <= 3);
+    // The roster, and the looks, the music and the camera with it (state events repeated with the names).
+    assert!(again.len() <= 4);
     for e in &again {
         replica.apply_event(e);
     }
     assert_eq!(replica.player_name(PlayerSlot::HOST), Some("Boss"));
+}
+
+/// T09-009: a client asks for its look, everybody is told, and the seat's next player starts as Sam.
+#[test]
+fn the_looks_of_the_players_reach_a_replica() {
+    let (mut host, mut replica) = pair();
+    let ann = PlayerSlot(1);
+    assert!(host.seat_player(ann, "Ann"));
+    host.set_player_look(PlayerSlot::HOST, "Bob");
+    host.chat(ann, &format!("{}Yollanda", crate::player_look::LOOK_MARK));
+    assert!(host.take_chat().is_empty(), "not something said");
+    host.step_seats(&[], DT);
+    for e in take_events(&mut host) {
+        replica.apply_event(&e);
+    }
+    assert_eq!(replica.player_look(PlayerSlot::HOST), "bob");
+    assert_eq!(replica.player_look(ann), "yollanda");
+    crate::coop::CoopHost::remove_player(&mut host, ann);
+    for e in take_events(&mut host) {
+        replica.apply_event(&e);
+    }
+    assert_eq!(replica.player_look(ann), "");
+    // Not a path, whoever asks.
+    host.set_player_look(PlayerSlot::HOST, "../../x");
+    assert_eq!(host.player_look(PlayerSlot::HOST), "");
 }
 
 #[test]

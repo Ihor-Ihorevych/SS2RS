@@ -119,6 +119,7 @@ fn samples() -> Vec<NetEvent> {
             clear: true,
         }),
         NetEvent::Roster(vec![(slot, s())]),
+        NetEvent::Looks(vec![(slot, s())]),
         NetEvent::Music(crate::music::MusicSync {
             current: Some(1),
             slots: Default::default(),
@@ -189,6 +190,7 @@ fn has_a_sample(event: &NetEvent) {
         | NetEvent::CampaignEnd { .. }
         | NetEvent::Say { .. }
         | NetEvent::Roster { .. }
+        | NetEvent::Looks { .. }
         | NetEvent::Music { .. }
         | NetEvent::StaticSound { .. }
         | NetEvent::StaticLoops { .. }
@@ -216,7 +218,7 @@ fn the_event_layout_is_pinned() {
     assert!((1..=highest).eq(tags.iter().copied()), "{tags:?}");
     assert_eq!(
         (LAYOUT, hash),
-        (5, 0xe8de_72aa_a7f5_f73a),
+        (6, 0x07a4_72d1_6c56_7b8d),
         "the bytes of the events changed: raise `LAYOUT` and pin the new pair"
     );
 }

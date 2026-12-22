@@ -44,7 +44,7 @@ use ss2_physics::query::PhysMaterialId;
 /// Revision of the bytes of the events. **Raise it (never lower it) with every new tag and every changed layout**: it is
 /// part of the number the connect handshake carries (T08-080). The test `the_event_layout_is_pinned` fails when the
 /// bytes change without it.
-pub const LAYOUT: u16 = 5;
+pub const LAYOUT: u16 = 6;
 
 /// The most bytes of one event (the transport carries at most 900).
 pub const MAX_EVENT_BYTES: usize = 900;
@@ -305,6 +305,8 @@ pub enum NetEvent {
     /// The names of the seated players (T08-069): sent when seats change and now and then, so a client that loaded
     /// a level or joined late learns them. Each name is at most [`MAX_NAME_CHARS`] characters.
     Roster(Vec<(PlayerSlot, String)>),
+    /// Who the players look like (T09-009, [`crate::player_look`]); a seat that is not listed is Sam. Sent with the roster.
+    Looks(Vec<(PlayerSlot, String)>),
     /// T08-076: the host's music (which slot plays, what each slot starts with and how loud), told when it
     /// changes and with the roster, so a client that joined late hears what the host's scripts started. A key event.
     Music(crate::music::MusicSync),
@@ -741,6 +743,14 @@ impl NetEvent {
                     w.string(&short);
                 }
             }
+            Self::Looks(looks) => {
+                w.u8(41);
+                w.u8(u8::try_from(looks.len().min(32)).unwrap_or(32));
+                for (slot, look) in looks.iter().take(32) {
+                    w.u8(slot.0);
+                    w.string(clip(look));
+                }
+            }
             Self::StaticSound(command) => {
                 use StaticSoundCommand as C;
                 w.u8(34);
@@ -1091,6 +1101,14 @@ impl NetEvent {
                     names.push((slot, name));
                 }
                 Self::Roster(names)
+            }
+            41 => {
+                let n = r.u8()?;
+                let mut looks = Vec::new();
+                for _ in 0..n.min(32) {
+                    looks.push((PlayerSlot(r.u8()?), r.string()?));
+                }
+                Self::Looks(looks)
             }
             27 => Self::ChapterRestored { chapter: r.u64()? },
             23 => Self::LevelExit(r.string()?),
