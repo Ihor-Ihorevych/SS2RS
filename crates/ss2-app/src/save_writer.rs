@@ -3,40 +3,74 @@
 //! encoded on the frame, as it stands then; the packing and the file are done by a thread. One writer runs at a
 //! time and the next waits for it, so the saves land in the order they were asked. Whatever reads the save folder
 //! calls [`flush`] first.
+//!
+//! What goes wrong on the thread is kept until the app that saves into that folder asks for it
+//! ([`take_problems`]) and tells the player.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::thread::JoinHandle;
 
 use ss2_game::save_game::SaveGame;
 
-/// The writer that is running, if any.
-static PENDING: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
+/// The writer that is running, if any, and the file it writes.
+static PENDING: Mutex<Option<(PathBuf, JoinHandle<()>)>> = Mutex::new(None);
+
+/// What the player has to be told about the saves, with the folder it is about.
+static PROBLEMS: Mutex<Vec<(PathBuf, String)>> = Mutex::new(Vec::new());
+
+/// Keep `text`, about the save at `path`, for the player.
+pub(crate) fn report(path: &Path, text: String) {
+    tracing::warn!(path = %path.display(), "{text}");
+    let folder = path.parent().unwrap_or(path).to_path_buf();
+    PROBLEMS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push((folder, text));
+}
+
+/// What was reported about the saves in `folder` since the last call.
+pub(crate) fn take_problems(folder: &Path) -> Vec<String> {
+    PROBLEMS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .extract_if(.., |(of, _)| of == folder)
+        .map(|(_, text)| text)
+        .collect()
+}
+
+/// Wait for a writer; one that panicked has not written its save.
+fn wait((path, handle): (PathBuf, JoinHandle<()>)) {
+    if handle.join().is_err() {
+        report(&path, "The game was not saved: internal error".to_string());
+    }
+}
 
 /// Write `save` at `path` on a thread of its own, after the one before it.
 pub(crate) fn write_later(save: SaveGame, path: PathBuf) {
     let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(before) = pending.take() {
-        let _ = before.join();
+        wait(before);
     }
+    let file = path.clone();
     let spawned = std::thread::Builder::new()
         .name("save-writer".into())
         .spawn(move || {
             if let Err(e) = save.write(&path) {
-                tracing::warn!(path = %path.display(), "the save was not written: {e}");
+                report(&path, format!("The game was not saved: {e}"));
             }
         });
     match spawned {
-        Ok(handle) => *pending = Some(handle),
-        Err(e) => tracing::warn!("no thread to write the save: {e}"),
+        Ok(handle) => *pending = Some((file, handle)),
+        Err(e) => report(&file, format!("The game was not saved: {e}")),
     }
 }
 
 /// Wait until every save asked for is on disk.
 pub(crate) fn flush() {
-    let handle = PENDING.lock().unwrap_or_else(|e| e.into_inner()).take();
-    if let Some(handle) = handle {
-        let _ = handle.join();
+    let pending = PENDING.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(pending) = pending {
+        wait(pending);
     }
 }
 
@@ -70,5 +104,22 @@ mod tests {
         assert_eq!(read.info.name, "second");
         assert_eq!(read.state, vec![2; 1000]);
         flush();
+        assert!(take_problems(folder.path()).is_empty());
+    }
+
+    #[test]
+    fn a_save_that_could_not_be_written_later_is_reported_once_to_its_own_folder() {
+        let folder = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        // A folder stands where the save has to go.
+        let path = folder.path().join("autosave.ss2save");
+        std::fs::create_dir(&path).unwrap();
+        write_later(save("first", 1), path);
+        flush();
+        assert!(take_problems(other.path()).is_empty());
+        let told = take_problems(folder.path());
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(told[0].starts_with("The game was not saved: "), "{told:?}");
+        assert!(take_problems(folder.path()).is_empty());
     }
 }

@@ -2434,6 +2434,7 @@ impl App {
         if self.state.scene == Scene::Playing && std::mem::take(&mut self.autosave_due) {
             self.autosave();
         }
+        self.tell_save_problems();
         let standing = self.state.scene == Scene::Playing && self.netricsa_open();
         let mut follow_level: Option<String> = None;
         let mut client_end: Option<String> = None; // T09-269
@@ -4824,6 +4825,8 @@ impl PlatformApp for App {
     }
 
     fn exiting(&mut self) {
+        // T08-022b: a save on its way ends with the process otherwise.
+        crate::save_writer::flush();
         self.say_goodbye();
     }
 

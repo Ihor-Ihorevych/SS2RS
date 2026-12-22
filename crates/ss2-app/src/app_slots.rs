@@ -7,7 +7,7 @@
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use ss2_game::save_game::SaveInfo;
+use ss2_game::save_game::{SaveInfo, backup_path};
 use ss2_platform_api::{InputEvent, KeyCode};
 use ss2_ui::slot_screen::{SlotCommand, SlotEntry, SlotMode, SlotScreen};
 use ss2_ui::{DrawList, UiInput};
@@ -15,6 +15,9 @@ use ss2_ui::{DrawList, UiInput};
 use super::saves::SAVE_EXTENSION;
 use super::{App, Phase, Scene};
 use crate::loading_screen::level_picture;
+
+/// What stands for the level of a save that cannot be read.
+const DAMAGED: &str = "Damaged save";
 
 /// The name a save is listed by: the one the player typed, else what its file is called ("QUICK SAVE",
 /// "AUTOSAVE", "SAVE 0003").
@@ -78,20 +81,35 @@ fn date(written: SystemTime) -> String {
     )
 }
 
-/// The saves in `dir`, newest first, with what each file says of itself. Files that are not saves are left out.
-pub(super) fn list_saves(dir: &Path, now: SystemTime) -> Vec<(SlotEntry, SystemTime)> {
+/// The names of the save files in `dir`, whether they can be read or not.
+fn save_files(dir: &Path) -> Vec<String> {
     crate::save_writer::flush();
     let Ok(read) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
-    let mut saves: Vec<(SlotEntry, SystemTime)> = read
-        .filter_map(Result::ok)
+    read.filter_map(Result::ok)
         .filter(|e| e.path().extension().is_some_and(|x| x == SAVE_EXTENSION))
-        .filter_map(|e| {
-            let path = e.path();
-            let file = path.file_name()?.to_str()?.to_string();
-            let info = SaveInfo::read(&path).ok()?;
-            let written = e.metadata().ok()?.modified().ok()?;
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect()
+}
+
+/// The saves in `dir`, newest first, with what each file says of itself. A file that does not say it is
+/// listed by its backup (which a load of it takes), or as damaged.
+pub(super) fn list_saves(dir: &Path, now: SystemTime) -> Vec<(SlotEntry, SystemTime)> {
+    let mut saves: Vec<(SlotEntry, SystemTime)> = save_files(dir)
+        .into_iter()
+        .filter_map(|file| {
+            let path = dir.join(&file);
+            let written = std::fs::metadata(&path).ok()?.modified().ok()?;
+            let info = SaveInfo::read(&path)
+                .or_else(|_| SaveInfo::read(&backup_path(&path)))
+                .unwrap_or_else(|e| {
+                    tracing::warn!("cannot read the save {file}: {e}");
+                    SaveInfo {
+                        level_name: DAMAGED.to_string(),
+                        ..SaveInfo::default()
+                    }
+                });
             let name = slot_name(&file, &info.name);
             let mut entry = SlotEntry::new(&file, &name, &info.level_id, &info.level_name);
             entry.date = date(written);
@@ -167,14 +185,8 @@ impl App {
                 }
             }
             SlotCommand::SaveNew(name) => {
-                let existing: Vec<String> = self
-                    .save_dir
-                    .as_deref()
-                    .map(|dir| list_saves(dir, SystemTime::now()))
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|(e, _)| e.file)
-                    .collect();
+                // Damaged files count: a new save must not land on one that may have a backup.
+                let existing = self.save_dir.as_deref().map(save_files).unwrap_or_default();
                 let file = next_slot_file(existing.iter().map(String::as_str));
                 self.save_into_slot(&file, &name);
             }
@@ -295,7 +307,7 @@ mod tests {
     }
 
     #[test]
-    fn the_list_has_the_saves_newest_first_and_skips_other_files() {
+    fn the_list_has_the_saves_newest_first_and_names_the_damaged_ones() {
         let folder = std::env::temp_dir().join(format!("ss2rs-slots-{}", std::process::id()));
         std::fs::create_dir_all(&folder).expect("folder");
         let info = ss2_game::save_game::SaveInfo {
@@ -325,15 +337,39 @@ mod tests {
         save.write(&folder.join("quicksave.ss2save"))
             .expect("writes");
         std::fs::write(folder.join("notes.txt"), b"x").expect("writes");
-        std::fs::write(folder.join("broken.ss2save"), b"junk").expect("writes");
+        std::thread::sleep(Duration::from_millis(30));
+        std::fs::write(folder.join("save_0007.ss2save"), b"junk").expect("writes");
+        // Written twice, then damaged: its backup says what it is.
+        let twice = folder.join("save_0008.ss2save");
+        named.write(&twice).expect("writes");
+        named.write(&twice).expect("writes");
+        std::thread::sleep(Duration::from_millis(30));
+        std::fs::write(&twice, b"junk").expect("writes");
+        let files = save_files(&folder);
+        assert_eq!(
+            next_slot_file(files.iter().map(String::as_str)),
+            "save_0009.ss2save",
+            "a damaged file keeps its number"
+        );
         let listed = list_saves(&folder, SystemTime::now());
         std::fs::remove_dir_all(&folder).expect("cleans up");
         let files: Vec<&str> = listed.iter().map(|(e, _)| e.file.as_str()).collect();
-        assert_eq!(files, ["quicksave.ss2save", "save_0001.ss2save"]);
+        assert_eq!(
+            files,
+            [
+                "save_0008.ss2save",
+                "save_0007.ss2save",
+                "quicksave.ss2save",
+                "save_0001.ss2save"
+            ]
+        );
+        assert_eq!(listed[0].0.name, "Before the boss");
+        assert_eq!(listed[1].0.name, "SAVE 0007");
+        assert_eq!(listed[1].0.level, DAMAGED);
         // The quick save has no name of its own, the numbered one carries the typed name.
-        assert_eq!(listed[0].0.name, "QUICK SAVE");
-        assert_eq!(listed[1].0.name, "Before the boss");
-        assert_eq!(listed[0].0.level, "Jungle");
-        assert_eq!(listed[0].0.level_id, "1_1_jungle");
+        assert_eq!(listed[2].0.name, "QUICK SAVE");
+        assert_eq!(listed[3].0.name, "Before the boss");
+        assert_eq!(listed[2].0.level, "Jungle");
+        assert_eq!(listed[2].0.level_id, "1_1_jungle");
     }
 }

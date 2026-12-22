@@ -4,7 +4,7 @@
 //! A load goes the way a level start does and then lays the saved game over the fresh level
 //! ([`PlaySession::load_state`]). The saves are files of our own in the platform's save folder.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use ss2_game::campaign::PlayerCarry;
 use ss2_game::play::PlaySession;
@@ -12,6 +12,7 @@ use ss2_game::rules::GameMode as _;
 use ss2_game::save_game::{SaveGame, SaveInfo};
 use ss2_game::weapon_switch::PlayerWeapons;
 use ss2_ui::hud::messages::Talker;
+use ss2_ui::slot_screen::SlotMode;
 
 use super::{App, Phase, Playing, Scene};
 
@@ -24,6 +25,11 @@ pub(crate) const AUTO_SAVE: &str = "autosave.ss2save";
 
 /// Seconds a "Game saved" line stays.
 const NOTE_SECONDS: f32 = 2.0;
+/// Seconds a line about a save that went wrong stays.
+const PROBLEM_SECONDS: f32 = 6.0;
+
+/// Why there is no save at a moment that has none (see [`can_save`]).
+const NOT_NOW: &str = "not now";
 
 /// The game `playing` is at.
 fn save_of(playing: &Playing, name: &str) -> Result<SaveGame, String> {
@@ -61,6 +67,14 @@ pub(super) fn apply_save(
         *weapons = Some(saved);
     }
     Ok(())
+}
+
+/// The save at `path` was damaged and the one before it is being loaded: said when its level is played.
+fn tell_of_backup(path: &Path) {
+    crate::save_writer::report(
+        path,
+        "The saved game is damaged. The one before it was loaded.".to_string(),
+    );
 }
 
 impl App {
@@ -117,7 +131,7 @@ impl App {
             return Err("no level is being played".to_string());
         };
         if !can_save(playing) {
-            return Err("not now".to_string());
+            return Err(NOT_NOW.to_string());
         }
         let save = save_of(playing, name)?;
         let bytes = save.state.len();
@@ -155,7 +169,35 @@ impl App {
             && let Err(e) = self.write_save_with(AUTO_SAVE, "", true)
         {
             tracing::warn!("no autosave: {e}");
+            if e != NOT_NOW {
+                self.save_problem(&format!("The game was not saved: {e}"));
+            }
         }
+    }
+
+    /// Tell the player on the HUD what went wrong with a save.
+    fn save_problem(&mut self, text: &str) {
+        tracing::warn!("{text}");
+        self.hud.say(Talker::Netricsa, text, PROBLEM_SECONDS);
+    }
+
+    /// Tell the player what the save writer reported, once a level is being played.
+    pub(super) fn tell_save_problems(&mut self) {
+        if !self.is_playing() {
+            return;
+        }
+        let Some(dir) = &self.save_dir else {
+            return;
+        };
+        let problems = crate::save_writer::take_problems(dir);
+        if problems.is_empty() {
+            return;
+        }
+        for text in problems {
+            self.save_problem(&text);
+        }
+        // "Continue" was offered for a save that may not be there.
+        self.refresh_continue();
     }
 
     /// As a level is finished (T09-578): the automatic save becomes the start of the level `id`
@@ -183,7 +225,10 @@ impl App {
         };
         match save.write(&path) {
             Ok(()) => self.refresh_continue(),
-            Err(e) => tracing::warn!("no autosave of the next level: {e}"),
+            // Told when the next level is played.
+            Err(e) => {
+                crate::save_writer::report(&path, format!("The next level was not saved: {e}"));
+            }
         }
     }
 
@@ -194,7 +239,7 @@ impl App {
         let path = path
             .filter(|path| path.is_file())
             .ok_or_else(|| "there is no saved game".to_string())?;
-        let save = SaveGame::read(&path).map_err(|e| e.to_string())?;
+        let (save, from_backup) = SaveGame::read_or_backup(&path).map_err(|e| e.to_string())?;
         let id = save.info.level_id.clone();
         if let Some(carry) = save.info.carry.clone() {
             // T09-578: a level still to be started.
@@ -204,6 +249,9 @@ impl App {
                 self.game.gameplay.difficulty = difficulty;
             }
             self.start_loading(&id);
+            if from_backup {
+                tell_of_backup(&path);
+            }
             return Ok(());
         }
         PlaySession::check_state(&save.state).map_err(|e| e.to_string())?;
@@ -211,6 +259,9 @@ impl App {
         self.start_loading(&id);
         // After `start_loading`, which forgets a load that was given up.
         self.pending_load = Some(save);
+        if from_backup {
+            tell_of_backup(&path);
+        }
         Ok(())
     }
 
@@ -232,6 +283,11 @@ impl App {
             tracing::warn!("cannot continue: {e}");
             self.state.scene = Scene::Menu;
             self.menu.open_main();
+            // The other saves, with the reason over them.
+            self.open_slots(SlotMode::Load);
+            if let Some(screen) = &mut self.slots {
+                screen.set_message(&format!("Cannot continue: {e}"));
+            }
         }
     }
 }

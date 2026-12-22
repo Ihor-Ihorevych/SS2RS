@@ -349,3 +349,191 @@ fn a_state_that_is_not_one_is_still_refused() {
     assert!(session().load_state(&packed).is_err());
     assert!(PlaySession::check_state(&packed).is_err());
 }
+
+fn save_named(name: &str, state: Vec<u8>) -> SaveGame {
+    SaveGame {
+        info: SaveInfo {
+            name: name.to_string(),
+            ..info()
+        },
+        weapons: None,
+        state,
+    }
+}
+
+/// Bytes that do not pack.
+fn noise(len: usize) -> Vec<u8> {
+    let mut x = 0x2545_f491_u32;
+    std::iter::repeat_with(|| {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        x as u8
+    })
+    .take(len)
+    .collect()
+}
+
+fn files_in(folder: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(folder)
+        .expect("the folder")
+        .map(|e| {
+            e.expect("an entry")
+                .file_name()
+                .into_string()
+                .expect("text")
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+fn name_at(path: &Path) -> String {
+    SaveGame::read(path).expect("reads").info.name
+}
+
+#[test]
+fn the_save_before_the_last_is_kept_as_a_backup() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let path = folder.path().join("quicksave.ss2save");
+    save_named("one", vec![1; 9]).write(&path).expect("writes");
+    assert_eq!(files_in(folder.path()), ["quicksave.ss2save"]);
+    save_named("two", vec![2; 9]).write(&path).expect("writes");
+    save_named("three", vec![3; 9])
+        .write(&path)
+        .expect("writes");
+    assert_eq!(name_at(&path), "three");
+    assert_eq!(name_at(&backup_path(&path)), "two");
+    assert_eq!(
+        files_in(folder.path()),
+        ["quicksave.bak", "quicksave.ss2save"]
+    );
+}
+
+#[test]
+fn a_disk_that_fills_up_leaves_the_last_save_and_its_backup() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let path = folder.path().join("quicksave.ss2save");
+    save_named("one", vec![1; 9]).write(&path).expect("writes");
+    save_named("two", vec![2; 9]).write(&path).expect("writes");
+    let failed = replace_save(&path, |file| {
+        file.write_all(b"SS2RSAVE half a sa")?;
+        Err(ErrorKind::StorageFull.into())
+    });
+    let error = SaveGameError::from(failed.expect_err("the disk is full"));
+    assert_eq!(error.to_string(), "the disk is full");
+    assert_eq!(name_at(&path), "two");
+    assert_eq!(name_at(&backup_path(&path)), "one");
+    assert_eq!(
+        files_in(folder.path()),
+        ["quicksave.bak", "quicksave.ss2save"],
+        "half a file is not left"
+    );
+}
+
+#[test]
+fn a_damaged_save_is_read_from_its_backup_and_does_not_replace_it() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let path = folder.path().join("quicksave.ss2save");
+    save_named("one", noise(3000)).write(&path).expect("writes");
+    save_named("two", noise(3000)).write(&path).expect("writes");
+    let whole = std::fs::read(&path).expect("reads");
+    let mut flipped = whole.clone();
+    flipped[whole.len() / 2] ^= 0x55;
+    for damaged in [&whole[..whole.len() / 2], &flipped[..], b"", b"junk"] {
+        std::fs::write(&path, damaged).expect("writes");
+        assert!(SaveGame::read(&path).expect_err("damaged").is_damage());
+        let (save, from_backup) = SaveGame::read_or_backup(&path).expect("the backup");
+        assert!(from_backup);
+        assert_eq!(save.info.name, "one");
+    }
+    // The next save goes over the damaged one; the good backup stays.
+    save_named("three", vec![3; 9])
+        .write(&path)
+        .expect("writes");
+    assert_eq!(name_at(&path), "three");
+    assert_eq!(name_at(&backup_path(&path)), "one");
+    let (save, from_backup) = SaveGame::read_or_backup(&path).expect("reads");
+    assert!(!from_backup);
+    assert_eq!(save.info.name, "three");
+}
+
+#[test]
+fn a_damaged_save_without_a_backup_and_a_removed_one_with_it_are_refused() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let path = folder.path().join("autosave.ss2save");
+    std::fs::write(&path, b"SS2RSAVE and junk").expect("writes");
+    let error = SaveGame::read_or_backup(&path).expect_err("no backup");
+    assert_eq!(error.to_string(), "the saved game is damaged");
+    save_named("one", vec![1; 9]).write(&path).expect("writes");
+    save_named("two", vec![2; 9]).write(&path).expect("writes");
+    std::fs::remove_file(&path).expect("removes");
+    assert!(matches!(
+        SaveGame::read_or_backup(&path),
+        Err(SaveGameError::Io(_))
+    ));
+}
+
+/// A whole file whose contents this build does not know: not damage, and the backup is not taken for it.
+#[test]
+fn a_save_of_another_build_is_called_that_and_not_damaged() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let path = folder.path().join("quicksave.ss2save");
+    save_named("one", vec![1; 9]).write(&path).expect("writes");
+    save_named("two", vec![2; 9]).write(&path).expect("writes");
+    // The header is a number there.
+    let mut packed = GzEncoder::new(MAGIC.to_vec(), Compression::fast());
+    packed.write_all(&[7]).expect("packs");
+    std::fs::write(&path, packed.finish().expect("packs")).expect("writes");
+    let error = SaveGame::read_or_backup(&path).expect_err("another build");
+    assert!(!error.is_damage());
+    assert!(error.to_string().contains("another build"), "{error}");
+    assert!(!SaveInfo::read(&path).expect_err("the header").is_damage());
+}
+
+/// Found before the game being played is given up for the save.
+#[test]
+fn a_state_with_other_entity_classes_is_refused_before_the_level_loads() {
+    let state = session().save_state().expect("encodes");
+    assert!(PlaySession::check_state(&state).is_ok());
+    let mut other: rmpv::Value = rmpv::decode::read_value(&mut state.as_slice()).expect("reads");
+    if let rmpv::Value::Map(pairs) = &mut other {
+        let schema = pairs
+            .iter_mut()
+            .find(|(key, _)| key.as_str() == Some("schema"))
+            .expect("a schema hash");
+        schema.1 = rmpv::Value::from(1_u64);
+    }
+    let mut packed = Vec::new();
+    rmpv::encode::write_value(&mut packed, &other).expect("encodes");
+    assert!(matches!(
+        PlaySession::check_state(&packed),
+        Err(StateError::Schema)
+    ));
+}
+
+#[test]
+fn the_list_reads_only_the_head_of_a_file() {
+    struct Counted<'a>(&'a [u8], &'a std::cell::Cell<usize>);
+    impl Read for Counted<'_> {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.0.read(out)?;
+            self.1.set(self.1.get() + n);
+            Ok(n)
+        }
+    }
+    let bytes = save_named("big", noise(2_000_000))
+        .to_bytes()
+        .expect("packs");
+    let read = std::cell::Cell::new(0);
+    let head = SaveInfo::read_from(Counted(&bytes, &read)).expect("the header");
+    assert_eq!(head.name, "big");
+    assert!(read.get() < bytes.len() / 10, "read {} bytes", read.get());
+    // A file cut off after its head is listed, and its load says it is damaged.
+    let cut = &bytes[..bytes.len() / 2];
+    assert_eq!(SaveInfo::read_from(cut).expect("the header").name, "big");
+    assert!(matches!(
+        SaveGame::from_bytes(cut),
+        Err(SaveGameError::Damaged)
+    ));
+}
