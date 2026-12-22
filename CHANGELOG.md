@@ -50,6 +50,7 @@ mod author.
   enemies' projectiles move evenly instead of in jerks.
 - A damaged save is loaded from a backup of the one before it, a save that could not be written is reported on screen, and a new save
   no longer takes the place of a damaged one.
+- Levels full of animated props (swaying plants and the like) take less of each frame: props that move the same way share one pose.
 
 ## [0.1.0] - 2026-12-22
 
