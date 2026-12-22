@@ -6,8 +6,8 @@ use ss2_vfs::{EntryKind, Vfs, VfsPath};
 use ss2_game::shaker::ShakingParams;
 
 use super::{
-    EffectFiles, EntityId, Mat4, ParticleSystem, Playing, PuppetEffectsView, SlotAt, Table, Vec3,
-    cues_of, table_of,
+    AliveCue, AliveSet, EffectFiles, EntityId, Mat4, ParticleSystem, Playing, PuppetEffectsView,
+    SlotAt, Table, Vec3, cues_of, table_of,
 };
 
 #[test]
@@ -199,6 +199,7 @@ fn a_step_shakes_from_the_foot_once_and_from_the_puppet_when_there_is_no_foot() 
                 looped: true,
                 position: Vec3::new(7.0, 0.0, 0.0),
                 evil: true,
+                alive: true,
                 wading: None,
             };
             let place = |_, _: &SlotAt| Some(Mat4::from_translation(Vec3::new(1.0, 2.0, 3.0)));
@@ -213,4 +214,87 @@ fn a_step_shakes_from_the_foot_once_and_from_the_puppet_when_there_is_no_foot() 
         assert!(at(0.1).is_empty(), "the walk wrapped round");
         assert_eq!(at(0.4).len(), 1, "and steps again");
     }
+}
+
+#[test]
+fn a_living_puppet_keeps_its_alive_effects_until_it_dies_or_is_gone() {
+    use std::sync::Arc;
+
+    use crate::combat_particles::tests::effect;
+    use ss2_game::combat_fx_data::AliveLook;
+
+    let vfs = ss2_vfs::MemoryVfs::new();
+    let mut files = EffectFiles::default();
+    files.insert(
+        "trail.pfx".to_owned(),
+        Some(Arc::new(effect(1, 5.0, 40.0, 1.0))),
+    );
+    let mut view = PuppetEffectsView::default();
+    view.tables.insert("ship.ep".to_owned(), Table::new());
+    view.alive.insert(
+        "ship.ep".to_owned(),
+        AliveSet {
+            look: AliveLook {
+                stretch: 3.0,
+                power: 1.0,
+            },
+            cues: vec![AliveCue {
+                at: SlotAt {
+                    attachment: None,
+                    local: Mat4::IDENTITY,
+                },
+                effects: vec![Weighted {
+                    weight: 1,
+                    effect: "trail.pfx".to_owned(),
+                    scale: 1.0,
+                }],
+                own_stretch: true,
+            }],
+        },
+    );
+    let mut system = ParticleSystem::new(ss2_particles::SystemConfig::default());
+    let place = |_, _: &SlotAt| Some(Mat4::from_translation(Vec3::new(1.0, 2.0, 3.0)));
+    let frame = |view: &mut PuppetEffectsView,
+                 system: &mut ParticleSystem,
+                 files: &mut EffectFiles,
+                 alive: bool,
+                 at: f32| {
+        let playing = Playing {
+            id: EntityId::new(1, 0),
+            ep_path: "ship.ep",
+            clip: "Fly",
+            phase: 0.0,
+            looped: true,
+            position: Vec3::new(at, 0.0, 0.0),
+            evil: true,
+            alive,
+            wading: None,
+        };
+        view.follow(
+            std::iter::once(playing),
+            &place,
+            Vec3::ZERO,
+            system,
+            files,
+            &vfs,
+        );
+        system.update(0.1, Vec3::ZERO);
+    };
+    frame(&mut view, &mut system, &mut files, true, 10.0);
+    assert_eq!(system.len(), 1, "it starts with the puppet");
+    frame(&mut view, &mut system, &mut files, true, 10.0);
+    assert_eq!(system.len(), 1, "once");
+    frame(&mut view, &mut system, &mut files, false, 10.0);
+    assert!(view.living.is_empty(), "a body keeps none");
+    for _ in 0..40 {
+        system.update(0.1, Vec3::ZERO);
+    }
+    assert_eq!(
+        system.len(),
+        0,
+        "it ends and is removed when its particles are gone"
+    );
+    // Out of sight it is not started.
+    frame(&mut view, &mut system, &mut files, true, 5000.0);
+    assert!(view.living.is_empty());
 }

@@ -307,16 +307,71 @@ pub fn puppet_sound_overrides(vfs: &dyn Vfs, params_path: &str) -> PuppetSoundOv
 /// 1 when it sets none (a negative value means "the global default", which is not read: **stand-in**, 1).
 #[must_use]
 pub fn puppet_step_stretch(vfs: &dyn Vfs, params_path: &str) -> f32 {
+    puppet_number(vfs, params_path, "pfx_fStepEffectStretch")
+        .filter(|v| *v >= 0.0)
+        .unwrap_or(1.0)
+}
+
+/// The scheme events of a puppet model that play while it lives (`SpawnAlliveEffects`): `Alive` at the model, and
+/// `Alive01` to `Alive05` each at the model's attachment of that name.
+pub const ALIVE_EVENTS: [&str; 6] = [
+    "Alive", "Alive01", "Alive02", "Alive03", "Alive04", "Alive05",
+];
+
+/// How big the effect `Alive` of a living puppet is: `pfx_fAliveEffectStretch` and `pfx_fAliveEffectPower` of its
+/// parameter file (1 each when it sets none, or one that is not a positive number: **stand-in**, the original's
+/// negative "global default" is not read).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AliveLook {
+    /// How much the effect is stretched.
+    pub stretch: f32,
+    /// Its power; the particle system has no such knob yet, so nothing plays by it.
+    pub power: f32,
+}
+
+impl Default for AliveLook {
+    fn default() -> Self {
+        Self {
+            stretch: 1.0,
+            power: 1.0,
+        }
+    }
+}
+
+/// The alive effect's size for the puppet of the parameter file at `params_path`.
+#[must_use]
+pub fn puppet_alive_look(vfs: &dyn Vfs, params_path: &str) -> AliveLook {
+    let mut ep = None;
+    let mut number = |name: &str| {
+        let ep = ep.get_or_insert_with(|| {
+            read(vfs, params_path)
+                .ok()
+                .and_then(|b| EntityParams::from_bytes(&b).ok())
+        });
+        ep.as_ref()
+            .and_then(|ep| deep_member(&ep.root, name))
+            .and_then(ParamValue::as_f64)
+            .map(|v| v as f32)
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(1.0)
+    };
+    AliveLook {
+        stretch: number("pfx_fAliveEffectStretch"),
+        power: number("pfx_fAliveEffectPower"),
+    }
+}
+
+/// A finite number member of a puppet's parameter file.
+fn puppet_number(vfs: &dyn Vfs, params_path: &str, name: &str) -> Option<f32> {
     read(vfs, params_path)
         .ok()
         .and_then(|b| EntityParams::from_bytes(&b).ok())
         .and_then(|ep| {
-            deep_member(&ep.root, "pfx_fStepEffectStretch")
+            deep_member(&ep.root, name)
                 .and_then(ParamValue::as_f64)
                 .map(|v| v as f32)
         })
-        .filter(|v| v.is_finite() && *v >= 0.0)
-        .unwrap_or(1.0)
+        .filter(|v| v.is_finite())
 }
 
 /// The member called `name` of `object` or of an object it holds.
