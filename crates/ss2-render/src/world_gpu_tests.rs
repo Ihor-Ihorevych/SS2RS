@@ -683,6 +683,27 @@ fn a_reflection_pass_mirrors_the_view_into_its_cube_map() {
     );
 }
 
+/// Every kind of pass can be made ready before it is drawn, one at a time (T05-008).
+#[test]
+fn the_pipelines_of_the_passes_are_made_ready_one_at_a_time() {
+    let _gpu = gpu_test_guard();
+    let Some(r) = offscreen((16, 16)) else {
+        return;
+    };
+    let mut times = Vec::new();
+    loop {
+        let began = std::time::Instant::now();
+        if !r.prepare_pipelines() {
+            break;
+        }
+        times.push(began.elapsed().as_millis());
+        assert!(times.len() <= 16);
+    }
+    eprintln!("milliseconds: {times:?}");
+    assert_eq!(times.len(), 16);
+    assert!(!r.prepare_pipelines());
+}
+
 /// A specular pass (RFC 0013 amendment 26) adds the highlight of the light around the model: a sun behind the camera
 /// facing a square lights its centre, where the half vector is the normal, with its colour, half darkened without
 /// gloss, times the neutral greys of the detail and shade maps; no highlight without lights.

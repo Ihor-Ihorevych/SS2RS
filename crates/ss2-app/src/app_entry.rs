@@ -41,6 +41,8 @@ enum Step {
     Piece(String),
     Item(String),
     Play(PlayStep),
+    /// Build the pipelines of one more kind of material pass (T05-008); it comes again until there are none left.
+    Pipeline,
 }
 
 /// A level on its way to the GPU.
@@ -184,6 +186,7 @@ impl Entry {
         steps.extend(flying.breaking.iter().cloned().map(Step::Breaking));
         steps.extend(kinds.iter().map(|(p, _)| Step::BreakingKind(p.clone())));
         steps.extend(flying.items.iter().cloned().map(Step::Item));
+        steps.push_back(Step::Pipeline);
         // The models the placed items and props show, and a broken prop's next phase.
         steps.extend(
             crate::item_render::warm_paths(gameplay, &flying.substitutes)
@@ -228,6 +231,12 @@ impl Entry {
             Step::Item(model) => {
                 playing.item_cache.load(renderer, vfs, &model);
                 "item"
+            }
+            Step::Pipeline => {
+                if renderer.prepare_pipelines() {
+                    self.steps.push_front(Step::Pipeline);
+                }
+                "pipeline"
             }
             Step::Play(step) => {
                 step.run(
