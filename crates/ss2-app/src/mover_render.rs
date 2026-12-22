@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 
 use ss2_core::math::Mat4;
 use ss2_game::entities::GameplayWorld;
-use ss2_render::{Renderer, SkinnedDraw, SkinnedMeshHandle, TextureHandle};
+use ss2_render::{MeshHandle, Renderer, SkinnedDraw, SkinnedMeshHandle, TextureHandle, WaterBatch};
 use ss2_render_api::Aabb;
 use ss2_render_api::scene_data::MeshData;
 use ss2_render_api::skinning::{SkinnedMeshData, SkinnedVertex};
@@ -32,7 +32,7 @@ use ss2_world::scene::{AnimationPlayer, LevelScene, ModelPart};
 
 use crate::level_session::{
     MeshUvs, alpha_cutoff, create_skinned_part_mesh, model_part_uvs, part_lightmap, pass_looks,
-    shade_look, skinned_part_uvs, skinned_refraction,
+    refraction_look, shade_look, skinned_part_uvs, skinned_refraction, water_batch,
 };
 
 /// A static mesh as a skinned one with a single bone every vertex follows fully (module docs).
@@ -87,6 +87,8 @@ struct PartDraws {
     count: usize,
     /// For an animated placement: its model and own player, to re-pose it every frame.
     animated: Option<(usize, AnimationPlayer)>,
+    /// The water batches (one instance each, [`CarriedWater`]) of its water parts, moved with it (T04-088).
+    water: Vec<usize>,
 }
 
 /// What [`build`] drew: the detached placements' draws in the renderer's skinned pool, in the order
@@ -121,6 +123,72 @@ impl MoverDraws {
     }
 }
 
+/// The water surfaces of the placements a mover carries (T04-088): a water batch is drawn by its own pass at its own
+/// instance matrices, so each water part of a carried placement is a batch of one instance that [`pose`] moves with
+/// `Renderer::set_water_transform`. The refraction under the surface rides in the part's skinned draw.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct CarriedWater {
+    /// For each of the scene's static carried placements (`LevelScene::movable`'s `instances`), the numbers of its
+    /// batches in the list given to `Renderer::set_water`.
+    of_placement: Vec<Vec<usize>>,
+}
+
+/// The water batches of `scene`'s carried static placements, at the matrix each was baked with, to be appended to
+/// the level's own at number `first` on (their instance 0).
+///
+/// # Errors
+/// When a mesh cannot be uploaded.
+pub(crate) fn build_water(
+    renderer: &mut Renderer,
+    scene: &LevelScene,
+    textures: &[TextureHandle],
+    first: usize,
+) -> Result<(Vec<WaterBatch>, CarriedWater), String> {
+    let mut batches = Vec::new();
+    let mut of_placement = Vec::new();
+    // One mesh per model part, however many placements use the model.
+    let mut meshes: BTreeMap<(u32, usize), MeshHandle> = BTreeMap::new();
+    for inst in &scene.movable.instances {
+        let model = &scene.models[inst.model as usize];
+        let mut numbers = Vec::new();
+        for (p, part) in model.parts.iter().enumerate() {
+            let material =
+                &scene.materials[scene.part_material(inst.materials, p, part.material) as usize];
+            let Some(look) = &material.water else {
+                continue;
+            };
+            let mesh = match meshes.get(&(inst.model, p)) {
+                Some(&m) => m,
+                None => {
+                    let zero;
+                    let mask_uvs = match &part.mask_uvs {
+                        Some(uvs) => uvs,
+                        None => {
+                            zero = vec![[0.0; 2]; part.mesh.vertices.len()];
+                            &zero
+                        }
+                    };
+                    let m = renderer
+                        .create_layered_mesh(&part.mesh, mask_uvs)
+                        .map_err(|e| format!("carried water of {}: {e}", model.name))?;
+                    meshes.insert((inst.model, p), m);
+                    m
+                }
+            };
+            numbers.push(first + batches.len());
+            batches.push(water_batch(
+                mesh,
+                look,
+                part.mask_uvs.is_some(),
+                textures,
+                vec![inst.transform.matrix()],
+            ));
+        }
+        of_placement.push(numbers);
+    }
+    Ok((batches, CarriedWater { of_placement }))
+}
+
 /// Upload the meshes of `scene`'s detached placements and append one skinned draw per part of each to
 /// `draws` (module docs), at the matrix each was baked with. Returns how they are laid out for [`pose`].
 ///
@@ -131,11 +199,12 @@ pub(crate) fn build(
     scene: &LevelScene,
     textures: &[TextureHandle],
     draws: &mut Vec<SkinnedDraw>,
+    water: &CarriedWater,
 ) -> Result<MoverDraws, String> {
     let mut out = MoverDraws::default();
     // One upload per model part, however many placements use the model.
     let mut static_meshes: BTreeMap<u32, Vec<SkinnedMeshHandle>> = BTreeMap::new();
-    for inst in &scene.movable.instances {
+    for (placement, inst) in scene.movable.instances.iter().enumerate() {
         let model = &scene.models[inst.model as usize];
         if let std::collections::btree_map::Entry::Vacant(e) = static_meshes.entry(inst.model) {
             let handles = model
@@ -174,11 +243,19 @@ pub(crate) fn build(
             // T04-077: with the materials this placement's own values make.
             let material =
                 &scene.materials[scene.part_material(inst.materials, p, part.material) as usize];
+            // T04-088: the surface of a water part is a water batch that follows the placement
+            // ([`CarriedWater`]); what is under it refracts in this draw, and with nothing to refract the draw
+            // discards everything (it keeps the placement's draw numbering).
+            let water_part = material.water.is_some();
             draws.push(SkinnedDraw {
                 mesh: *mesh,
                 texture: material.base_texture.map(|t| textures[t as usize]),
                 tint: material.base_color,
-                alpha_cutoff: alpha_cutoff(material),
+                alpha_cutoff: if water_part && material.refraction.is_none() {
+                    Some(f32::MAX)
+                } else {
+                    alpha_cutoff(material)
+                },
                 transform: inst.transform.matrix(),
                 palette: vec![Mat4::IDENTITY],
                 bounds: part
@@ -192,13 +269,25 @@ pub(crate) fn build(
                 passes: pass_looks(material, second_uvs_of(scene, part), |t| {
                     textures.get(t as usize).copied()
                 }),
-                refraction: skinned_refraction(material, mask_uvs_of(scene, part), textures),
+                refraction: if water_part {
+                    material
+                        .refraction
+                        .as_ref()
+                        .map(|r| refraction_look(r, mask_uvs_of(scene, part), textures))
+                } else {
+                    skinned_refraction(material, mask_uvs_of(scene, part), textures)
+                },
             });
         }
         out.parts.push(PartDraws {
             first,
             count: model.parts.len(),
             animated: None,
+            water: water
+                .of_placement
+                .get(placement)
+                .cloned()
+                .unwrap_or_default(),
         });
         out.last.push(inst.transform.matrix());
     }
@@ -250,6 +339,7 @@ pub(crate) fn build(
             first,
             count: model.parts.len(),
             animated: Some((inst.model as usize, inst.animation)),
+            water: Vec::new(),
         });
         out.last.push(inst.transform.matrix());
     }
@@ -283,6 +373,11 @@ pub(crate) fn pose(
             for draw in part.first..part.first + part.count {
                 renderer
                     .set_skinned_transform(draw, matrix)
+                    .map_err(|e| e.to_string())?;
+            }
+            for &batch in &part.water {
+                renderer
+                    .set_water_transform(batch, 0, matrix)
                     .map_err(|e| e.to_string())?;
             }
             draws.last[i] = matrix;
