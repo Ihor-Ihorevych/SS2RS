@@ -32,6 +32,7 @@ mod author.
 
 ### Fixed
 
+- Co-op: the game no longer hitches each time an enemy appears or dies, nor when somebody joins, and a fallen teammate stays down instead of falling over again.
 - The voices of characters and enemies move with them, and stop when they die. What a character says no longer overlaps its own last line.
 - Android: "isn't responding" no longer comes up every few seconds while a level starts. The loading screen stays up, with its bar moving,
   until everything is ready.
