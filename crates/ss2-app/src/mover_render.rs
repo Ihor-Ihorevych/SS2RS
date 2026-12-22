@@ -41,13 +41,19 @@ pub(crate) fn one_bone(mesh: &MeshData) -> SkinnedMeshData {
         vertices: mesh
             .vertices
             .iter()
-            .map(|v| SkinnedVertex {
+            .enumerate()
+            .map(|(i, v)| SkinnedVertex {
                 position: v.position,
                 normal: v.normal,
                 uv: v.uv,
                 joints: [0; 4],
                 weights: [1.0, 0.0, 0.0, 0.0],
-                tangent: [0.0; 4],
+                tangent: mesh
+                    .tangents
+                    .as_ref()
+                    .and_then(|t| t.get(i))
+                    .copied()
+                    .unwrap_or_default(),
             })
             .collect(),
         indices: mesh.indices.clone(),
@@ -413,6 +419,7 @@ mod tests {
                 .collect(),
             indices: vec![0, 1, 2],
             lightmap_uvs: Some(vec![[0.0, 0.0]; 3]),
+            tangents: None,
         };
         let skinned = one_bone(&mesh);
         skinned.validate().unwrap();

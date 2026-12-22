@@ -78,9 +78,10 @@ fn unit(n: vec3<f32>) -> vec3<f32> {
 }
 
 struct VertexIn {
-    @location(0) position: vec3<f32>,
-    @location(1) normal: vec3<f32>,
-    @location(2) uv: vec2<f32>,
+    // The position and the normal's x; the rest of the normal and the texture coordinates.
+    @location(0) position_nx: vec4<f32>,
+    @location(1) nyz_uv: vec4<f32>,
+    @location(2) tangent: vec4<f32>,
     @location(3) model_0: vec4<f32>,
     @location(4) model_1: vec4<f32>,
     @location(5) model_2: vec4<f32>,
@@ -118,11 +119,11 @@ struct VertexOut {
 fn vs_main(v: VertexIn) -> VertexOut {
     let model = mat4x4<f32>(v.model_0, v.model_1, v.model_2, v.model_3);
     var out: VertexOut;
-    let world = model * vec4<f32>(v.position, 1.0);
+    let world = model * vec4<f32>(v.position_nx.xyz, 1.0);
     out.clip = camera.view_proj * world;
     out.world = world.xyz;
-    out.normal = (model * vec4<f32>(v.normal, 0.0)).xyz;
-    out.uv = v.uv;
+    out.normal = (model * vec4<f32>(v.position_nx.w, v.nyz_uv.xy, 0.0)).xyz;
+    out.uv = v.nyz_uv.zw;
     let sh = array<vec4<f32>, 7>(v.sh_0, v.sh_1, v.sh_2, v.sh_3, v.sh_4, v.sh_5, v.sh_6);
     out.level = level_light(sh, unit(out.normal));
     out.towards = v.towards.xyz;
@@ -130,7 +131,7 @@ fn vs_main(v: VertexIn) -> VertexOut {
     out.to_world_0 = vec3<f32>(1.0, 0.0, 0.0);
     out.to_world_1 = vec3<f32>(0.0, 1.0, 0.0);
     out.to_world_2 = vec3<f32>(0.0, 0.0, 1.0);
-    out.tangent = vec4<f32>(0.0);
+    out.tangent = vec4<f32>((model * vec4<f32>(v.tangent.xyz, 0.0)).xyz, v.tangent.w);
     return out;
 }
 
@@ -223,7 +224,7 @@ fn specular(f: VertexOut) -> vec4<f32> {
 
 // The frame the mesh's coordinates run along: the tangent along increasing u and the bitangent along increasing v, in
 // the world, scaled alike. It comes from the screen-space derivatives of the position and the coordinates; where the
-// mesh has tangents (`mesh_tangent.w` is not 0: the skinned ones) their smooth direction replaces the derivatives'
+// mesh has tangents (`mesh_tangent.w` is not 0) their smooth direction replaces the derivatives'
 // (flat per triangle) when it agrees with them, the bitangent on the side the coordinates run (the stream's sign
 // convention is the exporter's, so the derivatives pick it).
 fn uv_frame(world: vec3<f32>, uv: vec2<f32>, n: vec3<f32>, mesh_tangent: vec4<f32>) -> array<vec3<f32>, 2> {
@@ -235,7 +236,10 @@ fn uv_frame(world: vec3<f32>, uv: vec2<f32>, n: vec3<f32>, mesh_tangent: vec4<f3
     let dp1perp = cross(n, dp1);
     let tangent = dp2perp * duv1.x + dp1perp * duv2.x;
     let bitangent = dp2perp * duv1.y + dp1perp * duv2.y;
-    let scale = inverseSqrt(max(max(dot(tangent, tangent), dot(bitangent, bitangent)), 1e-20));
+    // Divided by the determinant but for its size: `dpdy` runs down the screen, so it is negative where the surface
+    // faces the eye, and without its sign the frame would point backwards.
+    let sign = select(-1.0, 1.0, dot(dp1, dp2perp) >= 0.0);
+    let scale = sign * inverseSqrt(max(max(dot(tangent, tangent), dot(bitangent, bitangent)), 1e-20));
     var frame = array<vec3<f32>, 2>(tangent * scale, bitangent * scale);
     if abs(mesh_tangent.w) > 0.5 {
         let t = mesh_tangent.xyz - n * dot(n, mesh_tangent.xyz);
