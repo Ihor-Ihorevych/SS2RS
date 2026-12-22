@@ -38,6 +38,8 @@ pub(crate) enum ConsoleRequest {
     Quit,
     /// T08-062: list the seats of the co-op game.
     Players,
+    /// T10-018b: throw the player in this seat out of the game this machine hosts.
+    Kick(u8),
 }
 
 /// The console, its view and the frame-time window of the overlay.
@@ -113,6 +115,22 @@ impl DevConsole {
             move |_, _| {
                 queue.borrow_mut().push(ConsoleRequest::Players);
                 Ok("players:".to_owned())
+            },
+        )?;
+        let queue = Rc::clone(requests);
+        console.register_command(
+            "kick",
+            "kick <slot>: throw a player out of the game you host (`players` lists the slots)",
+            move |_, args| match args {
+                [slot] if slot.parse::<u8>().is_ok_and(|s| s > 0) => {
+                    let slot = slot.parse().unwrap_or(u8::MAX);
+                    queue.borrow_mut().push(ConsoleRequest::Kick(slot));
+                    Ok(String::new())
+                }
+                _ => Err(Error::invalid(
+                    "console command",
+                    "usage: kick <slot>, a number from the list of `players`; the host is 0 and stays",
+                )),
             },
         )?;
         Ok(())

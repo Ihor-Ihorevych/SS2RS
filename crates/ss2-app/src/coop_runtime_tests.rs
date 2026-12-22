@@ -778,3 +778,20 @@ fn a_busy_host_keeps_one_ready_of_each_seat() {
     rt.frame(&mut game, &NetInput::default(), TICK, 0);
     assert_eq!(rt.loading().count(), 0);
 }
+
+/// T10-018b: the host throws out the player of a seat, and nobody else.
+#[test]
+fn the_host_throws_a_player_out_by_his_seat() {
+    let mut rt = HostRuntime::new(FakeHostLink::default());
+    let mut game = FakeGame::default();
+    for (slot, name) in [(1, "Ann"), (2, "Bo")] {
+        let name = name.into();
+        let event = HostLinkEvent::Joined { slot, name };
+        rt.link_mut().incoming.push(event);
+    }
+    rt.frame(&mut game, &NetInput::default(), TICK, 0);
+    assert_eq!(rt.kick(3), None);
+    assert_eq!(rt.kick(0), None, "the host stays");
+    assert_eq!(rt.kick(2).as_deref(), Some("Bo"));
+    assert_eq!(rt.link().kicked, [2]);
+}

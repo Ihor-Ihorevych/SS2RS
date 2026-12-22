@@ -602,6 +602,15 @@ impl<L: HostLink> HostRuntime<L> {
         &mut self.link
     }
 
+    /// T10-018b: throws the client in `slot` out; his body goes with the link's next report. His name, `None` when nobody
+    /// sits there.
+    pub fn kick(&mut self, slot: u8) -> Option<String> {
+        let name = self.remotes.get(&slot)?.name.clone();
+        tracing::info!(slot, %name, "co-op: the host threw a player out");
+        self.link.kick(slot, "the host threw you out");
+        Some(name)
+    }
+
     /// The seats of the connected clients.
     pub fn clients(&self) -> impl Iterator<Item = u8> + '_ {
         self.remotes.keys().copied()
