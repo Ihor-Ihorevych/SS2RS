@@ -63,6 +63,19 @@ Co-op uses **plain UDP**, one port, default **25600** (and TCP through a tunnel,
 - **Over the internet.** The host forwards **UDP** port 25600 (or the chosen one) on the router to its PC, allows the port in
   the firewall, and gives the others its public IP address. Some providers share one address between many customers
   (carrier-grade NAT); forwarding does not work there.
+- **Let the game forward the port (UPnP, T08-087).** Options, Network page, **Open port on router**: *off* by default, because
+  it opens a port to the whole internet for as long as you host. Switched on, a game you host asks the router (UPnP IGD, the
+  `WANIPConnection` 1 and 2 and `WANPPPConnection` 1 services) to forward the host's UDP port to your PC, on a thread of its
+  own, so the game never waits for the router. The banner of the first seconds then adds a second line: the public address
+  and port to give the others (`Over the internet: ADDRESS:PORT`; it is shown on screen only and never written to the log),
+  or a plain sentence on why it did not work. The mapping has a lease of an hour that is renewed while you host (a router that
+  takes permanent mappings only gets one) and is deleted when hosting ends, also on a normal exit; after a crash the lease
+  ends it. Only a router at a private or link-local address is asked, and a port that **another computer** already has
+  forwarded is never taken over ("already forwarded to another computer": choose another host port). If the router's own
+  outside address is private or in `100.64.0.0/10`, your provider shares one address between customers and no forwarding
+  can work: the banner says so; use `ngrok tcp PORT` (below). The setting is read when a game starts. Hosts only; a joining
+  player never opens anything. Many routers have UPnP switched off, or answer it wrongly: then forward the port by hand.
+  Not tried against a real router yet; the tests use a fake one.
 - **Through a TCP tunnel (`ngrok`, T08-086).** No router change, works behind carrier-grade NAT. Start hosting, then run
   `ngrok tcp 25600` on the host's PC (an ngrok account is needed) and give the others the address it prints, whole:
   `tcp://0.tcp.eu.ngrok.io:12345`. They put it in the Join form (on a phone: copy it, then PASTE ADDRESS) or after
@@ -72,7 +85,7 @@ Co-op uses **plain UDP**, one port, default **25600** (and TCP through a tunnel,
 - **VPN tools** (Hamachi, ZeroTier, Tailscale and the like) work because they carry plain UDP: everyone joins the same
   virtual network, and the clients use the host's virtual address. Often the easiest way.
 - **Not available yet:** NAT traversal (hole punching), a relay, invite codes, an internet server list. Over the internet
-  the host's address must be given to the others by hand.
+  the host's address must be given to the others by hand (the banner shows it when the router forwards the port).
 - **Traffic:** a few kB per second per player. A snapshot is capped at about 6 kB per client; far enemies are sent less often.
   Read `net_graph 1` (section 5) for the real figures.
 - **Player limit:** 4 players (the app sets it, `MAX_PLAYERS` in `coop_net.rs`). The game layer allows up to 8 seats

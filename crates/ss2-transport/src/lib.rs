@@ -54,6 +54,7 @@ pub mod link_quality;
 pub mod loopback;
 pub mod tcp;
 pub mod udp;
+pub mod upnp;
 pub mod wire;
 
 pub use endpoint::{

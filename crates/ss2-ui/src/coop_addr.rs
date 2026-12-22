@@ -50,6 +50,28 @@ pub fn internet_note(port: u16) -> String {
     format!("Over the internet: forward UDP port {port} on your router, or run: ngrok tcp {port}")
 }
 
+/// T08-087: the host asked the router to forward the port and is waiting for its answer.
+pub fn router_searching_line(port: u16) -> String {
+    format!("Asking the router to open UDP port {port}...")
+}
+
+/// T08-087: the router forwards the port: where friends over the internet join.
+pub fn router_public_line(public: Ipv4Addr, port: u16) -> String {
+    format!("Over the internet: {public}:{port}")
+}
+
+/// T08-087: the router would not or could not forward the port; `reason` is a plain sentence.
+pub fn router_failed_line(reason: &str, port: u16) -> String {
+    format!("The router did not open the port. {reason}. Or run: ngrok tcp {port}")
+}
+
+/// T08-087: the router's outside address is private or in `100.64.0.0/10` (carrier-grade NAT), so no forwarding can work.
+pub fn router_shared_line(outside: Ipv4Addr, port: u16) -> String {
+    format!(
+        "The router's outside address {outside} is not a public one (your provider shares it), so a port cannot be forwarded.\nRun: ngrok tcp {port}  (docs/COOP.md)"
+    )
+}
+
 /// What a tunnel's address starts with (T08-086): `tcp://0.tcp.eu.ngrok.io:12345`, as `ngrok tcp` prints it.
 pub const TUNNEL_PREFIX: &str = "tcp://";
 
@@ -229,6 +251,21 @@ mod tests {
             ip(255, 255, 255, 255),
         ]);
         assert_eq!(got, [ip(192, 168, 1, 20), ip(10, 8, 0, 2)]);
+    }
+
+    #[test]
+    fn the_router_lines_say_what_happened() {
+        let public = Ipv4Addr::new(203, 0, 113, 9);
+        assert_eq!(
+            router_public_line(public, 25600),
+            "Over the internet: 203.0.113.9:25600"
+        );
+        assert!(router_searching_line(25600).contains("25600"));
+        let failed = router_failed_line("No router answered", 25600);
+        assert!(failed.contains("No router answered") && failed.contains("ngrok tcp 25600"));
+        let shared = router_shared_line(Ipv4Addr::new(100, 64, 1, 2), 26000);
+        assert!(shared.contains("100.64.1.2") && shared.contains("ngrok tcp 26000"));
+        assert_eq!(shared.lines().count(), 2, "it fits the banner as two lines");
     }
 
     #[test]
