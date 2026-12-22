@@ -33,6 +33,9 @@ mod author.
 ### Fixed
 
 - Co-op: the game no longer hitches each time an enemy appears or dies, nor when somebody joins, and a fallen teammate stays down instead of falling over again.
+- Enemies need a moment to get up to speed, and skid on when they run past you or stop, each by its own numbers. They used to start and stop dead.
+- The relief on shiny things (weapons, armour, machines, waterfalls) is lit from the right side and smoothly: bumps looked like dents.
+- Debris tumbles, slides and comes to lie on a side; beams and planks used to stop dead standing on end or at a slant. Lower detail keeps fewer pieces.
 - The voices of characters and enemies move with them, and stop when they die. What a character says no longer overlaps its own last line.
 - Android: "isn't responding" no longer comes up every few seconds while a level starts. The loading screen stays up, with its bar moving,
   until everything is ready.

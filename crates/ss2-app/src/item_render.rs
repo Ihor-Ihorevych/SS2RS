@@ -804,6 +804,7 @@ mod tests {
                     vertices,
                     indices: vec![0, 1, 2],
                     lightmap_uvs: None,
+                    tangents: None,
                 },
                 material: 0,
                 mask_uvs: None,

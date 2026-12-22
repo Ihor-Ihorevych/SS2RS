@@ -188,6 +188,7 @@ fn the_bind_pose_matches_the_static_path() {
                 .collect(),
             indices,
             lightmap_uvs: None,
+            tangents: None,
         })
         .unwrap();
     let transform =
@@ -266,6 +267,7 @@ fn a_lit_skinned_draw_in_the_bind_pose_matches_the_static_path() {
                 .collect(),
             indices,
             lightmap_uvs: Some(lightmap_uvs.clone()),
+            tangents: None,
         })
         .unwrap();
     r.set_world(vec![WorldBatch {

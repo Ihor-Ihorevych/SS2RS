@@ -3854,6 +3854,7 @@ impl App {
                     // T07-064: the pieces float or sink in the level's water.
                     let gameplay = playing.session.gameplay();
                     let water = |feet, height| gameplay.fluid_at(feet, height);
+                    playing.debris.set_density(self.quality.particle_density);
                     playing.debris.draw(
                         renderer,
                         vfs,

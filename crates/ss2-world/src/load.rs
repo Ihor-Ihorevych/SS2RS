@@ -1816,6 +1816,7 @@ impl Loader<'_> {
                         .collect(),
                     indices: Vec::new(),
                     lightmap_uvs: None,
+                    tangents: Some(part.mesh.vertices.iter().map(|v| v.tangent).collect()),
                 };
                 for t in part.mesh.indices.as_chunks::<3>().0 {
                     let count = t.iter().filter(|&&i| follows[i as usize]).count();
@@ -2305,6 +2306,7 @@ impl Loader<'_> {
                     append_uv_stream(uvs, surface, Some(map));
                 }
                 append_surface(&mut parts[i].mesh, surface, uv_map, lightmap_stream);
+                append_tangents(&mut parts[i].mesh, surface);
             };
         for (surface, material) in surfaces.iter().zip(materials) {
             let glass = material.as_ref().is_some_and(is_glass);
@@ -2335,7 +2337,11 @@ impl Loader<'_> {
         }
         let mut kept = Vec::with_capacity(parts.len());
         let mut left_out = Vec::new();
-        for part in parts {
+        for mut part in parts {
+            // Only the later configs and the bump-mapped ones read them (T04-105).
+            if self.materials[part.material as usize].passes.is_empty() {
+                part.mesh.tangents = None;
+            }
             match part.mesh.validate() {
                 Ok(()) if !part.mesh.indices.is_empty() => kept.push(part),
                 Ok(()) => {}
@@ -3836,6 +3842,17 @@ fn append_surface(
     }
     mesh.indices
         .extend(surface.indices.iter().map(|i| base + u32::from(*i)));
+}
+
+/// The tangents of `surface`, which [`append_surface`] has just added to `mesh` (T04-105): its stream, and zeros where it
+/// has none; `mesh` gets none at all while no surface of it has any.
+fn append_tangents(mesh: &mut MeshData, surface: &Surface) {
+    if surface.tangents.is_none() && mesh.tangents.is_none() {
+        return;
+    }
+    let before = mesh.vertices.len() - surface.positions.len();
+    let tangents = mesh.tangents.get_or_insert_with(|| vec![[0.0; 4]; before]);
+    tangents.extend((0..surface.positions.len()).map(|i| skin::tangent_of(surface, i)));
 }
 
 /// A model's own collision mesh as collision: its vertices and triangles as stored.
