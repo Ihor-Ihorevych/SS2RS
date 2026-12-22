@@ -651,6 +651,9 @@ fn a_specular_pass_adds_the_highlight_of_the_average_light() {
 /// highlight's colour is not black.
 #[test]
 fn a_normal_map_turns_the_average_lights_part_of_the_light() {
+    use ss2_render_api::material_animation::{
+        MaterialCurve, ShadeAnimation, ShadeTarget, ShadeTrack,
+    };
     use ss2_render_api::particles::ParticleBlend;
     use ss2_render_api::scene_data::{
         NormalMappedMaterial, SceneLight, SceneLightKind, ShadeMaterial, TiledTexture,
@@ -689,7 +692,11 @@ fn a_normal_map_turns_the_average_lights_part_of_the_light() {
         },
     }]))
     .unwrap();
-    let mut shot = |map: Option<TextureHandle>, specular: f32| {
+    let mut shot_at = |map: Option<TextureHandle>,
+                       specular: f32,
+                       animation: Option<std::sync::Arc<ShadeAnimation>>,
+                       time: f64| {
+        r.set_animation_time(time);
         let wall = WorldBatch {
             passes: vec![crate::PassLook {
                 texture: None,
@@ -706,6 +713,7 @@ fn a_normal_map_turns_the_average_lights_part_of_the_light() {
                     power: 10.0,
                     height: None,
                     blend: ParticleBlend::Opaque,
+                    animation,
                 }),
                 replaces_base: true,
             }],
@@ -715,7 +723,25 @@ fn a_normal_map_turns_the_average_lights_part_of_the_light() {
         let img = r.render_world_to_image(&camera(), None, SKY).unwrap();
         px(&img, 32, 32)
     };
+    // T04-135: its modifiers run at the animation clock (black at the start of the cycle, white half way).
+    let glow = std::sync::Arc::new(ShadeAnimation {
+        tracks: vec![ShadeTrack {
+            target: ShadeTarget::Colour,
+            period: 2.0,
+            curve: MaterialCurve::Gradient(vec![
+                (0.0, 0xFF00_0000),
+                (0.5, 0xFFFF_FFFF),
+                (1.0, 0xFF00_0000),
+            ]),
+        }],
+        base: ([1.0, 1.0], [0.0, 0.0], 0.0),
+    });
     // (0x40 + 0x10) / 255 of light, the grey diffuse 0.502, times 4: 161.
+    let dark = shot_at(Some(flat), 0.0, Some(glow.clone()), 0.0);
+    assert!(dark[0] < 6, "{dark:?}");
+    let bright = shot_at(Some(flat), 0.0, Some(glow), 1.0);
+    assert!(close(bright, [161, 161, 161, 255], 5), "{bright:?}");
+    let mut shot = |map, specular| shot_at(map, specular, None, 0.0);
     let facing = shot(Some(flat), 0.0);
     assert!(close(facing, [161, 161, 161, 255], 4), "{facing:?}");
     let none = shot(None, 0.0);

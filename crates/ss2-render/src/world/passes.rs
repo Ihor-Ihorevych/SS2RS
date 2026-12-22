@@ -13,14 +13,15 @@
 
 use std::sync::OnceLock;
 
+use ss2_render_api::material_animation::ShadeFrame;
 use ss2_render_api::particles::ParticleBlend;
 use ss2_render_api::scene_data::{NormalMappedMaterial, ReflectionMaterial, SpecularMaterial};
 use ss2_render_api::skinning::SkinnedVertex;
 use wgpu::util::DeviceExt;
 
 use super::{
-    AnimatedMaterial, DEPTH_FORMAT, GpuTexture, INSTANCE_FLOATS, ShadeLook, TextureHandle,
-    WorldGpu, fog_neutral,
+    AnimatedMaterial, AnimatedUniform, DEPTH_FORMAT, GpuTexture, INSTANCE_FLOATS, ShadeLook,
+    TextureHandle, WorldGpu, fog_neutral,
 };
 use crate::context::RenderError;
 use crate::particles::blend_state;
@@ -107,7 +108,16 @@ pub(crate) fn replaced_blend(passes: &[GpuPass]) -> Option<Option<usize>> {
 }
 
 /// The floats of a program pass's uniform (`Pass` in `passes.wgsl`).
-const PASS_FLOATS: usize = 40;
+pub(super) const PASS_FLOATS: usize = 40;
+
+/// Write what a normal-mapped pass's modifiers change into its uniform: the colour, the diffuse map's mapping and the
+/// normal map's tiling (its look's first shade texture).
+pub(super) fn write_normal_mapped_frame(u: &mut [f32; PASS_FLOATS], frame: &ShadeFrame) {
+    u[4..8].copy_from_slice(&frame.colour);
+    u[20..23].copy_from_slice(&frame.base_uv[..3]);
+    u[24..27].copy_from_slice(&frame.base_uv[3..]);
+    u[28..32].copy_from_slice(&frame.layer_uv[0]);
+}
 
 /// The pipelines and layouts of the passes.
 pub(crate) struct PassesGpu {
@@ -579,7 +589,8 @@ impl WorldGpu {
                             .chain([&n.bump_strength, &n.power])
                             .chain(n.height.iter().flat_map(|h| [&h.scale, &h.bias]))
                             .chain(n.normal.iter().flat_map(|t| &t.uv))
-                            .all(|c| c.is_finite());
+                            .all(|c| c.is_finite())
+                            && n.animation.as_ref().is_none_or(|a| a.is_valid());
                         if !finite {
                             return Err(RenderError::World(format!(
                                 "a normal-mapped pass with a non-finite number: {n:?}"
@@ -619,7 +630,7 @@ impl WorldGpu {
                 let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("material pass"),
                     contents: bytemuck::cast_slice(&uniform),
-                    usage: wgpu::BufferUsages::UNIFORM,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 });
                 let (base_view, base_sampler) = self.sampled(base);
                 let view = |t: Option<&'a GpuTexture>| t.map_or(&self.white, |t| &t.view);
@@ -663,7 +674,23 @@ impl WorldGpu {
                         },
                     ],
                 });
-                (PassShader::Program, material, None)
+                let animated = match program {
+                    PassLookProgram::NormalMapped(n) => {
+                        n.animation.clone().map(|animation| AnimatedMaterial {
+                            buffer: params,
+                            uniform: AnimatedUniform::NormalMapped(uniform),
+                            frame: ShadeFrame {
+                                colour: n.colour,
+                                base_uv: n.base_uv,
+                                layer_uv: [n.normal.map_or([1.0, 1.0, 0.0, 0.0], |t| t.uv); 4],
+                                add_colour: [0.0; 3],
+                            },
+                            animation,
+                        })
+                    }
+                    _ => None,
+                };
+                (PassShader::Program, material, animated)
             }
         };
         self.passes.pipelines(device, shader, mode);

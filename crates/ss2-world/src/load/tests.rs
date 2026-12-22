@@ -3265,7 +3265,7 @@ fn a_first_specular_or_reflection_config_is_drawn_by_its_own_program() {
 }
 
 /// T04-134: a first normal-mapped config is drawn by its own program in place of the plain draw, with the original's
-/// clamps and defaults; one whose modifiers scroll its diffuse texture keeps the moving shade look.
+/// clamps and defaults, and with its modifiers.
 #[test]
 fn a_normal_mapped_config_is_drawn_by_its_own_program() {
     use ss2_format_mtr::{ShaderClass, ShaderConfig};
@@ -3335,8 +3335,39 @@ fn a_normal_mapped_config_is_drawn_by_its_own_program() {
     let PassProgram::NormalMapped(n) = &loader.materials[id as usize].passes[0].program else {
         panic!("a normal-mapped pass");
     };
-    assert!(n.normal.is_none() && n.height.is_none());
+    assert!(n.normal.is_none() && n.height.is_none() && n.animation.is_none());
     assert_eq!(n.power, 10.0);
+
+    // T04-135: modifiers scroll its diffuse map and its normal map (a waterfall).
+    let line = |target: &str| ss2_format_mtr::Modifier {
+        class: "CFloatGraphShaderModifier".into(),
+        value: None,
+        target: target.into(),
+        source: String::new(),
+        period: Some(5.0),
+        gradient: Vec::new(),
+        graph: Some(ss2_format_mtr::Graph {
+            kind: ss2_format_mtr::GraphKind::Linear { frequency: 1.0 },
+            stretch: [1.0, 1.0],
+            points: vec![[0.0, 0.0], [1.0, -1.0]],
+        }),
+    };
+    let mut fall = wall;
+    fall.configs[0].modifiers = vec![line("diffuse offset V"), line("normal offset V")];
+    let (id, _, _) = loader.material(Some(&fall));
+    let data = &loader.materials[id as usize];
+    assert!(data.shade.is_none());
+    let PassProgram::NormalMapped(n) = &data.passes[0].program else {
+        panic!("a normal-mapped pass");
+    };
+    let targets: Vec<ShadeTarget> = (n.animation.as_ref().unwrap().tracks.iter())
+        .map(|t| t.target)
+        .collect();
+    let offset = |layer| ShadeTarget::Offset { layer, axis: 1 };
+    assert_eq!(
+        targets,
+        [offset(ShadeLayer::Base), offset(ShadeLayer::Shade(0))]
+    );
 }
 
 /// T04-083: a reflection config with a bump map and a height map (`.30`) is drawn by its parallax variant, with the

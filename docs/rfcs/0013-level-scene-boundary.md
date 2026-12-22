@@ -1153,8 +1153,9 @@ pass as the disc of amendment 38; the renderer only draws the picture:
 
 - `PassProgram::NormalMapped(NormalMappedMaterial)` is new, and `ss2_render::PassLookProgram::NormalMapped` with it: the
   original's normal-mapped lighting (`docs/re/mtr.md`, "Normal-mapped"). A first config of the class replaces its draw as a
-  specular one does (amendment 27); a later one is a pass (amendment 26). One whose modifiers move or recolour its diffuse
-  map stays the shade look of amendment 22.
+  specular one does (amendment 27); a later one is a pass (amendment 26). Its `animation`
+  (T04-135) runs the modifiers of its colour, diffuse map and normal map (as the first shade texture's tiling), so a
+  waterfall is no longer the shade look of amendment 22.
 - `WaterMaterial::full_bright` and `ss2_render::WaterBatch::full_bright` are new. Water is lit by the level's lights around
   it (amendment 19) in place of a constant, or by a half light when full bright or without lights; without a mask texture
   the mask is mid grey.

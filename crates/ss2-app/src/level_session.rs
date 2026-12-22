@@ -650,6 +650,7 @@ pub(crate) fn pass_looks(
                             })
                         }),
                         blend: n.blend,
+                        animation: n.animation.clone(),
                     },
                 ),
             };

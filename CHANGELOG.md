@@ -32,7 +32,7 @@ The first release, a **beta**: the campaign and co-op can be played, and rough e
   event fire late; loading the last save or restarting the chapter can help.
 - Co-op is young. Your position can jump slightly when enemies hit you on a slow connection, and all players need the same build.
 - Playing co-op over the internet needs a forwarded UDP port or a tunnel on the host's side. Joining through a tunnel is untested.
-- Wide bosses can pass through scenery. Water, glass and some special surfaces look different from the original.
+- Wide bosses can pass through scenery. Glass and some special surfaces look different from the original.
 - Mods and a dedicated server are not supported yet.
 - Android has been tried on one phone only. A new APK may have to be installed after removing the old one, which deletes its saves.
 - On purpose, unlike the original: your own weapons do not destroy houses, towers and walls.
