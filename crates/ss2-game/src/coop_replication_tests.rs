@@ -1859,6 +1859,26 @@ fn a_one_shot_static_sound_survives_the_replicas_rebuild() {
     assert_eq!(replica.gameplay_mut().take_static_sound_commands(), [once]);
 }
 
+/// T08-022c: a co-op save loaded by one player alone has no ghost of the other.
+#[test]
+fn a_co_op_save_loaded_alone_has_one_player() {
+    let (mut host, _) = pair();
+    host.seat_player(PlayerSlot(1), "A");
+    host.step_seats(&[], DT);
+    assert_eq!(host.player_count(), 2);
+    assert_eq!(host.gameplay().players().count(), 2);
+    let bytes = host.save_state().expect("encodes");
+    let mut alone = session();
+    alone.load_state(&bytes).expect("loads");
+    assert_eq!(alone.player_count(), 1);
+    assert_eq!(alone.gameplay().players().count(), 1);
+    // With the player there again it is two.
+    assert!(alone.seat_player(PlayerSlot(1), "A"));
+    alone.step_seats(&[], DT);
+    assert_eq!(alone.player_count(), 2);
+    assert_eq!(alone.gameplay().players().count(), 2);
+}
+
 /// T08-083: the co-op copy of the sound commands is not saved, a save that has it loads, and a host goes on copying.
 #[test]
 fn the_static_sound_tap_is_not_saved() {

@@ -695,6 +695,8 @@ struct App {
     /// level's chapter start by [`App::enter_play`]. `None` for every load that is not a level
     /// change (a fresh pick, "Restart Level").
     pending_carry: Option<PlayerCarry>,
+    /// T08-022c: what the other players of a co-op game bring into the level being loaded, by name.
+    pending_team: Vec<(String, PlayerCarry)>,
     /// T09-577: a chapter has begun, and the automatic save is to be made of it.
     autosave_due: bool,
     /// T10-045: the saved game to lay over the level being loaded (module `saves`).
@@ -1013,6 +1015,7 @@ impl App {
             dynres: DynamicResolution::new(DynamicResolutionConfig::default(), 1.0)
                 .expect("the default dynamic-resolution config and ceiling are valid"),
             pending_carry: None,
+            pending_team: Vec::new(),
             autosave_due: false,
             pending_load: None,
             profiles: None,
@@ -1264,6 +1267,7 @@ impl App {
         // and held weapon, raised by what was carried from the level before. A level without one
         // (the test room) has the default weapons and the Colt up.
         let carried = self.pending_carry.take();
+        let mut team = std::mem::take(&mut self.pending_team);
         let chapter = session.gameplay().chapter_start();
         let mut start = chapter
             .cloned()
@@ -1305,7 +1309,8 @@ impl App {
             // As with a chapter: read them from the state the save leaves.
             ready_particles = None;
         }
-        if let Some(save) = saved {
+        if let Some(mut save) = saved {
+            team = std::mem::take(&mut save.info.team);
             match saves::apply_save(save, &mut session, &mut weapons, combo_weapons) {
                 Ok(()) => {
                     // T09-583: the levels after this one are loaded at the saved game's difficulty.
@@ -1373,7 +1378,7 @@ impl App {
             animation_time: 0.0,
             weapons,
             weapon_cache,
-            seat_weapons: Default::default(),
+            seat_weapons: crate::seat_weapons::SeatWeapons::with_team(team),
             ammo_quiet: 1.0,
             viewmodel: None,
             viewmodel_loaded_for: None,
@@ -1547,6 +1552,7 @@ impl App {
         self.level_end = None;
         self.pending_load = None;
         self.pending_carry = None;
+        self.pending_team.clear();
         self.autosave_due = false;
         self.close_slots();
         self.phase = None;
@@ -1602,6 +1608,7 @@ impl App {
         }
         // T09-579: nothing of an earlier game.
         self.pending_carry = None;
+        self.pending_team.clear();
         let entries = self.levels.entries();
         let first = entries
             .iter()
@@ -1659,6 +1666,7 @@ impl App {
                     Some(PickerCommand::Start(id)) => {
                         // T09-579: a level picked on its own starts from its chapter alone.
                         self.pending_carry = None;
+                        self.pending_team.clear();
                         self.start_loading(&id);
                     }
                     Some(PickerCommand::Back) => {
@@ -1976,6 +1984,11 @@ impl App {
     /// outgoing session's scene and `.wld` bytes; since T02-021 a level keeps no CPU copy of its textures once they
     /// are on the GPU, and loading it again on the worker thread also takes the collision build off the frame.
     fn restart_level(&mut self) {
+        // T08-022c: the level is the host's to start again.
+        if self.is_coop_client() {
+            self.note("Only the host can restart the level");
+            return;
+        }
         let Some(Phase::Playing(playing)) = &self.phase else {
             return;
         };
@@ -2819,6 +2832,8 @@ impl App {
                     if let Some(id) = &next_id {
                         let carry = carry_from_playing(playing);
                         self.pending_carry = Some(carry.clone());
+                        // T08-022c: the others keep what they hold too.
+                        self.pending_team = playing.seat_weapons.team();
                         // T10-077: a client's own campaign is not where the host's game is.
                         if !self.coop.as_ref().is_some_and(|c| c.is_client()) {
                             self.autosave_next_level(id, carry);

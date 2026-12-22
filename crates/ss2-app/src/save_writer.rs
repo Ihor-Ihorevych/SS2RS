@@ -87,6 +87,7 @@ mod tests {
                 level_name: "Jungle".into(),
                 name: name.into(),
                 carry: None,
+                team: Vec::new(),
                 difficulty: None,
             },
             weapons: None,
