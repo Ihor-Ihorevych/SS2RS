@@ -312,6 +312,7 @@ mod tests {
         std::fs::create_dir_all(&folder).expect("folder");
         let info = ss2_game::save_game::SaveInfo {
             carry: None,
+            team: Vec::new(),
             difficulty: None,
             level_id: "1_1_jungle".to_string(),
             level_name: "Jungle".to_string(),

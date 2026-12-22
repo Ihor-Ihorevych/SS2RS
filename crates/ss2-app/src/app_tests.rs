@@ -1876,6 +1876,11 @@ fn a_co_op_client_waits_on_the_statistics_for_the_host() {
     a.autosave();
     crate::save_writer::flush();
     assert!(!file.exists(), "a client's game is not saved over its own");
+    // T08-022c: nor does a client load a game or start the level again by itself.
+    let only_host = |e: String| e.contains("only the host");
+    assert!(a.write_save("mine.ss2save", "").is_err_and(only_host));
+    assert!(a.load_save(Some(file.clone())).is_err_and(only_host));
+    a.restart_level();
     a.show_statistics(Some(TEST_ROOM_ID.to_string()));
     a.dispatch(UiInput::Nav(NavInput::Activate));
     a.dispatch(UiInput::Nav(NavInput::Activate));

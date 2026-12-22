@@ -41,6 +41,9 @@ pub struct SaveInfo {
     /// The difficulty of the game (T09-583): a save of a level still to be started has no state to
     /// hold it. `None` in a save of an older build.
     pub difficulty: Option<Difficulty>,
+    /// T08-022c: what the other players of a co-op game held, by the name each goes by: a player who joins the loaded
+    /// game under that name gets it back. Empty in a game played alone and in a save of an older build.
+    pub team: Vec<(String, PlayerCarry)>,
 }
 
 impl SaveInfo {

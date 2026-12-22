@@ -13,6 +13,7 @@
 
 use std::collections::BTreeMap;
 
+use ss2_game::campaign::PlayerCarry;
 use ss2_game::chapter_start;
 use ss2_game::coop::{NetInput, PlayerSlot, held, pressed};
 use ss2_game::play::PlaySession;
@@ -25,6 +26,16 @@ use ss2_vfs::Vfs;
 /// The weapon a seat starts with when its level names none (the Colt).
 const DEFAULT_WEAPON: u16 = 12;
 
+/// How many players who are not here are remembered (T08-022c); the one gone longest is forgotten.
+const MAX_AWAY: usize = 16;
+
+/// Who sits in a seat, with the health and armour of the last step.
+struct Seated {
+    name: String,
+    health: f32,
+    armor: f32,
+}
+
 /// One inventory per non-local seat.
 #[derive(Default)]
 pub struct SeatWeapons {
@@ -35,6 +46,11 @@ pub struct SeatWeapons {
     fired: Vec<(PlayerSlot, u16, u32)>,
     /// The seats whose Serious Bomb went off in this frame (T08-048).
     bombed: Vec<PlayerSlot>,
+    /// Who sits in each seat of `by_slot`.
+    who: BTreeMap<PlayerSlot, Seated>,
+    /// What players who are not here held, by name (T08-022c): brought from the level before or a saved game, or left
+    /// behind by a player whose connection broke. Whoever sits down under the name gets it.
+    away: Vec<(String, PlayerCarry)>,
 }
 
 /// The weapon switch a seat's input asks for: the number key `weapon` (`0` for none).
@@ -50,6 +66,53 @@ pub fn fire_held_of(input: &NetInput, alive: bool, riding: bool, hands_busy: boo
 }
 
 impl SeatWeapons {
+    /// The seats of a level that `team` comes into, each player with what he held.
+    #[must_use]
+    pub fn with_team(team: Vec<(String, PlayerCarry)>) -> Self {
+        Self {
+            away: team,
+            ..Self::default()
+        }
+    }
+
+    /// What every other player holds, by name, for the next level or a saved game; those who are not here now included.
+    #[must_use]
+    pub fn team(&self) -> Vec<(String, PlayerCarry)> {
+        let here = self.by_slot.iter().filter_map(|(slot, weapons)| {
+            let who = self.who.get(slot)?;
+            let carry = chapter_start::carry_of(Some(weapons), who.health, who.armor);
+            Some((who.name.clone(), carry))
+        });
+        here.chain(self.away.iter().cloned()).collect()
+    }
+
+    /// Put the weapons of players who left aside, for when they come back.
+    fn part(&mut self, session: &PlaySession) {
+        let gone: Vec<PlayerSlot> = self
+            .who
+            .iter()
+            .filter(|(slot, who)| session.player_name(**slot) != Some(who.name.as_str()))
+            .map(|(slot, _)| *slot)
+            .collect();
+        for slot in gone {
+            self.seen.remove(&slot);
+            if let (Some(who), Some(weapons)) = (self.who.remove(&slot), self.by_slot.remove(&slot))
+            {
+                let carry = chapter_start::carry_of(Some(&weapons), who.health, who.armor);
+                self.away.push((who.name, carry));
+            }
+        }
+        let over = self.away.len().saturating_sub(MAX_AWAY);
+        self.away.drain(..over);
+    }
+
+    /// What the player `name` left here, taken once.
+    fn take_away(&mut self, name: &str) -> Option<PlayerCarry> {
+        // The newest: a player may have left more than once.
+        let at = self.away.iter().rposition(|(n, _)| n == name)?;
+        Some(self.away.remove(at).1)
+    }
+
     /// Step every seated player but the local one by `dt`.
     pub fn step(
         &mut self,
@@ -60,8 +123,7 @@ impl SeatWeapons {
     ) {
         let local = session.local_player();
         let seated = session.seated();
-        self.by_slot.retain(|slot, _| seated.contains(slot));
-        self.seen.retain(|slot, _| seated.contains(slot));
+        self.part(session);
         for slot in seated.into_iter().filter(|s| *s != local) {
             self.step_seat(session, slot, cache, vfs, dt);
         }
@@ -90,23 +152,36 @@ impl SeatWeapons {
         };
         // A death or a continue gives the seat its chapter's weapons again.
         let boot = session.as_seat(slot, |s| s.take_boot()).flatten();
-        let weapons = match self.by_slot.entry(slot) {
-            std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
-            std::collections::btree_map::Entry::Vacant(e) => {
-                let start = session.gameplay().chapter_start().cloned();
-                let mut start = start.unwrap_or_default().level_start(None);
-                if start.preferred_weapon.is_none() {
-                    start.preferred_weapon = Some(DEFAULT_WEAPON.to_string());
-                }
-                e.insert(chapter_start::armed(
-                    &start,
-                    DEFAULT_WEAPON,
-                    AutoChangeWeapon::OnlyIfStronger,
-                    cache,
-                    vfs,
-                ))
+        if !self.by_slot.contains_key(&slot) {
+            let name = session.player_name(slot).unwrap_or_default().to_owned();
+            let carried = self.take_away(&name);
+            let start = session.gameplay().chapter_start().cloned();
+            let mut start = start.unwrap_or_default().level_start(carried.as_ref());
+            if start.preferred_weapon.is_none() {
+                start.preferred_weapon = Some(DEFAULT_WEAPON.to_string());
             }
+            if carried.is_some() {
+                session.as_seat(slot, |s| {
+                    s.raise_vitals_floor(start.health as f32, start.armor as f32);
+                });
+            }
+            let auto = AutoChangeWeapon::OnlyIfStronger;
+            let armed = chapter_start::armed(&start, DEFAULT_WEAPON, auto, cache, vfs);
+            self.by_slot.insert(slot, armed);
+            let who = Seated {
+                name,
+                health: 0.0,
+                armor: 0.0,
+            };
+            self.who.insert(slot, who);
+        }
+        let Some(weapons) = self.by_slot.get_mut(&slot) else {
+            return;
         };
+        if let Some(who) = self.who.get_mut(&slot) {
+            let vitals = session.as_seat(slot, |s| (s.vitals().health(), s.vitals().armor()));
+            (who.health, who.armor) = vitals.unwrap_or_default();
+        }
         if let Some(boot) = boot {
             let before = session
                 .as_seat(slot, |s| {
@@ -219,6 +294,55 @@ impl SeatWeapons {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn session() -> PlaySession {
+        let room = std::sync::Arc::new(ss2_world::scene::LevelScene::test_room());
+        let physics = ss2_world::collision::build_static(&room).unwrap();
+        PlaySession::new(room, physics)
+    }
+
+    /// The team as `(name, owns the minigun, bullets)`.
+    fn held_by(seats: &SeatWeapons) -> Vec<(String, bool, Option<u32>)> {
+        let of = |(name, c): (String, PlayerCarry)| {
+            (
+                name,
+                c.weapons.contains_key("5"),
+                c.ammo.get("Bullets").copied(),
+            )
+        };
+        seats.team().into_iter().map(of).collect()
+    }
+
+    /// T08-022c: a joined player keeps the weapons through a level change, and through a broken connection.
+    #[test]
+    fn a_player_gets_back_what_he_held_by_his_name() {
+        let vfs = ss2_vfs::MemoryVfs::new();
+        let mut cache = WeaponDataCache::new(false);
+        let ann = PlayerCarry {
+            health: 150,
+            armor: 40,
+            weapons: [("5".to_string(), 1)].into(),
+            ammo: [("Bullets".to_string(), 77)].into(),
+            ..PlayerCarry::default()
+        };
+        let mut seats = SeatWeapons::with_team(vec![("Ann".into(), ann)]);
+        let mut s = session();
+        assert!(s.seat_player(PlayerSlot(1), "Bob") && s.seat_player(PlayerSlot(2), "Ann"));
+        seats.step(&mut s, &mut cache, &vfs, 0.01);
+        let both = [
+            ("Bob".to_string(), false, None),
+            ("Ann".to_string(), true, Some(77)),
+        ];
+        assert_eq!(held_by(&seats), both);
+        assert!(s.player_info(PlayerSlot(2)).unwrap().health >= 150.0);
+
+        // Ann's connection breaks; she comes back into Bob's old seat.
+        s.unseat_player(PlayerSlot(2));
+        s.unseat_player(PlayerSlot(1));
+        assert!(s.seat_player(PlayerSlot(1), "Ann"));
+        seats.step(&mut s, &mut cache, &vfs, 0.01);
+        assert_eq!(held_by(&seats), [both[1].clone(), both[0].clone()]);
+    }
 
     #[test]
     fn a_weapon_key_asks_for_a_slot_and_zero_for_nothing() {
