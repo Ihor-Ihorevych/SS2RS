@@ -2908,6 +2908,8 @@ pub struct GameplayWorld {
     /// `ReportDamage` requests on entities without a puppet runtime to arm (T09-076, `queries`
     /// module docs).
     damage_reports: std::collections::BTreeSet<EntityId>,
+    /// Players whose next hurt a script asked to hear of (`ReportDamage`, T09-772).
+    player_reports: std::collections::BTreeSet<EntityId>,
     /// Points the world info's `macAddScore` gave since the last
     /// [`Self::take_script_score`] (`score` module).
     script_score: i64,
@@ -3087,6 +3089,7 @@ impl GameplayWorld {
             campaign_end: Default::default(),
             macro_idle: std::collections::BTreeSet::new(),
             damage_reports: std::collections::BTreeSet::new(),
+            player_reports: std::collections::BTreeSet::new(),
             script_score: 0,
             single_player: true,
             picks: pick::Picks::default(),
@@ -3961,6 +3964,10 @@ impl GameplayWorld {
             }
             // T09-027b: the scripts waiting for this puppet's death (`DoDying`'s `Died`).
             self.raise_spawner_event("Died", *id);
+            // T09-772: scripts wait for a turret's `Destroyed` (stand-in: at its death).
+            if self.is_turret_character(*id) {
+                self.raise_spawner_event("Destroyed", *id);
+            }
             // T09-074: credit this death back to whatever spawner made it, if any
             // (`Self::credit_spawnee_death` module docs) — before the corpse/destroy bookkeeping
             // below, which does not touch `spawned_by`.
@@ -4292,7 +4299,7 @@ impl GameplayWorld {
     /// today, module docs there). Returns the player's own [`EntityId`] ([`player_entity_id`]).
     pub fn sync_player(&mut self, slot: u32, position: Vec3, alive: bool, health: f32) -> EntityId {
         let id = player_entity_id(slot);
-        self.players.insert(
+        let before = self.players.insert(
             id,
             PlayerRecord {
                 position,
@@ -4300,7 +4307,40 @@ impl GameplayWorld {
                 health,
             },
         );
+        // A replica runs no scripts, so nothing drains its events.
+        if let Some(before) = before.filter(|_| !self.replica_mode) {
+            // T09-772: a player is a puppet to the scripts: its first hurt after
+            // `ReportDamage` is `Damaged`, and its death `Died`.
+            if health < before.health && self.player_reports.remove(&id) {
+                self.send_player_event("Damaged", id);
+            }
+            if before.alive && !alive {
+                self.send_player_event("Died", id);
+            }
+        }
         id
+    }
+
+    /// Whether `id` is a turret character (`STurretCharacterEntity`).
+    fn is_turret_character(&self, id: EntityId) -> bool {
+        self.model
+            .world()
+            .class_of(id)
+            .ok()
+            .and_then(|c| self.model.world().registry().class_name(c))
+            .is_some_and(|n| n.ends_with("TurretCharacterEntity"))
+    }
+
+    /// Queue `name` on player `id` for the next round of script events.
+    fn send_player_event(&mut self, name: &str, id: EntityId) {
+        self.triggers.send_after(
+            crate::triggers::GameEvent::Named {
+                name: name.into(),
+                object: Some(id),
+            },
+            0.0,
+            TRIGGER_TICK_HZ,
+        );
     }
 
     /// Forget `slot`'s player (T08-035: it left the session): its record, hull and seat on a ride.

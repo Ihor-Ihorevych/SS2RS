@@ -278,3 +278,22 @@ fn a_client_is_reset_after_the_host_restarts_the_chapter() {
     );
     assert!(client.take_restored());
 }
+
+/// T09-772: `macResetWorldToCurrentChapter` (the Pyramid's arena in co-op) restarts the chapter.
+#[test]
+fn a_script_can_reset_the_world_to_the_current_chapter() {
+    let (mut s, second, enemy) = level();
+    s.update(&PlayInput::default(), DT);
+    assert!(s.gameplay.activate_chapter(second));
+    s.update(&PlayInput::default(), DT);
+    kill(&mut s, enemy);
+    assert!(s.gameplay.puppet(enemy).is_none_or(|p| !p.alive));
+
+    s.gameplay.ask_world_reset_for_test();
+    s.update(&PlayInput::default(), DT);
+
+    assert!(s.take_restored());
+    assert!(s.gameplay.puppet(enemy).is_some(), "the enemy is back");
+    assert_eq!(s.gameplay.current_chapter(), Some(second));
+    assert_eq!(s.deaths(), 0);
+}

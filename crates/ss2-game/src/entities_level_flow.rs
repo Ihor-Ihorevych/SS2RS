@@ -81,6 +81,8 @@ const THINK_WAIT_MOVER: u32 = 1;
 const THINK_ANIM_FINISHED: u32 = 2;
 /// Think ids of the static sound: the end of a `PlayOnce`, the end of a `PlayOnceWait`.
 const THINK_SOUND_STOP: u32 = 3;
+/// How long a `SetText` line stays (T09-772).
+const SCRIPT_TEXT_SECONDS: f32 = 5.0;
 const THINK_SOUND_WAIT_END: u32 = 4;
 
 /// Most script lines kept while nobody takes them (the oldest is dropped).
@@ -775,6 +777,24 @@ impl GameplayWorld {
         name: &str,
         args: &[MacroValue],
     ) -> Option<ActionOutcome> {
+        // T09-772 (`SetText(configuration, text, _)` of a player or a camera): a title written
+        // over the screen. Stand-in: it is shown to everybody as a message line for
+        // [`SCRIPT_TEXT_SECONDS`], not with the text effect's own looks and length.
+        if name == "SetText" {
+            let text = args.get(1).and_then(MacroValue::as_str).unwrap_or("");
+            if !text.is_empty() {
+                self.flow_push_message(ScriptMessage {
+                    player: ScriptMessage::everyone(),
+                    speaker: Speaker::Player,
+                    sound: None,
+                    text: text.to_string(),
+                    stay: SCRIPT_TEXT_SECONDS,
+                    jingle: None,
+                    clear: false,
+                });
+            }
+            return Some(ActionOutcome::Done);
+        }
         if targets.iter().all(|t| self.movers.contains_key(t)) {
             return self.flow_mover_action(targets, name, args);
         }

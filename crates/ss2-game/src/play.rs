@@ -1337,6 +1337,10 @@ impl PlaySession {
         if !world {
             return;
         }
+        // T09-772: a script's reset of the world to the current chapter.
+        if self.gameplay.take_chapter_reset() && self.restart_from_script() {
+            return;
+        }
         if self.return_pending {
             self.return_to_chapter(ResetKind::Death);
             // The team starts the chapter again together.

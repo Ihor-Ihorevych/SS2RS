@@ -1398,3 +1398,84 @@ fn a_placement_is_built_taken_apart_and_put_on_a_puppet() {
     let puppet = world.puppet(id).expect("puppet");
     assert_eq!(puppet.position, Vec3::new(5.0, 0.0, 7.0));
 }
+
+// ---- T09-772: players and turrets as the scripts see them -----------------------------------
+
+#[test]
+fn a_player_tells_its_first_hurt_after_report_damage_and_its_death() {
+    let mut world = GameplayWorld::new();
+    let player = world.sync_player(0, Vec3::ZERO, true, 100.0);
+    world.set_event_log(true);
+    let heard = |world: &mut GameplayWorld| -> Vec<String> {
+        world.think_triggers(1.0 / 60.0, Vec3::new(1.0e6, 0.0, 0.0));
+        world
+            .take_event_log()
+            .into_iter()
+            .filter(|(n, o)| *o == Some(player) && (n == "Damaged" || n == "Died"))
+            .map(|(n, _)| n)
+            .collect()
+    };
+    world.sync_player(0, Vec3::ZERO, true, 90.0);
+    assert!(heard(&mut world).is_empty(), "not asked for");
+    assert_eq!(
+        world.action_for_test(e(player), "ReportDamage", &[]),
+        ActionOutcome::Done
+    );
+    world.sync_player(0, Vec3::ZERO, true, 80.0);
+    assert_eq!(heard(&mut world), ["Damaged"]);
+    world.sync_player(0, Vec3::ZERO, true, 70.0);
+    assert!(heard(&mut world).is_empty(), "one-shot");
+    world.sync_player(0, Vec3::ZERO, false, 0.0);
+    assert_eq!(heard(&mut world), ["Died"]);
+    world.sync_player(0, Vec3::ZERO, false, 0.0);
+    assert!(heard(&mut world).is_empty(), "once");
+}
+
+#[test]
+fn a_dead_turret_is_also_destroyed() {
+    let mut world = GameplayWorld::new();
+    let turret = Record {
+        class: "STurretCharacterEntity".into(),
+        ..puppet_at(1, [0.0; 3], 10)
+    };
+    let ents = spawn(&mut world, &[turret, puppet_at(2, [5.0, 0.0, 0.0], 10)]);
+    world.set_event_log(true);
+    for &id in &ents {
+        world
+            .puppet_mut(id)
+            .expect("alive")
+            .receive_damage(DamageHit {
+                amount: 1.0e9,
+                damage_type: DamageType::Piercing,
+                dealer: crate::play::PLAYER_TARGET,
+                direction: Vec3::ZERO,
+                point: Vec3::ZERO,
+            });
+    }
+    let _ = world.sync_deaths();
+    let destroyed: Vec<_> = world
+        .take_event_log()
+        .into_iter()
+        .filter(|(n, _)| n == "Destroyed")
+        .map(|(_, o)| o)
+        .collect();
+    assert_eq!(destroyed, [Some(ents[0])]);
+}
+
+#[test]
+fn set_text_writes_a_line_for_everybody() {
+    let mut world = GameplayWorld::new();
+    let player = world.sync_player(0, Vec3::ZERO, true, 100.0);
+    let args = [
+        MacroValue::Null,
+        MacroValue::Str("Round one".into()),
+        MacroValue::Int(0),
+    ];
+    assert_eq!(
+        world.action_for_test(e(player), "SetText", &args),
+        ActionOutcome::Done
+    );
+    let lines = world.take_script_messages();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].text, "Round one");
+}
