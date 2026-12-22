@@ -34,7 +34,7 @@
 //! **Stand-ins**: the draw and the throw of a tool whose file could not be read take
 //! [`TOOL_SECONDS`] each; `PauseSpawning` stops the
 //! spawner (a later spawn command starts it again); the look target `macSetLookTarget` sets
-//! (T09-267, [`LookTarget`]) is what a blow needs, and is not drawn (the head and spine do not
+//! (T09-267, [`LookTarget`]) is what a blow needs, and what the upper body follows (T09-103; the head and spine did not
 //! turn to it). In
 //! `GameplayWorld` a registered boss is also neither knocked back nor stopped on its path (by a
 //! prop neither, T09-020f).
@@ -283,6 +283,29 @@ fn handler_ref(record: &Record) -> Option<u32> {
 }
 
 impl GameplayWorld {
+    /// Where the living puppet `id` wants to look, as a world heading and a pitch from its eyes in radians: at its
+    /// look target ([`super::PuppetRuntime::look_target`]), a player's head or a puppet's shoot target. `None`
+    /// without one: it looks straight ahead ([`crate::spine_look`]).
+    #[must_use]
+    pub fn look_direction(&self, id: EntityId) -> Option<(f32, f32)> {
+        let puppet = self.puppet(id)?;
+        let at = |id: EntityId| {
+            self.puppet(id)
+                .map(super::PuppetRuntime::shoot_target)
+                .or_else(|| {
+                    let hull = self.player_hulls.get(&id)?;
+                    Some(hull.feet + Vec3::Y * (hull.height * 0.9))
+                })
+                .or_else(|| self.entity_position(id))
+        };
+        let point = match puppet.look_target()? {
+            LookTarget::Foe(Foe::Player(i)) => at(player_entity_id(u32::try_from(i).ok()?)),
+            LookTarget::Foe(Foe::Puppet(other)) | LookTarget::Entity(other) => at(other),
+        }?;
+        let eye = puppet.eye_point(crate::ai::AiProfile::default().eye_height);
+        crate::spine_look::direction_to(eye, point)
+    }
+
     /// Give the placed puppets their own moment handlers (part of [`Self::spawn_level`]).
     pub(super) fn collect_boss_data(
         &mut self,

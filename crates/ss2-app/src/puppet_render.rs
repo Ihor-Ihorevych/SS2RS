@@ -119,6 +119,7 @@ use crate::level_session::{
     skinned_part_uvs, skinned_refraction,
 };
 use crate::script_anim::{Action, Base, Faded, Fades, Layers, ScriptAnims, base_pose, lay_over};
+use ss2_game::spine_look::{Look, LookParams};
 
 /// Position of `SPuppetBodyParams` among `SPuppetParams`'s own 18 declared members (module docs;
 /// `ep-schema.md`'s `SPuppetParams.2`).
@@ -271,6 +272,8 @@ fn is_action(intent: AnimIntent) -> bool {
 /// docs): its skinned mesh parts and the textures/materials they draw with.
 struct PuppetModel {
     skinned: SkinnedModelData,
+    /// How a walking character's upper body follows its look (T09-103).
+    look: Option<LookParams>,
     meshes: Vec<SkinnedMeshHandle>,
     textures: Vec<TextureHandle>,
     materials: Vec<MaterialData>,
@@ -367,6 +370,7 @@ fn load_and_upload(
     let bounds = idle_bounds(&skinned);
     Some(PuppetModel {
         skinned,
+        look: None,
         meshes,
         textures,
         materials: built.materials,
@@ -523,7 +527,11 @@ impl PuppetModelCache {
         if !self.models.contains_key(ep_path) {
             let model = match VfsPath::new(ep_path) {
                 Ok(path) => resolve_model_path(vfs, &path)
-                    .and_then(|model_path| load_and_upload(renderer, vfs, &model_path)),
+                    .and_then(|model_path| load_and_upload(renderer, vfs, &model_path))
+                    .map(|model| PuppetModel {
+                        look: LookParams::read(vfs, ep_path),
+                        ..model
+                    }),
                 Err(e) => {
                     tracing::warn!(ep_path, error = %e, "puppet params: bad path");
                     None
@@ -654,6 +662,9 @@ struct Slot {
     blended: Option<Vec<Mat4>>,
     /// `player` is its seat's sitting or moving clip: it rides (T09-169, [`rider::seat_clip`]).
     seated: bool,
+    /// Where a walking character's model and look are turned (T09-103); `None` before its first frame, on a seat,
+    /// knocked out or dead.
+    look: Option<Look>,
 }
 
 impl Slot {
@@ -679,6 +690,7 @@ impl Slot {
                 self.moving = old.moving;
                 self.body = old.body;
                 self.seated = old.seated;
+                self.look = old.look;
             }
             (None, Some(_)) => self.fades.replace(old.layers(), died),
             (_, None) => {}
@@ -878,6 +890,7 @@ pub(crate) fn rebuild(
                 fades: Fades::default(),
                 blended: None,
                 seated: false,
+                look: None,
             },
         );
         report.resolved += 1;
@@ -913,6 +926,7 @@ pub(crate) fn rebuild(
                 fades: Fades::default(),
                 blended: None,
                 seated: false,
+                look: None,
             },
         );
     }
@@ -943,6 +957,22 @@ fn tilt_gun(model: &SkinnedModelData, pose: &mut [BoneTransform], pitch: f32) {
         .find_map(|name| model.skeleton.index_of_name(name));
     if let Some(local) = bone.and_then(|b| pose.get_mut(b)) {
         local.rotation = (Quat::from_rotation_x(pitch) * local.rotation).normalize();
+    }
+}
+
+/// Turn the spine of a walking character in `pose` by the look angle `bend` (T09-103), each bone by its share on top
+/// of what its clip does. A bone the skeleton does not have is left out.
+fn bend_spine(
+    model: &SkinnedModelData,
+    pose: &mut [BoneTransform],
+    params: &LookParams,
+    bend: (f32, f32),
+) {
+    for bone in &params.bones {
+        let index = model.skeleton.index_of_name(&bone.name);
+        if let Some(local) = index.and_then(|b| pose.get_mut(b)) {
+            local.rotation = (local.rotation * params.turn_of(bone, bend)).normalize();
+        }
     }
 }
 
@@ -998,8 +1028,26 @@ pub(crate) fn pose(
         // A walking puppet's model follows it: the AI moves `PuppetRuntime::model_transform`
         // every tick, and without this the draw stayed where the last `rebuild` put it while the
         // real puppet attacked from somewhere else (or from behind a wall).
+        // T09-103: the model of a walking character follows its body at a turn a second at most, and its look goes
+        // to what it looks at.
+        let looker = model.look.as_ref().zip(world.puppet(id)).filter(|(_, p)| {
+            slot.living_intent.is_some()
+                && seat_clip.is_none()
+                && !p.fixed_mount
+                && p.anim != AnimIntent::KnockedOut
+        });
+        let (mut turned, mut bend) = (0.0, (0.0, 0.0));
+        slot.look = looker.map(|(params, puppet)| {
+            let front = puppet.model_transform.transform_vector3(Vec3::NEG_Z);
+            let body = ss2_game::facing::heading_of(front);
+            let mut look = slot.look.unwrap_or_else(|| Look::ahead(body, time));
+            look.step(params, body, world.look_direction(id), time);
+            turned = look.model_offset(body);
+            bend = look.bend(params);
+            look
+        });
         if seat_clip.is_none()
-            && let Some(moved) = moved_transform(slot, world.puppet(id))
+            && let Some(moved) = moved_transform(slot, world.puppet(id), turned)
         {
             for i in 0..slot.parts {
                 renderer
@@ -1120,13 +1168,17 @@ pub(crate) fn pose(
             let pitch = world.gun_pitch(id).filter(|_| living);
             let layered = slot.body.is_some() || slot.action.is_some();
             // The cross-fade from what was shown before, while it lasts.
-            if fading || layered || opening.is_some() || pitch.is_some() {
+            let bent = model.look.as_ref().filter(|_| bend != (0.0, 0.0));
+            if fading || layered || opening.is_some() || pitch.is_some() || bent.is_some() {
                 let mut pose = shown().base_pose(&model.skinned, time);
                 if let Some(clip) = opening {
                     open_over(&mut pose, &model.skinned, clip);
                 }
                 if let Some(pitch) = pitch {
                     tilt_gun(&model.skinned, &mut pose, pitch);
+                }
+                if let Some(params) = bent {
+                    bend_spine(&model.skinned, &mut pose, params, bend);
                 }
                 slot.blended = model.skinned.skeleton.model_transforms(&pose).ok();
             }
@@ -1442,10 +1494,13 @@ fn scripted_play(puppet: &PuppetRuntime) -> Option<(String, ClipPlay)> {
 
 /// The new model-to-world matrix a living slot's draw must move to, when its puppet has moved
 /// since the slot was last placed (`None` for a corpse slot, whose draw never moves, a puppet that
-/// is gone, or one that stands still).
-fn moved_transform(slot: &Slot, puppet: Option<&PuppetRuntime>) -> Option<Mat4> {
+/// is gone, or one that stands still). `turned` is how far its model is still behind its body, radians (T09-103).
+fn moved_transform(slot: &Slot, puppet: Option<&PuppetRuntime>, turned: f32) -> Option<Mat4> {
     slot.living_intent?;
-    let transform = puppet?.world_from_model();
+    let mut transform = puppet?.world_from_model();
+    if turned != 0.0 {
+        transform *= Mat4::from_rotation_y(turned);
+    }
     (transform != slot.transform).then_some(transform)
 }
 
@@ -1805,6 +1860,7 @@ mod tests {
             fades: Fades::default(),
             blended: None,
             seated: false,
+            look: None,
         };
         let mut old = slot(true);
         old.living_intent = Some(AnimIntent::AttackMelee);
@@ -1868,14 +1924,18 @@ mod tests {
             fades: Fades::default(),
             blended: None,
             seated: false,
+            look: None,
         };
 
-        assert_eq!(moved_transform(&slot(true), world.puppet(id)), None);
+        assert_eq!(moved_transform(&slot(true), world.puppet(id), 0.0), None);
         let moved = Mat4::from_translation(Vec3::new(5.0, 0.0, 9.0));
         world.puppet_mut(id).unwrap().model_transform = moved;
-        assert_eq!(moved_transform(&slot(true), world.puppet(id)), Some(moved));
-        assert_eq!(moved_transform(&slot(false), world.puppet(id)), None);
-        assert_eq!(moved_transform(&slot(true), None), None);
+        assert_eq!(
+            moved_transform(&slot(true), world.puppet(id), 0.0),
+            Some(moved)
+        );
+        assert_eq!(moved_transform(&slot(false), world.puppet(id), 0.0), None);
+        assert_eq!(moved_transform(&slot(true), None, 0.0), None);
         // A puppet that only turned on the spot (T09-097) is redrawn with its live rotation too.
         let (_, rotation, position) = placed.to_scale_rotation_translation();
         let turned = Mat4::from_rotation_translation(
@@ -1883,11 +1943,14 @@ mod tests {
             position,
         );
         world.puppet_mut(id).unwrap().model_transform = turned;
-        assert_eq!(moved_transform(&slot(true), world.puppet(id)), Some(turned));
+        assert_eq!(
+            moved_transform(&slot(true), world.puppet(id), 0.0),
+            Some(turned)
+        );
         // T09-147: a stretched puppet is drawn at its stretch: the draw's matrix scales it about
         // its feet.
         world.puppet_mut(id).unwrap().stretch = 3.0;
-        let drawn = moved_transform(&slot(true), world.puppet(id)).expect("redrawn");
+        let drawn = moved_transform(&slot(true), world.puppet(id), 0.0).expect("redrawn");
         assert_eq!(drawn.transform_point3(Vec3::ZERO), position);
         assert!(
             (drawn.transform_point3(Vec3::Y * 2.0) - (position + Vec3::Y * 6.0)).length() < 1e-5
@@ -2069,6 +2132,7 @@ mod tests {
                 fades: Fades::default(),
                 blended: None,
                 seated: false,
+                look: None,
             },
         );
         let batches = attachment_batches(&draws, &cache, 0.5);
@@ -2170,6 +2234,7 @@ mod tests {
             fades: Fades::default(),
             blended: None,
             seated: false,
+            look: None,
         };
         let mut draws = PuppetDraws::default();
         draws
