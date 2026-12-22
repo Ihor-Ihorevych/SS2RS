@@ -1,0 +1,226 @@
+//! Tests of the multiplayer screens.
+
+use super::*;
+
+fn menu() -> CoopMenu {
+    CoopMenu::new(
+        vec![
+            PickerEntry::new("1_1_jungle", "1", "Jungle"),
+            PickerEntry::new("1_2_ApproachingVillage", "1", "Village"),
+        ],
+        "1_2_approachingvillage",
+        "Sam",
+    )
+}
+
+fn nav(m: &mut CoopMenu, n: NavInput) -> Option<CoopMenuCommand> {
+    m.handle(WizardInput::Ui(UiInput::Nav(n)))
+}
+
+fn enter_at(m: &mut CoopMenu, downs: usize) -> Option<CoopMenuCommand> {
+    for _ in 0..downs {
+        nav(m, NavInput::Down);
+    }
+    nav(m, NavInput::Activate)
+}
+
+fn typed(m: &mut CoopMenu, text: &str) -> Option<CoopMenuCommand> {
+    for _ in 0..MAX_ADDRESS_CHARS {
+        m.handle(WizardInput::Backspace);
+    }
+    m.handle(WizardInput::Text(text.into()));
+    nav(m, NavInput::Activate)
+}
+
+fn click(m: &mut CoopMenu, r: Rect, across: f32) -> Option<CoopMenuCommand> {
+    let p = Vec2 {
+        x: r.x + r.w * across,
+        y: r.y + r.h / 2.0,
+    };
+    m.handle(WizardInput::Ui(UiInput::PointerPressed(p)));
+    m.handle(WizardInput::Ui(UiInput::PointerReleased(p)))
+}
+
+fn game(address: &str, build: Build) -> FoundGame {
+    FoundGame {
+        address: address.into(),
+        name: "Ann".into(),
+        level: "1_1_jungle".into(),
+        players: 1,
+        max_players: 4,
+        build,
+    }
+}
+
+#[test]
+fn a_new_match_goes_through_the_settings_and_the_level_list() {
+    let mut m = menu();
+    m.set_max_players(8, (2, 8));
+    enter_at(&mut m, 1);
+    assert_eq!(m.view().caption, "SESSION SETTINGS");
+    nav(&mut m, NavInput::Right); // Hard
+    nav(&mut m, NavInput::Down);
+    nav(&mut m, NavInput::Right); // already the most
+    assert!(!m.view().rows[1].can_increase);
+    nav(&mut m, NavInput::Left);
+    enter_at(&mut m, 1); // the port
+    assert!(m.typing());
+    typed(&mut m, "x26000");
+    enter_at(&mut m, 2);
+    assert_eq!(m.view().caption, "SELECT LEVEL");
+    assert_eq!(m.view().list[1].right, "1_2");
+    assert_eq!(level_number("dm_metropolis"), "");
+    // The list starts on the offered level.
+    let Some(CoopMenuCommand::Start(r)) = nav(&mut m, NavInput::Activate) else {
+        panic!("a level starts the game");
+    };
+    assert!(r.host);
+    assert_eq!(r.level, "1_2_ApproachingVillage");
+    assert_eq!((r.port, r.max_players, r.difficulty), (26000, 7, 3));
+    assert_eq!(r.name, "Sam");
+}
+
+#[test]
+fn back_goes_up_a_screen_at_a_time() {
+    let mut m = menu();
+    enter_at(&mut m, 0);
+    assert!(m.joining());
+    assert!(m.create_from_list());
+    enter_at(&mut m, 4);
+    for caption in ["SELECT LEVEL", "SESSION SETTINGS", "GAME HOSTS"] {
+        assert_eq!(m.view().caption, caption);
+        assert_eq!(nav(&mut m, NavInput::Back), None);
+    }
+    assert_eq!(m.view().caption, "MULTIPLAYER");
+    assert!(!m.specify_ip(), "only the server list has the key");
+    assert_eq!(nav(&mut m, NavInput::Back), Some(CoopMenuCommand::Back));
+}
+
+#[test]
+fn a_specified_server_is_checked_and_joined() {
+    let mut m = menu();
+    m.set_remembered_address("10.0.0.9");
+    enter_at(&mut m, 2);
+    assert_eq!(m.view().naming.unwrap().text, "10.0.0.9");
+    assert_eq!(typed(&mut m, "bad:port"), None);
+    assert!(m.view().notice.is_some());
+    // The message is answered: the address is asked again as it was typed.
+    nav(&mut m, NavInput::Activate);
+    assert_eq!(m.view().naming.unwrap().text, "bad:port");
+    assert!(matches!(
+        typed(&mut m, "10.0.0.5:25601"),
+        Some(CoopMenuCommand::Start(r)) if !r.host && r.address == "10.0.0.5:25601"
+    ));
+}
+
+#[test]
+fn a_found_game_is_listed_and_selecting_it_joins() {
+    let mut m = menu();
+    enter_at(&mut m, 0);
+    assert_eq!(nav(&mut m, NavInput::Activate), None, "nothing found yet");
+    m.set_found_games(vec![game("10.0.0.2:25600", Build::Other)]);
+    assert_eq!(m.view().list[0].right, "Jungle   1/4   DIFFERENT VERSION");
+    assert_eq!(nav(&mut m, NavInput::Activate), None, "another build");
+    assert!(m.view().notice.is_some());
+    nav(&mut m, NavInput::Activate);
+    // The focus follows the game when the list changes.
+    m.set_found_games(vec![
+        game("10.0.0.1:25600", Build::Same),
+        game("10.0.0.2:25600", Build::Same),
+    ]);
+    assert!(matches!(
+        nav(&mut m, NavInput::Activate),
+        Some(CoopMenuCommand::Start(r)) if !r.host && r.address == "10.0.0.2:25600"
+    ));
+    // A press on a game that goes away joins nothing.
+    let rect = m.rect_of(0).unwrap();
+    let p = Vec2 {
+        x: rect.x + 5.0,
+        y: rect.y + 5.0,
+    };
+    m.handle(WizardInput::Ui(UiInput::PointerPressed(p)));
+    m.set_found_games(vec![game("10.0.0.3:1", Build::Same); 30]);
+    assert_eq!(m.handle(WizardInput::Ui(UiInput::PointerReleased(p))), None);
+    // A long list scrolls and stays above the button bar.
+    nav(&mut m, NavInput::Up);
+    let view = m.view();
+    assert!(view.more_above && !view.more_below);
+    let last = view.list.last().unwrap();
+    assert!(last.focused && last.rect.y + last.rect.h < back_rect().y);
+    m.pan(10_000.0);
+    assert!(!m.view().more_above);
+}
+
+#[test]
+fn the_pointer_reaches_the_arrows_and_the_button_bar() {
+    let mut m = menu();
+    enter_at(&mut m, 1);
+    let players = m.rect_of(1).unwrap();
+    click(&mut m, players, 0.93);
+    click(&mut m, players, 0.93);
+    click(&mut m, players, 0.67);
+    assert_eq!(m.max_players, 5);
+    click(&mut m, back_rect(), 0.5);
+    assert_eq!(m.view().caption, "MULTIPLAYER");
+    enter_at(&mut m, 5); // round to the first entry, whatever had the focus
+    m.open(Page::Hosts);
+    click(&mut m, specify_rect(), 0.5);
+    assert!(m.typing());
+    nav(&mut m, NavInput::Back);
+    click(&mut m, create_rect(), 0.5);
+    assert_eq!(m.view().caption, "SESSION SETTINGS");
+}
+
+#[test]
+fn the_paste_entry_shows_the_address_to_accept() {
+    let mut m = menu();
+    assert!(!m.entries().contains(&Entry::Paste), "only when asked for");
+    m.set_paste_button(true);
+    assert_eq!(enter_at(&mut m, 3), Some(CoopMenuCommand::Paste));
+    m.paste_address(None);
+    assert!(m.view().notice.is_some());
+    nav(&mut m, NavInput::Activate);
+    m.paste_address(Some("tcp://0.tcp.eu.ngrok.io:12345\n"));
+    assert!(matches!(
+        nav(&mut m, NavInput::Activate),
+        Some(CoopMenuCommand::Start(r)) if r.address == "tcp://0.tcp.eu.ngrok.io:12345"
+    ));
+}
+
+#[test]
+fn an_empty_name_is_refused_and_a_new_one_kept() {
+    let mut m = menu();
+    enter_at(&mut m, 3);
+    assert_eq!(typed(&mut m, ""), None);
+    assert!(m.view().notice.is_some());
+    nav(&mut m, NavInput::Activate);
+    typed(&mut m, "Ann");
+    assert_eq!(m.view().rows[0].value, "Ann");
+}
+
+#[test]
+fn a_failed_join_opens_with_its_reason() {
+    let mut m = menu();
+    m.show_join_problem("Refused: the server is full");
+    assert_eq!(
+        m.view().notice.unwrap().lines,
+        ["Refused: the server is full"]
+    );
+    nav(&mut m, NavInput::Activate);
+    nav(&mut m, NavInput::Activate);
+    assert!(m.typing(), "the focus is on SPECIFY SERVER");
+}
+
+#[test]
+fn the_settings_name_the_addresses_and_ports_are_checked() {
+    let mut m = menu();
+    m.set_own_addresses(vec![std::net::Ipv4Addr::new(192, 168, 1, 20)]);
+    enter_at(&mut m, 1);
+    let hints = m.view().hints;
+    assert!(hints[0].contains("192.168.1.20:25600"));
+    assert!(hints[1].contains("forward UDP port 25600"));
+    assert_eq!(parse_port("25600"), Ok(25600));
+    for bad in ["0", "70000", ""] {
+        assert!(parse_port(bad).is_err());
+    }
+}

@@ -1,22 +1,28 @@
-//! The co-op screen of the main menu (T08-044): host a game or join one, with the level, the port or address and the
-//! player's name, starting what `--host` / `--connect` / `--name` start.
+//! The multiplayer screens of the main menu (T08-044, in the original's shape since T10-150): host a game or join
+//! one, starting what `--host` / `--connect` / `--name` start.
 //!
-//! One form, no lobby: **Mode** (Host or Join), **Level** (the host's pick; a joining player has no such row, the
-//! host announces its level and the client loads it, T08-049), **Port** (host) or **Address** (join, `HOST[:PORT]`), **Name**, **Start** and **Back**. Up and Down
-//! move, Left and Right change the mode and the level, the other rows are text fields. The screen knows nothing of the
-//! network: it hands back a [`CoopRequest`].
+//! The pages follow the original's screens: the hub (**MULTIPLAYER**: find a match, create a new match, specify a
+//! server, the player's name), the games on the network (**GAME HOSTS**, `CMSServerList`), what is asked before hosting
+//! (**SESSION SETTINGS**, `CMSSessionSettings`: the most players, the port, the name) and the level list (**SELECT
+//! LEVEL**, `CMSSelectSessionLevel`), where choosing a level starts the game. A joining player picks no level: the host
+//! announces its own (T08-049). Text is typed in the original's "Enter name" popup and a problem is told in its "OK"
+//! popup. The screens know nothing of the network: they hand back a [`CoopRequest`].
+//!
+//! The host draws [`CoopMenu::view`] with `MenuSkin::draw_coop`, or [`CoopMenu::draw`] without the game's pictures.
 
 use std::borrow::Cow;
 
 use ss2_core::input::NavInput;
 
 use crate::coop_addr;
-
-use crate::data_wizard::{TextField, WizardInput};
-use crate::draw::{Color, DrawList, Quad, TextAlign, TextRun};
-use crate::geometry::{CANVAS_W, Rect, Vec2};
+use crate::data_wizard::WizardInput;
+use crate::draw::{DrawList, Quad, TextAlign, TextRun};
+use crate::geometry::{CANVAS_H, CANVAS_W, Rect, Vec2};
 use crate::level_select::PickerEntry;
 use crate::menu::UiInput;
+use crate::name_entry::{NameAnswer, NameEntry, NameView};
+use crate::notice::{Notice, NoticeView};
+use crate::slot_screen::RowView;
 use crate::theme;
 
 /// The port `--host` listens on when none is given.
@@ -25,37 +31,34 @@ pub const DEFAULT_PORT: u16 = 25600;
 pub const MAX_NAME_CHARS: usize = 16;
 /// The longest address, in characters.
 pub const MAX_ADDRESS_CHARS: usize = 64;
-/// The most games of the network search the Join form lists.
-pub const MAX_LISTED_GAMES: usize = 4;
 
-const BAD: Color = Color([1.0, 0.45, 0.40, 1.0]);
-const DIM: Color = Color([0.75, 0.77, 0.82, 1.0]);
-const ROW_X: f32 = 360.0;
-const ROW_W: f32 = 1200.0;
-const ROW_H: f32 = 72.0;
-const ROW_STEP: f32 = 86.0;
-const TOP: f32 = 200.0;
-/// Where the found games start, and their row height and step.
-const GAMES_TOP: f32 = 840.0;
-const GAME_H: f32 = 44.0;
-const GAME_STEP: f32 = 50.0;
+/// Canvas units per unit of the original's 640 by 480 screen, across and down.
+const SX: f32 = CANVAS_W / 640.0;
+const SY: f32 = CANVAS_H / 480.0;
+
+/// The difficulties, as `CMSCooperativeSettings` names them.
+const DIFFICULTIES: [&str; 5] = ["TOURIST", "EASY", "NORMAL", "HARD", "SERIOUS"];
 
 /// What the player chose.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CoopRequest {
     /// Host (true) or join (false).
     pub host: bool,
-    /// The level id both sides play.
+    /// The level id the host starts on (empty for a join: the host's level is loaded).
     pub level: String,
     /// The port to listen on (host).
     pub port: u16,
+    /// The most players, the host included (host).
+    pub max_players: u8,
+    /// The difficulty (host), 0 (Tourist) to 4 (Serious).
+    pub difficulty: u8,
     /// The host to join, as typed (join); the app adds the default port.
     pub address: String,
     /// The player's name.
     pub name: String,
 }
 
-/// A game the network search found (T08-019b), listed on the Join form.
+/// A game the network search found (T08-019b), listed under GAME HOSTS.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FoundGame {
     /// Where to join, `ADDRESS:PORT`.
@@ -96,19 +99,108 @@ pub enum CoopMenuCommand {
     Back,
 }
 
+/// Which screen is up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Row {
-    Mode,
-    Level,
-    Port,
-    Address,
-    /// T08-086: a button that puts the clipboard into the address (a touch screen has no Ctrl+V).
+enum Page {
+    Hub,
+    Hosts,
+    Session,
+    Levels,
+}
+
+/// An entry of the hub or of the session settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Entry {
+    FindMatch,
+    CreateMatch,
+    SpecifyServer,
+    /// T08-086: the clipboard as the address (a touch screen has no Ctrl+V).
     Paste,
     Name,
-    Start,
+    Difficulty,
+    MaxPlayers,
+    Port,
+    SelectLevel,
+}
+
+/// What a typing popup is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Field {
+    Address,
+    Name,
+    Port,
+}
+
+/// The popup over the page, if one is up.
+#[derive(Clone, Debug)]
+enum Popup {
+    Typing(NameEntry, Field),
+    /// A message, and what to ask again (with the text as it was typed) once it is answered.
+    Notice(Notice, Option<(Field, String)>),
+}
+
+/// What the pointer went down on, until it is released.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Hit {
+    Item(usize),
     Back,
-    /// A found game, by its place in the list.
-    Game(usize),
+    SpecifyIp,
+    CreateMatch,
+}
+
+/// A centred link, or an action of the button bar.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinkView {
+    /// Where it is, in canvas units.
+    pub rect: Rect,
+    /// Its text.
+    pub label: String,
+    /// Whether it has the focus.
+    pub focused: bool,
+}
+
+/// A setting: a label with its value.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SettingView {
+    /// Where it is, in canvas units.
+    pub rect: Rect,
+    /// The setting's name.
+    pub label: &'static str,
+    /// Its value.
+    pub value: String,
+    /// Left and Right change it, and there is a lower value.
+    pub can_decrease: bool,
+    /// See `can_decrease`.
+    pub can_increase: bool,
+    /// Whether it has the focus.
+    pub focused: bool,
+}
+
+/// Everything a skin needs to draw the page; the pointer uses the same rectangles.
+#[derive(Clone, Debug, Default)]
+pub struct CoopView {
+    /// The caption of the original's screen.
+    pub caption: &'static str,
+    /// The centred links.
+    pub links: Vec<LinkView>,
+    /// The settings.
+    pub rows: Vec<SettingView>,
+    /// The rows of the list in view.
+    pub list: Vec<RowView>,
+    /// Whether the list goes on above and below.
+    pub more_above: bool,
+    /// See `more_above`.
+    pub more_below: bool,
+    /// Small lines of help.
+    pub hints: Vec<String>,
+    /// Where the first of them is, in the original's units.
+    pub hints_y: f32,
+    /// What else the button bar offers between "back" and "select".
+    pub actions: Vec<LinkView>,
+    /// The typing popup, if it is up.
+    pub naming: Option<NameView>,
+    /// The "OK" message, if there is one.
+    pub notice: Option<NoticeView>,
 }
 
 /// Reads a port from 1 to 65535.
@@ -123,91 +215,179 @@ pub fn parse_port(text: &str) -> Result<u16, &'static str> {
         .ok_or("The port is a number from 1 to 65535")
 }
 
-/// The co-op screen. See the module documentation.
+/// A rectangle of the original's screen, stretched to the canvas.
+fn stretched(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect {
+        x: x * SX,
+        y: y * SY,
+        w: w * SX,
+        h: h * SY,
+    }
+}
+
+/// The number a campaign level's id starts with (`1_1` of `1_1_jungle`), empty for the others.
+fn level_number(id: &str) -> String {
+    let mut parts = id.split('_');
+    match (parts.next(), parts.next()) {
+        (Some(a), Some(b)) if a.parse::<u8>().is_ok() && b.parse::<u8>().is_ok() => {
+            format!("{a}_{b}")
+        }
+        _ => String::new(),
+    }
+}
+
+/// The "back" entry of the button bar, for the pointer.
+fn back_rect() -> Rect {
+    stretched(48.5, 408.5, 90.0, 32.0)
+}
+
+/// The two side actions of the server list's button bar.
+fn specify_rect() -> Rect {
+    stretched(165.0, 408.5, 130.0, 32.0)
+}
+
+fn create_rect() -> Rect {
+    stretched(345.0, 408.5, 140.0, 32.0)
+}
+
+/// The multiplayer screens. See the module documentation.
 #[derive(Clone, Debug)]
 pub struct CoopMenu {
     levels: Vec<PickerEntry>,
     level: usize,
-    host: bool,
-    port: TextField,
-    address: TextField,
-    name: TextField,
-    focus: Row,
-    pressed: Option<Row>,
-    problem: Option<String>,
-    /// The LAN addresses of this machine, for the host form (T08-062).
+    port: u16,
+    max_players: u8,
+    /// The least and the most of `max_players`.
+    player_limits: (u8, u8),
+    /// An index into [`DIFFICULTIES`].
+    difficulty: u8,
+    address: String,
+    name: String,
+    page: Page,
+    /// Where Back of the session settings goes.
+    session_from: Page,
+    focus: usize,
+    /// The first row in view of the page's list.
+    scroll: usize,
+    popup: Option<Popup>,
+    pressed: Option<Hit>,
+    /// The LAN addresses of this machine, for the session settings (T08-062).
     own_addresses: Vec<std::net::Ipv4Addr>,
-    /// The games on the network, for the join form (T08-019b).
+    /// The games on the network (T08-019b).
     games: Vec<FoundGame>,
-    /// Whether the join form has the paste button.
+    /// Whether the hub has the paste entry.
     paste_button: bool,
-    /// Seconds the screen has been up (the cursor blinks).
-    time: f32,
+    /// What a finger's drag left of a row.
+    pan_rest: f32,
 }
 
 impl CoopMenu {
-    /// The port the Host form starts with (the options screen's host port).
-    pub fn set_port(&mut self, port: u16) {
-        self.port.set(&port.to_string());
-    }
-
-    /// A screen offering `levels`, starting on `default_level` when it is one of them.
+    /// The screens offering `levels`, the list starting on `default_level` when it is one of them.
     pub fn new(levels: Vec<PickerEntry>, default_level: &str, name: &str) -> Self {
         let level = levels
             .iter()
             .position(|l| l.id.eq_ignore_ascii_case(default_level))
             .unwrap_or(0);
-        let mut port = TextField::new(5);
-        port.set(&DEFAULT_PORT.to_string());
-        let mut field = TextField::new(MAX_NAME_CHARS);
-        field.set(name);
         Self {
             levels,
             level,
-            host: true,
-            port,
-            address: TextField::new(MAX_ADDRESS_CHARS),
-            name: field,
-            focus: Row::Mode,
+            port: DEFAULT_PORT,
+            max_players: 4,
+            player_limits: (2, 16),
+            difficulty: 2,
+            address: String::new(),
+            name: name.chars().take(MAX_NAME_CHARS).collect(),
+            page: Page::Hub,
+            session_from: Page::Hub,
+            focus: 0,
+            scroll: 0,
+            popup: None,
             pressed: None,
-            problem: None,
             own_addresses: Vec::new(),
             games: Vec::new(),
             paste_button: false,
-            time: 0.0,
+            pan_rest: 0.0,
         }
     }
 
-    /// The addresses of this machine that others can join (already filtered, see [`coop_addr::usable_lan`]); the host form
-    /// shows them with the port.
+    /// The port offered to a host (the options screen's host port).
+    pub fn set_port(&mut self, port: u16) {
+        self.port = port;
+    }
+
+    /// The most players offered to a host, and the least and the most of it.
+    pub fn set_max_players(&mut self, players: u8, limits: (u8, u8)) {
+        self.player_limits = (limits.0, limits.1.max(limits.0));
+        self.max_players = players.clamp(limits.0, limits.1.max(limits.0));
+    }
+
+    /// The difficulty offered to a host, 0 (Tourist) to 4 (Serious).
+    pub fn set_difficulty(&mut self, difficulty: u8) {
+        self.difficulty = difficulty.min(DIFFICULTIES.len() as u8 - 1);
+    }
+
+    /// The addresses of this machine that others can join (already filtered, see [`coop_addr::usable_lan`]); the session
+    /// settings show them with the port.
     pub fn set_own_addresses(&mut self, addrs: Vec<std::net::Ipv4Addr>) {
         self.own_addresses = addrs;
     }
 
-    /// Whether the Join form is shown (the app searches the network then).
+    /// Whether the list of games is up (the app searches the network then).
     pub fn joining(&self) -> bool {
-        !self.host
+        self.page == Page::Hosts
     }
 
     /// Replaces the list of found games. The focus stays on the same game when it is still there.
     pub fn set_found_games(&mut self, games: Vec<FoundGame>) {
         let old = std::mem::replace(&mut self.games, games);
-        let shown = &self.games[..self.listed()];
-        let follow = |row: Row| match row {
-            Row::Game(i) => old
-                .get(i)
-                .and_then(|g| shown.iter().position(|n| n.address == g.address))
-                .map(Row::Game),
-            other => Some(other),
+        if self.page != Page::Hosts {
+            return;
+        }
+        let games = &self.games;
+        let follow = |i: usize| {
+            old.get(i)
+                .and_then(|g| games.iter().position(|n| n.address == g.address))
         };
-        let focus = follow(self.focus).unwrap_or(Row::Address);
-        let pressed = self.pressed.and_then(follow);
-        self.focus = focus;
-        self.pressed = pressed;
+        let focus = follow(self.focus).unwrap_or(0);
+        // A press on a game that moved must not join the one that took its place.
+        if let Some(Hit::Item(i)) = self.pressed {
+            self.pressed = follow(i).map(Hit::Item);
+        }
+        self.set_focus(focus);
     }
 
-    fn listed(&self) -> usize {
-        self.games.len().min(MAX_LISTED_GAMES)
+    /// The last address typed in an earlier run (T08-062), on offer when the server is specified.
+    pub fn set_remembered_address(&mut self, address: &str) {
+        self.address = address.to_owned();
+    }
+
+    /// Shows a paste entry on the hub (T08-086, for a machine without a keyboard).
+    pub fn set_paste_button(&mut self, on: bool) {
+        self.paste_button = on;
+    }
+
+    /// The clipboard's text as the server's address ([`CoopMenuCommand::Paste`]): it is shown to be accepted.
+    pub fn paste_address(&mut self, text: Option<&str>) {
+        match text.map(str::trim).filter(|t| !t.is_empty()) {
+            Some(text) => self.ask(Field::Address, text),
+            None => self.tell("There is no text on the clipboard.", None),
+        }
+    }
+
+    /// Opens on the hub with a message: why the last connection failed.
+    pub fn show_join_problem(&mut self, text: &str) {
+        self.open(Page::Hub);
+        self.focus = self
+            .entries()
+            .iter()
+            .position(|e| *e == Entry::SpecifyServer)
+            .unwrap_or(0);
+        self.tell(text, None);
+    }
+
+    /// Whether text is being typed (the keyboard types then).
+    pub fn typing(&self) -> bool {
+        matches!(self.popup, Some(Popup::Typing(..)))
     }
 
     /// The level as the player knows it, or the id when this build does not list it.
@@ -218,269 +398,383 @@ impl CoopMenu {
             .map_or(id, |l| &l.label)
     }
 
-    /// The line of one found game.
-    fn game_line(&self, game: &FoundGame) -> String {
-        let mark = match game.build {
-            Build::Same => "",
-            Build::Older => "   OLDER VERSION",
-            Build::Newer => "   NEWER VERSION",
-            Build::Other => "   DIFFERENT VERSION",
+    fn entries(&self) -> Vec<Entry> {
+        match self.page {
+            Page::Hub => {
+                let mut entries = vec![Entry::FindMatch, Entry::CreateMatch, Entry::SpecifyServer];
+                if self.paste_button {
+                    entries.push(Entry::Paste);
+                }
+                entries.push(Entry::Name);
+                entries
+            }
+            Page::Session => vec![
+                Entry::Difficulty,
+                Entry::MaxPlayers,
+                Entry::Port,
+                Entry::Name,
+                Entry::SelectLevel,
+            ],
+            Page::Hosts | Page::Levels => Vec::new(),
+        }
+    }
+
+    fn count(&self) -> usize {
+        match self.page {
+            Page::Hosts => self.games.len(),
+            Page::Levels => self.levels.len(),
+            Page::Hub | Page::Session => self.entries().len(),
+        }
+    }
+
+    /// How many rows of the page's list are in view (the gadgets of the original are 257 and 256 units high).
+    fn visible(&self) -> usize {
+        match self.page {
+            Page::Hosts => 12,
+            Page::Levels => 10,
+            Page::Hub | Page::Session => usize::MAX,
+        }
+    }
+
+    /// Where item `index` is; `None` when it is scrolled out of view.
+    fn rect_of(&self, index: usize) -> Option<Rect> {
+        let slot = index.checked_sub(self.scroll)?;
+        if slot >= self.visible() {
+            return None;
+        }
+        let y = slot as f32;
+        Some(match self.page {
+            // The links of `cmsgamespy` are 30 apart from 159; the text starts 16 above a link's middle.
+            Page::Hub if self.entries().get(index) == Some(&Entry::Name) => {
+                stretched(120.0, 147.0 + 30.0 * y, 400.0, 24.0)
+            }
+            Page::Hub => stretched(95.0, 143.0 + 30.0 * y, 450.0, 30.0),
+            Page::Hosts => stretched(50.0, 132.0 + 20.0 * y, 523.0, 19.0),
+            Page::Session => stretched(54.5, 152.0 + 30.0 * y, 531.0, 26.0),
+            Page::Levels => stretched(51.0, 122.0 + 25.0 * y, 539.0, 24.0),
+        })
+    }
+
+    fn hit_at(&self, p: Vec2) -> Option<Hit> {
+        if back_rect().contains(p) {
+            return Some(Hit::Back);
+        }
+        if self.page == Page::Hosts {
+            if specify_rect().contains(p) {
+                return Some(Hit::SpecifyIp);
+            }
+            if create_rect().contains(p) {
+                return Some(Hit::CreateMatch);
+            }
+        }
+        let first = self.scroll;
+        let last = self.count().min(first.saturating_add(self.visible()));
+        (first..last)
+            .find(|&i| self.rect_of(i).is_some_and(|r| r.contains(p)))
+            .map(Hit::Item)
+    }
+
+    fn open(&mut self, page: Page) {
+        self.page = page;
+        self.popup = None;
+        self.pressed = None;
+        self.scroll = 0;
+        self.pan_rest = 0.0;
+        self.set_focus(if page == Page::Levels { self.level } else { 0 });
+    }
+
+    fn set_focus(&mut self, index: usize) {
+        self.focus = index.min(self.count().saturating_sub(1));
+        let visible = self.visible();
+        if self.focus < self.scroll {
+            self.scroll = self.focus;
+        } else if self.focus - self.scroll >= visible {
+            self.scroll = self.focus + 1 - visible;
+        }
+        self.scroll = self.scroll.min(self.count().saturating_sub(visible));
+    }
+
+    fn step(&mut self, delta: isize) {
+        let n = self.count() as isize;
+        if n > 0 {
+            self.set_focus((self.focus as isize + delta).rem_euclid(n) as usize);
+        }
+    }
+
+    /// Whether a finger can drag the page's list.
+    pub fn scrollable(&self) -> bool {
+        self.popup.is_none() && self.count() > self.visible()
+    }
+
+    /// Scroll by a finger dragging the list: the rows follow it, `canvas_dy` canvas units down when positive.
+    pub fn pan(&mut self, canvas_dy: f32) {
+        if !self.scrollable() || !canvas_dy.is_finite() {
+            return;
+        }
+        let pitch = if self.page == Page::Hosts { 20.0 } else { 25.0 } * SY;
+        self.pan_rest -= canvas_dy / pitch;
+        let rows = self.pan_rest.trunc();
+        self.pan_rest -= rows;
+        let most = self.count().saturating_sub(self.visible()) as isize;
+        self.scroll = (self.scroll as isize + rows as isize).clamp(0, most) as usize;
+        self.focus = self
+            .focus
+            .clamp(self.scroll, self.scroll + self.visible() - 1);
+    }
+
+    /// Asks for `field` with `text` typed in.
+    fn ask(&mut self, field: Field, text: &str) {
+        let (title, limit) = match field {
+            Field::Address => ("Specify server address", MAX_ADDRESS_CHARS),
+            Field::Name => ("Enter name", MAX_NAME_CHARS),
+            Field::Port => ("Port (UDP)", 5),
         };
-        format!(
-            "{}   {}   {}/{}{mark}",
-            game.name,
-            self.level_label(&game.level),
-            game.players,
-            game.max_players
-        )
+        self.pressed = None;
+        self.popup = Some(Popup::Typing(NameEntry::limited(title, text, limit), field));
     }
 
-    /// The last address typed in an earlier run (T08-062), put in the join field.
-    pub fn set_remembered_address(&mut self, address: &str) {
-        self.address.set(address);
+    fn tell(&mut self, text: &str, retry: Option<(Field, String)>) {
+        self.pressed = None;
+        self.popup = Some(Popup::Notice(Notice::new(text), retry));
     }
 
-    /// Shows a paste button on the join form (T08-086, for a machine without a keyboard).
-    pub fn set_paste_button(&mut self, on: bool) {
-        self.paste_button = on;
+    fn start(&self, host: bool, level: &str) -> CoopMenuCommand {
+        CoopMenuCommand::Start(CoopRequest {
+            host,
+            level: level.to_owned(),
+            port: self.port,
+            max_players: self.max_players,
+            difficulty: self.difficulty,
+            address: if host {
+                String::new()
+            } else {
+                self.address.clone()
+            },
+            name: self.name.clone(),
+        })
     }
 
-    /// The clipboard's text for the address field ([`CoopMenuCommand::Paste`]), in place of what is there.
-    pub fn paste_address(&mut self, text: Option<&str>) {
-        match text.map(str::trim).filter(|t| !t.is_empty()) {
-            Some(text) => {
-                self.address.set(text);
-                self.problem = coop_addr::parse_address(self.address.text(), DEFAULT_PORT)
-                    .err()
-                    .map(|e| e.text().to_owned());
+    /// The player accepted `text` for `field`.
+    fn accept(&mut self, field: Field, text: String) -> Option<CoopMenuCommand> {
+        let problem = match field {
+            Field::Address => match coop_addr::parse_address(&text, DEFAULT_PORT) {
+                Ok(_) => {
+                    self.address = text;
+                    return Some(self.start(false, ""));
+                }
+                Err(e) => e.text(),
+            },
+            Field::Name if text.is_empty() => {
+                crate::profile_screen::ProfileProblem::TooShort.message()
             }
-            None => self.problem = Some("There is no text on the clipboard".to_owned()),
-        }
-    }
-
-    /// Opens the screen in join mode with a sentence on top: why the last connection failed.
-    pub fn show_join_problem(&mut self, text: String) {
-        self.host = false;
-        self.focus = Row::Address;
-        self.problem = Some(text);
-    }
-
-    /// Seconds since the screen opened; the app passes the menu clock each frame (the cursor blinks).
-    pub fn set_time(&mut self, seconds: f32) {
-        self.time = seconds;
-    }
-
-    /// Whether the focus is on a text field (the keyboard types then).
-    pub fn typing(&self) -> bool {
-        matches!(self.focus, Row::Port | Row::Address | Row::Name)
-    }
-
-    fn rows(&self) -> Vec<Row> {
-        // T08-049: a joining player does not pick the level, the host's is loaded.
-        if self.host {
-            vec![
-                Row::Mode,
-                Row::Level,
-                Row::Port,
-                Row::Name,
-                Row::Start,
-                Row::Back,
-            ]
-        } else {
-            let mut rows = vec![Row::Mode, Row::Address];
-            if self.paste_button {
-                rows.push(Row::Paste);
+            Field::Name => {
+                self.name = text;
+                return None;
             }
-            rows.extend([Row::Name, Row::Start, Row::Back]);
-            rows.extend((0..self.listed()).map(Row::Game));
-            rows
+            Field::Port => match parse_port(&text) {
+                Ok(port) => {
+                    self.port = port;
+                    return None;
+                }
+                Err(e) => e,
+            },
+        };
+        self.tell(problem, Some((field, text)));
+        None
+    }
+
+    fn change(&mut self, delta: i8) {
+        if let Some(entry) = self.entries().get(self.focus).copied()
+            && let Some((value, least, most)) = self.range(entry)
+        {
+            self.set_value(entry, value.saturating_add_signed(delta).clamp(least, most));
         }
     }
 
-    fn rect_of(index: usize, row: Row) -> Rect {
-        if let Row::Game(i) = row {
-            return Rect {
-                x: ROW_X,
-                y: GAMES_TOP + GAME_STEP * i as f32,
-                w: ROW_W,
-                h: GAME_H,
-            };
-        }
-        Rect {
-            x: ROW_X,
-            y: TOP + ROW_STEP * index as f32,
-            w: ROW_W,
-            h: ROW_H,
-        }
-    }
-
-    fn row_at(&self, p: Vec2) -> Option<Row> {
-        self.rows()
-            .into_iter()
-            .enumerate()
-            .find(|(i, r)| Self::rect_of(*i, *r).contains(p))
-            .map(|(_, r)| r)
-    }
-
-    fn field_mut(&mut self) -> Option<&mut TextField> {
-        match self.focus {
-            Row::Port => Some(&mut self.port),
-            Row::Address => Some(&mut self.address),
-            Row::Name => Some(&mut self.name),
+    /// The value of a setting that Left and Right change, with its least and most.
+    fn range(&self, entry: Entry) -> Option<(u8, u8, u8)> {
+        match entry {
+            Entry::MaxPlayers => {
+                Some((self.max_players, self.player_limits.0, self.player_limits.1))
+            }
+            Entry::Difficulty => Some((self.difficulty, 0, DIFFICULTIES.len() as u8 - 1)),
             _ => None,
         }
     }
 
-    fn step_row(&mut self, delta: isize) {
-        let rows = self.rows();
-        let at = rows.iter().position(|r| *r == self.focus).unwrap_or(0);
-        let next = (at as isize + delta).rem_euclid(rows.len() as isize) as usize;
-        self.focus = rows[next];
-    }
-
-    fn change(&mut self, delta: isize) {
-        match self.focus {
-            Row::Mode => self.host = !self.host,
-            Row::Level if !self.levels.is_empty() => {
-                let n = self.levels.len() as isize;
-                self.level = (self.level as isize + delta).rem_euclid(n) as usize;
-            }
+    fn set_value(&mut self, entry: Entry, value: u8) {
+        match entry {
+            Entry::MaxPlayers => self.max_players = value,
+            Entry::Difficulty => self.difficulty = value,
             _ => {}
         }
     }
 
-    /// What Start would send, or what is wrong.
-    ///
-    /// # Errors
-    /// A sentence about the first bad field.
-    pub fn request(&self) -> Result<CoopRequest, &'static str> {
-        let Some(level) = self.levels.get(self.level) else {
-            return Err("There are no levels to play");
-        };
-        let name = self.name.text().trim();
-        if name.is_empty() {
-            return Err("Type a name");
-        }
-        let port = if self.host {
-            parse_port(self.port.text())?
-        } else {
-            DEFAULT_PORT
-        };
-        let address = self.address.text().trim().to_owned();
-        if !self.host {
-            coop_addr::parse_address(&address, DEFAULT_PORT)
-                .map_err(coop_addr::AddressError::text)?;
-        }
-        Ok(CoopRequest {
-            host: self.host,
-            level: level.id.clone(),
-            port,
-            address,
-            name: name.to_owned(),
-        })
-    }
-
     fn activate(&mut self) -> Option<CoopMenuCommand> {
-        match self.focus {
-            Row::Start => match self.request() {
-                Ok(request) => {
-                    self.problem = None;
-                    Some(CoopMenuCommand::Start(request))
-                }
-                Err(problem) => {
-                    self.problem = Some(problem.to_owned());
-                    None
-                }
-            },
-            Row::Back => Some(CoopMenuCommand::Back),
-            Row::Paste => Some(CoopMenuCommand::Paste),
-            Row::Game(i) => self.join_game(i),
-            Row::Mode | Row::Level => {
-                self.change(1);
-                None
+        match self.page {
+            Page::Hosts => return self.join_game(self.focus),
+            Page::Levels => {
+                let id = self.levels.get(self.focus)?.id.clone();
+                self.level = self.focus;
+                return Some(self.start(true, &id));
             }
-            // T08-062: Enter in a text field connects (or starts) when the form is complete.
-            Row::Port | Row::Address | Row::Name => match self.request() {
-                Ok(request) => {
-                    self.problem = None;
-                    Some(CoopMenuCommand::Start(request))
-                }
-                Err(problem) => {
-                    self.problem = Some(problem.to_owned());
-                    None
-                }
-            },
+            Page::Hub | Page::Session => {}
         }
+        match *self.entries().get(self.focus)? {
+            Entry::FindMatch => self.open(Page::Hosts),
+            Entry::CreateMatch => self.create_match(),
+            Entry::SpecifyServer => self.ask(Field::Address, &self.address.clone()),
+            Entry::Paste => return Some(CoopMenuCommand::Paste),
+            Entry::Name => self.ask(Field::Name, &self.name.clone()),
+            Entry::Port => self.ask(Field::Port, &self.port.to_string()),
+            entry @ (Entry::Difficulty | Entry::MaxPlayers) => {
+                // Enter and a click on the value go round.
+                if let Some((value, least, most)) = self.range(entry) {
+                    self.set_value(entry, if value >= most { least } else { value + 1 });
+                }
+            }
+            Entry::SelectLevel if self.levels.is_empty() => {
+                self.tell("There are no levels to play.", None);
+            }
+            Entry::SelectLevel => self.open(Page::Levels),
+        }
+        None
     }
 
-    /// Fills in the address of a found game and joins it.
+    /// The key of the server list's "specify IP"; `false` where there is no such action.
+    pub fn specify_ip(&mut self) -> bool {
+        let there = self.joining() && self.popup.is_none();
+        if there {
+            self.ask(Field::Address, &self.address.clone());
+        }
+        there
+    }
+
+    /// The key of the server list's "create match"; `false` where there is no such action.
+    pub fn create_from_list(&mut self) -> bool {
+        let there = self.joining() && self.popup.is_none();
+        if there {
+            self.create_match();
+        }
+        there
+    }
+
+    fn create_match(&mut self) {
+        self.session_from = self.page;
+        self.open(Page::Session);
+    }
+
     fn join_game(&mut self, index: usize) -> Option<CoopMenuCommand> {
         let game = self.games.get(index)?;
         let fix = match game.build {
             Build::Same => None,
-            Build::Older => Some("an older build. The host needs to update"),
-            Build::Newer => Some("a newer build. Update this game"),
-            Build::Other => Some("another build. Use the same one"),
+            Build::Older => Some("an older build. The host needs to update."),
+            Build::Newer => Some("a newer build. Update this game."),
+            Build::Other => Some("another build. Use the same one."),
         };
         if let Some(fix) = fix {
-            self.problem = Some(format!("Different version: {} runs {fix}", game.name));
+            let text = format!("Different version: {} runs {fix}", game.name);
+            self.tell(&text, None);
             return None;
         }
-        self.address.set(&game.address);
-        match self.request() {
-            Ok(request) => {
-                self.problem = None;
-                Some(CoopMenuCommand::Start(request))
+        self.address = game.address.clone();
+        Some(self.start(false, ""))
+    }
+
+    fn back(&mut self) -> Option<CoopMenuCommand> {
+        match self.page {
+            Page::Hub => return Some(CoopMenuCommand::Back),
+            Page::Hosts => self.open(Page::Hub),
+            Page::Session => {
+                self.open(self.session_from);
+                if self.page == Page::Hub {
+                    self.focus = 1;
+                }
             }
-            Err(problem) => {
-                self.problem = Some(problem.to_owned());
-                None
+            Page::Levels => {
+                self.open(Page::Session);
+                self.set_focus(usize::MAX);
             }
         }
+        None
     }
 
     /// React to one input.
     pub fn handle(&mut self, input: WizardInput) -> Option<CoopMenuCommand> {
-        match input {
-            WizardInput::Text(text) => {
-                let port = self.focus == Row::Port;
-                if let Some(field) = self.field_mut() {
-                    if port {
-                        let digits: String = text.chars().filter(char::is_ascii_digit).collect();
-                        field.insert_str(&digits);
-                    } else {
-                        field.insert_str(&text);
+        match self.popup.take() {
+            Some(Popup::Typing(mut entry, field)) => {
+                let input = match input {
+                    WizardInput::Text(text) if field == Field::Port => {
+                        WizardInput::Text(text.chars().filter(char::is_ascii_digit).collect())
                     }
+                    other => other,
+                };
+                return match entry.handle(input) {
+                    NameAnswer::Open => {
+                        self.popup = Some(Popup::Typing(entry, field));
+                        None
+                    }
+                    NameAnswer::Accepted(text) => self.accept(field, text),
+                    NameAnswer::Cancelled => None,
+                };
+            }
+            Some(Popup::Notice(mut notice, retry)) => {
+                let answered = matches!(input, WizardInput::Ui(ui) if notice.handle(ui));
+                if !answered {
+                    self.popup = Some(Popup::Notice(notice, retry));
+                } else if let Some((field, text)) = retry {
+                    self.ask(field, &text);
+                }
+                return None;
+            }
+            None => {}
+        }
+        let WizardInput::Ui(input) = input else {
+            return None;
+        };
+        match input {
+            UiInput::Nav(NavInput::Up) => self.step(-1),
+            UiInput::Nav(NavInput::Down) => self.step(1),
+            UiInput::Nav(NavInput::Left) => self.change(-1),
+            UiInput::Nav(NavInput::Right) => self.change(1),
+            UiInput::Nav(NavInput::Activate) => return self.activate(),
+            UiInput::Nav(NavInput::Back) => return self.back(),
+            UiInput::PointerMoved(p) => {
+                if let Some(Hit::Item(i)) = self.hit_at(p) {
+                    self.focus = i;
                 }
             }
-            WizardInput::Backspace => {
-                if let Some(f) = self.field_mut() {
-                    f.backspace();
+            UiInput::PointerPressed(p) => self.pressed = self.hit_at(p),
+            UiInput::PointerReleased(p) => {
+                let pressed = self.pressed.take()?;
+                if Some(pressed) != self.hit_at(p) {
+                    return None;
                 }
-            }
-            WizardInput::Delete => {
-                if let Some(f) = self.field_mut() {
-                    f.delete();
-                }
-            }
-            WizardInput::Home => {
-                if let Some(f) = self.field_mut() {
-                    f.home();
-                }
-            }
-            WizardInput::End => {
-                if let Some(f) = self.field_mut() {
-                    f.end();
-                }
-            }
-            WizardInput::Ui(UiInput::Nav(nav)) => return self.nav(nav),
-            WizardInput::Ui(UiInput::PointerMoved(_)) => {}
-            WizardInput::Ui(UiInput::PointerPressed(p)) => self.pressed = self.row_at(p),
-            WizardInput::Ui(UiInput::PointerReleased(p)) => {
-                let pressed = self.pressed.take();
-                if pressed.is_some() && pressed == self.row_at(p) {
-                    self.focus = pressed.unwrap_or(Row::Mode);
-                    if !self.typing() {
+                match pressed {
+                    Hit::Back => return self.back(),
+                    Hit::SpecifyIp => {
+                        self.specify_ip();
+                    }
+                    Hit::CreateMatch => {
+                        self.create_from_list();
+                    }
+                    Hit::Item(i) => {
+                        self.focus = i;
+                        // The arrows of a value lower and raise it.
+                        let at = self.rect_of(i).map_or(0.0, |r| (p.x - r.x) / r.w);
+                        if matches!(
+                            self.entries().get(i),
+                            Some(Entry::Difficulty | Entry::MaxPlayers)
+                        ) && at > 0.62
+                        {
+                            if at < 0.74 {
+                                self.change(-1);
+                                return None;
+                            } else if at > 0.87 {
+                                self.change(1);
+                                return None;
+                            }
+                        }
                         return self.activate();
                     }
                 }
@@ -489,403 +783,208 @@ impl CoopMenu {
         None
     }
 
-    fn nav(&mut self, nav: NavInput) -> Option<CoopMenuCommand> {
-        match nav {
-            NavInput::Up => self.step_row(-1),
-            NavInput::Down => self.step_row(1),
-            NavInput::Left => match self.focus {
-                Row::Mode | Row::Level => self.change(-1),
-                _ => {
-                    if let Some(f) = self.field_mut() {
-                        f.left();
-                    }
-                }
+    /// What to draw.
+    pub fn view(&self) -> CoopView {
+        let mut view = CoopView {
+            caption: match self.page {
+                Page::Hub => "MULTIPLAYER",
+                Page::Hosts => "GAME HOSTS",
+                Page::Session => "SESSION SETTINGS",
+                Page::Levels => "SELECT LEVEL",
             },
-            NavInput::Right => match self.focus {
-                Row::Mode | Row::Level => self.change(1),
-                _ => {
-                    if let Some(f) = self.field_mut() {
-                        f.right();
-                    }
-                }
-            },
-            NavInput::Activate => return self.activate(),
-            NavInput::Back => return Some(CoopMenuCommand::Back),
-        }
-        None
-    }
-
-    /// The rows as drawn: label, value, whether focused.
-    pub fn lines(&self) -> Vec<(&'static str, String, bool)> {
-        let blink = ((self.time * 2.0) as u32).is_multiple_of(2);
-        let field = |f: &TextField, on: bool| {
-            if on {
-                let mut s: String = f.text().chars().take(f.cursor()).collect();
-                s.push(if blink { '|' } else { ' ' });
-                s.extend(f.text().chars().skip(f.cursor()));
-                s
-            } else {
-                f.text().to_owned()
-            }
+            hints_y: 330.0,
+            ..CoopView::default()
         };
-        self.rows()
-            .into_iter()
-            .map(|row| {
-                let on = row == self.focus;
-                let (label, value) = match row {
-                    Row::Mode => (
-                        "Mode",
-                        if self.host {
-                            "< Host a game >"
-                        } else {
-                            "< Join a game >"
-                        }
-                        .to_owned(),
-                    ),
-                    Row::Level => {
-                        let name = self
-                            .levels
-                            .get(self.level)
-                            .map_or("-", |l| if l.label.is_empty() { &l.id } else { &l.label });
-                        ("Level", format!("< {name} >"))
-                    }
-                    Row::Port => ("Port (UDP)", field(&self.port, on)),
-                    Row::Address => ("Host address", field(&self.address, on)),
-                    Row::Paste => ("", "PASTE ADDRESS".to_owned()),
-                    Row::Name => ("Your name", field(&self.name, on)),
-                    Row::Start => (
-                        "",
-                        if self.host { "START HOSTING" } else { "JOIN" }.to_owned(),
-                    ),
-                    Row::Back => ("", "BACK".to_owned()),
-                    Row::Game(i) => (
-                        "",
-                        self.games
-                            .get(i)
-                            .map_or_else(String::new, |g| self.game_line(g)),
-                    ),
-                };
-                (label, value, on)
+        match &self.popup {
+            Some(Popup::Typing(entry, _)) => view.naming = Some(entry.view()),
+            Some(Popup::Notice(notice, _)) => view.notice = Some(notice.view()),
+            None => {}
+        }
+        for (i, entry) in self.entries().into_iter().enumerate() {
+            let Some(rect) = self.rect_of(i) else {
+                continue;
+            };
+            let focused = i == self.focus;
+            let mut link = |label: &str| {
+                view.links.push(LinkView {
+                    rect,
+                    label: label.to_owned(),
+                    focused,
+                });
+            };
+            let (label, value) = match entry {
+                Entry::FindMatch => {
+                    link("FIND MATCH");
+                    continue;
+                }
+                Entry::CreateMatch => {
+                    link("CREATE NEW MATCH");
+                    continue;
+                }
+                Entry::SpecifyServer => {
+                    link("SPECIFY SERVER");
+                    continue;
+                }
+                Entry::Paste => {
+                    link("PASTE SERVER ADDRESS");
+                    continue;
+                }
+                Entry::SelectLevel => {
+                    link("SELECT LEVEL");
+                    continue;
+                }
+                Entry::Name => ("PLAYER NAME", self.name.clone()),
+                Entry::Port => ("PORT (UDP)", self.port.to_string()),
+                Entry::MaxPlayers => ("MAX PLAYERS", self.max_players.to_string()),
+                Entry::Difficulty => {
+                    let name = DIFFICULTIES[usize::from(self.difficulty)];
+                    ("DIFFICULTY", name.to_owned())
+                }
+            };
+            let range = self.range(entry);
+            view.rows.push(SettingView {
+                rect,
+                label,
+                value,
+                can_decrease: range.is_some_and(|(value, least, _)| value > least),
+                can_increase: range.is_some_and(|(value, _, most)| value < most),
+                focused,
+            });
+        }
+        let row = |i: usize, label: &str, right: String| {
+            self.rect_of(i).map(|rect| RowView {
+                rect,
+                label: label.to_owned(),
+                right,
+                focused: i == self.focus,
             })
-            .collect()
+        };
+        match self.page {
+            Page::Hub => {}
+            Page::Hosts => {
+                view.list = self
+                    .games
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, g)| row(i, &g.name, self.game_line(g)))
+                    .collect();
+                if self.games.is_empty() {
+                    view.hints_y = 200.0;
+                    view.hints
+                        .push("Looking for games on your network...".to_owned());
+                }
+                for (rect, label) in [
+                    (specify_rect(), "F2 specify IP"),
+                    (create_rect(), "INS create match"),
+                ] {
+                    view.actions.push(LinkView {
+                        rect,
+                        label: label.to_owned(),
+                        focused: false,
+                    });
+                }
+            }
+            Page::Session => {
+                view.hints
+                    .push(coop_addr::join_line(&self.own_addresses, self.port));
+                view.hints.push(coop_addr::internet_note(self.port));
+            }
+            Page::Levels => {
+                view.list = self
+                    .levels
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, l)| {
+                        let label = if l.label.is_empty() { &l.id } else { &l.label };
+                        row(i, label, level_number(&l.id))
+                    })
+                    .collect();
+            }
+        }
+        view.more_above = self.scroll > 0;
+        view.more_below = self.count() - self.scroll.min(self.count()) > self.visible();
+        view
     }
 
-    /// Draw the screen.
+    /// The small text of one found game: its level, players and what is wrong with its build.
+    fn game_line(&self, game: &FoundGame) -> String {
+        let mark = match game.build {
+            Build::Same => "",
+            Build::Older => "   OLDER VERSION",
+            Build::Newer => "   NEWER VERSION",
+            Build::Other => "   DIFFERENT VERSION",
+        };
+        format!(
+            "{}   {}/{}{mark}",
+            self.level_label(&game.level),
+            game.players,
+            game.max_players
+        )
+    }
+
+    /// Draw the page without the game's pictures and fonts.
     pub fn draw(&self, out: &mut DrawList) {
-        let text = |out: &mut DrawList, x: f32, y: f32, s: String, size: f32, color, align| {
+        fn text(out: &mut DrawList, x: f32, y: f32, s: &str, size: f32, align: TextAlign) {
             out.texts.push(TextRun {
                 pos: Vec2 { x, y },
-                text: Cow::Owned(s),
+                text: Cow::Owned(s.to_owned()),
                 size,
-                color,
+                color: theme::TEXT,
                 align,
             });
-        };
-        text(
-            out,
-            CANVAS_W / 2.0,
-            60.0,
-            if self.host {
-                "Co-op: host a game"
-            } else {
-                "Co-op: join a game"
-            }
-            .to_owned(),
-            56.0,
-            theme::TEXT,
-            TextAlign::Center,
-        );
-        let rows = self.rows();
-        for (i, (row, (label, value, focused))) in rows.into_iter().zip(self.lines()).enumerate() {
-            let rect = Self::rect_of(i, row);
-            let (size, drop) = match row {
-                Row::Game(_) => (28.0, 6.0),
-                _ => (34.0, 16.0),
-            };
-            out.quads.push(Quad {
-                rect,
-                color: if focused { theme::FOCUSED } else { theme::IDLE },
-            });
-            if label.is_empty() {
-                text(
-                    out,
-                    rect.x + rect.w / 2.0,
-                    rect.y + drop,
-                    value,
-                    size,
-                    theme::TEXT,
-                    TextAlign::Center,
-                );
-            } else {
-                text(
-                    out,
-                    rect.x + 20.0,
-                    rect.y + 18.0,
-                    label.to_owned(),
-                    30.0,
-                    theme::TEXT,
-                    TextAlign::Left,
-                );
-                text(
-                    out,
-                    rect.x + rect.w - 20.0,
-                    rect.y + 18.0,
-                    value,
-                    30.0,
-                    theme::TEXT,
-                    TextAlign::Right,
-                );
-            }
         }
-        let y = TOP + ROW_STEP * 6.0;
-        let line = |out: &mut DrawList, n: f32, s: String, color| {
+        fn boxed(out: &mut DrawList, r: Rect, label: &str, focused: bool) {
+            let color = if focused { theme::FOCUSED } else { theme::IDLE };
+            out.quads.push(Quad { rect: r, color });
+            let (x, y) = (r.x + r.w / 2.0, r.y + r.h / 2.0 - 18.0);
+            text(out, x, y, label, 28.0, TextAlign::Center);
+        }
+        let view = self.view();
+        let middle = CANVAS_W / 2.0;
+        // A popup takes the page's place: the list has no layers.
+        if let Some(name) = &view.naming {
             text(
                 out,
-                CANVAS_W / 2.0,
-                y + 38.0 * n,
-                s,
-                26.0,
-                color,
+                middle,
+                name.panel.y,
+                name.title,
+                40.0,
                 TextAlign::Center,
             );
-        };
-        if let Some(problem) = &self.problem {
-            line(out, 0.0, problem.clone(), BAD);
-        } else if self.host {
-            let port = parse_port(self.port.text()).unwrap_or(DEFAULT_PORT);
-            line(
-                out,
-                0.0,
-                coop_addr::join_line(&self.own_addresses, port),
-                DIM,
-            );
-            line(out, 1.0, coop_addr::internet_note(port), DIM);
-        } else {
-            line(
-                out,
-                0.0,
-                "Type or paste (Ctrl+V) the host's address. Enter connects, Esc goes back"
-                    .to_owned(),
-                DIM,
-            );
-            line(out, 1.0, "The host chooses the level".to_owned(), DIM);
+            let shown = crate::data_wizard::field_view(&name.text, name.cursor, true);
+            boxed(out, name.field, &shown, false);
+            boxed(out, name.ok, "OK", true);
+            boxed(out, name.cancel, "CANCEL", false);
+            return;
         }
-        if !self.host {
-            let title = match self.games.len() {
-                0 => "Looking for games on your network...".to_owned(),
-                n if n > MAX_LISTED_GAMES => {
-                    format!("Games on your network (first {MAX_LISTED_GAMES} of {n})")
-                }
-                _ => "Games on your network".to_owned(),
-            };
-            text(
-                out,
-                CANVAS_W / 2.0,
-                GAMES_TOP - 40.0,
-                title,
-                26.0,
-                theme::TEXT,
-                TextAlign::Center,
-            );
+        if let Some(notice) = &view.notice {
+            for (i, line) in notice.lines.iter().enumerate() {
+                let y = notice.panel.y + 40.0 * i as f32;
+                text(out, middle, y, line, 30.0, TextAlign::Center);
+            }
+            boxed(out, notice.ok, "OK", true);
+            return;
         }
+        text(out, middle, 60.0, view.caption, 56.0, TextAlign::Center);
+        for link in view.links.iter().chain(&view.actions) {
+            boxed(out, link.rect, &link.label, link.focused);
+        }
+        for row in &view.rows {
+            let label = format!("{}: {}", row.label, row.value);
+            boxed(out, row.rect, &label, row.focused);
+        }
+        for row in &view.list {
+            let label = format!("{}   {}", row.label, row.right);
+            boxed(out, row.rect, &label, row.focused);
+        }
+        for (i, hint) in view.hints.iter().enumerate() {
+            let y = (view.hints_y + 18.0 * i as f32) * SY;
+            text(out, middle, y, hint, 26.0, TextAlign::Center);
+        }
+        boxed(out, back_rect(), "BACK", false);
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn menu() -> CoopMenu {
-        CoopMenu::new(
-            vec![
-                PickerEntry::new("1_1_jungle", "1", "Jungle"),
-                PickerEntry::new("1_2_ApproachingVillage", "1", "Village"),
-            ],
-            "1_2_approachingvillage",
-            "Sam",
-        )
-    }
-
-    fn nav(m: &mut CoopMenu, n: NavInput) -> Option<CoopMenuCommand> {
-        m.handle(WizardInput::Ui(UiInput::Nav(n)))
-    }
-
-    #[test]
-    fn host_request_has_the_defaults() {
-        let m = menu();
-        let r = m.request().unwrap();
-        assert!(r.host);
-        assert_eq!(r.port, 25600);
-        assert_eq!(r.level, "1_2_ApproachingVillage");
-        assert_eq!(r.name, "Sam");
-    }
-
-    #[test]
-    fn join_needs_an_address_and_port_takes_digits_only() {
-        let mut m = menu();
-        nav(&mut m, NavInput::Right); // Join
-        assert_eq!(
-            m.request(),
-            Err("Type the host's address, like 192.168.1.20:25600")
-        );
-        m.set_remembered_address("bad:port");
-        assert!(m.request().is_err());
-        m.set_remembered_address("");
-        nav(&mut m, NavInput::Down); // address (a joining player does not pick the level)
-        assert!(m.typing());
-        m.handle(WizardInput::Text("10.0.0.5:25601".into()));
-        let r = m.request().unwrap();
-        assert!(!r.host);
-        assert_eq!(r.address, "10.0.0.5:25601");
-        // back to host: the port field filters letters.
-        nav(&mut m, NavInput::Up);
-        nav(&mut m, NavInput::Left);
-        nav(&mut m, NavInput::Down);
-        nav(&mut m, NavInput::Down);
-        m.handle(WizardInput::End);
-        m.handle(WizardInput::Backspace);
-        m.handle(WizardInput::Text("x7".into()));
-        assert_eq!(m.port.text(), "25607");
-        assert_eq!(m.request().unwrap().port, 25607);
-    }
-
-    #[test]
-    fn start_returns_the_request_and_escape_goes_back() {
-        let mut m = menu();
-        for _ in 0..4 {
-            nav(&mut m, NavInput::Down);
-        }
-        assert!(matches!(
-            nav(&mut m, NavInput::Activate),
-            Some(CoopMenuCommand::Start(_))
-        ));
-        assert_eq!(nav(&mut m, NavInput::Back), Some(CoopMenuCommand::Back));
-    }
-
-    #[test]
-    fn a_found_game_is_listed_and_selecting_it_joins() {
-        let game = |address: &str, build| FoundGame {
-            address: address.into(),
-            name: "Ann".into(),
-            level: "1_1_jungle".into(),
-            players: 1,
-            max_players: 4,
-            build,
-        };
-        let mut m = menu();
-        nav(&mut m, NavInput::Right); // Join
-        assert!(m.joining());
-        m.set_found_games(vec![game("10.0.0.2:25600", Build::Other)]);
-        nav(&mut m, NavInput::Up); // wraps to the last game
-        assert_eq!(
-            m.lines().last().unwrap().1,
-            "Ann   Jungle   1/4   DIFFERENT VERSION"
-        );
-        assert_eq!(nav(&mut m, NavInput::Activate), None, "another build");
-        // The focus follows the game when the list changes.
-        m.set_found_games(vec![
-            game("10.0.0.1:25600", Build::Same),
-            game("10.0.0.2:25600", Build::Same),
-        ]);
-        assert!(matches!(
-            nav(&mut m, NavInput::Activate),
-            Some(CoopMenuCommand::Start(r)) if !r.host && r.address == "10.0.0.2:25600"
-        ));
-        m.set_found_games(Vec::new());
-        assert!(m.typing(), "the game is gone: back on the address field");
-        // Every row and every listed game stays on the screen.
-        m.set_found_games(vec![game("10.0.0.3:1", Build::Same); 9]);
-        assert_eq!(m.lines().len(), 5 + MAX_LISTED_GAMES);
-        let last = CoopMenu::rect_of(8, Row::Game(MAX_LISTED_GAMES - 1));
-        assert!(last.y + last.h <= crate::geometry::CANVAS_H);
-    }
-
-    #[test]
-    fn the_paste_button_fills_in_the_address() {
-        let mut m = menu();
-        m.set_remembered_address("10.0.0.5");
-        nav(&mut m, NavInput::Right); // join
-        assert!(!m.rows().contains(&Row::Paste), "only when asked for");
-        m.set_paste_button(true);
-        nav(&mut m, NavInput::Down);
-        nav(&mut m, NavInput::Down);
-        assert!(!m.typing());
-        assert_eq!(
-            nav(&mut m, NavInput::Activate),
-            Some(CoopMenuCommand::Paste)
-        );
-        m.paste_address(None);
-        assert!(m.problem.is_some());
-        m.paste_address(Some("tcp://0.tcp.eu.ngrok.io:12345\n"));
-        assert_eq!(m.problem, None);
-        assert_eq!(
-            m.request().unwrap().address,
-            "tcp://0.tcp.eu.ngrok.io:12345"
-        );
-        m.paste_address(Some("some other text"));
-        assert!(m.problem.is_some());
-    }
-
-    #[test]
-    fn port_parsing() {
-        assert_eq!(parse_port("25600"), Ok(25600));
-        assert!(parse_port("0").is_err());
-        assert!(parse_port("70000").is_err());
-        assert!(parse_port("").is_err());
-    }
-
-    #[test]
-    fn level_row_cycles() {
-        let mut m = menu();
-        nav(&mut m, NavInput::Down);
-        nav(&mut m, NavInput::Right);
-        assert_eq!(m.request().unwrap().level, "1_1_jungle");
-    }
-
-    #[test]
-    fn enter_in_a_field_connects_and_a_problem_is_shown() {
-        let mut m = menu();
-        nav(&mut m, NavInput::Right); // Join
-        nav(&mut m, NavInput::Down); // address, empty
-        assert_eq!(nav(&mut m, NavInput::Activate), None);
-        assert!(
-            m.problem
-                .as_deref()
-                .is_some_and(|p| p.starts_with("Type the host"))
-        );
-        m.handle(WizardInput::Text("10.0.0.5".into()));
-        assert!(matches!(
-            nav(&mut m, NavInput::Activate),
-            Some(CoopMenuCommand::Start(r)) if r.address == "10.0.0.5"
-        ));
-        m.show_join_problem("Refused: the server is full".into());
-        assert!(!m.host);
-        assert!(m.typing());
-    }
-
-    #[test]
-    fn the_cursor_blinks_and_the_host_form_names_the_addresses() {
-        let mut m = menu();
-        nav(&mut m, NavInput::Right);
-        nav(&mut m, NavInput::Down);
-        m.set_time(0.0);
-        assert!(m.lines()[1].1.contains('|'));
-        m.set_time(0.6);
-        assert!(!m.lines()[1].1.contains('|'));
-        nav(&mut m, NavInput::Up);
-        nav(&mut m, NavInput::Left);
-        m.set_own_addresses(vec![std::net::Ipv4Addr::new(192, 168, 1, 20)]);
-        let mut list = DrawList::default();
-        m.draw(&mut list);
-        assert!(
-            list.texts
-                .iter()
-                .any(|t| t.text.contains("192.168.1.20:25600"))
-        );
-        assert!(
-            list.texts
-                .iter()
-                .any(|t| t.text.contains("forward UDP port 25600"))
-        );
-    }
-}
+#[path = "coop_menu_tests.rs"]
+mod tests;

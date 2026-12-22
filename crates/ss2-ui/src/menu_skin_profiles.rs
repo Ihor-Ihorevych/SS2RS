@@ -96,7 +96,7 @@ impl MenuSkin {
     }
 
     /// The "OK" message over the dimmed screen: the box, its lines and the one button, focused.
-    fn draw_notice(&self, notice: &NoticeView, time: f32, out: &mut HudFrame) {
+    pub(super) fn draw_notice(&self, notice: &NoticeView, time: f32, out: &mut HudFrame) {
         let (zurich, verdana) = (&self.zurich, &self.verdana);
         out.quad(self.area.get(), Color([0.0, 0.0, 0.0, 0.6]));
         out.quad(notice.panel, Color([0.0, 0.0, 0.0, 0.85]));
