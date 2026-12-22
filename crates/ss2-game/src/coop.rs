@@ -144,6 +144,9 @@ pub trait CoopHost {
     /// and must not be hurt before the player can even see it.
     fn protect_joiner(&mut self, _slot: u8) {}
 
+    /// The player in `slot` said `text` (T10-014b): everybody is told.
+    fn say(&mut self, _slot: PlayerSlot, _text: &str) {}
+
     /// One-shot things that happened since the last call and must reach every client once and in
     /// order (a sound, an effect, a death, a message).
     fn take_events(&mut self) -> Vec<Vec<u8>>;

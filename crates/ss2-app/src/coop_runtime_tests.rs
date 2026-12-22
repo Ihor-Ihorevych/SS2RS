@@ -41,6 +41,7 @@ struct FakeGame {
     names: Vec<String>,
     resynced: Vec<u8>,
     protected: Vec<u8>,
+    said: Vec<(u8, String)>,
 }
 
 impl CoopHost for FakeGame {
@@ -66,6 +67,9 @@ impl CoopHost for FakeGame {
     }
     fn resync_client(&mut self, slot: u8) {
         self.resynced.push(slot);
+    }
+    fn say(&mut self, slot: PlayerSlot, text: &str) {
+        self.said.push((slot.0, text.to_owned()));
     }
     fn protect_joiner(&mut self, slot: u8) {
         self.protected.push(slot);
@@ -827,4 +831,28 @@ fn a_client_that_keeps_sending_broken_inputs_is_thrown_out() {
     rt.frame(&mut game, &NetInput::default(), TICK, 0);
     assert_eq!(rt.link().kicked, [1]);
     assert!(game.steps.iter().flatten().all(|(_, i)| i.is_sane()));
+}
+
+/// T10-014b: the host passes on what a player says, but not a flood, and nothing that is no text.
+#[test]
+fn what_a_player_says_is_passed_on_but_not_a_flood() {
+    let mut rt = HostRuntime::new(FakeHostLink::default());
+    let mut game = FakeGame::default();
+    let said = |text: &[u8]| HostLinkEvent::Said {
+        slot: 1,
+        bytes: text.to_vec(),
+    };
+    rt.link_mut().incoming.push(said(b"nobody sits here"));
+    rt.link_mut().incoming.push(HostLinkEvent::Joined {
+        slot: 1,
+        name: "A".into(),
+    });
+    rt.link_mut().incoming.push(said(&[0xff, 0xfe]));
+    rt.link_mut().incoming.extend((0..20).map(|_| said(b"hi")));
+    rt.frame(&mut game, &NetInput::default(), TICK, 10_000_000);
+    assert_eq!(game.said, vec![(1, "hi".to_owned()); 5]);
+    // A second later there is room for one more.
+    rt.link_mut().incoming.extend((0..3).map(|_| said(b"yo")));
+    rt.frame(&mut game, &NetInput::default(), TICK, 11_000_000);
+    assert_eq!(game.said.len(), 6);
 }
