@@ -36,7 +36,7 @@ fn the_killers_and_freezing_zones_of_the_retail_worlds_are_read_and_touch_the_pl
             periodic += usize::from(killer.is_periodic());
             abyss += usize::from(killer.abyss);
             // A player in the middle of the volume touches it.
-            let centre = (placement * killer.offset).transform_point3(Vec3::ZERO);
+            let centre = placement.transform_point3(Vec3::ZERO);
             let hull = PlayerHull::standing(centre - Vec3::Y);
             assert!(
                 killer.touches(placement, &Toucher::player(user, &hull)),
@@ -63,4 +63,33 @@ fn the_killers_and_freezing_zones_of_the_retail_worlds_are_read_and_touch_the_pl
     assert_eq!(killers, records_killers);
     assert_eq!((killers, periodic, abyss), (104, 15, 13));
     assert_eq!((zones, shelters), (23, 21));
+}
+
+/// The pit in the hall of `1_6_inside_temple` (T09-711): the script throws the player back three
+/// times, and after that only the killer on the pit's floor ends the fall.
+#[test]
+fn the_killer_of_the_pit_of_1_6_stands_on_the_floor_under_the_trap() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let levels = discover_levels(&vfs).unwrap();
+    let info = levels.iter().find(|l| l.id == "1_6_inside_temple").unwrap();
+    let mut world = GameplayWorld::new();
+    world.spawn_level(&vfs.read(&info.wld).unwrap()).unwrap();
+    let trap = world
+        .trigger_areas()
+        .find(|(id, _)| world.entity_name(*id) == Some("DetectorArea034"))
+        .map(|(_, area)| area.position)
+        .expect("the trap's detector");
+    let touches = |feet: Vec3| {
+        let toucher = Toucher::player(EntityId::new(1, 0), &PlayerHull::standing(feet));
+        world
+            .killers()
+            .any(|(_, killer, placement)| killer.touches(placement, &toucher))
+    };
+    assert!(touches(trap - Vec3::Y * 6.0), "the floor of the pit kills");
+    // The player falls through the detector first: it has to throw back before anything kills.
+    assert!(
+        !touches(trap + Vec3::Y * 7.0),
+        "the top of the trap does not"
+    );
 }

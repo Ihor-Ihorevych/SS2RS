@@ -2622,7 +2622,7 @@ fn the_session_runs_the_killers_and_the_freezing_zones() {
     .member("CEntity", "1", ss2_sim::RecordValue::Int(991))]);
     s.gameplay.insert_killer(
         report.entities[0].1.expect("spawned"),
-        crate::hazards::Killer::new(0, [4.0, 0.0, 0.0], ss2_core::math::Mat4::IDENTITY),
+        crate::hazards::Killer::new(0, [4.0, 0.0, 0.0]),
     );
     let deaths = s.deaths();
     s.update(&PlayInput::default(), DT);

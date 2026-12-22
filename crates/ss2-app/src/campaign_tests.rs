@@ -210,7 +210,7 @@ impl Driver {
             );
             let g = p.session.gameplay();
             for (id, killer, placement) in g.killers() {
-                let local = (placement * killer.offset).inverse().transform_point3(feet);
+                let local = placement.inverse().transform_point3(feet);
                 if local.abs().max_element() < 60.0 {
                     eprintln!(
                         "  killer {} #{} sizes {:?} instant {} abyss {} player in its box at {local:?}",

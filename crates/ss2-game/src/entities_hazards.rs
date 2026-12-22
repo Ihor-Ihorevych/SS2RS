@@ -199,10 +199,14 @@ impl GameplayWorld {
             else {
                 continue;
             };
-            let Some((kind, sizes, offset)) = primitive_hull(decoded, *hull) else {
+            // The placement saved with the hull is no offset from the killer: it repeats the
+            // killer's own place (in the world, or on what carries it), and the original puts the
+            // hull where the entity stands. Added to it, a killer in the world stood twice as far
+            // from the origin (T09-711: the pit of `1_6` killed nobody).
+            let Some((kind, sizes, _)) = primitive_hull(decoded, *hull) else {
                 continue;
             };
-            let mut killer = Killer::new(kind, sizes, offset);
+            let mut killer = Killer::new(kind, sizes);
             killer.instant = number(record, "SKillerEntity", "en_bKillInstantly") != 0.0;
             killer.period = number(record, "SKillerEntity", "en_fDamagingPeriod");
             killer.amount = number(record, "SKillerEntity", "en_slDamageAmount");
