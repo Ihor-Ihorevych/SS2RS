@@ -4981,6 +4981,16 @@ impl GameplayWorld {
         self.sounds.push(event);
     }
 
+    /// How many sounds and death cries wait for the app.
+    pub(crate) fn world_sounds_pending(&self) -> (usize, usize) {
+        self.sounds.pending()
+    }
+
+    /// Drop what was queued since `pending` was read (a replica's replayed step, T08-071).
+    pub(crate) fn truncate_world_sounds(&mut self, pending: (usize, usize)) {
+        self.sounds.truncate(pending);
+    }
+
     /// Use `file` for the empty click of a shot with no shots left ([`crate::world_sounds::read_no_ammo_click`]).
     pub fn set_no_ammo_click(&mut self, file: String) {
         self.sounds.set_no_ammo_click(file);

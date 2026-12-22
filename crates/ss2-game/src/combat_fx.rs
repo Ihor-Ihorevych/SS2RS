@@ -314,6 +314,11 @@ impl FxQueue {
         self.0.push_back(event);
     }
 
+    /// Forget what was added since `len` events waited (a replayed step's, T08-071).
+    pub(crate) fn truncate(&mut self, len: usize) {
+        self.0.truncate(len);
+    }
+
     /// How many wait.
     #[must_use]
     pub fn len(&self) -> usize {
