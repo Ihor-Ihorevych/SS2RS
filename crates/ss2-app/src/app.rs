@@ -182,6 +182,8 @@ struct Playing {
     team_out: bool,
     /// T09-775: the team's deaths as this player is told them.
     team_notes: crate::team_notes::TeamNotes,
+    /// T09-012: the places the team marked.
+    ping_marks: crate::ping_marks::PingMarks,
     /// Debug visuals for live shots (T09-039): a cross per live projectile and a fading mark per
     /// hitscan/explosion impact, redrawn fresh from `session`'s own state every frame in
     /// `App::redraw`. Kept here, not on `App`, so leaving the level drops it along with
@@ -1385,6 +1387,7 @@ impl App {
             bomb_glare: None,
             team_out: false,
             team_notes: Default::default(),
+            ping_marks: Default::default(),
             debug_draw,
             puppet_cache: PuppetModelCache::new(),
             puppet_draws: PuppetDraws::default(),
@@ -2524,7 +2527,12 @@ impl App {
                 );
                 let input = playing.cutscene_lock.filter(input);
                 // T08-040: a co-op run steps the session through the host or client loop instead.
+                let mark = self.controls.take_ping();
                 if let Some(coop) = &mut self.coop {
+                    // T09-012: the mark key; the host works out what the player looks at.
+                    if mark {
+                        coop.note_ping();
+                    }
                     // T08-043: a client's grenade is thrown by the host: the press goes with the input.
                     if coop.is_client() && self.controls.take_throw_grenade() {
                         // T08-070: the grenade leaves the hand at once; the host's replaces it.
@@ -2608,6 +2616,12 @@ impl App {
                                         ]
                                     });
                                     self.hud.hit(f32::from(amount), towards);
+                                }
+                                // T09-012: a place somebody marked.
+                                NetEvent::Ping { slot, at, enemy } => {
+                                    let name = playing.session.player_name(slot).unwrap_or("");
+                                    playing.ping_marks.add(slot, name, at, enemy);
+                                    self.sound.menu_sound(crate::menu_view::MOVE_SOUND);
                                 }
                                 // T10-077: who died, and of what.
                                 NetEvent::PlayerDied { slot, cause } => {
@@ -3126,6 +3140,13 @@ impl App {
                         .collect();
                     self.name_tags = crate::name_tags::name_tags(&camera, aspect, &others);
                 }
+                // T09-012: the places the team marked, on a host.
+                for ping in playing.session.take_pings() {
+                    let name = playing.session.player_name(ping.slot).unwrap_or("");
+                    playing.ping_marks.add(ping.slot, name, ping.at, ping.enemy);
+                    self.sound.menu_sound(crate::menu_view::MOVE_SOUND);
+                }
+                playing.ping_marks.update(dt, &camera, aspect);
                 // T09-775: the team's deaths, and the life the host gave the team.
                 if let Some(coop) = self.coop.as_ref() {
                     let session = &playing.session;
@@ -4370,6 +4391,9 @@ impl App {
         {
             playing
                 .team_notes
+                .draw(&mut self.draw_list, metrics.visible_area());
+            playing
+                .ping_marks
                 .draw(&mut self.draw_list, metrics.visible_area());
         }
         // T08-044: the other players' names, over the picture.

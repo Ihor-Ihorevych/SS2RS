@@ -397,6 +397,11 @@ impl CoopApp {
         self.keys.note_grenade(seq);
     }
 
+    /// T09-012: the mark key went down (sent with the next inputs, a host's own included).
+    pub(crate) fn note_ping(&mut self) {
+        self.keys.note_ping();
+    }
+
     /// T08-075: a fire press while the host's camera sequence plays on this client (sent with the next inputs).
     pub(crate) fn note_skip(&mut self) {
         self.keys.note_skip();

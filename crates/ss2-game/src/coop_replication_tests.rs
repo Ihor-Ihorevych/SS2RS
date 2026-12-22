@@ -1953,3 +1953,45 @@ fn a_clients_respawn_prompt_and_lives_follow_the_host() {
     assert!(!replica.waiting_to_respawn());
     assert!(replica.out_of_lives_in_team());
 }
+
+/// T09-012: a press of the mark key marks what the player looks at, once, for everybody.
+#[test]
+fn a_mark_is_where_the_player_looks_and_is_told_once() {
+    let (mut host, _) = pair();
+    host.seat_player(PlayerSlot(1), "A");
+    let looking_down = |pressed| NetInput {
+        pitch: -1.2,
+        pressed,
+        ..NetInput::default()
+    };
+    let one = PlayerSlot(1);
+    host.step_seats(&[(one, looking_down(0))], DT);
+    let _ = take_events(&mut host);
+    for _ in 0..40 {
+        host.step_seats(&[(one, looking_down(crate::coop::pressed::PING))], DT);
+    }
+    let pings = host.take_pings();
+    assert_eq!(pings.len(), 1, "a held key is one mark");
+    assert!(pings[0].slot == one && !pings[0].enemy);
+    let feet = host.player_info(one).unwrap().feet;
+    assert!(
+        (pings[0].at.y - feet.y).abs() < 0.2,
+        "on the floor: {pings:?}"
+    );
+    assert!(pings[0].at.distance(feet) < 2.0);
+    let told = take_events(&mut host)
+        .iter()
+        .filter(|b| matches!(NetEvent::decode(b), Some(NetEvent::Ping { .. })))
+        .count();
+    assert_eq!(told, 1);
+    // Hammered, it is not a flood.
+    for i in 0..20u16 {
+        let bit = if i % 2 == 0 {
+            0
+        } else {
+            crate::coop::pressed::PING
+        };
+        host.step_seats(&[(one, looking_down(bit))], DT);
+    }
+    assert!(host.take_pings().len() <= 1);
+}

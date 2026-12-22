@@ -62,10 +62,11 @@ pub(crate) const QUICK_SAVE: &str = "quick_save";
 pub(crate) const QUICK_LOAD: &str = "quick_load";
 pub(crate) const FLY: &str = "fly";
 pub(crate) const SCOREBOARD: &str = "scoreboard";
+pub(crate) const PING: &str = "ping";
 pub(crate) const DISPLAY_NETRICSA: &str = "display_netricsa";
 
 /// Every action of the Controls tab, in the order of its rows.
-pub(crate) const ACTIONS: [ActionInfo; 35] = [
+pub(crate) const ACTIONS: [ActionInfo; 36] = [
     action(MOVE_FORWARD, "Move forward", Some("MoveForward")),
     action(MOVE_BACKWARD, "Move backward", Some("MoveBackward")),
     action(MOVE_LEFT, "Strafe left", Some("StrafeLeft")),
@@ -116,6 +117,7 @@ pub(crate) const ACTIONS: [ActionInfo; 35] = [
     action(QUICK_LOAD, "Quick load", Some("QuickLoad")),
     action(FLY, "Fly (developer)", Some("CheatFly")),
     action(SCOREBOARD, "Scoreboard (co-op)", None),
+    action(PING, "Mark a place (co-op)", None),
     action(
         DISPLAY_NETRICSA,
         "Display Netricsa",
@@ -350,6 +352,7 @@ impl KeyMap {
             (QUICK_LOAD, vec![key(KeyCode::F9)]),
             (FLY, vec![key(KeyCode::L), pad(GamepadButton::North)]),
             (SCOREBOARD, vec![key(KeyCode::F2)]),
+            (PING, vec![key(KeyCode::G), pad(GamepadButton::DPadDown)]),
             (
                 DISPLAY_NETRICSA,
                 vec![key(KeyCode::Tab), pad(GamepadButton::Select)],
