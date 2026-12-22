@@ -140,6 +140,7 @@ impl Stage {
                 .chain(self.extra_views.iter().copied()),
         );
         self.drawn = bodies.drawn;
+        self.renderer.set_moving_refraction(&bodies.glass).unwrap();
         held.extend(bodies.batches);
         let mut glow = bodies.glow;
         glow.extend(self.body.flash_glow(
@@ -919,6 +920,7 @@ fn projectiles_fly_with_their_bodies() {
         "axe",
         "greenlaserbeam",
         "cannonball",
+        "princchan_breath",
     ]
     .iter()
     .enumerate()

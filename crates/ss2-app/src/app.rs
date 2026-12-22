@@ -3724,16 +3724,26 @@ impl App {
                     // T07-064: the pieces float or sink in the level's water.
                     let gameplay = playing.session.gameplay();
                     let water = |feet, height| gameplay.fluid_at(feet, height);
-                    let pieces =
-                        playing
-                            .debris
-                            .draw(renderer, vfs, world, &water, gravity, dt.min(0.1));
-                    bodies.batches.extend(pieces);
+                    playing.debris.draw(
+                        renderer,
+                        vfs,
+                        world,
+                        &water,
+                        gravity,
+                        dt.min(0.1),
+                        &mut bodies,
+                    );
                     // T09-201: a piece that broke (hit hard, or its time was up) plays its
                     // model's destruction effects where it lay: this frame's events carry them.
                     for broke in playing.debris.take_broken() {
                         playing.session.gameplay_mut().note_debris_break(broke);
                     }
+                }
+                // T04-087: their glass goes to the refraction pass.
+                if let Some(renderer) = self.renderer.as_mut()
+                    && let Err(e) = renderer.set_moving_refraction(&bodies.glass)
+                {
+                    tracing::warn!(error = %e, "flying glass not sent");
                 }
                 let bodies_gone = playing.bodies_sent && bodies.batches.is_empty();
                 playing.bodies_sent = !bodies.batches.is_empty();

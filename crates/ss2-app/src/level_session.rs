@@ -14,7 +14,7 @@ use ss2_render::{
 };
 use ss2_render_api::particles::ParticleBlend;
 use ss2_render_api::scene_data::{
-    AlphaMode, MaterialData, MaterialLayer, RefractionMaterial, TextureData,
+    AlphaMode, MaterialData, MaterialLayer, MeshData, RefractionMaterial, TextureData,
 };
 use ss2_render_api::skinning::attachment_transform;
 use ss2_render_api::{Aabb, Camera};
@@ -551,6 +551,51 @@ pub(crate) fn refraction_look(
     }
 }
 
+/// Whether `material` is glass: it refracts and is not water, whose refraction is only what is under its surface.
+pub(crate) fn is_glass(material: &MaterialData) -> bool {
+    material.refraction.is_some() && material.water.is_none()
+}
+
+/// A glass part outside the level's placements (T04-087: a projectile's body, a shard), on the GPU.
+pub(crate) struct GlassPart {
+    mesh: MeshHandle,
+    bounds: Aabb,
+    look: RefractionLook,
+}
+
+impl GlassPart {
+    /// Upload `mesh` with the coordinates of its shade mask, `mask_uvs`; `None` when `material` is not glass.
+    pub(crate) fn upload(
+        renderer: &mut Renderer,
+        mesh: &MeshData,
+        mask_uvs: Option<&[[f32; 2]]>,
+        material: &MaterialData,
+        textures: &[TextureHandle],
+    ) -> Result<Option<Self>, ss2_render::RenderError> {
+        let Some(look) = material.refraction.as_ref().filter(|_| is_glass(material)) else {
+            return Ok(None);
+        };
+        let none = vec![[0.0; 2]; mesh.vertices.len()];
+        Ok(Some(Self {
+            mesh: renderer.create_layered_mesh(mesh, mask_uvs.unwrap_or(&none))?,
+            bounds: mesh
+                .bounds()
+                .unwrap_or_else(|| Aabb::new(Default::default(), Default::default())),
+            look: refraction_look(look, mask_uvs.is_some(), textures),
+        }))
+    }
+
+    /// The part drawn at each of `instances`.
+    pub(crate) fn batch(&self, instances: Vec<Mat4>) -> RefractionBatch {
+        RefractionBatch {
+            mesh: self.mesh,
+            bounds: self.bounds,
+            look: self.look.clone(),
+            instances,
+        }
+    }
+}
+
 /// The look a skinned draw of `material` refracts with (T04-080: what a mover carries, what is animated), on a mesh
 /// made with the mask coordinates or not; `None` draws it as any other material. A water material's refraction is
 /// only what is under its surface, so it is not taken here.
@@ -562,7 +607,7 @@ pub(crate) fn skinned_refraction(
     let look = material
         .refraction
         .as_ref()
-        .filter(|_| material.water.is_none())?;
+        .filter(|_| is_glass(material))?;
     Some(refraction_look(look, mask_uvs, textures))
 }
 

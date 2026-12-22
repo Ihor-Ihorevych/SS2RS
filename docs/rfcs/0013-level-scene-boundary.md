@@ -845,7 +845,7 @@ The original draws a refracting surface over a copy of the picture drawn so far 
   poses is bent where it stands with no work per frame. The loader gives animated models' glass surfaces without a
   colour texture the same material as static ones. The view model is drawn without refraction.
 - Held models (attachments) and the other parts drawn as `WorldBatch`es outside the level's placements (doors with a
-  static body, items) still show the faint pane: T04-087.
+  static body, items) still show the faint pane; no model of the game's data is one with glass (T04-087).
 
 #### Per-placement refraction copy (T04-081)
 
@@ -1159,6 +1159,11 @@ pass as the disc of amendment 38; the renderer only draws the picture:
 - `WaterMaterial::full_bright` and `ss2_render::WaterBatch::full_bright` are new. Water is lit by the level's lights around
   it (amendment 19) in place of a constant, or by a half light when full bright or without lights; without a mask texture
   the mask is mid grey.
+
+### Amendment 41: glass that flies about (T04-087)
+
+- `Renderer::set_moving_refraction` is new: the refraction batches of a projectile's body and of the shards of a broken
+  glass, sent every frame and drawn after those of `set_refraction` (amendment 25), which they leave alone.
 
 ## Open questions
 

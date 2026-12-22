@@ -159,7 +159,11 @@ pub(super) struct RefractionGpu {
     behind_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     view: wgpu::Buffer,
+    /// The level's batches ([`WorldGpu::set_refraction`]), then this frame's moving ones
+    /// ([`WorldGpu::set_moving_refraction`]).
     batches: Vec<GpuRefraction>,
+    /// How many of `batches` are the level's.
+    placed: usize,
     draws: Vec<Draw>,
     source: Option<Source>,
     scratch: BTreeMap<(u32, u32), Scratch>,
@@ -382,6 +386,7 @@ impl RefractionGpu {
             sampler,
             view,
             batches: Vec::new(),
+            placed: 0,
             draws: Vec::new(),
             source: None,
             scratch: BTreeMap::new(),
@@ -393,6 +398,7 @@ impl RefractionGpu {
 
     pub(super) fn clear(&mut self) {
         self.batches.clear();
+        self.placed = 0;
         self.draws.clear();
     }
 
@@ -833,12 +839,40 @@ impl WorldGpu {
         self.refraction.mip = mip.min(3);
     }
 
-    /// Replace the refraction batches drawn. Nothing changes if it returns an error.
+    /// Replace the level's refraction batches. Nothing changes if it returns an error.
     pub(crate) fn set_refraction(
         &mut self,
         device: &wgpu::Device,
         batches: Vec<RefractionBatch>,
     ) -> Result<(), RenderError> {
+        let built = self.build_refraction(device, &batches)?;
+        let refraction = &mut self.refraction;
+        let count = built.len();
+        refraction.batches.splice(..refraction.placed, built);
+        refraction.placed = count;
+        Ok(())
+    }
+
+    /// Replace the refraction batches of what flies about, drawn after the level's. Nothing changes if it returns an
+    /// error.
+    pub(crate) fn set_moving_refraction(
+        &mut self,
+        device: &wgpu::Device,
+        batches: &[RefractionBatch],
+    ) -> Result<(), RenderError> {
+        let built = self.build_refraction(device, batches)?;
+        let refraction = &mut self.refraction;
+        refraction.batches.truncate(refraction.placed);
+        refraction.batches.extend(built);
+        Ok(())
+    }
+
+    /// The GPU objects of `batches` (none for one without a placement), or why one cannot be drawn.
+    fn build_refraction(
+        &self,
+        device: &wgpu::Device,
+        batches: &[RefractionBatch],
+    ) -> Result<Vec<GpuRefraction>, RenderError> {
         let mut built = Vec::with_capacity(batches.len());
         for (i, b) in batches.iter().enumerate() {
             if let Some(problem) = batch_problem(i, b) {
@@ -870,8 +904,7 @@ impl WorldGpu {
                 instances,
             });
         }
-        self.refraction.batches = built;
-        Ok(())
+        Ok(built)
     }
 
     /// The GPU objects of one look, or why it cannot be drawn.
