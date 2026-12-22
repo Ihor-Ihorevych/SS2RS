@@ -60,7 +60,7 @@ fn tap(k: KeyCode) -> [ScriptStep; 2] {
 /// Run frames until the level has loaded (the worker thread needs real time).
 fn until_playing(a: &mut App) {
     let until = Instant::now() + Duration::from_secs(20);
-    while !a.is_playing() {
+    while !a.is_playing() || a.entering() {
         assert!(Instant::now() < until, "the level never finished loading");
         run_script(a, [ScriptStep::Frame]);
         std::thread::sleep(Duration::from_millis(5));
@@ -1070,6 +1070,9 @@ fn a_level_drops_its_texels_once_uploaded_and_reads_them_again_for_a_new_gpu_wor
     assert_eq!(held(&a), (0, Some(generation)), "dropped once on the GPU");
     a.renderer.as_mut().unwrap().clear_world();
     a.redraw();
+    while a.entering() {
+        a.redraw();
+    }
     let rebuilt = a.renderer.as_ref().unwrap().world_generation();
     assert_ne!(rebuilt, generation);
     assert_eq!(held(&a), (0, Some(rebuilt)), "read again and uploaded");
@@ -1078,6 +1081,49 @@ fn a_level_drops_its_texels_once_uploaded_and_reads_them_again_for_a_new_gpu_wor
     };
     let report = p.world.as_ref().unwrap().report;
     assert_eq!(report.textures + report.textures_replaced, room_textures);
+}
+
+/// T03-095: while the level goes to the GPU the world stands, the loading screen is up and every frame ends soon.
+#[test]
+fn a_level_is_entered_in_steps_with_the_world_standing() {
+    let _gpu = crate::test_frames::gpu_guard();
+    let mut a = app();
+    let Ok(renderer) = ss2_render::Renderer::new_offscreen((64, 64)) else {
+        return;
+    };
+    a.renderer = Some(renderer);
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    a.renderer.as_mut().unwrap().clear_world();
+    // More to upload than one frame's share: each texture is another one, so none is known already.
+    let Some(Phase::Playing(p)) = &mut a.phase else {
+        panic!("not playing")
+    };
+    let entry = entry::Entry::start(
+        a.renderer.as_mut().unwrap(),
+        p,
+        ss2_world::scene::LevelScene::test_room().textures,
+    )
+    .unwrap();
+    p.entry = Some(entry);
+    assert!(a.entering());
+    let feet = session(&a).feet();
+    run_script(&mut a, [key(KeyCode::W, true)]);
+    let before = match &a.phase {
+        Some(Phase::Playing(p)) => p.animation_time,
+        _ => panic!("not playing"),
+    };
+    a.advance(0.5);
+    let Some(Phase::Playing(p)) = &a.phase else {
+        panic!("not playing")
+    };
+    assert_eq!(p.animation_time, before, "the level's clock stands");
+    assert_eq!(p.session.feet(), feet);
+    let share = p.entry.as_ref().unwrap().displayed();
+    assert!((entry::READING_SHARE..=1.0).contains(&share), "{share}");
+    until_playing(&mut a);
+    a.advance(0.5);
+    assert!(session(&a).feet().z < feet.z, "and then W walks");
 }
 
 // ---- render scale / dynamic resolution (roadmap T04-020b) ------------------------------------------------

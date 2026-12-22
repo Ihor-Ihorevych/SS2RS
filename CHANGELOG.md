@@ -27,9 +27,12 @@ mod author.
   the cold, his own blast, another player).
 - Touch screens: every on-screen button and the move stick have their own colourful picture, sharp at every size, that lights up under the
   thumb. In the left-handed layout the previous and next weapon buttons no longer swap sides.
+- The app has an icon of its own: a lit bomb, on Android's home screen and in the window's title bar on a PC.
 
 ### Fixed
 
+- Android: "isn't responding" no longer comes up every few seconds while a level starts. The loading screen stays up, with its bar moving,
+  until everything is ready.
 - Footsteps come at the pace of the original's animations (about five a second at a run, not eight), slower when you crouch.
 - Enemies carry on after a load exactly as they would have without it; they all used to look around again at once.
 - `--chapter NAME` puts the player where that chapter starts, not at the start of the level.

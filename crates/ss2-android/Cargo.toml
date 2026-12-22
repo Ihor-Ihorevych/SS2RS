@@ -37,6 +37,8 @@ apk_name = "ss2rs"
 # Two ABIs in one APK: arm64-v8a for phones, x86_64 for the Android Studio emulator on a PC (T03-048). Both need their
 # Rust target (`rustup target add aarch64-linux-android x86_64-linux-android`).
 build_targets = ["aarch64-linux-android", "x86_64-linux-android"]
+# The launcher's icon (T03-096), made from crates/ss2-app/assets/app_icon.svg.
+resources = "res"
 
 [package.metadata.android.sdk]
 min_sdk_version = 26
@@ -44,6 +46,7 @@ target_sdk_version = 35
 
 [package.metadata.android.application]
 label = "Serious Sam 2 (SS2RS)"
+icon = "@mipmap/ic_launcher"
 theme = "@android:style/Theme.NoTitleBar.Fullscreen"
 
 [package.metadata.android.application.activity]

@@ -852,18 +852,53 @@ pub(crate) fn upload_with(
     scene: &LevelScene,
     textures: &[TextureData],
 ) -> Result<WorldUpload, String> {
-    renderer.clear_world();
-    // Before the static batches, which take their light when they are set (RFC 0013 amendment 19, T04-073).
-    renderer
-        .set_lights(Some(scene.lights.clone()))
-        .map_err(|e| e.to_string())?;
-    let mut report = UploadReport::default();
-    let white = renderer
-        .create_texture(&TextureData::solid([255, 255, 255, 255]))
-        .map_err(|e| e.to_string())?;
-    let given = textures;
-    let mut textures: Vec<TextureHandle> = Vec::with_capacity(scene.textures.len());
-    for (i, own) in scene.textures.iter().enumerate() {
+    let mut upload = TextureUpload::begin(renderer, scene)?;
+    while upload.step(renderer, scene, textures) {}
+    upload_world(renderer, scene, upload)
+}
+
+/// A level's textures on their way to the GPU, one at a time (T03-095); then [`upload_world`] sends the rest.
+pub(crate) struct TextureUpload {
+    white: TextureHandle,
+    handles: Vec<TextureHandle>,
+    /// How many there are.
+    total: usize,
+    report: UploadReport,
+}
+
+impl TextureUpload {
+    /// Empty the renderer's world for `scene`.
+    ///
+    /// # Errors
+    /// As [`upload`].
+    pub(crate) fn begin(renderer: &mut Renderer, scene: &LevelScene) -> Result<Self, String> {
+        renderer.clear_world();
+        // Before the static batches, which take their light when they are set (RFC 0013 amendment 19, T04-073).
+        renderer
+            .set_lights(Some(scene.lights.clone()))
+            .map_err(|e| e.to_string())?;
+        let white = renderer
+            .create_texture(&TextureData::solid([255, 255, 255, 255]))
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
+            white,
+            handles: Vec::with_capacity(scene.textures.len()),
+            total: scene.textures.len(),
+            report: UploadReport::default(),
+        })
+    }
+
+    /// Upload the next texture (`given` as in [`upload_with`]); `false` when there is none left.
+    pub(crate) fn step(
+        &mut self,
+        renderer: &mut Renderer,
+        scene: &LevelScene,
+        given: &[TextureData],
+    ) -> bool {
+        let i = self.handles.len();
+        let Some(own) = scene.textures.get(i) else {
+            return false;
+        };
         let t = given.get(i).unwrap_or(own);
         let handle = if renderer.supports(t.format) {
             renderer.create_texture(t).ok()
@@ -871,16 +906,33 @@ pub(crate) fn upload_with(
             None
         };
         match handle {
-            Some(h) => {
-                report.textures += 1;
-                textures.push(h);
-            }
-            None => {
-                report.textures_replaced += 1;
-                textures.push(white);
-            }
+            Some(_) => self.report.textures += 1,
+            None => self.report.textures_replaced += 1,
         }
+        self.handles.push(handle.unwrap_or(self.white));
+        true
     }
+
+    /// The share uploaded, 0 to 1.
+    pub(crate) fn share(&self) -> f32 {
+        self.handles.len() as f32 / self.total.max(1) as f32
+    }
+}
+
+/// The rest of [`upload_with`], once every texture is up.
+///
+/// # Errors
+/// As [`upload`].
+pub(crate) fn upload_world(
+    renderer: &mut Renderer,
+    scene: &LevelScene,
+    upload: TextureUpload,
+) -> Result<WorldUpload, String> {
+    let TextureUpload {
+        handles: textures,
+        mut report,
+        ..
+    } = upload;
     // Placements without a lightmap share one batch per model part; each lightmapped placement gets its own, with its
     // lightmap (RFC 0013 amendment 2).
     // The instances of a placement that breaks, and of the models it turns into, are tagged (T09-163).
@@ -948,6 +1000,7 @@ pub(crate) fn upload_with(
     let mut refraction = Vec::new();
     let mut refraction_tags: Vec<Vec<Tag>> = Vec::new();
     for ((model, shared), lit) in scene.models.iter().zip(&shared).zip(&lit) {
+        ss2_platform::system_ui::answer_input();
         if shared.is_empty() && lit.is_empty() {
             continue;
         }

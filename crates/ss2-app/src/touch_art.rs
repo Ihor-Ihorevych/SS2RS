@@ -86,8 +86,13 @@ pub(crate) fn pixels(radius: f32) -> u32 {
 
 /// Draw one look of a drawing `size` pixels a side, with straight alpha as the renderer takes it.
 fn draw(svg: &str, held: bool, size: u32) -> Result<ImageRgba8, String> {
+    draw_styled(svg, held.then_some(PRESSED_STYLE), size)
+}
+
+/// Draw `svg` `size` pixels a side with the rules of `style` over its own, with straight alpha.
+pub(crate) fn draw_styled(svg: &str, style: Option<&str>, size: u32) -> Result<ImageRgba8, String> {
     let options = usvg::Options {
-        style_sheet: held.then(|| PRESSED_STYLE.to_owned()),
+        style_sheet: style.map(str::to_owned),
         ..usvg::Options::default()
     };
     let tree = usvg::Tree::from_str(svg, &options).map_err(|e| e.to_string())?;
