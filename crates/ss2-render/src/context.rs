@@ -1484,6 +1484,13 @@ impl Renderer {
         self.world.texture_memory()
     }
 
+    /// Build the pipelines of one more kind of material pass, which are otherwise built when a model that needs them
+    /// is first drawn and hold that frame. `false` when there is nothing left to build. For a loading screen: call it
+    /// until then, as often as a frame has time for.
+    pub fn prepare_pipelines(&self) -> bool {
+        self.world.prepare_pipelines(&self.device)
+    }
+
     /// Upload a mesh for the world. The handle lasts until the world is dropped (see
     /// [`Renderer::world_generation`]).
     pub fn create_mesh(&mut self, mesh: &MeshData) -> Result<MeshHandle, RenderError> {

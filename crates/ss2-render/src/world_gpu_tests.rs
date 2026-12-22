@@ -684,6 +684,27 @@ fn a_reflection_pass_mirrors_the_view_into_its_cube_map() {
     );
 }
 
+/// Every kind of pass can be made ready before it is drawn, one at a time (T05-008).
+#[test]
+fn the_pipelines_of_the_passes_are_made_ready_one_at_a_time() {
+    let _gpu = gpu_test_guard();
+    let Some(r) = offscreen((16, 16)) else {
+        return;
+    };
+    let mut times = Vec::new();
+    loop {
+        let began = std::time::Instant::now();
+        if !r.prepare_pipelines() {
+            break;
+        }
+        times.push(began.elapsed().as_millis());
+        assert!(times.len() <= 16);
+    }
+    eprintln!("milliseconds: {times:?}");
+    assert_eq!(times.len(), 16);
+    assert!(!r.prepare_pipelines());
+}
+
 /// The bump map of a static mesh's reflection is turned by the mesh's tangents (RFC 0013 amendment 44): a normal tilted
 /// 45 degrees, 30 degrees off the coordinates' `u`, mirrors the view to the cube's +X; with tangents turned 40 degrees
 /// further, to its -Y.
