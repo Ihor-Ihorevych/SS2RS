@@ -915,13 +915,14 @@ fn report_damage_on_a_static_model_is_recorded_and_other_classes_refuse_it() {
 }
 
 #[test]
-fn the_player_id_is_never_a_puppet_for_the_state_actions() {
+fn a_player_takes_be_invulnerable_as_a_puppet_does() {
     let mut world = GameplayWorld::new();
     world.sync_player(0, Vec3::ZERO, true, 100.0);
     assert_eq!(
         world.action_for_test(e(player_entity_id(0)), "BeInvulnerable", &[]),
-        ActionOutcome::Unsupported
+        ActionOutcome::Done
     );
+    assert!(world.player_script_invulnerable(0));
 }
 
 // ---- determinism ------------------------------------------------------------------------------

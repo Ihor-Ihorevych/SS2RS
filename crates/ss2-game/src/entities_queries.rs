@@ -36,6 +36,8 @@
 //!   (T09-020g): placements as a rotation and a position ([`MacroValue::Placement`]).
 //! * `macDivI`/`macModI` (T09-020g): C's integer quotient and remainder (towards zero); 0 for a
 //!   zero divisor, where the original faults.
+//! * `BeInvulnerable` and `macSetHealth` of a player (T09-773) reach the session: the flag is kept
+//!   with the world, the health is applied to his vitals (0 or less kills).
 //! * `BeInvulnerable(flag)` sets (flag missing or non-zero) or clears the puppet's invulnerable
 //!   bit; while it is set, [`crate::entities::PuppetRuntime`] ignores every hit except the
 //!   instant-kill amount. `ReportDamage()` arms a **one-shot**: the next hit that takes health
