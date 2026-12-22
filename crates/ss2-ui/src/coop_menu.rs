@@ -69,7 +69,20 @@ pub struct FoundGame {
     /// Player slots.
     pub max_players: u8,
     /// Whether this build can talk to it.
-    pub compatible: bool,
+    pub build: Build,
+}
+
+/// How a found game's build compares with this one (T08-080).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Build {
+    /// The two can play together.
+    Same,
+    /// The host runs an older build.
+    Older,
+    /// The host runs a newer build.
+    Newer,
+    /// The versions agree but the message formats do not: not from the same source.
+    Other,
 }
 
 /// What the app must do.
@@ -200,10 +213,11 @@ impl CoopMenu {
 
     /// The line of one found game.
     fn game_line(&self, game: &FoundGame) -> String {
-        let mark = if game.compatible {
-            ""
-        } else {
-            "   DIFFERENT VERSION"
+        let mark = match game.build {
+            Build::Same => "",
+            Build::Older => "   OLDER VERSION",
+            Build::Newer => "   NEWER VERSION",
+            Build::Other => "   DIFFERENT VERSION",
         };
         format!(
             "{}   {}   {}/{}{mark}",
@@ -372,11 +386,14 @@ impl CoopMenu {
     /// Fills in the address of a found game and joins it.
     fn join_game(&mut self, index: usize) -> Option<CoopMenuCommand> {
         let game = self.games.get(index)?;
-        if !game.compatible {
-            self.problem = Some(format!(
-                "Different version: {} runs another build. Use the same one",
-                game.name
-            ));
+        let fix = match game.build {
+            Build::Same => None,
+            Build::Older => Some("an older build. The host needs to update"),
+            Build::Newer => Some("a newer build. Update this game"),
+            Build::Other => Some("another build. Use the same one"),
+        };
+        if let Some(fix) = fix {
+            self.problem = Some(format!("Different version: {} runs {fix}", game.name));
             return None;
         }
         self.address.set(&game.address);
@@ -716,18 +733,18 @@ mod tests {
 
     #[test]
     fn a_found_game_is_listed_and_selecting_it_joins() {
-        let game = |address: &str, compatible| FoundGame {
+        let game = |address: &str, build| FoundGame {
             address: address.into(),
             name: "Ann".into(),
             level: "1_1_jungle".into(),
             players: 1,
             max_players: 4,
-            compatible,
+            build,
         };
         let mut m = menu();
         nav(&mut m, NavInput::Right); // Join
         assert!(m.joining());
-        m.set_found_games(vec![game("10.0.0.2:25600", false)]);
+        m.set_found_games(vec![game("10.0.0.2:25600", Build::Other)]);
         nav(&mut m, NavInput::Up); // wraps to the last game
         assert_eq!(
             m.lines().last().unwrap().1,
@@ -736,8 +753,8 @@ mod tests {
         assert_eq!(nav(&mut m, NavInput::Activate), None, "another build");
         // The focus follows the game when the list changes.
         m.set_found_games(vec![
-            game("10.0.0.1:25600", true),
-            game("10.0.0.2:25600", true),
+            game("10.0.0.1:25600", Build::Same),
+            game("10.0.0.2:25600", Build::Same),
         ]);
         assert!(matches!(
             nav(&mut m, NavInput::Activate),
@@ -746,7 +763,7 @@ mod tests {
         m.set_found_games(Vec::new());
         assert!(m.typing(), "the game is gone: back on the address field");
         // Every row and every listed game stays on the screen.
-        m.set_found_games(vec![game("10.0.0.3:1", true); 9]);
+        m.set_found_games(vec![game("10.0.0.3:1", Build::Same); 9]);
         assert_eq!(m.lines().len(), 5 + MAX_LISTED_GAMES);
         let last = CoopMenu::rect_of(8, Row::Game(MAX_LISTED_GAMES - 1));
         assert!(last.y + last.h <= crate::geometry::CANVAS_H);

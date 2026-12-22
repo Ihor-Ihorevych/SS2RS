@@ -9,8 +9,8 @@ code it says so ("not verified"). Architecture is in [`NETCODE.md`](NETCODE.md),
   others are clients: they send their keys and mouse, and the host sends back the state of the world.
 - **Your own movement feels immediate.** A client predicts its own player and is corrected when the host disagrees.
   Other players and enemies are drawn a little in the past, blended between snapshots.
-- **Same build on every machine.** The handshake compares a protocol version and a hash of the message layout. A different
-  build is refused (section 6).
+- **Same build on every machine.** The handshake compares one number for everything on the wire (`docs/PROTOCOL.md`). A build
+  that differs in it is refused (section 6).
 - **Everyone needs the game.** The game data is each player's own copy; nothing of it travels over the network.
 - Over the network the host runs at 60 ticks per second and sends 30 snapshots per second.
 
@@ -29,7 +29,7 @@ code it says so ("not verified"). Architecture is in [`NETCODE.md`](NETCODE.md),
   and the client loads it, and when the host changes level (exit, chapter change, restart) the clients follow with their
   seats (T08-049). If you join before the host has chosen, you see "Waiting for the host to choose the level...".
 - *Games on your network* (T08-019b): while the Join form is open it asks the network every 2 seconds and lists up to 4
-  hosted games under the form: host name, level, players and slots, and `DIFFERENT VERSION` for a build you cannot join.
+  hosted games under the form: host name, level, players and slots, and `OLDER VERSION`, `NEWER VERSION` or `DIFFERENT VERSION` for a build you cannot join.
   Select one (Down past BACK, or click it) and the address is filled in and the game joins. A game that stops answering
   leaves the list after about 7 s. Typing the address still works.
 - If the connection fails or ends, you return to the Join form with the reason in words: "Could not resolve that address",
@@ -199,8 +199,7 @@ address kept (Enter joins again). Nothing waits longer than the times below. Che
 
 - No text chat (the event type exists in the roadmap, no UI).
 - No internet relay, NAT traversal, invite codes or internet server list; the game search covers the local network only.
-- The list's `DIFFERENT VERSION` mark compares the same protocol version and message layout as the join; two builds that
-  differ only in the snapshot format are not marked. The search has not been tried between two real machines.
+- The list's version marks compare the same number as the join. The search has not been tried between two real machines.
 - No encryption or authentication (T08-027 is not done): everything is plain UDP, a person who can see the traffic can read it and
   a forged packet is only checked for sanity. Do not host for strangers on a network you do not trust.
 - The dedicated server `ss2-server` does not yet serve a co-op game over the network (T08-020b); the host is always a player.

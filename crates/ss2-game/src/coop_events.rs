@@ -39,6 +39,11 @@ use crate::projectile::ProjectileId;
 use crate::world_sounds::WorldSound;
 use ss2_physics::query::PhysMaterialId;
 
+/// Revision of the bytes of the events. **Raise it (never lower it) with every new tag and every changed layout**: it is
+/// part of the number the connect handshake carries (T08-080). The test `the_event_layout_is_pinned` fails when the
+/// bytes change without it.
+pub const LAYOUT: u16 = 1;
+
 /// The most bytes of one event (the transport carries at most 900).
 pub const MAX_EVENT_BYTES: usize = 900;
 
@@ -1263,3 +1268,7 @@ pub fn merge_and_cap(events: Vec<NetEvent>) -> (Vec<Vec<u8>>, usize) {
     let dropped = total - out.len();
     (out, dropped)
 }
+
+#[cfg(test)]
+#[path = "coop_events_layout_tests.rs"]
+mod layout_tests;
