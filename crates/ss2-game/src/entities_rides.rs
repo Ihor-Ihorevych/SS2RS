@@ -523,6 +523,10 @@ impl GameplayWorld {
 
     /// Take `rider` out of its seat; a puppet is put at the seat's enter point.
     pub fn leave_ride(&mut self, rider: EntityId) -> Option<Vec3> {
+        // T09-771: one still on its way to the seat is called back.
+        if self.rides.approaching.contains_key(&rider) {
+            self.stop_walking(rider);
+        }
         let seated = self.unseat(rider)?;
         let exit = self.exit_point(seated.ride, seated.seat);
         if let Some(at) = exit {
@@ -1003,8 +1007,10 @@ impl GameplayWorld {
             let flat = Vec3::new(goal.x - from.x, 0.0, goal.z - from.z);
             let walked = approach.walked + dt;
             if flat.length() <= crate::tactics::GOAL_REACHED_RADIUS || walked >= SEAT_WALK_LIMIT {
-                self.board(id, approach.ride, approach.seat);
-                self.rides.approaching.remove(&id);
+                // T09-771: a seat somebody else took meanwhile: it walks on as before.
+                if !self.board(id, approach.ride, approach.seat) {
+                    self.stop_walking(id);
+                }
                 continue;
             }
             let lift = (-puppet.hull.bottom).max(0.0);
