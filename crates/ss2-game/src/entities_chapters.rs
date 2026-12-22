@@ -306,11 +306,12 @@ impl GameplayWorld {
         Some(ss2_core::math::Vec3::from_array(t.translation))
     }
 
-    /// Where a player of the current chapter starts it; `None` before the scripts boot and for
-    /// a level without a chapter chain.
+    /// Where a player of the current chapter starts it. Before the scripts boot this is the chapter
+    /// that [`Self::set_start_chapter`] chose (T09-779), or `None` if none was: the player then
+    /// starts at the level's own start. `None` also for a level without a chapter chain.
     #[must_use]
     pub fn current_chapter_placement(&self) -> Option<ChapterPlacement> {
-        self.chapter_placement(self.chapters.current?)
+        self.chapter_placement(self.chapters.current.or(self.chapters.start)?)
     }
 
     /// Where a player of chapter `id` starts it; `None` if `id` is not one of the level's chapters.

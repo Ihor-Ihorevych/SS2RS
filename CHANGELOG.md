@@ -19,6 +19,7 @@ mod author.
 
 ### Fixed
 
+- `--chapter NAME` puts the player where that chapter starts, not at the start of the level.
 - Co-op: joined players keep their weapons and ammunition when the next level starts, when the host loads a saved game, and when they
   come back after a lost connection. They used to lose everything but the level's starting weapons.
 - Co-op: only the host can save, load or restart the level. The quick load key used to take a joined player out of the game.
