@@ -114,6 +114,9 @@ Co-op uses **plain UDP**, one port, default **25600** (and TCP through a tunnel,
 - **`players`** in the console (host and client) lists the seats: slot, name, ping, kills, alive.
 - **`kick 2`** in the host's console throws the player in slot 2 out; he reads that the host did it. He can join again: there
   is no ban list.
+- **Characters** (T09-009): *CHARACTER* on the multiplayer screen is who the others see you as (and you, in the third-person view). The
+  list is the `.nfo` files of `Models/Player`; the choice is kept in `coop.toml`. A machine that does not have the character shows Sam.
+  A stand-in: everybody still has Sam's voice.
 - **Names** (T08-069): the host's own seat uses the host's name (`--name`, the menu field or the saved one, `Sam` if
   none), a client's seat the name in its join. The host sends the names of all seats as a roster event when seats change
   and every couple of seconds, so a late joiner and a client that loaded another level learn them too (24 characters at

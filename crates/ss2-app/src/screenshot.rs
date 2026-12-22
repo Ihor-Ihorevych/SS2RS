@@ -306,7 +306,11 @@ fn coop_shot(
 ) -> Result<(), String> {
     use ss2_ui::coop_menu::{Build, CoopMenu, FoundGame};
     use ss2_ui::data_wizard::WizardInput;
-    let mut screen = CoopMenu::new(Levels::new(game).entries(), "1_1_jungle", "Sam");
+    let levels = Levels::new(game);
+    let mut screen = CoopMenu::new(levels.entries(), "1_1_jungle", "Sam");
+    let looks = levels.vfs().map(ss2_game::player_look::all);
+    let looks = looks.unwrap_or_default().into_iter().map(|l| l.name);
+    screen.set_characters(looks.collect(), 2);
     screen.set_max_players(4, crate::coop_lan::PLAYER_LIMITS);
     screen.set_rules(crate::coop_setup::offered(&Default::default()));
     screen.set_own_addresses(vec![std::net::Ipv4Addr::new(192, 168, 1, 20)]);

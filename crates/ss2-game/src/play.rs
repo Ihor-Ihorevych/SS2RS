@@ -409,6 +409,8 @@ pub struct PlaySession {
     active: crate::coop::PlayerSlot,
     /// T08-052: whether the blasts of one player hurt the others (off by default).
     coop_friendly_fire: bool,
+    /// Who each seat looks like (T09-009), by seat; no entry is Sam.
+    player_looks: std::collections::BTreeMap<u8, String>,
     local: crate::coop::PlayerSlot,
     /// The other seats' states, by slot, and who sits where.
     parked: Vec<Option<Box<seats::PlayerState>>>,
@@ -543,6 +545,7 @@ impl PlaySession {
             auto_aim_hands: false,
             active: crate::coop::PlayerSlot::HOST,
             coop_friendly_fire: false,
+            player_looks: Default::default(),
             local: crate::coop::PlayerSlot::HOST,
             parked: (0..crate::coop::MAX_PLAYERS).map(|_| None).collect(),
             seat_info: (0..crate::coop::MAX_PLAYERS)

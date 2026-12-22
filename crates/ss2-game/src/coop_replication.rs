@@ -282,6 +282,9 @@ pub fn take_events(session: &mut PlaySession) -> Vec<Vec<u8>> {
                 .filter_map(|s| Some((s, session.player_name(s)?.to_owned())))
                 .collect();
             out.push(NetEvent::Roster(names).encode());
+            let looks = session.player_looks.iter();
+            let looks = looks.map(|(s, l)| (PlayerSlot(*s), l.clone())).collect();
+            out.push(NetEvent::Looks(looks).encode());
             // T08-076: the music again with the names, for a client that came in since (events before its
             // first snapshot are dropped, so it is never told once only).
             let music = session.gameplay.music_sync();
@@ -683,6 +686,17 @@ pub fn apply_event(session: &mut PlaySession, bytes: &[u8]) {
         );
         return;
     };
+    // T09-009: the looks do not depend on the world.
+    if let NetEvent::Looks(looks) = &event {
+        if session.replica.is_some() {
+            session.player_looks = looks
+                .iter()
+                .filter(|(slot, _)| slot.index() < crate::coop::MAX_PLAYERS)
+                .map(|(slot, look)| (slot.0, crate::player_look::clean_id(look)))
+                .collect();
+        }
+        return;
+    }
     // T08-069: names do not depend on the world: taken before the first snapshot too.
     if let NetEvent::Roster(names) = &event {
         let Some(replica) = session.replica.as_mut() else {
@@ -1266,6 +1280,11 @@ impl PlaySession {
     /// The player in `slot` says `text` to everybody (T10-014b): control characters are left out and it is cut to
     /// [`MAX_CHAT_CHARS`]; nothing happens for one with no words.
     pub fn chat(&mut self, slot: PlayerSlot, text: &str) {
+        // T09-009: not words but who the player wants to look like; no key types this mark.
+        if let Some(look) = text.strip_prefix(crate::player_look::LOOK_MARK) {
+            self.set_player_look(slot, look);
+            return;
+        }
         let clean: String = text
             .trim()
             .chars()

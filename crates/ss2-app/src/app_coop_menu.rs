@@ -39,6 +39,8 @@ pub(super) struct CoopUx {
     joined: bool,
     /// T08-019b: the LAN search of the Join form.
     search: Option<crate::coop_discovery::LanSearch>,
+    /// T09-009: the choices behind the rows of the character setting.
+    looks: Vec<String>,
 }
 
 impl CoopUx {
@@ -53,6 +55,7 @@ impl CoopUx {
             prefs,
             joined: false,
             search: None,
+            looks: Vec::new(),
         }
     }
 
@@ -114,6 +117,12 @@ impl App {
         if let Some(address) = &self.coop_ux.prefs.address {
             screen.set_remembered_address(address);
         }
+        let looks = self.levels.vfs().map(ss2_game::player_look::all);
+        let looks = looks.unwrap_or_default();
+        let mine = self.coop_ux.prefs.character.as_deref().unwrap_or_default();
+        let chosen = looks.iter().position(|l| l.id == mine).unwrap_or(0);
+        screen.set_characters(looks.iter().map(|l| l.name.clone()).collect(), chosen);
+        self.coop_ux.looks = looks.into_iter().map(|l| l.id).collect();
         screen.set_paste_button(cfg!(target_os = "android"));
         self.coop_screen = Some(screen);
         self.coop_ux.search = None;
@@ -234,6 +243,10 @@ impl App {
         self.coop_name = Some(request.name.clone());
         // T08-062: remember what was typed for the next time.
         self.coop_ux.prefs.name = Some(request.name.clone());
+        // Without a list (no game data) the choice of an earlier run stays.
+        if let Some(look) = self.coop_ux.looks.get(request.character) {
+            self.coop_ux.prefs.character = Some(look.clone()).filter(|l| !l.is_empty());
+        }
         if request.host {
             self.coop_ux.prefs.port = Some(request.port);
             self.coop_ux.prefs.max_players = Some(request.max_players);
@@ -288,6 +301,7 @@ mod tests {
             difficulty: 2,
             address: address.into(),
             name: "Ann".into(),
+            character: 0,
             rules: Vec::new(),
         }
     }
