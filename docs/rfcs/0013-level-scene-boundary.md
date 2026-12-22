@@ -1136,6 +1136,19 @@ only has to say what light is around a model and whether it blends in linear val
 Nothing is drawn by the renderer itself and no scene type changes. The quality setting `shadows` (`Off` draws none)
 is read by the app.
 
+### Amendment 39: outlines of skinned instances, for shadows with a shape (T04-011)
+
+The original's best dynamic shadow draws the character from the light's side into a small picture and lays that on the
+level's collision surfaces. The app has the light, the pose and the surfaces, and draws the result through the particle
+pass as the disc of amendment 38; the renderer only draws the picture:
+
+- `ss2_render::Outline` (`instances: Range<usize>` of `set_skinned`'s list, `view_projection: Mat4`) and
+  `ss2_render::OutlineAtlas` (`texture`, `tiles`) are new.
+- `ss2_render::Renderer::draw_outlines(side, &[Outline]) -> Result<Option<OutlineAtlas>, RenderError>` draws each outline
+  in white on black, posed as its instances are now, into its own tile of `side` pixels of one texture (at most 64, fewer
+  on a device with small textures), in a submission of its own. Blended and refracting parts are left out.
+- `ss2_physics::query::QueryWorld::static_triangles(region, mask, visit)` gives the level's triangles in a box.
+
 ## Open questions
 
 - The UV v-direction and front-face winding of meshes are not yet verified (`docs/re/bmf.md`). The first

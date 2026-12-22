@@ -4180,9 +4180,26 @@ impl App {
                             casters.extend_from_slice(&playing.static_casters);
                             let world = playing.session.collision_world();
                             let ground = crate::blob_shadow::ground_in(world);
-                            playing
-                                .blob_shadows
-                                .runs(renderer, &casters, &ground, &camera, aspect)
+                            // T04-011: above the low setting the puppets' shadows have their shape.
+                            let (draws, cache) = (&playing.puppet_draws, &playing.puppet_cache);
+                            let time = playing.animation_time as f32;
+                            let pose = |id| draws.pose_of(cache, id, time);
+                            let outlines =
+                                crate::outline_shadow::style(self.quality.shadows).map(|style| {
+                                    crate::blob_shadow::Outlines {
+                                        style,
+                                        world,
+                                        pose: &pose,
+                                    }
+                                });
+                            playing.blob_shadows.runs(
+                                renderer,
+                                &casters,
+                                &ground,
+                                &camera,
+                                aspect,
+                                outlines.as_ref(),
+                            )
                         }
                         _ => Vec::new(),
                     };

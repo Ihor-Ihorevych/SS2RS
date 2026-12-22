@@ -702,14 +702,27 @@ impl PuppetDraws {
             // A living puppet a script has made disappear (or that is gone) is not drawn and casts nothing; a corpse
             // has no puppet of its own any more.
             .filter(|(id, slot)| slot.living_intent.is_none() || world.puppet(**id).is_some())
-            .filter_map(|(_, slot)| {
+            .filter_map(|(id, slot)| {
                 let bounds = cache.models.get(&slot.ep_path)?.as_ref()?.bounds?;
                 Some(crate::blob_shadow::Caster {
                     transform: slot.transform,
                     bounds,
+                    puppet: Some(*id),
                 })
             })
             .collect()
+    }
+
+    /// The skinned instances that draw `id` and where its bones are at `time` seconds (T04-011: its shadow's outline).
+    pub(crate) fn pose_of(
+        &self,
+        cache: &PuppetModelCache,
+        id: EntityId,
+        time: f32,
+    ) -> Option<crate::outline_shadow::Pose> {
+        let slot = self.slots.get(&id)?;
+        let points = bone_positions(self, cache, id, time);
+        (points.len() > 1).then(|| (slot.first..slot.first + slot.parts, points))
     }
 
     /// T09-324: a puppet killed since `before` was built has a corpse slot here that starts its death clip: fade
@@ -1136,6 +1149,8 @@ pub(crate) struct Playing<'a> {
     pub position: Vec3,
     /// Whether it is an enemy: how far it is heard.
     pub evil: bool,
+    /// Whether it is a living puppet and not a body (T04-111: it keeps its alive effects only while it lives).
+    pub alive: bool,
     /// The water it stands in, if any (T07-065: its steps splash).
     pub wading: Option<ss2_game::fluids::Wading>,
 }
@@ -1187,6 +1202,7 @@ pub(crate) fn playing<'a>(
             evil: world
                 .puppet(id)
                 .is_none_or(|p| p.alignment == Alignment::Evil),
+            alive: world.puppet(id).is_some(),
             wading: world.puppet_wading(id),
         })
     })

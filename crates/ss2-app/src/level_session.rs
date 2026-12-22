@@ -1750,6 +1750,8 @@ pub(crate) fn take_level_screenshot(
     let mut particles_ran = 0.0;
     // T05-100: the puppets that cast a blob shadow in the shot.
     let mut shadow_casters = Vec::new();
+    // T04-011: and how each is posed, for its shadow's outline.
+    let mut shadow_poses = std::collections::BTreeMap::new();
     if !wld_bytes.is_empty() {
         match gameplay.spawn_level(&wld_bytes) {
             Ok(spawn_report) => {
@@ -1859,6 +1861,13 @@ pub(crate) fn take_level_screenshot(
                     view.script,
                 )?;
                 shadow_casters = puppet_draws.shadow_casters(&puppet_cache, &gameplay);
+                shadow_poses.extend(shadow_casters.iter().filter_map(|c| {
+                    let id = c.puppet?;
+                    Some((id, puppet_draws.pose_of(&puppet_cache, id, view.script)?))
+                }));
+                for (id, (_, bones)) in shadow_poses.iter().take(40) {
+                    eprintln!("puppet with a shadow: {id} at {:.1}", bones[0]);
+                }
                 puppets_total = puppet_report.total;
                 puppets_resolved = puppet_report.resolved;
                 doors_total = door_report.total;
@@ -1969,18 +1978,32 @@ pub(crate) fn take_level_screenshot(
                 started.elapsed().as_secs_f64() * 1e3 / f64::from(steps)
             );
         }
-        // T05-100: the blob shadows under the puppets (`SS2_NO_SHADOWS` leaves them out to compare).
+        // T05-100: the blob shadows under the puppets (`SS2_NO_SHADOWS` leaves them out to compare,
+        // `SS2_BLOB_SHADOWS` gives the puppets the low setting's disc).
         if std::env::var_os("SS2_NO_SHADOWS").is_none()
             && let Ok(physics) = ss2_world::collision::build_static(&scene)
         {
             let ground = crate::blob_shadow::ground_in(&physics);
             let aspect = size.0 as f32 / size.1 as f32;
+            let pose = |id| shadow_poses.get(&id).cloned();
+            let outlines = std::env::var_os("SS2_BLOB_SHADOWS")
+                .is_none()
+                .then(|| {
+                    crate::outline_shadow::style(ss2_render_api::quality::ShadowQuality::Medium)
+                })
+                .flatten()
+                .map(|style| crate::blob_shadow::Outlines {
+                    style,
+                    world: &physics,
+                    pose: &pose,
+                });
             let runs = crate::blob_shadow::BlobShadows::default().runs(
                 &mut renderer,
                 &shadow_casters,
                 &ground,
                 &camera,
                 aspect,
+                outlines.as_ref(),
             );
             particles.set_shadows(runs);
         }
