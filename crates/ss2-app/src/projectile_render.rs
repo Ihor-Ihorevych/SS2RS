@@ -520,6 +520,8 @@ fn upload(renderer: &mut Renderer, look: Look) -> Body {
 
 /// A run of blended triangles in world space.
 pub(crate) struct GlowRun {
+    /// The texture repeats outside 0 to 1.
+    pub(crate) tiled: bool,
     pub(crate) texture: Option<TextureHandle>,
     pub(crate) blend: ParticleBlend,
     pub(crate) vertices: Vec<ParticleVertex>,
@@ -672,6 +674,7 @@ impl ProjectileModels {
                     })
                     .collect();
                 out.glow.push(GlowRun {
+                    tiled: false,
                     texture: *texture,
                     blend: glow.blend,
                     vertices,

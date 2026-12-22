@@ -1170,14 +1170,14 @@ impl WorldGpu {
             texture_memory: crate::bc::TextureMemory::default(),
             known_textures: HashMap::new(),
             debug_lines: DebugLinesGpu::new(device, format, samples),
-            particles: ParticlesGpu::new(device, format, samples, false),
+            particles: ParticlesGpu::new(device, format, samples),
             flares: FlaresGpu::new(device, format, samples),
             crumbs,
             layered,
             water,
             refraction,
             outlines,
-            viewmodel_particles: ParticlesGpu::new(device, format, samples, false),
+            viewmodel_particles: ParticlesGpu::new(device, format, samples),
             lights: None,
             lights_generation: 0,
             #[cfg(test)]
@@ -2360,9 +2360,10 @@ impl WorldGpu {
                     Some(h.index),
                     &self.textures[h.index as usize].view,
                     b.blend,
+                    b.tiled,
                     b.vertices.clone(),
                 ),
-                None => (None, &self.white, b.blend, b.vertices.clone()),
+                None => (None, &self.white, b.blend, b.tiled, b.vertices.clone()),
             })
             .collect();
         let pass = if viewmodel {

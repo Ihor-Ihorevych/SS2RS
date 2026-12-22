@@ -1176,6 +1176,11 @@ pass as the disc of amendment 38; the renderer only draws the picture:
 - The later configs of a layered ground (amendment 15) are drawn now: the app sends them as a world batch of passes
   alone, the first with `replaces_base`. The part's second coordinates stay the ground's mask's.
 
+### Amendment 43: particles with a repeating texture (T09-730)
+
+- `ParticleBatch::tiled` is new: its texture repeats outside 0 to 1. Without it the edge is held, in the world's particles
+  and, from now on, in the viewmodel pass's too (which repeated for every batch before). A beam sets it.
+
 ## Open questions
 
 - The UV v-direction and front-face winding of meshes are not yet verified (`docs/re/bmf.md`). The first

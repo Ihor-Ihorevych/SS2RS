@@ -74,34 +74,37 @@ const CAMERA_FLOATS: usize = 36;
 
 struct GpuParticleDraw {
     pipeline: usize,
-    group: u32,
+    group: (u32, bool),
     vertices: Range<u32>,
 }
+
+/// One run of [`ParticlesGpu::set`]: the texture's index and view, the blend, whether the texture repeats, the vertices.
+pub(crate) type Run<'a> = (
+    Option<u32>,
+    &'a wgpu::TextureView,
+    ParticleBlend,
+    bool,
+    Range<u32>,
+);
 
 /// The GPU side of the particle pass.
 pub(crate) struct ParticlesGpu {
     camera_buffer: wgpu::Buffer,
     camera_group: wgpu::BindGroup,
     texture_layout: wgpu::BindGroupLayout,
-    sampler: wgpu::Sampler,
+    /// Holds the edge outside 0 to 1, and repeats.
+    samplers: [wgpu::Sampler; 2],
     /// One per [`ParticleBlend::ALL`] entry, in that order.
     pipelines: Vec<wgpu::RenderPipeline>,
     vertices: Option<wgpu::Buffer>,
-    /// Bind groups by texture index (`u32::MAX`: the white texture), kept while the world's textures live.
-    groups: BTreeMap<u32, wgpu::BindGroup>,
+    /// Bind groups by texture index (`u32::MAX`: the white texture) and whether it repeats, kept while the world's textures live.
+    groups: BTreeMap<(u32, bool), wgpu::BindGroup>,
     draws: Vec<GpuParticleDraw>,
     srgb: bool,
 }
 
 impl ParticlesGpu {
-    /// `repeat` makes a coordinate outside 0 to 1 wrap round the texture instead of holding its edge (the view
-    /// model's beam is a texture tiled along its length).
-    pub(crate) fn new(
-        device: &wgpu::Device,
-        format: wgpu::TextureFormat,
-        samples: u32,
-        repeat: bool,
-    ) -> Self {
+    pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat, samples: u32) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("particles"),
             source: wgpu::ShaderSource::Wgsl(include_str!("particles.wgsl").into()),
@@ -214,25 +217,22 @@ impl ParticlesGpu {
                 })
             })
             .collect();
-        let address = if repeat {
-            wgpu::AddressMode::Repeat
-        } else {
-            wgpu::AddressMode::ClampToEdge
-        };
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("particles sampler"),
-            address_mode_u: address,
-            address_mode_v: address,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            ..Default::default()
+        let samplers = [wgpu::AddressMode::ClampToEdge, wgpu::AddressMode::Repeat].map(|address| {
+            device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("particles sampler"),
+                address_mode_u: address,
+                address_mode_v: address,
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                mipmap_filter: wgpu::MipmapFilterMode::Linear,
+                ..Default::default()
+            })
         });
         Self {
             camera_buffer,
             camera_group,
             texture_layout,
-            sampler,
+            samplers,
             pipelines,
             vertices: None,
             groups: BTreeMap::new(),
@@ -263,13 +263,13 @@ impl ParticlesGpu {
     }
 
     /// Replace what is drawn: `vertices`, cut into `batches` (texture index into the world's textures or `None` for
-    /// white, the texture's view, the blend mode, the vertex range). The caller has checked the handles.
+    /// white, the texture's view, the blend mode, whether the texture repeats, the vertex range). The caller has checked the handles.
     pub(crate) fn set(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         vertices: &[ParticleVertex],
-        batches: &[(Option<u32>, &wgpu::TextureView, ParticleBlend, Range<u32>)],
+        batches: &[Run<'_>],
     ) {
         self.draws.clear();
         if vertices.is_empty() {
@@ -289,12 +289,12 @@ impl ParticlesGpu {
         let buffer = self.vertices.as_ref().expect("made just above");
         queue.write_buffer(buffer, 0, bytes);
         let count = vertices.len() as u32;
-        for (texture, view, blend, range) in batches {
+        for (texture, view, blend, tiled, range) in batches {
             let range = range.start.min(count)..range.end.min(count);
             if range.is_empty() {
                 continue;
             }
-            let key = texture.unwrap_or(u32::MAX);
+            let key = (texture.unwrap_or(u32::MAX), *tiled);
             if !self.groups.contains_key(&key) {
                 let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("particle texture"),
@@ -306,7 +306,9 @@ impl ParticlesGpu {
                         },
                         wgpu::BindGroupEntry {
                             binding: 1,
-                            resource: wgpu::BindingResource::Sampler(&self.sampler),
+                            resource: wgpu::BindingResource::Sampler(
+                                &self.samplers[usize::from(*tiled)],
+                            ),
                         },
                     ],
                 });

@@ -306,6 +306,7 @@ impl LevelParticles {
             let start = self.gpu.vertices.len() as u32;
             self.gpu.vertices.extend_from_slice(&run.vertices);
             self.gpu.batches.push(ParticleBatch {
+                tiled: run.tiled,
                 texture: run.texture,
                 blend: run.blend,
                 vertices: start..self.gpu.vertices.len() as u32,
@@ -332,6 +333,7 @@ impl LevelParticles {
                 })
             });
             self.gpu.batches.push(ParticleBatch {
+                tiled: false,
                 texture,
                 blend: b.blend,
                 vertices: b.vertices.start + base..b.vertices.end + base,
@@ -341,6 +343,7 @@ impl LevelParticles {
             let start = self.gpu.vertices.len() as u32;
             self.gpu.vertices.extend_from_slice(&run.vertices);
             self.gpu.batches.push(ParticleBatch {
+                tiled: run.tiled,
                 texture: run.texture,
                 blend: run.blend,
                 vertices: start..self.gpu.vertices.len() as u32,

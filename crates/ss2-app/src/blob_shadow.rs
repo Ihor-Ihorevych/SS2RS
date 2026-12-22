@@ -375,6 +375,7 @@ fn outline_run(
         );
     }
     let run = (!vertices.is_empty()).then_some(GlowRun {
+        tiled: false,
         texture: Some(atlas.texture),
         blend: ParticleBlend::Darken,
         vertices,
@@ -439,6 +440,7 @@ impl BlobShadows {
         }
         if !quads.is_empty() {
             runs.push(GlowRun {
+                tiled: false,
                 texture: Some(texture),
                 blend: ParticleBlend::Darken,
                 vertices: quads,

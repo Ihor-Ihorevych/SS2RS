@@ -148,6 +148,8 @@ pub struct ParticleBatch<T> {
     pub blend: ParticleBlend,
     /// The run's vertices in [`ParticleFrame::vertices`] (a multiple of [`VERTICES_PER_QUAD`]).
     pub vertices: std::ops::Range<u32>,
+    /// The texture repeats outside 0 to 1 (a beam's, tiled along its length); otherwise its edge is held.
+    pub tiled: bool,
 }
 
 /// A frame's particles, in drawing order: the vertices, and the batches that cut them into runs.
@@ -208,6 +210,7 @@ impl<T: PartialEq + Clone> ParticleFrame<T> {
         let end = start + VERTICES_PER_QUAD as u32;
         if let Some(last) = self.batches.last_mut()
             && last.blend == blend
+            && !last.tiled
             && last.texture.as_ref() == texture
             && last.vertices.end == start
         {
@@ -215,6 +218,7 @@ impl<T: PartialEq + Clone> ParticleFrame<T> {
             return;
         }
         self.batches.push(ParticleBatch {
+            tiled: false,
             texture: texture.cloned(),
             blend,
             vertices: start..end,
