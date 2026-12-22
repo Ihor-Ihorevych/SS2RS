@@ -1,0 +1,10 @@
+row,measure,original,ss2rs,unit,repeats,method,tolerance
+L1a,median distance from the original's player after each step,0,0.148,units,1860,shipped demo 3 against --demo-compare,0.10
+L1b,95 % of those distances are below,0,0.189,units,1860,shipped demo 3 against --demo-compare,0.25
+L1c,median height difference of the player,0,0.000,units,1860,shipped demo 3 against --demo-compare,none set before
+L4a,kamikaze spawner: median time between two spawns,1.383,1.381,s,16,shipped demo 3 against --demo-compare,0.10
+L4b,first rhino appears,4.14,4.12,s,1,shipped demo 3 against --demo-compare,0.10
+L4c,second rhino appears,16.98,16.96,s,1,shipped demo 3 against --demo-compare,0.10
+L4d,third rhino appears,29.87,29.86,s,1,shipped demo 3 against --demo-compare,0.10
+L6a,armour item on the path: time it is taken,31.94,31.92,s,1,shipped demo 3 against --demo-compare,0.10
+L6b,armour item on the path: amount,10,10,points,1,shipped demo 3 against --demo-compare,0
