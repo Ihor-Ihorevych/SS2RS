@@ -542,7 +542,8 @@ mod tests {
             Vec2::new(500.0, -500.0),
             "right and up, for half a second"
         );
-        assert!(i.jump && i.toggle_fly);
+        // T10-152: no pad button flies unless the player binds one.
+        assert!(i.jump && !i.toggle_fly);
         c.on_event(&InputEvent::GamepadDisconnected(pad));
         let i = c.frame(0.5);
         assert_eq!(

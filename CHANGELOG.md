@@ -12,11 +12,13 @@ mod author.
 
 ### Added
 
+- The statistics say "YOU CHEATED!" and give no bonus for a level in which you flew, as in the original.
 - Co-op: the statistics at a level's end list each player's score, kills and deaths, and everybody reads how a player died (a fall,
   the cold, his own blast, another player).
 
 ### Fixed
 
+- Y on a gamepad no longer makes you fly. Flying is on L, and can be bound to a button in the controls.
 - Pits, lava and other deadly places kill where they are: most of them stood somewhere else, so a player could be left alive at the
   bottom of the pit of the temple level (`1_6`), or die beside the flying platform of the sky islands (`5_6`).
 - Co-op: at a level's end a joined player waits for the host instead of loading the next level alone, follows at once when the host

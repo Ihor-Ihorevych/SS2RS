@@ -72,9 +72,9 @@ impl LevelEnd {
                     bonuses.lives,
                     bonuses.time,
                 ],
-                // The medal's rule is the profile's (T01-342) and nothing tracks cheats yet.
+                // The medal's rule is the profile's (T01-342).
                 medal: None,
-                cheated: false,
+                cheated: level.cheated,
             })
             .with_players(players(session)),
             next,

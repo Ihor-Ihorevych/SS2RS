@@ -138,6 +138,7 @@ fn the_walls_hold_the_walker_in() {
 #[test]
 fn toggling_fly_lets_the_camera_leave_the_ground_and_back_lands_the_walker() {
     let mut s = session();
+    assert!(!s.level_statistics(0).cheated);
     s.update(
         &PlayInput {
             toggle_fly: true,
@@ -164,6 +165,8 @@ fn toggling_fly_lets_the_camera_leave_the_ground_and_back_lands_the_walker() {
     assert_eq!(s.mode(), Mode::Walk);
     run(&mut s, &PlayInput::default(), 1.5);
     assert!(s.grounded() && s.feet().y.abs() < 0.05, "{}", s.feet());
+    // T10-152: having flown counts as a cheat for the rest of the level.
+    assert!(s.level_statistics(0).cheated);
 }
 
 #[test]
