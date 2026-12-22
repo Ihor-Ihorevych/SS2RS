@@ -772,6 +772,7 @@ impl Muzzle {
                     .cloned();
                 let texture = path.and_then(|p| self.texture(renderer, vfs, &p));
                 out.batches.push(ParticleBatch {
+                    tiled: false,
                     texture,
                     blend: b.blend,
                     vertices: base + b.vertices.start..base + b.vertices.end,
@@ -784,6 +785,7 @@ impl Muzzle {
                 let start = out.vertices.len() as u32;
                 out.vertices.extend(flash.vertices);
                 out.batches.push(ParticleBatch {
+                    tiled: false,
                     texture,
                     blend: flash.blend,
                     vertices: start..out.vertices.len() as u32,
@@ -826,6 +828,7 @@ impl Muzzle {
             let start = out.vertices.len() as u32;
             out.vertices.extend(draw.vertices);
             out.batches.push(ParticleBatch {
+                tiled: true,
                 texture,
                 blend: draw.blend,
                 vertices: start..out.vertices.len() as u32,
@@ -862,6 +865,7 @@ impl Muzzle {
                 .cloned();
             let texture = path.and_then(|p| self.texture(renderer, vfs, &p));
             out.batches.push(ParticleBatch {
+                tiled: false,
                 texture,
                 blend: b.blend,
                 vertices: base + b.vertices.start..base + b.vertices.end,
