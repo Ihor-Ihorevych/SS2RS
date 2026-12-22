@@ -580,6 +580,8 @@ impl PlaySession {
             self.switch_active(self.local);
         }
         self.parked[slot.index()] = None;
+        // The clients hear of it now.
+        self.coop_roster_now();
         self.gameplay.remove_player(slot.0.into());
         self.player_count = u8::try_from(self.seat_count()).unwrap_or(1).max(1);
         self.push_session_rules();

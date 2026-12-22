@@ -584,6 +584,8 @@ struct App {
     page_scroll: touch::PageScroll,
     /// The on-screen controls in a level (T03-009, `app_touch`): whether they are on, and the controls once a level asked.
     touch_prefs: TouchPrefs,
+    /// Who plays the co-op game, to tell who joins and leaves (T10-041).
+    team_roll: crate::team_notes::Roll,
     /// The keyboard on the screen (T10-153, `app_keyboard`).
     keyboard: ss2_ui::touch_keyboard::TouchKeyboard,
     /// `touch.toml`, where the touch settings are kept (beside the settings file).
@@ -956,6 +958,7 @@ impl App {
                 },
             ),
             page_scroll: touch::PageScroll::default(),
+            team_roll: Default::default(),
             keyboard: Default::default(),
             touch_prefs: TouchPrefs::from(
                 settings_path
@@ -2569,6 +2572,7 @@ impl App {
                 let chat = self.controls.take_chat();
                 if self.coop.is_none() {
                     self.chat = Default::default();
+                    self.team_roll = Default::default();
                 } else if chat {
                     self.chat.open();
                     self.controls.release_all();
@@ -3204,6 +3208,14 @@ impl App {
                     let name = playing.session.player_name(slot).unwrap_or("");
                     self.chat.heard(name, &text);
                     self.sound.menu_sound(crate::menu_view::MOVE_SOUND);
+                }
+                // T10-041: who joined and who left, on every machine.
+                if self.coop.is_some() {
+                    let team = playing.session.team();
+                    for line in self.team_roll.update(self.hud.strings(), team) {
+                        self.chat.note(&line);
+                        self.sound.menu_sound(crate::menu_view::MOVE_SOUND);
+                    }
                 }
                 self.chat.set_touch(self.touch_prefs.enabled);
                 self.chat.update(dt);

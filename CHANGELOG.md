@@ -12,6 +12,7 @@ mod author.
 
 ### Added
 
+- Co-op: the chat tells who joined and who left the game.
 - Android: a keyboard on the screen for every text field: the address of a co-op game, names, saves and the chat, which has a button of its own.
 - Co-op: a portal comes up out of the ground when it opens and goes down when it closes, for every player.
 - Co-op: a bar under a teammate's name shows their health.

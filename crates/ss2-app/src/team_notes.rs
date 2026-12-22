@@ -40,6 +40,16 @@ pub(crate) fn death_line<'a>(
         DeathCause::Cold => ("PlayerFroze=%1 froze to death.", slot, None),
         DeathCause::Player(killer) => ("PlayerKilledNoWeapon=%1 killed %2", killer, Some(slot)),
     };
+    notice(
+        strings,
+        text,
+        &named(who),
+        &whom.map(named).unwrap_or_default(),
+    )
+}
+
+/// The original's notification `text` (its key and its English words) with `one` and `two` in their places.
+fn notice(strings: &StringTable, text: &str, one: &str, two: &str) -> String {
     let text = strings
         .translate(&format!("ETRSGameNotification.{text}"))
         .into_owned();
@@ -47,16 +57,44 @@ pub(crate) fn death_line<'a>(
     let mut out = String::new();
     for (i, part) in text.trim().split("%1").enumerate() {
         if i > 0 {
-            out.push_str(&named(who));
+            out.push_str(one);
         }
         for (j, part) in part.split("%2").enumerate() {
             if j > 0 {
-                out.push_str(&whom.map(named).unwrap_or_default());
+                out.push_str(two);
             }
             out.push_str(part);
         }
     }
     out
+}
+
+/// Who plays, to tell who joined and who left (T10-041): the original writes both into the chat.
+#[derive(Debug, Default)]
+pub(crate) struct Roll(Option<BTreeMap<u8, String>>);
+
+impl Roll {
+    /// The lines for what changed since the last call. The first team seen is no news, and neither is a level change:
+    /// `None` (the host has not told yet) keeps the last one.
+    pub(crate) fn update(
+        &mut self,
+        strings: &StringTable,
+        team: Option<BTreeMap<u8, String>>,
+    ) -> Vec<String> {
+        let Some(team) = team else {
+            return Vec::new();
+        };
+        let Some(before) = self.0.replace(team) else {
+            return Vec::new();
+        };
+        let now = self.0.as_ref().expect("just put there");
+        let gone = before.iter().filter(|(s, n)| now.get(s) != Some(n));
+        let new = now.iter().filter(|(s, n)| before.get(s) != Some(n));
+        gone.map(|(_, n)| ("PlayerLeft=%1 has left the game.", n))
+            .chain(new.map(|(_, n)| ("PlayerJoined=%1 has joined the game.", n)))
+            .map(|(text, name)| notice(strings, text, name, ""))
+            .collect()
+    }
 }
 
 /// The team as it was last seen, and the lines to show.
@@ -172,6 +210,28 @@ mod tests {
         assert_eq!(
             line(DeathCause::Player(PlayerSlot(5))),
             "Player 6 killed Ann"
+        );
+    }
+
+    #[test]
+    fn who_joins_and_who_leaves_is_told_once() {
+        let strings = StringTable::new();
+        let team =
+            |names: &[(u8, &str)]| Some(names.iter().map(|(s, n)| (*s, (*n).into())).collect());
+        let mut roll = Roll::default();
+        assert!(roll.update(&strings, None).is_empty());
+        assert!(roll.update(&strings, team(&[(0, "Sam")])).is_empty());
+        let two = [(0, "Sam"), (1, "Ann")];
+        assert_eq!(
+            roll.update(&strings, team(&two)),
+            ["Ann has joined the game."]
+        );
+        // The next level: nothing is known for a while, then the same team.
+        assert!(roll.update(&strings, None).is_empty());
+        assert!(roll.update(&strings, team(&two)).is_empty());
+        assert_eq!(
+            roll.update(&strings, team(&[(0, "Sam"), (1, "Bob")])),
+            ["Ann has left the game.", "Bob has joined the game."]
         );
     }
 

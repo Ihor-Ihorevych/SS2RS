@@ -104,6 +104,8 @@ pub struct ReplicaState {
     stray_epoch: (u8, u8),
     /// The names the host told that no body is seated for yet (T08-069).
     names: BTreeMap<u8, String>,
+    /// The players of the game as the host last told them (T10-041); `None` until it did.
+    team: Option<BTreeMap<u8, String>>,
     /// T08-081: the camera the host last said plays (its id and clip), shown again on a world that was just made.
     camera: Option<(u64, String)>,
     /// How many shots with a missile this client has predicted (wraps; T08-067).
@@ -683,9 +685,10 @@ pub fn apply_event(session: &mut PlaySession, bytes: &[u8]) {
     };
     // T08-069: names do not depend on the world: taken before the first snapshot too.
     if let NetEvent::Roster(names) = &event {
-        if session.replica.is_none() {
+        let Some(replica) = session.replica.as_mut() else {
             return;
-        }
+        };
+        replica.team = Some(names.iter().map(|(s, n)| (s.0, n.clone())).collect());
         for (slot, name) in names.iter().cloned() {
             if slot.index() >= crate::coop::MAX_PLAYERS {
                 continue;
@@ -1281,6 +1284,16 @@ impl PlaySession {
     /// What was said since the last call, on a host (a client gets [`NetEvent::Chat`]).
     pub fn take_chat(&mut self) -> Vec<(PlayerSlot, String)> {
         std::mem::take(&mut self.coop_host.chat)
+    }
+
+    /// Who plays, by seat (T10-041): the seats of a host; on a client what the host last told, `None` before it did.
+    #[must_use]
+    pub fn team(&self) -> Option<BTreeMap<u8, String>> {
+        if let Some(replica) = &self.replica {
+            return replica.team.clone();
+        }
+        let named = |s: PlayerSlot| Some((s.0, self.player_name(s)?.to_owned()));
+        Some(self.seated().into_iter().filter_map(named).collect())
     }
 
     /// The places marked since the last call, on a host (a client gets [`NetEvent::Ping`]).

@@ -100,10 +100,14 @@ impl Chat {
         self.lines.push(ChatKind::Player, name, text);
     }
 
+    /// A line of the game itself.
+    pub(crate) fn note(&mut self, text: &str) {
+        self.lines.push(ChatKind::System, "", text);
+    }
+
     /// What the player said could not be sent.
     pub(crate) fn not_sent(&mut self) {
-        self.lines
-            .push(ChatKind::System, "", "Not sent: the host does not answer.");
+        self.note("Not sent: the host does not answer.");
     }
 
     /// Let `dt` seconds pass.

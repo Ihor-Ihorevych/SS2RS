@@ -103,6 +103,7 @@ Co-op uses **plain UDP**, one port, default **25600** (and TCP through a tunnel,
   team (T09-012; the original has no such thing). Every screen shows it for 6 s with your name and the distance; a place out
   of sight sits at the edge of the screen with an arrow. A mark on an enemy is red and stays where the enemy stood. A player
   has one mark at a time, and three a second at most. The host finds the place from the view your input carries.
+- The chat also tells who joined and who left the game (T10-041), in the original's words.
 - **T** opens the chat (T10-014b, it can be rebound): type, Enter says it to everybody, Esc drops it. A line shows for ten
   seconds. While you type the keyboard does not move you; the mouse still looks. At most 200 characters; the host passes on
   five lines at once and one a second after that from each player, and drops the rest.
