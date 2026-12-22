@@ -9,6 +9,10 @@
 //! **The slot is often on what the model holds**: a soldier's `Barrel01` is a slot of the rifle in his hand, a
 //! zombie's of its minigun. A slot the puppet's own model does not have is looked for in the models it holds.
 //!
+//! **Shakes** (T09-500): a `CSamShakeEffectAnimEvent` (the big spider's steps, a boss's blows) starts a camera shake
+//! of its own numbers where its slot is at that moment, and the shake stays there. [`PuppetEffectsView::follow`]
+//! returns them for the game to start. **Chosen here**: one whose slot is not found shakes from the puppet's place.
+//!
 //! It follows what is drawn (`crate::puppet_render::playing`) and plays into the level's particle system.
 //! **Presentation only.** **Chosen here**: which of an event's weighted alternatives plays (a counter); an effect is
 //! grown by the puppet's stretch; effects farther than [`SIGHT`] from the eye are left out.
@@ -16,9 +20,10 @@
 use std::collections::BTreeMap;
 
 use ss2_core::math::{Mat4, Vec3};
-use ss2_format_ans::{AnimSet, Animation};
+use ss2_format_ans::{AnimEvent, AnimSet, Animation, EventValue};
 use ss2_format_mdl::{AnimSetSource, AttachedModel, Model};
 use ss2_game::combat_fx_data::{self, Weighted};
+use ss2_game::shaker::ShakingParams;
 use ss2_particles::{EffectHandle, ParticleSystem};
 use ss2_sim::EntityId;
 use ss2_vfs::{Vfs, VfsPath};
@@ -31,12 +36,14 @@ use crate::puppet_render::{Playing, resolve_model_path};
 
 /// The animation event that plays an effect of the model's scheme at a slot.
 const EFFECT_EVENT: &str = "CSamEffectAnimEvent";
+/// The animation event that shakes the view from a slot.
+const SHAKE_EVENT: &str = "CSamShakeEffectAnimEvent";
 /// The most effects of the puppets at once (the oldest is dropped).
 const MAX_EFFECTS: usize = 96;
 /// How far from the eye an effect is still started, metres. **Chosen.**
 const SIGHT: f32 = 250.0;
 
-/// One effect event of an animation.
+/// One effect or shake event of an animation.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Cue {
     /// Seconds from the animation's first frame.
@@ -45,10 +52,12 @@ pub(crate) struct Cue {
     pub(crate) slot: String,
     /// Where that slot is on the puppet; `None` when neither its model nor a held one has it.
     pub(crate) at: Option<SlotAt>,
-    /// The scheme event's alternatives.
+    /// The scheme event's alternatives; none for a shake.
     pub(crate) effects: Vec<Weighted>,
     /// Whether it follows the slot.
     pub(crate) attached: bool,
+    /// The camera shake it starts, for a shake event.
+    pub(crate) shake: Option<ShakingParams>,
 }
 
 /// Where a slot is on a puppet: an offset from one of its model's attachment slots, or from the model itself.
@@ -163,10 +172,56 @@ pub(crate) fn table_of(vfs: &dyn Vfs, model: &str) -> Result<Table, String> {
     Ok(out)
 }
 
-/// The effect events of one animation; `effects` gives a scheme event's alternatives.
+/// The numbers of a shake event; `None` when it has none or one is not finite.
+fn shake_of(event: &AnimEvent) -> Option<ShakingParams> {
+    let Some(EventValue::Struct(members)) = event.param("sseae_spShakingParams") else {
+        return None;
+    };
+    let mut params = ShakingParams::default();
+    for member in members {
+        let slot = match member.name.as_str() {
+            "sp_fHotSpot" => &mut params.hot_spot,
+            "sp_fFallOff" => &mut params.fall_off,
+            "sp_fDamping" => &mut params.damping,
+            "sp_fYIntensity" => &mut params.y_intensity,
+            "sp_fZIntensity" => &mut params.z_intensity,
+            "sp_fBIntensity" => &mut params.b_intensity,
+            "sp_fYFreq" => &mut params.y_freq,
+            "sp_fZFreq" => &mut params.z_freq,
+            "sp_fBFreq" => &mut params.b_freq,
+            "sp_fConstIntensityPeriod" => &mut params.const_period,
+            _ => continue,
+        };
+        match member.value {
+            EventValue::Float(v) if v.is_finite() => *slot = v,
+            _ => return None,
+        }
+    }
+    Some(params)
+}
+
+/// The effect and shake events of one animation; `effects` gives a scheme event's alternatives.
 fn cues_of(animation: &Animation, mut effects: impl FnMut(&str) -> Vec<Weighted>) -> Vec<Cue> {
     let mut out = Vec::new();
     for event in &animation.events {
+        let frames = event.frame - animation.first_frame as f32;
+        let delay = (frames * animation.seconds_per_frame).max(0.0);
+        if event.class == SHAKE_EVENT {
+            if let Some(shake) = shake_of(event) {
+                out.push(Cue {
+                    delay,
+                    slot: event
+                        .name_param("sseae_idLocationAttachment")
+                        .unwrap_or_default()
+                        .to_owned(),
+                    at: None,
+                    effects: Vec::new(),
+                    attached: false,
+                    shake: Some(shake),
+                });
+            }
+            continue;
+        }
         if event.class != EFFECT_EVENT {
             continue;
         }
@@ -180,16 +235,16 @@ fn cues_of(animation: &Animation, mut effects: impl FnMut(&str) -> Vec<Weighted>
         if alternatives.is_empty() {
             continue;
         }
-        let frames = event.frame - animation.first_frame as f32;
         out.push(Cue {
-            delay: (frames * animation.seconds_per_frame).max(0.0),
+            delay,
             slot: slot.to_owned(),
             at: None,
             effects: alternatives,
             attached: !matches!(
                 event.param("seae_bAttachedToParent"),
-                Some(ss2_format_ans::EventValue::Int(0))
+                Some(EventValue::Int(0))
             ),
+            shake: None,
         });
     }
     out
@@ -242,7 +297,7 @@ impl PuppetEffectsView {
     }
 
     /// Play the effect events the puppets' animations have passed since the last call, and move the attached ones
-    /// with their slots.
+    /// with their slots. The camera shakes that start now are returned: where, and the numbers.
     pub(crate) fn follow<'a>(
         &mut self,
         playing: impl Iterator<Item = Playing<'a>>,
@@ -251,7 +306,8 @@ impl PuppetEffectsView {
         system: &mut ParticleSystem,
         files: &mut EffectFiles,
         vfs: &dyn Vfs,
-    ) {
+    ) -> Vec<(Vec3, ShakingParams)> {
+        let mut shakes = Vec::new();
         self.effects.retain(|h| system.instance(*h).is_some());
         self.attached
             .retain(|a| system.instance(a.handle).is_some());
@@ -278,6 +334,12 @@ impl PuppetEffectsView {
             };
             for cue in cues {
                 if !crossed(cue.delay, from, mark) {
+                    continue;
+                }
+                if let Some(shake) = cue.shake {
+                    let slot = cue.at.as_ref().and_then(|at| place(now.id, at));
+                    let from = slot.map_or(now.position, |m| m.w_axis.truncate());
+                    shakes.push((from, shake));
                     continue;
                 }
                 let Some(at) = &cue.at else {
@@ -312,6 +374,7 @@ impl PuppetEffectsView {
             }
         }
         self.seen = seen;
+        shakes
     }
 }
 

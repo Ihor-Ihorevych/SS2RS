@@ -4126,7 +4126,12 @@ impl App {
                             puppet_render::slot_matrix(draws, cache, id, slot, time)
                                 .map(|on| on * at.local)
                         };
-                        particles.follow_puppets(playing_now, &place, camera.position, vfs);
+                        let shakes =
+                            particles.follow_puppets(playing_now, &place, camera.position, vfs);
+                        // T09-500: the shakes the animations start (a heavy enemy's steps).
+                        for (place, params) in shakes {
+                            playing.session.gameplay_mut().shake_from(place, params);
+                        }
                     }
                     particles.set_density(self.quality.particle_density);
                     particles.update(playing.session.gameplay_mut(), dt, camera.position);
