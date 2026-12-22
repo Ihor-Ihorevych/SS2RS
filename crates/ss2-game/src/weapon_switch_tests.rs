@@ -786,3 +786,18 @@ fn a_held_weapon_the_host_seat_lost_is_put_down_for_its_weapon() {
     client.step(0.1, false, &mut cache, &vfs);
     assert_eq!(client.current(), Some(1));
 }
+
+#[test]
+fn an_empty_weapon_changes_to_a_favourite_and_never_to_the_bomb() {
+    // Rockets and the Serious Bomb usable: the rocket launcher, though the bomb ranks higher.
+    assert_eq!(empty_choice(|i| i == 6 || i == 11 || i == 1), Some(6));
+    // Favourites go in their own order, not by strength.
+    assert_eq!(empty_choice(|i| i == 10 || i == 4), Some(4));
+    assert_eq!(
+        empty_choice(|i| i == SERIOUS_BOMB_INDEX || i == 12),
+        Some(12)
+    );
+    // Only when no favourite can fire is the strongest taken.
+    assert_eq!(empty_choice(|i| i == 0 || i == 13), Some(13));
+    assert_eq!(empty_choice(|_| false), None);
+}

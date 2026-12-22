@@ -575,11 +575,11 @@ pub fn try_apply(
             let inventory = weapons.ammo_mut();
             let cap = ammo_cap(kind);
             inventory.set_cap(kind, cap);
-            if inventory.count(kind) >= cap {
+            if inventory.count(kind) >= inventory.cap(kind) {
                 return None;
             }
             inventory.add(kind, amount);
-            full = inventory.count(kind) >= cap;
+            full = inventory.count(kind) >= inventory.cap(kind);
             AMMO_SCORE
         }
         // Always needed (section 3).
@@ -608,7 +608,7 @@ pub fn try_apply(
                 let cap = ammo_cap(kind);
                 let inventory = weapons.ammo_mut();
                 inventory.set_cap(kind, cap);
-                if inventory.count(kind) >= cap {
+                if inventory.count(kind) >= inventory.cap(kind) {
                     return None;
                 }
             }
