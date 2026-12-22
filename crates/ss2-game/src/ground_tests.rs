@@ -987,6 +987,43 @@ fn a_flier_a_fixed_mount_and_a_puppet_on_the_air_medium_are_not_pulled_down() {
     }
 }
 
+/// T09-099: a walker takes a moment to its full speed, skids when it stops pushing, and does not skid over an edge.
+#[test]
+fn a_puppet_builds_up_speed_and_skids_to_a_stop_through_think_ai() {
+    let physics = flat_level();
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet_record(1, Vec3::ZERO)]);
+    let id = report.entities[0].1.unwrap();
+    world.puppet_mut(id).unwrap().motion = Some(crate::motion::tests::walker());
+    let foe = Vec3::new(90.0, 1.7, 0.0);
+    let mut speeds = Vec::new();
+    let tick = |world: &mut GameplayWorld| {
+        let from = world.puppet(id).unwrap().position;
+        world.think_ai(&physics, &[foe], &AiProfile::default(), DT);
+        (world.puppet(id).unwrap().position - from).length() / DT
+    };
+    for _ in 0..180 {
+        speeds.push(tick(&mut world));
+    }
+    let top = *speeds.last().unwrap();
+    assert!(top > 1.0, "{top}");
+    let start = speeds.iter().position(|s| *s > 0.0).unwrap();
+    assert!(
+        (speeds[start] - 40.0 * DT).abs() < 0.05,
+        "{}",
+        speeds[start]
+    );
+    assert!(speeds.windows(2).all(|w| w[1] >= w[0] - 1e-3), "{speeds:?}");
+    world.puppet_mut(id).unwrap().script.ai_disabled = true;
+    let way: f32 = (0..60).map(|_| tick(&mut world) * DT).sum();
+    let expected = top * top / 80.0;
+    assert!(
+        way > 0.5 * expected && way < expected,
+        "{way} of {expected}"
+    );
+    assert_eq!(tick(&mut world), 0.0);
+}
+
 #[test]
 fn a_knocked_out_or_passive_puppet_in_the_air_still_falls() {
     let physics = flat_level();
