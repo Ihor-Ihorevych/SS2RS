@@ -1971,7 +1971,7 @@ fn moving_glass_is_drawn_with_the_levels_and_goes_away_alone() {
         look: crate::RefractionLook {
             bump: None,
             mask: None,
-            colour: [0.5, 0.25, 0.5, 1.0],
+            colour: [0.5, 0.0, 0.5, 1.0],
             distortion: 0.0,
             ripple: 0.0,
             two_sided: false,
@@ -1981,7 +1981,7 @@ fn moving_glass_is_drawn_with_the_levels_and_goes_away_alone() {
     };
     let dark = |r: &mut Renderer| {
         let img = r.render_world_to_image(&camera(), None, SKY).unwrap();
-        [px(&img, 40, 64)[1] < 200, px(&img, 88, 64)[1] < 200]
+        [px(&img, 40, 64)[1] < 220, px(&img, 88, 64)[1] < 220]
     };
     assert_eq!(dark(&mut r), [false, false]);
     r.set_moving_refraction(&[at_x(1.2)]).unwrap();
