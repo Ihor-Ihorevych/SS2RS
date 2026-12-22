@@ -39,6 +39,30 @@ const SY: f32 = CANVAS_H / 480.0;
 /// The difficulties, as `CMSCooperativeSettings` names them.
 const DIFFICULTIES: [&str; 5] = ["TOURIST", "EASY", "NORMAL", "HARD", "SERIOUS"];
 
+/// A rule of the game a host sets before it starts (T10-151): the app says which there are and reads their values from
+/// [`CoopRequest::rules`], in the same order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CoopRule {
+    /// What the row says.
+    pub label: &'static str,
+    /// Whether it is about items: those have a page of their own, as in the original.
+    pub items: bool,
+    /// The value: 0 or 1 of a yes/no rule, else a number of `unit`s.
+    pub value: u8,
+    /// The least and the most of `value`, and what one of it is worth; `None` for a yes/no rule.
+    pub range: Option<(u8, u8, u8)>,
+}
+
+impl CoopRule {
+    fn text(&self) -> String {
+        match self.range {
+            Some((.., unit)) => (u16::from(self.value) * u16::from(unit)).to_string(),
+            None if self.value == 0 => "NO".to_owned(),
+            None => "YES".to_owned(),
+        }
+    }
+}
+
 /// What the player chose.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CoopRequest {
@@ -56,6 +80,8 @@ pub struct CoopRequest {
     pub address: String,
     /// The player's name.
     pub name: String,
+    /// The values of the rules (host), in the order of [`CoopMenu::set_rules`].
+    pub rules: Vec<u8>,
 }
 
 /// A game the network search found (T08-019b), listed under GAME HOSTS.
@@ -105,6 +131,10 @@ enum Page {
     Hub,
     Hosts,
     Session,
+    /// `CMSCooperativeSettings`.
+    Rules,
+    /// `CMSCooperativeItemSettings`.
+    ItemRules,
     Levels,
 }
 
@@ -120,6 +150,10 @@ enum Entry {
     Difficulty,
     MaxPlayers,
     Port,
+    CoopSettings,
+    ItemSettings,
+    /// One of the rules, by its number.
+    Rule(usize),
     SelectLevel,
 }
 
@@ -279,6 +313,8 @@ pub struct CoopMenu {
     paste_button: bool,
     /// What a finger's drag left of a row.
     pan_rest: f32,
+    /// The rules on the two pages of settings.
+    rules: Vec<CoopRule>,
 }
 
 impl CoopMenu {
@@ -307,7 +343,13 @@ impl CoopMenu {
             games: Vec::new(),
             paste_button: false,
             pan_rest: 0.0,
+            rules: Vec::new(),
         }
+    }
+
+    /// The rules offered to a host.
+    pub fn set_rules(&mut self, rules: Vec<CoopRule>) {
+        self.rules = rules;
     }
 
     /// The port offered to a host (the options screen's host port).
@@ -413,8 +455,16 @@ impl CoopMenu {
                 Entry::MaxPlayers,
                 Entry::Port,
                 Entry::Name,
+                Entry::CoopSettings,
+                Entry::ItemSettings,
                 Entry::SelectLevel,
             ],
+            Page::Rules | Page::ItemRules => {
+                let items = self.page == Page::ItemRules;
+                let on_page = |&i: &usize| self.rules[i].items == items;
+                let all = 0..self.rules.len();
+                all.filter(on_page).map(Entry::Rule).collect()
+            }
             Page::Hosts | Page::Levels => Vec::new(),
         }
     }
@@ -423,7 +473,7 @@ impl CoopMenu {
         match self.page {
             Page::Hosts => self.games.len(),
             Page::Levels => self.levels.len(),
-            Page::Hub | Page::Session => self.entries().len(),
+            Page::Hub | Page::Session | Page::Rules | Page::ItemRules => self.entries().len(),
         }
     }
 
@@ -432,7 +482,7 @@ impl CoopMenu {
         match self.page {
             Page::Hosts => 12,
             Page::Levels => 10,
-            Page::Hub | Page::Session => usize::MAX,
+            Page::Hub | Page::Session | Page::Rules | Page::ItemRules => usize::MAX,
         }
     }
 
@@ -450,7 +500,9 @@ impl CoopMenu {
             }
             Page::Hub => stretched(95.0, 143.0 + 30.0 * y, 450.0, 30.0),
             Page::Hosts => stretched(50.0, 132.0 + 20.0 * y, 523.0, 19.0),
-            Page::Session => stretched(54.5, 152.0 + 30.0 * y, 531.0, 26.0),
+            Page::Session | Page::Rules | Page::ItemRules => {
+                stretched(54.5, 152.0 + 30.0 * y, 531.0, 26.0)
+            }
             Page::Levels => stretched(51.0, 122.0 + 25.0 * y, 539.0, 24.0),
         })
     }
@@ -551,6 +603,11 @@ impl CoopMenu {
                 self.address.clone()
             },
             name: self.name.clone(),
+            rules: if host {
+                self.rules.iter().map(|r| r.value).collect()
+            } else {
+                Vec::new()
+            },
         })
     }
 
@@ -598,6 +655,11 @@ impl CoopMenu {
                 Some((self.max_players, self.player_limits.0, self.player_limits.1))
             }
             Entry::Difficulty => Some((self.difficulty, 0, DIFFICULTIES.len() as u8 - 1)),
+            Entry::Rule(i) => {
+                let rule = self.rules.get(i)?;
+                let (least, most, _) = rule.range.unwrap_or((0, 1, 1));
+                Some((rule.value, least, most))
+            }
             _ => None,
         }
     }
@@ -606,6 +668,7 @@ impl CoopMenu {
         match entry {
             Entry::MaxPlayers => self.max_players = value,
             Entry::Difficulty => self.difficulty = value,
+            Entry::Rule(i) => self.rules[i].value = value,
             _ => {}
         }
     }
@@ -618,7 +681,7 @@ impl CoopMenu {
                 self.level = self.focus;
                 return Some(self.start(true, &id));
             }
-            Page::Hub | Page::Session => {}
+            Page::Hub | Page::Session | Page::Rules | Page::ItemRules => {}
         }
         match *self.entries().get(self.focus)? {
             Entry::FindMatch => self.open(Page::Hosts),
@@ -627,7 +690,9 @@ impl CoopMenu {
             Entry::Paste => return Some(CoopMenuCommand::Paste),
             Entry::Name => self.ask(Field::Name, &self.name.clone()),
             Entry::Port => self.ask(Field::Port, &self.port.to_string()),
-            entry @ (Entry::Difficulty | Entry::MaxPlayers) => {
+            Entry::CoopSettings => self.open(Page::Rules),
+            Entry::ItemSettings => self.open(Page::ItemRules),
+            entry @ (Entry::Difficulty | Entry::MaxPlayers | Entry::Rule(_)) => {
                 // Enter and a click on the value go round.
                 if let Some((value, least, most)) = self.range(entry) {
                     self.set_value(entry, if value >= most { least } else { value + 1 });
@@ -691,9 +756,14 @@ impl CoopMenu {
                     self.focus = 1;
                 }
             }
-            Page::Levels => {
+            Page::Rules | Page::ItemRules | Page::Levels => {
+                let from = match self.page {
+                    Page::Rules => Entry::CoopSettings,
+                    Page::ItemRules => Entry::ItemSettings,
+                    _ => Entry::SelectLevel,
+                };
                 self.open(Page::Session);
-                self.set_focus(usize::MAX);
+                self.set_focus(self.entries().iter().position(|e| *e == from).unwrap_or(0));
             }
         }
         None
@@ -764,7 +834,7 @@ impl CoopMenu {
                         let at = self.rect_of(i).map_or(0.0, |r| (p.x - r.x) / r.w);
                         if matches!(
                             self.entries().get(i),
-                            Some(Entry::Difficulty | Entry::MaxPlayers)
+                            Some(Entry::Difficulty | Entry::MaxPlayers | Entry::Rule(_))
                         ) && at > 0.62
                         {
                             if at < 0.74 {
@@ -790,6 +860,8 @@ impl CoopMenu {
                 Page::Hub => "MULTIPLAYER",
                 Page::Hosts => "GAME HOSTS",
                 Page::Session => "SESSION SETTINGS",
+                Page::Rules => "COOPERATIVE SETTINGS",
+                Page::ItemRules => "COOPERATIVE ITEM SETTINGS",
                 Page::Levels => "SELECT LEVEL",
             },
             hints_y: 330.0,
@@ -833,6 +905,15 @@ impl CoopMenu {
                     link("SELECT LEVEL");
                     continue;
                 }
+                Entry::CoopSettings => {
+                    link("COOPERATIVE SETTINGS");
+                    continue;
+                }
+                Entry::ItemSettings => {
+                    link("COOPERATIVE ITEM SETTINGS");
+                    continue;
+                }
+                Entry::Rule(i) => (self.rules[i].label, self.rules[i].text()),
                 Entry::Name => ("PLAYER NAME", self.name.clone()),
                 Entry::Port => ("PORT (UDP)", self.port.to_string()),
                 Entry::MaxPlayers => ("MAX PLAYERS", self.max_players.to_string()),
@@ -860,7 +941,7 @@ impl CoopMenu {
             })
         };
         match self.page {
-            Page::Hub => {}
+            Page::Hub | Page::Rules | Page::ItemRules => {}
             Page::Hosts => {
                 view.list = self
                     .games
@@ -885,6 +966,7 @@ impl CoopMenu {
                 }
             }
             Page::Session => {
+                view.hints_y = 366.0;
                 view.hints
                     .push(coop_addr::join_line(&self.own_addresses, self.port));
                 view.hints.push(coop_addr::internet_note(self.port));

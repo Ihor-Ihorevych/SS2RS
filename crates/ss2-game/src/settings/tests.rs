@@ -74,6 +74,10 @@ fn everything_different() -> GameSettings {
         enemy_multiplier_per_player: 150,
         enemy_strength_per_player: 80,
         enemy_max_multiplier: 100,
+        respawn_in_place: false,
+        weapons_stay: false,
+        ammo_stays: false,
+        health_armor_stay: false,
     };
     s.crosshair = CrosshairSettings {
         picture: Some(11),

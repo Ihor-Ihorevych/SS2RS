@@ -657,7 +657,10 @@ impl PlaySession {
         // T08-023: the original's co-op respawn is in place (`sgp_bRespawnInPlaceInCoop`) unless
         // the death was a fall into an abyss: the player comes back where his body lay.
         let died_at = self.walker.position;
-        let place = crate::coop_rules::CoopRules::ORIGINAL
+        let place = self
+            .game_mode
+            .rules()
+            .coop()
             .respawn_place(self.abyss_fall.is_some() || self.drive.is_some());
         self.respawn();
         if place == crate::coop_rules::RespawnPlace::InPlace && died_at.is_finite() {

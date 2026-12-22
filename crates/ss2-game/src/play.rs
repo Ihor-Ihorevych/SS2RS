@@ -3242,9 +3242,8 @@ impl PlaySession {
             self.sync_weapon_rules(weapons);
         }
         // T09-052: with more than one seat a pickup that stays is hidden for its taker only.
-        self.gameplay.set_pickup_rules(
-            (self.player_count > 1).then_some(crate::coop_rules::CoopRules::ORIGINAL),
-        );
+        self.gameplay
+            .set_pickup_rules((self.player_count > 1).then(|| self.game_mode.rules().coop()));
         // T10-020b: a body lying where it fell takes nothing.
         if !self.vitals.is_alive() {
             return Vec::new();

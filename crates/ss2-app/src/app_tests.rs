@@ -542,6 +542,16 @@ fn force_game_over(a: &mut App) -> u32 {
     max_lives
 }
 
+/// T10-151: the "Lives" option is what a new game starts with, not only what a "Continue playing" gives.
+#[test]
+fn a_new_game_starts_with_the_lives_of_the_options() {
+    let mut a = app();
+    a.game.rules.max_lives = 9;
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    assert_eq!(session(&a).game_mode().lives_left(), Some(9));
+}
+
 /// T09-054, T10-044: once `PlaySession::game_over()` is true the world goes on under "Game over";
 /// Esc then shows the game-over screen instead of auto-continuing (the old stopgap), and the scene
 /// stops advancing the session.

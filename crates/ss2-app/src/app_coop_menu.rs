@@ -109,6 +109,7 @@ impl App {
         if let Some(at) = Difficulty::ALL.iter().position(|d| *d == difficulty) {
             screen.set_difficulty(at as u8);
         }
+        screen.set_rules(crate::coop_setup::offered(&self.game.rules));
         screen.set_own_addresses(crate::coop_lan::lan_addresses());
         if let Some(address) = &self.coop_ux.prefs.address {
             screen.set_remembered_address(address);
@@ -240,6 +241,16 @@ impl App {
             if let Some(chosen) = Difficulty::ALL.get(usize::from(request.difficulty)) {
                 self.game.gameplay.difficulty = *chosen;
             }
+            // T10-151: the rules are the Game page's own, so they are kept as those are.
+            let rules = crate::coop_setup::chosen(self.game.rules, &request.rules);
+            if rules != self.game.rules {
+                self.game.rules = rules;
+                if let Some(path) = &self.options_path
+                    && let Err(e) = crate::options::save(path, &self.game)
+                {
+                    tracing::warn!("cannot save the options: {e}");
+                }
+            }
         } else {
             self.coop_ux.prefs.address = Some(request.address.clone());
         }
@@ -277,6 +288,7 @@ mod tests {
             difficulty: 2,
             address: address.into(),
             name: "Ann".into(),
+            rules: Vec::new(),
         }
     }
 
