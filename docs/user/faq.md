@@ -37,7 +37,7 @@ movies, music and sound, the HUD and the options screens. It is a work in progre
 moments are missing or not exact, a few levels have not been finished by a tester yet, and the
 original's shaders are not translated, so water, glass and some surfaces look different. The
 [README](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/README.md) lists what works and the known
-rough spots. There is no stable release yet; see [Install](install.md#where-to-get-a-build).
+rough spots. The first release, 0.1.0, is a beta; see [Install](install.md#where-to-get-a-build).
 
 **What is done and what is next?**
 The [roadmap](../roadmap/README.md) lists every task with its state (`[x]` done, `[~]` claimed,

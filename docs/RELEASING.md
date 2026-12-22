@@ -1,8 +1,8 @@
 # Releasing
 
 How versions are numbered, how the changelog is kept, how a release is cut, and what the release
-files are called. Status: **policy v0**. Nothing has been released yet; the first release is
-`0.1.0` (see §1). Mobile artifacts and code signing are later (§6).
+files are called. Status: **policy v0**. The first release is
+`0.1.0` (see §1), a beta. Mobile artifacts and code signing are later (§6).
 
 ## 1. Version numbers
 
@@ -114,7 +114,7 @@ Names are `ss2rs-<version>-<target>.<ext>` where `<target>` is the Rust target t
 | Windows (x64) | `ss2rs-0.2.0-x86_64-pc-windows-msvc.zip` |
 | Linux (x64) | `ss2rs-0.2.0-x86_64-unknown-linux-gnu.tar.gz` |
 | macOS (Apple Silicon) | `ss2rs-0.2.0-aarch64-apple-darwin.tar.gz` |
-| Android (arm64-v8a + x86_64 in one APK, debug-signed, not run on a device yet) | `ss2rs-0.2.0-android.apk` ([ANDROID.md](ANDROID.md)) |
+| Android (arm64-v8a + x86_64 in one APK, debug-signed, tried on one phone) | `ss2rs-0.2.0-android.apk` ([ANDROID.md](ANDROID.md)) |
 
 Each archive unpacks into a single folder of the same name containing exactly: `ss2-app` and
 `ss2-server` (`.exe` on Windows), `LICENSE`, `NOTICE`, `README.md`. **No game content, ever**: the

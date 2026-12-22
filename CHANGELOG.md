@@ -10,35 +10,29 @@ mod author.
 
 ## [Unreleased]
 
-### Fixed
+## [0.1.0] - 2026-12-22
 
-- Characters whose animation a level script plays can be heard (the neanderthals banging at the village wall in the second level), and a swing a script orders now hurts what it reaches when the character has someone to fight (T09-198).
-- The beam gun works: a continuous beam that burns through up to four things, spends plasma, sparks where it hits and can be heard (the beam itself is not drawn yet) (T09-015h).
-- The circular saw works: it spins up, cuts what is in front of you while you hold the trigger (up close it cuts three times as hard), shakes the view, and its engine and cutting can be heard (T09-015g).
-- Enemies are drawn at their real size (a bull soldier twice a man's, a Kleer three quarters of it, the
-  giant spiders and tanks many times over), and what you shoot, what sees you and where their blows and
-  shots come from agree with what is on the screen: shots now hit the whole body, head and turret barrel
-  included, not a ball at the feet.
+The first release, a **beta**: the campaign and co-op can be played, and rough edges are expected. You need your own copy of
+*Serious Sam 2*; no game files are included.
 
 ### Added
 
-- Fighting looks like fighting: rockets, grenades and enemy shots leave trails and explode, your bullets throw up
-  chips, grass or blood where they land, enemies burst when they die and burn visibly under the flamer.
-- Your weapons flash and smoke at the muzzle when you fire.
-- Pre-alpha foundations: Cargo workspace, CI (build, test, lint, license and dependency policy,
-  proprietary-content guard, DCO), clean-room process and contribution workflow (T00-001..013).
-- Contracts between the major systems, each with a mock so work can proceed in parallel: virtual
-  file system and asset loading (RFC 0001), renderer front-end (RFC 0002), platform events, input
-  actions and lifecycle (RFC 0003), audio (RFC 0004).
-- Benchmark harness and proposed performance budgets (T00-019), documentation site and
-  architecture overview (T00-020), release engineering policy and tooling (T00-021).
-- Placeholder main menu (no game data used): `cargo run -p ss2-app`.
-- Sound output (T06-001): the game opens your sound card at start-up (a headless device when there is none or `SS2_AUDIO=null`), and `ss2-app --play-sound <path in the install>` plays one of the game's sounds; nothing in the game plays sounds yet.
-- Main menu: **Choose Game Folder...** picks another Serious Sam 2 folder without restarting, and Ctrl+V pastes a path into the first-run wizard (Windows) (T10-035).
-- Effect file loaders (`ss2-format-fx`, T02-024): `.pfx` particle effects, `.lfx` lens flares, `.tfx` text effects and `.vfx` vibration effects as typed data.
-- Particle effects are drawn: the levels' fires, torches, smoke, waterfalls and other effect entities now burn and flow, started and stopped by the level scripts as in the original (T04-013).
-- Enemies that teleport or rise into the level now arrive with their spawn effect (materialisation flash, ground burst, thunder and the rest) (T04-013).
-- Animation sets (`.ans`) load, with pose sampling (interpolation, looping), animation events and root-motion deltas (T02-016).
-- Levels now spawn their own enemies, item pickups, respawn points and world info as real gameplay entities; enemies have health and armour and can be shot dead (T09-001).
-- Enemies now draw with their own real model and idle animation instead of a placeholder box, and stop drawing once killed (T09-040).
-- Enemies no longer all appear awake at level load: a placed enemy or pickup that belongs to a spawner is a dormant template (as in the original), and spawners nobody scripts stay idle. Enemies lose track of you behind walls and cannot hit you from the spot where they last saw you or from another floor, and an enemy's model now follows it as it walks instead of staying where it spawned.
+- **The single-player campaign**: levels, enemies, bosses, weapons, vehicles, pickups, secrets, scoring, lives, saving and loading,
+  and an automatic save at each chapter start.
+- **Co-op over the network** for 2 to 8 players: one hosts, the others join from the list of games on the network or by address, also
+  into a level that already runs. Difficulty and the number of players are chosen before the game starts.
+- **The original's menus**, HUD and Netricsa, drawn from your own game files, with options for video, audio, controls, gamepad
+  and accessibility.
+- **The original's look and sound**: lightmapped worlds, water, skies, particles, shaped shadows, story movies, music, effects and voices.
+- **Packages** for Windows, Linux and macOS, and an experimental Android build with touch controls.
+
+### Known issues
+
+- Some levels have not been finished by a tester in this build, `3_3`, `5_6` and the end of `1_6` among them. A chapter may stall or an
+  event fire late; loading the last save or restarting the chapter can help.
+- Co-op is young. Your position can jump slightly when enemies hit you on a slow connection, and all players need the same build.
+- Playing co-op over the internet needs a forwarded UDP port or a tunnel on the host's side. Joining through a tunnel is untested.
+- Wide bosses can pass through scenery. Water, glass and some special surfaces look different from the original.
+- Mods and a dedicated server are not supported yet.
+- Android has been tried on one phone only. A new APK may have to be installed after removing the old one, which deletes its saves.
+- On purpose, unlike the original: your own weapons do not destroy houses, towers and walls.

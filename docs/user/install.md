@@ -1,8 +1,8 @@
 # Install and point SS2RS at your game data
 
 > **Status: playable, not finished.** The single-player campaign runs from the first level and co-op
-> works over a network (see the [FAQ](faq.md#what-works-today)). There is no stable release: you
-> get a nightly build or build from source. Anything marked **planned** is a roadmap task that does
+> works over a network (see the [FAQ](faq.md#what-works-today)). The first release, 0.1.0, is a
+> beta; there are nightly builds too, or build from source. Anything marked **planned** is a roadmap task that does
 > not exist in the code today.
 
 ## What SS2RS is
@@ -57,12 +57,10 @@ is in [Mod validation](../MOD_VALIDATION.md).
 
 ## Where to get a build
 
-**There is no stable release yet.** The project has not published a versioned release. The release
-process is written down in [RELEASING.md](../RELEASING.md) and the checklist in
-[PC_1_0_CHECKLIST.md](../PC_1_0_CHECKLIST.md).
+Versioned releases are on [GitHub Releases](https://github.com/Ihor-Ihorevych/SS2RS/releases). The first is **0.1.0**, a
+beta; what is still missing for 1.0 is in [PC_1_0_CHECKLIST.md](../PC_1_0_CHECKLIST.md).
 
-What exists is the **`nightly` pre-release** on
-[GitHub Releases](https://github.com/Ihor-Ihorevych/SS2RS/releases/tag/nightly): an automatic build of `main`
+There is also the [`nightly` pre-release](https://github.com/Ihor-Ihorevych/SS2RS/releases/tag/nightly): an automatic build of `main`
 with packages for Windows (zip), Linux and macOS (Apple silicon) (tar.gz), an Android APK and a
 `SHA256SUMS` file. No game content is in them. Unpack, then run `ss2-app` with `SS2_DATA_DIR` pointing at
 your own install (or pick the folder in the first-run screen). Nightly builds can be broken, and they are

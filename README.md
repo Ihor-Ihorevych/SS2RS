@@ -7,7 +7,7 @@ An open-source, clean-room rewrite in **Rust** of the engine that runs *Serious 
   <img src="docs/images/screenshots/village-approach.jpg" alt="Approaching the village" width="48%">
 </p>
 
-> **Status: playable beta-in-progress.** The campaign runs from the first level on, and most levels have been played through by hand and work. What is left is **polish, mostly in level scripts and special moments** (see [Known rough spots](#known-rough-spots)). Co-op over the network is playable but young ([co-op guide](docs/COOP.md)).
+> **Status: beta (0.1.0).** The campaign runs from the first level on, and most levels have been played through by hand and work. What is left is **polish, mostly in level scripts and special moments** (see [Known rough spots](#known-rough-spots)). Co-op over the network is playable but young ([co-op guide](docs/COOP.md)).
 
 ## Screenshots
 
@@ -21,14 +21,19 @@ Level starts rendered by SS2RS from a Serious Sam 2 install: the 1_1 jungle and 
 
 ## What it is — and is not
 
-- A new engine written in Rust (`wgpu` renderer, own simulation and netcode), **PC first** (Windows, then Linux/macOS). Android and other platforms come after the PC release.
+- A new engine written in Rust (`wgpu` renderer, own simulation and netcode), **PC first** (Windows, then Linux/macOS). An Android build exists and is experimental.
 - **Not** a copy of Croteam's code. Behavior is re-created from observation and written specs under a [clean-room process](CLEANROOM.md).
 - **Not** shipping any game content. You need your own legally obtained Serious Sam 2 install; the engine will read it from a folder you point it at (`SS2_DATA_DIR`).
 - **Not** affiliated with, endorsed by, or sponsored by Croteam or Devolver Digital. "Serious Sam" and "Serious Engine" are trademarks of their respective owners.
 
 ## Play it
 
-You need your own, legally obtained copy of *Serious Sam 2* and a recent [Rust](https://rustup.rs) toolchain.
+You need your own, legally obtained copy of *Serious Sam 2*.
+
+1. Download the package for your system from [Releases](https://github.com/Ihor-Ihorevych/SS2RS/releases) and unpack it anywhere.
+2. Start `ss2-app`. It looks for your Serious Sam 2 folder and asks for it when it finds none.
+
+The packages are not signed, so Windows or macOS may show a warning. To build it yourself with a recent [Rust](https://rustup.rs) toolchain:
 
 ```
 # Windows (PowerShell):  $env:SS2_DATA_DIR = "C:\path\to\Serious Sam 2"
@@ -40,16 +45,17 @@ What works today:
 
 - The single-player campaign: levels, enemies, bosses, weapons, pickups, secrets, scoring, lives, saving and loading (autosave at chapter starts).
 - Story movies, music, sound effects and voices; the HUD and Netricsa; a full options screen (video, audio, controls, gamepad).
-- Soft shadow discs under characters and props, lightmapped worlds, particles and animated models.
+- Co-op for 2 to 8 players over a local network, or over the internet with a forwarded port.
+- Shaped shadows of characters and props, lightmapped worlds, water, skies, particles and animated models.
 
 ## Known rough spots
 
 The engine is a behaviour port: it is made to act like the original, but some places still do not.
 
-- **Scripts and special moments.** A few scripted sequences, one-shot events and rarely used script commands are missing or not exact, so a chapter can stall, or an event can fire late. The bot runs that walk the levels find these; a few levels still cannot be finished by the bot (`1_6`, `3_3`, `5_6`).
-- **Look.** The original's shaders are not translated: water, glass and some special surfaces look different. Shadows are simple discs, not full dynamic shadows.
-- **Options that do nothing yet:** model detail, reduce motion, maximum decals.
-- **Not done:** mods, Android. Co-op over the network works but is young: see the [co-op guide](docs/COOP.md).
+- **Scripts and special moments.** A few scripted sequences, one-shot events and rarely used script commands are missing or not exact, so a chapter can stall, or an event can fire late. A test bot has not finished `1_6`, `3_3` and `5_6`; no engine fault is proven there, but a player still has to confirm that they can be finished.
+- **Look.** The original's shaders are not translated: water, glass and some special surfaces look different.
+- **Options that do nothing yet:** model detail, maximum decals.
+- **Not done:** mods, a dedicated server. **Android** is experimental: tried on one phone, with small menus. Co-op over the network works but is young: see the [co-op guide](docs/COOP.md).
 - **Departure from the original on purpose:** your own weapons cannot destroy houses, towers and walls (one switch in `crates/ss2-game/src/entities_breakables.rs`).
 
 Found something wrong? Open an issue and say the level, the chapter and what you did.
