@@ -248,6 +248,8 @@ pub struct PlaySession {
     /// The sniper zoom's view multiplier and bullet damage scale (T09-015,
     /// [`Self::set_sniper_zoom`]); 1 and 1 when not zoomed.
     zoom_fov_multiplier: f32,
+    /// How strongly shakers move this player's view, 0 to 1 ([`Self::set_shake_strength`]).
+    shake_strength: f32,
     zoom_damage_scale: f32,
     /// The fire key last tick, how long a throw has been wound up, and whether the key that
     /// threw is still held (T09-158).
@@ -480,6 +482,7 @@ impl PlaySession {
             weapon_contacts: Vec::new(),
             body_terms: Vec::new(),
             zoom_fov_multiplier: 1.0,
+            shake_strength: 1.0,
             zoom_damage_scale: 1.0,
             fire_before: false,
             throw_wound: None,
@@ -2973,12 +2976,21 @@ impl PlaySession {
         camera.position += self.visual_feet() - self.feet();
         // T09-255: a level's shakers (`SShakerEffectEntity`) move whatever view is looking, the
         // third person and a ride's too.
-        let shake = self.gameplay.view_shake(camera.position);
+        let shake = self
+            .gameplay
+            .view_shake(camera.position)
+            .scaled(self.shake_strength);
         if !shake.is_still() {
             camera.position += camera.up() * shake.up + camera.forward() * shake.forward;
             camera.rotation *= Quat::from_rotation_z(shake.roll);
         }
         camera
+    }
+
+    /// How strongly shakers move the view of [`Self::rendered_camera`]: 1 as the game made them, 0 not at all
+    /// (the "Reduce motion" option, T10-107). A number outside 0 to 1 is clamped.
+    pub fn set_shake_strength(&mut self, strength: f32) {
+        self.shake_strength = strength.clamp(0.0, 1.0);
     }
 
     /// [`Self::rendered_camera`] before the level's shakers move it.

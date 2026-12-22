@@ -2478,6 +2478,10 @@ impl App {
                 // T10-097: the options' mouse smoothing.
                 self.controls
                     .set_mouse_smoothing(self.game.gameplay.mouse_smoothing);
+                // T10-107: "Reduce motion" keeps the view still when the level or a blow shakes it.
+                playing
+                    .session
+                    .set_shake_strength(self.game.accessibility.motion_strength());
                 // T10-104: the accessibility options' hold-or-toggle modes.
                 self.controls.set_hold_modes(
                     self.game.accessibility.crouch,
