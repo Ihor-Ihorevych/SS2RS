@@ -19,6 +19,7 @@ use ss2_core::math::{Quat, Vec3};
 use ss2_format_fx::pfx::Effect;
 use ss2_format_tex::Texture;
 use ss2_game::entities::{EffectState, GameplayWorld};
+use ss2_game::shaker::ShakingParams;
 use ss2_particles::{EffectHandle, Owner, ParticleSystem, Placement, SystemConfig};
 use ss2_render::{Renderer, TextureHandle};
 use ss2_render_api::Camera;
@@ -177,16 +178,16 @@ impl LevelParticles {
     }
 
     /// Play the effects the drawn puppets' animations have reached ([`PuppetEffectsView::follow`]); call it before
-    /// [`Self::update`], which steps them.
+    /// [`Self::update`], which steps them. Returns the camera shakes that start now.
     pub(crate) fn follow_puppets<'a>(
         &mut self,
         playing: impl Iterator<Item = Playing<'a>>,
         place: &SlotPlace<'_>,
         eye: Vec3,
         vfs: &dyn Vfs,
-    ) {
+    ) -> Vec<(Vec3, ShakingParams)> {
         self.puppets
-            .follow(playing, place, eye, &mut self.system, &mut self.files, vfs);
+            .follow(playing, place, eye, &mut self.system, &mut self.files, vfs)
     }
 
     /// Draw what the gameplay says of the fight this frame ([`CombatParticles::update`]); call it before
