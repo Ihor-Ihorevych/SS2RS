@@ -175,6 +175,7 @@ impl Tracers {
                     .ok()
             });
             runs.push(GlowRun {
+                tiled: false,
                 texture,
                 blend: ParticleBlend::Alpha,
                 vertices,
