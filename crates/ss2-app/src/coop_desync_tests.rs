@@ -248,8 +248,11 @@ fn run_script<T: Transport>(
         // stops: what is left of the foes goes down as the settle begins.
         if f == total && hg.s.seat_count() > 1 {
             let g = hg.s.gameplay_mut();
-            for id in [2, 3] {
-                if let Some(p) = g.puppet_mut(EntityId::from_u64(id)) {
+            // T09-322: the puppets keep hunting the player who is left (before, a dead player made them
+            // all forget their foe), so any that is still alive goes down, not only the two named.
+            let alive: Vec<EntityId> = g.alive_puppets().map(|p| p.entity).collect();
+            for id in alive {
+                if let Some(p) = g.puppet_mut(id) {
                     p.health = 0.0;
                     p.alive = false;
                 }
