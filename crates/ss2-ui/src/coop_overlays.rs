@@ -394,7 +394,7 @@ pub enum ChatKind {
 }
 
 /// The limits of the chat. All counts are in characters or ticks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ChatConfig {
     /// Ticks a line stays fully visible after it arrived (while the input is closed).
     pub visible_ticks: u32,
@@ -408,6 +408,8 @@ pub struct ChatConfig {
     pub wrap_chars: usize,
     /// The longest message, typed or received.
     pub max_message_chars: usize,
+    /// Where the lines end, canvas units from the top.
+    pub bottom: f32,
 }
 
 impl Default for ChatConfig {
@@ -419,6 +421,7 @@ impl Default for ChatConfig {
             max_rows: 8,
             wrap_chars: 56,
             max_message_chars: 200,
+            bottom: CHAT_BOTTOM,
         }
     }
 }
@@ -516,6 +519,11 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
 }
 
 impl ChatBox {
+    /// Lay the box out by `cfg` from now on; what it holds stays.
+    pub fn set_config(&mut self, cfg: ChatConfig) {
+        self.cfg = cfg;
+    }
+
     /// An empty chat with the input closed.
     pub fn new(cfg: ChatConfig) -> Self {
         Self {
@@ -730,7 +738,7 @@ impl ChatBox {
     pub fn draw_into(&self, list: &mut DrawList) {
         let rows = self.visible_rows();
         let input_h = if self.open { CHAT_ROW_H + 8.0 } else { 0.0 };
-        let bottom = CHAT_BOTTOM - input_h;
+        let bottom = self.cfg.bottom - input_h;
         for (i, (row, kind, alpha)) in rows.iter().enumerate() {
             let y = bottom - (rows.len() - i) as f32 * CHAT_ROW_H;
             push_quad(

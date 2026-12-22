@@ -50,7 +50,7 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
         if what == "marks" {
             return marks_shot(&mut renderer, size, out);
         }
-        return coop_shot(&what, game, &mut renderer, &mut view, out);
+        return coop_shot(&what, game, &mut renderer, &mut view, size, out);
     }
     // A diagnostic: `SS2_SHOT_STATISTICS=1` draws the level-end statistics, counted through, over made-up numbers.
     if std::env::var("SS2_SHOT_STATISTICS").is_ok() {
@@ -165,9 +165,9 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
     let mut list = menu.draw();
     // A diagnostic: `SS2_SHOT_CONSOLE=1` opens the developer console over the screen, with the frame-rate overlay on and
     // `help` run (T10-007b).
-    let overlay = std::env::var("SS2_SHOT_CONSOLE")
+    let overlay = keyboard_overlay(size).or(std::env::var("SS2_SHOT_CONSOLE")
         .is_ok()
-        .then(crate::dev_console::sample_overlay);
+        .then(crate::dev_console::sample_overlay));
     // A quarter of a second: the focused item at its brightest.
     let image = if view.build_menu(&menu, &list, 0.25) {
         let frame = crate::dev_console::with_overlay(view.frame(), overlay.as_ref());
@@ -180,6 +180,15 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
         renderer.render_to_image(&list, theme::BACKGROUND)
     };
     save_png(out, &image.map_err(|e| e.to_string())?)
+}
+
+/// A diagnostic: `SS2_SHOT_KEYBOARD=1` draws the keyboard of a phone (T10-153) over the screen.
+fn keyboard_overlay(size: (u32, u32)) -> Option<DrawList> {
+    std::env::var("SS2_SHOT_KEYBOARD").ok()?;
+    let screen = ss2_ui::scale::ScreenMetrics::for_window(size.0, size.1)?.visible_area();
+    let mut list = DrawList::default();
+    ss2_ui::touch_keyboard::TouchKeyboard::default().draw(screen, &mut list);
+    Some(list)
 }
 
 /// The touch controls of a co-op game over a sky, a jungle and a cave, `held` with a finger on every one of them.
@@ -292,6 +301,7 @@ fn coop_shot(
     game: Option<GameData>,
     renderer: &mut Renderer,
     view: &mut MenuView,
+    size: (u32, u32),
     out: &Path,
 ) -> Result<(), String> {
     use ss2_ui::coop_menu::{Build, CoopMenu, FoundGame};
@@ -341,7 +351,9 @@ fn coop_shot(
     let mut list = DrawList::default();
     screen.draw(&mut list);
     let image = if view.build_coop(&screen.view(), 0.25) {
-        renderer.render_frame_to_image(view.frame(), theme::BACKGROUND)
+        let overlay = keyboard_overlay(size);
+        let frame = crate::dev_console::with_overlay(view.frame(), overlay.as_ref());
+        renderer.render_frame_to_image(&frame, theme::BACKGROUND)
     } else {
         renderer.render_to_image(&list, theme::BACKGROUND)
     };

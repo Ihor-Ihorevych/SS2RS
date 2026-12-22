@@ -224,7 +224,7 @@ address kept (Enter joins again). Nothing waits longer than the times below. Che
 
 ## 7. Known gaps
 
-- No voice chat, and no typing on a phone (it shows what the others write).
+- No voice chat.
 - No internet relay, NAT traversal, invite codes or internet server list; the game search covers the local network only.
 - The list's version marks compare the same number as the join. The search has not been tried between two real machines.
 - No encryption or authentication (T08-027 is not done): everything is plain UDP, a person who can see the traffic can read it and

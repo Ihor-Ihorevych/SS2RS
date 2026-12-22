@@ -49,3 +49,4 @@ pub mod subtitles;
 #[cfg(test)]
 mod subtitles_tests;
 pub mod theme;
+pub mod touch_keyboard;

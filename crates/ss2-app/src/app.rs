@@ -99,6 +99,8 @@ use ss2_ui::statistics_screen::StatisticsSound;
 
 #[path = "app_coop_menu.rs"]
 mod coop_flow;
+#[path = "app_keyboard.rs"]
+mod keyboard;
 #[path = "app_movies.rs"]
 pub(crate) mod movies;
 #[path = "app_net_options.rs"]
@@ -582,6 +584,8 @@ struct App {
     page_scroll: touch::PageScroll,
     /// The on-screen controls in a level (T03-009, `app_touch`): whether they are on, and the controls once a level asked.
     touch_prefs: TouchPrefs,
+    /// The keyboard on the screen (T10-153, `app_keyboard`).
+    keyboard: ss2_ui::touch_keyboard::TouchKeyboard,
     /// `touch.toml`, where the touch settings are kept (beside the settings file).
     touch_path: Option<PathBuf>,
     touch_controls: Option<TouchControls>,
@@ -952,6 +956,7 @@ impl App {
                 },
             ),
             page_scroll: touch::PageScroll::default(),
+            keyboard: Default::default(),
             touch_prefs: TouchPrefs::from(
                 settings_path
                     .as_deref()
@@ -3200,6 +3205,7 @@ impl App {
                     self.chat.heard(name, &text);
                     self.sound.menu_sound(crate::menu_view::MOVE_SOUND);
                 }
+                self.chat.set_touch(self.touch_prefs.enabled);
                 self.chat.update(dt);
                 // T09-012: the places the team marked, on a host.
                 for ping in playing.session.take_pings() {
@@ -4490,7 +4496,7 @@ impl App {
         }
         let rendering = Instant::now();
         // T10-007b: the console and the frame-rate overlay, over whatever is drawn.
-        let dev_overlay = self.dev.overlay();
+        let dev_overlay = self.with_keyboard(self.dev.overlay());
         let rendered = {
             profiling::profile_scope!("render");
             let over = |frame| dev_console::with_overlay(frame, dev_overlay.as_ref());
@@ -4596,6 +4602,9 @@ impl AppHandler for App {
         // T03-004: a finger is a mouse in the menus (and, with T03-009, the touch controls in a level).
         if let PlatformEvent::Input(InputEvent::Touch { id, phase, x, y }) = event {
             return self.touch_event(id, phase, x, y);
+        }
+        if self.keyboard_mouse(&event) {
+            return self.control();
         }
         if self.mouse_as_finger(&event) {
             return self.control();
@@ -4833,6 +4842,7 @@ impl AppHandler for App {
         self.dev.record_frame(frame.delta);
         self.run_console_requests();
         self.touch_tick();
+        self.keyboard_tick(frame.delta.as_secs_f32());
         // T04-052: a changed window mode or resolution the player has not kept is put back when its time is up.
         let commands = self.menu.tick(self.clock.as_secs_f32());
         if !commands.is_empty() {

@@ -47,6 +47,8 @@ pub enum TouchButton {
     Pause,
     /// Mark a place for the team (only in a co-op game, [`TouchControls::set_team`]).
     Mark,
+    /// Write to the team (only in a co-op game, T10-153).
+    Chat,
 }
 
 impl TouchButton {
@@ -65,6 +67,7 @@ impl TouchButton {
             TouchButton::Netricsa => "NET",
             TouchButton::Pause => "II",
             TouchButton::Mark => "MARK",
+            TouchButton::Chat => "CHAT",
         }
     }
 
@@ -256,7 +259,7 @@ const fn slot(button: TouchButton, corner: Corner, x: f32, y: f32, radius: f32) 
 
 /// The right-handed layout (the left-handed one is its mirror image). The thumb rests at the lower right: fire under it,
 /// the others in an arc around it.
-const SLOTS: [Slot; 12] = [
+const SLOTS: [Slot; 13] = [
     slot(TouchButton::Fire, Corner::BottomRight, 0.17, 0.27, 0.115),
     slot(TouchButton::AltFire, Corner::BottomRight, 0.37, 0.14, 0.08),
     slot(TouchButton::Jump, Corner::BottomRight, 0.12, 0.48, 0.08),
@@ -265,6 +268,7 @@ const SLOTS: [Slot; 12] = [
     slot(TouchButton::Grenade, Corner::BottomRight, 0.56, 0.30, 0.055),
     slot(TouchButton::Sprint, Corner::BottomLeft, 0.10, 0.50, 0.06),
     slot(TouchButton::Mark, Corner::BottomLeft, 0.10, 0.66, 0.05),
+    slot(TouchButton::Chat, Corner::BottomLeft, 0.25, 0.66, 0.05),
     slot(
         TouchButton::PreviousWeapon,
         Corner::TopMiddle,
@@ -448,7 +452,9 @@ impl TouchControls {
 
     fn live(&self, button: TouchButton) -> bool {
         match self.mode {
-            TouchMode::Play => self.team || button != TouchButton::Mark,
+            TouchMode::Play => {
+                self.team || !matches!(button, TouchButton::Mark | TouchButton::Chat)
+            }
             TouchMode::NetricsaOpen => button == TouchButton::Netricsa,
         }
     }
@@ -1049,14 +1055,16 @@ mod tests {
     }
 
     #[test]
-    fn the_mark_button_is_there_only_in_a_team() {
-        let mut c = controls();
-        let at = center_of(&c, TouchButton::Mark);
-        assert_ne!(c.button_at(at), Some(TouchButton::Mark));
-        c.set_team(true);
-        assert_eq!(c.button_at(at), Some(TouchButton::Mark));
-        c.set_mode(TouchMode::NetricsaOpen);
-        assert_ne!(c.button_at(at), Some(TouchButton::Mark));
+    fn the_team_buttons_are_there_only_in_a_team() {
+        for button in [TouchButton::Mark, TouchButton::Chat] {
+            let mut c = controls();
+            let at = center_of(&c, button);
+            assert_ne!(c.button_at(at), Some(button));
+            c.set_team(true);
+            assert_eq!(c.button_at(at), Some(button));
+            c.set_mode(TouchMode::NetricsaOpen);
+            assert_ne!(c.button_at(at), Some(button));
+        }
     }
 
     #[test]
