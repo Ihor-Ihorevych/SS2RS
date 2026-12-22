@@ -29,6 +29,9 @@ use crate::puppet_anim::AnimIntent;
 /// The most host entities a replica makes copies of: a broken or hostile host cannot grow its world without end.
 const MAX_REPLICA_MADE: usize = 32_768;
 
+/// The highest player slot a snapshot can say a puppet looks at (three bits, with none).
+pub const MAX_LOOK_SLOT: u8 = 6;
+
 #[must_use]
 pub fn kind_hash(text: &str) -> u32 {
     let mut h: u32 = 0x811c_9dc5;
@@ -87,6 +90,9 @@ pub struct PuppetNet {
     /// T08-077: 0 when it does not burn, else its number of flames plus one (the flames are the session's, not the
     /// world's: the co-op host fills this in).
     pub burning: u8,
+    /// T09-103: 0 when it looks at no player, else that player's slot plus one; a slot past [`MAX_LOOK_SLOT`] is sent
+    /// as none.
+    pub looks_at: u8,
     /// Host only (not sent): a boss, or one that attacks or plays a script; the relevancy filter
     /// (T08-051) never sends such a puppet at a reduced rate.
     pub urgent: bool,
@@ -174,6 +180,11 @@ impl GameplayWorld {
                 intent: p.anim,
                 locomotion: p.locomotion.clone(),
                 burning: self.replica_burning.get(&id).map_or(0, |&f| f + 1),
+                looks_at: self
+                    .looked_at_slot(p)
+                    .and_then(|slot| u8::try_from(slot).ok())
+                    .filter(|slot| *slot <= MAX_LOOK_SLOT)
+                    .map_or(0, |slot| slot + 1),
                 urgent: p.script.boss
                     || p.ai.phase == crate::ai::AiPhase::Attack
                     || matches!(
@@ -436,6 +447,10 @@ impl GameplayWorld {
                 0 => self.replica_burning.remove(&local),
                 b => self.replica_burning.insert(local, b - 1),
             };
+            match n.looks_at {
+                0 => self.replica_looks.remove(&local),
+                slot => self.replica_looks.insert(local, slot - 1),
+            };
         }
         let gone: Vec<EntityId> = if partial {
             // T08-051: what is not listed is unchanged; only the named ones are gone.
@@ -455,6 +470,7 @@ impl GameplayWorld {
             for id in &gone {
                 self.puppets.remove(id);
                 self.replica_burning.remove(id);
+                self.replica_looks.remove(id);
                 let _ = self.model.destroy(*id);
             }
             self.roster_serial += 1;
