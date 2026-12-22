@@ -32,8 +32,12 @@
 //!
 //! **Cost:** only an entity that has a script clip (or is still fading one) is evaluated; its pose is
 //! one `local_pose` per clip and one palette, the allocations the puppets' own pose already makes.
+//! The static models of a level (hundreds of placements, most of them of a few models played the same
+//! way) share their palettes ([`PaletteCache`], T09-770): what a palette is made of is written down
+//! as a [`ScriptQueue::signature`], and placements with the same one are given one palette.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use ss2_core::math::Mat4;
 use ss2_game::entities::{GameplayWorld, MacroAnimMode, MacroAnimation};
@@ -225,14 +229,9 @@ impl ScriptQueue {
         self.states.push(State { start, fade, clips });
     }
 
-    /// The palette of the model now, or `None` when the clips leave the base pose as it is (the
-    /// caller then poses the base itself).
-    pub(crate) fn palette(
-        &mut self,
-        model: &SkinnedModelData,
-        base: impl Base,
-        now: f32,
-    ) -> Option<Vec<Mat4>> {
+    /// Drop the states that can never show again at `now`, and the whole stack when it shows the base
+    /// alone; `None` when nothing is left to show.
+    fn settle(&mut self, now: f32) -> Option<()> {
         let newest = self.states.len().checked_sub(1)?;
         // States under the newest fully faded-in one can never show again.
         let oldest = (0..=newest)
@@ -244,6 +243,69 @@ impl ScriptQueue {
             self.states.clear();
             return None;
         }
+        Some(())
+    }
+
+    /// Write into `out` what [`Self::palette`] of `model` over the placement's own player `base` at `now` is
+    /// made of, and nothing else: the animation and the time into it of the base, then for every state its mix
+    /// factor and the animation, time and weight of each clip that counts. Two palettes with the same
+    /// numbers are the same palette, whichever queue they came from (T09-770). `None` when there is no
+    /// palette (the same cases as `palette`), with the queue left as `palette` would leave it.
+    pub(crate) fn signature(
+        &mut self,
+        model: &SkinnedModelData,
+        base: &AnimationPlayer,
+        now: f32,
+        out: &mut Vec<u32>,
+    ) -> Option<()> {
+        self.settle(now)?;
+        match model.animations.get(base.animation as usize) {
+            Some(anim) => out.extend([
+                base.animation,
+                sample_at(anim, now - base.start, base.mode == PlayMode::Loop).to_bits(),
+            ]),
+            None => out.push(u32::MAX),
+        }
+        out.push(index_bits(self.states.len()));
+        for (i, state) in self.states.iter().enumerate() {
+            // The oldest state is the start of the mix; it has no factor.
+            if i > 0 {
+                out.push(state_factor(now - state.start, state.fade).to_bits());
+            }
+            let count_at = out.len();
+            out.push(0);
+            let mut counted = 0;
+            for clip in &state.clips {
+                let elapsed = clip.elapsed(now);
+                let weight = clip_weight(clip.end, elapsed, clip.last_key, state.fade);
+                let Some(anim) = model.animations.get(clip.anim) else {
+                    continue;
+                };
+                // `lay_over` leaves the pose as it is for these.
+                if weight <= 0.0 {
+                    continue;
+                }
+                out.extend([
+                    index_bits(clip.anim),
+                    sample_at(anim, elapsed, clip.end == ClipEnd::Loop).to_bits(),
+                    weight.to_bits(),
+                ]);
+                counted += 1;
+            }
+            out[count_at] = counted;
+        }
+        Some(())
+    }
+
+    /// The palette of the model now, or `None` when the clips leave the base pose as it is (the
+    /// caller then poses the base itself).
+    pub(crate) fn palette(
+        &mut self,
+        model: &SkinnedModelData,
+        base: impl Base,
+        now: f32,
+    ) -> Option<Vec<Mat4>> {
+        self.settle(now)?;
         let base = base.base_pose(model, now);
         let mut pose = state_pose(model, &base, &self.states[0], now);
         for state in &self.states[1..] {
@@ -255,6 +317,81 @@ impl ScriptQueue {
             );
         }
         model.skeleton.model_transforms(&pose).ok()
+    }
+}
+
+/// `index` as a number of a [`ScriptQueue::signature`].
+fn index_bits(index: usize) -> u32 {
+    u32::try_from(index).unwrap_or(u32::MAX)
+}
+
+/// The time into `anim` its pose is sampled at when it is asked for `elapsed` seconds: wrapped by its duration for
+/// `looping` (`SkeletalAnimation::local_pose`), clamped to its length otherwise (`local_pose_once`), 0 when
+/// `elapsed` is not a number. Two `elapsed` with the same result give the same pose.
+fn sample_at(anim: &SkeletalAnimation, elapsed: f32, looping: bool) -> f32 {
+    if looping {
+        if elapsed.is_finite() && anim.duration > 0.0 {
+            elapsed.rem_euclid(anim.duration)
+        } else {
+            0.0
+        }
+    } else if elapsed.is_finite() {
+        elapsed.clamp(0.0, anim.duration.max(0.0))
+    } else {
+        0.0
+    }
+}
+
+/// The palettes the script-animated static models of a level were given in the last two frames, by their
+/// [`ScriptQueue::signature`] (T09-770): placements whose palettes are made of the same numbers (one model, the same base
+/// and the same clips at the same time, which is most of a level's hundreds) are given one palette, made once, and
+/// one that is still the same in the next frame (a clip held at its end, a base that is held) is not made again.
+/// What is given is bit for bit what [`ScriptQueue::palette`] would have made for each.
+#[derive(Debug, Default)]
+pub(crate) struct PaletteCache {
+    current: BTreeMap<Vec<u32>, Arc<[Mat4]>>,
+    previous: BTreeMap<Vec<u32>, Arc<[Mat4]>>,
+    /// The signature being looked up.
+    key: Vec<u32>,
+    /// How many palettes were made, for the tests.
+    #[cfg(test)]
+    made: usize,
+}
+
+impl PaletteCache {
+    /// A new frame starts: what was not asked for in the last one is dropped.
+    pub(crate) fn next_frame(&mut self) {
+        self.previous = std::mem::take(&mut self.current);
+    }
+
+    /// The palette `queue` shows `model` (the level's model number `model_index`) over the placement's own player
+    /// `base` at `now`, as [`ScriptQueue::palette`] gives it, shared with every placement that shows the same.
+    pub(crate) fn palette(
+        &mut self,
+        queue: &mut ScriptQueue,
+        model_index: usize,
+        model: &SkinnedModelData,
+        base: &AnimationPlayer,
+        now: f32,
+    ) -> Option<Arc<[Mat4]>> {
+        self.key.clear();
+        self.key.push(index_bits(model_index));
+        queue.signature(model, base, now, &mut self.key)?;
+        if let Some(found) = self.current.get(self.key.as_slice()) {
+            return Some(Arc::clone(found));
+        }
+        let palette = match self.previous.remove(self.key.as_slice()) {
+            Some(kept) => kept,
+            None => {
+                #[cfg(test)]
+                {
+                    self.made += 1;
+                }
+                Arc::from(queue.palette(model, base, now)?)
+            }
+        };
+        self.current.insert(self.key.clone(), Arc::clone(&palette));
+        Some(palette)
     }
 }
 
@@ -553,17 +690,52 @@ impl ScriptAnims {
         fade: f32,
         now: f32,
     ) -> Option<Vec<Mat4>> {
+        self.with_queue(world, id, model, fade, now, |queue| {
+            queue.palette(model, base, now)
+        })
+    }
+
+    /// [`Self::palette`] for a static model over its placement's own player `base`, shared through `cache`
+    /// with the placements that show the same (T09-770).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn shared_palette(
+        &mut self,
+        cache: &mut PaletteCache,
+        world: &GameplayWorld,
+        id: EntityId,
+        model_index: usize,
+        model: &SkinnedModelData,
+        base: &AnimationPlayer,
+        fade: f32,
+        now: f32,
+    ) -> Option<Arc<[Mat4]>> {
+        self.with_queue(world, id, model, fade, now, |queue| {
+            cache.palette(queue, model_index, model, base, now)
+        })
+    }
+
+    /// Bring entity `id`'s queue up to the clips the world lists, run `f` on it, and drop the queue when
+    /// nothing is left of it.
+    fn with_queue<T>(
+        &mut self,
+        world: &GameplayWorld,
+        id: EntityId,
+        model: &SkinnedModelData,
+        fade: f32,
+        now: f32,
+        f: impl FnOnce(&mut ScriptQueue) -> Option<T>,
+    ) -> Option<T> {
         let listed = world.macro_animations(id);
         if self.disabled || (listed.is_empty() && !self.queues.contains_key(&id)) {
             return None;
         }
         let queue = self.queues.entry(id).or_default();
         queue.sync(model, listed, world.macro_clock_seconds(), now, fade);
-        let palette = queue.palette(model, base, now);
+        let found = f(queue);
         if !queue.is_live() && listed.is_empty() {
             self.queues.remove(&id);
         }
-        palette
+        found
     }
 }
 
@@ -583,6 +755,8 @@ struct StaticTarget {
 #[derive(Debug, Default)]
 pub(crate) struct StaticTargets {
     by_entity: BTreeMap<EntityId, StaticTarget>,
+    /// The palettes given in the last frames, shared by the placements that show the same (T09-770).
+    palettes: PaletteCache,
 }
 
 impl StaticTargets {
@@ -630,7 +804,10 @@ impl StaticTargets {
                 );
             }
         }
-        Self { by_entity }
+        Self {
+            by_entity,
+            palettes: PaletteCache::default(),
+        }
     }
 
     /// Where the animated placement of static model entity `id` stands (as baked).
@@ -645,7 +822,7 @@ impl StaticTargets {
     /// # Errors
     /// When the renderer refuses a palette.
     pub(crate) fn pose(
-        &self,
+        &mut self,
         scripts: &mut ScriptAnims,
         renderer: &mut ss2_render::Renderer,
         scene: &LevelScene,
@@ -669,6 +846,7 @@ impl StaticTargets {
         );
         ids.sort_unstable();
         ids.dedup();
+        self.palettes.next_frame();
         let mut result = Ok(());
         for &id in &ids {
             let Some(target) = self.by_entity.get(&id) else {
@@ -678,15 +856,21 @@ impl StaticTargets {
                 continue;
             }
             let model = &scene.skinned_models[target.model];
-            let Some(palette) =
-                scripts.palette(world, id, model, &target.base, STATIC_MODEL_FADE, now)
-            else {
+            let Some(palette) = scripts.shared_palette(
+                &mut self.palettes,
+                world,
+                id,
+                target.model,
+                model,
+                &target.base,
+                STATIC_MODEL_FADE,
+                now,
+            ) else {
                 continue;
             };
             // The palette is the script's now, not the one `pose_skinned_memo` wrote.
             memo.forget(target.first);
-            // One palette for the parts, written when (and only if) they are drawn.
-            let palette: std::sync::Arc<[Mat4]> = palette.into();
+            // One palette for the parts (and the placements that show the same), written when (and only if) they are drawn.
             for draw in target.first..target.first + target.parts {
                 if let Err(e) = renderer.set_bone_palette_shared(draw, &palette) {
                     result = Err(e.to_string());

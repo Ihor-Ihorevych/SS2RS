@@ -468,3 +468,175 @@ fn a_change_in_the_middle_of_a_fade_goes_on_from_what_is_seen() {
     assert_eq!(fades.0.len(), 1);
     assert!(!fades.settle(0.35, 0.2));
 }
+
+/// The bits of a palette, to compare two palettes for being the same and not only close.
+fn bits(palette: &[Mat4]) -> Vec<u32> {
+    palette
+        .iter()
+        .flat_map(|m| m.to_cols_array().map(f32::to_bits))
+        .collect()
+}
+
+/// Queues of every kind the script can make of a static model: each end mode started at several moments, one that was
+/// stopped (the clip fades out under a state with none), one given a second clip over the first, one with an offset
+/// and one with a speed.
+fn queues(model: &SkinnedModelData) -> Vec<ScriptQueue> {
+    let mut all = Vec::new();
+    for mode in [
+        MacroAnimMode::Once,
+        MacroAnimMode::Stay,
+        MacroAnimMode::Loop,
+    ] {
+        for at in [0.0, 0.3, 1.5, 3.0, 10.0] {
+            all.push(started(model, mode, at));
+        }
+    }
+    let mut stopped = started(model, MacroAnimMode::Loop, 0.0);
+    stopped.sync(model, &[], 0.0, 0.7, 0.2);
+    all.push(stopped);
+    let mut over = started(model, MacroAnimMode::Stay, 0.0);
+    over.sync(
+        model,
+        &[
+            listed("Turn", MacroAnimMode::Stay, 0, 0.0),
+            listed("Bend", MacroAnimMode::Loop, 1, 0.25),
+        ],
+        0.0,
+        1.0,
+        0.2,
+    );
+    all.push(over);
+    let mut offset = ScriptQueue::default();
+    offset.sync(
+        model,
+        &[listed("Turn", MacroAnimMode::Once, 0, 0.5)],
+        0.0,
+        0.0,
+        0.2,
+    );
+    all.push(offset);
+    let mut fast = ScriptQueue::default();
+    let mut clip = listed("Turn", MacroAnimMode::Loop, 0, 0.0);
+    clip.speed = 2.5;
+    fast.sync(model, &[clip], 0.0, 0.0, 0.2);
+    all.push(fast);
+    all
+}
+
+/// T09-770: the palette a shared cache gives is the one the queue makes by itself, bit for bit, for every queue and
+/// every moment, with the cache shared by all of them and kept from frame to frame.
+#[test]
+fn a_shared_palette_is_the_one_the_queue_makes() {
+    let model = bar();
+    let bases = [
+        AnimationPlayer::held(0),
+        AnimationPlayer::looping(0, 0.0),
+        AnimationPlayer::looping(1, 0.4),
+        AnimationPlayer::once(1, -10.0),
+        // An animation the model does not have: the rest pose.
+        AnimationPlayer::held(9),
+    ];
+    let mut cache = PaletteCache::default();
+    let mut live: Vec<_> = queues(&model)
+        .into_iter()
+        .flat_map(|q| bases.iter().map(move |b| (q.clone(), *b)))
+        .collect();
+    let mut shown = 0;
+    for step in 0..400 {
+        let now = step as f32 * 0.037;
+        cache.next_frame();
+        for (queue, base) in live.iter_mut().map(|(q, b)| (q, &*b)) {
+            let mut alone = queue.clone();
+            let want = alone.palette(&model, base, now);
+            let got = cache.palette(queue, 3, &model, base, now);
+            match (want, got) {
+                (None, None) => {}
+                (Some(want), Some(got)) => {
+                    assert_eq!(bits(&want), bits(&got), "at {now} s");
+                    shown += 1;
+                }
+                (want, got) => panic!("at {now} s: {want:?} against {got:?}"),
+            }
+            // Both left the queue the same, so the next frame goes on from the same stack.
+            assert_eq!(queue.states, alone.states, "at {now} s");
+            assert_eq!(queue.is_live(), alone.is_live());
+        }
+    }
+    assert!(shown > 1000, "{shown}");
+}
+
+/// T09-770: placements of one model whose clips and base are at the same moment are given one palette made once, and
+/// one that differs in what it is made of is not given it.
+#[test]
+fn placements_in_the_same_pose_share_one_palette() {
+    let model = bar();
+    let mut cache = PaletteCache::default();
+    cache.next_frame();
+    let held = AnimationPlayer::held(0);
+    let mut same: Vec<_> = (0..50)
+        .map(|_| started(&model, MacroAnimMode::Loop, 0.0))
+        .collect();
+    let first = cache.palette(&mut same[0], 0, &model, &held, 0.8).unwrap();
+    for q in &mut same[1..] {
+        let next = cache.palette(q, 0, &model, &held, 0.8).unwrap();
+        assert!(Arc::ptr_eq(&first, &next));
+    }
+    assert_eq!(cache.made, 1);
+    // A clip started later is not at the same moment, another model number is another palette, and so is
+    // another base.
+    let mut later = started(&model, MacroAnimMode::Loop, 0.1);
+    let other = cache.palette(&mut later, 0, &model, &held, 0.8).unwrap();
+    assert!(!Arc::ptr_eq(&first, &other));
+    let other_model = cache.palette(&mut same[0], 1, &model, &held, 0.8).unwrap();
+    assert!(!Arc::ptr_eq(&first, &other_model));
+    let looping = AnimationPlayer::looping(0, 0.0);
+    let other_base = cache
+        .palette(&mut same[0], 0, &model, &looping, 0.8)
+        .unwrap();
+    assert!(!Arc::ptr_eq(&first, &other_base));
+    assert_eq!(cache.made, 4);
+    // The same moment reached by another way: a loop started whole turns of its clip (1.5 s) earlier is at the same
+    // time into it, and a clip held at its end is the same from any time after it.
+    let mut turned = started(&model, MacroAnimMode::Loop, -3.0);
+    let again = cache.palette(&mut turned, 0, &model, &held, 0.75).unwrap();
+    let mut plain = started(&model, MacroAnimMode::Loop, 0.0);
+    let want = plain.palette(&model, &held, 0.75).unwrap();
+    assert_eq!(bits(&want), bits(&again));
+    for (a, b) in [(20.0, 30.0), (30.0, 40.0)] {
+        let (mut x, mut y) = (
+            started(&model, MacroAnimMode::Stay, 0.0),
+            started(&model, MacroAnimMode::Stay, 0.0),
+        );
+        let first = cache.palette(&mut x, 0, &model, &held, a).unwrap();
+        let second = cache.palette(&mut y, 0, &model, &held, b).unwrap();
+        assert!(Arc::ptr_eq(&first, &second), "{a} and {b}");
+        assert_eq!(bits(&first), bits(&x.palette(&model, &held, a).unwrap()));
+    }
+}
+
+/// T09-770: a palette that is still the same in the next frame (a clip held at its end over a held base) is not made
+/// again, and one that moves is; what is not asked for for a frame is forgotten.
+#[test]
+fn a_palette_that_has_not_changed_is_not_made_again() {
+    let model = bar();
+    let held = AnimationPlayer::held(0);
+    let mut cache = PaletteCache::default();
+    let mut stay = started(&model, MacroAnimMode::Stay, 0.0);
+    let mut spin = started(&model, MacroAnimMode::Loop, 0.0);
+    let mut previous = Vec::new();
+    for frame in 0..5 {
+        cache.next_frame();
+        let now = 5.0 + frame as f32 * 0.016;
+        let still = cache.palette(&mut stay, 0, &model, &held, now).unwrap();
+        cache.palette(&mut spin, 0, &model, &held, now).unwrap();
+        previous.push(still);
+    }
+    // Five frames: the held one once, the turning one every time.
+    assert_eq!(cache.made, 1 + 5);
+    assert!(previous.windows(2).all(|w| Arc::ptr_eq(&w[0], &w[1])));
+    // Not asked for in a frame: made again when it is next.
+    cache.next_frame();
+    cache.next_frame();
+    cache.palette(&mut stay, 0, &model, &held, 6.0).unwrap();
+    assert_eq!(cache.made, 1 + 5 + 1);
+}
