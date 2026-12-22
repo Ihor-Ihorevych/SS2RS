@@ -3499,9 +3499,9 @@ impl App {
                                         resolved = puppet_report.resolved,
                                         "puppet models bound"
                                     );
-                                    // T09-324: a puppet that just died fades into its death clip.
+                                    // The living go on with their clips; T09-324: one that just died fades into its death clip.
                                     let mut puppet_draws = puppet_draws;
-                                    puppet_draws.carry_deaths(
+                                    puppet_draws.carry_over(
                                         &playing.puppet_draws,
                                         playing.session.gameplay(),
                                         playing.animation_time as f32,
@@ -3611,6 +3611,24 @@ impl App {
                 {
                     tracing::warn!(error = %e, "script clips not posed");
                 }
+                // The bodies are posed before what they hold and carry is put on their bones (T09-128).
+                let posing = Instant::now();
+                {
+                    profiling::profile_scope!("pose");
+                    if let Some(renderer) = self.renderer.as_mut()
+                        && let Err(e) = puppet_render::pose(
+                            renderer,
+                            &mut playing.puppet_draws,
+                            &playing.puppet_cache,
+                            playing.session.gameplay(),
+                            &mut playing.script_draw.anims,
+                            playing.animation_time as f32,
+                        )
+                    {
+                        tracing::warn!(error = %e, "puppet models not posed");
+                    }
+                }
+                frame_stats::lap(&mut self.stats, Stage::Pose, posing);
                 // T09-317: the grab and the throw of a carried prop play on his body too.
                 for term in playing.session.take_body_terms() {
                     playing.player_body.play_term(term);
@@ -3759,23 +3777,6 @@ impl App {
                 {
                     tracing::warn!(error = %e, "attachments not posed");
                 }
-                let posing = Instant::now();
-                {
-                    profiling::profile_scope!("pose");
-                    if let Some(renderer) = self.renderer.as_mut()
-                        && let Err(e) = puppet_render::pose(
-                            renderer,
-                            &mut playing.puppet_draws,
-                            &playing.puppet_cache,
-                            playing.session.gameplay(),
-                            &mut playing.script_draw.anims,
-                            playing.animation_time as f32,
-                        )
-                    {
-                        tracing::warn!(error = %e, "puppet models not posed");
-                    }
-                }
-                frame_stats::lap(&mut self.stats, Stage::Pose, posing);
                 // T06-030: the sound events of the animations just posed.
                 if let Some(vfs) = self.levels.vfs() {
                     let now = puppet_render::playing(

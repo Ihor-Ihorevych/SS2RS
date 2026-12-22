@@ -440,3 +440,31 @@ fn an_action_moves_only_the_bones_it_has_keys_for() {
     assert!((tip_angle(&palette(action(-1.0), 0.0)) - QUARTER_TURN).abs() < 1e-3);
     assert!(tip_angle(&palette(action(-1.0), 1.5)).abs() < 1e-3);
 }
+
+#[test]
+fn a_change_in_the_middle_of_a_fade_goes_on_from_what_is_seen() {
+    let model = bar();
+    let straight = Layers::from(&base());
+    let turned = Layers::from(&AnimationPlayer::once(1, -10.0));
+    let angle = |fades: &Fades, now: Layers, time: f32| {
+        let faded = Faded {
+            fades,
+            now,
+            seconds: 0.2,
+        };
+        let pose = faded.base_pose(&model, time);
+        tip_angle(&model.skeleton.model_transforms(&pose).unwrap())
+    };
+    let mut fades = Fades::default();
+    fades.replace(straight, 0.0);
+    let half = angle(&fades, turned, 0.1);
+    assert!((half - QUARTER_TURN / 2.0).abs() < 1e-3, "{half}");
+    // Halfway in, it goes back: nothing jumps.
+    fades.replace(turned, 0.1);
+    assert!((angle(&fades, straight, 0.1) - half).abs() < 1e-3);
+    assert!(angle(&fades, straight, 0.3).abs() < 1e-3);
+    // The first fade is over before the second.
+    assert!(fades.settle(0.25, 0.2));
+    assert_eq!(fades.0.len(), 1);
+    assert!(!fades.settle(0.35, 0.2));
+}

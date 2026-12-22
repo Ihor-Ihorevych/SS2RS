@@ -28,8 +28,7 @@
 //!   (a ride's gun clip fitted to its shot period, T09-233).
 //!
 //! **What this does not do:** a character's base is one clip here (the intent's) where the engine
-//! layers two (the "all" and the "body" groups) under the macro group, and the base is not
-//! cross-faded when the intent changes (the puppets never did). A camera's clips are T09-107.
+//! layers two (the "all" and the "body" groups) under the macro group. A camera's clips are T09-107.
 //!
 //! **Cost:** only an entity that has a script clip (or is still fading one) is evaluated; its pose is
 //! one `local_pose` per clip and one palette, the allocations the puppets' own pose already makes.
@@ -231,10 +230,9 @@ impl ScriptQueue {
     pub(crate) fn palette(
         &mut self,
         model: &SkinnedModelData,
-        base: impl Into<Layers>,
+        base: impl Base,
         now: f32,
     ) -> Option<Vec<Mat4>> {
-        let base = base.into();
         let newest = self.states.len().checked_sub(1)?;
         // States under the newest fully faded-in one can never show again.
         let oldest = (0..=newest)
@@ -246,9 +244,10 @@ impl ScriptQueue {
             self.states.clear();
             return None;
         }
-        let mut pose = state_pose(model, base, &self.states[0], now);
+        let base = base.base_pose(model, now);
+        let mut pose = state_pose(model, &base, &self.states[0], now);
         for state in &self.states[1..] {
-            let next = state_pose(model, base, state, now);
+            let next = state_pose(model, &base, state, now);
             mix_pose(
                 &mut pose,
                 &next,
@@ -380,14 +379,92 @@ impl Layers {
     }
 }
 
+/// What a script's clips are laid over: the pose the model has of its own.
+pub(crate) trait Base {
+    /// The parent-relative pose of `model` at `time`.
+    fn base_pose(&self, model: &SkinnedModelData, time: f32) -> Vec<BoneTransform>;
+}
+
+impl Base for &AnimationPlayer {
+    fn base_pose(&self, model: &SkinnedModelData, time: f32) -> Vec<BoneTransform> {
+        base_pose(model, self, time)
+    }
+}
+
+impl Base for Layers {
+    fn base_pose(&self, model: &SkinnedModelData, time: f32) -> Vec<BoneTransform> {
+        self.pose(model, time)
+    }
+}
+
+/// The most replaced clips still fading at once; an older one is dropped.
+const MAX_FADES: usize = 4;
+
+/// The clips a character was playing before its present ones, still fading out (T09-128): each fades into the one
+/// after it over the character's lerp time from the moment it was replaced, so a change in the middle of a fade
+/// goes on from the pose that is seen instead of jumping to the full pose of the clip it interrupts.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Fades(Vec<(Layers, f32)>);
+
+impl Fades {
+    /// `was` is replaced at `time`.
+    pub(crate) fn replace(&mut self, was: Layers, time: f32) {
+        if self.0.len() == MAX_FADES {
+            self.0.remove(0);
+        }
+        self.0.push((was, time));
+    }
+
+    /// Nothing fades any more.
+    pub(crate) fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    /// Forget what has faded out by `time`, and say whether something is left.
+    pub(crate) fn settle(&mut self, time: f32, fade: f32) -> bool {
+        let gone = self
+            .0
+            .iter()
+            .rposition(|(_, at)| state_factor(time - at, fade) >= 1.0);
+        self.0.drain(..gone.map_or(0, |i| i + 1));
+        !self.0.is_empty()
+    }
+}
+
+/// A character's own pose: `now` with what it replaced fading out under it over `seconds`.
+pub(crate) struct Faded<'a> {
+    pub fades: &'a Fades,
+    pub now: Layers,
+    pub seconds: f32,
+}
+
+impl Base for Faded<'_> {
+    fn base_pose(&self, model: &SkinnedModelData, time: f32) -> Vec<BoneTransform> {
+        let mut shown: Option<(Vec<BoneTransform>, f32)> = None;
+        let present = (self.now, f32::NAN);
+        for (layers, replaced) in self.fades.0.iter().chain([&present]) {
+            let next = layers.pose(model, time);
+            let pose = match shown.take() {
+                Some((mut pose, since)) => {
+                    mix_pose(&mut pose, &next, state_factor(time - since, self.seconds));
+                    pose
+                }
+                None => next,
+            };
+            shown = Some((pose, *replaced));
+        }
+        shown.map(|(pose, _)| pose).unwrap_or_default()
+    }
+}
+
 /// A state's pose: the base with its clips laid over it.
 fn state_pose(
     model: &SkinnedModelData,
-    base: Layers,
+    base: &[BoneTransform],
     state: &State,
     now: f32,
 ) -> Vec<BoneTransform> {
-    let mut pose = base.pose(model, now);
+    let mut pose = base.to_vec();
     for clip in &state.clips {
         let elapsed = clip.elapsed(now);
         let weight = clip_weight(clip.end, elapsed, clip.last_key, state.fade);
@@ -472,7 +549,7 @@ impl ScriptAnims {
         world: &GameplayWorld,
         id: EntityId,
         model: &SkinnedModelData,
-        base: impl Into<Layers>,
+        base: impl Base,
         fade: f32,
         now: f32,
     ) -> Option<Vec<Mat4>> {
