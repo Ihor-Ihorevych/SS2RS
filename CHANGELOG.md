@@ -32,6 +32,7 @@ mod author.
 
 ### Fixed
 
+- The relief on shiny things (weapons, armour, machines, waterfalls) is lit from the right side and smoothly: bumps looked like dents.
 - Android: "isn't responding" no longer comes up every few seconds while a level starts. The loading screen stays up, with its bar moving,
   until everything is ready.
 - Footsteps come at the pace of the original's animations (about five a second at a run, not eight), slower when you crouch.
