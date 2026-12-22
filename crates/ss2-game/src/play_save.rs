@@ -134,6 +134,7 @@ session_state! {
         pickups: PlayerPickups,
         kills: u32,
         play_time: f32,
+        cheated: bool,
         power_ups: PowerUpTimers,
         player_count: u8,
         coop_scaling: CoopScaling,

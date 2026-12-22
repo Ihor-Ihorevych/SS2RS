@@ -387,6 +387,15 @@ impl CoopApp {
         }
     }
 
+    /// T10-018b: throws the player in `slot` out of the game this machine hosts. His name, `None` when nobody sits there
+    /// (or this is no host).
+    pub(crate) fn kick(&mut self, slot: u8) -> Option<String> {
+        match &mut self.live {
+            Live::Host { rt, .. } => rt.kick(slot),
+            Live::Client { .. } => None,
+        }
+    }
+
     /// A weapon key or the wheel asked for `req` (sent to the host with the next inputs).
     pub(crate) fn note_switch(&mut self, req: ss2_game::weapon_switch::SwitchRequest) {
         self.keys.note_switch(req);

@@ -356,6 +356,8 @@ pub struct PlaySession {
     /// [`Self::update`]'s own `dt` — not wall-clock time, so it only grows while something
     /// actually calls `update`, exactly matching the HUD's/caller's own notion of "played".
     play_time: f32,
+    /// T10-152: the player has flown in this level (the one cheat a player can reach): no bonus and no medal at its end.
+    cheated: bool,
     /// The seven power-up timers (T09-049, `crate::power_ups` module docs): each pickup
     /// ([`Self::collect_pickups`]) calls [`PowerUpTimers::receive`] at [`Self::play_time`]; every
     /// effect below reads [`PowerUpTimers::is_active`] at the same clock. A death ends them all
@@ -520,6 +522,7 @@ impl PlaySession {
             pickups: PlayerPickups::new(),
             kills: 0,
             play_time: 0.0,
+            cheated: false,
             power_ups: PowerUpTimers::new(),
             player_count: 1,
             coop_scaling: CoopScaling::NONE,
@@ -1190,6 +1193,7 @@ impl PlaySession {
             self.toggle_third_person();
         }
         if input.toggle_fly && self.drive.is_none() {
+            self.cheated = true;
             self.mode = match self.mode {
                 Mode::Walk => Mode::Fly,
                 Mode::Fly => {
@@ -3488,6 +3492,7 @@ impl PlaySession {
             lives: self.game_mode.lives_left(),
             playing_seconds: self.play_time.max(0.0) as u32,
             par_seconds,
+            cheated: self.cheated,
         }
     }
 

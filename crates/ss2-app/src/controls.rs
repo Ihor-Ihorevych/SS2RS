@@ -350,7 +350,7 @@ impl KeyMap {
             (CHOOSE_LEFT, vec![key(KeyCode::AltLeft)]),
             (QUICK_SAVE, vec![key(KeyCode::F6)]),
             (QUICK_LOAD, vec![key(KeyCode::F9)]),
-            (FLY, vec![key(KeyCode::L), pad(GamepadButton::North)]),
+            (FLY, vec![key(KeyCode::L)]),
             (SCOREBOARD, vec![key(KeyCode::F2)]),
             (PING, vec![key(KeyCode::G), pad(GamepadButton::DPadDown)]),
             (
