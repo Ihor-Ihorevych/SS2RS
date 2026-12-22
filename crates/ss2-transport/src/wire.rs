@@ -8,7 +8,7 @@ use crate::MAX_DATAGRAM;
 
 /// Revision of the co-op datagrams (this module and `delta`) and of the session messages (`ss2_net::session`). Raise it
 /// (never lower it) with every change of their bytes: it is part of the number the connect handshake carries (T08-080).
-pub const LAYOUT: u16 = 1;
+pub const LAYOUT: u16 = 2;
 
 /// The first tag that belongs to this module (session messages use the ones below it).
 pub const FIRST_WIRE_TAG: u8 = 0x10;
@@ -33,6 +33,11 @@ const TAG_PONG: u8 = 0x16;
 const TAG_SNAPSHOT_ACK: u8 = 0x17;
 const TAG_UNKNOWN: u8 = 0x18;
 const TAG_READY: u8 = 0x19;
+const TAG_SAY: u8 = 0x1A;
+const TAG_SAY_ACK: u8 = 0x1B;
+
+/// The most bytes of one [`Wire::Say`].
+pub const MAX_SAY_BYTES: usize = 800;
 
 /// One reliable event on the wire.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,6 +120,19 @@ pub enum Wire {
     Ready {
         /// The game's own number of the level start (opaque here).
         stamp: u32,
+    },
+    /// Client to host (T10-014b): something the player says. Sent again until its [`Wire::SayAck`] arrives; the next one
+    /// waits until then.
+    Say {
+        /// Counts what this client said, from 1.
+        seq: u32,
+        /// The app's bytes, at most [`MAX_SAY_BYTES`].
+        bytes: Vec<u8>,
+    },
+    /// Host to client: what was said under this number is in.
+    SayAck {
+        /// The number.
+        seq: u32,
     },
 }
 
@@ -234,6 +252,15 @@ pub fn encode(msg: &Wire) -> Vec<u8> {
             o.push(TAG_READY);
             o.extend_from_slice(&stamp.to_le_bytes());
         }
+        Wire::Say { seq, bytes } => {
+            o.push(TAG_SAY);
+            o.extend_from_slice(&seq.to_le_bytes());
+            put_blob(&mut o, bytes);
+        }
+        Wire::SayAck { seq } => {
+            o.push(TAG_SAY_ACK);
+            o.extend_from_slice(&seq.to_le_bytes());
+        }
     }
     debug_assert!(o.len() <= MAX_DATAGRAM, "wire datagram too large");
     o
@@ -309,6 +336,15 @@ pub fn decode(bytes: &[u8]) -> Result<Wire, WireError> {
         },
         TAG_UNKNOWN => Wire::Unknown,
         TAG_READY => Wire::Ready { stamp: r.u32()? },
+        TAG_SAY => {
+            let seq = r.u32()?;
+            let bytes = r.blob()?;
+            if bytes.len() > MAX_SAY_BYTES {
+                return Err(WireError::Invalid);
+            }
+            Wire::Say { seq, bytes }
+        }
+        TAG_SAY_ACK => Wire::SayAck { seq: r.u32()? },
         _ => return Err(WireError::BadTag),
     })
 }
@@ -352,6 +388,11 @@ mod tests {
             },
             Wire::Unknown,
             Wire::Ready { stamp: 7 },
+            Wire::Say {
+                seq: 3,
+                bytes: vec![1; 9],
+            },
+            Wire::SayAck { seq: 3 },
         ];
         for m in msgs {
             assert_eq!(decode(&encode(&m)), Ok(m));

@@ -1,0 +1,150 @@
+//! The co-op chat (T10-014b, our own look): the chat key opens a line at the lower left, Enter says it to everybody and
+//! Escape drops it. What is said shows for ten seconds, longer while the line is open. The words go through the host
+//! ([`crate::coop_app::CoopApp::say`]), so everybody reads them in the same order, the one who said them too.
+
+use ss2_platform_api::{InputEvent, KeyCode};
+use ss2_ui::DrawList;
+use ss2_ui::coop_overlays::{ChatBox, ChatCommand, ChatConfig, ChatKey, ChatKind};
+
+/// Ticks a second of the box's times.
+const TICKS: f32 = 60.0;
+
+/// The chat of the co-op game.
+pub(crate) struct Chat {
+    lines: ChatBox,
+    /// What was typed and is not on its way yet.
+    said: Option<String>,
+    /// Time not yet made into a tick.
+    owed: f32,
+}
+
+impl Default for Chat {
+    fn default() -> Self {
+        let config = ChatConfig {
+            max_message_chars: ss2_game::play::coop_replication::MAX_CHAT_CHARS,
+            ..ChatConfig::default()
+        };
+        Self {
+            lines: ChatBox::new(config),
+            said: None,
+            owed: 0.0,
+        }
+    }
+}
+
+impl Chat {
+    /// Open the line to type in.
+    pub(crate) fn open(&mut self) {
+        self.lines.open(false);
+    }
+
+    /// Whether the line is open: the keyboard is the chat's then.
+    pub(crate) fn is_open(&self) -> bool {
+        self.lines.is_open()
+    }
+
+    /// A key or typed text while the line is open.
+    pub(crate) fn input(&mut self, event: &InputEvent) {
+        let key = match event {
+            InputEvent::Text(text) => return self.lines.handle_text(text),
+            InputEvent::Key {
+                key, pressed: true, ..
+            } => key,
+            _ => return,
+        };
+        let key = match key {
+            KeyCode::Enter => ChatKey::Enter,
+            KeyCode::Escape => ChatKey::Escape,
+            KeyCode::Backspace => ChatKey::Backspace,
+            KeyCode::Delete => ChatKey::Delete,
+            KeyCode::ArrowLeft => ChatKey::Left,
+            KeyCode::ArrowRight => ChatKey::Right,
+            KeyCode::Home => ChatKey::Home,
+            KeyCode::End => ChatKey::End,
+            // Everybody is one team: there is nothing for Tab to switch.
+            _ => return,
+        };
+        if let Some(ChatCommand::Send { text, .. }) = self.lines.handle_key(key) {
+            self.said = Some(text);
+        }
+    }
+
+    /// What was typed since the last call.
+    pub(crate) fn take_said(&mut self) -> Option<String> {
+        self.said.take()
+    }
+
+    /// `name` said `text`.
+    pub(crate) fn heard(&mut self, name: &str, text: &str) {
+        self.lines.push(ChatKind::Player, name, text);
+    }
+
+    /// What the player said could not be sent.
+    pub(crate) fn not_sent(&mut self) {
+        self.lines
+            .push(ChatKind::System, "", "Not sent: the host does not answer.");
+    }
+
+    /// Let `dt` seconds pass.
+    pub(crate) fn update(&mut self, dt: f32) {
+        self.owed += dt.clamp(0.0, 1.0) * TICKS;
+        while self.owed >= 1.0 {
+            self.owed -= 1.0;
+            self.lines.update();
+        }
+    }
+
+    /// Draw what shows.
+    pub(crate) fn draw(&self, list: &mut DrawList) {
+        self.lines.draw_into(list);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn press(key: KeyCode) -> InputEvent {
+        InputEvent::Key {
+            key,
+            pressed: true,
+            repeat: false,
+        }
+    }
+
+    fn texts(chat: &Chat) -> Vec<String> {
+        let mut list = DrawList::default();
+        chat.draw(&mut list);
+        list.texts.iter().map(|t| t.text.to_string()).collect()
+    }
+
+    #[test]
+    fn a_line_is_typed_and_said_with_enter_and_dropped_with_escape() {
+        let mut chat = Chat::default();
+        chat.input(&InputEvent::Text("lost".into()));
+        assert!(texts(&chat).is_empty(), "closed: nothing is typed");
+        chat.open();
+        chat.input(&press(KeyCode::W));
+        chat.input(&InputEvent::Text("Hi!".into()));
+        chat.input(&press(KeyCode::Backspace));
+        chat.input(&press(KeyCode::Enter));
+        assert!(!chat.is_open());
+        assert_eq!(chat.take_said().as_deref(), Some("Hi"));
+        assert_eq!(chat.take_said(), None);
+        chat.open();
+        chat.input(&InputEvent::Text("no".into()));
+        chat.input(&press(KeyCode::Escape));
+        assert!(!chat.is_open() && chat.take_said().is_none());
+    }
+
+    #[test]
+    fn what_is_heard_shows_with_the_name_and_goes() {
+        let mut chat = Chat::default();
+        chat.heard("Ann", "over here");
+        assert_eq!(texts(&chat), ["Ann: over here"]);
+        for _ in 0..12 {
+            chat.update(1.0);
+        }
+        assert!(texts(&chat).is_empty());
+    }
+}

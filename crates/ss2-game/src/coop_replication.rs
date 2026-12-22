@@ -142,6 +142,8 @@ pub struct HostEvents {
     /// each seat's last one.
     pings: Vec<Ping>,
     pinged_at: BTreeMap<u8, u32>,
+    /// T10-014b: what was said since the app last took it ([`PlaySession::take_chat`]).
+    chat: Vec<(PlayerSlot, String)>,
     /// Calls of [`take_events`] until the names are sent again (T08-069); `0` sends them now.
     roster_in: u32,
     /// T06-015b: whether the clients were told of a looping sound that the next roster turn must take back.
@@ -169,6 +171,8 @@ pub struct Ping {
 
 /// Ticks between two marks of one player: a held or hammered key is no flood (chosen).
 const PING_GAP: u32 = 20;
+/// The most things said that are kept for an app that does not take them.
+const MAX_CHAT_KEPT: usize = 32;
 /// The most marks kept for an app that does not take them.
 const MAX_PINGS: usize = 16;
 
@@ -242,8 +246,8 @@ pub mod events;
 #[path = "coop_relevancy.rs"]
 pub mod relevancy;
 pub use events::{
-    FIRE_REPEAT, HEAVY_HIT, MAX_EVENT_BYTES, MAX_EVENTS_PER_TICK, MAX_NAME_CHARS, NetEvent,
-    NetSurface, ReplicaEvent,
+    FIRE_REPEAT, HEAVY_HIT, MAX_CHAT_CHARS, MAX_EVENT_BYTES, MAX_EVENTS_PER_TICK, MAX_NAME_CHARS,
+    NetEvent, NetSurface, ReplicaEvent,
 };
 
 // ---- the host side ---------------------------------------------------------------------------
@@ -1252,6 +1256,29 @@ impl PlaySession {
             self.coop_host.pings.push(Ping { slot, at, enemy });
         }
         self.coop_note(NetEvent::Ping { slot, at, enemy });
+    }
+
+    /// The player in `slot` says `text` to everybody (T10-014b): control characters are left out and it is cut to
+    /// [`MAX_CHAT_CHARS`]; nothing happens for one with no words.
+    pub fn chat(&mut self, slot: PlayerSlot, text: &str) {
+        let clean: String = text
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(MAX_CHAT_CHARS)
+            .collect();
+        if clean.is_empty() {
+            return;
+        }
+        if self.coop_host.chat.len() < MAX_CHAT_KEPT {
+            self.coop_host.chat.push((slot, clean.clone()));
+        }
+        self.coop_note(NetEvent::Chat { slot, text: clean });
+    }
+
+    /// What was said since the last call, on a host (a client gets [`NetEvent::Chat`]).
+    pub fn take_chat(&mut self) -> Vec<(PlayerSlot, String)> {
+        std::mem::take(&mut self.coop_host.chat)
     }
 
     /// The places marked since the last call, on a host (a client gets [`NetEvent::Ping`]).

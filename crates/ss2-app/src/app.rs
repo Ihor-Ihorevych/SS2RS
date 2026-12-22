@@ -564,6 +564,8 @@ struct App {
     movie_after: movies::MovieAfter,
     /// Whether movies play at all: off in a run with a frame limit and with `SS2_SKIP_MOVIES=1`.
     movies_on: bool,
+    /// T10-014b: what the players of a co-op game say, and the line being typed.
+    chat: crate::chat::Chat,
     /// The program's own opening movies (`boot.ogv`) have not played yet: set at the start of an interactive run that opens on
     /// the menu, taken by the first frame that can show them.
     boot_movies: bool,
@@ -931,6 +933,7 @@ impl App {
             movie: None,
             movie_after: movies::MovieAfter::Nothing,
             movies_on: false,
+            chat: Default::default(),
             boot_movies: false,
             pending_end_movie: None,
             campaign_ending: false,
@@ -2554,6 +2557,20 @@ impl App {
                 let input = playing.cutscene_lock.filter(input);
                 // T08-040: a co-op run steps the session through the host or client loop instead.
                 let mark = self.controls.take_ping();
+                // T10-014b: the chat: the key opens its line, what was typed goes out.
+                let chat = self.controls.take_chat();
+                if self.coop.is_none() {
+                    self.chat = Default::default();
+                } else if chat {
+                    self.chat.open();
+                    self.controls.release_all();
+                }
+                if let Some(text) = self.chat.take_said()
+                    && let Some(coop) = &mut self.coop
+                    && !coop.say(&mut playing.session, &text)
+                {
+                    self.chat.not_sent();
+                }
                 if let Some(coop) = &mut self.coop {
                     // T09-012: the mark key; the host works out what the player looks at.
                     if mark {
@@ -2642,6 +2659,12 @@ impl App {
                                         ]
                                     });
                                     self.hud.hit(f32::from(amount), towards);
+                                }
+                                // T10-014b: what somebody said.
+                                NetEvent::Chat { slot, text } => {
+                                    let name = playing.session.player_name(slot).unwrap_or("");
+                                    self.chat.heard(name, &text);
+                                    self.sound.menu_sound(crate::menu_view::MOVE_SOUND);
                                 }
                                 // T09-012: a place somebody marked.
                                 NetEvent::Ping { slot, at, enemy } => {
@@ -3168,6 +3191,13 @@ impl App {
                         .collect();
                     self.name_tags = crate::name_tags::name_tags(&camera, aspect, &others);
                 }
+                // T10-014b: what was said, on a host.
+                for (slot, text) in playing.session.take_chat() {
+                    let name = playing.session.player_name(slot).unwrap_or("");
+                    self.chat.heard(name, &text);
+                    self.sound.menu_sound(crate::menu_view::MOVE_SOUND);
+                }
+                self.chat.update(dt);
                 // T09-012: the places the team marked, on a host.
                 for ping in playing.session.take_pings() {
                     let name = playing.session.player_name(ping.slot).unwrap_or("");
@@ -4423,6 +4453,7 @@ impl App {
             playing
                 .ping_marks
                 .draw(&mut self.draw_list, metrics.visible_area());
+            self.chat.draw(&mut self.draw_list);
         }
         // T08-044: the other players' names, over the picture.
         if self.state.scene == Scene::Playing
@@ -4655,6 +4686,15 @@ impl AppHandler for App {
             && wait_leave_pressed(input)
         {
             self.coop_leave = Some("Left the co-op game".to_owned());
+            return self.control();
+        }
+        // T10-014b: while the chat's line is open the keyboard types; the mouse still looks.
+        if let PlatformEvent::Input(input @ (InputEvent::Key { .. } | InputEvent::Text(_))) = &event
+            && self.is_playing()
+            && self.chat.is_open()
+            && self.coop.is_some()
+        {
+            self.chat.input(input);
             return self.control();
         }
         if let PlatformEvent::Input(input) = &event

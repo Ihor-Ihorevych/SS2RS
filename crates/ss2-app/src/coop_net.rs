@@ -135,6 +135,7 @@ impl<T: Transport> HostLink for NetHostLink<T> {
                 HostEvent::Joined { slot, name } => Some(HostLinkEvent::Joined { slot, name }),
                 HostEvent::Left { slot } => Some(HostLinkEvent::Left { slot }),
                 HostEvent::Ready { slot, stamp } => Some(HostLinkEvent::Ready { slot, stamp }),
+                HostEvent::Said { slot, bytes } => Some(HostLinkEvent::Said { slot, bytes }),
                 HostEvent::Input { slot, tick, bytes } => {
                     Some(HostLinkEvent::Input { slot, tick, bytes })
                 }
@@ -322,6 +323,10 @@ impl<T: Transport> ClientLink for NetClientLink<T> {
 
     fn flush(&mut self, now_us: u64) {
         self.ep.flush(now_us);
+    }
+
+    fn say(&mut self, text: &str) -> bool {
+        self.ep.say(text.as_bytes())
     }
 
     fn set_ready(&mut self, stamp: Option<u32>) {

@@ -12,6 +12,7 @@ mod author.
 
 ### Added
 
+- Co-op: a text chat. T opens it, Enter sends, Esc closes; a phone shows what the others write but cannot type yet.
 - Co-op: the host can throw a player out with `kick` and the slot number in the console; `players` lists the numbers.
 - The statistics say "YOU CHEATED!" and give no bonus for a level in which you flew, as in the original.
 - Co-op: point something out to the team. G (down on a gamepad's cross, MARK on a phone) marks what you look at, and everybody sees the

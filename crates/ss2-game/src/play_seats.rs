@@ -884,6 +884,10 @@ impl coop::CoopHost for PlaySession {
         self.coop_resync(PlayerSlot(slot));
     }
 
+    fn say(&mut self, slot: PlayerSlot, text: &str) {
+        self.chat(slot, text);
+    }
+
     fn protect_joiner(&mut self, slot: u8) {
         self.as_player(PlayerSlot(slot), |s| {
             s.spawn_protection = s.spawn_protection.max(SPAWN_PROTECTION);
