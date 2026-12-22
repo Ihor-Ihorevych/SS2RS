@@ -2852,6 +2852,8 @@ impl App {
                             && playing.session.riding().is_none()
                             && !playing.session.hands_busy(),
                     );
+                    // T09-774: enemy multiplier and infinite ammunition.
+                    playing.session.sync_weapon_rules(weapons);
                     let events = weapons.step(dt, fire_held, &mut playing.weapon_cache, vfs);
                     let time = playing.animation_time as f32;
                     for event in events {

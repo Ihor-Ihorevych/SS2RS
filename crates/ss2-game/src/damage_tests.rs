@@ -548,3 +548,12 @@ fn a_hit_that_is_not_his_own_explosion_is_never_waved_off() {
         me
     ));
 }
+
+#[test]
+fn rocket_jumping_throws_only_a_player_who_looks_down() {
+    assert_eq!(rocket_jump_push(-0.5, 80.0, Vec3::Y), Vec3::ZERO);
+    assert_eq!(rocket_jump_push(-1.2, 0.0, Vec3::Y), Vec3::ZERO);
+    // 80 points at his feet: 1,200 of impulse, three quarters of it over 100 kg.
+    let push = rocket_jump_push(-1.2, 80.0, Vec3::Y);
+    assert!((push - Vec3::Y * 9.0).length() < 1.0e-4, "{push}");
+}

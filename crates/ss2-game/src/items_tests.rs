@@ -539,3 +539,18 @@ fn a_long_narrow_hull_is_touched_along_its_whole_length() {
     assert!(touches_item(flat, &key, &beside(2.3)));
     assert!(!touches_item(flat, &key, &beside(2.5)));
 }
+
+#[test]
+fn more_enemies_mean_more_ammunition() {
+    let mut inventory = crate::weapon_data::Inventory::new();
+    inventory.set_session_rules(3, false);
+    inventory.set_cap(AmmoKind::Rockets, 50);
+    inventory.add(AmmoKind::Rockets, 8);
+    assert_eq!(inventory.count(AmmoKind::Rockets), 24);
+    inventory.add(AmmoKind::Rockets, 100);
+    assert_eq!(inventory.count(AmmoKind::Rockets), 150);
+    // "Not set" (-1) is one.
+    inventory.set_session_rules(-1, false);
+    inventory.set_cap(AmmoKind::Rockets, 50);
+    assert_eq!(inventory.count(AmmoKind::Rockets), 50);
+}
