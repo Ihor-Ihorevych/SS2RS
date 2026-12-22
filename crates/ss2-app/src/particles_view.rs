@@ -20,7 +20,9 @@ use ss2_format_fx::pfx::Effect;
 use ss2_format_tex::Texture;
 use ss2_game::entities::{EffectState, GameplayWorld};
 use ss2_game::shaker::ShakingParams;
-use ss2_particles::{EffectHandle, Owner, ParticleSystem, Placement, SystemConfig};
+use ss2_particles::{Collider, EffectHandle, Owner, ParticleSystem, Placement, SystemConfig};
+use ss2_physics::geometry::Ray;
+use ss2_physics::query::{QueryFilter, SpatialQuery};
 use ss2_render::{Renderer, TextureHandle};
 use ss2_render_api::Camera;
 use ss2_render_api::particles::{ParticleBatch, ParticleFrame};
@@ -220,6 +222,13 @@ impl LevelParticles {
     /// Start the one-shot effects the game queued, apply the effect entities' state changes since the last frame, move
     /// them with their entities and step every effect by `dt` seconds for a camera at `camera`.
     pub(crate) fn update(&mut self, gameplay: &mut GameplayWorld, dt: f32, camera: Vec3) {
+        self.sync(gameplay);
+        self.system.update(dt, camera);
+    }
+
+    /// [`Self::update`] in two parts: this one starts the game's effects and follows its entities; [`Self::step`] steps
+    /// every effect. The split lets the step borrow the level's collision world, which the game's own state shares.
+    pub(crate) fn sync(&mut self, gameplay: &mut GameplayWorld) {
         for event in gameplay.take_effect_events() {
             let Some(Some(effect)) = self.files.get(&event.effect.to_ascii_lowercase()) else {
                 continue;
@@ -262,7 +271,14 @@ impl LevelParticles {
                 .set_owner(e.handle, owner_of(gameplay, e.entity));
         }
         self.items.sync(gameplay, &mut self.system);
-        self.system.update(dt, camera);
+    }
+
+    /// Step every effect by `dt` seconds for a camera at `camera`; the particles of the effects that ask for it
+    /// (T04-055) bounce on the level's static geometry in `world`.
+    pub(crate) fn step(&mut self, dt: f32, camera: Vec3, world: Option<&dyn SpatialQuery>) {
+        let rays = world.map(WorldRays);
+        self.system
+            .update_in(dt, camera, rays.as_ref().map(|r| r as &dyn Collider));
     }
 
     /// The particle density option: the share of particles made, 0.1 to 1 (1 is as authored).
@@ -334,6 +350,20 @@ impl LevelParticles {
             tracing::warn!(error = %e, "particles not drawn");
             self.textures_for = None;
         }
+    }
+}
+
+/// The level's static geometry as the particles' ray target (the engine casts one ray per particle per frame).
+struct WorldRays<'a>(&'a dyn SpatialQuery);
+
+impl Collider for WorldRays<'_> {
+    fn hit(&self, from: Vec3, direction: Vec3, max: f32) -> Option<f32> {
+        let ray = Ray::new(from, direction)?;
+        let filter = QueryFilter {
+            dynamics: false,
+            ..QueryFilter::default()
+        };
+        self.0.raycast(&ray, max, &filter).map(|hit| hit.distance)
     }
 }
 
