@@ -502,6 +502,35 @@ pub(crate) fn skinned_part_uvs(part: &SkinnedPart) -> MeshUvs {
     }
 }
 
+/// A water material's look for the renderer (RFC 0013 amendment 16, T04-066, T04-076) on `mesh` (made with the mask
+/// coordinates, `has_mask_uvs`: a mask without its own coordinates would be read at one texel), drawn at `instances`.
+pub(crate) fn water_batch(
+    mesh: MeshHandle,
+    look: &ss2_render_api::scene_data::WaterMaterial,
+    has_mask_uvs: bool,
+    textures: &[TextureHandle],
+    instances: Vec<Mat4>,
+) -> WaterBatch {
+    let layer = |l: ss2_render_api::scene_data::MaterialLayer| (textures[l.texture as usize], l.uv);
+    WaterBatch {
+        mesh,
+        reflection: textures[look.reflection as usize],
+        bump: look.bump.map(layer),
+        bump_rotation: look.bump_rotation,
+        scattering: look.scattering,
+        mask: look.mask.filter(|_| has_mask_uvs).map(layer),
+        colour: look.colour,
+        fresnel: look.fresnel,
+        ripple: look.ripple,
+        // T04-076: the waves and their modifiers (the rivers' travelling waves, scrolling bump maps).
+        waves: look.waves,
+        wave_strength: look.wave_strength,
+        flatness: look.flatness,
+        animation: look.animation.clone(),
+        instances,
+    }
+}
+
 /// A refraction material's look for the renderer (RFC 0013 amendment 25, T04-078). Its shade mask is left out on a
 /// mesh made without the mask coordinates (`mask_uvs`), where it would be read at one texel.
 pub(crate) fn refraction_look(
@@ -968,9 +997,6 @@ pub(crate) fn upload_with(
                         *masked.insert(m)
                     }
                 };
-                let layer = |l: ss2_render_api::scene_data::MaterialLayer| {
-                    (textures[l.texture as usize], l.uv)
-                };
                 if material.water.is_none() {
                     report.instances += unbroken(&all);
                 }
@@ -993,27 +1019,22 @@ pub(crate) fn upload_with(
                 report.water += 1;
                 report.instances += unbroken(&all);
                 water_tags.push(all.iter().map(|s| s.1).collect());
-                water.push(WaterBatch {
+                water.push(water_batch(
                     mesh,
-                    reflection: textures[look.reflection as usize],
-                    bump: look.bump.map(layer),
-                    bump_rotation: look.bump_rotation,
-                    scattering: look.scattering,
-                    // A mask without its own coordinates would be read at one texel.
-                    mask: look.mask.filter(|_| part.mask_uvs.is_some()).map(layer),
-                    colour: look.colour,
-                    fresnel: look.fresnel,
-                    ripple: look.ripple,
-                    // T04-076: the waves and their modifiers (the rivers' travelling waves, scrolling bump maps).
-                    waves: look.waves,
-                    wave_strength: look.wave_strength,
-                    flatness: look.flatness,
-                    animation: look.animation.clone(),
-                    instances: all.iter().map(|s| s.0).collect(),
-                });
+                    look,
+                    part.mask_uvs.is_some(),
+                    &textures,
+                    all.iter().map(|s| s.0).collect(),
+                ));
             }
         }
     }
+    // T04-088: the water of the placements a mover carries follows them (in the list after the level's own).
+    let (carried_water, carried_water_numbers) =
+        crate::mover_render::build_water(renderer, scene, &textures, water.len())?;
+    water_tags.extend(carried_water.iter().map(|_| vec![None]));
+    report.water += carried_water.len();
+    water.extend(carried_water);
     let scenery = SceneryDraws::new(
         scene,
         (&mut batches, &batch_tags),
@@ -1033,7 +1054,13 @@ pub(crate) fn upload_with(
     )?;
     let mut base_skinned = upload_skinned(renderer, scene, &textures, &mut report)?;
     // T07-059: the placements a mover carries ride in the same pool, right after the level's own animated ones.
-    let movers = crate::mover_render::build(renderer, scene, &textures, &mut base_skinned)?;
+    let movers = crate::mover_render::build(
+        renderer,
+        scene,
+        &textures,
+        &mut base_skinned,
+        &carried_water_numbers,
+    )?;
     report.mover_parts = scene.movable.len();
     renderer
         .set_skinned(base_skinned.clone())

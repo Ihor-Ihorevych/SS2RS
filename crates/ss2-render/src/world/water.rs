@@ -70,6 +70,8 @@ struct AnimatedWater {
 }
 
 struct GpuWater {
+    /// Which of the batches given to `set_water` it is (batches without instances are not built).
+    source: usize,
     mesh: u32,
     material: wgpu::BindGroup,
     params: wgpu::Buffer,
@@ -226,6 +228,36 @@ impl WaterGpu {
         }
     }
 
+    /// Move instance `instance` of the batch given as number `batch` to `matrix` from the next frame on
+    /// (T04-088: water a mover carries).
+    pub(super) fn set_instance(
+        &self,
+        queue: &wgpu::Queue,
+        batch: usize,
+        instance: usize,
+        matrix: Mat4,
+    ) -> Result<(), RenderError> {
+        if !matrix.is_finite() {
+            return Err(RenderError::World(
+                "a water instance has a non-finite transform".into(),
+            ));
+        }
+        let b = self
+            .batches
+            .iter()
+            .find(|b| b.source == batch)
+            .filter(|b| instance < b.count as usize)
+            .ok_or_else(|| {
+                RenderError::World(format!("water batch {batch} has no instance {instance}"))
+            })?;
+        queue.write_buffer(
+            &b.instances,
+            (instance * 64) as u64,
+            bytemuck::cast_slice(&matrix.to_cols_array()),
+        );
+        Ok(())
+    }
+
     /// Draw the batches. The camera bind group must be set on `pass` already.
     pub(super) fn encode(&self, pass: &mut wgpu::RenderPass<'_>, meshes: &[GpuMesh]) {
         if self.batches.is_empty() {
@@ -314,6 +346,17 @@ fn batch_problem(i: usize, b: &WaterBatch) -> Option<String> {
 }
 
 impl WorldGpu {
+    /// Move instance `instance` of water batch `batch` to `transform`.
+    pub(crate) fn set_water_transform(
+        &mut self,
+        queue: &wgpu::Queue,
+        batch: usize,
+        instance: usize,
+        transform: Mat4,
+    ) -> Result<(), RenderError> {
+        self.water.set_instance(queue, batch, instance, transform)
+    }
+
     /// Replace the water batches drawn. Nothing changes if it returns an error.
     pub(crate) fn set_water(
         &mut self,
@@ -386,7 +429,7 @@ impl WorldGpu {
             let instances = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("water instances"),
                 contents: bytemuck::cast_slice(&matrices),
-                usage: wgpu::BufferUsages::VERTEX,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             });
             let animated = b.animation.clone().map(|animation| AnimatedWater {
                 look: WaterBatch {
@@ -397,6 +440,7 @@ impl WorldGpu {
                 animation,
             });
             built.push(GpuWater {
+                source: i,
                 mesh,
                 material,
                 params,

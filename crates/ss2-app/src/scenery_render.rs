@@ -235,6 +235,8 @@ pub(crate) fn show(
         renderer
             .set_water(scenery.water_batches.clone())
             .map_err(|e| e.to_string())?;
+        // The water a mover carries stands where it was baked again.
+        upload.movers.resent();
     }
     if !scenery.refraction.0.is_empty() {
         scenery

@@ -1579,6 +1579,21 @@ impl Renderer {
         self.world.set_water(&self.device, batches)
     }
 
+    /// Move instance `instance` of water batch `batch` (as numbered in the list given to [`Self::set_water`]) to the
+    /// model-to-world `transform` from the next frame on (T04-088: the water a mover carries).
+    ///
+    /// # Errors
+    /// When there is no such instance (a batch without instances is not drawn) or the matrix is not finite.
+    pub fn set_water_transform(
+        &mut self,
+        batch: usize,
+        instance: usize,
+        transform: Mat4,
+    ) -> Result<(), RenderError> {
+        self.world
+            .set_water_transform(&self.queue, batch, instance, transform)
+    }
+
     /// Replace the refracting surfaces the world draws (RFC 0013 amendment 25, T04-078): glass and the like, drawn
     /// over a copy of the picture at each draw, before water; their meshes are made with [`Self::create_layered_mesh`].
     /// A target that cannot be copied shows mid grey through them. Nothing changes if it returns an error.
