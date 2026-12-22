@@ -870,7 +870,7 @@ impl PlaySession {
                 });
             }
             // T08-084: a team's players step into the co-op portals.
-            self.step_portals();
+            self.step_portals(dt);
             // T06-005: the world's music follows the fights (after the scripts, which may force a track).
             self.gameplay.step_music(dt);
             // T07-012: advance every door's and animated mover's own state machine

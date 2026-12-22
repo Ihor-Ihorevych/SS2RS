@@ -12,6 +12,7 @@ mod author.
 
 ### Added
 
+- Co-op: a portal comes up out of the ground when it opens and goes down when it closes, for every player.
 - Co-op: a bar under a teammate's name shows their health.
 - Co-op: a text chat. T opens it, Enter sends, Esc closes; a phone shows what the others write but cannot type yet.
 - Co-op: the host can throw a player out with `kick` and the slot number in the console; `players` lists the numbers.

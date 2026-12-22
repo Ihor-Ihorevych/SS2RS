@@ -58,6 +58,9 @@
 //! rebuild) — [`pose`] alone keeps every drawn door's own skinned slot in step with its current
 //! `DoorRuntime::openness` every frame, the same rebuild/pose split `crate::puppet_render` uses
 //! for a puppet's own `AnimIntent`.
+//!
+//! **Co-op portals** (T08-085) are drawn the same way: `Activate` is their open animation, and
+//! `GameplayWorld::portal_open` says how far it is. They block nothing.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -360,6 +363,17 @@ pub(crate) fn rebuild(
                 open_anim: placement.open_anim.clone(),
             })
         })
+        .chain(
+            world
+                .portal_models()
+                .into_iter()
+                .map(|(id, model, model_transform)| Snap {
+                    id,
+                    model_transform,
+                    model_path: Some(model.to_string()),
+                    open_anim: Some("Activate".to_string()),
+                }),
+        )
         .collect();
 
     let mut draws = base_skinned.to_vec();
@@ -393,7 +407,9 @@ pub(crate) fn rebuild(
                     .get(*open_clip as usize)
                     .map_or(0.0, |a| a.duration);
                 let player = AnimationPlayer::once(*open_clip, 0.0);
-                let palette = skinned.palette_of(&player, pose_elapsed(0.0, duration));
+                // A door starts shut, a portal as it is.
+                let open = world.portal_open(snap.id).unwrap_or(0.0);
+                let palette = skinned.palette_of(&player, pose_elapsed(open, duration));
                 let bounds = skinned
                     .culling_bounds()
                     .unwrap_or_else(|| Aabb::new(Vec3::ZERO, Vec3::ZERO));
@@ -433,6 +449,7 @@ pub(crate) fn rebuild(
                 );
                 if duration > 0.0 {
                     world.set_door_anim_len(snap.id, duration);
+                    world.set_portal_anim_len(snap.id, duration);
                 }
                 if let Some(clip) = skinned.animations.get(*open_clip as usize) {
                     world.set_door_rig(snap.id, &skinned.skeleton, clip);
@@ -500,7 +517,8 @@ pub(crate) fn pose(
         let DoorBody::Skinned { skinned, .. } = &model.body else {
             continue;
         };
-        let Some(door) = world.door(id) else {
+        let door = world.door(id).map(|d| d.openness());
+        let Some(open) = door.or_else(|| world.portal_open(id)) else {
             continue;
         };
         let duration = skinned
@@ -508,7 +526,7 @@ pub(crate) fn pose(
             .get(slot.open_clip as usize)
             .map_or(0.0, |a| a.duration);
         let player = AnimationPlayer::once(slot.open_clip, 0.0);
-        let palette = skinned.palette_of(&player, pose_elapsed(door.openness(), duration));
+        let palette = skinned.palette_of(&player, pose_elapsed(open, duration));
         for i in 0..slot.parts {
             renderer
                 .set_bone_palette(slot.first + i, &palette)

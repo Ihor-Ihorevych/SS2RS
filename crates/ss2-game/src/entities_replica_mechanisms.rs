@@ -31,6 +31,7 @@ struct Kept {
     tick: u32,
     doors: BTreeMap<EntityId, DoorRuntime>,
     movers: BTreeMap<EntityId, MoverRuntime>,
+    portals: super::portals::Portals,
 }
 
 /// The doors and movers of the last snapshots, oldest first.
@@ -54,6 +55,7 @@ impl GameplayWorld {
             tick,
             doors: self.doors.clone(),
             movers: self.movers.clone(),
+            portals: self.flow.portals.clone(),
         });
         while kept.len() > KEPT {
             kept.pop_front();
@@ -71,6 +73,11 @@ impl GameplayWorld {
         };
         let ahead = (tick - f64::from(from.tick)).clamp(0.0, MAX_AHEAD_TICKS);
         let step = 1.0 / TICK_HZ as f32;
+        // T08-085: a portal has nothing to stand on or bump into: only its look moves.
+        if near.is_none() {
+            self.flow.portals.apply(&from.portals.net());
+            self.flow.portals.step(ahead as f32 * step);
+        }
         let mut doors = from.doors.clone();
         for door in doors.values_mut() {
             // Tick by tick: a door's state changes on the way.

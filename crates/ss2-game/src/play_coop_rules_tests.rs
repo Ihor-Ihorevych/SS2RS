@@ -519,12 +519,12 @@ fn a_player_of_a_team_who_touches_an_active_portal_is_moved_to_its_chapter() {
     ]);
     let portal = report.entities[1].1.unwrap();
     let host = s.feet();
-    s.step_portals();
+    s.step_portals(0.25);
     assert_eq!(s.as_player(PlayerSlot(1), |s| s.feet()), Some(from), "off");
     s.gameplay_mut()
         .action_for_test(crate::macros::MacroValue::Entity(portal), "Activate", &[]);
     let near = (host - from).length() < 1.5;
-    s.step_portals();
+    s.step_portals(0.25);
     // Seat 1 arrives 1 m left of and 1 m behind the chapter's marker.
     let arrived = s.as_player(PlayerSlot(1), |s| s.feet()).unwrap();
     assert!((arrived.x - (goal.x - 1.0)).abs() < 0.01, "{arrived}");
