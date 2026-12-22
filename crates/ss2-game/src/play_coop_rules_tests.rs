@@ -8,7 +8,7 @@ use ss2_world::scene::LevelScene;
 
 use crate::coop::{CoopReplica as _, PlayerSlot};
 use crate::damage::{Damage, Dealer};
-use crate::play::{PLAYER_TARGET, PlayInput, PlaySession};
+use crate::play::{DeathCause, PLAYER_TARGET, PlayInput, PlaySession};
 use crate::projectile::{DamageType, Explosion};
 use crate::rules::GameMode as _;
 
@@ -371,6 +371,54 @@ fn a_pellet_of_one_player_hurts_the_other_only_with_friendly_fire() {
     s.hurt_seats_with_pellets(&outcome);
     assert!(health_of(&mut s, PlayerSlot(1)) < before, "on: it hurts");
     assert_eq!(s.active, PlayerSlot(0), "the shooter is not hurt");
+}
+
+/// T10-077: the seat remembers what it died of, for the list of the team's deaths.
+#[test]
+fn a_death_knows_what_it_was_of() {
+    let hit = |damage_type, dealer| Damage {
+        amount: 1.0e6,
+        damage_type,
+        dealer,
+        direction: Vec3::ZERO,
+        point: Vec3::ZERO,
+    };
+    let own = Dealer::Puppet(crate::play::PLAYER_TARGET);
+    let enemy = Dealer::Puppet(crate::projectile::TargetId(77));
+    for (damage, from, cause) in [
+        (
+            hit(DamageType::Falling, Dealer::World),
+            None,
+            DeathCause::Fall,
+        ),
+        (
+            hit(DamageType::Abyss, Dealer::World),
+            None,
+            DeathCause::Abyss,
+        ),
+        (hit(DamageType::Cold, Dealer::World), None, DeathCause::Cold),
+        (hit(DamageType::Bullet, enemy), None, DeathCause::Other),
+        (
+            hit(DamageType::Unset, Dealer::World),
+            None,
+            DeathCause::Other,
+        ),
+        (hit(DamageType::Explosion, own), None, DeathCause::Own),
+        (
+            hit(DamageType::Explosion, own),
+            Some(PlayerSlot(0)),
+            DeathCause::Player(PlayerSlot(0)),
+        ),
+    ] {
+        let mut s = team();
+        s.as_player(PlayerSlot(1), |s| {
+            s.spawn_protection = 0.0;
+            s.apply_damage_from_seat(damage, from);
+            assert!(!s.vitals.is_alive(), "{cause:?}");
+        });
+        assert_eq!(s.death_cause(PlayerSlot(1)), cause);
+        assert_eq!(s.death_cause(PlayerSlot(0)), DeathCause::Other);
+    }
 }
 
 #[test]

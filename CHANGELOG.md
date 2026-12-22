@@ -10,8 +10,15 @@ mod author.
 
 ## [Unreleased]
 
+### Added
+
+- Co-op: the statistics at a level's end list each player's score, kills and deaths, and everybody reads how a player died (a fall,
+  the cold, his own blast, another player).
+
 ### Fixed
 
+- Co-op: at a level's end a joined player waits for the host instead of loading the next level alone, follows at once when the host
+  goes on, and no longer has the automatic save of their own campaign replaced by the host's game.
 - Co-op: a joined player rides lifts smoothly instead of being shaken by corrections, and doors, thrown props and other people's and
   enemies' projectiles move evenly instead of in jerks.
 - A damaged save is loaded from a backup of the one before it, a save that could not be written is reported on screen, and a new save

@@ -4,7 +4,7 @@
 
 use ss2_game::difficulty::Difficulty;
 use ss2_game::play::PlaySession;
-use ss2_ui::statistics_screen::{Statistics, StatisticsScreen};
+use ss2_ui::statistics_screen::{Statistics, StatisticsPlayer, StatisticsScreen};
 
 /// The statistics on screen and what follows them.
 pub(crate) struct LevelEnd {
@@ -25,6 +25,28 @@ pub(crate) fn difficulty_name(difficulty: Difficulty) -> &'static str {
         Difficulty::Hard => "HARD",
         Difficulty::Serious => "SERIOUS",
     }
+}
+
+/// What each player of a co-op game did in the level, by seat; nothing where one plays alone (T10-077).
+fn players(session: &PlaySession) -> Vec<StatisticsPlayer> {
+    let seats = session.seated();
+    if seats.len() < 2 {
+        return Vec::new();
+    }
+    let local = session.local_player();
+    seats
+        .into_iter()
+        .filter_map(|slot| {
+            let stats = session.player_stats(slot)?;
+            Some(StatisticsPlayer {
+                name: session.player_name(slot)?.to_owned(),
+                score: stats.score,
+                kills: stats.kills,
+                deaths: stats.deaths,
+                local: slot == local,
+            })
+        })
+        .collect()
 }
 
 impl LevelEnd {
@@ -53,7 +75,8 @@ impl LevelEnd {
                 // The medal's rule is the profile's (T01-342) and nothing tracks cheats yet.
                 medal: None,
                 cheated: false,
-            }),
+            })
+            .with_players(players(session)),
             next,
             loop_voice: None,
         }

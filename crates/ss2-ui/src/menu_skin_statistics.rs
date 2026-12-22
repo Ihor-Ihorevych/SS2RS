@@ -29,6 +29,7 @@ impl MenuSkin {
                 StatisticsFont::Zurich => (zurich, ZURICH_SCALE),
                 StatisticsFont::ZurichSmall => (zurich, ZURICH_SMALL_SCALE),
                 StatisticsFont::VerdanaLarge => (verdana, DESCRIPTION_SCALE),
+                StatisticsFont::VerdanaSmall => (verdana, DESCRIPTION_SCALE * 0.8),
             };
             let align = match line.align {
                 TextAlign::Left => HAlign::Left,
@@ -43,18 +44,21 @@ impl MenuSkin {
         let (bar_y, key, right) = (414.0, 20.0, 591.5);
         let small = DESCRIPTION_SCALE * 0.8;
         let (end, start) = (HAlign::Right, HAlign::Left);
-        image(
-            out,
-            MenuImage::Enter,
-            shaped(right - key, bar_y, key, key),
-            WHITE,
-        );
+        let [leave, go_on] = screen.bar();
+        if !screen.waiting() {
+            image(
+                out,
+                MenuImage::Enter,
+                shaped(right - key, bar_y, key, key),
+                WHITE,
+            );
+        }
         let at = right - key - 4.0;
         let words = |out: &mut HudFrame, text, x, align| {
             Self::text(out, verdana, small, text, x, bar_y + 2.0, align, PALE_BLUE);
         };
-        words(out, "continue", at, end);
+        words(out, go_on, at, end);
         image(out, MenuImage::Esc, shaped(54.5, bar_y, key, key), WHITE);
-        words(out, "back", 54.5 + key + 4.0, start);
+        words(out, leave, 54.5 + key + 4.0, start);
     }
 }

@@ -296,7 +296,7 @@ fn profiles_shot(
 
 /// The statistics screen after its counters have run, over made-up numbers.
 fn statistics_shot(renderer: &mut Renderer, view: &mut MenuView, out: &Path) -> Result<(), String> {
-    use ss2_ui::statistics_screen::{Medal, Statistics, StatisticsScreen};
+    use ss2_ui::statistics_screen::{Medal, Statistics, StatisticsPlayer, StatisticsScreen};
     let mut screen = StatisticsScreen::new(Statistics {
         score: 12_300,
         difficulty: "NORMAL",
@@ -318,6 +318,18 @@ fn statistics_shot(renderer: &mut Renderer, view: &mut MenuView, out: &Path) -> 
         },
         cheated: std::env::var("SS2_SHOT_CHEATED").is_ok(),
     });
+    // `SS2_SHOT_PLAYERS=3` adds the block of a co-op game, seen by a player who waits for the host (T10-077).
+    if let Ok(count) = std::env::var("SS2_SHOT_PLAYERS") {
+        let player = |i: u32| StatisticsPlayer {
+            name: ["Serious Sam", "Netricsa", "Hugo"][i as usize % 3].to_owned(),
+            score: 4_100 - i64::from(i) * 350,
+            kills: 21 - i,
+            deaths: i,
+            local: i == 1,
+        };
+        screen = screen.with_players((0..count.parse().unwrap_or(2).min(8)).map(player).collect());
+        screen.wait_for_host();
+    }
     for _ in 0..600 {
         screen.update(1.0 / 60.0);
     }

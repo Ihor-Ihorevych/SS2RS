@@ -1858,6 +1858,35 @@ fn the_statistics_screen_holds_the_game_until_continue() {
     assert!(matches!(a.phase, Some(Phase::Loading(_))), "the next level");
 }
 
+/// T10-077: a joined player does not load the next level ahead of the host, and the host's level does not take the place
+/// of the player's own automatic save.
+#[test]
+fn a_co_op_client_waits_on_the_statistics_for_the_host() {
+    let (mut a, dir) = playing_with_saves("client-statistics");
+    let file = dir.join(saves::AUTO_SAVE);
+    crate::save_writer::flush();
+    let _ = std::fs::remove_file(&file);
+    let args = crate::coop_runtime::CoopArgs {
+        role: crate::coop_runtime::CoopRole::Client {
+            addr: "127.0.0.1:9".into(),
+        },
+        name: "Ann".into(),
+    };
+    a.coop = Some(crate::coop_app::CoopApp::start(&args, "").unwrap());
+    a.autosave();
+    crate::save_writer::flush();
+    assert!(!file.exists(), "a client's game is not saved over its own");
+    a.show_statistics(Some(TEST_ROOM_ID.to_string()));
+    a.dispatch(UiInput::Nav(NavInput::Activate));
+    a.dispatch(UiInput::Nav(NavInput::Activate));
+    assert!(matches!(a.phase, Some(Phase::Playing(_))), "nothing loads");
+    assert!(a.level_end.as_ref().is_some_and(|e| e.screen.waiting()));
+    assert!(a.coop_leave.is_none());
+    a.dispatch(UiInput::Nav(NavInput::Back));
+    assert!(a.coop_leave.is_some(), "back leaves the game");
+    drop_saves(&dir);
+}
+
 /// T06-011: a level's end goes to its statistics, and the campaign's ending movie waits for them. Without a movie to show (no
 /// game data here, or movies off) nothing blocks: the statistics come at once and "Continue" ends the sequence.
 #[test]

@@ -107,6 +107,8 @@ pub enum StatisticsFont {
     ZurichSmall,
     /// `SeriousVerdanaLarge`: the numbers.
     VerdanaLarge,
+    /// The same, smaller: the numbers of each player in a co-op game (T10-077; not in the original's layout).
+    VerdanaSmall,
 }
 
 /// One line of the screen on its 640 x 480 page.
@@ -162,10 +164,41 @@ pub struct Statistics {
     pub cheated: bool,
 }
 
+/// What one player of a co-op game did in the level (T10-077).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatisticsPlayer {
+    /// The name.
+    pub name: String,
+    /// The score of the kills.
+    pub score: i64,
+    /// Enemies killed.
+    pub kills: u32,
+    /// Times this player died.
+    pub deaths: u32,
+    /// The player at this screen.
+    pub local: bool,
+}
+
+/// Where the players' block starts on the page, how far apart they are and how far under a name its numbers stand. The
+/// original's page has no such block: its place, the free left side, is chosen.
+const PLAYERS: [f32; 2] = [14.0, 164.0];
+const PLAYER_STEP: f32 = 27.0;
+const PLAYER_NUMBERS: f32 = 14.0;
+/// Where the block ends at the latest: a full game starts higher.
+const PLAYERS_END: f32 = 362.0;
+/// The most players listed and the longest name.
+const MAX_PLAYERS: usize = 8;
+const MAX_NAME: usize = 24;
+/// The colour of the own name.
+const OWN: Color = Color([1.0, 0.95, 0.6, 1.0]);
+
 /// The screen.
 #[derive(Clone, Debug)]
 pub struct StatisticsScreen {
     stats: Statistics,
+    players: Vec<StatisticsPlayer>,
+    /// This player is done reading and the host is not.
+    waiting: bool,
     counted: [u32; 5],
     /// The counter at work and the steps it has had.
     at: (usize, u32),
@@ -202,12 +235,43 @@ impl StatisticsScreen {
     pub fn new(stats: Statistics) -> Self {
         Self {
             stats,
+            players: Vec::new(),
+            waiting: false,
             counted: [0; 5],
             at: (0, 0),
             owed: 0.0,
             pressed: false,
             rising: false,
             sounds: Vec::new(),
+        }
+    }
+
+    /// The same screen with a block of what each player did (a co-op game).
+    #[must_use]
+    pub fn with_players(mut self, players: Vec<StatisticsPlayer>) -> Self {
+        self.players = players;
+        self
+    }
+
+    /// The player is done and waits for the host to go on: from here only "back" leaves, and it leaves the game.
+    pub fn wait_for_host(&mut self) {
+        self.waiting = true;
+        self.pressed = false;
+    }
+
+    /// Whether the player waits for the host ([`Self::wait_for_host`]).
+    #[must_use]
+    pub fn waiting(&self) -> bool {
+        self.waiting
+    }
+
+    /// What the button bar says at the left and at the right.
+    #[must_use]
+    pub fn bar(&self) -> [&'static str; 2] {
+        if self.waiting {
+            ["leave the game", "waiting for the host..."]
+        } else {
+            ["back", "continue"]
         }
     }
 
@@ -271,14 +335,17 @@ impl StatisticsScreen {
 
     /// Feed an input; `true` when the player leaves the screen.
     pub fn handle(&mut self, input: UiInput) -> bool {
+        let on = |p| back().contains(p) || !self.waiting && button().contains(p);
         match input {
-            UiInput::Nav(NavInput::Activate | NavInput::Back) => true,
+            UiInput::Nav(NavInput::Back) => true,
+            UiInput::Nav(NavInput::Activate) => !self.waiting,
             UiInput::PointerPressed(p) => {
-                self.pressed = button().contains(p) || back().contains(p);
+                self.pressed = on(p);
                 false
             }
             UiInput::PointerReleased(p) => {
-                std::mem::take(&mut self.pressed) && (button().contains(p) || back().contains(p))
+                let here = on(p);
+                std::mem::take(&mut self.pressed) && here
             }
             _ => false,
         }
@@ -293,7 +360,7 @@ impl StatisticsScreen {
     /// Every line of text, in the order they are drawn, on the 640 x 480 page.
     #[must_use]
     pub fn lines(&self) -> Vec<StatisticsLine> {
-        use StatisticsFont::{VerdanaLarge, Zurich, ZurichSmall};
+        use StatisticsFont::{VerdanaLarge, VerdanaSmall, Zurich, ZurichSmall};
         let mut out = Vec::with_capacity(32);
         let mut line = |x: f32, y: f32, font, size: f32, color, align, text: Cow<'static, str>| {
             out.push(StatisticsLine {
@@ -376,6 +443,21 @@ impl StatisticsScreen {
             let size = BONUS_CAPTION_SIZE;
             line(620.0, y, ZurichSmall, size, CAPTION, right, caption.into());
         }
+        // T10-077: what each player did.
+        for (i, p) in self.players.iter().take(MAX_PLAYERS).enumerate() {
+            let [x, top] = PLAYERS;
+            let shown = self.players.len().min(MAX_PLAYERS) as f32;
+            let y = top.min(PLAYERS_END - shown * PLAYER_STEP) + i as f32 * PLAYER_STEP;
+            let name: String = p.name.chars().take(MAX_NAME).collect();
+            let color = if p.local { OWN } else { CAPTION };
+            line(x, y, VerdanaLarge, TEXT_SIZE, color, left, name.into());
+            let numbers = format!(
+                "score {}   kills {}   deaths {}",
+                p.score, p.kills, p.deaths
+            );
+            let (y, size) = (y + PLAYER_NUMBERS, BONUS_CAPTION_SIZE);
+            line(x, y, VerdanaSmall, size, VALUE, left, numbers.into());
+        }
         if s.cheated {
             let (x, y) = (CHEATED[0], CHEATED[1]);
             let text = "YOU CHEATED!".into();
@@ -434,7 +516,10 @@ impl StatisticsScreen {
                 color: line.color,
                 align: line.align,
             };
-            if line.font == StatisticsFont::VerdanaLarge {
+            if matches!(
+                line.font,
+                StatisticsFont::VerdanaLarge | StatisticsFont::VerdanaSmall
+            ) {
                 list.texts.push(run);
             } else {
                 list.titles.push(run);
@@ -445,7 +530,7 @@ impl StatisticsScreen {
                 x: 591.5 * SX,
                 y: 412.0 * SCALE,
             },
-            text: "CONTINUE".into(),
+            text: self.bar()[1].to_uppercase().into(),
             size: TEXT_SIZE,
             color: VALUE,
             align: TextAlign::Right,
@@ -466,6 +551,48 @@ fn hms(seconds: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T10-077: a joined player who is done waits for the host; only "back" goes on from there, out of the game.
+    #[test]
+    fn waiting_for_the_host_leaves_only_back() {
+        let mut screen = StatisticsScreen::new(stats(None));
+        assert_eq!(screen.bar(), ["back", "continue"]);
+        assert!(screen.handle(UiInput::Nav(NavInput::Activate)));
+        screen.wait_for_host();
+        assert!(screen.waiting());
+        assert!(!screen.handle(UiInput::Nav(NavInput::Activate)));
+        for (rect, leaves) in [(button(), false), (back(), true)] {
+            let p = Vec2 {
+                x: rect.x + 1.0,
+                y: rect.y + 1.0,
+            };
+            screen.handle(UiInput::PointerPressed(p));
+            assert_eq!(screen.handle(UiInput::PointerReleased(p)), leaves);
+        }
+        assert!(screen.handle(UiInput::Nav(NavInput::Back)));
+    }
+
+    #[test]
+    fn a_co_op_level_lists_what_each_player_did() {
+        let player = |i: u32| StatisticsPlayer {
+            name: format!("Player {i}"),
+            score: i64::from(i) * 100,
+            kills: i,
+            deaths: 2,
+            local: i == 1,
+        };
+        let alone = StatisticsScreen::new(stats(Some(2))).lines();
+        let team = StatisticsScreen::new(stats(Some(2))).with_players((0..8).map(player).collect());
+        let lines = team.lines();
+        assert_eq!(lines.len(), alone.len() + 16);
+        let own = lines.iter().find(|l| l.text == "Player 1").unwrap();
+        assert_eq!(own.color, OWN);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.text == "score 700   kills 7   deaths 2" && l.y < PLAYERS_END)
+        );
+    }
 
     fn stats(lives: Option<u32>) -> Statistics {
         Statistics {

@@ -36,6 +36,7 @@ use crate::entities::{
     MAX_SYNC_BEACONS, MAX_SYNC_ICONS, MAX_SYNC_OBJECTIVES, MacroAnimMode, MissionSync, NetClip,
     NetClips, ScriptMessage, Speaker, StaticSoundCommand,
 };
+use crate::play::DeathCause;
 use crate::projectile::ProjectileId;
 use crate::world_sounds::WorldSound;
 use ss2_physics::query::PhysMaterialId;
@@ -43,7 +44,7 @@ use ss2_physics::query::PhysMaterialId;
 /// Revision of the bytes of the events. **Raise it (never lower it) with every new tag and every changed layout**: it is
 /// part of the number the connect handshake carries (T08-080). The test `the_event_layout_is_pinned` fails when the
 /// bytes change without it.
-pub const LAYOUT: u16 = 2;
+pub const LAYOUT: u16 = 3;
 
 /// The most bytes of one event (the transport carries at most 900).
 pub const MAX_EVENT_BYTES: usize = 900;
@@ -223,6 +224,8 @@ pub enum NetEvent {
     PlayerDied {
         /// Who.
         slot: PlayerSlot,
+        /// Of what (T10-077).
+        cause: DeathCause,
     },
     /// A player came back.
     PlayerRespawned {
@@ -610,9 +613,19 @@ impl NetEvent {
                 w.u8(u8::from(*full));
                 w.blob(&rmp_serde::to_vec(effect).unwrap_or_default());
             }
-            Self::PlayerDied { slot } => {
+            Self::PlayerDied { slot, cause } => {
                 w.u8(18);
                 w.u8(slot.0);
+                let (kind, killer) = match cause {
+                    DeathCause::Other => (0, 0),
+                    DeathCause::Own => (1, 0),
+                    DeathCause::Abyss => (2, 0),
+                    DeathCause::Fall => (3, 0),
+                    DeathCause::Cold => (4, 0),
+                    DeathCause::Player(killer) => (5, killer.0),
+                };
+                w.u8(kind);
+                w.u8(killer);
             }
             Self::PlayerRespawned { slot } => {
                 w.u8(19);
@@ -898,6 +911,15 @@ impl NetEvent {
             },
             18 => Self::PlayerDied {
                 slot: slot(&mut r)?,
+                cause: match (r.u8()?, slot(&mut r)?) {
+                    (0, _) => DeathCause::Other,
+                    (1, _) => DeathCause::Own,
+                    (2, _) => DeathCause::Abyss,
+                    (3, _) => DeathCause::Fall,
+                    (4, _) => DeathCause::Cold,
+                    (5, killer) => DeathCause::Player(killer),
+                    _ => return None,
+                },
             },
             19 => Self::PlayerRespawned {
                 slot: slot(&mut r)?,

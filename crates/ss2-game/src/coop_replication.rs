@@ -766,13 +766,16 @@ pub fn apply_event(session: &mut PlaySession, bytes: &[u8]) {
             }
             keep_for_app(session, NetEvent::PlayerHurt { slot, amount, from });
         }
-        NetEvent::PlayerDied { slot } => {
+        NetEvent::PlayerDied { slot, cause } => {
+            if let Some(Some(seat)) = session.seat_info.get_mut(slot.index()) {
+                seat.death = cause;
+            }
             let mine = slot == local_slot(session);
             let feet = replica_feet(session, slot);
             session
                 .gameplay
                 .inject_world_sound(voice_of(mine, "Death", feet));
-            keep_for_app(session, NetEvent::PlayerDied { slot });
+            keep_for_app(session, NetEvent::PlayerDied { slot, cause });
         }
         other => {
             if let Some(replica) = session.replica.as_mut()
@@ -1386,7 +1389,10 @@ impl PlaySession {
             };
             if let Some(&(was_alive, before)) = self.coop_host.players.get(&slot.0) {
                 if was_alive && !i.alive {
-                    made.push(NetEvent::PlayerDied { slot });
+                    made.push(NetEvent::PlayerDied {
+                        slot,
+                        cause: self.death_cause(slot),
+                    });
                 } else if !was_alive && i.alive {
                     made.push(NetEvent::PlayerRespawned { slot });
                 } else if i.alive && before - i.health >= 1.0 {

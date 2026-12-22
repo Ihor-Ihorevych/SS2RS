@@ -1446,6 +1446,17 @@ impl App {
 
     /// "Continue" on the statistics: the next level loads, or the game goes on where there is none.
     fn leave_statistics(&mut self) {
+        // T10-077: a client does not go on alone: the host starts the next level and this client follows it.
+        if self.is_coop_client()
+            && let Some(end) = self.level_end.as_mut().filter(|end| end.next.is_some())
+        {
+            if end.screen.waiting() {
+                self.coop_leave = Some("Left the co-op game".to_owned());
+            } else {
+                end.screen.wait_for_host();
+            }
+            return;
+        }
         self.stop_statistics_loop();
         match self.level_end.take().and_then(|end| end.next) {
             Some(id) => {
@@ -1457,6 +1468,11 @@ impl App {
             None if self.campaign_ending => self.play_pending_end_movie(),
             None => self.capture_cursor(true),
         }
+    }
+
+    /// Whether this is a co-op game somebody else hosts.
+    pub(crate) fn is_coop_client(&self) -> bool {
+        self.coop.as_ref().is_some_and(|c| c.is_client())
     }
 
     /// Stop the statistics' counting loop, if it plays.
@@ -2412,6 +2428,16 @@ impl App {
         if let Some(end) = &mut self.level_end {
             if let Some(coop) = &mut self.coop {
                 coop.idle();
+                // T10-077: the host may leave, or be done reading first, whether this player is or not.
+                self.coop_leave = coop.ended();
+                if !self.campaign_ending
+                    && let Some(level) = coop.level_to_follow()
+                {
+                    tracing::info!(%level, "co-op: the host goes on to the next level");
+                    self.start_loading(&level);
+                    self.entry_movies = true;
+                    return;
+                }
             }
             end.screen.update(dt);
             // T10-044: the counting loop plays while a counter rises; the one-shots as they come.
@@ -2582,6 +2608,17 @@ impl App {
                                         ]
                                     });
                                     self.hud.hit(f32::from(amount), towards);
+                                }
+                                // T10-077: who died, and of what.
+                                NetEvent::PlayerDied { slot, cause } => {
+                                    let name = |s| playing.session.player_name(s);
+                                    let line = crate::team_notes::death_line(
+                                        self.hud.strings(),
+                                        slot,
+                                        cause,
+                                        name,
+                                    );
+                                    playing.team_notes.tell(line);
                                 }
                                 // T08-045: what the host seat took, with the amount it gave.
                                 NetEvent::ItemTaken { slot, effect, full } if slot == local => {
@@ -2782,7 +2819,10 @@ impl App {
                     if let Some(id) = &next_id {
                         let carry = carry_from_playing(playing);
                         self.pending_carry = Some(carry.clone());
-                        self.autosave_next_level(id, carry);
+                        // T10-077: a client's own campaign is not where the host's game is.
+                        if !self.coop.as_ref().is_some_and(|c| c.is_client()) {
+                            self.autosave_next_level(id, carry);
+                        }
                     }
                     // The level's outro movie, then its statistics (and then the ending movie at the campaign's end).
                     self.level_over(next_id, end_movie);
@@ -3086,17 +3126,31 @@ impl App {
                         .collect();
                     self.name_tags = crate::name_tags::name_tags(&camera, aspect, &others);
                 }
-                // T09-775: a teammate's death, and the life the host gave the team.
+                // T09-775: the team's deaths, and the life the host gave the team.
                 if let Some(coop) = self.coop.as_ref() {
                     let session = &playing.session;
-                    let others: Vec<_> = other_seats(session)
+                    let seats: Vec<_> = session
+                        .seated()
                         .into_iter()
                         .filter_map(|slot| {
                             let alive = session.player_info(slot)?.alive;
-                            Some((slot.0, session.player_name(slot)?, alive))
+                            Some((slot, alive))
                         })
                         .collect();
-                    playing.team_notes.update(dt, others);
+                    // T10-077: a client is told of each death with its cause (`NetEvent::PlayerDied`).
+                    for slot in playing.team_notes.update(dt, seats) {
+                        if !coop.is_client() {
+                            let cause = session.death_cause(slot);
+                            let name = |s| session.player_name(s);
+                            let line = crate::team_notes::death_line(
+                                self.hud.strings(),
+                                slot,
+                                cause,
+                                name,
+                            );
+                            playing.team_notes.tell(line);
+                        }
+                    }
                     let lives = session.game_mode().lives_left();
                     if playing.team_notes.extra_life(lives) && coop.is_client() {
                         self.hud.extra_life(false);
