@@ -34,15 +34,17 @@ The order is **total and deterministic**: ties go to material, then to `RenderId
 
 ## Soft particles
 
+**The original has none (checked 2026-12-22, T04-016b), so the renderer does not use this.** Its particle quads are drawn by a plain billboard shader (one colour map, vertex colour, fog) with no scene-depth input, and the engine creates no depth texture a pixel program could read; its only particle fade is by distance from the camera. The helpers below are kept, tested, for a future option the owner may ask for; nothing calls them.
+
 `soft_particle_fade(scene_depth, particle_depth, fade_distance)` is 0 where a particle touches the geometry behind it and 1 once it is `fade_distance` in front, linearly, so a smoke card does not cut a hard line at the floor. `linear_depth_from_reverse_z(depth, near)` turns a depth-buffer value into the distance the fade needs: `near / depth`, for the engine's **reverse-Z, infinite far plane** projection. A test checks it against the real projection matrix (`ss2_core::math::projection::perspective_infinite_reverse`) at five distances rather than restating the formula. A scene depth that is NaN or infinite (sky) leaves the particle fully visible; a non-positive fade distance turns the effect off.
 
 ## How it was tested
 
 Seventeen unit tests and a doctest. **Twenty-three deliberate breakages: twenty-two failed a test.** One survived and is equivalent (`depth <= 0` against `depth < 0` in the reverse-Z conversion: a depth of exactly 0 gives `near / 0 = infinity` either way). Six of them could not be applied on the first try because rustfmt had reflowed the text; I redid those against the formatted source (a mutation that applies nothing proves nothing) and added the two tie-break mutations (material and id) then.
 
-## Not covered (follow-up T04-016b)
+## Not covered (T04-016b, materials half)
 
-- **No pipelines and no passes**: nothing maps `BlendFactors` to wgpu state, nothing creates the soft-particle depth read, and the renderer does not call the sort. Materials (T04-007) say which mode a draw uses; I have not seen how the original marks them.
+- **No pipelines and no passes**: nothing maps `BlendFactors` to wgpu state, and the material draws do not call the sort yet (the particle batches do; T04-016b keeps the materials half). There is no soft-particle depth read because the original has none.
 - **Sorting is per draw**, not per triangle: two big intersecting transparent meshes, or one concave one, can still look wrong. Order-independent transparency is not attempted.
 - **A depth is one number per draw** (the caller picks the point, usually the centre); a long thing like a beam is sorted by that point.
 - **No sort cost measurement** for thousands of particles (the sort is an unstable comparison sort over the draws: the order is total, so stability does not matter).
