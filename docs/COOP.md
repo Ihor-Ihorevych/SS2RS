@@ -16,24 +16,24 @@ code it says so ("not verified"). Architecture is in [`NETCODE.md`](NETCODE.md),
 
 ## 2. Start a game
 
-**From the menu.** Main menu, CO-OP. Mode (Host or Join) changes with Left and Right; Up and Down move between rows.
+**From the menu.** Main menu, MULTIPLAYER. The screens are the original's (T10-150): Enter or a click chooses, Esc goes back one screen.
 
-- *Host:* Level, Port (default 25600), Name, then START HOSTING. Under the form the screen lists the addresses the others
+- *CREATE NEW MATCH* opens SESSION SETTINGS: difficulty, most players (2 to 8), port (default 25600) and your name, then
+  SELECT LEVEL; choosing a level starts hosting. Under the settings the screen lists the addresses the others
   type, one `ADDRESS:PORT` per network interface of this PC (found without sending anything and without asking an outside
   service; an interface that has no route to a private network may be missing), and a note that play over the internet
   needs the router to forward the UDP port. When the game starts a banner repeats the address for the first 12 seconds and
   the log has the same line (`co-op: Friends on your network join with ...`), so you can copy it from there.
-- *Join:* Address (`HOST` or `HOST:PORT`; a bad port or a space is explained at once), Name, then JOIN. The field has a
-  blinking cursor, Ctrl+V pastes, **Enter connects** from any field, **Esc goes back**. The last address and name are
+- *FIND MATCH* opens GAME HOSTS (T08-019b): it asks the network every 2 seconds and lists the hosted games: host name, level,
+  players and slots, and `OLDER VERSION`, `NEWER VERSION` or `DIFFERENT VERSION` for a build you cannot join. Choose one to join.
+  A game that stops answering leaves the list after about 7 s. F2 specifies an address, Insert creates a match.
+- *SPECIFY SERVER* asks for the address (`HOST` or `HOST:PORT`; Ctrl+V pastes); Enter joins. A bad address is explained and asked
+  again. On Android *PASTE SERVER ADDRESS* takes it from the clipboard. The last address and name are
   remembered in `coop.toml` beside the settings file. A joining player does not pick a level: the host announces its level
   and the client loads it, and when the host changes level (exit, chapter change, restart) the clients follow with their
   seats (T08-049). If you join before the host has chosen, you see "Waiting for the host to choose the level...".
-- *Games on your network* (T08-019b): while the Join form is open it asks the network every 2 seconds and lists up to 4
-  hosted games under the form: host name, level, players and slots, and `OLDER VERSION`, `NEWER VERSION` or `DIFFERENT VERSION` for a build you cannot join.
-  Select one (Down past BACK, or click it) and the address is filled in and the game joins. A game that stops answering
-  leaves the list after about 7 s. Typing the address still works.
-- If the connection fails or ends, you return to the Join form with the reason in words: "Could not resolve that address",
-  the sentence of the table "When something goes wrong" (section 6), and the address you typed stays in the field.
+- If the connection fails or ends, you return to MULTIPLAYER with the reason in words: "Could not resolve that address" or
+  the sentence of the table "When something goes wrong" (section 6). SPECIFY SERVER still has the address you used.
 
 **From the command line.**
 
@@ -78,7 +78,7 @@ Co-op uses **plain UDP**, one port, default **25600** (and TCP through a tunnel,
   Not tried against a real router yet; the tests use a fake one.
 - **Through a TCP tunnel (`ngrok`, T08-086).** No router change, works behind carrier-grade NAT. Start hosting, then run
   `ngrok tcp 25600` on the host's PC (an ngrok account is needed) and give the others the address it prints, whole:
-  `tcp://0.tcp.eu.ngrok.io:12345`. They put it in the Join form (on a phone: copy it, then PASTE ADDRESS) or after
+  `tcp://0.tcp.eu.ngrok.io:12345`. They enter it under SPECIFY SERVER (on a phone: copy it, then PASTE SERVER ADDRESS) or after
   `--connect`. The host listens for the tunnel on TCP `127.0.0.1` only, on the same port number as UDP, so nothing new is open on your
   network; but **anyone who has the address can join** while the tunnel runs, so stop ngrok when you are done. TCP resends what a
   bad line loses and everything behind it waits: expect more stutter than over UDP, and use UDP when you can.
@@ -173,7 +173,7 @@ The window title states: not verified.
 
 ### When something goes wrong (T08-074)
 
-Every case ends in words on the screen, and a client that came from the Join form lands on that form again about 3 s later with the
+Every case ends in words on the screen, and a client that joined from the menu lands on MULTIPLAYER again about 3 s later with the
 address kept (Enter joins again). Nothing waits longer than the times below. Checked by real-UDP loopback tests
 (`coop_net::udp_tests`) for the connection outcome and by unit tests for the sentence; nobody played them.
 

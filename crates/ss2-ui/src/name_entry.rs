@@ -116,6 +116,14 @@ impl NameEntry {
         entry
     }
 
+    /// As [`Self::titled`], for a text of at most `max_chars` characters (a server's address, a port; T10-150).
+    pub fn limited(title: &'static str, preset: &str, max_chars: usize) -> Self {
+        let mut entry = Self::titled(title, "");
+        entry.field = TextField::new(max_chars);
+        entry.field.set(preset);
+        entry
+    }
+
     /// The text typed so far.
     pub fn text(&self) -> &str {
         self.field.text()

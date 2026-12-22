@@ -2,7 +2,7 @@
 //! the net graph and ping and loss in the scoreboard.
 //!
 //! Like the touch controls' rows these are not part of `options.toml`: they live in `coop.toml` beside the settings file
-//! ([`crate::coop_lan::CoopPrefs`]), where the CO-OP screen already keeps the name. The screen is built with [`rows`], the values in force are
+//! ([`crate::coop_lan::CoopPrefs`]), where the multiplayer screen already keeps the name. The screen is built with [`rows`], the values in force are
 //! [`load`]ed into it, and when the player changes one [`prefs_over`] reads the screen back.
 
 use ss2_ui::settings_model::{RowKind, RowSpec, SettingsScreen};
@@ -19,9 +19,9 @@ pub(crate) const NET_GRAPH: &str = "net_graph";
 pub(crate) const SCOREBOARD_PING: &str = "scoreboard_ping";
 pub(crate) const OPEN_ROUTER_PORT: &str = "open_router_port";
 
-/// The name a player has until he types one (the CO-OP screen's own first name).
+/// The name a player has until he types one (the multiplayer screen's own first name).
 pub(crate) const DEFAULT_NAME: &str = "Sam";
-/// How many characters the name takes (the CO-OP screen's limit).
+/// How many characters the name takes (the multiplayer screen's limit).
 const NAME_CHARS: usize = ss2_ui::coop_menu::MAX_NAME_CHARS;
 /// How far one step of the port row moves.
 const PORT_STEP: u32 = 100;

@@ -313,6 +313,10 @@ pub(crate) fn items(screen: ScreenId) -> &'static [Item] {
                 action: Profiles,
             },
             Item::Button {
+                label: "MULTIPLAYER",
+                action: Coop,
+            },
+            Item::Button {
                 label: "OPTIONS",
                 action: Open(ScreenId::Options),
             },
@@ -323,10 +327,6 @@ pub(crate) fn items(screen: ScreenId) -> &'static [Item] {
             Item::Button {
                 label: "ABOUT",
                 action: Open(ScreenId::About),
-            },
-            Item::Button {
-                label: "CO-OP",
-                action: Coop,
             },
             Item::Button {
                 label: "QUIT",

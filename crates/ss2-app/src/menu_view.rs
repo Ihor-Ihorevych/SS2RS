@@ -183,6 +183,16 @@ impl MenuView {
         self.convert()
     }
 
+    /// Build the frame of the multiplayer screens (T10-150). `false` without assets.
+    pub(crate) fn build_coop(&mut self, view: &ss2_ui::coop_menu::CoopView, time: f32) -> bool {
+        let Some(assets) = &self.assets else {
+            return false;
+        };
+        self.hud.clear();
+        assets.skin.draw_coop(view, time, &mut self.hud);
+        self.convert()
+    }
+
     /// Show `picture` as the level picture of the save screens (the old one is destroyed).
     pub(crate) fn set_level_picture(
         &mut self,

@@ -189,7 +189,13 @@ impl App {
     fn menu_context(&self) -> MenuContext {
         let picker = self.picker_shown();
         MenuContext {
-            scrollable: self.profile_screen.is_some() || self.slots.is_some() || picker.is_some(),
+            scrollable: self.profile_screen.is_some()
+                || self.slots.is_some()
+                || picker.is_some()
+                || self
+                    .coop_screen
+                    .as_ref()
+                    .is_some_and(ss2_ui::coop_menu::CoopMenu::scrollable),
             // Only the level list has a scroll bar to grab (the others are scrolled by dragging alone).
             bar_grabbed: self.profile_screen.is_none()
                 && self.slots.is_none()
@@ -236,6 +242,8 @@ impl App {
             profiles.pan(dy);
         } else if let Some(slots) = &mut self.slots {
             slots.pan(dy);
+        } else if let Some(coop) = &mut self.coop_screen {
+            coop.pan(dy);
         } else if self.wizard.is_none()
             && matches!(self.state.scene, Scene::Playing)
             && let Some(Phase::Picking(picker)) = &mut self.phase

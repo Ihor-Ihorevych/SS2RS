@@ -126,7 +126,7 @@ impl CoopPrefs {
     /// The file's text.
     pub(crate) fn render(&self) -> String {
         let clean = |s: &str| s.replace(['"', '\n', '\r'], "");
-        let mut out = String::from("# Co-op: what the CO-OP screen remembers.\n");
+        let mut out = String::from("# Co-op: what the multiplayer screen remembers.\n");
         if let Some(a) = &self.address {
             out.push_str(&format!("address = \"{}\"\n", clean(a)));
         }

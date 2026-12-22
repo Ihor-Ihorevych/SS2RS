@@ -1,6 +1,7 @@
-//! The co-op screen of the main menu (T08-044): "CO-OP" opens `ss2_ui::coop_menu`, and its Start begins a hosted or joined
+//! The multiplayer screens of the main menu (T08-044, T10-150): "MULTIPLAYER" opens `ss2_ui::coop_menu`, and its Start begins a hosted or joined
 //! game exactly as `--host` / `--connect` do, without restarting the process.
 
+use ss2_game::difficulty::Difficulty;
 use ss2_platform_api::{InputEvent, KeyCode};
 use ss2_ui::UiInput;
 use ss2_ui::coop_menu::{CoopMenu, CoopMenuCommand, CoopRequest};
@@ -91,7 +92,7 @@ pub(super) fn rows_of(
 }
 
 impl App {
-    /// "CO-OP" of the main menu: show the screen.
+    /// "MULTIPLAYER" of the main menu: show the screen.
     pub(super) fn open_coop_menu(&mut self) {
         let name = self
             .coop_name
@@ -100,6 +101,14 @@ impl App {
             .unwrap_or_else(|| "Sam".to_owned());
         let mut screen = CoopMenu::new(self.levels.entries(), DEFAULT_LEVEL, &name);
         screen.set_port(self.coop_ux.prefs.host_port());
+        screen.set_max_players(
+            self.coop_ux.prefs.host_max_players(),
+            crate::coop_lan::PLAYER_LIMITS,
+        );
+        let difficulty = self.game.gameplay.difficulty;
+        if let Some(at) = Difficulty::ALL.iter().position(|d| *d == difficulty) {
+            screen.set_difficulty(at as u8);
+        }
         screen.set_own_addresses(crate::coop_lan::lan_addresses());
         if let Some(address) = &self.coop_ux.prefs.address {
             screen.set_remembered_address(address);
@@ -127,7 +136,7 @@ impl App {
         self.coop_ux.joined = false;
         self.open_coop_menu();
         if let Some(screen) = &mut self.coop_screen {
-            screen.show_join_problem(ss2_ui::coop_addr::explain_end(raw_reason));
+            screen.show_join_problem(&ss2_ui::coop_addr::explain_end(raw_reason));
         }
     }
 
@@ -177,6 +186,21 @@ impl App {
             self.key_pressed(KeyCode::F12, *repeat);
             return;
         }
+        // T10-150: the keys of the server list's two side actions.
+        if let InputEvent::Key {
+            key,
+            pressed: true,
+            repeat: false,
+        } = input
+            && let Some(screen) = &mut self.coop_screen
+            && match key {
+                KeyCode::F2 => screen.specify_ip(),
+                KeyCode::Insert => screen.create_from_list(),
+                _ => false,
+            }
+        {
+            return;
+        }
         let typing = self.coop_typing();
         if let Some(input) = self.wizard_keys.map(input, typing) {
             self.coop_input(input);
@@ -209,7 +233,14 @@ impl App {
         self.coop_name = Some(request.name.clone());
         // T08-062: remember what was typed for the next time.
         self.coop_ux.prefs.name = Some(request.name.clone());
-        if !request.host {
+        if request.host {
+            self.coop_ux.prefs.port = Some(request.port);
+            self.coop_ux.prefs.max_players = Some(request.max_players);
+            crate::coop_net::set_max_players(self.coop_ux.prefs.host_max_players());
+            if let Some(chosen) = Difficulty::ALL.get(usize::from(request.difficulty)) {
+                self.game.gameplay.difficulty = *chosen;
+            }
+        } else {
             self.coop_ux.prefs.address = Some(request.address.clone());
         }
         if let Some(path) = &self.coop_ux.path {
@@ -242,6 +273,8 @@ mod tests {
             host,
             level: "1_1_jungle".into(),
             port: 25601,
+            max_players: 4,
+            difficulty: 2,
             address: address.into(),
             name: "Ann".into(),
         }

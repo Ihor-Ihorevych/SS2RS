@@ -28,7 +28,7 @@ impl App {
             return;
         }
         if let Some(name) = &new.name {
-            // The CO-OP screen offers the name chosen here the next time it opens.
+            // The multiplayer screen offers the name chosen here the next time it opens.
             self.coop_name = Some(name.clone());
         } else if new.name != self.coop_ux.prefs.name {
             self.coop_name = None;

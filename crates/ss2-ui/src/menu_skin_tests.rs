@@ -156,7 +156,8 @@ fn options_menu() -> Menu {
     ];
     let screen = SettingsScreen::new(vec![TabSpec::new("Video", rows)], 15.0).unwrap();
     let mut menu = original();
-    // Title -> Options: the second row of the original's main menu.
+    // Title -> Options: the third row of the original's main menu.
+    menu.handle(UiInput::Nav(NavInput::Down));
     menu.handle(UiInput::Nav(NavInput::Down));
     menu.handle(UiInput::Nav(NavInput::Activate));
     assert_eq!(menu.screen(), ScreenId::Options);
@@ -240,6 +241,7 @@ fn leaving_an_options_page_with_a_change_waiting_draws_the_question_over_it() {
     )
     .unwrap();
     let mut menu = original();
+    menu.handle(UiInput::Nav(NavInput::Down));
     menu.handle(UiInput::Nav(NavInput::Down));
     menu.handle(UiInput::Nav(NavInput::Activate));
     menu.set_options_panel(crate::options_panel::OptionsPanel::new(screen).with_hub(hub));

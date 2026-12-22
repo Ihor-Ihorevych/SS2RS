@@ -53,7 +53,7 @@ Yes, partly. `gro-tool` lists, searches and prints the files in the archives (`s
 ## Multiplayer and co-op
 
 **Is there co-op?**
-Yes, and it is young. One player hosts (a window of the game, `--host` or CO-OP in the menu) and
+Yes, and it is young. One player hosts (a window of the game, `--host` or MULTIPLAYER in the menu) and
 others join by address over plain UDP; the host decides everything and each client predicts its own
 movement. A player can join a level that is already running. The netcode is written fresh rather than
 copied from the original. How to start a game, ports and known gaps are in the

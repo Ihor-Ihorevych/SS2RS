@@ -38,6 +38,11 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
     if let Ok(what) = std::env::var("SS2_SHOT_PROFILES") {
         return profiles_shot(&what, &mut renderer, &mut view, out);
     }
+    // A diagnostic: `SS2_SHOT_COOP=hub`, `hosts`, `empty`, `session`, `levels`, `address` or `problem` draws that multiplayer
+    // screen over made-up games (T10-150).
+    if let Ok(what) = std::env::var("SS2_SHOT_COOP") {
+        return coop_shot(&what, game, &mut renderer, &mut view, out);
+    }
     // A diagnostic: `SS2_SHOT_STATISTICS=1` draws the level-end statistics, counted through, over made-up numbers.
     if std::env::var("SS2_SHOT_STATISTICS").is_ok() {
         return statistics_shot(&mut renderer, &mut view, out);
@@ -65,7 +70,10 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
             }
         }
         ScreenId::Options => {
-            menu.handle(UiInput::Nav(NavInput::Down));
+            // The original's main menu has "MULTIPLAYER" above it (T10-150).
+            for _ in 0..1 + usize::from(menu.is_original()) {
+                menu.handle(UiInput::Nav(NavInput::Down));
+            }
             menu.handle(UiInput::Nav(NavInput::Activate));
             // The screen the player gets (T04-052): the tabbed one, built from the defaults.
             let keys = crate::controls::KeyMap::standard();
@@ -131,10 +139,10 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
         }
         ScreenId::Pause | ScreenId::PauseOriginal => menu.open_pause(),
         ScreenId::About => {
-            // About is the fourth row of the original's main menu as of the placeholder's.
-            menu.handle(UiInput::Nav(NavInput::Down));
-            menu.handle(UiInput::Nav(NavInput::Down));
-            menu.handle(UiInput::Nav(NavInput::Down));
+            // About is the fourth row of the placeholder's main menu, the fifth of the original's.
+            for _ in 0..3 + usize::from(menu.is_original()) {
+                menu.handle(UiInput::Nav(NavInput::Down));
+            }
             menu.handle(UiInput::Nav(NavInput::Activate));
         }
         ScreenId::GameOver => menu.open_game_over(),
@@ -160,6 +168,68 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
             list.quads.extend(overlay.quads.iter().copied());
             list.texts.extend(overlay.texts.iter().cloned());
         }
+        renderer.render_to_image(&list, theme::BACKGROUND)
+    };
+    save_png(out, &image.map_err(|e| e.to_string())?)
+}
+
+/// The multiplayer screen `what` over made-up games and addresses.
+fn coop_shot(
+    what: &str,
+    game: Option<GameData>,
+    renderer: &mut Renderer,
+    view: &mut MenuView,
+    out: &Path,
+) -> Result<(), String> {
+    use ss2_ui::coop_menu::{Build, CoopMenu, FoundGame};
+    use ss2_ui::data_wizard::WizardInput;
+    let mut screen = CoopMenu::new(Levels::new(game).entries(), "1_1_jungle", "Sam");
+    screen.set_max_players(4, crate::coop_lan::PLAYER_LIMITS);
+    screen.set_own_addresses(vec![std::net::Ipv4Addr::new(192, 168, 1, 20)]);
+    let mut press = |downs: usize| {
+        for _ in 0..downs {
+            screen.handle(WizardInput::Ui(UiInput::Nav(NavInput::Down)));
+        }
+        screen.handle(WizardInput::Ui(UiInput::Nav(NavInput::Activate)));
+    };
+    match what {
+        "hosts" | "empty" => press(0),
+        "session" => press(1),
+        "levels" => {
+            press(1);
+            press(4);
+        }
+        "address" => press(2),
+        _ => {}
+    }
+    if what == "address" {
+        screen.handle(WizardInput::Text("192.168.1.20:25600".to_string()));
+    }
+    if what == "hosts" {
+        let host = |n: u8, name: &str, level: &str, build| FoundGame {
+            address: format!("192.168.1.{n}:25600"),
+            name: name.to_string(),
+            level: level.to_string(),
+            players: n,
+            max_players: 4,
+            build,
+        };
+        screen.set_found_games(vec![
+            host(1, "Serious Sam", "1_1_jungle", Build::Same),
+            host(2, "Groovy Gregory", "3_1_ChiFang_Suburbs", Build::Same),
+            host(3, "Mia", "5_7_DragonCave", Build::Older),
+        ]);
+    }
+    if what == "problem" {
+        screen.show_join_problem(
+            "The host did not answer. Check the address and that the host is running.",
+        );
+    }
+    let mut list = DrawList::default();
+    screen.draw(&mut list);
+    let image = if view.build_coop(&screen.view(), 0.25) {
+        renderer.render_frame_to_image(view.frame(), theme::BACKGROUND)
+    } else {
         renderer.render_to_image(&list, theme::BACKGROUND)
     };
     save_png(out, &image.map_err(|e| e.to_string())?)
