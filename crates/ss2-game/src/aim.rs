@@ -34,8 +34,11 @@
 //! 5. **The barrel clamp** ([`crate::enemy_bullets::clamp_to_barrel`]) turns the direction at most
 //!    the blast's declines from where the puppet looks.
 //!
-//! Not modelled: the shooter adding its own velocity to a projectile that asks for it (a
-//! puppet's velocity is only what it moved over the last tick, for leading a character foe); the "operator" of a ridden puppet (the aim of whoever drives it).
+//! A flat projectile whose class has `bp_bAddShooterVelocity` also takes the shooter's own
+//! velocity along its direction ([`with_shooter_velocity`]; a puppet's velocity is what it moved
+//! over the last tick).
+//!
+//! Not modelled: the "operator" of a ridden puppet (the aim of whoever drives it).
 
 use ss2_core::math::{Quat, Vec3};
 use ss2_format_ep::{ParamObject, ParamValue};
@@ -340,6 +343,15 @@ pub fn lead_velocity(spec: &AimSpec, ratio: f32, foe: Option<&Foe>) -> Vec3 {
     foe.map_or(Vec3::ZERO, |f| {
         Vec3::new(f.velocity.x * k, 0.0, f.velocity.z * k)
     })
+}
+
+/// The launch speed of a flat projectile that adds its shooter's velocity
+/// (`puppet-attacks.md` section 5.2 step 5): the part of `shooter` along `direction` (unit) is
+/// added to `speed`; the result is a speed, so a shooter backing off faster than that counts by
+/// its size.
+#[must_use]
+pub fn with_shooter_velocity(direction: Vec3, speed: f32, shooter: Vec3) -> f32 {
+    (speed + shooter.dot(direction)).abs()
 }
 
 /// `samGetPropelledLaunchParams`: the velocity at `speed` from `origin` that meets a target at

@@ -264,3 +264,32 @@ fn a_shot_at_a_character_foe_is_given_its_velocity() {
         other => panic!("{other:?}"),
     }
 }
+
+/// Co-op: after an attack the puppet with `fad_fAutoChangeFoeChance` turns to the other player
+/// who is about as near; with chance 0 it stays.
+#[test]
+fn after_an_attack_the_other_player_is_taken_by_chance() {
+    for (chance, expected) in [(0.0, 0), (2.0, 1)] {
+        let (mut world, ids) = world_of(&[puppet(1, Vec3::ZERO, EVIL)]);
+        let mut cb = crate::behavior::tests::sample_behavior();
+        cb.auto_change_foe_chance = chance;
+        let puppet = world.puppet_mut(ids[0]).unwrap();
+        puppet.brain = Some(crate::brain::PuppetBrain {
+            def: std::sync::Arc::new(crate::behavior::CompiledBehavior::compile(&cb).unwrap()),
+            attacks: crate::enemy_attacks::AttackTables::default(),
+        });
+        let players = [Vec3::new(0.0, 1.0, -20.0), Vec3::new(15.0, 1.0, -20.0)];
+        let roster = world.foe_roster(&players, 1.0);
+        let puppet = world.puppet_mut(ids[0]).unwrap();
+        puppet.blackboard.foe = Some(Foe::Player(0));
+        super::try_other_foe(
+            puppet,
+            &roster,
+            &AiProfile::default().perception(),
+            &QueryWorld::new(),
+            Vec3::new(0.0, 1.0, 0.0),
+            1.0,
+        );
+        assert_eq!(foe(&world, ids[0]), Some(Foe::Player(expected)), "{chance}");
+    }
+}

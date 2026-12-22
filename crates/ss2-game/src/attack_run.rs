@@ -379,8 +379,10 @@ enum After {
     Reload,
     /// The leave animation is over: the wait after shooting.
     Unprepare,
-    /// The wait after shooting is over: the behaviour ends.
+    /// The wait after shooting is over: the look goes back.
     LeaveWait,
+    /// The look is back: the behaviour ends.
+    LookBack,
 }
 
 /// One blast event of a playing shot clip: the time in the clip's own (scaled) timeline and the
@@ -699,16 +701,17 @@ impl ShootRun {
                 self.clip = None;
                 self.enter_shot(ctx)
             }
-            After::ShotGap => self.play_shot(),
+            After::ShotGap => self.play_shot(ctx),
             After::Reload => {
                 self.clip = None;
                 self.single_shot_finished(ctx)
             }
             After::Unprepare => {
                 self.clip = None;
-                self.enter_wait_after()
+                self.enter_wait_after(ctx)
             }
-            After::LeaveWait => Phase::Done,
+            After::LeaveWait => Self::enter_look_back(ctx),
+            After::LookBack => Phase::Done,
         }
     }
 
@@ -716,11 +719,11 @@ impl ShootRun {
     fn enter_shot(&mut self, ctx: &ExecContext) -> Phase {
         let angle = self.series.stop_angle;
         if angle > 0.0 && ctx.foe_angle_deg.is_some_and(|a| a > angle) {
-            return self.enter_unprepare();
+            return self.enter_unprepare(ctx);
         }
         let Some(anim) = self.current_animation() else {
             // "Shoot animation is not defined": the series ends.
-            return self.enter_unprepare();
+            return self.enter_unprepare(ctx);
         };
         // `DoConsecutiveGenericShooting`: a process of a player fire key spends one shot of the puppet's
         // count of it (a count below 0 is no limit); with none left the series ends at once (T09-246).
@@ -734,14 +737,14 @@ impl ShootRun {
         {
             if count - self.used.spent[slot] <= 0 {
                 self.used.dry = true;
-                return self.enter_unprepare();
+                return self.enter_unprepare(ctx);
             }
             self.used.spent[slot] += 1;
         }
         let (length, _) = self.shot_timing(&anim);
         match self.since_shot {
             Some(since) if length > since => Self::timer(length - since, After::ShotGap),
-            _ => self.play_shot(),
+            _ => self.play_shot(ctx),
         }
     }
 
@@ -773,9 +776,9 @@ impl ShootRun {
     }
 
     /// `PlayCGSAnim`: the shot's animation starts now.
-    fn play_shot(&mut self) -> Phase {
+    fn play_shot(&mut self, ctx: &ExecContext) -> Phase {
         let Some(anim) = self.current_animation() else {
-            return self.enter_unprepare();
+            return self.enter_unprepare(ctx);
         };
         let (length, speed) = self.shot_timing(&anim);
         self.since_shot = Some(0.0);
@@ -889,14 +892,14 @@ impl ShootRun {
     /// `OnSingleShootFinished`.
     fn single_shot_finished(&mut self, ctx: &ExecContext) -> Phase {
         if self.index >= self.count {
-            self.enter_unprepare()
+            self.enter_unprepare(ctx)
         } else {
             self.enter_shot(ctx)
         }
     }
 
     /// `UnprepareCGS`.
-    fn enter_unprepare(&mut self) -> Phase {
+    fn enter_unprepare(&mut self, ctx: &ExecContext) -> Phase {
         self.looping = None;
         self.events.clear();
         self.clip = None;
@@ -915,14 +918,24 @@ impl ShootRun {
                 self.show(Some(name), if inverted { -1.0 } else { 1.0 }, false);
                 Self::timer((len - lerp).max(MIN_DELAY), After::Unprepare)
             }
-            None => self.enter_wait_after(),
+            None => self.enter_wait_after(ctx),
         }
     }
 
-    /// `OnCGSFinished`: `sp_fWaitAfterShooting`, then the behaviour is over.
-    fn enter_wait_after(&mut self) -> Phase {
+    /// `OnCGSFinished`: `sp_fWaitAfterShooting`, then the look back.
+    fn enter_wait_after(&mut self, ctx: &ExecContext) -> Phase {
         if self.series.wait_after > 0.0 {
             Self::timer(self.series.wait_after, After::LeaveWait)
+        } else {
+            Self::enter_look_back(ctx)
+        }
+    }
+
+    /// `OnAfterShootingDelayFinished`: the time the look takes back to the default pose
+    /// (`GetMatchDesiredLookTime`), then the behaviour is over.
+    fn enter_look_back(ctx: &ExecContext) -> Phase {
+        if ctx.turn_time > MIN_DELAY {
+            Self::timer(ctx.turn_time, After::LookBack)
         } else {
             Phase::Done
         }

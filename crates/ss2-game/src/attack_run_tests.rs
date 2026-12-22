@@ -522,6 +522,26 @@ fn the_turn_to_the_foe_is_a_pause_unless_the_process_skips_it() {
 }
 
 #[test]
+fn a_series_ends_only_once_the_look_is_back() {
+    let end = |turn_time: f32, wait_after: f32| {
+        let mut s = series();
+        s.wait_after = wait_after;
+        let turning = ExecContext { turn_time, ..ctx() };
+        let mut run = start_series(s, 1, true);
+        let mut t = 0.0;
+        while !run.advance(0.01, &turning).done {
+            t += 0.01;
+            assert!(t < 20.0);
+        }
+        t
+    };
+    for wait_after in [0.0, 0.2] {
+        let (still, turning): (f32, f32) = (end(0.0, wait_after), end(0.5, wait_after));
+        assert!((turning - still - 0.5).abs() < 0.05, "{still} {turning}");
+    }
+}
+
+#[test]
 fn a_shoot_period_and_the_scaled_animation_speed_set_the_pace_of_the_shots() {
     let mut s = series();
     s.animations = vec![ShootAnim {
