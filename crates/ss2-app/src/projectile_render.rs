@@ -33,15 +33,15 @@ use ss2_format_mtr::{Material, MaterialFile, Param};
 use ss2_game::combat_fx::{ProjectileSource, ProjectileView};
 use ss2_game::combat_fx_data::{self, ProjectileVisual};
 use ss2_game::model_clips::ModelClips;
-use ss2_render::{MeshHandle, Renderer, TextureHandle, WorldBatch};
+use ss2_render::{MeshHandle, PassLook, Renderer, ShadeLook, TextureHandle, WorldBatch};
 use ss2_render_api::particles::{ParticleBlend, ParticleVertex};
-use ss2_render_api::scene_data::{AlphaMode, MeshData, MeshVertex, TextureData};
+use ss2_render_api::scene_data::{AlphaMode, MaterialData, MeshData, MeshVertex, TextureData};
 use ss2_render_api::skinning::skin_matrices;
 use ss2_vfs::{Vfs, VfsPath};
 use ss2_world::load::{LoadOptions, StandaloneModel, load_standalone_model};
 use ss2_world::scene::{AnimationPlayer, SkinnedModelData};
 
-use crate::level_session::alpha_cutoff;
+use crate::level_session::{alpha_cutoff, pass_looks, shade_look};
 use crate::particles_view::read_texture;
 
 /// The poses baked per second of an animated model's loop.
@@ -114,6 +114,9 @@ pub(crate) struct Solid {
     pub(crate) texture: Option<usize>,
     pub(crate) tint: [f32; 4],
     pub(crate) cutoff: Option<f32>,
+    /// The material, whose shade textures and later configs are drawn as a level's are (T04-062: a cannon ball has no
+    /// base texture, its look is in its other layers).
+    pub(crate) material: MaterialData,
 }
 
 /// A blended surface of a pose: triangles, three corners each.
@@ -288,11 +291,20 @@ fn baked(
                 };
                 let texture = material.base_texture.map(|t| t as usize);
                 if material.alpha == AlphaMode::Blend {
-                    let (mode, color) = blend
+                    // T04-062: by its own material when that says how it blends; the model's blended surfaces in
+                    // order only for a material that does not (the cursor moves on for every blended part).
+                    let by_order = blend
                         .next()
                         .map_or((ParticleBlend::Additive, [128, 128, 128, 255]), |b| {
                             (b.blend, b.color)
                         });
+                    let (mode, color) = match &material.shade {
+                        Some(s) if s.blend != ParticleBlend::Opaque => (
+                            s.blend,
+                            s.colour.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8),
+                        ),
+                        _ => by_order,
+                    };
                     pose.glow.push(Glow {
                         blend: mode,
                         color,
@@ -315,6 +327,7 @@ fn baked(
                         texture,
                         tint: material.base_color,
                         cutoff: alpha_cutoff(material),
+                        material: material.clone(),
                     });
                 }
             }
@@ -366,6 +379,7 @@ pub(crate) fn look_of(vfs: &dyn Vfs, path: &str) -> Result<Look, String> {
                 texture: material.base_texture.map(|t| t as usize),
                 tint: material.base_color,
                 cutoff: alpha_cutoff(material),
+                material: material.clone(),
             });
         }
     }
@@ -396,6 +410,8 @@ struct GpuSolid {
     texture: Option<TextureHandle>,
     tint: [f32; 4],
     cutoff: Option<f32>,
+    shade: Option<ShadeLook>,
+    passes: Vec<PassLook>,
 }
 
 /// A pose on the GPU: its meshes, and its blended triangles with their textures.
@@ -441,11 +457,14 @@ fn upload(renderer: &mut Renderer, look: Look) -> Body {
                         .create_mesh(&s.mesh)
                         .inspect_err(|e| tracing::warn!(error = %e, "projectile mesh not uploaded"))
                         .ok()?;
+                    let layer = |t: u32| texture(Some(t as usize));
                     Some(GpuSolid {
                         mesh,
                         texture: texture(s.texture),
                         tint: s.tint,
                         cutoff: s.cutoff,
+                        shade: shade_look(&s.material, false, layer),
+                        passes: pass_looks(&s.material, false, layer),
                     })
                 })
                 .collect(),
@@ -591,8 +610,8 @@ impl ProjectileModels {
                 alpha_cutoff: s.cutoff,
                 instances: instances.clone(),
                 lightmap: None,
-                shade: None,
-                passes: Vec::new(),
+                shade: s.shade.clone(),
+                passes: s.passes.clone(),
             }));
             for (texture, glow) in &pose.glow {
                 let vertices = instances
