@@ -409,6 +409,26 @@ impl PlaySession {
             .map(|s| s.name.as_str())
     }
 
+    /// Who the player in `slot` looks like (T09-009): a choice of [`crate::player_look`], empty for Sam.
+    #[must_use]
+    pub fn player_look(&self, slot: PlayerSlot) -> &str {
+        self.player_looks.get(&slot.0).map_or("", String::as_str)
+    }
+
+    /// Give the player in `slot` another look; the clients hear of it now.
+    pub fn set_player_look(&mut self, slot: PlayerSlot, look: &str) {
+        let look = crate::player_look::clean_id(look);
+        if slot.index() >= coop::MAX_PLAYERS || look == self.player_look(slot) {
+            return;
+        }
+        if look.is_empty() {
+            self.player_looks.remove(&slot.0);
+        } else {
+            self.player_looks.insert(slot.0, look);
+        }
+        self.coop_roster_now();
+    }
+
     /// Rename a seated player (T08-069): the host's own seat takes the name of the host's player, a replica
     /// takes the names the host tells. Cut to 24 characters; an empty name is ignored. `false` when nobody sits there.
     pub fn set_player_name(&mut self, slot: PlayerSlot, name: &str) -> bool {
@@ -879,6 +899,8 @@ impl coop::CoopHost for PlaySession {
 
     fn remove_player(&mut self, slot: PlayerSlot) {
         self.unseat_player(slot);
+        // T09-009: the next one to sit here starts as Sam.
+        self.set_player_look(slot, "");
     }
 
     fn set_client_ack(&mut self, slot: u8, send_tick: u32, acked_ticks: &[u32]) {

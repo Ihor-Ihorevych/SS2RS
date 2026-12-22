@@ -64,9 +64,38 @@ pub(crate) struct CoopApp {
     beacon: Option<crate::coop_discovery::HostBeacon>,
     /// T08-072: the goodbye has been sent (it goes out once, whichever exit path asks first).
     left: bool,
+    /// T09-009: who the local player looks like.
+    look: String,
+    /// Seconds until a client asks again for its look.
+    look_in: f32,
 }
 
+/// How long a client waits for the host to tell its look before it asks again.
+const LOOK_SECONDS: f32 = 1.0;
+
 impl CoopApp {
+    /// Who the local player looks like ([`ss2_game::player_look`]).
+    pub(crate) fn set_look(&mut self, look: Option<&str>) {
+        self.look = ss2_game::player_look::clean_id(look.unwrap_or_default());
+    }
+
+    /// T09-009: a client whose look is not what the host tells (it just joined, the level changed) asks for it.
+    fn ask_for_look(&mut self, session: &PlaySession, dt: f32) {
+        let Live::Client { rt, .. } = &mut self.live else {
+            return;
+        };
+        self.look_in -= dt;
+        if self.look_in > 0.0
+            || session.team().is_none()
+            || session.player_look(session.local_player()) == self.look
+        {
+            return;
+        }
+        self.look_in = LOOK_SECONDS;
+        let text = format!("{}{}", ss2_game::player_look::LOOK_MARK, self.look);
+        crate::coop_runtime::ClientLink::say(rt.link_mut(), &text);
+    }
+
     /// Open the socket the launch arguments ask for. A client may not know the level yet (`level` empty): it learns it from the host.
     ///
     /// # Errors
@@ -127,6 +156,8 @@ impl CoopApp {
             router_line,
             name: coop_runtime::sanitize_player_name(&args.name, 0),
             left: false,
+            look: String::new(),
+            look_in: 0.0,
         })
     }
 
@@ -140,6 +171,7 @@ impl CoopApp {
             Live::Host { rt, .. } => {
                 // T08-069: the host's own seat goes by the host's name.
                 session.set_player_name(ss2_game::coop::PlayerSlot::HOST, &self.name);
+                session.set_player_look(ss2_game::coop::PlayerSlot::HOST, &self.look);
                 rt.begin_level(session, level);
             }
             Live::Client { rt, .. } => {
@@ -244,6 +276,7 @@ impl CoopApp {
         }
         self.announce(self.clock.now_us());
         self.poll_router();
+        self.ask_for_look(session, dt);
         let (yaw, pitch) = session.turn_view(input.look);
         let mut local: NetInput = net_from_play(input, yaw, pitch, 0, 0, 0);
         self.keys.apply(&mut local, dt);

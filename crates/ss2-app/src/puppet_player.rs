@@ -22,6 +22,7 @@ use std::collections::BTreeMap;
 use ss2_core::math::Quat;
 use ss2_format_mdl::{AttachedModel, Model, SlotParent};
 use ss2_game::play::PlaySession;
+use ss2_game::player_look::{self, PlayerLook};
 use ss2_game::third_person::{self, BodyAnimation, DrawnTool, PLAYER_MODEL, PLAYER_PARAMS};
 use ss2_render_api::particles::ParticleVertex;
 
@@ -145,6 +146,9 @@ pub(crate) struct PlayerBody {
     next_flash_left: bool,
     /// The beam gun's beam (T09-730).
     beam: beam::BodyBeam,
+    /// T09-009: who this player chose to look like, and the character when it is not Sam.
+    look_id: String,
+    look: Option<PlayerLook>,
 }
 
 /// The least time between two flashes shown for another player's shots: a held minigun sends an event every
@@ -225,6 +229,47 @@ fn read_flash_slots(vfs: &dyn Vfs, ctl_path: &str) -> Option<Vec<FlashSlot>> {
 }
 
 impl PlayerBody {
+    /// Look like `id` ([`ss2_game::player_look`]) from the next [`Self::add`] on; Sam when this machine does not have it.
+    pub(crate) fn wear(&mut self, vfs: &dyn Vfs, id: &str) {
+        if self.look_id == id {
+            return;
+        }
+        id.clone_into(&mut self.look_id);
+        self.look = (!id.is_empty())
+            .then(|| player_look::find(vfs, id))
+            .flatten();
+        self.forget_pose();
+    }
+
+    /// Who the player chose to look like.
+    pub(crate) fn look_id(&self) -> &str {
+        &self.look_id
+    }
+
+    /// Nothing of the last model's animation fits another one.
+    fn forget_pose(&mut self) {
+        self.animation = None;
+        self.looked = false;
+        self.tools_for = None;
+        self.shown_pose.clear();
+        self.shown_clips = (None, None);
+        self.fading = None;
+        self.pending.clear();
+    }
+
+    /// The path of the body's model.
+    fn model(&self) -> &str {
+        self.look.as_ref().map_or(PLAYER_MODEL, |l| &l.model)
+    }
+
+    /// `at` with the size of the character.
+    fn sized(&self, at: Mat4) -> Mat4 {
+        match &self.look {
+            Some(l) if l.stretch != 1.0 => at * Mat4::from_scale(Vec3::splat(l.stretch)),
+            _ => at,
+        }
+    }
+
     /// The body of another seat of a hosted session.
     pub(crate) fn for_other_player() -> Self {
         Self {
@@ -243,11 +288,20 @@ impl PlayerBody {
     ) {
         self.shown = false;
         self.slot = None;
-        if !cache.models.contains_key(PLAYER_MODEL) {
-            let model = load_and_upload(renderer, vfs, PLAYER_MODEL);
-            cache.models.insert(PLAYER_MODEL.to_string(), model);
+        let mut load = |path: &str| {
+            if !cache.models.contains_key(path) {
+                let model = load_and_upload(renderer, vfs, path);
+                cache.models.insert(path.to_string(), model);
+            }
+            cache.models[path].is_some()
+        };
+        if !load(self.model()) && self.look.is_some() {
+            tracing::warn!(look = %self.look_id, "the character's model cannot be drawn: Sam instead");
+            self.look = None;
+            self.forget_pose();
+            load(PLAYER_MODEL);
         }
-        let Some(Some(model)) = cache.models.get(PLAYER_MODEL) else {
+        let Some(Some(model)) = cache.models.get(self.model()) else {
             return;
         };
         let first = draws.len();
@@ -329,7 +383,7 @@ impl PlayerBody {
         };
         if !self.looked {
             self.looked = true;
-            self.animation = BodyAnimation::load(vfs, PLAYER_MODEL, PLAYER_PARAMS);
+            self.animation = BodyAnimation::load(vfs, self.model(), PLAYER_PARAMS);
         }
         let alive = session.vitals().is_alive();
         if self.other_player {
@@ -363,7 +417,7 @@ impl PlayerBody {
             }
             return Ok(());
         }
-        let Some(Some(model)) = cache.models.get(PLAYER_MODEL) else {
+        let Some(Some(model)) = cache.models.get(self.model()) else {
             return Ok(());
         };
         let held: Vec<String> = if session.hands_busy() {
@@ -417,11 +471,12 @@ impl PlayerBody {
             None => skinned.palette_of(&skinned.default_player(), time as f32),
         };
         let (feet, yaw) = session.body_placement();
-        self.transform = if self.other_player {
+        let at = if self.other_player {
             fallen_transform(feet, yaw, self.dead_for)
         } else {
             Mat4::from_rotation_translation(Quat::from_rotation_y(yaw), feet)
         };
+        self.transform = self.sized(at);
         for i in 0..parts {
             renderer
                 .set_skinned_transform(first + i, self.transform)
@@ -438,7 +493,7 @@ impl PlayerBody {
     /// instances and bones of his pose.
     pub(crate) fn shadow(&self, cache: &PuppetModelCache) -> Option<(Aabb, Mat4, Pose)> {
         let (first, parts) = self.slot.filter(|_| self.shown)?;
-        let bounds = cache.models.get(PLAYER_MODEL)?.as_ref()?.bounds?;
+        let bounds = cache.models.get(self.model())?.as_ref()?.bounds?;
         let points = crate::combat_particles::bone_points(self.transform, &self.palette);
         (points.len() > 1).then(|| (bounds, self.transform, (first..first + parts, points)))
     }
@@ -456,7 +511,7 @@ impl PlayerBody {
         cache: &'a PuppetModelCache,
         path: &str,
     ) -> Option<(Mat4, &'a ToolLook)> {
-        let Some(Some(model)) = cache.models.get(PLAYER_MODEL) else {
+        let Some(Some(model)) = cache.models.get(self.model()) else {
             return None;
         };
         let look = cache.tools.get(&path.to_ascii_lowercase())?.as_ref()?;

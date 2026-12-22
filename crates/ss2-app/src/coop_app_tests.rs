@@ -166,6 +166,32 @@ fn a_client_joins_through_a_tcp_tunnel_address() {
     assert_eq!(client.loaded, ["room"]);
 }
 
+/// T09-009: each machine learns who the other looks like, and still knows after a change of level.
+#[test]
+fn the_characters_of_both_players_are_known_on_both_machines() {
+    let mut app = host_app("room");
+    app.set_look(Some("BillieBob"));
+    let mut game = session();
+    app.level_started(&mut game, "room");
+    let mut client = ClientSide::new(host_port(&app), Duration::ZERO);
+    client.app.as_mut().unwrap().set_look(Some("yollanda"));
+    let mut host = Some((app, game));
+    let known = |s: &PlaySession| {
+        s.player_look(PlayerSlot::HOST) == "billiebob" && s.player_look(PlayerSlot(1)) == "yollanda"
+    };
+    let both = |h: &Option<(CoopApp, PlaySession)>, c: &ClientSide| {
+        h.as_ref().is_some_and(|(_, s)| known(s)) && c.session.as_ref().is_some_and(known)
+    };
+    assert!(run_until(&mut host, &mut client, 20, |h, c| both(h, c)));
+    let (mut app, _) = host.take().unwrap();
+    let mut next = session();
+    app.level_started(&mut next, "hall");
+    let mut host = Some((app, next));
+    assert!(run_until(&mut host, &mut client, 20, |h, c| {
+        c.loaded.last().is_some_and(|l| l == "hall") && both(h, c)
+    }));
+}
+
 /// What `App` does around a client's `CoopApp`: waits without a level, loads the level it is told (taking `load` of
 /// real time), builds the session, and plays.
 struct ClientSide {
