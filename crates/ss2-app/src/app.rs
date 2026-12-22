@@ -4176,12 +4176,32 @@ impl App {
                                 &playing.item_cache,
                             ));
                             casters.extend_from_slice(&playing.static_casters);
+                            // The players whose bodies are seen: Sam behind the view, the others in co-op.
+                            let bodies: Vec<_> = std::iter::once(&playing.player_body)
+                                .chain(playing.seat_bodies.values())
+                                .map(|b| b.shadow(&playing.puppet_cache))
+                                .collect();
+                            casters.extend(bodies.iter().enumerate().filter_map(|(i, b)| {
+                                let (bounds, transform, _) = b.as_ref()?;
+                                Some(crate::blob_shadow::Caster {
+                                    transform: *transform,
+                                    bounds: *bounds,
+                                    character: Some(crate::blob_shadow::Character::Player(i)),
+                                })
+                            }));
                             let world = playing.session.collision_world();
                             let ground = crate::blob_shadow::ground_in(world);
                             // T04-011: above the low setting the puppets' shadows have their shape.
                             let (draws, cache) = (&playing.puppet_draws, &playing.puppet_cache);
                             let time = playing.animation_time as f32;
-                            let pose = |id| draws.pose_of(cache, id, time);
+                            let pose = |who| match who {
+                                crate::blob_shadow::Character::Puppet(id) => {
+                                    draws.pose_of(cache, id, time)
+                                }
+                                crate::blob_shadow::Character::Player(i) => {
+                                    bodies.get(i)?.as_ref().map(|(_, _, pose)| pose.clone())
+                                }
+                            };
                             let outlines =
                                 crate::outline_shadow::style(self.quality.shadows).map(|style| {
                                     crate::blob_shadow::Outlines {

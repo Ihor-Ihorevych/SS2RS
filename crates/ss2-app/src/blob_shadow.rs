@@ -43,13 +43,22 @@ use ss2_sim::EntityId;
 use crate::outline_shadow::{self, Pose, Style};
 use crate::projectile_render::GlowRun;
 
+/// A character whose shadow can have its outline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Character {
+    /// A living puppet or a corpse.
+    Puppet(EntityId),
+    /// A player's body: this machine's own is 0, the other players' follow.
+    Player(usize),
+}
+
 /// A thing that casts a blob shadow: its model-to-world matrix and its model's own box.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Caster {
     pub(crate) transform: Mat4,
     pub(crate) bounds: Aabb,
-    /// The puppet it is, when it can have an outline for a shadow.
-    pub(crate) puppet: Option<EntityId>,
+    /// The character it is, when it can have an outline for a shadow.
+    pub(crate) character: Option<Character>,
 }
 
 /// The casters among the level's own static models (T05-102): the placements whose record's shadow setting is 1
@@ -72,7 +81,7 @@ pub(crate) fn static_casters(scene: &ss2_world::scene::LevelScene) -> Vec<Caster
             Some(Caster {
                 transform: i.transform.matrix(),
                 bounds,
-                puppet: None,
+                character: None,
             })
         })
         .collect()
@@ -291,11 +300,11 @@ pub(crate) fn disc_texture() -> TextureData {
     }
 }
 
-/// What the outline shadows need: how they are drawn, the level they fall on and how each puppet is posed now.
+/// What the outline shadows need: how they are drawn, the level they fall on and how each character is posed now.
 pub(crate) struct Outlines<'a> {
     pub(crate) style: Style,
     pub(crate) world: &'a QueryWorld,
-    pub(crate) pose: &'a dyn Fn(EntityId) -> Option<Pose>,
+    pub(crate) pose: &'a dyn Fn(Character) -> Option<Pose>,
 }
 
 /// The shadows of the puppets among `casters` that have an outline, largest on the screen first, and the indices of
@@ -308,12 +317,12 @@ fn outline_run(
     aspect: f32,
 ) -> (Option<GlowRun>, Vec<usize>) {
     let style = &outlines.style;
-    let mut seen: Vec<(f32, usize, EntityId)> = casters
+    let mut seen: Vec<(f32, usize, Character)> = casters
         .iter()
         .enumerate()
         .filter_map(|(i, c)| {
             let share = share_of(c, camera, aspect)?;
-            (share >= style.cull).then_some((share, i, c.puppet?))
+            (share >= style.cull).then_some((share, i, c.character?))
         })
         .collect();
     seen.sort_by(|a, b| b.0.total_cmp(&a.0));

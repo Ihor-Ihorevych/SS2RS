@@ -707,7 +707,7 @@ impl PuppetDraws {
                 Some(crate::blob_shadow::Caster {
                     transform: slot.transform,
                     bounds,
-                    puppet: Some(*id),
+                    character: Some(crate::blob_shadow::Character::Puppet(*id)),
                 })
             })
             .collect()
