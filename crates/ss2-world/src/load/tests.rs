@@ -2670,7 +2670,7 @@ fn append_uv_stream_takes_the_named_map() {
     use ss2_format_bmf::MaterialRef;
     let surface = Surface {
         indices: vec![0, 1, 2],
-        positions: vec![[0.0; 3]; 3],
+        positions: vec![[7.0, 8.0, 9.0]; 3],
         normals: vec![[0.0, 1.0, 0.0]; 3],
         tangents: None,
         uv_sets: vec![
@@ -2688,9 +2688,9 @@ fn append_uv_stream_takes_the_named_map() {
     let mut uvs = Vec::new();
     append_uv_stream(&mut uvs, &surface, Some(4));
     assert_eq!(uvs, [[0.0, 0.0], [3.0, 1.0], [4.0, 1.0]]);
-    // An unknown map takes the first stream.
+    // A map the surface lacks is read at the vertices' positions, as the original does (T04-138).
     append_uv_stream(&mut uvs, &surface, Some(7));
-    assert_eq!(&uvs[3..], &[[0.5, 0.5]; 3]);
+    assert_eq!(&uvs[3..], &[[7.0, 8.0]; 3]);
 }
 
 /// A shade config like the zap gun's nozzle (T04-067): full bright, a gradient on its constant colour, a mapped base
