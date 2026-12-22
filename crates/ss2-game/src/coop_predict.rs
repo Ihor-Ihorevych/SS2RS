@@ -50,7 +50,7 @@ use ss2_sim::EntityId;
 use super::PlaySession;
 use super::coop_replication::{POSITION_UNIT, PlayerNet};
 use crate::coop::{NetInput, PlayerSlot, TICK_HZ};
-use crate::entities::replica::BodyNet;
+use crate::entities::replica::{BodyNet, WorldNet};
 
 /// How many predicted ticks are kept (about two seconds).
 pub const HISTORY: usize = 128;
@@ -530,14 +530,14 @@ impl PlaySession {
             return;
         };
         let at = (i64::from(tick) + gap) as f64;
-        self.mechanisms_at(at, near.then_some(self.walker.position));
+        self.mechanisms_at(at, near.then_some(&[self.walker.position]));
         if !near && let Some(r) = self.replica.as_mut() {
             r.remote.mechanisms_at = Some(at);
         }
     }
 
     /// Whether anything moved.
-    fn mechanisms_at(&mut self, host_tick: f64, near: Option<Vec3>) -> bool {
+    fn mechanisms_at(&mut self, host_tick: f64, near: Option<&[Vec3]>) -> bool {
         let moved = self.gameplay.replica_mechanisms_at(host_tick, near);
         if moved {
             self.physics.set_dynamic(self.gameplay.colliders());
@@ -566,27 +566,30 @@ impl PlaySession {
         self.door_rider = self.gameplay.door_rider_on(ground, self.walker.position);
     }
 
-    /// The other players are drawn at the render time, the lifts later, with the local player: one who
-    /// stands on a lift is drawn on it, not under or over it (T08-015).
-    fn keep_on_lifts(&mut self, players: &mut [(u8, PlayerPose)]) {
+    /// The other players and the puppets are drawn at the render time, the lifts later, with the local player: one
+    /// who stands on a lift is drawn on it, not under or over it (T08-015, T08-088).
+    fn keep_on_lifts(&mut self, players: &mut [(u8, PlayerPose)], puppets: &mut [(u64, BodyPose)]) {
         let Some((render, drawn)) = self.replica.as_ref().and_then(|r| {
             let t = r.remote.render_time_us? as f64 * f64::from(TICK_HZ) / 1.0e6;
             Some((t, r.remote.mechanisms_at?))
         }) else {
             return;
         };
-        let mut moved = false;
+        let mut standing: Vec<&mut Vec3> = Vec::new();
+        for (_, pose) in players.iter_mut().filter(|(_, p)| p.grounded) {
+            standing.push(&mut pose.feet);
+        }
+        // The matrix of a puppet goes with it below.
+        let before: Vec<Vec3> = puppets.iter().map(|(_, p)| p.position).collect();
+        standing.extend(puppets.iter_mut().map(|(_, p)| &mut p.position));
+        let feet: Vec<Vec3> = standing.iter().map(|p| **p).collect();
+        // Nothing near them moves.
+        if feet.is_empty() || !self.mechanisms_at(render, Some(&feet)) {
+            return;
+        }
         let mut riding = Vec::new();
-        for (i, (_, pose)) in players.iter().enumerate() {
-            if !pose.grounded {
-                continue;
-            }
-            moved |= self.mechanisms_at(render, Some(pose.feet));
-            // Nothing near him moves.
-            if !moved {
-                continue;
-            }
-            let Some(ray) = Ray::new(pose.feet + Vec3::Y * LIFT_PROBE, Vec3::NEG_Y) else {
+        for (i, feet) in feet.iter().enumerate() {
+            let Some(ray) = Ray::new(*feet + Vec3::Y * LIFT_PROBE, Vec3::NEG_Y) else {
                 continue;
             };
             let filter = QueryFilter {
@@ -598,14 +601,14 @@ impl PlaySession {
                 riding.push((i, on));
             }
         }
-        if !moved {
-            return;
-        }
         self.mechanisms_at(drawn, None);
         for (i, on) in riding {
-            if let Some((to, _)) = self.gameplay.carry_rider(on, players[i].1.feet) {
-                players[i].1.feet = to;
+            if let Some((to, _)) = self.gameplay.carry_rider(on, feet[i]) {
+                *standing[i] = to;
             }
+        }
+        for ((_, pose), before) in puppets.iter_mut().zip(before) {
+            pose.translation += pose.position - before;
         }
     }
 
@@ -686,16 +689,14 @@ impl PlaySession {
 
     /// Feed the interpolators the remote entities of a snapshot of host tick `tick`.
     ///
-    /// `partial`: the puppets listed are only those the host chose to send (T08-051); the others
-    /// stay, and only the ids in `destroyed` (host ids) are forgotten.
+    /// In a partial `world` the puppets listed are only those the host chose to send (T08-051); the others
+    /// stay, and only the ids it says are destroyed are forgotten.
     pub(super) fn remote_push(
         &mut self,
         tick: u32,
         players: &[PlayerNet],
         puppets: &[PuppetRef],
-        props: &[BodyNet],
-        partial: bool,
-        destroyed: &[u64],
+        world: &WorldNet,
     ) {
         let Some(r) = self.replica.as_mut() else {
             return;
@@ -712,17 +713,21 @@ impl PlaySession {
             .iter()
             .map(|p| (p.id.to_u64(), BodyPose::of(p.position, &p.transform)))
             .collect();
-        if partial {
-            w.puppets.push_some(tick, &bodies, destroyed);
+        let destroyed: Vec<u64> = world.destroyed.iter().map(|id| id.to_u64()).collect();
+        if world.partial {
+            w.puppets.push_some(tick, &bodies, &destroyed);
         } else {
             w.puppets.push_all(tick, &bodies);
         }
-        // T08-015: a prop that no snapshot lists any more has not moved.
-        let bodies: Vec<(u64, BodyPose)> = props
-            .iter()
-            .map(|p| (p.id.to_u64(), BodyPose::of(p.position, &p.transform)))
-            .collect();
-        w.props.push_some(tick, &bodies, &[]);
+        let placed = |bodies: &[BodyNet]| -> Vec<(u64, BodyPose)> {
+            bodies
+                .iter()
+                .map(|p| (p.id.to_u64(), BodyPose::of(p.position, &p.transform)))
+                .collect()
+        };
+        // T08-015: a prop that no snapshot lists any more has not moved, nor has an item (T08-088).
+        w.props.push_some(tick, &placed(&world.props), &[]);
+        w.items.push_some(tick, &placed(&world.items), &destroyed);
     }
 
     /// Put the remote players and the puppets where the interpolators say they are at the render
@@ -745,7 +750,7 @@ impl PlaySession {
                 Some((k, pose))
             })
             .collect();
-        let bodies: Vec<(u64, BodyPose)> = at
+        let mut bodies: Vec<(u64, BodyPose)> = at
             .map(|t| {
                 r.remote
                     .puppets
@@ -754,28 +759,33 @@ impl PlaySession {
                     .collect()
             })
             .unwrap_or_default();
-        // T08-015: never past the newest pose: a prop that lies still is not listed again.
-        let props: Vec<(u64, Mat4)> = at
-            .map(|t| {
-                let w = &r.remote.props;
-                w.keys()
-                    .filter_map(|k| {
-                        let (newest, last) = w.newest_with_tick(k)?;
-                        let pose = if t >= tick_time_us(newest) {
-                            last
-                        } else {
-                            w.placement(k, t)?
-                        };
-                        Some((k, pose.transform()))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        // T08-015: never past the newest pose: a prop or an item that lies still is not listed again.
+        let loose = |w: &RemoteInterpolator<u64, BodyPose>| -> Vec<(u64, Mat4)> {
+            let Some(t) = at else {
+                return Vec::new();
+            };
+            w.keys()
+                .filter_map(|k| {
+                    let (newest, last) = w.newest_with_tick(k)?;
+                    let pose = if t >= tick_time_us(newest) {
+                        last
+                    } else {
+                        w.placement(k, t)?
+                    };
+                    Some((k, pose.transform()))
+                })
+                .collect()
+        };
+        let (props, items) = (loose(&r.remote.props), loose(&r.remote.items));
         for (id, transform) in props {
             self.gameplay_mut()
                 .replica_show_prop(EntityId::from_u64(id), transform);
         }
-        self.keep_on_lifts(&mut players);
+        for (id, transform) in items {
+            self.gameplay_mut()
+                .replica_show_item(EntityId::from_u64(id), transform);
+        }
+        self.keep_on_lifts(&mut players, &mut bodies);
         for (id, pose) in bodies {
             self.gameplay_mut().replica_place_puppet(
                 EntityId::from_u64(id),
@@ -934,6 +944,7 @@ pub struct RemoteWorld {
     pub(super) players: RemoteInterpolator<u8, PlayerPose>,
     pub(super) puppets: RemoteInterpolator<u64, BodyPose>,
     pub(super) props: RemoteInterpolator<u64, BodyPose>,
+    pub(super) items: RemoteInterpolator<u64, BodyPose>,
     pub(super) render_time_us: Option<u64>,
     /// The host's tick minus the client's tick of the same step (T08-015); `None` before the first
     /// acknowledged input.

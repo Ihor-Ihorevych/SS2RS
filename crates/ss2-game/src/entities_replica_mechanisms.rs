@@ -64,8 +64,8 @@ impl GameplayWorld {
 
     /// Put the doors and movers where the host has them at `tick` (a host tick; between two ticks
     /// too). Returns whether any of them moved: the colliders must then be made again. With `near`,
-    /// nothing is done unless one that moves is within reach of that point.
-    pub(crate) fn replica_mechanisms_at(&mut self, tick: f64, near: Option<Vec3>) -> bool {
+    /// nothing is done unless one that moves is within reach of one of those points.
+    pub(crate) fn replica_mechanisms_at(&mut self, tick: f64, near: Option<&[Vec3]>) -> bool {
         let kept = &self.replica_mechanisms.kept;
         let i = kept.partition_point(|k| f64::from(k.tick) <= tick);
         let Some(from) = kept.get(i.saturating_sub(1)) else {
@@ -91,7 +91,7 @@ impl GameplayWorld {
             mover.tick(ahead as f32 * step);
         }
         let close = |at: Option<Vec3>| match (near, at) {
-            (Some(p), Some(at)) => at.distance(p) < REACH,
+            (Some(points), Some(at)) => points.iter().any(|p| at.distance(*p) < REACH),
             _ => true,
         };
         let moved = doors.iter().any(|(id, d)| {
