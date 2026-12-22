@@ -33,6 +33,7 @@ mod author.
 ### Fixed
 
 - No more hitch when something shiny or glowing of a new kind comes into view for the first time: its shaders are prepared while the level loads.
+- Co-op: the game no longer hitches each time an enemy appears or dies, nor when somebody joins, and a fallen teammate stays down instead of falling over again.
 - Enemies need a moment to get up to speed, and skid on when they run past you or stop, each by its own numbers. They used to start and stop dead.
 - The relief on shiny things (weapons, armour, machines, waterfalls) is lit from the right side and smoothly: bumps looked like dents.
 - Debris tumbles, slides and comes to lie on a side; beams and planks used to stop dead standing on end or at a slant. Lower detail keeps fewer pieces.
