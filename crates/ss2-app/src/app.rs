@@ -3600,10 +3600,7 @@ impl App {
                                 &mut after_puppets,
                             );
                             // T08-041: and the bodies of the other players.
-                            playing.seat_bodies = others
-                                .iter()
-                                .map(|s| (*s, puppet_render::PlayerBody::for_other_player()))
-                                .collect();
+                            crate::puppet_render::keep_seats(&mut playing.seat_bodies, &others);
                             for (seat, body) in &mut playing.seat_bodies {
                                 body.wear(vfs, playing.session.player_look(*seat));
                                 body.add(
@@ -4294,7 +4291,7 @@ impl App {
                         glow.extend(playing.player_body.flash_glow(
                             renderer,
                             vfs,
-                            &playing.puppet_cache,
+                            &mut playing.puppet_cache,
                             playing.animation_time as f32,
                         ));
                     }
@@ -4305,7 +4302,7 @@ impl App {
                             glow.extend(body.flash_glow(
                                 renderer,
                                 vfs,
-                                &playing.puppet_cache,
+                                &mut playing.puppet_cache,
                                 playing.animation_time as f32,
                             ));
                         }

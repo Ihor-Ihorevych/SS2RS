@@ -110,6 +110,7 @@ impl Entry {
         playing: &mut Playing,
         sound: &mut AppAudio,
         combo: bool,
+        bodies: bool,
     ) -> Result<bool, String> {
         let began = Instant::now();
         self.frames += 1;
@@ -119,7 +120,7 @@ impl Entry {
                 if upload.step(renderer, playing.session.scene(), &self.textures) {
                     "texture"
                 } else {
-                    self.finish_world(renderer, vfs, playing, combo)?;
+                    self.finish_world(renderer, vfs, playing, combo, bodies)?;
                     "world"
                 }
             } else if let Some(next) = self.steps.pop_front() {
@@ -155,6 +156,7 @@ impl Entry {
         vfs: Option<&dyn Vfs>,
         playing: &mut Playing,
         combo: bool,
+        bodies: bool,
     ) -> Result<(), String> {
         let Some(upload) = self.upload.take() else {
             return Ok(());
@@ -192,7 +194,7 @@ impl Entry {
         );
         // T03-047: and what a spawner or a weapon switch would read in play.
         steps.extend(
-            level_preload::steps(gameplay, playing.weapons.as_ref(), combo)
+            level_preload::steps(gameplay, playing.weapons.as_ref(), combo, bodies)
                 .into_iter()
                 .map(Step::Play),
         );
@@ -317,8 +319,9 @@ impl super::App {
             _ => return Ok(false),
         };
         let combo = combo_option(self.combo_weapons, &self.state.settings);
+        let bodies = self.coop.is_some() || playing.session.renders_in_third_person();
         if entry
-            .frame(renderer, vfs, playing, &mut self.sound, combo)
+            .frame(renderer, vfs, playing, &mut self.sound, combo, bodies)
             .map_err(|e| format!("cannot upload {}: {e}", playing.name))?
         {
             self.forget_dropped_input();
