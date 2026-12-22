@@ -19,7 +19,7 @@ untried. The APK is debug-signed, a stand-in for a store product.
 | `[profile.android]` | Optimised, no debug info, stripped. A plain debug APK is a gigabyte and far too slow to play. |
 
 The manifest asks for API 26 (Android 8) or newer, targets 35, locks the screen to sensor landscape with the full-screen
-theme, makes Vulkan optional (wgpu falls back to GLES) and requests **no permissions**.
+theme, makes Vulkan optional (wgpu falls back to GLES) and requests the network (`INTERNET`, for co-op, T08-086) and the storage permissions described below.
 
 ## Building it yourself
 

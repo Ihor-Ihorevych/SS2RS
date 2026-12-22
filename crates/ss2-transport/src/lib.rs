@@ -52,6 +52,7 @@ pub mod impaired;
 pub mod lan;
 pub mod link_quality;
 pub mod loopback;
+pub mod tcp;
 pub mod udp;
 pub mod wire;
 
@@ -63,4 +64,5 @@ pub use impaired::Impaired;
 pub use lan::{DISCOVERY_PORT, LanBrowser, LanResponder};
 pub use link_quality::LinkQuality;
 pub use loopback::{Impairment, LoopbackNet, LoopbackTransport};
+pub use tcp::{Socket, TcpClient, TcpHost};
 pub use udp::UdpTransport;

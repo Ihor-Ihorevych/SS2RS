@@ -143,6 +143,29 @@ fn client_app(port: u16) -> CoopApp {
     CoopApp::start(&args, "").unwrap()
 }
 
+/// T08-086: a player who comes in through the TCP port (as a tunnel program connects) gets a seat like one on UDP.
+#[test]
+fn a_client_joins_through_a_tcp_tunnel_address() {
+    let mut app = host_app("room");
+    let mut game = session();
+    app.level_started(&mut game, "room");
+    let mut client = ClientSide::new(host_port(&app), Duration::ZERO);
+    let args = CoopArgs {
+        role: CoopRole::Client {
+            addr: format!("tcp://127.0.0.1:{}", host_port(&app)),
+        },
+        name: "Phone".into(),
+    };
+    client.app = Some(CoopApp::start(&args, "").unwrap());
+    let mut host = Some((app, game));
+    assert!(run_until(&mut host, &mut client, 20, |h, c| {
+        c.session.is_some()
+            && h.as_ref()
+                .is_some_and(|(_, s)| s.player_name(PlayerSlot(1)) == Some("Phone"))
+    }));
+    assert_eq!(client.loaded, ["room"]);
+}
+
 /// What `App` does around a client's `CoopApp`: waits without a level, loads the level it is told (taking `load` of
 /// real time), builds the session, and plays.
 struct ClientSide {

@@ -104,6 +104,7 @@ impl App {
         if let Some(address) = &self.coop_ux.prefs.address {
             screen.set_remembered_address(address);
         }
+        screen.set_paste_button(cfg!(target_os = "android"));
         self.coop_screen = Some(screen);
         self.coop_ux.search = None;
     }
@@ -191,6 +192,12 @@ impl App {
                 self.coop_screen = None;
                 self.coop_ux.search = None;
             }
+            CoopMenuCommand::Paste => {
+                let text = self.wizard_keys.clipboard_text();
+                if let Some(screen) = &mut self.coop_screen {
+                    screen.paste_address(text.as_deref());
+                }
+            }
             CoopMenuCommand::Start(request) => self.coop_start(&request),
         }
     }
@@ -269,5 +276,9 @@ mod tests {
         assert_eq!(with_default_port("[::1]:27000"), "[::1]:27000");
         assert_eq!(with_default_port("host:27000"), "host:27000");
         assert_eq!(with_default_port("host"), "host:25600");
+        assert_eq!(
+            with_default_port("tcp://0.tcp.eu.ngrok.io:12345"),
+            "tcp://0.tcp.eu.ngrok.io:12345"
+        );
     }
 }
