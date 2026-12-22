@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use android_activity::AndroidApp;
 use jni::errors::Result as JniResult;
-use jni::objects::JObject;
+use jni::objects::{JObject, JString};
 use jni::{Env, JValue, jni_sig, jni_str};
 use ss2_platform::system_ui::{SafeInsets, SystemUi};
 
@@ -166,6 +166,60 @@ fn read_insets(env: &mut Env, activity: &JObject) -> JniResult<SafeInsets> {
     })
 }
 
+/// The text of the clipboard's first item (T08-086). Android lets only the app in front read it.
+fn read_clipboard(env: &mut Env, activity: &JObject) -> JniResult<Option<String>> {
+    let service = env.new_string("clipboard")?;
+    let manager = env
+        .call_method(
+            activity,
+            jni_str!("getSystemService"),
+            jni_sig!("(Ljava/lang/String;)Ljava/lang/Object;"),
+            &[JValue::Object(&service)],
+        )?
+        .l()?;
+    let clip = env
+        .call_method(
+            &manager,
+            jni_str!("getPrimaryClip"),
+            jni_sig!("()Landroid/content/ClipData;"),
+            &[],
+        )?
+        .l()?;
+    if clip.is_null() {
+        return Ok(None);
+    }
+    // A clip always has at least one item.
+    let item = env
+        .call_method(
+            &clip,
+            jni_str!("getItemAt"),
+            jni_sig!("(I)Landroid/content/ClipData$Item;"),
+            &[JValue::Int(0)],
+        )?
+        .l()?;
+    let chars = env
+        .call_method(
+            &item,
+            jni_str!("coerceToText"),
+            jni_sig!("(Landroid/content/Context;)Ljava/lang/CharSequence;"),
+            &[JValue::Object(activity)],
+        )?
+        .l()?;
+    if chars.is_null() {
+        return Ok(None);
+    }
+    let text = env
+        .call_method(
+            &chars,
+            jni_str!("toString"),
+            jni_sig!("()Ljava/lang/String;"),
+            &[],
+        )?
+        .l()?;
+    let text = env.cast_local::<JString>(text)?;
+    Ok(Some(text.try_to_string(env)?))
+}
+
 impl SystemUi for AndroidSystemUi {
     fn enter_immersive(&self) {
         let app = self.app.clone();
@@ -199,5 +253,12 @@ impl SystemUi for AndroidSystemUi {
         });
         *cached = Some((now, insets));
         insets
+    }
+
+    fn clipboard_text(&self) -> Option<String> {
+        with_activity(&self.app, read_clipboard).unwrap_or_else(|error| {
+            tracing::warn!("the clipboard was not read: {error}");
+            None
+        })
     }
 }

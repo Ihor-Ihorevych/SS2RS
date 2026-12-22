@@ -124,6 +124,10 @@ pub fn extract_args(args: Vec<String>) -> Result<(Option<CoopArgs>, Vec<String>)
 
 /// `HOST` becomes `HOST:25600`; `HOST:PORT`, `[::1]:PORT` stay.
 pub(crate) fn with_default_port(addr: &str) -> String {
+    // T08-086: a tunnel's address (`tcp://HOST:PORT`) has its own port.
+    if ss2_ui::coop_addr::tunnel_target(addr).is_some() {
+        return addr.trim().to_owned();
+    }
     let has_port = match addr.strip_prefix('[') {
         Some(rest) => rest.contains("]:"),
         None => addr.matches(':').count() == 1,

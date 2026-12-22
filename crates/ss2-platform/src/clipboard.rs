@@ -3,7 +3,7 @@
 //!
 //! On Windows it reads `CF_UNICODETEXT` through `windows-sys` (the only `unsafe` of this crate, in the small `win32` module below).
 //! `winit` has no clipboard, and the clipboard crates either bring a licence the workspace does not allow (`arboard` needs
-//! `clipboard-win`, BSL-1.0) or a much larger dependency tree. On other systems there is no clipboard yet: [`SystemClipboard::text`]
+//! `clipboard-win`, BSL-1.0) or a much larger dependency tree. On Android the registered `SystemUi` reads it. On other systems there is no clipboard yet: [`SystemClipboard::text`]
 //! returns `None`, so pasting does nothing (X11 and Wayland need a connection to the display server, macOS the pasteboard; a task of
 //! its own, `docs/roadmap/T10-ui.md`).
 
@@ -28,7 +28,13 @@ fn read_text() -> Option<String> {
     text
 }
 
-#[cfg(not(windows))]
+/// Android's clipboard is reached through the activity, which `ss2-android` registers (T08-086).
+#[cfg(target_os = "android")]
+fn read_text() -> Option<String> {
+    crate::system_ui::system_ui()?.clipboard_text()
+}
+
+#[cfg(not(any(windows, target_os = "android")))]
 fn read_text() -> Option<String> {
     None
 }

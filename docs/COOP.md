@@ -49,7 +49,7 @@ ss2-app --connect 192.168.1.20:27000 --name Bo
 
 ## 3. Network setup
 
-Co-op uses **plain UDP**, one port, default **25600**. Only the host needs to be reachable; clients just send to it.
+Co-op uses **plain UDP**, one port, default **25600** (and TCP through a tunnel, below). Only the host needs to be reachable; clients just send to it.
 
 - **Same room (LAN).** Give the others the host's local address (for example `192.168.1.20`). Windows asks once whether
   `ss2-app` may use the network: allow it on private networks, or the clients see "Connecting..." forever.
@@ -63,6 +63,12 @@ Co-op uses **plain UDP**, one port, default **25600**. Only the host needs to be
 - **Over the internet.** The host forwards **UDP** port 25600 (or the chosen one) on the router to its PC, allows the port in
   the firewall, and gives the others its public IP address. Some providers share one address between many customers
   (carrier-grade NAT); forwarding does not work there.
+- **Through a TCP tunnel (`ngrok`, T08-086).** No router change, works behind carrier-grade NAT. Start hosting, then run
+  `ngrok tcp 25600` on the host's PC (an ngrok account is needed) and give the others the address it prints, whole:
+  `tcp://0.tcp.eu.ngrok.io:12345`. They put it in the Join form (on a phone: copy it, then PASTE ADDRESS) or after
+  `--connect`. The host listens for the tunnel on TCP `127.0.0.1` only, on the same port number as UDP, so nothing new is open on your
+  network; but **anyone who has the address can join** while the tunnel runs, so stop ngrok when you are done. TCP resends what a
+  bad line loses and everything behind it waits: expect more stutter than over UDP, and use UDP when you can.
 - **VPN tools** (Hamachi, ZeroTier, Tailscale and the like) work because they carry plain UDP: everyone joins the same
   virtual network, and the clients use the host's virtual address. Often the easiest way.
 - **Not available yet:** NAT traversal (hole punching), a relay, invite codes, an internet server list. Over the internet

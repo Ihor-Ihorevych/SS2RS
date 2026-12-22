@@ -16,8 +16,8 @@ use ss2_game::play::coop_replication::{self, events as coop_events};
 use ss2_net::protocol::{Handshake, ProtocolVersion, Schema};
 use ss2_net::session::PeerId;
 use ss2_transport::{
-    ClientConfig, ClientEndpoint, ClientEvent, HostConfig, HostEndpoint, HostEvent, Transport,
-    UdpTransport,
+    ClientConfig, ClientEndpoint, ClientEvent, HostConfig, HostEndpoint, HostEvent, Socket,
+    TcpClient, TcpHost, Transport, UdpTransport,
 };
 
 use crate::coop_impair::AppTransport;
@@ -378,24 +378,26 @@ pub fn udp_client(
     Ok(client_over(transport, server, name, now_us))
 }
 
-/// [`udp_host`] with the transport `--bad-network` asks for (T08-044).
+/// [`udp_host`] with the transport `--bad-network` asks for (T08-044), open to a TCP tunnel too (T08-086).
 ///
 /// # Errors
 /// The port could not be bound.
 pub fn app_host(port: u16) -> Result<HostRuntime<NetHostLink<AppTransport>>, String> {
     let udp = UdpTransport::bind(("0.0.0.0", port))
         .map_err(|e| format!("--host: cannot listen on UDP port {port}: {e}"))?;
-    let mut cfg = HostConfig::new(handshake());
-    cfg.max_players = max_players();
-    cfg.tick_hz = TICK_HZ;
-    cfg.mod_hash = MOD_HASH;
-    Ok(HostRuntime::new(NetHostLink::new(HostEndpoint::new(
-        AppTransport::new(udp),
-        cfg,
-    ))))
+    // T08-086: a tunnel program on this PC (`ngrok tcp PORT`) connects here. Without it the game goes on over UDP.
+    let tcp = udp
+        .local_addr()
+        .and_then(|a| TcpHost::bind(a.port()))
+        .map_err(|e| tracing::warn!(error = %e, "co-op: no TCP tunnel into this game"));
+    let socket = match tcp {
+        Ok(tcp) => Socket::Host(udp, tcp),
+        Err(()) => Socket::Udp(udp),
+    };
+    Ok(host_over(AppTransport::new(socket)))
 }
 
-/// [`udp_client`] with the transport `--bad-network` asks for (T08-044).
+/// [`udp_client`] with the transport `--bad-network` asks for (T08-044); a `tcp://HOST:PORT` address goes through a tunnel.
 ///
 /// # Errors
 /// The address does not resolve or no socket could be opened.
@@ -404,6 +406,10 @@ pub fn app_client(
     name: &str,
     now_us: u64,
 ) -> Result<ClientRuntime<NetClientLink<AppTransport>>, String> {
+    if let Some(target) = ss2_ui::coop_addr::tunnel_target(addr) {
+        let transport = AppTransport::new(Socket::Tunnel(TcpClient::connect(target)));
+        return Ok(client_over(transport, TcpClient::SERVER, name, now_us));
+    }
     let remote: SocketAddr = addr
         .to_socket_addrs()
         .map_err(|e| format!("--connect: cannot resolve {addr:?}: {e}"))?
@@ -412,7 +418,12 @@ pub fn app_client(
     let mut udp = UdpTransport::bind_for(remote)
         .map_err(|e| format!("--connect: cannot open a UDP socket: {e}"))?;
     let server = udp.connect_to(remote);
-    Ok(client_over(AppTransport::new(udp), server, name, now_us))
+    Ok(client_over(
+        AppTransport::new(Socket::Udp(udp)),
+        server,
+        name,
+        now_us,
+    ))
 }
 
 /// A client runtime over any transport (the tests use the loopback).

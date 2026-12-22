@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 
 use ss2_net::netsim::LinkConfig;
 use ss2_net::session::PeerId;
-use ss2_transport::{Impaired, Transport, TransportError, UdpTransport};
+use ss2_transport::{Impaired, Socket, Transport, TransportError};
 
 /// The presets, by the word the flag takes.
 pub const PRESETS: &[&str] = &["lan", "broadband", "lte", "wifi", "satellite", "bad"];
@@ -88,22 +88,22 @@ fn parse(args: Vec<String>) -> Result<Parsed, String> {
     Ok((chosen, rest))
 }
 
-/// The UDP transport of a co-op run: plain, or behind the simulated link of `--bad-network`.
+/// The transport of a co-op run: plain, or behind the simulated link of `--bad-network`.
 pub enum AppTransport {
     /// The socket as it is.
-    Plain(UdpTransport),
+    Plain(Socket),
     /// The socket behind a simulated bad link.
-    Impaired(Box<Impaired<UdpTransport>>),
+    Impaired(Box<Impaired<Socket>>),
 }
 
 impl AppTransport {
-    /// Wraps `udp` as the flag says.
-    pub fn new(udp: UdpTransport) -> Self {
+    /// Wraps `socket` as the flag says.
+    pub fn new(socket: Socket) -> Self {
         match chosen() {
             Some((_, link)) => {
-                Self::Impaired(Box::new(Impaired::new(udp, link.clone(), 0x5353_3252)))
+                Self::Impaired(Box::new(Impaired::new(socket, link.clone(), 0x5353_3252)))
             }
-            None => Self::Plain(udp),
+            None => Self::Plain(socket),
         }
     }
 }
