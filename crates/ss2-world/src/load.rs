@@ -2769,6 +2769,18 @@ impl Loader<'_> {
                     PassProgram::Shade(self.shade(config, uv_map, extra)?),
                 )
             }
+            "CPixelightShaderArgs" => {
+                // T04-106: a normal-mapped config after the first, as a shade pass of its diffuse texture on the
+                // mesh's coordinates (a waterfall's second layer); the normal map's lighting is not modelled.
+                if config.uv_map_of(10) != uv_map {
+                    return None;
+                }
+                let texture = self.texture_param(config, 10)?;
+                (
+                    Some(texture),
+                    PassProgram::Shade(self.pixelight_shade(config, false)?),
+                )
+            }
             "CSpecularShaderArgs" => {
                 let has = |m: u32| {
                     matches!(
@@ -2997,6 +3009,13 @@ impl Loader<'_> {
     /// material of its constant colour and diffuse mapping alone (RFC 0013 amendment 22: the `1_1_jungle` waterfalls
     /// scroll); `None` for the others, which keep their plain look.
     fn scrolling_pixelight(&mut self, config: &ShaderConfig) -> Option<ShadeMaterial> {
+        self.pixelight_shade(config, true)
+    }
+
+    /// A normal-mapped (`CPixelightShaderArgs`) config as a shade material of its constant colour and diffuse mapping
+    /// alone (the normal map's lighting is not modelled): with its modifiers when it has some that move or recolour the
+    /// diffuse texture, and without them only when `animated` is not asked for (T04-106: a later config drawn as a pass).
+    fn pixelight_shade(&mut self, config: &ShaderConfig, animated: bool) -> Option<ShadeMaterial> {
         let float = |member: u32, default: f32| match config.param(member) {
             Some(Param::Float(v)) if v.is_finite() => *v,
             _ => default,
@@ -3012,7 +3031,10 @@ impl Loader<'_> {
         ) {
             return None;
         }
-        let animation = shade_animation(config, base, pixelight_target)?;
+        let animation = shade_animation(config, base, pixelight_target);
+        if animated && animation.is_none() {
+            return None;
+        }
         let colour = match config.param(1) {
             Some(Param::Color(c)) => *c,
             _ => 0xFF7F_7F7F,
@@ -3029,7 +3051,7 @@ impl Loader<'_> {
             add: None,
             second_uv: [false; 4],
             third_uv: [false; 4],
-            animation: Some(animation),
+            animation,
         })
     }
 

@@ -3217,6 +3217,49 @@ fn a_first_specular_or_reflection_config_is_drawn_by_its_own_program() {
     )]);
     let (id, _, _) = loader.material(Some(&plain));
     assert!(loader.materials[id as usize].passes.is_empty());
+
+    // T04-106: a normal-mapped (pixelight) config after the first is a shade pass of its diffuse texture, on the
+    // mesh's coordinates only.
+    let windows = preset(vec![
+        config(
+            ShaderClass::Reflection,
+            "CReflectionShaderArgs",
+            vec![
+                (2, tex("Cube.tex")),
+                (20, tex("Bump.tex")),
+                (21, Param::UvMap(4)),
+            ],
+        ),
+        config(
+            ShaderClass::PolyBump,
+            "CPixelightShaderArgs",
+            vec![
+                (1, Param::Color(0xFF7F_7F7F)),
+                (10, tex("Windows.tex")),
+                (11, Param::UvMap(4)),
+            ],
+        ),
+        config(
+            ShaderClass::PolyBump,
+            "CPixelightShaderArgs",
+            vec![(10, tex("Elsewhere.tex")), (11, Param::UvMap(2))],
+        ),
+    ]);
+    let (id, _, _) = loader.material(Some(&windows));
+    let kinds: Vec<(bool, &str)> = loader.materials[id as usize]
+        .passes
+        .iter()
+        .map(|p| match p.program {
+            PassProgram::Shade(_) => (p.replaces_base, "shade"),
+            PassProgram::Specular(_) => (p.replaces_base, "specular"),
+            PassProgram::Reflection(_) => (p.replaces_base, "reflection"),
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        [(true, "reflection"), (false, "shade")],
+        "the pixelight config on the mesh's map; the one on another map is left out"
+    );
 }
 
 /// T04-083: a reflection config with a bump map and a height map (`.30`) is drawn by its parallax variant, with the
