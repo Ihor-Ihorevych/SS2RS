@@ -471,6 +471,7 @@ impl GameplayWorld {
                         };
                         let position = p.position;
                         self.sounds.push(crate::world_sounds::WorldSound::Voice {
+                            entity: t,
                             sound: sound.to_owned(),
                             position,
                             volume,

@@ -1223,7 +1223,12 @@ impl AppAudio {
             for request in &said {
                 sounds.enemies.say(audio, vfs, request);
             }
-            sounds.enemies.sync(audio, vfs, session.gameplay());
+            let gameplay = session.gameplay();
+            sounds.enemies.lines(audio, vfs, gameplay, &broke);
+            sounds
+                .enemies
+                .follow(audio, &|id| gameplay.puppet_voice_place(id));
+            sounds.enemies.sync(audio, vfs, gameplay);
             sounds.fight.world(audio, vfs, &broke);
             sounds.player.listen_at(session.camera().position);
             sounds.player.world(audio, vfs, &broke);

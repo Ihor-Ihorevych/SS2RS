@@ -4210,6 +4210,13 @@ impl GameplayWorld {
         self.puppets.get(&id).filter(|p| p.present())
     }
 
+    /// Where the voice of the puppet `id` is and whether it lives (T09-258): hidden ones and bodies too, `None` for one
+    /// that is gone.
+    #[must_use]
+    pub fn puppet_voice_place(&self, id: EntityId) -> Option<(Vec3, bool)> {
+        self.puppets.get(&id).map(|p| (p.position, p.alive))
+    }
+
     /// The same puppet, mutably (e.g. to set [`PuppetRuntime::attack`] directly, without going
     /// through [`GameplayWorld::resolve_enemy_attacks`]'s own `.ep` read — a caller with its own
     /// source of per-enemy numbers, or a test).

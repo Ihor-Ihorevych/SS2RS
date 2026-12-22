@@ -55,7 +55,7 @@ fn the_range_is_the_voice_s_distance_span() {
         Vec3::new(1.0, 2.0, 3.0),
         (10.0, 50.0)
     ));
-    let voice = enemies.speaking[&id];
+    let voice = enemies.speaking[&id].voice;
     assert_eq!(ranges_of(&audio, voice), (10.0, 50.0));
 }
 
@@ -68,12 +68,12 @@ fn a_new_cry_cuts_the_same_puppet_s_voice_only() {
     let (a, b) = (EntityId::from_u64(1), EntityId::from_u64(2));
     let at = Vec3::ZERO;
     enemies.speak(&mut audio, a, sound, &alt(), at, (10.0, 150.0));
-    let first = enemies.speaking[&a];
+    let first = enemies.speaking[&a].voice;
     enemies.speak(&mut audio, b, sound, &alt(), at, (10.0, 150.0));
-    let other = enemies.speaking[&b];
+    let other = enemies.speaking[&b].voice;
     assert!(audio.is_playing(first) && audio.is_playing(other));
     enemies.speak(&mut audio, a, sound, &alt(), at, (10.0, 150.0));
-    let second = enemies.speaking[&a];
+    let second = enemies.speaking[&a].voice;
     assert!(!audio.is_playing(first), "the first cry was cut");
     assert!(audio.is_playing(second) && audio.is_playing(other));
     assert_eq!(enemies.playing(&audio), 2);
@@ -90,4 +90,64 @@ fn a_cry_of_no_puppet_is_not_cut() {
     enemies.speak(&mut audio, nobody, sound, &alt(), Vec3::ZERO, (10.0, 150.0));
     assert_eq!(enemies.playing(&audio), 2);
     assert!(enemies.speaking.is_empty());
+}
+
+fn place_of(audio: &NullAudio, voice: VoiceId) -> Vec3 {
+    let (_, params) = audio.voice(voice).expect("the voice plays");
+    params.spatial.expect("a placed voice").position
+}
+
+/// T09-258: a voice moves with its puppet and stops with its life; a death cry plays on.
+#[test]
+fn a_voice_moves_with_its_puppet_and_ends_with_it() {
+    let mut audio = NullAudio::new();
+    let mut enemies = EnemyAudio::new();
+    let sound = audio.resources().sound("Sounds/Npc/War01.wav");
+    let id = EntityId::from_u64(7);
+    let range = (10.0, 50.0);
+    enemies.speak(&mut audio, id, sound, &alt(), Vec3::ZERO, range);
+    let first = enemies.speaking[&id].voice;
+    // Not here yet (its snapshot comes later): the line goes on.
+    enemies.follow(&mut audio, &|_| None);
+    assert!(audio.is_playing(first));
+    enemies.follow(&mut audio, &|_| Some((Vec3::X, true)));
+    assert_eq!(place_of(&audio, first), Vec3::X);
+    enemies.follow(&mut audio, &|_| Some((Vec3::X, false)));
+    assert!(!audio.is_playing(first), "the dead say nothing");
+    assert!(enemies.speaking.is_empty());
+
+    enemies.speak(&mut audio, id, sound, &alt(), Vec3::ZERO, range);
+    let cry = enemies.speaking.get_mut(&id).unwrap();
+    (cry.dying, cry.met) = (true, true);
+    let cry = cry.voice;
+    enemies.follow(&mut audio, &|_| None);
+    assert!(audio.is_playing(cry));
+}
+
+/// T09-255, T09-258: a script's line is heard at the volume and pitch the script gave, from the one voice of its
+/// character: its next line or cry cuts it, another character's does not.
+#[test]
+fn a_script_s_line_is_the_character_s_own_voice() {
+    let mut audio = NullAudio::new();
+    let vfs = ss2_vfs::MemoryVfs::new();
+    let world = GameplayWorld::new();
+    let mut enemies = EnemyAudio::new();
+    let (a, b) = (EntityId::from_u64(1), EntityId::from_u64(2));
+    let line = |entity| WorldSound::Voice {
+        entity,
+        sound: "Content/Sounds/Yoohoo.wav".to_owned(),
+        position: Vec3::new(1.0, 0.0, 2.0),
+        volume: 0.5,
+        pitch: 1.25,
+        variation: 0.0,
+    };
+    enemies.lines(&mut audio, &vfs, &world, &[line(a), line(b)]);
+    assert_eq!(audio.playing_count(), 2);
+    let first = enemies.speaking[&a].voice;
+    let (_, params) = audio.voice(first).unwrap();
+    assert_eq!((params.volume, params.pitch), (0.5, 1.25));
+    assert_eq!(place_of(&audio, first), Vec3::new(1.0, 0.0, 2.0));
+    enemies.lines(&mut audio, &vfs, &world, &[line(a)]);
+    assert!(!audio.is_playing(first));
+    assert_eq!(audio.playing_count(), 2);
 }
