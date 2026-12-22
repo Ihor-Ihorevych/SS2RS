@@ -34,6 +34,7 @@ pub(crate) fn offered(r: &RulesSettings) -> Vec<CoopRule> {
         yes_no("WEAPONS STAY", true, r.weapons_stay),
         yes_no("AMMO STAYS", true, r.ammo_stays),
         yes_no("HEALTH AND ARMOR STAY", true, r.health_armor_stay),
+        yes_no("DISABLE SERIOUS BOMBS", true, r.disable_serious_bombs),
     ]
 }
 
@@ -60,7 +61,8 @@ pub(crate) fn chosen(mut r: RulesSettings, values: &[u8]) -> RulesSettings {
             7 => r.enemy_strength_per_player = number as i32,
             8 => r.weapons_stay = on,
             9 => r.ammo_stays = on,
-            _ => r.health_armor_stay = on,
+            10 => r.health_armor_stay = on,
+            _ => r.disable_serious_bombs = on,
         }
     }
     r

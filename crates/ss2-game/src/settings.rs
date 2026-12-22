@@ -393,6 +393,8 @@ pub struct RulesSettings {
     pub ammo_stays: bool,
     /// `sgp_bHealthAndArmorStayInCoop` (co-op, T10-151).
     pub health_armor_stay: bool,
+    /// `sgp_bDisableSeriousBombs` (co-op, T10-151).
+    pub disable_serious_bombs: bool,
 }
 
 impl Default for RulesSettings {
@@ -413,6 +415,7 @@ impl Default for RulesSettings {
             weapons_stay: d.weapons_stay,
             ammo_stays: d.ammo_stays,
             health_armor_stay: d.health_armor_stay,
+            disable_serious_bombs: d.disable_serious_bombs,
         }
     }
 }
@@ -436,13 +439,14 @@ impl RulesSettings {
             weapons_stay: self.weapons_stay,
             ammo_stays: self.ammo_stays,
             health_armor_stay: self.health_armor_stay,
+            disable_serious_bombs: self.disable_serious_bombs,
             ..base
         }
     }
 }
 
 /// The rule rows at the end of the Game page, in screen order, and those of them that only a co-op game uses ([`COOP_ONLY_ROWS`]).
-pub const RULE_ROWS: [&str; 13] = [
+pub const RULE_ROWS: [&str; 14] = [
     "rocket_jumping",
     "infinite_ammo",
     "use_lives",
@@ -456,9 +460,10 @@ pub const RULE_ROWS: [&str; 13] = [
     "weapons_stay",
     "ammo_stays",
     "health_armor_stay",
+    "disable_serious_bombs",
 ];
 /// The rows of [`RULE_ROWS`] that matter only in a co-op game: a host leaves them in `hidden` of [`build_screen_without`] unless the player is hosting.
-pub const COOP_ONLY_ROWS: [&str; 7] = [
+pub const COOP_ONLY_ROWS: [&str; 8] = [
     "friendly_fire",
     "enemy_multiplier_per_player",
     "enemy_strength_per_player",
@@ -466,6 +471,7 @@ pub const COOP_ONLY_ROWS: [&str; 7] = [
     "weapons_stay",
     "ammo_stays",
     "health_armor_stay",
+    "disable_serious_bombs",
 ];
 /// The largest values of the rule rows (their ends).
 const MAX_LIVES_ROW: u32 = 99;
@@ -748,7 +754,7 @@ pub const AUDIO_ROWS: [&str; 6] = [
 ];
 
 /// The names of the rows of the Gameplay tab (T09-002, T09-192, T09-186, T04-052), in screen order.
-pub const GAMEPLAY_ROWS: [&str; 28] = [
+pub const GAMEPLAY_ROWS: [&str; 29] = [
     "difficulty",
     "netricsa_voice",
     "netricsa_subtitles",
@@ -777,6 +783,7 @@ pub const GAMEPLAY_ROWS: [&str; 28] = [
     "weapons_stay",
     "ammo_stays",
     "health_armor_stay",
+    "disable_serious_bombs",
 ];
 /// The names of the rows of the Network tab, in screen order.
 pub const NETWORK_ROWS: [&str; 3] = ["connection_type", "max_bps_down", "max_bps_up"];
@@ -1387,6 +1394,12 @@ fn rule_rows() -> Vec<RowSpec> {
             d.health_armor_stay,
             "Co-op only: every player can take each health and armor item once.",
         ),
+        toggle(
+            "disable_serious_bombs",
+            "Disable Serious Bombs (co-op)",
+            d.disable_serious_bombs,
+            "Co-op only: nobody finds or gets a Serious Bomb.",
+        ),
     ]
 }
 
@@ -1556,6 +1569,10 @@ fn values_of(settings: &GameSettings) -> Vec<(String, String)> {
         ("weapons_stay", on_off(r.weapons_stay).to_owned()),
         ("ammo_stays", on_off(r.ammo_stays).to_owned()),
         ("health_armor_stay", on_off(r.health_armor_stay).to_owned()),
+        (
+            "disable_serious_bombs",
+            on_off(r.disable_serious_bombs).to_owned(),
+        ),
     ] {
         out.push((id.to_owned(), text));
     }
@@ -1957,6 +1974,7 @@ fn read_back(
         weapons_stay: get("weapons_stay")? == "on",
         ammo_stays: get("ammo_stays")? == "on",
         health_armor_stay: get("health_armor_stay")? == "on",
+        disable_serious_bombs: get("disable_serious_bombs")? == "on",
     };
     s.gameplay.mouse_sensitivity = number("mouse_sensitivity")?;
     s.gameplay.invert_mouse = get("invert_mouse")? == "on";

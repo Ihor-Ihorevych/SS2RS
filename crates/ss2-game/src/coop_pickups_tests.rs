@@ -128,6 +128,46 @@ fn with_the_option_off_the_first_taker_takes_it_for_all() {
     assert!(!sees(&host, at), "gone for B too");
 }
 
+/// T10-151: disabled Serious Bombs are hidden on every machine, nobody can take one, and one that is owned is lost.
+#[test]
+fn disabled_serious_bombs_are_gone_for_everybody() {
+    let (mut host, mut client_a, _, at) = team();
+    let bomb = {
+        use ss2_sim::{Record, RecordValue};
+        let class = "SSeriousBombItemEntity";
+        Record {
+            placement: item_record(10, [at.x, at.y, at.z]).placement,
+            ..Record::new(10, class)
+        }
+        .member("CEntityProperties", "4", RecordValue::Text(class.into()))
+        .member("CEntity", "1", RecordValue::Int(10))
+    };
+    for s in [&mut host, &mut client_a] {
+        s.gameplay_mut().spawn_records(std::slice::from_ref(&bomb));
+    }
+    // The host stands clear of the health pack.
+    host.teleport(at + Vec3::new(5.0, 0.0, 0.0));
+    // All that differs between the calls is whether the bomb is listed.
+    let listed = |s: &PlaySession| s.gameplay().alive_items().count();
+    let all = (listed(&host), listed(&client_a));
+    let disable = |host: &mut PlaySession, on| {
+        let rules = host.game_mode_mut().rules_mut();
+        let toggles = crate::rules::GameRuleToggles {
+            disable_serious_bombs: on,
+            ..*rules.toggles()
+        };
+        rules.set_toggles(toggles);
+        // The rules reach the world with the next look for pickups.
+        host.collect_pickups(None);
+    };
+    disable(&mut host, true);
+    send(&host, &mut client_a, 10, A);
+    assert_eq!((listed(&host), listed(&client_a)), (all.0 - 1, all.1 - 1));
+    disable(&mut host, false);
+    send(&host, &mut client_a, 11, A);
+    assert_eq!((listed(&host), listed(&client_a)), all, "and back");
+}
+
 #[test]
 fn a_one_seat_pickup_is_removed_as_before() {
     let (mut host, _) = pair();

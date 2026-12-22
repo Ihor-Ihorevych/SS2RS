@@ -5215,8 +5215,21 @@ impl GameplayWorld {
     }
 
     /// T09-052: sets the co-op pickup rules (`None`: one seat, a taken item is removed).
+    /// T10-151: with the Serious Bombs disabled their pickups are as if every seat had taken them, which is told to the
+    /// clients like any other item that is hidden.
     pub fn set_pickup_rules(&mut self, rules: Option<crate::coop_rules::CoopRules>) {
+        let hides =
+            |r: Option<crate::coop_rules::CoopRules>| r.is_some_and(|r| r.disable_serious_bombs);
+        let (before, now) = (hides(self.pickup_rules), hides(rules));
         self.pickup_rules = rules;
+        if before || now {
+            // A bomb is the first taker's alone: it has no mark of its own to keep.
+            let bombs = self
+                .items
+                .values_mut()
+                .filter(|i| i.effect.is_serious_bomb());
+            bombs.for_each(|i| i.taken = if now { u8::MAX } else { 0 });
+        }
     }
 
     /// Every item pickup still in the world, with the effect its own leaf class would grant

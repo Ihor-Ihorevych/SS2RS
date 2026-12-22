@@ -78,6 +78,7 @@ fn everything_different() -> GameSettings {
         weapons_stay: false,
         ammo_stays: false,
         health_armor_stay: false,
+        disable_serious_bombs: true,
     };
     s.crosshair = CrosshairSettings {
         picture: Some(11),
