@@ -1,5 +1,5 @@
-// The later configs of a material drawn as their own passes (RFC 0013 amendment 26, T04-071): the game's specular and
-// cube-map reflection programs, over what the material's first config drew. The vertex stages are the world shader's
+// The configs of a material drawn as their own passes (RFC 0013 amendments 26 and 40, T04-071, T04-134): the game's
+// specular, cube-map reflection and normal-mapped lighting programs, over what the material's first config drew. The vertex stages are the world shader's
 // (`world.wgsl`), position for position, so a pass lands on exactly the depth its first config wrote.
 
 struct Camera {
@@ -11,27 +11,28 @@ struct Camera {
 };
 
 struct Pass {
-    // x: 0 = specular, 1 = reflection; y: 1 = an sRGB target (textures come in linear); z: what fog fades the pass
+    // x: 0 = specular, 1 = reflection, 2 = normal-mapped; y: 1 = an sRGB target (textures come in linear); z: what fog fades the pass
     // towards (-1: the fog colour); w: the alpha cutoff (0 keeps all).
     kind: vec4<f32>,
     // The stored colour; a: the opacity.
     colour: vec4<f32>,
-    // Specular: rgb the highlight's colour, w its exponent. Reflection: x, y the opacity's angle terms, z the bump's
+    // Specular and normal-mapped: rgb the highlight's colour, w its exponent. Reflection: x, y the opacity's angle terms, z the bump's
     // power, w the shade map's strength.
     a: vec4<f32>,
     // Specular: x the gloss, y 1 = full bright, z 1 = a diffuse map, w 1 = a detail map. Reflection: x 1 = a bump map,
-    // y 1 = a shade map, z 1 = full bright, w 1 = a cube map.
+    // y 1 = a shade map, z 1 = full bright, w 1 = a cube map. Normal-mapped: x the bump strength, z 1 = a diffuse map,
+    // w 1 = a normal map (read through the shade texture's binding).
     b: vec4<f32>,
     // Specular: x 1 = a shade map; y 1 = blended (the alpha is written for the blend unit).
     c: vec4<f32>,
     // The diffuse map's mapping: u' = dot(base_u.xyz, (u, v, 1)), v' likewise.
     base_u: vec4<f32>,
     base_v: vec4<f32>,
-    // The detail (specular) or bump (reflection) map's tiling: uv * xy + zw.
+    // The detail (specular), bump (reflection) or normal (normal-mapped) map's tiling: uv * xy + zw.
     detail_uv: vec4<f32>,
     // The shade map's tiling.
     shade_uv: vec4<f32>,
-    // Reflection's height map (the parallax variant; read through the detail texture's binding): x the factor on its
+    // Reflection's and the normal-mapped program's height map (the parallax variant; read through the detail texture's binding): x the factor on its
     // channels, y what is added, z 1 = present.
     height: vec4<f32>,
 };
@@ -297,11 +298,56 @@ fn reflection(f: VertexOut) -> vec4<f32> {
     return vec4<f32>(c, gloss * opacity);
 }
 
+// What a white light from `towards` adds to the level's light at the unit normal `n`: the irradiance the level's light
+// is made of, which is 1 facing the light.
+fn distant(n: vec3<f32>, towards: vec3<f32>) -> f32 {
+    let d = dot(n, towards);
+    return 0.23529 + 0.47059 * d + 0.29412 * (1.5 * d * d - 0.5);
+}
+
+// The game's normal-mapped lighting program (`docs/re/mtr.md`, "Normal-mapped"): the diffuse map lit by the light
+// around the model, of which the average light's part shines on the bumped normal and the rest on the smooth one, plus
+// that light's highlight times the gloss in the normal map's alpha. With a height map both maps are read where the
+// eye's direction moves their coordinates.
+fn normal_mapped(f: VertexOut) -> vec4<f32> {
+    let n = unit(f.normal);
+    let towards_eye = unit(camera.eye.xyz - f.world);
+    let frame = uv_frame(f.world, f.uv, n, f.tangent);
+    let normal_uv = tile(f.uv, params.detail_uv);
+    let p = vec3<f32>(f.uv, 1.0);
+    let base_uv = vec2<f32>(dot(params.base_u.xyz, p), dot(params.base_v.xyz, p));
+    let height = stored(textureSample(detail_texture, tiled, normal_uv).rgb).xy;
+    let along = vec2<f32>(dot(towards_eye, unit(frame[0])), dot(towards_eye, unit(frame[1])));
+    let offset = (height * params.height.x + params.height.y) * along * params.height.z;
+    let diffuse = texel(base_texture, base_sampler, base_uv + offset, params.b.z);
+    let sampled = textureSample(shade_texture, tiled, normal_uv + offset);
+    var normal = n;
+    var gloss = 1.0;
+    if params.b.w > 0.5 {
+        var t = stored(sampled.rgb) * 2.0 - 1.0;
+        t = vec3<f32>(t.xy * params.b.x, t.z);
+        normal = unit(frame[0] * t.x + frame[1] * t.y + n * t.z);
+        gloss = sampled.a;
+    }
+    // Not lit yet: a constant half light.
+    let lit = camera.fog_range.w > 0.5;
+    let towards = unit(f.towards);
+    let rest = select(vec3<f32>(0.5), f.level - f.light * distant(n, towards), lit);
+    let average = select(vec3<f32>(0.0), f.light, lit);
+    let light = (average * clamp(dot(normal, towards), 0.0, 1.0) + rest) * params.colour.rgb;
+    let h = unit(towards + towards_eye);
+    let highlight = pow(clamp(dot(normal, h), 0.0, 1.0), params.a.w) * gloss;
+    let c = (diffuse.rgb * light + average * params.a.rgb * highlight) * 4.0;
+    return vec4<f32>(max(c, vec3<f32>(0.0)), diffuse.a * params.colour.a);
+}
+
 @fragment
 fn fs_main(f: VertexOut) -> @location(0) vec4<f32> {
     var out: vec4<f32>;
     if params.kind.x < 0.5 {
         out = specular(f);
+    } else if params.kind.x > 1.5 {
+        out = normal_mapped(f);
     } else {
         out = reflection(f);
     }

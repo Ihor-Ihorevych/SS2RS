@@ -271,6 +271,8 @@ pub enum PassProgram {
     Specular(SpecularMaterial),
     /// The cube-map reflection program ([`ReflectionMaterial`]).
     Reflection(ReflectionMaterial),
+    /// The normal-mapped lighting program ([`NormalMappedMaterial`]).
+    NormalMapped(NormalMappedMaterial),
 }
 
 /// A texture tiled over the mesh's coordinates: `uv * (uv[0], uv[1]) + (uv[2], uv[3])`. `T` names the texture: an
@@ -290,6 +292,7 @@ impl PassProgram {
             Self::Shade(s) => s.blend,
             Self::Specular(s) => s.blend,
             Self::Reflection(r) => r.blend,
+            Self::NormalMapped(r) => r.blend,
         }
     }
 }
@@ -317,6 +320,29 @@ pub struct SpecularMaterial<T = u32> {
     pub detail: Option<TiledTexture<T>>,
     /// The shade map; `None`: mid grey.
     pub shade: Option<TiledTexture<T>>,
+}
+
+/// The game's normal-mapped material (`CPixelightShaderArgs`, `docs/re/mtr.md` "Normal-mapped"): a diffuse map lit by
+/// the light around the model, the average light's part of it on the normal map's bumps, plus a highlight (RFC 0013
+/// amendment 40). Worked in stored values like a shade material. A missing diffuse map reads mid grey.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NormalMappedMaterial<T = u32> {
+    /// The diffuse colour as stored (sRGB-encoded RGBA, 0 to 1); its alpha is the opacity.
+    pub colour: [f32; 4],
+    /// The diffuse map's mapping, as [`ShadeMaterial::base_uv`].
+    pub base_uv: [f32; 6],
+    /// The normal map (its alpha is the gloss of the highlight); `None`: the surface's own normal and full gloss.
+    pub normal: Option<TiledTexture<T>>,
+    /// How far the normal map tilts the normal (0 to 1).
+    pub bump_strength: f32,
+    /// The highlight's colour as stored (RGB, 0 to 1); the light's colour multiplies it.
+    pub specular_colour: [f32; 3],
+    /// The highlight's exponent (1 to 127).
+    pub power: f32,
+    /// The height map of the parallax variant, read at the normal map's coordinates; `None`: the plain variant.
+    pub height: Option<HeightMap<T>>,
+    /// How it is laid over what is behind it (the config's `GfuBlendType`).
+    pub blend: ParticleBlend,
 }
 
 /// The game's reflection material (`CReflectionShaderArgs`, `docs/re/mtr.md` "Reflection"): a cube map seen in the
@@ -449,6 +475,8 @@ pub struct WaterMaterial {
     pub wave_strength: f32,
     /// The distance from the eye at which the waves have faded out (at least 1).
     pub flatness: f32,
+    /// Not lit: a constant half light instead of the light around it (RFC 0013 amendment 40).
+    pub full_bright: bool,
     /// What the material's modifiers change over time; `None` for a still surface. The numbers above are its look
     /// before any modifier runs.
     pub animation: Option<Arc<WaterAnimation>>,
@@ -681,6 +709,16 @@ impl MaterialPass {
                         .all(|c| c.is_finite())
                         && layers_ok(&[&r.bump, &r.shade])
                 }
+                PassProgram::NormalMapped(n) => {
+                    n.colour
+                        .iter()
+                        .chain(&n.base_uv)
+                        .chain(&n.specular_colour)
+                        .chain([&n.bump_strength, &n.power])
+                        .chain(n.height.iter().flat_map(|h| [&h.scale, &h.bias]))
+                        .all(|c| c.is_finite())
+                        && layers_ok(&[&n.normal])
+                }
             }
     }
 
@@ -696,6 +734,12 @@ impl MaterialPass {
                 .into_iter()
                 .chain(r.bump.iter().chain(&r.shade).map(|x| x.texture))
                 .chain(r.height.iter().map(|h| h.texture))
+                .collect(),
+            PassProgram::NormalMapped(n) => n
+                .normal
+                .iter()
+                .map(|x| x.texture)
+                .chain(n.height.iter().map(|h| h.texture))
                 .collect(),
         };
         self.texture.into_iter().chain(program)

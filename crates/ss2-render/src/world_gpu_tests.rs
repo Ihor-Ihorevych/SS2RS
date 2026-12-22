@@ -646,6 +646,87 @@ fn a_specular_pass_adds_the_highlight_of_the_average_light() {
     assert!(close(unlit, [255, 0, 0, 255], 2), "{unlit:?}");
 }
 
+/// A normal-mapped material (RFC 0013 amendment 40): a square facing the sun is as bright with a flat normal map as
+/// a model lit by the level is, darker where its normal map leans away from the light, and has a highlight when its
+/// highlight's colour is not black.
+#[test]
+fn a_normal_map_turns_the_average_lights_part_of_the_light() {
+    use ss2_render_api::particles::ParticleBlend;
+    use ss2_render_api::scene_data::{
+        NormalMappedMaterial, SceneLight, SceneLightKind, ShadeMaterial, TiledTexture,
+    };
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((64, 64)) else {
+        return;
+    };
+    let mesh = r.create_mesh(&square()).unwrap();
+    let mut texel = |rgba: [u8; 4]| {
+        r.create_texture(&TextureData {
+            width: 1,
+            height: 1,
+            format: TexelFormat::Rgba8,
+            mips: vec![rgba.to_vec()],
+            repeat_u: true,
+            repeat_v: true,
+            cube: false,
+        })
+        .unwrap()
+    };
+    let flat = texel([128, 128, 255, 255]);
+    // 60 degrees off the surface's normal, along u.
+    let leaning = texel([238, 128, 191, 255]);
+    r.set_lights(Some(vec![SceneLight {
+        colour: 0x40_4040,
+        ambient: 0x10_1010,
+        dark: false,
+        intensity: 1.0,
+        rotation: Quat::IDENTITY,
+        position: Vec3::ZERO,
+        kind: SceneLightKind::Directional {
+            min: Vec3::splat(-100.0),
+            max: Vec3::splat(100.0),
+            shadow: None,
+        },
+    }]))
+    .unwrap();
+    let mut shot = |map: Option<TextureHandle>, specular: f32| {
+        let wall = WorldBatch {
+            passes: vec![crate::PassLook {
+                texture: None,
+                alpha_cutoff: None,
+                program: crate::PassLookProgram::NormalMapped(NormalMappedMaterial {
+                    colour: [1.0; 4],
+                    base_uv: ShadeMaterial::IDENTITY_UV,
+                    normal: map.map(|texture| TiledTexture {
+                        texture,
+                        uv: [1.0, 1.0, 0.0, 0.0],
+                    }),
+                    bump_strength: 1.0,
+                    specular_colour: [specular; 3],
+                    power: 10.0,
+                    height: None,
+                    blend: ParticleBlend::Opaque,
+                }),
+                replaces_base: true,
+            }],
+            ..batch(mesh, RED, -3.0)
+        };
+        r.set_world(vec![wall]).unwrap();
+        let img = r.render_world_to_image(&camera(), None, SKY).unwrap();
+        px(&img, 32, 32)
+    };
+    // (0x40 + 0x10) / 255 of light, the grey diffuse 0.502, times 4: 161.
+    let facing = shot(Some(flat), 0.0);
+    assert!(close(facing, [161, 161, 161, 255], 4), "{facing:?}");
+    let none = shot(None, 0.0);
+    assert!(close(none, facing, 2), "{none:?}");
+    // The sun's part at 60 degrees is a half: (0x20 + 0x10) / 255.
+    let away = shot(Some(leaning), 0.0);
+    assert!(close(away, [96, 96, 96, 255], 5), "{away:?}");
+    let shiny = shot(Some(flat), 0.25);
+    assert!(shiny[0] > facing[0] + 40, "{shiny:?}");
+}
+
 /// A material whose first config is a specular one (RFC 0013 amendment 27) is drawn by that pass in place of its draw:
 /// the red stand-in is not seen, the pass's grey diffuse colour full bright is, and the pass writes depth as the draw
 /// would (a farther square drawn after it stays hidden); blended, it lies over what is behind it instead.

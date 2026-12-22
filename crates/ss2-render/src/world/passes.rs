@@ -14,7 +14,7 @@
 use std::sync::OnceLock;
 
 use ss2_render_api::particles::ParticleBlend;
-use ss2_render_api::scene_data::{ReflectionMaterial, SpecularMaterial};
+use ss2_render_api::scene_data::{NormalMappedMaterial, ReflectionMaterial, SpecularMaterial};
 use ss2_render_api::skinning::SkinnedVertex;
 use wgpu::util::DeviceExt;
 
@@ -51,6 +51,8 @@ pub enum PassLookProgram {
     Specular(SpecularMaterial<TextureHandle>),
     /// The game's cube-map reflection program.
     Reflection(ReflectionMaterial<TextureHandle>),
+    /// The game's normal-mapped lighting program (RFC 0013 amendment 40).
+    NormalMapped(NormalMappedMaterial<TextureHandle>),
 }
 
 impl PassLookProgram {
@@ -60,6 +62,7 @@ impl PassLookProgram {
             Self::Shade(s) => s.blend,
             Self::Specular(s) => s.blend,
             Self::Reflection(r) => r.blend,
+            Self::NormalMapped(n) => n.blend,
         }
     }
 
@@ -69,6 +72,7 @@ impl PassLookProgram {
             Self::Shade(s) => s.blend = blend,
             Self::Specular(s) => s.blend = blend,
             Self::Reflection(r) => r.blend = blend,
+            Self::NormalMapped(n) => n.blend = blend,
         }
     }
 }
@@ -78,7 +82,7 @@ impl PassLookProgram {
 pub(crate) enum PassShader {
     /// The world shader (a shade config).
     World,
-    /// `passes.wgsl` (a specular or reflection config).
+    /// `passes.wgsl` (a specular, reflection or normal-mapped config).
     Program,
 }
 
@@ -451,6 +455,21 @@ fn pass_uniform(
                 u[36..40].copy_from_slice(&[h.scale, h.bias, flag(height), 0.0]);
             }
         }
+        PassLookProgram::NormalMapped(n) => {
+            u[0] = 2.0;
+            u[4..8].copy_from_slice(&n.colour);
+            u[8..11].copy_from_slice(&n.specular_colour);
+            u[11] = n.power;
+            u[12..16].copy_from_slice(&[n.bump_strength, 0.0, flag(base), flag(shade)]);
+            u[20..23].copy_from_slice(&n.base_uv[..3]);
+            u[24..27].copy_from_slice(&n.base_uv[3..]);
+            if let Some(t) = &n.normal {
+                u[28..32].copy_from_slice(&t.uv);
+            }
+            if let Some(h) = &n.height {
+                u[36..40].copy_from_slice(&[h.scale, h.bias, flag(height), 0.0]);
+            }
+        }
     }
     u
 }
@@ -550,6 +569,24 @@ impl WorldGpu {
                         }
                         // The height map takes the detail map's place (binding 3).
                         (None, r.shade, r.cube, r.height.map(|h| h.texture))
+                    }
+                    PassLookProgram::NormalMapped(n) => {
+                        let finite = n
+                            .colour
+                            .iter()
+                            .chain(&n.base_uv)
+                            .chain(&n.specular_colour)
+                            .chain([&n.bump_strength, &n.power])
+                            .chain(n.height.iter().flat_map(|h| [&h.scale, &h.bias]))
+                            .chain(n.normal.iter().flat_map(|t| &t.uv))
+                            .all(|c| c.is_finite());
+                        if !finite {
+                            return Err(RenderError::World(format!(
+                                "a normal-mapped pass with a non-finite number: {n:?}"
+                            )));
+                        }
+                        // The normal map takes the shade map's place (binding 4), the height map the detail map's.
+                        (None, n.normal, None, n.height.map(|h| h.texture))
                     }
                     PassLookProgram::Shade(_) => unreachable!("matched above"),
                 };
