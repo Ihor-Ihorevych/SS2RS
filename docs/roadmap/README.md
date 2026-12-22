@@ -30,7 +30,7 @@ four agents at once).
 
 **What is open and matters for play**
 
-- Levels the generic level bot cannot finish: `1_6_inside_temple` (`T09-710`, a bot task: the engine side was read and
+- Levels the generic level bot cannot finish: `1_6_inside_temple` (`T09-710`, a bot task: the engine side was read (`T09-776`) and
   found to work), `3_3_chaolin_chambers` and `5_6_skyislands`; a human has to try them. Also by a human: `T09-428`
   (`1_3`, `1_4`) and `T09-711` (the bird platform's killer in `5_6`).
 - Co-op: the dedicated server over the network (`T08-020b`, `T08-004`), play over the internet (`T08-019b`: relay, NAT
