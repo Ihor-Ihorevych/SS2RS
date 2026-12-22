@@ -138,6 +138,10 @@ pub struct HostEvents {
     /// T08-075: the camera the clients were told plays, and the macro tick its clip began at.
     camera_told: Option<(EntityId, u64)>,
     dropped: usize,
+    /// T09-012: the places marked since the app last took them ([`PlaySession::take_pings`]), and the host tick of
+    /// each seat's last one.
+    pings: Vec<Ping>,
+    pinged_at: BTreeMap<u8, u32>,
     /// Calls of [`take_events`] until the names are sent again (T08-069); `0` sends them now.
     roster_in: u32,
     /// T06-015b: whether the clients were told of a looping sound that the next roster turn must take back.
@@ -151,6 +155,22 @@ pub struct HostEvents {
     /// T08-077: where the next retelling of the clips begins.
     clips_next: Option<EntityId>,
 }
+
+/// A place a player marked for the team (T09-012).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ping {
+    /// Who.
+    pub slot: PlayerSlot,
+    /// The place.
+    pub at: Vec3,
+    /// An enemy stands there.
+    pub enemy: bool,
+}
+
+/// Ticks between two marks of one player: a held or hammered key is no flood (chosen).
+const PING_GAP: u32 = 20;
+/// The most marks kept for an app that does not take them.
+const MAX_PINGS: usize = 16;
 
 /// The most [`NetEvent::ScriptClips`] of one retelling; what is left over comes with the next.
 const RETELL_CLIP_EVENTS: usize = 6;
@@ -1207,6 +1227,36 @@ impl PlaySession {
     #[must_use]
     pub fn coop_events_on(&self) -> bool {
         self.coop_host.on
+    }
+
+    /// The player in `slot` marks what he looks at (T09-012): every screen of the team shows the place. Nothing
+    /// happens for a dead player, for one who looks at the sky, or too soon after his last mark.
+    pub(super) fn ping(&mut self, slot: PlayerSlot) {
+        let last = self.coop_host.pinged_at.get(&slot.0);
+        if !self.coop_host.on || last.is_some_and(|&t| self.net_tick.wrapping_sub(t) < PING_GAP) {
+            return;
+        }
+        let seen = self.as_player(slot, |s| {
+            let camera = s.camera();
+            let far = s.vitals.is_alive().then(|| s.view_ray_distance(&camera));
+            let distance = far.flatten()?;
+            let enemy = s.aimed_puppet(&camera).filter(|a| a.marked);
+            let ahead = camera.position + camera.rotation * Vec3::NEG_Z * distance;
+            Some((enemy.map_or(ahead, |a| a.centre), enemy.is_some()))
+        });
+        let Some((at, enemy)) = seen.flatten() else {
+            return;
+        };
+        self.coop_host.pinged_at.insert(slot.0, self.net_tick);
+        if self.coop_host.pings.len() < MAX_PINGS {
+            self.coop_host.pings.push(Ping { slot, at, enemy });
+        }
+        self.coop_note(NetEvent::Ping { slot, at, enemy });
+    }
+
+    /// The places marked since the last call, on a host (a client gets [`NetEvent::Ping`]).
+    pub fn take_pings(&mut self) -> Vec<Ping> {
+        std::mem::take(&mut self.coop_host.pings)
     }
 
     /// Records `event` for the clients when this is a host with remote players seated.

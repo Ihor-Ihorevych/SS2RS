@@ -78,6 +78,11 @@ fn samples() -> Vec<NetEvent> {
             },
             full: true,
         },
+        NetEvent::Ping {
+            slot,
+            at: p,
+            enemy: true,
+        },
         NetEvent::PlayerDied {
             slot,
             cause: DeathCause::Player(PlayerSlot(2)),
@@ -164,6 +169,7 @@ fn has_a_sample(event: &NetEvent) {
         | NetEvent::PuppetHit { .. }
         | NetEvent::PickedUp { .. }
         | NetEvent::ItemTaken { .. }
+        | NetEvent::Ping { .. }
         | NetEvent::PlayerDied { .. }
         | NetEvent::PlayerRespawned { .. }
         | NetEvent::PlayerHurt { .. }
@@ -205,7 +211,7 @@ fn the_event_layout_is_pinned() {
     assert!((1..=highest).eq(tags.iter().copied()), "{tags:?}");
     assert_eq!(
         (LAYOUT, hash),
-        (3, 0xc3e6_b608_d241_d0d0),
+        (4, 0x55e3_b937_5943_1670),
         "the bytes of the events changed: raise `LAYOUT` and pin the new pair"
     );
 }

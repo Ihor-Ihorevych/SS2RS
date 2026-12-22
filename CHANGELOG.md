@@ -13,12 +13,18 @@ mod author.
 ### Added
 
 - The statistics say "YOU CHEATED!" and give no bonus for a level in which you flew, as in the original.
+- Co-op: point something out to the team. G (down on a gamepad's cross, MARK on a phone) marks what you look at, and everybody sees the
+  place with your name and how far it is, for six seconds; a mark on an enemy is red.
 - Co-op: the statistics at a level's end list each player's score, kills and deaths, and everybody reads how a player died (a fall,
   the cold, his own blast, another player).
 
 ### Fixed
 
 - Y on a gamepad no longer makes you fly. Flying is on L, and can be bound to a button in the controls.
+- Co-op: joined players keep their weapons and ammunition when the next level starts, when the host loads a saved game, and when they
+  come back after a lost connection. They used to lose everything but the level's starting weapons.
+- Co-op: only the host can save, load or restart the level. The quick load key used to take a joined player out of the game.
+- A saved co-op game can be continued alone without enemies made for two and a second player who is not there.
 - Pits, lava and other deadly places kill where they are: most of them stood somewhere else, so a player could be left alive at the
   bottom of the pit of the temple level (`1_6`), or die beside the flying platform of the sky islands (`5_6`).
 - Co-op: at a level's end a joined player waits for the host instead of loading the next level alone, follows at once when the host

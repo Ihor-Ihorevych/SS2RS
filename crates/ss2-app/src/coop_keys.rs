@@ -47,6 +47,8 @@ pub struct CoopKeys {
     grenade_left: f32,
     /// T08-075: how long the camera skip stays in the input.
     skip_left: f32,
+    /// T09-012: how long the mark key stays in the input.
+    ping_left: f32,
     /// T08-070: the fire sequence of the predicted grenade of the press, until the input that carries the press took it.
     grenade_seq: u8,
 }
@@ -75,6 +77,11 @@ impl CoopKeys {
         self.skip_left = HOLD;
     }
 
+    /// T09-012: the key that marks a place for the team went down.
+    pub fn note_ping(&mut self) {
+        self.ping_left = HOLD;
+    }
+
     /// Age the presses by `dt` and write what is still held into `input`.
     pub fn apply(&mut self, input: &mut NetInput, dt: f32) {
         if self.weapon_left > 0.0 {
@@ -91,6 +98,10 @@ impl CoopKeys {
         if self.skip_left > 0.0 {
             input.pressed |= pressed::SKIP_CAMERA;
             self.skip_left -= dt;
+        }
+        if self.ping_left > 0.0 {
+            input.pressed |= pressed::PING;
+            self.ping_left -= dt;
         }
     }
 }

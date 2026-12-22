@@ -39,8 +39,11 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
         return profiles_shot(&what, &mut renderer, &mut view, out);
     }
     // A diagnostic: `SS2_SHOT_COOP=hub`, `hosts`, `empty`, `session`, `levels`, `address` or `problem` draws that multiplayer
-    // screen over made-up games (T10-150).
+    // screen over made-up games (T10-150); `marks` the places a team marked (T09-012).
     if let Ok(what) = std::env::var("SS2_SHOT_COOP") {
+        if what == "marks" {
+            return marks_shot(&mut renderer, size, out);
+        }
         return coop_shot(&what, game, &mut renderer, &mut view, out);
     }
     // A diagnostic: `SS2_SHOT_STATISTICS=1` draws the level-end statistics, counted through, over made-up numbers.
@@ -170,6 +173,34 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
         }
         renderer.render_to_image(&list, theme::BACKGROUND)
     };
+    save_png(out, &image.map_err(|e| e.to_string())?)
+}
+
+/// Marked places as a level shows them: one ahead, an enemy, and one off each side of the screen.
+fn marks_shot(renderer: &mut Renderer, size: (u32, u32), out: &Path) -> Result<(), String> {
+    use ss2_core::math::Vec3;
+    let mut marks = crate::ping_marks::PingMarks::default();
+    let places = [
+        ("Sam", Vec3::new(-2.0, 0.5, -18.0), false),
+        ("Ann", Vec3::new(8.0, -1.0, -25.0), true),
+        ("Bo", Vec3::new(60.0, 0.0, -5.0), false),
+        ("Mia", Vec3::new(-20.0, 0.0, 15.0), false),
+        ("Cy", Vec3::new(-30.0, 40.0, -20.0), false),
+    ];
+    for (slot, (name, at, enemy)) in (0..).zip(places) {
+        marks.add(ss2_game::coop::PlayerSlot(slot), name, at, enemy);
+    }
+    let aspect = size.0 as f32 / size.1 as f32;
+    marks.update(0.0, &ss2_render_api::Camera::default(), aspect);
+    let mut list = DrawList::default();
+    let area = ss2_ui::Rect {
+        x: 0.0,
+        y: 0.0,
+        w: ss2_ui::CANVAS_W,
+        h: ss2_ui::CANVAS_H,
+    };
+    marks.draw(&mut list, area);
+    let image = renderer.render_to_image(&list, theme::BACKGROUND);
     save_png(out, &image.map_err(|e| e.to_string())?)
 }
 
