@@ -7,33 +7,44 @@ Design: [`../superpowers/specs/2026-11-21-ss2rs-design.md`](../superpowers/specs
 > *hypotheses from file names and tiny header peeks* until a spec in `docs/re/` confirms them.
 > Task lists will grow as the RE track (T01) produces specs. Sizes are rough.
 
-## Current focus (updated 2026-12-09)
+## Current focus (updated 2026-12-22)
 
-**Co-op, as soon as possible (owner, 2026-12-20):** lanes `T08-035` to `T08-042` in
-[T08-sim-netcode.md](T08-sim-netcode.md), up to four agents at once. First playable co-op is `T08-035`, `T08-036`,
-`T08-038` and `T08-040` merged. Faults the owner reports from live play still come first.
+**Goal (owner, 2026-12-20): a playable game with co-op as soon as possible.** The game is playable now: the main
+[README](../../README.md) says what works. The owner is the play tester: faults reported from live play come first,
+single player must keep working at every merge, and agents do not run long in-game tests (`AGENTS.md` section 0, at most
+four agents at once).
 
-**Polish `1_1_jungle` and `1_2_ApproachingVillage`**, fixing what the owner reports from live play first. Work
-follows the behaviour port rules in [`AGENTS.md`](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/AGENTS.md) §0:
-no spec step, no long in-game tests. The milestones below are unchanged.
+**Where it stands (from the code and the roadmap on 2026-12-22; "played" means by the owner or a bot, not by every tester):**
 
-**Delivered for these levels, mostly not yet confirmed by play:** weapons (keys, dual pistols, charged zap gun,
-hand model, level-start gear, hand grenades); enemies (movement, hit and death animation, walk speed, leap and
-charge, flight, player and characters block each other); scripted events (dropships, end door, secret
-teleporter, bombing); the ZumZum boss fight (merged after the owner's go-ahead); checkpoints on death; water to
-wade, swim and dive in; breakable scenery with debris; world, enemy, player and engine sounds; grass, ground,
-water, bloom, foliage light, animated materials, specular, reflection and refraction.
+- **Single player:** the campaign runs from the first level on, with enemies, bosses, weapons, pickups, secrets, scoring,
+  lives, saves, story movies, music, the HUD, Netricsa and the options screens. The audits of the scripts' vocabulary,
+  the entity classes, the weapons and items and the HUD against the original are done (`T09-771` to `T09-775`).
+- **Co-op:** playable over plain UDP, hosted and joined from the menu or the command line, with prediction, deltas,
+  reconnect to the same seat and a join into a running level (lanes `T08-034` to `T08-046` and their follow-ups, up to
+  `T08-078`; the guide is [`docs/COOP.md`](../COOP.md)).
+- **Android:** started on the owner's decision of 2026-12-19 (the core lines of `T03-platform.md`); the nightly build
+  holds an APK that is debug-signed and little tried on a device ([`docs/ANDROID.md`](../ANDROID.md)). PC stays the
+  main target.
+- **Builds:** the `nightly` pre-release of GitHub holds Windows, Linux, macOS and Android builds of `main`; they can be
+  broken.
 
-**Waiting for the owner**
+**What is open and matters for play**
 
-- `T07-060` and `T09-164` (mover clip events; they block `1_6`, `2_4`, `3_3`, `5_4`, `5_6`) are on hold.
-- Helicopters were reported too big; their size matches the data, so a picture of the original is needed.
+- Levels the generic level bot cannot finish: `1_6_inside_temple` (`T09-710`, a bot task: the engine side was read and
+  found to work), `3_3_chaolin_chambers` and `5_6_skyislands`; a human has to try them. Also by a human: `T09-428`
+  (`1_3`, `1_4`) and `T09-711` (the bird platform's killer in `5_6`).
+- Co-op: the dedicated server over the network (`T08-020b`, `T08-004`), play over the internet (`T08-019b`: relay, NAT
+  traversal), encryption (`T08-027`), prediction near enemies (`T08-071`, in progress), the replica's weapon hooks
+  (`T09-038`).
+- Options that do nothing yet (`T04-053`), mods (`T13`), and everything marked `PHASE 2` (iOS, other platforms, mobile
+  performance).
+- The original's shaders are not translated: the renderer's shaders are written by hand, and a few surfaces look
+  different (`T05-006` records the choice; `T05-001` to `T05-004` are `P3`).
 
-**Known gaps in these two levels:** the chapter reset's stand-ins (`T09-210`),
-enemies and things in water (`T07-064` to `T07-066`, `T09-098`), destruction leftovers (`T09-390`), two-weapon
-leftovers (`T09-192`), the radial weapon menu (`T09-186`), second UV maps and reflection variants (`T04-072`,
-`T04-083`), refraction and lightmap leftovers (`T04-079` to `T04-081`), remaining sounds (`T06-035`, `T06-037`).
-Enemies blocked in a crowd still run in place at times.
+**The roadmap's `P0` lines:** a `P0` line that is still open means a thing the game needs and lacks. On 2026-12-22 every
+open `P0` line was checked against the code (`T09-777`): the umbrella and spec lines the code had already overtaken were
+ticked or narrowed to what is left, and what a playable game does not need was lowered. The only `P0` line still open is
+`T08-071` (others are on it).
 
 ## 1. Tracks (one file each → fewer merge conflicts)
 

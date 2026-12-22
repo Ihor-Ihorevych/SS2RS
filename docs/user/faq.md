@@ -31,14 +31,20 @@ No. The [modding policy](../MODDING_POLICY.md) forbids mods that contain game fi
 ## What works today
 
 **Can I play Serious Sam 2 with SS2RS now?**
-No. The project is pre-alpha. The window shows a placeholder menu that uses no game data. The
-engine does not load levels, render the game world or run the campaign yet.
+Yes, in part. With your own install, the single-player campaign starts at the first level and runs
+on: levels, enemies, bosses, weapons, pickups, secrets, scoring, lives, saving and loading, story
+movies, music and sound, the HUD and the options screens. It is a work in progress: a few scripted
+moments are missing or not exact, a few levels have not been finished by a tester yet, and the
+original's shaders are not translated, so water, glass and some surfaces look different. The
+[README](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/README.md) lists what works and the known
+rough spots. There is no stable release yet; see [Install](install.md#where-to-get-a-build).
 
 **What is done and what is next?**
 The [roadmap](../roadmap/README.md) lists every task with its state (`[x]` done, `[~]` claimed,
-`[ ]` open). The milestones are in [section 5](../roadmap/README.md#5-milestones-and-exit-criteria):
-M1 reads the data, M2 shows a textured model in a window, M3 walks through a level, and so on up to
-M8, PC 1.0. The project does not publish dates for these milestones.
+`[ ]` open); its "Current focus" section says what matters now. The milestones are in
+[section 5](../roadmap/README.md#5-milestones-and-exit-criteria); the code is ahead of the milestone
+table (the campaign and co-op run), and what is still missing for 1.0 is mods, the dedicated server
+over the network, play over the internet and polish. The project does not publish dates.
 
 **Can I read the game's files with SS2RS?**
 Yes, partly. `gro-tool` lists, searches and prints the files in the archives (`stats`, `find`,
@@ -46,15 +52,22 @@ Yes, partly. `gro-tool` lists, searches and prints the files in the archives (`s
 
 ## Multiplayer and co-op
 
-**Will there be co-op?**
-Co-op is a first-class goal. The design uses a server-authoritative simulation with client prediction
-and join-in-progress, written fresh rather than copied from the original netcode. See the
-[design document](../superpowers/specs/2026-11-21-ss2rs-design.md). None of it is playable yet; the
-first networked walk is milestone M4.
+**Is there co-op?**
+Yes, and it is young. One player hosts (a window of the game, `--host` or CO-OP in the menu) and
+others join by address over plain UDP; the host decides everything and each client predicts its own
+movement. A player can join a level that is already running. The netcode is written fresh rather than
+copied from the original. How to start a game, ports and known gaps are in the
+[co-op guide](../COOP.md); the design is in the
+[design document](../superpowers/specs/2026-11-21-ss2rs-design.md). Not built: a dedicated server that
+serves a game over the network, finding games over the internet (no relay or NAT traversal; use a
+forwarded port or a VPN) and encryption.
 
 **Will it be cross-platform?**
-Android is planned for a later phase, after PC 1.0 (milestone M9). Cross-play between PC and Android
-is a planned test matrix (T12-020).
+PC (Windows, then Linux and macOS) is the main target; the nightly build has packages for all three.
+Android was started on 2026-12-19: the nightly build holds a debug-signed APK that imports or reads
+your game data and has touch controls; it has been tried on one phone only
+([`docs/ANDROID.md`](../ANDROID.md)). Cross-play between PC and Android is a planned test matrix
+(T12-020).
 
 ## Mods
 
@@ -82,8 +95,8 @@ The repository contains no telemetry code. The planned playtest program is descr
 Those are plans, not guarantees for a build that does not exist yet.
 
 **Does SS2RS need an internet connection?**
-The repository does not document a requirement. Online play is part of the co-op plans and is not
-built yet.
+No: the game and the campaign run offline. Co-op needs a network between the players (a LAN, a VPN or
+a forwarded UDP port); there is no relay or internet server list yet.
 
 ## Bugs and support
 
