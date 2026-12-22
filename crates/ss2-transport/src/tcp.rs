@@ -540,7 +540,10 @@ mod tests {
         // What does arrive is whole, the backlog included (the host sends the rest of it as it polls).
         let (mut whole, start) = (0, Instant::now());
         while whole < 60 && start.elapsed() < Duration::from_secs(5) {
-            assert!(host.recv().is_none());
+            // `greet` may have sent more than one: a late one still comes in.
+            if let Some((_, bytes)) = host.recv() {
+                assert_eq!(bytes, b"hello");
+            }
             while let Some((_, bytes)) = client.recv() {
                 assert_eq!(bytes, [1; MAX_DATAGRAM]);
                 whole += 1;
