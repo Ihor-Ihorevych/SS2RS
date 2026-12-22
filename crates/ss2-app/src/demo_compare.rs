@@ -478,6 +478,17 @@ pub(crate) fn prepare(demo: &Demo, tl: &mut Timeline, data: &Path) -> Result<Pre
         load_level(&vfs, &wld, &options, &mut |_| {}).map_err(|e| format!("{world}: {e}"))?;
     let physics = build_static(&scene).map_err(|e| format!("{world}: collision: {e}"))?;
     let mut session = PlaySession::new(Arc::new(scene), physics);
+    // The original's "enemy multiplier" game option is not read from the demo: `SS2_DEMO_ENEMIES`
+    // says what the recorded game was played with (T09-782).
+    if let Some(times) = std::env::var("SS2_DEMO_ENEMIES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        let rules = session.game_mode_mut().rules_mut();
+        let mut toggles = *rules.toggles();
+        toggles.enemy_multiplier = times;
+        rules.set_toggles(toggles);
+    }
     session
         .spawn_gameplay_entities(&wld_bytes)
         .map_err(|e| format!("{world}: entities: {e}"))?;

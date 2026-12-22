@@ -4,7 +4,7 @@ This page says how SS2RS is checked against the original Serious Sam 2, what is 
 signs off. It covers gameplay numbers and behaviour. Rendering differences use the visual parity
 template and [bug triage](TRIAGE.md). Automated tests are described in [testing strategy](TESTING.md).
 
-Status: **process defined (T12-003)**. No level, weapon or enemy checklist has been completed yet.
+Status: **process defined (T12-003)**. No level, weapon or enemy checklist has been completed yet; a partial one: [`7_2_City_Part_II`](parity/level/7_2_City_Part_II.md).
 
 ## 1. What is compared
 

@@ -21,6 +21,8 @@ mod author.
   place with your name and how far it is, for six seconds; a mark on an enemy is red.
 - Co-op: the statistics at a level's end list each player's score, kills and deaths, and everybody reads how a player died (a fall,
   the cold, his own blast, another player).
+- Touch screens: every on-screen button and the move stick have their own colourful picture, sharp at every size, that lights up under the
+  thumb. In the left-handed layout the previous and next weapon buttons no longer swap sides.
 
 ### Fixed
 

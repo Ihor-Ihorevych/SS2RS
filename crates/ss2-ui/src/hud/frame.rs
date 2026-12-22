@@ -189,6 +189,8 @@ pub enum HudImage {
     SniperArrow,
     /// The scope's ready light (`SniperLed`).
     SniperLed,
+    /// The picture of touch control number `n` (the app's own drawings, T03-094).
+    Touch(u8),
 }
 
 /// One drawing command, in window pixels.

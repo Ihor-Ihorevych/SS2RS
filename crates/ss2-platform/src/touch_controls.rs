@@ -99,7 +99,7 @@ impl Default for TouchSettings {
     fn default() -> Self {
         Self {
             scale: 1.0,
-            opacity: 0.45,
+            opacity: 0.75,
             left_handed: false,
             look_gain: 0.5,
         }
@@ -193,10 +193,16 @@ pub enum ShapeKind {
         /// A finger is on it.
         held: bool,
     },
-    /// The area the stick's thumb moves in.
-    StickBase,
-    /// The stick's thumb.
-    StickThumb,
+    /// The area the stick's thumb moves in; `held` while a finger is on the stick.
+    StickBase {
+        /// A finger is on it.
+        held: bool,
+    },
+    /// The stick's thumb; `held` while a finger is on the stick.
+    StickThumb {
+        /// A finger is on it.
+        held: bool,
+    },
 }
 
 /// The safe rectangle, as the pixel edges of the area.
@@ -224,6 +230,7 @@ enum Corner {
     BottomRight,
     BottomLeft,
     TopRight,
+    /// The middle of the top edge; the left-handed layout does not mirror it.
     TopMiddle,
 }
 
@@ -424,7 +431,8 @@ impl TouchControls {
                 // Keep the whole button on the screen even at the largest scale.
                 let x = x.clamp(safe.left + radius, safe.right - radius);
                 let y = y.clamp(safe.top + radius, safe.bottom - radius);
-                let x = if mirror {
+                // The two along the top are a pair that points left and right: they keep their sides.
+                let x = if mirror && !matches!(s.corner, Corner::TopMiddle) {
                     safe.left + safe.right - x
                 } else {
                     x
@@ -642,7 +650,7 @@ impl TouchControls {
             match self.stick {
                 Some(stick) => {
                     shapes.push(Shape {
-                        kind: ShapeKind::StickBase,
+                        kind: ShapeKind::StickBase { held: true },
                         center: stick.base,
                         radius,
                         alpha: idle,
@@ -652,7 +660,7 @@ impl TouchControls {
                     let reach = dx.hypot(dy).max(f32::EPSILON);
                     let k = (radius / reach).min(1.0);
                     shapes.push(Shape {
-                        kind: ShapeKind::StickThumb,
+                        kind: ShapeKind::StickThumb { held: true },
                         center: Point::new(stick.base.x + dx * k, stick.base.y + dy * k),
                         radius: radius * 0.45,
                         alpha: live,
@@ -661,16 +669,16 @@ impl TouchControls {
                 None => {
                     let home = self.stick_home();
                     shapes.push(Shape {
-                        kind: ShapeKind::StickBase,
+                        kind: ShapeKind::StickBase { held: false },
                         center: home,
                         radius,
-                        alpha: idle * 0.6,
+                        alpha: idle * 0.8,
                     });
                     shapes.push(Shape {
-                        kind: ShapeKind::StickThumb,
+                        kind: ShapeKind::StickThumb { held: false },
                         center: home,
                         radius: radius * 0.45,
-                        alpha: idle * 0.8,
+                        alpha: idle,
                     });
                 }
             }
@@ -785,6 +793,14 @@ mod tests {
         );
         for a in &right.buttons {
             let b = left.buttons.iter().find(|p| p.button == a.button).unwrap();
+            if matches!(
+                a.button,
+                TouchButton::PreviousWeapon | TouchButton::NextWeapon
+            ) {
+                // An arrow to the left stays the left one.
+                assert_eq!(a.center, b.center);
+                continue;
+            }
             assert!(
                 (a.center.x + b.center.x - 2400.0).abs() < 0.01,
                 "{:?}",
@@ -893,7 +909,7 @@ mod tests {
         let shapes = c.overlay();
         let thumb = shapes
             .iter()
-            .find(|s| s.kind == ShapeKind::StickThumb)
+            .find(|s| matches!(s.kind, ShapeKind::StickThumb { .. }))
             .unwrap();
         assert!(thumb.center.distance(stick.base) <= r + 0.01);
     }
@@ -1076,7 +1092,8 @@ mod tests {
         };
         let idle = c.overlay();
         assert!(
-            idle.iter().any(|s| s.kind == ShapeKind::StickBase),
+            idle.iter()
+                .any(|s| s.kind == ShapeKind::StickBase { held: false }),
             "the stick's home is shown"
         );
         let before = alpha_of(&idle, TouchButton::Jump);

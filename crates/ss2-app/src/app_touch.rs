@@ -409,8 +409,14 @@ impl App {
         } else {
             TouchMode::Play
         });
-        crate::touch_overlay::fill(&controls.overlay(), &mut self.touch_frame);
-        self.hud.add_overlay(&self.touch_frame, window);
+        let shapes = controls.overlay();
+        if let Some(renderer) = self.renderer.as_mut() {
+            self.touch_art.prepare(renderer, &shapes);
+        }
+        let art = &self.touch_art;
+        let image_of = |image| art.handle(image);
+        crate::touch_overlay::fill(&shapes, &image_of, &mut self.touch_frame);
+        self.hud.add_overlay(&self.touch_frame, window, &image_of);
     }
 
     /// Let go of everything the touch controls hold, as events (a menu opened, the focus left).
