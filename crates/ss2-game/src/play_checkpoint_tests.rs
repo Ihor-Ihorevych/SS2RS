@@ -208,6 +208,18 @@ fn restarting_the_chapter_rebuilds_the_player_and_brings_everything_back() {
     assert_eq!(s.gameplay.item_count(), 1);
 }
 
+/// T09-771: a checkpoint of a save from before the score was kept does not zero it on a restart.
+#[test]
+fn restarting_from_an_old_save_leaves_the_score_alone() {
+    let (mut s, _, _) = level();
+    s.update(&PlayInput::default(), DT);
+    s.game_mode_mut().add_score(500);
+    let score = s.game_mode().score();
+    s.checkpoint.as_mut().expect("a checkpoint").score = None;
+    assert!(s.restart_chapter());
+    assert_eq!(s.game_mode().score(), score);
+}
+
 /// T09-241: a client's session is reset after the host restarts the chapter: the host's world epoch grows, the
 /// `ChapterRestored` event is sent, and the client's world is made again from its own copy of the level.
 #[test]
