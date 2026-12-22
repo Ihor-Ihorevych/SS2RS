@@ -10,6 +10,11 @@ mod author.
 
 ## [Unreleased]
 
+### Fixed
+
+- A damaged save is loaded from a backup of the one before it, a save that could not be written is reported on screen, and a new save
+  no longer takes the place of a damaged one.
+
 ## [0.1.0] - 2026-12-22
 
 The first release, a **beta**: the campaign and co-op can be played, and rough edges are expected. You need your own copy of

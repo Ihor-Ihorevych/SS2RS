@@ -44,10 +44,10 @@ pub enum StateError {
     #[error("cannot encode the game: {0}")]
     Encode(#[from] rmp_serde::encode::Error),
     /// The bytes are not a state of this build.
-    #[error("the saved game is damaged or was made by another build: {0}")]
+    #[error("the saved game was made by another build of the game ({0})")]
     Decode(#[from] rmp_serde::decode::Error),
     /// The entity classes are not the ones the state was saved with.
-    #[error("the saved game was made by another build (the entity classes differ)")]
+    #[error("the saved game was made by another build of the game (the entity classes differ)")]
     Schema,
 }
 
@@ -197,7 +197,11 @@ impl PlaySession {
     /// # Errors
     /// When they do not.
     pub fn check_state(bytes: &[u8]) -> Result<(), StateError> {
-        rmp_serde::from_slice::<State>(bytes)?;
+        let state = rmp_serde::from_slice::<State>(bytes)?;
+        // Every level registers the same classes, so a fresh world stands for the save's level.
+        if state.schema != crate::entities::GameplayWorld::new().class_schema_hash() {
+            return Err(StateError::Schema);
+        }
         Ok(())
     }
 

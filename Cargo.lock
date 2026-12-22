@@ -3202,6 +3202,7 @@ dependencies = [
  "ss2-ui",
  "ss2-vfs",
  "ss2-world",
+ "tempfile",
  "thiserror 2.0.21",
  "tracing",
 ]

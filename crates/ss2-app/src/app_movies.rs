@@ -151,6 +151,7 @@ impl App {
         if !was_client {
             crate::save_writer::flush();
             if let Some(path) = self.save_path_of_auto() {
+                let _ = std::fs::remove_file(ss2_game::save_game::backup_path(&path));
                 let _ = std::fs::remove_file(path);
             }
         }

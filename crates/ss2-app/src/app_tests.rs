@@ -2041,6 +2041,39 @@ fn continue_after_a_finished_level_starts_the_next_one_with_the_carry() {
     drop_saves(&dir);
 }
 
+/// T08-022b: a damaged save gives way to the one before it, and the player is told.
+#[test]
+fn a_damaged_save_loads_its_backup_and_one_without_a_backup_says_why_it_cannot() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut a = app();
+    a.save_dir = Some(folder.path().to_path_buf());
+    let quick = folder.path().join(saves::QUICK_SAVE);
+
+    // No backup: the list of the saves opens over the menu; nothing is loaded.
+    std::fs::write(&quick, b"SS2RSAVE and junk").unwrap();
+    a.continue_game();
+    assert!(a.phase.is_none() && a.pending_load.is_none());
+    let said = a.slots.as_ref().expect("the list").view().message.unwrap();
+    assert_eq!(said, "Cannot continue: the saved game is damaged");
+    a.close_slots();
+    std::fs::remove_file(&quick).unwrap();
+
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    a.quick_save();
+    a.quick_save();
+    std::fs::write(&quick, b"SS2RSAVE and junk").unwrap();
+    a.quick_load();
+    assert!(a.pending_load.is_some(), "the backup is being loaded");
+    let told = crate::save_writer::take_problems(folder.path());
+    assert_eq!(
+        told,
+        ["The saved game is damaged. The one before it was loaded."]
+    );
+    until_playing(&mut a);
+    crate::save_writer::flush();
+}
+
 /// T09-579: the carry of a finished level does not reach a new game or a picked level.
 #[test]
 fn a_new_game_or_a_picked_level_drops_the_carry_of_an_earlier_one() {

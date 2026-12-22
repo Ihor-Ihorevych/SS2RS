@@ -10,6 +10,10 @@ What the player saves (F6, F9, the menus, the autosave as a level starts; [Playi
 - Not kept: what is only drawn or heard at the moment (particles of the fight, debris pieces, sounds in flight, HUD lines, the sniper zoom, a mark where a shot hit).
 - The header (`SaveInfo`) holds the level's id and name and, since T10-093, the name the player typed in the "Enter name" popup of a new save (empty for the quick save, the autosave and saves of older builds, which the lists then name by their file). The lists show that name.
 - The save and load lists (T10-033) read only the header of each file (`SaveInfo::read`: the first value of the packed stream), so a list of many saves does not unpack their states. A save's date is the file's modification time.
+- **Writing a save cannot lose the one before it** (T08-022b). `SaveGame::write` writes a file beside the save, flushes it to the disk and only then renames it over the save; a failure (a full disk) removes the half-written file and leaves the save. The save that was there is kept as `<name>.bak`, unless it is damaged: then the older backup stays.
+- **A damaged save is loaded from its backup** (`SaveGame::read_or_backup`) and the player is told. Damage is a wrong magic, a stream that is cut off or a wrong checksum. A whole file this build cannot read is a save of another build: it is refused with that reason, before the game being played is given up, and its backup is not taken for it. A file that is not there has no backup either (the campaign's end removes the automatic save with its backup).
+- The lists show a file they cannot read as its backup, or as "Damaged save"; it keeps its number, so a new save never lands on it.
+- The automatic save is written on a thread (`ss2-app`'s `save_writer`); what goes wrong there is shown on the HUD of the level being played. The app waits for that thread before it ends. A "Continue" that fails opens the load list with the reason.
 - The test `save_round_trip_tests` (needs the game data) saves in a fight on `1_1_jungle`, loads into a second app, compares the whole state byte for byte, and again after both have played on and after a return to the chapter's start.
 
 ## The entity format of `ss2_sim::save`
@@ -64,11 +68,11 @@ off by one, the CRC polynomial). Five of them survived my first tests (order, th
 The fuzz target `save_parse` (see `docs/FUZZING.md`) reads raw bytes and a scripted world that is saved, damaged and **re-sealed with a correct checksum** (otherwise the checksum hides every other check), and checks that what reads
 restores, saves and reads again. I ran it for **60 seconds, 30,627 runs, no finding**; that is a smoke test, not coverage, and it has not run in CI.
 
-## Not covered (follow-up T08-022b)
+## Not covered (follow-up T08-022c)
 
 - **Checkpoints and quick-save rules** (when saving is allowed, how many slots, what happens in co-op when one player quick-saves): game-design decisions, and the roadmap line asks for them; none is built.
-- **Writing the file safely** (a temporary file, then a rename; a backup of the last good save; where saves live: `ss2-platform-api` has the locations) and a **save list** (reading just the header of every file for the menu; `parse` reads the whole file).
-- **Co-op transfer**: sending a host's save to joining clients (it is the join-in-progress snapshot, T08-013, that carries a running game; a save is for resuming later), and which player slot is whose after a load.
+- **Writing the file safely** and a **save list**: done for the saved games of the player (`ss2_game::save_game`, above); nothing writes `ss2_sim::save` bytes to a file yet.
+- **Co-op transfer**: sending a host's save to joining clients (it is the join-in-progress snapshot, T08-013, that carries a running game; a save is for resuming later), and which player slot is whose after a load. A saved game holds the session's `seat_info` and `parked` players, but no rule says which joining player gets which of them, and nothing matches a returning client to its old seat. To decide: what identifies a player across sessions (the name, or an id of the profile), who gets a seat nobody claims, and what a player without a seat starts with.
 - **Migration** between builds (above), **compression**, **thumbnails**, and **save games of the original** (not planned; they are not our format).
 - **Speed and size** are not measured: a 5,000-entity round trip is inside a test that runs in well under a second, and that is all I know.
 - **The real world implementation** (T08-002): the module is written against the `World` trait and tested only with `SimpleWorld`.
