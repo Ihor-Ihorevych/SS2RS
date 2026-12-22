@@ -1330,6 +1330,27 @@ fn a_body_in_the_test_room_is_out_of_water() {
     assert!(host.wading_at(Vec3::new(0.0, 0.0, 0.0)).is_none());
 }
 
+/// T10-041: every machine knows who plays, and hears at once of one who left.
+#[test]
+fn a_replica_hears_of_who_joins_and_who_leaves() {
+    let (mut host, mut replica) = pair();
+    host.set_player_name(PlayerSlot::HOST, "Host");
+    host.seat_player(PlayerSlot(1), "Ann");
+    host.seat_player(PlayerSlot(2), "Bob");
+    host.step_seats(&[], DT);
+    for e in &take_events(&mut host) {
+        replica.apply_event(e);
+    }
+    let names = |s: &PlaySession| s.team().unwrap().into_values().collect::<Vec<_>>();
+    assert_eq!(names(&replica), ["Host", "Ann", "Bob"]);
+    assert_eq!(names(&host), names(&replica));
+    host.unseat_player(PlayerSlot(2));
+    for e in &take_events(&mut host) {
+        replica.apply_event(e);
+    }
+    assert_eq!(names(&replica), ["Host", "Ann"]);
+}
+
 /// T08-069: the host's name, the clients' names and the own name reach every machine, a late joiner too.
 #[test]
 fn the_roster_of_names_reaches_a_replica_before_and_after_its_first_snapshot() {
@@ -1343,6 +1364,7 @@ fn the_roster_of_names_reaches_a_replica_before_and_after_its_first_snapshot() {
         .filter(|b| matches!(NetEvent::decode(b), Some(NetEvent::Roster(_))))
         .count();
     assert_eq!(roster, 1, "told on the first tick of the seat");
+    assert_eq!(replica.team(), None, "not told yet");
     // Applied before the first snapshot: the names do not wait for the world.
     for e in &events {
         replica.apply_event(e);
