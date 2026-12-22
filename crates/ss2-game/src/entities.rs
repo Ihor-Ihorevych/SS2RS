@@ -1570,6 +1570,13 @@ impl PuppetRuntime {
     fn walks_free(&self) -> bool {
         self.script.boss && self.hull.radius > ORDINARY_BOSS_RADIUS
     }
+
+    /// Whether a closing door or mover puts this puppet out of its way (T09-132). Never one that
+    /// [`Self::walks_free`] (T09-771): it stands in the scenery by design, and the search for a free
+    /// place reaches a whole hull radius away (129 m for Kwongo).
+    fn can_be_wedged(&self) -> bool {
+        self.present() && self.walks_on_ground() && !self.walks_free()
+    }
 }
 
 impl DamageTarget for PuppetRuntime {
@@ -5566,7 +5573,7 @@ impl GameplayWorld {
         // T09-132: a door or a lift that closed on a puppet standing still puts it out of its way.
         if self.has_closing_colliders() {
             for puppet in self.puppets.values_mut() {
-                if !(puppet.present() && puppet.walks_on_ground()) {
+                if !puppet.can_be_wedged() {
                     continue;
                 }
                 let limits = puppet.nav.settings.ground_limits(puppet.motion.as_ref());

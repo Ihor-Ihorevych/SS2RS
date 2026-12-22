@@ -144,6 +144,9 @@ const INSIDE_SHRINK: f32 = 0.02;
 const PUSH_STEP: f32 = 0.05;
 /// ... as far as this from where the puppet is, at least its radius, metres.
 const PUSH_REACH: f32 = 1.0;
+/// Ticks a puppet that nothing could be done for waits before [`Ground::unwedge`] looks again
+/// (T09-771: the search is hundreds of hull tests).
+const UNWEDGE_RETRY: u8 = 30;
 /// ... and this many directions on each ring.
 const PUSH_DIRECTIONS: u32 = 16;
 /// A puppet that moves less than this, metres, stands.
@@ -709,11 +712,16 @@ impl Ground {
         if self.at != Some(at) || !matches!(self.footing, Footing::Standing(_)) {
             return None;
         }
+        if self.wait > 0 {
+            self.wait -= 1;
+            return None;
+        }
         if !Self::inside(env, limits, hull, at) {
             return None;
         }
         let free = Self::pushed_out(env, limits, hull, at);
         if free == at {
+            self.wait = UNWEDGE_RETRY;
             return None;
         }
         self.footing = Footing::Unknown;
