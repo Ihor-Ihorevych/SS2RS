@@ -210,6 +210,7 @@ fn dropped_into_the_pool(density: f32) -> (Debris, QueryWorld) {
         density,
         size: 0.2,
         mass: 0.0,
+        ..PieceBody::default()
     });
     (debris, world)
 }
@@ -255,12 +256,14 @@ fn a_blast_pushes_the_pieces_thrown_after_the_mark_away_from_its_centre() {
         Vec3::ZERO,
         Vec3::ZERO,
         5.0,
+        PieceBody::default(),
     );
     let mark = debris.thrown();
     debris.spawn_weighing(&effect, &broke(), &|_| PieceBody {
         density: 0.0,
         size: 0.0,
         mass: 100.0,
+        ..PieceBody::default()
     });
     let centre = Vec3::new(0.0, 4.0, 1.0);
     let push = BlastPush {
@@ -332,6 +335,7 @@ fn a_blast_pushes_less_with_distance_and_not_beyond_its_fall_off() {
         density: 0.0,
         size: 0.0,
         mass: 100.0,
+        ..PieceBody::default()
     });
     let at = debris.pieces()[0].position;
     let mass = debris.pieces()[0].body.mass;
@@ -390,4 +394,70 @@ fn debris_on_a_bone_starts_where_the_bone_was_posed() {
     let mut unknown = Debris::default();
     unknown.spawn(&on_arm, &broke());
     assert!((unknown.pieces()[0].position - Vec3::new(1.0, 4.0, 1.0)).length() < 1e-4);
+}
+
+/// A plank 2 m long thrown up spinning, as a box (T07-007).
+fn tumbling(half: Vec3, centre: Vec3) -> Debris {
+    let mut effect = plank(Spread::Point);
+    effect.alternatives[0].spin = [70.0, 200.0];
+    effect.alternatives[0].life = [20.0, 20.0];
+    effect.rotation = Quat::from_rotation_z(1.1);
+    let mut debris = Debris::default();
+    debris.spawn_weighing(&effect, &broke(), &|_| PieceBody {
+        half,
+        centre,
+        ..PieceBody::default()
+    });
+    debris
+}
+
+#[test]
+fn a_plank_comes_to_lie_flat_on_the_ground() {
+    let world = floor();
+    let gravity = Vec3::new(0.0, -20.0, 0.0);
+    // Half of it, at stretch 2.
+    let half = Vec3::new(0.5, 0.05, 0.15);
+    for centre in [Vec3::ZERO, Vec3::new(0.5, 0.0, 0.0)] {
+        for dt in [1.0 / 144.0, 1.0 / 60.0, 1.0 / 20.0] {
+            let mut debris = tumbling(half, centre);
+            for _ in 0..(8.0 / dt) as u32 {
+                debris.step(&world, gravity, dt);
+                let p = &debris.pieces()[0];
+                assert!(p.middle().y > 0.0 && p.velocity.length() < 40.0, "{p:?}");
+            }
+            let p = &debris.pieces()[0];
+            assert!(p.resting, "still moving at {dt}: {p:?}");
+            let up = p.rotation * Vec3::Y;
+            assert!(up.y.abs() > 0.99, "not flat at {dt}: {up:?}");
+            assert!((p.middle().y - 0.1).abs() < 0.03, "{:?}", p.middle());
+        }
+    }
+}
+
+#[test]
+fn a_tough_enough_box_breaks_as_it_lands_hard() {
+    let world = floor();
+    for (toughness, broken) in [(1, 1), (4, 0)] {
+        let mut debris = tumbling(Vec3::splat(0.1), Vec3::ZERO);
+        debris.pieces[0].toughness = toughness;
+        for _ in 0..180 {
+            debris.step(&world, Vec3::new(0.0, -20.0, 0.0), 1.0 / 60.0);
+        }
+        assert_eq!(debris.take_broken().len(), broken);
+    }
+}
+
+#[test]
+fn fewer_pieces_are_kept_at_a_lower_detail() {
+    let mut debris = Debris::default();
+    let many = Spread::Box {
+        size: Vec3::ONE,
+        count: 200,
+    };
+    debris.spawn(&plank(many), &broke());
+    debris.set_limit(0.5);
+    assert_eq!(debris.pieces().len(), 128);
+    assert_eq!(debris.pieces()[0].id, 73, "the oldest went");
+    debris.spawn(&plank(many), &broke());
+    assert_eq!(debris.pieces().len(), 128);
 }

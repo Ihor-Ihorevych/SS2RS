@@ -255,6 +255,7 @@ pub(super) fn every_kind() -> Vec<NetEvent> {
             at,
         },
         NetEvent::Voice {
+            entity: 9,
             sound: "v.wav".into(),
             at,
             volume: 0.5,

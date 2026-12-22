@@ -44,7 +44,7 @@ use ss2_physics::query::PhysMaterialId;
 /// Revision of the bytes of the events. **Raise it (never lower it) with every new tag and every changed layout**: it is
 /// part of the number the connect handshake carries (T08-080). The test `the_event_layout_is_pinned` fails when the
 /// bytes change without it.
-pub const LAYOUT: u16 = 6;
+pub const LAYOUT: u16 = 7;
 
 /// The most bytes of one event (the transport carries at most 900).
 pub const MAX_EVENT_BYTES: usize = 900;
@@ -90,6 +90,8 @@ pub enum NetEvent {
     },
     /// A script made a character say something (a [`WorldSound::Voice`]).
     Voice {
+        /// The host's entity of the character.
+        entity: u64,
         /// The sound file.
         sound: String,
         /// Where.
@@ -506,6 +508,7 @@ impl NetEvent {
                 w.pos(*at);
             }
             Self::Voice {
+                entity,
                 sound,
                 at,
                 volume,
@@ -513,6 +516,7 @@ impl NetEvent {
                 variation,
             } => {
                 w.u8(5);
+                w.u64(*entity);
                 w.string(clip(sound));
                 w.pos(*at);
                 w.f32(*volume);
@@ -855,6 +859,7 @@ impl NetEvent {
                 at: r.pos()?,
             },
             5 => Self::Voice {
+                entity: r.u64()?,
                 sound: r.string()?,
                 at: r.pos()?,
                 volume: r.size()?,
@@ -1154,12 +1159,14 @@ impl NetEvent {
                 at: *position,
             },
             WorldSound::Voice {
+                entity,
                 sound,
                 position,
                 volume,
                 pitch,
                 variation,
             } => Self::Voice {
+                entity: entity.to_u64(),
                 sound: sound.clone(),
                 at: *position,
                 volume: *volume,
@@ -1327,8 +1334,9 @@ impl NetEvent {
     }
 
     /// The sound this event stands for on a replica's world queue, `None` for the other kinds.
+    /// `local` is as in [`Self::to_fx`].
     #[must_use]
-    pub fn to_world_sound(&self) -> Option<WorldSound> {
+    pub fn to_world_sound(&self, local: &dyn Fn(u64) -> EntityId) -> Option<WorldSound> {
         Some(match self {
             Self::Broke { model, at } => WorldSound::Broke {
                 model: model.clone(),
@@ -1339,12 +1347,14 @@ impl NetEvent {
                 position: *at,
             },
             Self::Voice {
+                entity,
                 sound,
                 at,
                 volume,
                 pitch,
                 variation,
             } => WorldSound::Voice {
+                entity: local(*entity),
                 sound: sound.clone(),
                 position: *at,
                 volume: *volume,

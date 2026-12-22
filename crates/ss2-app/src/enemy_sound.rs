@@ -10,18 +10,23 @@
 //! hot spot and fall-off for puppet sounds, else the global 10 and 150 metres of an evil puppet and 10 and 50 of any other), and a puppet has one
 //! voice: a new cry of the same puppet cuts the one still playing.
 //!
-//! **Labelled stand-ins**: the voice stays where the puppet stood when it spoke (the original's follows it), and at most [`MAX_VOICES`] enemy
-//! voices play at once, the rest are dropped. Footsteps, the sounds of animation events and the rest of the enemy audio are T06-016.
+//! **One voice that moves** (T09-258): what a script makes a character say (`PlaySound`, [`WorldSound::Voice`]) comes from the same source as its
+//! cries, so either cuts the other. The voice moves with the puppet ([`EnemyAudio::follow`]) and stops when the puppet dies or is taken away; the
+//! death cry plays to its end.
+//!
+//! **Labelled stand-ins**: at most [`MAX_VOICES`] voices cry at once, the rest are dropped (a script's line never is); a death cry stays where
+//! the puppet died once its body is gone from the game. Footsteps, the sounds of animation events and the rest of the enemy audio are T06-016.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use ss2_audio_api::{Audio, PlayParams, Priority, SoundId, Spatial, VoiceId};
+use ss2_audio_api::{Audio, PlayParams, Priority, SoundId, Spatial, VoiceId, VoiceUpdate};
 use ss2_core::math::Vec3;
 use ss2_format_mat::{SchemeRef, SoundScheme};
 use ss2_game::action_run::SoundRequest;
 use ss2_game::combat_fx_data::{PuppetSoundOverrides, puppet_sound_overrides};
 use ss2_game::entities::{Alignment, GameplayWorld};
+use ss2_game::world_sounds::{DEATH_EVENT, WorldSound};
 use ss2_sim::EntityId;
 use ss2_vfs::{Vfs, VfsPath};
 
@@ -40,6 +45,16 @@ const CUT_FADE: Duration = Duration::from_millis(30);
 /// A scheme's alternatives for one event, with their sounds asked of the bank.
 type Resolved = Vec<(SoundId, Alternative)>;
 
+/// What one puppet is saying.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Speaking {
+    voice: VoiceId,
+    /// Its death cry, which outlives it.
+    dying: bool,
+    /// It was seen alive since: a voice that comes over the network before its puppet does is not cut for that.
+    met: bool,
+}
+
 /// The enemy sounds of the level being played.
 pub(crate) struct EnemyAudio {
     /// The model's scheme by parameter file (lower case); `None` when the file has no model or the model no scheme.
@@ -48,7 +63,7 @@ pub(crate) struct EnemyAudio {
     events: BTreeMap<(String, String), Resolved>,
     voices: Vec<VoiceId>,
     /// The voice each puppet is still saying (one source per puppet).
-    speaking: BTreeMap<EntityId, VoiceId>,
+    speaking: BTreeMap<EntityId, Speaking>,
     /// Whether each puppet seen so far is evil (the global ranges differ).
     evil: BTreeMap<EntityId, bool>,
     /// The sound ranges a parameter file sets, by file (lower case).
@@ -173,7 +188,87 @@ impl EnemyAudio {
         // An unknown speaker (a puppet that spawned this frame) counts as evil: most are.
         let evil = self.evil.get(&request.entity).copied().unwrap_or(true);
         let range = voice_range(&self.ranges_of(vfs, params), evil);
-        self.speak(audio, request.entity, sound, alt, request.position, range)
+        let started = self.speak(audio, request.entity, sound, alt, request.position, range);
+        if let Some(now) = self.speaking.get_mut(&request.entity).filter(|_| started) {
+            now.dying = request.scheme_id == DEATH_EVENT;
+        }
+        started
+    }
+
+    /// The lines scripts gave characters among `events` (`PlaySound`, T09-255), each from its character's one voice.
+    pub(crate) fn lines(
+        &mut self,
+        audio: &mut dyn Audio,
+        vfs: &dyn Vfs,
+        gameplay: &GameplayWorld,
+        events: &[WorldSound],
+    ) {
+        for event in events {
+            let WorldSound::Voice {
+                entity,
+                sound,
+                position,
+                volume,
+                pitch,
+                variation,
+            } = event
+            else {
+                continue;
+            };
+            let puppet = gameplay.puppet(*entity);
+            let own = puppet
+                .and_then(|p| p.params_path.as_deref())
+                .map_or_else(PuppetSoundOverrides::default, |p| self.ranges_of(vfs, p));
+            let evil = puppet.is_some_and(|p| p.alignment == Alignment::Evil);
+            let line = Alternative {
+                path: sound.clone(),
+                weight: 1,
+                volume: volume.clamp(0.0, 1.0),
+                pitch: *pitch,
+                variation: *variation,
+                looped: false,
+            };
+            let sound = audio.resources().sound(sound);
+            self.speak(
+                audio,
+                *entity,
+                sound,
+                &line,
+                *position,
+                voice_range(&own, evil),
+            );
+        }
+    }
+
+    /// Move every voice to where its puppet is now, and stop those of the puppets that are dead or gone. `place` is
+    /// [`GameplayWorld::puppet_voice_place`].
+    pub(crate) fn follow(
+        &mut self,
+        audio: &mut dyn Audio,
+        place: &dyn Fn(EntityId) -> Option<(Vec3, bool)>,
+    ) {
+        self.speaking.retain(|&entity, now| {
+            if !audio.is_playing(now.voice) {
+                return false;
+            }
+            let at = place(entity);
+            let alive = at.is_some_and(|(_, alive)| alive);
+            now.met |= alive;
+            if !alive && now.met && !now.dying {
+                audio.stop(now.voice, CUT_FADE);
+                return false;
+            }
+            if let Some((position, _)) = at.filter(|(p, _)| p.is_finite()) {
+                let update = VoiceUpdate {
+                    position: Some(position),
+                    ..VoiceUpdate::default()
+                };
+                if let Err(why) = audio.update_voice(now.voice, &update) {
+                    tracing::debug!("a voice did not move: {why}");
+                }
+            }
+            true
+        });
     }
 
     /// The sound ranges the parameter file `params` sets (cached).
@@ -212,13 +307,18 @@ impl EnemyAudio {
         if entity != EntityId::NULL
             && let Some(old) = self.speaking.remove(&entity)
         {
-            audio.stop(old, CUT_FADE);
+            audio.stop(old.voice, CUT_FADE);
         }
         match audio.play(sound, &params) {
             Ok(voice) => {
                 self.voices.push(voice);
                 if entity != EntityId::NULL {
-                    self.speaking.insert(entity, voice);
+                    let now = Speaking {
+                        voice,
+                        dying: false,
+                        met: false,
+                    };
+                    self.speaking.insert(entity, now);
                 }
                 true
             }

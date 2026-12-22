@@ -728,7 +728,8 @@ pub fn apply_event(session: &mut PlaySession, bytes: &[u8]) {
         replica.events_before_join = replica.events_before_join.saturating_add(1);
         return;
     }
-    if let Some(sound) = event.to_world_sound() {
+    let sound = event.to_world_sound(&|host| session.gameplay.replica_local_id(host));
+    if let Some(sound) = sound {
         session.gameplay.inject_world_sound(sound);
         return;
     }
