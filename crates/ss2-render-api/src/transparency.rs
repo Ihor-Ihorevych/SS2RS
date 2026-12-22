@@ -245,7 +245,7 @@ pub fn linear_depth_from_reverse_z(depth: f32, near: f32) -> f32 {
     near / depth.min(1.0)
 }
 
-/// The opacity multiplier of a **soft particle**: 0 where the particle touches the geometry behind it and 1 once it is `fade_distance` in front of it, so a
+/// The opacity multiplier of a **soft particle** (the original does not soften its particles, so the renderer does not call this; kept as a tested helper): 0 where the particle touches the geometry behind it and 1 once it is `fade_distance` in front of it, so a
 /// smoke card does not cut a hard line where it meets the floor. Both depths are distances in front of the camera ([`linear_depth_from_reverse_z`] turns a
 /// depth-buffer value into one). A scene behind the particle (a negative gap) gives 0; a non-positive fade distance turns the effect off (always 1).
 pub fn soft_particle_fade(scene_depth: f32, particle_depth: f32, fade_distance: f32) -> f32 {

@@ -34,7 +34,7 @@
 //! (it reflects the vertical part of the direction whatever the surface it hit).
 //!
 //! **Not simulated yet** (counted by the census test): the glare stage of the clouds effects, the distance-dependent
-//! level of detail bits beyond the fade, and soft particles (they need the depth read of the renderer, T04-016b).
+//! level of detail bits beyond the fade, and soft particles (the original has none: its particle shader reads no scene depth, T04-016b).
 
 pub mod curve;
 pub mod effect;
