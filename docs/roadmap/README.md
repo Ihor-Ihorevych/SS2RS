@@ -10,7 +10,7 @@ Design: [`../superpowers/specs/2026-11-21-ss2rs-design.md`](../superpowers/specs
 ## Current focus (updated 2026-12-22)
 
 **Goal (owner, 2026-12-20): a playable game with co-op as soon as possible.** The game is playable now: the main
-[README](../../README.md) says what works. The owner is the play tester: faults reported from live play come first,
+[README](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/README.md) says what works. The owner is the play tester: faults reported from live play come first,
 single player must keep working at every merge, and agents do not run long in-game tests (`AGENTS.md` section 0, at most
 four agents at once).
 
