@@ -98,6 +98,7 @@ wire format) and belongs there.
 | 0.0 (wire, event) | T10-014b: wire tags `0x1A` `Say` (client to host: `u32` number from 1, then a length and at most 800 bytes; repeated every 200 ms until confirmed, one at a time) and `0x1B` `SayAck` (host to client: that `u32`). New key event tag 40 `Chat` (slot, text of at most 200 characters). `wire::LAYOUT` 2, `coop_events::LAYOUT` 5. |
 | 0.0 (snapshot 11) | T08-085: a blob after the movers: every co-op portal as (`u64` id, on, how far its animation is). `coop_replication::VERSION` 11. |
 | 0.0 (event) | T09-009: new event tag 41 `Looks` (`u8` n at most 32, then per seat: slot, character), sent with the roster; a seat that is not in it is Sam. The character is the name of its `.nfo` file, lower case, at most 48 letters, digits, spaces and `_-+'`; anything else reads as Sam. A client asks for its own with a `Say` whose text starts with the byte 1, once a second until `Looks` agrees; the host does not show that as chat. `coop_events::LAYOUT` 6. |
+| 0.0 (event) | T09-258: event tag 5 `Voice` starts with the host's entity of the character (`u64`), so the voice moves with it on every machine. `coop_events::LAYOUT` 7. |
 
 ## LAN discovery packets (T08-019b)
 

@@ -32,6 +32,7 @@ mod author.
 
 ### Fixed
 
+- The voices of characters and enemies move with them, and stop when they die. What a character says no longer overlaps its own last line.
 - Android: "isn't responding" no longer comes up every few seconds while a level starts. The loading screen stays up, with its bar moving,
   until everything is ready.
 - Footsteps come at the pace of the original's animations (about five a second at a run, not eight), slower when you crouch.
