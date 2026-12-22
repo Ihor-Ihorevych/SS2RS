@@ -209,14 +209,20 @@ impl AmmoKind {
 }
 
 /// A player's ammunition, one count and one cap per [`AmmoKind`] (`docs/re/weapon-runtime-
-/// behaviour.md` section 2: the cap is the same for every session; this module does not model the
-/// run-time enemy-multiplier scale, `docs/re/weapon-pickups.md` section 3). No `HashMap`: a fixed
-/// array indexed by `AmmoKind`'s own position in its enumeration.
+/// behaviour.md` section 2). The session's rules change what a count may hold and what a shot costs
+/// (T09-774, [`Self::set_session_rules`]). No `HashMap`: a fixed array indexed by `AmmoKind`'s own
+/// position in its enumeration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Inventory {
     counts: [u32; AMMO_KIND_COUNT],
     caps: [u32; AMMO_KIND_COUNT],
+    /// The enemy multiplier: every cap and every amount received counts this many times (0 is 1).
+    #[serde(skip)]
+    scale: u32,
+    /// The "infinite ammunition" rule: no weapon needs or spends any.
+    #[serde(skip)]
+    infinite: bool,
 }
 
 impl Default for Inventory {
@@ -232,7 +238,29 @@ impl Inventory {
         Self {
             counts: [0; AMMO_KIND_COUNT],
             caps: [0; AMMO_KIND_COUNT],
+            scale: 1,
+            infinite: false,
         }
+    }
+
+    /// What the session's rules say (`docs/re/players-session-classes.md` section 7.3): with
+    /// `enemy_multiplier` times the enemies, the caps and the amounts received are that many times
+    /// larger (`sgp_iEnemyMultiplier`), and with `infinite` (`sgp_bInfiniteAmmo`) no weapon needs or
+    /// spends ammunition. Not saved: a session says it again. A count over a lowered cap stays until
+    /// the next cap is set.
+    pub fn set_session_rules(&mut self, enemy_multiplier: i32, infinite: bool) {
+        self.scale = enemy_multiplier.max(1).unsigned_abs();
+        self.infinite = infinite;
+    }
+
+    /// How much of `kind` a player can carry under these rules, set up or not.
+    #[must_use]
+    pub fn most(&self, kind: AmmoKind) -> u32 {
+        self.scaled(ammo_cap(kind))
+    }
+
+    fn scaled(&self, amount: u32) -> u32 {
+        amount.saturating_mul(self.scale.max(1))
     }
 
     /// This kind's current count.
@@ -242,13 +270,14 @@ impl Inventory {
 
     /// This kind's cap.
     pub fn cap(&self, kind: AmmoKind) -> u32 {
-        self.caps[kind.index()]
+        self.scaled(self.caps[kind.index()])
     }
 
     /// Set this kind's cap (`docs/re/weapon-pickups.md` section 3's "cap"); clamps the current
     /// count down to it if the new cap is lower.
     pub fn set_cap(&mut self, kind: AmmoKind, cap: u32) {
         self.caps[kind.index()] = cap;
+        let cap = self.scaled(cap);
         let c = &mut self.counts[kind.index()];
         if *c > cap {
             *c = cap;
@@ -259,14 +288,15 @@ impl Inventory {
     /// takes the host seat's count as it is).
     pub fn set_count(&mut self, kind: AmmoKind, count: u32) {
         let i = kind.index();
-        self.caps[i] = self.caps[i].max(count);
+        self.caps[i] = self.caps[i].max(count.div_ceil(self.scale.max(1)));
         self.counts[i] = count;
     }
 
     /// Add `amount`, clamped at the cap (a pickup, `docs/re/weapon-pickups.md`'s
     /// `GetPickedUpAmmo`/`OnPicked`; not re-derived here, only the arithmetic it would use).
     pub fn add(&mut self, kind: AmmoKind, amount: u32) {
-        let cap = self.caps[kind.index()];
+        let cap = self.cap(kind);
+        let amount = self.scaled(amount);
         let c = &mut self.counts[kind.index()];
         *c = c.saturating_add(amount).min(cap);
     }
@@ -281,7 +311,7 @@ impl Inventory {
     /// several weapons that are not the one actually current (T09-036's best-weapon rule) can ask
     /// it without building an [`InventoryAmmo`] for a weapon it is not making current.
     pub fn can_use(&self, data: &WeaponData) -> bool {
-        self.can_afford(data.ammo_kind, data.ammo_cost)
+        self.infinite || self.can_afford(data.ammo_kind, data.ammo_cost)
     }
 
     fn can_afford(&self, kind: Option<AmmoKind>, cost: u32) -> bool {
@@ -314,11 +344,11 @@ pub struct InventoryAmmo<'a> {
 
 impl AmmoSource for InventoryAmmo<'_> {
     fn can_fire(&self) -> bool {
-        self.inventory.can_afford(self.kind, self.cost)
+        self.inventory.infinite || self.inventory.can_afford(self.kind, self.cost)
     }
 
     fn consume_shot(&mut self) -> bool {
-        self.inventory.spend(self.kind, self.cost)
+        self.inventory.infinite || self.inventory.spend(self.kind, self.cost)
     }
 }
 

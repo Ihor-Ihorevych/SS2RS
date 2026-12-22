@@ -155,6 +155,7 @@ impl SeatWeapons {
             })
             .unwrap_or_default();
         weapons.set_alt_trigger(input.buttons & held::ALT_FIRE != 0 && alive && !riding && !busy);
+        session.sync_weapon_rules(weapons);
         let events = weapons.step(dt, fire_held_of(&input, alive, riding, busy), cache, vfs);
         for event in events {
             // The Serious Bomb's fuse ran out: everything that lives dies (the white-out is the local player's).

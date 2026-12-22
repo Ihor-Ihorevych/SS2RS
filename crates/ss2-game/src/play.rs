@@ -1962,6 +1962,10 @@ impl PlaySession {
                 explosion.damage_falloff,
                 explosion.area_damage,
             ) * multiplier;
+            // T09-774: the option's push comes before the difficulty waves the damage off.
+            if own && self.game_mode.rules().rocket_jumping_enabled() {
+                self.rocket_jump(&explosion, distance, point);
+            }
             if amount > 0.0 {
                 self.apply_damage_to_player(Damage {
                     amount,
@@ -1973,6 +1977,30 @@ impl PlaySession {
                     point: explosion.position,
                 });
             }
+        }
+    }
+
+    /// Rocket jumping (T09-774): looking down, the player's own blast throws him
+    /// ([`crate::damage::rocket_jump_push`]). Nothing does in a cutscene, in a ride or while flying.
+    fn rocket_jump(&mut self, explosion: &Explosion, distance: f32, point: Vec3) {
+        if self.mode != Mode::Walk
+            || !self.vitals.is_alive()
+            || self.gameplay.current_camera().is_some()
+            || self.gameplay.ride_of(self.me()).is_some()
+        {
+            return;
+        }
+        let area = projectile::area_damage_at(
+            distance,
+            explosion.damage_hotspot,
+            explosion.damage_falloff,
+            explosion.area_damage,
+        );
+        let push =
+            crate::damage::rocket_jump_push(self.camera.pitch(), area, point - explosion.position);
+        self.walker.velocity += push;
+        if push.y > 0.0 {
+            self.walker.grounded = false;
         }
     }
 
@@ -3159,6 +3187,10 @@ impl PlaySession {
         }
         self.gameplay.net_tap_slot(self.active.0);
         self.gameplay.set_local_slot(u32::from(self.local.0));
+        let mut weapons = weapons;
+        if let Some(weapons) = weapons.as_deref_mut() {
+            self.sync_weapon_rules(weapons);
+        }
         // T09-052: with more than one seat a pickup that stays is hidden for its taker only.
         self.gameplay.set_pickup_rules(
             (self.player_count > 1).then_some(crate::coop_rules::CoopRules::ORIGINAL),
@@ -3185,6 +3217,19 @@ impl PlaySession {
             }
         }
         picked
+    }
+
+    /// Tell `weapons` what the session's rules say about ammunition (T09-774,
+    /// [`crate::weapon_data::Inventory::set_session_rules`]). A co-op client takes the host's counts.
+    pub fn sync_weapon_rules(&self, weapons: &mut PlayerWeapons) {
+        if self.replica.is_some() {
+            return;
+        }
+        let rules = self.game_mode.rules();
+        weapons.ammo_mut().set_session_rules(
+            rules.enemy_multiplier(self.player_count.max(1)),
+            rules.infinite_ammo(),
+        );
     }
 
     /// How many times the player has died and respawned (T09-006). Distinct from
