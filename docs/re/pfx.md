@@ -40,7 +40,7 @@ All three kinds derive from `CParticleEffect`:
 |---|---|
 | `CParticleEffect.1` | `CString`: a name (mostly empty) |
 | `CParticleEffect.3` | `CParticleEffectTexture`: `.1` → the **texture** (an external `.tex`), `.2` × `.3` = **atlas columns × rows** (1×1 in 1,590 particle effects; 2×2 in 152; 4×1, 8×1, 2×1, 4×4, 1×4, 8×4), `.4` an animation rate (0 to 5), `.5` a flag |
-| `CParticleEffect.4` | `CParticlesRendering`: `.1` **blend type** (`GfuBlendType`, see below), `.3` flag, `.4` float (0, 0.413, 0.5, 1), `.5` **render order** (`RenderOrder` 0 in 1,556, 3 in 126, 1 in 122, 2 in 63) |
+| `CParticleEffect.4` | `CParticlesRendering`: `.1` **blend type** (`GfuBlendType`, see below), `.3` flag, `.4` float (0, 0.413, 0.5, 1), `.5` **render order** (`RenderOrder` 0 in 1,556, 3 in 126, 1 in 122, 2 in 63); `.3` and `.4` are read only by the shader-argument set-up of the billboard draw, where the engine's **distance fade** (the fade factor of the camera distance) scales either the colour's alpha or the float `.4` depending on the flag and the blend type. **There is no soft-particle (scene-depth) fade in the original**: the billboard shader has one colour map and no depth input (checked T04-016b) |
 | `CParticleEffect.11` | `ParticleEffectOrientation`: 1 (871), 0 (588), 3 (310), 4 (98): how the particles face (names not in the data) |
 | `CParticleEffect.7` | `DistanceAcceptanceFlags`: 8 (1,853), 24 (9), 4 (4), 16 (1): at which distances the effect is accepted (a level-of-detail bit set) |
 | `CParticleEffect.5` | int: 1 to 2,000,000 (10,000 in the test vector): probably the **maximum number of particles** |
