@@ -105,3 +105,14 @@ fn shakes_add_up() {
         }
     );
 }
+
+#[test]
+fn reduced_motion_keeps_the_view_still() {
+    let shake = ViewShake {
+        up: 0.1,
+        forward: -0.2,
+        roll: 0.3,
+    };
+    assert_eq!(shake.scaled(1.0), shake);
+    assert!(shake.scaled(0.0).is_still());
+}

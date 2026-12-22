@@ -143,6 +143,7 @@ session_state! {
         auto_aim_hands: bool,
     }
     kept: {
+        shake_strength,
         replica,
         net_tick,
         lag_history,

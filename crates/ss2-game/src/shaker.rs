@@ -101,6 +101,16 @@ impl ViewShake {
     pub fn is_still(&self) -> bool {
         self.up == 0.0 && self.forward == 0.0 && self.roll == 0.0
     }
+
+    /// The same shake `strength` times as strong (the "Reduce motion" option, T10-107).
+    #[must_use]
+    pub fn scaled(self, strength: f32) -> Self {
+        Self {
+            up: self.up * strength,
+            forward: self.forward * strength,
+            roll: self.roll * strength,
+        }
+    }
 }
 
 impl Add for ViewShake {
