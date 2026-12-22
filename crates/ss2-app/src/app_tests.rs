@@ -455,6 +455,19 @@ fn escape_pauses_resume_continues_and_quit_to_menu_drops_the_level() {
     assert!(a.phase.is_none());
 }
 
+/// T08-083: the test room has no chapter chain, so there is nothing to restart, but the pause menu is gone all the same.
+#[test]
+fn restart_chapter_without_a_chapter_chain_takes_the_mouse_back() {
+    let mut a = app();
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    run_script(&mut a, tap(KeyCode::Escape));
+    assert!(!a.cursor_captured.get(), "the pause menu lets the mouse go");
+    let _ = a.state.apply(MenuCommand::RestartChapter);
+    a.restart_chapter();
+    assert!(a.cursor_captured.get());
+}
+
 #[test]
 fn the_app_going_to_the_background_pauses_the_game_and_the_return_leaves_it_paused() {
     let mut a = app();

@@ -2782,6 +2782,7 @@ pub struct GameplayWorld {
     #[serde(skip)]
     tap_messages: Option<Vec<ScriptMessage>>,
     /// T06-015b: a copy of the static sound commands for the co-op clients, like `tap_messages`.
+    #[serde(skip)]
     tap_statics: Option<Vec<StaticSoundCommand>>,
     /// Changes whenever the props' draw changes.
     props_revision: u64,

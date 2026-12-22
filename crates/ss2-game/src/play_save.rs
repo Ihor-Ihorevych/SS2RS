@@ -213,6 +213,8 @@ impl PlaySession {
             return Err(StateError::Schema);
         }
         self.put_state(state);
+        // T08-083: the copies for the co-op clients are not saved; a host that loads goes on making them.
+        self.gameplay.net_tap(self.coop_events_on());
         self.restored = false;
         // The scope is the app's, which starts unzoomed.
         self.zoom_fov_multiplier = 1.0;
