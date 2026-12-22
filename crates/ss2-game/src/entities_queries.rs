@@ -66,8 +66,8 @@ const PLAYER_NOMINAL_HEALTH: i64 = 100;
 /// What `macGetDistance` answers when either entity is gone (`-1.0`, read from the original).
 const NO_DISTANCE: f64 = -1.0;
 
-/// The sine of the pitch above which `macGetViewAngle` gives no heading (a stand-in).
-const STRAIGHT_UP: f32 = 0.9999;
+/// The sine of the pitch above which (or below its negative) `macGetViewAngle` gives no heading.
+const STRAIGHT_UP: f32 = 0.99;
 
 /// An integer health from this engine's float one: up, so alive means at least 1.
 fn health_int(h: f32) -> i64 {
@@ -160,8 +160,6 @@ impl GameplayWorld {
         };
         let local = turn.inverse() * (target - at).normalize_or_zero();
         let pitch = local.y.clamp(-1.0, 1.0).asin();
-        // Stand-in: the original's straight-up cut-off is not read; this one is a hair from 90
-        // degrees.
         let heading = if local.y.abs() > STRAIGHT_UP {
             0.0
         } else {

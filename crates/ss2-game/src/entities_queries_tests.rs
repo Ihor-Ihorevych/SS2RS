@@ -529,6 +529,7 @@ fn view_angle_is_heading_and_pitch_in_the_looker_s_frame() {
             static_model(2, [-10.0, 0.0, -10.0]),
             static_model(3, [10.0, 0.0, -10.0]),
             static_model(4, [0.0, 10.0, -10.0]),
+            static_model(5, [-1.0, 10.0, 0.0]),
         ],
     );
     let part = |w: &mut GameplayWorld, to: EntityId, which: &str| {
@@ -551,6 +552,8 @@ fn view_angle_is_heading_and_pitch_in_the_looker_s_frame() {
         (part(&mut world, ents[3], "macGetY") - 45.0).abs() < 1e-3,
         "up"
     );
+    // T09-259: within 0.99 of straight up there is no heading.
+    assert!(part(&mut world, ents[4], "macGetX").abs() < 1e-3);
     // A null handle: nothing.
     assert_eq!(
         call(

@@ -381,3 +381,74 @@ fn a_boss_character_is_a_file_of_the_bosses_folder() {
         "Content/SeriousSam2/Databases/Puppets/Enemies/Simba.ep"
     ));
 }
+
+/// T09-259: the blasts of a forced moment's clip are looked up in the attack the puppet ran last,
+/// not in whichever attack plays the clip.
+#[test]
+fn a_moment_s_blasts_are_those_of_the_attack_run_last() {
+    use std::sync::Arc;
+
+    use crate::enemy_attacks::{AttackTables, MeleeBlast, MeleeSwing};
+    use crate::model_clips::{BlastEvent, BlastKind, ClipAlternative, ClipTable};
+
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet_at(1, [0.0; 3])]);
+    let boss = report.entities[0].1.unwrap();
+    let swing = |blast: &str| MeleeSwing {
+        animation: format!("{blast}Anim"),
+        blasts: vec![MeleeBlast::new(blast, 30.0, 40.0)],
+    };
+    let table = ClipTable::from_resolved([(
+        "LeftSweep".to_string(),
+        vec![ClipAlternative {
+            weight: 1,
+            clip: "Left_Hand_Sweep".into(),
+            seconds: Some(2.0),
+            blasts: vec![BlastEvent {
+                kind: BlastKind::Melee,
+                id: "Left".into(),
+                seconds: 0.5,
+                period: 0.0,
+                places: Vec::new(),
+            }],
+        }],
+    )]);
+    let puppet = world.puppet_mut(boss).unwrap();
+    puppet.brain = Some(crate::brain::PuppetBrain {
+        def: Arc::new(
+            crate::behavior::CompiledBehavior::compile(&crate::behavior::tests::sample_behavior())
+                .unwrap(),
+        ),
+        attacks: AttackTables {
+            swings: vec![
+                ("LeftMelee".into(), swing("Left")),
+                ("RightMelee".into(), swing("Right")),
+            ],
+            ..AttackTables::default()
+        },
+    });
+    puppet.actions.set_clips(Some(Arc::new(table)));
+    for (last, owed) in [(None, 0), (Some("RightMelee"), 0), (Some("LeftMelee"), 1)] {
+        if let Some(last) = last {
+            world.puppet_mut(boss).unwrap().actions.set_last_melee(last);
+        }
+        world.land_moment_swing(boss, "Left_Hand_Sweep");
+        assert_eq!(world.boss.due.len(), owed, "{last:?}");
+    }
+}
+
+/// T09-259: `macNotifyAIEnabled` is owed until the AI is on.
+#[test]
+fn an_ai_enabled_notice_waits_for_the_ai() {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet_at(1, [0.0; 3])]);
+    let id = report.entities[0].1.unwrap();
+    for name in ["macDisableAI", "macNotifyAIEnabled"] {
+        world.boss_action(&[id], name, &[]);
+    }
+    world.boss_advance(1);
+    assert!(world.puppet(id).unwrap().script.notify_ai_enabled);
+    world.boss_action(&[id], "macEnableAI", &[]);
+    world.boss_advance(2);
+    assert!(!world.puppet(id).unwrap().script.notify_ai_enabled);
+}

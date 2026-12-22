@@ -432,3 +432,55 @@ fn the_departure_is_one_switch() {
     assert!(!spares_from_player(true, BARREL_MODEL, PLAYER_TARGET));
     const { assert!(PLAYER_FIRE_SPARES_ARCHITECTURE) };
 }
+
+/// T09-259: a tall kicker (Prince Chan) walking into something far lower than half its height
+/// kicks it.
+#[test]
+fn a_tall_kicker_s_walking_kick_reaches_a_low_model() {
+    use crate::entities::ride_kicks::Kicker;
+    use crate::puppet_body::{Kick, PuppetBody};
+
+    let walker = Record {
+        placement: Some(Transform::from_translation([0.0, -1.0, 3.9])),
+        ..Record::new(2, "SLeggedCharacterEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(2))
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(100))
+    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(100));
+    let (mut world, ids) = world(&[model(1), walker], vec![palm(1)]);
+    let puppet = world.puppet_mut(ids[1]).unwrap();
+    puppet.hull = crate::hull::Hull {
+        radius: 3.0,
+        bottom: 0.0,
+        top: 40.0,
+        reach: 40.0,
+    };
+    let dealer = puppet.target_id();
+    puppet.body = Some(PuppetBody {
+        stretch: 1.0,
+        view_origin: Vec3::ZERO,
+        shoot_target: Vec3::ZERO,
+        forces_piercing_to_explode: false,
+        bones_move_hulls: false,
+        max_health: None,
+        healing: None,
+        kick: Some(Kick {
+            damage: 10.0,
+            min_damage: 10.0,
+            env_multiplier: 10_000.0,
+            period: 0.1,
+            period_non_puppets: 0.1,
+            impulse: 0.0,
+            launch_pitch: 0.0,
+            launch_heading: 0.0,
+            trampling: false,
+            kick_all: false,
+            kicked_multiplier: 1.0,
+            min_speed_ratio: 0.01,
+            max_speed_ratio: 1.0,
+        }),
+    });
+    let v = Vec3::new(0.0, 0.0, -5.0);
+    let kicks = world.kick_around(ids[1], [v, v], 5.0, dealer, Kicker::Puppet);
+    assert_eq!(kicks.kicked, 1);
+}
