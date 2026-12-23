@@ -224,7 +224,7 @@ impl PuppetRuntime {
             layers.push(Layer {
                 clip: &playing.clip,
                 seconds: playing.time(),
-                looping: true,
+                looping: !self.locomotion.plays_once(),
             });
             if !self.tools.has_armour()
                 && let Some((clip, phase)) = self.locomotion.body()

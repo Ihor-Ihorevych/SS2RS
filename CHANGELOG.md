@@ -41,6 +41,7 @@ mod author.
 
 ### Fixed
 
+- Enemies that are knocked out, such as the zombie agents, fall the way they were hit, lie there for a moment and get up again from where they lie. They used to freeze and then snap back to their feet.
 - Dead enemies fall as in the original: part of the way through the fall the body goes limp, keeps its speed, trips, rolls over and comes to lie the way the ground does, also on a slope.
 - Shots no longer go through the visible side of mirrored walls, such as two houses in the first part of the city (7_1).
 - The double-barrelled shotgun tears enemies to pieces up close, as in the original: every pellet of the shot counts, also those that land after the one that kills.
