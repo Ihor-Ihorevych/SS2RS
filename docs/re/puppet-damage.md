@@ -50,8 +50,8 @@ section 7 (the melee kick, open question "twice"), [`player-movement-constants.m
 6. **Material (touch) damage** is a separate per-step function, `ApplyMaterialDamage`, not called from
    inside `OnHullTouched`; it reads the touched material's own configured amount and period and
    re-enters the normal damage pipeline.
-7. **A "kicker" (world launcher) touch inflicts real damage**, type 7 `DMT_KICKING`, built and
-   dispatched from inside `OnHullTouched` itself, on top of its own physics launch impulse.
+7. **The touch of a kicker puppet inflicts damage**, type 7 `DMT_KICKING`, built and dispatched from inside
+   `OnHullTouched` (`SKickingAbilities`; corrected by T01-438: this was first read as a world launcher).
 8. **`ApplyDamageImpact`'s exemption list (types 24, 9, 14, 15) matches `trigger-area-rules.md`'s
    already-published list exactly** (killer, falling, heat, cold never produce a kick) — an
    independent second reading of the same fact.
@@ -86,9 +86,7 @@ section 7 (the melee kick, open question "twice"), [`player-movement-constants.m
   `pdp_bDisableBulletDamageAccumulation`) was compared against `puppet-record-members.md` section
   5.1: **exact match**. The health/armour getters used by the armour-absorption formula were
   cross-checked against `GetPiercingProjectileResilience`'s already-published formula: **consistent**.
-- **Not checked / not resolved.** The exact float values of two per-type impulse-scale constants in
-  `ApplyDamageImpact` (candidates for entries of `gpp_dmDamageMultipliers`/`CDamageMultipliers`, but
-  not read from the data section in this pass); which of `ggp_fEnemyVSEnemyDamageMultiplier` or
+- **Not checked / not resolved.** Which of `ggp_fEnemyVSEnemyDamageMultiplier` or
   `gpp_dmDamageMultipliers`'s "puppet vs puppet"/"non-player vs model" entry the enemy-vs-enemy branch
   actually reads (both are documented as the value 6, so the *number* is not in doubt, only the
   *name*); the exact virtual method names behind two call points described here by behaviour only
@@ -220,14 +218,13 @@ in deathmatch unless forced: `puppet-entity-classes.md` section 7).
 | Difficulty (`dif_fPlayerDamageMultiplier`), the **player's** override of the same virtual call | 0.2 (Tourist) to 2 (Serious), 1 in deathmatch | the damage amount to a **player** puppet; **no player-count term** | same call site, dispatched virtually to the player's own override |
 | Sniper (`mpp_fSniperDamageMultiplier`) | the victim's own parameter, 0.25–1.0 | the damage amount, only for `DMT_SNIPER_BULLET` hits | `OnReceiveDamage`, after the co-op/difficulty step |
 | "Serious damage" power-up (`GetApplyDamageMultiplier`) | 4.0 (SP/co-op) / 2.5 (deathmatch) | the **dealer's outgoing** damage, before it ever reaches `OnReceiveDamage` | not in this function (already documented, `players-session-classes.md` 7.2) |
-| Per-type impulse scale (two constants, exact values unresolved) | candidates for `gpp_dmDamageMultipliers`/`CDamageMultipliers` entries | the **physical kick**, not health/armour | `ApplyDamageImpact` only (section 4) |
+| Per-type impulse scale (1.5 for explosion and impact, 0.1 for drowning and cutting; see the correction in section 4) | constants of the module, not `gpp_dmDamageMultipliers` entries | the **physical kick**, not health/armour | `ApplyDamageImpact` only (section 4) |
 
 **`CDamageMultipliers` (`gpp_dmDamageMultipliers`) was not found applied to the health-damage amount
 anywhere in `OnReceiveDamage`.** The only place a per-`EDamageType` scale was found at all is the
-impulse magnitude inside `ApplyDamageImpact` (section 4), where two different constants are used for
-`{DMT_EXPLOSION (11), DMT_IMPACT (8)}` and for `{DMT_DROWNING (13), DMT_CUTTING (3)}` — a pairing that
-is consistent with, but does not confirm, `gpp_dmDamageMultipliers`'s documented `cutting 0.25` /
-`explosion 1.5` entries (the exact floats were not read from the data section). If `CDamageMultipliers`
+impulse magnitude inside `ApplyDamageImpact` (section 4), where two constants of the module are used:
+1.5 for `{DMT_EXPLOSION (11), DMT_IMPACT (8)}` and 0.1 for `{DMT_DROWNING (13), DMT_CUTTING (3)}`
+(they are not the data's `cutting 0.25` entry). If `CDamageMultipliers`
 really does scale incoming health damage by type, it must be applied by the weapon/attack code before
 the `CDamage` record ever reaches `OnReceiveDamage` (out of this page's scope), not inside the puppet's
 own damage entry point.
@@ -241,7 +238,7 @@ list exactly**, a second confirmation of that fact. For every other type:
 
 - the hit's raw amount is clamped into an impulse-magnitude range of **0 to 5,000**;
 - for `DMT_EXPLOSION` (11) and `DMT_IMPACT` (8) this is scaled by one constant, for `DMT_DROWNING`
-  (13) and `DMT_CUTTING` (3) by a different one (section 3; exact values unresolved), and left
+  (13) and `DMT_CUTTING` (3) by a different one (1.5 and 0.1, see the correction below), and left
   unscaled for every other type;
 - once the puppet is **already dead** (a corpse), a fixed, much smaller scale (≈ 66.7) replaces the
   live-computed one, so corpses react consistently regardless of what killed them;
@@ -286,7 +283,7 @@ carried inside the `CDamage` record's own force-impulse fields. This page's read
 This does not resolve the **hull-category** half of that same open question (`puppet-attacks.md`
 open question 2; since answered in its section 7, T01-261), which is unrelated to the puppet's own damage code.
 
-### 6. `OnHullTouched`: material damage, falling damage and world "kickers" (medium)
+### 6. `OnHullTouched`: material damage, falling damage and the kick (medium)
 
 `OnHullTouched`, read in full, is mostly **bookkeeping**: for each hull touch it updates which
 floor/wall/material the puppet is in contact with this step, and tracks the **strongest touch of the
@@ -294,14 +291,10 @@ step** (the contact whose relative-velocity-against-normal is the largest seen s
 `en_hhuStrongestTouch`/`en_vStrongestTouchNormal` of `puppet-entity-classes.md`'s member table), and
 sets `en_bTouchedAnything` at the very start of every call. Two things in it actually deal damage:
 
-**6.1 World "kickers" (medium).** When the touched object/material carries a pair of flags that mark
-it as a launcher ("kicker"), `OnHullTouched` computes a launch direction from the kicker's own
-placement angles blended with the puppet's relative velocity against the surface, applies a physics
-impulse to the puppet's body for it (debug-tagged `"Kicker launch impulse"` when the debug-dump
-config is on and watching this entity), and **separately** builds a fresh `CDamage` record of type
-**7 `DMT_KICKING`** with an amount computed from the kicker's own configuration, then dispatches it
-back through the same entry point a normal hit uses — so a kicker touch goes through the full
-multiplier/armour-split pipeline of sections 1–2 like any other hit, on top of its own impulse.
+**6.1 The kick of a kicker puppet (medium; corrected by T01-438).** This was first read as a world launcher
+material. The flag tested is `ka_bIsKicker` of the touching puppet's own parameter file, and the whole rule is
+in `enemy-runtime-behavior.md` section 4. The damage record of type **7 `DMT_KICKING`** goes to the **other**
+puppet, through the same entry point as any hit (sections 1 and 2).
 
 **6.2 Material (touch) damage — a separate per-step function, `ApplyMaterialDamage` (medium).** Not
 called from inside `OnHullTouched` itself; it runs once per step and reads the data `OnHullTouched`
@@ -312,7 +305,7 @@ it; and enough time has passed since the last tick of this same material (a mate
 tracked by a per-puppet "last damage applied by material" clock — `en_tmLastDamageAppliedByMaterial`).
 When all hold, it builds a fresh `CDamage` record with the material's own configured amount, directed
 **away from the surface** (the negated floor normal), no dealer, and dispatches it through the normal
-entry point exactly like the kicker above; its damage *type* was not explicitly set in this reading
+entry point like the kick above; its damage *type* was not explicitly set in this reading
 (every other field was) and its effective default was not traced (**low**). The clock is stamped
 immediately after dispatch.
 
@@ -354,10 +347,8 @@ remain data with no confirmed reader.
 Ranked by what blocks an implementer.
 
 1. ~~Falling damage~~ **Answered (T01-436, medium): no fall damage formula for puppets or players was found in `Sam2Game.dll`.** `OnHullTouched` does record, each step, the largest speed at which the puppet ran into a contact (relative velocity along the contact normal, with that hull and normal), but no function of the puppet classes turns that number into damage; no direct evaluation of the graph `php_ghFallingHitDamage` was found (`puppet-record-members.md` section 3.4); `HandleFallingDamage` has no body; the legged movement step (`puppet-legged-movement.md`) only plays a landing sound. `ma_fAllowedFallHeight` is a navigation limit. An implementation gives no fall damage.
-2. **The two `ApplyDamageImpact` impulse-scale constants' exact values**, and whether they are really
-   `gpp_dmDamageMultipliers` entries or an unrelated, impulse-only tuning table: read the raw floats
-   from the data section and compare against the documented `cutting 0.25`/`explosion 1.5`/`kicking 2`
-   values. **T01-162** or a live capture (see below). (T01-436: both are constants of the module's data, read directly, not entries of `gpp_dmDamageMultipliers`; their values were not read.)
+2. ~~The two `ApplyDamageImpact` impulse-scale constants~~ **Answered (T01-436, medium):** 1.5 and 0.1, constants
+   of the module, not entries of `gpp_dmDamageMultipliers` (the correction in section 4).
 3. **Two call points named by elimination, not by a confirmed slot**: the deathmatch-only
    notification hook (candidate `OnDamageTaken`) and the kick-applying hook (candidate
    `ApplyDamageImpact`) of section 1. A second reading that resolves the vtable slot to its exported
@@ -370,7 +361,7 @@ Ranked by what blocks an implementer.
    `puppet-attacks.md` (out of this page's scope) or to `CLeggedPuppetEntity`'s own override.
 6. **Live confirmation (T01-146, already listed by `puppet-entity-classes.md`), extended by this
    page**: the oracle harness can now read a player's health and armour live
-   (`docs/ORACLE_HARNESS.md`). A capture that fires a known, single-type hit (ideally a world kicker
+   (`docs/ORACLE_HARNESS.md`). A capture that fires a known, single-type hit (ideally a kicker's touch
    or a scripted `InflictDamage` of a fixed amount and type) at a player of known health/armour, on
    Normal and on Serious, solo and in a 2+ player co-op session, and reads the resulting health/armour
    back, would directly confirm or refute: the armour-absorption formula of section 2; that the
@@ -379,8 +370,10 @@ Ranked by what blocks an implementer.
    that lets an accumulating-damage puppet survive many small hits and then one big one, reading its
    health each time, would confirm the explosion-threshold accounting of invariant 2.
 7. **Which exact member (`ggp_fEnemyVSEnemyDamageMultiplier` vs. a `gpp_dmDamageMultipliers` entry)**
-   the enemy-vs-enemy branch of section 1 step 1 reads: both are documented as the value 6, so no
-   test vector can currently distinguish them without reading the raw bytes.
+   the enemy-vs-enemy branch of section 1 step 1 reads. Read again for T01-436: the branch runs when the dealer
+   and the victim are both alignment 1, fetches the global game parameters object (which holds both members) and
+   converts a float product to an integer; the member itself does not show in the decompiled text. Both are 6 in
+   the data, so no test vector can distinguish them. **T01-436**.
 
 ## Test vectors
 
