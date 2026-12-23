@@ -175,6 +175,61 @@ fn under_a_multiplier_no_multi_keeps_the_stored_count_and_the_others_scale() {
     assert_eq!(made(&mut world, a, &coop()), 3, "6 reduced by half");
 }
 
+/// The seconds at which spawner `a` makes its puppets under `multiplier`.
+fn times(multiplier: i32, delay: f32, tweaks: Vec<Tweak>) -> Vec<f32> {
+    let mut slow = spawner(100, 200, 3);
+    for m in &mut slow.members {
+        if ["4", "5"].contains(&m.name.as_str()) {
+            m.value = RecordValue::Float(delay.into());
+        }
+        if m.name == "1" && m.owner == "SSpawnerEntity" {
+            m.value = RecordValue::Int(1); // one at a time
+        }
+    }
+    let mut world = GameplayWorld::new();
+    let a = world.spawn_records(&[slow, puppet(200)]).entities[0]
+        .1
+        .expect("spawner");
+    world.apply_spawner_tweaks(&level(vec![condition(TweakOwner::Ids(vec![200]), tweaks)]));
+    world.set_enemy_multiplier(multiplier);
+    assert!(world.trigger_spawner_simple(a, &solo()));
+    let mut at = Vec::new();
+    for i in 0..8000 {
+        at.extend(world.think_spawners(0.005).iter().map(|_| i as f32 * 0.005));
+    }
+    at
+}
+
+#[test]
+fn a_multiplier_paces_a_spawner_by_the_health_of_what_it_makes() {
+    // 100 health is one a second by the curve, slower when the level says so; alone it is the level's.
+    let gap = |t: &[f32]| t[1] - t[0];
+    let alone = times(1, 0.2, Vec::new());
+    assert_eq!(alone.len(), 3);
+    assert!((gap(&alone) - 0.26).abs() < 0.03, "{alone:?}");
+    let twice = times(2, 0.2, Vec::new());
+    assert_eq!(twice.len(), 6);
+    assert!((gap(&twice) - 1.06).abs() < 0.03, "{twice:?}");
+    assert!(twice[0] < 0.6, "the first wait is at most half a second");
+    let slow = times(2, 3.0, Vec::new());
+    assert!((gap(&slow) - 3.06).abs() < 0.03, "{slow:?}");
+}
+
+#[test]
+fn a_tweak_of_the_delays_wins_over_the_curves() {
+    let t = times(
+        2,
+        3.0,
+        vec![Tweak::ModifyDelays {
+            min_delay: 0.0,
+            group_delay: 0.0,
+            initial_delay: 0.0,
+        }],
+    );
+    assert_eq!(t.len(), 6);
+    assert!(t[5] < 1.0 + 3.0 * 6.0 && t[0] < 0.1, "{t:?}");
+}
+
 #[test]
 fn under_a_multiplier_the_delays_of_a_tweak_replace_the_stored_ones() {
     let (mut world, a, _) = setup();
