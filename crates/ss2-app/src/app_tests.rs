@@ -1498,6 +1498,38 @@ fn the_serious_bomb_kills_everything_once_its_fuse_runs_out() {
     assert_eq!(session(&a).stats().kills, 3);
 }
 
+/// T10-010b: a player who holds the scope loses it with the button; as shipped it stays, as in the original.
+#[test]
+fn a_held_scope_goes_with_the_button_and_a_toggled_one_stays() {
+    use ss2_game::sniper_zoom::ZoomParams;
+    use ss2_ui::accessibility::HoldMode;
+    let mut a = app();
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    assert_eq!(a.game.accessibility.scope, HoldMode::Toggle);
+    for (mode, stays) in [(HoldMode::Toggle, true), (HoldMode::Hold, false)] {
+        a.game.accessibility.scope = mode;
+        let mut zoom = SniperZoom::new(ZoomParams {
+            min_factor: 2.0,
+            max_factor: 4.0,
+            full_zooming_time: 0.8,
+            damage: 1.0,
+            zoom_damage: 1.0,
+        });
+        zoom.toggle();
+        let Some(Phase::Playing(p)) = &mut a.phase else {
+            panic!("not playing")
+        };
+        p.sniper_zoom = Some(zoom);
+        a.bound_input(Binding::Mouse(MouseButton::Right), false, false, false);
+        let Some(Phase::Playing(p)) = &a.phase else {
+            panic!("not playing")
+        };
+        let zoomed = p.sniper_zoom.as_ref().is_some_and(SniperZoom::is_zoomed);
+        assert_eq!(zoomed, stays, "{mode:?}");
+    }
+}
+
 /// The sniper zoom in the app (T09-015): the right mouse button zooms the held sniper rifle in
 /// (the main view's field of view falls from its full value to a quarter of it over 0.8 s), the
 /// weapon model is hidden, and the next press zooms out again; with any other weapon the button

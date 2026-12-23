@@ -41,6 +41,40 @@ fn grey_at(r: &mut Renderer, i: u32) -> [u8; 4] {
     out.pixels[at..at + 4].try_into().unwrap()
 }
 
+/// T10-010b: the colour correction works in linear light, leaves greys alone and moves the other colours.
+#[test]
+fn the_colour_correction_moves_colours_and_not_greys() {
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen() else {
+        return;
+    };
+    let plain = grey_at(&mut r, 1);
+    // Half of red goes to green; every row but the second is the identity.
+    let half = [[1.0, 0.0, 0.0], [0.5, 0.5, 0.0], [0.0, 0.0, 1.0]];
+    r.set_color_correction(Some(half));
+    let grey = grey_at(&mut r, 1);
+    assert!(
+        grey.iter().zip(plain).all(|(&a, b)| a.abs_diff(b) <= 1),
+        "{plain:?} {grey:?}"
+    );
+    let red = |r: &mut Renderer| {
+        let out = r
+            .render_frame_to_image(&UiFrame::new(), Color([1.0, 0.0, 0.0, 1.0]))
+            .unwrap();
+        <[u8; 4]>::try_from(&out.pixels[..4]).unwrap()
+    };
+    // Half of the light is 188 of 255 as it is stored.
+    let got = red(&mut r);
+    assert!(
+        got[0] == 255 && got[1].abs_diff(188) <= 1 && got[2] == 0,
+        "{got:?}"
+    );
+    r.set_color_correction(None);
+    assert_eq!(red(&mut r), [255, 0, 0, 255]);
+    r.set_color_correction(Some([[f32::NAN; 3]; 3]));
+    assert_eq!(red(&mut r), [255, 0, 0, 255], "nonsense is no correction");
+}
+
 #[test]
 fn the_ramp_leaves_the_shipped_values_alone_and_brightens_with_a_higher_gamma() {
     let _gpu = gpu_test_guard();

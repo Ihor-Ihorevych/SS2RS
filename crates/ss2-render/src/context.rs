@@ -129,6 +129,8 @@ pub struct Renderer {
     /// The display gamma ramp pass and the ramp in force ([`Renderer::set_gamma_ramp`]).
     gamma: GammaGpu,
     gamma_ramp: GammaRamp,
+    /// The colour correction of the picture ([`Renderer::set_color_correction`]).
+    color_correction: Option<[[f32; 3]; 3]>,
     /// The share of the window the world (and bloom) are rendered at before being upscaled to it (roadmap
     /// T04-020b, [`Renderer::set_render_scale`]); the UI is always drawn at the window's own resolution. 1.0
     /// draws the world straight into the window (no offscreen target, no upscale pass).
@@ -432,6 +434,7 @@ impl Renderer {
             bloom_bias: crate::bloom::DEFAULT_BLOOM_BIAS,
             gamma,
             gamma_ramp: GammaRamp::default(),
+            color_correction: None,
             render_scale: 1.0,
             ui_scale: 1.0,
             picture_wait: std::time::Duration::ZERO,
@@ -994,8 +997,14 @@ impl Renderer {
         let ui_clear = self.encode_world(&mut encoder, &drawn, size, world, clear);
         self.draw(&drawn, &mut encoder, scene, ui_clear, size, &canvas, true)?;
         if let Some(ramp) = ramp {
-            self.gamma
-                .encode(&self.device, &self.queue, &mut encoder, &view, &ramp);
+            self.gamma.encode(
+                &self.device,
+                &self.queue,
+                &mut encoder,
+                &view,
+                &ramp,
+                self.color_correction.as_ref(),
+            );
         }
         if let (Some(timer), Some(_)) = (self.timer.as_mut(), &timed) {
             timer.resolve(&mut encoder);
@@ -1163,6 +1172,7 @@ impl Renderer {
                 // The images are made again in the temporary renderer's own format.
                 temporary.images = self.images.clone_cpu();
                 temporary.gamma_ramp = self.gamma_ramp;
+                temporary.color_correction = self.color_correction;
                 temporary.restore_images()?;
                 temporary.read_frame(overlay, clear, size, format, None)
             }
@@ -1212,8 +1222,14 @@ impl Renderer {
             true,
         )?;
         if let Some(ramp) = ramp {
-            self.gamma
-                .encode(&self.device, &self.queue, &mut encoder, &view, &ramp);
+            self.gamma.encode(
+                &self.device,
+                &self.queue,
+                &mut encoder,
+                &view,
+                &ramp,
+                self.color_correction.as_ref(),
+            );
         }
         if let (Some(timer), Some(_)) = (self.timer.as_mut(), &timed) {
             timer.resolve(&mut encoder);
@@ -2111,9 +2127,17 @@ impl Renderer {
         self.gamma_ramp
     }
 
-    /// The ramp to draw through this frame, if it is not the identity.
+    /// Multiply every colour of the whole picture, in linear light, by `rows` (rows by columns) before the ramp, from
+    /// the next frame on (RFC 0013 amendment 54, T10-010b): the correction for a colour-blind player. `None`, the
+    /// default, draws no pass of its own; so does a matrix with a number that is not finite.
+    pub fn set_color_correction(&mut self, rows: Option<[[f32; 3]; 3]>) {
+        self.color_correction = rows.filter(|m| m.iter().flatten().all(|v| v.is_finite()));
+    }
+
+    /// The ramp to draw through this frame, if it or the colour correction changes anything.
     fn active_ramp(&self) -> Option<GammaRamp> {
-        (!self.gamma_ramp.is_identity()).then_some(self.gamma_ramp)
+        (!self.gamma_ramp.is_identity() || self.color_correction.is_some())
+            .then_some(self.gamma_ramp)
     }
 
     /// Drop every mesh, texture and batch of the world, the skinned meshes and instances, and the sky.

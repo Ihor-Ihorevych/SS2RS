@@ -2436,6 +2436,15 @@ impl App {
                 }
             }
         }
+        // T10-010b: the scope of a player who holds it goes with the button.
+        if !pressed
+            && self.controls.is_bound(ALT_FIRE, binding)
+            && self.game.accessibility.scope == ss2_ui::accessibility::HoldMode::Hold
+            && let Some(Phase::Playing(playing)) = &mut self.phase
+            && let Some(zoom) = playing.sniper_zoom.as_mut()
+        {
+            zoom.deactivate();
+        }
         if self.controls.is_bound(CHOOSE_LEFT, binding)
             && let Some(Phase::Playing(playing)) = &mut self.phase
             && let Some(weapons) = playing.weapons.as_mut()
@@ -5192,6 +5201,10 @@ impl AppHandler for App {
                 self.quality.render_scale
             };
             renderer.set_render_scale(scale);
+            // T10-010b: the colour-blind player's correction of the whole picture.
+            renderer.set_color_correction(ss2_ui::accessibility::correction(
+                self.game.accessibility.colorblind,
+            ));
             // T10-057: the UI size, for the layout and the drawing at once, and how far a wide HUD spreads.
             let ui = self.game.video.ui;
             // A slider in hand would run away from the pointer: the new size waits for its release.

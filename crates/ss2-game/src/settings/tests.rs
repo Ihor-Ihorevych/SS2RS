@@ -107,9 +107,10 @@ fn everything_different() -> GameSettings {
     for id in ["reduce_flashing", "reduce_motion", "high_contrast"] {
         s.accessibility.set(id, "on").unwrap();
     }
-    for id in ["crouch", "sprint", "aim"] {
+    for id in ["crouch", "sprint"] {
         s.accessibility.set(id, "toggle").unwrap();
     }
+    s.accessibility.set("scope", "hold").unwrap();
     s
 }
 

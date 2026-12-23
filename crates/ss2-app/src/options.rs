@@ -137,7 +137,8 @@ pub(crate) fn panel(
     net: &NetShown<'_>,
 ) -> Option<OptionsPanel> {
     // The co-op rules (friendly fire, per-player scaling) show only while hosting; the others always.
-    let mut hidden: Vec<&str> = Vec::new();
+    // "Text size" would only repeat "Subtitle size": nothing else is drawn with it (T10-010b).
+    let mut hidden: Vec<&str> = vec!["text_scale"];
     if !net.hosting {
         hidden.extend(COOP_ONLY_ROWS);
     }

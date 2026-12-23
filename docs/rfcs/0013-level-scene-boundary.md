@@ -1285,6 +1285,13 @@ New:
   faded share in the unused last float of its lighting coefficients, a skinned draw in the same float of its lighting
   buffer; the renderer writes it only when it changes. The instance buffer of a world is now also a copy destination.
 
+### Amendment 54: colour correction (T10-010b)
+
+`ss2_render::Renderer::set_color_correction(Option<[[f32; 3]; 3]>)`: every colour of the finished picture (world, bloom
+and interface) is multiplied by the matrix in linear light, in the pass of the display ramp (amendment 37) and before the
+ramp. `None`, the default, needs no pass; a matrix with a number that is not finite counts as `None`. The app gives it
+`ss2_ui::accessibility::correction` of the player's colour-blind mode.
+
 ## Open questions
 
 - How single-player and co-op choose their start (T01-210). Until then `start()` uses the first spawn point.

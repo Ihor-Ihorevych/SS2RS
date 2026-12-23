@@ -1111,7 +1111,7 @@ fn accessibility_row(id: &str) -> Option<RowSpec> {
         "high_contrast" => ("High contrast", RowKind::Toggle, ValueFormat::Plain),
         "crouch" => ("Crouch", hold(), ValueFormat::Plain),
         "sprint" => ("Sprint", hold(), ValueFormat::Plain),
-        "aim" => ("Aim down sights", hold(), ValueFormat::Plain),
+        "scope" => ("Sniper scope", hold(), ValueFormat::Plain),
         _ => return None,
     };
     let default = AccessibilitySettings::default().get(id)?;
