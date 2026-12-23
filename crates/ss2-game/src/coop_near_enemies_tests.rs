@@ -68,6 +68,9 @@ struct Scene {
     replica: PlaySession,
     bodies: Vec<(EntityId, Vec3, Walk)>,
     motion: Motion,
+    /// The host ticks at which the host's world hurts the seat, as `(every, at)` (the host's
+    /// `PlayerHurt` event reaches the replica with the snapshot of that tick).
+    hurts: Option<(u32, u32)>,
 }
 
 /// What the player sees of the corrections (T08-071 part 7): per client frame, how far the drawn eye
@@ -157,6 +160,7 @@ fn scene(bodies: &[(Vec3, f32, Walk)]) -> Scene {
         replica,
         bodies: list,
         motion: Motion::default(),
+        hurts: None,
     }
 }
 
@@ -186,6 +190,7 @@ fn run(scene: &mut Scene, ticks: u32) -> PredictionStats {
 
 /// `run`, with a hit that shoves the seat by `hit` m/s (as `apply_damage_to_player` does) every 120 ticks.
 fn run_hit(scene: &mut Scene, ticks: u32, hit: Option<Vec3>) -> PredictionStats {
+    scene.hurts = hit.map(|_| (120, 60));
     run_with(scene, ticks, client_input, |host, host_tick| {
         if let Some(dv) = hit
             && host_tick % 120 == 60
@@ -208,6 +213,7 @@ fn run_with(
         replica,
         bodies,
         motion,
+        hurts,
     } = scene;
     let mut to_host: VecDeque<(u32, u32, NetInput)> = VecDeque::new();
     let mut to_client: VecDeque<(u32, u32, u32, Vec<u8>)> = VecDeque::new();
@@ -248,6 +254,9 @@ fn run_with(
         while to_client.front().is_some_and(|(at, _, _, _)| *at <= tick) {
             let (_, h, a, bytes) = to_client.pop_front().unwrap();
             apply_snapshot(replica, h, a, &bytes);
+            if hurts.is_some_and(|(every, at)| h % every == at) {
+                replica.note_hurt_for_prediction();
+            }
         }
         let render = (tick + 1).saturating_sub(DOWN + INTERPOLATION_TICKS);
         replica.set_render_time_us(tick_time_us(render));
@@ -260,8 +269,9 @@ fn report(name: &str, stats: &PredictionStats, ticks: u32) -> f32 {
     let minutes = ticks as f32 / 3600.0;
     let per_minute = stats.corrections as f32 / minutes;
     eprintln!(
-        "T08-071 {name}: corrections {} ({per_minute:.1}/min) velocity-only {} resims {} snaps {} checks {} max_error {:.3}",
+        "T08-071 {name}: corrections {} ({per_minute:.1}/min) hit-fixes {} velocity-only {} resims {} snaps {} checks {} max_error {:.3}",
         stats.corrections,
+        stats.hit_fixes,
         stats.velocity_fixes,
         stats.resims,
         stats.snaps,
@@ -362,6 +372,29 @@ fn hits_on_the_seat_cause_at_most_two_corrections_each() {
     s.motion.report("hits");
     assert_eq!(stats.snaps, 0, "{stats:?}");
     assert!(stats.corrections <= u64::from(hits) * 2, "{stats:?}");
+    // The host told the player about each blow: the errors around them are the knockback's (the floor
+    // without predicting the enemy's attack), and what is left is under the target.
+    assert!(stats.hit_fixes >= u64::from(hits) / 2, "{stats:?}");
+    assert!(report("hits", &stats, TICKS) < 5.0, "{stats:?}");
+}
+
+#[test]
+fn a_correction_beside_a_hurt_message_is_a_hit_fix_whichever_came_first() {
+    let mut p = Prediction::default();
+    // The correction first, then the message of the blow (it came with the snapshot after it).
+    p.note_correction(0.05, false);
+    p.note_hurt();
+    assert_eq!((p.stats().corrections, p.stats().hit_fixes), (0, 1));
+    // The message first, then the correction.
+    p.note_hurt();
+    p.note_correction(0.05, false);
+    assert_eq!((p.stats().corrections, p.stats().hit_fixes), (0, 2));
+    // A snap is never explained away, and a correction long after the blow is a correction.
+    p.note_correction(3.0, true);
+    p.tick(1.0);
+    p.note_correction(0.05, false);
+    let stats = p.stats();
+    assert_eq!((stats.corrections, stats.snaps, stats.hit_fixes), (2, 1, 2));
 }
 
 // ---- T08-071 part 6: solid things that are not characters ----------------------------------------
