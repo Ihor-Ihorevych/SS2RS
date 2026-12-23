@@ -3427,6 +3427,14 @@ impl PlaySession {
         picked
     }
 
+    /// How many times the enemies the session's rules ask for, for this many players.
+    #[must_use]
+    pub fn enemy_multiplier(&self) -> i32 {
+        self.game_mode
+            .rules()
+            .enemy_multiplier(self.player_count.max(1))
+    }
+
     /// Tell `weapons` what the session's rules say about ammunition (T09-774,
     /// [`crate::weapon_data::Inventory::set_session_rules`]). A co-op client takes the host's counts.
     pub fn sync_weapon_rules(&self, weapons: &mut PlayerWeapons) {
@@ -3434,10 +3442,9 @@ impl PlaySession {
             return;
         }
         let rules = self.game_mode.rules();
-        weapons.ammo_mut().set_session_rules(
-            rules.enemy_multiplier(self.player_count.max(1)),
-            rules.infinite_ammo(),
-        );
+        weapons
+            .ammo_mut()
+            .set_session_rules(self.enemy_multiplier(), rules.infinite_ammo());
         // T10-151: whatever gave it (a chapter's start too), nobody keeps a disabled bomb.
         if self.player_count > 1 && rules.coop().disable_serious_bombs {
             weapons.lose_weapon(crate::weapon_data::SERIOUS_BOMB_INDEX);
@@ -3602,6 +3609,7 @@ impl PlaySession {
         if boot == PlayerBoot::Restart && saved.is_some() {
             return saved.cloned();
         }
+        let chapter = chapter.clone().for_enemies(self.enemy_multiplier());
         Some(chapter.reboot(boot, before, self.gameplay.earlier_chapter_weapons()))
     }
 

@@ -71,6 +71,10 @@ pub struct ChapterStart {
     pub preferred_weapon: Option<u16>,
     /// `en_hcaiCustomAmmoItemsAddedToPlayer`: counts the chapter sets, in the file's order.
     pub ammo: Vec<(AmmoKind, u32)>,
+    /// The session's enemy multiplier, by which every ammunition cap is that many times larger
+    /// (T09-809, [`Self::for_enemies`]); not of the chapter's record. 0 is 1.
+    #[serde(default)]
+    pub enemies: u32,
 }
 
 impl Default for ChapterStart {
@@ -84,6 +88,7 @@ impl Default for ChapterStart {
             lose_weapons: false,
             preferred_weapon: None,
             ammo: Vec::new(),
+            enemies: 1,
         }
     }
 }
@@ -139,7 +144,15 @@ impl ChapterStart {
                 .into_iter()
                 .filter_map(|(i, n)| Some((ammo_of_index(i)?, n)))
                 .collect(),
+            enemies: 1,
         }
+    }
+
+    /// The chapter as a session with `multiplier` times the enemies reads it.
+    #[must_use]
+    pub fn for_enemies(mut self, multiplier: i32) -> Self {
+        self.enemies = multiplier.max(1).unsigned_abs();
+        self
     }
 
     /// The chapter's own inventory for a player who also keeps the weapons `held`.
@@ -151,8 +164,9 @@ impl ChapterStart {
         let mut counts = [0u32; AmmoKind::ALL.len()];
         let slot = |kind| AmmoKind::ALL.iter().position(|&k| k == kind);
         let of_ratio = |kind| {
-            // Truncated, as the original converts it.
-            (f64::from(ammo_cap(kind)) * f64::from(self.ammo_ratio)) as u32
+            let cap = ammo_cap(kind).saturating_mul(self.enemies.max(1));
+            // Truncated, as the original converts it. A ratio above 1 goes past the cap, as there.
+            (f64::from(cap) * f64::from(self.ammo_ratio)) as u32
         };
         let kinds = owned.iter().filter_map(|&w| Some(weapon_ammo(w)?.0));
         for kind in kinds.chain([AmmoKind::HandGrenades]) {
@@ -175,9 +189,9 @@ impl ChapterStart {
             weapons: owned.iter().map(|w| (w.to_string(), 1)).collect(),
             ..PlayerCarry::default()
         };
+        // Neither the ratio's nor the list's count is held to the cap; the next pickup of the
+        // kind holds it (one value in the data is a ratio of 50).
         for (kind, count) in AmmoKind::ALL.into_iter().zip(counts) {
-            // One value in the data is a ratio of 50: the caps hold it.
-            let count = count.min(ammo_cap(kind));
             if count > 0 {
                 out.ammo.insert(format!("{kind:?}"), count);
             }
@@ -233,9 +247,14 @@ impl ChapterStart {
             .keys()
             .filter_map(|k| k.parse().ok())
             .collect();
-        let mut out = carried.merged_with_floor(&self.inventory(&held));
+        // The chapter's own bombs are dropped at a level change: only those held stay, and none
+        // when the weapons are lost.
+        let bombs = format!("{:?}", AmmoKind::SeriousBombs);
+        let mut floor = self.inventory(&held);
+        floor.ammo.remove(&bombs);
+        let mut out = carried.merged_with_floor(&floor);
         if self.lose_weapons {
-            out.ammo.remove(&format!("{:?}", AmmoKind::SeriousBombs));
+            out.ammo.remove(&bombs);
         }
         out
     }
@@ -303,8 +322,10 @@ pub fn armed(
     let hand = weapon_in_hand(start).unwrap_or(fallback);
     let mut weapons = PlayerWeapons::new(owned, auto_change, hand, cache, vfs);
     for kind in AmmoKind::ALL {
-        weapons.ammo_mut().set_cap(kind, ammo_cap(kind));
-        weapons.ammo_mut().add(kind, ammo_in(start, kind));
+        // As it is: the session's rules, which set the caps, are told later.
+        weapons
+            .ammo_mut()
+            .load(kind, ammo_cap(kind), ammo_in(start, kind));
     }
     weapons
 }

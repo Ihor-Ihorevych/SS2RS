@@ -1416,10 +1416,14 @@ impl App {
         // (the test room) has the default weapons and the Colt up.
         let carried = self.pending_carry.take();
         let mut team = std::mem::take(&mut self.pending_team);
+        // T09-809: the ammunition a chapter gives follows the enemy multiplier, so the rules first.
+        self.set_session_rules(&mut session);
+        let multiplier = session.enemy_multiplier();
         let chapter = session.gameplay().chapter_start();
         let mut start = chapter
             .cloned()
             .unwrap_or_default()
+            .for_enemies(multiplier)
             .level_start(carried.as_ref());
         if chapter.is_none() && start.preferred_weapon.is_none() {
             start.preferred_weapon = Some(viewmodel::DEFAULT_WEAPON.to_string());

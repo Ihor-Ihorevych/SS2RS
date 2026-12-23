@@ -599,11 +599,11 @@ pub fn try_apply(
         ItemEffect::Ammo { kind, amount } => {
             let weapons = weapons?;
             let inventory = weapons.ammo_mut();
-            let cap = ammo_cap(kind);
-            inventory.set_cap(kind, cap);
-            if inventory.count(kind) >= inventory.cap(kind) {
+            // Asked first: a refused pickup leaves a count over the cap alone.
+            if inventory.count(kind) >= inventory.most(kind) {
                 return None;
             }
+            inventory.set_cap(kind, ammo_cap(kind));
             inventory.add(kind, amount);
             full = inventory.count(kind) >= inventory.cap(kind);
             AMMO_SCORE
@@ -631,10 +631,8 @@ pub fn try_apply(
                 // (`weapon-pickups.md` section 4); a weapon with no ammunition kind is then never
                 // needed a second time.
                 let kind = ammo_kind?;
-                let cap = ammo_cap(kind);
                 let inventory = weapons.ammo_mut();
-                inventory.set_cap(kind, cap);
-                if inventory.count(kind) >= inventory.cap(kind) {
+                if inventory.count(kind) >= inventory.most(kind) {
                     return None;
                 }
             }
