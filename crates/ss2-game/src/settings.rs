@@ -2007,8 +2007,10 @@ fn read_back(
             .parse::<f32>()
             .map_err(|_| format!("{id} is not a number"))
     };
-    let mut s = GameSettings::default();
-    s.language = language_of(&get(LANGUAGE_ROW)?);
+    let mut s = GameSettings {
+        language: language_of(&get(LANGUAGE_ROW)?),
+        ..GameSettings::default()
+    };
     let mode = get("window_mode")?;
     s.video.window_mode = WINDOW_MODES
         .iter()
