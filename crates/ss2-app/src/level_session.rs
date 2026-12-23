@@ -2678,10 +2678,7 @@ mod tests {
         bare.sky = None;
         assert!(!upload(&mut renderer, &bare).unwrap().report.sky);
         let image = renderer.render_world_to_image(&up, None, SKY).unwrap();
-        assert_eq!(
-            &image.pixels[((45 * 160 + 80) * 4)..][..4],
-            &[0, 0, 0, 255]
-        );
+        assert_eq!(&image.pixels[((45 * 160 + 80) * 4)..][..4], &[0, 0, 0, 255]);
     }
 
     #[test]
