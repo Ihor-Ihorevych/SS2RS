@@ -24,8 +24,7 @@
 //!   **Labelled simplification:** the physics world moves boxes, not triangle meshes, so each model's
 //!   collision mesh becomes a handful of boxes ([`ss2_world::solid_boxes::solid_boxes`]: the mesh cut
 //!   into a grid, each cell keeping the tight box of the geometry in it, neighbours merged), computed
-//!   once per model and moved by the part's live matrix (each box boxed again in world space, so a
-//!   turned platform gets boxes a little larger than itself). A hollow carried model stays hollow; a
+//!   once per model and moved and turned by the part's live matrix ([`placed_box`]). A hollow carried model stays hollow; a
 //!   curved surface is a staircase whose steps are at most a 24th of the model's longest side.
 //! - **What stands on them** (T07-061). A puppet's floor probe ([`crate::ground`]) takes a part's
 //!   box for a floor and remembers which part ([`Riding`]); an item's body that comes to rest on
@@ -62,6 +61,8 @@ const BOXES_PER_PART: u64 = 256;
 const BOX_GRID_CELLS: usize = 24;
 /// A box that is flat (a floor is a plane) still gets this much half-thickness.
 const MIN_HALF_EXTENT: f32 = 0.02;
+/// A part's axis this close to one of the world's (the cosine) is along it.
+const ALIGNED: f32 = 0.9999;
 
 /// The serial (`CEntity.1`) a record's entity has, when it has one.
 pub(super) fn serial_of(record: &Record) -> Option<u32> {
@@ -534,6 +535,7 @@ impl GameplayWorld {
             .filter(|(_, part)| !self.mover_part_gone(part))
             .flat_map(|(index, part)| {
                 let matrix = self.mover_part_matrix(index);
+                let turn = turn_of(matrix);
                 // T09-163: the boxes of scenery that breaks are hit as the entity itself.
                 let breakable = part
                     .entity
@@ -551,21 +553,12 @@ impl GameplayWorld {
                         .iter()
                         .enumerate()
                         .map(|(b, local)| {
-                            let mut world = local.transformed(matrix);
-                            // A floor is a plane: it gets its thickness below it, so what is
-                            // stood on stays where the mesh puts it.
-                            world.min.y = world.min.y.min(world.max.y - 2.0 * MIN_HALF_EXTENT);
+                            let (shape, position) = placed_box(local, matrix, turn);
                             DynamicCollider {
                                 id: ColliderId(first + b as u64),
                                 layers: Layers::PLATFORM,
-                                shape: Shape::Box {
-                                    half_extents: world.half_extents().max(Vec3::new(
-                                        MIN_HALF_EXTENT,
-                                        0.0,
-                                        MIN_HALF_EXTENT,
-                                    )),
-                                },
-                                position: world.center(),
+                                shape,
+                                position,
                                 material: PhysMaterialId::default(),
                             }
                         })
@@ -577,6 +570,52 @@ impl GameplayWorld {
                 colliders
             })
     }
+}
+
+/// The scale and the rotation of a part that stands askew. `None` for one whose boxes stay boxes along
+/// the world's axes, and for a sheared matrix, which has no turned box.
+fn turn_of(matrix: Mat4) -> Option<(Vec3, Quat)> {
+    let (scale, rotation, at) = matrix.to_scale_rotation_translation();
+    let askew = [Vec3::X, Vec3::Y, Vec3::Z]
+        .iter()
+        .any(|&a| (rotation * a).abs().max_element() < ALIGNED);
+    let exact = || {
+        Mat4::from_scale_rotation_translation(scale, rotation, at)
+            .abs_diff_eq(matrix, 1e-3 * scale.abs().max_element().max(1.0))
+    };
+    (askew && exact()).then(|| (scale.abs(), rotation.normalize()))
+}
+
+/// The collider of a model's box `local` at `matrix`: its shape and its centre. A box that is flat
+/// upwards is a floor: it gets its thickness below it, so what is stood on stays where the mesh puts it.
+fn placed_box(local: &Aabb, matrix: Mat4, turn: Option<(Vec3, Quat)>) -> (Shape, Vec3) {
+    let Some((scale, rotation)) = turn else {
+        let mut world = local.transformed(matrix);
+        world.min.y = world.min.y.min(world.max.y - 2.0 * MIN_HALF_EXTENT);
+        let half_extents =
+            world
+                .half_extents()
+                .max(Vec3::new(MIN_HALF_EXTENT, 0.0, MIN_HALF_EXTENT));
+        return (Shape::Box { half_extents }, world.center());
+    };
+    let thin = local.half_extents() * scale;
+    let half_extents = thin.max(Vec3::splat(MIN_HALF_EXTENT));
+    let axes = [Vec3::X, Vec3::Y, Vec3::Z].map(|a| rotation * a);
+    let up = (0..3).fold(0, |best, i| {
+        if axes[i].y.abs() > axes[best].y.abs() {
+            i
+        } else {
+            best
+        }
+    });
+    let sink = axes[up] * axes[up].y.signum() * (half_extents[up] - thin[up]);
+    (
+        Shape::TurnedBox {
+            half_extents,
+            rotation,
+        },
+        matrix.transform_point3(local.center()) - sink,
+    )
 }
 
 #[cfg(test)]
