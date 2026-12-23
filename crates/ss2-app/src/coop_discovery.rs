@@ -10,7 +10,7 @@ use ss2_net::protocol::Compat;
 use ss2_transport::{DISCOVERY_PORT, LanBrowser, LanResponder};
 use ss2_ui::coop_menu::{Build, FoundGame};
 
-use crate::coop_net::{self, AppClock, MOD_HASH};
+use crate::coop_net::{self, AppClock};
 
 /// How often the Join form asks again.
 const SCAN_EVERY_US: u64 = 2_000_000;
@@ -62,7 +62,7 @@ fn host_info(
         port,
         protocol: ours.version,
         schema_hash: ours.schema_hash,
-        mods_hash: MOD_HASH,
+        mods_hash: coop_net::mod_hash(),
         password: locked,
     }
 }

@@ -107,6 +107,8 @@ mod dedicated;
 mod entry;
 #[path = "app_keyboard.rs"]
 mod keyboard;
+#[path = "app_mods.rs"]
+pub(crate) mod mods_flow;
 #[path = "app_movies.rs"]
 pub(crate) mod movies;
 #[path = "app_net_options.rs"]
@@ -783,6 +785,8 @@ struct App {
     slots_picture: Option<String>,
     /// T10-045: where the saves are; `None` in a run that keeps nothing.
     save_dir: Option<PathBuf>,
+    /// The mod page and where its choice is kept (T13-007).
+    mods_page: mods_flow::ModsPage,
     /// `--debug-shots`: draw the debug marks of shots over the game ([`draw_shot_marks`]). Off by default.
     debug_shots: bool,
     /// `--combo-weapons`: the session's combo weapons option (T09-037), as well as the settings' own
@@ -899,6 +903,9 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
     app.start_chapter = options.start_chapter;
     app.debug_shots = options.debug_shots;
     app.save_dir = in_use.map(|p| p.saves);
+    app.mods_page.store = options
+        .paths
+        .map(|p| crate::mod_choice::store_path(&p.config_dir));
     app.profiles = profiles;
     app.refresh_continue();
     app.combo_weapons = options.combo_weapons;
@@ -1110,6 +1117,7 @@ impl App {
             slots: None,
             slots_picture: None,
             save_dir: None,
+            mods_page: mods_flow::ModsPage::default(),
             dedicated: None,
             debug_shots: false,
             combo_weapons: false,
@@ -1881,6 +1889,7 @@ impl App {
                 MenuCommand::OpenProfiles => self.open_profiles(),
                 MenuCommand::OpenCoop => self.open_coop_menu(),
                 MenuCommand::OpenExtras => self.open_extras(),
+                MenuCommand::OpenMods => self.open_mods(),
                 MenuCommand::OptionsApplied => {
                     self.options_applied();
                     continue;

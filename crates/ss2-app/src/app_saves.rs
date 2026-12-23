@@ -32,7 +32,7 @@ const PROBLEM_SECONDS: f32 = 6.0;
 const NOT_NOW: &str = "not now";
 
 /// The game `playing` is at.
-fn save_of(playing: &Playing, name: &str) -> Result<SaveGame, String> {
+fn save_of(playing: &Playing, name: &str, mods: Vec<String>) -> Result<SaveGame, String> {
     let info = SaveInfo {
         level_id: playing.level_id.clone(),
         level_name: playing.name.clone(),
@@ -41,6 +41,7 @@ fn save_of(playing: &Playing, name: &str) -> Result<SaveGame, String> {
         team: playing.seat_weapons.team(),
         difficulty: Some(playing.session.game_mode().rules().difficulty()),
         progress: Some(SaveProgress::of(&playing.session)),
+        mods,
     };
     SaveGame::of(info, &playing.session, playing.weapons.as_ref()).map_err(|e| e.to_string())
 }
@@ -74,6 +75,26 @@ pub(super) fn apply_save(
     Ok(())
 }
 
+/// What to tell the player when a save was made with other mods than the game now runs (T13-001b): `None` when they are the
+/// same. A save loads either way, since the mods may only add; the line says what to expect.
+pub(crate) fn other_mods_text(saved: &[String], now: &[String]) -> Option<String> {
+    if saved == now {
+        return None;
+    }
+    let list = |mods: &[String]| {
+        if mods.is_empty() {
+            "no mods".to_string()
+        } else {
+            mods.join(", ")
+        }
+    };
+    Some(format!(
+        "This game was saved with {} and is loaded with {}. It may not play as it did.",
+        list(saved),
+        list(now)
+    ))
+}
+
 /// The save at `path` was damaged and the one before it is being loaded: said when its level is played.
 fn tell_of_backup(path: &Path) {
     crate::save_writer::report(
@@ -83,6 +104,14 @@ fn tell_of_backup(path: &Path) {
 }
 
 impl App {
+    /// The ids of the mods this run plays with, in load order: what a save is stamped with (T13-001b).
+    fn mod_ids(&self) -> Vec<String> {
+        self.levels
+            .mods()
+            .map(crate::mod_choice::ModsInUse::ids)
+            .unwrap_or_default()
+    }
+
     fn save_path(&self, name: &str) -> Option<PathBuf> {
         self.save_dir.as_ref().map(|dir| dir.join(name))
     }
@@ -141,7 +170,7 @@ impl App {
         if !can_save(playing) {
             return Err(NOT_NOW.to_string());
         }
-        let save = save_of(playing, name)?;
+        let save = save_of(playing, name, self.mod_ids())?;
         let bytes = save.state.len();
         if later {
             crate::save_writer::write_later(save, path.clone());
@@ -196,6 +225,10 @@ impl App {
         if !self.is_playing() {
             return;
         }
+        // T13-001b: a mod that was asked for and could not be started.
+        for text in crate::mod_choice::untold_notices(self.levels.mods()) {
+            self.save_problem(&text);
+        }
         let Some(dir) = &self.save_dir else {
             return;
         };
@@ -231,6 +264,7 @@ impl App {
                     _ => self.game.gameplay.difficulty,
                 }),
                 progress: None,
+                mods: self.mod_ids(),
             },
             weapons: None,
             state: Vec::new(),
@@ -257,6 +291,10 @@ impl App {
             .ok_or_else(|| "there is no saved game".to_string())?;
         let (save, from_backup) = SaveGame::read_or_backup(&path).map_err(|e| e.to_string())?;
         let id = save.info.level_id.clone();
+        // T13-001b: a game played with other mods than this run's is not mixed up silently.
+        if let Some(text) = other_mods_text(&save.info.mods, &self.mod_ids()) {
+            crate::save_writer::report(&path, text);
+        }
         if let Some(carry) = save.info.carry.clone() {
             // T09-578: a level still to be started.
             self.pending_carry = Some(carry);
@@ -306,5 +344,31 @@ impl App {
                 screen.set_message(&format!("Cannot continue: {e}"));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod mod_stamp_tests {
+    use super::other_mods_text;
+
+    fn list(ids: &[&str]) -> Vec<String> {
+        ids.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn a_save_loaded_with_other_mods_says_so_and_with_the_same_ones_says_nothing() {
+        assert_eq!(other_mods_text(&[], &[]), None);
+        assert_eq!(other_mods_text(&list(&["a"]), &list(&["a"])), None);
+        let text = other_mods_text(&list(&["sam2renovation"]), &[]).unwrap();
+        assert!(
+            text.contains("saved with sam2renovation") && text.contains("loaded with no mods"),
+            "{text}"
+        );
+        let text = other_mods_text(&[], &list(&["a", "b"])).unwrap();
+        assert!(
+            text.contains("saved with no mods") && text.contains("a, b"),
+            "{text}"
+        );
+        assert!(other_mods_text(&list(&["a", "b"]), &list(&["b", "a"])).is_some());
     }
 }

@@ -24,9 +24,12 @@ struct Layer {
 /// - If the topmost layer that knows a path has a **file** there, that file shadows a directory
 ///   of the same name in lower layers (and the directory's contents become unreachable).
 /// - The root always exists, even with no layers.
+/// - **Redirects** ([`LayeredVfs::set_redirects`], a mod's `ReplaceHistory.txt`): a file that has a redirect is served from the
+///   redirect's target when that is a file of the stack, and from its own path when it is not.
 #[derive(Default)]
 pub struct LayeredVfs {
     layers: Vec<Layer>,
+    redirects: BTreeMap<VfsPath, VfsPath>,
 }
 
 impl LayeredVfs {
@@ -44,6 +47,36 @@ impl LayeredVfs {
         });
     }
 
+    /// Serve the files of `redirects` (old path to new path) from their new path whenever that exists (T13-003: what the original
+    /// does with the `ReplaceHistory.txt` of a mod, which points the game's databases at the mod's own copies). Replaces the
+    /// redirects set before.
+    pub fn set_redirects(&mut self, redirects: BTreeMap<VfsPath, VfsPath>) {
+        self.redirects = redirects;
+    }
+
+    /// How many paths are redirected.
+    pub fn redirect_count(&self) -> usize {
+        self.redirects.len()
+    }
+
+    /// The path `path` is served from: its redirect's target when that is a file of the stack, else itself.
+    fn effective<'a>(&'a self, path: &'a VfsPath) -> Result<&'a VfsPath> {
+        let Some(target) = self.redirects.get(path) else {
+            return Ok(path);
+        };
+        let is_file = matches!(
+            self.find(target)?,
+            Some((
+                _,
+                Stat {
+                    kind: EntryKind::File,
+                    ..
+                }
+            ))
+        );
+        Ok(if is_file { target } else { path })
+    }
+
     /// Layer names from the bottom (lowest priority) to the top (wins).
     pub fn layer_names(&self) -> Vec<&str> {
         self.layers.iter().map(|l| l.name.as_str()).collect()
@@ -52,6 +85,7 @@ impl LayeredVfs {
     /// Name of the topmost layer that provides `path` (a file or a directory), if any.
     /// Returns `None` if lookup fails. Use [`Vfs::stat`] to inspect the error.
     pub fn source_of(&self, path: &VfsPath) -> Option<&str> {
+        let path = self.effective(path).ok()?;
         self.find(path)
             .ok()
             .flatten()
@@ -79,12 +113,13 @@ impl Vfs for LayeredVfs {
                 size: 0,
             });
         }
-        self.find(path)?
+        self.find(self.effective(path)?)?
             .map(|(_, stat)| stat)
             .ok_or_else(|| Error::NotFound(path.to_string()))
     }
 
     fn open(&self, path: &VfsPath) -> Result<Box<dyn ReadSeek>> {
+        let path = self.effective(path)?;
         match self.find(path)? {
             Some((
                 layer,
@@ -98,6 +133,7 @@ impl Vfs for LayeredVfs {
     }
 
     fn read(&self, path: &VfsPath) -> Result<Vec<u8>> {
+        let path = self.effective(path)?;
         match self.find(path)? {
             Some((
                 layer,
@@ -165,6 +201,40 @@ mod tests {
             .into_iter()
             .map(|e| (e.name, e.kind))
             .collect()
+    }
+
+    #[test]
+    fn a_redirect_serves_the_new_path_when_it_exists_and_the_old_one_when_not() {
+        let mut v = LayeredVfs::new();
+        v.mount(
+            "base",
+            mem(&[
+                ("db/a.ep", "base-a"),
+                ("db/b.ep", "base-b"),
+                ("mod/db/a.ep", "mod-a"),
+            ]),
+        );
+        v.set_redirects(
+            [
+                (p("DB\\A.ep"), p("mod/db/a.ep")),
+                (p("db/b.ep"), p("mod/db/b.ep")),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        assert_eq!(v.redirect_count(), 2);
+        assert_eq!(v.read(&p("db/a.ep")).unwrap(), b"mod-a");
+        assert_eq!(v.stat(&p("db/a.ep")).unwrap().size, 5);
+        assert_eq!(v.source_of(&p("db/a.ep")), Some("base"));
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut v.open(&p("db/a.ep")).unwrap(), &mut text).unwrap();
+        assert_eq!(text, "mod-a");
+        // The new path is not there: the old file is served.
+        assert_eq!(v.read(&p("db/b.ep")).unwrap(), b"base-b");
+        // The new path itself is as it was.
+        assert_eq!(v.read(&p("mod/db/a.ep")).unwrap(), b"mod-a");
+        // Listings are of the paths as they are, not of what is redirected.
+        assert_eq!(names(&v, "db").len(), 2);
     }
 
     #[test]

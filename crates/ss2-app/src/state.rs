@@ -60,7 +60,10 @@ impl AppState {
             // The options screen's own business (`App::run_menu_commands`): nothing in the scene or the file settings changes here.
             MenuCommand::OpenOptions | MenuCommand::OptionsApplied => {}
             // The profile list opens over the menu (T10-094); choosing a profile opens the single player screen.
-            MenuCommand::OpenProfiles | MenuCommand::OpenCoop | MenuCommand::OpenExtras => {}
+            MenuCommand::OpenProfiles
+            | MenuCommand::OpenCoop
+            | MenuCommand::OpenExtras
+            | MenuCommand::OpenMods => {}
             // The save and load lists open over the menu (T10-033); a save or load then moves the scene.
             MenuCommand::SaveGame | MenuCommand::LoadGame => {}
             MenuCommand::SettingsChanged(new) => {
