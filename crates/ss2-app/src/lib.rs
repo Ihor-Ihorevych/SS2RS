@@ -42,6 +42,7 @@ mod demo_view_sim;
 mod demo_view_stage;
 mod dev_console;
 mod diagnostics;
+mod diamond_glow;
 mod display_ramp;
 mod door_render;
 mod door_sound;

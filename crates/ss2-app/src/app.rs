@@ -269,6 +269,8 @@ struct Playing {
     particles: Option<LevelParticles>,
     /// The bodies of the projectiles in flight (T04-056).
     projectile_models: ProjectileModels,
+    /// The glow of the crystals of the Kleerofski arena (T09-264).
+    diamond_glow: crate::diamond_glow::DiamondGlow,
     /// Whether the last world sent had projectile bodies in it, so that it is sent again when they are gone.
     bodies_sent: bool,
     /// What the weapon's shots show at its muzzle (T04-050).
@@ -1487,6 +1489,7 @@ impl App {
             the_end: 0.0,
             particles,
             projectile_models: ProjectileModels::default(),
+            diamond_glow: Default::default(),
             bodies_sent: false,
             muzzle: Muzzle::default(),
             particles_clock: 0.0,
@@ -3815,6 +3818,18 @@ impl App {
                     )
                 {
                     tracing::warn!(error = %e, "script clips not posed");
+                }
+                if let Some(renderer) = self.renderer.as_mut()
+                    && let Some(vfs) = self.levels.vfs()
+                    && let Some(world) = playing.world.as_ref()
+                {
+                    playing.diamond_glow.update(
+                        renderer,
+                        vfs,
+                        &world.flares,
+                        &playing.session.gameplay().diamond_flares(),
+                        playing.animation_time as f32,
+                    );
                 }
                 frame_stats::step(&mut self.stats, "scenery poses", &mut step);
                 // The bodies are posed before what they hold and carry is put on their bones (T09-128).
