@@ -2471,6 +2471,10 @@ pub(crate) fn take_level_screenshot(
     let two = left.is_some();
     for upload in [&mut right, &mut left].into_iter().flatten() {
         upload.set_hands(two, None);
+        // T09-803: the plasma rifle shows the rounds of `--ammo`.
+        if let Some(rounds) = view.hud.and_then(|h| h.ammo) {
+            upload.set_rounds(rounds, 10.0);
+        }
     }
     let vm = crate::viewmodel::pose_hands(
         right.as_ref(),
