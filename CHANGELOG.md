@@ -60,6 +60,7 @@ mod author.
 
 ### Fixed
 
+- The plasma rifle's ampules now show how much plasma you have and drain and refill as you fire.
 - The save and load lists now show the time played and the score over all levels of your game, not only those of the level saved in.
 - "Continue playing" after running out of lives no longer fills your lives up: as in the original you go on without them, and your score and playing time stop counting until the level ends.
 - Enemies' melee blows now throw you as hard as in the original (about five times harder than before).
