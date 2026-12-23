@@ -840,6 +840,46 @@ fn a_carried_spawnee_appears_where_its_projectile_ends() {
     );
 }
 
+/// T09-790: the markers of `6_4_alliance_headquarters` lie on its floor to the last bit, and a
+/// carrier thrown forwards from one went through the floor: its bull soldier appeared 33 m under
+/// the level, where nobody could kill it, and the chapter never ended.
+#[test]
+fn a_carrier_thrown_from_a_marker_on_the_floor_stays_above_it() {
+    let (mut world, id) = world_with_carrier();
+    assert!(world.trigger_spawner_simple(id, &effective()));
+    let _ = run_for(&mut world, 1.0);
+    let launch = world.take_carrier_launches()[0];
+    let marker = world.spawner_setups[&id].position;
+    // The floor comes out of the mesh's own arithmetic, a hair above the marker.
+    let level = marker.y + 1e-4;
+    let floor = ground_at(level);
+    let mut shots = crate::projectile::ProjectileWorld::new();
+    let shot = shots.spawn(crate::projectile::ProjectileSpawn {
+        class: launch.class,
+        position: launch.position,
+        direction: Vec3::NEG_Z,
+        launch_velocity: Some(10.0),
+        shooter_velocity: Vec3::ZERO,
+        fire_power: 1.0,
+        owner: crate::projectile::TargetId(1),
+        damage_multiplier: 1.0,
+        homing_target: None,
+        max_bounces: 3,
+    });
+    shots.set_life_after_touch(shot, 1.5);
+    shots.set_delivery(shot, launch.token);
+    for _ in 0..300 {
+        let _ = shots.step(1.0 / 60.0, &floor, Vec3::Y * -30.0, &[]);
+    }
+    let ended = shots.take_deliveries();
+    assert_eq!(ended.len(), 1);
+    assert!(
+        ended[0].1.y >= level,
+        "from {marker} it ended at {}",
+        ended[0].1
+    );
+}
+
 /// T09-311: a carrier that never reports its end does not lose the spawnee.
 #[test]
 fn a_carried_spawnee_of_a_lost_projectile_appears_after_its_life_time() {
@@ -869,7 +909,12 @@ fn a_spawn_effect_faces_the_launch_velocity_or_the_origin() {
 
 /// A floor 200 m across at height 0.
 fn ground() -> ss2_physics::query::QueryWorld {
-    let corner = |x: f32, z: f32| Vec3::new(x, 0.0, z);
+    ground_at(0.0)
+}
+
+/// A floor 200 m across at height `y`.
+fn ground_at(y: f32) -> ss2_physics::query::QueryWorld {
+    let corner = |x: f32, z: f32| Vec3::new(x, y, z);
     let corners = [
         corner(-100.0, -100.0),
         corner(-100.0, 100.0),

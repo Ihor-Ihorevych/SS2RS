@@ -2605,10 +2605,13 @@ impl GameplayWorld {
         self.next_carrier += 1;
         let velocity = d.launch.velocity;
         let owner = self.spawn_source_of(d.spawner).unwrap_or(d.spawner);
+        // T09-790: the projectile is a ball, and a marker lies on the floor: with its middle there it
+        // starts half in the floor, may leave it downwards and brings its spawnee under the level.
+        let on_the_marker = Vec3::Y * crate::projectile::PROBE_RADIUS;
         self.carrier_launches.push(CarrierLaunch {
             token,
             class,
-            position: d.origin.position,
+            position: d.origin.position + on_the_marker,
             direction: effect_facing(velocity, d.origin.rotation) * Vec3::NEG_Z,
             speed: velocity.length(),
             life_after_touch: d.life_after_touch,
