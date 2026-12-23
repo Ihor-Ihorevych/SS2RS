@@ -55,6 +55,8 @@ mod author.
 
 ### Fixed
 
+- Hits on the dead skeleton, the mutilated Gnaar and a rope follow the original's hulls (the skeleton is still drawn in its rest pose), and a prop set to be active falls at level start if nothing holds it. The props whose models are stored in the level itself (`dm_metropolis`) are now drawn and can be hit (T09-154).
+- How heavy a crate or barrel you can shove now depends on what it and the floor are made of, so many heavier ones give way; thrown enemies no longer bounce off walls.
 - Co-op: a second player's shots meet an enemy's rocket where that player saw it, so shooting one down works through lag.
 - In a ride (a dinosaur, a turret, a hovercraft), the camera that a wall or door pulled in now glides back out once the way is clear, as the view behind Sam does, instead of jumping.
 - Co-op: a client's screens (the level statistics, the Netricsa page) show the host's difficulty, not the client's own setting.

@@ -643,6 +643,8 @@ impl GameplayWorld {
     ) -> Vec<PropSplash> {
         // T07-068: the hits of the last tick push the props they met.
         self.apply_prop_pushes();
+        // T09-154: the props the level has active from its start.
+        self.wake_active_props(physics);
         // T09-380: a force field's push and drag on the free props.
         self.apply_force_fields_to_props(dt);
         let mut moved = self.carry_prop_riders(dt);

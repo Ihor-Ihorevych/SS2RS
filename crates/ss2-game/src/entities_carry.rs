@@ -70,9 +70,8 @@ impl GameplayWorld {
             return;
         }
         let Some(Ok(mechanism)) = prop
-            .model_path
-            .clone()
-            .and_then(|m| self.prop_mechanisms.get(&(m, prop.mechanism.clone())))
+            .mechanism_key()
+            .and_then(|key| self.prop_mechanisms.get(&key))
         else {
             return;
         };

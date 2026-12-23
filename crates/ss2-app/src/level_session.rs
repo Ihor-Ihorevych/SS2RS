@@ -2180,6 +2180,13 @@ pub(crate) fn take_level_screenshot(
                     gameplay.settle_items(&physics, 20.0);
                 }
                 let mut item_cache = crate::item_render::ItemModelCache::new();
+                // T09-154: the models a level stores itself for its props.
+                item_cache.load_in_world(
+                    &mut renderer,
+                    game.vfs(),
+                    &info.wld,
+                    &gameplay.in_world_prop_models(),
+                );
                 let (item_batches, item_draws, item_report) = crate::item_render::rebuild(
                     &mut renderer,
                     game.vfs(),

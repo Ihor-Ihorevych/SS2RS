@@ -3942,6 +3942,8 @@ impl GameplayWorld {
                 .ok()
                 .map(|m| m.anim_sets)
         });
+        // T09-154: the hulls of the prop models stored in the world itself.
+        self.collect_in_world_mechanisms(&records, wld);
         // T09-081: the barrier fields' collision meshes, from the same bytes.
         self.attach_barrier_geometry(Some(wld));
         // T09-142: the killers' volumes and the freezing zones.

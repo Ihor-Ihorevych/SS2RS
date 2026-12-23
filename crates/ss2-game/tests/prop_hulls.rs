@@ -381,12 +381,20 @@ fn the_retail_props_collide_with_their_mechanisms_hulls() {
     }
     println!("hanging platforms: {hanging:#?}; sticks {sticks}");
     assert!(live > 1_600, "{live}");
-    assert!(resolved * 100 >= live * 98, "{resolved} of {live}");
+    // Every live prop, the ones whose model the world itself stores included (T09-154).
+    assert_eq!(resolved, live, "{missing:#?}");
+    // All but the carrots, which the worlds store with a body their template does not have: the
+    // original remakes a mechanism from the template when the level starts.
     assert!(
-        matched * 100 >= stored_total * 97,
+        unmatched.keys().all(|model| model.starts_with("Carrot")),
+        "{unmatched:?}"
+    );
+    assert!(
+        matched * 1000 >= stored_total * 995,
         "{matched} of {stored_total}"
     );
-    assert_eq!(hanging.len(), 3, "{hanging:#?}");
+    // The six with a hinge: the three motors of `2_3_branchester` drive theirs (T09-529).
+    assert_eq!(hanging.len(), 6, "{hanging:#?}");
     assert_eq!(sticks, 3);
 }
 
