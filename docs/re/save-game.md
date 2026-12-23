@@ -223,7 +223,7 @@ Ranked by what blocks an implementer. Every item that needs the running game is 
 5. **Run-time gating**: the in-game menu sets the state of `Save game`, `Load game` and seven other gadgets from: local session or not, the local player's lives and alive state, multiplayer, online, server or client. **Which condition feeds which gadget** could not be read (the gadget names of those calls are lost in the decompiled text). The quick save checks only that the session is local; no life or alive test was found on its path. The order of the middle `.nfo` lines is also unread. **T01-094.** The load failure path, the missing level and `gs_bSaving` are resolved in sections 4 and 5.
 6. **The demo format** (message framing, the version test, the second `TIME` chunk, which messages a snapshot contains): **T01-095**; relates to `T01-031` (what state is replicated).
 7. **Profile file layout and location**: the signed-stream block size and polynomial, the string hash behind `<H>`, where `Content/` is written (user folder or install), `Profile.txt`: already **T01-081**.
-8. **`.preload` use at load** (prefetch order and what the `-1:` lines mean): already **T01-088**.
+8. **`.preload` use at load**: answered by T01-088 (`main-loop.md`, "World loading").
 
 ## Test vectors
 

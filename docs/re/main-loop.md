@@ -175,6 +175,23 @@ Flags and functions (all exported):
 
 `netStep` runs **twice per frame** (receive phase with sending off, send phase with sending on). There is no separate network tick: the server flushes each client's outgoing data once per frame, limited by the bandwidth variables (`cli_iMaxBPS` default **100,000**, `cli_iMaxOutBPS` **7,500**, `cli_iLowQualityBPS` 12,000, `cli_iHighQualityBPS` 100,000, `cli_iBPSQualityTreshold` 110,000). Connection and request time-outs of 2 s and 15 s constants exist; their variable bindings are not established. Everything else about the network time base is T01-085.
 
+### World loading (T01-088)
+
+Read in `Engine.dll` (`CSimulation::ChangeWorld`, `HandleWorldChanges`), `Core.dll` (`CResourceLoader`) and the frame function in `Sam2Game.dll`. **High** for the order, **medium** where said.
+
+`ChangeWorld(name)` only **prepares** the loader with the world's name and sets the **world-start block**. `HandleWorldChanges` then runs at the head of every frame and goes on as far as it can:
+
+1. No loader prepared: nothing to do.
+2. A world is current: it is stopped (`StopWorld`; a client does not ask for the step a server or local game does) and the project instance may ask to wait.
+3. Once per change: the project instance is asked whether loading may begin (it may answer "not yet"), and a server announces the change to the clients (`netPreWorldChange`).
+4. The loader starts (log line "Started loading world"), then the function returns every frame until loading is finished, then resolves the world resource.
+5. It waits while the start block is set.
+6. The world starts, the loader is reset, clients are told (`netPostWorldChange`) and the project instance is notified. If the world carries save data, the clock is set from it (`SetNow`) and the source world's name is restored; a saved game whose world version is newer than the file's is reported and, with `sim_bCheckWorldVersion`, refused.
+
+**The loader and `.preload`** (`BeginLoading`; medium for the suffix being `.preload`, which was not read as text): if a list file named after the world exists, it is read line by line, spaces trimmed. A line is split at the first `:`; the number (negative taken as 0) is added to a running total and the path is requested as a resource, followed by a marker task carrying the total so far, in the **order of the list**. A line with an empty path is skipped, number and all, so the **`-1:` separator lines do nothing**. The world itself is requested last. Without a list only the world is requested. So the number is a **weight for the progress bar**: with a list, `GetLoadProgress` is computed from these totals and the read position, otherwise from the loader's own reading progress.
+
+**What the frame function waits for.** In a local game (or when a world is already running, so a level change), the frame function **blocks** until the loader has finished, then lifts the start block; if nothing was loaded it sends "Message.Simulation.WorldLoadFailed". A dedicated server does not block: it lifts the block once loading has finished. A game joining over the network leaves it to the loading screen (`CMSLoading`, which also raises the block counter of the render/step pass while it is up).
+
 ## Invariants
 
 - One call of the game's frame function runs **0 or 1** simulation steps (checked in the only call site of `CSimulation::Step` in `Sam2Game.dll`; no loop around it).
@@ -194,7 +211,7 @@ Ranked by what blocks an implementer.
 4. ~~**Think queue and step functions in detail:** the priority numbers of step functions, the entry layout stored in worlds, the order of entries with equal due times, whether a re-arming think has a per-step bound.~~ **Resolved by T01-087** (sections 5.1 and 7 above): every stored `CEntityStepper` priority is 0 in all 59 worlds (so the ascending-priority sort never actually reorders anything in the retail data; ties fall back to registration order, itself equal to the world's entity-list order); a stored `CSMEntry` is `(handle, due time, state id)` plus eight unused pool-bookkeeping `-1` fields; entries due at the same instant run in scheduling order, first `SetNextThink` call first (a FIFO on ties, from the pending pool being a sorted linked list, not a heap — `Engine.dll`, also reached independently by `foe-manager-numbers.md` section 9.4); no per-step bound was found on a self-re-arming think. ~~Left open: the exact call site that steps the macro interpreter, and whether `Sleep_t`/the latent-call machinery compute due times by the identical rule.~~ **Resolved by T01-437** (sections 5.1 and 7 above, medium: `Engine.dll`/`Sam2Game.dll`, read directly): there is no per-frame macro-domain step; a macro entity's threads start once, at chapter boot/restore, via `CExecuteMacrosIterator` (`CWorldInfoEntity::ResetWorldToChapter_internal`), and from then on are driven purely by the think queue — `Sleep_t` (a timed `Wait`) shares `SetNextThink`'s due-time arithmetic exactly (same `SetThinkAfter`/`SetThinkAt` code path), `Yield_t` shares the same mechanism with a fixed one-tick delay (used when a latent call must suspend), and `EnterLatent_t` itself never touches the queue (it runs a latent call synchronously inline and only yields through `Yield_t` when it cannot finish). Left open by this task: whether a condition `Wait` re-tests every step or only when its event fires (T01-069), and the VM dispatcher's own call sites for these three functions (not traced; they are reached from the bytecode interpreter, not from `CStateManager` itself).
 5. **Macro `Wait` re-evaluation** and the `me_fWaitPeriod` member: **T01-069** (existing; this page adds the interpreter's per-step execution as evidence).
 6. **Effect and particle lifetime clocks**: T01-074 (existing). **Sound pitch under time scale**: T01-067 (existing).
-7. **World loading flow and `.preload`:** `misc-types.md` points `.preload` at "T01-022 loading"; this spec only records the start/stop of a world in `HandleWorldChanges` (stop the old world, load through the resource loader, start, set the clock). The `.preload` numbers and the load order: **T01-088**.
+7. **World loading** (answered, T01-088, "World loading" above). Left: the exact conditions under which the project instance holds back step 3, and the task pool's own scheduling.
 8. **Not read:** the OpenGL and software graphics back ends' limiter, the editor shell, `InSamnity2Game.dll`, console builds. Covered by **T01-084**.
 
 ### Conflicts with the current design and other pages (reported, nothing changed here)
