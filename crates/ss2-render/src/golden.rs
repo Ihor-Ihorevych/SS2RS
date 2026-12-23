@@ -21,6 +21,9 @@ use crate::ImageRgba8;
 pub const FORCE_SOFTWARE_ENV: &str = "SS2_FORCE_SOFTWARE_ADAPTER";
 /// The environment variable that regenerates goldens instead of comparing.
 pub const UPDATE_ENV: &str = "UPDATE_GOLDEN";
+/// The environment variable that makes a missing GPU adapter an error instead of a skipped test (any of `1`, `true`): the CI job
+/// that runs the golden tests on a software adapter sets it, so a runner without one fails instead of passing on nothing.
+pub const REQUIRE_ADAPTER_ENV: &str = "SS2_REQUIRE_GPU_ADAPTER";
 
 /// What to compare and how much of a difference is harmless.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -356,6 +359,11 @@ pub fn adapter_modes(force_software: bool) -> &'static [bool] {
 /// Whether a value of [`FORCE_SOFTWARE_ENV`] asks for the software adapter.
 pub fn force_software_requested_from(value: Option<&str>) -> bool {
     value.is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+}
+
+/// Whether [`REQUIRE_ADAPTER_ENV`] says tests must find an adapter.
+pub fn adapter_required() -> bool {
+    force_software_requested_from(std::env::var(REQUIRE_ADAPTER_ENV).ok().as_deref())
 }
 
 /// Whether [`FORCE_SOFTWARE_ENV`] asks for the software adapter.

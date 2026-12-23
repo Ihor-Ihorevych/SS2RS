@@ -50,11 +50,19 @@ both files. Fourteen deliberate breakages each fail a test (either limit ignored
 everything accepted, `true` not read as true, forcing ignored, a size change not seen); the first run left the threshold boundary, the `..` check and the force switch unproven,
 so I added the boundary and name tests and fixed the mutation scripts that had silently matched nothing after rustfmt reflowed the code.
 
-## Not done (follow-up T04-021b)
+## The CI job on a software adapter (T04-021b)
 
-- **A CI job that installs a software adapter** (Mesa's lavapipe on Linux, WARP on Windows) and sets `SS2_FORCE_SOFTWARE_ADAPTER=1`. **GitHub Actions jobs do not start at the moment (billing), so I
-  could not try it, and the goldens are checked only on this one Windows machine.** Until a job exists, the golden tests skip without an adapter (a green run proves nothing about rendering).
-  Goldens made on a Linux software adapter may need `max_differing_fraction` loosened; nobody has measured it.
+The `golden (software adapter, ...)` job of `.github/workflows/ci.yml` runs on `ubuntu-latest` (Mesa's lavapipe, installed with `apt`, the Vulkan driver that runs on the CPU) and on `windows-latest` (WARP, which is already
+there). It sets `SS2_FORCE_SOFTWARE_ADAPTER=1` (the result does not depend on a GPU) and **`SS2_REQUIRE_GPU_ADAPTER=1`**: with it, finding no adapter is an error (`RenderError::Device`) and not the `NoAdapter` the tests skip
+on, so a runner that lost its adapter fails and cannot pass on nothing. It runs the `golden_menu` and `golden_screens` test binaries and the `golden` tests of the library (the 3D passes); a failure uploads
+`target/golden-failures` (rendered and difference images) as an artifact.
+
+**Measured (2026-12-23):** the same goldens, made on Windows, pass on lavapipe and on WARP with the default tolerance, so no per-platform tolerance is needed. Each leg ran twice on the same commit and passed both times; it took about 2.5 minutes
+on Linux and 4 minutes on Windows (most of it the 38 `golden_screens` tests, 72 s and 102 s, and the build), and the job is a required check like the others. Only a few runs were measured: if a leg turns flaky, mark it `continue-on-error` and say so here.
+The test job of the same workflow also runs these tests, on whatever adapter the runner has (they skip without one).
+
+## Not done
+
 - **Goldens for the rest** (HUD, 3D passes, the settings, lobby and loading screens once they draw; see "The screen matrix" below) and **portrait** (T10-017b).
 - **Subfolders** in the golden folder (names are flat today).
 - Comparing **audio or simulation traces** (the same `UPDATE_GOLDEN` workflow applies, but no helper exists).
@@ -72,7 +80,7 @@ Each image is also checked **without** a golden, so that regenerating a golden c
 
 **What it caught.** Four deliberate breakages of the canvas fit (the pillarbox not centred, the scale taken from the larger side, the letterbox top-aligned, `to_screen` ignoring the offset): **the old 1280x720 tests passed all four** (at 16:9 the offset is zero), the matrix failed all four. Three of them were also run with the goldens **regenerated from the broken code**: the golden-free checks still failed, as they are meant to.
 
-**Not covered (T10-015b).** Screens that do not draw yet (the HUD, the settings, loading and subtitle screens: add each to `SHOTS` as it lands; the lobby is in, T10-018); portrait (T10-017b); a CI job on a software adapter (see T04-021b: **GitHub Actions jobs do not start at the moment, so these tests ran only on this one Windows machine**, and goldens from a Linux software adapter may need a looser tolerance, which nobody has measured); the text in the pictures is not checked beyond the golden (a changed font would change every golden on purpose).
+**Not covered (T10-015b).** Screens that do not draw yet (the HUD, the settings, loading and subtitle screens: add each to `SHOTS` as it lands; the lobby is in, T10-018); portrait (T10-017b); (the CI job on a software adapter is T04-021b, done); the text in the pictures is not checked beyond the golden (a changed font would change every golden on purpose).
 
 ## The 2D renderer screens (T04-017)
 

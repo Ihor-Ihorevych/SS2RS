@@ -679,6 +679,14 @@ impl Menu {
         self.options.as_ref().map(OptionsPanel::screen)
     }
 
+    /// A setting was changed somewhere else (the developer console): show `text` in row `id` of an attached options
+    /// screen, as applied. Without a screen, such a row or while a confirmation is open, nothing happens.
+    pub fn load_option(&mut self, id: &str, text: &str) {
+        if let Some(panel) = &mut self.options {
+            panel.load(id, text);
+        }
+    }
+
     /// Whether the options screen waits for a key or mouse button to rebind (`OptionsPanel::capturing`): the host then gives every key to
     /// [`Menu::options_capture`] instead of [`Menu::handle`].
     pub fn options_capturing(&self) -> bool {

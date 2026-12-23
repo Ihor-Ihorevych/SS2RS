@@ -140,6 +140,12 @@ pub struct OptionsPanel {
 }
 
 impl OptionsPanel {
+    /// See [`crate::menu::Menu::load_option`].
+    pub(crate) fn load(&mut self, id: &str, text: &str) {
+        // A row the screen does not have or one that is locked stays as it is.
+        let _ = self.screen.load(id, text);
+    }
+
     /// A panel for `screen`, with the focus on its first tab.
     pub fn new(screen: SettingsScreen) -> Self {
         Self {

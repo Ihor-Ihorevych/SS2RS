@@ -97,6 +97,8 @@ use ss2_game::save_game::SaveGame;
 use ss2_ui::hud::messages::Talker;
 use ss2_ui::statistics_screen::StatisticsSound;
 
+#[path = "app_console_audio.rs"]
+mod console_audio;
 #[path = "app_coop_menu.rs"]
 mod coop_flow;
 #[path = "app_dedicated.rs"]
@@ -1254,6 +1256,8 @@ impl App {
                     };
                     self.dev.print(text, kind);
                 }
+                ConsoleRequest::Play(path) => self.console_play(&path), // T06-025
+                ConsoleRequest::SoundInfo => self.print_sound_info(),
                 ConsoleRequest::Map(id) => {
                     let known = self
                         .levels
@@ -1988,6 +1992,12 @@ impl App {
             }
             self.controls.set_keys(keys);
         }
+        self.apply_game_settings(new);
+    }
+
+    /// Put every difference between `new` and the settings in force to work and save: what the options screen and the
+    /// console's sound variables (T06-025) both end in.
+    fn apply_game_settings(&mut self, new: GameSettings) {
         if new == self.game {
             return;
         }
@@ -5075,6 +5085,7 @@ impl AppHandler for App {
         self.clock += frame.delta;
         self.dev.record_frame(frame.delta);
         self.run_console_requests();
+        self.console_audio_tick();
         self.touch_tick();
         self.keyboard_tick(frame.delta.as_secs_f32());
         // T04-052: a changed window mode or resolution the player has not kept is put back when its time is up.

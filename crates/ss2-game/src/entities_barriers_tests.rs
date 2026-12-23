@@ -6,6 +6,7 @@ use ss2_sim::{EntityId, Record, RecordValue, Transform};
 
 use super::*;
 use crate::macros::MacroValue;
+use crate::projectile::{DamageHit, DamageTarget as _, DamageType};
 
 fn barrier(id: u32, custom: bool, at: [f32; 3]) -> Record {
     Record {
@@ -489,6 +490,59 @@ fn a_sloped_field_is_a_floor_to_those_it_stops() {
     assert_eq!(set.floor_under(at, 1.5, &passes), None);
 }
 
+/// T09-251: a thrown puppet meets the fields that stop it on its feet.
+#[test]
+fn a_barrier_stops_a_thrown_puppet_unless_it_passes_through() {
+    let physics = crate::entities::corpse_fall::tests::floor();
+    let thrown = |mode: Option<i64>| {
+        let (mut world, ids) = spawn(&[barrier(1, false, [0.0; 3]), chaser(2, mode)]);
+        world.set_barrier_triangles(ids[0], wall());
+        world.launch_puppet(ids[1], Vec3::new(0.0, 9.0, -18.0), false);
+        for _ in 0..90 {
+            world.step_flights(&physics, 1.0 / 60.0);
+        }
+        world.puppet(ids[1]).unwrap().position.z
+    };
+    let stopped = thrown(None);
+    assert!(stopped > 0.3, "thrown back by the wall (z = 0): {stopped}");
+    let through = thrown(Some(1));
+    assert!(through < -1.0, "through it: {through}");
+}
+
+/// T09-381: a body stays on the side of the barrier it died on, whoever it was.
+#[test]
+fn a_barrier_stops_a_thrown_corpse() {
+    let physics = crate::entities::corpse_fall::tests::floor();
+    let lies = |mode: Option<i64>, disable: bool| {
+        let (mut world, ids) = spawn(&[barrier(1, false, [0.0; 3]), chaser(2, mode)]);
+        world.set_barrier_triangles(ids[0], wall());
+        if disable {
+            act(&mut world, ids[0], "Disable");
+        }
+        let puppet = world.puppet_mut(ids[1]).unwrap();
+        puppet.position.z = 2.0;
+        puppet.receive_damage(DamageHit {
+            impulse: Some(Vec3::new(0.0, 500.0, -2_000.0)),
+            amount: 1_000.0,
+            damage_type: DamageType::Explosion,
+            dealer: crate::play::PLAYER_TARGET,
+            direction: Vec3::NEG_Z,
+            point: Vec3::ZERO,
+        });
+        world.sync_deaths();
+        for _ in 0..240 {
+            world.step_corpses(&physics, 1.0 / 60.0);
+        }
+        world.corpses[0].position.z
+    };
+    let through = lies(None, true);
+    assert!(through < -1.0, "no wall: {through}");
+    for mode in [None, Some(1), Some(2)] {
+        let stopped = lies(mode, false);
+        assert!(stopped > 0.3, "at the wall (z = 0), {mode:?}: {stopped}");
+    }
+}
+
 /// T09-346: the original's category table. A plain barrier is met by `character`, `player` and
 /// `character_blocked_by_custom_barrier` (which were copies of `character` after that pair was
 /// set) and not by `character_through_barrier` (copied before it); a custom barrier only by
@@ -502,6 +556,7 @@ fn the_category_table_pairs_the_fields_with_the_characters() {
         (Player, true, false),
         (CharacterThroughBarrier, false, false),
         (CharacterBlockedByCustomBarrier, true, true),
+        (Corpse, true, false),
     ] {
         assert_eq!(hull.meets(Barrier), plain, "{hull:?} against a barrier");
         assert_eq!(
