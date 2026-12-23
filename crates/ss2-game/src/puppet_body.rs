@@ -16,7 +16,7 @@
 //! | the eye point (sight, scream, the fallback shot origin) | [`PuppetRuntime::eye_point`] |
 //! | where a homing shot steers | [`PuppetRuntime::shoot_target`] |
 //! | the hull (collision) | [`PuppetRuntime::hull`], scaled when the files are resolved |
-//! | what a shot meets and the points a blast measures to | [`PuppetRuntime::hit_volumes`], [`PuppetRuntime::blast_points`] |
+//! | what a shot meets and the points a blast measures to | [`PuppetRuntime::hit_volumes`], [`PuppetRuntime::blast_points_from`] |
 //!
 //! # What a shot meets
 //!
@@ -24,16 +24,27 @@
 //! ([`crate::hull::primitives_from_model`]), stretched and turned with the puppet: the body the
 //! puppet collides with is only the first parts that have hulls ([`crate::hull::Hull`]: a
 //! turret's base plate, the feet of a boss), while a shot meets the barrel and the head too.
-//! **Approximations**, made when the physics world held upright capsules, spheres and
-//! axis-aligned boxes only (turned shapes exist since T09-145; using them here is T09-151): an
-//! upright capsule is exact, a tilted or lying one is a row of
-//! spheres along its length, a box is the axis-aligned box round it, and the parts stand at their
-//! rest placement, except where a clip moves them: a puppet whose hulls follow its bones
+//! Each hull is met as it is (T09-151): a tilted capsule as a turned capsule, a turned box as a
+//! turned box, a cylinder as a cylinder. The parts stand at their rest placement, except where a
+//! clip moves them: a puppet whose hulls follow its bones
 //! (`pbp_bBonesMoveHulls`, T09-440) is met where the clip it now shows puts each part
 //! ([`PuppetRuntime::drawn_parts`], which the simulation works out from the puppet's own clips,
 //! T09-450, [`crate::bone_pose`]), and the upper-body override of the Pyramid moves its doors
 //! (T09-020g). The movement hull stays as it was. A puppet
 //! whose model gives no hulls is met by the capsule of its [`PuppetRuntime::hull`].
+//!
+//! What stands in a puppet's way as an obstacle, and its height, still use the **upright**
+//! reading of the hulls ([`PuppetRuntime::upright_volumes`]: a tilted capsule as a row of
+//! spheres, a turned box or a cylinder as a box or capsule that stands), which is all that code
+//! handles.
+//!
+//! # Where a blast measures to
+//!
+//! The original's range damage takes three points of **every** hull, the middle and both ends of
+//! its longest side, and the nearest one that the blast reaches sets the damage
+//! ([`PuppetRuntime::blast_points_from`]). **Stand-in:** only the three nearest of them are tried
+//! for a line to the blast, and the distance is to the point itself (whether the original's ray
+//! stops at the hull's surface first was not determined).
 //!
 //! [`PuppetRuntime::model_transform`] itself stays the **placement** (rotation and position, no
 //! scale), as the original keeps the placement and the stretch apart.
@@ -388,12 +399,23 @@ impl PuppetRuntime {
     /// shot meets"): shapes and where their centres are in the world, at least one.
     #[must_use]
     pub fn hit_volumes(&self) -> Vec<(Vec3, Shape)> {
+        self.volumes(shapes_of)
+    }
+
+    /// [`Self::hit_volumes`] with every hull read as standing: only spheres, upright capsules and
+    /// axis-aligned boxes (the module docs, "What a shot meets").
+    #[must_use]
+    pub fn upright_volumes(&self) -> Vec<(Vec3, Shape)> {
+        self.volumes(upright_shapes_of)
+    }
+
+    fn volumes(&self, shapes: ShapesOf) -> Vec<(Vec3, Shape)> {
         let (_, rotation, _) = self.model_transform.to_scale_rotation_translation();
         let stretch = self.puppet_stretch();
         let mut out = Vec::with_capacity(self.solids.len().max(1));
         for solid in self.solids.iter() {
             let solid = self.posed(solid);
-            shapes_of(&solid, self.model_origin(), rotation, stretch, &mut out);
+            shapes(&solid, self.model_origin(), rotation, stretch, &mut out);
         }
         if out.is_empty() {
             out.push(self.hull_volume());
@@ -482,7 +504,7 @@ impl PuppetRuntime {
     /// above the placement.
     #[must_use]
     pub fn hit_extent(&self) -> (f32, f32) {
-        self.hit_volumes()
+        self.upright_volumes()
             .iter()
             .map(|(centre, shape)| {
                 let half = match *shape {
@@ -492,7 +514,7 @@ impl PuppetRuntime {
                         radius,
                     } => half_height + radius,
                     Shape::Box { half_extents } => half_extents.y,
-                    // Turned shapes (T09-145): not made here, measured all the same.
+                    // Turned shapes (T09-145): not upright, measured all the same.
                     Shape::TurnedBox {
                         half_extents,
                         rotation,
@@ -519,16 +541,58 @@ impl PuppetRuntime {
             })
     }
 
-    /// The three points a blast measures its distance to: the two ends and the middle of what a
-    /// shot meets, on the vertical axis through the placement (the original's range damage
-    /// measures to those of a hull's longest axis, as for the player,
-    /// [`crate::player_hull::PlayerHull::blast_points`]; the nearest sets the damage). A body
-    /// lying along the ground is measured on its vertical axis all the same.
+    /// The two ends and the middle of what a shot meets, on the vertical axis through the
+    /// placement: where no blast is in question (a kick's touch), and the points of a puppet
+    /// whose model gave no hulls.
     #[must_use]
     pub fn blast_points(&self) -> [Vec3; 3] {
         let (low, high) = self.hit_extent();
         [low, (low + high) * 0.5, high].map(|height| self.position + Vec3::Y * height)
     }
+
+    /// The points a blast at `centre` measures its distance to (the module docs, "Where a blast
+    /// measures to"): the three nearest among the middle and the ends of the longest side of
+    /// every hull.
+    #[must_use]
+    pub fn blast_points_from(&self, centre: Vec3) -> [Vec3; 3] {
+        if self.solids.is_empty() {
+            return self.blast_points();
+        }
+        let (_, rotation, _) = self.model_transform.to_scale_rotation_translation();
+        let stretch = self.puppet_stretch();
+        let mut nearest = [(f32::INFINITY, self.position); 3];
+        for solid in self.solids.iter() {
+            for point in axis_points(&self.posed(solid)) {
+                let point = self.model_origin() + rotation * (point * stretch);
+                let distance = point.distance(centre);
+                if distance < nearest[2].0 {
+                    nearest[2] = (distance, point);
+                    nearest.sort_by(|a, b| a.0.total_cmp(&b.0));
+                }
+            }
+        }
+        nearest.map(|(_, point)| point)
+    }
+}
+
+/// The middle and the two ends of the longest side of `solid`, in model space.
+fn axis_points(solid: &Primitive) -> [Vec3; 3] {
+    let [a, b, c] = solid.size.map(f32::abs);
+    let [x, y, z] = match solid.kind {
+        0 => [a, a, a],
+        1 => [a, b, c],
+        _ => [a, b, a],
+    };
+    // Of equal sides the later one, as the original picks.
+    let longest = if x <= y {
+        if y <= z { 2 } else { 1 }
+    } else if x <= z {
+        2
+    } else {
+        0
+    };
+    let reach = solid.axes[longest] * ([x, y, z][longest] * 0.5);
+    [solid.centre - reach, solid.centre, solid.centre + reach]
 }
 
 /// `solid` moved by the first of `parts` that is its own part; as it rests without one.
@@ -596,10 +660,94 @@ pub fn drawn_parts(
 const MAX_SEGMENTS: usize = 8;
 /// A capsule whose axis is at least this vertical is taken as upright.
 const UPRIGHT: f32 = 0.99;
+/// [`shapes_of`]'s: an axis this near to one of the world's is along it.
+const ALIGNED: f32 = 0.999_99;
 
-/// The physics shapes of one primitive hull of a puppet at `position`, turned by `rotation` and
-/// made at `stretch` (module docs, "What a shot meets").
+/// What makes the shapes of one hull: [`shapes_of`] or [`upright_shapes_of`].
+type ShapesOf = fn(&Primitive, Vec3, Quat, f32, &mut Vec<(Vec3, Shape)>);
+
+/// The physics shape of one primitive hull of a puppet at `position`, turned by `rotation` and
+/// made at `stretch` (module docs, "What a shot meets"): the upright or axis-aligned one where
+/// the turn allows it, else the turned one.
 fn shapes_of(
+    solid: &Primitive,
+    position: Vec3,
+    rotation: Quat,
+    stretch: f32,
+    out: &mut Vec<(Vec3, Shape)>,
+) {
+    let centre = position + rotation * (solid.centre * stretch);
+    let size = solid.size.map(|s| (s * stretch).abs());
+    let turned = solid.axes.map(|a| rotation * a);
+    // A clip may scale the axes it moves (T09-440).
+    let scale = turned.map(Vec3::length);
+    let [x, y, z] = turned.map(Vec3::normalize_or_zero);
+    let Some(orientation) = orientation(x, y) else {
+        upright_shapes_of(solid, position, rotation, stretch, out);
+        return;
+    };
+    let radius = size[0] * 0.5;
+    let upright = y.y.abs() >= ALIGNED;
+    let shape = match solid.kind {
+        0 => Shape::Sphere { radius },
+        1 => {
+            let half = Vec3::new(size[0] * scale[0], size[1] * scale[1], size[2] * scale[2]) * 0.5;
+            if [x, y, z].iter().all(|a| a.abs().max_element() >= ALIGNED) {
+                Shape::Box {
+                    half_extents: x.abs() * half.x + y.abs() * half.y + z.abs() * half.z,
+                }
+            } else {
+                Shape::TurnedBox {
+                    half_extents: half,
+                    rotation: orientation,
+                }
+            }
+        }
+        2 => {
+            let half_height = (size[1] * 0.5 - radius).max(0.0) * scale[1];
+            if half_height <= 0.0 {
+                Shape::Sphere { radius }
+            } else if upright {
+                Shape::Capsule {
+                    half_height,
+                    radius,
+                }
+            } else {
+                Shape::TurnedCapsule {
+                    half_height,
+                    radius,
+                    rotation: orientation,
+                }
+            }
+        }
+        _ => Shape::Cylinder {
+            half_height: size[1] * 0.5 * scale[1],
+            radius,
+            rotation: orientation,
+        },
+    };
+    out.push((centre, shape));
+}
+
+/// The rotation that takes Y to `y` and X as near to `x` as a right angle allows; `None` when
+/// the two span no plane.
+fn orientation(x: Vec3, y: Vec3) -> Option<Quat> {
+    let x = (x - y * x.dot(y)).try_normalize()?;
+    let y = y.try_normalize()?;
+    let z = x.cross(y);
+    Some(
+        Quat::from_mat4(&Mat4::from_cols(
+            x.extend(0.0),
+            y.extend(0.0),
+            z.extend(0.0),
+            Vec3::ZERO.extend(1.0),
+        ))
+        .normalize(),
+    )
+}
+
+/// [`shapes_of`] with every hull read as standing.
+fn upright_shapes_of(
     solid: &Primitive,
     position: Vec3,
     rotation: Quat,
@@ -650,8 +798,7 @@ fn shapes_of(
 /// How far off a volume a hit may be and still count as on its part, metres ([`PuppetRuntime::part_at`]).
 pub const PART_REACH: f32 = 0.1;
 
-/// How far `point` is outside `shape` at `centre` (0 inside); infinite for the turned shapes
-/// [`shapes_of`] never makes.
+/// How far `point` is outside `shape` at `centre` (0 inside).
 pub(crate) fn distance_outside(centre: Vec3, shape: &Shape, point: Vec3) -> f32 {
     let d = point - centre;
     match *shape {
@@ -664,7 +811,30 @@ pub(crate) fn distance_outside(centre: Vec3, shape: &Shape, point: Vec3) -> f32 
             ((d - Vec3::Y * along.y).length() - radius).max(0.0)
         }
         Shape::Box { half_extents } => (d.abs() - half_extents).max(Vec3::ZERO).length(),
-        _ => f32::INFINITY,
+        Shape::TurnedBox {
+            half_extents,
+            rotation,
+        } => ((rotation.inverse() * d).abs() - half_extents)
+            .max(Vec3::ZERO)
+            .length(),
+        Shape::TurnedCapsule {
+            half_height,
+            radius,
+            rotation,
+        } => {
+            let up = rotation * Vec3::Y;
+            let along = up * d.dot(up).clamp(-half_height, half_height);
+            ((d - along).length() - radius).max(0.0)
+        }
+        Shape::Cylinder {
+            half_height,
+            radius,
+            rotation,
+        } => {
+            let local = rotation.inverse() * d;
+            let across = (local.x.hypot(local.z) - radius).max(0.0);
+            across.hypot((local.y.abs() - half_height).max(0.0))
+        }
     }
 }
 

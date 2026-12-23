@@ -60,6 +60,7 @@ mod author.
 
 ### Fixed
 
+- Shots meet the tilted and turned parts of enemies where they are drawn, and explosions measure their distance to the nearest part of a big enemy, not to its middle line (T09-151).
 - Flying projectiles no longer pass through the back of a surface the game marks as two-sided (T07-062).
 - An enemy's footsteps sound, and raise their dust, at the foot that comes down instead of under the middle of its body.
 - The wide bosses (Kwongo, Prince Chan, the Transformer, ZumZum) kick and break only what their own body parts touch, not everything within the radius of their model hull.
