@@ -87,6 +87,52 @@ fn reference(record: &Record, owner: &str, name: &str) -> Option<u32> {
     }
 }
 
+/// How many parents deep a marker's placement is followed (the retail data has one).
+const MAX_PARENTS: usize = 8;
+
+/// Where a record stands in the world. A record with a parent is placed relative to it: the 51
+/// markers of 6 retail worlds whose primitive is not at their own record position are exactly the
+/// 51 with a parent, and the two compose to where the primitive is.
+fn world_placement(record: &Record, by_id: &BTreeMap<u32, &Record>) -> (Vec3, Quat) {
+    let local = |record: &Record| {
+        let placement = record.placement.unwrap_or_default();
+        let [x, y, z, w] = placement.rotation;
+        let rotation = Quat::from_xyzw(x, y, z, w);
+        let rotation = if rotation.is_finite() && rotation.length_squared() > 0.5 {
+            rotation.normalize()
+        } else {
+            Quat::IDENTITY
+        };
+        (Vec3::from_array(placement.translation), rotation)
+    };
+    let (mut position, mut rotation) = local(record);
+    let mut parent = record.parent;
+    for _ in 0..MAX_PARENTS {
+        let Some(record) = parent.and_then(|id| by_id.get(&id)) else {
+            break;
+        };
+        let (origin, turn) = local(record);
+        position = origin + turn * position;
+        rotation = turn * rotation;
+        parent = record.parent;
+    }
+    (position, rotation)
+}
+
+/// Where marker `number`, placed at `at`, stands once the original has mended its level: at boot it
+/// moves one marker of `1_2_ApproachingVillage` by half a metre
+/// (`docs/re/worldcontent-markers-debug.md`). The level is known here by the marker being next to
+/// that place.
+fn mended(number: u32, at: Vec3) -> Vec3 {
+    const NUMBER: u32 = 3325;
+    let to = Vec3::new(59.5, at.y, -19.75);
+    if number == NUMBER && at.distance(to) < 1.0 {
+        to
+    } else {
+        at
+    }
+}
+
 fn mover_class(kind: &TacticMoverKind) -> &'static str {
     match kind {
         TacticMoverKind::Ordered(_) => "CMCMarkersMovingOrdered",
@@ -116,25 +162,19 @@ impl GameplayWorld {
         let movers = wld
             .and_then(|w| ss2_sim::wld_records::mover_objects_in(w).ok())
             .unwrap_or_default();
+        let by_id: BTreeMap<u32, &Record> = records.iter().map(|r| (r.id, r)).collect();
         for record in records {
             let Some(&id) = entity_of.get(&record.id) else {
                 continue;
             };
             match record.class.as_str() {
                 "SPathMarkerEntity" => {
-                    let placement = record.placement.unwrap_or_default();
-                    let rotation = Quat::from_xyzw(
-                        placement.rotation[0],
-                        placement.rotation[1],
-                        placement.rotation[2],
-                        placement.rotation[3],
-                    );
-                    let rotation = if rotation.is_finite() && rotation.length_squared() > 0.5 {
-                        rotation.normalize()
-                    } else {
-                        Quat::IDENTITY
+                    let number = match find(record, "CEntity", "1") {
+                        Some(RecordValue::Int(v)) => *v as u32,
+                        _ => 0,
                     };
-                    let origin = Vec3::from_array(placement.translation);
+                    let (origin, rotation) = world_placement(record, &by_id);
+                    let origin = mended(number, origin);
                     self.markers.insert(
                         id,
                         PathMarker {
@@ -142,10 +182,7 @@ impl GameplayWorld {
                             rotation,
                             next: reference(record, "SPathMarkerEntity", "2").and_then(resolve),
                             back: reference(record, "SPathMarkerEntity", "4").and_then(resolve),
-                            number: match find(record, "CEntity", "1") {
-                                Some(RecordValue::Int(v)) => *v as u32,
-                                _ => 0,
-                            },
+                            number,
                         },
                     );
                 }
@@ -314,6 +351,7 @@ impl GameplayWorld {
                 "macDisableStopBeforePatrol" => puppet.patrol.disable_stop_before_patrol = true,
                 _ => unreachable!("checked by PATROL_COMMANDS above"),
             }
+            puppet.sync_patrol_abilities();
         }
         Some(outcome)
     }
@@ -415,12 +453,19 @@ impl PuppetRuntime {
         {
             self.patrol.run = None;
         }
-        // `OnBoot`: auto patrol.
-        self.patrol.boot(env.markers, self.position, has_foe);
+        // `OnBoot`: auto patrol, once the body stands still.
+        let body_speed = if self.in_the_air() {
+            f32::INFINITY
+        } else {
+            self.velocity.length()
+        };
+        self.patrol
+            .boot(env.markers, self.position, has_foe, body_speed, env.now);
         // The brain's patrol: a foe stops it.
         if has_foe && self.patrol.is_patrolling() {
             self.patrol.foe_assigned();
         }
+        self.sync_patrol_abilities();
         if self.patrol.is_patrolling() {
             self.examine = None;
             return self.patrol_state_tick(env, tick);
@@ -574,6 +619,32 @@ impl PuppetRuntime {
             Some(g) => Drive::Goal(g.point),
             None => Drive::Stand,
         };
+        self.sync_patrol_abilities();
         tick
+    }
+
+    /// `DoStartPatroling` leaves of the moving abilities only those in the patrol's mask;
+    /// `DoStopPatroling` puts back what the puppet had (a change made meanwhile is lost, as in
+    /// the original). Safe to call at any time: it acts when the patrol began or ended.
+    pub(super) fn sync_patrol_abilities(&mut self) {
+        if !self.patrol.is_patrolling() {
+            if let Some(saved) = self.patrol.saved_abilities.take() {
+                self.actions.status.abilities = saved;
+            }
+        } else if self.patrol.saved_abilities.is_none() {
+            let saved = self.actions.status.abilities;
+            let removed = !self.patrol.patrol_abilities.unwrap_or(!0);
+            self.patrol.saved_abilities = Some(saved);
+            self.actions.status.abilities = saved.changed(0, removed);
+        }
+    }
+
+    /// The patrol's multipliers of the acceleration and the deceleration (1 and 1 when the brain
+    /// does not patrol).
+    pub(super) fn patrol_thrust(&self) -> (f32, f32) {
+        self.motion
+            .and_then(|m| m.patrol_thrust)
+            .filter(|_| self.patrol.is_patrolling())
+            .unwrap_or((1.0, 1.0))
     }
 }

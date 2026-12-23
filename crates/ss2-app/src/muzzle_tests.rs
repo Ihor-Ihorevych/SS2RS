@@ -406,3 +406,46 @@ fn a_casing_starts_in_the_world_where_its_slot_is_seen_and_is_drawn_back_there()
     assert!((seen.y / half_world + 0.1 / half_pass).abs() < 1e-5);
     assert!(sight.to_pass(world).unwrap().distance(slot.position) < 1e-5);
 }
+
+/// T13-003: Renovation's Colt names the bone `Colt` as the place of a shot's effect, which is no slot of its model.
+/// Data gated: needs the install with Renovation.
+#[test]
+fn renovations_colt_throws_its_casings_from_a_bone_of_its_skeleton() {
+    let dir = ss2_testkit::require_game_data!();
+    let start = ss2_vfs::start_mods(&dir, Some(&["sam2renovation".to_string()]), &[]).unwrap();
+    if start.active.is_empty() {
+        eprintln!(
+            "SKIPPED: the install has no Renovation: {:?}",
+            start.notices
+        );
+        return;
+    }
+    let path = "Content/SeriousSam2/Models/Weapons/Colt/Colt_FP.mdl";
+    let shots = weapon_shots(&start.vfs, path, "Fire01", false).unwrap();
+    assert!(shots.missing.is_empty(), "{:?}", shots.missing);
+    let bone = shots.slots.iter().find(|s| s.child.name == "Colt").unwrap();
+    assert_eq!(bone.child.parent_name, "Colt");
+    assert!(
+        shots
+            .events
+            .iter()
+            .any(|e| shots.slots[e.slot].child.name == "Colt"),
+        "an event of the Fire animation uses it"
+    );
+}
+
+#[test]
+fn a_name_that_is_no_slot_is_a_bone_without_an_offset() {
+    let slot = bone_slot("Colt");
+    assert_eq!(
+        (slot.name.as_str(), slot.parent_name.as_str()),
+        ("Colt", "Colt")
+    );
+    assert_ne!(
+        slot.parent_bone, 0,
+        "found by name among the bones, not the model's origin"
+    );
+    assert_eq!(slot.translation, Vec3::ZERO);
+    assert_eq!(slot.rotation, Quat::IDENTITY);
+    assert_eq!(slot.model, AttachedModel::None);
+}

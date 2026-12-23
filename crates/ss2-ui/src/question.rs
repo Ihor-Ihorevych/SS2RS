@@ -95,12 +95,13 @@ fn stretched(x: f32, y: f32, w: f32, h: f32) -> Rect {
     }
 }
 
-/// The box and the two buttons.
+/// The box and the two buttons, where the original's `CPopupMenuYesNo` has them: the box of the in-game menu (338 by 256 around the middle of the screen)
+/// and YES and NO, 100 by 32, their middles at 265 and 374 across and 333 down.
 fn places() -> (Rect, Rect, Rect) {
     (
-        stretched(130.0, 180.0, 380.0, 130.0),
-        stretched(170.0, 262.0, 130.0, 26.0),
-        stretched(340.0, 262.0, 130.0, 26.0),
+        stretched(151.0, 112.0, 338.0, 256.0),
+        stretched(215.0, 317.0, 100.0, 32.0),
+        stretched(324.0, 317.0, 100.0, 32.0),
     )
 }
 

@@ -75,6 +75,9 @@ pub(super) struct RideState {
     /// The side (`cb_baAligment`) each mounted rider's behaviour file declares, by path (T09-170).
     #[serde(default)]
     rider_sides: BTreeMap<String, u32>,
+    /// The tilted rides that right themselves, with the seconds they have left (T09-245).
+    #[serde(default)]
+    pub(super) fixing: BTreeMap<EntityId, f32>,
     /// The rides a script closed with `DisableUsage` (T09-170): nobody gets into them by the use
     /// key until `EnableUsage`.
     #[serde(default)]
@@ -492,6 +495,22 @@ impl GameplayWorld {
             })
     }
 
+    /// Where seat `seat` of `ride` is in the world now (T09-245): its place on the model, tilted
+    /// with the gun about the gun's pivot when the seat hangs on the gun's part (every retail
+    /// turret's does), then taken through the ride's own placement.
+    #[must_use]
+    pub fn seat_point(&self, ride: EntityId, seat: usize) -> Option<Vec3> {
+        let profile = self.ride_profile(ride)?;
+        let data = profile.seats.get(seat)?;
+        let mut at = data.at;
+        if data.on_gun
+            && let (Some(pivot), Some(pitch)) = (profile.gun_pivot, self.gun_pitch(ride))
+        {
+            at = pivot + Quat::from_rotation_x(pitch) * (at - pivot);
+        }
+        self.ride_point(ride, at)
+    }
+
     /// The seat of `ride` a player may take, whatever it looks at (a tool's or a test's choice).
     #[must_use]
     pub fn open_seat(&self, ride: EntityId) -> Option<usize> {
@@ -692,8 +711,8 @@ impl GameplayWorld {
         if let Some(puppet) = self.puppets.get_mut(&ride)
             && pitch.is_finite()
         {
-            puppet.gun.pitch =
-                pitch.clamp(crate::turret::PITCH_RANGE.0, crate::turret::PITCH_RANGE.1);
+            let range = puppet.gun.range();
+            puppet.gun.pitch = pitch.clamp(range.0, range.1);
         }
     }
 
@@ -891,6 +910,7 @@ impl GameplayWorld {
             self.rides.announced.insert(ride);
             self.raise_spawner_event("AllRidersSittingInRide", ride);
         }
+        self.step_ride_fixing(dt);
         self.drive_patrols(physics, dt);
         self.drop_balls(physics, dt);
         self.roll_balls(dt);
@@ -902,11 +922,7 @@ impl GameplayWorld {
             .map(|(&rider, &seated)| (rider, seated))
             .collect();
         for (rider, seated) in carried {
-            let Some(at) = self
-                .ride_profile(seated.ride)
-                .and_then(|p| p.seats.get(seated.seat).map(|s| s.at))
-                .and_then(|at| self.ride_point(seated.ride, at))
-            else {
+            let Some(at) = self.seat_point(seated.ride, seated.seat) else {
                 continue;
             };
             // Its own turning (aiming) is left alone.
@@ -1348,6 +1364,7 @@ impl GameplayWorld {
             let flat = Vec3::new(goal.point.x - from.x, 0.0, goal.point.z - from.z);
             if flat.length() <= crate::tactics::GOAL_REACHED_RADIUS {
                 let out = puppet.patrol.patrol_goal_reached(markers);
+                puppet.sync_patrol_abilities();
                 for event in out.events {
                     self.raise_spawner_event(event, id);
                 }

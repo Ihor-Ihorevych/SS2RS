@@ -21,6 +21,8 @@ use crate::{EntryKind, Stat, Vfs, VfsPath, mount_install};
 
 /// Two files are compared byte for byte only up to this size; a larger pair is `Unknown`.
 const MAX_COMPARE_BYTES: u64 = 8 << 20;
+/// How many kinds of file a mod's line of the report names.
+const KINDS_SHOWN: usize = 12;
 /// How many example paths a [`PairSummary`] keeps.
 const EXAMPLES: usize = 3;
 
@@ -98,11 +100,26 @@ pub struct ModOverlay {
     pub won_against_other_mods: usize,
 }
 
+/// How many files of one kind (the extension of the file name, lower case; `-` for none) a mod replaces and adds (T13-003).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KindCount {
+    /// The mod's id.
+    pub mod_id: String,
+    /// The extension without its dot, lower case; `-` for a file without one.
+    pub kind: String,
+    /// Files of this kind that replace one of the base game.
+    pub replaces_base: usize,
+    /// Files of this kind that the base game does not have.
+    pub new_files: usize,
+}
+
 /// The result of [`analyze_overlays`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OverlayReport {
     /// One entry per mod, in load order.
     pub mods: Vec<ModOverlay>,
+    /// What each mod's files are, per kind (T13-003): by mod in load order, then the kinds with the most files first, then by name.
+    pub kinds: Vec<KindCount>,
     /// Every file that two or more mods provide, sorted by path.
     pub conflicts: Vec<PathConflict>,
     /// The same, summed per pair of mods: sorted by the winner's place in the load order, then
@@ -148,6 +165,7 @@ pub fn analyze_overlays(base: &dyn Vfs, mods: &[ModLayers<'_>]) -> OverlayReport
         .collect();
     let mut conflicts = Vec::new();
     let mut pairs: BTreeMap<(usize, usize), PairSummary> = BTreeMap::new();
+    let mut kinds: BTreeMap<(usize, String), (usize, usize)> = BTreeMap::new();
     for (path, list) in provided {
         let in_base = matches!(
             base.stat(&path),
@@ -177,6 +195,18 @@ pub fn analyze_overlays(base: &dyn Vfs, mods: &[ModLayers<'_>]) -> OverlayReport
                 s.new_files += 1;
             }
             s.inner_overrides += layers - 1;
+            let kind = path
+                .as_str()
+                .rsplit_once('.')
+                .map(|(_, ext)| ext.to_ascii_lowercase())
+                .filter(|ext| !ext.is_empty() && !ext.contains('/'))
+                .unwrap_or_else(|| "-".to_owned());
+            let count = kinds.entry((mi, kind)).or_default();
+            if in_base {
+                count.0 += 1;
+            } else {
+                count.1 += 1;
+            }
         }
         let Some((&winner, losers)) = per_mod.split_last().filter(|(_, l)| !l.is_empty()) else {
             continue;
@@ -225,8 +255,26 @@ pub fn analyze_overlays(base: &dyn Vfs, mods: &[ModLayers<'_>]) -> OverlayReport
             content,
         });
     }
+    let mut kinds: Vec<KindCount> = kinds
+        .into_iter()
+        .map(|((mi, kind), (replaces_base, new_files))| KindCount {
+            mod_id: mods[mi].id.clone(),
+            kind,
+            replaces_base,
+            new_files,
+        })
+        .collect();
+    // By mod in load order (the ids are distinct), the biggest kinds first.
+    let place = |id: &str| mods.iter().position(|m| m.id == id).unwrap_or(usize::MAX);
+    kinds.sort_by(|a, b| {
+        place(&a.mod_id)
+            .cmp(&place(&b.mod_id))
+            .then((b.replaces_base + b.new_files).cmp(&(a.replaces_base + a.new_files)))
+            .then_with(|| a.kind.cmp(&b.kind))
+    });
     OverlayReport {
         mods: stats,
+        kinds,
         conflicts,
         pairs: pairs.into_values().collect(),
         problems,
@@ -278,6 +326,21 @@ impl OverlayReport {
                 "     overridden by later mods: {}; overriding earlier mods: {}",
                 m.lost_to_other_mods, m.won_against_other_mods
             );
+            let kinds: Vec<String> = self
+                .kinds
+                .iter()
+                .filter(|k| k.mod_id == m.id)
+                .map(|k| format!("{} {}/{}", ascii(&k.kind), k.replaces_base, k.new_files))
+                .collect();
+            if !kinds.is_empty() {
+                let shown = kinds.len().min(KINDS_SHOWN);
+                let more = if kinds.len() > shown { ", ..." } else { "" };
+                let _ = writeln!(
+                    out,
+                    "     by kind, replaced/new: {}{more}",
+                    kinds[..shown].join(", ")
+                );
+            }
         }
         if self.conflicts.is_empty() {
             out.push_str("No file is provided by more than one mod.\n");
@@ -410,6 +473,44 @@ mod tests {
                 layers: vec![("g.gro".into(), &w.gamma)],
             },
         ]
+    }
+
+    #[test]
+    fn the_files_are_counted_per_kind() {
+        let w = world();
+        let report = analyze_overlays(&w.base, &layers(&w));
+        let of = |id: &str| -> Vec<(String, usize, usize)> {
+            report
+                .kinds
+                .iter()
+                .filter(|k| k.mod_id == id)
+                .map(|k| (k.kind.clone(), k.replaces_base, k.new_files))
+                .collect()
+        };
+        // alpha: x.txt replaces the base's, the other three are new.
+        assert_eq!(of("alpha"), [("txt".to_owned(), 1, 3)]);
+        assert_eq!(of("gamma"), [("txt".to_owned(), 1, 0)]);
+        assert!(report.render().contains("by kind, replaced/new: txt 1/3"));
+        let base = mem(&[("a.tex", "1")]);
+        let m = mem(&[
+            ("a.tex", "2"),
+            ("b.tex", "3"),
+            ("c.mdl", "4"),
+            ("noext", "5"),
+        ]);
+        let report = analyze_overlays(
+            &base,
+            &[ModLayers {
+                id: "m".into(),
+                layers: vec![("m.gro".into(), &m)],
+            }],
+        );
+        let kinds: Vec<_> = report
+            .kinds
+            .iter()
+            .map(|k| (k.kind.as_str(), k.replaces_base, k.new_files))
+            .collect();
+        assert_eq!(kinds, [("tex", 1, 1), ("-", 0, 1), ("mdl", 0, 1)]);
     }
 
     #[test]
@@ -720,10 +821,13 @@ mod tests {
 Mods in load order (a later mod wins):
   1. alpha: 4 files; base game files replaced: 1; new: 3; replaced again inside the mod: 1
      overridden by later mods: 3; overriding earlier mods: 0
+     by kind, replaced/new: txt 1/3
   2. beta: 4 files; base game files replaced: 1; new: 3; replaced again inside the mod: 0
      overridden by later mods: 1; overriding earlier mods: 2
+     by kind, replaced/new: txt 1/3
   3. gamma: 1 file; base game files replaced: 1; new: 0; replaced again inside the mod: 0
      overridden by later mods: 0; overriding earlier mods: 1
+     by kind, replaced/new: txt 1/0
 Files that more than one mod provides: 3
   beta wins over alpha: 2 files (identical: 1, different: 1, not compared: 0): a.txt, shared.txt
   gamma wins over alpha: 1 file (identical: 0, different: 1, not compared: 0): x.txt

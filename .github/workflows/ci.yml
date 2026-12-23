@@ -78,6 +78,28 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # The dedicated server's small build (T08-020b, docs/DEDICATED_SERVER.md): no sound device (ALSA) and no gamepads (libudev), so
+  # it builds and runs on a plain Linux machine. The system libraries are NOT installed here on purpose: the build must not need
+  # them, and `ldd` must not list them.
+  headless:
+    name: headless build (Linux, no sound or gamepad libraries)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+      - name: Build without the sound device and gamepad features
+        run: cargo build -p ss2-app --no-default-features --locked
+      - name: The binary links neither ALSA nor libudev
+        run: |
+          ldd target/debug/ss2-app
+          if ldd target/debug/ss2-app | grep -E 'libasound|libudev'; then
+            echo "the headless build must not link ALSA or libudev"; exit 1
+          fi
+      - name: It starts
+        run: target/debug/ss2-app --version
+      - name: The features of the two crates it leaves out still pass their quick tests
+        run: cargo test -p ss2-audio -p ss2-platform --no-default-features --lib --locked
+
   lint:
     runs-on: ubuntu-latest
     steps:

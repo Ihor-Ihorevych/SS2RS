@@ -290,6 +290,7 @@ fn bursts_of_a_real_flight() -> Vec<ProjectileBurst> {
         body: ss2_game::free_body::Surface::DEFAULT,
         source: rocket(),
         falls_under_gravity: false,
+        mass: 0.0,
         homing: false,
         add_shooter_velocity: false,
         horizontal_launch: false,

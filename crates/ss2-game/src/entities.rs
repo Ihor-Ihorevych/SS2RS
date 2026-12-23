@@ -169,6 +169,9 @@ mod replica_mechanisms;
 mod replica_pose;
 #[path = "entities_rides.rs"]
 mod rides_glue;
+// T09-245: a tilted ride and its "to fix" prompt.
+#[path = "entities_ride_fix.rs"]
+mod ride_fix;
 // T09-205: the characters as the walking player meets them.
 #[path = "entities_solid.rs"]
 mod solid_glue;
@@ -861,10 +864,18 @@ pub struct PuppetRuntime {
     /// [`EnemyAttackProfile::chase_speed`] in the land medium, as before.
     #[serde(default)]
     pub motion: Option<Motion>,
-    /// How the body touches the level's water (T09-098): only kept for a puppet that may swim
-    /// ([`GameplayWorld::step_fluid_contacts`]); the swim and dive poses come from it.
+    /// How the body touches the level's water (T09-098): only kept for a puppet that may swim or
+    /// that has a breath limit ([`GameplayWorld::step_fluid_contacts`]); the swim and dive poses
+    /// and the drowning come from it.
     #[serde(default)]
     pub fluid: FluidContact,
+    /// `pbp_fKeepBreathPeriod` of its parameter file (T09-410), seconds; `None` without a breath
+    /// limit: such a puppet never drowns.
+    #[serde(default)]
+    pub keep_breath: Option<f32>,
+    /// Its dive clock (T09-410, [`GameplayWorld::step_puppet_breath`]).
+    #[serde(default)]
+    pub breath: crate::fluids::Breath,
     /// What the body's turning remembers between ticks (T09-097, [`crate::facing`]).
     #[serde(default)]
     pub turning: facing::Turning,
@@ -1173,12 +1184,18 @@ struct ResolvedPuppet {
     /// Its parameter file's sniper multiplier ([`kill_score::resolve_sniper_multiplier`]).
     #[serde(default = "whole")]
     sniper_multiplier: f32,
+    /// Its parameter file's breath period ([`PuppetRuntime::keep_breath`]).
+    #[serde(default)]
+    keep_breath: Option<f32>,
     /// How fast a turret turns ([`PuppetRuntime::turn_rate`]); `None` for a file of anything else.
     #[serde(default)]
     turn_rate: Option<f32>,
     /// How its gun speeds up and slows down ([`PuppetRuntime::gun_accel`]).
     #[serde(default)]
     gun_accel: Option<(f32, f32)>,
+    /// How far its gun tilts ([`crate::turret::GunMotion::limits`], T09-245).
+    #[serde(default)]
+    gun_limits: Option<(f32, f32)>,
 }
 
 /// An enemy's nominal health on this difficulty (T09-031b): the parameter file's health times
@@ -1211,6 +1228,7 @@ impl ResolvedPuppet {
             attack.chase_speed = enemy_attacks::nominal_speed(min, max, puppet.entity);
         }
         puppet.motion = self.motion;
+        puppet.keep_breath = self.keep_breath;
         puppet.death = self.death;
         puppet.corpse = self.corpse;
         puppet.kill_score = self.kill_score;
@@ -1218,6 +1236,7 @@ impl ResolvedPuppet {
         if puppet.fixed_mount {
             puppet.turn_rate = self.turn_rate;
             puppet.gun_accel = self.gun_accel;
+            puppet.gun.limits = self.gun_limits;
         }
         // `OnBoot`: health and its maximum are the parameter file's nominal health, whatever the
         // placement stored (T09-062). A puppet already hurt keeps what it has.
@@ -1270,8 +1289,8 @@ impl ResolvedPuppet {
     }
 }
 
-/// A turret's turning rate, and how its gun speeds up and slows down.
-type TurretTurning = (f32, Option<(f32, f32)>);
+/// A turret's turning rate, how its gun speeds up and slows down, and how far it tilts.
+type TurretTurning = (f32, Option<(f32, f32)>, Option<(f32, f32)>);
 
 /// The file the member `name` of a puppet's record names.
 fn puppet_file(record: &Record, name: &str) -> Option<String> {
@@ -1314,6 +1333,8 @@ struct ResolveFiles {
     hulls: BTreeMap<String, ModelHulls>,
     /// The body record of each parameter file (T09-147).
     bodies: BTreeMap<String, Option<crate::puppet_body::PuppetBody>>,
+    /// Each parameter file's breath period (T09-410).
+    breaths: BTreeMap<String, Option<f32>>,
     /// What each parameter file says about tools (T09-215).
     loadouts: BTreeMap<String, Option<Arc<crate::puppet_tools::Loadout>>>,
     /// Each tool file those name, by its path in lower case.
@@ -1426,17 +1447,29 @@ impl ResolveFiles {
                 )
             })
         });
+        let keep_breath = params.and_then(|path| {
+            *self
+                .breaths
+                .entry(path.to_string())
+                .or_insert_with(|| crate::puppet_body::read_keep_breath_period(vfs, path))
+        });
         let turret = params.and_then(|path| {
             *self.turrets.entry(path.to_string()).or_insert_with(|| {
                 let rate = crate::turret::read_turn_rate(vfs, path)?;
-                Some((rate, crate::turret::read_gun_acceleration(vfs, path)))
+                Some((
+                    rate,
+                    crate::turret::read_gun_acceleration(vfs, path),
+                    crate::turret::read_pitch_limits(vfs, path),
+                ))
             })
         });
         ResolvedPuppet {
             attack,
             speed_range,
-            turn_rate: turret.map(|(rate, _)| rate),
-            gun_accel: turret.and_then(|(_, accel)| accel),
+            keep_breath,
+            turn_rate: turret.map(|(rate, ..)| rate),
+            gun_accel: turret.and_then(|(_, accel, _)| accel),
+            gun_limits: turret.and_then(|(.., limits)| limits),
             kill_score,
             sniper_multiplier,
             brain,
@@ -3334,6 +3367,8 @@ impl GameplayWorld {
             vanish_at: None,
             motion: None,
             fluid: FluidContact::default(),
+            keep_breath: None,
+            breath: crate::fluids::Breath::default(),
             turning: facing::Turning::default(),
             actions: ActionRunner::for_key(id.to_u64()),
             moments: MomentLog::default(),
@@ -5725,6 +5760,8 @@ impl GameplayWorld {
         self.step_vigour(dt);
         // T09-098: which puppets that may swim stand in water now, before they look up bands.
         self.step_fluid_contacts();
+        // T09-410: and which of them hold their breath or drown.
+        self.step_puppet_breath(dt);
         // T09-079: the world-info entity counts the puppets that have a foe once per second
         // (`UpdateHostilityGraph`; players never count, a puppet without a behaviour has no foe
         // manager).
@@ -6371,7 +6408,10 @@ impl GameplayWorld {
                     let key = puppet.entity.to_u64();
                     let out = puppet.nav.drive(&NavInput {
                         graph,
-                        position: puppet.position,
+                        // T09-411: a floating puppet's route is on the bed under it.
+                        position: puppet.ground.bed().map_or(puppet.position, |y| {
+                            Vec3::new(puppet.position.x, y, puppet.position.z)
+                        }),
                         destination,
                         last_seen: puppet.blackboard.foe_last_seen,
                         now,
@@ -6874,11 +6914,14 @@ impl GameplayWorld {
                         false,
                     )),
                 };
+                let (drive, brake) = puppet.patrol_thrust();
                 let thrust = puppet
                     .motion
                     .as_ref()
                     .and_then(|m| m.environment(puppet.medium()))
-                    .map_or((0.0, 0.0), |env| (env.acceleration, env.deceleration));
+                    .map_or((0.0, 0.0), |env| {
+                        (env.acceleration * drive, env.deceleration * brake)
+                    });
                 let to = match goal {
                     Some((goal, pass)) => air::fly(
                         &mut puppet.vigour,
@@ -6918,7 +6961,8 @@ impl GameplayWorld {
                     * motion::puppet_speed_multiplier(puppet.motion.as_ref(), evil, enemy_speed)
                     * adjust.map_or(1.0, |v| v.speed)
                     * patrol.speed_factor;
-                let accel = accel * adjust.map_or(1.0, |v| v.acceleration);
+                let accel =
+                    accel * adjust.map_or(1.0, |v| v.acceleration) * puppet.patrol_thrust().0;
                 let (push_damage, push_rest) =
                     self.rides.ball_push_rule(puppet.params_path.as_deref());
                 puppet.vigour.note_ball(push_damage, push_rest, own_top);
@@ -7032,9 +7076,10 @@ impl GameplayWorld {
                         let ava = brain_plan
                             .as_ref()
                             .map_or_else(VelocityAdjuster::default, |p| p.velocity);
+                        let (drive, brake) = puppet.patrol_thrust();
                         let forces = crate::inertia::Forces {
-                            drive: env.acceleration * ava.acceleration,
-                            brake: env.deceleration * ava.deceleration,
+                            drive: env.acceleration * ava.acceleration * drive,
+                            brake: env.deceleration * ava.deceleration * brake,
                         };
                         crate::inertia::step(puppet.vigour.walk(now, dt), steered, forces, dt)
                     }
@@ -7142,11 +7187,14 @@ impl GameplayWorld {
                         dt,
                     };
                     // T09-208: the flight accelerates and brakes as the air record says.
+                    let (drive, brake) = puppet.patrol_thrust();
                     let thrust = puppet
                         .motion
                         .as_ref()
                         .and_then(|m| m.environment(Medium::Air))
-                        .map_or((0.0, 0.0), |env| (env.acceleration, env.deceleration));
+                        .map_or((0.0, 0.0), |env| {
+                            (env.acceleration * drive, env.deceleration * brake)
+                        });
                     let flown = if steered {
                         let mut aim = crate::air_flight::aim(&flight);
                         // T09-121: a pass is flown through its point, not braked for it.

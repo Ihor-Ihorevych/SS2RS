@@ -12,6 +12,11 @@ ss2-app --dedicated --host 27000 --level 2_1_swamp --name "Our server" --data /s
 Use a level name of your own install. The players join with `--connect ADDRESS` or MULTIPLAYER > SPECIFY SERVER, as at any host (`docs/COOP.md`).
 
 - It opens no window, GPU or sound device. It needs the game's files (`--data`), as every player does.
+- `--log-level LEVEL` (`off`, `error`, `warn`, `info` by default, `debug`, `trace`) says how much it logs; `RUST_LOG` wins when it is set.
+- It answers the **LAN search** of the Join form (T08-019b): its name (`--name`), the level it is in, how many players are connected (the
+  host seat is empty, so 0 with nobody there) and whether it has a password. Friends on the same network see it in the list without typing
+  an address. The query and the answer are the 256-byte packets of `docs/PROTOCOL.md`, on UDP 25599; if another game on the machine
+  already holds that port, the server says so in its log and goes on (friends type the address).
 - Nobody plays on it: seat 0 is empty and nothing in the world sees a player there. The world stands while nobody is connected.
 - What a host decides with a key, it decides by a clock: the statistics after a level stay 15 seconds, a team out of lives goes on
   from its chapter after 8, and after the last level the first one of the command line starts again.
@@ -22,7 +27,30 @@ Use a level name of your own install. The players join with `--connect ADDRESS` 
   the players wait for the time-out.
 - `--password WORD` lets in only who knows it. **There is no encryption** (T08-027), so somebody who can read the traffic can read the
   password too; limit who reaches the port with a firewall where that matters.
-- Tried by unit tests only, among them a client joining over a local socket. **Not yet run with the game's levels or on Linux.**
+- Tried by unit tests, among them a client joining over a local socket, and once for real (below). **Not run on Linux or macOS yet.**
+
+### The small build for a Linux server (T08-020b)
+
+```
+cargo build --release -p ss2-app --no-default-features
+```
+
+`--no-default-features` leaves out the two features that link system libraries on Linux: `sound-device` (the sound device, ALSA) and
+`gamepad` (pads, libudev). The result runs `--dedicated` on a plain Linux machine without `libasound2` and `libudev1`; CI builds it on
+Linux without those libraries installed and fails if `ldd` lists either (the `headless` job). What is **still inside** the file: the
+renderer and the window code (wgpu, winit) are compiled in, so the file is not small in bytes; they are never started by `--dedicated`, and
+their system libraries (Vulkan, X11, Wayland) are loaded only when a window or a graphics device is opened, so they need not be installed.
+This build has no sound and no pads, so use the default build to play.
+
+### One real start (2026-12-23, Windows, a debug build)
+
+`ss2-app --dedicated --host 47123 --level 1_1_jungle --portable --data <install>` with no window, for two minutes, `status` typed after
+95 seconds, then `quit`: the level loaded (about 55 seconds in a debug build; a release build is much quicker), the server listened on UDP
+47123, a search packet sent to port 25599 was answered with the server's name, `1_1_jungle`, 0 of 4 players, no password and protocol
+0.28, `status` printed the level and the host line, and `quit` ended the process with status 0 in under 0.2 seconds. Memory: about 160
+to 185 MB resident while loading and 163 MB (144 MB private) with the level standing. CPU of the debug build with nobody connected: about 4 to 5 % of
+one core (the world stands, the loop sleeps to its 60 Hz clock); about 40 to 55 % of one core while loading. Not measured: a release
+build, a connected player, a Linux machine.
 
 As a service on Linux, `/etc/systemd/system/ss2.service` (a sketch: nobody has run it yet; change the paths and the user):
 
@@ -72,6 +100,7 @@ All problems with the values are reported at once and the server exits with stat
 | `password` | none | the session password (1 to 128 bytes); never printed (`Debug` shows `<set>`) |
 | `tick_hz` | `60` | 1 to 1000. 60 is the engine's rate (T01-089); the original has no fixed tick |
 | `level`, `data_dir` | none | the level and the player's own install |
+| `log_level` | `"info"` | `off`, `error`, `warn`, `info`, `debug` or `trace` (any case); the `RUST_LOG` variable wins when it is set |
 | `log_dir` | none | write a rotating log file here (`ss2.log`, 5 MiB, 5 old files) as well as to the terminal |
 | `metrics_bind` | none | serve metrics here (`127.0.0.1:9100`); **off unless set** |
 | `console` | `true` | read commands from standard input |
@@ -106,7 +135,7 @@ docker run --rm -p 27960:27960/udp -p 127.0.0.1:9100:9100 \
 
 ## How it was tested
 
-Twenty-nine unit tests: the configuration (defaults, a full file, unknown keys and wrong types named, all problems at once, addresses that must
+Thirty unit tests: the configuration (defaults, a full file, unknown keys and wrong types named, all problems at once, addresses that must
 be IPs, the command line overriding the file, the password hidden in `Debug`, the example file parsing back to the defaults), the metrics (the
 text format, the endpoint on a real local socket for every path and method, garbage, an oversize request, a client that never finishes, the
 port released on stop), the loop on a **fake clock** (1 second is exactly the tick rate in ticks at 20, 30 and 60 Hz; it sleeps instead of
@@ -123,8 +152,8 @@ now requires the 431.
 ## Not covered
 
 - **The network** (T08-020b), so nobody can join; the `bind` address is read and validated but nothing listens on it.
-- **Remote administration** and authentication for it; the metrics endpoint has none.
+- **Remote administration (an RCON) and authentication for it** are not built: that needs the owner's decision and a security review first (T08-020b). The metrics endpoint has no authentication either.
 - **Graceful stop on a signal** (SIGTERM from `docker stop`): the process is terminated; `quit` on the console stops it cleanly. A signal handler needs a dependency or `unsafe` and is a follow-up.
-- **Log levels from the configuration** (`RUST_LOG` works as for the other binaries), **log shipping**, a **systemd unit**.
+- **Log shipping.** (The level is the `log_level` key, T08-020b; a systemd unit to copy is above.)
 - **Linux and macOS**: the code is portable (`std::net`, `std::thread`) but only Windows ran it.
 - **The `Dockerfile` has never been built.** Docker Desktop's engine would not start on the author's machine (its API answered 500 for several minutes), so the image is **unverified**: the base image tags were checked to exist, nothing more. The first person with a working Docker should run `docker build -t ss2-server .` and `docker run --rm ss2-server --print-config`.

@@ -11,13 +11,18 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+# Gamepads through gilrs (libudev on Linux). A build without it (the dedicated server's) has no pads.
+default = ["gamepad"]
+gamepad = ["dep:gilrs"]
+
 [dependencies]
 ss2-core = { path = "../ss2-core" }
 ss2-platform-api = { path = "../ss2-platform-api" }
 thiserror.workspace = true
 tracing.workspace = true
 winit.workspace = true
-gilrs.workspace = true
+gilrs = { workspace = true, optional = true }
 
 # The clipboard (T10-035): `src/clipboard.rs` reads CF_UNICODETEXT.
 [target.'cfg(windows)'.dependencies]

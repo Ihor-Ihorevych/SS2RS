@@ -112,6 +112,7 @@
 //! Sim-safe: deterministic, no clock, no hash maps.
 
 use ss2_core::math::Vec3;
+use ss2_physics::controller::{WATER_DRAG, buoyancy_lift};
 use ss2_physics::geometry::Ray;
 use ss2_physics::query::{QueryFilter, SpatialQuery};
 use ss2_physics::spatial::Layers;
@@ -320,6 +321,38 @@ pub enum Footing {
         /// The height the fall started from.
         peak: f32,
     },
+    /// Held by the water off the floor (T09-411): see [`Immersion`].
+    Floating {
+        /// The vertical speed, metres per second.
+        speed: f32,
+    },
+}
+
+/// The water that holds a puppet in a swim or dive pose (T09-411), measured by
+/// `GameplayWorld::step_fluid_contacts`.
+///
+/// The fluid's lift by the pose ([`buoyancy_lift`]) moves it up and down instead of the floor
+/// probe: a swimmer comes to float half under, the floor is only the lowest it goes, so it walks
+/// ashore where the bed rises.
+///
+/// **Stand-ins:** the damping of a swimmer's bobbing ([`WATER_DRAG`], the player's); a diver,
+/// whose lift is nothing, swims **straight up** at `rise` until it is in the swim pose, whatever
+/// its foe (the original steers it in three dimensions).
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Immersion {
+    /// The fraction of the body under the fluid.
+    pub ratio: f32,
+    /// The fluid's density.
+    pub density: f32,
+    /// The dive pose; else the swim pose.
+    pub diving: bool,
+    /// The speed a diver swims up at, metres per second.
+    pub rise: f32,
+    /// How fast it gets to that speed, metres per second squared.
+    pub acceleration: f32,
+    /// The height of the floor under it, while it floats over one.
+    pub bed: Option<f32>,
 }
 
 /// Why the last move was refused (diagnostics).
@@ -605,6 +638,8 @@ pub struct Ground {
     /// What a puppet that walked off a ledge carries through the air: its horizontal speed at the
     /// edge (x, z, metres per second) and the seconds it has been in the air (T09-131).
     carry: Option<[f32; 3]>,
+    /// The water that holds the puppet in a swim or dive pose (T09-411).
+    water: Option<Immersion>,
 }
 
 impl Default for Ground {
@@ -624,6 +659,7 @@ impl Default for Ground {
             sliding: None,
             slid: 0.0,
             carry: None,
+            water: None,
         }
     }
 }
@@ -646,6 +682,35 @@ impl Ground {
     #[must_use]
     pub fn is_falling(&self) -> bool {
         matches!(self.footing, Footing::Falling { .. })
+    }
+
+    /// Put the puppet in the water (`Some`) or take it out, before its step (T09-411).
+    pub fn set_water(&mut self, water: Option<Immersion>) {
+        match (water, &mut self.footing) {
+            (Some(new), Footing::Floating { speed }) => {
+                // Coming up from a dive into the swimming pose stops the body, as the original's
+                // mechanism swap does.
+                if !new.diving && self.water.is_some_and(|w| w.diving) {
+                    *speed = 0.0;
+                }
+            }
+            (None, Footing::Floating { .. }) => {
+                self.footing = Footing::Unknown;
+                self.wait = 0;
+            }
+            _ => {}
+        }
+        let bed = self.water.and_then(|w| w.bed);
+        self.water = water.map(|w| Immersion { bed, ..w });
+    }
+
+    /// The height of the floor under a floating puppet (T09-411): where its routes are.
+    #[must_use]
+    pub fn bed(&self) -> Option<f32> {
+        match self.footing {
+            Footing::Floating { .. } => self.water.and_then(|w| w.bed),
+            _ => None,
+        }
     }
 
     /// The height of the last fall that ended in a landing, metres (a hook for the fall's
@@ -735,7 +800,7 @@ impl Ground {
     /// there: nothing, for one that stands on a known floor where it was left.
     #[must_use]
     pub fn is_settled_at(&self, at: Vec3) -> bool {
-        self.at == Some(at) && matches!(self.footing, Footing::Standing(_))
+        self.at == Some(at) && self.water.is_none() && matches!(self.footing, Footing::Standing(_))
     }
 
     /// Where the puppet at `from` that wants to go to `to` (a move in the horizontal plane; the
@@ -801,7 +866,12 @@ impl Ground {
             let free = Self::pushed_out(env, limits, hull, from);
             inside_before = free == from;
             to += free - from;
-            if free != from && !matches!(self.footing, Footing::Falling { .. }) {
+            if free != from
+                && !matches!(
+                    self.footing,
+                    Footing::Falling { .. } | Footing::Floating { .. }
+                )
+            {
                 // The floor is not the one remembered where it was put.
                 self.footing = Footing::Unknown;
                 self.wait = 0;
@@ -815,7 +885,7 @@ impl Ground {
             && result != from
             && Self::inside(env, limits, hull, result)
         {
-            if matches!(before.footing, Footing::Falling { .. }) {
+            if matches!(before.footing, Footing::Falling { .. }) || self.water.is_some() {
                 // A fall along a face that leans out, or onto a lip, brings the hull into it: the
                 // body is slid off it at its new height (the solver's push out).
                 result = Self::pushed_out(env, limits, hull, result);
@@ -893,6 +963,9 @@ impl Ground {
         if !flat.is_finite() {
             return from;
         }
+        if let Some(water) = self.water {
+            return self.float(env, limits, walls, from, flat, water, dt);
+        }
         flat = self.in_the_air(flat, dt);
         let moved = flat.length() > MOVE_EPSILON;
         let standing = matches!(self.footing, Footing::Standing(_));
@@ -952,8 +1025,78 @@ impl Ground {
                     None => landed,
                 }
             }
-            Footing::Standing(_) | Footing::Unknown => self.walk(env, limits, from, target, dt),
+            Footing::Standing(_) | Footing::Unknown | Footing::Floating { .. } => {
+                self.walk(env, limits, from, target, dt)
+            }
         }
+    }
+
+    /// One tick in the water (T09-411, [`Immersion`]): the move `flat` over the ground, the
+    /// lift's move up or down, and the floor under the new place as the lowest it goes.
+    #[allow(clippy::too_many_arguments)]
+    fn float<S: SpatialQuery + ?Sized>(
+        &mut self,
+        env: &GroundEnv<'_, S>,
+        limits: &Limits,
+        walls: Option<Walls<'_>>,
+        from: Vec3,
+        mut flat: Vec3,
+        water: Immersion,
+        dt: f32,
+    ) -> Vec3 {
+        if flat.length() > MOVE_EPSILON
+            && let Some(Walls { hull, statics }) = walls
+        {
+            flat = self.clip(env, hull, statics, limits, from, flat);
+        }
+        let mut speed = match self.footing {
+            Footing::Floating { speed } | Footing::Falling { speed, .. } => speed,
+            Footing::Standing(_) | Footing::Unknown => 0.0,
+        };
+        self.carry = None;
+        self.sliding = None;
+        self.slid = 0.0;
+        if dt.is_finite() && dt > 0.0 {
+            if water.diving {
+                let change = water.acceleration * dt;
+                speed += (water.rise - speed).clamp(-change, change);
+            }
+            speed += buoyancy_lift(env.gravity, water.ratio, water.density, water.diving) * dt;
+            if !water.diving {
+                speed -= speed * (WATER_DRAG * water.ratio * dt).min(1.0);
+            }
+        }
+        let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
+        let mut at = Vec3::new(from.x + flat.x, from.y + speed * dt, from.z + flat.z);
+        if at.y > from.y
+            && let Some(walls) = walls
+            && let Some(under) = Self::ceiling(env, walls.hull, limits, from, at)
+        {
+            at.y = under;
+            speed = 0.0;
+        }
+        let allowance = SNAP_DROP + flat.length();
+        let up = limits.step_up.min(allowance + hull::RIDE);
+        let window = Window {
+            top: from.y + up,
+            depth: up + SEARCH_DEPTH,
+            feet: from.y,
+            rise: allowance,
+            trust_mesh: true,
+            solid_tops: false,
+        };
+        let floor = env.floor(at.x, at.z, &window);
+        if let Some(water) = &mut self.water {
+            water.bed = floor.as_ref().map(|f| f.y);
+        }
+        match floor {
+            Some(floor) if floor.y >= at.y => {
+                at.y = floor.y;
+                self.footing = Footing::Standing(floor.source);
+            }
+            _ => self.footing = Footing::Floating { speed },
+        }
+        at
     }
 
     /// A puppet that landed on a face too steep to stand on (T09-760) goes down it: a small move along the face's
@@ -1234,6 +1377,23 @@ impl Ground {
         to: Vec3,
         peak: f32,
     ) -> Vec3 {
+        match Self::ceiling(env, hull, limits, from, to) {
+            Some(under) => {
+                self.footing = Footing::Falling { speed: 0.0, peak };
+                Vec3::new(to.x, under, to.z)
+            }
+            None => to,
+        }
+    }
+
+    /// The height a puppet rising from `from` to `to` gets to when a ceiling is in the way.
+    fn ceiling<S: SpatialQuery + ?Sized>(
+        env: &GroundEnv<'_, S>,
+        hull: &Hull,
+        limits: &Limits,
+        from: Vec3,
+        to: Vec3,
+    ) -> Option<f32> {
         let (centre, half_height, radius) = hull.probe(
             Vec3::new(to.x, from.y, to.z),
             limits.climb(env.gravity),
@@ -1255,10 +1415,9 @@ impl Ground {
         );
         match cast {
             Ok(Some(hit)) if !hit.started_overlapping && hit.normal.y < -0.5 => {
-                self.footing = Footing::Falling { speed: 0.0, peak };
-                Vec3::new(to.x, from.y + (hit.distance - hull::SKIN).max(0.0), to.z)
+                Some(from.y + (hit.distance - hull::SKIN).max(0.0))
             }
-            _ => to,
+            _ => None,
         }
     }
 

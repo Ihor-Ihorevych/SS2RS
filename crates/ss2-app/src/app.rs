@@ -107,6 +107,8 @@ mod dedicated;
 mod entry;
 #[path = "app_keyboard.rs"]
 mod keyboard;
+#[path = "app_mods.rs"]
+pub(crate) mod mods_flow;
 #[path = "app_movies.rs"]
 pub(crate) mod movies;
 #[path = "app_net_options.rs"]
@@ -785,6 +787,8 @@ struct App {
     slots_picture: Option<String>,
     /// T10-045: where the saves are; `None` in a run that keeps nothing.
     save_dir: Option<PathBuf>,
+    /// The mod page and where its choice is kept (T13-007).
+    mods_page: mods_flow::ModsPage,
     /// `--debug-shots`: draw the debug marks of shots over the game ([`draw_shot_marks`]). Off by default.
     debug_shots: bool,
     /// `--combo-weapons`: the session's combo weapons option (T09-037), as well as the settings' own
@@ -916,6 +920,9 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
     app.start_chapter = options.start_chapter;
     app.debug_shots = options.debug_shots;
     app.save_dir = in_use.map(|p| p.saves);
+    app.mods_page.store = options
+        .paths
+        .map(|p| crate::mod_choice::store_path(&p.config_dir));
     app.profiles = profiles;
     app.refresh_continue();
     app.combo_weapons = options.combo_weapons;
@@ -1128,6 +1135,7 @@ impl App {
             slots: None,
             slots_picture: None,
             save_dir: None,
+            mods_page: mods_flow::ModsPage::default(),
             dedicated: None,
             debug_shots: false,
             combo_weapons: false,
@@ -1900,6 +1908,7 @@ impl App {
                 MenuCommand::OpenProfileSettings => self.open_profile_settings(),
                 MenuCommand::OpenCoop => self.open_coop_menu(),
                 MenuCommand::OpenExtras => self.open_extras(),
+                MenuCommand::OpenMods => self.open_mods(),
                 MenuCommand::OptionsApplied => {
                     self.options_applied();
                     continue;
@@ -3542,6 +3551,9 @@ impl App {
                 );
                 self.hud
                     .set_flash_strength(self.game.accessibility.flash_strength());
+                // T06-012b: the subtitle size and box of the options.
+                self.hud
+                    .set_subtitle_style(self.game.accessibility.subtitle_style([1.0; 3]));
                 self.hud.update(dt, &state);
                 let gameplay = playing.session.gameplay();
                 self.hud.set_boss(
@@ -3552,10 +3564,13 @@ impl App {
                 // T09-169: "press to use" over a ride the player can get into.
                 // T09-177: and "The door is locked" over a locked door.
                 let use_key = self.controls.keys().first_name(controls::USE, "E");
-                let ride = playing
-                    .session
-                    .ride_to_enter()
-                    .map(|_| hud_view::ride_prompt(self.hud.strings(), &use_key));
+                let ride = playing.session.ride_to_enter().map(|_| {
+                    if playing.session.ride_to_fix() {
+                        hud_view::fix_prompt(self.hud.strings(), &use_key)
+                    } else {
+                        hud_view::ride_prompt(self.hud.strings(), &use_key)
+                    }
+                });
                 let locked = || {
                     playing
                         .session
@@ -4072,6 +4087,8 @@ impl App {
                     let gameplay = playing.session.gameplay();
                     let water = |feet, height| gameplay.fluid_at(feet, height);
                     playing.debris.set_density(self.quality.particle_density);
+                    // T09-415: a force field in the level pushes the pieces.
+                    playing.debris.push(gameplay, dt.min(0.1));
                     playing.debris.draw(
                         renderer,
                         vfs,

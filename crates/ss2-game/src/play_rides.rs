@@ -22,6 +22,10 @@
 //! T09-225: a hovercraft banks into its turns and side steps ([`crate::rides::Lean`]), a turret's gun
 //! tilts to the way the player looks, at the gun's own acceleration, and its muzzles tilt with it.
 //!
+//! T09-245: a ride tilted past 80 degrees refuses the player and rights itself
+//! ([`crate::entities::GameplayWorld::fix_ride`]; the prompt over it says "to fix"), and the
+//! eye of a gunner tilts with his gun ([`crate::entities::GameplayWorld::seat_point`]).
+//!
 //! T09-238: a driven ride that is a kicker (the rolling ball) kicks what it runs into
 //! ([`crate::entities::GameplayWorld::kick_from_ride`]); the kills are the player's.
 
@@ -50,12 +54,10 @@ use crate::rides::{
     GunClock, Mobility, RideAnim, RideKind, RiderPose, SEAT_NO_EXIT, SEAT_PLAYER_DAMAGED,
     SEAT_RIDER_DIES,
 };
+use crate::third_person;
 
 /// How high above its seat a sitting player looks from.
 const SITTING_EYE: f32 = 0.7;
-/// How far short of a wall between the ride and its camera the camera stops, metres (the radius
-/// of the original's camera probe).
-const CAMERA_PROBE: f32 = 0.3;
 /// How far a shot from a ride is aimed when the view meets nothing.
 const AIM_DISTANCE: f32 = 300.0;
 /// How far above its start a hovercraft's ray is cast, so ground that comes up past the start
@@ -244,6 +246,11 @@ impl PlaySession {
         let (ride, seat) = self
             .gameplay
             .ride_to_board(camera.position, camera.forward())?;
+        // T09-245: a tilted ride refuses him and rights itself (`PossesRide`, `AutoFixRide`).
+        if !self.gameplay.ride_is_fixed(ride) {
+            self.gameplay.fix_ride(ride);
+            return Some(ride);
+        }
         if !self.enter_ride(ride, seat) {
             return None;
         }
@@ -311,6 +318,14 @@ impl PlaySession {
             .map(|(ride, _)| ride)
     }
 
+    /// Whether the ride [`Self::ride_to_enter`] names is tilted too far to get into (T09-245): the
+    /// prompt over it says "to fix" and the use key rights it.
+    #[must_use]
+    pub fn ride_to_fix(&self) -> bool {
+        self.ride_to_enter()
+            .is_some_and(|ride| !self.gameplay.ride_is_fixed(ride))
+    }
+
     /// Sit the player in seat `seat` of `ride` at once (the use key picks both; a tool or a test
     /// names them).
     pub fn enter_ride(&mut self, ride: EntityId, seat: usize) -> bool {
@@ -356,7 +371,11 @@ impl PlaySession {
             spin: 0.0,
             bank: 0.0,
             bank_speed: 0.0,
-            tilt: crate::turret::GunMotion::default(),
+            tilt: crate::turret::GunMotion {
+                // T09-245: as far as the model's joint lets it.
+                limits: self.gameplay.ride_profile(ride).and_then(|p| p.gun_limits),
+                ..crate::turret::GunMotion::default()
+            },
             turning: crate::facing::Turning::default(),
             thrust: true,
             hover: match self.gameplay.ride_profile(ride).map(|p| p.kind) {
@@ -481,8 +500,7 @@ impl PlaySession {
     /// Where the player's eyes are in its seat.
     fn seat_eye(&self) -> Option<Vec3> {
         let (ride, seat) = self.gameplay.ride_of(self.me())?;
-        let at = self.gameplay.ride_profile(ride)?.seats.get(seat)?.at;
-        Some(self.gameplay.ride_point(ride, at)? + Vec3::Y * SITTING_EYE)
+        Some(self.gameplay.seat_point(ride, seat)? + Vec3::Y * SITTING_EYE)
     }
 
     /// One tick in the ride instead of walking.
@@ -1233,37 +1251,45 @@ impl PlaySession {
         })
     }
 
-    /// The camera behind and above the ride the player sits in, short of any wall between: the
-    /// ride camera of its parameter file, pulled back from above the ride along the player's
-    /// look ([`crate::rides::RideCamera::place`]).
-    pub(super) fn ride_view(&self) -> Camera {
-        let mut camera = self.camera();
-        let Some(ride) = self.riding() else {
-            return camera;
-        };
-        let (Some(profile), Some(puppet)) =
-            (self.gameplay.ride_profile(ride), self.gameplay.puppet(ride))
-        else {
-            return camera;
-        };
+    /// The point the ride's camera looks from and where it would be with nothing in the way:
+    /// the camera of its parameter file, pulled back from above the ride along the player's look
+    /// ([`crate::rides::RideCamera::place`]); `None` when the player does not ride.
+    pub(super) fn ride_rig(&self) -> Option<(Vec3, Vec3)> {
+        let ride = self.riding()?;
+        let (profile, puppet) = (
+            self.gameplay.ride_profile(ride)?,
+            self.gameplay.puppet(ride)?,
+        );
+        let forward = self.camera().forward();
         // The camera hangs over the ride's eyes, not its feet (`GetViewOrigin`).
-        let (target, wanted) = profile.camera.place(
+        Some(profile.camera.place(
             puppet.eye_point(self.ai_profile.eye_height),
             profile.camera_origin,
-            camera.forward(),
+            forward,
             self.camera.pitch(),
-        );
-        let to = wanted - target;
-        let length = to.length();
-        let level = QueryFilter {
-            dynamics: false,
-            ..QueryFilter::default()
+        ))
+    }
+
+    /// One step of the ride's camera (`dt` seconds), by the rule of the one behind the player on
+    /// foot (T09-224, [`third_person::pulled_in`]): a wall pulls it in at once, and with the way
+    /// clear it goes back out by a third of its distance a second.
+    pub(super) fn step_ride_camera(&mut self, dt: f32) {
+        let Some((target, wanted)) = self.ride_rig() else {
+            return;
         };
-        camera.position = Ray::new(target, to)
-            .and_then(|ray| self.physics.raycast(&ray, length, &level))
-            .map_or(wanted, |hit| {
-                target + to / length * (hit.distance - CAMERA_PROBE).max(0.0)
-            });
+        self.third_person.ratio =
+            third_person::pulled_in(self.third_person.ratio, self.camera_hit(target, wanted), dt);
+    }
+
+    /// The camera behind and above the ride the player sits in, short of any wall between, at
+    /// the fraction of the way out the last step left it ([`Self::step_ride_camera`]).
+    pub(super) fn ride_view(&self) -> Camera {
+        let mut camera = self.camera();
+        let Some((target, wanted)) = self.ride_rig() else {
+            return camera;
+        };
+        let stopped = self.camera_hit(target, wanted).unwrap_or(1.0);
+        camera.position = target + (wanted - target) * self.third_person.ratio.min(stopped);
         camera
     }
 }

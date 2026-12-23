@@ -77,6 +77,9 @@ pub enum SlotMode {
     Load,
     /// The Extras page (T10-091): the entries are the game's movies; choosing one gives [`SlotCommand::Load`] with it.
     Movies,
+    /// The mod page (T13-007): the entries are the install's mods, the row's right text says on or off, the details
+    /// describe the mod; choosing one gives [`SlotCommand::Load`] with its id and the host turns it on or off.
+    Mods,
 }
 
 impl SlotMode {
@@ -84,6 +87,7 @@ impl SlotMode {
     pub(crate) fn nothing(self) -> &'static str {
         match self {
             Self::Movies => "No movies.",
+            Self::Mods => "No mods are installed.",
             _ => "No saved games.",
         }
     }
@@ -262,6 +266,12 @@ impl SlotScreen {
         self.focus
     }
 
+    /// New entries after the host changed something (the mod page turns a mod on or off); the focus stays on its row.
+    pub fn set_entries(&mut self, entries: Vec<SlotEntry>) {
+        self.entries = entries;
+        self.set_focus(self.focus);
+    }
+
     /// Which screen it is.
     pub fn mode(&self) -> SlotMode {
         self.mode
@@ -342,7 +352,7 @@ impl SlotScreen {
                 self.confirm = Some(Confirm { entry, yes: false });
                 None
             }
-            (SlotMode::Load | SlotMode::Movies, Some(entry)) => self
+            (SlotMode::Load | SlotMode::Movies | SlotMode::Mods, Some(entry)) => self
                 .entries
                 .get(entry)
                 .map(|e| SlotCommand::Load(e.file.clone())),
@@ -517,6 +527,7 @@ impl SlotScreen {
             SlotMode::Save => "Save game",
             SlotMode::Load => "Load game",
             SlotMode::Movies => "Movies",
+            SlotMode::Mods => "Mods",
         };
         let text = |out: &mut DrawList, pos: Vec2, text: String, size: f32, align| {
             out.texts.push(TextRun {

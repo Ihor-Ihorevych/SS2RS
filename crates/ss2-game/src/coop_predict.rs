@@ -51,6 +51,7 @@ use super::PlaySession;
 use super::coop_replication::{POSITION_UNIT, PlayerNet};
 use crate::coop::{NetInput, PlayerSlot, TICK_HZ};
 use crate::entities::replica::{BodyNet, WorldNet};
+use crate::projectile::ProjectileId;
 
 /// How many predicted ticks are kept (about two seconds).
 pub const HISTORY: usize = 128;
@@ -1163,6 +1164,27 @@ impl Placement for BodyPose {
 #[derive(Debug, Default)]
 pub struct LagHistory {
     ring: VecDeque<(u32, Vec<DynamicCollider>)>,
+    /// T09-786: where the solid projectiles in flight were at each of those ticks.
+    missile_ring: VecDeque<(u32, Vec<(ProjectileId, Vec3)>)>,
+    /// The projectiles as the shooter of the shot being judged saw them (inside
+    /// [`PlaySession::with_rewound_world`]).
+    view: Option<Vec<(ProjectileId, Vec3)>>,
+}
+
+/// The entry of `ring` a shot that looked at host tick `view_tick` is judged against, seen from `now`
+/// (see [`LagHistory::at`]).
+fn entry_for<T>(ring: &VecDeque<(u32, T)>, now: u32, view_tick: u32) -> Option<&T> {
+    if view_tick == 0 || view_tick >= now {
+        return None;
+    }
+    let wanted = view_tick.max(now.saturating_sub(MAX_REWIND_TICKS));
+    let i = ring.partition_point(|(t, _)| *t <= wanted);
+    let entry = if i == 0 {
+        ring.front()
+    } else {
+        ring.get(i - 1)
+    };
+    entry.map(|(_, c)| c)
 }
 
 impl LagHistory {
@@ -1178,17 +1200,35 @@ impl LagHistory {
     /// [`MAX_REWIND_TICKS`] is taken as that limit; one older than the history, as its oldest entry.
     #[must_use]
     pub fn at(&self, now: u32, view_tick: u32) -> Option<&[DynamicCollider]> {
-        if view_tick == 0 || view_tick >= now {
-            return None;
+        entry_for(&self.ring, now, view_tick).map(Vec::as_slice)
+    }
+
+    /// T09-786: keep where the solid projectiles in flight are at host tick `tick`.
+    fn record_missiles(&mut self, tick: u32, missiles: Vec<(ProjectileId, Vec3)>) {
+        self.missile_ring.push_back((tick, missiles));
+        while self.missile_ring.len() > LAG_HISTORY {
+            self.missile_ring.pop_front();
         }
-        let wanted = view_tick.max(now.saturating_sub(MAX_REWIND_TICKS));
-        let i = self.ring.partition_point(|(t, _)| *t <= wanted);
-        let entry = if i == 0 {
-            self.ring.front()
-        } else {
-            self.ring.get(i - 1)
+    }
+
+    /// T09-786: inside [`PlaySession::with_rewound_world`] the projectiles a shot may shoot down stand where its
+    /// shooter saw them, and one that did not exist yet at that tick is not there; outside it nothing changes.
+    pub(super) fn missiles_as_seen(&self, missiles: &mut Vec<crate::shot_down::Missile>) {
+        let Some(view) = &self.view else {
+            return;
         };
-        entry.map(|(_, c)| c.as_slice())
+        missiles.retain_mut(|m| match view.iter().find(|(id, _)| *id == m.id) {
+            Some((_, at)) => {
+                m.at = *at;
+                true
+            }
+            None => false,
+        });
+    }
+
+    /// The projectiles as they were at host tick `view_tick`, seen from `now` (as [`Self::at`]).
+    fn missiles_at(&self, now: u32, view_tick: u32) -> Option<&[(ProjectileId, Vec3)]> {
+        entry_for(&self.missile_ring, now, view_tick).map(Vec::as_slice)
     }
 }
 
@@ -1207,6 +1247,13 @@ impl PlaySession {
         if self.is_coop() {
             let colliders = self.gameplay.colliders();
             self.lag_history.record(self.net_tick, colliders);
+            let missiles = self
+                .projectiles
+                .solid_in_flight()
+                .into_iter()
+                .map(|(m, _)| (m.id, m.at))
+                .collect();
+            self.lag_history.record_missiles(self.net_tick, missiles);
         }
     }
 
@@ -1225,6 +1272,10 @@ impl PlaySession {
     /// longer exist are not hit.
     pub fn with_rewound_world<R>(&mut self, view_tick: u32, f: impl FnOnce(&mut Self) -> R) -> R {
         self.rewound = self.rewound_puppet_positions(view_tick);
+        self.lag_history.view = self
+            .lag_history
+            .missiles_at(self.net_tick, view_tick)
+            .map(<[_]>::to_vec);
         // T08-066: a missile launched now is judged against the targets of this lag for a while.
         let lag = if self.rewound.is_some() {
             let wanted = view_tick.max(self.net_tick.saturating_sub(MAX_REWIND_TICKS));
@@ -1236,6 +1287,7 @@ impl PlaySession {
         let out = f(self);
         self.projectiles.set_launch_lag(0);
         self.rewound = None;
+        self.lag_history.view = None;
         out
     }
 
@@ -1283,3 +1335,7 @@ impl PlaySession {
 #[cfg(test)]
 #[path = "coop_near_enemies_tests.rs"]
 mod near_enemies_tests;
+
+#[cfg(test)]
+#[path = "coop_missile_lag_tests.rs"]
+mod missile_lag_tests;

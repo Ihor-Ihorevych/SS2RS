@@ -472,6 +472,11 @@ impl HudView {
         self.hud.damage.set_strength(strength);
     }
 
+    /// The player's subtitle size and box for the conversation lines (T06-012b).
+    pub(crate) fn set_subtitle_style(&mut self, style: ss2_ui::accessibility::SubtitleStyle) {
+        self.hud.set_subtitle_style(style);
+    }
+
     /// Advance the HUD by `dt` seconds with this frame's values.
     pub(crate) fn update(&mut self, dt: f32, state: &HudState) {
         self.hud.update(dt, state);
@@ -686,6 +691,13 @@ pub(crate) const THE_END: &str = "THE END";
 pub(crate) fn ride_prompt(strings: &StringTable, use_key: &str) -> String {
     strings.translate_with(
         "ETRSObjectActionMessage.UseButtonToEnter=Press {plcmdUse} to enter",
+        &[("plcmdUse", use_key)],
+    )
+}
+/// The prompt over a ride that is tilted too far to get into (`ETRSObjectActionMessage.UseButtonToFix`, T09-245).
+pub(crate) fn fix_prompt(strings: &StringTable, use_key: &str) -> String {
+    strings.translate_with(
+        "ETRSObjectActionMessage.UseButtonToFix=Press {plcmdUse} to fix",
         &[("plcmdUse", use_key)],
     )
 }

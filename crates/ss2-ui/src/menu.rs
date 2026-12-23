@@ -91,6 +91,8 @@ pub enum MenuCommand {
     OpenCoop,
     /// "Extras" of the main menu (T10-091): the host shows the list of the game's movies.
     OpenExtras,
+    /// "Select Mod" of the main menu (T13-007, the original's `lnkSelectMod`): the host shows the list of the install's mods.
+    OpenMods,
     /// A setting changed; carries the full new settings. Only the built-in options screen (no panel attached, see [`Menu::set_options_panel`]) sends this.
     SettingsChanged(Settings),
     /// The player opened the options screen: build the settings screen from the settings in force now and attach it with [`Menu::set_options_panel`]
@@ -140,6 +142,8 @@ pub(crate) enum Action {
     Coop,
     /// The movies (T10-091).
     Extras,
+    /// The mods of the install (T13-007).
+    Mods,
     /// Ask the question first (the original's screens): "yes" does what the plain quit would.
     Ask(Question),
     Back,
@@ -338,6 +342,10 @@ pub(crate) fn items(screen: ScreenId) -> &'static [Item] {
                 action: Extras,
             },
             Item::Button {
+                label: "MODS",
+                action: Mods,
+            },
+            Item::Button {
                 label: "CHOOSE GAME FOLDER",
                 action: ChooseGameFolder,
             },
@@ -428,15 +436,15 @@ pub(crate) fn items(screen: ScreenId) -> &'static [Item] {
         ],
         ScreenId::GameOver => &[
             Item::Button {
-                label: "Continue Playing",
+                label: "CONTINUE PLAYING",
                 action: ContinuePlaying,
             },
             Item::Button {
-                label: "Restart Level",
+                label: "RESTART LEVEL",
                 action: RestartLevel,
             },
             Item::Button {
-                label: "Load Game",
+                label: "LOAD GAME",
                 action: LoadGame,
             },
         ],
@@ -938,6 +946,7 @@ impl Menu {
             Action::ProfileSettings => vec![MenuCommand::OpenProfileSettings],
             Action::Coop => vec![MenuCommand::OpenCoop],
             Action::Extras => vec![MenuCommand::OpenExtras],
+            Action::Mods => vec![MenuCommand::OpenMods],
             Action::Ask(question) => {
                 self.pressed = None;
                 let question = if question == Question::LeaveGame {
@@ -1209,7 +1218,7 @@ mod tests {
         assert!(matches!(
             items(ScreenId::GameOver)[0],
             Item::Button {
-                label: "Continue Playing",
+                label: "CONTINUE PLAYING",
                 ..
             }
         ));
@@ -1233,7 +1242,7 @@ mod tests {
         assert!(matches!(
             items(ScreenId::GameOver)[1],
             Item::Button {
-                label: "Restart Level",
+                label: "RESTART LEVEL",
                 ..
             }
         ));

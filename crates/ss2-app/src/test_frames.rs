@@ -62,6 +62,6 @@ pub(crate) fn shot_view(
     let dir = std::env::var_os("SS2_FRAMES_OUT")
         .map_or_else(|| temp.path().to_path_buf(), std::path::PathBuf::from);
     let out = dir.join(format!("{name}.png"));
-    crate::level_session::take_level_screenshot(level, &out, size, None, view).unwrap();
+    crate::level_session::take_level_screenshot(level, &out, size, None, None, view).unwrap();
     Some(read_png(&out))
 }

@@ -26,6 +26,7 @@ fn profile(flags: u32) -> RideProfile {
         icon: None,
         ammo_icon: None,
         gun_pivot: None,
+        gun_limits: None,
     }
 }
 
@@ -266,4 +267,33 @@ fn a_walk_that_ends_without_a_seat_lets_the_character_go_again() {
         world.think_rides(&physics, DT);
     }
     assert_eq!(world.ride_of(ids[1]), None);
+}
+
+/// T09-245: a seat on the gun's part tilts with the gun about its pivot; one that is not, or a
+/// level gun, stays where the model has it.
+#[test]
+fn a_seat_on_the_gun_tilts_with_it() {
+    use ss2_core::math::Vec3;
+    let (mut world, ride) = world_with(0, ride_record(1));
+    let mut turret = profile(0);
+    turret.gun_pivot = Some(Vec3::new(0.0, 1.0, 0.0));
+    turret.seats[0].at = Vec3::new(0.0, 1.0, 1.0);
+    turret.seats[0].on_gun = true;
+    world.set_ride_profile(RIDE, turret.clone());
+    let level = world.seat_point(ride, 0).unwrap();
+    // Not a turret the world knows: no tilt yet.
+    assert!((level - world.ride_point(ride, Vec3::new(0.0, 1.0, 1.0)).unwrap()).length() < 1e-4);
+    // A turret (`gun_pitch` shows only what has a turret's turn rate).
+    world.puppet_mut(ride).unwrap().turn_rate = Some(1.0);
+    world.set_ride_gun_pitch(ride, 20f32.to_radians());
+    let tilted = world.seat_point(ride, 0).unwrap();
+    // Tilted up about the pivot at (0, 1, 0): the seat one metre behind it (toward +Z) comes
+    // down, as a rear end of a gun does that is raised in front.
+    assert!(
+        tilted.y < level.y - 0.2 && tilted.z < level.z - 0.01,
+        "{level} {tilted}"
+    );
+    turret.seats[0].on_gun = false;
+    world.set_ride_profile(RIDE, turret);
+    assert!((world.seat_point(ride, 0).unwrap() - level).length() < 1e-4);
 }

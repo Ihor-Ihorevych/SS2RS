@@ -47,6 +47,9 @@ pub struct SaveInfo {
     /// How far the game was, for the lists (T10-053). `None` in a save of a level still to be started and in one of
     /// an older build.
     pub progress: Option<SaveProgress>,
+    /// The ids of the mods the game was played with, in load order (T13-001b); empty for the plain game and for a save of an older
+    /// build. A load with other mods than these can say so instead of mixing the games up silently.
+    pub mods: Vec<String>,
 }
 
 /// How far the game of a save was: what the original's lists show of the highlighted save.
