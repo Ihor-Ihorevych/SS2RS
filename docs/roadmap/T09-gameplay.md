@@ -267,7 +267,7 @@ codebase does not have at all yet.
   effects-pipeline.md` "Death, corpses and gibbing", `destruction.md`) — replacing T09-004's own
   corpse, which never gibs today (every death just plays the one death clip and sinks on its own
   timer) · `M` · `P2` · Deps: T09-004 *Delivered: the dying test, the explosion damage, its particles and sounds and the corpse's death clip and sinking were already there (T09-004, T09-087, T09-190). Added: an exploding death throws the debris of its model's destruction configuration (head, limbs, torso, flesh, flower and metal parts, read with the level), each piece with the trail effect its file names (blood, smoke; at most 48 at once); a burst character throws off its death tools; a sinking corpse plays `CorpseDisappear.pfx` and `Disappear.wav`. Checked with unit tests and one offscreen frame of a barbarian in `1_1_jungle`; not played. Left: T09-303.*
-- [ ] **T09-066** · Ragdoll handoff (split off T09-004): on the knock-out/death animation's own
+- [~] **T09-066** [INPRG @Ihor-Ihorevych/agent · branch `T09-066-ragdoll-handoff-split-off` · 2026-12-23] · Ragdoll handoff (split off T09-004): on the knock-out/death animation's own
   `Ragdoll` animation event (`OnAnimEventRagdoll`, `docs/re/puppet-legged-sequences.md` section 1
   step 4), switch the puppet's mechanism to its model's `Ragdoll`/`RagdollSimple` mechanism
   (collision category kept for a living knock-out, `corpse` for a dead one) and carry the old
