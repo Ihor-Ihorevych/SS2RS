@@ -130,14 +130,14 @@ mod author.
 - Secrets that wait for a shot at a piece of scenery work: the rabbit targets, the talking doll, the mushrooms, the arena's switch and others.
 - The repair items of the last fight mend the ship you fly.
 - Picking up a power-up or a key no longer writes a line of its own on the HUD: the original has none.
-- The time bonus on the results page is 10 points for each second under the level's time, as in the original, not 1.
-- A short hitch near swaying plants and trees: their models are now read while the level loads (T06-009).
-- The game no longer waits while the music's thread unpacks a track from the archives, which could stall a frame as the music started or changed (T06-009).
 - A puppet on patrol turns as fast as its patrol says, and one that steps off an edge runs on for half a second before it is seen falling.
 - The distance of an objective stands on its marker, with its unit.
 - Jetpack soldiers and the Mental's fighters that a spawner throws out now come flying out of it, as in the original,
 - Falling out of a level on foot now puts you back at the chapter's start, without costing a life, where no abyss
 - An enemy's melee blow on another character now kicks its body, as in the original, and counts its own
+- The time bonus on the results page is 10 points for each second under the level's time, as in the original, not 1.
+- A short hitch near swaying plants and trees: their models are now read while the level loads (T06-009).
+- The game no longer waits while the music's thread unpacks a track from the archives, which could stall a frame as the music started or changed (T06-009).
 - A boss's health bar flashes while the boss cannot be hurt, and keeps a sliver while it lives, as in the original.
 - Enemy aircraft fly by the speeds and accelerations of their own files: fighters no longer slide sideways but fly along their nose and turn, and flying enemies climb and strafe slower than they fly ahead (T09-100).
 - Hits on the dead skeleton, the mutilated Gnaar and a rope follow the original's hulls (the skeleton is still drawn in its rest pose), and a prop set to be active falls at level start if nothing holds it. The props whose models are stored in the level itself (`dm_metropolis`) are now drawn and can be hit (T09-154).
