@@ -40,12 +40,17 @@
 //!
 //! ## Where this differs from the original (and why)
 //!
-//! None. A `PlayAnimWait` whose wait would be 0 or less (a missing clip, a clip shorter than the
-//! trim, a character that is gone) begins no latent slot in the original, so its script goes on
-//! at once and an earlier waiter keeps waiting; such waits are counted here. A
-//! model whose clips were never resolved (the entity was not named by a script the static walk
-//! could follow, or its model cannot be read) waits the 3 s placeholder the movers use; both are
-//! counted ([`GameplayWorld::animation_report`]).
+//! A `PlayAnimWait` whose wait would be 0 or less (a missing clip, a clip shorter than the trim,
+//! a character that is gone) begins no latent slot, as in the original: the script goes on at
+//! once and an earlier waiter keeps waiting; such waits are counted. The differences:
+//!
+//! * A model whose clips were never resolved (the entity was not named by a script the static
+//!   walk could follow, or its model cannot be read) waits the 3 s placeholder the movers use;
+//!   counted ([`GameplayWorld::animation_report`]).
+//! * A wait on an entity destroyed meanwhile still ends on time: its think outlives it here. What
+//!   the original does then was not read; this is our choice, as a wait must always end.
+//! * `AttackMelee` with nothing to swing still takes the slot and ends at once; the original
+//!   probably begins none.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -597,7 +602,7 @@ impl GameplayWorld {
         } else {
             None
         }?;
-        // Every target runs the command; the first that began a wait is the latent one.
+        // A group is split per member before this (`WorldHost::each_member`).
         let mut latent = None;
         for &t in targets {
             let began = match kind {
