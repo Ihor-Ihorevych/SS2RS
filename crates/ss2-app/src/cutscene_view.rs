@@ -30,8 +30,8 @@
 //! * **Skip prompt** (ours; the original says nothing, T10-021): a press of any other key or button of the
 //!   controls shows which one skips, for [`SKIP_HINT_SECONDS`]; a scene watched in peace stays clean.
 //! * **Ears.** The sound listener sits at the camera while one plays ([`CutsceneView::listener`]).
-//! * **A camera's own text** (`SetText`): only one retail level uses it, for a placeholder caption
-//!   (T09-540); not drawn.
+//! * **A camera's own text** (`SetText`): no shipped script writes one (the calls of
+//!   `3_2_chifang_city` are on a camera variable bound to nothing, T09-540); not drawn here.
 //! * **HUD.** Over a shot only the elements flagged "render on camera" show: the conversation
 //!   line and the Netricsa icon (T09-582); the other messages wait on the HUD queue.
 //! * **Stand-in:** the original's HUD gets a "camera active" flag whose effect was not followed;
