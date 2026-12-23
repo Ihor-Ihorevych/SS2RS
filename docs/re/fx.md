@@ -134,7 +134,7 @@ Common `CGraph` base (`rsc-ctl.md`), over the 72 graphs of the text effects and 
 
 ## Who uses them
 
-`fx_verify.py --refs` over the install: `.lfx` is referenced only from worlds (62 `RFIL` entries to all 37 files); a level's `CTextEffectEntity` holds its own configuration inside the world file (14 entities in 11 worlds; no shipped script writes a text with one, T09-540); `.tfx` from `.rsc` HUD databases (8 `RFIL` entries; the member names are in `rsc-ctl-schema.md`: conversation, enemy purged, extra life, fragments counter, item picked, …) and from `.ep` (4 entries, among them the player puppet); `.vfx` by nobody (see above).
+`fx_verify.py --refs` over the install: `.lfx` is referenced only from worlds (62 `RFIL` entries to all 37 files); a level's `CTextEffectEntity` holds its own configuration inside the world file (14 entities in 11 worlds; no retail script writes a text with one, T09-540); `.tfx` from `.rsc` HUD databases (8 `RFIL` entries; the member names are in `rsc-ctl-schema.md`: conversation, enemy purged, extra life, fragments counter, item picked, …) and from `.ep` (4 entries, among them the player puppet); `.vfx` by nobody (see above).
 
 ## Open questions
 
