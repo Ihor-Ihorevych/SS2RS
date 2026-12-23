@@ -293,6 +293,11 @@ pub fn take_events(session: &mut PlaySession) -> Vec<Vec<u8>> {
             let looks = session.player_looks.iter();
             let looks = looks.map(|(s, l)| (PlayerSlot(*s), l.clone())).collect();
             out.push(NetEvent::Looks(looks).encode());
+            // T08-023b: the host's difficulty, which a client's menus show.
+            let level = crate::rules::GameMode::rules(&session.game_mode)
+                .difficulty()
+                .index();
+            out.push(NetEvent::Difficulty(level).encode());
             // T08-076: the music again with the names, for a client that came in since (events before its
             // first snapshot are dropped, so it is never told once only).
             let music = session.gameplay.music_sync();
@@ -697,6 +702,17 @@ pub fn apply_event(session: &mut PlaySession, bytes: &[u8]) {
                 .filter(|(slot, _)| slot.index() < crate::coop::MAX_PLAYERS)
                 .map(|(slot, look)| (slot.0, crate::player_look::clean_id(look)))
                 .collect();
+        }
+        return;
+    }
+    // T08-023b: the difficulty of a co-op game is the host's; a client's session (its menus, its auto-aim
+    // factor) takes it. Its own setting waits (T09-237) and is not touched.
+    if let NetEvent::Difficulty(level) = &event {
+        if session.replica.is_some()
+            && let Some(difficulty) = crate::difficulty::Difficulty::from_index(*level)
+            && crate::rules::GameMode::rules(&session.game_mode).difficulty() != difficulty
+        {
+            session.set_difficulty(difficulty);
         }
         return;
     }
