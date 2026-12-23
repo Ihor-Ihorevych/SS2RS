@@ -105,9 +105,17 @@ From `python -I tools/re/brain_rides_verify.py` (22 parameter files with seats, 
 - **Level scripts** (text of the 42 campaign scripts, **high**): no script calls the puppet's `EnterRide` macro. The one `Run ... EnterRide` (`1_4_ApproachingCity`) is a script function of the same name that only waits for `AllRidersSittingInRide`. The one boarding command is `macMountRide` (`7_7_Mental`, the player onto a fighter, immediate). The other ride commands (`GetRide`, `GetRiderOnSeat`, `ExitAllRidersFromRide`) board nobody.
 - **Behaviour files:** the one action meant for it, `CBATryRiding`, does nothing and reports success (`behavior-validity-terms.md` 5).
 - **Code** (`Sam2Game.dll`, **medium-low**): `EnterIntoRide` is called only by the script binding of the macro, and besides it the only caller found for the brain's `PossesRide` (searched by its table position) is the player brain's `OnUse`. Spawners and placed rides seat their riders directly as default riders (`MountRiders`, `puppet-carry-rides.md` 4): nothing walks.
-- **Not determined:** who calls `GetAvailableSeat` (a virtual call whose table position was not identified; no script binding of it was found).
+- **`GetAvailableSeat` has no caller** (T01-246, **medium**): a scan of the whole code section of `Sam2Game.dll` for calls and loads through its table position on a brain, for direct calls and for other references to its address finds only the brain virtual function tables. It is left-over code; nothing chooses a seat for an AI brain.
 
 So in the campaign an AI puppet rides because it was placed or spawned on its ride.
+
+### 10. The ride's brain while a rider sits (T01-247; **medium**)
+
+Read: `CBrainEntity::WaitRiderToClimb`, `OnAllRidersClimbed`, `CPuppetEntity::OnStep` (the operator part), `CPlayerBrainEntity::SpreadOperatorOwnership`; the foe manager, world info and brain code was searched for calls of the ride and rider helpers.
+
+- **The `.cb` loops run.** While a rider walks up and climbs, the ride's brain is in state 13 with no behaviour and no abilities. `OnAllRidersClimbed` sets all abilities and calls `ReconsiderBehavior`, so the think and move loops start again and keep running while the rider sits. A rider placed directly (default riders, `macMountRide`) never stops them; the same call then only restarts them. A ride without a `.cb` has no loop at all.
+- **A player as operator does not stop the ride's brain.** `SpreadOperatorOwnership` writes the player's brain into the operator link of each puppet the player operates; the ride keeps its own brain. Every step with an operator, `ProcessOperatorInput` overwrites the ride's drive ratios and look, so the operator's input wins over the mover. Most player vehicles have no `.cb` (section 8 and `brain-assignment.md` 6).
+- **Foes.** No call of `IsMyRider`, `GetRide` or `IsConnectedToRide` was found in the foe manager, world info or brain code: ride and rider are not treated specially, each has its own foe manager (when it has a `.cb`) and the usual alignment rule applies ([`brain-senses.md`](brain-senses.md)). The rider's own loops run too once it sits.
 
 ## Invariants
 
@@ -119,8 +127,8 @@ So in the campaign an AI puppet rides because it was placed or spawned on its ri
 ## Open questions
 
 1. **The animation sequences and the attach** (T01-245): answered by [`puppet-legged-sequences.md`](puppet-legged-sequences.md) section 3: the rider is attached when the sequence begins (an exit from an ordinary seat stays attached until its end), detached when the exit ends, placed by interpolation over the rider animation's length, one pair per step of `RiderLerpingFinished`. Only legged puppets board: the base `CPuppetEntity` versions of the two methods only print `Base puppet doesn't know how to enter a ride` and report the action finished (**medium-low**). `AutoFixingRideState`: [`puppet-carry-rides.md`](puppet-carry-rides.md) 6. The way-point chain is in section 3 step 3.
-2. **Who calls `GetAvailableSeat`** (section 9 answers the rest; T01-246).
-3. **The ride brain's behaviour with a rider** (T01-247): whether the ride's `.cb` loop runs while a rider sits (the abilities and `OnAllRidersClimbed` suggest it does), and who becomes the foe of whom.
+2. **`GetAvailableSeat`**: answered in section 9 (T01-246: no caller).
+3. **The ride brain with a rider**: answered in section 10 (T01-247).
 4. **Run-time check** (T01-130).
 
 ## Test vectors
