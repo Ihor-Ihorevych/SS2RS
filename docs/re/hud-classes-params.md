@@ -189,7 +189,7 @@ The ten texture members are copied by every simple element into its own `hshe_pt
 1. **The shake and the pulses numerically** (the exact curves of `htc_fShakePower`, `cshep_*`, `lshep_*`, `pshep_*`): T01-187.
 2. **The bar fill fractions** of the simple elements and the colour use of `hbc_grPhase1/2`: T01-187.
 3. **The Netricsa layout** (the 96 members): T01-188.
-4. The **weapons list layouts** (`wlhep_*`, `hwlhep_*`, `wmhep_*`): T01-190.
+4. The **weapons list layouts** (`wlhep_*`, `hwlhep_*`, `wmhep_*`): the horizontal list's is answered (`hud-classes-special.md` section 1); the vertical list's and the menu's drawing were not read as wholes.
 5. Whether the 20 "other" entries' unused members (for example `chep_bRenderTextRegions`, always 0) are ever read: T01-191.
 
 ## Test vectors
