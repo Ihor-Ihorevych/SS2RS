@@ -2670,12 +2670,14 @@ impl Loader<'_> {
             .first()
             .filter(|c| water.is_none() && program_first(c))
             .and_then(|c| {
+                let lightmapped = frame::takes_lightmap(c, outer);
                 let c = frame::effective(c, outer);
                 let uv = program_uv_map(&c).or(uv_map);
                 let pass = self.pass(&c, uv, (None, None))?;
                 Some((
                     MaterialPass {
                         replaces_base: true,
+                        lightmapped,
                         ..pass
                     },
                     uv,
@@ -2683,30 +2685,27 @@ impl Loader<'_> {
             });
         let (uv_map, passes, second, third) = match first {
             Some((first, uv)) => {
-                let later: Vec<ShaderConfig> =
-                    pc[1..].iter().map(|c| frame::effective(c, outer)).collect();
+                let (later, lit) = later_configs(&pc[1..], outer);
                 // A shade pass whose base texture is on another UV map than the first config's is drawn with its
                 // textures swapped (`swap_base_with_layer`): that map is the part's second coordinates.
                 let swapped = swapped_base_map(&later, uv);
                 let mut passes = vec![first];
-                passes.extend(
-                    later
-                        .iter()
-                        .filter_map(|c| self.pass(c, uv, (swapped, None))),
-                );
+                passes.extend(later.iter().zip(&lit).filter_map(|(c, &lightmapped)| {
+                    let pass = self.pass(c, uv, (swapped, None))?;
+                    Some(MaterialPass {
+                        lightmapped,
+                        ..pass
+                    })
+                }));
                 (uv, passes, second.or(swapped), third)
             }
             None => {
                 // T04-071: the configs after the one drawn above, each drawn over it as the original draws a preset (a
                 // water surface's other config is its refraction, above).
-                let later: Vec<ShaderConfig> = if water.is_some() {
-                    Vec::new()
-                } else {
-                    pc.iter()
-                        .skip_while(|c| !std::ptr::eq(**c, stored))
-                        .skip(1)
-                        .map(|c| frame::effective(c, outer))
-                        .collect()
+                let after = pc.iter().position(|c| std::ptr::eq(*c, stored));
+                let (later, lit) = match after {
+                    Some(i) if water.is_none() => later_configs(&pc[i + 1..], outer),
+                    _ => Default::default(),
                 };
                 // T04-084: a shade pass reads its shade textures on the part's second coordinates as the config above
                 // does; when that one needs none, on the first other UV map a shade pass needs.
@@ -2725,7 +2724,14 @@ impl Loader<'_> {
                 });
                 let passes = later
                     .iter()
-                    .filter_map(|c| self.pass(c, uv_map, (second, third)))
+                    .zip(&lit)
+                    .filter_map(|(c, &lightmapped)| {
+                        let pass = self.pass(c, uv_map, (second, third))?;
+                        Some(MaterialPass {
+                            lightmapped,
+                            ..pass
+                        })
+                    })
                     .collect();
                 (uv_map, passes, second, third)
             }
@@ -2947,6 +2953,7 @@ impl Loader<'_> {
             program,
             replaces_base: false,
             double_sided: double_sided(config),
+            lightmapped: false,
         })
     }
 
@@ -3481,6 +3488,15 @@ fn program_uv_map(config: &ShaderConfig) -> Option<u32> {
             )
         })
         .and_then(|m| config.uv_map_of(*m))
+}
+
+/// The configs drawn over a preset's first one as they are read in `outer`, and whether each takes the placement's
+/// lightmap (T04-142).
+fn later_configs(configs: &[&ShaderConfig], outer: &Frame) -> (Vec<ShaderConfig>, Vec<bool>) {
+    configs
+        .iter()
+        .map(|c| (frame::effective(c, outer), frame::takes_lightmap(c, outer)))
+        .unzip()
 }
 
 /// Whether both sides of a config's surface are drawn (T04-141): the original leaves out the back of one that is not

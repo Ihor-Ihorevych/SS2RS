@@ -1589,7 +1589,7 @@ impl WorldGpu {
                         shade.as_ref().map(|(s, _)| s),
                     );
                     let passes = self
-                        .build_passes(device, &b.passes)
+                        .build_passes(device, &b.passes, lightmap.map(|l| &l.view))
                         .map_err(|e| RenderError::World(format!("batch {i}: {e}")))?;
                     let replaced = passes::replaced_blend(&passes);
                     let look = Arc::new(kept::GpuBatchLook {
@@ -2103,7 +2103,7 @@ impl WorldGpu {
             lightmap.map(|l| &l.view),
             shade.as_ref().map(|(s, _)| s),
         );
-        let passes = self.build_passes(device, &d.passes)?;
+        let passes = self.build_passes(device, &d.passes, lightmap.map(|l| &l.view))?;
         let replaced = passes::replaced_blend(&passes);
         let refraction = d
             .refraction

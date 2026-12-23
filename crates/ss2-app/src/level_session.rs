@@ -736,6 +736,7 @@ pub(crate) fn pass_looks(
                 program,
                 replaces_base: p.replaces_base,
                 one_sided: !p.double_sided,
+                lightmapped: p.lightmapped,
             })
         })
         .collect()
@@ -1101,7 +1102,7 @@ pub(crate) fn upload_world(
                         tint: [1.0; 4],
                         alpha_cutoff: None,
                         instances: placed.iter().map(|s| s.0).collect(),
-                        lightmap: None,
+                        lightmap,
                         shade: None,
                         passes: pass_looks(&over, uvs, |t| textures.get(t as usize).copied()),
                     });

@@ -23,7 +23,8 @@ struct Pass {
     // y 1 = a shade map, z 1 = full bright, w 1 = a cube map. Normal-mapped: x the bump strength, z 1 = a diffuse map,
     // w 1 = a normal map (read through the shade texture's binding).
     b: vec4<f32>,
-    // Specular: x 1 = a shade map; y 1 = blended (the alpha is written for the blend unit); z 1 = one-sided.
+    // Specular: x 1 = a shade map; y 1 = blended (the alpha is written for the blend unit); z 1 = one-sided;
+    // w 1 = the shade map is the draw's lightmap, on its own coordinates.
     c: vec4<f32>,
     // The diffuse map's mapping: u' = dot(base_u.xyz, (u, v, 1)), v' likewise.
     base_u: vec4<f32>,
@@ -116,6 +117,7 @@ struct VertexOut {
     @location(9) tangent: vec4<f32>,
     // Below 0 for a mirrored placement.
     @location(10) @interpolate(flat) turned: f32,
+    @location(11) lightmap_uv: vec2<f32>,
 };
 
 // Whether this side of a one-sided surface is hidden: the game draws the front (counter-clockwise) side alone, and a
@@ -124,8 +126,12 @@ fn hidden(front: bool, turned: f32) -> bool {
     return front == (turned < 0.0);
 }
 
-@vertex
-fn vs_main(v: VertexIn) -> VertexOut {
+// The shade map's coordinates: its tiling of the mesh's own, or the lightmap's.
+fn shade_uv(f: VertexOut) -> vec2<f32> {
+    return select(tile(f.uv, params.shade_uv), f.lightmap_uv, params.c.w > 0.5);
+}
+
+fn placed(v: VertexIn) -> VertexOut {
     let model = mat4x4<f32>(v.model_0, v.model_1, v.model_2, v.model_3);
     var out: VertexOut;
     let world = model * vec4<f32>(v.position_nx.xyz, 1.0);
@@ -142,6 +148,22 @@ fn vs_main(v: VertexIn) -> VertexOut {
     out.to_world_1 = vec3<f32>(0.0, 1.0, 0.0);
     out.to_world_2 = vec3<f32>(0.0, 0.0, 1.0);
     out.tangent = vec4<f32>((model * vec4<f32>(v.tangent.xyz, 0.0)).xyz, v.tangent.w);
+    out.lightmap_uv = vec2<f32>(0.0);
+    return out;
+}
+
+@vertex
+fn vs_main(v: VertexIn) -> VertexOut {
+    return placed(v);
+}
+
+// A lightmapped pass: the lightmap's coordinates come in the tangent's place.
+@vertex
+fn vs_lightmapped(v: VertexIn) -> VertexOut {
+    var plain = v;
+    plain.tangent = vec4<f32>(0.0);
+    var out = placed(plain);
+    out.lightmap_uv = v.tangent.xy;
     return out;
 }
 
@@ -156,6 +178,7 @@ struct SkinnedIn {
     @location(8) joints: vec4<u32>,
     @location(9) weights: vec4<f32>,
     @location(10) tangent: vec4<f32>,
+    @location(11) lightmap_uv: vec2<f32>,
 };
 
 @vertex
@@ -188,6 +211,7 @@ fn vs_skinned(v: SkinnedIn) -> VertexOut {
     out.to_world_1 = skinned_lighting.to_world[1].xyz;
     out.to_world_2 = skinned_lighting.to_world[2].xyz;
     out.tangent = vec4<f32>((model * (skin * vec4<f32>(v.tangent.xyz, 0.0))).xyz, v.tangent.w);
+    out.lightmap_uv = v.lightmap_uv;
     return out;
 }
 
@@ -220,7 +244,7 @@ fn specular(f: VertexOut) -> vec4<f32> {
     let uv = vec2<f32>(dot(params.base_u.xyz, p), dot(params.base_v.xyz, p));
     let diffuse = texel(base_texture, base_sampler, uv, params.b.z);
     let detail = texel(detail_texture, detail_sampler, tile(f.uv, params.detail_uv), params.b.w);
-    let shade = texel(shade_texture, shade_sampler, tile(f.uv, params.shade_uv), params.c.x);
+    let shade = texel(shade_texture, shade_sampler, shade_uv(f), params.c.x);
     let lit = camera.fog_range.w > 0.5 && params.b.y < 0.5;
     let light = select(vec3<f32>(0.5), f.level, lit) * params.colour.rgb;
     let n = unit(f.normal);
@@ -305,7 +329,7 @@ fn reflection(f: VertexOut) -> vec4<f32> {
     // The game's space against the cube map's (Direct3D's) faces: Z turns round.
     let sampled = textureSample(cube_texture, cube_sampler, vec3<f32>(world.x, world.y, -world.z));
     let cube = select(vec3<f32>(1.0), stored(sampled.rgb), params.b.w > 0.5);
-    let shade = stored(textureSample(shade_texture, shade_sampler, tile(f.uv, params.shade_uv) + offset).rgb);
+    let shade = stored(textureSample(shade_texture, shade_sampler, shade_uv(f) + offset).rgb);
     var c = cube * tint * 4.0;
     if params.b.y > 0.5 {
         c = cube * tint * mix(vec3<f32>(0.5), shade, params.a.w) * 8.0;
