@@ -40,8 +40,10 @@
 //! only while a homing one steers at a target, so rockets and bolts are pushed like grenades and
 //! a steering one keeps its course. **Debris** (T09-415): a piece's `DebrisCollision` says whether
 //! a field meets it; most pieces collide with solids only. **Fliers** are bodies on a motor joint
-//! that drives them to their wished velocity with a force of mass times acceleration; no flier of
-//! the campaign's four worlds with fields was found placed in one, so they are not swept.
+//! that drives them to their wished velocity with force limits scaled by their acceleration
+//! values (the common factor was not read). Of the campaign's four worlds with fields only
+//! `1_2` has aircraft records, placed far above its fields (their flight paths were not
+//! checked), so fliers are not swept.
 //!
 //! **Stand-ins**: a walking puppet or the player on the floor is not swept along: the river's
 //! 20 m/s^2 is under the walker's ground friction (57) and acceleration (47), and the original

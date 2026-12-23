@@ -1712,3 +1712,17 @@ fn a_push_is_tilted_up_and_has_its_own_size() {
     // -1 in a file: it does not push.
     assert_eq!(tilted_impulse(Vec3::X, 0.5, -1.0), Vec3::ZERO);
 }
+
+#[test]
+fn a_push_stays_on_a_homing_projectile_that_missed_its_target() {
+    let mut world = ProjectileWorld::new();
+    let mut class = rocket_class(30.0);
+    class.homing = true;
+    class.seek.more_times = false;
+    let mut aimed = basic_spawn(class, Vec3::ZERO, Vec3::NEG_Z);
+    aimed.homing_target = Some(TargetId(7));
+    let missed = world.spawn(aimed);
+    world.live[0].target_missed = true;
+    world.push_free(|_, v, _| Some(v + Vec3::new(7.0, 0.0, 0.0)));
+    assert!((world.velocity(missed).unwrap().x - 7.0).abs() < 1e-4);
+}

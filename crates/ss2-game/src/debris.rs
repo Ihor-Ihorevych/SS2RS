@@ -530,7 +530,7 @@ impl Debris {
             left: life,
             toughness: 4,
             explode_on_timer: true,
-            // Stand-in: a tool that flew off has no destruction record to say.
+            // Stand-in: the collision mode of a tool's debris creator was not read.
             collision: 0,
             resting: false,
             still: 0.0,
