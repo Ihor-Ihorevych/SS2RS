@@ -60,6 +60,7 @@ mod author.
 
 ### Fixed
 
+- Doors open from where the original's do: wide doors open from further off, and a door made to open from one side no longer opens from the other.
 - An enemy's footsteps sound, and raise their dust, at the foot that comes down instead of under the middle of its body.
 - The wide bosses (Kwongo, Prince Chan, the Transformer, ZumZum) kick and break only what their own body parts touch, not everything within the radius of their model hull.
 - A turret's gun tilts only as far as its own joint lets it (the cannon 5 degrees down and 20 up, the plasma 15 each way, the machine gun 30), and the gunner's seat and view tilt with the gun; a ride that is tilted past 80 degrees says "Press E to fix" and the use key rights it instead of getting in.

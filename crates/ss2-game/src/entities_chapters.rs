@@ -491,6 +491,7 @@ impl GameplayWorld {
                 fresh.anim_len = door.anim_len;
             }
         }
+        self.carry_door_boxes(next);
         next.event_log = self.event_log.take();
         next.roster_serial = self.roster_serial + 1;
         next.items_revision = self.items_revision + 1;

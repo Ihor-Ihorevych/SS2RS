@@ -2474,11 +2474,10 @@ fn vec3_member(record: &Record, owner: &str, name: &str) -> Option<Vec3> {
 /// `ep_vStretch` gets a small box rather than a zero-size point nothing could ever be "inside".
 const DEFAULT_LOCATOR_STRETCH: Vec3 = Vec3::new(1.5, 1.5, 1.5);
 
-/// **Chosen** (T07-012, `crate::mechanisms` module docs): a door's own detection hull, read as a
-/// plain sphere around its placement — the real box (extra area, safety offset, front/back,
-/// `docs/re/door-mover-rules.md` section 7) is `docs/re/wld-physics.md`'s own open question
-/// (T01-306). Big enough to reach a player walking up to an average doorway before they touch its
-/// (also simplified) box collider.
+/// **Chosen** (T07-012): the detection hull of a door whose model is not known, a ball round its
+/// placement. Big enough to reach a player walking up to an average doorway before they touch its
+/// (also simplified) box collider. A door with a model gets the original's box
+/// ([`GameplayWorld::set_door_model_bounds`], T09-806).
 const DOOR_DETECTION_RADIUS: f32 = 1.6;
 
 /// **Chosen** (T07-012): half-extents of a door's own labelled-simplified box collider (module
@@ -3793,7 +3792,7 @@ impl GameplayWorld {
             self.doors
                 .insert(id, DoorRuntime::new(locked, closing_delay, players_only));
             let body = doors_glue::DoorBody::of(record);
-            let stretch = body.stretch();
+            let (stretch, no_hull) = (body.stretch(), body.reach().none());
             self.door_bodies.insert(id, body);
             self.door_placements.insert(
                 id,
@@ -3806,13 +3805,7 @@ impl GameplayWorld {
             );
             // T09-158: a door with a detector on neither side has no detection hull
             // (`door-mover-rules.md` section 7): no touch opens it.
-            let none = |name: &str| {
-                matches!(
-                    record.find(&MemberKey::named("SDoorProperties", name)),
-                    Some(RecordValue::Int(0))
-                )
-            };
-            if none("2") && none("3") {
+            if no_hull {
                 continue;
             }
             if let Some(body) = self.door_bodies.get_mut(&id) {
