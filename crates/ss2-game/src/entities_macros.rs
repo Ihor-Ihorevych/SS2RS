@@ -111,6 +111,35 @@ struct WorldHost<'a> {
 }
 
 impl WorldHost<'_> {
+    /// `name` on every one of `targets` by itself. Each latent one begins its own slot; the
+    /// caller waits for the **last** that did (the original's thread keeps only its newest
+    /// latent id), and the holders of the others are ended.
+    fn each_member(
+        &mut self,
+        targets: &[EntityId],
+        name: &str,
+        args: &[MacroValue],
+    ) -> ActionOutcome {
+        let mut slots = Vec::new();
+        let mut unsupported = 0;
+        for &t in targets {
+            match self.action(&MacroValue::Entity(t), name, args) {
+                ActionOutcome::Latent(slot) => slots.push(slot),
+                ActionOutcome::Unsupported => unsupported += 1,
+                ActionOutcome::Done | ActionOutcome::Yield => {}
+            }
+        }
+        match slots.pop() {
+            Some(last) => {
+                slots.retain(|&s| s != last);
+                self.world.flow.superseded = slots;
+                ActionOutcome::Latent(last)
+            }
+            None if unsupported == targets.len() => ActionOutcome::Unsupported,
+            None => ActionOutcome::Done,
+        }
+    }
+
     /// `Recharge`/`Deactivate`/`(Un)RegisterCustomDetection` on every one of `targets` (all
     /// already checked to be detector areas by [`Self::action`]).
     fn detector_action(
@@ -243,6 +272,10 @@ impl WorldHost<'_> {
 }
 
 impl MacroHost for WorldHost<'_> {
+    fn superseded(&mut self) -> Vec<EntityId> {
+        std::mem::take(&mut self.world.flow.superseded)
+    }
+
     fn action(&mut self, target: &MacroValue, name: &str, args: &[MacroValue]) -> ActionOutcome {
         let mut targets = target.entities();
         // T09-793: the original calls an action on every member of a group by itself, and a member
@@ -251,6 +284,13 @@ impl MacroHost for WorldHost<'_> {
         targets.retain(|&t| !self.world.is_gone(t));
         if targets.is_empty() {
             return ActionOutcome::Done;
+        }
+        // T07-058: an animation command on a group is each member's own, whatever their classes.
+        if targets.len() > 1
+            && (ANIMATION_COMMANDS.contains(&name)
+                || matches!(name, "PlayOnceWait" | "AttackMelee"))
+        {
+            return self.each_member(&targets, name, args);
         }
         // T09-020d: the diamond hands' `Disable` and `SetHealthRatio`.
         if let Some(outcome) = self.world.diamond_action(&targets, name, args) {
