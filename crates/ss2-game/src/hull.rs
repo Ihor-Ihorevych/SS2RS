@@ -66,6 +66,16 @@ use ss2_physics::spatial::Layers;
 /// other puppets are the [`Crowd`]'s business).
 pub const PUPPET_LAYER: Layers = Layers(1 << 2);
 
+/// What the original's sight, range-damage and auto-aim rays meet (T09-140, its category table in
+/// `docs/re/wld-physics.md`): the level, its doors, movers and props, never a character's body.
+#[must_use]
+pub fn past_characters() -> QueryFilter {
+    QueryFilter {
+        mask: Layers(!PUPPET_LAYER.0),
+        ..ss2_physics::ballistics::ignore_collider(None)
+    }
+}
+
 /// The sweep stops this far from what it touched, metres.
 pub const SKIN: f32 = 0.005;
 /// The lowest point of the swept capsule is this far above the puppet's step-up height, metres.

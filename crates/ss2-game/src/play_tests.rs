@@ -2039,27 +2039,30 @@ fn the_blast_is_once_and_only_for_a_puppet_whose_record_explodes() {
     assert_eq!(s.health(), crate::player::NOMINAL_HEALTH);
 }
 
+/// T09-140: the original's range-damage ray meets the level and props, not characters.
 #[test]
-fn a_body_in_the_way_stops_the_blast() {
-    let mut s = session();
-    let id = exploder(&mut s, 90, 4.0);
-    // A second puppet next to the exploder, on the line from the blast to every point of the
-    // player's body (the lines have hardly spread apart yet there).
-    let mut at = s.feet() + s.camera().forward() * 3.2;
-    at.y = s.feet().y + 0.3;
-    let blocker = passive_puppet(&mut s, 93, at);
-    s.gameplay.puppet_mut(blocker).unwrap().health = 1000.0;
-    kill(&mut s, id);
-    s.update(&PlayInput::default(), DT);
-    assert_eq!(
-        s.health(),
-        crate::player::NOMINAL_HEALTH,
-        "the blocker is in the way of every point of the player"
-    );
-    assert!(
-        s.gameplay.puppet(blocker).unwrap().health < 1000.0,
-        "the blocker is in range and hurt"
-    );
+fn a_character_in_the_way_does_not_stop_the_blast() {
+    let lost = |with_blocker: bool| {
+        let mut s = session();
+        let id = exploder(&mut s, 90, 4.0);
+        // A second puppet next to the exploder, on the line from the blast to every point of the
+        // player's body (the lines have hardly spread apart yet there).
+        let mut at = s.feet() + s.camera().forward() * 3.2;
+        at.y = s.feet().y + 0.3;
+        let blocker = with_blocker.then(|| passive_puppet(&mut s, 93, at));
+        if let Some(blocker) = blocker {
+            s.gameplay.puppet_mut(blocker).unwrap().health = 1000.0;
+        }
+        kill(&mut s, id);
+        s.update(&PlayInput::default(), DT);
+        if let Some(blocker) = blocker {
+            let health = s.gameplay.puppet(blocker).unwrap().health;
+            assert!(health < 1000.0, "it is in range and hurt too");
+        }
+        crate::player::NOMINAL_HEALTH - s.health()
+    };
+    assert!(lost(false) > 0.0);
+    assert_eq!(lost(true), lost(false));
 }
 
 #[test]
@@ -3338,6 +3341,20 @@ fn auto_aim_picks_an_evil_puppet_the_view_passes_close_to_and_only_with_a_weapon
     // Not a puppet that is on the player's side.
     s.gameplay.puppet_mut(id).unwrap().alignment = crate::entities::Alignment::Good;
     assert_eq!(s.auto_aimed(), None);
+}
+
+/// T09-140: the line to the chosen puppet passes other characters, and stops at the level.
+#[test]
+fn another_character_does_not_hide_a_puppet_from_the_auto_aim() {
+    let mut s = session();
+    let id = spawn_auto_aim_foe(&mut s, 8.0, 0.9);
+    s.set_auto_aim_hands(true);
+    assert_eq!(s.auto_aimed().map(|a| a.entity), Some(id));
+    // One of the player's side stands on the line to it.
+    let friend = spawn_auto_aim_foe(&mut s, 5.0, 0.55);
+    s.gameplay.puppet_mut(friend).unwrap().alignment = crate::entities::Alignment::Good;
+    s.physics.set_dynamic(s.gameplay.colliders());
+    assert_eq!(s.auto_aimed().map(|a| a.entity), Some(id));
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! The player's auto-aim in a session (roadmap T09-236, [`crate::auto_aim`] has the rules): which
 //! puppet the view has chosen this moment, for the shot to bend towards and for the HUD to ring.
 
-use ss2_physics::ballistics::{self, ray_hit};
+use ss2_physics::ballistics::ray_hit;
 
 use super::PlaySession;
 use crate::auto_aim;
@@ -61,13 +61,14 @@ impl PlaySession {
         let chosen = reached.iter().find(|c| {
             let way = c.point - from;
             let distance = way.length();
-            // Nothing, or the candidate itself, is the first thing the line meets.
+            // Nothing of the level, or the candidate itself, is on the line: another character
+            // does not hide it (T09-140).
             ray_hit(
                 &self.physics,
                 from,
                 way,
                 distance,
-                &ballistics::ignore_collider(None),
+                &crate::hull::past_characters(),
             )
             .is_none_or(|hit| hit.collider == Some(c.key.1))
         })?;
