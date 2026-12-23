@@ -823,6 +823,7 @@ mod tests {
             })
             .collect();
         ModelData {
+            lods: Default::default(),
             name: "triangle".into(),
             parts: vec![ss2_world::scene::ModelPart {
                 mesh: MeshData {
@@ -847,6 +848,7 @@ mod tests {
         assert_eq!(there.min, Vec3::new(10.0, 0.0, 0.0));
         assert_eq!(there.max, Vec3::new(12.0, 1.0, 3.0));
         let nothing = ModelData {
+            lods: Default::default(),
             parts: Vec::new(),
             ..model
         };

@@ -13,6 +13,7 @@ use ss2_render::{
     LayeredBatch, MeshHandle, PassLook, PassLookProgram, RefractionBatch, RefractionLook, Renderer,
     ShadeLook, SkinnedDraw, SkinnedMeshHandle, SkyBatch, TextureHandle, WaterBatch, WorldBatch,
 };
+use ss2_render_api::model_lod::MeshLod;
 use ss2_render_api::particles::ParticleBlend;
 use ss2_render_api::scene_data::{
     AlphaMode, MaterialData, MaterialLayer, MeshData, RefractionMaterial, TextureData,
@@ -1050,21 +1051,48 @@ pub(crate) fn upload_world(
         if shared.is_empty() && lit.is_empty() {
             continue;
         }
-        for (p, part) in model.parts.iter().enumerate() {
+        // T04-024b: the parts of the model's levels of detail, the finest level first; a coarser level is drawn in place of
+        // the finest where the model's switch distances say so (the renderer chooses, per placement and frame).
+        let levels = std::iter::once((0usize, model.parts.as_slice())).chain(
+            model
+                .lods
+                .coarser
+                .iter()
+                .enumerate()
+                .map(|(k, parts)| (k + 1, parts.as_slice())),
+        );
+        let distances = model.lods.distances();
+        for (level, p, part) in levels.flat_map(|(level, parts)| {
+            parts
+                .iter()
+                .enumerate()
+                .map(move |(p, part)| (level, p, part))
+        }) {
+            // The part's index in the material lists of the placements (T04-077) is the finest level's; a coarser
+            // part takes the entry of the finest part with the same material, else its own material.
+            let list_part = if level == 0 {
+                p
+            } else {
+                model
+                    .parts
+                    .iter()
+                    .position(|q| q.material == part.material)
+                    .unwrap_or(usize::MAX)
+            };
             // What this part is drawn with: one group per material list of the placements without a lightmap, one per
             // lightmapped placement (RFC 0013 amendment 2), each with the part's material for that list (T04-077).
             let mut groups: Vec<(u32, Vec<Placed>, Option<TextureHandle>)> = shared
                 .iter()
                 .map(|(set, placed)| {
                     (
-                        scene.part_material(*set, p, part.material),
+                        scene.part_material(*set, list_part, part.material),
                         placed.clone(),
                         None,
                     )
                 })
                 .collect();
             groups.extend(lit.iter().map(|&(matrix, lightmap, tag, set)| {
-                let material = scene.part_material(set, p, part.material);
+                let material = scene.part_material(set, list_part, part.material);
                 (
                     material,
                     vec![(matrix, tag)],
@@ -1180,7 +1208,9 @@ pub(crate) fn upload_world(
                         }
                     },
                 };
-                report.instances += count;
+                if level == 0 {
+                    report.instances += count;
+                }
                 batches.push(WorldBatch {
                     mesh,
                     texture: material.base_texture.map(|t| textures[t as usize]),
@@ -1192,6 +1222,16 @@ pub(crate) fn upload_world(
                     passes: pass_looks(material, second, |t| textures.get(t as usize).copied()),
                 });
                 batch_tags.push(placed.iter().map(|s| s.1).collect());
+            }
+            // The level's meshes are drawn only at the distances of their level.
+            if let Some(distances) = &distances {
+                for mesh in [plain, shaded].into_iter().flatten() {
+                    let lod =
+                        MeshLod::new(distances.clone(), level as u8).map_err(|e| e.to_string())?;
+                    renderer
+                        .set_mesh_lod(mesh, lod)
+                        .map_err(|e| e.to_string())?;
+                }
             }
             for (material_id, all) in water_groups {
                 let material = &scene.materials[material_id as usize];
