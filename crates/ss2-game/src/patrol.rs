@@ -97,8 +97,11 @@ pub struct PatrolState {
     pub rotate_on_last: bool,
     /// `en_fPatrolSpeedMultiplier`.
     pub patrol_speed: f32,
-    /// `en_fPatrolRotateSpeedMultiplier`.
+    /// `en_fPatrolRotateSpeedMultiplier`: what the turn rates are multiplied by on patrol.
     pub patrol_rotate_speed: f32,
+    /// `en_fPatrolThrustAddingAngle`: how far from its way the body may face on patrol and still walk,
+    /// degrees (`None`, -1 in the record: as the parameter file says).
+    pub patrol_thrust_angle: Option<f32>,
     /// `macDisableStopBeforePatrol` (`PNF_DISABLE_STOP_BEFORE_PATROL`).
     pub disable_stop_before_patrol: bool,
     /// The brain's patrol, `Some` while it is in `BS_PATROLLING_MARKERS`.
@@ -135,6 +138,7 @@ impl PatrolState {
             rotate_on_last: false,
             patrol_speed: 1.0,
             patrol_rotate_speed: 1.0,
+            patrol_thrust_angle: None,
             disable_stop_before_patrol: false,
             brain: None,
             booted: false,
@@ -184,6 +188,8 @@ impl PatrolState {
         self.patrol_speed = if speed > 0.0 { speed } else { 1.0 };
         let rotate = float("SPuppetEntity", "en_fPatrolRotateSpeedMultiplier", 1.0);
         self.patrol_rotate_speed = if rotate > 0.0 { rotate } else { 1.0 };
+        let angle = float("SPuppetEntity", "en_fPatrolThrustAddingAngle", -1.0);
+        self.patrol_thrust_angle = (angle != -1.0).then_some(angle);
         // A 32-bit mask; most have every high bit set.
         self.patrol_abilities = match find("SPuppetProperties", "ep_maPatrolMovingAbilities")
             .or_else(|| find("SPuppetEntity", "en_maPatrolingMoveAbilities"))
@@ -207,6 +213,25 @@ impl PatrolState {
     #[must_use]
     pub fn is_patrolling(&self) -> bool {
         self.brain.is_some()
+    }
+
+    /// `en_fTurningVelocityMultiplier`: a patrol's own, 1 without one (T09-104).
+    #[must_use]
+    pub fn turn_multiplier(&self) -> f32 {
+        if self.is_patrolling() {
+            self.patrol_rotate_speed
+        } else {
+            1.0
+        }
+    }
+
+    /// How far from its way the body may face and still walk, degrees: `own`
+    /// (`ma_fAllowedHorAngleForMovingForward`) unless the running patrol has its own (T09-104).
+    #[must_use]
+    pub fn thrust_angle(&self, own: f32) -> f32 {
+        self.patrol_thrust_angle
+            .filter(|_| self.is_patrolling())
+            .unwrap_or(own)
     }
 
     /// `SetTacticEntity` (the script macro): only the desired member is set.

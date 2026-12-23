@@ -6371,7 +6371,7 @@ impl GameplayWorld {
                 let ava = brain_plan
                     .as_ref()
                     .map_or_else(VelocityAdjuster::default, |p| p.velocity);
-                let rate = env.turn_rate(false, puppet_rnd, &ava);
+                let rate = env.turn_rate(false, puppet_rnd, &ava) * puppet.patrol.turn_multiplier();
                 if rate > 0.0 {
                     exec_ctx.turn_time = angle.to_radians() / rate;
                 }
@@ -6881,14 +6881,15 @@ impl GameplayWorld {
                     .as_ref()
                     .map_or_else(VelocityAdjuster::default, |p| p.velocity);
                 let yaw = facing::heading_of(puppet_forward(puppet));
+                let patrol_turn = puppet.patrol.turn_multiplier();
                 let result = puppet.turning.step(&facing::TurnInput {
                     yaw,
                     dt,
                     want: walk.map(facing::heading_of),
                     look,
-                    moving_rate: env.turn_rate(true, puppet_rnd, &ava),
-                    standing_rate: env.turn_rate(false, puppet_rnd, &ava),
-                    allowed_angle: motion.allowed_angle,
+                    moving_rate: env.turn_rate(true, puppet_rnd, &ava) * patrol_turn,
+                    standing_rate: env.turn_rate(false, puppet_rnd, &ava) * patrol_turn,
+                    allowed_angle: puppet.patrol.thrust_angle(motion.allowed_angle),
                     abilities: puppet.abilities(),
                     cone: if look_ahead {
                         0.0
