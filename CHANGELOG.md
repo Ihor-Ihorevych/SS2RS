@@ -44,6 +44,7 @@ mod author.
 
 ### Fixed
 
+- A character that a charging enemy of the other side runs into turns on it, as in the original.
 - Enemies fall away from the shot that kills them. One shot from the front used to drop on its face, towards you.
 - In co-op a dead teammate falls with the character's own death animation instead of tipping over like a board.
 - The big spider mechs and the ZumZum boss play their spawning animation when they release their young, which come out at the moment the animation shows; the ZumZum and the mask turrets now send out their spawn from themselves.

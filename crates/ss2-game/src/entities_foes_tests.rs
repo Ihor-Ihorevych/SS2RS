@@ -5,7 +5,7 @@ use ss2_sim::{EntityId, Record, RecordValue, Transform};
 use super::AttackTarget;
 use crate::ai::AiProfile;
 use crate::entities::{GameplayWorld, player_entity_id};
-use crate::foe::Foe;
+use crate::foe::{Foe, Rank};
 use crate::macros::MacroValue;
 use crate::projectile::{DamageHit, DamageTarget as _, DamageType};
 
@@ -158,6 +158,37 @@ fn damage_turns_a_puppet_on_whoever_did_it() {
     hit_by(&mut world, crate::play::PLAYER_TARGET);
     run(&mut world, player, 2);
     assert_eq!(foe(&world, evil), Some(Foe::Player(0)));
+}
+
+/// T09-750 (`OnTouchedByBrain`): whoever runs into a puppet becomes its foe over one that damaged
+/// it, when their sides may fight; a hunted foe is kept.
+#[test]
+fn a_touch_turns_a_puppet_on_whoever_ran_into_it() {
+    let (mut world, ids) = world_of(&[
+        puppet(1, Vec3::ZERO, EVIL),
+        puppet(2, Vec3::new(20.0, 0.0, 0.0), GOOD),
+        puppet(3, Vec3::new(-20.0, 0.0, 0.0), EVIL),
+        puppet(4, Vec3::new(0.0, 0.0, 20.0), GOOD),
+    ]);
+    let (evil, held, own_side, toucher) = (ids[0], ids[1], ids[2], ids[3]);
+    let assign = |world: &mut GameplayWorld, rank| {
+        let puppet = world.puppet_mut(evil).unwrap();
+        puppet.foes.take(Foe::Puppet(held), rank);
+        puppet.blackboard.foe = Some(Foe::Puppet(held));
+    };
+    let touch = |world: &mut GameplayWorld, by| {
+        let by = world.puppet(by).unwrap().target_id();
+        world.puppet_mut(evil).unwrap().touched_by = Some(by);
+        run(world, NOWHERE, 2);
+    };
+    assign(&mut world, Rank::Damaged);
+    touch(&mut world, own_side);
+    assert_eq!(foe(&world, evil), Some(Foe::Puppet(held)), "its own side");
+    touch(&mut world, toucher);
+    assert_eq!(foe(&world, evil), Some(Foe::Puppet(toucher)));
+    assign(&mut world, Rank::Hunting);
+    touch(&mut world, toucher);
+    assert_eq!(foe(&world, evil), Some(Foe::Puppet(held)), "hunted");
 }
 
 #[test]
