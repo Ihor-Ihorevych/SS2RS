@@ -54,6 +54,7 @@ mod author.
 ### Fixed
 
 - Grenades and cannon balls now lose speed under water; rockets fly on as before.
+- Whether a crate, a barrel or a broken piece floats now depends on what it is made of, as in the original, and it bobs in the water before it lies still.
 - Enemies and other characters who stay under water now run out of breath and drown.
 - Co-op: a client's screens (the level statistics, the Netricsa page) show the host's difficulty, not the client's own setting.
 - A crate or another loose thing put on a moving platform rides on it, and things slide when the platform starts or stops too sharply for them.

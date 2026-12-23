@@ -12,7 +12,6 @@ use super::{GameplayWorld, Riding};
 use crate::free_body::Motion;
 use crate::hull::Hull;
 use crate::projectile::DamageTarget;
-use crate::prop_hulls::HullMaterial;
 
 /// The model path a spawner's item template names.
 fn template_model(record: &Record) -> Option<String> {
@@ -334,16 +333,7 @@ impl GameplayWorld {
         wanted.retain(|path| !self.model_surfaces.contains_key(path));
         let mut found = 0;
         for path in wanted {
-            let read = |path: &str| vfs.read(&VfsPath::new(path).ok()?).ok();
-            // T09-252: the body hull's own material, else the model's.
-            let surface = read(&path).and_then(|bytes| {
-                crate::prop_hulls::body_material(&bytes, "Default", &read)
-                    .and_then(|material| match material {
-                        HullMaterial::File(path) => crate::free_body::Surface::read(vfs, &path),
-                        HullMaterial::Own(surface) => Some(surface),
-                    })
-                    .or_else(|| crate::free_body::Surface::of_model(vfs, &bytes))
-            });
+            let surface = crate::prop_hulls::body_surface(vfs, &path);
             found += usize::from(surface.is_some());
             self.model_surfaces
                 .insert(path, surface.unwrap_or_default());

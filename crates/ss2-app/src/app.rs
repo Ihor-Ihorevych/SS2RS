@@ -4045,7 +4045,7 @@ impl App {
                     let world = playing.session.collision_world();
                     // T07-064: the pieces float or sink in the level's water.
                     let gameplay = playing.session.gameplay();
-                    let water = |feet, height| gameplay.fluid_at(feet, height);
+                    let water = |feet, height| gameplay.soak_at(feet, height);
                     playing.debris.set_density(self.quality.particle_density);
                     // T09-415: a force field in the level pushes the pieces.
                     playing.debris.push(gameplay, dt.min(0.1));

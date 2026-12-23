@@ -22,6 +22,7 @@ use ss2_core::math::{Quat, Vec2, Vec3};
 use ss2_meta::{Container, Decoded, Struct, Value};
 use ss2_physics::geometry::Aabb;
 use ss2_physics::query::Shape;
+use ss2_vfs::{Vfs, VfsPath};
 
 use crate::free_body::Surface;
 
@@ -524,6 +525,20 @@ pub fn body_material(
     read_templates(bytes, name, read).ok()?.1
 }
 
+/// The surface of the free body of the model at `path` (T09-252): its body hull's own material
+/// ([`body_material`]), else the model's; `None` when it names no readable material.
+#[must_use]
+pub fn body_surface(vfs: &dyn Vfs, path: &str) -> Option<Surface> {
+    let read = |path: &str| vfs.read(&VfsPath::new(path).ok()?).ok();
+    let bytes = read(path)?;
+    body_material(&bytes, DEFAULT_MECHANISM, &read)
+        .and_then(|material| match material {
+            HullMaterial::File(path) => Surface::read(vfs, &path),
+            HullMaterial::Own(surface) => Some(surface),
+        })
+        .or_else(|| Surface::of_model(vfs, &bytes))
+}
+
 impl PropMechanism {
     /// The template named `name` of the model file `bytes`: from the model itself, or from the
     /// `.mch` file it names for its templates (`read` fetches a file by its path).
@@ -673,27 +688,6 @@ impl PlacedHull {
         }
     }
 
-    /// The volume of the hull, cubic metres.
-    #[must_use]
-    pub fn volume(&self) -> f32 {
-        use std::f32::consts::PI;
-        match self.kind {
-            HullKind::Sphere { radius } => 4.0 / 3.0 * PI * radius.powi(3),
-            HullKind::Box { half } => 8.0 * half.x * half.y * half.z,
-            HullKind::Capsule {
-                half_length,
-                radius,
-            } => {
-                let straight = 2.0 * (half_length - radius).max(0.0);
-                PI * radius * radius * straight + 4.0 / 3.0 * PI * radius.powi(3)
-            }
-            HullKind::Cylinder {
-                half_length,
-                radius,
-            } => PI * radius * radius * 2.0 * half_length,
-        }
-    }
-
     /// The axis-aligned box around the hull.
     #[must_use]
     pub fn bounds(&self) -> Aabb {
@@ -725,12 +719,6 @@ pub fn bounds_of(hulls: &[PlacedHull]) -> Option<Aabb> {
         .iter()
         .map(PlacedHull::bounds)
         .reduce(|a, b| a.union(&b))
-}
-
-/// The volume of all of `hulls` together (overlaps counted twice), cubic metres.
-#[must_use]
-pub fn volume_of(hulls: &[PlacedHull]) -> f32 {
-    hulls.iter().map(PlacedHull::volume).sum()
 }
 
 #[cfg(test)]
