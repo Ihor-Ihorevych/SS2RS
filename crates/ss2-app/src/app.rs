@@ -4176,9 +4176,23 @@ impl App {
                         playing.session.gameplay(),
                         playing.animation_time as f32,
                     );
-                    let splashes =
-                        self.sound
-                            .animations(&mut playing.sounds, vfs, &playing.session, now);
+                    let foot = |id, slot: &str| {
+                        puppet_render::slot_matrix(
+                            &playing.puppet_draws,
+                            &playing.puppet_cache,
+                            id,
+                            Some(slot),
+                            playing.animation_time as f32,
+                        )
+                        .map(|m| m.w_axis.truncate())
+                    };
+                    let splashes = self.sound.animations(
+                        &mut playing.sounds,
+                        vfs,
+                        &playing.session,
+                        &foot,
+                        now,
+                    );
                     // T07-065: a puppet's wading steps splash like the player's.
                     for splash in splashes {
                         playing.session.add_combat_fx(splash);
