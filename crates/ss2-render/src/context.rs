@@ -168,6 +168,14 @@ fn to_wgpu_color(c: Color) -> wgpu::Color {
 }
 
 impl Renderer {
+    /// Whether textures can be transparent black past their edge on this device (else they hold the edge).
+    #[cfg(test)]
+    pub(crate) fn has_texture_borders(&self) -> bool {
+        self.device
+            .features()
+            .contains(wgpu::Features::ADDRESS_MODE_CLAMP_TO_BORDER)
+    }
+
     /// Create a renderer drawing into a window. `display` is the window system's display handle
     /// (for winit: `event_loop.owned_display_handle()`), `target` the window.
     pub fn new_windowed(

@@ -1194,6 +1194,13 @@ pass as the disc of amendment 38; the renderer only draws the picture:
 - An empty base texture of a shade material, and an empty reflection image of a water one, is a mid-grey texel, as in the
   game, so that the material's colour shows as it is. No field changes: the loader adds the texel to the scene's textures.
 
+### Amendment 46: textures with a border (T04-139)
+
+- `TextureData::border: bool` is new: along an axis that does not repeat, the texture is transparent black past its edge
+  instead of its edge's colour. A device without border samplers holds the edge.
+- Every map of a material (shade, add, detail, height, bump) wraps as its own texture says; the shade, add, detail and
+  height ones always repeated before.
+
 ## Open questions
 
 - The UV v-direction and front-face winding of meshes are not yet verified (`docs/re/bmf.md`). The first

@@ -46,6 +46,8 @@ pub const FLAG_CUBE_MAP: u32 = 0x02;
 pub const WRAP_REPEAT: u32 = 0x50;
 /// Wrap code of clamped textures.
 pub const WRAP_CLAMP: u32 = 0x51;
+/// Wrap code of textures that are [`Texture::border_color`] past their edge.
+pub const WRAP_BORDER: u32 = 0x52;
 /// Most pixel bytes accepted after inflating (the largest real texture, 4096 x 2048 x 4, is 32 MiB;
 /// a cube map of 2048 x 2048 DXT1 is 16 MiB).
 pub(crate) const MAX_PIXEL_BYTES: u64 = 256 * 1024 * 1024;

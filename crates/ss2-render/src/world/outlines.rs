@@ -182,6 +182,7 @@ impl WorldGpu {
                 cube: None,
                 repeat_u: false,
                 repeat_v: false,
+                border: false,
             });
             let handle = TextureHandle {
                 index,

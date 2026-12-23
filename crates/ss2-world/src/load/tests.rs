@@ -2127,6 +2127,21 @@ fn uncompressed_textures_are_swizzled_to_rgba_and_halved_above_the_limit() {
 }
 
 #[test]
+fn a_texture_repeats_holds_its_edge_or_ends_at_its_border_as_its_wrap_codes_say() {
+    let wraps = |u: u32, v: u32, border_color: u32| {
+        let mut t = tex(PixelFormat::Bgra8, 1, 1, vec![0; 4]);
+        (t.wrap_u, t.wrap_v, t.border_color) = (u, v, border_color);
+        let d = texture_data(&t, 2048).unwrap();
+        (d.repeat_u, d.repeat_v, d.border)
+    };
+    assert_eq!(wraps(0x50, 0x50, 0), (true, true, false));
+    assert_eq!(wraps(0x51, 0x50, 0), (false, true, false));
+    assert_eq!(wraps(0x50, 0x52, 0), (true, false, true));
+    // A border with a colour holds the edge.
+    assert_eq!(wraps(0x52, 0x52, 0x0080_8080), (false, false, false));
+}
+
+#[test]
 fn a_world_without_a_sky_loads_none() {
     let vfs = CountingVfs::new(&all_files());
     assert_eq!(load(&vfs).0.sky, None);
@@ -3546,6 +3561,7 @@ fn a_sky_whose_walls_stop_at_the_centre_shows_the_upper_half_of_its_images() {
         mips: vec![vec![0; (width * height * 4) as usize]],
         repeat_u: false,
         repeat_v: false,
+        border: false,
         cube: false,
     };
     assert_eq!(sky_walls(1.0, Some(&image(64, 64))), (1.0, 1.0));

@@ -32,8 +32,9 @@ mod author.
 
 ### Fixed
 
+- The spotlights over the last fight on Kronor fade out on their way down; they filled the whole hall with white. Light strips and other glows no longer repeat where they should end.
 - The ivy hanging from the platforms and fences of Branchester and Woodstock is green, not black.
-- The lower walls of some houses in M'digbo's suburbs show their stone and openings; they were solid black.
+- The walls of some houses in M'digbo's suburbs are stone with a window where it belongs; they were solid black or covered in rows of windows.
 - The flags in Prince Chan's arena show their cloth and pattern, and lamps, light panels and bouncers their own colour, instead of plain grey.
 - The relief on shiny things (weapons, armour, machines, waterfalls) is lit from the right side and smoothly: bumps looked like dents.
 - Debris tumbles, slides and comes to lie on a side; beams and planks used to stop dead standing on end or at a slant. Lower detail keeps fewer pieces.

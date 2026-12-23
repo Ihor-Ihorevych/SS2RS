@@ -173,6 +173,7 @@ pub(crate) fn orient(t: TextureData, turn: Turn) -> TextureData {
         mips,
         repeat_u,
         repeat_v,
+        border: t.border,
         cube: false,
     }
 }
@@ -266,6 +267,7 @@ mod tests {
             mips: vec![texels],
             repeat_u: true,
             repeat_v: false,
+            border: false,
             cube: false,
         }
     }
@@ -361,6 +363,7 @@ mod tests {
             mips: vec![data, mip],
             repeat_u: true,
             repeat_v: true,
+            border: false,
             cube: false,
         };
         let to = CubeFace::NegZ.basis();

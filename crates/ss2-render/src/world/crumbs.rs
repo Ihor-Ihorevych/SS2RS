@@ -328,10 +328,7 @@ impl WorldGpu {
                         )));
                     }
                     let (view, sampler) = match texture {
-                        Some(t) => (
-                            &t.view,
-                            &self.samplers[usize::from(t.repeat_u) + 2 * usize::from(t.repeat_v)],
-                        ),
+                        Some(t) => (&t.view, self.wrap(t)),
                         None => (&self.white, &self.samplers[3]),
                     };
                     let material =

@@ -43,9 +43,10 @@ struct Pass {
 @group(1) @binding(2) var base_sampler: sampler;
 @group(1) @binding(3) var detail_texture: texture_2d<f32>;
 @group(1) @binding(4) var shade_texture: texture_2d<f32>;
-@group(1) @binding(5) var tiled: sampler;
+@group(1) @binding(5) var detail_sampler: sampler;
 @group(1) @binding(6) var cube_texture: texture_cube<f32>;
 @group(1) @binding(7) var cube_sampler: sampler;
+@group(1) @binding(8) var shade_sampler: sampler;
 
 struct Palette {
     bones: array<mat4x4<f32>, 256>,
@@ -208,8 +209,8 @@ fn specular(f: VertexOut) -> vec4<f32> {
     let p = vec3<f32>(f.uv, 1.0);
     let uv = vec2<f32>(dot(params.base_u.xyz, p), dot(params.base_v.xyz, p));
     let diffuse = texel(base_texture, base_sampler, uv, params.b.z);
-    let detail = texel(detail_texture, tiled, tile(f.uv, params.detail_uv), params.b.w);
-    let shade = texel(shade_texture, tiled, tile(f.uv, params.shade_uv), params.c.x);
+    let detail = texel(detail_texture, detail_sampler, tile(f.uv, params.detail_uv), params.b.w);
+    let shade = texel(shade_texture, shade_sampler, tile(f.uv, params.shade_uv), params.c.x);
     let lit = camera.fog_range.w > 0.5 && params.b.y < 0.5;
     let light = select(vec3<f32>(0.5), f.level, lit) * params.colour.rgb;
     let n = unit(f.normal);
@@ -272,7 +273,7 @@ fn reflection(f: VertexOut) -> vec4<f32> {
     let bump_uv = tile(f.uv, params.detail_uv);
     var offset = vec2<f32>(0.0);
     if params.b.x > 0.5 && params.height.z > 0.5 {
-        let height = stored(textureSample(detail_texture, tiled, bump_uv).rgb).xy;
+        let height = stored(textureSample(detail_texture, detail_sampler, bump_uv).rgb).xy;
         let along = vec2<f32>(dot(towards_eye, unit(frame[0])), dot(towards_eye, unit(frame[1])));
         offset = (height * params.height.x + params.height.y) * along;
     }
@@ -294,7 +295,7 @@ fn reflection(f: VertexOut) -> vec4<f32> {
     // The game's space against the cube map's (Direct3D's) faces: Z turns round.
     let sampled = textureSample(cube_texture, cube_sampler, vec3<f32>(world.x, world.y, -world.z));
     let cube = select(vec3<f32>(1.0), stored(sampled.rgb), params.b.w > 0.5);
-    let shade = stored(textureSample(shade_texture, tiled, tile(f.uv, params.shade_uv) + offset).rgb);
+    let shade = stored(textureSample(shade_texture, shade_sampler, tile(f.uv, params.shade_uv) + offset).rgb);
     var c = cube * tint * 4.0;
     if params.b.y > 0.5 {
         c = cube * tint * mix(vec3<f32>(0.5), shade, params.a.w) * 8.0;
@@ -320,11 +321,11 @@ fn normal_mapped(f: VertexOut) -> vec4<f32> {
     let normal_uv = tile(f.uv, params.detail_uv);
     let p = vec3<f32>(f.uv, 1.0);
     let base_uv = vec2<f32>(dot(params.base_u.xyz, p), dot(params.base_v.xyz, p));
-    let height = stored(textureSample(detail_texture, tiled, normal_uv).rgb).xy;
+    let height = stored(textureSample(detail_texture, detail_sampler, normal_uv).rgb).xy;
     let along = vec2<f32>(dot(towards_eye, unit(frame[0])), dot(towards_eye, unit(frame[1])));
     let offset = (height * params.height.x + params.height.y) * along * params.height.z;
     let diffuse = texel(base_texture, base_sampler, base_uv + offset, params.b.z);
-    let sampled = textureSample(shade_texture, tiled, normal_uv + offset);
+    let sampled = textureSample(shade_texture, shade_sampler, normal_uv + offset);
     var normal = n;
     var gloss = 1.0;
     if params.b.w > 0.5 {

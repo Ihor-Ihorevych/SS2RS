@@ -158,6 +158,9 @@ pub struct TextureData {
     pub repeat_u: bool,
     /// Repeat (`true`) or clamp (`false`) along V.
     pub repeat_v: bool,
+    /// Along an axis that does not repeat, the texture is transparent black past its edge (`true`) rather than its edge's
+    /// colour (RFC 0013 amendment 46, T04-139). A device without borders holds the edge.
+    pub border: bool,
 }
 
 impl TextureData {
@@ -170,6 +173,7 @@ impl TextureData {
             mips: vec![rgba.to_vec()],
             repeat_u: true,
             repeat_v: true,
+            border: false,
             cube: false,
         }
     }
@@ -1188,6 +1192,7 @@ mod tests {
             mips,
             repeat_u: true,
             repeat_v: true,
+            border: false,
             cube: false,
         }
     }

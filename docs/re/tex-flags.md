@@ -18,7 +18,7 @@ Prerequisites: `tex.md` (layout, formats, the observed values), `wld-lighting.md
 | Bit `0x40` | set on 1,031 of the 1,246 embedded lightmaps, on both `shadow.tex` files and on one terrain blend mask; **tracks the baker preset** (see below); meaning unknown | low |
 | Wrap `0x50` | the default: **repeat** | medium |
 | Wrap `0x51` | **clamp to the edge**: interface, menu and loading-screen textures and 958 of the 1,031 `0x71` lightmaps | medium |
-| Wrap `0x52` | only 17 textures on at least one axis (flares, waterfalls, windows); **not determined** (mirror and clamp-to-border are the candidates) | low |
+| Wrap `0x52` | only 17 textures on at least one axis (flares, waterfalls, windows); **clamp to the border colour** `CBaseTexture.14` (T04-139: the original sets the border colour for exactly this code) | high |
 | Format codes `0`, `2`, `6` and `1`, `3`, `4`, `5`, `11` | same layout, different **content class**: see below | medium |
 
 ## Evidence
@@ -45,7 +45,7 @@ The pairs (U, V): `0x50/0x50` 2,092 · `0x51/0x51` 467 · `0x50/0x51` 25 · `0x5
 - **`0x52`**: only the small textures could be sampled, 4 on U and 6 on V; the data are too few to tell mirror from clamp-to-border. The one non-zero `COLOR` (the border colour member `CBaseTexture.11`, `tex.md`) is on a `0x52` texture, so clamp-to-border is possible.
 - Mixed pairs (`0x50/0x51`, `0x51/0x50`) are 34 textures: tiling on one axis only (horizon strips, interface bars).
 
-**For a reimplementation:** map `0x50` to repeat, `0x51` to clamp-to-edge; treat `0x52` as clamp-to-edge until a code analysis says otherwise (the 17 textures are effects whose edges are mostly transparent, where clamp and border look the same).
+**For a reimplementation:** map `0x50` to repeat, `0x51` to clamp-to-edge; and `0x52` to clamp-to-border with the file's border colour. Its images are not all like the border at their edges (the bottom row of a plant is opaque), so clamping to the edge is only a fallback; repeating is wrong (the light cones of `6_5_bossarena` run past the end of their gradient). An empty slot's stand-in repeats; every other map uses its own codes.
 
 ## Format codes that share a layout
 
@@ -80,7 +80,6 @@ The codes are therefore **content classes**: for 24-bit colour data `0` is ordin
 ## Open questions (a follow-up task, T01-080: code analysis)
 
 - What bits `0x01` and `0x40` switch in the original loader or renderer.
-- Whether wrap `0x52` is mirror or clamp-to-border, and how the border colour is used.
 - Whether the format-code classes select anything (filtering, compression, gamma).
 - Whether textures with bit `0x04` or without a mip chain are sampled differently (point or bilinear).
 - Gamma and sRGB handling (still no flag found, `tex.md`).

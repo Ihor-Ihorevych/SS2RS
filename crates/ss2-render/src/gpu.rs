@@ -62,7 +62,8 @@ impl LimitsProfile {
     /// The features to ask for on a device that offers `offered`.
     fn features(self, offered: wgpu::Features) -> wgpu::Features {
         let mut wanted = wgpu::Features::TEXTURE_COMPRESSION_BC
-            | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
+            | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES
+            | wgpu::Features::ADDRESS_MODE_CLAMP_TO_BORDER;
         if self != Self::Native {
             wanted.remove(wgpu::Features::TEXTURE_COMPRESSION_BC);
         }

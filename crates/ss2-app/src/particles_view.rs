@@ -422,6 +422,7 @@ pub(crate) fn read_texture(vfs: &dyn Vfs, path: &str) -> Result<TextureData, Str
         mips: vec![rgba.pixels],
         repeat_u: false,
         repeat_v: false,
+        border: false,
         cube: false,
     })
 }

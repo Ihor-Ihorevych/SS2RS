@@ -414,7 +414,7 @@ struct GpuSkinnedDraw {
 /// A [`ShadeLook`] with its textures' views (shades 1 to 3, then the add texture).
 struct GpuShadeLook<'a> {
     look: &'a ShadeLook,
-    views: [Option<&'a wgpu::TextureView>; 4],
+    views: [Option<&'a GpuTexture>; 4],
 }
 
 /// The world shader's material uniform (`Material` in `world.wgsl`): the tint, the cutoff and lighting switches, and a
@@ -475,7 +475,7 @@ pub(crate) fn fog_neutral(blend: ParticleBlend) -> f32 {
 }
 
 /// How many shade textures a look with texture `views` draws: the first ones up to a missing one.
-fn shade_count(views: &[Option<&wgpu::TextureView>; 4]) -> usize {
+fn shade_count(views: &[Option<&GpuTexture>; 4]) -> usize {
     views[..3].iter().take_while(|v| v.is_some()).count()
 }
 
@@ -500,6 +500,7 @@ struct GpuTexture {
     cube: Option<wgpu::TextureView>,
     repeat_u: bool,
     repeat_v: bool,
+    border: bool,
 }
 
 struct GpuBatch {
@@ -556,7 +557,7 @@ impl GpuSkinnedMesh {
 }
 
 /// What tells two textures apart: size, how it is read, how much there is of it, and a hash of the texels.
-type TextureKey = (u32, u32, [bool; 3], usize, u64);
+type TextureKey = (u32, u32, [bool; 4], usize, u64);
 
 fn texture_key(texture: &TextureData) -> TextureKey {
     use std::hash::{Hash, Hasher};
@@ -566,7 +567,12 @@ fn texture_key(texture: &TextureData) -> TextureKey {
     (
         texture.width,
         texture.height,
-        [texture.cube, texture.repeat_u, texture.repeat_v],
+        [
+            texture.cube,
+            texture.repeat_u,
+            texture.repeat_v,
+            texture.border,
+        ],
         texture.mips.iter().map(Vec::len).sum(),
         hasher.finish(),
     )
@@ -618,8 +624,8 @@ pub(crate) struct WorldGpu {
     camera: wgpu::Buffer,
     camera_group: wgpu::BindGroup,
     material_layout: wgpu::BindGroupLayout,
-    /// Indexed by `repeat_u as usize + 2 * repeat_v as usize`.
-    samplers: [wgpu::Sampler; 4],
+    /// Indexed by `repeat_u as usize + 2 * repeat_v as usize + 4 * border as usize` ([`WorldGpu::wrap`]).
+    samplers: [wgpu::Sampler; 8],
     white: wgpu::TextureView,
     meshes: Vec<GpuMesh>,
     textures: Vec<GpuTexture>,
@@ -827,6 +833,24 @@ impl WorldGpu {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 9,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 10,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 11,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 12,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
@@ -1053,10 +1077,16 @@ impl WorldGpu {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let sampler = |repeat_u: bool, repeat_v: bool| {
+        let borders = device
+            .features()
+            .contains(wgpu::Features::ADDRESS_MODE_CLAMP_TO_BORDER);
+        let sampler = |repeat_u: bool, repeat_v: bool, border: bool| {
+            let border = border && borders;
             let mode = |repeat| {
                 if repeat {
                     wgpu::AddressMode::Repeat
+                } else if border {
+                    wgpu::AddressMode::ClampToBorder
                 } else {
                     wgpu::AddressMode::ClampToEdge
                 }
@@ -1071,14 +1101,19 @@ impl WorldGpu {
                 mipmap_filter: wgpu::MipmapFilterMode::Linear,
                 anisotropy_clamp: u16::from(sampling.anisotropy.clamp(1, 16)),
                 lod_min_clamp: f32::from(sampling.skipped_mips),
+                border_color: border.then_some(wgpu::SamplerBorderColor::TransparentBlack),
                 ..Default::default()
             })
         };
         let samplers = [
-            sampler(false, false),
-            sampler(true, false),
-            sampler(false, true),
-            sampler(true, true),
+            sampler(false, false, false),
+            sampler(true, false, false),
+            sampler(false, true, false),
+            sampler(true, true, false),
+            sampler(false, false, true),
+            sampler(true, false, true),
+            sampler(false, true, true),
+            sampler(true, true, true),
         ];
         let white = device
             .create_texture_with_data(
@@ -1422,6 +1457,7 @@ impl WorldGpu {
             }),
             repeat_u: texture.repeat_u,
             repeat_v: texture.repeat_v,
+            border: texture.border,
         });
         self.known_textures.insert(key, index);
         Ok(TextureHandle {
@@ -1530,10 +1566,7 @@ impl WorldGpu {
                 Some(look) => look,
                 None => {
                     let (view, sampler) = match texture {
-                        Some(t) => (
-                            &t.view,
-                            &self.samplers[usize::from(t.repeat_u) + 2 * usize::from(t.repeat_v)],
-                        ),
+                        Some(t) => (&t.view, self.wrap(t)),
                         None => (&self.white, &self.samplers[3]),
                     };
                     let shade = b.shade.as_ref().map(|s| self.shade_look(s)).transpose()?;
@@ -1745,7 +1778,9 @@ impl WorldGpu {
     ) -> (wgpu::BindGroup, Option<AnimatedMaterial>) {
         let uniform = material_uniform(tint, cutoff, unlit, lightmap.is_some(), self.srgb, shade);
         let lightmap = lightmap.unwrap_or(&self.white);
-        let layer = |i: usize| shade.and_then(|s| s.views[i]).unwrap_or(&self.white);
+        let texture = |i: usize| shade.and_then(|s| s.views[i]);
+        let layer = |i: usize| texture(i).map_or(&self.white, |t| &t.view);
+        let wrap = |i: usize| texture(i).map_or(&self.samplers[3], |t| self.wrap(t));
         let animation = shade.and_then(|s| s.look.animation.clone().map(|a| (s, a)));
         let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("world material"),
@@ -1797,10 +1832,22 @@ impl WorldGpu {
                     binding: 8,
                     resource: wgpu::BindingResource::TextureView(layer(3)),
                 },
-                // The game tiles its shade and add textures.
+                // Each shade and add texture wraps as its own file says (T04-139).
                 wgpu::BindGroupEntry {
                     binding: 9,
-                    resource: wgpu::BindingResource::Sampler(&self.samplers[3]),
+                    resource: wgpu::BindingResource::Sampler(wrap(0)),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 10,
+                    resource: wgpu::BindingResource::Sampler(wrap(1)),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 11,
+                    resource: wgpu::BindingResource::Sampler(wrap(2)),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 12,
+                    resource: wgpu::BindingResource::Sampler(wrap(3)),
                 },
             ],
         });
@@ -1815,6 +1862,12 @@ impl WorldGpu {
             animation,
         });
         (group, animated)
+    }
+
+    /// The sampler `t`'s wrapping needs.
+    fn wrap(&self, t: &GpuTexture) -> &wgpu::Sampler {
+        &self.samplers
+            [usize::from(t.repeat_u) + 2 * usize::from(t.repeat_v) + 4 * usize::from(t.border)]
     }
 
     /// `shade` with its textures looked up (shades 1 to 3, then the add texture), and the index of its blended
@@ -1844,10 +1897,7 @@ impl WorldGpu {
             .iter_mut()
             .zip(shade.shades.iter().chain(std::iter::once(&shade.add)))
         {
-            *view = layer
-                .map(|l| self.texture(l.texture))
-                .transpose()?
-                .map(|t| &t.view);
+            *view = layer.map(|l| self.texture(l.texture)).transpose()?;
         }
         let blend = ParticleBlend::ALL
             .iter()
@@ -2018,10 +2068,7 @@ impl WorldGpu {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         });
         let (view, sampler) = match texture {
-            Some(t) => (
-                &t.view,
-                &self.samplers[usize::from(t.repeat_u) + 2 * usize::from(t.repeat_v)],
-            ),
+            Some(t) => (&t.view, self.wrap(t)),
             None => (&self.white, &self.samplers[3]),
         };
         let shade = d.shade.as_ref().map(|s| self.shade_look(s)).transpose()?;

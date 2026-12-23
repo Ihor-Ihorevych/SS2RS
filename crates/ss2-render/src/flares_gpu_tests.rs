@@ -73,6 +73,7 @@ fn a_flare_is_hidden_behind_the_world() {
             cube: false,
             repeat_u: false,
             repeat_v: false,
+            border: false,
         })
         .unwrap();
     // A black wall at 4 m covering the middle.
