@@ -5,8 +5,8 @@
 //! The rendering is put through the files' own 16-bit coding before the comparison, so the machine that wrote a file differs from it by
 //! nothing, and another one (CI runs this on aarch64 too) by at most the odd step of 1/32767, inside [`AudioTolerance::default`].
 //!
-//! After a deliberate change of the mixer: `SS2_AUDIO_REGOLDEN=1 cargo test -p ss2-audio --test golden`, listen to nothing but read the
-//! diff of sizes and say in the commit what changed the sound.
+//! After a deliberate change of the mixer: run the test first and note the difference it prints, then rewrite the files with
+//! `SS2_AUDIO_REGOLDEN=1 cargo test -p ss2-audio --test golden` and say in the commit what changed the sound.
 
 use std::path::PathBuf;
 

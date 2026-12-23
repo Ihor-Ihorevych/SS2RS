@@ -762,4 +762,17 @@ fn a_cone_follows_the_listener() {
     assert_eq!(volume(2, behind), 0.0);
     assert_eq!(volume(6, at + Vec3::Z * 5.0), 0.5, "inside the hot spot");
     assert_eq!(volume(6, behind), 0.0);
+    // A fall-off at or below the hot spot: the hot spot still keeps the cone away.
+    (entity.hot_spot, entity.fall_off) = (10.0, 5.0);
+    let mut audio = NullAudio::new();
+    entity.flags = 6;
+    let mut sounds = LevelSounds::register(&mut audio, &[entity]);
+    sounds.hear(at + Vec3::Z * 5.0);
+    let looped = [StaticSoundCommand::PlayLooping(ENTITY)];
+    step(&mut sounds, &mut audio, &looped, 0.0);
+    step(&mut sounds, &mut audio, &[], 0.1);
+    let AudioCall::Play { voice, .. } = audio.calls()[0] else {
+        panic!("{:?}", audio.calls())
+    };
+    assert_eq!(audio.voice(voice).unwrap().1.volume, 0.5);
 }
