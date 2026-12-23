@@ -407,6 +407,8 @@ fn hud_state_of(
             icon: crate::hud_assets::ride_ammo_icon(icon.as_deref()),
         })
     });
+    let mode = playing.session.game_mode();
+    let frozen = mode.frozen_at().is_some();
     HudState {
         visible: !cutscene,
         on_camera: cutscene,
@@ -437,8 +439,9 @@ fn hud_state_of(
             .as_ref()
             .filter(|_| playing.session.riding().is_none())
             .map(|w| w.ammo().count(AmmoKind::HandGrenades)),
-        lives: playing.session.game_mode().lives_left(),
-        score: Some(playing.session.game_mode().score()),
+        // T09-802: a player who went on without lives sees neither element, as in the original.
+        lives: if frozen { None } else { mode.lives_left() },
+        score: (!frozen).then(|| mode.score()),
         crosshair: (crosshair.show && alive && !zoomed && playing.session.riding().is_none())
             .then_some(CrosshairShown {
                 index: crosshair.index,
@@ -2155,8 +2158,8 @@ impl App {
     }
 
     /// "Continue Playing" from the game-over screen (T09-054, boot type 4,
-    /// `docs/re/chapter-restore-players.md` §2.2): reset lives and respawn at the level's start
-    /// values (`PlaySession::continue_after_game_over`), then recapture the mouse — the scene is
+    /// `docs/re/chapter-restore-players.md` §2.2): respawn at the chapter's start
+    /// values, a single player without lives (T09-802, `PlaySession::continue_after_game_over`), then recapture the mouse — the scene is
     /// already back to `Playing` by the time this runs (`AppState::apply`).
     fn continue_after_game_over(&mut self) {
         let Some(Phase::Playing(playing)) = &mut self.phase else {

@@ -3542,16 +3542,21 @@ impl PlaySession {
             })
     }
 
-    /// "Continue Playing" from the game-over screen (boot type 4,
-    /// `docs/re/chapter-restore-players.md` §2.2): lives reset to
-    /// [`crate::rules::GameRules::max_lives`] and the level goes back to the current chapter's
+    /// "Continue Playing" from the game-over screen: a single player goes on without lives and with
+    /// the statistics frozen ([`crate::rules::SinglePlayerCampaign::continue_without_lives`],
+    /// T09-802), a co-op team gets its lives back up to [`crate::rules::GameRules::max_lives`]
+    /// (boot type 4, `docs/re/chapter-restore-players.md` §2.2), and the level goes back to the current chapter's
     /// start as after an ordinary death, except that the treasure taken since comes back (T09-209,
     /// T09-210, module `checkpoint`). Calling it without a game over in
     /// progress is harmless (an extra respawn). A caller that wants a full "new game" instead
     /// (lives, score, weapons and kills all from the chapter, boot type 0) builds a fresh
     /// [`PlaySession`].
     pub fn continue_after_game_over(&mut self) {
-        self.game_mode.continue_after_game_over();
+        if self.is_coop() {
+            self.game_mode.continue_after_game_over();
+        } else {
+            self.game_mode.continue_without_lives(self.play_time);
+        }
         for info in self.seat_info.iter_mut().flatten() {
             info.lives = None;
         }
@@ -3617,6 +3622,12 @@ impl PlaySession {
         &self.last_kills
     }
 
+    /// The playing time the statistics tell: the session's clock, standing still while they are frozen
+    /// (T09-802).
+    fn playing_time(&self) -> f32 {
+        self.game_mode.frozen_at().unwrap_or(self.play_time)
+    }
+
     /// A snapshot of this session's own running stats (T09-050, `docs/re/players-session-
     /// classes.md`'s `CGameStats`): kills, play time and the score [`Self::game_mode`] already
     /// tracks. Secrets are not modelled anywhere in this codebase yet (no secret entity or
@@ -3628,7 +3639,7 @@ impl PlaySession {
         Stats {
             kills: self.kills,
             secrets: None,
-            time: self.play_time,
+            time: self.playing_time(),
             score: self.game_mode.score(),
         }
     }
@@ -3645,7 +3656,7 @@ impl PlaySession {
             secrets: self.gameplay.secrets_found(),
             secrets_total: u32::try_from(self.gameplay.secrets_total()).unwrap_or(u32::MAX),
             lives: self.game_mode.lives_left(),
-            playing_seconds: self.play_time.max(0.0) as u32,
+            playing_seconds: self.playing_time().max(0.0) as u32,
             par_seconds,
             cheated: self.cheated,
         }
