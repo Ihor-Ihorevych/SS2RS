@@ -19,10 +19,36 @@ pub struct OptionsPage {
 /// The hub: the links of the first screen and the pages they open.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OptionsHub {
+    /// What the buttons under the rows say.
+    pub buttons: HubButtons,
     /// The pages the hub itself links to, top to bottom (indices into [`OptionsHub::pages`]).
     pub entries: Vec<usize>,
     /// Every page, those of the hub and those that open from another page.
     pub pages: Vec<OptionsPage>,
+}
+
+/// The captions of the buttons under the rows of a page; English until a host translates them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HubButtons {
+    /// The button that picks a quality for the machine.
+    pub auto_detect: String,
+    /// The button that puts a page's rows back.
+    pub defaults: String,
+    /// The button that applies what waits.
+    pub apply: String,
+    /// The button that leaves the page (only without the original's button bar).
+    pub back: String,
+}
+
+impl Default for HubButtons {
+    fn default() -> Self {
+        Self {
+            auto_detect: "AUTO DETECT QUALITY".to_owned(),
+            defaults: "DEFAULT SETTINGS".to_owned(),
+            apply: "APPLY".to_owned(),
+            back: "BACK".to_owned(),
+        }
+    }
 }
 
 impl OptionsHub {
@@ -55,7 +81,11 @@ impl OptionsHub {
                 ));
             }
         }
-        Ok(Self { entries, pages })
+        Ok(Self {
+            buttons: HubButtons::default(),
+            entries,
+            pages,
+        })
     }
 
     /// The page `page` opens from, or `None` when the hub itself does.

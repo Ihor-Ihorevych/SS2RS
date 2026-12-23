@@ -457,10 +457,11 @@ fn hud_state_of(
 fn radar_of(
     playing: &Playing,
     place: ss2_game::radar::RadarPlace,
+    offset: i16,
     camera: &ss2_render_api::Camera,
 ) -> Option<ss2_ui::hud::RadarShown> {
     use ss2_game::radar::RadarCharacter;
-    let corner = place.corner()?;
+    let corner = place.corner_moved(offset)?;
     let session = &playing.session;
     let feet = session.feet();
     let gameplay = session.gameplay();
@@ -3537,7 +3538,13 @@ impl App {
                 self.hud
                     .set_way_marks(way_marks, ss2_game::way_markers::pulse(since_use));
                 // T09-291: the radar, where the game option puts it (off unless chosen).
-                let radar = radar_of(playing, self.game.gameplay.puppet_radar, &camera);
+                let gameplay = &self.game.gameplay;
+                let radar = radar_of(
+                    playing,
+                    gameplay.puppet_radar,
+                    gameplay.puppet_radar_offset,
+                    &camera,
+                );
                 self.hud.set_radar(radar);
                 let player = ss2_game::entities::player_entity_id(playing.session.local_slot());
                 let netricsa = playing.session.gameplay().netricsa_icon_shown(player);

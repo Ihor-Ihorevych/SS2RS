@@ -400,6 +400,9 @@ pub struct GameplaySettings {
     /// The game option "puppet radar" (`opslShowPuppetRadar`, T09-291): off, the default as in the original, or where
     /// the radar stands.
     pub puppet_radar: RadarPlace,
+    /// The original's "Puppet radar offset Y" box (its profile's advanced options): how far down the radar is moved on
+    /// the 640 x 480 HUD canvas, negative up.
+    pub puppet_radar_offset: i16,
     /// How much a mouse movement turns the view, within [`SENSITIVITY_RANGE`]; `1` is the original's speed at its default profile: 0.003 radian per mouse count (T10-096).
     pub mouse_sensitivity: f32,
     /// Moving the mouse up looks down.
@@ -422,6 +425,7 @@ impl Default for GameplaySettings {
             prefers_third_person: false,
             vertical_weapons_list: false,
             puppet_radar: RadarPlace::Off,
+            puppet_radar_offset: 0,
             mouse_sensitivity: 1.0,
             invert_mouse: false,
             mouse_smoothing: true,
@@ -863,7 +867,7 @@ pub const AUDIO_ROWS: [&str; 6] = [
 ];
 
 /// The names of the rows of the Gameplay tab (T09-002, T09-192, T09-186, T04-052), in screen order.
-pub const GAMEPLAY_ROWS: [&str; 31] = [
+pub const GAMEPLAY_ROWS: [&str; 32] = [
     "difficulty",
     "netricsa_voice",
     "netricsa_subtitles",
@@ -872,6 +876,7 @@ pub const GAMEPLAY_ROWS: [&str; 31] = [
     "npc_voice",
     "npc_subtitles",
     "puppet_radar",
+    "puppet_radar_offset",
     "combo_weapons",
     "sprinting",
     "auto_aim",
@@ -1403,6 +1408,16 @@ fn gameplay_rows(language: &str) -> Vec<RowSpec> {
             defaults.puppet_radar.word(),
         ),
         RowSpec::new(
+            "puppet_radar_offset",
+            "Puppet radar offset Y",
+            RowKind::Range {
+                min: -200.0,
+                max: 200.0,
+                step: 5.0,
+            },
+            &defaults.puppet_radar_offset.to_string(),
+        ),
+        RowSpec::new(
             "combo_weapons",
             "Combo weapons",
             RowKind::Toggle,
@@ -1775,6 +1790,10 @@ fn values_of(settings: &GameSettings) -> Vec<(String, String)> {
     }
     out.push(("puppet_radar".to_owned(), g.puppet_radar.word().to_owned()));
     out.push((
+        "puppet_radar_offset".to_owned(),
+        g.puppet_radar_offset.to_string(),
+    ));
+    out.push((
         "vertical_weapons_list".to_owned(),
         on_off(g.vertical_weapons_list).to_owned(),
     ));
@@ -1994,6 +2013,9 @@ pub fn build_screen_with_all_rows(
     if quality_row_fits && screen.row(QUALITY_PRESET_ROW).is_some() {
         screen.link_preset(link)?;
     }
+    if current.video.anti_aliasing.is_none() {
+        screen.leave_unchosen("msaa");
+    }
     Ok(screen)
 }
 
@@ -2035,6 +2057,7 @@ pub fn options_hub(screen: &SettingsScreen) -> Result<OptionsHub, String> {
 fn read_back(
     screen: &SettingsScreen,
     base: &GameSettings,
+    msaa_unchosen: bool,
     value: impl Fn(&SettingsScreen, &str) -> Option<String>,
 ) -> Result<GameSettings, String> {
     // A row the screen does not have (see `build_screen_without`) keeps the value of `base`.
@@ -2088,13 +2111,8 @@ fn read_back(
         .position(|w| *w == msaa)
         .and_then(|level| u8::try_from(level).ok())
         .ok_or_else(|| format!("msaa {msaa:?} is not an anti-aliasing level"))?;
-    // The level the row shows before any choice is no choice: it stays unchosen (the install's own level applies).
-    let shown_default = shown_aa_word(DEFAULT_AA_LEVEL);
-    s.video.anti_aliasing = if msaa == shown_default && base.video.anti_aliasing.is_none() {
-        None
-    } else {
-        Some(level)
-    };
+    // A level nobody chose is not saved (the install's own level applies); choosing a quality preset chooses one.
+    s.video.anti_aliasing = if msaa_unchosen { None } else { Some(level) };
     let crumbs = get("crumbs")?;
     let word = CRUMB_WORDS
         .iter()
@@ -2148,6 +2166,10 @@ fn read_back(
     let radar = get("puppet_radar")?;
     s.gameplay.puppet_radar = RadarPlace::from_word(&radar)
         .ok_or_else(|| format!("puppet_radar {radar:?} is not a place"))?;
+    let offset = get("puppet_radar_offset")?;
+    s.gameplay.puppet_radar_offset = offset
+        .parse()
+        .map_err(|_| format!("puppet_radar_offset {offset:?} is not a number"))?;
     let whole_i = |id: &str| -> Result<i32, String> {
         get(id)?
             .parse::<i32>()
@@ -2254,7 +2276,10 @@ pub fn applied_settings_over(
     screen: &SettingsScreen,
     base: &GameSettings,
 ) -> Result<GameSettings, String> {
-    read_back(screen, base, |s, id| s.applied(id).map(str::to_owned))
+    let msaa_unchosen = screen.is_unchosen_applied("msaa");
+    read_back(screen, base, msaa_unchosen, |s, id| {
+        s.applied(id).map(str::to_owned)
+    })
 }
 
 /// The settings with the player's **pending** edits: for a live preview (the UI scale, the text size) before Apply.
@@ -2273,7 +2298,10 @@ pub fn pending_settings_over(
     screen: &SettingsScreen,
     base: &GameSettings,
 ) -> Result<GameSettings, String> {
-    read_back(screen, base, |s, id| s.pending(id).map(str::to_owned))
+    let msaa_unchosen = screen.is_unchosen("msaa");
+    read_back(screen, base, msaa_unchosen, |s, id| {
+        s.pending(id).map(str::to_owned)
+    })
 }
 
 // ------------------------------------------------------------------------ the options file

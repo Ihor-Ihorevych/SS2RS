@@ -61,6 +61,7 @@ fn everything_different() -> GameSettings {
         prefers_third_person: true,
         vertical_weapons_list: true,
         puppet_radar: crate::radar::RadarPlace::RightBottom,
+        puppet_radar_offset: 25,
         mouse_sensitivity: 2.5,
         invert_mouse: true,
         mouse_smoothing: false,
@@ -1660,8 +1661,11 @@ fn the_quality_row_on_the_video_page_sets_the_graphics_rows_and_the_anti_aliasin
     assert_eq!(screen.pending("msaa"), Some("off"));
     screen.set_text("quality_preset", "ultra").unwrap();
     assert_eq!(screen.pending("msaa"), Some("4x"));
-    // 4x is the level the row shows when nothing was chosen, so it stays unchosen (the install's own level applies)
-    assert_eq!(pending_settings(&screen).unwrap().video.anti_aliasing, None);
+    // choosing a preset chooses its anti-aliasing too, also at 4x, the level the row shows before any choice
+    assert_eq!(
+        pending_settings(&screen).unwrap().video.anti_aliasing,
+        Some(2)
+    );
     screen.set_text("quality_preset", "medium").unwrap();
     assert_eq!(screen.pending("msaa"), Some("2x"));
     assert_eq!(
@@ -1706,7 +1710,7 @@ fn the_default_settings_button_of_the_video_page_puts_the_quality_back_to_the_de
         quality: QualitySettings::preset(QualityTier::Low),
         ..GameSettings::default()
     });
-    assert_eq!(screen.applied("quality_preset"), Some("custom")); // low graphics rows with the default 4x anti-aliasing
+    assert_eq!(screen.applied("quality_preset"), Some("low")); // anti-aliasing nobody chose counts as the preset's
     screen.reset_row("quality_preset").unwrap();
     assert_eq!(
         pending_settings(&screen).unwrap().quality,
@@ -2120,4 +2124,80 @@ fn the_output_device_is_chosen_saved_and_kept_while_it_is_unplugged() {
     // Words without the value the row holds are refused.
     let mut screen = screen_for(&loaded);
     assert!(!screen.set_choices(OUTPUT_DEVICE_ROW, output_device_words(&[], None)));
+}
+
+#[test]
+fn anti_aliasing_nobody_chose_counts_as_the_preset_and_is_not_saved() {
+    let low = GameSettings {
+        quality: QualitySettings::preset(QualityTier::Low),
+        ..GameSettings::default()
+    };
+    assert_eq!(low.video.anti_aliasing, None);
+    let screen = screen_for(&low);
+    assert_eq!(screen.applied("quality_preset"), Some("low"));
+    let back = applied_settings_over(&screen, &low).unwrap();
+    assert_eq!(back.video.anti_aliasing, None);
+}
+
+#[test]
+fn a_capped_preset_keeps_the_cap_and_still_reads_as_the_preset() {
+    let mut screen = default_screen();
+    screen.cap_presets("render_scale", 0.75);
+    screen.set_text("quality_preset", "ultra").unwrap();
+    assert_eq!(
+        pending_settings(&screen).unwrap().quality.render_scale,
+        0.75
+    );
+    assert_eq!(screen.pending("quality_preset"), Some("ultra"));
+}
+
+#[test]
+fn the_radar_offset_is_a_row_that_is_saved() {
+    let mut screen = default_screen();
+    screen.set_text("puppet_radar_offset", "-35").unwrap();
+    let chosen = pending_settings(&screen).unwrap();
+    assert_eq!(chosen.gameplay.puppet_radar_offset, -35);
+    let back = GameSettings::default().with_options_text(&chosen.options_text());
+    assert_eq!(back.gameplay.puppet_radar_offset, -35);
+}
+
+#[test]
+fn the_choice_words_and_buttons_go_through_the_text_tables() {
+    let mut screen = default_screen();
+    let mut hub = options_hub(&screen).unwrap();
+    labels::localize(&mut screen, Some(&mut hub), &|t| {
+        let key = t.split_once('=').unwrap().0;
+        match key {
+            "VideoOptions.opslDisplayMode.Option01" => "Fenster".to_owned(),
+            "VideoOptions.btnDefaultSettings.Name" => "STANDARD".to_owned(),
+            _ => t.split_once('=').unwrap().1.to_owned(),
+        }
+    });
+    screen.set_text("window_mode", "windowed").unwrap();
+    assert_eq!(
+        screen.display_value("window_mode").as_deref(),
+        Some("Fenster")
+    );
+    assert_eq!(screen.pending("window_mode"), Some("windowed"));
+    assert_eq!(hub.buttons.defaults, "STANDARD");
+    assert_eq!(hub.buttons.apply, "APPLY");
+}
+
+#[test]
+fn a_word_has_the_originals_option_key_where_its_box_says_the_same() {
+    let key = |id, word, shown| labels::word_key(id, word, shown);
+    assert_eq!(
+        key("puppet_radar", "left middle", "Left middle").as_deref(),
+        Some("GameOptions.opslShowPuppetRadar.Option05")
+    );
+    assert_eq!(
+        key("sam_voice", "off", "Off").as_deref(),
+        Some("GameOptions.opslSamVoice.Option01")
+    );
+    assert_eq!(
+        key("shadows", "low", "Low").as_deref(),
+        Some("SS2RSOptions.Word.Low")
+    );
+    assert_eq!(key("resolution", "1920x1080", "1920x1080"), None);
+    assert_eq!(key("language", "deu", "Deutsch"), None);
 }

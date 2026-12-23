@@ -5,7 +5,9 @@
 //! caption reads as its English text; a language pack or a mod that brings tables is picked up. This module says which key each row of our screen has,
 //! where the original has the matching box, and translates the captions of a built screen through a lookup the host gives it.
 //!
-//! The words a choice row offers (`Windowed`, `Low`, ...) and the buttons' captions are not translated yet.
+//! The words the rows offer and the buttons under them go the same way (T10-143): a word of one of the original's boxes has that box's key
+//! (`<Screen>.<gadget>.Option<NN>`), any other word of ours a key `SS2RSOptions.Word.<Word>`, which `ss2_ui::l10n::own_table` carries in German.
+//! The stored values stay English.
 
 use ss2_ui::options_hub::OptionsHub;
 use ss2_ui::settings_model::SettingsScreen;
@@ -44,6 +46,8 @@ pub fn row_key(id: &str) -> Option<&'static str> {
         "npc_subtitles" => "GameOptions.opslNpcSubtitles.Name",
         "combo_weapons" => "GameOptions.opslUseComboWeapons.Name",
         "sprinting" => "GameOptions.opslEnableSprinting.Name",
+        "puppet_radar" => "GameOptions.opslShowPuppetRadar.Name",
+        "puppet_radar_offset" => "AdvancedOptions.isRadarOffsetY.Name",
         // Ours: the original has no language row.
         "language" => "SS2RSOptions.opslLanguage.Name",
         "connection_type" => "NetworkOptions.opslConnectionType.Name",
@@ -51,6 +55,47 @@ pub fn row_key(id: &str) -> Option<&'static str> {
         "max_bps_up" => "NetworkOptions.islMaxBPSUp.Name",
         _ => return None,
     })
+}
+
+/// The key of word `word` of row `id`: the option of the original's box that says the same, or one of our own. `None` for a word that is a number
+/// or a name (a resolution, a language), which is not translated.
+pub fn word_key(id: &str, word: &str, shown: &str) -> Option<String> {
+    let yes_no = || ["on", "off"].iter().position(|w| *w == word);
+    let at = |words: &[&str]| words.iter().position(|w| *w == word);
+    let original = match id {
+        "netricsa_voice" | "netricsa_subtitles" | "sam_voice" | "sam_subtitles" | "npc_voice"
+        | "npc_subtitles" | "combo_weapons" | "sprinting" | "menu_music" | "vsync" => {
+            row_key(id).zip(yes_no())
+        }
+        "window_mode" => row_key(id).zip(at(&["exclusive", "windowed", "borderless"])),
+        "max_fps" => row_key(id).zip(at(&["no limit"])),
+        "msaa" => row_key(id).zip(at(&["off"])),
+        // The original's five levels and Custom; ours has no Minimum, and its Ultra is not the original's Maximum by name.
+        "quality_preset" => row_key(id).zip(match word {
+            "low" => Some(1),
+            "medium" => Some(2),
+            "high" => Some(3),
+            "custom" => Some(5),
+            _ => None,
+        }),
+        "voice_level" => row_key(id).zip(at(&["low", "high"])),
+        "crumbs" => row_key(id).zip(at(&["none", "low", "optimal", "high", "maximum"])),
+        "puppet_radar" => row_key(id).zip(
+            crate::radar::RadarPlace::WORDS
+                .iter()
+                .position(|w| w.0 == word),
+        ),
+        "connection_type" => row_key(id).zip(at(&["56k modem", "ISDN", "Cable/ADSL", "Custom"])),
+        _ => None,
+    };
+    if let Some((name_key, n)) = original {
+        let gadget = name_key.strip_suffix(".Name")?;
+        return Some(format!("{gadget}.Option{n:02}"));
+    }
+    let a_word = id != "language"
+        && !shown.is_empty()
+        && shown.chars().all(|c| c.is_ascii_alphabetic() || c == ' ');
+    a_word.then(|| format!("SS2RSOptions.Word.{}", shown.replace(' ', "")))
 }
 
 /// The key of the caption of the page titled `title` (the titles [`super::options_hub`] gives), or `None` for a page the original has no screen for.
@@ -80,7 +125,34 @@ pub fn localize(
         let text = translate(&tagged);
         screen.set_label(&id, &text);
     }
+    let rows: Vec<String> = (0..screen.tab_names().len())
+        .flat_map(|tab| screen.rows_in(tab).iter().map(|r| r.id.clone()))
+        .collect();
+    for id in rows {
+        let labels: Vec<(String, String)> = screen
+            .words_of(&id)
+            .into_iter()
+            .filter_map(|(word, shown)| {
+                let key = word_key(&id, &word, &shown)?;
+                let text = translate(&format!("{key}={shown}"));
+                (text != shown).then_some((word, text))
+            })
+            .collect();
+        screen.set_value_labels(&id, labels);
+    }
     if let Some(hub) = hub {
+        let buttons = &mut hub.buttons;
+        for (key, caption) in [
+            ("VideoOptions.btnAutoDetect.Name", &mut buttons.auto_detect),
+            (
+                "VideoOptions.btnDefaultSettings.Name",
+                &mut buttons.defaults,
+            ),
+            ("VideoOptions.btnApply.Name", &mut buttons.apply),
+            ("SS2RSOptions.Word.Back", &mut buttons.back),
+        ] {
+            *caption = translate(&format!("{key}={caption}"));
+        }
         for page in &mut hub.pages {
             if let Some(key) = page_key(&page.title) {
                 page.title = translate(&format!("{key}={}", page.title));
