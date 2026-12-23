@@ -20,7 +20,7 @@ Prerequisites: [`mechanism-classes-movers.md`](mechanism-classes-movers.md) (the
 - **Reading.** Read in full (original game DLLs, the same build as the other specs; nothing run): `CBouncerEntity::OnHullTouched`, `CBaseEntity::DoJump`, the legged `DoJump`, `GetAirControlVelocityMultiplier`, `GetDesiredMovingSpeed`, the air-control part of the legged `LerpToDesiredVelocityAndLook`, `CBarrierFieldEntity::Enable`, `Disable`, `SetupDefaultCollision`, `CancelCollision` and the virtual table, the setters of `CGenericMotorEntity`, the engine's `CGenericMotorJoint` (`SetValues`, the per-axis setters, `GetJik`'s tail) and `CJointLimit` (`AddLinearLimit`, the constructor), the four joint templates' `CreateJoint`, `CExternalJointEntity::OnCreate`, `OnJointOverload` and the end of `LinkTargets`, the engine function that tests the break force, and `CDiamondHandEntity::OnStep`, `OnReceiveDamage`, `GetHealthRatio`, `OpenedHandOscilator`, `SetupOpenedAnimationRatio`, `Disable`. The decisive float decisions (the opened ratio formula and its two thresholds, the strings of the events, the bounce speed unit constants) were checked in the instruction listing.
 - **Names.** Template member names come from the engine DLL's own strings (`jt_fLo_H` and the like, section 4.3); the enumeration `ChainPositionType` from its name strings (the declaration order is the reverse of the string pool order, the same rule as in `puppet-record-members.md`).
 - **Data.** The counts quoted from `mechanism-classes-movers.md` (71 bouncers, 825 barrier fields, 43 motors, 93 external joints, 14 diamond hands) are those of `tools/re/mechanism_classes_verify.py`; this page adds no new count that needs a script.
-- **Not checked:** no run-time check, the unread part of the legged step, `ConnectBeamWithEntity` and `GetRandomBeamPassingDiamond` in detail.
+- **Not checked:** no run-time check, the unread part of the legged step, the flare's look in the running game.
 
 ## Layout / rules
 
@@ -109,7 +109,14 @@ So the break force is a **force** (mass times length per second squared, as the 
 
 **6.4 `ChainPositionType`**: 0 `CPT_FAKE`, 1 `CPT_FIRST`, 2 `CPT_LINK`, 3 `CPT_LAST` (**medium-high**: the names in declaration order; the roles agree with the code above). The 14 hands: 6 fake, 6 link, 1 first, 1 last.
 
-**6.5 Not established:** `ConnectBeamWithEntity` (it orients a beam model from a hand to a target entity's placement with a heading and pitch from the direction and scales its z stretch to the distance; the angle limits it tests were not resolved), `GetRandomBeamPassingDiamond` (valid only on the first hand), `SetupAspects` and the flare, who sets `en_fPathLength` and `en_fDistanceToNext` (stored in the world), the meaning of damage type 7, and what the hide flags replicate (T01-385).
+**6.5 The beam placement, the random hand, the flare and the net flags** (T01-385; **medium**).
+
+- **`ConnectBeamWithEntity(beam, target)`** turns the beam model, at its own position, towards the target's placement: pitch = `asin` of the direction's upward part, heading = `atan2(-x, -z)` of the direction, no roll; the heading is 0 when the direction is nearly vertical (limit value not read). There is **no other angle limit**. The model is stretched by (1, 1, distance). `SetupAspects` calls it for each hand's beam, towards the next hand (for the `CPT_LAST` hand: towards the central diamond), and for the `CPT_FIRST` hand also for its **back beam**, which is placed at the central diamond and points to the hand.
+- **Who sets `en_fPathLength` and `en_fDistanceToNext`:** `OnUpdate` (the editor's rebuild of a changed record); the values are stored in the world, a game only reads them. The first hand walks the chain: `en_fDistanceToNext` = straight distance to the next hand (for `CPT_LAST` to the central diamond), `en_fPathLength` = the sum so far; the walk ends at a `CPT_FAKE` hand, at a missing link or at an entity that is not a diamond hand. A change on any other chain hand walks back to the first and rebuilds from there.
+- **`GetRandomBeamPassingDiamond`** (first hand only, else a warning and null; null too unless the first hand is fully open): collects hands from the first along the chain while each is fully open (ratio exactly 1) and its path length is at most the chain's **target** beam length, and returns one of them at random.
+- **The flare.** Every hand has one, with the record's `ep_cfgFlare`, hot spot (`ep_fFlareHotSpot`), fall-off and coverage. The `CPT_FIRST` hand starts with the record's second colour, the others with the first. Each step the flare's colour moves a small blend (0.1 times a constant that was not read) towards the **second** colour if the hand's `en_fPathLength` is within 0.01 of the smoothed beam length, else towards the **first**. With the data's member order these are `ep_colActive` (first) and `ep_colInactive` (second), which is the reverse of what the names suggest for a lit hand, so the order of the two is **low**.
+- **Damage type 7** is `DMT_KICKING` (`trigger-area-rules.md` section 1): kicks do not open a hand.
+- **Net flags.** Before an update the host records whether the beam and the back beam are hidden and whether the hand's step is enabled. After an update a client applies the two hidden states, and when its step is still on while the host's is off (`Disable`) it hides the beams and stops its step.
 
 ## Invariants
 
@@ -123,7 +130,7 @@ So the break force is a **force** (mass times length per second squared, as the 
 
 1. **The break test** (section 5.3) is read; what is left is a run-time check of a ball joint with the data's break forces (10, 50, 5,000, 1e7): **T01-383** (needs the instrumentation harness).
 2. **Legged air control leftovers** (section 2): whether a NaN wished speed reaches the motion joint (low confidence) and what the solver does with it. The disable-falling-damage flag has no reader in the puppet or player classes, and no falling-damage rule exists there for it to disable (`puppet-damage.md` 6.3).
-3. **The diamond hand's remaining functions** (6.5): **T01-385**.
+3. **The diamond hand's flare colours** (6.5): which of the two record colours is which, and the blend step: **T01-385**.
 4. **Barrier field navigation flag** and the engine's path-finder: **T01-386**.
 5. **Run-time checks**: launch velocities with and without multipliers, the air-control window, motor target-position behaviour with velocity 0, the opened-ratio speed and the beam growth speed, the break of a ball joint: **T01-387** (with T01-174).
 
