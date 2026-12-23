@@ -54,10 +54,16 @@ Forty-eight unit tests in the crate (twenty-two of them new with this task), **r
 
 Twice, in full workspace test runs made while the machine was busy, the `ss2-render` lib test process stalled for over half an hour in its GPU tests (they create devices, and some destroy them, and the tests of one process run in parallel). It did not happen in 25 quiet runs. **Reproduced** by running six copies of the test binary at once, five rounds: **3 of 30 runs hung** (killed at 90 s). Every test that makes or destroys a device now takes one process-wide lock (`gpu::gpu_test_guard`), as the integration tests already did for the software adapter; the same load gives **0 of 30 hangs**. The cause inside wgpu or the driver was not found, so this is a fix of the symptom (devices of one process are no longer created and destroyed at the same time), and nothing says the renderer itself cannot hit it if a game ever does the same from two threads.
 
+## Errors that are not loss, and `--gpu-report` (T04-001b)
+
+`Renderer::checked(what, work)` runs `work` with wgpu error scopes for out-of-memory and validation errors (`gpu_errors.rs`) and logs what it caught, one line each, saying what the game was doing (`what`), what happened and what to do: a card that ran out of memory is told to close programs or lower the texture detail; a refusal by the driver is called a fault of the game or its data, to be reported with the log. Without a scope wgpu's default handler panics with the driver's text. The renderer's own start-up (`Renderer::build`), the level's upload (`Entry::start`) and the pipeline steps of the level entry are inside one; `Renderer::gpu_problems()` counts what was caught. What failed is not drawn and the game goes on.
+
+`ss2-app --gpu-report` (first and only argument) prints every adapter the machine offers with the features each has, then the device the renderer would get (the same report as the log: limits, features, multisampling) and the `limit_problems` it finds, and exits; it opens no window (`ss2_render::gpu::gpu_report`). The backend, power and software choices of the environment apply.
+
 ## Not covered (follow-up T04-001b)
 
 - **A real window.** The windowed path (a lost or outdated surface, a rebuild with a surface) is the same code as the offscreen one plus the surface calls, and the tracker that drives it is tested, but **nothing here opened a window and lost it** (a minimise, a resolution change that makes the surface outdated, Android's suspend and resume).
-- **Features.** The device is created with **no optional features** (so no timestamp queries, T04-019b, and no compressed texture formats, T04-008b); choosing and negotiating them is for those tasks.
-- **Errors other than loss.** Out-of-memory and validation errors are not caught (wgpu's default handler applies); a wgpu error scope around resource creation is for the loader and streaming work (T04-003b).
-- **Settings.** The choices are environment variables; a settings-file entry and a menu are for the settings screen (T10-012b). There is no `--gpu-report` command-line switch yet, only the log.
+- **Features.** Timestamp queries are asked for where the adapter has them (T04-019b); compressed texture formats (T04-008b) are not negotiated beyond BC.
+- **Errors other than loss, elsewhere.** Only the start-up, the level's upload and the pipeline steps of the level entry are inside error scopes (above); an error anywhere else still meets wgpu's default handler. A scope around the loader's own resource creation and streaming is for T04-003b.
+- **Settings.** The choices are environment variables; a settings-file entry and a menu are for the settings screen (T10-012b).
 - **Weak devices.** The downlevel tier has never been needed on any machine used so far.
