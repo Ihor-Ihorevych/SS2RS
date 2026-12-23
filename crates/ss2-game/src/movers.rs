@@ -90,10 +90,8 @@ pub enum MoverKind {
     /// `CMCCircleAroundFoe`: strafe around the foe at a radius inside the current band (section
     /// 3).
     CircleAroundFoe {
-        /// `mc_bCircleRight`: `true` and `false` circle opposite ways. Which way is which on
-        /// screen is the spec's own open question (`behavior-mover-steering.md` section 3: "the
-        /// matrix routine was not read", **medium-low**) — not resolved here either; only that
-        /// the two are opposite is relied on.
+        /// `mc_bCircleRight`: `true` goes to the puppet's own right as it faces the foe, `false` to its left
+        /// (`behavior-mover-steering.md` section 3, T01-281).
         circle_right: bool,
     },
     /// `CMCPatternMoving`: weave towards the foe with a sine heading offset (section 5).
@@ -201,8 +199,8 @@ fn unit_or(v: Vec3, fallback: Vec3) -> Vec3 {
 }
 
 /// Rotate a horizontal vector `v` about the vertical (Y) axis by `theta` radians
-/// (`behavior-mover-steering.md`'s own "heading convention"; the sign is the spec's own
-/// unverified, **medium-low**, convention — module docs on [`MoverKind::CircleAroundFoe`]).
+/// (`behavior-mover-steering.md`'s own "heading convention": a positive angle turns -Z towards -X, that is to the
+/// left of somebody who looks along the vector).
 fn rotate_y(v: Vec3, theta: f32) -> Vec3 {
     let (sin, cos) = theta.sin_cos();
     Vec3::new(v.x * cos + v.z * sin, v.y, -v.x * sin + v.z * cos)
@@ -265,7 +263,7 @@ fn circle_around_foe(ctx: &MoverContext, circle_right: bool) -> SteerOutput {
     let step_len = ctx.speed * ctx.period;
     let dir = if circle_right { 1.0 } else { -1.0 };
     let theta = if radius > 1e-6 {
-        -(step_len / radius) * dir
+        step_len / radius * dir
     } else {
         0.0
     };
@@ -458,6 +456,8 @@ mod tests {
         let right = circle_around_foe(&c, true).goal;
         let left = circle_around_foe(&c, false).goal;
         assert_ne!(right, left, "the two directions must differ");
+        // East of the foe and facing it (west), the puppet's right is north (T01-281).
+        assert!(right.z < 0.0, "{right:?}");
         // Mirrored across the puppet-foe line (the X axis here): same `x` displacement, opposite `z`.
         assert!((right.z + left.z).abs() < 1e-3, "{right:?} vs {left:?}");
     }
