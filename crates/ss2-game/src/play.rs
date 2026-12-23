@@ -63,7 +63,7 @@ use crate::weapon_contact::{self, Touched, WeaponContact};
 use crate::weapon_fire::{self, FireOutcome, Placement};
 use crate::weapon_switch::PlayerWeapons;
 use crate::weights;
-use crate::world_sounds::WorldSound;
+use crate::world_sounds::{Jump, VoiceStep, WorldSound};
 use crate::{campaign::PlayerCarry, chapter_start::PlayerBoot};
 
 /// The player's own [`TargetId`] (T09-035; T09-001 gives the spawned puppets their own distinct
@@ -1346,7 +1346,7 @@ impl PlaySession {
                 self.door_rider = self
                     .gameplay
                     .door_rider_on(self.walker.ground_collider(), self.walker.position);
-                self.hear_walk(stood && walk.jump, walk.rise, dt);
+                self.hear_walk(stood && walk.jump, walk.crouch);
                 self.step_water(dt);
                 // The fall-damage hook (T09-007): `ss2_game::fall_damage` always returns `None`
                 // today (no formula was found, `docs/re/puppet-damage.md`, T01-436 open), but the
@@ -2433,18 +2433,24 @@ impl PlaySession {
 
     /// What the walk just done sounds like (T06-030): a jump, a landing, the footsteps.
     /// `pressed_jump`: the walker stood and was asked to jump.
-    fn hear_walk(&mut self, pressed_jump: bool, rise: f32, dt: f32) {
-        // T07-018: a jump out of the water cries out too when the wish is mostly up.
-        // T09-289: a high auto-jump is heard as a jump too.
-        let jumped = (pressed_jump && self.walker.velocity.y > 0.0)
-            || self
-                .walker
-                .auto_jumped()
-                .is_some_and(|share| share >= ss2_physics::controller::LOUD_AUTO_JUMP)
-            || (self.walker.jumped_from_water() && rise >= crate::fluids::LOUD_SWIM_JUMP);
-        // In the water the player is held, not falling.
-        let held = self.walker.grounded || self.walker.pose() != WaterPose::Land;
-        if let Some(event) = self.voice.moved(held, jumped, dt) {
+    fn hear_walk(&mut self, pressed_jump: bool, crouched: bool) {
+        let pressed = pressed_jump && self.walker.velocity.y > 0.0;
+        let auto = self.walker.auto_jumped();
+        // A jump out of the water has no cry. T09-289: a high auto-jump is heard as a jump.
+        let jump = if self.walker.jumped_from_water() {
+            Some(Jump::Quiet)
+        } else if pressed || auto.is_some_and(|s| s >= ss2_physics::controller::LOUD_AUTO_JUMP) {
+            Some(Jump::Loud)
+        } else {
+            auto.map(|_| Jump::Quiet)
+        };
+        let step = VoiceStep {
+            grounded: self.walker.grounded,
+            swimming: self.walker.pose() != WaterPose::Land,
+            crouched,
+            jump,
+        };
+        if let Some(event) = self.voice.moved(step) {
             self.queue_voice(event);
         }
         // T08-063: another seat's steps are not queued: every machine derives them from the replicated
@@ -2628,7 +2634,8 @@ impl PlaySession {
                 "Death"
             })
         } else if outcome.scaled_amount > 0.0 {
-            self.voice.wounded(outcome.scaled_amount)
+            self.voice
+                .wounded(outcome.scaled_amount, self.breath.is_under())
         } else {
             None
         };
@@ -2697,6 +2704,8 @@ impl PlaySession {
                 }),
         };
         self.vitals = PlayerVitals::spawn(start_health, start_armor);
+        // A new body: its voice starts over.
+        self.voice = Default::default();
         self.recharge = crate::player::Recharge::default();
         self.freezing = crate::hazards::Freezing::default();
         self.leave_water();

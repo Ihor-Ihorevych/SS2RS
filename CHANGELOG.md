@@ -41,6 +41,7 @@ mod author.
 
 ### Fixed
 
+- Your character cries out as in the original: a short drop off a ledge is heard, a swimmer's jump is not, and a wound under water is silent.
 - NETRICSA's first message of a chapter is heard again when the chapter starts over after a death.
 - A level's command to a group of enemies reaches the rest of the group when some of them are dead already.
 - The zixie of 2_3 who brings a crate carries it.

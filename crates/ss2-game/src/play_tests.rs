@@ -3173,6 +3173,10 @@ fn under_water_the_player_dives_and_drowns_once_the_breath_is_used_up() {
     );
     let heard = s.gameplay_mut().take_world_sounds();
     assert!(heard.contains(&WorldSound::Player { event: "Drown" }));
+    // T06-048: under water a wound has one cry.
+    assert!(heard.contains(&WorldSound::Player {
+        event: "WoundWater"
+    }));
     assert!(heard.contains(&WorldSound::Player {
         event: "UnderWaterBubbles"
     }));
@@ -3246,6 +3250,48 @@ fn wading_steps_splash_at_the_surface_and_swimmers_float() {
         "{}",
         under.camera().position
     );
+}
+
+/// T06-048: a swimmer's jump is silent, unlike one on land.
+#[test]
+fn a_jump_out_of_the_water_has_no_cry() {
+    let mut s = flooded(1.8);
+    run(&mut s, &PlayInput::default(), 3.0);
+    let _ = s.gameplay_mut().take_world_sounds();
+    let up = PlayInput {
+        jump: true,
+        ..PlayInput::default()
+    };
+    let mut jumped = false;
+    for _ in 0..60 {
+        s.update(&up, DT);
+        jumped |= s.walker.jumped_from_water();
+    }
+    assert!(jumped, "it did jump out of the water: {}", s.feet());
+    let heard = s.gameplay_mut().take_world_sounds();
+    assert!(!heard.contains(&WorldSound::Player { event: "Jump" }));
+}
+
+/// T06-048: any fall lands aloud, even a short one; walking never does, and nor does the fall of
+/// a body just born.
+#[test]
+fn a_short_drop_lands_aloud_but_not_right_after_a_respawn() {
+    let land = WorldSound::Player { event: "Land" };
+    let mut s = session();
+    run(&mut s, &PlayInput::default(), 1.0);
+    let _ = s.gameplay_mut().take_world_sounds();
+    run(&mut s, &forward(), 3.0);
+    assert!(!s.gameplay_mut().take_world_sounds().contains(&land));
+
+    let drop = |s: &mut PlaySession| {
+        s.teleport(s.feet() + Vec3::Y * 0.6);
+        run(s, &PlayInput::default(), 0.3);
+        assert!(s.grounded());
+        s.gameplay_mut().take_world_sounds()
+    };
+    assert!(drop(&mut s).contains(&land));
+    s.respawn();
+    assert!(!drop(&mut s).contains(&land));
 }
 
 // ---- T09-236: the player's auto-aim -------------------------------------------------------
