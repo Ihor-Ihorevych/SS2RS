@@ -46,7 +46,7 @@ Links `lnkVideoOptions` (to `CMSVideoOptions`), `lnkAudioOptions`, `lnkNetworkOp
 | `sldGamma_OnChange` | applies the gamma immediately (and scrolls the arranger to keep the slider visible) | profiled |
 | `btnApply_OnClick` / `_OnYes` / `_OnNo` | confirm, then `ApplyChanges` + `SyncOptionsFromGadgets` + `SyncOptionsToGadgets`; `_OnNo` resets the gadgets from the variables | read / profiled |
 | `ApplyChanges` | runs the console functions **`gfxRestart`** and **`shaReloadShaders`** (the strings it uses), then `StoreInitValues` | read |
-| `msgKeepSettings_OnYes` / `_OnNo` | the **keep or revert** answer after a display change: yes does nothing more; no runs `gfxRestart` and puts the old resolution back (`RestoreInitDisplayModeValues`, `SetResolutionToGadget`). Which popup raises `msgKeepSettings` is **not seen** (probably the timed yes/no, `menu-classes-popups.md`: T01-203) | read, low |
+| `msgKeepSettings_OnYes` / `_OnNo` | the **keep or revert** answer after a display change: yes does nothing more; no runs `gfxRestart` and puts the old resolution back (`RestoreInitDisplayModeValues`, `SetResolutionToGadget`). **Nothing was found that raises `msgKeepSettings`** (`menu-classes-popups.md` section 3): the pair looks unused | read, low |
 | `btnAutoDetect_OnClick` | **Auto-Detect Quality**: runs the engine's performance test (`gfxTestPerformance`), selects the preset it returns in `opslQuality`, runs the preset (`opslQuality_OnChange`, `SyncCvarsFromQuality`), `gfxRestart`, `shaReloadShaders`, and sets `sha_iRefractionMip` | read in part |
 | `btnAdvancedVideoOptions_OnClick` / `_OnYes` / `_OnNo` | if there are pending changes asks to apply them first; opens `CMSAdvancedVideoOptions` | read |
 | `ExecuteFunc`, `GetAvailableResolutions`, `GetResolutionIndex`, `GetResolutionFromGadget`, `SetResolutionToGadget`, `RestoreInitDisplayModeValues`, `ResetVideoOptions`, `Step` | helpers (`ExecuteFunc`: run a console function by name; `GetResolutionIndex(w, h)`: the index in the list of modes or -1) | read / name |
@@ -200,8 +200,7 @@ Read in the two sync directions of each screen (`Sync...FromGadgets`, `CollectPr
 
 1. The unit of `tex_iMaxSize` and `lmp_iMaxSize` (values 7 to 14; probably the base-2 logarithm of the largest side, **low**): it is read by the engine, not by these screens. The clamp bounds of the sliders and of the lightmap size were not read either.
 2. The name of the game number behind `opslMenuMusic`.
-3. Which popup raises `msgKeepSettings` and its time limit: T01-203.
-4. `CGameOptionsMenuScreen` and `coptionsmenuscreen`: T01-205.
+3. `CGameOptionsMenuScreen` and `coptionsmenuscreen`: T01-205.
 
 ## Test vectors
 
