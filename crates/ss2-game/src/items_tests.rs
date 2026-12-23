@@ -563,3 +563,23 @@ fn a_repair_mends_a_hurt_ride_up_to_its_most_and_nothing_else() {
     assert_eq!(repairs(250.0, 500.0, 500.0), None, "whole");
     assert_eq!(repairs(250.0, 0.0, 500.0), None, "destroyed");
 }
+
+#[test]
+fn the_combo_weapons_item_gives_both_weapons_and_their_ammunition() {
+    // T09-217, `weapon-pickups.md` section 5: the class's own contents, no auto-change.
+    let effect = effect_for_class("CComboWeaponsItemEntity").expect("a known item");
+    let mut vitals = PlayerVitals::default();
+    let mut pickups = PlayerPickups::default();
+    let mut weapons = empty_weapons();
+    let held = weapons.current();
+    let picked = try_apply(effect, &mut vitals, &mut pickups, Some(&mut weapons)).expect("taken");
+    assert_eq!(picked.score, WEAPON_SCORE);
+    for (index, kind, amount) in [(4, AmmoKind::Bullets, 100), (6, AmmoKind::Rockets, 30)] {
+        assert!(weapons.owned().contains(index));
+        assert_eq!(weapons.ammo().count(kind), amount);
+    }
+    assert_eq!(weapons.current(), held);
+    // It is needed again while both are owned.
+    assert!(try_apply(effect, &mut vitals, &mut pickups, Some(&mut weapons)).is_some());
+    assert_eq!(weapons.ammo().count(AmmoKind::Bullets), 200);
+}

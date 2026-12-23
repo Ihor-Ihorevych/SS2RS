@@ -2167,6 +2167,7 @@ const ITEM_LEAVES: &[&str] = &[
     "SUziItemEntity",
     "CFlamerItemEntity",
     "CNapalmItemEntity",
+    "CComboWeaponsItemEntity",
 ];
 
 /// Register every class this module knows (module docs' own scope) on a fresh [`Classes`]
@@ -5444,9 +5445,10 @@ impl GameplayWorld {
         });
         self.item_effects()
             .chain(made)
-            .filter_map(|effect| match effect {
-                ItemEffect::Weapon { index, .. } => Some(index),
-                _ => None,
+            .flat_map(|effect| match effect {
+                ItemEffect::Weapon { index, .. } => vec![index],
+                ItemEffect::ComboWeapons { weapons, .. } => weapons.to_vec(),
+                _ => Vec::new(),
             })
             .collect()
     }
@@ -5497,6 +5499,7 @@ impl GameplayWorld {
                     ItemEffect::Ammo { .. }
                         | ItemEffect::Weapon { .. }
                         | ItemEffect::AmmoPack { .. }
+                        | ItemEffect::ComboWeapons { .. }
                 );
             let picked = if let ItemEffect::Repair { amount } = item.effect {
                 ride.as_deref_mut().filter(|r| r.present()).and_then(|r| {

@@ -222,6 +222,16 @@ pub enum ItemEffect {
         /// `ep_slRepairAmount`, the record's own (`crate::entities` fills it in).
         amount: f32,
     },
+    /// The combo weapons item (`weapon-pickups.md` section 5, T09-217): two weapons, each with its
+    /// ammunition. No world places it, so the contents are the class's own defaults.
+    ComboWeapons {
+        /// The left and the right hand's `WeaponIndex`.
+        weapons: [u16; 2],
+        /// The ammunition of each.
+        kinds: [AmmoKind; 2],
+        /// How much of it the item gives.
+        amounts: [u32; 2],
+    },
 }
 
 /// What a repair item gives when its record does not say (`ep_slRepairAmount`; the data's own say 250).
@@ -454,6 +464,12 @@ pub fn effect_for_class(name: &str) -> Option<ItemEffect> {
             amount: 50,
         },
         // The pack's contents are its record's (`crate::entities` fills them in).
+        // Uzi and rocket launcher, what the class is made with.
+        "CComboWeaponsItemEntity" => ItemEffect::ComboWeapons {
+            weapons: [4, 6],
+            kinds: [Bullets, Rockets],
+            amounts: [100, 30],
+        },
         "SAmmoPackItemEntity" => ItemEffect::AmmoPack {
             amounts: [0; AMMO_INDICES],
         },
@@ -630,6 +646,22 @@ pub fn try_apply(
             }
             WEAPON_SCORE
         }
+        // Always needed. Neither weapon is switched to, and no timed mode starts (the data's
+        // setting lets the player choose).
+        ItemEffect::ComboWeapons {
+            weapons: given,
+            kinds,
+            amounts,
+        } => {
+            let weapons = weapons?;
+            for ((index, kind), amount) in given.into_iter().zip(kinds).zip(amounts) {
+                weapons.give_weapon(index);
+                let inventory = weapons.ammo_mut();
+                inventory.set_cap(kind, ammo_cap(kind));
+                inventory.add(kind, amount);
+            }
+            WEAPON_SCORE
+        }
     };
     pickups.score += score;
     Some(PickedUp {
@@ -692,6 +724,7 @@ pub fn stays_for_others(effect: &ItemEffect, rules: Option<&crate::coop_rules::C
         ItemEffect::Weapon { ammo_kind, .. } => {
             *ammo_kind != Some(AmmoKind::SeriousBombs) && rules.pickup_stays(PickupKind::Weapon)
         }
+        ItemEffect::ComboWeapons { .. } => rules.pickup_stays(PickupKind::Weapon),
         ItemEffect::PowerUp(index) => !matches!(index, PowerUpIndex::Damage | PowerUpIndex::Jump),
         ItemEffect::Treasure { .. }
         | ItemEffect::Life

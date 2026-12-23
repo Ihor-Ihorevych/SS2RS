@@ -848,7 +848,11 @@ pub(crate) fn pickup_label(strings: &StringTable, effect: &ItemEffect) -> Option
             i64::from(*score),
         ),
         // T10-099: a life has its own message ([`HudView::extra_life`]), not a pickup line.
-        ItemEffect::Life | ItemEffect::PowerUp(_) | ItemEffect::Key | ItemEffect::Repair { .. } => {
+        ItemEffect::Life
+        | ItemEffect::PowerUp(_)
+        | ItemEffect::Key
+        | ItemEffect::Repair { .. }
+        | ItemEffect::ComboWeapons { .. } => {
             return None;
         }
         ItemEffect::Ammo { kind, amount } => (
