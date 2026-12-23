@@ -480,15 +480,10 @@ pub(crate) fn prepare(demo: &Demo, tl: &mut Timeline, data: &Path) -> Result<Pre
     let mut session = PlaySession::new(Arc::new(scene), physics);
     // The original's "enemy multiplier" game option is not read from the demo: `SS2_DEMO_ENEMIES`
     // says what the recorded game was played with (T09-782).
-    if let Some(times) = std::env::var("SS2_DEMO_ENEMIES")
-        .ok()
-        .and_then(|v| v.parse().ok())
-    {
-        let rules = session.game_mode_mut().rules_mut();
-        let mut toggles = *rules.toggles();
-        toggles.enemy_multiplier = times;
-        rules.set_toggles(toggles);
-    }
+    play_with_enemies(
+        &mut session,
+        std::env::var("SS2_DEMO_ENEMIES").ok().as_deref(),
+    );
     session
         .spawn_gameplay_entities(&wld_bytes)
         .map_err(|e| format!("{world}: entities: {e}"))?;
@@ -1314,9 +1309,38 @@ fn report(
     r
 }
 
+/// Give the session the "enemy multiplier" that `times` names (the value of `SS2_DEMO_ENEMIES`); without a value, or
+/// with one that is no number, the game keeps its own.
+fn play_with_enemies(session: &mut PlaySession, times: Option<&str>) {
+    let Some(times) = times.and_then(|v| v.trim().parse().ok()) else {
+        return;
+    };
+    let rules = session.game_mode_mut().rules_mut();
+    let mut toggles = *rules.toggles();
+    toggles.enemy_multiplier = times;
+    rules.set_toggles(toggles);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T09-782: `SS2_DEMO_ENEMIES` reaches the rules the spawners read; anything but a number changes nothing.
+    #[test]
+    fn the_recorded_enemy_multiplier_is_played_with() {
+        let mut session = PlaySession::new(
+            Arc::new(ss2_world::scene::LevelScene::test_room()),
+            ss2_physics::query::QueryWorld::new(),
+        );
+        let multiplier = |s: &mut PlaySession| s.game_mode_mut().rules_mut().enemy_multiplier(1);
+        let own = multiplier(&mut session);
+        for nothing in [None, Some(""), Some("many")] {
+            play_with_enemies(&mut session, nothing);
+            assert_eq!(multiplier(&mut session), own, "{nothing:?}");
+        }
+        play_with_enemies(&mut session, Some("3"));
+        assert_eq!(multiplier(&mut session), 3);
+    }
 
     #[test]
     fn damage_taken_sums_the_drops_and_counts_deaths() {

@@ -48,6 +48,7 @@ use ss2_core::math::{Quat, Vec3};
 use ss2_sim::{EntityId, MemberKey, Record, RecordValue, Transform, World};
 
 use super::{GameplayWorld, MAX_SPAWNS_PER_THINK};
+use crate::chapter_maxes::LevelLimit;
 use crate::difficulty::Effective;
 use crate::senses::Sensitivity;
 use crate::spawn_shapes::{
@@ -609,10 +610,11 @@ pub(super) struct SpawnSlots {
     /// `GetEnemyMultiplier()`: the session's enemy multiplier. At 1 (single player) the lag-factor
     /// gate is off and the container counts, which are always 0, decide.
     multiplier: i32,
-    /// The current chapter's limit of evil spawnees: `ChapterMaxes.txt`'s entry for it, else its
-    /// own `ep_ctMaxEvilSpawneesAtOnce`; `None` is the 10,000 "no limit" of nearly every chapter,
-    /// which the lag-factor gate reads as 30.
-    chapter_limit: Option<f32>,
+    /// The level's limit of evil spawnees at once out of `ChapterMaxes.txt` (T09-788,
+    /// [`crate::chapter_maxes`]); `None` leaves it to the current chapter's own.
+    level_limit: Option<LevelLimit>,
+    /// `sgp_iEnemyMaxMultiplier`, per cent: what the level's limit is scaled by.
+    max_multiplier: i32,
     /// The level is one of the three arenas (`7_3` to `7_5`), whose spawners the original never
     /// multiplies (T09-560, [`is_arena_level`]).
     arena_level: bool,
@@ -640,7 +642,8 @@ impl Default for SpawnSlots {
             waiting: [Vec::new(), Vec::new(), Vec::new()],
             lag: 0.0,
             multiplier: 1,
-            chapter_limit: None,
+            level_limit: None,
+            max_multiplier: 100,
             arena_level: false,
             curves: SpawnCurves::default(),
         }
@@ -754,10 +757,26 @@ impl GameplayWorld {
         self.slots.arena_level = arena;
     }
 
-    /// The current chapter's limit of evil spawnees at once, for the lag-factor gate (module
-    /// docs); `None` is "no limit set" (the gate then uses 30).
-    pub fn set_chapter_spawn_limit(&mut self, limit: Option<f32>) {
-        self.slots.chapter_limit = limit;
+    /// The level's limit of evil spawnees at once under an enemy multiplier (T09-788,
+    /// [`crate::chapter_maxes`]); `None`: the current chapter's own, else 30.
+    pub fn set_level_spawn_limit(&mut self, limit: Option<LevelLimit>) {
+        self.slots.level_limit = limit;
+    }
+
+    /// The session's "enemy max multiplier" option (`sgp_iEnemyMaxMultiplier`), per cent: it scales the
+    /// level's limit.
+    pub fn set_enemy_max_multiplier(&mut self, percent: i32) {
+        self.slots.max_multiplier = percent;
+    }
+
+    /// How many evil spawnees the lag-factor gate allows at once.
+    fn lag_limit(&self) -> f32 {
+        match self.slots.level_limit {
+            Some(limit) => limit.at(self.slots.max_multiplier) as f32,
+            None => self
+                .current_chapter_evil_limit()
+                .map_or(DEFAULT_LAG_LIMIT, |limit| limit as f32),
+        }
     }
 
     /// The world info's lag factor (`en_fEnemyLagFactor`): diagnostics and tests.
@@ -946,6 +965,12 @@ impl GameplayWorld {
             pace: None,
         };
         if let Some(plan) = plan {
+            if plan.turret {
+                runtime.lag_factor = 0.0;
+                runtime.delay_initial = 0.0;
+                runtime.delay_group = 0.0;
+                runtime.pace = Some((0.0, now));
+            }
             if plan.random_start {
                 runtime.delay_initial = self.spawn_fresh.next_fraction() * INITIAL_DELAY_SPREAD;
             }
@@ -1298,7 +1323,7 @@ impl GameplayWorld {
     /// `IsSpawningAllowed(spawner)` (`spawner-state-machine.md` section 9,
     /// `mechanism-classes-world-info.md` section 3). With the enemy multiplier above 1 the
     /// lag-factor gate decides for every limited type: the spawner's own lag factor added to the
-    /// world's must stay below the chapter's limit, and only an allowed spawn commits the sum.
+    /// world's must not pass the limit, and only an allowed spawn commits the sum.
     /// Otherwise (single player) an evil spawn adds its lag factor unconditionally and the occupied
     /// container's count is compared with the limit: **the occupied containers are never filled in
     /// the original** (section 10), so the count is 0 and the spawn is allowed.
@@ -1312,8 +1337,7 @@ impl GameplayWorld {
         }
         if self.slots.multiplier > 1 {
             let candidate = lag_factor + self.slots.lag;
-            let limit = self.slots.chapter_limit.unwrap_or(DEFAULT_LAG_LIMIT);
-            if candidate >= limit {
+            if candidate > self.lag_limit() {
                 return false;
             }
             self.slots.lag = candidate;

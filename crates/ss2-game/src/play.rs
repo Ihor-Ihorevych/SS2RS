@@ -641,6 +641,8 @@ impl PlaySession {
         self.gameplay
             .set_spawn_effective(self.effective_difficulty());
         self.gameplay.set_enemy_multiplier(multiplier);
+        self.gameplay
+            .set_enemy_max_multiplier(rules.toggles().enemy_max_multiplier);
         self.gameplay.set_coop_strength(strength);
     }
 
@@ -752,8 +754,18 @@ impl PlaySession {
             Ok(curves) => self.gameplay.set_spawn_curves(curves),
             Err(e) => tracing::warn!("spawning params: {e}; the retail curves are used"),
         }
+        // The game's tables call a level by its world, which is not always the id (T09-788).
+        let world = crate::chapter_maxes::world_name(vfs, level);
+        match crate::chapter_maxes::ChapterMaxes::read(vfs) {
+            Ok(maxes) => {
+                let first = self.gameplay.first_chapter_name();
+                let limit = maxes.and_then(|m| m.level_limit(&world, first));
+                self.gameplay.set_level_spawn_limit(limit);
+            }
+            Err(e) => tracing::warn!("chapter maxima: {e}; the chapters' own limits are used"),
+        }
         match crate::spawner_tweaks::SpawnerTweakTable::read(vfs) {
-            Ok(table) => self.gameplay.apply_spawner_tweaks(&table.for_level(level)),
+            Ok(table) => self.gameplay.apply_spawner_tweaks(&table.for_level(&world)),
             Err(e) => {
                 tracing::warn!("spawner tweaks: {e}; the spawners keep the level's values");
                 0

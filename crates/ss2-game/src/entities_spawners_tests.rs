@@ -289,16 +289,16 @@ fn the_waiting_container_holds_a_running_evil_spawner_until_it_has_made_them_all
 
 #[test]
 fn a_refused_spawner_retries_every_half_second_until_a_death_hands_the_lag_back() {
-    // Enemy multiplier 2 turns the lag-factor gate on: lag factor 1 per spawner, limit 1.5.
+    // Enemy multiplier 2 turns the lag-factor gate on: lag factor 1 per enemy, one enemy at once.
     let (mut world, id) = world_with(&Spec::new(2, 1));
     world.set_enemy_multiplier(2);
-    world.set_chapter_spawn_limit(Some(1.5));
+    world.set_level_spawn_limit(Some(LevelLimit::Fixed(1)));
     assert!(world.trigger_spawner_simple(id, &effective()));
     let made = run_for(&mut world, 3.0);
     assert_eq!(
         made.len(),
         1,
-        "the second is refused: 1 + 1 is not below 1.5"
+        "the first fills the limit, the second would pass it"
     );
     assert_eq!(world.enemy_lag_factor(), 1.0);
     let (_, due) = world.spawner_state(id).unwrap();
@@ -316,10 +316,91 @@ fn a_refused_spawner_retries_every_half_second_until_a_death_hands_the_lag_back(
     assert!(later[0].0 - at <= f64::from(SLOT_RETRY_SECONDS) + 1.0 + hops(6.0) + 2.0 * TICK);
 }
 
+/// T09-788: what a multiplied spawner of `total` has made when it is held back.
+fn made_at_once(world: &mut GameplayWorld, id: EntityId) -> usize {
+    world.set_enemy_multiplier(2);
+    assert!(world.trigger_spawner_simple(id, &effective()));
+    run_for(world, 90.0).len()
+}
+
+#[test]
+fn a_multiplied_level_holds_as_many_enemies_as_its_limit_says() {
+    // Thirty twice over, all wanted at once: the limit itself is still allowed.
+    let limited = |limit, percent| {
+        let (mut world, id) = world_with(&Spec::new(30, 1));
+        world.set_level_spawn_limit(limit);
+        world.set_enemy_max_multiplier(percent);
+        made_at_once(&mut world, id)
+    };
+    assert_eq!(limited(Some(LevelLimit::Scaled(20)), 100), 20);
+    assert_eq!(limited(Some(LevelLimit::Scaled(20)), 50), 10);
+    assert_eq!(limited(None, 50), 30, "no limit stored: thirty, unscaled");
+}
+
+#[test]
+fn the_current_chapters_own_limit_holds_where_the_file_has_none() {
+    let info = Record::new(1, "CWorldInfoEntity").member(
+        "CWorldInfoEntity",
+        "2",
+        RecordValue::Ref(Some(2)),
+    );
+    let chapter = |evil| {
+        Record {
+            placement: Some(Transform::from_translation([0.0, 0.0, 0.0])),
+            ..Record::new(2, "CChapterInfoEntity")
+        }
+        .member("CChapterInfoEntity", "6", RecordValue::Int(evil))
+        .member(
+            "CChapterInfoEntity",
+            "7",
+            RecordValue::Text("Chapter007".into()),
+        )
+    };
+    let made = |evil| {
+        let mut world = GameplayWorld::new();
+        let records = [
+            info.clone(),
+            chapter(evil),
+            spawner(100, 200, &Spec::new(30, 1)),
+            puppet(200),
+        ];
+        let report = world.spawn_records(&records);
+        assert_eq!(world.first_chapter_name(), "Chapter007");
+        world.start_first_chapter();
+        made_at_once(&mut world, report.entities[2].1.unwrap())
+    };
+    assert_eq!(made(7), 7);
+    assert_eq!(made(10_000), 30, "ten thousand means none");
+}
+
+#[test]
+fn a_turret_under_a_multiplier_comes_at_once_and_takes_no_place() {
+    let slow = Spec {
+        initial: 5.0,
+        single: 5.0,
+        group_delay: 5.0,
+        ..Spec::new(3, 1)
+    };
+    let turret = Record {
+        class: "STurretCharacterEntity".into(),
+        ..puppet(200)
+    };
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[spawner(100, 200, &slow), turret]);
+    let id = report.entities[0].1.unwrap();
+    world.set_enemy_multiplier(3);
+    world.set_level_spawn_limit(Some(LevelLimit::Fixed(1)));
+    assert!(world.trigger_spawner_simple(id, &effective()));
+    let made = run_for(&mut world, 6.0);
+    assert_eq!(made.len(), 3, "not multiplied, not held back");
+    assert!(made[0].0 < 0.2, "no first wait: {}", made[0].0);
+    assert_eq!(world.enemy_lag_factor(), 0.0);
+}
+
 #[test]
 fn with_the_single_player_multiplier_nothing_is_refused_and_the_lag_factor_round_trips() {
     let (mut world, id) = world_with(&Spec::new(3, 3));
-    world.set_chapter_spawn_limit(Some(1.0));
+    world.set_level_spawn_limit(Some(LevelLimit::Fixed(1)));
     assert!(world.trigger_spawner_simple(id, &effective()));
     let made = run_for(&mut world, 1.0);
     assert_eq!(

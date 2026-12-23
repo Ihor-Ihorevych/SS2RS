@@ -85,8 +85,8 @@ pub struct GameRuleToggles {
     /// game (default -1, "not set", read as 0).
     pub enemy_multiplier_per_player: i32,
     /// `sgp_iEnemyMaxMultiplier` (T09-053): the "enemy max multiplier" slider, per cent (default
-    /// 100). Stored and replicated with the rest; no consumer was found in the original's code
-    /// that was read, so nothing in the engine reads it yet.
+    /// 100): scales how many enemies a level may have at once under a multiplier (T09-788,
+    /// [`crate::chapter_maxes`]).
     pub enemy_max_multiplier: i32,
     /// `sgp_iExtraEnemyStrength` (T09-055): per cent of extra toughness of every enemy (default 0).
     pub extra_enemy_strength: i32,

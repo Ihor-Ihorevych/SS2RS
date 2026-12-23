@@ -151,7 +151,14 @@ pub(super) struct Chapters {
     shut_down: usize,
     /// The chapters with `en_bAutoFallDown` off.
     no_fall_down: BTreeSet<EntityId>,
+    /// `en_strName` of the first chapter.
+    first_name: String,
+    /// `ep_ctMaxEvilSpawneesAtOnce` of the chapters that have one (six of the retail game's).
+    evil_limits: BTreeMap<EntityId, i32>,
 }
+
+/// The `ep_ctMaxEvilSpawneesAtOnce` that means "no limit".
+const NO_EVIL_LIMIT: i64 = 10_000;
 
 impl Chapters {
     /// Whether `id` is one of the level's chapters.
@@ -183,6 +190,7 @@ impl GameplayWorld {
             .filter_map(|&(oid, e)| Some((oid, e?)))
             .collect();
         let chapter_class = self.classes.player_start;
+        let mut names: BTreeMap<EntityId, &String> = BTreeMap::new();
         for (record, &(_, id)) in records.iter().zip(report.entities.iter()) {
             let Some(id) = id else { continue };
             if let Some(chapter) = linked(record, &MemberKey::named("SBaseEntity", "1"), &entity_of)
@@ -213,6 +221,18 @@ impl GameplayWorld {
             if matches!(fall, Some(RecordValue::Int(0))) {
                 self.chapters.no_fall_down.insert(id);
             }
+            match record.find(&MemberKey::named("CChapterInfoEntity", "6")) {
+                Some(&RecordValue::Int(limit)) if limit != NO_EVIL_LIMIT => {
+                    let limit = i32::try_from(limit).unwrap_or(i32::MAX);
+                    self.chapters.evil_limits.insert(id, limit);
+                }
+                _ => {}
+            }
+            if let Some(RecordValue::Text(name)) =
+                record.find(&MemberKey::named("CChapterInfoEntity", "7"))
+            {
+                names.insert(id, name);
+            }
             if let Some(next) = linked(
                 record,
                 &MemberKey::named("CChapterInfoEntity", "2"),
@@ -224,6 +244,20 @@ impl GameplayWorld {
                 self.chapters.next_level.insert(id, path);
             }
         }
+        if let Some(name) = self.chapters.first.and_then(|first| names.get(&first)) {
+            self.chapters.first_name = (*name).clone();
+        }
+    }
+
+    /// The name of the level's first chapter; empty without one.
+    pub(crate) fn first_chapter_name(&self) -> &str {
+        &self.chapters.first_name
+    }
+
+    /// The current chapter's own limit of evil spawnees at once, if it has one.
+    pub(super) fn current_chapter_evil_limit(&self) -> Option<i32> {
+        let current = self.chapters.current?;
+        self.chapters.evil_limits.get(&current).copied()
     }
 
     /// The level start's chapter boot (module docs): the chapter to start (the first, or the one

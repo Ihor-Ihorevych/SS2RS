@@ -383,7 +383,7 @@ pub struct RulesSettings {
     pub enemy_multiplier_per_player: i32,
     /// `sgp_iEnemyStrengthPerPlayer`, per cent of extra toughness per extra player (co-op).
     pub enemy_strength_per_player: i32,
-    /// `sgp_iEnemyMaxMultiplier`: no row (nothing reads it yet); kept as it is.
+    /// `sgp_iEnemyMaxMultiplier`, per cent (T09-788): no row yet; kept as it is.
     pub enemy_max_multiplier: i32,
     /// `sgp_bRespawnInPlaceInCoop` (co-op, T10-151).
     pub respawn_in_place: bool,

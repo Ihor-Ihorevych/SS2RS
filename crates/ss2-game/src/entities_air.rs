@@ -185,6 +185,13 @@ impl Vigour {
         self.velocity = Vec3::ZERO;
     }
 
+    /// Lose the speed along the axes something held the flight on: it asked for `wanted` and got
+    /// to `kept`. The rest it keeps, so it slides past what it touched.
+    pub(super) fn hold_flight(&mut self, wanted: Vec3, kept: Vec3) {
+        let free = wanted.cmpeq(kept);
+        self.velocity = Vec3::select(free, self.velocity, Vec3::ZERO);
+    }
+
     /// Note what a step of `dt` seconds by `wanted` asked of a walking puppet, whose nominal
     /// speed is `nominal` ([`Self::charge`]).
     pub(super) fn note_charge(&mut self, wanted: Vec3, dt: f32, nominal: f32) {
@@ -257,8 +264,9 @@ pub(super) fn adjust_altitude(
 }
 
 /// Keep a flier's body out of the breakable things that stand (`solid`: the corners of their
-/// boxes): the move, else its level or its vertical part alone, else nothing. A box the body is
-/// already in does not hold it.
+/// boxes): the move, else what is left of it along the side that stops it, as a body in contact
+/// slides on: of the moves without one or more of the axes, the free one that loses least. A box
+/// the body is already in does not hold it.
 pub(super) fn keep_out(from: Vec3, to: Vec3, hull: &Hull, solid: &[(Vec3, Vec3)]) -> Vec3 {
     let inside = |at: Vec3, (min, max): &(Vec3, Vec3)| {
         at.x + hull.radius > min.x
@@ -269,14 +277,19 @@ pub(super) fn keep_out(from: Vec3, to: Vec3, hull: &Hull, solid: &[(Vec3, Vec3)]
             && at.y + hull.bottom < max.y
     };
     let free = |at: Vec3| !solid.iter().any(|b| inside(at, b) && !inside(from, b));
-    [
-        to,
+    if free(to) {
+        return to;
+    }
+    let mut slides = [
         Vec3::new(to.x, from.y, to.z),
+        Vec3::new(from.x, to.y, to.z),
+        Vec3::new(to.x, to.y, from.z),
         Vec3::new(from.x, to.y, from.z),
-    ]
-    .into_iter()
-    .find(|&at| free(at))
-    .unwrap_or(from)
+        Vec3::new(to.x, from.y, from.z),
+        Vec3::new(from.x, from.y, to.z),
+    ];
+    slides.sort_by(|a, b| a.distance_squared(to).total_cmp(&b.distance_squared(to)));
+    slides.into_iter().find(|&at| free(at)).unwrap_or(from)
 }
 
 /// Where a flier at `from` is after `dt` seconds. Its velocity turns towards the way to `goal`
