@@ -59,6 +59,7 @@ pub mod items;
 pub mod kill_score;
 pub mod level_progress;
 pub mod level_statistics;
+pub mod limp_body;
 pub mod macros;
 pub mod markers;
 pub mod mechanisms;

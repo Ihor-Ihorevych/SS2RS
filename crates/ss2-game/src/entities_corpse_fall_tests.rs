@@ -5,7 +5,7 @@ use ss2_physics::spatial::TriMesh;
 
 const DT: f32 = 1.0 / 60.0;
 
-fn floor() -> QueryWorld {
+pub(in crate::entities) fn floor() -> QueryWorld {
     let mesh = TriMesh::new(
         &[
             Vec3::new(-100.0, 0.0, -100.0),
@@ -169,4 +169,106 @@ fn a_heavy_body_barely_moves_and_the_speed_is_capped() {
     heavy.push(Vec3::new(300.0, 0.0, 0.0), Some(5000.0));
     assert!(light.shove_step(0.01).length() <= 0.0401);
     assert!(heavy.shove_step(0.01).length() < 0.001);
+}
+
+/// A body of 0.8 by 2 by 0.4 metres that goes limp half a second into its fall, already on its back.
+fn limp_body(turn: Quat, height: f32) -> LimpBody {
+    let half = Vec3::new(0.4, 1.0, 0.2);
+    let centre = Vec3::Y;
+    let shift = Vec3::Y * height - turn * centre;
+    LimpBody::of_falls(vec![LimpFall::held(
+        "Fall",
+        0.5,
+        (half, centre),
+        (shift, turn),
+    )])
+}
+
+/// Let `body` fall with `velocity` from the ground: where the box ends, how it is turned, how long it took and
+/// the fastest it turned.
+fn go_limp(body: &LimpBody, velocity: Vec3) -> (Vec3, Quat, f32, f32) {
+    let world = floor();
+    let env = GroundEnv {
+        physics: &world,
+        nav: None,
+        gravity: 30.0,
+        platforms: false,
+    };
+    let way = body.fall("Fall").unwrap();
+    let mut fall = CorpseFall::new(velocity, Hull::STAND_IN);
+    let mut placed = Placed {
+        position: Vec3::ZERO,
+        rotation: Quat::IDENTITY,
+        stretch: 1.0,
+    };
+    let (mut seconds, mut spin) = (0.0, 0.0_f32);
+    for _ in 0..600 {
+        seconds += DT;
+        let rests = match fall.step_limp(&env, body, way, &placed, DT) {
+            Some((now, _, rests)) => {
+                placed = now;
+                spin = spin.max(fall.limp.as_ref().unwrap().spin.length());
+                rests
+            }
+            None => {
+                let (at, _) = fall.step(&env, placed.position, DT);
+                placed.position = at;
+                false
+            }
+        };
+        if rests {
+            break;
+        }
+    }
+    let (middle, turn) = placed.body(way, way.moved_at(9.0));
+    (middle, turn, seconds, spin)
+}
+
+#[test]
+fn a_limp_body_comes_to_lie_on_the_floor() {
+    let lying = Quat::from_rotation_x(-1.3);
+    let (middle, turn, seconds, _) = go_limp(&limp_body(lying, 0.6), Vec3::ZERO);
+    assert!(seconds < 3.0, "it lies still after {seconds} s");
+    assert!(
+        (middle.y - 0.2).abs() < 0.05,
+        "flat on its back, at {middle}"
+    );
+    assert!((turn * Vec3::Y).y.abs() < 0.1, "not standing");
+}
+
+#[test]
+fn a_thrown_limp_body_rolls_and_stops() {
+    let lying = Quat::from_rotation_x(-1.3);
+    let (middle, turn, seconds, spin) = go_limp(&limp_body(lying, 0.6), Vec3::new(6.0, 7.0, 6.0));
+    assert!(middle.x > 2.0 && middle.z > 2.0, "thrown to {middle}");
+    assert!(spin > 2.0, "it turns over, {spin}");
+    assert!(seconds < LONGEST, "and lies still");
+    let low = boxes::depth(&boxes::corners(Vec3::new(0.4, 1.0, 0.2)), turn);
+    assert!(
+        (middle.y - low).abs() < 0.05,
+        "on the floor: {middle}, {low}"
+    );
+}
+
+#[test]
+fn a_body_that_goes_limp_in_the_floor_comes_out_of_it() {
+    let lying = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+    let (middle, ..) = go_limp(&limp_body(lying, -0.3), Vec3::ZERO);
+    assert!((middle.y - 0.2).abs() < 0.05, "at {middle}");
+}
+
+#[test]
+fn a_model_stands_where_its_limp_body_puts_it() {
+    let body = limp_body(Quat::from_rotation_z(0.7), 0.5);
+    let way = body.fall("Fall").unwrap();
+    let moved = way.moved_at(1.0);
+    let placed = Placed {
+        position: Vec3::new(3.0, 1.0, -2.0),
+        rotation: Quat::from_rotation_y(0.4),
+        stretch: 1.5,
+    };
+    let (middle, turn) = placed.body(way, moved);
+    let back = Placed::holding(way, moved, middle, turn, 1.5);
+    assert!(back.position.abs_diff_eq(placed.position, 1e-4));
+    assert!(back.rotation.dot(placed.rotation).abs() > 0.9999);
 }
