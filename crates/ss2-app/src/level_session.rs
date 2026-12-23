@@ -2094,8 +2094,16 @@ pub(crate) fn take_level_screenshot(
                 world_batches.extend(door_batches);
                 world_batches.extend(item_batches);
                 // T09-273: the turning items as they are `--at` seconds after they were made.
-                item_cache.turning(&item_draws, 0.0);
-                world_batches.extend(item_cache.turning(&item_draws, f64::from(view.at)));
+                item_cache.turning(&item_draws, 0.0, &mut Vec::new());
+                let mut glass = item_draws.glass.clone();
+                world_batches.extend(item_cache.turning(
+                    &item_draws,
+                    f64::from(view.at),
+                    &mut glass,
+                ));
+                renderer
+                    .set_moving_refraction(&glass)
+                    .map_err(|e| e.to_string())?;
                 renderer
                     .set_world(world_batches)
                     .map_err(|e| e.to_string())?;
@@ -2991,10 +2999,10 @@ mod tests {
         let placed = |batches: &[ss2_render::WorldBatch]| -> Vec<_> {
             batches.iter().flat_map(|b| b.instances.clone()).collect()
         };
-        let turning = cache.turning(&item_draws, 0.0);
+        let turning = cache.turning(&item_draws, 0.0, &mut Vec::new());
         assert_ne!(
             placed(&turning),
-            placed(&cache.turning(&item_draws, 0.6)),
+            placed(&cache.turning(&item_draws, 0.6, &mut Vec::new())),
             "the items turn"
         );
         let mut batches = batches;
@@ -3032,7 +3040,7 @@ mod tests {
         );
         assert_eq!(report2.total, report.total - 1);
         let mut batches2 = batches2;
-        batches2.extend(cache.turning(&item_draws2, 0.0));
+        batches2.extend(cache.turning(&item_draws2, 0.0, &mut Vec::new()));
         let total_instances: usize = batches.iter().map(|b| b.instances.len()).sum();
         let total_instances2: usize = batches2.iter().map(|b| b.instances.len()).sum();
         assert!(

@@ -87,7 +87,11 @@ impl Stage {
         let mut extra = door_batches;
         extra.extend(item_batches);
         // T09-273: the turning items, as they stand when made.
-        extra.extend(item_cache.turning(&items, 0.0));
+        let mut glass = items.glass.clone();
+        extra.extend(item_cache.turning(&items, 0.0, &mut glass));
+        renderer
+            .set_moving_refraction(&glass)
+            .map_err(|e| e.to_string())?;
         let mut cache = PuppetModelCache::new();
         let mut slots = Vec::with_capacity(loaded.model.ghosts.len());
         let mut with_model = 0;

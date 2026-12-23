@@ -61,6 +61,9 @@
 //!
 //! **Co-op portals** (T08-085) are drawn the same way: `Activate` is their open animation, and
 //! `GameplayWorld::portal_open` says how far it is. They block nothing.
+//!
+//! **The diamond hands** of the Kleerofski arena (T09-264) too: each crystal stands between two of
+//! them, and `GameplayWorld::diamond_opened` says how far their `Opening` animation is.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -298,7 +301,7 @@ struct SkinnedSlot {
 #[derive(Default)]
 pub(crate) struct DoorDraws {
     resolved: BTreeSet<EntityId>,
-    skinned: BTreeMap<EntityId, SkinnedSlot>,
+    skinned: Vec<(EntityId, SkinnedSlot)>,
 }
 
 impl DoorDraws {
@@ -374,12 +377,23 @@ pub(crate) fn rebuild(
                     open_anim: Some("Activate".to_string()),
                 }),
         )
+        .chain(
+            world
+                .diamond_palms()
+                .into_iter()
+                .map(|(id, model, model_transform)| Snap {
+                    id,
+                    model_transform,
+                    model_path: Some(model.to_string()),
+                    open_anim: Some("Opening".to_string()),
+                }),
+        )
         .collect();
 
     let mut draws = base_skinned.to_vec();
     let mut batches = Vec::new();
     let mut resolved = BTreeSet::new();
-    let mut skinned_slots = BTreeMap::new();
+    let mut skinned_slots = Vec::new();
     let mut report = DoorModelReport::default();
 
     for snap in &snaps {
@@ -407,8 +421,7 @@ pub(crate) fn rebuild(
                     .get(*open_clip as usize)
                     .map_or(0.0, |a| a.duration);
                 let player = AnimationPlayer::once(*open_clip, 0.0);
-                // A door starts shut, a portal as it is.
-                let open = world.portal_open(snap.id).unwrap_or(0.0);
+                let open = opened(world, snap.id).unwrap_or(0.0);
                 let palette = skinned.palette_of(&player, pose_elapsed(open, duration));
                 let bounds = skinned
                     .culling_bounds()
@@ -438,7 +451,7 @@ pub(crate) fn rebuild(
                         ),
                     });
                 }
-                skinned_slots.insert(
+                skinned_slots.push((
                     snap.id,
                     SkinnedSlot {
                         first,
@@ -446,7 +459,7 @@ pub(crate) fn rebuild(
                         model_path: model_path.clone(),
                         open_clip: *open_clip,
                     },
-                );
+                ));
                 if duration > 0.0 {
                     world.set_door_anim_len(snap.id, duration);
                     world.set_portal_anim_len(snap.id, duration);
@@ -496,6 +509,13 @@ pub(crate) fn rebuild(
     )
 }
 
+/// How far open the door, portal or diamond hand `id` is, 0 to 1.
+fn opened(world: &GameplayWorld, id: EntityId) -> Option<f32> {
+    let door = world.door(id).map(|d| d.openness());
+    door.or_else(|| world.portal_open(id))
+        .or_else(|| world.diamond_opened(id))
+}
+
 /// Re-pose every drawn skinned door's own current clip at its door's live `DoorRuntime::
 /// openness` (module docs' own rebuild/pose split): a door whose own entity vanished from
 /// `world` since [`rebuild`] (should not happen; doors never despawn) or whose model fell out of
@@ -510,15 +530,14 @@ pub(crate) fn pose(
     cache: &DoorModelCache,
     world: &GameplayWorld,
 ) -> Result<(), String> {
-    for (&id, slot) in &draws.skinned {
+    for (id, slot) in &draws.skinned {
         let Some(Some(model)) = cache.models.get(&slot.model_path) else {
             continue;
         };
         let DoorBody::Skinned { skinned, .. } = &model.body else {
             continue;
         };
-        let door = world.door(id).map(|d| d.openness());
-        let Some(open) = door.or_else(|| world.portal_open(id)) else {
+        let Some(open) = opened(world, *id) else {
             continue;
         };
         let duration = skinned

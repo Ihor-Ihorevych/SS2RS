@@ -32,6 +32,7 @@ mod author.
 
 ### Fixed
 
+- Kleerofski's arena: the bone hands round the crystals open as you shoot them, so you see how far each one is, and the crystals are glass. In co-op everybody sees the hands and the beams between them, not only the host. Host and players need the same version.
 - With the enemy multiplier at 2 or more, enemies come at the original's pace: weak ones quickly and in numbers, strong ones slowly and fewer at a time, thrown apart so they do not stand in one another. Friends are no longer multiplied.
 - Bones, statues, polished wood and other shiny things stand in the light and shadow of their place, instead of glowing at full brightness, and so does the water of the swamps; gaps between far rocks are dark, not light blue.
 - Glass is clean again: jars, bottles and domes no longer show their far side over the near one, and glows, light cones and other see-through surfaces are no longer drawn twice.

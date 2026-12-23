@@ -3870,20 +3870,25 @@ impl App {
                         playing.session.gameplay_mut().note_debris_break(broke);
                     }
                 }
-                // T04-087: their glass goes to the refraction pass.
-                if let Some(renderer) = self.renderer.as_mut()
-                    && let Err(e) = renderer.set_moving_refraction(&bodies.glass)
-                {
-                    tracing::warn!(error = %e, "flying glass not sent");
-                }
                 let bodies_gone = playing.bodies_sent && bodies.batches.is_empty();
                 playing.bodies_sent = !bodies.batches.is_empty();
                 // T07-055: a door with no animated build draws as a static batch too (same
                 // `extra` list the items and held weapons already ride on).
                 // T09-273: the items that turn, posed at this frame's time.
-                let turning = playing
-                    .item_cache
-                    .turning(&playing.item_draws, playing.animation_time);
+                let turning = playing.item_cache.turning(
+                    &playing.item_draws,
+                    playing.animation_time,
+                    &mut bodies.glass,
+                );
+                // T04-087: the glass of all these goes to the refraction pass.
+                bodies
+                    .glass
+                    .extend(playing.item_draws.glass.iter().cloned());
+                if let Some(renderer) = self.renderer.as_mut()
+                    && let Err(e) = renderer.set_moving_refraction(&bodies.glass)
+                {
+                    tracing::warn!(error = %e, "flying glass not sent");
+                }
                 let extra = if held.is_empty()
                     && turning.is_empty()
                     && playing.door_batches.is_empty()

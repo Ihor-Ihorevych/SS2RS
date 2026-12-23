@@ -350,16 +350,34 @@ fn load_parted(
     ])
 }
 
-/// One batch per part of `model`, each instanced at `instances`.
-fn push_batches(batches: &mut Vec<WorldBatch>, model: &ItemModel, instances: &[Mat4]) {
-    let placed: Vec<Mat4> = instances.iter().map(|t| *t * model.local_offset).collect();
-    push_placed(batches, model, &placed);
+/// What draws a set of models: their solid parts, with the world, and their glass, in the refraction
+/// pass (T04-087, T09-264).
+#[derive(Default)]
+struct Parts {
+    solid: Vec<WorldBatch>,
+    glass: Vec<RefractionBatch>,
 }
 
-/// One batch per part of `model`, its mesh drawn at each of `placed`.
-fn push_placed(batches: &mut Vec<WorldBatch>, model: &ItemModel, placed: &[Mat4]) {
-    for i in 0..model.meshes.len() {
-        batches.push(part_batch(model, i, placed));
+impl Parts {
+    /// `model`, each part instanced at `instances`.
+    fn push(&mut self, model: &ItemModel, instances: &[Mat4]) {
+        let placed: Vec<Mat4> = instances.iter().map(|t| *t * model.local_offset).collect();
+        push_placed(&mut self.solid, &mut self.glass, model, &placed);
+    }
+}
+
+/// One batch per part of `model`, its mesh drawn at each of `placed`; its glass parts go to `glass`.
+fn push_placed(
+    solid: &mut Vec<WorldBatch>,
+    glass: &mut Vec<RefractionBatch>,
+    model: &ItemModel,
+    placed: &[Mat4],
+) {
+    for (i, part) in model.glass.iter().enumerate() {
+        match part {
+            Some(part) => glass.push(part.batch(placed.to_vec())),
+            None => solid.push(part_batch(model, i, placed)),
+        }
     }
 }
 
@@ -417,12 +435,7 @@ impl ItemModelCache {
     ) {
         for model in self.get_or_load(renderer, vfs, model_path) {
             let placed: Vec<Mat4> = instances.iter().map(|t| *t * model.local_offset).collect();
-            for (i, part) in model.glass.iter().enumerate() {
-                match part {
-                    Some(part) => glass.push(part.batch(placed.clone())),
-                    None => batches.push(part_batch(model, i, &placed)),
-                }
-            }
+            push_placed(batches, glass, model, &placed);
         }
     }
 
@@ -432,8 +445,13 @@ impl ItemModelCache {
     }
 
     /// The batches of the items of `draws` that turn, as they stand `time` seconds into the level
-    /// ([`rebuild`] leaves them out of its own). Made anew every frame.
-    pub(crate) fn turning(&mut self, draws: &ItemDraws, time: f64) -> Vec<WorldBatch> {
+    /// ([`rebuild`] leaves them out of its own), their glass added to `glass`. Made anew every frame.
+    pub(crate) fn turning(
+        &mut self,
+        draws: &ItemDraws,
+        time: f64,
+        glass: &mut Vec<RefractionBatch>,
+    ) -> Vec<WorldBatch> {
         let mut batches = Vec::new();
         for (model_path, items) in &draws.turning {
             for model in self.models.get(model_path).into_iter().flatten() {
@@ -447,7 +465,7 @@ impl ItemModelCache {
                         *transform * motion.at(time - born)
                     })
                     .collect();
-                push_placed(&mut batches, model, &placed);
+                push_placed(&mut batches, glass, model, &placed);
             }
         }
         batches
@@ -499,6 +517,8 @@ pub(crate) struct ItemDraws {
     resolved: BTreeSet<EntityId>,
     /// The items that turn, by model path, each with its placement ([`ItemModelCache::turning`]).
     turning: Vec<(String, Vec<(EntityId, Mat4)>)>,
+    /// The glass of those that stand still, for [`Renderer::set_moving_refraction`].
+    pub(crate) glass: Vec<RefractionBatch>,
 }
 
 impl ItemDraws {
@@ -622,7 +642,7 @@ pub(crate) fn rebuild(
     }
 
     let items: BTreeSet<EntityId> = world.alive_items().map(|i| i.entity).collect();
-    let mut batches = Vec::new();
+    let mut parts = Parts::default();
     let mut resolved = BTreeSet::new();
     let mut turning = Vec::new();
     for model_path in &order {
@@ -642,7 +662,7 @@ pub(crate) fn rebuild(
                 .collect();
             turns_any |= still.len() < instances[model_path].len();
             if !still.is_empty() {
-                push_batches(&mut batches, model, &still);
+                parts.push(model, &still);
             }
         }
         if turns_any {
@@ -663,21 +683,26 @@ pub(crate) fn rebuild(
         };
         report.total += 1;
         if let Some([rest, moving]) = cache.get_or_load_parted(renderer, vfs, model_path, bone) {
-            push_batches(&mut batches, rest, &[prop.drawn_transform()]);
-            push_batches(&mut batches, moving, &[swung]);
+            parts.push(rest, &[prop.drawn_transform()]);
+            parts.push(moving, &[swung]);
         } else {
             let models = cache.get_or_load(renderer, vfs, model_path);
             if models.is_empty() {
                 continue;
             }
             for model in models {
-                push_batches(&mut batches, model, &[prop.drawn_transform()]);
+                parts.push(model, &[prop.drawn_transform()]);
             }
         }
         resolved.insert(prop.entity);
         report.resolved += 1;
     }
-    (batches, ItemDraws { resolved, turning }, report)
+    let draws = ItemDraws {
+        resolved,
+        turning,
+        glass: parts.glass,
+    };
+    (parts.solid, draws, report)
 }
 
 #[cfg(test)]

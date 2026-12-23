@@ -13,10 +13,12 @@
 //!   `GetRandomBeamPassingDiamond`, and `CBaseEntity::GetClosestEntity` (the nearest entity of a
 //!   class within a distance; the path markers only).
 //!
-//! * [`GameplayWorld::diamond_models`]: the hands, crystals and beams for the app to draw.
+//! * [`GameplayWorld::diamond_palms`]: the hands for the app to draw, each open as far as its health
+//!   is gone ([`GameplayWorld::diamond_opened`], T09-264); [`GameplayWorld::diamond_models`]: the
+//!   crystals and beams. Both are in the co-op snapshot, so every player sees them.
 //!
-//! **Stand-ins:** the hands are drawn and hit at rest (they do not open with their health); the
-//! flare and the particles of an open hand are not shown.
+//! **Stand-ins:** the hands are hit at rest (their hulls do not open with them); the flare of an
+//! open hand and the beam to the central diamond are not shown.
 
 use std::collections::BTreeMap;
 
@@ -49,7 +51,20 @@ pub struct HandPart {
     pub translation: Vec3,
     /// Its stretch on each axis.
     pub stretch: Vec3,
+    /// It is one of the two hands, which open.
+    #[serde(default)]
+    pub opens: bool,
 }
+
+impl HandPart {
+    /// Its world matrix with the stretch `stretch`.
+    fn matrix(&self, stretch: Vec3) -> Mat4 {
+        Mat4::from_scale_rotation_translation(stretch, self.rotation, self.translation)
+    }
+}
+
+/// How each hand looks, for a co-op snapshot: how far it is open and its beam's length.
+pub type HandLooks = Vec<(EntityId, f32, Option<f32>)>;
 
 /// The parts of every hand, by entity.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -186,6 +201,7 @@ impl GameplayWorld {
                         rotation,
                         translation,
                         stretch,
+                        opens: member != "en_hmrDiamond",
                     });
                 }
             }
@@ -203,6 +219,7 @@ impl GameplayWorld {
                         rotation,
                         translation,
                         stretch,
+                        opens: false,
                     },
                 );
             }
@@ -242,21 +259,61 @@ impl GameplayWorld {
         with
     }
 
-    /// What there is to draw of the hands: each part's model and its world matrix, the beams at
+    /// The hands of every crystal: the entity, the model and its world matrix. A hand's `Opening`
+    /// animation is shown at [`Self::diamond_opened`].
+    #[must_use]
+    pub fn diamond_palms(&self) -> Vec<(EntityId, &str, Mat4)> {
+        self.hand_parts(true)
+    }
+
+    fn hand_parts(&self, opens: bool) -> Vec<(EntityId, &str, Mat4)> {
+        self.diamonds
+            .parts
+            .iter()
+            .flat_map(|(&id, parts)| parts.iter().map(move |p| (id, p)))
+            .filter(|(_, p)| p.opens == opens)
+            .map(|(id, p)| (id, p.model.as_str(), p.matrix(p.stretch)))
+            .collect()
+    }
+
+    /// How far the diamond hand `id` is open, 0 to 1; `None` for anything else.
+    #[must_use]
+    pub fn diamond_opened(&self, id: EntityId) -> Option<f32> {
+        self.diamonds.chain.hands.get(&id).map(DiamondHand::opened)
+    }
+
+    /// How every hand looks, for a snapshot.
+    pub(super) fn diamond_looks(&self) -> HandLooks {
+        self.diamonds
+            .chain
+            .hands
+            .iter()
+            .map(|(&id, h)| (id, h.opened(), h.beam()))
+            .collect()
+    }
+
+    /// Make the hands look as [`Self::diamond_looks`] of the host says.
+    pub(super) fn apply_diamond_looks(&mut self, looks: &HandLooks) {
+        let before = self.beams_shown();
+        for &(id, opened, beam) in looks {
+            if let Some(hand) = self.diamonds.chain.hands.get_mut(&id)
+                && opened.is_finite()
+                && beam.is_none_or(f32::is_finite)
+            {
+                hand.set_look(opened.clamp(0.0, 1.0), beam);
+            }
+        }
+        if self.beams_shown() != before {
+            self.items_revision += 1;
+        }
+    }
+
+    /// The crystals and the beams to draw: each one's model and its world matrix, the beams at
     /// their length now (a beam's model is a unit long, stretched along its `z`). The beams change
     /// [`Self::items_revision`].
+    #[must_use]
     pub fn diamond_models(&self) -> Vec<(EntityId, &str, Mat4)> {
-        let matrix = |part: &HandPart, stretch: Vec3| {
-            Mat4::from_scale_rotation_translation(stretch, part.rotation, part.translation)
-        };
-        let mut out = Vec::new();
-        for (&id, parts) in &self.diamonds.parts {
-            out.extend(
-                parts
-                    .iter()
-                    .map(|p| (id, p.model.as_str(), matrix(p, p.stretch))),
-            );
-        }
+        let mut out = self.hand_parts(false);
         for (&id, part) in &self.diamonds.beams {
             let Some(hand) = self.diamonds.chain.hands.get(&id) else {
                 continue;
@@ -271,7 +328,7 @@ impl GameplayWorld {
                 length
             };
             let stretch = Vec3::new(part.stretch.x, part.stretch.y, z);
-            out.push((id, part.model.as_str(), matrix(part, stretch)));
+            out.push((id, part.model.as_str(), part.matrix(stretch)));
         }
         out
     }
