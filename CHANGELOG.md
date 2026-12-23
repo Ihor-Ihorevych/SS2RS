@@ -51,6 +51,7 @@ mod author.
 
 ### Fixed
 
+- Co-op: a second player's shots meet an enemy's rocket where that player saw it, so shooting one down works through lag.
 - Co-op: a client's screens (the level statistics, the Netricsa page) show the host's difficulty, not the client's own setting.
 - A crate or another loose thing put on a moving platform rides on it, and things slide when the platform starts or stops too sharply for them.
 - Auto-aim now measures from the whole body of an enemy, turned the way it faces, and it can choose an enemy's solid projectile (a rocket, a fireball) under the crosshair (T09-240).
