@@ -537,6 +537,7 @@ pub(crate) fn water_batch(
         wave_strength: look.wave_strength,
         flatness: look.flatness,
         full_bright: look.full_bright,
+        opaque: look.opaque,
         animation: look.animation.clone(),
         instances,
     }

@@ -90,7 +90,7 @@ impl ItemParticles {
     pub(crate) fn sync(&mut self, gameplay: &GameplayWorld, system: &mut ParticleSystem) {
         let items = gameplay
             .alive_items()
-            .filter_map(|i| Some((i.entity, i.model_path.as_deref()?, i.model_transform)));
+            .filter_map(|i| Some((i.entity, i.model_path.as_deref()?, i.drawn_transform())));
         self.follow(items, system);
     }
 

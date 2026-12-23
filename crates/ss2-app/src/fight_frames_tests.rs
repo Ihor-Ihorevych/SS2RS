@@ -146,7 +146,7 @@ impl Stage {
         glow.extend(self.body.flash_glow(
             &mut self.renderer,
             self.game.vfs(),
-            &self.cache,
+            &mut self.cache,
             self.time,
         ));
         self.particles.set_bodies(glow);

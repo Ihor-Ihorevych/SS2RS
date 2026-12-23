@@ -46,6 +46,9 @@ pub struct WaterBatch {
     pub flatness: f32,
     /// Not lit: a constant half light instead of the level's lights around it.
     pub full_bright: bool,
+    /// Drawn over what is behind it, whatever its translucency, and hiding what is drawn after it (RFC 0013 amendment
+    /// 45): the cloth of flags, flesh, painted windows.
+    pub opaque: bool,
     /// What the material's modifiers change every frame, at the clock of [`crate::Renderer::set_animation_time`];
     /// `None` for a still surface.
     pub animation: Option<Arc<WaterAnimation>>,
@@ -76,6 +79,7 @@ struct GpuWater {
     /// Which of the batches given to `set_water` it is (batches without instances are not built).
     source: usize,
     full_bright: bool,
+    opaque: bool,
     mesh: u32,
     material: wgpu::BindGroup,
     params: wgpu::Buffer,
@@ -86,7 +90,8 @@ struct GpuWater {
 
 /// The water pipeline and its batches.
 pub(super) struct WaterGpu {
-    pipeline: wgpu::RenderPipeline,
+    /// For the see-through surfaces and for the opaque ones.
+    pipelines: [wgpu::RenderPipeline; 2],
     layout: wgpu::BindGroupLayout,
     batches: Vec<GpuWater>,
 }
@@ -187,40 +192,42 @@ impl WaterGpu {
                 attributes: &mask_attributes,
             }),
         ];
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("water"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_water"),
-                compilation_options: Default::default(),
-                buffers: &buffers,
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_water"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            // Tested against the opaque world, not written: what is under the surface shows through it.
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::Greater),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample: multisample(samples, false),
-            multiview_mask: None,
-            cache: None,
+        let pipelines = [false, true].map(|opaque| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("water"),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_water"),
+                    compilation_options: Default::default(),
+                    buffers: &buffers,
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_water"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: (!opaque).then_some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                // Tested against the opaque world, and not written by a see-through surface: what is under it shows.
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(opaque),
+                    depth_compare: Some(wgpu::CompareFunction::Greater),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: multisample(samples, false),
+                multiview_mask: None,
+                cache: None,
+            })
         });
         Self {
-            pipeline,
+            pipelines,
             layout,
             batches: Vec::new(),
         }
@@ -288,8 +295,14 @@ impl WaterGpu {
         if self.batches.is_empty() {
             return;
         }
-        pass.set_pipeline(&self.pipeline);
-        for b in &self.batches {
+        let (opaque, clear): (Vec<&GpuWater>, Vec<&GpuWater>) =
+            self.batches.iter().partition(|b| b.opaque);
+        let mut bound = None;
+        for b in opaque.into_iter().chain(clear) {
+            if bound != Some(b.opaque) {
+                pass.set_pipeline(&self.pipelines[usize::from(b.opaque)]);
+                bound = Some(b.opaque);
+            }
             let mesh = &meshes[b.mesh as usize];
             let Some(mask_uvs) = &mesh.mask_uvs else {
                 continue;
@@ -489,6 +502,7 @@ impl WorldGpu {
             built.push(GpuWater {
                 source: i,
                 full_bright: b.full_bright,
+                opaque: b.opaque,
                 mesh,
                 material,
                 params,
@@ -538,6 +552,7 @@ mod tests {
             wave_strength: 1.0,
             flatness: 1000.0,
             full_bright: false,
+            opaque: false,
             animation: None,
             instances: vec![Mat4::IDENTITY],
         }

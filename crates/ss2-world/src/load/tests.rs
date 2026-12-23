@@ -2670,7 +2670,7 @@ fn append_uv_stream_takes_the_named_map() {
     use ss2_format_bmf::MaterialRef;
     let surface = Surface {
         indices: vec![0, 1, 2],
-        positions: vec![[0.0; 3]; 3],
+        positions: vec![[7.0, 8.0, 9.0]; 3],
         normals: vec![[0.0, 1.0, 0.0]; 3],
         tangents: None,
         uv_sets: vec![
@@ -2688,9 +2688,9 @@ fn append_uv_stream_takes_the_named_map() {
     let mut uvs = Vec::new();
     append_uv_stream(&mut uvs, &surface, Some(4));
     assert_eq!(uvs, [[0.0, 0.0], [3.0, 1.0], [4.0, 1.0]]);
-    // An unknown map takes the first stream.
+    // A map the surface lacks is read at the vertices' positions, as the original does (T04-138).
     append_uv_stream(&mut uvs, &surface, Some(7));
-    assert_eq!(&uvs[3..], &[[0.5, 0.5]; 3]);
+    assert_eq!(&uvs[3..], &[[7.0, 8.0]; 3]);
 }
 
 /// A shade config like the zap gun's nozzle (T04-067): full bright, a gradient on its constant colour, a mapped base
@@ -3699,4 +3699,75 @@ fn a_blend_layers_config_keeps_every_texture_and_its_role() {
     assert_eq!(look.third_uv, [false, false, true, false]);
     assert_eq!(look.shades[2].unwrap().uv, [20.0, 20.0, 0.0, 0.0]);
     data.validate().unwrap();
+}
+
+/// T04-136: an empty texture slot is mid grey, as in the game, so that the material's colour is what shows.
+#[test]
+fn a_material_without_a_texture_keeps_its_colour() {
+    use ss2_format_mtr::{ShaderClass, ShaderConfig};
+    let vfs = MemoryVfs::new();
+    let mut loader = Loader {
+        vfs: &vfs,
+        skipped: Vec::new(),
+        materials: Vec::new(),
+        material_ids: BTreeMap::new(),
+        material_presets: BTreeMap::new(),
+        third_maps: BTreeMap::new(),
+        texture_paths: Vec::new(),
+        texture_ids: BTreeMap::new(),
+        mtr_cache: BTreeMap::new(),
+        skeleton_cache: BTreeMap::new(),
+        anim_cache: BTreeMap::new(),
+        report: LightmapReport::default(),
+    };
+    let config = |shader, class: &str, blend, params| ShaderConfig {
+        shader,
+        platform_mask: 0xFFFF_FFFF,
+        args_class: class.into(),
+        common: vec![(1, Param::BlendType(blend))],
+        params,
+        modifiers: Vec::new(),
+    };
+    let material = |id, config| Material {
+        id,
+        configs: vec![config],
+        physical: ss2_format_mtr::PhysicalMaterial::None,
+    };
+    let lamp = material(
+        1,
+        config(
+            ShaderClass::Shade,
+            "CShadeShaderArgs",
+            BLEND_NONE,
+            vec![
+                (1, Param::Color(0xFFFF_0000)),
+                (10, Param::Texture(TextureRef::None)),
+            ],
+        ),
+    );
+    let (id, _, _) = loader.material(Some(&lamp));
+    let data = loader.materials[id as usize].clone();
+    let grey = data.base_texture.expect("a grey texel");
+    assert_eq!(loader.texture_paths[grey as usize].as_str(), MID_GREY);
+    assert!(data.shade.is_some(), "it has its colour");
+    // A flag: the water class, opaque, without a reflection image; the river's blend type is see-through.
+    for (id, blend, opaque) in [(2, BLEND_NONE, true), (3, BLEND_NONE + 1, false)] {
+        let flag = material(
+            id,
+            config(
+                ShaderClass::Water,
+                "CWaterShaderArgs",
+                blend,
+                vec![
+                    (1, Param::Color(0xFF7F_7F7F)),
+                    (2, Param::Texture(TextureRef::None)),
+                ],
+            ),
+        );
+        let (id, _, _) = loader.material(Some(&flag));
+        let water = loader.materials[id as usize].water.clone().unwrap();
+        assert_eq!(water.reflection, grey);
+        assert_eq!(water.opaque, opaque);
+    }
+    assert!(loader.skipped.is_empty(), "{:?}", loader.skipped);
 }

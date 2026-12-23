@@ -1187,6 +1187,13 @@ pass as the disc of amendment 38; the renderer only draws the picture:
   zeros for a vertex without one. The loader gives them to the parts whose material has passes; the bump-mapped passes
   turn their maps by them as they do on a skinned mesh, and fall back to screen-space derivatives without.
 
+### Amendment 45: opaque water surfaces, empty texture slots (T04-136)
+
+- `WaterMaterial::opaque: bool` is new, and `ss2_render::WaterBatch::opaque` with it: the surface covers what is behind it
+  and writes depth. The game's water class also draws the cloth of flags, flesh and painted windows that way.
+- An empty base texture of a shade material, and an empty reflection image of a water one, is a mid-grey texel, as in the
+  game, so that the material's colour shows as it is. No field changes: the loader adds the texel to the scene's textures.
+
 ## Open questions
 
 - The UV v-direction and front-face winding of meshes are not yet verified (`docs/re/bmf.md`). The first
