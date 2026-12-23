@@ -1915,6 +1915,18 @@ pub struct ItemRuntime {
     /// `en_ulVisible` seen the other way round. The item is hidden for those seats.
     #[serde(default)]
     pub taken: u8,
+    /// On a co-op replica: where it is drawn, between two snapshots (T08-088); `None` where it is.
+    #[serde(skip)]
+    pub(crate) shown: Option<Mat4>,
+}
+
+impl ItemRuntime {
+    /// Model-to-world to draw it with: [`Self::model_transform`], but on a co-op replica an item that falls or flies is
+    /// drawn between two snapshots (T08-088). Its pickup hull stays at the newest.
+    #[must_use]
+    pub fn drawn_transform(&self) -> Mat4 {
+        self.shown.unwrap_or(self.model_transform)
+    }
 }
 
 /// The classes this module registers, by family (`docs/re/wld-entities.md`'s own families).
@@ -3378,6 +3390,7 @@ impl GameplayWorld {
             thrown: false,
             made_as: None,
             taken: 0,
+            shown: None,
         })
     }
 

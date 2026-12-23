@@ -32,6 +32,7 @@ mod author.
 
 ### Fixed
 
+- Co-op: things that fall or are thrown move smoothly for the players who join, and enemies on a moving lift stand on it.
 - No more hitch when something shiny or glowing of a new kind comes into view for the first time: its shaders are prepared while the level loads.
 - Co-op: the game no longer hitches each time an enemy appears or dies, nor when somebody joins, and a fallen teammate stays down instead of falling over again.
 - Enemies need a moment to get up to speed, and skid on when they run past you or stop, each by its own numbers. They used to start and stop dead.

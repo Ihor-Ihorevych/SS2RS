@@ -85,4 +85,19 @@ impl GameplayWorld {
             self.props_revision += 1;
         }
     }
+
+    /// The same for the replica's item `host` (T08-088): one that falls or was thrown.
+    pub fn replica_show_item(&mut self, host: EntityId, transform: Mat4) {
+        let local = self.replica_local_id(host.to_u64());
+        let Some(item) = self.items.get_mut(&local) else {
+            return;
+        };
+        let there =
+            !transform.is_finite() || transform.abs_diff_eq(item.model_transform, SHOWN_AT_REST);
+        let shown = (!there).then_some(transform);
+        if item.shown != shown {
+            item.shown = shown;
+            self.items_revision += 1;
+        }
+    }
 }

@@ -20,6 +20,9 @@ const TRIP: usize = 6;
 /// The host's tick runs this far ahead of the client's count.
 const GAP: u32 = 200;
 
+/// Where a character stands on the lift.
+const PUPPET: Vec3 = Vec3::new(0.0, 0.4, 1.0);
+
 /// Four seconds up at 1.5 m/s.
 fn lift() -> Animation {
     let key = |frame, value| Key { frame, value };
@@ -70,6 +73,18 @@ fn lift_session() -> (PlaySession, EntityId) {
             ..Record::new(2, "CStaticModelEntity")
         }
         .member("CEntity", "1", RecordValue::Int(SERIAL.into())),
+        Record {
+            placement: Some(Transform::from_translation(PUPPET.to_array())),
+            ..Record::new(3, "SLeggedCharacterEntity")
+        }
+        .member("CEntity", "1", RecordValue::Int(3))
+        .member("SPuppetEntity", "en_slHealth", RecordValue::Int(100))
+        .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(100))
+        .member(
+            "SPuppetProperties",
+            "ep_pcbCharacterBehavior",
+            RecordValue::Ref(None),
+        ),
     ];
     let mut scene = LevelScene::test_room();
     let mut platform = scene.instances[5];
@@ -101,7 +116,7 @@ fn top(s: &PlaySession) -> f32 {
 }
 
 #[test]
-fn a_client_rides_a_lift_without_corrections_and_his_friend_stands_on_it() {
+fn a_client_rides_a_lift_without_corrections_and_who_else_is_on_it_stands_on_it() {
     let (mut host, mover) = lift_session();
     host.seat_player(PlayerSlot(1), "Client");
     host.seat_player(PlayerSlot(2), "Friend");
@@ -149,6 +164,14 @@ fn a_client_rides_a_lift_without_corrections_and_his_friend_stands_on_it() {
                 (friend - height).abs() < 0.05,
                 "tick {tick}: the friend at {friend}, the lift at {height}"
             );
+            let puppet = replica.gameplay().alive_puppets().next().unwrap();
+            assert!(
+                (puppet.position.y - height).abs() < 0.05,
+                "tick {tick}: the character at {}, the lift at {height}",
+                puppet.position.y
+            );
+            let drawn = puppet.model_transform.w_axis.y;
+            assert!((drawn - puppet.position.y).abs() < 1.0e-3, "and its model");
         }
         last = top(&replica);
     }
@@ -200,4 +223,51 @@ fn a_moving_prop_is_drawn_between_two_snapshots_and_collides_at_the_newest() {
         replica.set_render_time_us(tick_time_us(later));
         assert!((x(&replica).0 - 1.0).abs() < 0.02, "{:?}", x(&replica));
     }
+}
+
+#[test]
+fn a_thrown_item_flies_between_two_snapshots_and_lies_where_the_host_left_it() {
+    let room = Arc::new(LevelScene::test_room());
+    let make = || PlaySession::new(room.clone(), build_static(&room).unwrap());
+    let mut host = make();
+    host.seat_player(PlayerSlot(1), "Client");
+    let mut replica = make();
+    replica.become_replica(PlayerSlot(1));
+    let from = Vec3::new(0.0, 5.0, 0.0);
+    host.gameplay_mut()
+        .throw_item("SHealthItemMEntity", None, from, Vec3::ZERO)
+        .unwrap();
+    let mut heights = Vec::new();
+    for tick in 1..=12u32 {
+        host.step(&[(PlayerSlot(1), NetInput::default())], DT);
+        if tick % 6 == 0 {
+            heights.push(host.gameplay().alive_items().next().unwrap().position.y);
+            let bytes = encode_snapshot(&host, PlayerSlot(1));
+            apply_snapshot(&mut replica, tick, 0, &bytes);
+        }
+    }
+    let (first, newest) = (heights[0], heights[1]);
+    assert!(first - newest > 0.1, "it falls: {heights:?}");
+    let y = |s: &PlaySession| {
+        let item = s.gameplay().alive_items().next().expect("the item");
+        (
+            item.drawn_transform().w_axis.y,
+            item.model_transform.w_axis.y,
+        )
+    };
+    let revision = replica.gameplay().items_revision();
+    replica.set_render_time_us(tick_time_us(9));
+    let half = y(&replica);
+    assert!((half.0 - 0.5 * (first + newest)).abs() < 0.02, "{half:?}");
+    assert!(
+        (half.1 - newest).abs() < 0.02,
+        "it is picked up at the newest"
+    );
+    assert_ne!(replica.gameplay().items_revision(), revision, "drawn again");
+    replica.set_render_time_us(tick_time_us(40));
+    let revision = replica.gameplay().items_revision();
+    assert!((y(&replica).0 - newest).abs() < 0.02, "{:?}", y(&replica));
+    // At rest nothing is drawn again.
+    replica.set_render_time_us(tick_time_us(60));
+    assert_eq!(replica.gameplay().items_revision(), revision);
 }
