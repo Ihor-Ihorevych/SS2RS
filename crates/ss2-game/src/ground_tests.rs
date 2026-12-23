@@ -126,6 +126,7 @@ fn walk(
         nav,
         gravity: DEFAULT_GRAVITY,
         platforms: false,
+        doors: &[],
     };
     let mut ground = Ground::default();
     let mut at = start;
@@ -517,6 +518,7 @@ fn a_puppet_slides_along_a_wall_it_walks_into_at_an_angle() {
         nav: None,
         gravity: DEFAULT_GRAVITY,
         platforms: false,
+        doors: &[],
     };
     let mut ground = Ground::default();
     let mut at = Vec3::new(0.0, 0.0, 0.0);
@@ -660,6 +662,7 @@ fn a_puppet_that_leaps_up_a_slope_lands_on_it_and_does_not_sink_through_it() {
         nav: None,
         gravity: DEFAULT_GRAVITY,
         platforms: false,
+        doors: &[],
     };
     for speed in [2.0_f32, 4.0, 8.0] {
         let mut ground = Ground::default();
@@ -704,6 +707,7 @@ fn a_puppet_that_starts_inside_a_wall_is_pushed_out_of_it_and_walks_on() {
         nav: None,
         gravity: DEFAULT_GRAVITY,
         platforms: false,
+        doors: &[],
     };
     let hull = Hull::STAND_IN;
     let clear = |at: Vec3| {
@@ -752,6 +756,7 @@ fn a_puppet_walking_at_a_low_block_never_has_its_hull_in_it() {
         nav: None,
         gravity: DEFAULT_GRAVITY,
         platforms: false,
+        doors: &[],
     };
     let hull = Hull::STAND_IN;
     let mut ground = Ground::default();
@@ -824,6 +829,7 @@ fn a_puppet_moved_by_somebody_else_looks_for_its_floor_again() {
         nav: None,
         gravity: DEFAULT_GRAVITY,
         platforms: false,
+        doors: &[],
     };
     let mut ground = Ground::default();
     let at = ground.resolve(
@@ -1083,6 +1089,7 @@ fn a_standing_puppet_costs_no_floor_query() {
         nav: None,
         gravity: DEFAULT_GRAVITY,
         platforms: false,
+        doors: &[],
     };
     let mut ground = Ground::default();
     let mut at = Vec3::ZERO;
@@ -1331,6 +1338,7 @@ fn fall_in_parts(world: &QueryWorld, feet: f32, seconds: f32) -> (Ground, Vec3) 
         nav: None,
         gravity: DEFAULT_GRAVITY,
         platforms: true,
+        doors: &[],
     };
     let mut ground = Ground::default();
     let mut at = Vec3::new(0.0, feet, 0.0);
@@ -1390,6 +1398,7 @@ fn a_puppet_lands_on_a_box_of_breakable_scenery_and_on_its_floor_slab() {
             nav: None,
             gravity: DEFAULT_GRAVITY,
             platforms: true,
+            doors: &[],
         };
         let mut ground = Ground::default();
         let mut at = Vec3::new(x, -16.0, 0.0);
@@ -1426,6 +1435,7 @@ fn drop_on_ramp(world: &QueryWorld, degrees: f32, x: f32, seconds: f32) -> (Grou
         nav: None,
         gravity: DEFAULT_GRAVITY,
         platforms: false,
+        doors: &[],
     };
     let mut ground = Ground::default();
     let mut at = Vec3::new(x, x * degrees.to_radians().tan() + 1.0, 0.0);
@@ -1464,6 +1474,7 @@ fn a_puppet_that_lands_on_a_face_steeper_than_its_jump_slope_slides_down_it_to_t
         nav: None,
         gravity: DEFAULT_GRAVITY,
         platforms: false,
+        doors: &[],
     };
     for (brake, stays) in [(100.0_f32, true), (f32::INFINITY, true), (40.0, false)] {
         let limits = Limits { brake, ..LIMITS };
@@ -1523,6 +1534,7 @@ fn a_door_that_closes_on_a_standing_puppet_pushes_it_out() {
         nav: None,
         gravity: DEFAULT_GRAVITY,
         platforms: false,
+        doors: &[],
     };
     let hull = Hull::STAND_IN;
     let mut ground = Ground::default();
@@ -1546,6 +1558,7 @@ fn a_door_that_closes_on_a_standing_puppet_pushes_it_out() {
         nav: None,
         gravity: DEFAULT_GRAVITY,
         platforms: false,
+        doors: &[],
     };
     let free = ground
         .unwedge(&env, &LIMITS, &hull, at)
@@ -1570,6 +1583,7 @@ fn a_puppet_that_cannot_be_freed_waits_before_it_is_looked_at_again() {
         nav: None,
         gravity: DEFAULT_GRAVITY,
         platforms: false,
+        doors: &[],
     };
     let hull = Hull::STAND_IN;
     let mut ground = Ground::default();
@@ -1590,6 +1604,7 @@ fn a_puppet_that_cannot_be_freed_waits_before_it_is_looked_at_again() {
         nav: None,
         gravity: DEFAULT_GRAVITY,
         platforms: false,
+        doors: &[],
     };
     assert_eq!(ground.unwedge(&env, &LIMITS, &hull, at), None);
     physics.set_dynamic(vec![block(0.2)]);
@@ -1598,6 +1613,7 @@ fn a_puppet_that_cannot_be_freed_waits_before_it_is_looked_at_again() {
         nav: None,
         gravity: DEFAULT_GRAVITY,
         platforms: false,
+        doors: &[],
     };
     assert_eq!(ground.unwedge(&env, &LIMITS, &hull, at), None, "waiting");
     let freed = (0..40).any(|_| ground.unwedge(&env, &LIMITS, &hull, at).is_some());
@@ -1614,6 +1630,7 @@ fn a_puppet_in_the_air_or_somewhere_else_is_not_unwedged() {
         nav: None,
         gravity: DEFAULT_GRAVITY,
         platforms: false,
+        doors: &[],
     };
     let mut ground = Ground::default();
     // Never resolved: nothing is known of where it stands.
@@ -1640,6 +1657,7 @@ fn steered(air_ticks: usize, leap: bool, limits: &Limits) -> (f32, bool) {
         nav: None,
         gravity: DEFAULT_GRAVITY,
         platforms: false,
+        doors: &[],
     };
     let mut ground = Ground::default();
     let mut at = Vec3::new(0.0, 0.0, 0.0);
@@ -1814,6 +1832,7 @@ fn swim(
         nav: None,
         gravity: DEFAULT_GRAVITY,
         platforms: false,
+        doors: &[],
     };
     let mut trace = Vec::new();
     for _ in 0..(seconds / DT).round() as usize {
@@ -1939,6 +1958,7 @@ fn a_puppet_whose_hull_reaches_below_its_origin_jumps_a_thin_fence() {
             nav: None,
             gravity: 30.0,
             platforms: false,
+            doors: &[],
         };
         let hull = Hull {
             bottom,

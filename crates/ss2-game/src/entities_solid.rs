@@ -53,6 +53,7 @@ impl GameplayWorld {
             nav: self.nav.as_ref(),
             gravity: self.gravity,
             platforms: self.has_mover_parts(),
+            doors: &[],
         };
         let Some(puppet) = self.puppets.get_mut(&EntityId::from_u64(id)) else {
             return Vec3::ZERO;

@@ -227,6 +227,75 @@ impl GameplayWorld {
             .then_some((to, DoorRiding { at: now, ..riding }))
     }
 
+    /// The collider ids of the doors that have colliders, ascending: what a puppet's floor probe takes for a
+    /// door's top (T09-132).
+    pub(super) fn door_floor_ids(&self) -> Vec<u64> {
+        if !self.door_collision {
+            return Vec::new();
+        }
+        self.doors
+            .keys()
+            .map(|id| id.to_u64())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
+    /// T09-132: every puppet that stood on a door's hull at the end of the last AI tick goes with that hull's
+    /// move since, as the walker does ([`Self::door_rider_on`], the same stand-in).
+    pub(super) fn carry_puppet_door_riders(&mut self) {
+        let riders: Vec<(EntityId, DoorRiding)> = self
+            .puppets
+            .values()
+            .filter(|p| p.present() && p.walks_on_ground())
+            .filter_map(|p| Some((p.entity, p.door_riding?)))
+            .collect();
+        for (id, riding) in riders {
+            let Some(puppet) = self.puppets.get(&id) else {
+                continue;
+            };
+            let carried = self.carry_door_rider(riding, puppet.position);
+            let Some(puppet) = self.puppets.get_mut(&id) else {
+                continue;
+            };
+            let Some((to, riding)) = carried else {
+                puppet.door_riding = None;
+                continue;
+            };
+            puppet.door_riding = Some(riding);
+            if to != puppet.position {
+                super::place_puppet(&mut self.model, puppet, to, 0.0);
+                puppet.ground.carried_to(puppet.position);
+            }
+        }
+    }
+
+    /// T09-132: which door each puppet stands on now, for the next tick's
+    /// [`Self::carry_puppet_door_riders`].
+    pub(super) fn note_puppet_door_riders(&mut self) {
+        if self.doors.is_empty() {
+            return;
+        }
+        let standing: Vec<(EntityId, Option<DoorRiding>)> = self
+            .puppets
+            .values()
+            .map(|p| {
+                let door = p
+                    .ground
+                    .door()
+                    .filter(|_| p.present() && p.walks_on_ground());
+                let riding =
+                    door.and_then(|door| self.door_rider_on(Some(ColliderId(door)), p.position));
+                (p.entity, riding)
+            })
+            .collect();
+        for (id, riding) in standing {
+            if let Some(puppet) = self.puppets.get_mut(&id) {
+                puppet.door_riding = riding;
+            }
+        }
+    }
+
     /// Whether the view ray that hit `collider` rests on a door that answers the use key with
     /// "The door is locked".
     #[must_use]

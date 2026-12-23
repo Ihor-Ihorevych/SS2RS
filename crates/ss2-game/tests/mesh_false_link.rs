@@ -49,6 +49,7 @@ fn a_puppet_on_the_spiral_ramp_does_not_wedge_at_the_link_to_the_slab_over_it() 
         nav: Some(&graph),
         gravity: DEFAULT_GRAVITY,
         platforms: false,
+        doors: &[],
     };
     let limits = Limits::default();
     let nodes = &graph.mesh().nodes;

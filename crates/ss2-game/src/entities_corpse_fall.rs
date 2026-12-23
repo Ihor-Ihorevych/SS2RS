@@ -483,6 +483,7 @@ impl GameplayWorld {
             nav: None,
             gravity: self.gravity,
             platforms,
+            doors: &[],
         };
         for corpse in &mut self.corpses {
             let Some(mut fall) = corpse.fall.take() else {

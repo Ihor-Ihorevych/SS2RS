@@ -95,6 +95,9 @@
 //!   walking or not, until it walks or falls off: a **stand-in** for what the original's solver
 //!   does with a rigid body on a moving support (not read). The original's auto-jump climbs only
 //!   the static level, so a puppet does not hop onto a part (its sides are walls).
+//! - **A door's top** (T09-132). A puppet stands on a door's own hull ([`Source::Door`]) and goes with its
+//!   move, as the walker does (`crate::entities`, the door riding, the same stand-in). A walking puppet takes
+//!   a door's top only as high as [`crate::hull::RIDE`]; a falling one takes any.
 //! - **Not touched**: fliers and aircraft (the air medium), fixed mounts, and a puppet that
 //!   nothing knows a floor for (it keeps the height it has, as before this module).
 //!
@@ -313,6 +316,11 @@ pub enum Source {
         /// The index of the detached placement.
         part: usize,
     },
+    /// The top of a door's own hull (T09-132). A puppet standing on it goes with the door.
+    Door {
+        /// The door's collider id.
+        door: u64,
+    },
 }
 
 /// How a puppet stands in the world.
@@ -403,6 +411,9 @@ pub struct GroundEnv<'a, S: SpatialQuery + ?Sized> {
     /// Whether the level has parts a mover carries (T07-061, a lift's platform): they are floors too,
     /// looked for with one more ray. `false` costs nothing where there are none.
     pub platforms: bool,
+    /// The collider ids of the level's doors, ascending: their tops are floors too (T09-132). Looked for only
+    /// with [`Self::platforms`].
+    pub doors: &'a [u64],
 }
 
 /// A floor under a point.
@@ -488,6 +499,10 @@ impl<S: SpatialQuery + ?Sized> GroundEnv<'_, S> {
                 .and_then(crate::entities::mover_part_of_collider);
             let up =
                 !hit.started_overlapping && hit.point.y >= bottom && hit.normal.y >= CLIMBABLE_COS;
+            let door = hit
+                .collider
+                .map(|c| c.0)
+                .filter(|c| self.doors.binary_search(c).is_ok());
             match part {
                 Some(part) if up => {
                     return Some(FloorProbe {
@@ -495,6 +510,19 @@ impl<S: SpatialQuery + ?Sized> GroundEnv<'_, S> {
                         normal_y: hit.normal.y,
                         lean: [hit.normal.x, hit.normal.z],
                         source: Source::Platform { part },
+                    });
+                }
+                // T09-132: a door's top holds whoever stands on it. A walking puppet takes one no higher
+                // than its round bottom rides over: a taller door is a wall, not a step.
+                None if up
+                    && door.is_some()
+                    && (window.solid_tops || hit.point.y <= window.feet + crate::hull::RIDE) =>
+                {
+                    return door.map(|door| FloorProbe {
+                        y: hit.point.y,
+                        normal_y: hit.normal.y,
+                        lean: [hit.normal.x, hit.normal.z],
+                        source: Source::Door { door },
                     });
                 }
                 // T09-681: a box of the scenery that breaks (its collision is not the static
@@ -779,6 +807,15 @@ impl Ground {
     pub fn platform(&self) -> Option<usize> {
         match self.footing {
             Footing::Standing(Source::Platform { part }) => Some(part),
+            _ => None,
+        }
+    }
+
+    /// The collider id of the door the puppet stands on, if it stands on one (T09-132).
+    #[must_use]
+    pub fn door(&self) -> Option<u64> {
+        match self.footing {
+            Footing::Standing(Source::Door { door }) => Some(door),
             _ => None,
         }
     }
@@ -1347,7 +1384,9 @@ impl Ground {
             // it walks off (or to a hole): it stays. One with no known floor goes on at its height.
             if matches!(
                 self.footing,
-                Footing::Standing(Source::Collision | Source::Platform { .. })
+                Footing::Standing(
+                    Source::Collision | Source::Platform { .. } | Source::Door { .. }
+                )
             ) && step > MOVE_EPSILON
             {
                 self.refused += 1;

@@ -912,6 +912,9 @@ pub struct PuppetRuntime {
     /// motion since then carries it.
     #[serde(default)]
     riding: Option<Riding>,
+    /// The door's hull it stands on and where that hull was a tick ago (T09-132).
+    #[serde(default)]
+    door_riding: Option<DoorRiding>,
     /// Its hull, the capsule that keeps it out of walls, props, doors and other puppets (T09-130,
     /// [`crate::hull`]): read from its model's default mechanism by
     /// [`GameplayWorld::resolve_enemy_attacks`], [`crate::hull::Hull::STAND_IN`] until then.
@@ -3403,6 +3406,7 @@ impl GameplayWorld {
             ground: crate::ground::Ground::default(),
             on_arc: false,
             riding: None,
+            door_riding: None,
             hull: crate::hull::Hull::STAND_IN,
             steer: crate::steer::Steering::for_key(id.to_u64()),
             steer_switches: crate::steer::Switches::default(),
@@ -5807,6 +5811,8 @@ impl GameplayWorld {
         self.vanish_due(now);
         // T07-061: a mover's part carries whoever stands on it, before they move on their own.
         self.carry_puppet_riders();
+        // T09-132: and a door.
+        self.carry_puppet_door_riders();
         // T09-548: so does a mover a script's `Link` tied something to.
         self.carry_tethered();
         self.step_vigour(dt);
@@ -5865,11 +5871,13 @@ impl GameplayWorld {
         let barrier_set = self.barrier_set();
         let barrier_modes = &self.barriers;
         // T09-125: the floor under the puppets (`crate::ground`).
+        let door_ids = self.door_floor_ids();
         let ground_env = crate::ground::GroundEnv {
             physics,
             nav,
             gravity: self.gravity,
-            platforms: self.has_mover_parts(),
+            platforms: self.has_closing_colliders(),
+            doors: &door_ids,
         };
         // T09-132: a door or a lift that closed on a puppet standing still puts it out of its way.
         if self.has_closing_colliders() {
@@ -7475,6 +7483,7 @@ impl GameplayWorld {
         }
         // T07-061: what each puppet stands on now, for the next tick's carry.
         self.note_puppet_riders();
+        self.note_puppet_door_riders();
         events
     }
 }
