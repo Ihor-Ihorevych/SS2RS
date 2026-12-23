@@ -1055,6 +1055,7 @@ use crate::projectile::{Pair, ProjectileClass};
 fn test_projectile(direct_damage: f32, flying_speed: f32) -> ProjectileClass {
     ProjectileClass {
         shot_down: Default::default(),
+        piercing: Default::default(),
         body: crate::free_body::Surface::DEFAULT,
         source: crate::combat_fx::ProjectileSource::NONE,
         falls_under_gravity: false,
@@ -2265,6 +2266,7 @@ fn a_blow_hurts_as_a_punch_dealt_by_the_puppet_and_kicks_along_its_launch_direct
 fn splash_class(area: f32, owner_multiplier: f32, life: f32) -> ProjectileClass {
     ProjectileClass {
         shot_down: Default::default(),
+        piercing: Default::default(),
         source: crate::combat_fx::ProjectileSource::NONE,
         life_time: life,
         ignore_launcher_period: 0.0,
@@ -2358,6 +2360,7 @@ fn a_flame_that_touches_a_puppet_leaves_it_burning_for_five_a_second() {
     let id = spawn_test_puppet(&mut s, 30, cam.position + cam.forward() * 4.0);
     let flame = ProjectileClass {
         shot_down: Default::default(),
+        piercing: Default::default(),
         source: crate::combat_fx::ProjectileSource::NONE,
         damage_type: DamageType::Heat,
         ..test_projectile(6.0, 60.0)
@@ -2403,6 +2406,7 @@ fn a_flame_that_touches_a_puppet_leaves_it_burning_for_five_a_second() {
 fn a_flame_goes_out_on_touching_water() {
     let flame = ProjectileClass {
         shot_down: Default::default(),
+        piercing: Default::default(),
         source: crate::combat_fx::ProjectileSource::NONE,
         damage_type: DamageType::Heat,
         ..test_projectile(6.0, 60.0)
@@ -2582,6 +2586,7 @@ fn an_enemy_projectile_bursting_on_the_level_hurts_a_player_beside_it() {
     let from = s.feet() + Vec3::new(3.0, 2.0, 0.0);
     let class = ProjectileClass {
         shot_down: Default::default(),
+        piercing: Default::default(),
         source: crate::combat_fx::ProjectileSource::NONE,
         area_damage: Pair::flat(25.0),
         damage_hotspot: Pair::flat(5.0),
@@ -2771,6 +2776,7 @@ fn a_held_saw_cuts_the_enemy_in_front_until_it_dies() {
 fn sourced_class(name: &str) -> ProjectileClass {
     ProjectileClass {
         shot_down: Default::default(),
+        piercing: Default::default(),
         source: crate::combat_fx::ProjectileSource::of(name),
         ..test_projectile(6.0, 30.0)
     }
@@ -2848,6 +2854,7 @@ fn a_flame_taking_hold_is_queued_and_the_puppet_burns_until_the_flame_is_out() {
     assert!(s.burning_puppets().is_empty());
     let flame = ProjectileClass {
         shot_down: Default::default(),
+        piercing: Default::default(),
         damage_type: DamageType::Heat,
         ..test_projectile(6.0, 60.0)
     };
@@ -3790,5 +3797,46 @@ fn a_blast_of_the_player_s_takes_the_enemies_projectiles_with_it() {
         s.projectiles.hit_at_once(shot);
         run(&mut s, &PlayInput::default(), 0.1);
         assert_eq!(s.projectiles.is_alive(missile), !gone);
+    }
+}
+
+/// T09-787: the player's cannon ball kills an enemy with less left than its power, for its score
+/// and as a kill, and rolls on; an invulnerable one stops it.
+#[test]
+fn a_piercing_ball_kills_an_enemy_and_flies_on() {
+    for invulnerable in [false, true] {
+        let mut s = session();
+        run(&mut s, &PlayInput::default(), 0.5);
+        let at = s.feet() + Vec3::new(0.0, 0.0, -8.0);
+        let id = spawn_test_puppet(&mut s, 90, at);
+        let foe = s.gameplay.puppet_mut(id).unwrap();
+        foe.health = 300.0;
+        foe.armor = 40.0;
+        foe.invulnerable = invulnerable;
+        let middle = at + Vec3::Y * 1.05;
+        s.physics.set_dynamic(s.gameplay.colliders());
+        let ball = s.projectiles.spawn(ProjectileSpawn {
+            class: ProjectileClass {
+                source: crate::combat_fx::ProjectileSource::NONE,
+                piercing: Pair::flat(350.0),
+                life_time: 1000.0,
+                ..test_projectile(10.0, 20.0)
+            },
+            position: middle + Vec3::Z * 3.0,
+            direction: Vec3::NEG_Z,
+            launch_velocity: Some(20.0),
+            shooter_velocity: Vec3::ZERO,
+            fire_power: 0.0,
+            owner: PLAYER_TARGET,
+            damage_multiplier: 1.0,
+            homing_target: None,
+            max_bounces: 0,
+        });
+        run(&mut s, &PlayInput::default(), 0.25);
+        assert_eq!(s.kills, u32::from(!invulnerable));
+        assert_eq!(s.projectiles.is_alive(ball), !invulnerable);
+        if let Some(p) = s.projectiles.position(ball) {
+            assert!(p.z < middle.z - 1.0, "it flew on: {p}");
+        }
     }
 }

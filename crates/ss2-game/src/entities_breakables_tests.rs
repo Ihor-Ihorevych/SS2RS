@@ -461,6 +461,7 @@ fn a_tall_kicker_s_walking_kick_reaches_a_low_model() {
         view_origin: Vec3::ZERO,
         shoot_target: Vec3::ZERO,
         forces_piercing_to_explode: false,
+        piercing_resilience: 1.0,
         bones_move_hulls: false,
         max_health: None,
         healing: None,

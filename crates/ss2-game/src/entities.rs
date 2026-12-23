@@ -1651,6 +1651,19 @@ impl DamageTarget for PuppetRuntime {
         self.body.is_some_and(|b| b.forces_piercing_to_explode)
     }
 
+    /// Its health and armour, times its parameter file's multiplier (T09-787). A boss, one with
+    /// a shield or armour of its own, an invulnerable one and one on the dealer's side are never
+    /// gone through (stand-in: what the original does with those was not read).
+    fn piercing_resilience(&self, dealer: TargetId) -> Option<f32> {
+        let whole = self.script.boss
+            || self.invulnerable
+            || self.tools.has_shields()
+            || self.tools.has_armour()
+            || !self.takes_damage_from(dealer);
+        (!whole)
+            .then(|| (self.health + self.armor) * self.body.map_or(1.0, |b| b.piercing_resilience))
+    }
+
     /// Runs `hit` through [`crate::damage::receive_damage`] (module docs on the armour split,
     /// `crate::damage` module docs on the pipeline itself) and applies any resulting knockback to
     /// [`Self::position`] directly, since this engine's puppets have no velocity to apply a real

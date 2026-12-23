@@ -1633,6 +1633,7 @@ use ss2_physics::query::QueryWorld;
 fn no_gravity_projectile(direct_damage: f32) -> ProjectileClass {
     ProjectileClass {
         shot_down: Default::default(),
+        piercing: Default::default(),
         body: crate::free_body::Surface::DEFAULT,
         source: crate::combat_fx::ProjectileSource::NONE,
         falls_under_gravity: false,
@@ -6644,6 +6645,7 @@ fn a_bigger_puppet_plays_its_run_slower() {
         view_origin: Vec3::Y,
         shoot_target: Vec3::Y,
         forces_piercing_to_explode: false,
+        piercing_resilience: 1.0,
         bones_move_hulls: false,
         max_health: None,
         healing: None,

@@ -1218,6 +1218,11 @@ impl DamageTarget for PropRuntime {
         !self.custom.as_ref().is_some_and(|c| c.health >= 0)
     }
 
+    fn piercing_resilience(&self, _dealer: TargetId) -> Option<f32> {
+        let health = self.custom.as_ref()?.health;
+        (health >= 0 && !self.destroyed).then_some(health as f32)
+    }
+
     /// The damage rule of [`crate::props`]; a prop is never a kill (no score, no kill count).
     fn receive_damage(&mut self, hit: DamageHit) -> bool {
         if self.destroyed {

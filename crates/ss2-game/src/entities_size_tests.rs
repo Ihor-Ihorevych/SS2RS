@@ -40,6 +40,7 @@ fn body() -> PuppetBody {
         view_origin: Vec3::new(0.0, 1.5, 0.0),
         shoot_target: Vec3::new(0.0, 1.2, 0.0),
         forces_piercing_to_explode: false,
+        piercing_resilience: 1.0,
         bones_move_hulls: false,
         max_health: None,
         healing: None,

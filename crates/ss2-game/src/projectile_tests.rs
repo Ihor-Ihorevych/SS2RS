@@ -50,6 +50,7 @@ fn floor_world() -> QueryWorld {
 fn rocket_class(speed: f32) -> ProjectileClass {
     ProjectileClass {
         shot_down: Default::default(),
+        piercing: Default::default(),
         body: crate::free_body::Surface::DEFAULT,
         source: crate::combat_fx::ProjectileSource::NONE,
         falls_under_gravity: false,
@@ -82,6 +83,7 @@ fn rocket_class(speed: f32) -> ProjectileClass {
 fn grenade_class(life_time: f32) -> ProjectileClass {
     ProjectileClass {
         shot_down: Default::default(),
+        piercing: Default::default(),
         body: crate::free_body::Surface::DEFAULT,
         source: crate::combat_fx::ProjectileSource::NONE,
         falls_under_gravity: true,
@@ -167,6 +169,7 @@ fn a_rocket_flies_straight_and_explodes_at_the_wall_at_the_right_time() {
 fn with_no_wall_the_rocket_flies_until_its_life_time() {
     let class = ProjectileClass {
         shot_down: Default::default(),
+        piercing: Default::default(),
         source: crate::combat_fx::ProjectileSource::NONE,
         life_time: 1.0,
         ..rocket_class(60.0)
@@ -270,6 +273,7 @@ fn a_grenade_bounces_on_the_floor_and_eventually_explodes_at_its_life_time() {
 fn a_projectile_that_explodes_on_first_touch_never_bounces() {
     let class = ProjectileClass {
         shot_down: Default::default(),
+        piercing: Default::default(),
         source: crate::combat_fx::ProjectileSource::NONE,
         explodes_on_first_touch: true,
         explodes_on_puppets: true,
@@ -309,6 +313,7 @@ struct TestTarget {
     enemy: bool,
     puppet: bool,
     forces_piercing: bool,
+    resilience: Option<f32>,
 }
 
 impl TestTarget {
@@ -321,7 +326,13 @@ impl TestTarget {
             enemy: true,
             puppet: false,
             forces_piercing: false,
+            resilience: None,
         }
+    }
+
+    fn with_resilience(mut self, resilience: f32) -> Self {
+        self.resilience = Some(resilience);
+        self
     }
 
     fn puppet(mut self) -> Self {
@@ -358,6 +369,9 @@ impl DamageTarget for TestTarget {
     }
     fn forces_piercing_to_explode(&self) -> bool {
         self.forces_piercing
+    }
+    fn piercing_resilience(&self, _dealer: TargetId) -> Option<f32> {
+        self.resilience
     }
     fn receive_damage(&mut self, hit: DamageHit) -> bool {
         self.received = Some((hit.amount, hit.damage_type));
@@ -532,6 +546,7 @@ fn the_same_spawn_events_against_the_same_world_give_identical_flights() {
             ..basic_spawn(
                 ProjectileClass {
                     shot_down: Default::default(),
+                    piercing: Default::default(),
                     source: crate::combat_fx::ProjectileSource::NONE,
                     homing: true,
                     seeking_angular_velocity_deg: 90.0,
@@ -576,6 +591,7 @@ fn the_same_spawn_events_against_the_same_world_give_identical_flights() {
 fn homing_turns_the_velocity_towards_the_target_within_the_turn_rate() {
     let class = ProjectileClass {
         shot_down: Default::default(),
+        piercing: Default::default(),
         source: crate::combat_fx::ProjectileSource::NONE,
         homing: true,
         seeking_angular_velocity_deg: 90.0,
@@ -659,6 +675,7 @@ fn damage_type_from_raw_matches_the_binary_s_table() {
 fn seeker_class() -> ProjectileClass {
     ProjectileClass {
         shot_down: Default::default(),
+        piercing: Default::default(),
         source: crate::combat_fx::ProjectileSource::NONE,
         homing: true,
         seeking_angular_velocity_deg: 75.0,
@@ -867,6 +884,7 @@ fn a_young_projectile_bounces_off_a_wall_instead_of_passing_through() {
 fn a_bouncing_projectile_bounces_off_a_bare_wall_until_its_life_time() {
     let class = ProjectileClass {
         shot_down: Default::default(),
+        piercing: Default::default(),
         source: crate::combat_fx::ProjectileSource::NONE,
         falls_under_gravity: false,
         ..grenade_class(5.0)
@@ -1046,6 +1064,7 @@ fn a_projectile_without_a_life_after_touch_bursts_on_its_touch() {
 fn flame_class() -> ProjectileClass {
     ProjectileClass {
         shot_down: Default::default(),
+        piercing: Default::default(),
         life_time: 1.0,
         damage_type: DamageType::Heat,
         direct_damage: Pair::flat(6.0),
@@ -1074,13 +1093,17 @@ fn world_of(targets: &[TestTarget], wall: Option<f32>) -> QueryWorld {
 
 /// Fly a flame from the origin down -Z until it bursts: what touched on the way and the burst.
 fn fly_flame(targets: &[TestTarget], wall: Option<f32>) -> (Vec<Explosion>, Vec<Explosion>) {
+    fly_through(flame_class(), targets, wall)
+}
+
+fn fly_through(
+    class: ProjectileClass,
+    targets: &[TestTarget],
+    wall: Option<f32>,
+) -> (Vec<Explosion>, Vec<Explosion>) {
     let world = world_of(targets, wall);
     let mut flames = ProjectileWorld::new();
-    flames.spawn(basic_spawn(
-        flame_class(),
-        Vec3::ZERO,
-        Vec3::new(0.0, 0.0, -1.0),
-    ));
+    flames.spawn(basic_spawn(class, Vec3::ZERO, Vec3::new(0.0, 0.0, -1.0)));
     let refs: Vec<&dyn DamageTarget> = targets.iter().map(|t| t as &dyn DamageTarget).collect();
     let (mut touches, mut bursts) = (Vec::new(), Vec::new());
     for _ in 0..120 {
@@ -1143,6 +1166,83 @@ fn a_flame_that_ran_out_of_life_inside_puppets_bursts_once() {
     assert_eq!(bursts.len(), 1, "its life time ends it");
 }
 
+/// T09-787: what the cannon's ball does to a row of enemies.
+fn ball_class() -> ProjectileClass {
+    ProjectileClass {
+        piercing: Pair {
+            at_zero: 350.0,
+            at_one: 580.0,
+        },
+        ..rocket_class(60.0)
+    }
+}
+
+#[test]
+fn a_cannon_ball_goes_through_the_weak_and_bursts_on_the_strong() {
+    let at = |id, z, left| {
+        TestTarget::new(id, Vec3::new(0.0, 0.0, z))
+            .puppet()
+            .with_resilience(left)
+    };
+    let row = [at(1, -5.0, 100.0), at(2, -8.0, 349.0), at(3, -12.0, 350.0)];
+    let (touches, bursts) = fly_through(ball_class(), &row, Some(-20.0));
+    let hit: Vec<_> = touches
+        .iter()
+        .map(|t| (t.direct_hit.unwrap().target, t.direct_damage, t.area_damage))
+        .collect();
+    let dead = crate::entities::KILL_SENTINEL;
+    assert_eq!(hit, [(TargetId(1), dead, 0.0), (TargetId(2), dead, 0.0)]);
+    assert_eq!(bursts.len(), 1);
+    assert_eq!(bursts[0].direct_hit.unwrap().target, TargetId(3));
+    // One that makes it burst, and one it never goes through, stop it at once.
+    for stops in [
+        at(1, -5.0, 100.0).forcing_piercing_to_explode(),
+        TestTarget::new(1, Vec3::new(0.0, 0.0, -5.0)).puppet(),
+    ] {
+        let (touches, bursts) = fly_through(ball_class(), &[stops], Some(-20.0));
+        assert!(touches.is_empty());
+        assert_eq!(bursts[0].direct_hit.unwrap().target, TargetId(1));
+    }
+}
+
+#[test]
+fn a_projectile_without_piercing_power_bursts_on_the_weakest() {
+    let weak = [TestTarget::new(1, Vec3::new(0.0, 0.0, -5.0))
+        .puppet()
+        .with_resilience(0.0)];
+    let (touches, bursts) = fly_through(rocket_class(60.0), &weak, Some(-20.0));
+    assert!(touches.is_empty());
+    assert_eq!(bursts[0].direct_hit.unwrap().target, TargetId(1));
+}
+
+#[test]
+fn a_wall_right_behind_a_pierced_enemy_still_stops_the_ball() {
+    // A step is a metre long: the enemy and the wall behind it lie within one.
+    for offset in 0..10 {
+        let z = -5.0 - offset as f32 * 0.1;
+        let row = [TestTarget::new(1, Vec3::new(0.0, 0.0, z))
+            .puppet()
+            .with_resilience(50.0)];
+        let wall = z - 0.55;
+        let (touches, bursts) = fly_through(ball_class(), &row, Some(wall));
+        assert_eq!(touches.len(), 1);
+        assert_eq!(bursts.len(), 1);
+        assert!(
+            (bursts[0].position.z - wall).abs() < 0.2,
+            "{} against {wall}",
+            bursts[0].position.z
+        );
+    }
+}
+
+#[test]
+fn a_pierced_prop_is_dealt_enough_to_break_and_no_more_than_that() {
+    let prop = [TestTarget::new(1, Vec3::new(0.0, 0.0, -5.0)).with_resilience(40.0)];
+    let (touches, bursts) = fly_through(ball_class(), &prop, Some(-20.0));
+    assert_eq!(touches[0].direct_damage, 410.0);
+    assert!(bursts[0].position.z < -19.0);
+}
+
 #[test]
 fn push_falling_changes_a_grenade_and_leaves_a_rocket_alone() {
     let mut world = ProjectileWorld::new();
@@ -1162,6 +1262,7 @@ fn push_falling_changes_a_grenade_and_leaves_a_rocket_alone() {
 fn a_horizontal_launch_drops_the_pitch_of_the_direction() {
     let class = ProjectileClass {
         shot_down: Default::default(),
+        piercing: Default::default(),
         horizontal_launch: true,
         ..rocket_class(10.0)
     };

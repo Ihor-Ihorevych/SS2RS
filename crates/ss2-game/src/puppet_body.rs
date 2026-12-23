@@ -79,10 +79,17 @@ pub struct PuppetBody {
     /// flamer's flame) bursts on it instead (T09-328).
     #[serde(default)]
     pub forces_piercing_to_explode: bool,
+    /// `pbp_fPiercingProjectileResilianceMultiplier` (T09-787).
+    #[serde(default = "plain")]
+    pub piercing_resilience: f32,
     /// `pbp_bBonesMoveHulls`: the hulls of its mechanism follow the bones of their parts, so a
     /// shot meets them where the clip now shown puts them (T09-440, [`drawn_parts`]).
     #[serde(default)]
     pub bones_move_hulls: bool,
+}
+
+fn plain() -> f32 {
+    1.0
 }
 
 /// `php_slHealingStart`/`End`/`PerSec`: healing starts while the health is under `start` and
@@ -229,6 +236,8 @@ impl PuppetBody {
             )
             .and_then(ParamValue::as_i64)
             .is_some_and(|v| v != 0);
+        let piercing_resilience =
+            number(body, "pbp_fPiercingProjectileResilianceMultiplier").unwrap_or(plain());
         let bones_move_hulls = body
             .get("SPuppetBodyParams", "pbp_bBonesMoveHulls")
             .and_then(ParamValue::as_i64)
@@ -236,6 +245,7 @@ impl PuppetBody {
         Some(Self {
             bones_move_hulls,
             forces_piercing_to_explode,
+            piercing_resilience,
             healing,
             kick,
             stretch,

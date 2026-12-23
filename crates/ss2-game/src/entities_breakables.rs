@@ -283,6 +283,15 @@ impl DamageTarget for StaticBreakable {
             .is_some_and(|c| c.health >= 0)
     }
 
+    fn piercing_resilience(&self, dealer: TargetId) -> Option<f32> {
+        let model = &self.setup.phases.first()?.model;
+        if spares_from_player(PLAYER_FIRE_SPARES_ARCHITECTURE, model, dealer) {
+            return None;
+        }
+        let health = self.setup.phases.get(self.phase)?.custom.as_ref()?.health;
+        (health >= 0).then_some(health as f32)
+    }
+
     /// `CStaticModelEntity::OnReceiveDamage` (module docs). Never a kill. The hit is noted
     /// (`GetLastDamage`, `GetLastDamager`, `ReportDamage`) whether or not the model can be hurt.
     fn receive_damage(&mut self, hit: DamageHit) -> bool {

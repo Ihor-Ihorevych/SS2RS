@@ -697,6 +697,7 @@ fn world_with_carrier() -> (GameplayWorld, EntityId) {
         "Capsule.ep".into(),
         ProjectileClass {
             shot_down: Default::default(),
+            piercing: Default::default(),
             body: crate::free_body::Surface::DEFAULT,
             source: crate::combat_fx::ProjectileSource::NONE,
             falls_under_gravity: true,
