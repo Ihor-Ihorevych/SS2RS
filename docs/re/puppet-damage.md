@@ -261,6 +261,13 @@ up by half; a projectile's own impact and range impulses). A legged puppet's ste
 a living one is not moved by a shot, nor a corpse by a later one. The hits after the fatal one still add to both sums.
 **Section 5 is wrong where it says that this function makes a second impulse outside deathmatch.**
 
+**Melee is the exception (T09-122).** The melee-damage event adds its blast's impulse to the victim's body itself
+(`CBody::AddImpulse`, not `ReceiveForceImpulse`), before `OnReceiveDamage` and whatever that then refuses, so a kick
+does move a living puppet; its record carries the same impulse for the knock-out and the death. The area damage of a
+blast goes through `ReceiveForceImpulse`, which a puppet leaves empty, so a blast moves props and no living puppet.
+The player's puppet hands every hit on to the same `OnReceiveDamage`: outside deathmatch damage does not push it
+(the rocket-jumping option is a push of its own).
+
 ### 5. The melee "twice" question (`puppet-attacks.md` section 7), resolved for non-deathmatch (medium)
 
 `puppet-attacks.md` left open whether a melee victim takes the blast's impulse twice: once from
@@ -277,7 +284,7 @@ carried inside the `CDamage` record's own force-impulse fields. This page's read
   impulse that lands is the melee code's own direct one.
 
 This does not resolve the **hull-category** half of that same open question (`puppet-attacks.md`
-open question 2, T01-261), which is unrelated to the puppet's own damage code.
+open question 2; since answered in its section 7, T01-261), which is unrelated to the puppet's own damage code.
 
 ### 6. `OnHullTouched`: material damage, falling damage and world "kickers" (medium)
 
@@ -309,7 +316,7 @@ entry point exactly like the kicker above; its damage *type* was not explicitly 
 (every other field was) and its effective default was not traced (**low**). The clock is stamped
 immediately after dispatch.
 
-**6.3 Falling damage: not found (medium — a negative result, see Open questions).** `OnHullTouched`,
+**6.3 Falling damage: none (medium, a negative result; T01-436, see open question 1).** `OnHullTouched`,
 `ApplyDamageImpact` and `ApplyMaterialDamage`, all read in full above, contain **no fall-height or
 fall-speed-derived damage calculation**. `CanReceiveFallingDamage`/`CanReceiveRangeDamage` simply
 answer "yes" from a shared stub (already documented); the player's own override additionally refuses
@@ -346,18 +353,11 @@ remain data with no confirmed reader.
 
 Ranked by what blocks an implementer.
 
-1. **Falling damage may simply not be implemented for puppets in this build**, or it lives somewhere
-   this reading did not reach (an engine-level physics callback outside `Sam2Game.dll`, or code this
-   page's name search missed because it shares a body with another empty virtual override and so
-   carries a different exported name). A reviewer should re-run the whole-tree name search with a
-   wider net (anything that reads `ma_fAllowedFallHeight`/`en_fFallHeightAllowed`/
-   `en_fCustomFallHeightAllowed`, or that writes a damage record from inside `OnStep`) before an
-   implementer assumes "no fall damage" is correct. Follow-up: a new T01 task, or fold into T01-141
-   (the legged step) since that is where any such formula most plausibly still hides.
+1. ~~Falling damage~~ **Answered (T01-436, medium): no fall damage formula for puppets or players was found in `Sam2Game.dll`.** `OnHullTouched` does record, each step, the largest speed at which the puppet ran into a contact (relative velocity along the contact normal, with that hull and normal), but no function of the puppet classes turns that number into damage; no direct evaluation of the graph `php_ghFallingHitDamage` was found (`puppet-record-members.md` section 3.4); `HandleFallingDamage` has no body; the legged movement step (`puppet-legged-movement.md`) only plays a landing sound. `ma_fAllowedFallHeight` is a navigation limit. An implementation gives no fall damage.
 2. **The two `ApplyDamageImpact` impulse-scale constants' exact values**, and whether they are really
    `gpp_dmDamageMultipliers` entries or an unrelated, impulse-only tuning table: read the raw floats
    from the data section and compare against the documented `cutting 0.25`/`explosion 1.5`/`kicking 2`
-   values. **T01-162** or a live capture (see below).
+   values. **T01-162** or a live capture (see below). (T01-436: both are constants of the module's data, read directly, not entries of `gpp_dmDamageMultipliers`; their values were not read.)
 3. **Two call points named by elimination, not by a confirmed slot**: the deathmatch-only
    notification hook (candidate `OnDamageTaken`) and the kick-applying hook (candidate
    `ApplyDamageImpact`) of section 1. A second reading that resolves the vtable slot to its exported

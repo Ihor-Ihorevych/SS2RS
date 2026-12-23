@@ -146,19 +146,79 @@ fn a_death_puts_the_level_back_to_the_start_of_the_current_chapter() {
     assert_eq!(s.gameplay.item_count(), 1);
 }
 
-#[test]
-fn falling_out_of_the_level_is_an_abyss_death_that_takes_a_life() {
-    let (mut s, _, enemy) = level();
+/// The two-chapter level with the second chapter current, its enemy dead, and that chapter's
+/// placement.
+fn second_chapter_begun() -> (PlaySession, EntityId, Vec3) {
+    let (mut s, second, enemy) = level();
     s.update(&PlayInput::default(), DT);
-    let lives = s.game_mode().lives_left();
+    assert!(s.gameplay.activate_chapter(second));
+    s.update(&PlayInput::default(), DT);
     kill(&mut s, enemy);
-    s.teleport(Vec3::new(0.0, -1.0e6, 0.0));
+    let place = s.scene().start().position + Vec3::new(3.0, 1.0, 0.0);
+    (s, enemy, place)
+}
+
+/// T09-794: out of the level's enemy heights the player is put back over the current chapter's
+/// place, with no death and no reset of the world.
+#[test]
+fn a_player_out_of_the_enemy_heights_is_put_back_over_the_chapters_place() {
+    for y in [-151.0, 500.0, -1.0e6] {
+        let (mut s, enemy, place) = second_chapter_begun();
+        let lives = s.game_mode().lives_left();
+        s.teleport(Vec3::new(20.0, y, 20.0));
+        s.look_at(s.camera().position + Vec3::X);
+        s.update(&PlayInput::default(), DT);
+        let back = place + Vec3::Y * 0.5;
+        assert!((s.feet() - back).length() < 1e-3, "{y}: {}", s.feet());
+        let forward = s.camera().forward();
+        assert!(
+            forward.dot(Vec3::NEG_Z) > 0.999,
+            "faces as the chapter: {forward}"
+        );
+        assert_eq!((s.deaths(), s.respawns()), (0, 0), "{y}");
+        assert_eq!(s.game_mode().lives_left(), lives, "{y}");
+        assert!(
+            s.gameplay.puppet(enemy).is_none_or(|p| !p.present()),
+            "the world is not reset"
+        );
+    }
+}
+
+/// T09-794: the level's own heights count, not only -150 and 180.
+#[test]
+fn the_levels_own_heights_put_the_player_back() {
+    let (mut s, _, place) = second_chapter_begun();
+    s.gameplay.set_enemy_heights(Some(-50), None);
+    s.teleport(Vec3::new(20.0, -60.0, 20.0));
     s.update(&PlayInput::default(), DT);
-    // T09-573: the fall is an abyss death, which takes a life.
-    assert_eq!((s.respawns(), s.deaths()), (1, 1));
-    assert_eq!(s.game_mode().lives_left().map(|l| l + 1), lives);
-    assert!(s.gameplay.puppet(enemy).is_some());
-    assert!((s.feet() - s.scene().start().position).length() < 0.1);
+    assert!(
+        (s.feet() - place - Vec3::Y * 0.5).length() < 1e-3,
+        "{}",
+        s.feet()
+    );
+}
+
+/// T09-794: the net 100 m under the level is not the original's: inside the heights the player
+/// only falls.
+#[test]
+fn a_fall_inside_the_heights_goes_on() {
+    let (mut s, _, _) = second_chapter_begun();
+    s.teleport(Vec3::new(20.0, -130.0, 20.0));
+    s.update(&PlayInput::default(), DT);
+    assert!(s.feet().y < -129.0, "{}", s.feet());
+    assert_eq!((s.deaths(), s.respawns()), (0, 0));
+}
+
+/// T09-794: a dead player is not moved.
+#[test]
+fn a_dead_player_is_not_put_back() {
+    let (mut s, _, _) = second_chapter_begun();
+    s.set_respawn_on_fire(true);
+    kill_player(&mut s);
+    s.teleport(Vec3::new(20.0, -200.0, 20.0));
+    s.update(&PlayInput::default(), DT);
+    assert!(s.feet().y < -150.0, "{}", s.feet());
+    assert_eq!(s.deaths(), 1);
 }
 
 #[test]

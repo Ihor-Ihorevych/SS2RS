@@ -676,3 +676,24 @@ fn a_sound_entity_that_a_mover_carries_is_heard_from_where_it_is_now() {
     let last = audio.calls().len() - 1;
     assert_eq!(position_of(&audio, last), Vec3::new(5.0, 21.0, -3.0));
 }
+
+#[test]
+fn the_chosen_output_device_reaches_the_engine() {
+    let device = ss2_audio::NullDevice::manual(48_000);
+    device.set_devices(&["Headset"]);
+    let engine =
+        ss2_audio::AudioEngine::start_null(ss2_audio::EngineConfig::default(), &device).unwrap();
+    let mut app = AppAudio::new(Some(crate::audio_out::game_audio(engine, None)));
+    assert_eq!(app.output_devices(), ["Headset"]);
+    app.set_output_device(Some("Headset".to_owned()));
+    app.sync(&Settings::default(), true, false);
+    let end = std::time::Instant::now() + Duration::from_secs(5);
+    let open = |app: &AppAudio| match app.audio().map(GameAudio::status).map(|s| s.device) {
+        Some(ss2_audio::DeviceState::Open { name, .. }) => name,
+        _ => String::new(),
+    };
+    while open(&app) != "Headset" {
+        assert!(std::time::Instant::now() < end, "still on {:?}", open(&app));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}

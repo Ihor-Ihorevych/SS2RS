@@ -84,9 +84,9 @@ impl Range {
 impl Environment {
     /// The turn rate in radians per second ([`crate::facing`]): the record's rotation range
     /// blended by the puppet's `en_fRnd` `rnd`, times the band's rotation multiplier from
-    /// `en_ava` (moving or standing as `thrusting` says); the puppet's own
-    /// `en_fTurningVelocityMultiplier` is 1 (only a patrol sets it). 3e38 in the data (4
-    /// records) means no limit.
+    /// `en_ava` (moving or standing as `thrusting` says); a patrol multiplies it by its own
+    /// (`crate::patrol::PatrolState::turn_multiplier`). 3e38 in the data (4 records) means no
+    /// limit.
     #[must_use]
     pub fn turn_rate(&self, thrusting: bool, rnd: f32, ava: &VelocityAdjuster) -> f32 {
         let (range, multiplier) = if thrusting {

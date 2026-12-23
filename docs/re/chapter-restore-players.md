@@ -57,7 +57,7 @@ Called by the player brain's `OnBoot` with `en_cbtChapterBootType` (not in death
 1. The brain's per-boot fields are reset: a flag cleared, the look direction restored to its start value, **the boot time stamp := now**, the "last action" time := -1 s, and **`en_bInvulnerablePeriodOnBootActive` := 1**.
 2. The **saved player** is looked up (only on a local session): in the current-chapter record's `scs_ahpsPlayerData` (64 entries) the first `CPlayerSave` whose `ps_strPlayerName` equals the brain's `en_strPlayerName`. None found is not an error (see the fallback).
 3. For boot types **2 and 6** the puppet is **shut down and booted again** (`OnShutDown`, `OnBoot`) before anything else.
-4. For boot types **1 and 3** with a record: `en_tmWorldStart` of the world info is moved by the record's `gs_tmPlayingTime` and the game info's `gs_tmPlayingTime` := the record's (the playing time continues from the saved value; the direction of the adjustment was not read, **low**). For boot type **2**: `en_tmWorldStart` is moved by the **game info's current** `gs_tmPlayingTime`.
+4. For boot types **1 and 3** with a record: `en_tmWorldStart` of the world info is moved by the record's `gs_tmPlayingTime` and the game info's `gs_tmPlayingTime` := the record's (the playing time continues from the saved value; T01-340, **medium**: the start time is moved **back**, `en_tmWorldStart` := its new value minus the playing time, so that "now minus world start" includes the time already played). For boot type **2**: the same subtraction with the **game info's current** `gs_tmPlayingTime`.
 5. The **chapter** used for the loadout is the **booting chapter** while a reset is in progress and the **current chapter** otherwise (`en_henChapterInBooting` or `en_henCurrentChapter`). **If there is no chapter the inventory is just reset to its default** and the rest is skipped.
 6. A fresh inventory is created and reset to the default (`ResetAllToDefault`, 2.5); the four table cells of the boot type are read; the fallback of section 1 is applied.
 
@@ -66,7 +66,7 @@ Called by the player brain's `OnBoot` with `en_cbtChapterBootType` (not in death
 | Cell | Effect |
 |---|---|
 | 3 | the puppet's `en_slHealth` := the chapter's `en_slHealth`, `en_slArmor` := the chapter's `en_slArmor`; the ammunition is set **from the chapter** (`SetAmmoFromChapter`, 2.6) |
-| 1 | health and armour := the saved player's `ps_slHealth` and `ps_slArmor`; the 12 ammunition counts := the saved player's `ps_aslAmmoQuantity` (the copy takes `sam_ctAmmoTypes` entries from the 11-entry saved array, `players-session-classes.md` open question 2) |
+| 1 | health and armour := the saved player's `ps_slHealth` and `ps_slArmor`; the 12 ammunition counts := the saved player's `ps_aslAmmoQuantity` (the copy takes `sam_ctAmmoTypes` entries from the 11-entry saved array, `players-session-classes.md` open question 2; the saved health lies directly after that array, so with a count of 12 the twelfth value, napalm, is overwritten by health when saving and read back as health: **low**, the count's value was not read, T01-115) |
 | 2 | health := the **larger** of the chapter's and the puppet's current health; armour likewise; each ammunition count := the **larger** of the current count and the count `SetAmmoFromChapter` gives |
 | 0 | the ammunition is copied from the puppet's current inventory; health and armour untouched |
 | 4 | nothing is set: the new inventory keeps the default (**zero ammunition**), health and armour untouched |
@@ -94,6 +94,10 @@ The inventory starts with the **default weapons** (`samGetDefaultWeapons`) and t
 
 After the inventory is assigned to the puppet: for cell 1 or 2 with a saved player the puppet selects the saved `ps_wiLastSelectedWeapon`; for any cell except 1, when the chapter exists and its `en_wiPreferredWeapon` is not -1 the puppet selects the **chapter's preferred weapon** (this wins over the saved one for cell 2, which runs second); if the puppet then still has no current weapon (its weapon query returns -1) two calls with weapon index 0 are made (a can-select test and, if the test says no, a select call; their exact meaning was not read, T01-114).
 
+#### 2.3a Respawn invulnerability, after every column (T01-340, medium-low)
+
+At the end of every boot, when the game info's `sgp_iRespawnInvulnerability` is **greater than 0** (N seconds; the default -1 is off; the single-player settings screen writes 3, `helper-classes-params.md` section 4.1), the **invulnerability power-up's start time** (`PowerUpIndex` 5) is written directly: **now - 120 s + N**. A power-up is active while `start <= now < start + duration` (`item-classes-vitals.md`), and the duration of invulnerability is **60 s** in single player and co-op (30 s in deathmatch). So, as read, the protection lasts **duration - 120 + N** seconds: nothing for N up to 60 (90 in deathmatch) and N - 60 s above that. The constant 120 looks like it assumes a 120 s power-up; this was not checked in the running game. In particular the value 3 that the single-player settings screen writes would give **no protection** by this reading (**low**): either the option has no effect there in the original, or the duration or the constant is misread.
+
 #### 2.4 Column D: kills
 
 Cell 3: the game info's `gs_ctKills` := 0. Cell 1: := the record's `gs_ctKills`. Other cells: unchanged.
@@ -113,6 +117,15 @@ Weapons := the default weapon set; pair flags := the default pair set; all `sam_
 1. Walk the chain from the **first chapter** up to, **not including**, `chapter`: for each chapter with `en_bLoseWeapons` set, **first** clear the inventory's weapons (to the default set) and ammunition (to 0); then OR the chapter's `en_ulWeaponsAddedToPlayer` into the inventory's weapon set. A chapter that loses weapons therefore keeps **its own** additions but nothing from before it.
 2. **Weapon pickups placed in the earlier chapters count too.** Let L be the **last chapter with `en_bLoseWeapons`** among the chapters from the first up to and **including** `chapter` (none if there is none). Every placed **weapon item entity** (`CWeaponItemEntity` and its subclasses) that has a chapter link gives its weapon to the player when: **L is none** and the item's chapter is **strictly before** `chapter` (`IsChapterBefore`), or **L exists, is not `chapter` itself**, and the item's chapter is **strictly between L and `chapter`** (`IsChapterBetween`, both ends excluded) **or is L itself**. When L is `chapter` itself no item gives anything. Items with no chapter link never count.
 3. Both steps only add weapons, never ammunition.
+
+### 2.7a The saved player, and how the inventory reaches the next level (T01-091, medium)
+
+`CStoredChapterStatus::GetSavedPlayer(name)` returns the first of the 64 entries that is filled and whose `ps_strPlayerName` equals the name, else none. `BootPlayerOnChapter` does the same search itself on the current-chapter record, only on a local session.
+
+There are two ways into the next level, and they take the inventory from different places:
+
+- **Live level change** (a chapter with a next level path is activated, `chapter-restore.md` section 5). The player puppet and brain go with the players into the new world (**medium**: inferred from their world-change hooks and from the boot reading "current" values). Before the change the puppet leaves a ride and deletes up to two entities it owns (which ones was not identified); the inventory is not touched. In the new world the world info finds the new game info entity and resets to the **first chapter** with boot type **10** and resetting type 1. Row 10 (2, 3, 2, 3) then gives: health and armour the larger of carried and chapter; each ammunition count the larger of carried and chapter; carried weapons plus those of past chapters plus the chapter's, unless the chapter loses weapons (then only the defaults and the chapter's own); lives back to the maximum; score and secret count 0; kills 0.
+- **Continue playing** (a later session). The chapter save made at the last chapter start names the **next level** and chapter id -1. Boot type **1**, the first chapter of that level: health, armour, ammunition, weapons, lives and the last weapon come from the saved player of the same name, and score, secret count and kills from the record (row 1; with no saved player of that name the cells fall back to 3, a fresh chapter start).
 
 ### 2.8 Placement of a booted player: the single-player and co-op start (T01-210)
 
@@ -234,6 +247,27 @@ If **`gs_bCheating` is 0**:
 
 With **`gs_bCheating` 1** every bonus is 0 and the total is just `gs_slScore`. The record built holds (level path, score, kills, kill total, secrets, secret total, playing time, medal 0, difficulty, lives, total, cheating). **"Current"** only stores it as the profile's running statistics; **"final"** also hands it to the profile's per-level list (T01-342, read, medium: the entry of the same level is **replaced** whole, so it holds the last finished result and not the best, and the medal stays 0: nothing in the game library computes one or loads the silver, bronze and serious pictures, and the gold one is only the "open" mark of a row of locks) and **zeroes** the running statistics' playing time and score. **Example:** Normal, 2 lives left, 61 of 63 kills, 4 of 5 secrets, score 12,300, played 700 s with `ETA` 00:15:00: 5,000 + 2,000 + 610 + 800 + 200 + 12,300 = **20,910**.
 
+### 5a. Frozen statistics, the running record, `TOTAL_PLAYTIME` and `HIGHSCORE` (T01-092, medium)
+
+**The frozen-statistics flag** (`gs_bFrozen` of the game info's statistics) is set by one thing: "Continue playing" in the in-game menu of a player with no lives left (`menu-classes-shell.md`). While it is set:
+
+- the playing time (`gs_tmPlayingTime`, `gs_slPlayingTime`, otherwise "now minus world start" at every host step) no longer advances;
+- score is not received, so no extra life comes from score, and extra life pickups add nothing;
+- the lives and points HUD elements are hidden;
+- a death respawns the player although there is no life left (`chapter-restore.md` section 2.2).
+
+The statistics reset of a level start (`CalculateGameTotalStats`, `chapter-restore.md` section 3 step 2) clears the flag. Kill and secret counting was not found to test it.
+
+**The per-level records.** The profile holds one **running record** and a list with one record per level path, both with the fields of section 5 (level path, score, kills, kill total, secrets, secret total, playing time, medal, difficulty, lives, total, cheating). How a "final" record enters the list, and the medal, are T01-342.
+
+**`TOTAL_PLAYTIME` and `HIGHSCORE`** are not running counters. They are worked out **each time a save's `.nfo` is written** (`save-game.md` section 2):
+
+- *play time sum* = the playing times of all records of the list, plus the running record's playing time when its level has no record in the list;
+- *score sum* = the **totals** (score with bonuses) of all records of the list, plus the running record's **plain score** when its level has no record in the list;
+- `TOTAL_PLAYTIME` = the larger of the play time sum and the current playing time, as time text; `HIGHSCORE` = the larger of the score sum and the current score.
+
+So a replayed level does not count twice, and the two values only move when the list or the running game moves.
+
 ### 6. `TheEndSequence(movie name)` and its script wrapper (medium)
 
 `macTheEndSequence(movie)` is the level script's command (`level-logic-api.md`: 2 uses); it forwards to `TheEndSequence`. `TheEndSequence` first runs on the host as a **remote call** to every machine (clients run it only when called that way). Then, only if the project instance exists (otherwise a "guard breach" log):
@@ -248,9 +282,34 @@ This is not the only opener of `CMSStatistics` (read, medium): when the engine c
 
 The queue plays in order; leaving the last action returns to the game (the world is **not** changed by this function; the level change is the chapter trigger of `chapter-restore.md` section 5). A script that calls it right before triggering the "Next Level Link" chapter gets: outro movies, the statistics screen, then the level change.
 
+### 6a. The sequence queue and its movie actions (T01-344, medium)
+
+**The queue** holds one current action and a waiting list. Each frame: with no current action, the first waiting one is taken and started (an action that fails to start is thrown away and the next one tried); else the current action is stepped, and when it reports that it is done it is ended and deleted, after which unused resources may be freed. An action is added at the **end**, or, for a movie asked for "now" (the movie list of the extras menus), at the **front**: a running action is then put back to wait right behind the new one. Seen action kinds: movie, menu screen, a text card (a filled screen with one line of text that fades in and out, timed, frame rate limited to 20), and the start and end markers that bracket the end sequence. **What the two markers do was not read** (their own functions are not told apart in the decompiled text).
+
+**A movie action** takes: the path, "append or now", a number stored with it (0.5, 2.0 or -1 = none), a frame rate limit (-1 = none; the boot movies use 66), which of two input sets is polled for skipping, and whether a credits file (`.crt`) is looked for beside the movie (1 for the end movie of `TheEndSequence` and the two demo movies, 0 for the level lists and the boot movies). A missing file logs "Can't play movie '...' because file doesn't exist." and queues nothing. One more value given to the engine's movie channel is 1 for every movie; its meaning was not read. **The reader of the stored number was not found**, so whether it is a volume or a fade time is open (0.5 and 2.0 and "first of the list only" look like a fade-in, **low**).
+
+**Skip and end.** The movie ends when the engine reports it stopped. The command `ibcStopMoviePlayback` is accepted only after **1.0 s** of playback; it starts a **0.5 s** fade: the picture darkens to black and the movie volume falls in step, then the action is done. A skip ends **one** movie; the next action of the queue then starts.
+
+**The level's movie lists.** A level record holds three: intro, outro and episode (`cutscenes.md`). On leaving a world (and in `TheEndSequence`) the **outro** list is queued. On entering a world the **episode** list and then the **intro** list are queued; of that whole batch only the first movie gets the number (2.0 for the episode list, 0.5 for the intro list when there was no episode movie). Both happen only in a local session and not when `sam_bSkipMovies` is set.
+
 ### 7. What a port needs
 
 A restore needs: the chapter chain and the entity-to-chapter links; a **shutdown / boot** pair on every entity class that returns the entity to its stored state; the **sorted boot** with the earlier-chapter skip and the unable-to-resurrect skip; the **12 x 4 table** for the player; the **chapter save** rebuilt at every chapter start with the world-name and chapter-id guard; and the rules for secrets, objectives and beacons by boot type (`chapter-restore.md` section 1).
+
+### 8. The player hooks `OnChapterFinished` and `OnLevelFinished` (T01-343, medium)
+
+`SpreadChapterFinishedEvent` and `SpreadLevelFinishedEvent` of the game info entity reach every player puppet on every machine (the host sends a remote call). Neither hook heals, gives, takes or resets anything in play: both belong to the achievement and online-statistics tracker of the puppet. The tracker does nothing while an enable field of its own is 0 (what sets it was not found) or without an active profile.
+
+**`OnChapterFinished()`**: copies the tracker's counters into the active profile, sets the online statistics `total_kills`, `cannonball_kills`, `secrets_found`, `klodovics_fired`, `serious_bombs_used`, `grenades_thrown`, `powerup_usage_time`, the per-episode level flag words (and `football_secrets_flags`), asks the online service to store them and saves the profile.
+
+**`OnLevelFinished(level name, playing time, difficulty, enemy multiplier)`**:
+
+1. The level name's prefix (`1_` to `7_`) picks the episode, and its place in that episode's level list gives a bit. The episodes have **8, 6, 5, 4, 7, 5 and 7** levels.
+2. The bit is set in the episode's **finished** word; also in the **Serious** word when the difficulty is 5; also in the **any 2x** word when the enemy multiplier is above 1; and in the **run** word when the playing time is under the level's limit (a table of up to 42 entries whose values were not read; a level without a positive limit never counts).
+3. Achievements by number (their names were not read): all seven episodes' words full gives **8** (finished), **9** (Serious), **20** (any 2x), **29** (run). A level whose name ends in `_BossArena` can give the achievement of a fully finished episode (numbers 1 to 6). `7_7_Mental` gives **7** when all seven levels of episode 7 are finished, and **10** on difficulty 5 (that branch also reads three counters the same function has just set to 0, so as read they never block). `1_1_Jungle` gives **0**. Difficulty 5 with a multiplier above 1 gives **19**.
+4. The counters are stored as in `OnChapterFinished`, and the progress text (finished levels per episode) is rebuilt.
+
+Nothing here changes the game; a port without achievements can leave both hooks empty.
 
 ## Invariants
 
@@ -262,10 +321,10 @@ A restore needs: the chapter chain and the entity-to-chapter links; a **shutdown
 ## Open questions
 
 1. (Answered: there is no medal rule, section 5.) **The unlocking test for levels** and what the "always open" test (a level list function) is. **T01-342.**
-2. **The player hooks `OnChapterFinished` and `OnLevelFinished`** (what each does to a player puppet: award, heal, reset?). **T01-343.**
-3. **The movie sequencer's actions** (the two markers of the end sequence, the queue's play and skip behaviour, the effect of the volume argument). **T01-344.**
+2. **Resolved (T01-343):** the player hooks are achievement and online-statistics bookkeeping (section 8). Left open there: what enables the tracker, and the time limits of the "run" flags.
+3. **The movie sequencer's** queue, skip and lists are section 6a. Still open: what the start and end markers of the end sequence do, and what reads the number stored with a movie (volume or fade time). **T01-344.**
 4. **Whether the game info entity's boot order lets its restore stick** (section 3.3) and the exact `OnBoot` of secrets, objectives and beacons. **T01-170** (the secrets and objectives page) and **T01-209**.
-5. **The playing-time arithmetic of boot types 1, 2 and 3** (sign), and the respawn invulnerability arithmetic (`sgp_iRespawnInvulnerability` and a constant of 120 s in the same function). **T01-340.**
+5. **Resolved (T01-340):** the playing-time adjustment moves the world start back (section 2, step 4), and the respawn invulnerability is section 2.3a.
 6. **Placement of a booted player: resolved by section 2.8/2.9 (T01-210); the ground search and the parent hypothesis resolved by section 2.10 (T01-411).** Still open: who calls `GotoCurrentChapter` for a brand-new game, who assigns a player's slot number before `CreatePlayer` (no caller found in any of the six binaries searched, only a virtual-dispatch caller cannot be ruled out), and the exact class name `samGetPlayerSpawnPlacement`'s solo-player path resolves before picking one at random (the mechanism and its "exact class, `CSpawnMarkerEntity`-derived" shape are now read in full; only the literal name string is unrecovered, a decompiler limitation affecting every call of that one string-to-id function in the DLL). **T01-418.**
 7. **`SetAmmoValues` and `AssureAmmoRatioForAllPossessedWeapons` rounding**, `SelectWeapon` details. **T01-115, T01-114.**
 
@@ -278,7 +337,7 @@ All binary readings; nothing was run. Chapter loadouts: health 100, armour 0, we
 3. **Restart chapter (boot 3).** Row 1,1,1,1: everything from the saved player (health, armour, 12 ammunition counts, lives, weapons, last weapon), score and secret count from the record, kills from the record.
 4. **Level change (boot 10), chapter with lose-weapons 1 and added weapons 0x4, the player holds 0x1 | 0x2 and 40 bullets, the chapter ammunition container gives 100 bullets at ratio 0.5:** row 2,3,2,3: health := max(chapter, current) (and armour likewise); each ammunition count := max(40, chapter's); weapons: cell 2 with lose-weapons 1 **and** boot type 10 -> the current weapons are **dropped** -> default | 0x4; lives := `sgp_ctMaxLives`; score and secrets := 0 (boot type 10 is not 6 or 8); kills 0.
 5. **Level score** (section 5): Normal, 2 lives, 61 kills, 4 of 5 secrets, score 12,300, 700 s against `ETA` 00:15:00 = 900 s -> 5,000 + 2,000 + 610 + 800 + 200 + 12,300 = 20,910. The same with cheating: 12,300.
-6. **Last chapter of a level.** The chapter has no next chapter and the next level path `Content/SeriousSam2/Levels/<set>/<level>/<level>`: the record stores chapter id -1 and that path; "Continue playing" then starts that level's first chapter with boot type 0 (no chapter id to find) after `PrepareChapterToStart` step 6: the chapter of id -1 is not looked up.
+6. **Last chapter of a level.** The chapter has no next chapter and the next level path `Content/SeriousSam2/Levels/<set>/<level>/<level>`: the record stores chapter id -1 and that path; "Continue playing" then starts that level's first chapter with boot type **1** (`PrepareChapterToStart` step 6: the id -1 is not looked up, the first chapter stays, and 1 is returned; read again for T01-091).
 7. **`AddWeaponsFromPastChapters`.** Chain A (adds 0x1) -> B (lose-weapons, adds 0x2) -> C (target): step 1 gives 0x1, then at B clears to the default set and adds 0x2; the result before C's own is default | 0x2. A weapon pickup placed in A is **not** counted (L = B: only items in (B, C) or in B count); one placed in B counts.
 8. **Single-player start, `1_1_Jungle`.** Position (263.2, −0.6, −242.0), heading ≈104.5°: `Chapter001`'s own placement, slot 16's offset `(0, 0)` applied. The world's five `CChapterInfoEntity`s have no `CSpawnMarkerEntity` to compete with (`tools/re/player_start_verify.py`).
 9. **Co-op join beside the same chapter, slot 2.** `door-mover-rules.md` section 10's table gives slot 2 the offset `(0, 1)`: the joining player stands 1 m behind `Chapter001`'s own position along its own backward axis (rotated by `Chapter001`'s orientation, not world axes), facing the same heading as the slot-16 player.

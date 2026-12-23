@@ -24,17 +24,20 @@ pub(crate) const AUDIO_ENV: &str = "SS2_AUDIO";
 /// The rate of the headless device when it stands in for hardware.
 const NULL_RATE: u32 = 48_000;
 
-/// Start the engine for an interactive run: the default output device, or the null device when `SS2_AUDIO` says `off` or `null`.
+/// Start the engine for an interactive run: the output device named `device` (`None`: the default), or the null device when `SS2_AUDIO` says `off` or `null`.
 /// Never fails the app: a machine without sound runs silent (the engine keeps looking for a device), and a configuration error is a
 /// warning.
-pub(crate) fn start_interactive(vfs: Option<Arc<dyn Vfs>>) -> Option<GameAudio> {
+pub(crate) fn start_interactive(
+    vfs: Option<Arc<dyn Vfs>>,
+    device: Option<String>,
+) -> Option<GameAudio> {
     let off = std::env::var(AUDIO_ENV)
         .is_ok_and(|v| v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("null"));
     let result = if off {
         tracing::info!("{AUDIO_ENV}: the headless audio device is used, there will be no sound");
         AudioEngine::start_null(EngineConfig::default(), &NullDevice::realtime(NULL_RATE))
     } else {
-        AudioEngine::start_default(EngineConfig::default())
+        AudioEngine::start_default_on(EngineConfig::default(), device)
     };
     report(result).map(|engine| game_audio(engine, vfs))
 }

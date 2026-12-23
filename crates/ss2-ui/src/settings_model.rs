@@ -149,6 +149,8 @@ pub enum ValueFormat {
     Suffix(&'static str),
     /// A choice shown in the player's words: the stored name and what is shown for it.
     Words(&'static [(&'static str, &'static str)]),
+    /// The value exactly as spelled: a word that is somebody's name for a thing (a sound device).
+    Verbatim,
 }
 
 /// One row of a settings screen, as the screen's owner describes it.
@@ -607,6 +609,25 @@ impl SettingsScreen {
         }
     }
 
+    /// Replace the words of a choice row, for a list that only the host knows (the sound devices, the
+    /// languages of the install). The words must hold the
+    /// row's applied and pending values and its default; returns whether they were taken.
+    pub fn set_choices(&mut self, id: &str, words: Vec<String>) -> bool {
+        let Ok(i) = self.index(id) else {
+            return false;
+        };
+        let kept = [&self.applied[i], &self.pending[i], &self.rows[i].default]
+            .into_iter()
+            .all(|value| words.contains(value));
+        match &mut self.rows[i].kind {
+            RowKind::Choice(old) if kept => {
+                *old = words;
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// The pending value of a row (what the screen shows), in canonical spelling.
     pub fn pending(&self, id: &str) -> Option<&str> {
         self.index(id).ok().map(|i| self.pending[i].as_str())
@@ -694,23 +715,6 @@ impl SettingsScreen {
     }
 
     // ---------------------------------------------------------------- editing
-
-    /// The words a choice row offers, for a list only the host knows (the languages of the install). The row keeps
-    /// its value when the list holds it; `false` for a row that is no choice or a list without its value.
-    pub fn set_choices(&mut self, id: &str, words: Vec<String>) -> bool {
-        let Ok(i) = self.index(id) else {
-            return false;
-        };
-        let held = |value: &String| words.contains(value);
-        if !matches!(self.rows[i].kind, RowKind::Choice(_))
-            || !held(&self.applied[i])
-            || !held(&self.pending[i])
-        {
-            return false;
-        }
-        self.rows[i].kind = RowKind::Choice(words);
-        true
-    }
 
     /// Load the **current** value of a row, as both the applied and the pending value (use it to show the settings the game has).
     ///
@@ -980,6 +984,7 @@ fn format_value(row: &RowSpec, text: &str) -> String {
                 .iter()
                 .find(|(name, _)| *name == text)
                 .map_or_else(|| humanize(text), |(_, shown)| (*shown).to_owned()),
+            ValueFormat::Verbatim => text.to_owned(),
             _ => format!("{}{suffix}", humanize(text)),
         },
         RowKind::Range { .. } => match (row.format, text.parse::<f32>()) {

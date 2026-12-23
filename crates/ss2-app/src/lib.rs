@@ -365,7 +365,10 @@ fn launch(
     let audio = if dedicated {
         None
     } else {
-        audio_out::start_interactive(game.as_ref().map(level_session::GameData::shared_vfs))
+        audio_out::start_interactive(
+            game.as_ref().map(level_session::GameData::shared_vfs),
+            app::chosen_output_device(paths),
+        )
     };
     app::run(app::RunOptions {
         smoke_frames: None,
