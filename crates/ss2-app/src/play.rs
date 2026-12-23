@@ -278,6 +278,13 @@ impl Levels {
         self.game.as_ref().map(GameData::vfs)
     }
 
+    /// The language folder the install's long texts are read from ([`GameData::set_locale`]).
+    pub(crate) fn set_locale(&self, locale: &str) {
+        if let Some(game) = &self.game {
+            game.set_locale(locale);
+        }
+    }
+
     /// The mounted install to hand to another thread (the sound bank), when there is game data.
     pub(crate) fn shared_vfs(&self) -> Option<std::sync::Arc<dyn Vfs>> {
         self.game.as_ref().map(GameData::shared_vfs)

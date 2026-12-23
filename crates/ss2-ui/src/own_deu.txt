@@ -24,3 +24,4 @@ SS2RSWizard.MoreLines=... und {n} weitere Zeilen (ss2-doctor zeigt alle)
 SS2RSWizard.TypeFirst=Gib zuerst den Ordnerpfad ein
 SS2RSWizard.ChooseAnother=Wähle einen anderen Serious-Sam-2-Ordner. Der bisherige bleibt, bis ein neuer gewählt ist.
 SS2RSWizard.NotSaved=Die Wahl konnte nicht gespeichert werden; beim nächsten Mal wird erneut gefragt
+SS2RSOptions.opslLanguage.Name=Sprache

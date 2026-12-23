@@ -103,6 +103,7 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
                 Some(ss2_render_api::quality::QualityTier::High),
                 &ss2_ui::l10n::StringTable::new(),
                 &crate::options::NetShown {
+                    languages: &[],
                     prefs: &crate::coop_lan::CoopPrefs::default(),
                     net_graph: false,
                     // `SS2_SHOT_OPTIONS_HOSTING=1` shows the rows of a host.

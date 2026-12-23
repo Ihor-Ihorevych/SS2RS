@@ -136,6 +136,12 @@ impl WizardScene {
         store: PathBuf,
         import: Option<ImportOffer>,
     ) -> Self {
+        // Before there is game data only our own strings can be read, in the system's language.
+        let mut wizard = wizard;
+        wizard.set_strings(crate::strings::load(
+            None,
+            &crate::strings::locale(None, ""),
+        ));
         let answerer: Answerer = Arc::new(move |command| {
             Host::new(&ss2_vfs::SystemEnvironment, store.clone(), unix_now()).answer(command)
         });
@@ -161,6 +167,11 @@ impl WizardScene {
             }
             None => Self::new(wizard, answerer, opener),
         }
+    }
+
+    /// The translations of the wizard's screens (the menu's entry: those in force there).
+    pub(crate) fn set_strings(&mut self, strings: ss2_ui::l10n::StringTable) {
+        self.wizard.set_strings(strings);
     }
 
     /// The wizard (for tests).

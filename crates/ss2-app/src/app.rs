@@ -107,6 +107,8 @@ mod dedicated;
 mod entry;
 #[path = "app_keyboard.rs"]
 mod keyboard;
+#[path = "app_language.rs"]
+mod language;
 #[path = "app_movies.rs"]
 pub(crate) mod movies;
 #[path = "app_net_options.rs"]
@@ -995,9 +997,7 @@ impl App {
         let key_defaults = KeyMap::standard().with_profile(&imported.keys);
         let keys = key_defaults.clone().load_over(bindings_path.as_deref());
         let profile_crosshair = CrosshairChoice::from_imported(&imported);
-        // T10-011: the install's language for the HUD's own texts.
-        let mut hud = HudView::new();
-        hud.set_strings(levels.vfs().map(crate::strings::load).unwrap_or_default());
+        let hud = HudView::new();
         let mut app = Self {
             state: AppState::new(settings.clone()),
             menu: Menu::new(settings),
@@ -1118,6 +1118,7 @@ impl App {
             stats: None,
         };
         app.apply_net_prefs();
+        app.load_language();
         app
     }
 
@@ -1926,6 +1927,7 @@ impl App {
                 .map(|r| r.report().default_quality_tier()),
             self.hud.strings(),
             &options::NetShown {
+                languages: &crate::strings::folders(self.levels.vfs()),
                 prefs: &self.coop_ux.prefs,
                 net_graph: self.dev.net_graph_on(),
                 hosting: self.hosting_coop(),
@@ -2050,6 +2052,9 @@ impl App {
             self.set_session_rules(&mut playing.session);
             self.phase = Some(Phase::Playing(playing));
         }
+        if old.language != self.game.language {
+            self.load_language();
+        }
         if old.gameplay.sprinting != self.game.gameplay.sprinting
             && let Some(Phase::Playing(playing)) = &mut self.phase
         {
@@ -2101,7 +2106,8 @@ impl App {
             );
             return;
         };
-        let wizard = make();
+        let mut wizard = make();
+        wizard.set_strings(self.hud.strings().clone());
         self.leave_game();
         self.wizard = Some(wizard);
         self.wizard_from_menu = true;
@@ -2542,12 +2548,7 @@ impl App {
                     .map(controls::import_profile)
                     .unwrap_or_default();
                 self.profile_crosshair = CrosshairChoice::from_imported(&imported);
-                self.hud.set_strings(
-                    self.levels
-                        .vfs()
-                        .map(crate::strings::load)
-                        .unwrap_or_default(),
-                );
+                self.load_language();
                 self.crosshair = self.profile_crosshair.chosen(&self.game.crosshair);
                 self.key_defaults = KeyMap::standard().with_profile(&imported.keys);
                 let keys = self

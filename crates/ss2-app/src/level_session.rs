@@ -62,7 +62,8 @@ pub(crate) fn data_dir(explicit: Option<&Path>) -> Result<PathBuf, String> {
 
 /// A mounted install and its levels.
 pub(crate) struct GameData {
-    vfs: Arc<dyn Vfs + Send + Sync>,
+    /// The install, its long texts read in the chosen language ([`GameData::set_locale`]).
+    vfs: Arc<ss2_vfs::LocalizedVfs>,
     levels: Vec<LevelInfo>,
     /// The options screen's crumbs level for the levels loaded from now on ([`GameData::set_crumbs_level`]).
     crumbs_level: AtomicU8,
@@ -100,10 +101,15 @@ impl GameData {
         let levels =
             discover_levels(vfs.as_ref()).map_err(|e| format!("cannot list the levels: {e}"))?;
         Ok(Self {
-            vfs,
+            vfs: Arc::new(ss2_vfs::LocalizedVfs::new(vfs)),
             levels,
             crumbs_level: AtomicU8::new(CRUMBS_AS_INSTALLED),
         })
+    }
+
+    /// The language folder the long texts are read from, from now on; empty for none.
+    pub(crate) fn set_locale(&self, locale: &str) {
+        self.vfs.set_locale(locale);
     }
 
     /// Load the next levels with the player's crumbs level (`None`: the install's own).

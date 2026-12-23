@@ -73,6 +73,11 @@ impl StringTable {
         added
     }
 
+    /// Put the entries of `other` over these.
+    pub fn extend(&mut self, other: StringTable) {
+        self.entries.extend(other.entries);
+    }
+
     /// How many entries the table holds.
     #[must_use]
     pub fn len(&self) -> usize {
