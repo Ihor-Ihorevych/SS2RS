@@ -82,6 +82,29 @@ fn date(written: SystemTime) -> String {
     )
 }
 
+/// What the list says of how far a save is, a line each (T10-053): the difficulty and the time played, then the score,
+/// the kills and the secrets. A save that does not know one of them leaves it out.
+fn details(info: &SaveInfo) -> Vec<String> {
+    let mut first = Vec::new();
+    if let Some(difficulty) = info.difficulty {
+        first.push(crate::level_end::difficulty_name(difficulty).to_string());
+    }
+    let mut lines = Vec::new();
+    if let Some(p) = &info.progress {
+        let (h, m, s) = (p.seconds / 3600, p.seconds / 60 % 60, p.seconds % 60);
+        first.push(format!("played {h}:{m:02}:{s:02}"));
+        lines.push(format!("score {}", p.score));
+        lines.push(format!(
+            "kills {}/{}   secrets {}/{}",
+            p.kills[0], p.kills[1], p.secrets[0], p.secrets[1]
+        ));
+    }
+    if !first.is_empty() {
+        lines.insert(0, first.join("   "));
+    }
+    lines
+}
+
 /// The names of the save files in `dir`, whether they can be read or not.
 fn save_files(dir: &Path) -> Vec<String> {
     crate::save_writer::flush();
@@ -115,6 +138,7 @@ pub(super) fn list_saves(dir: &Path, now: SystemTime) -> Vec<(SlotEntry, SystemT
             let mut entry = SlotEntry::new(&file, &name, &info.level_id, &info.level_name);
             entry.date = date(written);
             entry.age = age(now.duration_since(written).unwrap_or_default());
+            entry.details = details(&info);
             Some((entry, written))
         })
         .collect();
@@ -322,6 +346,27 @@ mod tests {
     }
 
     #[test]
+    fn a_save_says_how_far_it_is_and_an_old_one_says_nothing() {
+        let mut info = SaveInfo::default();
+        assert!(details(&info).is_empty());
+        info.difficulty = Some(ss2_game::difficulty::Difficulty::Hard);
+        info.progress = Some(ss2_game::save_game::SaveProgress {
+            score: 1200,
+            kills: [3, 40],
+            secrets: [1, 5],
+            seconds: 3675,
+        });
+        assert_eq!(
+            details(&info),
+            [
+                "HARD   played 1:01:15",
+                "score 1200",
+                "kills 3/40   secrets 1/5"
+            ]
+        );
+    }
+
+    #[test]
     fn the_list_has_the_saves_newest_first_and_names_the_damaged_ones() {
         let folder = std::env::temp_dir().join(format!("ss2rs-slots-{}", std::process::id()));
         std::fs::create_dir_all(&folder).expect("folder");
@@ -332,6 +377,7 @@ mod tests {
             level_id: "1_1_jungle".to_string(),
             level_name: "Jungle".to_string(),
             name: String::new(),
+            progress: None,
         };
         let save = ss2_game::save_game::SaveGame {
             info,
