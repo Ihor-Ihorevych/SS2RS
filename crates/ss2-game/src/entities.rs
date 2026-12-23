@@ -3909,6 +3909,12 @@ impl GameplayWorld {
         self.collect_boss_data(wld_bytes, &records, &report);
         // T09-080: the cameras' own animation sets, from the same bytes.
         self.collect_camera_anims(wld, &records, &report);
+        // T09-108: and the clips of the static models stored in the world itself.
+        self.collect_embedded_anims(&records, &report, |object| {
+            ss2_format_mdl::Model::from_object(&wld.container, &wld.decoded, object)
+                .ok()
+                .map(|m| m.anim_sets)
+        });
         // T09-081: the barrier fields' collision meshes, from the same bytes.
         self.attach_barrier_geometry(Some(wld));
         // T09-142: the killers' volumes and the freezing zones.
