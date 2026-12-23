@@ -23,6 +23,9 @@ const SLOW_FRAME: Duration = Duration::from_millis(50);
 /// The least time between two lines about hitches.
 const SLOW_FRAME_EVERY: Duration = Duration::from_secs(2);
 
+/// A step of a hitch shorter than this is not worth its name in the log.
+const NAMED_STEP: Duration = Duration::from_millis(5);
+
 /// A part of a frame. All times are what the main thread spends, waits included.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Stage {
@@ -73,6 +76,8 @@ pub(crate) struct FrameStats {
     hitches_only: bool,
     /// The whole-frame times since the last line of the always-on summary.
     window: Vec<Duration>,
+    /// The longest named step of the frame in progress ([`step`]).
+    longest_step: (Duration, &'static str),
     /// When the last hitch was logged.
     slow_logged: Option<Instant>,
     /// Hitches since then that the rate limit kept out of the log.
@@ -128,10 +133,21 @@ impl FrameStats {
             frame.as_millis(),
             top.join(", ")
         );
+        let (time, name) = self.longest_step;
+        if time >= NAMED_STEP {
+            line += &format!("; {name} alone {} ms", time.as_millis());
+        }
         if unlogged > 0 {
             line += &format!("; {unlogged} more since the last line");
         }
         Some(line)
+    }
+
+    /// A named step of the frame in progress took `time`.
+    fn note_step(&mut self, name: &'static str, time: Duration) {
+        if time > self.longest_step.0 {
+            self.longest_step = (time, name);
+        }
     }
 
     /// Add `time` to `stage` of the frame in progress.
@@ -158,11 +174,13 @@ impl FrameStats {
         for (samples, time) in self.samples.iter_mut().zip(&mut self.current) {
             samples.push(std::mem::take(time));
         }
+        self.longest_step = Default::default();
     }
 
     /// Forget the frame in progress: it was not one of play.
     pub(crate) fn discard_frame(&mut self) {
         self.current = Default::default();
+        self.longest_step = Default::default();
     }
 
     /// Mean, 99th percentile (nearest rank) and worst of every stage over the kept frames; zeros without one.
@@ -231,6 +249,15 @@ impl FrameStats {
         self.samples.iter_mut().for_each(Vec::clear);
         Some(report)
     }
+}
+
+/// The step `name` of the frame ends now and the next one begins: a hitch names its longest one (T07-092).
+pub(crate) fn step(stats: &mut Option<FrameStats>, name: &'static str, since: &mut Instant) {
+    let now = Instant::now();
+    if let Some(stats) = stats {
+        stats.note_step(name, now.saturating_duration_since(*since));
+    }
+    *since = now;
 }
 
 /// Add the time since `from` to `stage`, when statistics are being taken.
@@ -325,6 +352,22 @@ mod tests {
             frame(&mut stats, 70, 2000).as_deref(),
             Some("slow frame: 70 ms (render 60, pose 12, logic 7 ms); 1 more since the last line")
         );
+    }
+
+    #[test]
+    fn a_hitch_names_its_longest_step_of_its_own_frame_only() {
+        let mut stats = FrameStats::from_value(None);
+        let start = Instant::now();
+        stats.note_step("items", ms(30));
+        stats.note_step("weapon in view", ms(9));
+        stats.record(Stage::Upload, ms(60));
+        stats.record(Stage::Frame, ms(60));
+        let line = stats.slow_frame(start).expect("a hitch");
+        assert!(line.ends_with("; items alone 30 ms"), "{line}");
+        stats.end_frame();
+        stats.record(Stage::Frame, ms(60));
+        let line = stats.slow_frame(start + ms(3000)).expect("a hitch");
+        assert!(!line.contains("alone"), "{line}");
     }
 
     #[test]
