@@ -562,6 +562,65 @@ pub fn load_standalone_model(
     })
 }
 
+/// The models stored in the world file `wld` itself as the objects `objects`, each built as
+/// [`load_standalone_model`] builds a file's (T09-154: the models of props, which the level's
+/// own placements do not include), static and without collision. One that cannot be read or
+/// built is left out.
+///
+/// # Errors
+/// When the world file cannot be read or decoded.
+pub fn load_world_models(
+    vfs: &dyn Vfs,
+    wld: &VfsPath,
+    objects: &[u32],
+    options: &LoadOptions,
+) -> Result<Vec<(u32, StandaloneModel)>> {
+    let bytes = vfs.read(wld)?;
+    let bad = |e: ss2_meta::Error| Error::invalid("world model", e.to_string());
+    let container = ss2_meta::Container::parse(&bytes).map_err(bad)?;
+    let decoded = container.decode_objects().map_err(bad)?;
+    let mut out = Vec::new();
+    for &object in objects {
+        let mut loader = Loader {
+            vfs,
+            skipped: Vec::new(),
+            materials: Vec::new(),
+            material_ids: BTreeMap::new(),
+            material_presets: BTreeMap::new(),
+            third_maps: BTreeMap::new(),
+            texture_paths: Vec::new(),
+            texture_ids: BTreeMap::new(),
+            mtr_cache: BTreeMap::new(),
+            skeleton_cache: BTreeMap::new(),
+            anim_cache: BTreeMap::new(),
+            report: LightmapReport::default(),
+        };
+        let name = format!("{}#{object}", wld.as_str());
+        let Ok(model) = ss2_format_mdl::Model::from_object(&container, &decoded, object) else {
+            continue;
+        };
+        let Ok(built) = loader.model_parts(&name, &model, &[], false, 0, false) else {
+            continue;
+        };
+        let paths = std::mem::take(&mut loader.texture_paths);
+        let textures = paths
+            .iter()
+            .map(|p| loader.texture(p, options.max_texture_size))
+            .collect();
+        out.push((
+            object,
+            StandaloneModel {
+                model: built.model,
+                skinned: None,
+                materials: loader.materials,
+                textures,
+                skipped: loader.skipped,
+            },
+        ));
+    }
+    Ok(out)
+}
+
 impl LevelScene {
     /// Add the `.mdl` at `path`, with its collision, as one more movable static placement of
     /// entity `entity` (its serial) at `transform`: what stands there once the model the level

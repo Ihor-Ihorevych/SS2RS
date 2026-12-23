@@ -4,6 +4,9 @@
 //! hulls ([`crate::prop_hulls`], T09-145); the hanging platforms are let go by a hit
 //! ([`crate::hanging`], a stand-in).
 
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_physics::geometry::Ray;
 use ss2_physics::query::{ColliderId, DynamicCollider, PhysMaterialId, QueryFilter, SpatialQuery};
@@ -424,6 +427,16 @@ fn posed_mechanism(
 }
 
 impl PropRuntime {
+    /// What the model it shows now is known by: its path, else for a model stored in the world
+    /// itself a name of its object there (no file is named so).
+    #[must_use]
+    pub fn model_key(&self) -> Option<Cow<'_, str>> {
+        match (&self.model_path, self.in_world) {
+            (Some(path), _) => Some(Cow::Borrowed(path)),
+            (None, object) => object.map(|o| Cow::Owned(in_world_name(o))),
+        }
+    }
+
     /// What the hulls of the model it shows now are kept under ([`mechanism_key`]); `None` for a
     /// prop with no model.
     pub(super) fn mechanism_key(&self) -> Option<(String, String)> {
@@ -586,9 +599,8 @@ impl GameplayWorld {
     /// The hulls and the health of the model the prop shows now, once its model has been read.
     pub(super) fn fit_prop(&self, prop: &mut PropRuntime) {
         let data = prop
-            .model_path
-            .as_ref()
-            .and_then(|p| self.prop_models.get(p))
+            .model_key()
+            .and_then(|k| self.prop_models.get(k.as_ref()))
             .and_then(Option::as_ref);
         prop.custom = data.and_then(|d| d.custom.clone());
         let (mass, slider) = match self.mechanism_of(prop) {
@@ -618,9 +630,8 @@ impl GameplayWorld {
 
     /// The model `prop` turns into when its present one breaks.
     fn substitute_of(&self, prop: &PropRuntime) -> Substitute {
-        prop.model_path
-            .as_ref()
-            .and_then(|m| self.prop_models.get(m))
+        prop.model_key()
+            .and_then(|k| self.prop_models.get(k.as_ref()))
             .and_then(Option::as_ref)
             .map_or(Substitute::None, |d| d.substitute.clone())
     }
@@ -673,6 +684,10 @@ impl GameplayWorld {
                 &mechanism,
             );
             // Object ids are the world's own, so a later level's replace these.
+            self.prop_models.insert(
+                in_world_name(object),
+                props::read_object(&parsed.container, &parsed.decoded, object),
+            );
             self.prop_mechanisms
                 .insert(mechanism_key(&in_world_name(object), &mechanism, ""), hulls);
         }
@@ -698,6 +713,17 @@ impl GameplayWorld {
                 self.wake_prop(id);
             }
         }
+    }
+
+    /// The object ids of the models stored in the world that its props show (T09-154), for the
+    /// presentation to load ([`PropRuntime::model_key`] names them).
+    #[must_use]
+    pub fn in_world_prop_models(&self) -> BTreeMap<u32, String> {
+        self.props
+            .values()
+            .filter(|p| p.model_path.is_none())
+            .filter_map(|p| Some((p.in_world?, p.model_key()?.into_owned())))
+            .collect()
     }
 
     fn mechanism_of(&self, prop: &PropRuntime) -> Option<Result<&PropMechanism, NoHull>> {
@@ -1145,9 +1171,8 @@ impl GameplayWorld {
             .props
             .values()
             .filter(|p| {
-                p.model_path
-                    .as_ref()
-                    .and_then(|m| self.prop_models.get(m))
+                p.model_key()
+                    .and_then(|k| self.prop_models.get(k.as_ref()))
                     .and_then(Option::as_ref)
                     .is_some_and(|d| d.custom.is_some())
             })

@@ -946,7 +946,7 @@ fn a_character_carries_a_crate_and_drops_it_when_it_dies() {
 }
 
 #[test]
-fn a_prop_of_a_model_stored_in_the_world_has_its_hulls_and_stays_put() {
+fn a_prop_of_a_model_stored_in_the_world_has_its_hulls_and_is_free() {
     let bytes = crate::prop_hulls::tests::world_with_a_model();
     let parsed = ss2_sim::wld_records::ParsedWld::parse(&bytes).unwrap();
     let record = Record {
@@ -967,9 +967,13 @@ fn a_prop_of_a_model_stored_in_the_world_has_its_hulls_and_stays_put() {
     }
     assert_eq!(prop.hulls.len(), 2);
     assert!((prop.hulls[1].position - Vec3::new(3.0, 1.25, 0.0)).length() < 1e-5);
-    assert!(!world.prop_is_free(&prop));
-    prop.in_world = None;
-    assert!(world.prop_is_free(&prop));
+    assert!(world.prop_is_free(&prop), "it moves like any other prop");
+    assert_eq!(prop.model_key().as_deref(), Some("\nworld#9"));
+    world.props.insert(id, prop);
+    assert_eq!(
+        world.in_world_prop_models().into_iter().collect::<Vec<_>>(),
+        [(9, "\nworld#9".to_string())]
+    );
 }
 
 #[test]
