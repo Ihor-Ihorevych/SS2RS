@@ -109,6 +109,7 @@ mod author.
 - Co-op: a second player who gets into a vehicle, a turret or onto a mount now sees it from behind, with its health and shots left, and the others see that player sitting in it instead of standing. A second player who carries a barrel no longer has the gun up and firing as well.
 - Co-op: the second player sees how frozen they are; before, the cold took their health without a word.
 - The weapon in your hands moves smoothly from one animation to the next instead of jumping after a shot, a reload or a draw.
+- A boss's health bar flashes while the boss cannot be hurt, and keeps a sliver while it lives, as in the original.
 - Rolling balls that are thrown into the level (Land of Giants, Chan's palace, Sky Islands) fly out of their launcher and roll on where they land, instead of dropping where they appear.
 - Third-person view: shots go to the enemy under the crosshair, not below him when the wall behind is far away, and the camera no longer looks through closed doors and big props.
 - Co-op: a portal takes only who walks into its doorway, not everyone who passes close by.

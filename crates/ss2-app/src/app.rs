@@ -3528,6 +3528,7 @@ impl App {
                     gameplay.boss_params_path(),
                     self.levels.vfs(),
                 );
+                self.hud.set_boss_invulnerable(gameplay.boss_invulnerable());
                 // T09-169: "press to use" over a ride the player can get into.
                 // T09-177: and "The door is locked" over a locked door.
                 let use_key = self.controls.keys().first_name(controls::USE, "E");

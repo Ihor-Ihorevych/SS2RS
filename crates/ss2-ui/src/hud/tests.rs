@@ -1380,7 +1380,7 @@ fn the_overlays_use_the_games_fonts() {
     );
 
     out.clear();
-    overlays::boss(&m, &res, &mut out, "Kwongo", 0.5, Some(3));
+    overlays::boss(&m, &res, &mut out, "Kwongo", 0.5, Some(3), None);
     let images = |image| {
         out.cmds
             .iter()
@@ -1393,7 +1393,7 @@ fn the_overlays_use_the_games_fonts() {
 
     // T10-039: the name `cecil` stands for none, and a boss without a picture draws none.
     out.clear();
-    overlays::boss(&m, &res, &mut out, "cecil", 1.0, None);
+    overlays::boss(&m, &res, &mut out, "cecil", 1.0, None, None);
     assert!(out.cmds.iter().all(|c| !matches!(
         c,
         HudCmd::Image {
@@ -1409,7 +1409,7 @@ fn the_overlays_use_the_games_fonts() {
         }
     )));
     out.clear();
-    overlays::boss(&m, &res, &mut out, "Kwongo", 0.5, Some(3));
+    overlays::boss(&m, &res, &mut out, "Kwongo", 0.5, Some(3), None);
 
     out.clear();
     let power = |index| PowerUpShown {
@@ -1840,4 +1840,65 @@ fn the_conversation_box_keeps_the_files_own_unless_the_player_chose_otherwise() 
         conversation_box(None, &style(1.0)),
         Some([0.0, 0.0, 0.0, 1.0])
     );
+}
+
+/// The boss bar's fill and holder colours and the fill's width, for health `ratio` and the given flash.
+fn boss_bar(ratio: f32, flash: Option<f32>) -> ([f32; 4], [f32; 4], f32) {
+    let m = HudMetrics::new(640, 480).expect("a window");
+    let size = |_: HudImage| Some((64, 64));
+    let res = HudResources {
+        numbers: None,
+        messages: None,
+        image_size: &size,
+    };
+    let mut out = HudFrame::default();
+    overlays::boss(&m, &res, &mut out, "cecil", ratio, None, flash);
+    let of = |wanted| {
+        out.cmds
+            .iter()
+            .find_map(|c| match c {
+                HudCmd::Image {
+                    image, rect, tint, ..
+                } if *image == wanted => Some((tint.0, rect.w)),
+                _ => None,
+            })
+            .expect("the bar's part")
+    };
+    let (fill, width) = of(HudImage::BarFillTile);
+    (fill, of(HudImage::BarHolder).0, width)
+}
+
+/// T10-056: an invulnerable boss's fill switches between two greys, each for a quarter of a second.
+#[test]
+fn an_invulnerable_bosss_bar_flashes() {
+    let grey = |v: u8| {
+        let c = f32::from(v) / 255.0;
+        [c, c, c, 1.0]
+    };
+    let (usual, holder, _) = boss_bar(0.5, None);
+    assert_ne!(usual, grey(0xDF));
+    let mut hud = Hud::new();
+    assert_eq!(hud.boss_flash(false), None);
+    let mut fill_after = |dt: f32| {
+        hud.update(dt, &HudState::default());
+        let (fill, held, _) = boss_bar(0.5, hud.boss_flash(true));
+        assert_eq!(held, holder, "only the fill flashes");
+        fill
+    };
+    assert_eq!(fill_after(0.1), grey(0xDF));
+    assert_eq!(fill_after(0.2), grey(0x7F));
+    assert_eq!(fill_after(0.25), grey(0xDF));
+}
+
+/// T10-056: the bar is full a little above the health's share of 1/1.04, so a dying boss keeps a sliver.
+#[test]
+fn the_boss_bar_keeps_a_floor_above_the_health() {
+    let full = boss_bar(1.0, None).2;
+    let share = |ratio| boss_bar(ratio, None).2 / full;
+    assert!(
+        (share(0.5) - (0.5 / 1.04 + 0.04)).abs() < 1e-3,
+        "{}",
+        share(0.5)
+    );
+    assert!((share(0.001) - (0.001 / 1.04 + 0.04)).abs() < 1e-3);
 }

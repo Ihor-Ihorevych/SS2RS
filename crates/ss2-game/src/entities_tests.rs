@@ -3519,6 +3519,22 @@ fn a_registered_boss_shrugs_off_an_instant_kill() {
     assert!(boss.receive_damage(hit(100.0)), "ordinary damage kills it");
 }
 
+/// T10-056: the boss bar flashes while the registered boss is invulnerable.
+#[test]
+fn the_bars_boss_says_whether_it_is_invulnerable() {
+    use crate::macros::MacroValue;
+
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet_record(1, 100, 100, 0, 0)]);
+    let boss = MacroValue::Entity(report.entities[0].1.unwrap());
+    world.action_for_test(boss.clone(), "BeInvulnerable", &[]);
+    assert!(!world.boss_invulnerable(), "no boss is registered");
+    world.action_for_test(boss.clone(), "RegisterBoss", std::slice::from_ref(&boss));
+    assert!(world.boss_invulnerable());
+    world.action_for_test(boss, "BeInvulnerable", &[MacroValue::Int(0)]);
+    assert!(!world.boss_invulnerable());
+}
+
 fn macro_main(
     statements: Vec<ss2_sim::wld_macro::MacroStatement>,
 ) -> std::sync::Arc<ss2_sim::wld_macro::MacroProgram> {

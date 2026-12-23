@@ -48,6 +48,12 @@ const BOSS_BAR: BarCfg = BarCfg {
     phase2: argb(0xFF00_82FF),
     flip: false,
 };
+/// The fill of an invulnerable boss's bar: it switches between these two, `BOSS_FLASH_PERIOD` seconds for both.
+const BOSS_FLASH: [u32; 2] = [0xFFDF_DFDF, 0xFF7F_7F7F];
+pub(super) const BOSS_FLASH_PERIOD: f32 = 0.5;
+/// The bar's maximum in boss healths, and the share of that maximum it shows above the health.
+const BOSS_BAR_MAX: f32 = 1.04;
+const BOSS_BAR_FLOOR: f32 = 0.04;
 
 /// The seven power-up elements, stacked at one position in the order the original creates them.
 const POWER_POS: (f32, f32) = (4.0, 100.0);
@@ -117,6 +123,10 @@ fn line(
 ///
 /// The boss's own picture (`mpp_ptxBossIcon`; `icon` is its [`HudImage::BossIcon`] number) stands left of the bar; the
 /// name `cecil` means "no name" (`CBossSimpleHudElement`).
+///
+/// `ratio` is the boss's health of its maximum; the bar shows a little more, so a living boss keeps a sliver.
+/// `flash` is the seconds of the flash of an invulnerable boss ([`Hud::boss_flash`](super::Hud::boss_flash)), `None`
+/// for one that can be hurt.
 pub fn boss(
     m: &HudMetrics,
     res: &HudResources<'_>,
@@ -124,8 +134,15 @@ pub fn boss(
     name: &str,
     ratio: f32,
     icon: Option<u8>,
+    flash: Option<f32>,
 ) {
-    draw_bar(m, res, out, BOSS_POS, &BOSS_BAR, ratio.clamp(0.0, 1.0), 0.0);
+    let mut bar = BOSS_BAR;
+    if let Some(seconds) = flash {
+        let dark = seconds.rem_euclid(BOSS_FLASH_PERIOD) >= BOSS_FLASH_PERIOD / 2.0;
+        bar.phase1 = argb(BOSS_FLASH[usize::from(dark)]);
+    }
+    let fill = (ratio / BOSS_BAR_MAX + BOSS_BAR_FLOOR).clamp(0.0, 1.0);
+    draw_bar(m, res, out, BOSS_POS, &bar, fill, 0.0);
     if let Some(index) = icon {
         let image = HudImage::BossIcon(index);
         if let Some((w, h)) = (res.image_size)(image) {
