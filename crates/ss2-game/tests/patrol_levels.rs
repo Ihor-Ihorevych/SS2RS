@@ -410,3 +410,41 @@ fn live_puppets_take_their_default_tactics_and_walk_their_markers() {
     );
     eprintln!("per level (took a tactic, patrolled): {by_level:?}");
 }
+
+/// T09-127: the markers with a parent are read in its frame, and no placed puppet's patrol mask
+/// reads as "nothing".
+#[test]
+fn parented_markers_resolve_and_no_patrol_mask_is_empty() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let mut parented = 0;
+    let mut swamp = None;
+    for level in discover_levels(&vfs).unwrap() {
+        let bytes = vfs.read(&level.wld).unwrap();
+        let records = ss2_sim::wld_records::world_records(&bytes).unwrap();
+        for record in &records {
+            let mask = MemberKey::named("SPuppetProperties", "ep_maPatrolMovingAbilities");
+            if let Some(value) = record.find(&mask) {
+                assert_ne!(*value, RecordValue::Int(0), "record {}", record.id);
+            }
+            if record.class == "SPathMarkerEntity"
+                && let Some(parent) = record.parent
+            {
+                parented += 1;
+                assert!(records.iter().any(|r| r.id == parent), "parent {parent}");
+            }
+        }
+        if level.id == "2_1_swamp" {
+            let mut world = GameplayWorld::new();
+            let report = world.spawn_level(&bytes).unwrap();
+            let id = report.entities.iter().find(|(r, _)| *r == 1337).unwrap().1;
+            swamp = Some(world.path_markers().get(id.unwrap()).unwrap().position);
+        }
+    }
+    assert_eq!(parented, 51);
+    let position = swamp.expect("2_1_swamp");
+    assert!(
+        (position - Vec3::new(19.09, 1.05, 220.17)).length() < 0.02,
+        "{position:?}"
+    );
+}

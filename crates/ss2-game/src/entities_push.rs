@@ -3,15 +3,16 @@
 //! stood on, and floats or sinks in water (T07-064).
 
 use ss2_core::math::{Mat4, Vec3};
-use ss2_physics::geometry::Aabb;
-use ss2_physics::query::ColliderId;
+use ss2_physics::geometry::{Aabb, Ray};
+use ss2_physics::query::{ColliderId, QueryFilter, SpatialQuery};
 use ss2_sim::EntityId;
 
 use super::GameplayWorld;
 use super::props_glue::PropRuntime;
 use crate::fluids;
-use crate::free_body::FreeBody;
+use crate::free_body::{FreeBody, Surface, solid_filter};
 use crate::macros::{ActionOutcome, MacroValue};
+use crate::projectile::DamageTarget;
 use crate::prop_hulls::{bounds_of, volume_of};
 use crate::prop_push::{self, Obstacle};
 
@@ -27,6 +28,8 @@ pub const JOINT_LOAD_STEP: f32 = 1.0 / 60.0;
 const LIE_UNDER: f32 = 0.15;
 /// How far over it.
 const LIE_OVER: f32 = 0.3;
+/// How far under a prop's box the floor it is pushed over is looked for, metres.
+const FLOOR_REACH: f32 = 0.2;
 
 impl GameplayWorld {
     /// Whether `prop` is free to move as a body: it is there and not in the player's hands, has a
@@ -286,24 +289,49 @@ impl GameplayWorld {
     /// Give the bodies of the props hit since the last step their impulses (over their masses);
     /// a prop that is not free forgets them. What lay on a prop that starts to move is woken too.
     pub(super) fn apply_prop_pushes(&mut self) {
-        let pushed: Vec<(EntityId, Vec3)> = self
+        let pushed: Vec<(EntityId, Vec3, Vec3)> = self
             .props
             .values_mut()
             .filter(|p| p.push != Vec3::ZERO)
-            .map(|p| (p.entity, std::mem::take(&mut p.push)))
+            .map(|p| {
+                let twist = std::mem::take(&mut p.twist);
+                (p.entity, std::mem::take(&mut p.push), twist)
+            })
             .collect();
         let mut moved = Vec::new();
-        for (id, impulse) in pushed {
+        for (id, impulse, twist) in pushed {
             let Some(mass) = self.props.get(&id).map(|p| p.mass) else {
                 continue;
             };
             self.break_joints_by(id, impulse);
             if let Some(body) = self.wake_prop(id) {
                 body.kick(impulse / mass);
+                self.start_turning(id, impulse, twist);
                 moved.extend(self.props.get(&id).and_then(|p| bounds_of(p.hulls())));
             }
         }
         self.wake_props_on(&moved);
+    }
+
+    /// The hit that gave the free prop `id` `impulse` and `twist` sets it turning, when it does
+    /// (T09-124): a ball always, one that is turning already or off the ground by the twist, one
+    /// that lies there only if the hit turns it over ([`prop_push::turns_over`]).
+    fn start_turning(&mut self, id: EntityId, impulse: Vec3, twist: Vec3) {
+        let gravity = self.gravity;
+        let Some(prop) = self.props.get_mut(&id) else {
+            return;
+        };
+        let Some(bounds) = bounds_of(prop.hulls()) else {
+            return;
+        };
+        let half = bounds.half_extents();
+        // In the air nothing has to be got over.
+        let pull = if prop.tumbling { 0.0 } else { gravity };
+        let spin = prop_push::turns_over(half, prop.mass, impulse, twist, pull);
+        if let Some(spin) = spin.or_else(|| prop.is_round().then_some(Vec3::ZERO)) {
+            prop.tumbling = true;
+            prop.spin = (prop.spin + spin).clamp_length_max(super::carry_glue::TURN_SPEED);
+        }
     }
 
     /// The free props near a player on `feet` ([`prop_push::Obstacle`]).
@@ -324,14 +352,50 @@ impl GameplayWorld {
             .collect()
     }
 
+    /// The friction coefficient between prop `id` and what is under the middle of its box
+    /// (T09-252); the default surface under one with nothing found there.
+    fn floor_friction<S: SpatialQuery + ?Sized>(&self, id: EntityId, physics: &S) -> f32 {
+        let Some(prop) = self.props.get(&id) else {
+            return 0.0;
+        };
+        let own = prop
+            .model_path
+            .as_ref()
+            .and_then(|p| self.model_surfaces.get(p))
+            .copied()
+            .unwrap_or_default();
+        let filter = QueryFilter {
+            exclude: Some(DamageTarget::collider_id(prop)),
+            ..solid_filter()
+        };
+        let floor = bounds_of(prop.hulls())
+            .and_then(|b| {
+                let ray = Ray::new(b.center(), Vec3::NEG_Y)?;
+                physics.raycast(&ray, b.half_extents().y + FLOOR_REACH, &filter)
+            })
+            .map_or(Surface::DEFAULT, |hit| {
+                self.surfaces.met(hit.collider, hit.material)
+            });
+        own.friction * floor.friction
+    }
+
     /// The walking player pushes prop `id` the way `way` (horizontal, unit) going into it at
-    /// `speed` metres per second, for `dt` seconds ([`prop_push::push_kick`]).
-    pub fn push_prop(&mut self, id: EntityId, way: Vec3, speed: f32, dt: f32) {
+    /// `speed` metres per second, for `dt` seconds ([`prop_push::push_kick`]); the floor it lies
+    /// on is looked for in `physics`.
+    pub fn push_prop<S: SpatialQuery + ?Sized>(
+        &mut self,
+        id: EntityId,
+        way: Vec3,
+        speed: f32,
+        dt: f32,
+        physics: &S,
+    ) {
         let Some((mass, lift)) = self.props.get(&id).map(|p| (p.mass, self.prop_lift(p))) else {
             return;
         };
         let weight = mass * self.gravity * (1.0 - lift).max(0.0);
-        if prop_push::push_kick(mass, weight, 0.0, speed, dt) <= 0.0 {
+        let friction = self.floor_friction(id, physics);
+        if prop_push::push_kick(mass, weight, friction, 0.0, speed, dt) <= 0.0 {
             // Too heavy for him: it stays asleep.
             return;
         }
@@ -339,9 +403,12 @@ impl GameplayWorld {
             return;
         };
         let along = body.velocity().dot(way);
-        let by = prop_push::push_kick(mass, weight, along, speed, dt);
+        let by = prop_push::push_kick(mass, weight, friction, along, speed, dt);
         if by > 0.0 {
             body.kick(way * by);
+            if let Some(prop) = self.props.get_mut(&id).filter(|p| p.is_round()) {
+                prop.tumbling = true;
+            }
             let moved: Vec<Aabb> = self
                 .props
                 .get(&id)

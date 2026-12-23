@@ -42,7 +42,7 @@ CModelDestructionCustomData
   mdcd_fDamageHotSpot 2, 4 or 10                mdcd_fDamageFalloff 4, 16 or 20
   mdcd_dtDamageType   EDamageType 11 (429), 19 (28), 7 (1), 0xFFFFFFFF (10)
 CBaseDFX (the effect base)        .1 IDENT name (820 distinct: 'Debris_01', 'Sound', 'Particles', 'Shaker', ...)   .2 -> CDFXDistribution   bde_bTransferVelocity BOOL
-  CDFXDebris (2,140)    .1 list of CWeightedModel: weight, the debris model (.mdl), size and speed ranges, a direction vector, a disturbance, a collision mode (DebrisCollision 0, 1 or 3), toughness (0 to 4), a trail effect (.pfx)
+  CDFXDebris (2,140)    .1 list of CWeightedModel: weight, the debris model (.mdl), size and speed ranges, a direction vector, a disturbance, a collision mode (.20, DebrisCollision: 0 meets nothing, 1 solids only, 3 everything; 2 is obsolete; 45, 1,960 and 116 of the PC alternatives are 0, 1 and 3), toughness (0 to 4), a trail effect (.pfx)
   CDFXParticles (1,153) .1 list of CWeightedParticlesEffect: weight, the .pfx (ref), a scale
   CDFXSound (504)       .1 the sound (.wav), volume, pitch, pitch randomness 0.01 to 0.1, hot spot 1 to 1,500, fall-off 15 to 2,000, cone angles 360, SndFlags 2
   CDFXShaker (35)       dfxs_spShakingParams: the camera shake of `environment.md` (hot spot, fall-off, damping, intensities, frequencies)

@@ -153,6 +153,42 @@ fn the_box_round_several_hulls_holds_them_all() {
 }
 
 #[test]
+fn a_hull_takes_its_shapes_material_then_its_parts_then_the_templates() {
+    let file = |s: &str| Some(HullMaterial::File(s.to_string()));
+    let own = Some(HullMaterial::Own(Surface::LEGGED_BODY));
+    let template = file("template.mat");
+    let template = template.as_ref();
+    assert_eq!(
+        hull_material(file("shape.mat"), file("part.mat"), template),
+        file("shape.mat")
+    );
+    // A material the file holds itself counts like a `.mat` file.
+    assert_eq!(hull_material(own.clone(), file("part.mat"), template), own);
+    assert_eq!(
+        hull_material(None, file("part.mat"), template),
+        file("part.mat")
+    );
+    assert_eq!(hull_material(None, None, template), file("template.mat"));
+    assert_eq!(hull_material(None, None, None), None);
+}
+
+#[test]
+fn the_shipped_barrels_body_is_the_steel_of_its_hull() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let read = |p: &str| {
+        use ss2_vfs::Vfs;
+        vfs.read(&ss2_vfs::VfsPath::new(p).ok()?).ok()
+    };
+    let bytes = read("Content/SeriousSam2/Models/Generic/Objects/Barrel_08/Barrel.mdl").unwrap();
+    let material = body_material(&bytes, DEFAULT_MECHANISM, &read);
+    assert!(
+        matches!(&material, Some(HullMaterial::File(p)) if p.ends_with("Steel.mat")),
+        "{material:?}"
+    );
+}
+
+#[test]
 fn bytes_that_are_no_model_give_no_hull() {
     let none = |_: &str| None;
     assert_eq!(
