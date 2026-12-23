@@ -110,7 +110,7 @@
 //! Sim-safe: deterministic, no clock, no hash maps.
 
 use ss2_core::math::Vec3;
-use ss2_physics::controller::{AIR_CONTROL_FACTOR, WATER_DRAG, buoyancy_lift};
+use ss2_physics::controller::{AIR_CONTROL_FACTOR, SWIM_FLAT_PITCH, WATER_DRAG, buoyancy_lift};
 use ss2_physics::geometry::Ray;
 use ss2_physics::query::{QueryFilter, SpatialQuery};
 use ss2_physics::spatial::Layers;
@@ -344,9 +344,11 @@ pub enum Footing {
 /// probe: a swimmer comes to float half under, the floor is only the lowest it goes, so it walks
 /// ashore where the bed rises.
 ///
-/// **Stand-ins:** the damping of a swimmer's bobbing ([`WATER_DRAG`], the player's); a diver,
-/// whose lift is nothing, swims **straight up** at `rise` until it is in the swim pose, whatever
-/// its foe (the original steers it in three dimensions).
+/// A puppet that is going somewhere drives up or down too ([`water_drive`], [`Ground::drive_in_water`]).
+///
+/// **Stand-ins:** the damping of a swimmer's bobbing ([`WATER_DRAG`], the player's); a diver with
+/// nowhere to go swims **straight up** at `rise` until it is in the swim pose (the original's
+/// hangs where it is); the original also re-weighs the 3D direction by the puppet's front.
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Immersion {
@@ -356,12 +358,31 @@ pub struct Immersion {
     pub density: f32,
     /// The dive pose; else the swim pose.
     pub diving: bool,
-    /// The speed a diver swims up at, metres per second.
+    /// The speed a diver with nowhere to go swims up at, metres per second.
     pub rise: f32,
+    /// The vertical speed its way asks for, metres per second (up positive); none: nowhere to go.
+    pub drive: Option<f32>,
     /// How fast it gets to that speed, metres per second squared.
     pub acceleration: f32,
     /// The height of the floor under it, while it floats over one.
     pub bed: Option<f32>,
+}
+
+/// The way of a swimming puppet to `goal` in three dimensions (T09-411): the share of its speed
+/// that goes over the ground, and the vertical speed it wants.
+///
+/// A diver goes straight at the goal. A swimmer goes over the ground at the flat part of its
+/// speed, and goes down only where the goal is more than 30 degrees below ([`SWIM_FLAT_PITCH`]);
+/// from there on it goes straight at it, as a diver does.
+#[must_use]
+pub fn water_drive(diving: bool, from: Vec3, goal: Vec3, speed: f32) -> (f32, f32) {
+    let way = (goal - from).normalize_or_zero();
+    if way == Vec3::ZERO || !way.is_finite() {
+        return (1.0, 0.0);
+    }
+    let flat = way.x.hypot(way.z);
+    let down = way.y < SWIM_FLAT_PITCH.sin();
+    (flat, if diving || down { speed * way.y } else { 0.0 })
 }
 
 /// Why the last move was refused (diagnostics).
@@ -734,6 +755,14 @@ impl Ground {
         self.water = water.map(|w| Immersion { bed, ..w });
     }
 
+    /// Where a puppet in the water wants to go up or down to, after [`Self::set_water`] and before
+    /// its step (T09-411, [`Immersion::drive`]).
+    pub fn drive_in_water(&mut self, vertical: Option<f32>) {
+        if let Some(water) = &mut self.water {
+            water.drive = vertical;
+        }
+    }
+
     /// The height of the floor under a floating puppet (T09-411): where its routes are.
     #[must_use]
     pub fn bed(&self) -> Option<f32> {
@@ -1089,12 +1118,21 @@ impl Ground {
         self.sliding = None;
         self.slid = 0.0;
         if dt.is_finite() && dt > 0.0 {
-            if water.diving {
+            // A diver is driven up or down; a swimmer only when it goes down, and then its drive
+            // is in the lift's place, as the player's is.
+            let driven = if water.diving {
+                Some(water.drive.unwrap_or(water.rise))
+            } else {
+                water.drive.filter(|&v| v < 0.0)
+            };
+            if let Some(wanted) = driven {
                 let change = water.acceleration * dt;
-                speed += (water.rise - speed).clamp(-change, change);
+                speed += (wanted - speed).clamp(-change, change);
             }
-            speed += buoyancy_lift(env.gravity, water.ratio, water.density, water.diving) * dt;
-            if !water.diving {
+            if water.diving {
+                speed += buoyancy_lift(env.gravity, water.ratio, water.density, true) * dt;
+            } else if driven.is_none() {
+                speed += buoyancy_lift(env.gravity, water.ratio, water.density, false) * dt;
                 speed -= speed * (WATER_DRAG * water.ratio * dt).min(1.0);
             }
         }

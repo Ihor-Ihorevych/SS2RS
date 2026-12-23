@@ -3696,6 +3696,9 @@ impl PlaySession {
         for sink in self.gameplay.take_corpse_sinks() {
             self.fx.push(CombatFx::CorpseSink(sink));
         }
+        for water in self.gameplay.take_water_fx() {
+            self.fx.push(CombatFx::PuppetWater(water));
+        }
         for broke in self.gameplay.take_model_breaks() {
             self.fx.push(CombatFx::Broke(broke));
         }

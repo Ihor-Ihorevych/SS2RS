@@ -268,6 +268,9 @@ pub enum CombatFx {
         /// Which way it looks.
         rotation: Quat,
     },
+    /// A puppet that is out of breath under water, or breathing out (T09-410): the `UnderWaterBubbles` or `Drown`
+    /// effect of its model's particle scheme at its view origin.
+    PuppetWater(PuppetWater),
     /// A character's tool flew off as a piece of debris (T09-215: the neanderthal's shield when
     /// it broke, what a dead character held).
     ToolFlew(crate::puppet_tools::FlungTool),
@@ -284,6 +287,19 @@ pub enum CombatFx {
         /// Where the flame hit it.
         point: Vec3,
     },
+}
+
+/// [`CombatFx::PuppetWater`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct PuppetWater {
+    /// The puppet's parameter file, the key of its model.
+    pub params_path: String,
+    /// The `Drown` effect; else the bubbles.
+    pub drown: bool,
+    /// Its view origin.
+    pub position: Vec3,
+    /// Which way it faces.
+    pub rotation: Quat,
 }
 
 /// The events waiting for the presentation, bounded (module docs).

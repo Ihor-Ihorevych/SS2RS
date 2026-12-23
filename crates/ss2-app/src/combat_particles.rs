@@ -194,6 +194,13 @@ impl CombatParticles {
             files.extend(effects.trails.iter().cloned());
             files.extend(
                 effects
+                    .bubbles
+                    .iter()
+                    .chain(&effects.drown)
+                    .map(|w| w.effect.clone()),
+            );
+            files.extend(
+                effects
                     .death
                     .iter()
                     .flat_map(|d| &d.alternatives)
@@ -316,6 +323,15 @@ impl CombatParticles {
                     let alternatives = self.bubbles.clone();
                     if let Some((path, scale)) = self.choose(&alternatives) {
                         self.one_shot(&path, owner_at(position, rotation), scale, play);
+                    }
+                }
+                // T09-410: a puppet's, from its own model's scheme.
+                CombatFx::PuppetWater(water) => {
+                    let alternatives = self
+                        .puppet(&water.params_path, play.vfs)
+                        .map(|e| if water.drown { &e.drown } else { &e.bubbles }.clone());
+                    if let Some((path, scale)) = alternatives.and_then(|a| self.choose(&a)) {
+                        self.one_shot(&path, owner_at(water.position, water.rotation), scale, play);
                     }
                 }
                 CombatFx::Ignite { entity, point } => {
