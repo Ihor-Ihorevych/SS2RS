@@ -5,6 +5,7 @@ pub mod controller;
 pub mod fluid;
 pub mod geometry;
 pub mod lagcomp;
+mod probe;
 pub mod query;
 pub mod spatial;
 pub mod stride;

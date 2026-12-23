@@ -204,7 +204,7 @@ impl GameplayWorld {
                 .ride_profile(ride)
                 .is_some_and(|p| matches!(p.kind, crate::rides::RideKind::Air(_)));
         let parts: Option<Vec<(Vec3, Shape)>> =
-            (flown || side == Kicker::Puppet && kicker.walks_free()).then(|| kicker.hit_volumes());
+            (flown || side == Kicker::Puppet && kicker.walks_free()).then(|| kicker.upright_volumes());
         let riders: BTreeSet<EntityId> = self.riders_of(ride).into_iter().collect();
         let mut characters = BTreeSet::new();
         let mut victim = None;

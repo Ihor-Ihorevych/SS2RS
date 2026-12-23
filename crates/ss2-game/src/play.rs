@@ -1716,13 +1716,13 @@ impl PlaySession {
                 }
                 // The nearest of the target's blast points that the blast reaches (T09-147: a
                 // big puppet is met by its body, not only by the point of its placement).
-                let nearest = target
-                    .blast_points_at(centre)
+                let mut points = target.blast_points_at(centre);
+                points.sort_by(|a, b| a.distance(centre).total_cmp(&b.distance(centre)));
+                let nearest = points
                     .into_iter()
                     .filter(|p| (*p - centre).length() <= e.falloff)
-                    .filter(|p| reaches(physics, *p, Some(&**target)))
-                    .map(|p| (p - centre).length())
-                    .min_by(f32::total_cmp);
+                    .find(|p| reaches(physics, *p, Some(&**target)))
+                    .map(|p| (p - centre).length());
                 let Some(distance) = nearest else {
                     continue;
                 };

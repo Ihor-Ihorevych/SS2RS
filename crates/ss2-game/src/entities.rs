@@ -1688,6 +1688,22 @@ impl DamageTarget for PuppetRuntime {
         PuppetRuntime::blast_points(self)
     }
 
+    fn blast_points_at(&self, _centre: Vec3) -> Vec<Vec3> {
+        self.hull_points()
+    }
+
+    /// A kick still touches the body on its vertical axis.
+    fn kick_point_at(&self, centre: Vec3) -> Vec3 {
+        let [low, middle, high] = PuppetRuntime::blast_points(self);
+        [middle, high].into_iter().fold(low, |best, p| {
+            if p.distance(centre) < best.distance(centre) {
+                p
+            } else {
+                best
+            }
+        })
+    }
+
     /// A homing shot of the player's only picks evil puppets (T09-015).
     fn is_enemy_of_player(&self) -> bool {
         self.alignment == Alignment::Evil
