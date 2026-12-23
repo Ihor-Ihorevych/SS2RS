@@ -2,7 +2,7 @@
 
 - **Roadmap task:** T01-051
 - **Author:** @lxstyo/agent · **Reviewer:** _none yet (T01-049)_
-- **Confidence:** **high** for the old-format differences, the `EDTY` rule, the shader and entity-class codes (each checked on every file, scripts below); **medium** for the roles of the `EXOB` code values (the mapping is exact, what the numbers mean inside the game is not in the data); **low / open** for `INFO[0]` and `RFIL.flags` (a reader never needs them: only correlations are known).
+- **Confidence:** **high** for the old-format differences, the `EDTY` rule, the shader and entity-class codes (each checked on every file, scripts below); **medium** for the roles of the `EXOB` code values (the mapping is exact, what the numbers mean inside the game is not in the data); **medium** for what the engine does with `INFO[0]` and `RFIL.flags` (read in `Core.dll`, T01-082; a reader never needs them).
 
 Prerequisites: `ctsemeta-container.md`, `ctsemeta-types.md`, `ctsemeta-objects.md`. Generated companion: `ctsemeta-entity-codes.md`. Reproduce with `tools/re/ctse_leftovers_verify.py` (read-only, `SS2_DATA_DIR`).
 
