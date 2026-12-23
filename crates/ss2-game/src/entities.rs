@@ -2167,7 +2167,8 @@ const ITEM_LEAVES: &[&str] = &[
     "SUziItemEntity",
     "CFlamerItemEntity",
     "CNapalmItemEntity",
-    "CComboWeaponsItemEntity",
+    // Not `CComboWeaponsItemEntity`: no world places it, and a new class would change the class
+    // hash, which refuses every game saved before (T09-217).
 ];
 
 /// Register every class this module knows (module docs' own scope) on a fresh [`Classes`]
