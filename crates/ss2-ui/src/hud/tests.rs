@@ -671,6 +671,49 @@ fn the_bars_follow_the_value_in_two_halves() {
     assert!((second(200.0).unwrap() - (full_half - 2.0 * scale)).abs() < 0.01);
 }
 
+/// T10-080: the box behind a conversation line is its text's rectangle with 5 canvas units at each side and 2 below.
+#[test]
+fn the_conversation_box_is_the_text_rectangle_and_its_margins() {
+    use super::textfx::{FxFont, TextFx};
+    let mut hud = Hud::new();
+    hud.set_effects(super::TextEffects {
+        player: Some(TextFx {
+            timing: [0.0, 2.0, 0.0],
+            position: (320.0, 386.0),
+            box_width: 400.0,
+            font: FxFont::Messages,
+            scale: 1.0,
+            color: [1.0; 4],
+            shadow: [0.0, 0.0, 0.0, 1.0],
+            background: [0.0, 0.0, 0.0, 0.5],
+            parts: Vec::new(),
+            letters: Vec::new(),
+        }),
+        ..super::TextEffects::default()
+    });
+    hud.messages.say(Talker::Player, "ab", 3.0);
+    let state = HudState::default();
+    hud.update(0.016, &state);
+    let frame = draw(&hud, (640, 480), &state);
+    let boxes: Vec<Rect> = frame
+        .cmds
+        .iter()
+        .filter_map(|c| match c {
+            HudCmd::Quad { rect, color } if color.0 == [0.0, 0.0, 0.0, 0.5] => Some(*rect),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(boxes.len(), 1);
+    // The harness's message font: glyphs 7 apart, lines 8 high.
+    let want = Rect {
+        x: 320.0 - 7.0 - 5.0,
+        y: 386.0 - 4.0,
+        w: 14.0 + 10.0,
+        h: 8.0 + 2.0,
+    };
+    assert_eq!(boxes[0], want);
+}
+
 #[test]
 fn a_changed_number_shakes_and_then_settles() {
     let mut hud = Hud::new();

@@ -1339,17 +1339,18 @@ fn paragraph(m: &HudMetrics, out: &mut HudFrame, text: &str, look: &Look<'_>) {
     });
     let top = mid.y - lines as f32 * line_px / 2.0;
     if let Some(bg) = look.background {
-        // The box behind the text: the wrapped block with a margin (the margin is chosen).
-        let pad = m.len(BACKGROUND_PAD);
-        let w = widest as f32 * px + 2.0 * pad;
+        // The box behind the text, `CTextInQueue::Render`'s: the text's rectangle, wider by the margin on each side
+        // and taller by it at the bottom only, in the file's own colour.
+        let side = m.len(BACKGROUND_SIDE);
+        let w = widest as f32 * px + 2.0 * side;
         out.quad(
             Rect {
                 x: mid.x - w / 2.0,
-                y: top - pad,
+                y: top,
                 w,
-                h: lines as f32 * line_px + 2.0 * pad,
+                h: lines as f32 * line_px + m.len(BACKGROUND_BOTTOM),
             },
-            Color([bg[0], bg[1], bg[2], bg[3] * a]),
+            Color(bg),
         );
     }
     let mut y = top;
@@ -1385,5 +1386,7 @@ fn paragraph(m: &HudMetrics, out: &mut HudFrame, text: &str, look: &Look<'_>) {
     });
 }
 
-/// The margin of the box behind a conversation line, in canvas units (**chosen**).
-const BACKGROUND_PAD: f32 = 4.0;
+/// How much wider on each side than its text the box behind a line is, canvas units.
+const BACKGROUND_SIDE: f32 = 5.0;
+/// How much lower than its text the box ends, canvas units.
+const BACKGROUND_BOTTOM: f32 = 2.0;
