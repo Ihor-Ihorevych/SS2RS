@@ -770,6 +770,8 @@ pub struct EnemyAttackCounts {
     /// Puppets whose record names a `.cb` file that did not load or compile: they keep the
     /// stand-in bands.
     pub behaviors_missing: usize,
+    /// Templates of spawners that carry their own moment handler (T09-095).
+    pub orders: usize,
 }
 
 /// A fixed hash of `id` into `[0, 1)` (module docs: "The per-puppet nominal speed") — splitmix64's

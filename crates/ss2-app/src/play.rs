@@ -93,6 +93,7 @@ pub(crate) fn build_session(
         fallback = counts.fallback,
         behaviors = counts.behaviors,
         behaviors_missing = counts.behaviors_missing,
+        orders = counts.orders,
         "enemy attacks resolved"
     );
     // T09-050: each puppet's own `GetKillScore`.
