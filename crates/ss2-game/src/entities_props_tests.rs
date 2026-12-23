@@ -1017,3 +1017,21 @@ fn a_record_s_pose_animation_keys_its_hulls() {
         Some((CRATE.to_string(), format!("{DEFAULT_MECHANISM}\nPose01")))
     );
 }
+
+/// T06-066: the effects that hang on a prop end when it breaks, as a static model's do.
+#[test]
+fn an_effect_on_a_prop_that_breaks_stops_emitting() {
+    let fire = Record {
+        parent: Some(1),
+        ..Record::new(2, "CEffectEntity")
+    }
+    .member("CEffectEntity", "en_bAutoStart", RecordValue::Int(1));
+    let (mut world, ids) = world_with(
+        &[prop(1, [0.0; 3]), fire],
+        &[(CRATE, data(100, 0, Substitute::None))],
+    );
+    assert_eq!(world.effect_emitting(ids[1]), Some(true));
+    assert!(world.break_prop(ids[0], false));
+    world.sync_deaths();
+    assert_eq!(world.effect_emitting(ids[1]), Some(false));
+}

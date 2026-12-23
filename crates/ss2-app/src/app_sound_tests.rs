@@ -192,7 +192,9 @@ fn a_level_plays_its_sound_entities() {
         let setups = session.gameplay().static_sounds().to_vec();
         let looping = setups
             .iter()
-            .find(|s| s.autoplay && s.loops() && s.fall_off > 20.0 && s.volume > 0.5)
+            .find(|s| {
+                s.autoplay && s.loops() && s.flags & 2 != 0 && s.fall_off > 20.0 && s.volume > 0.5
+            })
             .expect("the level has a looping autoplay sound")
             .clone();
         (

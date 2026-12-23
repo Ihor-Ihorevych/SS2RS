@@ -1372,6 +1372,7 @@ impl GameplayWorld {
                     break;
                 }
                 self.fire_death_spawner(id, at);
+                self.flow_parent_destroyed(id);
                 made += 1;
                 // T06-030: the sounds of the phase that breaks.
                 if let Some(model) = &prop.model_path {

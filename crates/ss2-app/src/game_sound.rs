@@ -14,6 +14,9 @@
 //! * Each play sets the entity's volume (0 to 1) and its pitch with the random variation the original's `sndCalcPitch` gives ([`vary_pitch`]).
 //! * The sound is **positional**: at the entity's place, full volume to its hot spot, silent beyond its fall-off (the mixer's linear curve: the
 //!   original's is open, T06-003), panned by the listener the app sets from the camera every frame.
+//! * The entity's `SndFlags` (T06-066): without bit 1 (value 2) the sound is flat (no place, no distance); with bit 2 (value 4) it comes
+//!   from straight ahead inside the hot spot and turns to its real side, and its cone comes in, over the first third of the way to the
+//!   fall-off; bit 3 (value 8) puts it on the music slider. A sound with a cone is re-levelled as the listener moves.
 //!
 //! **The weapon** ([`WeaponAudio`]): a shot plays the sounds of the weapon's Fire animation (`crate::model_sounds`) at the animation event's time
 //! after the shot, one alternative by weight, with its volume and pitch. The original's weapon entity has **four sound sources it takes in turn**,
@@ -27,6 +30,7 @@ use std::time::Duration;
 use std::sync::Arc;
 
 use ss2_audio::bank::SoundStatus;
+use ss2_audio::mixer::front_blend_amount;
 use ss2_audio::{GameAudio, MusicSlot};
 use ss2_audio_api::{
     Audio, Bus, Listener, PlayParams, Priority, SoundId, Spatial, VoiceId, VoiceUpdate,
@@ -136,6 +140,8 @@ pub(crate) struct LevelSounds {
     by_entity: BTreeMap<EntityId, usize>,
     clock: f32,
     rng: SoundRng,
+    /// Where the ears are, for the cones.
+    listener: Vec3,
 }
 
 impl LevelSounds {
@@ -164,6 +170,7 @@ impl LevelSounds {
             by_entity,
             clock: 0.0,
             rng,
+            listener: Vec3::ZERO,
         }
     }
 
@@ -174,6 +181,7 @@ impl LevelSounds {
             by_entity: BTreeMap::new(),
             clock: 0.0,
             rng: SoundRng::new(1),
+            listener: Vec3::ZERO,
         }
     }
 
@@ -189,6 +197,11 @@ impl LevelSounds {
             .iter()
             .filter(|e| e.voice.is_some_and(|v| audio.is_playing(v)))
             .count()
+    }
+
+    /// Where the ears are now. Call before [`Self::update`].
+    pub(crate) fn hear(&mut self, listener: Vec3) {
+        self.listener = listener;
     }
 
     /// One frame: apply the commands scripts gave, start the autoplay sounds that are due, end the loops that were told to finish.
@@ -244,7 +257,7 @@ impl LevelSounds {
             }
         }
         for i in 0..self.emitters.len() {
-            self.apply_fade(audio, i);
+            self.apply_volume(audio, i);
             if self.emitters[i].start_at.is_some_and(|t| t <= self.clock) {
                 self.emitters[i].start_at = None;
                 let looping = self.emitters[i].setup.loops();
@@ -269,7 +282,8 @@ impl LevelSounds {
                 continue;
             }
             e.setup.position = now;
-            if let Some(voice) = e.voice {
+            // A flat voice has no place to move.
+            if let Some(voice) = e.voice.filter(|_| e.setup.flags & 2 != 0) {
                 let update = VoiceUpdate {
                     position: Some(now),
                     ..VoiceUpdate::default()
@@ -280,27 +294,32 @@ impl LevelSounds {
         }
     }
 
-    /// The volume of a `PlayOnceWait` at this moment: the entity's volume times
-    /// `min(elapsed / fade_in, remaining / fade_out, 1)`.
-    fn apply_fade(&mut self, audio: &mut dyn Audio, i: usize) {
+    /// The volume of a playing voice at this moment, for one that changes: a `PlayOnceWait` (the entity's volume times
+    /// `min(elapsed / fade_in, remaining / fade_out, 1)`) and a sound with a cone.
+    fn apply_volume(&mut self, audio: &mut dyn Audio, i: usize) {
+        let listener = self.listener;
         let e = &mut self.emitters[i];
-        let (Some((fade_in, fade_out, length)), Some(voice)) = (e.fade, e.voice) else {
+        let cone = e.setup.cone.is_some() && e.setup.flags & 2 != 0;
+        let Some(voice) = e.voice.filter(|_| cone || e.fade.is_some()) else {
             return;
         };
         if !audio.is_playing(voice) {
             e.fade = None;
             return;
         }
-        let elapsed = (self.clock - e.started).max(0.0);
         let mut ramp = 1.0f32;
-        if fade_in > 0.0 {
-            ramp = ramp.min(elapsed / fade_in);
+        if let Some((fade_in, fade_out, length)) = e.fade {
+            let elapsed = (self.clock - e.started).max(0.0);
+            if fade_in > 0.0 {
+                ramp = ramp.min(elapsed / fade_in);
+            }
+            if fade_out > 0.0 {
+                ramp = ramp.min((length - elapsed).max(0.0) / fade_out);
+            }
         }
-        if fade_out > 0.0 {
-            ramp = ramp.min((length - elapsed).max(0.0) / fade_out);
-        }
+        let volume = (ramp.clamp(0.0, 1.0) * e.setup.volume).clamp(0.0, 1.0);
         let update = VoiceUpdate {
-            volume: Some((ramp.clamp(0.0, 1.0) * e.setup.volume).clamp(0.0, 1.0)),
+            volume: Some(heard_volume(&e.setup, listener, volume)),
             ..VoiceUpdate::default()
         };
         // A voice that has just ended is not an error worth a line.
@@ -337,7 +356,12 @@ impl LevelSounds {
         let u = self.rng.next_f32();
         let s = &self.emitters[i].setup;
         let mut params = PlayParams::sfx()
-            .with_volume(s.volume)
+            .with_volume(heard_volume(s, self.listener, s.volume))
+            .on_bus(if s.flags & 8 != 0 {
+                Bus::Music
+            } else {
+                Bus::Sfx
+            })
             .with_pitch(vary_pitch(s.pitch, s.pitch_random, u).clamp(0.1, 4.0))
             .with_priority(if looping {
                 Priority::LOW
@@ -346,7 +370,7 @@ impl LevelSounds {
             });
         params.looped = looping;
         // Full volume to the hot spot, silent past the fall-off. A fall-off that is not past the hot spot is a hard edge at the fall-off.
-        if s.fall_off > 0.0 && s.position.is_finite() {
+        if s.flags & 2 != 0 && s.fall_off > 0.0 && s.position.is_finite() {
             let max = s.fall_off;
             let min = if s.hot_spot < max {
                 s.hot_spot.max(0.01)
@@ -358,11 +382,25 @@ impl LevelSounds {
                 velocity: Vec3::ZERO,
                 min_distance: min,
                 max_distance: max.max(min * 1.01),
-                front_blend: false,
+                front_blend: s.flags & 4 != 0,
             });
         }
         params
     }
+}
+
+/// `volume` as the cone of `s` lets it be heard at `listener`. With flag 4 the cone comes in as the direction does: not at all
+/// inside the hot spot, wholly from a third of the way to the fall-off.
+fn heard_volume(s: &StaticSoundSetup, listener: Vec3, volume: f32) -> f32 {
+    let Some(cone) = s.cone.filter(|_| s.flags & 2 != 0) else {
+        return volume;
+    };
+    let coned = cone.volume(s.position, listener, volume);
+    if s.flags & 4 == 0 {
+        return coned;
+    }
+    let share = front_blend_amount(s.position.distance(listener), s.hot_spot, s.fall_off);
+    volume + (coned - volume) * share
 }
 
 /// Tell the simulation how long each static sound entity's sound is, from the sound files' headers (T09-081): what `PlayOnceWait` waits for and
@@ -1275,6 +1313,7 @@ impl AppAudio {
         } else {
             BTreeMap::new()
         };
+        sounds.level.hear(heard.position);
         sounds
             .level
             .update(audio, &commands, &|s| lengths.get(&s).copied(), dt);
