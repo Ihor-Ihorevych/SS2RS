@@ -229,7 +229,7 @@ Ranked by what blocks an implementer; each names the task that will answer it (a
 1. **The base `CMenuScreen` and the gadget classes at run time** (focus order, command routing, the meaning of the command numbers 11, 12, 21, 31, the popup stack, how links are opened, how events are raised and found by name, how the Large popups answer without handlers): T01-197 (with T01-078, `gui.md`).
 2. **Which variable each options gadget sets** (video, advanced video, audio, game, controls, profile options; the 15 quality variables are known, most others are not mapped to console variables): T01-196.
 3. **The in-game menu's enable rules, continue, restart and the cheats**: answered in `menu-classes-shell.md` sections 3 and 4 (T01-198).
-4. **Profiles, saves, loads and demos**: file names, list contents, limits and deletion rules: T01-199.
+4. **Profiles, saves, loads and demos**: answered in `save-game.md` sections 2 and 6 and `menu-classes-play.md` (T01-199).
 5. **Level lists, loading screen and the statistics screen** (level information, thumbnails, the bonus counters): T01-200.
 6. **Multiplayer**: the mapping of every session setting to the session parameters, votes, the server and match list screens: T01-201.
 7. **Xbox Live and the online screens** (15 classes, 234 functions, Xbox only): T01-202. Needed only if the Xbox build is ever a target; the PC build hides their gadgets by the platform mask (`gui.md`).

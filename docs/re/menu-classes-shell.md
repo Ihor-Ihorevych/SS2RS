@@ -155,7 +155,7 @@ The variable behind the global level is not established by a binding (`sam_iEnab
 
 1. The question `lnkCallAVote` asks, and which object answers it (T01-197).
 2. The console variable bound to the global cheat level, and the engine-side condition each cheat effect still checks (a flag of the script machine).
-3. Profile storage details (the damaged and dropped profile counters, the maximum `plp_iMaxPlayerProfiles`, where the profile screens write): T01-199.
+3. Profile storage and limits are in `save-game.md` section 6; what the profile screens write beyond the profile itself is not read.
 4. Which screen the main menu's `btnMultiplayer` popup answers (`GamespyConnect_OnSuccess`) are delivered to: the class has none, `CMSMultiplayer` has; the popup returns to the screen that opened it: T01-197.
 5. The unused screens (high scores, chapter list, assign profile, profiles): T01-206.
 6. `CMSTempTranslation` and `CMSDebugSettings` details: T01-206.

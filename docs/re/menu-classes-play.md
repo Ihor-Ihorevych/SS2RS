@@ -34,7 +34,7 @@ The three data links of `cmssingleplayer` are `lnkCustomLevel` (to `SMSSelectLev
 
 | Method | Purpose | Basis |
 |---|---|---|
-| `OnSetCurrent` | takes the current profile; **if the profile has a game to continue it focuses `btnContinuePlaying`**, otherwise it prepares `lnkStartNewCampaign` and focuses that | read, low for which gadget gets the flag |
+| `OnSetCurrent` | takes the current profile. The "game to continue" test is whether the profile holds a **stored level status** (`pp_pslsStoredLevelStatus`, the chapter save of `save-game.md`): if it does, `btnContinuePlaying` gets the focus; if not, one unnamed method of that button is called (probably disables it) and `lnkStartNewCampaign` gets the focus (T01-199) | read, medium |
 | `btnContinuePlaying_OnClick` | continues the profile's last game (two calls) | profiled |
 | `btnNewCampaign_OnClick`, `btnCustomLevel_OnClick` | open `CMSSinglePlayerSettings` and prepare it (the code names `btnNewCampaign`, `btnSelectLevel`, `btnStartGame`); **the layout has no such buttons**, it has the links `lnkStartNewCampaign` and `lnkCustomLevel`, so these two handlers are not reached from this layout | read / profiled |
 
@@ -89,9 +89,11 @@ The three data links of `cmssingleplayer` are `lnkCustomLevel` (to `SMSSelectLev
 
 - `CMSMultiplayerCharacter::PostCreate` (212 bytes) fills the scroll list with **character items** (declared members of the item class: `msmci_strModelPath`, `msmci_strThumbnailPath`, `msmci_strCharacterName`, `msmci_strDescription`); `OnSetCurrent` selects the profile's current character; **`MultiCharItem_OnSelect`** (276 bytes) stores the choice in the variable `SelectedCharacter` and opens `CMSMultiCharDesc`; `sclScrollList_OnTargetHit` handles the list's hit target; `OnCommandPressed`, `ibtnArrowUp/Down_OnClick` scroll.
 - `CMSMultiCharDesc::OnSetCurrent` (345 bytes) reads `SelectedCharacter` and fills `lblCaption` and the scrolling description `stDescription`; **`Render` (4,065 bytes, the largest function of the menu family) draws the animated character model** into the render-model gadget (71 internal calls: model, animation, camera; profiled).
-- Which characters exist (a table in the game parameters or a folder scan): open, T01-199.
+- **Which characters exist (read, medium; T01-199): a folder scan.** Every `*.nfo` under `Content/SeriousSam2/Models/Player/` is one character (the folder is fixed: it does not follow the running mod). The `.nfo` holds three lines, `NAME=`, `MODEL=` and `THUMBNAIL=`, read in this order; the description is the text file of the same name with the extension `.dsc`.
 
 **`CMSSelectEpisodeMovies`** (layout `cmsselectepisodemovies`, 6 gadgets; 5 named methods) and **`CMSSelectMovie`** (layout `cmsselectmovie`, 6 gadgets; 5 named methods). The **movie browser** of the extras (`lnkMovies`): the first lists the **episodes** (`PostCreate` fills it; the list item has a world path), `SelectEpisodeItem_OnSelect` stores `SelectedEpisode` and opens `CMSSelectMovie`, whose `OnSetCurrent` (291 bytes) reads that variable and lists the episode's **movies**; `SelectMovieItem_OnSelect` (102 bytes) **plays** the chosen movie (`cutscenes.md`). Arrow buttons scroll (profiled).
+
+**Demo lists (read, medium; T01-199).** Both demo screens read one fixed folder, `Content/SeriousSam2/Demos` (not per profile and not per mod): every `*.nfo` that has a `.dem` beside it, with `NAME` and `TIMESTAMP`, sorted in **descending** order of file name. The record list adds the row `< save a new one >`. A new demo file is `Demo_<n>`, the highest existing number plus 1, zero-padded to 4 digits (`Demo_0000` in an empty folder). Saved games, profiles, their limits and the `.nfo` of a save: `save-game.md` sections 2 and 6.
 
 ### 3. Yes/no option boxes
 
@@ -107,9 +109,8 @@ Nine screens export `GetBOOLValue(gadget id)` and `SetBOOLValue(gadget id, flag)
 ## Open questions
 
 1. Where the level, character, episode and movie lists come from, and the exact default level names: T01-200.
-2. The meaning of the profile's "has a game to continue" flag, the difficulty storage in the profile (`player-rules.md`) and how the continue button resumes: T01-199.
+2. The difficulty storage in the profile (`player-rules.md`) and what exactly the continue button restores (`save-game.md`, T01-091).
 3. The statistics bonuses (formulas, the sound channels) and the pairing with the level end: T01-200.
-4. The save and demo list sources (folder names, `.nfo` fields), sorting of the lists, the zero-pad width of `Save_<n>`: T01-199 (`save-game.md`).
 5. The three `Proceed` branches' exact conditions: T01-197.
 
 ## Test vectors
