@@ -19,7 +19,9 @@ pub const HUD_W: f32 = 640.0;
 pub const HUD_H: f32 = 480.0;
 
 /// The widest region the HUD spreads over, as width over height (21:9).
-const MAX_ASPECT: f32 = 21.0 / 9.0;
+pub const MAX_ASPECT: f32 = 21.0 / 9.0;
+/// The same for a player who wants the HUD closer to the middle of a wide screen (16:9, T10-057).
+pub const NARROW_ASPECT: f32 = 16.0 / 9.0;
 
 /// Strips along the window's edges, in window pixels, that the HUD keeps out of: a phone's notch, rounded corners and
 /// gesture bar (T03-008).
@@ -56,6 +58,11 @@ impl HudMetrics {
     /// canvas is stretched over what is left, at most 21:9 and centred in it. `None` for a window with no area, or one
     /// the insets leave none of.
     pub fn with_insets(width: u32, height: u32, insets: Insets) -> Option<Self> {
+        Self::within(width, height, insets, MAX_ASPECT)
+    }
+
+    /// [`HudMetrics::with_insets`] with the HUD at most `max_aspect` wide (width over height).
+    pub fn within(width: u32, height: u32, insets: Insets, max_aspect: f32) -> Option<Self> {
         if width == 0 || height == 0 {
             return None;
         }
@@ -73,7 +80,7 @@ impl HudMetrics {
         if safe_w < 1.0 || safe_h < 1.0 {
             return None;
         }
-        let area_w = safe_w.min(safe_h * MAX_ASPECT);
+        let area_w = safe_w.min(safe_h * max_aspect);
         let area = Rect {
             x: left + (safe_w - area_w) / 2.0,
             y: top,
@@ -133,6 +140,18 @@ mod tests {
         );
         assert_eq!(plain.area.x, 0.0);
         assert_eq!(plain.area.w, 2400.0);
+    }
+
+    #[test]
+    fn a_narrow_hud_stays_in_the_middle_of_a_wide_window_and_changes_nothing_at_16_9() {
+        let none = Insets::default();
+        let wide = HudMetrics::within(3440, 1440, none, NARROW_ASPECT).unwrap();
+        assert!((wide.area.w - 2560.0).abs() < 0.01 && (wide.area.x - 440.0).abs() < 0.01);
+        assert_eq!(wide.center(), HudMetrics::new(3440, 1440).unwrap().center());
+        assert_eq!(
+            HudMetrics::within(1920, 1080, none, NARROW_ASPECT),
+            HudMetrics::new(1920, 1080)
+        );
     }
 
     #[test]

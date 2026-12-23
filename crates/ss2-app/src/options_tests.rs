@@ -146,8 +146,8 @@ fn the_panel_hides_what_the_app_cannot_use_and_reads_back_with_it_intact() {
         ]
     );
     assert!(panel.on_hub(), "the options open on the hub of pages");
-    for hidden in HIDDEN_ROWS {
-        assert!(screen.row(hidden).is_none(), "{hidden}");
+    for shown in ["aspect", "ui_scale"] {
+        assert!(screen.row(shown).is_some(), "{shown}");
     }
     assert_eq!(screen.row("difficulty").unwrap().label, "Difficulty");
     assert_eq!(applied_settings_over(screen, &game).unwrap(), game);
