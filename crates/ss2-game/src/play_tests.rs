@@ -3969,6 +3969,25 @@ fn auto_aim_chooses_an_enemy_s_solid_projectile_under_the_view_ray_only() {
     s.gameplay.puppet_mut(enemy).unwrap().alignment = crate::entities::Alignment::Good;
     assert_eq!(s.auto_aimed(), None, "its owner is not an enemy");
 
+    // A dead shooter's projectile is still an enemy's.
+    let puppet = s.gameplay.puppet_mut(enemy).unwrap();
+    (puppet.alignment, puppet.alive) = (crate::entities::Alignment::Evil, false);
+    assert_eq!(s.auto_aimed().map(|a| a.shoot_point), Some(at));
+
+    // One ray: whichever of the projectile and the puppet it meets first.
+    for (ahead, first) in [(6.0, true), (20.0, false)] {
+        let mut s = session();
+        run(&mut s, &PlayInput::default(), 0.5);
+        let enemy = spawn_auto_aim_foe(&mut s, 12.0, 0.0);
+        let puppet = s.gameplay.puppet(enemy).unwrap();
+        let (owner, body) = (puppet.target_id(), puppet.shoot_target());
+        s.set_auto_aim_hands(true);
+        enemy_missile(&mut s, owner, ahead, 5.0);
+        let at = s.projectiles.positions().next().unwrap();
+        let aimed = s.auto_aimed().unwrap();
+        assert_eq!(aimed.shoot_point, if first { at } else { body });
+    }
+
     // A magic one has no body to aim at.
     let mut magic = session();
     run(&mut magic, &PlayInput::default(), 0.5);

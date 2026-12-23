@@ -52,11 +52,12 @@ impl PlaySession {
             return None;
         }
         let camera = self.aim_camera();
-        if let Some(direct) = self.aimed_puppet(&camera).filter(|a| a.marked) {
-            return Some(self.in_aim_box(direct));
-        }
+        // One view ray in the original: a projectile in front of a puppet is what it meets.
         if let Some(projectile) = self.aimed_projectile(&camera) {
             return Some(projectile);
+        }
+        if let Some(direct) = self.aimed_puppet(&camera).filter(|a| a.marked) {
+            return Some(self.in_aim_box(direct));
         }
         let from = camera.position;
         let along = camera.forward();

@@ -92,7 +92,7 @@ impl GameplayWorld {
     pub fn evil_shooter(&self, owner: TargetId) -> Option<EntityId> {
         self.puppets
             .values()
-            .find(|p| p.present() && p.target_id == owner && p.alignment == Alignment::Evil)
+            .find(|p| p.target_id == owner && p.alignment == Alignment::Evil)
             .map(|p| p.entity)
     }
 
