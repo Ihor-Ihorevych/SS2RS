@@ -95,6 +95,7 @@ pub mod senses;
 mod serde_array;
 pub mod settings;
 pub mod shaker;
+pub mod shot_down;
 pub mod sniper_zoom;
 pub mod solid_bodies;
 pub mod sound_environment;

@@ -36,6 +36,11 @@ use crate::weapon_loops::{ContactAudio, pick};
 
 /// `msr_fBulletHotSpot` and `msr_fBulletFallOff` of the global parameters' material sound ranges.
 const BULLET_RANGE: (f32, f32) = (1.0, 30.0);
+/// The range of [`ss2_game::world_sounds::SPAWN_SOUND`]: a simple effect's own.
+const SPAWN_RANGE: SoundRange = SoundRange {
+    hot_spot: 10.0,
+    fall_off: 100.0,
+};
 /// The range of a puppet's cry when it explodes (`psr_fPuppetSounds*`).
 const PUPPET_RANGE: SoundRange = SoundRange {
     hot_spot: 10.0,
@@ -391,8 +396,13 @@ impl FightAudio {
                 }
                 // T09-246: the click of a shot with no shots left plays where the puppet stands.
                 WorldSound::Spawned { sound, position } | WorldSound::Click { sound, position } => {
+                    let range = if sound == ss2_game::world_sounds::SPAWN_SOUND {
+                        SPAWN_RANGE
+                    } else {
+                        PUPPET_RANGE
+                    };
                     let sound = audio.resources().sound(sound);
-                    let params = placed(PlayParams::sfx(), *position, PUPPET_RANGE);
+                    let params = placed(PlayParams::sfx(), *position, range);
                     self.spawns.play(audio, sound, &params);
                 }
                 WorldSound::Delivered {

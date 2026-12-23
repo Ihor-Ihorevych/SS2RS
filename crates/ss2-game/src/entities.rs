@@ -1161,6 +1161,12 @@ struct ResolvedPuppet {
     /// Its parameter file's sniper multiplier ([`kill_score::resolve_sniper_multiplier`]).
     #[serde(default = "whole")]
     sniper_multiplier: f32,
+    /// How fast a turret turns ([`PuppetRuntime::turn_rate`]); `None` for a file of anything else.
+    #[serde(default)]
+    turn_rate: Option<f32>,
+    /// How its gun speeds up and slows down ([`PuppetRuntime::gun_accel`]).
+    #[serde(default)]
+    gun_accel: Option<(f32, f32)>,
 }
 
 /// An enemy's nominal health on this difficulty (T09-031b): the parameter file's health times
@@ -1197,6 +1203,10 @@ impl ResolvedPuppet {
         puppet.corpse = self.corpse;
         puppet.kill_score = self.kill_score;
         puppet.sniper_multiplier = self.sniper_multiplier;
+        if puppet.fixed_mount {
+            puppet.turn_rate = self.turn_rate;
+            puppet.gun_accel = self.gun_accel;
+        }
         // `OnBoot`: health and its maximum are the parameter file's nominal health, whatever the
         // placement stored (T09-062). A puppet already hurt keeps what it has.
         if let Some(nominal) = self.body.and_then(|b| b.max_health)
@@ -1248,6 +1258,9 @@ impl ResolvedPuppet {
     }
 }
 
+/// A turret's turning rate, and how its gun speeds up and slows down.
+type TurretTurning = (f32, Option<(f32, f32)>);
+
 /// The file the member `name` of a puppet's record names.
 fn puppet_file(record: &Record, name: &str) -> Option<String> {
     match record.find(&MemberKey::named("SPuppetEntity", name)) {
@@ -1279,6 +1292,8 @@ struct ResolveFiles {
     clip_tables: BTreeMap<(String, String), Option<crate::model_clips::SharedClips>>,
     /// Each parameter file's kill score and sniper multiplier.
     misc: BTreeMap<String, (i64, f32)>,
+    /// Each turret file's turning rate and its gun's acceleration.
+    turrets: BTreeMap<String, Option<TurretTurning>>,
     /// The death records (T09-087).
     deaths: BTreeMap<String, Option<enemy_attacks::DeathExplosion>>,
     /// The corpse records (T09-309).
@@ -1399,9 +1414,17 @@ impl ResolveFiles {
                 )
             })
         });
+        let turret = params.and_then(|path| {
+            *self.turrets.entry(path.to_string()).or_insert_with(|| {
+                let rate = crate::turret::read_turn_rate(vfs, path)?;
+                Some((rate, crate::turret::read_gun_acceleration(vfs, path)))
+            })
+        });
         ResolvedPuppet {
             attack,
             speed_range,
+            turn_rate: turret.map(|(rate, _)| rate),
+            gun_accel: turret.and_then(|(_, accel)| accel),
             kill_score,
             sniper_multiplier,
             brain,
@@ -5442,16 +5465,6 @@ impl GameplayWorld {
         let now = self.ai_time;
         let enemy_health = self.enemy_health_multiplier();
         for puppet in self.puppets.values_mut() {
-            if puppet.fixed_mount {
-                puppet.turn_rate = puppet
-                    .params_path
-                    .as_deref()
-                    .and_then(|path| crate::turret::read_turn_rate(vfs, path));
-                puppet.gun_accel = puppet
-                    .params_path
-                    .as_deref()
-                    .and_then(|path| crate::turret::read_gun_acceleration(vfs, path));
-            }
             let resolved = files.resolve(
                 vfs,
                 puppet.params_path.as_deref(),

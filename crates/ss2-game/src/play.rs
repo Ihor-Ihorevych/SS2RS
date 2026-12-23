@@ -1032,6 +1032,19 @@ impl PlaySession {
                     ));
                 }
                 drop(targets);
+                // T09-785: a blast of the player's side wears down the projectiles around it.
+                let mut missiles = self.projectiles.shootable(PLAYER_TARGET);
+                if !missiles.is_empty() {
+                    let mut near: Vec<&mut dyn DamageTarget> = missiles
+                        .iter_mut()
+                        .map(|m| m as &mut dyn DamageTarget)
+                        .collect();
+                    for blast in applied.iter().filter(|e| e.owner == PLAYER_TARGET) {
+                        projectile::apply_explosion(blast, &self.physics, &mut near);
+                    }
+                    drop(near);
+                    self.projectiles.wound(&missiles);
+                }
                 // T09-050: credit each kill's own `GetKillScore` (`crate::kill_score` module docs)
                 // *before* `sync_deaths` destroys the puppet below — `kill_score_of` needs it still
                 // here to look up. T09-049: `Self::scored` applies "serious score" on top.
@@ -3700,6 +3713,11 @@ impl PlaySession {
         for t in targets.iter_mut() {
             all_targets.push(&mut **t);
         }
+        // T09-785: the enemies' rockets and the like can be shot out of the air.
+        let mut missiles = self.projectiles.shootable(PLAYER_TARGET);
+        let in_flight: Vec<_> = crate::shot_down::colliders(&missiles).collect();
+        let sight = crate::shot_down::WithMissiles::new(&self.physics, &missiles);
+        all_targets.extend(missiles.iter_mut().map(|m| m as &mut dyn DamageTarget));
         let ids: std::collections::BTreeSet<_> =
             all_targets.iter().map(|t| t.collider_id()).collect();
         let mut bodies = QueryWorld::new();
@@ -3707,6 +3725,7 @@ impl PlaySession {
             colliders
                 .into_iter()
                 .filter(|c| ids.contains(&c.id))
+                .chain(in_flight)
                 .collect(),
         );
         let fired = weapon_fire::fire_weapon_aimed(
@@ -3722,12 +3741,13 @@ impl PlaySession {
             deathmatch,
             &mut self.scatter_rng,
             vfs,
-            &self.physics,
+            &sight,
             &bodies,
             &mut self.projectiles,
             &mut all_targets,
         );
         drop(all_targets);
+        self.projectiles.wound(&missiles);
         if predicting {
             self.end_predicted_shot(fired.as_ref().is_ok_and(|o| !o.spawned.is_empty()));
         }

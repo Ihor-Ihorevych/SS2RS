@@ -54,6 +54,8 @@ fn world(placed: f32, file: PuppetBody) -> (GameplayWorld, EntityId) {
     let report = world.spawn_records(&[puppet(1, placed)]);
     let id = report.entities[0].1.unwrap();
     let resolved = ResolvedPuppet {
+        turn_rate: None,
+        gun_accel: None,
         kill_score: 0,
         sniper_multiplier: 1.0,
         attack: EnemyAttackProfile::fallback(&AiProfile::default()),

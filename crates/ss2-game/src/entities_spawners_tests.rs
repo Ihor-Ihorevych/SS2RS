@@ -696,6 +696,7 @@ fn world_with_carrier() -> (GameplayWorld, EntityId) {
     world.carrier_classes.insert(
         "Capsule.ep".into(),
         ProjectileClass {
+            shot_down: Default::default(),
             body: crate::free_body::Surface::DEFAULT,
             source: crate::combat_fx::ProjectileSource::NONE,
             falls_under_gravity: true,
@@ -1406,4 +1407,33 @@ fn a_multi_spawner_copy_flies_the_tactic_of_its_template() {
         p.patrol.markers.last_reached.is_some(),
         "it reached a marker"
     );
+}
+
+/// T06-030: what a spawner makes is heard as it appears, unless the level keeps it quiet.
+#[test]
+fn a_spawnee_is_heard_as_it_appears_unless_its_spawner_is_quiet() {
+    use crate::world_sounds::{SPAWN_SOUND, WorldSound};
+    for (quiet, heard) in [(0, 2), (1, 0)] {
+        let mut world = GameplayWorld::new();
+        let spawner = with_member(
+            spawner(100, 200, &Spec::new(2, 2)),
+            "SSpawnerEntity",
+            "en_bDisableSpawnSound",
+            RecordValue::Int(quiet),
+        );
+        let report = world.spawn_records(&[spawner, puppet(200)]);
+        let id = report.entities[0].1.unwrap();
+        assert!(world.trigger_spawner_simple(id, &effective()));
+        assert_eq!(run_for(&mut world, 2.0).len(), 2);
+        let sounds = world.take_world_sounds();
+        let of_it = |s: &&WorldSound| {
+            matches!(s, WorldSound::Spawned { sound, position }
+                if sound == SPAWN_SOUND && position.x == 5.0)
+        };
+        assert_eq!(sounds.iter().filter(of_it).count(), heard);
+        assert_eq!(
+            world.spawn_effect_sound_files().contains(SPAWN_SOUND),
+            heard > 0
+        );
+    }
 }

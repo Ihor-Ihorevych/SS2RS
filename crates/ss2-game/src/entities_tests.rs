@@ -1632,6 +1632,7 @@ use ss2_physics::query::QueryWorld;
 
 fn no_gravity_projectile(direct_damage: f32) -> ProjectileClass {
     ProjectileClass {
+        shot_down: Default::default(),
         body: crate::free_body::Surface::DEFAULT,
         source: crate::combat_fx::ProjectileSource::NONE,
         falls_under_gravity: false,
@@ -5922,6 +5923,8 @@ fn a_puppet_made_later_is_equipped_from_the_resolution_cache() {
         ResolvedPuppet {
             kill_score: 0,
             sniper_multiplier: 1.0,
+            turn_rate: Some(1.5),
+            gun_accel: Some((4.0, 5.0)),
             attack: EnemyAttackProfile {
                 chase_speed: 0.0,
                 melee: Some(MeleeAttack {
@@ -5955,6 +5958,12 @@ fn a_puppet_made_later_is_equipped_from_the_resolution_cache() {
         attack.chase_speed
     );
     assert!(copy.brain.is_some());
+    assert_eq!(copy.turn_rate, None, "it is no turret");
+    let mut turret = world.build_puppet_runtime(id);
+    turret.fixed_mount = true;
+    world.attach_behavior(&mut turret, &record);
+    assert_eq!(turret.turn_rate, Some(1.5));
+    assert_eq!(turret.gun_accel, Some((4.0, 5.0)));
     assert_eq!(
         copy.blackboard.state, 1,
         "the placed record's own start state"
