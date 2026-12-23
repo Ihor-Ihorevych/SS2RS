@@ -23,7 +23,7 @@ malformed input, borrowed/zero-copy where possible, every loader has a synthetic
 - [x] **T02-008b** · `serde`-style derive layer: typed structs from `Value` (`#[derive(MetaDeserialize)]`) · `L` · `P1` — `ss2_meta::FromValue`, `Decoded::typed`, new crate `ss2-meta-derive`
 - [x] **T02-009** · `ss2-assets`: `AssetManager` (handles, refcount, async load, dependency graph from `RFIL`, error reporting) · `L` · `P0` · Deps: T00-014 — `AssetOptions` (worker pool, eviction), `Handle::wait/wait_all`, `LoadContext::load_any`, `dependency_graph`, `stats`, `failures`; decisions in RFC 0001
 - [x] **T02-010** · Loader registry & extension → loader mapping; plugin-style registration per format crate · `S` · `P0`
-- [~] **T02-011** [INPRG @Ihor-Ihorevych/agent · branch `T02-011-cooked-cache-processed-asset` · 2026-12-23] · Cooked cache: processed-asset store with content hash, invalidation on archive/version change, background cooking · `L` · `P1`
+- [ ] **T02-011** · Cooked cache: processed-asset store with content hash, invalidation on archive/version change, background cooking · `L` · `P3` *Lowered 2026-12-23, nothing built:* a PC does not need it. The scene of a level is read and built in 0.6 to 0.8 s (`docs/PERF_BUDGETS.md` section 5.9), and in the logs of real play on the same laptop the rest of an entry, up to the first frame of play, took 2 to 3 s more, spent on the gameplay entities, sounds, weapons and enemy kinds rather than on converting textures (they are uploaded in the block compression they are stored in). Pick it up if a phone's load times ask for it.
 - [ ] **T02-011b** · Hot reload of loose files (dev mode) · `S` · `P2` · 🟢
 
 ## Asset format loaders (each: crate + spec ID + fuzz target + data-gated full-install test)
