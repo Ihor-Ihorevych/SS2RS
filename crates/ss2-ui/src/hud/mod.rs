@@ -488,6 +488,8 @@ pub struct Hud {
     /// Seconds since the last life was added and whether the score gave it (`en_tmLifeAdded`,
     /// `en_bLifeAddedByScore`): the lives icon and the score pulse from it.
     life_added: Option<(f32, bool)>,
+    /// Seconds into the flash of an invulnerable boss's bar; it runs all the time, as the original's sim clock does.
+    flash_clock: f32,
     last: [Option<i64>; SHAKING],
     since: [f32; SHAKING],
     /// How the player wants subtitles drawn (T06-012b): the conversation lines follow its size and box.
@@ -511,6 +513,7 @@ impl Hud {
             extra_life: None,
             saving: None,
             life_added: None,
+            flash_clock: 0.0,
             last: [None; SHAKING],
             since: [SHAKE_END; SHAKING],
             subtitle: AccessibilitySettings::default().subtitle_style([1.0; 3]),
@@ -533,6 +536,12 @@ impl Hud {
         self.life_added = None;
         self.last = [None; SHAKING];
         self.since = [SHAKE_END; SHAKING];
+    }
+
+    /// What [`overlays::boss`] takes as its flash for a boss that is or is not `invulnerable` now.
+    #[must_use]
+    pub fn boss_flash(&self, invulnerable: bool) -> Option<f32> {
+        invulnerable.then_some(self.flash_clock)
     }
 
     /// A life was added: show `text` by `ExtraLife.tfx`, from the effect's beginning.
@@ -600,6 +609,7 @@ impl Hud {
         self.messages.update(dt);
         self.pickup.update(dt);
         self.damage.update(dt);
+        self.flash_clock = (self.flash_clock + dt).rem_euclid(overlays::BOSS_FLASH_PERIOD);
         if let Some((_, age)) = &mut self.saving {
             *age += dt;
             if *age >= SAVING_STAY {
