@@ -17,9 +17,9 @@
 //! include `MA_SWIM` and that is more than half under a fluid of density 1000 or more swims, and
 //! more than 0.99 under dives ([`FluidContact`]; the numbers are the original's, the fluid
 //! contact is the engine's own measure of the hull in the level's water, T07-065). The water
-//! medium looks its bands up in the water list and moves by the water record. **Stand-in:** it
-//! still walks the ground of the water (no buoyancy, no 3D swimming), so a dive is a swim
-//! pose that stays on the river bed; none of the 381 shipped bands is a water band, so a
+//! medium looks its bands up in the water list and moves by the water record. The water's lift
+//! holds it in those poses (T09-411, [`crate::ground::Immersion`]). **Stand-in:** no 3D chase
+//! under water (a diver swims straight up); none of the 381 shipped bands is a water band, so a
 //! swimmer in water has no band to engage by (as the data says it has in the original). Every
 //! other pose is land. An aircraft is always air. Everything else is land. The abilities are the
 //! `.ep`'s own, changed by whatever `CBAChangeMovingAbilities` did ([`crate::action_run::AbilityMask`]).
@@ -209,19 +209,25 @@ pub struct FluidContact {
     pub ratio: f32,
     /// The fluid's density; 0 with no fluid.
     pub density: f32,
+    /// The puppet floats: the water holds it off the floor ([`crate::ground::Footing::Floating`]).
+    pub afloat: bool,
 }
 
 impl FluidContact {
     /// The pose this contact puts a puppet that **may swim** (`MA_SWIM`) in, if any: more than
     /// [`DIVE_FROM`] under dives, more than [`SWIM_FROM`] swims, and the fluid must be at least
     /// [`SWIM_MIN_DENSITY`] thick (`CLeggedPuppetEntity`'s movement step).
+    ///
+    /// A floating one keeps swimming as long as it touches the water: it floats at
+    /// [`SWIM_FROM`] under, the very threshold. **Stand-in** for the original, which keeps the
+    /// pose for a moment after the water last held the body.
     #[must_use]
     pub fn pose(self) -> Option<WaterPose> {
         if self.density < SWIM_MIN_DENSITY {
             None
         } else if self.ratio > DIVE_FROM {
             Some(WaterPose::Dive)
-        } else if self.ratio > SWIM_FROM {
+        } else if self.ratio > SWIM_FROM || (self.afloat && self.ratio > 0.0) {
             Some(WaterPose::Swim)
         } else {
             None

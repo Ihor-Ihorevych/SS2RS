@@ -376,3 +376,12 @@ rewound casts with 4 seats and 100 puppets took 0.33 s in a debug build (0.33 ms
 - The transport and the connection (T08-005's RFC 0006, T08-006), the wire format of every message, and session discovery (T08-019).
 - Anti-cheat beyond the input stream's sanity limits (T08-021), net profiling (T08-018) and replays (T08-025).
 - This guide is **provisional** where it describes the planned parts (sections 4 and 5): revise it when T08-007 and T08-009 land.
+
+**Part 9 (T08-071, what a blow costs).** A blow's knockback is added on the host and nothing the client has before the
+snapshot says so, so one position error per blow is the floor (part 8). The host's `PlayerHurt` message for the local
+player now explains it: a position error that comes within 0.5 s (predicted time) of such a message, before or after it,
+is counted in `PredictionStats::hit_fixes` (and logged as `hit_fixes` beside `corrections`) and not in `corrections`. A snap
+is never explained away. Test room, 117 ms, 30 s, a hit every 2 s: 17 corrections (34 a minute) -> 2 corrections (4 a
+minute) and 15 hit fixes, max error 8 cm, no snap. The other scenes are as in part 8 (standing 2, pacing 4, light shoved
+2, props 0, door 6 a minute, 2 to 5 cm). Not measured: the village (data-gated, not played), and only blows that take
+health send the message (a blow the armour takes up entirely does not).

@@ -799,6 +799,9 @@ pub fn apply_event(session: &mut PlaySession, bytes: &[u8]) {
         NetEvent::PlayerHurt { slot, amount, from } => {
             let now = session.play_time;
             let mine = slot == local_slot(session);
+            if mine {
+                session.note_hurt_for_prediction();
+            }
             let feet = replica_feet(session, slot);
             if let Some(replica) = session.replica.as_mut() {
                 let last = replica.wound_at.get(&slot.0).copied();

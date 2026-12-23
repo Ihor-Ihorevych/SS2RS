@@ -14,6 +14,11 @@ use crate::projectile::{DamageHit, DamageTarget, DamageType};
 use crate::triggers::Toucher;
 use ss2_physics::controller::FluidColumn;
 
+/// **Stand-ins** for a swimmer without a water record: the speed a diver swims up at, metres per
+/// second, and how fast it gets to it, metres per second squared.
+const DIVE_RISE: f32 = 2.0;
+const DIVE_ACCELERATION: f32 = 10.0;
+
 /// What the killers did in one step.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct KillerHits {
@@ -292,16 +297,21 @@ impl GameplayWorld {
         })
     }
 
-    /// Measure how deep in water each living puppet that may swim (`MA_SWIM`) stands and keep it
-    /// as its [`crate::entities::PuppetRuntime::fluid`] (T09-098): the swim and dive poses, the
-    /// water medium and its records follow from it. No other puppet's medium can change with the
-    /// water, so no other puppet is measured; a level with no water measures nothing.
+    /// Measure how deep in water each living puppet that may swim (`MA_SWIM`) or has a breath limit
+    /// stands and keep it as its [`crate::entities::PuppetRuntime::fluid`] (T09-098, T09-410): the
+    /// swim and dive poses, the water medium and its records and the drowning follow from it. Only
+    /// a swimmer's medium changes with the water ([`crate::motion::Motion::water_pose`]); a level
+    /// with no water measures nothing. A living swimmer in a water pose is handed to its
+    /// [`crate::ground::Ground`], where the water's lift holds it (T09-411).
     pub fn step_fluid_contacts(&mut self) {
         let wet = !self.fluids.is_empty();
         let contacts: Vec<(EntityId, crate::motion::FluidContact)> = self
             .puppets
             .values()
-            .filter(|p| p.motion.is_some() && p.abilities() & crate::motion::MA_SWIM != 0)
+            .filter(|p| {
+                p.keep_breath.is_some()
+                    || (p.motion.is_some() && p.abilities() & crate::motion::MA_SWIM != 0)
+            })
             .map(|p| {
                 let contact = if wet && p.present() {
                     let feet = p.position + Vec3::Y * p.hull.bottom;
@@ -310,6 +320,10 @@ impl GameplayWorld {
                         .map_or_else(Default::default, |c| crate::motion::FluidContact {
                             ratio: c.ratio(feet.y, p.hull.radius, height),
                             density: c.density,
+                            afloat: matches!(
+                                p.ground.footing(),
+                                crate::ground::Footing::Floating { .. }
+                            ),
                         })
                 } else {
                     crate::motion::FluidContact::default()
@@ -320,6 +334,71 @@ impl GameplayWorld {
         for (id, contact) in contacts {
             if let Some(puppet) = self.puppets.get_mut(&id) {
                 puppet.fluid = contact;
+                let pose = puppet
+                    .water_pose()
+                    .filter(|_| puppet.alive && puppet.present());
+                let water = pose.map(|pose| {
+                    let env = puppet
+                        .motion
+                        .as_ref()
+                        .and_then(|m| m.environment(ss2_format_cb::Medium::Water));
+                    let rnd = crate::enemy_attacks::deterministic_unit(puppet.entity);
+                    crate::ground::Immersion {
+                        ratio: contact.ratio,
+                        density: contact.density,
+                        diving: pose == crate::motion::WaterPose::Dive,
+                        rise: env.map_or(DIVE_RISE, |e| e.speed.blend(rnd)),
+                        acceleration: env.map_or(DIVE_ACCELERATION, |e| e.acceleration),
+                        bed: None,
+                    }
+                });
+                puppet.ground.set_water(water);
+            }
+        }
+    }
+
+    /// One step of `dt` seconds of the puppets' breath (T09-410, `puppet-legged-diving.md` section
+    /// 2), by the player's rules ([`fluids::Breath`]) with the puppet's own period and nominal
+    /// health: it says the dive's scheme sounds, and after its breath is used up the water hurts it
+    /// by the ordinary damage rule, from nobody. The caller settles the dead ([`Self::sync_deaths`]).
+    /// Not done: the looped `Diving` sound and the effects (bubbles, `Drown`).
+    pub fn step_puppet_breath(&mut self, dt: f32) {
+        for puppet in self.puppets.values_mut() {
+            let Some(period) = puppet.keep_breath else {
+                continue;
+            };
+            if !(puppet.alive && puppet.present()) {
+                puppet.breath.reset();
+                continue;
+            }
+            let events = puppet
+                .breath
+                .step(puppet.fluid.ratio, dt, period, puppet.max_health);
+            let inhale = events.surfaced.map(fluids::Inhale::event);
+            let said = [
+                events.dived.then_some("DiveIn"),
+                events.surfaced.map(|_| "DiveOut"),
+                inhale,
+                events.bubbles.then_some("UnderWaterBubbles"),
+                events.warning.then_some("Drown"),
+            ];
+            for event in said.into_iter().flatten() {
+                puppet.actions.say(crate::action_run::SoundRequest {
+                    entity: puppet.entity,
+                    position: puppet.position,
+                    scheme_id: event.to_owned(),
+                    params_path: puppet.params_path.clone(),
+                });
+            }
+            if let Some(amount) = events.drowning {
+                puppet.receive_damage(DamageHit {
+                    impulse: None,
+                    amount,
+                    damage_type: DamageType::Drowning,
+                    dealer: crate::projectile::NO_DEALER,
+                    direction: Vec3::ZERO,
+                    point: puppet.position,
+                });
             }
         }
     }
