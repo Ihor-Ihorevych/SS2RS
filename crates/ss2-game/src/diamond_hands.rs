@@ -48,6 +48,8 @@ pub const OPENING_SPEED: f32 = 0.5;
 pub const BEAM_SPEED: f32 = 40.0;
 /// A beam changes, and the circle closes, beyond (within) this much of a unit.
 pub const BEAM_TOLERANCE: f32 = 0.2;
+/// The length a co-op snapshot gives the beam of a disabled hand.
+const STOPPED: f32 = -1.0;
 /// The delay of the first `HalfOpened` after a hand passes half open, seconds.
 const OSCILLATOR_START: f32 = 0.00001;
 
@@ -177,10 +179,20 @@ impl DiamondHand {
         self.beam
     }
 
-    /// Make it look as the host of a co-op game says (T09-264).
+    /// Make it look as the host of a co-op game says (T09-264): what [`Self::beam_look`] gave there.
     pub(crate) fn set_look(&mut self, opened: f32, beam: Option<f32>) {
         self.ratio = opened;
-        self.beam = beam;
+        self.disabled = beam == Some(STOPPED);
+        self.beam = beam.filter(|_| !self.disabled);
+    }
+
+    /// Its beam for a co-op snapshot: the length, or [`STOPPED`] for a hand that is disabled.
+    pub(crate) fn beam_look(&self) -> Option<f32> {
+        if self.disabled {
+            Some(STOPPED)
+        } else {
+            self.beam
+        }
     }
 
     /// Whether `Disable` stopped it.
@@ -345,6 +357,24 @@ impl DiamondChain {
             }
         }
         out
+    }
+
+    /// The crystals the beam has reached and waits at: the ones to open next. Theirs glow in the other colour.
+    #[must_use]
+    pub fn waiting(&self) -> Vec<EntityId> {
+        self.hands
+            .iter()
+            .filter(|(_, h)| h.place == ChainPlace::First && !h.disabled)
+            .filter_map(|(&first, _)| {
+                let chain = self.chain_from(first);
+                let at = chain.iter().find(|id| {
+                    let hand = &self.hands[id];
+                    hand.beam.unwrap_or(0.0) < hand.distance_to_next - BEAM_TOLERANCE
+                })?;
+                // While the beam is on its way it is at no crystal.
+                self.hands[at].beam.is_none().then_some(*at)
+            })
+            .collect()
     }
 
     /// The hands of the chain from `first`, in order (a loop is followed once).

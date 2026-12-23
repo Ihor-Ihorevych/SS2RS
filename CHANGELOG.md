@@ -41,6 +41,7 @@ mod author.
 
 ### Fixed
 
+- Kleerofski's arena: the crystals glow again, and the one to shoot next glows red. The beam from the arena's centre to the first crystal is there too.
 - Sounds recorded at a low sample rate no longer carry a harsh false top end.
 - Enemies that are knocked out, such as the zombie agents, fall the way they were hit, lie there for a moment and get up again from where they lie. They used to freeze and then snap back to their feet.
 - With an enemy multiplier the first enemy of a fight no longer takes a place under the level's limit, as in the original.

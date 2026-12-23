@@ -120,3 +120,26 @@ fn a_co_op_player_sees_the_hands_and_beams_of_the_host() {
     assert_eq!(client.diamond_hand(first).unwrap().beam(), Some(10.0));
     assert_ne!(client.items_revision(), drawn, "the beam is drawn anew");
 }
+
+#[test]
+fn the_glow_shows_which_crystal_is_next() {
+    let (mut world, first, last) = world();
+    let waiting = |w: &GameplayWorld| w.diamonds.chain.waiting();
+    run(&mut world, 0.1);
+    assert_eq!(waiting(&world), [first]);
+    world.diamond_action(&[first], "SetHealthRatio", &[MacroValue::Int(0)]);
+    // Open after 2 s; the beam then takes a quarter of a second to the last one.
+    run(&mut world, 2.1);
+    assert_eq!(waiting(&world), [], "the beam is on its way");
+    run(&mut world, 1.0);
+    assert_eq!(waiting(&world), [last]);
+
+    let mut client = world.clone();
+    client.replica_apply(&world.replica_capture());
+    assert_eq!(waiting(&client), [last]);
+    world.diamond_action(&[first, last], "Disable", &[]);
+    client.replica_apply(&world.replica_capture());
+    assert_eq!(waiting(&client), []);
+    let hand = client.diamond_hand(first).unwrap();
+    assert!(hand.disabled() && hand.beam().is_none());
+}

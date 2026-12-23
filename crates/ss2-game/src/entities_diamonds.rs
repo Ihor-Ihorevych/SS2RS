@@ -17,8 +17,10 @@
 //!   is gone ([`GameplayWorld::diamond_opened`], T09-264); [`GameplayWorld::diamond_models`]: the
 //!   crystals and beams. Both are in the co-op snapshot, so every player sees them.
 //!
-//! **Stand-ins:** the hands are hit at rest (their hulls do not open with them); the flare of an
-//! open hand and the beam to the central diamond are not shown.
+//! * [`GameplayWorld::diamond_flares`]: the glow of every crystal; the one the beam waits at, the next to open, has
+//!   a colour of its own.
+//!
+//! **Stand-in:** the hands are hit at rest (their hulls do not open with them).
 
 use std::collections::BTreeMap;
 
@@ -63,6 +65,37 @@ impl HandPart {
     }
 }
 
+/// The glow of a crystal, for the app to draw.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DiamondFlare {
+    /// Its hand.
+    pub entity: EntityId,
+    /// Where it is.
+    pub position: Vec3,
+    /// The flare file.
+    pub file: String,
+    /// The colour it fades to now, ARGB.
+    pub color: u32,
+    /// Up to this distance it is at full strength, metres.
+    pub near: f32,
+    /// From this distance it is gone, metres.
+    pub far: f32,
+    /// Half the size of the source, metres.
+    pub radius: f32,
+}
+
+/// What a level says of a crystal's glow.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Glow {
+    position: Vec3,
+    file: String,
+    /// Its colour (`en_colActive`), and that while the beam waits at it (`en_colInactive`), ARGB.
+    colors: [u32; 2],
+    near: f32,
+    far: f32,
+    radius: f32,
+}
+
 /// How each hand looks, for a co-op snapshot: how far it is open and its beam's length.
 pub type HandLooks = Vec<(EntityId, f32, Option<f32>)>;
 
@@ -75,6 +108,9 @@ pub(super) struct DiamondWorld {
     parts: BTreeMap<EntityId, Vec<HandPart>>,
     /// Each hand's beam to the next one at its full length, by hand.
     beams: BTreeMap<EntityId, HandPart>,
+    /// The beam from the central diamond to the first hand, by that hand; it shows until the hand is disabled.
+    back_beams: BTreeMap<EntityId, HandPart>,
+    glows: BTreeMap<EntityId, Glow>,
 }
 
 /// A rotation and translation stored as a `QuatVect` value.
@@ -205,21 +241,46 @@ impl GameplayWorld {
                     });
                 }
             }
-            let beam = decoded
-                .as_ref()
-                .zip(reference(record, "en_hmrBeam"))
-                .and_then(|(d, r)| renderable(d, r));
-            if let (Some((rotation, translation, stretch)), Some(model)) =
-                (beam, file(record, "en_pmcBeam"))
-            {
-                self.diamonds.beams.insert(
+            for (member, beams) in [
+                ("en_hmrBeam", &mut self.diamonds.beams),
+                ("en_hmrBackBeam", &mut self.diamonds.back_beams),
+            ] {
+                let beam = decoded
+                    .as_ref()
+                    .zip(reference(record, member))
+                    .and_then(|(d, r)| renderable(d, r));
+                if let (Some((rotation, translation, stretch)), Some(model)) =
+                    (beam, file(record, "en_pmcBeam"))
+                {
+                    beams.insert(
+                        id,
+                        HandPart {
+                            model,
+                            rotation,
+                            translation,
+                            stretch,
+                            opens: false,
+                        },
+                    );
+                }
+            }
+            if let Some(file) = file(record, "en_cfgFlare") {
+                let color =
+                    |name: &str| match record.find(&MemberKey::named("CDiamondHandEntity", name)) {
+                        Some(RecordValue::Int(n)) => *n as u32,
+                        Some(RecordValue::Float(n)) => *n as i64 as u32,
+                        _ => u32::MAX,
+                    };
+                let near = entity("en_fFlareHotSpot").max(0.0);
+                self.diamonds.glows.insert(
                     id,
-                    HandPart {
-                        model,
-                        rotation,
-                        translation,
-                        stretch,
-                        opens: false,
+                    Glow {
+                        position: self.entity_position(id).unwrap_or(hand.centre),
+                        file,
+                        colors: [color("en_colActive"), color("en_colInactive")],
+                        near,
+                        far: entity("en_fFlareFallOff").max(near + 0.001),
+                        radius: entity("en_fCoverage").max(0.01),
                     },
                 );
             }
@@ -288,7 +349,7 @@ impl GameplayWorld {
             .chain
             .hands
             .iter()
-            .map(|(&id, h)| (id, h.opened(), h.beam()))
+            .map(|(&id, h)| (id, h.opened(), h.beam_look()))
             .collect()
     }
 
@@ -330,7 +391,36 @@ impl GameplayWorld {
             let stretch = Vec3::new(part.stretch.x, part.stretch.y, z);
             out.push((id, part.model.as_str(), part.matrix(stretch)));
         }
+        out.extend(
+            self.diamonds
+                .back_beams
+                .iter()
+                .filter(|(id, _)| self.diamond_hand(**id).is_some_and(|h| !h.disabled()))
+                .map(|(&id, part)| (id, part.model.as_str(), part.matrix(part.stretch))),
+        );
         out
+    }
+
+    /// The glow of every crystal (module docs).
+    #[must_use]
+    pub fn diamond_flares(&self) -> Vec<DiamondFlare> {
+        if self.diamonds.glows.is_empty() {
+            return Vec::new();
+        }
+        let waiting = self.diamonds.chain.waiting();
+        self.diamonds
+            .glows
+            .iter()
+            .map(|(id, g)| DiamondFlare {
+                entity: *id,
+                position: g.position,
+                file: g.file.clone(),
+                color: g.colors[usize::from(waiting.contains(id))],
+                near: g.near,
+                far: g.far,
+                radius: g.radius,
+            })
+            .collect()
     }
 
     /// The beams as they are shown, to see whether a step changed them.
@@ -339,7 +429,7 @@ impl GameplayWorld {
             .chain
             .hands
             .values()
-            .map(DiamondHand::beam)
+            .map(DiamondHand::beam_look)
             .collect()
     }
 
