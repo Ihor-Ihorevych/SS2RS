@@ -589,6 +589,9 @@ pub struct Ground {
     cause: Option<Refusal>,
     /// The horizontal normal of the wall the last move met, when it met one.
     block: Option<Vec3>,
+    /// Where the last move touched that wall.
+    #[serde(default)]
+    touch: Option<Vec3>,
     /// Seconds since the last auto-jump.
     since_jump: f32,
     /// Seconds before a failed auto-jump test is tried again.
@@ -617,6 +620,7 @@ impl Default for Ground {
             refused: 0,
             cause: None,
             block: None,
+            touch: None,
             since_jump: JUMP_COOLDOWN,
             climb_wait: 0.0,
             jumps: 0,
@@ -630,10 +634,17 @@ impl Default for Ground {
 
 impl Ground {
     /// The horizontal unit normal of the wall the last [`Self::resolve_with`] met, `None` when it
-    /// met none (the steering reads it: [`crate::steer`]).
+    /// met none.
     #[must_use]
     pub fn last_block(&self) -> Option<Vec3> {
         self.block
+    }
+
+    /// Where the last [`Self::resolve_with`] touched that wall (the feelers read it:
+    /// [`crate::steer`]).
+    #[must_use]
+    pub fn last_touch(&self) -> Option<Vec3> {
+        self.touch
     }
 
     /// How the puppet stands.
@@ -824,6 +835,7 @@ impl Ground {
                 // the swept move did not meet at the old height: the puppet stays where it was.
                 *self = before;
                 self.block = None;
+                self.touch = None;
                 self.refused += 1;
                 self.cause = Some(Refusal::Wall);
                 result = from;
@@ -885,6 +897,7 @@ impl Ground {
         dt: f32,
     ) -> Vec3 {
         self.block = None;
+        self.touch = None;
         if dt.is_finite() && dt > 0.0 {
             self.since_jump = (self.since_jump + dt).min(JUMP_COOLDOWN);
             self.climb_wait = (self.climb_wait - dt).max(0.0);
@@ -1050,11 +1063,9 @@ impl Ground {
         }
         self.refused += 1;
         self.cause = Some(Refusal::Wall);
-        self.block = if upper.blocked {
-            upper.normal
-        } else {
-            lower.normal
-        };
+        let met = if upper.blocked { upper } else { lower };
+        self.block = met.normal;
+        self.touch = met.contact;
         lower.delta
     }
 

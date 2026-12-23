@@ -736,6 +736,28 @@ fn filter(statics: bool) -> QueryFilter {
     }
 }
 
+/// How far the feeler `probe` of the puppet at `feet` gets before it meets something a hull is
+/// stopped by, never another puppet (T09-136, [`crate::steer`]); `None` when it meets nothing.
+pub fn feel<S: SpatialQuery + ?Sized>(
+    physics: &S,
+    feet: Vec3,
+    probe: crate::steer::Probe,
+) -> Option<f32> {
+    let filter = filter(true);
+    let from = feet + Vec3::Y * probe.height;
+    if probe.radius > 0.0 {
+        let ball = Shape::Sphere {
+            radius: probe.radius,
+        };
+        let cast = physics.shapecast(&ball, from, probe.direction * probe.reach, &filter);
+        return cast.ok().flatten().map(|hit| hit.distance);
+    }
+    let ray = ss2_physics::geometry::Ray::new(from, probe.direction)?;
+    physics
+        .raycast(&ray, probe.reach, &filter)
+        .map(|hit| hit.distance)
+}
+
 /// Where a horizontal move `flat` of the puppet at `feet` ends against what the physics world
 /// holds, with `hull`'s capsule above its climb height `climb` (module docs): the move itself
 /// when nothing is in the way, else the move up to the first contact and the rest slid along it,

@@ -8,31 +8,31 @@
 //! `en_bDisableDeblocking` (the engine also has a global switch for each; their defaults are not in
 //! the tree, so both are taken as on).
 //!
-//! - **De-blocking.** While the puppet wants to move (its desired velocity is not near zero) the
-//!   check compares how far it is from a reference position with the distance it would cover at
-//!   that speed; far enough, the reference is moved to where it is and the timer starts again from a
-//!   random offset; not far enough, the timer counts the step, and when it passes 1.0 s the puppet
-//!   goes into state 2: it **walks in a randomly chosen direction for a random time** (about 1 to 2
-//!   s, the speed unchanged), then state 0 again.
-//! - **Feelers.** A ray cast ahead of the puppet along its heading (on a ray category of its own,
-//!   `local_nav_feelers`, at a height read from the goal) finds what is in the way; the puppet turns
-//!   its heading away from it at a fixed rate in the direction chosen when the feelers engaged (the
-//!   side of the cross product of the wanted direction and the current one), and turns back to the
-//!   original heading when the ray is clear again, then state 0. The engine's help text says
-//!   characters use feelers to avoid dynamic objects (`docs/re/ai.md`).
+//! - **De-blocking.** While the puppet wants to move, the check compares how far it is from a
+//!   reference position with a quarter of what it covers in a second from a standing start (its
+//!   acceleration included). Farther, the reference is moved to where it is and the timer starts
+//!   again from a random share of 0.2 s; not farther, the timer counts, and when it passes 1.0 s
+//!   the puppet goes into state 2: it **walks in a randomly chosen direction for 1 to 2 s**, the
+//!   speed unchanged, then state 0 again. What holds it does not matter: a wall, a prop or the
+//!   back of another puppet.
+//! - **Feelers.** A puppet that **touched something solid or a prop** (never another puppet, never a
+//!   floor it could jump onto) steers round it. It remembers the way to the contact and its distance
+//!   `r`, and the side: the one that the way it wanted to go already leans to. From then on it casts
+//!   a ray `2 r` long along the remembered way, a little under the contact's height (and, when the
+//!   contact is high enough over the floor, a second one half `r` thick if the first meets
+//!   nothing), and walks **at right angles** to it: along the wall, up to 22.5 degrees further away
+//!   when the thing is nearer than `r` and as much back to it when it is farther. When the rays meet
+//!   nothing it walks at 30 degrees to the remembered way and turns that way back at 180 degrees a
+//!   second, so it follows a corner. It goes straight on again when the rays are clear and it has
+//!   gained more than half of `r` along the way it wants, when the remembered way is turned back to
+//!   where it started, or when the wall leads within 54 degrees of the way it wants.
+//! - A mover may refuse the feelers: `CMCCircleAroundFoe` turns its circle round instead
+//!   (`OnWallHit`).
 //!
-//! **What this module is.** The same two behaviours as a stand-in on the swept hull
-//! ([`crate::hull`]): the steering state and its switches are the original's; the numbers the
-//! decompiled code does not give are labelled.
-//!
-//! **Stand-ins, labelled.**
-//!
-//! - The de-blocking's check interval ([`CHECK_SECONDS`]) and the share of the expected distance that
-//!   counts as progress ([`PROGRESS_SHARE`]). The turn ([`DEBLOCK_LEFT`], [`DEBLOCK_RIGHT`]),
-//!   the random time on the new heading (1 to 2 s) and [`DEBLOCK_REARM`] are the original's.
-//! - The feelers engage when the last move met a wall or a body (the original engages them on its
-//!   own test of the goal), probe [`FEELER_REACH`] metres ahead with the hull's own sweep (not a
-//!   ray), choose the side the wall's tangent leads to, and turn at [`TURN_RATE`].
+//! The numbers were read in the game module's data (T09-136). Different here: the touch is the one the
+//! swept hull reports ([`crate::ground::Ground::last_touch`]) and not every contact of the step, and
+//! the rays meet what the hull meets. A puppet that is told to stand keeps its timer, as in the
+//! original.
 //!
 //! Sim-safe: the random draws come from a generator seeded by the puppet's own id.
 
@@ -40,12 +40,9 @@ use ss2_core::math::Vec3;
 
 /// A puppet that wants to move slower than this, metres per second, is not trying to go anywhere.
 pub const MIN_WANTED_SPEED: f32 = 0.05;
-/// De-blocking: the time a puppet may go without enough progress, seconds (read).
+/// De-blocking: the time a puppet may go without enough progress, seconds.
 pub const BLOCKED_SECONDS: f32 = 1.0;
-/// De-blocking: the time over which the progress is measured, seconds (**stand-in**).
-pub const CHECK_SECONDS: f32 = 1.0;
-/// De-blocking: the share of the distance the wanted speed covers in [`CHECK_SECONDS`] that counts as
-/// progress (**stand-in**).
+/// De-blocking: the share of the way from a standing start in a second that counts as progress.
 pub const PROGRESS_SHARE: f32 = 0.25;
 /// De-blocking: the new heading is a random turn from the wanted one, between this far to the
 /// left (counter-clockwise from above), radians, and [`DEBLOCK_RIGHT`] to the right: the
@@ -55,12 +52,20 @@ pub const DEBLOCK_LEFT: f32 = 1.119;
 pub const DEBLOCK_RIGHT: f32 = 2.593;
 /// De-blocking: after progress the timer restarts at a random share of this, seconds.
 pub const DEBLOCK_REARM: f32 = 0.2;
-/// Feelers: how far ahead they look beyond the hull, metres (**stand-in**).
-pub const FEELER_REACH: f32 = 1.5;
-/// Feelers: the turn away from an obstacle, radians per second (**stand-in**).
-pub const TURN_RATE: f32 = 3.0;
-/// Feelers: the widest turn away from the wanted heading, radians (**stand-in**).
-pub const MAX_TURN: f32 = 1.6;
+/// De-blocking: a puppet that wants no more than this is not blocked, metres per second.
+const SLOW: f32 = 0.1;
+/// Feelers: a contact nearer than this to the puppet's axis has no direction, metres.
+const NEAREST_TOUCH: f32 = 0.01;
+/// Feelers: the ray goes this far under the contact, metres.
+const RAY_DROP: f32 = 0.1;
+/// Feelers: how fast the remembered way turns back when the rays are clear, radians per second.
+const TURN_BACK: f32 = std::f32::consts::PI;
+/// Feelers: how far the walk leans to or from the wall per `r` it is too far or too near, radians.
+const LEAN: f32 = std::f32::consts::FRAC_PI_8;
+/// Feelers: how far the walk leans to where the wall was when the rays are clear, radians.
+const LEAN_CLEAR: f32 = std::f32::consts::FRAC_PI_3;
+/// Feelers: a wall that leads this near to the wanted way is no obstacle any more, radians.
+const ALONG: f32 = 0.942_477_8;
 
 /// A puppet stands when, over [`PROGRESS_WINDOW`], it gains under this share of what it asked for (**stand-in**, T09-732).
 pub const STANDS_BELOW: f32 = 0.25;
@@ -105,18 +110,20 @@ pub enum Mode {
 #[serde(default)]
 pub struct Steering {
     mode: Mode,
-    /// The turn away from the wanted heading while feeling, radians (positive: counter-clockwise seen from above).
+    /// Feeling: the heading of the thing that was touched; de-blocking: the heading walked; radians.
     angle: f32,
+    /// Feeling: that heading when the feelers engaged.
+    first_angle: f32,
+    /// Feeling: where the puppet was then.
+    engaged_at: Vec3,
+    /// Feeling: how high over the feet the contact was, and how far from them, metres.
+    touched: [f32; 2],
     /// De-blocking: the position the progress is measured from.
     reference: Option<Vec3>,
     /// De-blocking: seconds without enough progress; while de-blocking, seconds left.
     timer: f32,
-    /// De-blocking: the heading walked, radians.
-    heading: f32,
     /// The generator's state.
     random: u32,
-    /// The last move was held.
-    held: bool,
     /// Where the progress window began, and how long ago, seconds (T09-732).
     anchor: Option<(Vec3, f32)>,
     /// What it asked for since, metres.
@@ -136,11 +143,12 @@ impl Steering {
         Self {
             mode: Mode::Straight,
             angle: 0.0,
+            first_angle: 0.0,
+            engaged_at: Vec3::ZERO,
+            touched: [0.0; 2],
             reference: None,
             timer: 0.0,
-            heading: 0.0,
             random: ((mixed >> 32) as u32) | 1,
-            held: false,
             anchor: None,
             asked: 0.0,
             standing: false,
@@ -174,13 +182,6 @@ impl Steering {
         x ^= x << 5;
         self.random = x;
         (x >> 8) as f32 / (1u32 << 24) as f32
-    }
-
-    /// Note how the last move came out: `held` when a wall, a body or a field cut it to less than
-    /// half of what was wanted (the de-blocking only counts time the puppet was held, not time it
-    /// spent turning or waiting).
-    pub fn note_move(&mut self, held: bool) {
-        self.held = held;
     }
 
     /// Note, for the animation (T09-732), where the puppet stands after a move for which it asked `want`
@@ -219,144 +220,196 @@ impl Steering {
         self.standing
     }
 
-    /// The move to try this tick instead of `wanted` (the horizontal step of the mover) for a puppet
-    /// at `at`. `blocked` says whether the last move met a wall, with its horizontal normal;
-    /// `clear(direction, reach)` whether the hull can go `reach` metres along the unit `direction`.
+    /// The move to try this tick instead of the mover's own ([`Walk::wanted`]). `probe` says how
+    /// far along a [`Probe`] the first solid thing is.
     pub fn adjust(
         &mut self,
         switches: Switches,
-        at: Vec3,
-        wanted: Vec3,
-        dt: f32,
-        blocked: Option<Vec3>,
-        clear: &mut dyn FnMut(Vec3, f32) -> bool,
+        walk: &Walk,
+        probe: &mut dyn FnMut(Probe) -> Option<f32>,
     ) -> Vec3 {
-        let wanted = Vec3::new(wanted.x, 0.0, wanted.z);
+        let wanted = flat(walk.wanted);
         let length = wanted.length();
+        let dt = walk.dt;
         if dt.is_nan() || dt <= 0.0 || length / dt < MIN_WANTED_SPEED {
             self.mode = Mode::Straight;
-            self.angle = 0.0;
-            self.reference = None;
-            self.timer = 0.0;
             return wanted;
         }
-        let speed = length / dt;
-        if matches!(self.mode, Mode::Deblocking) && !switches.deblocking {
+        let on = match self.mode {
+            Mode::Straight => true,
+            Mode::Feeling(_) => switches.feelers,
+            Mode::Deblocking => switches.deblocking,
+        };
+        if !on {
             self.mode = Mode::Straight;
-        }
-        if matches!(self.mode, Mode::Feeling(_)) && !switches.feelers {
-            self.mode = Mode::Straight;
-            self.angle = 0.0;
         }
         if self.mode == Mode::Deblocking {
             self.timer -= dt;
-            if self.timer > 0.0 {
-                return Vec3::new(-self.heading.sin(), 0.0, -self.heading.cos()) * length;
+            if self.timer < 0.0 {
+                self.mode = Mode::Straight;
+                self.timer = 0.0;
             }
-            self.mode = Mode::Straight;
-            self.reference = Some(at);
-            self.timer = 0.0;
+        } else if switches.deblocking && self.is_blocked(walk, length / dt) {
+            let turn = DEBLOCK_LEFT - self.draw() * (DEBLOCK_LEFT + DEBLOCK_RIGHT);
+            self.angle = heading(wanted) + turn;
+            self.timer = 1.0 + self.draw();
+            self.mode = Mode::Deblocking;
+            self.deblocked += 1;
+        } else if switches.feelers {
+            self.engage(walk, wanted);
         }
-        if switches.deblocking && self.deblock_check(at, speed, wanted, dt) {
-            return Vec3::new(-self.heading.sin(), 0.0, -self.heading.cos()) * length;
+        match self.mode {
+            Mode::Straight => wanted,
+            Mode::Deblocking => along(self.angle) * length,
+            Mode::Feeling(side) => self.feel(walk, wanted, f32::from(side), probe),
         }
-        if switches.feelers {
-            return self.feel(wanted, dt, blocked, clear);
-        }
-        wanted
     }
 
-    /// The de-blocking's progress check; `true` when it engaged this tick.
-    fn deblock_check(&mut self, at: Vec3, speed: f32, wanted: Vec3, dt: f32) -> bool {
-        let Some(reference) = self.reference else {
-            self.reference = Some(at);
-            self.timer = self.draw() * DEBLOCK_REARM;
-            return false;
+    /// The de-blocking's progress check: whether the puppet has been held for long enough.
+    fn is_blocked(&mut self, walk: &Walk, speed: f32) -> bool {
+        // The time to get up to the speed, at most the second that is looked at.
+        let ramp = if walk.acceleration > 0.0 {
+            (speed / walk.acceleration).min(1.0)
+        } else {
+            0.0
         };
-        let moved = Vec3::new(at.x - reference.x, 0.0, at.z - reference.z).length();
-        if moved >= PROGRESS_SHARE * speed * CHECK_SECONDS {
-            self.reference = Some(at);
+        let in_a_second = (1.0 - ramp) * speed + 0.5 * ramp * speed.min(walk.acceleration);
+        let gone = self
+            .reference
+            .map_or(f32::INFINITY, |r| r.distance(walk.at));
+        if speed <= SLOW || gone > PROGRESS_SHARE * in_a_second {
+            self.reference = Some(walk.at);
             self.timer = self.draw() * DEBLOCK_REARM;
             return false;
         }
-        if !self.held {
-            return false;
-        }
-        self.timer += dt;
-        if self.timer <= BLOCKED_SECONDS {
-            return false;
-        }
-        // Held for a second: a direction within a quarter turn of the wanted one, for one to two
-        // seconds.
-        let ahead = (-wanted.x).atan2(-wanted.z);
-        let turn = DEBLOCK_LEFT - self.draw() * (DEBLOCK_LEFT + DEBLOCK_RIGHT);
-        self.heading = ahead + turn;
-        self.timer = 1.0 + self.draw();
-        self.mode = Mode::Deblocking;
-        self.deblocked += 1;
-        true
+        self.timer += walk.dt;
+        self.timer > BLOCKED_SECONDS
     }
 
-    /// The feelers: the move turned away from what is in the way.
+    /// Take note of what the puppet touched in its last step, and start to steer round it.
+    fn engage(&mut self, walk: &Walk, wanted: Vec3) {
+        let Some(touch) = walk.touch else {
+            return;
+        };
+        if !walk.turns_aside {
+            self.mode = Mode::Straight;
+            return;
+        }
+        let to = touch - walk.at;
+        let reach = flat(to).length();
+        if !(to.is_finite() && reach >= NEAREST_TOUCH) {
+            return;
+        }
+        self.touched = [to.y, reach];
+        self.angle = heading(to);
+        if self.mode == Mode::Straight {
+            self.first_angle = self.angle;
+            self.engaged_at = walk.at;
+            let side = if to.z * wanted.x - wanted.z * to.x < 0.0 {
+                -1
+            } else {
+                1
+            };
+            self.mode = Mode::Feeling(side);
+            self.steered += 1;
+        }
+    }
+
+    /// The feelers: the move along what is in the way, to its `side` (1 left, -1 right).
     fn feel(
         &mut self,
+        walk: &Walk,
         wanted: Vec3,
-        dt: f32,
-        blocked: Option<Vec3>,
-        clear: &mut dyn FnMut(Vec3, f32) -> bool,
+        side: f32,
+        probe: &mut dyn FnMut(Probe) -> Option<f32>,
     ) -> Vec3 {
-        let length = wanted.length();
-        let direction = wanted / length;
-        let reach = FEELER_REACH + length;
-        match self.mode {
-            Mode::Straight => {
-                let Some(normal) = blocked else {
-                    return wanted;
-                };
-                // Engage: to the side the wall's tangent leads to along the wanted way.
-                let tangent = Vec3::new(-normal.z, 0.0, normal.x);
-                let mut side = if tangent.dot(direction) >= 0.0 { 1 } else { -1 };
-                let left = rotate(direction, 0.7);
-                let right = rotate(direction, -0.7);
-                match (clear(left, reach), clear(right, reach)) {
-                    (true, false) => side = 1,
-                    (false, true) => side = -1,
-                    _ => {}
-                }
-                self.mode = Mode::Feeling(side);
-                self.angle = 0.0;
-                self.steered += 1;
-                self.turn(wanted, dt, side, true)
-            }
-            Mode::Feeling(side) => {
-                let straight_clear = clear(direction, reach);
-                self.turn(wanted, dt, side, !straight_clear)
-            }
-            Mode::Deblocking => wanted,
+        let [height, reach] = self.touched;
+        let ray = Probe {
+            height: (height - RAY_DROP).max(0.0),
+            direction: along(self.angle),
+            reach: 2.0 * reach,
+            radius: 0.0,
+        };
+        let mut hit = probe(ray);
+        if hit.is_none() && 0.6 * reach + RAY_DROP < height {
+            hit = probe(Probe {
+                radius: 0.5 * reach,
+                ..ray
+            });
         }
-    }
-
-    /// Turn further from the wanted heading (`away`) or back towards it, and return the move.
-    fn turn(&mut self, wanted: Vec3, dt: f32, side: i8, away: bool) -> Vec3 {
-        let step = TURN_RATE * dt;
-        let sign = f32::from(side);
-        if away {
-            self.angle = (self.angle + step).min(MAX_TURN);
+        let length = wanted.length();
+        let gained = flat(walk.at - self.engaged_at).dot(wanted / length);
+        let passed = gained > 0.5 * reach;
+        let lean = if let Some(distance) = hit {
+            (1.0 - distance / reach) * LEAN
         } else {
-            self.angle = (self.angle - step).max(0.0);
-            if self.angle <= 0.0 {
+            let before = wrapped(self.angle - self.first_angle);
+            self.angle = wrapped(self.angle - side * TURN_BACK * walk.dt);
+            let after = wrapped(self.angle - self.first_angle);
+            if passed || before != 0.0 && before * after <= 0.0 {
                 self.mode = Mode::Straight;
                 return wanted;
             }
+            -LEAN_CLEAR
+        };
+        let way = self.angle + side * (std::f32::consts::FRAC_PI_2 + lean);
+        if passed && wrapped(heading(wanted) - way).abs() <= ALONG {
+            self.mode = Mode::Straight;
+            return wanted;
         }
-        rotate(wanted, self.angle * sign)
+        along(way) * length
     }
 }
 
-/// `v` turned by `angle` radians about the vertical axis (positive: counter-clockwise seen from above).
-fn rotate(v: Vec3, angle: f32) -> Vec3 {
-    let (s, c) = angle.sin_cos();
-    Vec3::new(v.x * c - v.z * s, v.y, v.x * s + v.z * c)
+/// What a puppet's step wants and met ([`Steering::adjust`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Walk {
+    /// Where its feet are.
+    pub at: Vec3,
+    /// The horizontal step its mover wants.
+    pub wanted: Vec3,
+    /// This tick's length, seconds.
+    pub dt: f32,
+    /// How fast it gets up to its speed, metres per second squared; 0 when unknown (at once).
+    pub acceleration: f32,
+    /// Where it touched something solid or a prop in its last step.
+    pub touch: Option<Vec3>,
+    /// Its mover lets it steer round that (`OnWallHit`).
+    pub turns_aside: bool,
+}
+
+/// A feeler: a ray from the puppet's axis, or a ball sent along it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Probe {
+    /// How high over the feet it starts, metres.
+    pub height: f32,
+    /// The horizontal unit way it goes.
+    pub direction: Vec3,
+    /// How far, metres.
+    pub reach: f32,
+    /// The ball's radius, metres; 0 for a ray.
+    pub radius: f32,
+}
+
+fn flat(v: Vec3) -> Vec3 {
+    Vec3::new(v.x, 0.0, v.z)
+}
+
+/// The heading of `v`: 0 along -z, positive counter-clockwise seen from above.
+fn heading(v: Vec3) -> f32 {
+    (-v.x).atan2(-v.z)
+}
+
+/// The unit vector of a heading.
+fn along(heading: f32) -> Vec3 {
+    let (s, c) = heading.sin_cos();
+    Vec3::new(-s, 0.0, -c)
+}
+
+/// `angle` as one from -pi up to pi.
+fn wrapped(angle: f32) -> f32 {
+    use std::f32::consts::{PI, TAU};
+    (angle + PI).rem_euclid(TAU) - PI
 }
 
 #[cfg(test)]
