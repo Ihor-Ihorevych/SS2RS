@@ -664,4 +664,20 @@ impl GameplayWorld {
     pub fn activated_level_exit(&self) -> Option<&str> {
         self.chapters.level_exit.as_deref()
     }
+
+    /// Ask for the next level without its trigger (T10-134, the `skip` cheat): the first next level
+    /// path along the chapter chain, else of any chapter. `false` when the level has none.
+    pub(crate) fn exit_to_next_level(&mut self) -> bool {
+        let path = self
+            .chapter_chain()
+            .iter()
+            .find_map(|c| self.chapters.next_level.get(c))
+            .or_else(|| self.chapters.next_level.values().next())
+            .cloned();
+        let found = path.is_some();
+        if found {
+            self.chapters.level_exit = path;
+        }
+        found
+    }
 }

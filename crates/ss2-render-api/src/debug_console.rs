@@ -95,6 +95,11 @@ impl DebugConsole {
         *self.overlays.borrow()
     }
 
+    /// Switch `category` without the command (an overlay an app starts with).
+    pub fn set(&self, category: DebugCategory, on: bool) {
+        self.overlays.borrow_mut().set(category, on);
+    }
+
     /// Copy the current state onto `debug`, so recording this tick uses what the console set.
     pub fn apply(&self, debug: &mut DebugDraw) {
         *debug.overlays_mut() = self.overlays();

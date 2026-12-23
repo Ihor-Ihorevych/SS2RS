@@ -732,6 +732,7 @@ impl PlaySession {
             let seen = self.as_player(slot, |s| {
                 // A lone player's body is hunted even lying dead, as it always was.
                 ((s.vitals.is_alive() || !team)
+                    && !s.cheat_notarget
                     && !s.is_power_up_active(crate::items::PowerUpIndex::Invisibility))
                 .then(|| s.camera.position())
             });

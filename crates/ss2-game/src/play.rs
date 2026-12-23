@@ -360,6 +360,9 @@ pub struct PlaySession {
     play_time: f32,
     /// T10-152: the player has flown in this level (the one cheat a player can reach): no bonus and no medal at its end.
     cheated: bool,
+    /// T10-134: the console's god mode and notarget (`play_cheats`). Not saved: the console says them again.
+    cheat_god: bool,
+    cheat_notarget: bool,
     /// The seven power-up timers (T09-049, `crate::power_ups` module docs): each pickup
     /// ([`Self::collect_pickups`]) calls [`PowerUpTimers::receive`] at [`Self::play_time`]; every
     /// effect below reads [`PowerUpTimers::is_active`] at the same clock. A death ends them all
@@ -530,6 +533,8 @@ impl PlaySession {
             kills: 0,
             play_time: 0.0,
             cheated: false,
+            cheat_god: false,
+            cheat_notarget: false,
             power_ups: PowerUpTimers::new(),
             player_count: 1,
             coop_scaling: CoopScaling::NONE,
@@ -1244,16 +1249,7 @@ impl PlaySession {
             self.toggle_third_person();
         }
         if input.toggle_fly && self.drive.is_none() {
-            self.cheated = true;
-            self.mode = match self.mode {
-                Mode::Walk => Mode::Fly,
-                Mode::Fly => {
-                    // Drop the walker where the eyes were.
-                    self.walker =
-                        Walker::new(self.camera.position() - Vec3::Y * self.walk.eye_height);
-                    Mode::Walk
-                }
-            };
+            self.switch_fly_mode();
         }
         match self.mode {
             // T08-091: on a co-op client the ride is the host's.
@@ -1988,6 +1984,7 @@ impl PlaySession {
         if self.mode == Mode::Walk
             && self.vitals.is_alive()
             && !self.is_power_up_active(PowerUpIndex::Invulnerability)
+            && !self.cheat_god
             && self.gameplay.current_camera().is_none()
             && self.gameplay.ride_of(self.me()).is_none()
         {
@@ -2422,6 +2419,11 @@ impl PlaySession {
     /// died. The white-out glare (`ggp_fSeriousBombGlarePeriod`, 1 s) is the app's ([`crate::bomb_glare`]) and is not
     /// modelled here.
     pub fn explode_serious_bomb(&mut self) -> usize {
+        self.kill_every_enemy(projectile::DamageType::SeriousBomb)
+    }
+
+    /// Hit every enemy with the kill sentinel of `damage_type`. Returns how many died.
+    fn kill_every_enemy(&mut self, damage_type: projectile::DamageType) -> usize {
         let centre = self.camera.position();
         let mut kills = Vec::new();
         for target in self.gameplay.damage_targets_mut() {
@@ -2434,7 +2436,7 @@ impl PlaySession {
             let hit = projectile::DamageHit {
                 impulse: None,
                 amount: crate::entities::KILL_SENTINEL,
-                damage_type: projectile::DamageType::SeriousBomb,
+                damage_type,
                 dealer: PLAYER_TARGET,
                 direction: (point - centre).try_normalize().unwrap_or(Vec3::ZERO),
                 point,
@@ -2453,6 +2455,19 @@ impl PlaySession {
             self.physics.set_dynamic(self.gameplay.colliders());
         }
         kills.len()
+    }
+
+    /// Switch between walking and flying, which marks the level as cheated (T10-152).
+    fn switch_fly_mode(&mut self) {
+        self.cheated = true;
+        self.mode = match self.mode {
+            Mode::Walk => Mode::Fly,
+            Mode::Fly => {
+                // Drop the walker where the eyes were.
+                self.walker = Walker::new(self.camera.position() - Vec3::Y * self.walk.eye_height);
+                Mode::Walk
+            }
+        };
     }
 
     /// What the walk just done sounds like (T06-030): a jump, a landing, the footsteps.
@@ -2620,7 +2635,8 @@ impl PlaySession {
         // T09-144: a blocked hit is cancelled unless it is the kill sentinel of a type other than
         // the kill-all cheat and the Serious Bomb: a killer and an abyss kill an invulnerable player.
         // T08-037: a player just seated has a moment of grace (a stand-in, `SPAWN_PROTECTION`).
-        let blocked = self.is_power_up_active(PowerUpIndex::Invulnerability)
+        let blocked = self.cheat_god
+            || self.is_power_up_active(PowerUpIndex::Invulnerability)
             || self.spawn_protection > 0.0
             || self.gameplay.current_camera().is_some()
             // T09-773: a script's `BeInvulnerable`.
@@ -3930,6 +3946,8 @@ mod third_person_view;
 mod auto_aim;
 #[path = "play_blows.rs"]
 mod blows;
+#[path = "play_cheats.rs"]
+mod cheats;
 #[path = "play_death.rs"]
 mod death;
 pub use death::DEATH_VIEW_SECONDS;
