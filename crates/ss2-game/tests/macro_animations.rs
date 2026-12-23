@@ -140,3 +140,33 @@ fn the_campaigns_animation_commands_run_with_real_lengths() {
         "{unsupported_long:?}"
     );
 }
+
+/// T09-108: `dm_cockaleekie`'s `Push` buttons are stored in the world file; the clips their
+/// scripts play come from there.
+#[test]
+fn an_embedded_models_clips_are_read_from_the_world() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let level = discover_levels(&vfs)
+        .unwrap()
+        .into_iter()
+        .find(|l| l.id == "dm_cockaleekie")
+        .unwrap();
+    let mut world = GameplayWorld::new();
+    world.spawn_level(&vfs.read(&level.wld).unwrap()).unwrap();
+    world.resolve_macro_files(&vfs);
+    let lengths = world.animation_lengths_report();
+    assert_eq!(lengths.unreadable, 0, "{lengths:?}");
+    let census = world.animation_census();
+    let push: Vec<_> = census
+        .iter()
+        .filter(|u| u.clip.as_deref() == Some("Push"))
+        .collect();
+    assert!(!push.is_empty());
+    // 16 frames of 0.01 s.
+    assert!(
+        push.iter()
+            .all(|u| u.seconds.is_some_and(|s| (s - 0.16).abs() < 1e-4)),
+        "{push:?}"
+    );
+}

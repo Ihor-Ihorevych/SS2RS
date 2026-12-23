@@ -400,6 +400,29 @@ fn clip_length(a: &ss2_format_ans::Animation) -> f32 {
 }
 
 impl ModelClips {
+    /// The clips (names and lengths only) of a model whose animation sets are all stored inside
+    /// it, such as one embedded in a world file (T09-108). `None` when a set is external or could
+    /// not be read: what the model's clips are is then not known.
+    #[must_use]
+    pub fn from_embedded_sets(sets: &[AnimSetSource]) -> Option<Self> {
+        let mut clips = Vec::new();
+        for source in sets {
+            match source {
+                AnimSetSource::Embedded(set) => clips.extend(
+                    set.animations
+                        .iter()
+                        .map(|a| Clip::plain(a.name.clone(), clip_length(a))),
+                ),
+                AnimSetSource::None => {}
+                AnimSetSource::External(_) | AnimSetSource::Unreadable(_) => return None,
+            }
+        }
+        Some(Self {
+            clips,
+            ..Self::default()
+        })
+    }
+
     /// Read the model at `model_path` through `vfs`: its animation sets (embedded or external
     /// `.ans`) and its animation scheme chain.
     ///

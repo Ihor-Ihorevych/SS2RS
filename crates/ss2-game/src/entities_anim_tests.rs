@@ -702,3 +702,59 @@ fn a_looping_clip_owes_its_events_every_round() {
     // A very short clip is capped.
     assert_eq!(super::repeat_moments(one, 0.01).len(), 400);
 }
+
+/// T09-108: a static model stored in the world (a reference to an object, no file) has its clips
+/// from the level's own objects: a wait lasts the clip, not the placeholder.
+#[test]
+fn an_embedded_static_models_clips_come_with_the_level() {
+    let embedded = |id, object| {
+        plain(id, "CStaticModelEntity").member(
+            "CStaticModelProperties",
+            "1",
+            RecordValue::Ref(Some(object)),
+        )
+    };
+    let records = [embedded(1, 40), embedded(2, 41)];
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&records);
+    let ids: Vec<_> = report.entities.iter().filter_map(|&(_, id)| id).collect();
+    world.collect_embedded_anims(&records, &report, |object| {
+        let push = ss2_format_ans::Animation {
+            name: "Push".into(),
+            first_frame: 0,
+            last_frame: 99,
+            seconds_per_frame: 0.01,
+            fps: 100.0,
+            translations: Vec::new(),
+            rotations: Vec::new(),
+            scalars: Vec::new(),
+            events: Vec::new(),
+        };
+        // Object 41's set is outside the world: nothing is known about its clips.
+        Some(vec![if object == 40 {
+            ss2_format_mdl::AnimSetSource::Embedded(ss2_format_ans::AnimSet {
+                name: "Animations".into(),
+                animations: vec![push],
+            })
+        } else {
+            ss2_format_mdl::AnimSetSource::External("set.ans".into())
+        }])
+    });
+    run(
+        &mut world,
+        ids[0],
+        vec![
+            call("m", "PlayAnimWait", vec![text("Push")], false),
+            done("Done"),
+        ],
+    );
+    // 1.0 - 0.2 = 0.8 s = 48 ticks (the placeholder would be 2.8 s).
+    ticks(&mut world, 40);
+    assert_eq!(count(&world, "Done"), 0);
+    ticks(&mut world, 15);
+    assert_eq!(count(&world, "Done"), 1);
+    assert_eq!(world.animation_report().known, 1);
+
+    act(&mut world, ids[1], "PlayAnim", &[s("Push")]);
+    assert_eq!(world.animation_report().unresolved, 1);
+}
