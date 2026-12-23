@@ -30,10 +30,10 @@ A legged puppet is **"diving" while the fluid ratio of its body is above 0.99**.
 
 Read in `Engine.dll`: the handler of a primitive hull touching a fluid hull. It does nothing when the primitive hull has no body, when one body flag (meaning not read) or one engine-wide switch (not read) is set, or when the two boxes do not overlap or the submerged volume is not above a small constant (value not read).
 
-- **Submerged volume and its centre:** the hull's shape is cut by the fluid box. There are volume routines for three kinds of shape (sphere, box, cylinder-like); other primitive shapes get none.
+- **Submerged volume and its centre:** the hull's shape is cut by the fluid box. Four shape types are handled by three volume routines (sphere, box, and one cylinder-like routine shared by two types); any other type gets none.
 - **Ratio** = submerged volume / whole volume of the hull. It is what `OnFluidTouched` receives.
 - **Buoyancy force** = -gravity x submerged volume x fluid density x the hull's **buoyancy adjustment**. The adjustment is (mass / hull volume) / material density, set with the hull's material (material density 10000 when there is none), so a fully submerged body's lift over its weight is **fluid density / material density**. `CMechanism::SetBuoyancyMultiplier(m)` divides the adjustment by `m`. No other use of the fluid density was found in this handler; the puppet keeps it for its pose rule.
-- **Turning:** when the centre of the submerged volume is away from the body's centre (more than a small constant), the force also turns the body (arm x force).
+- **Turning:** when the centre of the submerged volume is away from the hull's own position (more than a small constant), the force also turns the body (arm x force).
 - **Drag:** the body's **linear and angular velocity** are both multiplied by one factor, a power worked from a second number of the fluid hull and the simulation step, limited to at most 1 (and 0.1 if it comes out negative). The operands of the power are hidden in the decompiled text.
 
 ## 2. The dive in `OnStep` (read)
@@ -67,7 +67,7 @@ The player: `ss2_game::fluids::Breath` in the player's step (T07-018). Puppets (
 
 ## Open questions
 
-1. **The fluid's drag** (section 1a): the two operands of the power. The rest of the contact is answered there (T01-269).
+1. **The fluid's drag** (section 1a): the two operands of the power. The rest of the contact is answered there (T01-269). No roadmap row tracks the operands.
 2. **Run-time check** of the periods (3 s bubbles, 2 s warning, 1 s damage), the 0.99 threshold and the damage per second on the running original: **T01-270** (with T01-146).
 3. The contents of the sound and effect schemes named here (`Diving`, `DiveIn`, `DiveOut`, `Inhale*`, `UnderWaterBubbles`, `Drown`): T01-057 (schemes) and the audio specs.
 4. The co-op scaling of `GetNominalHealth` (`puppet-entity-classes.md` section 7): T01-140.
