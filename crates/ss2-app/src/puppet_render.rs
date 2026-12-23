@@ -401,6 +401,15 @@ fn load_and_upload(
             }
         }
     }
+    // T04-024c: every level is gone past the model's cull distance, fading out before it.
+    if let Some(cull) = skinned.mesh_cull() {
+        for &mesh in meshes.iter().chain(lod_meshes.iter().flatten()) {
+            if let Err(e) = renderer.set_skinned_mesh_cull(mesh, cull.clone()) {
+                tracing::warn!(model = model_path, error = %e, "puppet cull distance not set");
+                return None;
+            }
+        }
+    }
     let held = upload_held(renderer, model_path, &skinned, &built.materials, &textures);
     let bounds = idle_bounds(&skinned);
     Some(PuppetModel {

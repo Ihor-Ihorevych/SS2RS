@@ -31,6 +31,8 @@ mod image_diff;
 mod images;
 mod mips;
 #[cfg(test)]
+mod model_cull_gpu_tests;
+#[cfg(test)]
 mod model_lod_gpu_tests;
 mod nine_slice;
 pub mod particles;

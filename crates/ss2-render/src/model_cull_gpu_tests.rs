@@ -1,0 +1,287 @@
+//! GPU tests of the cull distance and fade-out (RFC 0013 amendment 53, T04-024c): a big red wall that fills the
+//! picture is whole near, a share of its pixels in its last metres, and gone past its cull distance, for static
+//! batches and skinned draws, with the placement's own distance and the quality bias. Every picture is made in code.
+//! They need a GPU adapter (a software one is fine) and skip with a message when there is none; each takes
+//! `gpu_test_guard`.
+
+use ss2_core::math::{Mat4, Quat, Vec3};
+use ss2_render_api::model_cull::{MeshCull, PlacementCull};
+use ss2_render_api::scene_data::{MeshData, MeshVertex};
+use ss2_render_api::skinning::{
+    BoneTransform, SkeletonBone, SkeletonData, SkinnedMeshData, SkinnedVertex,
+};
+use ss2_render_api::{Aabb, Camera, Projection};
+use ss2_ui::Color;
+
+use crate::gpu::gpu_test_guard;
+use crate::{ImageRgba8, RenderError, Renderer, SkinnedDraw, WorldBatch};
+
+const SKY: Color = Color([0.2, 0.4, 0.6, 1.0]);
+const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+const SIZE: (u32, u32) = (64, 64);
+/// Half the wall's width: a 90 degree view at 20 m sees 20 m each way, so the wall fills it.
+const HALF: f32 = 60.0;
+
+fn offscreen() -> Option<Renderer> {
+    match Renderer::new_offscreen(SIZE) {
+        Ok(r) => Some(r),
+        Err(RenderError::NoAdapter(reason)) => {
+            eprintln!("SKIPPED (no GPU adapter): {reason}");
+            None
+        }
+        Err(e) => panic!("renderer creation failed: {e}"),
+    }
+}
+
+/// The share of the picture that is the wall (red), 0 to 1.
+fn red_share(img: &ImageRgba8) -> f32 {
+    let red = img
+        .pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|p| p[0] > 200 && p[1] < 60 && p[2] < 60)
+        .count();
+    red as f32 / (img.width * img.height) as f32
+}
+
+fn wall() -> MeshData {
+    let v = |x: f32, y: f32| MeshVertex {
+        position: [x, y, 0.0],
+        normal: [0.0, 0.0, 1.0],
+        uv: [0.5, 0.5],
+    };
+    MeshData {
+        vertices: vec![
+            v(-HALF, -HALF),
+            v(HALF, -HALF),
+            v(HALF, HALF),
+            v(-HALF, HALF),
+        ],
+        indices: vec![0, 1, 2, 0, 2, 3],
+        lightmap_uvs: None,
+        tangents: None,
+    }
+}
+
+/// The wall's model: culled at 30 m, fading over 10, with its box (a wall: no depth).
+fn cull() -> MeshCull {
+    MeshCull {
+        cull: 30.0,
+        fade_length: 10.0,
+        object_cull: 1.0e9,
+        bounds: Aabb::new(Vec3::new(-HALF, -HALF, 0.0), Vec3::new(HALF, HALF, 0.0)),
+    }
+}
+
+fn camera() -> Camera {
+    Camera {
+        projection: Projection::Perspective {
+            fov_y: std::f32::consts::FRAC_PI_2,
+            near: 0.1,
+        },
+        ..Camera::default()
+    }
+}
+
+fn at(z: f32) -> Mat4 {
+    Mat4::from_translation(Vec3::new(0.0, 0.0, z))
+}
+
+fn share(r: &mut Renderer) -> f32 {
+    red_share(&r.render_world_to_image(&camera(), None, SKY).unwrap())
+}
+
+fn static_wall(r: &mut Renderer, place: Mat4) {
+    let mesh = r.create_mesh(&wall()).unwrap();
+    r.set_mesh_cull(mesh, cull()).unwrap();
+    r.set_world(vec![WorldBatch {
+        mesh,
+        texture: None,
+        tint: RED,
+        alpha_cutoff: None,
+        instances: vec![place],
+        lightmap: None,
+        shade: None,
+        passes: Vec::new(),
+    }])
+    .unwrap();
+}
+
+#[test]
+fn a_static_wall_is_whole_then_fades_then_is_gone() {
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen() else {
+        return;
+    };
+    static_wall(&mut r, at(-15.0));
+    let near = share(&mut r);
+    assert!(near > 0.99, "whole at 15 m: {near}");
+    // 25 m: halfway through the fade, a share of the pixels about as large as what is left of it.
+    static_wall(&mut r, at(-25.0));
+    let half = share(&mut r);
+    assert!((0.4..0.6).contains(&half), "half at 25 m: {half}");
+    // 28 m: 0.2 of it is left.
+    static_wall(&mut r, at(-28.0));
+    let little = share(&mut r);
+    assert!((0.1..0.3).contains(&little), "a fifth at 28 m: {little}");
+    static_wall(&mut r, at(-31.0));
+    assert_eq!(share(&mut r), 0.0, "gone at 31 m");
+}
+
+#[test]
+fn the_fade_follows_the_eye_between_frames_without_a_new_world() {
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen() else {
+        return;
+    };
+    static_wall(&mut r, at(-25.0));
+    let img = |r: &mut Renderer, z: f32| {
+        let camera = Camera {
+            position: Vec3::new(0.0, 0.0, z),
+            ..camera()
+        };
+        red_share(&r.render_world_to_image(&camera, None, SKY).unwrap())
+    };
+    // The wall is at z = -25: an eye at 0 is 25 m away; at -10 it is 15 m; at 3 it is 28 m; at 10 it is 35 m.
+    let halfway = img(&mut r, 0.0);
+    assert!((0.4..0.6).contains(&halfway), "{halfway}");
+    assert!(img(&mut r, -10.0) > 0.99);
+    let little = img(&mut r, 3.0);
+    assert!((0.1..0.3).contains(&little), "{little}");
+    assert_eq!(img(&mut r, 10.0), 0.0);
+    // And back again: the share written for the last frame does not stick.
+    assert!(img(&mut r, -10.0) > 0.99);
+}
+
+#[test]
+fn a_placement_with_its_own_distance_is_culled_there_and_the_bias_moves_it() {
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen() else {
+        return;
+    };
+    let place = at(-15.0);
+    r.set_placement_culls(&[(
+        place,
+        PlacementCull {
+            cull: Some(12.0),
+            fade_length: Some(0.0),
+        },
+    )]);
+    static_wall(&mut r, place);
+    assert_eq!(share(&mut r), 0.0, "its own 12 m, with no fade, hides 15 m");
+    // Another placement is not touched.
+    r.set_placement_culls(&[(
+        at(-16.0),
+        PlacementCull {
+            cull: Some(12.0),
+            fade_length: None,
+        },
+    )]);
+    static_wall(&mut r, place);
+    assert!(share(&mut r) > 0.99);
+    // A bias of 2 (the Low preset) halves every cull distance: 15 m is past 30 / 2.
+    r.set_lod_bias(2.0);
+    assert_eq!(share(&mut r), 0.0);
+    // Ultra's -0.5 keeps it 19 % farther: 33 m is still drawn (a bit of it).
+    r.set_lod_bias(-0.5);
+    static_wall(&mut r, at(-33.0));
+    assert!(share(&mut r) > 0.0);
+}
+
+fn one_bone() -> SkeletonData {
+    SkeletonData::new(vec![SkeletonBone::at_rest(
+        1,
+        None,
+        BoneTransform::new(Quat::IDENTITY, Vec3::ZERO),
+        Mat4::IDENTITY,
+    )])
+    .unwrap()
+}
+
+fn skinned_wall(s: &SkeletonData) -> SkinnedMeshData {
+    let v = |x: f32, y: f32| SkinnedVertex {
+        position: [x, y, 0.0],
+        normal: [0.0, 0.0, 1.0],
+        uv: [0.5, 0.5],
+        joints: [0, 0, 0, 0],
+        weights: [1.0, 0.0, 0.0, 0.0],
+        tangent: [0.0; 4],
+    };
+    SkinnedMeshData {
+        vertices: vec![
+            v(-HALF, -HALF),
+            v(HALF, -HALF),
+            v(HALF, HALF),
+            v(-HALF, HALF),
+        ],
+        indices: vec![0, 1, 2, 0, 2, 3],
+        inverse_bind: s.inverse_binds(),
+        lightmap_uvs: None,
+    }
+}
+
+#[test]
+fn a_skinned_wall_fades_and_is_gone_and_comes_back_when_moved() {
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen() else {
+        return;
+    };
+    let s = one_bone();
+    let mesh = r.create_skinned_mesh(&skinned_wall(&s)).unwrap();
+    r.set_skinned_mesh_cull(mesh, cull()).unwrap();
+    r.set_skinned(vec![SkinnedDraw {
+        mesh,
+        texture: None,
+        tint: RED,
+        alpha_cutoff: None,
+        transform: at(-15.0),
+        palette: vec![Mat4::IDENTITY],
+        bounds: Aabb::new(Vec3::new(-HALF, -HALF, -1.0), Vec3::new(HALF, HALF, 1.0)),
+        lightmap: None,
+        shade: None,
+        passes: Vec::new(),
+        refraction: None,
+    }])
+    .unwrap();
+    assert!(share(&mut r) > 0.99, "whole at 15 m");
+    r.set_skinned_transform(0, at(-25.0)).unwrap();
+    let half = share(&mut r);
+    assert!((0.4..0.6).contains(&half), "half at 25 m: {half}");
+    r.set_skinned_transform(0, at(-31.0)).unwrap();
+    assert_eq!(share(&mut r), 0.0, "gone at 31 m");
+    r.set_skinned_transform(0, at(-15.0)).unwrap();
+    assert!(share(&mut r) > 0.99, "whole again");
+}
+
+#[test]
+fn a_mesh_with_no_cull_distance_is_drawn_everywhere_and_stale_handles_are_refused() {
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen() else {
+        return;
+    };
+    let mesh = r.create_mesh(&wall()).unwrap();
+    r.set_world(vec![WorldBatch {
+        mesh,
+        texture: None,
+        tint: RED,
+        alpha_cutoff: None,
+        instances: vec![at(-500.0)],
+        lightmap: None,
+        shade: None,
+        passes: Vec::new(),
+    }])
+    .unwrap();
+    let far = Camera {
+        projection: Projection::Perspective {
+            fov_y: std::f32::consts::FRAC_PI_2,
+            near: 0.1,
+        },
+        ..Camera::default()
+    };
+    let img = r.render_world_to_image(&far, None, SKY).unwrap();
+    assert!(red_share(&img) > 0.0);
+    let stale = mesh;
+    r.clear_world();
+    assert!(r.set_mesh_cull(stale, cull()).is_err());
+}

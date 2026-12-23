@@ -390,6 +390,11 @@ struct GpuSkinnedDraw {
     passes: Vec<GpuPass>,
     /// The model-to-world matrix (one instance).
     instance: wgpu::Buffer,
+    /// How opaque the draw is this frame (T04-024c): 0 when its level of detail is not the one chosen or it is past
+    /// its cull distance, 1 whole, between while it fades out; judged once a frame by [`WorldGpu::update_levels`].
+    opacity: f32,
+    /// What its lighting buffer holds as the faded share (`model_lod::fade_byte`: 0 whole).
+    faded: u8,
     /// [`MAX_BONES`] skin matrices.
     palette: wgpu::Buffer,
     palette_group: wgpu::BindGroup,
@@ -497,6 +502,11 @@ const LIGHTING_BYTES: u64 = (LIGHTING_FLOATS * 4) as u64;
 /// The floats of one static instance: its matrix, then its level-light coefficients, then its average light's
 /// direction and colour (RFC 0013 amendment 26).
 const INSTANCE_FLOATS: usize = 16 + lighting::SH_FLOATS + 8;
+
+/// Where a static instance holds how much of it is faded away (RFC 0013 amendment 53, T04-024c): the coefficients'
+/// unused last float, `sh_6.w` in the vertex shader; 0 (the default) is whole. A skinned draw's lighting holds it at
+/// the same place after its matrix is left out (`FADE_SLOT - 16`).
+const FADE_SLOT: usize = 16 + lighting::SH_FLOATS - 1;
 
 struct GpuTexture {
     /// The texture (a cube map's first face).
@@ -1650,7 +1660,8 @@ impl WorldGpu {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("world instances"),
                 contents: bytemuck::cast_slice(&matrices),
-                usage: wgpu::BufferUsages::VERTEX,
+                // COPY_DST: a placement that fades out is written its faded share every frame it changes (T04-024c).
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             })
         });
         self.batches = planned;
@@ -1759,6 +1770,7 @@ impl WorldGpu {
             let mut lit = [0f32; LIGHTING_FLOATS];
             lit[..INSTANCE_FLOATS - 16]
                 .copy_from_slice(&lit_floats(lights.light(world, d.lit_box, frame)));
+            lit[FADE_SLOT - 16] = model_lod::byte_to_fade(d.faded);
             // The turn from the draw's space to the world, by rows: the inverse of `frame`.
             let to_world = Mat4::from_quat(frame.inverse()).transpose();
             for (row, axis) in lit[INSTANCE_FLOATS - 16..]
@@ -2144,6 +2156,8 @@ impl WorldGpu {
             replaced: replaced.is_some(),
             passes,
             instance,
+            opacity: 1.0,
+            faded: 0,
             palette,
             palette_group,
             pending: None,
@@ -2352,7 +2366,7 @@ impl WorldGpu {
             let Some(palette) = &d.pending else { continue };
             if d.refraction.is_none()
                 && !(skinned_draw_drawn(frustum, view_limit, d.bounds, d.transform)
-                    && self.lod.shows_skinned(d.mesh, &d.transform))
+                    && d.opacity > 0.0)
             {
                 continue;
             }
@@ -2587,7 +2601,8 @@ impl WorldGpu {
         // Culls the skinned draws below (T04-048); not the static batches, which have no per-instance bounds yet.
         let frustum = Frustum::from_camera(camera, aspect);
         let view_limit = (camera.position, self.view_distance);
-        self.lod.begin_frame(camera, aspect);
+        self.lod.begin_frame(camera, aspect, self.view_distance);
+        self.update_levels(queue);
         self.write_pending_palettes(queue, &frustum, view_limit);
         let mut uniform = [0f32; 32];
         uniform[..16].copy_from_slice(&camera.view_projection(aspect).to_cols_array());
@@ -2722,7 +2737,7 @@ impl WorldGpu {
             let plain = |d: &&GpuSkinnedDraw| d.blend.is_none() && d.refraction.is_none();
             for d in self.skinned.iter().filter(plain) {
                 if !skinned_draw_drawn(&frustum, view_limit, d.bounds, d.transform)
-                    || !self.lod.shows_skinned(d.mesh, &d.transform)
+                    || d.opacity <= 0.0
                 {
                     continue;
                 }
@@ -3094,7 +3109,7 @@ impl WorldGpu {
         let visible = |d: &GpuSkinnedDraw| {
             d.refraction.is_none()
                 && skinned_draw_drawn(frustum, view_limit, d.bounds, d.transform)
-                && self.lod.shows_skinned(d.mesh, &d.transform)
+                && d.opacity > 0.0
         };
         if let Some(instances) = &self.instances {
             for b in self
