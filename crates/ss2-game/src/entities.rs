@@ -7468,7 +7468,9 @@ fn moving_selector(puppet: &PuppetRuntime, direction: i32, speed: i32) -> moving
         || match puppet.medium() {
             // T09-131: a land puppet in the air (walked off a ledge, jumped, thrown) is in the
             // fall pose.
-            Medium::Land if puppet.in_the_air() => moving_anim::pose::FALL,
+            Medium::Land if puppet.on_arc || puppet.ground.in_fall_pose() => {
+                moving_anim::pose::FALL
+            }
             Medium::Land if status.crouching() => moving_anim::pose::CROUCH,
             Medium::Land => moving_anim::pose::STAND,
             Medium::Air => moving_anim::pose::FLY,

@@ -97,6 +97,7 @@ const LIMITS: Limits = Limits {
     jump: 10.0,
     jump_slope_cos: 0.5,
     brake: DEFAULT_BRAKE,
+    drive: DEFAULT_DRIVE,
 };
 
 /// What a walk along +x left behind.
@@ -1625,6 +1626,11 @@ fn a_puppet_in_the_air_or_somewhere_else_is_not_unwedged() {
 /// Walks +X at 8 m/s over a ledge 2 m deep, then wishes to go +Z; the z reached after `air_ticks`
 /// ticks in the air.
 fn z_after_leaving_the_edge(air_ticks: usize, leap: bool) -> f32 {
+    steered(air_ticks, leap, &LIMITS).0
+}
+
+/// The same for a puppet of these `limits`, and whether it is in the fall pose then.
+fn steered(air_ticks: usize, leap: bool, limits: &Limits) -> (f32, bool) {
     let mut level = Level::default();
     level.floor(0.0, (-50.0, 10.0), (-50.0, 50.0));
     level.floor(-2.0, (10.0, 60.0), (-50.0, 50.0));
@@ -1648,7 +1654,7 @@ fn z_after_leaving_the_edge(air_ticks: usize, leap: bool) -> f32 {
             ground.leap(at, 5.0);
         }
         let to = at + wish * 8.0 * DT;
-        at = ground.resolve(&env, &LIMITS, at, to, DT);
+        at = ground.resolve(&env, limits, at, to, DT);
         if ground.is_falling() {
             in_air += 1;
             if in_air > air_ticks {
@@ -1656,7 +1662,7 @@ fn z_after_leaving_the_edge(air_ticks: usize, leap: bool) -> f32 {
             }
         }
     }
-    at.z
+    (at.z, ground.in_fall_pose())
 }
 
 #[test]
@@ -1669,7 +1675,28 @@ fn a_puppet_that_walks_off_a_ledge_cannot_steer_at_first() {
 #[test]
 fn it_steers_in_the_window_of_the_air_control() {
     let z = z_after_leaving_the_edge(20, false);
-    assert!(z > 0.3, "{z}");
+    assert!(z > 0.05, "{z}");
+    // With half its force: a stronger puppet turns sooner, none at once (8 ticks of 8 m/s are 1.07 m).
+    let strong = Limits {
+        drive: 160.0,
+        ..LIMITS
+    };
+    let (far, _) = steered(20, false, &strong);
+    assert!(far > 2.0 * z && far < 0.8, "{far} against {z}");
+}
+
+#[test]
+fn the_fall_pose_waits_half_a_second_after_an_edge_and_not_after_a_leap() {
+    // The ledge is 2 m deep: the fall takes 0.36 s, so the run goes on to the floor.
+    assert!(!steered(5, false, &LIMITS).1);
+    assert!(!steered(20, false, &LIMITS).1);
+    assert!(steered(5, true, &LIMITS).1);
+    let mut ground = Ground::default();
+    ground.leap(Vec3::ZERO, 5.0);
+    ground.carry = Some([1.0, 0.0, 0.49]);
+    assert!(!ground.in_fall_pose());
+    ground.carry = Some([1.0, 0.0, 0.5]);
+    assert!(ground.in_fall_pose());
 }
 
 #[test]

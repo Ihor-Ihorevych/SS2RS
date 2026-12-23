@@ -108,6 +108,9 @@ pub const FALL_LIMIT: f32 = 100.0;
 /// ([`PlaySession::set_respawn_on_fire`]) or, by default, happens at once.
 pub const DEATH_MESSAGE_SECONDS: f32 = 2.0;
 
+/// How far forward the player must push to sprint, of 1.
+const SPRINT_FORWARD: f32 = 0.7;
+
 /// What the player does this frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PlayInput {
@@ -1324,7 +1327,11 @@ impl PlaySession {
                     // T09-002: `sgp_bEnableSprinting` is off by default in single player
                     // (`crate::rules` module docs); gate the input on it here so the walker
                     // itself (T09-007) never has to know about game rules.
-                    sprint: input.sprint && self.game_mode.rules().sprint_enabled(),
+                    // T01-114: only a push forward sprints, and not under the speed power-up.
+                    sprint: input.sprint
+                        && input.movement.z > SPRINT_FORWARD
+                        && self.game_mode.rules().sprint_enabled()
+                        && !self.is_power_up_active(PowerUpIndex::Speed),
                     // T09-049: "serious speed"/"serious jump" (`crate::power_ups` module docs) —
                     // resolved here, once per tick, so the walker itself never has to know about
                     // power-ups either, same convention as sprint just above.
