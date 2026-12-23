@@ -3590,6 +3590,7 @@ impl App {
                 Color([0.0, 0.0, 0.0, 1.0])
             }
             (Scene::Playing, Some(Phase::Playing(playing))) => {
+                let mut step = Instant::now();
                 // T09-040/T09-061: resolve and draw every living puppet's and still-in-the-world
                 // item's own model, falling back to `debug_viz::draw_puppets`/`draw_items`'s box
                 // for any left unresolved. Items never spawn mid-level (only ever lose members,
@@ -3712,6 +3713,7 @@ impl App {
                         playing.puppet_alive_at_build = Some((alive, corpses));
                     }
                 }
+                frame_stats::step(&mut self.stats, "puppets and doors", &mut step);
                 // T09-163: the scenery that has broken shows its next phase.
                 if let Some(renderer) = self.renderer.as_mut()
                     && let Some(world) = playing.world.as_mut()
@@ -3720,6 +3722,7 @@ impl App {
                 {
                     tracing::warn!(error = %e, "broken scenery not drawn");
                 }
+                frame_stats::step(&mut self.stats, "broken scenery", &mut step);
                 // T09-061: resolve every still-in-the-world item's own static model, falling back
                 // to `debug_viz::draw_items`'s box for any left unresolved. Rebuilt into
                 // `item_batches` when one is made, picked up or moves (T09-115), which
@@ -3757,6 +3760,7 @@ impl App {
                         playing.item_count_at_build = Some(items_left);
                     }
                 }
+                frame_stats::step(&mut self.stats, "items", &mut step);
                 if let Some(renderer) = self.renderer.as_mut()
                     && let Err(e) = pose_skinned_memo(
                         renderer,
@@ -3794,6 +3798,7 @@ impl App {
                 {
                     tracing::warn!(error = %e, "script clips not posed");
                 }
+                frame_stats::step(&mut self.stats, "scenery poses", &mut step);
                 // The bodies are posed before what they hold and carry is put on their bones (T09-128).
                 let posing = Instant::now();
                 {
@@ -3812,6 +3817,7 @@ impl App {
                     }
                 }
                 frame_stats::lap(&mut self.stats, Stage::Pose, posing);
+                frame_stats::step(&mut self.stats, "puppet poses", &mut step);
                 // T09-317: the grab and the throw of a carried prop play on his body too.
                 for term in playing.session.take_body_terms() {
                     playing.player_body.play_term(term);
@@ -3867,6 +3873,7 @@ impl App {
                         }
                     }
                 }
+                frame_stats::step(&mut self.stats, "players' bodies", &mut step);
                 // The puppets' held models (their weapons) go with the items as `extra` world
                 // batches, posed on their bones every frame (`puppet_render::attachment_batches`).
                 let mut held = puppet_render::attachment_batches(
@@ -3894,6 +3901,7 @@ impl App {
                     let riding = playing.session.seat_rides(*slot);
                     held.extend(body.tool_batches(&playing.puppet_cache, riding));
                 }
+                frame_stats::step(&mut self.stats, "held models", &mut step);
                 // T04-056: the projectiles' bodies, their solid parts with the world too.
                 let mut bodies = match (self.renderer.as_mut(), self.levels.vfs()) {
                     (Some(renderer), Some(vfs)) => playing.projectile_models.draw(
@@ -3903,6 +3911,7 @@ impl App {
                     ),
                     _ => Bodies::default(),
                 };
+                frame_stats::step(&mut self.stats, "projectiles", &mut step);
                 // T09-160: the pieces of broken models fly with the projectiles' bodies.
                 if let (Some(renderer), Some(vfs)) = (self.renderer.as_mut(), self.levels.vfs()) {
                     let dt = (playing.animation_time - playing.debris_clock) as f32;
@@ -3928,6 +3937,7 @@ impl App {
                         playing.session.gameplay_mut().note_debris_break(broke);
                     }
                 }
+                frame_stats::step(&mut self.stats, "debris", &mut step);
                 let bodies_gone = playing.bodies_sent && bodies.batches.is_empty();
                 playing.bodies_sent = !bodies.batches.is_empty();
                 // T07-055: a door with no animated build draws as a static batch too (same
@@ -3982,6 +3992,7 @@ impl App {
                 {
                     tracing::warn!(error = %e, "attachments not posed");
                 }
+                frame_stats::step(&mut self.stats, "moving models sent", &mut step);
                 // T06-030: the sound events of the animations just posed.
                 if let Some(vfs) = self.levels.vfs() {
                     let now = puppet_render::playing(
@@ -3998,6 +4009,7 @@ impl App {
                         playing.session.add_combat_fx(splash);
                     }
                 }
+                frame_stats::step(&mut self.stats, "animation sounds", &mut step);
                 // T07-055: every drawn, animated door's own pose follows its live
                 // `DoorRuntime::openness` every frame, independent of the rebuild above.
                 if let Some(renderer) = self.renderer.as_mut()
@@ -4010,6 +4022,7 @@ impl App {
                 {
                     tracing::warn!(error = %e, "door models not posed");
                 }
+                frame_stats::step(&mut self.stats, "door poses", &mut step);
                 if let Some(renderer) = self.renderer.as_mut() {
                     let generation = renderer.world_generation();
                     let current = playing.weapons.as_ref().and_then(PlayerWeapons::current);
@@ -4105,6 +4118,7 @@ impl App {
                     if let Err(e) = renderer.set_viewmodel(vm) {
                         tracing::warn!(error = %e, "viewmodel weapon not drawn");
                     }
+                    frame_stats::step(&mut self.stats, "weapon in view", &mut step);
                     // T04-050: the muzzle's flash and effects, with the weapon as it is posed; nothing of them
                     // while no weapon is drawn.
                     let time = playing.animation_time as f32;
@@ -4164,6 +4178,7 @@ impl App {
                     );
                     playing.muzzle.send(renderer, &flashes);
                 }
+                frame_stats::step(&mut self.stats, "muzzle flashes", &mut step);
                 draw_hud(
                     &mut self.draw_list,
                     &playing.name,
@@ -4285,6 +4300,7 @@ impl App {
                 // T04-013: the effect entities' particles, stepped by the play time since the last
                 // frame (a paused game holds them still) and seen from the final camera.
                 // T06-030: what the fight sounds like, from the same events the particles show.
+                frame_stats::step(&mut self.stats, "HUD and debug lines", &mut step);
                 let events = playing.session.take_combat_fx();
                 if let Some(vfs) = self.levels.vfs() {
                     let live: Vec<_> = playing.session.projectiles().views().collect();
@@ -4308,6 +4324,7 @@ impl App {
                     }
                     playing.tracers.take(&events, playing.animation_time as f32);
                 }
+                frame_stats::step(&mut self.stats, "fight sounds and debris", &mut step);
                 if let Some(particles) = playing.particles.as_mut() {
                     profiling::profile_scope!("particles");
                     let stepping = Instant::now();
@@ -4466,6 +4483,7 @@ impl App {
                     }
                     frame_stats::lap(&mut self.stats, Stage::Particles, stepping);
                 }
+                frame_stats::step(&mut self.stats, "particles and shadows", &mut step);
                 fog = playing.session.scene().fog_at(camera.position);
                 blooms = playing.session.scene().blooms_at(camera.position);
                 world = Some(camera);
