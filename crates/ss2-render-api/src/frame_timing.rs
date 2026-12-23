@@ -246,6 +246,13 @@ pub fn overlay_lines(
             }
         }
     }
+    lines.extend(gpu_lines(gpu));
+    lines
+}
+
+/// The GPU rows of the overlay alone: the total and a row per pass, or a line saying there are no timestamp queries.
+pub fn gpu_lines(gpu: Option<&[PassTiming]>) -> Vec<String> {
+    let mut lines = Vec::new();
     match gpu {
         None => lines.push("gpu: no timestamp queries".to_owned()),
         Some(passes) => {

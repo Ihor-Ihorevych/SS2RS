@@ -19,6 +19,9 @@ mod gamma;
 mod gamma_gpu_tests;
 pub mod golden;
 pub mod gpu;
+mod gpu_timer;
+#[cfg(test)]
+mod gpu_timer_gpu_tests;
 mod hud_frame;
 mod image_diff;
 mod images;

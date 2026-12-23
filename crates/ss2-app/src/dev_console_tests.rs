@@ -92,6 +92,26 @@ fn r_show_fps_draws_the_frame_rate_in_a_corner() {
 }
 
 #[test]
+fn r_gpu_times_draws_the_lines_the_app_gives_it_in_the_top_left_corner() {
+    let mut dev = DevConsole::new();
+    assert!(!dev.gpu_times_on());
+    dev.set_gpu_lines(vec![
+        "gpu 1.50 ms".to_owned(),
+        "  world        1.20".to_owned(),
+    ]);
+    // Lines alone draw nothing while the variable is off.
+    assert!(dev.overlay().is_none());
+    open(&mut dev);
+    type_line(&mut dev, "r_gpu_times 1");
+    assert_eq!(dev.event(&key(KeyCode::Escape), false), Some(false));
+    assert!(dev.gpu_times_on());
+    let list = dev.overlay().expect("the gpu overlay");
+    let text: Vec<&str> = list.texts.iter().map(|t| &*t.text).collect();
+    assert_eq!(text, ["gpu 1.50 ms", "  world        1.20"]);
+    assert!(list.texts[0].pos.x < 100.0, "the left side of the screen");
+}
+
+#[test]
 fn net_graph_says_there_is_no_session() {
     let mut dev = DevConsole::new();
     open(&mut dev);

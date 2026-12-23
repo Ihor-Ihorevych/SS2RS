@@ -101,6 +101,11 @@ impl FrameStats {
         }
     }
 
+    /// Whether the five-second report is on (`SS2_FRAME_STATS=1`): the app then times the passes on the GPU too (T04-019b).
+    pub(crate) fn reports(&self) -> bool {
+        !self.hitches_only
+    }
+
     /// The log line about the frame in progress, when it was a hitch and the last line is old enough. Ask before
     /// [`Self::end_frame`].
     pub(crate) fn slow_frame(&mut self, now: Instant) -> Option<String> {
