@@ -52,6 +52,7 @@ impl App {
             window: self.window.as_ref().map_or((1280, 720), |w| w.size()),
             focused: self.window_focused,
             style: self.game.accessibility.subtitle_style([1.0; 3]),
+            speech: self.game.speech,
         }
     }
 
