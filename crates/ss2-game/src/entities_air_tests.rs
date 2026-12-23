@@ -354,6 +354,50 @@ fn an_aircraft_that_is_not_a_boss_meets_the_standing_breakables() {
     assert!(!world.puppet(id).unwrap().flies());
 }
 
+/// T09-789: a flier held by a box goes on along its side with the speed it has that way, so it
+/// comes round the box; it used to stop dead and creep.
+#[test]
+fn a_flier_slides_along_what_holds_it() {
+    let hull = Hull {
+        radius: 5.0,
+        bottom: -3.0,
+        top: 4.0,
+        reach: 5.0,
+    };
+    let tree = [(Vec3::new(-6.0, 0.0, -6.0), Vec3::new(6.0, 40.0, 6.0))];
+    let from = Vec3::new(8.0, 20.0, 11.2);
+    let to = from + Vec3::new(-0.3, -0.2, -0.3);
+    let kept = keep_out(from, to, &hull, &tree);
+    assert_eq!(
+        kept,
+        Vec3::new(to.x, to.y, from.z),
+        "only the way in is lost"
+    );
+
+    let mut vigour = Vigour {
+        velocity: Vec3::new(-18.0, -12.0, -18.0),
+        ..Vigour::default()
+    };
+    vigour.hold_flight(to, kept);
+    assert_eq!(vigour.velocity, Vec3::new(-18.0, -12.0, 0.0));
+
+    // Past the tree, flown step by step towards a point behind it.
+    let goal = Vec3::new(-30.0, 10.0, -10.0);
+    let (mut at, dt) = (from, 1.0 / 60.0);
+    for _ in 0..600 {
+        let wanted = fly(&mut vigour, at, goal, true, 22.5, (40.0, 40.0), dt);
+        let kept = keep_out(at, wanted, &hull, &tree);
+        if kept != wanted {
+            vigour.hold_flight(wanted, kept);
+        }
+        at = kept;
+        if at.distance(goal) < 2.0 {
+            return;
+        }
+    }
+    panic!("still at {at}, 10 s later");
+}
+
 /// The helicopter's record (`Helicopter.ep`): 500 a kick from a tenth of its speed, once a second.
 fn helicopter_kick() -> Kick {
     Kick {
