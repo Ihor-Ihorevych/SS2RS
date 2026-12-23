@@ -20,6 +20,7 @@ pub mod bouncers;
 pub mod brain;
 pub mod camera_shot;
 pub mod campaign;
+pub mod chapter_maxes;
 pub mod chapter_start;
 pub mod charge;
 pub mod cheats;
