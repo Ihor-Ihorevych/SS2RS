@@ -33,6 +33,7 @@ use ss2_sim::EntityId;
 use ss2_sim::record::{MemberKey, Record, RecordValue};
 
 use super::{GameplayWorld, PuppetRuntime};
+use crate::goal_point::RunThrough;
 use crate::macros::{ActionOutcome, MacroValue};
 use crate::markers::{Markers, PRIMITIVE_LIFT, PathMarker};
 use crate::patrol::PatrolGoal;
@@ -470,6 +471,7 @@ impl PuppetRuntime {
             self.examine = None;
             return self.patrol_state_tick(env, tick);
         }
+        self.patrol.run_through = None;
         // `BS_EXAMINE_THREAT_SOUND`: the walk ends at the point or on a foe, and a tactic replaces it.
         if let Some(examine) = self.examine {
             if has_foe
@@ -588,6 +590,17 @@ impl PuppetRuntime {
         }
     }
 
+    /// Whether the running mover circles its foe: it turns round at a wall and is not steered round
+    /// it ([`Self::circle_wall_hit`], [`crate::steer`]).
+    pub(super) fn circles(&self) -> bool {
+        use crate::movers::MoverKind::CircleAroundFoe;
+        match self.blackboard.mover_reason {
+            crate::ai::MoverReason::Navigation | crate::ai::MoverReason::NavigationFailed => false,
+            crate::ai::MoverReason::Tactic => self.patrol.run.as_ref().is_some_and(|r| r.circles()),
+            _ => matches!(self.blackboard.mover, CircleAroundFoe { .. }),
+        }
+    }
+
     /// The puppet's report that it reached a goal point (`OnGoalPointReached`): horizontal, and
     /// in height too for a flier the app moves in three dimensions (T09-020b).
     fn at_goal_point(&self, point: Vec3) -> bool {
@@ -607,8 +620,17 @@ impl PuppetRuntime {
             tick.drive = Drive::Stand;
             return tick;
         };
-        let reached = self.at_goal_point(goal.point);
+        let in_3d = self.flies_free();
+        let reached = self.at_goal_point(goal.point)
+            | (goal.pass_through
+                && RunThrough::look(
+                    &mut self.patrol.run_through,
+                    goal.point,
+                    self.position,
+                    in_3d,
+                ));
         let goal: Option<PatrolGoal> = if reached {
+            self.patrol.run_through = None;
             let out = self.patrol.patrol_goal_reached(env.markers);
             tick.events.extend(out.events);
             self.patrol.patrol_goal(env.markers)
