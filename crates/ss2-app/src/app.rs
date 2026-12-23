@@ -2017,6 +2017,7 @@ impl App {
             if let Some(r) = self.renderer.as_mut() {
                 r.set_world_sampling(WorldSampling::from_quality(&self.quality, 16));
                 r.set_view_distance(self.quality.view_distance);
+                r.set_lod_bias(self.quality.lod_bias);
             }
         }
         if (old.audio.voice, old.audio.ui) != (self.game.audio.voice, self.game.audio.ui) {
@@ -5200,6 +5201,7 @@ impl PlatformApp for App {
             self.rebuild_dynamic_resolution();
             renderer.set_world_sampling(WorldSampling::from_quality(&self.quality, 16));
             renderer.set_view_distance(self.quality.view_distance);
+            renderer.set_lod_bias(self.quality.lod_bias);
             renderer.set_render_scale(if self.quality.dynamic_resolution {
                 self.dynres.scale()
             } else {
