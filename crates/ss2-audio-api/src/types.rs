@@ -124,6 +124,9 @@ pub struct PlayParams {
     pub looped: bool,
     /// World placement; `None` = 2D.
     pub spatial: Option<Spatial>,
+    /// The sound's own `SndFlags` bit 4 (T06-066), for a sound chosen before it is placed: once it is, it behaves as
+    /// [`Spatial::front_blend`]. Ignored for a 2D voice; not replicated.
+    pub front_blend: bool,
 }
 
 impl PlayParams {
@@ -136,6 +139,7 @@ impl PlayParams {
             priority: Priority::NORMAL,
             looped: false,
             spatial: None,
+            front_blend: false,
         }
     }
 

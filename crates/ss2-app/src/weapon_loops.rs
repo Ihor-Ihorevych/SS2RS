@@ -45,7 +45,7 @@ use ss2_game::weapon_switch::InventoryEvent;
 use ss2_physics::query::PhysMaterialId;
 use ss2_vfs::{Vfs, VfsPath};
 
-use crate::game_sound::{SoundRng, vary_pitch};
+use crate::game_sound::SoundRng;
 use crate::model_sounds::{Alternative, event_alternatives, model_scheme};
 
 /// `msr_fSawHotSpot` and `msr_fSawFallOff` of the global parameters' material sound ranges
@@ -329,10 +329,7 @@ impl BeamAudio {
         let Some((sound, chosen)) = pick(&sounds[which], roll) else {
             return;
         };
-        let mut params = PlayParams::sfx()
-            .with_volume(chosen.volume)
-            .with_pitch(vary_pitch(chosen.pitch, chosen.variation, u).clamp(0.1, 4.0))
-            .with_priority(Priority::HIGH);
+        let mut params = chosen.params(u).with_priority(Priority::HIGH);
         params.looped = which == 1;
         let sound = *sound;
         let source = if which == 1 {
@@ -432,13 +429,7 @@ impl ChargeAudio {
         let Some((sound, chosen)) = pick(self.choices(audio, vfs, weapon), roll) else {
             return;
         };
-        let (sound, params) = (
-            *sound,
-            PlayParams::sfx()
-                .with_volume(chosen.volume)
-                .with_pitch(vary_pitch(chosen.pitch, chosen.variation, u).clamp(0.1, 4.0))
-                .with_priority(Priority::HIGH),
-        );
+        let (sound, params) = (*sound, chosen.params(u).with_priority(Priority::HIGH));
         match audio.play(sound, &params) {
             Ok(voice) => self.voice = Some(voice),
             Err(why) => tracing::warn!("charge sound not played: {why}"),
@@ -664,10 +655,7 @@ impl ContactAudio {
 }
 
 fn contact_params(chosen: &Alternative, point: Vec3, range: (f32, f32), u: f32) -> PlayParams {
-    let mut params = PlayParams::sfx()
-        .with_volume(chosen.volume)
-        .with_pitch(vary_pitch(chosen.pitch, chosen.variation, u).clamp(0.1, 4.0))
-        .with_priority(Priority::NORMAL);
+    let mut params = chosen.params(u).with_priority(Priority::NORMAL);
     if point.is_finite() {
         params.spatial = Some(Spatial {
             position: point,
