@@ -1,0 +1,197 @@
+//! The dedicated server (T08-004): `ss2-app --dedicated` hosts a co-op game nobody plays on this machine, without a
+//! window, a GPU or a sound device.
+//!
+//! It is the same [`App`] as the game's, stepped by a loop of its own instead of the window's, so a server plays by the
+//! rules, the level changes and the network of a host at home. What a host's player decides with a key is decided here
+//! by a clock: the statistics are left after [`STATISTICS_SECONDS`], a team out of lives goes on from its chapter after
+//! [`GAME_OVER_SECONDS`], and after the campaign's end the first level starts again. The world stands while nobody is
+//! connected.
+
+use std::io::BufRead as _;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use ss2_platform_api::{AppControl, AppHandler as _, FrameInfo};
+
+use super::{App, FIRST_LEVEL, Phase};
+
+/// The server's frame: one step of the game (`TICK_HZ`).
+const FRAME: Duration = Duration::from_micros(1_000_000 / ss2_game::coop::TICK_HZ as u64);
+/// The longest frame the game is told of, after a stall.
+const LONGEST_FRAME: Duration = Duration::from_millis(250);
+/// How long the players read the statistics of a level before the next one starts (chosen).
+const STATISTICS_SECONDS: f32 = 15.0;
+/// How long a team lies dead with no lives left before it goes on (chosen).
+const GAME_OVER_SECONDS: f32 = 8.0;
+
+/// What the server remembers besides the game.
+#[derive(Debug, Default)]
+pub(super) struct Dedicated {
+    /// The level the server was started with, and starts again after the campaign.
+    first: String,
+    /// Seconds the statistics have been up, or the team has been out of lives.
+    waited: f32,
+}
+
+/// What was typed on the server's console.
+#[derive(Debug, PartialEq, Eq)]
+enum Order {
+    Status,
+    Kick(u8),
+    Quit,
+    Unknown,
+}
+
+fn order(line: &str) -> Option<Order> {
+    let mut words = line.split_whitespace();
+    let order = match (words.next()?, words.next().map(str::parse)) {
+        ("status", None) => Order::Status,
+        ("quit" | "exit" | "stop", None) => Order::Quit,
+        ("kick", Some(Ok(slot))) => Order::Kick(slot),
+        _ => Order::Unknown,
+    };
+    Some(order)
+}
+
+impl App {
+    /// Make this app a server that starts with `level` (the campaign's first one when none is named).
+    ///
+    /// # Errors
+    /// There is no game data, or no such level in it.
+    pub(super) fn make_dedicated(&mut self, level: Option<String>) -> Result<(), String> {
+        if self.levels.vfs().is_none() {
+            return Err("a server needs the game's files: name their folder with --data".into());
+        }
+        let wanted = level.unwrap_or_else(|| FIRST_LEVEL.to_owned());
+        let entries = self.levels.entries();
+        let first = entries
+            .iter()
+            .find(|e| e.id.eq_ignore_ascii_case(&wanted))
+            .map(|e| e.id.clone())
+            .ok_or_else(|| format!("the game has no level {wanted:?}"))?;
+        self.serve_from(first);
+        Ok(())
+    }
+
+    fn serve_from(&mut self, first: String) {
+        self.wizard = None;
+        self.movies_on = false;
+        self.boot_movies = false;
+        // A server's game is nobody's save.
+        self.save_dir = None;
+        self.start_level = Some(first.clone());
+        self.dedicated = Some(Dedicated { first, waited: 0.0 });
+    }
+
+    /// Run the server until it is told to stop.
+    pub(super) fn serve(&mut self) -> Result<(), String> {
+        let (say, said) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("ss2-console".into())
+            .spawn(move || {
+                for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+                    if say.send(line).is_err() {
+                        break;
+                    }
+                }
+            })
+            .map_err(|e| format!("cannot read the console: {e}"))?;
+        tracing::info!("dedicated server: type status, kick NUMBER or quit");
+        let mut last = Instant::now();
+        let mut due = last;
+        for index in 0.. {
+            while let Ok(line) = said.try_recv() {
+                self.obey(&line);
+            }
+            let now = Instant::now();
+            let delta = (now - last).min(LONGEST_FRAME);
+            last = now;
+            if self.frame(&FrameInfo { index, delta }) == AppControl::Exit {
+                break;
+            }
+            due += FRAME;
+            let now = Instant::now();
+            match due.checked_duration_since(now) {
+                Some(left) => std::thread::sleep(left),
+                // Behind: the next frame is longer, there is nothing to catch up with sleeping less.
+                None => due = now,
+            }
+        }
+        Ok(())
+    }
+
+    fn obey(&mut self, line: &str) {
+        match order(line) {
+            None => {}
+            Some(Order::Quit) => self.exit = true,
+            Some(Order::Status) => {
+                let level = match &self.phase {
+                    Some(Phase::Playing(p)) => p.level_id.as_str(),
+                    _ => "loading",
+                };
+                let status = self.coop.as_ref().map(|c| c.status()).unwrap_or_default();
+                tracing::info!("{level}: {status}");
+                if let Some(Phase::Playing(p)) = &self.phase {
+                    for slot in p.session.seated() {
+                        let name = p.session.player_name(slot).unwrap_or("");
+                        tracing::info!("  {} {name}", slot.0);
+                    }
+                }
+            }
+            Some(Order::Kick(slot)) => {
+                if self.coop.as_mut().and_then(|c| c.kick(slot)).is_none() {
+                    tracing::info!("nobody has the number {slot}");
+                }
+            }
+            Some(Order::Unknown) => {
+                tracing::info!("unknown: type status, kick NUMBER or quit");
+            }
+        }
+    }
+
+    /// What a host's player would decide, once a frame before the game's own step.
+    pub(super) fn dedicated_tick(&mut self, dt: f32) {
+        let Some(server) = &mut self.dedicated else {
+            return;
+        };
+        if let Some(end) = &mut self.level_end {
+            server.waited += dt;
+            if server.waited >= STATISTICS_SECONDS {
+                server.waited = 0.0;
+                if end.next.is_none() {
+                    end.next = Some(server.first.clone());
+                    self.campaign_ending = false;
+                    self.pending_end_movie = None;
+                }
+                self.leave_statistics();
+            }
+            return;
+        }
+        match &mut self.phase {
+            Some(Phase::Playing(playing)) => {
+                // Nobody looks at these here; the clients have copies of their own.
+                let _ = playing.session.take_combat_fx();
+                let _ = playing.session.gameplay_mut().take_effect_events();
+                if !playing.session.game_over() {
+                    server.waited = 0.0;
+                    return;
+                }
+                server.waited += dt;
+                if server.waited >= GAME_OVER_SECONDS {
+                    server.waited = 0.0;
+                    tracing::info!("the team is out of lives: it goes on from its chapter");
+                    self.continue_after_game_over();
+                }
+            }
+            Some(Phase::Picking(_)) => {
+                self.failure = Some("the level did not load".into());
+                self.exit = true;
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "app_dedicated_tests.rs"]
+mod tests;

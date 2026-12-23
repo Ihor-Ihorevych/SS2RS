@@ -1332,7 +1332,7 @@ impl PlaySession {
     /// Turns the copying on or off as seats come and go; on, it starts from what is now, so
     /// nothing of before is told.
     pub(super) fn coop_tap_refresh(&mut self) {
-        let on = self.replica.is_none() && self.seat_count() > 1;
+        let on = self.replica.is_none() && self.has_remote_seats();
         if on == self.coop_host.on {
             return;
         }

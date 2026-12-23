@@ -311,9 +311,27 @@ impl PlaySession {
             .any(|slot| self.as_player(slot, |s| s.vitals.is_alive()) == Some(true))
     }
 
-    /// Whether more than one seat has been taken (the death rules of a team, not of a lone player).
+    /// Whether a team plays (the death rules of a team, not of a lone player): more than one seat
+    /// has been taken, or the game is a server's, whose first player waits for others (T08-004).
     pub(super) fn is_coop(&self) -> bool {
-        self.seat_count() > 1
+        self.host_only || self.seat_count() > 1
+    }
+
+    /// Whether a player of another machine sits in this session.
+    #[must_use]
+    pub fn has_remote_seats(&self) -> bool {
+        self.seated().into_iter().any(|slot| slot != self.local)
+    }
+
+    /// T08-004: nobody plays on this machine (a dedicated server). The host's seat is given up
+    /// with its body, so nothing hunts it, no trigger feels it and it counts for nothing; the
+    /// world is stepped by the lowest seat taken and stands still while there is none. Call it
+    /// when the level is made, before anyone is seated.
+    pub fn host_only(&mut self) {
+        self.host_only = true;
+        self.seat_info[self.local.index()] = None;
+        self.gameplay.remove_player(self.local.0.into());
+        self.push_session_rules();
     }
 
     /// Whether the active seat has spent its lives (T08-055); a seat out stays dead while the
@@ -611,6 +629,14 @@ impl PlaySession {
     /// The lowest seat steps the world.
     pub fn step_seats(&mut self, inputs: &[(PlayerSlot, NetInput)], dt: f32) {
         let slots = self.seated();
+        if self.host_only {
+            // Putting the team back at a chapter gives the empty seat its body again.
+            self.gameplay.remove_player(self.local.0.into());
+            if slots.is_empty() {
+                self.coop_tap_refresh();
+                return;
+            }
+        }
         let mut skip = false;
         let mut pinged = Vec::new();
         for (slot, input) in inputs {

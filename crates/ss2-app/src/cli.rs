@@ -497,6 +497,9 @@ pub const APP_HELP: &str = concat!(
     "  --debug-shots          draw debug marks where shots hit and burst\n",
     "  --combo-weapons        allow a different weapon in each hand (Left Alt, Z)\n",
     "  --chapter NAME         start --level at its chapter NAME (e.g. Boss_Fight_Chapter)\n",
+    "  --host [PORT]          host a co-op game of --level\n",
+    "  --name NAME            the name the other players see\n",
+    "  --dedicated            host without playing: no window (needs the game files; type quit to stop)\n",
 );
 
 /// Parse the arguments after the program name.

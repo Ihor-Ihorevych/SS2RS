@@ -62,6 +62,8 @@ pub(crate) struct CoopApp {
     name: String,
     /// T08-019b: a host answers the LAN search while this lives.
     beacon: Option<crate::coop_discovery::HostBeacon>,
+    /// T08-004: a server: no player of this machine is in the game.
+    dedicated: bool,
     /// T08-072: the goodbye has been sent (it goes out once, whichever exit path asks first).
     left: bool,
     /// T09-009: who the local player looks like.
@@ -155,6 +157,7 @@ impl CoopApp {
             mapper,
             router_line,
             name: coop_runtime::sanitize_player_name(&args.name, 0),
+            dedicated: args.dedicated,
             left: false,
             look: String::new(),
             look_in: 0.0,
@@ -169,9 +172,13 @@ impl CoopApp {
         self.host_on_stats = false;
         match &mut self.live {
             Live::Host { rt, .. } => {
-                // T08-069: the host's own seat goes by the host's name.
-                session.set_player_name(ss2_game::coop::PlayerSlot::HOST, &self.name);
-                session.set_player_look(ss2_game::coop::PlayerSlot::HOST, &self.look);
+                if self.dedicated {
+                    session.host_only();
+                } else {
+                    // T08-069: the host's own seat goes by the host's name.
+                    session.set_player_name(ss2_game::coop::PlayerSlot::HOST, &self.name);
+                    session.set_player_look(ss2_game::coop::PlayerSlot::HOST, &self.look);
+                }
                 rt.begin_level(session, level);
             }
             Live::Client { rt, .. } => {
@@ -234,7 +241,7 @@ impl CoopApp {
         let (Some(beacon), Live::Host { rt, .. }) = (&mut self.beacon, &self.live) else {
             return;
         };
-        let players = rt.clients().count() + 1;
+        let players = rt.clients().count() + usize::from(!self.dedicated);
         beacon.poll(now_us, &self.name, &self.level, players);
     }
 

@@ -99,6 +99,8 @@ use ss2_ui::statistics_screen::StatisticsSound;
 
 #[path = "app_coop_menu.rs"]
 mod coop_flow;
+#[path = "app_dedicated.rs"]
+mod dedicated;
 #[path = "app_entry.rs"]
 mod entry;
 #[path = "app_keyboard.rs"]
@@ -713,6 +715,8 @@ struct App {
     /// level's chapter start by [`App::enter_play`]. `None` for every load that is not a level
     /// change (a fresh pick, "Restart Level").
     pending_carry: Option<PlayerCarry>,
+    /// T08-004: this is a server (`dedicated`).
+    dedicated: Option<dedicated::Dedicated>,
     /// T08-022c: what the other players of a co-op game bring into the level being loaded, by name.
     pending_team: Vec<(String, PlayerCarry)>,
     /// T09-577: a chapter has begun, and the automatic save is to be made of it.
@@ -799,6 +803,8 @@ pub(crate) struct RunOptions<'a> {
     pub data_store: Option<PathBuf>,
     /// The game's sound system (T06-024); `None` when there is none.
     pub audio: Option<GameAudio>,
+    /// `--dedicated` (T08-004): serve a co-op game without a window.
+    pub dedicated: bool,
     /// `--debug-shots`: draw the debug marks of shots.
     pub debug_shots: bool,
     /// `--combo-weapons`: a different weapon may be held in each hand.
@@ -875,11 +881,15 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
     });
     // T08-072: whichever way the loop ends (the exiting hook, an error, a panic) a co-op peer is told before the process goes.
     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        ss2_platform::window::run(&config, &mut app)
+        if options.dedicated {
+            let level = app.start_level.take();
+            return app.make_dedicated(level).and_then(|()| app.serve());
+        }
+        ss2_platform::window::run(&config, &mut app).map_err(|e| e.to_string())
     }));
     app.say_goodbye();
     match ran {
-        Ok(result) => result.map_err(|e| e.to_string())?,
+        Ok(result) => result?,
         Err(panic) => std::panic::resume_unwind(panic),
     }
     match app.failure {
@@ -1046,6 +1056,7 @@ impl App {
             slots: None,
             slots_picture: None,
             save_dir: None,
+            dedicated: None,
             debug_shots: false,
             combo_weapons: false,
             #[cfg(test)]
@@ -1315,7 +1326,9 @@ impl App {
         }
         session.raise_vitals_floor(start.health as f32, start.armor as f32);
         let combo_weapons = combo_option(self.combo_weapons, &self.state.settings);
-        let mut weapons = self.levels.vfs().map(|vfs| {
+        // T08-004: nobody plays on a server: it has no weapons of its own.
+        let armed_from = self.levels.vfs().filter(|_| self.dedicated.is_none());
+        let mut weapons = armed_from.map(|vfs| {
             let mut weapons = chapter_start::armed(
                 &start,
                 viewmodel::DEFAULT_WEAPON,
@@ -1405,6 +1418,12 @@ impl App {
                 }
                 Err(e) => self.failure = Some(e),
             }
+        }
+        if self.dedicated.is_some()
+            && let Some(vfs) = self.levels.vfs()
+        {
+            // The doors are drawn nowhere here, and are as solid as a drawn one's.
+            door_render::make_solid(vfs, session.gameplay_mut());
         }
         if let Some(coop) = &mut self.coop {
             coop.level_started(&mut session, &level_id);
@@ -3163,7 +3182,7 @@ impl App {
                 }
 
                 // T08-041: the other seats of a hosted session fire from their own inputs.
-                if playing.session.seat_count() > 1
+                if playing.session.has_remote_seats()
                     && let Some(vfs) = self.levels.vfs()
                 {
                     playing.seat_weapons.step(
@@ -3208,7 +3227,12 @@ impl App {
                 // grant on the spot; an ammunition or weapon pickup only once `playing.weapons`
                 // is `Some` (`ss2_game::items` module docs: a session has no `PlayerWeapons` of
                 // its own to grant those into).
-                for picked in playing.session.collect_pickups(playing.weapons.as_mut()) {
+                let picked = if self.dedicated.is_some() {
+                    Vec::new()
+                } else {
+                    playing.session.collect_pickups(playing.weapons.as_mut())
+                };
+                for picked in picked {
                     tracing::info!(effect = ?picked.effect, score = picked.score, "item picked up");
                     self.hud.picked(&picked.effect, picked.full);
                 }
@@ -4946,11 +4970,14 @@ impl AppHandler for App {
         let ticking = Instant::now();
         {
             profiling::profile_scope!("logic");
+            self.dedicated_tick(dt);
             self.advance(dt);
         }
         frame_stats::lap(&mut self.stats, Stage::Logic, ticking);
         let drawing = Instant::now();
-        self.redraw();
+        if self.dedicated.is_none() {
+            self.redraw();
+        }
         self.end_stats_frame(was_playing, drawing.elapsed(), started.elapsed());
         // T10-130: the options' maximum frame rate.
         self.frame_limiter.wait(self.game.video.max_fps);

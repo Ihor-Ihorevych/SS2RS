@@ -614,3 +614,52 @@ fn all_foes_died_comes_when_the_last_player_dies() {
     s.as_player(PlayerSlot(0), kill);
     assert!(all_foes_died_pending(&mut s, id), "nobody is left");
 }
+
+/// T08-004: a server's session: nobody of this machine, one player who joined.
+fn served() -> PlaySession {
+    let room = Arc::new(LevelScene::test_room());
+    let physics = build_static(&room).unwrap();
+    let mut s = PlaySession::new(room, physics);
+    s.host_only();
+    s
+}
+
+#[test]
+fn a_server_without_players_stands_and_the_first_one_plays_by_the_rules_of_a_team() {
+    let mut s = served();
+    let before = s.stats().time;
+    for _ in 0..30 {
+        s.step_seats(&[], DT);
+    }
+    assert_eq!((s.seat_count(), s.stats().time), (0, before));
+    assert!(!s.game_over(), "nobody is out of lives");
+    assert!(s.huntable_players().is_empty());
+
+    assert!(s.seat_player(PlayerSlot(1), "Ann"));
+    assert!(s.is_coop() && s.has_remote_seats());
+    let forward = crate::coop::NetInput {
+        movement: [0, 0, -127],
+        ..Default::default()
+    };
+    let from = s.player_info(PlayerSlot(1)).unwrap().feet;
+    for _ in 0..60 {
+        s.step_seats(&[(PlayerSlot(1), forward)], DT);
+    }
+    let now = s.player_info(PlayerSlot(1)).unwrap();
+    assert!(now.feet.distance(from) > 1.0, "he walks: {:?}", now.feet);
+    assert!(s.stats().time > before + 0.5);
+    assert_eq!(s.huntable_players().len(), 1, "only he is hunted");
+
+    s.unseat_player(PlayerSlot(1));
+    let left = s.stats().time;
+    s.step_seats(&[], DT);
+    assert_eq!((s.seat_count(), s.stats().time), (0, left));
+}
+
+#[test]
+fn the_server_sends_its_only_player_the_events_of_the_world() {
+    let mut s = served();
+    assert!(s.seat_player(PlayerSlot(1), "Ann"));
+    s.step_seats(&[], DT);
+    assert!(s.coop_events_on(), "one client is enough");
+}

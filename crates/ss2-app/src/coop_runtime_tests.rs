@@ -343,7 +343,8 @@ fn the_command_line_flags_are_read() {
         a,
         Some(CoopArgs {
             role: CoopRole::Host { port: DEFAULT_PORT },
-            name: "Ann".into()
+            name: "Ann".into(),
+            dedicated: false,
         })
     );
     assert_eq!(rest, ["--level", "x"]);
@@ -360,6 +361,15 @@ fn the_command_line_flags_are_read() {
     assert_eq!(args(&["--level", "x"]).unwrap().0, None);
     assert!(args(&["--host", "--connect", "a"]).is_err());
     assert!(args(&["--host", "0"]).is_err());
+    // T08-004: a server is a host; the port may be named.
+    let (a, rest) = args(&["--dedicated", "--level", "x"]).unwrap();
+    let a = a.unwrap();
+    assert!(a.dedicated);
+    assert_eq!(a.role, CoopRole::Host { port: DEFAULT_PORT });
+    assert_eq!(rest, ["--level", "x"]);
+    let (a, _) = args(&["--host", "1234", "--dedicated"]).unwrap();
+    assert_eq!(a.unwrap().role, CoopRole::Host { port: 1234 });
+    assert!(args(&["--dedicated", "--connect", "a"]).is_err());
 }
 
 // ---------------------------------------------------------------------------------------------------------------
