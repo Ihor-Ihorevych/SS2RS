@@ -12,6 +12,8 @@ mod author.
 
 ### Added
 
+- **Accessibility:** the colour-blind mode now works and corrects the whole picture, and the sniper scope can be held instead of toggled (T10-010b).
+- **Menu size and wide screens:** Options, Video has "Menu size" (50 to 100 %) and "HUD on wide screens", which keeps the HUD near the middle of an ultrawide monitor instead of out at 21:9 (T10-057).
 - Subtitles follow your choices: the story movies' lines are left out for a speaker (Netricsa, Sam, other characters) whose subtitle box you turned off in the Game options, long lines are wrapped instead of running off the screen, and the lines spoken in a level and over cutscene shots use your subtitle size and background (Options, Accessibility).
 - About page in the look of the other menu pages (logo, caption, button bar, small font).
 - Menus: the yes/no and OK popups, the level-end statistics page and the game-over menu are drawn in the original's look and places (the in-game menu's box and title font).
@@ -60,6 +62,8 @@ mod author.
 
 ### Fixed
 
+- A level no longer freezes for a moment right after the loading screen: the HUD and the level's first pictures are made ready behind it (T03-046).
+- On a 4:3 screen the menus' background reaches the top and bottom of the window instead of leaving black strips (T10-057).
 - An enemy's footsteps sound, and raise their dust, at the foot that comes down instead of under the middle of its body.
 - The wide bosses (Kwongo, Prince Chan, the Transformer, ZumZum) kick and break only what their own body parts touch, not everything within the radius of their model hull.
 - A turret's gun tilts only as far as its own joint lets it (the cannon 5 degrees down and 20 up, the plasma 15 each way, the machine gun 30), and the gunner's seat and view tilt with the gun; a ride that is tilted past 80 degrees says "Press E to fix" and the use key rights it instead of getting in.
@@ -135,8 +139,8 @@ mod author.
 - Jetpack soldiers and the Mental's fighters that a spawner throws out now come flying out of it, as in the original,
 - Falling out of a level on foot now puts you back at the chapter's start, without costing a life, where no abyss
 - An enemy's melee blow on another character now kicks its body, as in the original, and counts its own
-- Enemies that circle you or weave towards you go to the side the original sends them to; ours went to the other one.
 - The time bonus on the results page is 10 points for each second under the level's time, as in the original, not 1.
+- Enemies that circle you or weave towards you go to the side the original sends them to; ours went to the other one.
 - A short hitch near swaying plants and trees: their models are now read while the level loads (T06-009).
 - The game no longer waits while the music's thread unpacks a track from the archives, which could stall a frame as the music started or changed (T06-009).
 - A boss's health bar flashes while the boss cannot be hurt, and keeps a sliver while it lives, as in the original.

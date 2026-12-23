@@ -74,7 +74,7 @@ One file per world, named `<world>.wld.preload` next to it (46 files, 56,471 lin
 
 The list is in load order, has **no duplicate path** within a file (checked in all 46) and mixes every resource type: in `1_1_jungle` 399 `.tex`, 379 `.wav`, 236 `.mdl`, 122 `.pfx`, 45 `.ep`, 28 `.ogg`, down to single `.sfc`, `.lfx`, `.fnt`. Over all files: `.wav` 15,963, `.tex` 15,466, `.mdl` 9,005, `.pfx` 5,674, `.ep` 2,230, `.ans` 1,094, `.ctl` 855, `.bmf` 840, `.mat` 733, `.mtr` 673.
 
-Implementation note: it is a **hint for loading and streaming** (preload everything on the list behind a loading screen), not a dependency map: the world's own references remain the authority.
+Implementation note: it is a **hint for loading and streaming** (preload everything on the list behind a loading screen), not a dependency map: the world's own references remain the authority. The engine (T01-088, `main-loop.md` "World loading") requests the entries in list order before the world, uses the number as a progress-bar weight (negative as 0) and skips the lines with an empty path.
 
 In our engine: `ss2_vfs::read_preload` reads the list; the game does not use it (measured in T06-009: what play needs is already read from the world's own references). How the original uses the list at run time has not been read.
 
@@ -140,7 +140,7 @@ The animation counterparts of the sound and particle schemes of `mat.md` (same i
 ## Open questions
 
 1. `dsstdfx.bin`: structure and use (T01-033 or T01-034).
-2. The number in `.preload` lines (not the archive size except for sounds) and what the −1 separator groups mean (T01-022 loading).
+2. What the numbers in `.preload` lines were measured as (the engine only uses them as progress weights, T01-088) and why the authoring tool wrote `-1:` separators (the engine skips them).
 3. The run-time use of `.cb` data: weight combination, action period, the think period, the meaning of the three `EBrainAligment` values (T01-025).
 4. The tie-breaking and priority of the moving-animation selectors (T01-029).
 5. `.mch` units and the rest of the physics templates (T01-057).

@@ -273,3 +273,4 @@
 - [Class inventory of all 932 exported classes](re/class-inventory.md)
   - [Class table, part 1](re/class-inventory-1.md)
   - [Class table, part 2](re/class-inventory-2.md)
+  - [Engine and tool module classes the data uses](re/class-inventory-engine.md)

@@ -2,7 +2,7 @@
 
 - **Roadmap task:** T01-051
 - **Author:** @lxstyo/agent · **Reviewer:** _none yet (T01-049)_
-- **Confidence:** **high** for the old-format differences, the `EDTY` rule, the shader and entity-class codes (each checked on every file, scripts below); **medium** for the roles of the `EXOB` code values (the mapping is exact, what the numbers mean inside the game is not in the data); **low / open** for `INFO[0]` and `RFIL.flags` (a reader never needs them: only correlations are known).
+- **Confidence:** **high** for the old-format differences, the `EDTY` rule, the shader and entity-class codes (each checked on every file, scripts below); **medium** for the roles of the `EXOB` code values (the mapping is exact, what the numbers mean inside the game is not in the data); **medium** for what the engine does with `INFO[0]` and `RFIL.flags` (read in `Core.dll`, T01-082; a reader never needs them).
 
 Prerequisites: `ctsemeta-container.md`, `ctsemeta-types.md`, `ctsemeta-objects.md`. Generated companion: `ctsemeta-entity-codes.md`. Reproduce with `tools/re/ctse_leftovers_verify.py` (read-only, `SS2_DATA_DIR`).
 
@@ -11,8 +11,8 @@ Prerequisites: `ctsemeta-container.md`, `ctsemeta-types.md`, `ctsemeta-objects.m
 1. **Old versions 4–7 are the version-8 frame with two small differences**: versions 4 to 7 have a 4-word `INFO` (no `INFO[0]`), and version 4 also puts a member-number word in front of every struct member. With those two rules the 155 old `.tex` files (all development-build leftovers inside patches 2.090 and 2.100) decode with the unchanged version-8 reader, each exactly to the footer.
 2. **`EDTY` is the type table of the extra records**: the pairs `(object id, type id)` of the records after `EDOB`, in the same order. Equal counts in all 8,063 files.
 3. **`EXOB.flags` is a class code**: `1` for ordinary resources; `1000`–`1070` identify the concrete shader class; for `CEntityClass` entries it is a stable per-entity-class number (94 codes for 143 classes, identical in all 59 worlds).
-4. **`RFIL.flags = 0x00040000`** is set on references that come from the data-driven parameter layer (weapon, player, HUD and character databases; observed, the engine meaning is not in the data); a reader can ignore it.
-5. **`INFO[0]`** is 0 in every file that has extra records and 1 only in files without them; its meaning is not in the data, a reader can ignore it.
+4. **`RFIL.flags = 0x00040000`** marks a file **loaded on demand** (read in `Core.dll`, T01-082); it is set on references of the data-driven parameter layer (weapon, player, HUD and character databases).
+5. **`INFO[0]`** says the file was **saved without edit data** (read in `Core.dll`, T01-082): 1 only in files with no extra records.
 
 ## Evidence
 
@@ -54,7 +54,7 @@ Values and counts over the 8,063 version-8 files: **0** in 769 files, **1** in 7
 - It is **not** a function of the extension or of the version string alone.
 - The core module has a switch named `md_bSaveDiscardsEditData` (a name only; `console-config.md`): "save without edit data" would explain why files without extra records exist, but the data does not tie the word to it.
 
-A reader must ignore `INFO[0]`; a writer may store 1 (no edit data) or 0.
+**What the engine does** (T01-082, `Core.dll` `mdInternalRead_t` and the type matching it calls; medium-high). The word is read only in versions above 7, else taken as 0. While the file's type table is matched with the program's types, a non-zero value makes the loader leave out the **editor-only members** of structures. It is in force for that step only. It matches the writer switch `md_bSaveDiscardsEditData` (`mdInternalWrite_t` collects objects differently under it). A reader that keeps no editor members may ignore the word; a writer stores 1 when it writes no edit data.
 
 ## `RFIL.flags`
 
@@ -65,7 +65,7 @@ A reader must ignore `INFO[0]`; a writer may store 1 (no edit data) or 0.
 - Which entries are flagged: **the same 24 paths are flagged in every one of the 59 worlds** and never clear there: 17 weapon parameter files (`ColtWeapon.ep`, `CircularSawWeapon.ep`, `ZapGunWeapon.ep` and 14 `*WeaponRendering.ep` files), `PlayerPuppet.ep`, `GenericEntity.ctl`, `HudParams.rsc`, the player model `Models/Player/SeriousSam/SeriousSam.mdl`, `Models/Projectiles/HotBullet/HotBullet.mdl` and two bullet-trail textures. Other flagged entries: **62 of the 62** model references of `.ctl` files that have a model; **253 of 256** `CModelConfiguration` references of `.ep` files; the HUD, power-up effect and HUD-bar textures of three `.rsc` files. A reference from a world to a placed model or texture is almost never flagged (123 of 5,106 models, 118 of 771 textures).
 - The `RFIL` entries without an `EXOB` entry do not exist: every entry is used by at least one external object.
 
-Reading: the flag marks **references made by the data-driven parameter layer** (databases and parameter files that the game module loads by itself), as opposed to references made by placed level objects. It has no effect on how the target is found. A reader ignores it; a **dependency collector** (for example a pre-loader) may treat flagged entries as "global" resources. The exact engine meaning (a loading hint, an "exposed resource", a sharing flag) is not in the data.
+**What the engine does** (T01-082, `Core.dll` `mdInternalRead_t`; the writer marks such objects with `mdMarkObjectAsLoadedOnDemand`, and `0x00020000` with `mdMarkObjectAsDelayedLoaded`). Referenced files are opened before the objects are read. A file flagged `0x00020000` (in no retail file) is not opened then; its objects are obtained afterwards by resource id. For the others, when a file did not load: without `0x00040000` the load reports an error; **with it there is no error and the object is requested on demand** by the same id (medium: what "on demand" then does inside the resource system was not traced). A reader that treats a missing flagged file as tolerable behaves the same.
 
 ## `EXOB.flags`
 
@@ -76,6 +76,8 @@ Reading: the flag marks **references made by the data-driven parameter layer** (
 | **1** (36,000 of 42,927 entries; 84 %) | resource files: `CStaticTexture` 14,339, `CModelConfiguration` 6,929, `CSamMaterial` 4,231, `CStaticSound` 2,760, `CEffect` 1,923, parameter structs such as `CBaseItemParams` 737 | an ordinary external resource: "object `objectId` of file `fileRef`" |
 | **1000, 1010, 1020, 1025, 1030, 1040, 1050, 1070** (4,428 entries; the file is always `Bin/Shaders.module`) | shader classes | the **concrete shader class** of the referenced object: **1000** `CShadeShader`, **1010** `CSpecularShader`, **1020** `CReflectionShader`, **1025** `CRefractionShader`, **1030** `CBlendLayersShader`, **1040** `CTerrainShader`, **1050** `CPolyBumpShader`, **1070** `CWaterShader`. An entry of the static type `CShader` carries the code of its real subclass (for example 2,668 entries of type `CShader` have 1000), so the code tells which shader class to instantiate; **no other value between 1000 and 1099 occurs** (1060 is unused) |
 | **2 to 139,526** other values (2,499 entries; the file is `Bin/Sam2Game.module`) | `CEntityClass` | the **entity-class code** (below) |
+
+**Where the number comes from** (T01-082, high): the third word of an `EXOB` entry is the **resource id of the object inside the referenced file** (the engine calls it `ResID` and looks the object up with `CResourceFile::FindResourceByID`). 1 is the ordinary single resource; for `Bin/Shaders.module` and `Bin/Sam2Game.module` it is the id the module gives that class. So the codes are values assigned in the module, not hashes of the file.
 
 **Entity-class codes.** An entity or its properties record in a world (or a `.ctl` file) refers to an external `CEntityClass` object; the entry's flags are a number that is **constant per class**: over all 59 worlds, **143 classes (every entity class and its `…Properties` class) have exactly one code each**, **94 distinct codes**, a class and its properties class share one code, and every external class object is referenced by at least one object. The full list is `ctsemeta-entity-codes.md`. Structure: the 31 classes with codes **2 to 80** are mostly engine classes (a few game classes too: `SMissionObjectiveEntity` 23, `SNavigationalBeaconEntity` 24) (`CWorldInfoEntity` 2, `CStaticModelEntity` 10, `CDirectionalLightEntity` 17, `CPointLightEntity` 18, `CHazeEntity` 19, `CBloomEntity` 21, `CChapterInfoEntity` 25, `CEffectEntity` 30, the power-ups 32–37, `CMacroEntity` 40, `CFluidEntity` 50, `CForceFieldEntity` 70, `CFormationMarkerEntity` 80); the 112 game classes have codes from **0x13002** (`SFlareEntity` 77,826) to **0x22106** (`CArmorItemXXLEntity` 139,526), grouped in blocks: ammunition items `0x15003..0x15014`, health and life items `0x15101..0x15106`, repair `0x15200`, weapon items `0x17005..0x17035` (every second or fourth number), markers, spawners and barriers `0x18000..0x1801B`, props and sounds `0x19000..0x19006`, characters `0x1C003..0x1C008`, treasure `0x21002..0x21004`, armour `0x22101..0x22106`. The grouping suggests a code of the form *group · 4096 + index*, but **nothing in the data confirms that reading**: treat the code as an opaque identifier of the class.
 
@@ -103,15 +105,15 @@ What the extra classes are (all 60 distinct non-world files; worlds are in `ctse
 
 ## What is not in the data
 
-1. The meaning of `INFO[0]` and of `RFIL.flags` beyond the correlations above; whether the engine changes behaviour for flagged references.
-2. How entity-class codes are produced (a registration order, a hash, a packed group and index) and whether they are stable across game versions: they match in all 59 worlds of one install, and `InSamnity2Game.dll` (a different module) shares the file format but its worlds were not read.
+1. What the resource system does with an on-demand reference beyond tolerating a missing file.
+2. Whether the entity-class ids are the same in other game versions: they match in all 59 worlds of one install; `InSamnity2Game.dll` (a different module) shares the file format but its worlds were not read.
 3. Whether other shader codes exist in mods (1060, 1080 and up: unused in the shipped files).
 4. The reason the 30 overridden old-version textures were kept in the patches.
 
 ## Reader invariants
 
 1. Accept versions 4–8 (4 words `INFO` for 4–7; member-number words in version 4 only).
-2. Ignore `INFO[0]` and the `0x40000` bit; keep them when copying a file.
+2. `INFO[0]` and the `0x40000` bit change nothing in the decoded values; keep them when copying a file.
 3. Resolve an external class by the **name** (entity/properties type or shader static type) and, when present, check `EXOB.flags` against the code tables as a consistency check only.
 4. `EDTY` count must equal the `EDOB` count; ids must be disjoint from `OBTY`.
 5. Treat the members in the table "References from the main section" as optional edit-data pointers.
