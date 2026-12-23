@@ -42,6 +42,7 @@ mod author.
 ### Fixed
 
 - Scripts that wait for a model stored inside a level file (`Push` on Cockaleekie) no longer wait three seconds.
+- Kleerofski's arena: the crystals glow again, and the one to shoot next glows red. The beam from the arena's centre to the first crystal is there too.
 - Level scripts wait for looped animations (`PlayAnimNLoops`) and for the last member of an animated group, and an animation too short to wait for no longer ends another script's wait (T07-058).
 - Sounds recorded at a low sample rate no longer carry a harsh false top end.
 - Enemies that are knocked out, such as the zombie agents, fall the way they were hit, lie there for a moment and get up again from where they lie. They used to freeze and then snap back to their feet.
