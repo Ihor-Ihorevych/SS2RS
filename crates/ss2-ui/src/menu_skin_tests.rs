@@ -130,7 +130,12 @@ fn every_original_screen_draws_and_the_others_are_reskinned() {
     frame.clear();
     assert!(skin.draw(&menu, 0.0, &mut frame));
     assert!(draws(&frame, MenuImage::BoxCorner));
+    // The game-over menu has no layout of its own in the original: the in-game menu's box and rows.
     menu.open_game_over();
+    frame.clear();
+    assert!(skin.draw(&menu, 0.0, &mut frame));
+    assert!(draws(&frame, MenuImage::BoxCorner));
+    menu.perform(crate::menu::Action::Open(ScreenId::About));
     frame.clear();
     assert!(!skin.draw(&menu, 0.0, &mut frame));
     assert!(frame.is_empty());
@@ -534,4 +539,51 @@ fn the_question_is_drawn_over_the_screen_and_the_pointer_answers_it() {
         menu.handle(UiInput::PointerReleased(at)),
         vec![MenuCommand::Quit]
     );
+}
+
+#[test]
+fn the_original_main_menu_has_profile_settings_below_options() {
+    let mut menu = original();
+    let labels: Vec<_> = items(ScreenId::Title)
+        .iter()
+        .filter_map(|i| match i {
+            Item::Button { label, .. } => Some(*label),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        &labels[..5],
+        [
+            "SINGLE PLAYER",
+            "MULTIPLAYER",
+            "OPTIONS",
+            "PROFILE SETTINGS",
+            "EXTRAS"
+        ]
+    );
+    for _ in 0..3 {
+        nav(&mut menu, NavInput::Down);
+    }
+    assert_eq!(
+        nav(&mut menu, NavInput::Activate),
+        vec![MenuCommand::OpenProfileSettings]
+    );
+    assert_eq!(menu.screen(), ScreenId::Title, "the host shows the list");
+    // The rows stand 25 units apart from 185, Quit at 360 as in the original's layout.
+    let rects = menu.item_rects();
+    let quit = rects.last().expect("rows");
+    assert!((quit.y / SY - (360.0 - 16.0)).abs() < 1e-3);
+}
+
+#[test]
+fn the_profile_settings_open_an_options_page_that_gives_the_title_back() {
+    let mut menu = original();
+    assert_eq!(
+        menu.open_options_screen(),
+        vec![MenuCommand::OpenOptions],
+        "the host builds the panel"
+    );
+    assert_eq!(menu.screen(), ScreenId::Options);
+    assert!(nav(&mut menu, NavInput::Back).is_empty());
+    assert_eq!(menu.screen(), ScreenId::Title);
 }

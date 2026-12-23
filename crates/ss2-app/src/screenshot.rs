@@ -39,7 +39,8 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
         return slots_shot(&mode, game, &mut renderer, &mut view, out);
     }
     // A diagnostic: `SS2_SHOT_PROFILES=list` draws the profile list over made-up profiles; `new`, `rename`, `delete`, `short` (an
-    // empty name), `taken` (a name in use) and `full` (no room for another) show the popups over it.
+    // empty name), `taken` (a name in use) and `full` (no room for another) show the popups over it; `settings` the page of the player's settings
+    // (T10-095, `SS2_SHOT_PROFILES_LINK=n` focuses the nth link, `settings_name` opens the name popup over it).
     if let Ok(what) = std::env::var("SS2_SHOT_PROFILES") {
         return profiles_shot(&what, &mut renderer, &mut view, out);
     }
@@ -406,6 +407,19 @@ fn profiles_shot(
     let enter = UiInput::Nav(NavInput::Activate);
     match what {
         "new" => screen.begin_new(),
+        // T10-095: the page of the player's settings, with the focus `SS2_SHOT_PROFILES_LINK` links down; `settings_name` has the name popup up.
+        "settings" | "settings_name" => {
+            screen.open_settings();
+            let down = std::env::var("SS2_SHOT_PROFILES_LINK")
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok());
+            for _ in 0..down.unwrap_or(0) {
+                screen.handle(UiInput::Nav(NavInput::Down));
+            }
+            if what == "settings_name" {
+                screen.handle(enter);
+            }
+        }
         "rename" => {
             screen.handle(UiInput::Nav(NavInput::Down));
             screen.begin_rename();

@@ -1211,3 +1211,39 @@ fn the_focused_rows_hint_is_the_line_under_the_rows() {
     press(&mut p, NavInput::Activate);
     assert!(p.view().hint.starts_with("Type the text"));
 }
+
+#[test]
+fn a_page_opened_straight_has_no_links_behind_it_and_back_leaves_the_screen() {
+    let mut p = hub_panel();
+    assert!(!p.open_direct("NO SUCH PAGE", None));
+    assert!(p.on_hub(), "nothing changed");
+    assert!(p.open_direct("AUDIO OPTIONS", Some("music")));
+    assert!(!p.on_hub());
+    assert_eq!(p.view().caption, "AUDIO OPTIONS");
+    assert_eq!(
+        p.screen().focused(),
+        "music",
+        "the focus is on the row asked for"
+    );
+    assert_eq!(press(&mut p, NavInput::Back), PanelOutcome::CLOSE);
+}
+
+#[test]
+fn a_page_opened_straight_returns_to_its_parent_page_first() {
+    let mut p = hub_panel();
+    assert!(p.open_direct("VIDEO OPTIONS", None));
+    // The extra page opens from the video page: Back from it shows the video page, Back from that leaves.
+    press(&mut p, NavInput::Up);
+    for _ in 0..4 {
+        press(&mut p, NavInput::Left);
+    }
+    press(&mut p, NavInput::Activate);
+    assert_eq!(p.view().caption, "EXTRA");
+    assert_eq!(press(&mut p, NavInput::Back), PanelOutcome::NONE);
+    assert_eq!(p.view().caption, "VIDEO OPTIONS");
+    assert_eq!(press(&mut p, NavInput::Back), PanelOutcome::CLOSE);
+    // A page that another page links to, opened straight, has nothing behind it: Back leaves at once.
+    let mut p = hub_panel();
+    assert!(p.open_direct("EXTRA", None));
+    assert_eq!(press(&mut p, NavInput::Back), PanelOutcome::CLOSE);
+}
