@@ -1752,22 +1752,23 @@ fn a_puppet_that_may_not_swim_stays_on_the_bed_and_drowns() {
 }
 
 #[test]
-fn the_body_of_a_swimmer_killed_afloat_sinks() {
+fn the_body_of_a_diver_killed_on_its_way_up_is_not_lifted() {
     let physics = flat_level();
     let (mut world, id) = in_the_pool(crate::motion::MA_WALK | crate::motion::MA_SWIM);
-    think(&mut world, &physics, FAR, 5.0);
-    let afloat = world.puppet(id).unwrap().position.y;
-    assert!(afloat > 1.0, "{afloat}");
+    think(&mut world, &physics, FAR, 0.5);
+    let died_at = world.puppet(id).unwrap().position.y;
+    assert!(died_at > 0.1 && under(&world, id) > 0.99, "{died_at}");
     let puppet = world.puppet_mut(id).unwrap();
     puppet.health = 0.0;
     puppet.alive = false;
     assert_eq!(world.sync_deaths(), 1);
-    for _ in 0..120 {
+    for _ in 0..45 {
         world.think_ai(&physics, &[FAR], &AiProfile::default(), DT);
         world.tick_corpses(DT);
     }
     let body = world.corpses().next().expect("still lying").position.y;
-    assert!(body < afloat - 0.5, "{body} {afloat}");
+    // A swimmer's body stays where it died (`CorpseFall::of`).
+    assert!((body - died_at).abs() < 1e-3, "{body} {died_at}");
 }
 
 /// Walk a swimmer along +x for `seconds`, telling its ground about the water as the world does.
