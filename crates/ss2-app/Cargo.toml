@@ -12,7 +12,7 @@ publish = false
 workspace = true
 
 [dependencies]
-ss2-audio = { path = "../ss2-audio" }
+ss2-audio = { path = "../ss2-audio", default-features = false }
 ss2-audio-api = { path = "../ss2-audio-api" }
 ss2-core = { path = "../ss2-core" }
 ss2-format-dem = { path = "../ss2-format-dem" }
@@ -39,7 +39,7 @@ ss2-game = { path = "../ss2-game" }
 ss2-world = { path = "../ss2-world" }
 ss2-net = { path = "../ss2-net" }
 ss2-transport = { path = "../ss2-transport" }
-ss2-platform = { path = "../ss2-platform" }
+ss2-platform = { path = "../ss2-platform", default-features = false }
 ss2-platform-api = { path = "../ss2-platform-api" }
 ss2-vfs = { path = "../ss2-vfs" }
 ss2-video = { path = "../ss2-video" }
@@ -56,7 +56,12 @@ puffin_http = { version = "0.17", optional = true }
 ctrlc = { version = "3.5", features = ["termination"] }
 
 [features]
-default = []
+default = ["sound-device", "gamepad"]
+# The two features that link system libraries on Linux (ALSA, libudev). `cargo build -p ss2-app --no-default-features` is the
+# build for a server on a plain Linux machine: `--dedicated` needs neither, and the window and GPU libraries (X11, Wayland,
+# Vulkan) are only loaded when a window opens (T08-020b, docs/DEDICATED_SERVER.md).
+sound-device = ["ss2-audio/device"]
+gamepad = ["ss2-platform/gamepad"]
 # Serve puffin frame/scope data on 127.0.0.1:8585 (`SS2_PROFILE` picks another address).
 profile = ["dep:puffin", "dep:puffin_http"]
 

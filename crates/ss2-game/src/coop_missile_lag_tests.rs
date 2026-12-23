@@ -1,0 +1,119 @@
+//! A remote player's shot meets the projectiles where he saw them (T09-786), without game data.
+
+use std::sync::Arc;
+
+use ss2_world::collision::build_static;
+use ss2_world::scene::LevelScene;
+
+use super::*;
+use crate::play::tests::test_projectile;
+use crate::play::{PLAYER_TARGET, PlayInput};
+use crate::projectile::{ProjectileClass, ProjectileSpawn, TargetId};
+use crate::shot_down::{Missile, ShotDown};
+
+const DT: f32 = 1.0 / 60.0;
+const SPEED: f32 = 30.0;
+
+fn team() -> PlaySession {
+    let room = Arc::new(LevelScene::test_room());
+    let physics = build_static(&room).unwrap();
+    let mut s = PlaySession::new(room, physics);
+    for _ in 0..30 {
+        s.update(&PlayInput::default(), DT);
+    }
+    assert!(s.seat_player(PlayerSlot(1), "Two"));
+    s.step_seats(&[], DT);
+    s
+}
+
+/// An enemy's rocket that flies straight away from the player at `SPEED`.
+fn rocket(s: &mut PlaySession) -> ProjectileId {
+    let camera = s.aim_camera();
+    let class = ProjectileClass {
+        shot_down: ShotDown {
+            health: 20.0,
+            radius: 0.3,
+        },
+        life_time: 1000.0,
+        ..test_projectile(0.0, SPEED)
+    };
+    s.projectiles.spawn(ProjectileSpawn {
+        class,
+        position: camera.position + camera.forward() * 3.0,
+        direction: camera.forward(),
+        launch_velocity: None,
+        shooter_velocity: Vec3::ZERO,
+        fire_power: 0.0,
+        owner: TargetId(777),
+        damage_multiplier: 1.0,
+        homing_target: None,
+        max_bounces: 0,
+    })
+}
+
+fn live(s: &PlaySession, id: ProjectileId) -> Vec3 {
+    s.projectiles.position(id).unwrap()
+}
+
+fn as_seen(s: &mut PlaySession, view_tick: u32) -> Vec<Missile> {
+    s.with_rewound_world(view_tick, |world| {
+        let mut missiles = world.projectiles.shootable(PLAYER_TARGET);
+        world.lag_history.missiles_as_seen(&mut missiles);
+        missiles
+    })
+}
+
+#[test]
+fn a_remote_shot_meets_a_projectile_where_its_shooter_saw_it() {
+    let mut s = team();
+    let id = rocket(&mut s);
+    // Ticks go by with the rocket flying.
+    let mut seen = Vec::new();
+    for _ in 0..8 {
+        s.step_seats(&[], DT);
+        seen.push((s.net_tick(), live(&s, id)));
+    }
+    let now = live(&s, id);
+    let (view_tick, then) = seen[2];
+    assert!(
+        (now - then).length() > 2.0,
+        "it flew on: {then:?} -> {now:?}"
+    );
+    // Judged now: the live one.
+    let live_one = s.projectiles.shootable(PLAYER_TARGET);
+    assert_eq!(live_one.len(), 1);
+    assert!((live_one[0].at - now).length() < 1.0e-4);
+    // Judged as the shooter saw it, five ticks ago: where it was then.
+    let old = as_seen(&mut s, view_tick);
+    assert_eq!(old.len(), 1);
+    assert!(
+        (old[0].at - then).length() < 1.0e-4,
+        "{:?} vs {then:?}",
+        old[0].at
+    );
+    // Outside the rewound world nothing is changed.
+    let mut again = s.projectiles.shootable(PLAYER_TARGET);
+    s.lag_history.missiles_as_seen(&mut again);
+    assert!((again[0].at - now).length() < 1.0e-4);
+    // A shot of this tick or of no stamp (0) is judged now.
+    for tick in [0, s.net_tick()] {
+        assert!((as_seen(&mut s, tick)[0].at - now).length() < 1.0e-4);
+    }
+}
+
+#[test]
+fn a_projectile_made_after_the_shooter_looked_is_not_there_for_his_shot() {
+    let mut s = team();
+    for _ in 0..4 {
+        s.step_seats(&[], DT);
+    }
+    let view_tick = s.net_tick();
+    for _ in 0..4 {
+        s.step_seats(&[], DT);
+    }
+    let late = rocket(&mut s);
+    s.step_seats(&[], DT);
+    assert!(s.projectiles.is_alive(late));
+    assert_eq!(s.projectiles.shootable(PLAYER_TARGET).len(), 1);
+    assert!(as_seen(&mut s, view_tick).is_empty());
+}

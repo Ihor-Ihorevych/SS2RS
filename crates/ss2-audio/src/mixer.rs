@@ -28,8 +28,9 @@
 //!   and plays silence, not moving the voice on, when the queue is dry (counted in [`MixerStats::stream_underruns`]). A voice can be held
 //!   (`Mixer::set_paused`: it fades out over one block, then takes nothing and does not move) and let go again.
 //!
-//! Not here: decoding (`decode`), the output device and its thread (`engine`, T06-001), the full reverb track (T06-007: per-source sends, the preset parameters beyond a decay, level and darkness), the Doppler effect,
-//! occlusion, the original game's attenuation curves (T06-003: the default is linear) and `impl Audio` for the mixer (it needs sound resolution by path).
+//! Not here: decoding (`decode`), the output device and its thread (`engine`, T06-001), the full reverb track (T06-007: per-source sends, the preset parameters beyond a decay, level and darkness), the Doppler effect
+//! (T06-003: the original hands its sound library a velocity, but whether that library shifts the pitch is not known; `Spatial::velocity` is carried and unused),
+//! occlusion (the original has none) and `impl Audio` for the mixer (it needs sound resolution by path). The distance curve is the original's own (T06-003, `docs/re/audio.md`): 1 to the hot spot, 0 from the fall-off, a straight line between.
 //! The music's rules are the game's (`ss2_game::music`); `crate::music` plays them.
 
 use std::collections::BTreeMap;

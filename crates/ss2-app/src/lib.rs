@@ -64,11 +64,13 @@ mod level_preload;
 mod level_session;
 mod loading_model;
 mod loading_screen;
+mod log_level;
 mod menu_view;
 mod minigun_sound;
 mod model_sounds;
 mod mover_render;
 mod movie_screen;
+mod movie_subtitles;
 mod muzzle;
 mod name_tags;
 mod net_options;
@@ -123,6 +125,14 @@ pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
     // T08-040: `--host [PORT]` and `--name NAME` are the co-op flags; `--connect` is read by the shared options too.
     // T08-044: `--bad-network PRESET` puts the co-op transport behind a simulated bad link.
     let args = match coop_impair::extract_args(args.collect()) {
+        Ok(rest) => rest,
+        Err(message) => {
+            eprintln!("ss2-app: {message}");
+            return ExitCode::from(2);
+        }
+    };
+    // T08-020b: `--log-level LEVEL` for the log of any run, mostly a dedicated server's.
+    let args = match log_level::extract_args(args) {
         Ok(rest) => rest,
         Err(message) => {
             eprintln!("ss2-app: {message}");

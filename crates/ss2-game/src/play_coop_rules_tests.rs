@@ -459,6 +459,22 @@ fn an_extra_life_goes_to_every_seat() {
 }
 
 #[test]
+fn the_extra_life_threshold_counts_one_score_for_the_whole_team() {
+    let mut s = team();
+    let max = s.game_mode_mut().rules().max_lives();
+    // Seat 1 earns most of the points, seat 0 the last few: together they pass 10 000 and everybody gets the life.
+    s.as_player(PlayerSlot(1), |s| s.game_mode_mut().add_score(9_900));
+    assert_eq!(s.game_mode().lives_state(), (max, false), "not yet");
+    s.game_mode_mut().add_score(200);
+    assert_eq!(s.game_mode().lives_state(), (max + 1, false));
+    let other = s
+        .as_player(PlayerSlot(1), |s| s.game_mode().lives_state())
+        .unwrap();
+    assert_eq!(other, (max + 1, false), "the other seat has it too");
+    assert_eq!(s.game_mode().score(), 10_100, "one score for the session");
+}
+
+#[test]
 fn an_extra_life_lets_a_seat_that_was_out_come_back() {
     let mut s = team();
     let max = s.game_mode_mut().rules().max_lives();
