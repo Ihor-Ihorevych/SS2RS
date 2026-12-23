@@ -41,7 +41,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use ss2_core::math::{Mat4, Vec3};
+use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_format_ans::{AnimEvent, AnimSet, Animation, EventValue};
 use ss2_format_fx::pfx::Effect;
 use ss2_format_mdl::{AnimSetSource, AttachedModel, AttachmentChild, MeshSource, Model};
@@ -263,6 +263,20 @@ fn number(event: &AnimEvent, name: &str) -> Option<i64> {
     }
 }
 
+/// A slot that is a bone of the skeleton itself: on that bone, with no offset, and no model in it.
+fn bone_slot(bone: &str) -> AttachmentChild {
+    AttachmentChild {
+        name: bone.to_owned(),
+        parent_bone: 1,
+        parent_name: bone.to_owned(),
+        rotation: Quat::IDENTITY,
+        translation: Vec3::ZERO,
+        scale: Vec3::ONE,
+        model: AttachedModel::None,
+        hidden: false,
+    }
+}
+
 /// What the shots of the view model at `model_path` show, from the events of its animation `fire`.
 ///
 /// # Errors
@@ -312,9 +326,17 @@ pub(crate) fn weapon_shots(
         let slot = match shots.slots.iter().position(|s| s.child.name == slot_name) {
             Some(i) => i,
             None => {
-                let Some(child) = model.children.iter().find(|c| c.name == slot_name) else {
-                    shots.missing.push(format!("slot {slot_name}"));
-                    continue;
+                // T13-003: a name that is no slot of the model is taken for a bone of its skeleton (Renovation's Colt throws
+                // its casings from the bone `Colt`); a name that is neither finds no place at the pose and shows nothing.
+                // **Stand-in**: the original's rule for such a name was not checked.
+                let found = model.children.iter().find(|c| c.name == slot_name);
+                let on_bone;
+                let child = match found {
+                    Some(child) => child,
+                    None => {
+                        on_bone = bone_slot(slot_name);
+                        &on_bone
+                    }
                 };
                 let flare = match &child.model {
                     AttachedModel::External(path) => match flare_of(vfs, path) {

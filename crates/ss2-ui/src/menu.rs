@@ -91,6 +91,8 @@ pub enum MenuCommand {
     OpenCoop,
     /// "Extras" of the main menu (T10-091): the host shows the list of the game's movies.
     OpenExtras,
+    /// "Select Mod" of the main menu (T13-007, the original's `lnkSelectMod`): the host shows the list of the install's mods.
+    OpenMods,
     /// A setting changed; carries the full new settings. Only the built-in options screen (no panel attached, see [`Menu::set_options_panel`]) sends this.
     SettingsChanged(Settings),
     /// The player opened the options screen: build the settings screen from the settings in force now and attach it with [`Menu::set_options_panel`]
@@ -140,6 +142,8 @@ pub(crate) enum Action {
     Coop,
     /// The movies (T10-091).
     Extras,
+    /// The mods of the install (T13-007).
+    Mods,
     /// Ask the question first (the original's screens): "yes" does what the plain quit would.
     Ask(Question),
     Back,
@@ -336,6 +340,10 @@ pub(crate) fn items(screen: ScreenId) -> &'static [Item] {
             Item::Button {
                 label: "EXTRAS",
                 action: Extras,
+            },
+            Item::Button {
+                label: "MODS",
+                action: Mods,
             },
             Item::Button {
                 label: "CHOOSE GAME FOLDER",
@@ -938,6 +946,7 @@ impl Menu {
             Action::ProfileSettings => vec![MenuCommand::OpenProfileSettings],
             Action::Coop => vec![MenuCommand::OpenCoop],
             Action::Extras => vec![MenuCommand::OpenExtras],
+            Action::Mods => vec![MenuCommand::OpenMods],
             Action::Ask(question) => {
                 self.pressed = None;
                 let question = if question == Question::LeaveGame {

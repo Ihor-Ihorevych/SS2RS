@@ -617,12 +617,17 @@ fn a_full_host_says_so() {
 
 /// What a client of this build reads from a host announcing `hs`; the host seats nobody.
 fn refused_by(hs: ss2_net::protocol::Handshake) -> String {
+    refused_by_hosting(hs, MOD_HASH)
+}
+
+/// [`refused_by`] for a host that plays with the mods whose hash is `mods`.
+fn refused_by_hosting(hs: ss2_net::protocol::Handshake, mods: u64) -> String {
     let t = UdpTransport::bind("127.0.0.1:0").unwrap();
     let port = t.local_addr().unwrap().port();
     let mut cfg = HostConfig::new(hs);
     cfg.max_players = MAX_PLAYERS;
     cfg.tick_hz = TICK_HZ;
-    cfg.mod_hash = MOD_HASH;
+    cfg.mod_hash = mods;
     let host = HostRuntime::new(NetHostLink::new(HostEndpoint::new(t, cfg)));
     let mut rig = Rig::new(host, port);
     let addr = format!("127.0.0.1:{port}");
@@ -630,6 +635,21 @@ fn refused_by(hs: ss2_net::protocol::Handshake) -> String {
     assert!(rig.run_until(400, |r| refusal_of(r, a).is_some()));
     assert!(rig.hg.seated.is_empty());
     ss2_ui::coop_addr::refused_text(&refusal_of(&rig, a).unwrap(), &addr)
+}
+
+/// T13-001b: a host that plays with a mod does not seat a client without it, and says so.
+#[test]
+fn a_host_with_a_mod_refuses_a_client_without_it() {
+    let sam2 = hash_of_mods(&["sam2renovation".to_string()]);
+    assert_ne!(sam2, MOD_HASH);
+    assert_ne!(sam2, hash_of_mods(&["insamnity2".to_string()]));
+    assert_ne!(
+        hash_of_mods(&["a".to_string(), "b".to_string()]),
+        hash_of_mods(&["b".to_string(), "a".to_string()]),
+        "the order of loading is part of the game"
+    );
+    let text = refused_by_hosting(handshake(), sam2);
+    assert!(text.contains("mods do not match"), "{text}");
 }
 
 #[test]

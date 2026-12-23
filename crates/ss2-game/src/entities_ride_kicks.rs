@@ -40,20 +40,72 @@
 //! metre over the ride's underside as under it, and kicks it by the speed of the fall; the
 //! impulse becomes a speed by the factor of the melee blows, not by the victim's mass.
 //!
+//! **A boss too wide for one capsule** (T09-262, `PuppetRuntime::walks_free`): its hull taken from
+//! the model is 129 m in radius for Kwongo, 13 m for Prince Chan, 8.3 m for the Transformer and
+//! 5.3 m for ZumZum, so measuring a touch to that capsule kicked everything within a hull's radius
+//! of it. Such a boss touches what its own parts' hulls touch (`PuppetRuntime::hit_volumes`,
+//! as its clips pose them): a character whose body is within [`REACH`] of a part, a prop or a
+//! breakable of the level whose nearest point to a part is. The kick only hurts and throws; it
+//! never stops the boss, which nothing in the scenery does either (a boss that does not reach its
+//! place breaks the level).
+//!
 //! Sim-safe: deterministic, no clock, no hash maps.
 
 use std::collections::BTreeSet;
 
 use ss2_core::math::Vec3;
+use ss2_physics::query::Shape;
 use ss2_sim::EntityId;
 
 use super::{Alignment, GameplayWorld};
 use crate::enemy_bullets::PlayerBody;
 use crate::projectile::{DamageHit, DamageTarget, DamageType, TargetId};
+use crate::puppet_body::distance_outside;
 
 /// A touch counts when the gap between the ride's hull and the thing is no more than this,
 /// metres: the walker the ride moves as stops a little short of a body.
 pub const REACH: f32 = 0.2;
+
+/// How far a body (a capsule of `radius` standing at `feet`, `height` tall) is from the hulls
+/// `parts` (`(centre, shape)` as `PuppetRuntime::hit_volumes` gives them), and the centre of the
+/// nearest hull; sampled at the feet, the middle and the head.
+fn gap_to_parts(
+    parts: &[(Vec3, Shape)],
+    feet: Vec3,
+    height: f32,
+    radius: f32,
+) -> Option<(f32, Vec3)> {
+    let points = [
+        feet,
+        feet + Vec3::Y * (height * 0.5),
+        feet + Vec3::Y * height,
+    ];
+    parts
+        .iter()
+        .flat_map(|(centre, shape)| {
+            points
+                .iter()
+                .map(move |p| (distance_outside(*centre, shape, *p) - radius, *centre))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+}
+
+/// The point of a target nearest to the hulls `parts` within [`REACH`] of one of them, and the
+/// centre of that hull; `None` when the target is further off.
+fn touch_of_parts(
+    parts: &[(Vec3, Shape)],
+    kick_point_at: impl Fn(Vec3) -> Vec3,
+) -> Option<(Vec3, Vec3)> {
+    parts
+        .iter()
+        .map(|(centre, shape)| {
+            let near = kick_point_at(*centre);
+            (distance_outside(*centre, shape, near), near, *centre)
+        })
+        .filter(|(gap, ..)| *gap <= REACH)
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, near, centre)| (near, centre))
+}
 
 /// What one driven ride's kicks did this tick.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -145,8 +197,9 @@ impl GameplayWorld {
         // The lowest and the highest point of the ride's hull.
         let underside = kicker.position.y + hull.bottom;
         let top = kicker.position.y + hull.top;
-        // The way from the centre to `at`, level; `None` straight over or under.
-        let away = |at: Vec3| Vec3::new(at.x - centre.x, 0.0, at.z - centre.z).try_normalize();
+        // T09-262: a boss too wide for one capsule touches with its parts.
+        let parts: Option<Vec<(Vec3, Shape)>> =
+            (side == Kicker::Puppet && kicker.walks_free()).then(|| kicker.hit_volumes());
         let riders: BTreeSet<EntityId> = self.riders_of(ride).into_iter().collect();
         let mut characters = BTreeSet::new();
         let mut victim = None;
@@ -165,13 +218,24 @@ impl GameplayWorld {
                 radius: puppet.hull.radius,
                 height: puppet.hull.top - puppet.hull.bottom,
             };
-            if body.distance_to(centre) - hull.radius > REACH {
+            let mut origin = centre;
+            if let Some(parts) = &parts {
+                match gap_to_parts(parts, body.feet, body.height, body.radius) {
+                    Some((gap, part)) if gap <= REACH => origin = part,
+                    _ => continue,
+                }
+            } else if body.distance_to(centre) - hull.radius > REACH {
                 continue;
             }
             // A thing under the ride is kicked by the speed of the fall too (trampling); its
             // body reaches no higher than half a metre over the ride's underside.
             let beneath = kick.trampling && puppet.position.y + puppet.hull.top <= underside + 0.5;
-            let side = away(puppet.position);
+            let side = Vec3::new(
+                puppet.position.x - origin.x,
+                0.0,
+                puppet.position.z - origin.z,
+            )
+            .try_normalize();
             let Some(out) = side.or_else(|| beneath.then_some(forward)) else {
                 continue;
             };
@@ -233,16 +297,28 @@ impl GameplayWorld {
             if struck || id == ride_target || characters.contains(&id) || corpses.contains(&id) {
                 continue;
             }
-            // T09-259: measured from the hull's upright axis, not from its middle: a tall
-            // kicker (Prince Chan) meets a house lower than half his height.
-            let first = target.kick_point_at(centre);
-            let level = Vec3::new(centre.x, first.y.min(top).max(underside), centre.z);
-            let near = target.kick_point_at(level);
-            let flat = Vec3::new(near.x - centre.x, 0.0, near.z - centre.z).length();
-            if flat - hull.radius > REACH || near.y < underside - REACH || near.y > top + REACH {
-                continue;
-            }
-            let Some(direction) = away(near) else {
+            let (near, origin) = if let Some(parts) = &parts {
+                // T09-262: what a part of the boss touches, the way from that part.
+                let Some(touch) = touch_of_parts(parts, |at| target.kick_point_at(at)) else {
+                    continue;
+                };
+                touch
+            } else {
+                // T09-259: measured from the hull's upright axis, not from its middle: a tall
+                // kicker (Prince Chan) meets a house lower than half his height.
+                let first = target.kick_point_at(centre);
+                let level = Vec3::new(centre.x, first.y.min(top).max(underside), centre.z);
+                let near = target.kick_point_at(level);
+                let flat = Vec3::new(near.x - centre.x, 0.0, near.z - centre.z).length();
+                if flat - hull.radius > REACH || near.y < underside - REACH || near.y > top + REACH
+                {
+                    continue;
+                }
+                (near, centre)
+            };
+            let Some(direction) =
+                Vec3::new(near.x - origin.x, 0.0, near.z - origin.z).try_normalize()
+            else {
                 continue;
             };
             let ratio = ratio(direction);

@@ -90,6 +90,7 @@ mod tests {
                 team: Vec::new(),
                 difficulty: None,
                 progress: None,
+                mods: Vec::new(),
             },
             weapons: None,
             state: vec![state; 1000],

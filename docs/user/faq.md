@@ -72,13 +72,15 @@ your game data and has touch controls; it has been tried on one phone only
 ## Mods
 
 **Can I use mods?**
-Not yet. The mod format is documented in [docs/re/mods.md](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/docs/re/mods.md):
+Yes, data-only mods such as Sam 2 Renovation. Choose them on the MODS page of the main menu (the choice takes effect when the
+game is started again) or start the game with `--mod sam2renovation` (`--mod none` is the plain game). A mod that cannot be started
+is named on screen and the game runs without it. A save remembers the mods it was made with, and the game says so when it is loaded
+with other ones; players in a co-op game need the same mods. The mod format is documented in [docs/re/mods.md](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/docs/re/mods.md):
 a mod has a `.mod` descriptor and `.nfo` file, and overlay `.gro` archives that replace or add files.
-The game window does not mount mods today; the library that finds, orders and mounts them exists (`docs/MOD_LOADING.md`), and the data-only mod
-Renovation is planned in T13-003.
+How mods are mounted is in `docs/MOD_LOADING.md`.
 
 **Can InSamnity! 2 work?**
-Not yet, and it is not covered by the data-only plan (T13-003). That mod ships its own replacement
+No. The game recognises it and says why it does not start it. That mod ships its own replacement
 game module (a `.dll`), and the [modding policy](../MODDING_POLICY.md) notes that a Rust engine cannot
 load it. How such mods are handled is a planned decision (the spike T13-002).
 
