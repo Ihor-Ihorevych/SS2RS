@@ -1,7 +1,7 @@
 use super::*;
 use crate::items::{STANDARD_ITEM_HULL, touches_item};
 use crate::player_hull::PlayerHull;
-use ss2_core::math::Mat4;
+use ss2_core::math::{Mat4, Quat};
 use ss2_physics::query::{ColliderId, DynamicCollider, PhysMaterialId, QueryWorld};
 use ss2_physics::spatial::TriMesh;
 
@@ -349,6 +349,64 @@ fn run_on(
         time += DT;
     }
     at
+}
+
+#[test]
+fn a_moving_collider_is_met_with_its_own_surface() {
+    // A slab under the item, turned to 28 degrees: between what ice and what grass hold.
+    let ramp = || {
+        let mut world = QueryWorld::new();
+        world.set_dynamic(vec![DynamicCollider {
+            id: ColliderId(7),
+            layers: Layers::BODY,
+            shape: Shape::TurnedBox {
+                half_extents: Vec3::new(40.0, 0.5, 40.0),
+                rotation: Quat::from_rotation_z(0.5),
+            },
+            position: Vec3::new(0.0, -2.0, 0.0),
+            material: PhysMaterialId::default(),
+        }]);
+        world
+    };
+    let after = |surface: Surface| {
+        let mut table = SurfaceTable::default();
+        table.note_collider(ColliderId(7), || Some(surface));
+        let world = ramp();
+        let mut body = FreeBody::new(Vec3::Y, false);
+        let mut at = Vec3::Y;
+        for _ in 0..180 {
+            at = body.step(
+                &world,
+                &STANDARD_ITEM_HULL,
+                MIDDLE,
+                at,
+                GRAVITY,
+                false,
+                DT,
+                table.for_body(Surface::DEFAULT),
+            );
+        }
+        (at, body.motion())
+    };
+    let (held, motion) = after(GRASS);
+    assert_eq!(motion, Motion::Resting { on_moving: true });
+    assert!(held.x.abs() < 1.5, "{held}");
+    let (slid, _) = after(ICE);
+    assert!(slid.x < -5.0, "it slid down the slab: {slid}");
+}
+
+#[test]
+fn a_movers_part_is_met_with_the_surface_of_that_part() {
+    let mut table = SurfaceTable::default();
+    table.set_parts(vec![GRASS, ICE]);
+    // The second part's first box: the parts' colliders start at 2^62, 256 to a part.
+    let collider = ColliderId((1 << 62) + 256);
+    assert_eq!(mover_part_of_collider(collider), Some(1));
+    assert_eq!(table.met(Some(collider), PhysMaterialId(0)), ICE);
+    assert_eq!(
+        table.met(Some(ColliderId(3)), PhysMaterialId(0)),
+        Surface::DEFAULT
+    );
 }
 
 #[test]

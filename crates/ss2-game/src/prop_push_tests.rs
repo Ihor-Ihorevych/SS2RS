@@ -62,14 +62,16 @@ fn blows_flames_and_harmless_hits_do_not_push() {
 fn the_push_is_the_drive_over_the_mass_up_to_his_speed() {
     let dt = 1.0 / 60.0;
     // 100 kg under a pull of 30: 75 m/s^2 a tick.
-    assert!((push_kick(100.0, 3_000.0, 0.0, 7.5, dt) - 75.0 * dt).abs() < 1e-5);
+    assert!((push_kick(100.0, 3_000.0, 0.5, 0.0, 7.5, dt) - 75.0 * dt).abs() < 1e-5);
     // Never past his own speed.
-    assert!((push_kick(100.0, 3_000.0, 7.3, 7.5, dt) - 0.2).abs() < 1e-5);
-    assert_eq!(push_kick(100.0, 3_000.0, 8.0, 7.5, dt), 0.0);
-    // 400 kg holds against his drive of 7,500 N on the floor, not afloat.
-    assert_eq!(push_kick(400.0, 12_000.0, 0.0, 7.5, dt), 0.0);
-    assert!(push_kick(400.0, 0.0, 0.0, 7.5, dt) > 0.0);
-    assert_eq!(push_kick(0.0, 0.0, 0.0, 7.5, dt), 0.0);
+    assert!((push_kick(100.0, 3_000.0, 0.5, 7.3, 7.5, dt) - 0.2).abs() < 1e-5);
+    assert_eq!(push_kick(100.0, 3_000.0, 0.5, 8.0, 7.5, dt), 0.0);
+    // 400 kg (12,000 N) holds against his drive of 7,500 N on a floor of friction 1, not on a
+    // slicker one, and not afloat.
+    assert_eq!(push_kick(400.0, 12_000.0, 1.0, 0.0, 7.5, dt), 0.0);
+    assert!(push_kick(400.0, 12_000.0, 0.5, 0.0, 7.5, dt) > 0.0);
+    assert!(push_kick(400.0, 0.0, 1.0, 0.0, 7.5, dt) > 0.0);
+    assert_eq!(push_kick(0.0, 0.0, 0.5, 0.0, 7.5, dt), 0.0);
 }
 
 fn crate_at(x: f32) -> Obstacle {
