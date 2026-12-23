@@ -3,7 +3,7 @@
 
 use ss2_core::math::{Mat4, Vec3};
 use ss2_physics::geometry::Ray;
-use ss2_physics::query::{QueryFilter, SpatialQuery};
+use ss2_physics::query::{ColliderId, QueryFilter, SpatialQuery};
 use ss2_physics::spatial::Layers;
 use ss2_sim::{EntityId, MemberKey, Record, RecordValue};
 use ss2_vfs::{Vfs, VfsPath};
@@ -52,7 +52,7 @@ impl GameplayWorld {
         self.step_picks();
         // T09-395: a force field pushes the items in it, the lying ones too.
         self.apply_force_fields_to_items(dt);
-        let mut moved = self.carry_item_riders();
+        let mut moved = self.carry_item_riders(dt);
         for (&id, item) in &mut self.items {
             if !item.body.is_awake() || self.picks.is_held(id) {
                 continue;
@@ -108,9 +108,10 @@ impl GameplayWorld {
         }
     }
 
-    /// T07-061: a mover's part carries the items resting on it (their bodies do not slide with a
-    /// support that moves under them). Returns the items it moved and where to.
-    fn carry_item_riders(&mut self) -> Vec<(EntityId, Vec3)> {
+    /// T07-061: a mover's part carries the items resting on it, as far as the contact's friction
+    /// takes them along ([`crate::free_body::FreeBody::carry`]). Returns the items it moved and
+    /// where to.
+    fn carry_item_riders(&mut self, dt: f32) -> Vec<(EntityId, Vec3)> {
         if !self.has_mover_parts() {
             return Vec::new();
         }
@@ -122,6 +123,7 @@ impl GameplayWorld {
                 Some((id, self.carry_rider(riding, item.position)))
             })
             .collect();
+        let gravity = self.gravity;
         let mut moved = Vec::new();
         for (id, carried) in riders {
             let Some(item) = self.items.get_mut(&id) else {
@@ -132,7 +134,8 @@ impl GameplayWorld {
                 continue;
             };
             item.riding = Some(riding);
-            let shift = to - item.position;
+            let shift = item.body.carry(to - item.position, gravity, dt);
+            let to = item.position + shift;
             if shift.length() > MOVED {
                 item.position = to;
                 item.model_transform = Mat4::from_translation(shift) * item.model_transform;
@@ -148,13 +151,6 @@ impl GameplayWorld {
         if !self.has_mover_parts() {
             return;
         }
-        let filter = QueryFilter {
-            mask: Layers::PLATFORM,
-            statics: false,
-            dynamics: true,
-            exclude: None,
-            front_only: false,
-        };
         let found: Vec<(EntityId, Option<Riding>)> = self
             .items
             .iter()
@@ -163,28 +159,43 @@ impl GameplayWorld {
                     item.body.motion(),
                     crate::free_body::Motion::Resting { on_moving: true }
                 );
-                let part = resting
-                    .then(|| {
-                        let from = item.position + Vec3::Y * (item.hull.bottom + RIDE_PROBE_LIFT);
-                        let ray = Ray::new(from, Vec3::NEG_Y)?;
-                        let hit = physics.raycast(&ray, RIDE_PROBE_LIFT * 2.0, &filter)?;
-                        hit.collider.and_then(super::mover_part_of_collider)
-                    })
-                    .flatten();
-                let riding = match (part, item.riding) {
-                    // Still on the same part: keep where it was put (the carry updates it).
-                    (Some(part), Some(r)) if r.part == part => Some(r),
-                    (Some(part), _) => self.ride(part),
-                    (None, _) => None,
-                };
-                (id, riding)
+                let foot = resting.then(|| item.position + Vec3::Y * item.hull.bottom);
+                (id, self.riding_at(physics, foot, None, item.riding))
             })
             .collect();
         for (id, riding) in found {
             if let Some(item) = self.items.get_mut(&id) {
+                if riding.is_none() {
+                    item.body.uncarried();
+                }
                 item.riding = riding;
             }
         }
+    }
+
+    /// The mover's part a free body whose lowest point is `foot` lies on (T07-061), `own` being its
+    /// own collider and `before` what it rode so far: on the same part that is kept, because the
+    /// carry updates it. `None` for a body that does not lie still.
+    pub(super) fn riding_at<S: SpatialQuery + ?Sized>(
+        &self,
+        physics: &S,
+        foot: Option<Vec3>,
+        own: Option<ColliderId>,
+        before: Option<Riding>,
+    ) -> Option<Riding> {
+        let filter = QueryFilter {
+            mask: Layers::PLATFORM,
+            statics: false,
+            dynamics: true,
+            exclude: own,
+            front_only: false,
+        };
+        let ray = Ray::new(foot? + Vec3::Y * RIDE_PROBE_LIFT, Vec3::NEG_Y)?;
+        let hit = physics.raycast(&ray, RIDE_PROBE_LIFT * 2.0, &filter)?;
+        let part = hit.collider.and_then(super::mover_part_of_collider)?;
+        before
+            .filter(|r| r.part == part)
+            .or_else(|| self.ride(part))
     }
 
     /// Run the items' bodies until none is falling or flying, at most `seconds` of simulation:

@@ -170,6 +170,9 @@ pub struct PropRuntime {
     pub(super) slider: Option<Slider>,
     /// Its body once it has been taken: it falls and lies where it is put.
     pub(super) loose: Option<FreeBody>,
+    /// The mover's part its loose body lies on (T09-248).
+    #[serde(default)]
+    pub(super) riding: Option<super::Riding>,
     /// The player is carrying it: it collides with nothing and weighs on the player.
     pub(super) carried: bool,
     /// On a co-op replica: the host says a player holds it, so it is in nobody's way (T08-071).
@@ -432,6 +435,7 @@ impl GameplayWorld {
             ),
             slider: None,
             loose: None,
+            riding: None,
             water_idle: crate::fluids::SPLASH_GAP * 4.0,
             touch_wait: 0.0,
             carried: false,
