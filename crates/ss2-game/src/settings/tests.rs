@@ -1199,8 +1199,13 @@ fn a_saved_graphics_choice_is_told_from_a_file_without_one() {
 fn the_anti_aliasing_row_offers_the_original_levels_and_is_saved_once_chosen() {
     let screen = default_screen();
     let row = screen.row("msaa").unwrap();
-    assert_eq!(row.label, "Anti-aliasing (MSAA)");
+    assert_eq!(row.label, "Anti-aliasing");
     assert_eq!(screen.display_value("msaa").unwrap(), "4x");
+    // The original's levels, then the post-process smoothing.
+    let RowKind::Choice(words) = &row.kind else {
+        panic!("a choice row");
+    };
+    assert_eq!(words, &["off", "2x", "4x", "8x", "16x", "FXAA"]);
     // Not chosen yet: the options text leaves the line out, so the install's Sam2.ini still decides.
     assert!(!options_text_has_row(
         &GameSettings::default().options_text(),
@@ -1214,6 +1219,31 @@ fn the_anti_aliasing_row_offers_the_original_levels_and_is_saved_once_chosen() {
     let back = GameSettings::default().with_options_text(&text);
     assert_eq!(back.video.anti_aliasing, Some(4));
     assert_eq!(back, s);
+}
+
+#[test]
+fn the_anti_aliasing_row_lists_only_what_the_device_can_do() {
+    use super::{AA_FXAA_LEVEL, aa_level_bits, aa_word, aa_words};
+    // A phone that multisamples 4 and 8 only: no 2x, no 16x, FXAA always.
+    let bits = aa_level_bits(&[4, 8]);
+    assert_eq!(aa_words(bits), ["off", "4x", "8x", "FXAA"]);
+    // A level the device lacks shows as the nearest lower one, as the renderer lowers it; off is the floor.
+    assert_eq!(aa_word(1, bits), "off");
+    assert_eq!(aa_word(2, bits), "4x");
+    assert_eq!(aa_word(4, bits), "8x");
+    assert_eq!(aa_word(AA_FXAA_LEVEL, bits), "FXAA");
+    // No multisampling at all.
+    assert_eq!(aa_words(aa_level_bits(&[])), ["off", "FXAA"]);
+    assert_eq!(aa_word(2, aa_level_bits(&[])), "off");
+    // A device with everything lists every word; a number the table lacks reads as the last.
+    assert_eq!(aa_words(aa_level_bits(&[2, 4, 8, 16])).len(), 6);
+    assert_eq!(aa_word(200, aa_level_bits(&[2, 4, 8, 16])), "FXAA");
+    // FXAA is a choice that is saved and comes back.
+    let mut s = GameSettings::default();
+    s.video.anti_aliasing = Some(AA_FXAA_LEVEL);
+    let text = s.options_text();
+    assert!(text.contains("msaa = \"FXAA\""), "{text}");
+    assert_eq!(GameSettings::default().with_options_text(&text), s);
 }
 
 #[test]

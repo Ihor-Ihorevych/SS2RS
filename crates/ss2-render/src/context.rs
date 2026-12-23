@@ -10,6 +10,7 @@ use ss2_render_api::texture_sampling::WorldSampling;
 use ss2_render_api::{Aabb, Camera, DebugLine};
 
 use crate::bloom::BloomGpu;
+use crate::fxaa::FxaaGpu;
 use crate::gamma::{GammaGpu, GammaRamp};
 use ss2_ui::{Canvas, Color, DrawList, Vec2};
 use wgpu::util::DeviceExt;
@@ -138,6 +139,9 @@ pub struct Renderer {
         wgpu::BindGroup,
         (u32, u32),
     )>,
+    /// Whether FXAA smooths the world ([`Renderer::set_fxaa`]) and its pass, made when it is first asked for.
+    fxaa: bool,
+    fxaa_gpu: Option<FxaaGpu>,
     /// The six vertices of the full-window quad the render-scale upscale pass draws, rewritten every frame it
     /// runs. Kept separate from `vertices` (the UI's own buffer) so the two writes never race for one frame.
     blit_vertices: wgpu::Buffer,
@@ -416,6 +420,8 @@ impl Renderer {
             gamma_ramp: GammaRamp::default(),
             render_scale: 1.0,
             scaled_target: None,
+            fxaa: false,
+            fxaa_gpu: None,
             blit_vertices,
             instance,
             config,
@@ -526,6 +532,7 @@ impl Renderer {
         // The world is not kept on the CPU: it is dropped, and its owner uploads it again.
         // Multisampling is kept when the new device has it for this format, else it falls back as `set_msaa` does.
         fresh.msaa = fresh.supported_samples(self.msaa);
+        fresh.set_fxaa(self.fxaa);
         fresh.world = WorldGpu::new(
             &fresh.device,
             &fresh.queue,
@@ -675,7 +682,7 @@ impl Renderer {
                 .iter()
                 .any(|(f, counts)| *f == name && counts.contains(&n))
         };
-        let mut n = wanted.clamp(1, 8).next_power_of_two().min(8);
+        let mut n = wanted.clamp(1, 16).next_power_of_two().min(16);
         if n > wanted {
             n /= 2;
         }
@@ -739,6 +746,31 @@ impl Renderer {
             self.world.set_view_distance(view_distance);
         }
         sampling
+    }
+
+    /// The sample counts above 1 the device can draw the world with (into the frame's format and the depth buffer),
+    /// smallest first: what the options screen's anti-aliasing row may list (T04-029b).
+    pub fn msaa_counts(&self) -> Vec<u32> {
+        [2u32, 4, 8, 16]
+            .into_iter()
+            .filter(|&n| self.supported_samples(n) == n)
+            .collect()
+    }
+
+    /// Smooth the world (with the view model and the bloom, not the interface) with FXAA from the next frame: the
+    /// world is drawn aside at the window's size and one pass writes it to the frame (T04-029b). It is the choice
+    /// for a device or a player that does without multisampling, and works with it: this does not touch
+    /// [`Renderer::set_msaa`]. Off (the default) draws nothing extra and builds nothing.
+    pub fn set_fxaa(&mut self, on: bool) {
+        self.fxaa = on;
+        if on && self.fxaa_gpu.is_none() {
+            self.fxaa_gpu = Some(FxaaGpu::new(&self.device, self.format));
+        }
+    }
+
+    /// Whether FXAA is on ([`Renderer::set_fxaa`]).
+    pub fn fxaa(&self) -> bool {
+        self.fxaa
     }
 
     /// The sample count set by [`Renderer::set_msaa`] (1 until changed).
@@ -1175,7 +1207,22 @@ impl Renderer {
                 .1
                 .clone();
             self.encode_world_pass(encoder, &target_view, world_size, camera, clear);
-            self.blit_scaled_target(encoder, view, size);
+            if let Some(fxaa) = self.fxaa_gpu.as_mut().filter(|_| self.fxaa) {
+                // Upscaled to the window's size first, then smoothed there.
+                let scene = fxaa.scene(&self.device, size);
+                self.blit_scaled_target(encoder, &scene, size);
+                if let Some(fxaa) = &self.fxaa_gpu {
+                    fxaa.encode(&self.device, &self.queue, encoder, view);
+                }
+            } else {
+                self.blit_scaled_target(encoder, view, size);
+            }
+        } else if let Some(fxaa) = self.fxaa_gpu.as_mut().filter(|_| self.fxaa) {
+            let scene = fxaa.scene(&self.device, size);
+            self.encode_world_pass(encoder, &scene, size, camera, clear);
+            if let Some(fxaa) = &self.fxaa_gpu {
+                fxaa.encode(&self.device, &self.queue, encoder, view);
+            }
         } else {
             self.encode_world_pass(encoder, view, size, camera, clear);
         }

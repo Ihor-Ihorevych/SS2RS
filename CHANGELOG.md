@@ -12,6 +12,7 @@ mod author.
 
 ### Added
 
+- Options, Video: the anti-aliasing box now lists only the multisampling your graphics card really has (up to 16x) and a new FXAA choice that smooths edges without multisampling; each choice takes effect when the next level loads.
 - The options screen has the original's "Max sounds" (audio) and "Crumbs" (video) boxes, and particle effects follow the particle amount set in the install's `Sam2.ini` (T06-041, T04-091).
 - People who hand you things now reach for them and swing their arm when they throw them to you.
 - The radar: turn on "Puppet radar" on the Game page of the options and choose where it stands; it shows enemies, friends and your objectives around you. It is off unless chosen.
