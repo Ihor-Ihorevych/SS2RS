@@ -14,8 +14,14 @@
 //! kill count go back to how they were when the chapter began, and after a death a treasure or an
 //! extra life taken since then stays taken (`chapter-restore.md` section 3.3).
 //!
-//! A fall out of the level is an abyss death (T09-573, [`PlaySession::fall_out_of_the_level`]):
-//! it takes a life like any other.
+//! A player on foot outside the level's enemy heights is put back over the current chapter's
+//! place (T09-794): no death, no life, no reset. Without a chapter it is a fall out of the level,
+//! an abyss death that takes a life like any other (T09-573,
+//! [`PlaySession::fall_out_of_the_level`]). A killer volume above the lower height comes first,
+//! for the dead are not moved.
+//!
+//! **Stand-ins** (T09-794). The player put back stands still (what the original leaves of his
+//! speed was not read), and a player driving keeps the drive's own net under the level.
 //!
 //! **Stand-ins.** "Continue Playing" has no reset of its own in the original (boot type 4 has no caller): it
 //! resets as a death does but brings back the treasure.
@@ -35,6 +41,9 @@ use crate::player::PlayerVitals;
 /// How far above a chapter's placement the search for the ground starts, metres
 /// (`chapter-restore-players.md` section 2.8).
 const FALL_DOWN_LIFT: f32 = 2.0;
+
+/// How far above the chapter's placement a player out of the level's heights is put, metres.
+const PUT_BACK_LIFT: f32 = 0.5;
 
 /// How far down the ground is looked for, metres.
 const FALL_DOWN_RANGE: f32 = 1000.0;
@@ -247,6 +256,27 @@ impl PlaySession {
                 let start = self.scene.start();
                 (start.position, start.yaw)
             }
+        }
+    }
+
+    /// T09-794: put a living player on foot who has left the level's enemy heights back over the
+    /// current chapter's place, facing as it does; without a chapter, or with a position that is
+    /// no number, he has fallen out of the level.
+    pub(super) fn keep_in_the_level(&mut self) {
+        let at = self.walker.position;
+        if self.dying.is_some()
+            || !self.vitals.is_alive()
+            || (at.is_finite() && !self.gameplay.is_out_of_enemy_heights(at.y))
+        {
+            return;
+        }
+        match self.gameplay.current_chapter_placement() {
+            Some(place) if at.is_finite() => {
+                self.teleport(place.position + Vec3::Y * PUT_BACK_LIFT);
+                let (sin, cos) = place.yaw.sin_cos();
+                self.look_at(self.camera.position() + Vec3::new(-sin, 0.0, -cos));
+            }
+            _ => self.fall_out_of_the_level(),
         }
     }
 

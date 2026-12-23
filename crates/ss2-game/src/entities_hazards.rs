@@ -310,8 +310,8 @@ impl GameplayWorld {
     }
 
     /// Kill the puppets that fell out of the level: every one whose feet are below `floor` dies of
-    /// the abyss, as the player does at the same depth ([`crate::play::FALL_LIMIT`] under the
-    /// level), and the caller settles the dead ([`Self::sync_deaths`]) so that the scripts that wait
+    /// the abyss ([`crate::play::FALL_LIMIT`] under the level; a walking player goes by the
+    /// enemy heights instead, T09-794), and the caller settles the dead ([`Self::sync_deaths`]) so that the scripts that wait
     /// for a group to be killed get their event (T09-660: a zombie that fell through a gap in the
     /// collision kept `AllKilled` from ever coming). Returns how many it killed. **Stand-in**,
     /// broader than the original, which removes by height only the puppets of evil-limited
