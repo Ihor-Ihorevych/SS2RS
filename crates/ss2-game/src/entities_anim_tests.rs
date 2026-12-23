@@ -215,10 +215,10 @@ fn the_offset_shortens_the_wait() {
     assert_eq!(count(&world, "Done"), 1);
 }
 
-/// A clip no longer than the trim (or one the model lacks) never wakes the original's waiter; here
-/// the wait ends at once and is counted.
+/// A clip no longer than the trim (or one the model lacks) begins no latent slot: the script goes
+/// on at once and the wait is counted.
 #[test]
-fn a_wait_the_original_would_never_end_ends_at_once() {
+fn a_wait_too_short_to_schedule_does_not_suspend() {
     for clip in ["Blink", "Nothing"] {
         let (mut world, ids) = spawn(&[static_model(1)]);
         world.set_static_model_clips(ids[0], clips(&[("Blink", 0.1)]));
@@ -399,6 +399,140 @@ fn an_async_wait_does_not_hold_its_caller() {
         ],
     );
     ticks(&mut world, 3);
+    assert_eq!(count(&world, "Done"), 1);
+}
+
+/// An earlier waiter and its think are left alone by a wait that has nothing to wait for.
+#[test]
+fn a_too_short_wait_leaves_an_earlier_waiter_waiting() {
+    let (mut world, ids) = spawn(&[static_model(1)]);
+    world.set_static_model_clips(ids[0], clips(&[("Open", 2.0)]));
+    run(
+        &mut world,
+        ids[0],
+        vec![
+            call("m", "PlayAnimWait", vec![text("Open")], false),
+            done("First"),
+        ],
+    );
+    ticks(&mut world, 30);
+    act(&mut world, ids[0], "PlayAnimWait", &[s("Nothing")]);
+    ticks(&mut world, 2);
+    assert_eq!(count(&world, "First"), 0, "not ended by the empty wait");
+    ticks(&mut world, 85);
+    assert_eq!(count(&world, "First"), 1, "ended by its own think");
+}
+
+#[test]
+fn a_script_waits_for_all_the_loops_of_play_anim_n_loops() {
+    let (mut world, ids) = spawn(&[static_model(1)]);
+    world.set_static_model_clips(ids[0], clips(&[("Spin", 1.0)]));
+    let loops = |n: f64| MacroStatement::Action {
+        object: ObjExpr::Var("m".into()),
+        name: "PlayAnimNLoops".into(),
+        args: vec![text("Spin"), MacroVariant::Float(n)],
+        is_async: false,
+    };
+    run(&mut world, ids[0], vec![loops(3.0), done("Done")]);
+    ticks(&mut world, 170);
+    assert_eq!(count(&world, "Done"), 0, "2.8 s in");
+    ticks(&mut world, 20);
+    assert_eq!(count(&world, "Done"), 1);
+    let (mut world, ids) = spawn(&[static_model(1)]);
+    world.set_static_model_clips(ids[0], clips(&[("Spin", 1.0)]));
+    run(&mut world, ids[0], vec![loops(-1.0), done("Forever")]);
+    ticks(&mut world, 5);
+    assert_eq!(count(&world, "Forever"), 1, "-1 is no count: no wait");
+}
+
+fn run_group(world: &mut GameplayWorld, members: &[EntityId], statements: Vec<MacroStatement>) {
+    let mut vars = BTreeMap::new();
+    vars.insert("m".to_string(), MacroValue::Entities(members.to_vec()));
+    world.add_macro_instance(members[0], program(statements), "Main", vars);
+}
+
+/// Every member of a group begins its own wait; the caller goes on with the last one's, and
+/// whoever waited on any member is ended.
+#[test]
+fn a_group_waits_for_its_last_member_and_ends_every_earlier_waiter() {
+    let (mut world, ids) = spawn(&[static_model(1), static_model(2)]);
+    world.set_static_model_clips(ids[0], clips(&[("Open", 8.0)]));
+    world.set_static_model_clips(ids[1], clips(&[("Open", 2.0)]));
+    run(
+        &mut world,
+        ids[0],
+        vec![
+            call("m", "PlayAnimWait", vec![text("Open")], false),
+            done("Early"),
+        ],
+    );
+    run_group(
+        &mut world,
+        &ids,
+        vec![
+            MacroStatement::Wait(BoolExpr::Time(ObjExpr::Float(0.2))),
+            call("m", "PlayAnimWait", vec![text("Open")], false),
+            done("Group"),
+        ],
+    );
+    ticks(&mut world, 10);
+    assert_eq!(count(&world, "Early"), 0, "still waiting at 0.17 s");
+    ticks(&mut world, 5);
+    assert_eq!(count(&world, "Early"), 1, "the first member's waiter ended");
+    ticks(&mut world, 100);
+    assert_eq!(count(&world, "Group"), 0, "1.7 s in");
+    ticks(&mut world, 15);
+    assert_eq!(count(&world, "Group"), 1, "the second member's 1.8 s");
+}
+
+/// A group of a mover and a static model: each runs the command by its own class.
+#[test]
+fn a_group_of_mixed_classes_plays_and_waits() {
+    let mover = plain(2, "SAnimatedMoverEntity").member(
+        "SAnimatedMoverProperties",
+        "1",
+        RecordValue::Text("AnimatedMover".into()),
+    );
+    let (mut world, ids) = spawn(&[static_model(1), mover]);
+    world.set_static_model_clips(ids[0], clips(&[("Open", 2.0)]));
+    run_group(
+        &mut world,
+        &[ids[1], ids[0]],
+        vec![
+            call("m", "PlayAnimWait", vec![text("Open")], false),
+            done("Done"),
+        ],
+    );
+    ticks(&mut world, 3);
+    assert_eq!(world.macro_animations(ids[0]).len(), 1);
+    assert_eq!(
+        world.mover(ids[1]).unwrap().state,
+        crate::mechanisms::MoverState::Moving
+    );
+    ticks(&mut world, 100);
+    assert_eq!(count(&world, "Done"), 0);
+    ticks(&mut world, 15);
+    assert_eq!(count(&world, "Done"), 1);
+}
+
+/// The wait's think outlives its entity: a script does not hang on a destroyed target.
+#[test]
+fn a_wait_on_a_target_destroyed_meanwhile_still_ends() {
+    let (mut world, ids) = spawn(&[static_model(1)]);
+    world.set_static_model_clips(ids[0], clips(&[("Open", 2.0)]));
+    run(
+        &mut world,
+        ids[0],
+        vec![
+            call("m", "PlayAnimWait", vec![text("Open")], false),
+            done("Done"),
+        ],
+    );
+    ticks(&mut world, 10);
+    world.model.destroy(ids[0]).unwrap();
+    world.model.flush_destroyed();
+    assert!(world.is_gone(ids[0]));
+    ticks(&mut world, 110);
     assert_eq!(count(&world, "Done"), 1);
 }
 

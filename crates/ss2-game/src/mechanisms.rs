@@ -72,9 +72,8 @@
 //! clock is and raises the events it passed meanwhile. Movers never play a clip backwards and have
 //! no seek command.
 //!
-//! `PlayAnimWait`'s own script-suspending wait (`BeginLatent`) is still not wired into the macro
-//! interpreter's latent-call machinery — `MoverRuntime::play_anim_wait_len` only returns what a
-//! caller would compute the wait for, split off (T07-058, already on the roadmap).
+//! `PlayAnimWait` suspends its script (`crate::entities`' level flow commands, module docs) for
+//! [`MoverRuntime::play_anim_wait_len`] seconds.
 
 use ss2_format_ans::Animation;
 use ss2_sim::Transform;
@@ -418,7 +417,7 @@ impl MoverRuntime {
 
     /// `PlayAnimWait`'s own suspend length (section 8: "(last frame - first frame + 1) / frame
     /// rate", **not** the door's own "no + 1" formula) — a plain helper for a caller that reads
-    /// the frame data this crate does not (module docs); not wired to any latent script wait here.
+    /// the frame data.
     #[must_use]
     pub fn play_anim_wait_len(first_frame: f32, last_frame: f32, frame_rate: f32) -> f32 {
         if frame_rate <= 0.0 {
