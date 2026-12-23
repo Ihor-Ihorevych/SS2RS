@@ -1126,6 +1126,38 @@ fn a_level_is_entered_in_steps_with_the_world_standing() {
     assert!(session(&a).feet().z < feet.z, "and then W walks");
 }
 
+/// T10-046: a level loaded from the menu waits for a key; a loaded game does not.
+#[test]
+fn a_level_that_is_ready_waits_for_a_key_and_the_key_does_nothing_else() {
+    let _gpu = crate::test_frames::gpu_guard();
+    let mut a = app();
+    let Ok(renderer) = ss2_render::Renderer::new_offscreen((64, 64)) else {
+        return;
+    };
+    a.renderer = Some(renderer);
+    a.asks_key = true;
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    let until = Instant::now() + Duration::from_secs(20);
+    while a.start_key != entry::StartKey::Asked {
+        assert!(Instant::now() < until, "it never asked");
+        // A key before the level is ready starts nothing.
+        run_script(&mut a, tap(KeyCode::Space));
+        run_script(&mut a, [ScriptStep::Frame]);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for _ in 0..5 {
+        run_script(&mut a, [ScriptStep::Frame]);
+    }
+    assert!(a.entering(), "it waits");
+    let feet = session(&a).feet();
+    run_script(&mut a, [key(KeyCode::W, true)]);
+    until_playing(&mut a);
+    a.advance(0.5);
+    let now = session(&a).feet();
+    assert!((now.z - feet.z).abs() < 0.01, "W was for the screen: {now}");
+    assert_eq!(a.start_key, entry::StartKey::Off);
+}
+
 // ---- render scale / dynamic resolution (roadmap T04-020b) ------------------------------------------------
 
 #[test]

@@ -115,6 +115,16 @@ impl App {
         self.play_movies(outro.into_iter().collect(), MovieAfter::Statistics { next });
     }
 
+    /// A new campaign or the next level: its episode and intro movies play before the world starts.
+    pub(super) fn play_entry_movies(&mut self) {
+        if std::mem::take(&mut self.entry_movies)
+            && let Some(Phase::Playing(playing)) = &self.phase
+        {
+            let id = playing.level_id.clone();
+            self.entry_movies_for(&id);
+        }
+    }
+
     /// The movies of a level that has just loaded for a new campaign or a level change.
     pub(crate) fn entry_movies_for(&mut self, level_id: &str) {
         let movies = self.movies_of_level(level_id);
