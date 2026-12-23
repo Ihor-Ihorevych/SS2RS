@@ -60,6 +60,9 @@ const LEAF_SIZE: usize = 4;
 /// How much every box is padded in a ray query, so flat boxes are not missed.
 const BOX_PADDING: f32 = 1e-4;
 
+/// How much larger the nodes of a tree may get before [`Bvh::refit`] asks for a new one. Our own choice.
+const REFIT_LIMIT: f32 = 1.5;
+
 struct Item<T> {
     bounds: Aabb,
     layers: Layers,
@@ -83,6 +86,8 @@ pub struct Bvh<T> {
     nodes: Vec<Node>,
     items: Vec<Item<T>>,
     dropped: usize,
+    /// [`Bvh::surface`] when the tree was built.
+    built_surface: f32,
 }
 
 impl<T> Bvh<T> {
@@ -109,6 +114,7 @@ impl<T> Bvh<T> {
             nodes: Vec::new(),
             items: Vec::with_capacity(slots.len()),
             dropped,
+            built_surface: 0.0,
         };
         if order.is_empty() {
             return tree;
@@ -126,6 +132,7 @@ impl<T> Bvh<T> {
             tree.items
                 .push(slots[index].take().expect("each item once"));
         }
+        tree.built_surface = tree.surface();
         tree
     }
 
@@ -186,6 +193,55 @@ impl<T> Bvh<T> {
         let right = self.build_node(right_order, offset + mid, bounds, layers);
         self.nodes[index as usize].kind = Kind::Inner { left, right };
         index
+    }
+
+    /// Give every item the box and layers `now` names for its value and fit the nodes around them,
+    /// keeping the tree's shape: far cheaper than [`Bvh::build`] when most of the items stand still.
+    /// The answers are those of a tree built anew, only found more slowly the further the items have
+    /// moved from where the shape was made for. `false`, with the tree unusable until it is built again,
+    /// when a box is not finite or the nodes have grown by more than [`REFIT_LIMIT`].
+    #[must_use]
+    pub(crate) fn refit(&mut self, now: impl Fn(&T) -> (Aabb, Layers)) -> bool {
+        for item in &mut self.items {
+            let (bounds, layers) = now(&item.value);
+            if !(bounds.min.is_finite() && bounds.max.is_finite()) {
+                return false;
+            }
+            item.bounds = bounds;
+            item.layers = layers;
+        }
+        // A node comes before its children.
+        for i in (0..self.nodes.len()).rev() {
+            let (bounds, layers) = match self.nodes[i].kind {
+                Kind::Leaf { first, count } => {
+                    let items = &self.items[first as usize..(first + count) as usize];
+                    let first = &items[0];
+                    items[1..]
+                        .iter()
+                        .fold((first.bounds, first.layers), |(b, l), item| {
+                            (b.union(&item.bounds), l.union(item.layers))
+                        })
+                }
+                Kind::Inner { left, right } => {
+                    let (l, r) = (&self.nodes[left as usize], &self.nodes[right as usize]);
+                    (l.bounds.union(&r.bounds), l.layers.union(r.layers))
+                }
+            };
+            self.nodes[i].bounds = bounds;
+            self.nodes[i].layers = layers;
+        }
+        self.surface() <= self.built_surface * REFIT_LIMIT
+    }
+
+    /// The surface of all the nodes' boxes together: what a query through the tree costs grows with it.
+    fn surface(&self) -> f32 {
+        self.nodes
+            .iter()
+            .map(|n| {
+                let s = n.bounds.max - n.bounds.min;
+                s.x * s.y + s.y * s.z + s.z * s.x
+            })
+            .sum()
     }
 
     /// How many items are in the tree.
