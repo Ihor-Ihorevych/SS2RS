@@ -660,3 +660,39 @@ fn a_co_op_player_sees_the_ball_roll() {
     let top = world.ball_turn(ball).unwrap() * Vec3::Y;
     assert!((top - Vec3::new(0.0, 1f32.cos(), 1f32.sin())).length() < 1e-4);
 }
+
+/// T09-250: a ball its spawner throws flies an arc, comes down on the floor and rolls on.
+#[test]
+fn a_ball_its_spawner_throws_flies_and_rolls_on_where_it_lands() {
+    const EP: &str = "Content/Test/RollingBall.ep";
+    let mut world = GameplayWorld::new();
+    world.note_ball_params(EP, &enemy_ball_params());
+    let ball = world
+        .spawn_records(&[
+            record(1, "SRollingBallCharacterEntity", Vec3::Y * 1.5, 325).member(
+                "SPuppetEntity",
+                "en_pppPuppetParams",
+                RecordValue::File(EP.into()),
+            ),
+        ])
+        .entities[0]
+        .1
+        .unwrap();
+    world.puppets.get_mut(&ball).unwrap().hull = BALL;
+    world.launch_puppet(ball, Vec3::new(0.0, 12.0, -6.0), false);
+    let physics = floor_at(0.0);
+    let dt = 1.0 / 60.0;
+    let mut top = 0.0_f32;
+    let mut ticks = 0;
+    while world.is_in_flight(ball) && ticks < 300 {
+        world.step_flights(&physics, dt);
+        world.think_rides(&physics, dt);
+        top = top.max(world.puppets[&ball].position.y);
+        ticks += 1;
+    }
+    let puppet = &world.puppets[&ball];
+    assert!(ticks < 300 && top > 3.0, "{ticks} ticks, {top} m");
+    assert!(puppet.position.z < -3.0, "{}", puppet.position);
+    let v = puppet.vigour.velocity();
+    assert!((v - Vec3::new(0.0, 0.0, -6.0)).length() < 0.5, "{v}");
+}
