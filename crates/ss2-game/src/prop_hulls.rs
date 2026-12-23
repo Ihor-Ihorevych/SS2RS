@@ -23,6 +23,8 @@ use ss2_meta::{Container, Decoded, Struct, Value};
 use ss2_physics::geometry::Aabb;
 use ss2_physics::query::Shape;
 
+use crate::free_body::Surface;
+
 /// The mechanism a prop whose record names none uses.
 pub const DEFAULT_MECHANISM: &str = "Default";
 
@@ -243,6 +245,11 @@ struct Walk<'a> {
     decoded: &'a Decoded,
     container: &'a Container<'a>,
     out: PropMechanism,
+    /// The material of each hull of `out`, in its order: whether the hull is on a body, and the
+    /// `.mat` its shape names, else its part, else the template ([`body_material`]).
+    materials: Vec<(bool, Option<HullMaterial>)>,
+    /// The template's own material.
+    material: Option<HullMaterial>,
 }
 
 impl<'a> Walk<'a> {
@@ -256,6 +263,31 @@ impl<'a> Walk<'a> {
         (self.decoded.types.type_name(object.type_id) == Some(class))
             .then(|| object.value.as_struct())
             .flatten()
+    }
+
+    /// The material `value` refers to: one the file holds itself, or a `.mat` file.
+    fn material_of(&self, value: Option<&Value>) -> Option<HullMaterial> {
+        let id = value?.as_ref_id()?;
+        if let Some(own) = self.decoded.object(id).and_then(|o| o.value.as_struct()) {
+            let number = |name: &str| {
+                self.member(own, "CMaterialAttributes", name)
+                    .and_then(Value::as_f64)
+                    .map(|v| v as f32)
+                    .filter(|v| v.is_finite() && *v >= 0.0)
+            };
+            return Some(HullMaterial::Own(Surface {
+                friction: number("2")?,
+                bounce: number("3")?,
+            }));
+        }
+        self.container
+            .external_objects
+            .iter()
+            .find(|e| e.object_id == id)
+            .and_then(|e| self.container.files.get(e.file_ref as usize))
+            .map(|f| f.path.to_string())
+            .filter(|p| p.to_ascii_lowercase().ends_with(".mat"))
+            .map(HullMaterial::File)
     }
 
     fn name_of(&self, value: Option<&Value>) -> &'a str {
@@ -350,6 +382,12 @@ impl<'a> Walk<'a> {
                 };
                 let at = place.then(&own);
                 own_hulls = true;
+                let material = hull_material(
+                    self.material_of(self.member(shape, "CMechanismShapeTemplate", "6")),
+                    self.material_of(self.member(part, OWNER, "10")),
+                    self.material.as_ref(),
+                );
+                self.materials.push((body, material));
                 self.out.hulls.push(TemplateHull {
                     kind,
                     position: at.translation,
@@ -372,13 +410,26 @@ impl<'a> Walk<'a> {
     }
 }
 
-fn from_templates(bytes: &[u8], name: &str) -> Result<PropMechanism, NoHull> {
+/// The material the original gives a hull it makes from a template: the shape's own, else the
+/// part's, else the template's.
+fn hull_material(
+    shape: Option<HullMaterial>,
+    part: Option<HullMaterial>,
+    template: Option<&HullMaterial>,
+) -> Option<HullMaterial> {
+    shape.or(part).or_else(|| template.cloned())
+}
+
+/// A template's hulls and the material its body meets things with ([`body_material`]).
+fn from_templates(bytes: &[u8], name: &str) -> TemplateRead {
     let container = Container::parse(bytes).map_err(|_| NoHull::Unreadable)?;
     let decoded = container.decode_objects().map_err(|_| NoHull::Unreadable)?;
     let mut walk = Walk {
         decoded: &decoded,
         container: &container,
         out: PropMechanism::default(),
+        materials: Vec::new(),
+        material: None,
     };
     let holder = decoded
         .objects
@@ -408,12 +459,68 @@ fn from_templates(bytes: &[u8], name: &str) -> Result<PropMechanism, NoHull> {
         .map(|m| m as f32)
         .filter(|m| m.is_finite() && *m > 0.0)
         .unwrap_or(0.0);
+    walk.material = walk.material_of(walk.member(template, "CMechanismTemplate", "4"));
     walk.part(root, Pose::IDENTITY, false, false, 0)
         .ok_or(NoHull::Unreadable)?;
     if walk.out.hulls.is_empty() {
         return Err(NoHull::NoPrimitive);
     }
-    Ok(walk.out)
+    let material = walk
+        .materials
+        .iter()
+        .find(|(body, _)| *body)
+        .or_else(|| walk.materials.first())
+        .and_then(|(_, material)| material.clone());
+    Ok((walk.out, material))
+}
+
+/// The templates of the model file `bytes`, or of the `.mch` file it names for them.
+fn read_templates(
+    bytes: &[u8],
+    name: &str,
+    read: &dyn Fn(&str) -> Option<Vec<u8>>,
+) -> TemplateRead {
+    match from_templates(bytes, name) {
+        Err(NoHull::NoTemplates) => {
+            let container = Container::parse(bytes).map_err(|_| NoHull::Unreadable)?;
+            let path = container
+                .external_objects
+                .iter()
+                .find(|e| {
+                    container.external_type_name(e.type_id) == Some("CMechanismTemplateHolder")
+                })
+                .and_then(|e| container.files.get(e.file_ref as usize))
+                .ok_or(NoHull::NoTemplates)?
+                .path
+                .to_string();
+            from_templates(&read(&path).ok_or(NoHull::NoTemplates)?, name)
+        }
+        other => other,
+    }
+}
+
+/// A physical material a mechanism template names.
+#[derive(Clone, Debug, PartialEq)]
+pub enum HullMaterial {
+    /// A `.mat` file.
+    File(String),
+    /// One the template's file holds itself: its contact numbers.
+    Own(Surface),
+}
+
+type TemplateRead = Result<(PropMechanism, Option<HullMaterial>), NoHull>;
+
+/// The physical material of the body the template `name` of the model file `bytes`
+/// makes (T09-252): the original gives each hull it makes the material of its shape, else its
+/// part's, else the template's. A free body here is one ball, so its first hull on a body stands
+/// for all of them (**stand-in**). `None` when the model gives no hull or that hull names none.
+#[must_use]
+pub fn body_material(
+    bytes: &[u8],
+    name: &str,
+    read: &dyn Fn(&str) -> Option<Vec<u8>>,
+) -> Option<HullMaterial> {
+    read_templates(bytes, name, read).ok()?.1
 }
 
 impl PropMechanism {
@@ -427,23 +534,7 @@ impl PropMechanism {
         name: &str,
         read: &dyn Fn(&str) -> Option<Vec<u8>>,
     ) -> Result<Self, NoHull> {
-        match from_templates(bytes, name) {
-            Err(NoHull::NoTemplates) => {
-                let container = Container::parse(bytes).map_err(|_| NoHull::Unreadable)?;
-                let path = container
-                    .external_objects
-                    .iter()
-                    .find(|e| {
-                        container.external_type_name(e.type_id) == Some("CMechanismTemplateHolder")
-                    })
-                    .and_then(|e| container.files.get(e.file_ref as usize))
-                    .ok_or(NoHull::NoTemplates)?
-                    .path
-                    .to_string();
-                from_templates(&read(&path).ok_or(NoHull::NoTemplates)?, name)
-            }
-            other => other,
-        }
+        read_templates(bytes, name, read).map(|(mechanism, _)| mechanism)
     }
 }
 

@@ -1179,6 +1179,49 @@ fn a_thrown_puppet_is_moved_by_its_arc_only() {
     assert!(at(&world).y.abs() < 0.05, "{}", at(&world).y);
 }
 
+/// T09-252: a walking puppet's body has no friction and no bounce, so a wall it is thrown
+/// against takes its speed towards the wall and nothing else.
+#[test]
+fn a_thrown_walker_neither_bounces_off_a_wall_nor_drags_on_it() {
+    let mut world = GameplayWorld::new();
+    world.set_spawner_objects([straight_up()].into());
+    let report = world.spawn_records(&[
+        raised_spawner(0.0, 200, &[("32", RecordValue::Ref(Some(910)))]),
+        with_member(
+            puppet(200),
+            "SPuppetEntity",
+            "30",
+            RecordValue::Ref(Some(100)),
+        ),
+    ]);
+    let id = report.entities[0].1.unwrap();
+    let made = world.trigger_spawner_spawn_one(id).expect("a puppet");
+    let x = world.puppet(made).unwrap().position.x;
+    world.launch_puppet(made, Vec3::new(12.0, 12.0, 0.0), false);
+    let wall = Vec3::X * (x + 2.0);
+    let mesh = ss2_physics::spatial::TriMesh::new(
+        &[
+            wall + Vec3::new(0.0, -20.0, -20.0),
+            wall + Vec3::new(0.0, 20.0, -20.0),
+            wall + Vec3::new(0.0, 20.0, 20.0),
+            wall + Vec3::new(0.0, -20.0, 20.0),
+        ],
+        &[0, 2, 1, 0, 3, 2],
+    )
+    .unwrap();
+    let mut physics = ss2_physics::query::QueryWorld::new();
+    physics
+        .set_static(mesh, vec![Default::default(); 2])
+        .unwrap();
+    // 24 ticks: it meets the wall after some 8.
+    for _ in 0..24 {
+        world.step_flights(&physics, FRAME);
+    }
+    let v = world.flight_velocity(made).expect("still in the air");
+    assert!(v.x.abs() < 1e-3, "no bounce: {v}");
+    assert!((v.y - (12.0 - 30.0 * 24.0 * FRAME)).abs() < 0.1, "{v}");
+}
+
 #[test]
 fn an_auto_fall_spawner_puts_its_spawnee_on_the_ground_at_once() {
     let mut world = GameplayWorld::new();

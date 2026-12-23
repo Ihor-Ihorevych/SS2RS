@@ -3,7 +3,7 @@
 
 use ss2_core::math::{Mat4, Vec3};
 use ss2_physics::geometry::Ray;
-use ss2_physics::query::{QueryFilter, SpatialQuery};
+use ss2_physics::query::{ColliderId, QueryFilter, SpatialQuery};
 use ss2_physics::spatial::Layers;
 use ss2_sim::{EntityId, MemberKey, Record, RecordValue};
 use ss2_vfs::{Vfs, VfsPath};
@@ -11,6 +11,8 @@ use ss2_vfs::{Vfs, VfsPath};
 use super::{GameplayWorld, Riding};
 use crate::free_body::Motion;
 use crate::hull::Hull;
+use crate::projectile::DamageTarget;
+use crate::prop_hulls::HullMaterial;
 
 /// The model path a spawner's item template names.
 fn template_model(record: &Record) -> Option<String> {
@@ -48,6 +50,8 @@ impl GameplayWorld {
     /// [`crate::play::PlaySession::update`], after the tick's moving colliders are in place.
     pub fn step_items<S: SpatialQuery + ?Sized>(&mut self, physics: &S, dt: f32) {
         let gravity = self.gravity;
+        // T09-252: the props and doors made since the last tick.
+        self.note_moving_surfaces();
         // T09-175: what characters hold moves with them, not by its own body.
         self.step_picks();
         // T09-395: a force field pushes the items in it, the lying ones too.
@@ -308,17 +312,53 @@ impl GameplayWorld {
         let mut wanted: std::collections::BTreeSet<String> =
             self.item_hulls.keys().cloned().collect();
         wanted.extend(self.prop_mechanisms.keys().map(|(model, _)| model.clone()));
+        // T09-252: what a free body meets on a door or a mover's part.
+        wanted.extend(
+            self.door_placements
+                .values()
+                .filter_map(|d| d.model_path.clone()),
+        );
+        let parts: Vec<String> = self.mover_part_models().map(str::to_string).collect();
+        wanted.extend(parts.iter().cloned());
         wanted.retain(|path| !self.model_surfaces.contains_key(path));
         let mut found = 0;
         for path in wanted {
-            let surface = VfsPath::new(&path)
-                .ok()
-                .and_then(|p| vfs.read(&p).ok())
-                .and_then(|bytes| crate::free_body::Surface::of_model(vfs, &bytes));
+            let read = |path: &str| vfs.read(&VfsPath::new(path).ok()?).ok();
+            // T09-252: the body hull's own material, else the model's.
+            let surface = read(&path).and_then(|bytes| {
+                crate::prop_hulls::body_material(&bytes, "Default", &read)
+                    .and_then(|material| match material {
+                        HullMaterial::File(path) => crate::free_body::Surface::read(vfs, &path),
+                        HullMaterial::Own(surface) => Some(surface),
+                    })
+                    .or_else(|| crate::free_body::Surface::of_model(vfs, &bytes))
+            });
             found += usize::from(surface.is_some());
             self.model_surfaces
                 .insert(path, surface.unwrap_or_default());
         }
+        let parts = parts
+            .iter()
+            .map(|p| self.model_surfaces.get(p).copied().unwrap_or_default())
+            .collect();
+        self.surfaces.set_parts(parts);
+        self.note_moving_surfaces();
         found
+    }
+
+    /// Note the surface of every prop's and door's collider (T09-252) for the free bodies that
+    /// meet them.
+    fn note_moving_surfaces(&mut self) {
+        let of = |model: Option<&String>| self.model_surfaces.get(model?).copied();
+        for prop in self.props.values() {
+            self.surfaces
+                .note_collider(DamageTarget::collider_id(prop), || {
+                    of(prop.model_path.as_ref())
+                });
+        }
+        for (id, door) in &self.door_placements {
+            self.surfaces
+                .note_collider(ColliderId(id.to_u64()), || of(door.model_path.as_ref()));
+        }
     }
 }
