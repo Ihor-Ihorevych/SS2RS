@@ -58,6 +58,7 @@ fn android_main(app: AndroidApp) {
         app.clone(),
     )));
     ss2_platform::system_ui::set_system_ui(Box::new(system_ui::AndroidSystemUi::new(app.clone())));
-    ss2_platform::android::set_app(app);
+    ss2_platform::android::set_app(app.clone());
     let _ = ss2_app::run(args.into_iter());
+    system_ui::end_process(&app);
 }
