@@ -80,7 +80,7 @@ impl HostBeacon {
     /// game goes on, friends type the address.
     pub(crate) fn open(port: u16, locked: bool) -> Option<Self> {
         let max_players = coop_net::max_players();
-        let at = SocketAddr::from((Ipv4Addr::UNSPECIFIED, DISCOVERY_PORT));
+        let at = SocketAddr::from((coop_net::LISTEN, DISCOVERY_PORT));
         match LanResponder::bind(at, host_info(port, "", "", 1, max_players, locked)) {
             Ok(responder) => Some(Self {
                 responder,
