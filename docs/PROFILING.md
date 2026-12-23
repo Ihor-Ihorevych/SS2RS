@@ -106,6 +106,24 @@ What these captures do not show:
   `render`: by these means a frame would be at most 0.9 ms (jungle, 9%) and 2.2 ms (arena, 18%) shorter. That is
   arithmetic on the table, not a measurement.
 
+## Measured 2026-12-23
+
+A release build on a laptop with integrated graphics (Intel Arc, Vulkan), on mains power, a
+window of the default size, 4x MSAA, vsync off, everything else at its default (the app had lowered its render scale to
+0.80 to 0.85 by itself). The player stands at the level's start and does not move or shoot. The mean over the
+five-second windows after the first, then the highest 99th percentile of them.
+
+| Stage (ms) | `1_1_jungle` mean | p99 | `6_5_bossarena` mean | p99 | `7_7_mental` mean | p99 |
+|---|---|---|---|---|---|---|
+| logic | 1.19 | 2.36 | 0.92 | 2.36 | 3.96 | 7.20 |
+| upload | 1.72 | 3.24 | 2.11 | 4.81 | 1.01 | 1.78 |
+| render | 8.34 | 23.13 | 2.70 | 8.05 | 3.75 | 8.53 |
+| frame | 11.88 | 26.52 | 5.99 | 12.87 | 8.99 | 14.08 |
+| frames per second | 84 | | 168 | | 111 | |
+
+Another machine, size and quality than the table above, so the two do not compare. One run each. Not measured: a
+fight, full screen, and the original on the same machine (T12-021).
+
 ## Settings
 
 | `SS2_PROFILE` | Effect |
