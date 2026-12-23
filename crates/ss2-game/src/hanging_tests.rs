@@ -163,3 +163,39 @@ fn only_a_prop_below_its_joint_hangs() {
     // A door hinged at its side, a little above its middle.
     assert!(Pendulum::new(Vec3::ZERO, Vec3::new(2.0, -0.5, 0.0)).is_none());
 }
+
+/// T09-146: a hit's impulse turns the slab about its hinge, up or down, between the two stops.
+#[test]
+fn a_hit_s_impulse_turns_the_slab_about_its_hinge() {
+    let end = Vec3::new(-4.0, 10.0, 0.0);
+    let gravity = 30.0;
+    let after = |impulse: Vec3, from: f32| {
+        let mut s = swing();
+        s.release();
+        while s.angle() < from {
+            s.tick(1.0 / 60.0, gravity);
+        }
+        s.kick(end, impulse, 100.0);
+        s.tick(0.1, gravity);
+        s.angle()
+    };
+    let calm = after(Vec3::ZERO, 0.0);
+    assert!(after(Vec3::NEG_Y * 500.0, 0.0) > calm + 0.05);
+    let up = after(Vec3::Y * 500.0, 0.0);
+    assert!((0.0..=calm).contains(&up), "level is a stop: {up}");
+    assert!(after(Vec3::Y * 1500.0, 1.0) < 1.0, "knocked back up");
+    // Along the hinge, or through it, a hit turns nothing.
+    assert_eq!(after(Vec3::Z * 500.0, 0.0), calm);
+    let mut s = swing();
+    s.release();
+    s.kick(s.pivot, Vec3::NEG_Y * 500.0, 100.0);
+    s.tick(0.1, gravity);
+    assert_eq!(s.angle(), calm);
+    // At the lower limit an upward hit takes it off the stop again.
+    for _ in 0..180 {
+        s.tick(1.0 / 60.0, gravity);
+    }
+    s.kick(Vec3::new(0.0, 6.0, 0.0), Vec3::X * -1500.0, 100.0);
+    assert!(s.tick(0.05, gravity));
+    assert!(s.angle() < s.limit);
+}
