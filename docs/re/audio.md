@@ -2,13 +2,13 @@
 
 - **Roadmap task:** T01-034
 - **Author:** @lxstyo/agent · **Reviewer:** _none yet (T01-049)_
-- **Confidence:** **high** for the asset formats (every `.wav` and `.ogg` header read), for the classes and their members and for the values quoted (read from the global databases and from five worlds); **medium** for the meaning of members that have readable names (hot spot, fall-off, volume, pitch); **low** for numbered members and flag bits; **open** for the attenuation curve, priorities and voice limits, the reverb presets and the music state machine: none of these is in a data file.
+- **Confidence:** **high** for the asset formats (every `.wav` and `.ogg` header read), for the classes and their members and for the values quoted (read from the global databases and from five worlds); **medium** for the meaning of members that have readable names (hot spot, fall-off, volume, pitch); **low** for numbered members; the attenuation curve and the flag bits were read from the engine later (below); **open** for priorities and voice limits, the reverb parameters of each preset and the music state machine: none of these is in a data file.
 
 Prerequisites: `mat.md` (sound schemes `.scs`), `classes.md`, `wld-root.md` (sound sync lists), `ai.md` (`CBAPlaySound`), `rsc-ctl.md`.
 
 ## Summary
 
-Sound in the original is **3D positional with a two-radius model** (a *hot spot* radius inside which a sound is at full volume and a *fall-off* radius at which it is no longer heard), sources and channels that live in the world, **environment boxes** that switch a reverb preset, a **dynamic music** object that crossfades between two streams, and **sound schemes** that map game events to weighted sound alternatives. All sound files are plain PCM `.wav` (short effects, voices) or Ogg Vorbis `.ogg` (music, long voice-overs). The shape of the attenuation curve, the number of simultaneous voices and the reverb presets are runtime behavior and remain open.
+Sound in the original is **3D positional with a two-radius model** (a *hot spot* radius inside which a sound is at full volume and a *fall-off* radius at which it is no longer heard), sources and channels that live in the world, **environment boxes** that switch a reverb preset, a **dynamic music** object that crossfades between two streams, and **sound schemes** that map game events to weighted sound alternatives. All sound files are plain PCM `.wav` (short effects, voices) or Ogg Vorbis `.ogg` (music, long voice-overs). The number of simultaneous voices and the reverb parameters are runtime behavior and remain open; the attenuation curve is described below.
 
 ## Evidence
 
@@ -75,16 +75,16 @@ Read from the engine's `CSoundChannel::Update`, `CSoundSyncList::UpdateList`, `C
 |---|---|
 | 1 | Looping. A channel loaded from a world with this bit and a sound is started again by the sync list; one without it is not. |
 | 2 | Positional (3D). Without it the channel plays at its volume times the slider, with no distance rule, cone or direction. |
-| 4 | With bit 2 only: inside the hot spot the voice comes from straight ahead of the listener with no relative velocity, and the direction turns towards the real one with distance. It is fully real a third of the way from the hot spot to the fall-off (the factor is from T06-049). |
+| 4 | Only together with 2: inside the hot spot the voice comes from straight ahead of the listener with no relative velocity, and the direction turns towards the real one with distance. It is fully real a third of the way from the hot spot to the fall-off (the factor is from T06-049). |
 | 8 | The volume follows the music slider instead of the effects slider. |
 | 0x20 | A speaking voice. While a playing channel with this bit has a volume above a small threshold (value not read), every channel without it is multiplied by the console variable `sfx_fAttenuationByVoice` (held to 0.1..1; default not read). |
 | 0x40 | The volume follows the movie slider. |
 
-Bit 0x10 is not tested in any function read. A stereo file cannot be positional: the library drops bit 2 for a buffer with more than one channel.
+Bit 0x10 is not tested in any function read. For a buffer with more than one channel the sound library clears flag 2 on its own source, so a stereo file is not placed in space there. The channel keeps its flags, so the engine still applies the distance rule and the cone to its volume.
 
 ## Environments (reverb zones)
 
-`CSoundEnvironment`: a box (`Box3f`, six floats), an **environment preset** (`SfxEnvironment`, an enumeration; values seen in the sample: 0 and 6; 44 worlds have such boxes) and a pointer to the sync list. The class name (`Sfx…`) and the install's Windows audio modules (`SfxDSD.dll` and `SfxOAL.dll`; the names suggest DirectSound and OpenAL back ends) point to **EAX-style reverb presets** selected by the listener's position. The names of the preset values are not in the data.
+`CSoundEnvironment`: a box (`Box3f`, six floats), an **environment preset** (`SfxEnvironment`, an enumeration; values seen in the sample: 0 and 6; 44 worlds have such boxes) and a pointer to the sync list. The class name (`Sfx…`) and the install's Windows audio modules (`SfxDSD.dll` and `SfxOAL.dll`; the names suggest DirectSound and OpenAL back ends) point to **EAX-style reverb presets** selected by the listener's position. The names of the preset values are listed in `worldcontent-sound-media.md` section 2.
 
 ## Dynamic music
 
@@ -107,7 +107,7 @@ The conditions are fixed in the code; no parameter file holds them.
 
 ## What is not in the data
 
-1. The **attenuation curve** between hot spot and fall-off, and any distance filtering (high-frequency roll-off).
+1. The **attenuation curve** between hot spot and fall-off, and any distance filtering (high-frequency roll-off): read from the engine, see the T06-003 update below.
 2. **Priorities and the voice limit**: the number of simultaneous sounds and which one is dropped (the engine has a sound mixer in the Sfx modules; no priority member exists in the classes above).
 3. Doppler (the channel has a velocity vector, `.26`, 0 in all samples) and the rules for panning and spatialization.
 4. The **reverb preset table** and its mapping to parameters.

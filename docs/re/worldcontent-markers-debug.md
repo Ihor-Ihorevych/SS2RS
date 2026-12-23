@@ -74,12 +74,12 @@ Member: `en_hre` (an editor primitive, drawn when selected). The record has no m
 
 **2D overlay (medium).** `samDbgRender2D` joins the dump text of every object in list order and, when the text is not empty, draws it with the current font over a half-transparent black box (`0x80000000`), placed against the draw port's width. The exact offsets were not verified.
 
-**`CDebugDumpConfig`** (the one global instance is `sam_ddc`; constructor defaults: **mode 0, kind mask 0, no target entity, empty class name**). `ShouldDebug(entity)`:
+**`CDebugDumpConfig`** (the one global instance is `sam_ddc`; constructor defaults: **mode 0, no target entity, empty class name**). `ShouldDebug(entity)`:
 
 1. Mode 0 goes on everywhere, 1 only on a client (a remote machine), 2 only on the host; otherwise the answer is no.
 2. It asks the entity (virtual `AddDebugEntites`) for the entities to be dumped with it (itself, its brain, its behaviours).
-3. With a target entity set, a gathered entity must be that entity. With no target, an empty class name answers yes at once; else the gathered entity must derive from that class.
-4. A match passes the kind mask: bit 1 any class, 2 puppets (`CPuppetEntity`), 4 brains (`CBrainEntity`), 8 foe managers (`CFoeManagerEntity`), 16 behaviours (`CBehaviorEntity`). With the default mask 0 nothing matches (an empty class name with no target still answers yes).
+3. With a target entity set, a gathered entity must be that entity. With no target, an empty class name answers yes at once; else a gathered entity must derive from that class (and the next step then judges the entity that was asked about).
+4. A match passes a kind mask: 1 any class, 2 puppets (`CPuppetEntity`), 4 brains (`CBrainEntity`), 8 foe managers (`CFoeManagerEntity`), 16 behaviours (`CBehaviorEntity`). Which member holds the mask, and so its default, was not established.
 
 **Thinker dump (medium).** `DumpThinkersOn(entity, title)` gathers the same related entities and writes into a debug string named "Thinkers" one line per entity that has a thinker: the thinker's description, the class name and the entity's id. `DumpThinkersOff` removes that string (`samDbgOff`).
 
