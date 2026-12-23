@@ -70,6 +70,16 @@ Both lists and the menu change the weapon through `CPlayerPuppetEntity::SetNewWe
 | `CSavingHudElement` (`CSavingHudElementParams`, (50, 100), render on camera) | none | `PrepareRenderingParameters` (R, 8): **wants** during **1 s** after a time kept by the game info entity (the last save start; the member was not named); `Render` (R/N, 10): the text `ETRSSavingHudElement.Saving` ("Saving...") in the params' font |
 | `CObjectActionHudElement` (`CObjectActionHudElementParams`, (50, 110)) | none | `PrepareRenderingParameters` (R, 8): wants always; `Render` (N, 10): the text of the usable object under the crosshair (the action message) in `oahep_fiActionMessage`'s font (**low**: name) |
 
+**The drawing (T01-191**, **medium**: one reading each; canvas units on 640 x 480; constants read from the DLL).
+
+- **Damage**: confirms the description above and `hud.rs` : per side, a flash while less than the duration has passed since that side's last hit; alpha falls linearly to 0; the colour is a blend from the minimum to the maximum colour by the damage share; the band texture `dhep_fWidth` wide, then the arrow texture at its own size, turned a quarter turn for top and bottom.
+- **Freezing**: nothing unless `en_fFreezingRatio` > 0. `fhep_ctMaxCount` is kept within 30 to 300; for each of that many sprites a random triple is taken **from the sprite's index**, so each keeps its place. A sprite is drawn when `c`, the square of the triple's second number, is at most the ratio. Its angle is the first number x 2π, its distance from the centre (320, 240) is 400 x (1 - c), its depth is ratio - c. It is a square of side `min + (max - min) x random x depth` (`fhep_fMinSize`, `fhep_fMaxSize`), coloured by `fhep_gradColorOverLife` at the depth. So frost grows in from the edges as the ratio rises.
+- **Auto aim**: the marker sits at the projected centre of the target's bounding box. With `d` = the box's diagonal in canvas units at its distance, kept within 40 to 200, its size is `d x (0.7 + 0.1 x sin(4.488 x t))`, `t` the seconds since the brain took the target (period 1.4 s). Its colour is the target's `GetHealthColor`.
+- **Saving**: the text "Saving..." at the parameters' position ((50, 130) without parameters) in their font.
+- **Object action**: only for a living player: the brain's message for what is under the crosshair, the `{command}` names in it replaced by the bound keys, at the parameters' position; nothing when empty.
+- **Voting**: from (5, 200), lines 14 apart: "Vote in progress (next map, restart map, kick name, ban name for minutes)", "Yes(key): n No(key): m", then "Vote passed.", "Vote failed." or "N sec left".
+- **Online notification**: only while online (leaving drops it): takes the next pending notification and shows the friend-invite or the game-invite picture (`Textures/Menu/LI_FriendInviteReceived.tex`, `LI_GameInviteReceived.tex`) at the parameters' position for **3 s**, then removes it. The **debug flag** `hud_bFakeNotification` makes the element show and restarts its 3 s.
+
 ### 5. Message queues (6 elements; plus the two of the player part)
 
 All queue elements own a text queue (`..._tqTextQueue`, an engine class `CTextQueue` that shows one text at a time with a text-effect configuration from the data's `.tfx` files, `fx.md`) and draw it in `Render` (`CTextQueue::Render2D`, **R** for the first four). The player puppet calls their entry methods (`hud-classes.md` section 5).
@@ -130,8 +140,8 @@ Sum: 2+2+4+3+4+4+4+2+12+4+13+6+2+2+3+2+6+8 = **83**. Their slots are in `hud-cla
 
 ## Open questions
 
-1. **Netricsa statistics: answered (T01-188)**, see section 2 above: the exact 7-row order and translation keys of `RenderLevelStatistic`/`RenderStatisticLine` are confirmed, including that the difficulty row shows the enum's own name. **Netricsa background, left side, sign, description, objective box and shadow drawing stay open** (`RenderBackground`, `RenderLeftSide`, `RenderNetricsaSign`, `RenderLevelDescription`, `RenderObjTextBox`, `RenderShadow` were not read as wholes). **Scanner**: T01-189. **Weapon elements**: T01-190. **Damage, freezing, auto-aim, object action, saving, voting, online notification** drawing: T01-191. **Queue elements** (accumulation windows, formats, `CTextQueue`): T01-192. **Run-time checks**: T01-193.
-2. The player getter is `IsAlive` and the option behind `she_iPosition` is the radar option (section 3). The game info time behind the saving element was not named: T01-191.
+1. **Netricsa statistics: answered (T01-188)**, see section 2 above: the exact 7-row order and translation keys of `RenderLevelStatistic`/`RenderStatisticLine` are confirmed, including that the difficulty row shows the enum's own name. **Netricsa background, left side, sign, description, objective box and shadow drawing stay open** (`RenderBackground`, `RenderLeftSide`, `RenderNetricsaSign`, `RenderLevelDescription`, `RenderObjTextBox`, `RenderShadow` were not read as wholes). **Scanner**: T01-189. **Weapon elements**: T01-190. **Damage, freezing, auto-aim, object action, saving, voting, online notification** drawing: answered (T01-191), section 4. **Queue elements** (accumulation windows, formats, `CTextQueue`): T01-192. **Run-time checks**: T01-193.
+2. The player getter is `IsAlive` and the option behind `she_iPosition` is the radar option (section 3). The game info time behind the saving element is still not named.
 3. The talker enumeration and the queue numbers: answered (T01-192), section 5. Who calls the player's `OnEnemyPurged` was not found.
 
 ## Test vectors
