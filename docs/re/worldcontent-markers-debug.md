@@ -55,7 +55,7 @@ Prerequisites: [`worldcontent-classes.md`](worldcontent-classes.md), `wld-naviga
 | `GetSinglePath` | the random and the closest-to-foe marker movers (`behavior-marker-movers.md` 3 and 4), and the editor's range drawing |
 | `GetNextMarker` | the brain's patrol (`SendPuppetTowardsCurrentMarker` and `OnBehaviorFinished`, `brain-movement.md` 5) and `CPuppetEntity::GetGoalMarker` (for which no caller was found) |
 
-The ordered mover walks the links without these calls; formations and tactics do not use them (a tactic holds one marker). No campaign script calls either, and no script text names marker 3,325. **Why** the fix below exists cannot be read from the code.
+The ordered mover walks the links without these calls; formations and tactics do not use them (a tactic holds one marker). No campaign script calls either. **Why** the fix below exists cannot be read from the code.
 
 **The hard-coded fix (R, medium).** If the entity id (`CEntity.1`) is **3,325 (0xCFD)** *and* the world's name contains `1_2_ApproachingVillage`, `OnBoot` reads the current placement, replaces its horizontal position with **x = 59.5, z = −19.75** (the height is kept) and sets the placement. The record's own position in that world is (59.113, 9.183, −20.108), so the code moves the marker by about **(+0.39, 0, +0.36) m**; the script reports the marker in that world (and shows that the id 3,325 is a different marker, "DropShip02Marker", in `1_4_ApproachingCity`, which the name test excludes). Why the fix exists is unknown (it looks like a late correction of a path that a patch could not re-bake; **low**).
 

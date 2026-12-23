@@ -104,7 +104,7 @@ From `python -I tools/re/brain_rides_verify.py` (22 parameter files with seats, 
 
 - **Level scripts** (text of the 42 campaign scripts, **high**): no script calls the puppet's `EnterRide` macro. The one `Run ... EnterRide` (`1_4_ApproachingCity`) is a script function of the same name that only waits for `AllRidersSittingInRide`. The one boarding command is `macMountRide` (`7_7_Mental`, the player onto a fighter, immediate). The other ride commands (`GetRide`, `GetRiderOnSeat`, `ExitAllRidersFromRide`) board nobody.
 - **Behaviour files:** the one action meant for it, `CBATryRiding`, does nothing and reports success (`behavior-validity-terms.md` 5).
-- **Code** (`Sam2Game.dll`, **medium-low**): `EnterIntoRide` is called only by the script binding of the macro, and no other caller of the brain's `PossesRide` was found (searched by its table position). Spawners and placed rides seat their riders directly as default riders (`MountRiders`, `puppet-carry-rides.md` 4): nothing walks.
+- **Code** (`Sam2Game.dll`, **medium-low**): `EnterIntoRide` is called only by the script binding of the macro, and besides it the only caller found for the brain's `PossesRide` (searched by its table position) is the player brain's `OnUse`. Spawners and placed rides seat their riders directly as default riders (`MountRiders`, `puppet-carry-rides.md` 4): nothing walks.
 - **Not determined:** who calls `GetAvailableSeat` (a virtual call whose table position was not identified; no script binding of it was found).
 
 So in the campaign an AI puppet rides because it was placed or spawned on its ride.
