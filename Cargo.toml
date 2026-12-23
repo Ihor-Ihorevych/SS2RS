@@ -33,6 +33,9 @@ jni = "0.22"
 tracing-android = "0.2"
 gilrs = "0.11"
 wgpu = "30"
+# The shader checks of ss2-render (T05-009): the same version wgpu uses, with the front end and the three back ends the
+# renderer runs on (Vulkan: SPIR-V, Metal: MSL, Direct3D 12: HLSL).
+naga = { version = "30", default-features = false, features = ["wgsl-in", "spv-out", "msl-out", "hlsl-out"] }
 glyphon = "0.12"
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "1"

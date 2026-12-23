@@ -31,3 +31,4 @@ ss2-format-skl = { path = "../ss2-format-skl" }
 ss2-meta = { path = "../ss2-meta" }
 ss2-testkit = { path = "../ss2-testkit" }
 ss2-vfs = { path = "../ss2-vfs" }
+naga.workspace = true

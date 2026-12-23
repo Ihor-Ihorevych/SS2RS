@@ -3401,6 +3401,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "glyphon",
+ "naga",
  "png",
  "pollster",
  "ss2-core",
