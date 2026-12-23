@@ -146,6 +146,8 @@ fn the_reader_finds_the_specs_own_markers_tactics_and_movers() {
     let mut default_resolved = 0;
     let mut default_by_class: BTreeMap<&'static str, usize> = BTreeMap::new();
     let mut levels_with_markers = 0;
+    // T09-485: the tactics' circling movers, how many turn on a clock and how many draw a way.
+    let (mut circles, mut circles_turning, mut circles_random) = (0, 0, 0);
     for level in discover_levels(&vfs).unwrap() {
         let Ok(bytes) = vfs.read(&level.wld) else {
             continue;
@@ -165,6 +167,21 @@ fn the_reader_finds_the_specs_own_markers_tactics_and_movers() {
             *movers.entry(class).or_insert(0) += n;
         }
         levels_with_markers += usize::from(census.markers > 0);
+        for &(_, id) in &report.entities {
+            if let Some(ss2_game::tactics::TacticMoverKind::Steer(s)) = id
+                .and_then(|id| world.tactic(id))
+                .and_then(|t| t.mover)
+                .map(|m| m.kind)
+                && matches!(s.mover, ss2_game::movers::MoverKind::CircleAroundFoe { .. })
+            {
+                circles += 1;
+                circles_turning += usize::from(
+                    s.circle_flip
+                        .is_some_and(|(min, max)| min > 0.0 && max > 0.0),
+                );
+                circles_random += usize::from(s.random_direction);
+            }
+        }
         let records = ss2_sim::wld_records::world_records(&bytes).unwrap();
         let entity_of: BTreeMap<u32, ss2_sim::EntityId> = report
             .entities
@@ -217,6 +234,10 @@ fn the_reader_finds_the_specs_own_markers_tactics_and_movers() {
         "placed puppets {puppets}: {default_tactic} with a default tactic ({default_resolved} resolve to a mover: \
          {default_by_class:?}), {auto_flag} with auto patrol, {auto_id} with an auto-patrol marker id"
     );
+    eprintln!(
+        "tactic circles {circles}: {circles_turning} turn on a clock, {circles_random} draw their way"
+    );
+    assert!(circles > 0 && circles_turning > 0 && circles_random > 0);
     // `brain-movement.md` section 6 and `behavior-mover-classes.md`.
     assert_eq!(markers, 10_639);
     assert_eq!(with_next, 8_974);
