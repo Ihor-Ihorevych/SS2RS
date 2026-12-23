@@ -8,7 +8,7 @@ Prerequisites: `misc-types.md` (`.cfg` files), `mods.md` (`DefaultMod.txt`), `pl
 
 ## Summary
 
-The engine has a **console**: a registry of named global variables and callable functions, a small **script language** to set them, and **start-up scripts** (`*.cfg`) that run in a fixed set of module sections. The game keeps **per-player profile settings** (sensitivity, invert look, controller presets, key assignments) in a profile folder created at run time. The install ships only four tiny scripts, one safe-mode settings file and no profile data, so **the default key bindings are not in the data**: this spec gives what is known (the vocabulary, the option lists, the files and the names) and lists what a reimplementation must decide itself (T03 input, T09 menus).
+The engine has a **console**: a registry of named global variables and callable functions, a small **script language** to set them, and **start-up scripts** (`*.cfg`) that run in a fixed set of module sections. The game keeps **per-player profile settings** (sensitivity, invert look, controller presets, key assignments) in a profile folder created at run time. The install ships only four tiny scripts, one safe-mode settings file and no profile data, so **the default key bindings are not in the data** (they are in code, see "Key bindings"): this spec gives what is known (the vocabulary, the option lists, the files and the names) and lists what a reimplementation must decide itself (T03 input, T09 menus).
 
 ## Evidence
 
@@ -33,7 +33,9 @@ Nothing was run; no values were read from process memory.
 | `DefaultMod.txt` | `Content/` (in `Patch_02_068.gro`) | 313 | names the **default mod** (below) |
 | `CurrentMod.txt` | `Content/` | _absent_ | the user's mod selection; `Core.dll` contains a format string of the form `CURRENTMOD = <name> ;`, so it presumably writes the file |
 
-The order in which the files run is not recorded in the data. The Xbox script's own comment (stealth mode "not locked by `boot.cfg`") shows that `boot.cfg` is read first and can lock settings, and that `autoexec` is read after it; `user.cfg` is presumably last so that its values win. `SafeMode.cfg` is **not** run in a normal start (it is selected explicitly, for example when the video set-up fails).
+**Order** (T01-081, read in `Sam2.exe` and `Engine.dll`: `vmProcessConfigFile`, `vmLoadCvars`, `vmProcessCmdArgs`, `vmExecuteBatchedCommands`, `vmSaveCvars`; high): `Config/boot.cfg`, `Config/autoexec.cfg`, `Config/user.cfg` (all under `Content/SeriousSam2/`, a missing file is only logged); then the saved variables from `Content/SeriousSam2/Sam2.ini`, or `Content/<mod>/<mod>.ini` when another mod is selected; then the command line, where `+name value` pairs set variables. A later value wins. On exit the engine rewrites the `.ini` with every persistent variable of every loaded module (not in stealth mode). `SafeMode.cfg` is **not** run in a normal start.
+
+Statements for a module that is not loaded yet wait in a queue and run when it loads. **An assignment to a name no variable has does nothing, without a message** (the engine looks the name up, then its editor name); a dotted name addresses a member of a structure.
 
 ### `DefaultMod.txt` (and a correction to `mods.md`)
 
@@ -115,6 +117,7 @@ For a reimplementation: a **console with history and tab completion** is needed 
 
 ## Profiles
 
+- **Folder and file** (T01-081): `Content/<mod>/PlayerProfiles/<folder>/`, with `Profile.txt` (the name) and `Profile.dat`, a signed stream (16-byte header, 8,192-byte blocks each followed by a 4-byte check value) around a CTSEMETA container with a `CPlayerProfile` object and `CInputBindingsData` command lists (`save-game.md`; the layout our importer reads, `ss2-app` `controls`; not checked against a file on this machine).
 - A **player profile** is a saved set of per-player settings. The profiles live in a **`PlayerProfiles/` folder** (a string of `Sam2Game.dll`), each presumably as **`Profile.dat`** (strings `/PlayerProfiles/` in `Sam2Game.dll`, `/Profile.dat` in `Engine.dll`); the folder is created at run time under the user's data area and is **not part of the install**. `plp_iMaxPlayerProfiles` limits their number (**4** on the Xbox; the PC value is not in the data), `plp_strActiveProfile` is the active one (`<noprofile>` is the display string when none is selected), `plp_bClearAchievementProgress` is a reset switch.
 - **Screens**: profile selection (a scroll list), "new profile" (a name entry), "change name", and the **profile settings** menu with five links: **change name**, **keyboard & mouse controls** (`CMSCustomizeKeys`, the key table), **controller controls**, **advanced options**, **multiplayer characters** (which character a player uses in deathmatch).
 - **What a profile stores** (from the settings screens, `menus-tables.md`; the file layout is unknown):
@@ -143,6 +146,7 @@ For a reimplementation: a **console with history and tab completion** is needed 
 ## Key bindings
 
 - **The default key assignments are not in the install.** The custom-keys gadget (`CMenuGadgetCustomKeysLayout`, in `CMSCustomizeKeys` and `CMSCustomizeButtons`) only has an up/down scroll and a caption: the **action list and the default devices and keys come from code**, and the chosen bindings are written to the profile. The console prints `"%1 rebound to %2 for profile %3"` after a rebinding (action, control, profile).
+- **The defaults are built in code** (T01-081, one function of `Sam2Game.dll` that registers the preset `Keyboard+Mouse`, up to three controls per command, only the first used by every entry). In the order registered: `Mouse X+`, `Mouse X-`, `Mouse Y+`, `Mouse Y-`, `Arrow Right`, `Arrow Left`, `Arrow Down`, `Arrow Up`, `A`, `D`, `Space`, `Left Control`, `W`, `S`, `H`, `T`, `Mouse Button 1`, `2`, `3`, `Mouse Wheel Up`, `Down`, `B`, `V`, `Left Alt`, `Z`, `Left Shift`, `X`, `R`, `F`, `Enter`, `Tab`, `F2`, `N`, `Backspace`, `\`, `Page Up`, `Page Down`, `Home`, `End`, `[`, `Num -`, `]`, `Num +`, `J`, `O`, `G`, `Insert`, `Y`, `L`, `U`, `I`, `K`, `Num *`, `Num /`, `1` to `9`, `F3`, `F4`, `F6`, `F9`, `F7`, `F8`. **The command each entry belongs to is lost in the export** (the name is turned into an identifier by a call whose argument does not show), so no action is assigned here by this page.
 - **Bindings are per profile and per device.** The input layer names every control of every device (keyboard, mouse, gamepads; `inpGetControlName`, `inpGetControlText`), and the name of `men_bShowHiddenKeys` suggests a switch that shows controls the menu normally hides.
 - **Gamepad**: the controller screen shows a picture of a pad with labels on **Start, Back, Black, White, Red, Green, Blue, Yellow, D-pad (4), left and right thumb and trigger, and left and right trigger arrows** (the Xbox pad: the *colour* buttons are the A, B, X, Y buttons, Black and White are the extra buttons). Presets are chosen by name (lists above); `Custom` means "use the custom table".
 - **Vibration** is a separate effect set (`fx.md`: `.vfx`).
@@ -150,12 +154,10 @@ For a reimplementation: a **console with history and tab completion** is needed 
 
 ## What is not in the data
 
-1. The default key and button bindings (code), the layout of `Profile.dat`, and the value of `plp_iMaxPlayerProfiles` on PC.
-2. The order and precedence of `boot.cfg`, `autoexec.cfg`, `user.cfg` and the `.ini` files, and whether the `.ini` files exist at all in a normal install.
-3. Default values of most of the 450 variables (code); only the 112 safe-mode values are known.
-4. Which exported functions are callable from the console, their arguments, and the cheat command names.
-5. The wire format of the remote console (out of scope).
-6. What an unknown variable name in a script does.
+1. Which command each default key of the list above belongs to, and the gamepad presets' tables.
+2. The default values of the variables that `SafeMode.cfg` does not set (they are initial values inside the modules, not read). Ranges have no central table: code clamps a value where it uses it, for example `tex_iQuality` and `lmp_iQuality` 0 to 3, `tex_iBaseMip` 0 to 4, `tex_iMaxSize` 5 to 15, `ren_iDynamicShadowQuality` 0 to 3, `ren_pixDynamicShadowSize` 64 to 1,024 rounded to a power of two.
+3. Which exported functions are callable from the console, their arguments, and the cheat command names.
+4. The wire format of the remote console (out of scope).
 
 ## Reader invariants
 
