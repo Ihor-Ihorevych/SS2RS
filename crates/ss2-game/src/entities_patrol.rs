@@ -314,13 +314,7 @@ impl GameplayWorld {
                 }
                 // The brain asks for its next move every tick, as the original's does, so what
                 // is left of `macStopMoving` is the patrol it ends (stand-in: no extra state).
-                "StopPatrolingMarkers" => puppet.patrol.stop_patrol(),
-                "macStopMoving" => {
-                    puppet.patrol.stop_patrol();
-                    // Told to stay put: an auto patrol still waiting does not start either.
-                    puppet.patrol.booted = true;
-                    puppet.patrol.recheck_at = None;
-                }
+                "StopPatrolingMarkers" | "macStopMoving" => puppet.patrol.stop_patrol(),
                 "ContinuePatrolingMarkers" => {
                     if puppet.patrol.continue_patrol(markers) {
                         outcome = ActionOutcome::Latent(t);

@@ -419,8 +419,12 @@ impl PatrolState {
         if !self.auto_patrol {
             return false;
         }
+        // A script's patrol started during the wait is left for this one: its call ends.
+        let script_waits = self.brain.is_some_and(|b| b.macro_started);
         let marker = self.first_marker(markers, position);
-        self.start_patrol(marker, true, has_foe, false, markers)
+        let started = self.start_patrol(marker, true, has_foe, false, markers);
+        self.latent_ended |= started && script_waits;
+        started
     }
 
     /// The speed multiplier the patrol state sets (`DoStartPatroling`): the patrol's while the

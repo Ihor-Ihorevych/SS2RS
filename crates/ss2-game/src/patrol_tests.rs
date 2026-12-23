@@ -390,3 +390,14 @@ fn a_puppet_record_gives_the_patrols_moving_ability_mask() {
     patrol.read_record(&record, &|_| None);
     assert_eq!(patrol.patrol_abilities, Some(0xFFFF_FFFD));
 }
+
+#[test]
+fn an_auto_patrol_that_takes_over_a_scripts_patrol_ends_its_call() {
+    let markers = chain(&[1, 2]);
+    let mut patrol = state();
+    patrol.auto_patrol = true;
+    assert!(!patrol.boot(&markers, Vec3::ZERO, false, 3.0, 0.0));
+    assert!(patrol.start_patrol(Some(e(1)), false, false, true, &markers));
+    assert!(patrol.boot(&markers, Vec3::ZERO, false, 0.0, 0.1));
+    assert!(patrol.take_latent_end());
+}
