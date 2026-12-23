@@ -501,6 +501,12 @@ impl HudView {
         self.netricsa_left = (self.netricsa_left - dt).max(0.0);
     }
 
+    /// Read the HUD's pictures now, behind the loading screen, not in the first picture that shows them.
+    pub(crate) fn preload(&mut self, renderer: &mut Renderer, vfs: &dyn Vfs) {
+        self.assets
+            .get_or_insert_with(|| HudAssets::load(renderer, vfs));
+    }
+
     /// Lay the HUD out for a window of `window` pixels and fill [`HudView::frame`]; `renderer` and `vfs` are what
     /// the assets load from the first time (and a crosshair the first time it is wanted). With no renderer the
     /// frame stays empty.
