@@ -13,6 +13,7 @@ mod author.
 ### Added
 
 - In the cold of the snow levels you see your breath and hear yourself shiver, more so the further you are frozen.
+- The save and load lists show the difficulty, the time played, the score, the kills and the secrets of the highlighted save (saves made from now on).
 - Press any other key during a cutscene and the game says which one skips it.
 - "Extras" on the main menu: watch any of the game's movies again, by level, with the ending and its credits.
 - The beam gun's beam is seen from outside too: a teammate's in co-op, and your own in the third-person view.
@@ -40,6 +41,8 @@ mod author.
 - Co-op: the third-person view key works, and shots go where its crosshair points.
 - Co-op: a second player who gets into a vehicle, a turret or onto a mount now sees it from behind, with its health and shots left, and the others see that player sitting in it instead of standing. A second player who carries a barrel no longer has the gun up and firing as well.
 - Co-op: the second player sees how frozen they are; before, the cold took their health without a word.
+- The weapon in your hands moves smoothly from one animation to the next instead of jumping after a shot, a reload or a draw.
+- Rolling balls that are thrown into the level (Land of Giants, Chan's palace, Sky Islands) fly out of their launcher and roll on where they land, instead of dropping where they appear.
 - Third-person view: shots go to the enemy under the crosshair, not below him when the wall behind is far away, and the camera no longer looks through closed doors and big props.
 - Co-op: Yollanda and Serious Sammy cry out, jump and breathe with a woman's voice instead of Sam's; a mod's character uses its own.
 - With twice the enemies or more, the original's corrections per level now all count: Zum Zum's arena gets its swarm of flies, the bone snakes of the canyon come in greater numbers, some crowds are smaller, and guards on a post are no longer doubled into one another.

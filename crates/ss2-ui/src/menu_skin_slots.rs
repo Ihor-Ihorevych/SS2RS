@@ -119,10 +119,13 @@ impl MenuSkin {
                 small,
                 &entry.date,
                 x,
-                316.0,
+                312.0,
                 middle,
                 PALE_BLUE,
             );
+            for (y, line) in [326.0, 340.0, 354.0].into_iter().zip(&entry.details) {
+                Self::text(out, verdana, small, line, x, y, middle, WHITE);
+            }
         }
 
         if let Some(message) = view.message {

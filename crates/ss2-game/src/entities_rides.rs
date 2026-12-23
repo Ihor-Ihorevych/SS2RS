@@ -873,6 +873,8 @@ impl GameplayWorld {
             .filter(|p| p.present() && p.hull.bottom < -0.5)
             .filter(|p| self.has_class(p.entity, ROLLING_BALL_CLASS))
             .filter(|p| !self.ridden_by_player(p.entity))
+            // One its spawner threw is on its arc (T09-250).
+            .filter(|p| !self.is_in_flight(p.entity))
             .map(|p| {
                 let (_, rotation, _) = p.model_transform.to_scale_rotation_translation();
                 (p.entity, p.position, -p.hull.bottom, rotation)

@@ -11,9 +11,12 @@
 //! [`crate::ground`] has it again. The brain goes on as for any puppet, but where the legs would
 //! take the puppet meanwhile is overruled by the arc.
 //!
+//! A **rolling ball** flies the same arc (T09-250) and rolls on from where it lands with the speed it
+//! had over the ground.
+//!
 //! **Stand-ins, labelled.** A spawner's launch has no air control (a launch pad's throw has,
-//! [`crate::puppet_air`], T09-253); a thrown puppet passes through the other puppets; a puppet that does not
-//! walk (a flier's own motor takes over at once) is not carried by its launch velocity.
+//! [`crate::puppet_air`], T09-253); a thrown puppet passes through the other puppets; a flier
+//! (its own motor takes over at once) is not carried by its launch velocity.
 //!
 //! Sim-safe: deterministic, no clock, no hash maps.
 
@@ -60,7 +63,12 @@ impl GameplayWorld {
         let Some(puppet) = self.puppets.get(&id) else {
             return;
         };
-        let thrown = puppet.walks_on_ground() && velocity.is_finite() && velocity != Vec3::ZERO;
+        let ball = self
+            .rides
+            .ball_motor(puppet.params_path.as_deref())
+            .is_some();
+        let thrown =
+            (puppet.walks_on_ground() || ball) && velocity.is_finite() && velocity != Vec3::ZERO;
         if !thrown && !auto_fall {
             return;
         }
@@ -115,6 +123,7 @@ impl GameplayWorld {
         let fields = self.force_fields_now();
         let mut done = Vec::new();
         let mut moved = Vec::new();
+        let mut landed = Vec::new();
         for (&id, flight) in &mut self.flights {
             let Some(puppet) = self.puppets.get(&id).filter(|p| p.present()) else {
                 done.push(id);
@@ -159,6 +168,7 @@ impl GameplayWorld {
                 }
             }
             let middle = Vec3::Y * ((hull.bottom + hull.top) * 0.5);
+            let over_ground = flight.body.velocity() * Vec3::new(1.0, 0.0, 1.0);
             flight.at = flight.body.step(
                 physics,
                 &hull,
@@ -172,11 +182,23 @@ impl GameplayWorld {
             moved.push((id, flight.at));
             if flight.body.has_touched_floor() || !flight.body.is_awake() {
                 done.push(id);
+                landed.push((id, over_ground));
             }
         }
         for (id, to) in moved {
             if let Some(puppet) = self.puppets.get_mut(&id) {
                 super::place_puppet(&mut self.model, puppet, to, 0.0);
+            }
+        }
+        // T09-250: a ball rolls on.
+        for (id, velocity) in landed {
+            if let Some(puppet) = self.puppets.get_mut(&id)
+                && self
+                    .rides
+                    .ball_motor(puppet.params_path.as_deref())
+                    .is_some()
+            {
+                puppet.vigour.set_velocity(velocity);
             }
         }
         for id in done {

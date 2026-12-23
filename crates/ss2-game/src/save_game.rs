@@ -44,6 +44,37 @@ pub struct SaveInfo {
     /// T08-022c: what the other players of a co-op game held, by the name each goes by: a player who joins the loaded
     /// game under that name gets it back. Empty in a game played alone and in a save of an older build.
     pub team: Vec<(String, PlayerCarry)>,
+    /// How far the game was, for the lists (T10-053). `None` in a save of a level still to be started and in one of
+    /// an older build.
+    pub progress: Option<SaveProgress>,
+}
+
+/// How far the game of a save was: what the original's lists show of the highlighted save.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SaveProgress {
+    /// The score.
+    pub score: i64,
+    /// Enemies killed in the level, and how many it has.
+    pub kills: [u32; 2],
+    /// Secrets found in the level, and how many it has.
+    pub secrets: [u32; 2],
+    /// Seconds played in the level.
+    pub seconds: u32,
+}
+
+impl SaveProgress {
+    /// How far `session` is.
+    #[must_use]
+    pub fn of(session: &PlaySession) -> Self {
+        let level = session.level_statistics(0);
+        Self {
+            score: level.score,
+            kills: [level.kills, level.kills_total],
+            secrets: [level.secrets, level.secrets_total],
+            seconds: level.playing_seconds,
+        }
+    }
 }
 
 impl SaveInfo {
