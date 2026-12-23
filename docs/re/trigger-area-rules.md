@@ -18,13 +18,13 @@ Prerequisites: [`mechanism-classes-triggers.md`](mechanism-classes-triggers.md),
 
 - **Code.** `CDetectorAreaEntity::OnHullTouched`, `Recharge`, `Deactivate`, `RegisterCustomDetection`, `UnregisterCustomDetection`, `SetupCustomDetectionCollisionCategory`, `CreateHull`, `OnCreate`, `OnBoot`; `CKillerEntity::OnHullTouched` and `GetEntityAndDamageTime`; `CPuppetEntity::ApplyLethalDamage`; `CPlayerPuppetEntity::ApplyEnvironmentDamage` and its caller; `CWorldInfoEntity::CollectEnvironmentDamagers`; `CAlarmEntity::EmanateThreatSound` and `OnCreate`; `samEmanateThreatSound`; `CChapterInfoEntity::OnTrigger`; the entity-class vtables (the "trigger" slot). The `EDamageType` enumeration table was read as data; lost arguments were read in the instruction listing. Build: the retail DLLs of the install used by all T01 pages.
 - **Data.** `python -I tools/re/trigger_area_verify.py --jobs 4` (about 25 minutes): detectors, killers, locators, the environment damagers' boxes and the freezing numbers of the player parameter files. Counts below are from that run.
-- **Not checked.** What the damage pipeline does with types 24 and 25 (invulnerability, armour, god mode), the target's `OnTrigger` for props, any timing on the running game.
+- **Not checked.** Any timing on the running game.
 
 ## Layout / rules
 
 ### 1. `EDamageType` (high)
 
-The binary's enumeration table (value, name): **-1 `DMT_NONE`**, 1 `DMT_PIERCING`, 2 `DMT_CUT`, 3 `DMT_CUTTING`, 4 `DMT_PUNCH`, 5 `DMT_BLUNT`, 6 `DMT_CRUSHING`, 7 `DMT_KICKING`, 8 `DMT_IMPACT`, 9 `DMT_FALLING`, 11 `DMT_EXPLOSION`, 12 `DMT_SHOCKWAVE`, 13 `DMT_DROWNING`, 14 `DMT_HEAT`, **15 `DMT_COLD`**, 16 `DMT_ELECTRICITY`, 17 `DMT_ACID`, 18 `DMT_PLASMA`, 19 `DMT_BULLET`, 20 `DMT_SNIPER_BULLET`, 21 `DMT_SLUG`, 22 `DMT_KILL_ALL_CHEAT`, 23 `DMT_SERIOUS_BOMB`, **24 `DMT_KILLER`**, **25 `DMT_ABYSS`** (25 values; 0 and 10 are not in the table). The killer deals 24 or 25; the freezing zone deals 15. Two places that depend on the type were found: the puppet's hit-reaction function (`ApplyDamageImpact`) is **skipped for types 24, 9, 14 and 15** (killer, falling, heat, cold); the death camera tests a puppet's stored death type for **25** (`RendersIn3rdPerson` and `Get3rdPersonCameraPlacement`: the effect on the view of a player killed by an abyss is **low**, open).
+The binary's enumeration table (value, name): **-1 `DMT_NONE`**, 1 `DMT_PIERCING`, 2 `DMT_CUT`, 3 `DMT_CUTTING`, 4 `DMT_PUNCH`, 5 `DMT_BLUNT`, 6 `DMT_CRUSHING`, 7 `DMT_KICKING`, 8 `DMT_IMPACT`, 9 `DMT_FALLING`, 11 `DMT_EXPLOSION`, 12 `DMT_SHOCKWAVE`, 13 `DMT_DROWNING`, 14 `DMT_HEAT`, **15 `DMT_COLD`**, 16 `DMT_ELECTRICITY`, 17 `DMT_ACID`, 18 `DMT_PLASMA`, 19 `DMT_BULLET`, 20 `DMT_SNIPER_BULLET`, 21 `DMT_SLUG`, 22 `DMT_KILL_ALL_CHEAT`, 23 `DMT_SERIOUS_BOMB`, **24 `DMT_KILLER`**, **25 `DMT_ABYSS`** (25 values; 0 and 10 are not in the table). The killer deals 24 or 25; the freezing zone deals 15. Two places that depend on the type were found: the puppet's hit-reaction function (`ApplyDamageImpact`) is **skipped for types 24, 9, 14 and 15** (killer, falling, heat, cold); the death camera tests a puppet's stored death type for **25** (`RendersIn3rdPerson` and `Get3rdPersonCameraPlacement`: section 6).
 
 ### 2. Detector areas (read; medium)
 
@@ -36,7 +36,7 @@ The binary's enumeration table (value, name): **-1 `DMT_NONE`**, 1 `DMT_PIERCING
 
 1. `en_henLastActivator` := the owner (**also** for a touch by a non-registered entity in custom mode, if one arrives).
 2. **Normal mode** (`ep_bCustomEventDetectorArea` 0):
-   - if there is a **target entity** and the owner exists: **`target.OnTrigger(owner)`** (a virtual of the entity base class, "trigger"; implemented by `CChapterInfoEntity` and `CAnimatedMoverEntity`; the base and the prop do nothing that was found) **at every touch**, before the flag test;
+   - if there is a **target entity** and the owner exists: **`target.OnTrigger(owner)`** (a virtual of the entity base class, "trigger"; implemented by `CChapterInfoEntity` and `CAnimatedMoverEntity`; the base function is empty and the prop uses it) **at every touch**, before the flag test;
    - if the flag `en_bActivated` is 0: delete the hull (no further touches), set the editor colour to the **active** colour, flag := 1;
    - raise the macro event **`Activated`** (also on a repeated touch that was already queued).
 3. **Custom mode** (97 detectors): if the owner is **in `en_eaCustomDetections`**: raise **`CustomDetection`**, remove the owner from the list, re-run `SetupCustomDetectionCollisionCategory`. A touch by an entity not in the list does nothing but step 1.
@@ -60,7 +60,7 @@ The binary's enumeration table (value, name): **-1 `DMT_NONE`**, 1 `DMT_PIERCING
 
 **Correction (T09-318, medium: the category table of `wld-physics.md`, read in the start-up routine).** The category `killer` starts as a copy of `detector`: by default it is tested against nothing, and its only contact pairs are the three character categories and `player` (a touch without a response). So a prop, an item, a static model, debris or a corpse never touches a killer, in either branch.
 
-**B. Lethal damage** (every other case: `ep_bKillInstantly` 1, or a period of 0 or less): only when the owner is a **puppet**: `ApplyLethalDamage(direction zero, type, no weapon)` with type **25 (`DMT_ABYSS`) if `ep_bAbyss`, else 24**. `ApplyLethalDamage` builds a damage record with the amount **2,147,483,647**, that type, the puppet itself as inflictor (when no source is given), the puppet's position as the hit point, no hull, and calls **`InflictDamage`** (the same entry as A: **invulnerability, shields and the like are applied by that entry**, not by the killer; what they do with types 24 and 25 is open). **No time list is kept**: the call is repeated at every touch event. Non-puppet entities are not affected by a kill-instantly killer.
+**B. Lethal damage** (every other case: `ep_bKillInstantly` 1, or a period of 0 or less): only when the owner is a **puppet**: `ApplyLethalDamage(direction zero, type, no weapon)` with type **25 (`DMT_ABYSS`) if `ep_bAbyss`, else 24**. `ApplyLethalDamage` builds a damage record with the amount **2,147,483,647**, that type, the puppet itself as inflictor (when no source is given), the puppet's position as the hit point, no hull, and calls **`InflictDamage`** (the same entry as A: **invulnerability and the like are applied by that entry**, not by the killer; section 6). **No time list is kept**: the call is repeated at every touch event. Non-puppet entities are not affected by a kill-instantly killer.
 
 **Data (script section 2; all 104 killers).** **Lethal branch 89** (kill instantly 1): **76 with type 24 and 13 with type 25** (the 13 abyss killers all have amount 10 and period 1, kill instantly 1). **Periodic branch 15** (kill instantly 0, every one with a period above 0): period 1 s with amounts 40 (4), 100 (2), 50 (1), 1 (1); period 0.1 s with amounts 5 (3) and 20 (1); period 0.5 s with amounts 50, 20 and 5 (one each). `ep_slDamageAmount` and `ep_fDamagingPeriod` are irrelevant for the 89 lethal killers (amounts 10 in 87, 100,000 and 1,000 once each: stored but unused; periods 1, 100 and 0.0001). 29 killers are children of an animated mover and move with it, 75 are free (`mechanism-classes-triggers.md`).
 
@@ -85,6 +85,36 @@ So a player must stay **Tf seconds** in a damaging zone to freeze completely, th
 
 `CAlarmEntity` is binary-only: **0 in the 59 worlds**, and no script in the data calls its only macro function. The editor does have the entity (a thumbnail `Alarm.tga` in the editor's content and the class names `SAlarmEntity` / `SAlarmProperties` registered for the editor): a designer would place one and call **`EmanateThreatSound`** from a script. That function calls the threat-sound emitter `samEmanateThreatSound(no emitter brain, the alarm entity, en_fHeardDistance)`: every brain in the world info's "brains without a foe" container whose position is **strictly closer than `en_fHeardDistance`** (a 3-D distance from the alarm's position) gets its puppet's threat-sound hook called, which sends it to look for a foe (`brain-senses.md` section 5.1 for the receiving side). `OnCreate` copies the record's `ep_fHeardDistance` into `en_fHeardDistance`; if the alarm's placement is unavailable the log says "Alarm entity returns invalid placement". Other emitters (shots, deaths, tracking a foe) call the same function with their own radius. So **a script "creates" an alarm only by the editor placing it and a macro calling `EmanateThreatSound`; the retail game does neither**.
 
+### 6. What the damage entry does with types 24 and 25 (T01-308)
+
+**Read:** `CPuppetEntity::OnReceiveDamage`, `IsInvulnerable`, `IsInvulnerableAsRider`, `BeInvulnerable`, `RendersIn3rdPerson`, `Get3rdPersonCameraPlacement`; `CPlayerPuppetEntity::OnReceiveDamage`, `IsInvulnerable`; `CPlayerBrainEntity::UsesGodCheat`, `IsInvulnerable`; the "trigger" slot of the entity classes and the machine code of the empty base function. The virtual calls were named from the DLL's export table.
+
+**Neither entry has a rule for type 24 or 25** (**high**). What decides is whether the amount is the lethal one (2,147,483,647). For a hit with a positive amount, in this order (**medium**):
+
+| Protection | Periodic killer (type 24, a normal amount) | Lethal killer or abyss (type 24 or 25, lethal amount) |
+|---|---|---|
+| God cheat (cheats enabled and the player's god flag) | blocked | **blocked** |
+| Invulnerability (below) | blocked | **goes through** |
+| The level's boss puppet (`CWorldInfoEntity.en_henBoss`) | hurt as usual | **never hurt** |
+| Armour | absorbs two thirds, as for any hit | **not consulted and not changed**: health goes to 0 |
+| Difficulty and co-op multipliers | applied (a player on Tourist takes a fifth) | not applied |
+| Mechanism-part shield tool | cannot apply: the record names no hull part for a touch of the body | does not apply (no hull) |
+
+The lethal hit is stopped by invulnerability only for types **22** and **23** (the kill-all cheat and the Serious Bomb). The dealer and alignment gate is skipped for both killer hits: the killer is not a puppet, and the lethal call names the puppet as its own dealer.
+
+**Invulnerability** is any of (**medium**):
+
+- the puppet's own flag, set and cleared by the script command **`BeInvulnerable`** (no argument or a non-zero one sets it, 0 clears it);
+- the rider's rule (`IsInvulnerableAsRider`): a puppet on a seat whose flag protects the rider from non-players, when the dealer is not the ride itself;
+- for a player: the invulnerability power-up, or less than **1.0 s** since the player last rode (`players-session-classes.md` 7.2);
+- for a player, the brain's answer: a **cutscene camera is current** (the world info has one), or, in a multiplayer session, a brain flag that was not identified while the player is not riding.
+
+`IsInvulnerable` has one further condition, tied to the current simulation step, that was not identified.
+
+**The death camera of type 25** (**medium**). A puppet's death type is stored with its placement at death. A dead puppet is drawn in **third person only when that type is 25** (`DMT_ABYSS`). The camera then **stays at the position of death** and turns to look at where the body is now, so the player watches the body fall away. Heading and pitch point from the death position to the body; when the direction is almost vertical (the up component above 0.99 or below -0.99 in size) the heading is 0. After a death of any other type the dead player's view is not switched to third person by this rule.
+
+**The `OnTrigger` of a prop target** (**high**). Only `CAnimatedMoverEntity` and `CChapterInfoEntity` override the trigger function; the base function is empty and the prop, static model and puppet classes use it. A detector whose target is a prop does nothing to it.
+
 ## Invariants
 
 1. `EDamageType` has 25 enumerators with the values of section 1; the killer's two constants 24 and 25 are `DMT_KILLER` and `DMT_ABYSS` in that table.
@@ -93,9 +123,8 @@ So a player must stay **Tf seconds** in a damaging zone to freeze completely, th
 
 ## Open questions
 
-1. **What the damage entry does with types 24 and 25** (invulnerability, armour, god mode, the `BeInvulnerable` script command), the effect of a death type of 25 on the camera, and the `OnTrigger` of a prop target. **T01-308.**
-2. **Which parameter file** (30 s or 60 s freezing) each player uses, the breath puffs and the freezing HUD. **T01-309.**
-3. Run-time confirmation: killer periods, instant kill against god mode, freezing times. T01-174.
+1. **Which parameter file** (30 s or 60 s freezing) each player uses, the breath puffs and the freezing HUD. **T01-309.**
+2. Run-time confirmation: killer periods, instant kill against god mode, freezing times. T01-174.
 
 ## Test vectors
 
