@@ -49,7 +49,6 @@ use ss2_audio_api::{Audio, PlayParams, SoundId, VoiceId, VoiceUpdate};
 use ss2_game::settings::SpeechSettings;
 use ss2_render::{Filter, ImageHandle, ImageRgba8, Renderer, UiFrame, UvRect};
 use ss2_ui::accessibility::SubtitleStyle;
-use ss2_ui::scale::ScreenMetrics;
 use ss2_ui::{Color, Rect, TextAlign, Vec2};
 use ss2_vfs::{Vfs, VfsPath};
 use ss2_video::{Cue, Movie, MovieOutcome, Playback, companion_path, parse_cues, resolve_movie};
@@ -268,7 +267,7 @@ pub(crate) fn text_area(window: (u32, u32)) -> Option<Rect> {
 /// The picture's rectangle in a window of `window` pixels, in the canvas units the screens are drawn in (the whole
 /// window is `ScreenMetrics::visible_area`): the largest rectangle of the picture's shape, centred.
 pub(crate) fn picture_rect(window: (u32, u32), aspect: f32) -> Option<Rect> {
-    let metrics = ScreenMetrics::for_window(window.0, window.1)?;
+    let metrics = crate::window_metrics(window.0, window.1)?;
     Some(letterbox(metrics.visible_area(), aspect))
 }
 

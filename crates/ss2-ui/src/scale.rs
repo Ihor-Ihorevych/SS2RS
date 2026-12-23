@@ -150,10 +150,20 @@ impl ScreenMetrics {
     }
 
     /// The metrics of a window with the default settings ([`AspectMode::Expand`], the UI at its design size)
-    /// and an operating-system scale of 100 %: what the app uses until the settings screen (T10-012b) offers the
-    /// choices.
+    /// and an operating-system scale of 100 %.
     pub fn for_window(width_px: u32, height_px: u32) -> Option<Self> {
-        Self::new(width_px, height_px, 1.0, &ScaleSettings::default())
+        Self::scaled(width_px, height_px, 1.0)
+    }
+
+    /// The metrics of a window with the player's UI size `user_scale` (0.5 to 1.0) and the whole window as the
+    /// canvas. The app lays its screens out with these and the renderer draws with the same (T10-057), so what is
+    /// drawn is where the pointer finds it.
+    pub fn scaled(width_px: u32, height_px: u32, user_scale: f32) -> Option<Self> {
+        let settings = ScaleSettings {
+            aspect: AspectMode::Expand,
+            user_scale,
+        };
+        Self::new(width_px, height_px, 1.0, &settings)
     }
 
     /// The 1920 by 1080 area that is always fully visible, centred in the canvas.

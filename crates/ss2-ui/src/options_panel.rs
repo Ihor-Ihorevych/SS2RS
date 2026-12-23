@@ -1127,14 +1127,14 @@ impl OptionsPanel {
         }
     }
 
+    /// Whether a slider is being dragged: a setting that moves the page itself waits for the release (T10-057).
+    pub fn is_dragging(&self) -> bool {
+        self.dragging.is_some()
+    }
+
     fn draw_confirm(&self, list: &mut DrawList) {
         list.quads.push(Quad {
-            rect: Rect {
-                x: 0.0,
-                y: 0.0,
-                w: CANVAS_W,
-                h: CANVAS_H,
-            },
+            rect: crate::geometry::COVER,
             color: theme::SHADE,
         });
         let panel = Rect {

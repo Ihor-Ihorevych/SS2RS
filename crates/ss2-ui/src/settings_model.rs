@@ -147,6 +147,8 @@ pub enum ValueFormat {
     Percent,
     /// The value followed by a unit: `90°`, `16x`.
     Suffix(&'static str),
+    /// A choice shown in the player's words: the stored name and what is shown for it.
+    Words(&'static [(&'static str, &'static str)]),
 }
 
 /// One row of a settings screen, as the screen's owner describes it.
@@ -973,7 +975,13 @@ fn format_value(row: &RowSpec, text: &str) -> String {
                 "Off".to_owned()
             }
         }
-        RowKind::Choice(_) => format!("{}{suffix}", humanize(text)),
+        RowKind::Choice(_) => match row.format {
+            ValueFormat::Words(words) => words
+                .iter()
+                .find(|(name, _)| *name == text)
+                .map_or_else(|| humanize(text), |(_, shown)| (*shown).to_owned()),
+            _ => format!("{}{suffix}", humanize(text)),
+        },
         RowKind::Range { .. } => match (row.format, text.parse::<f32>()) {
             (ValueFormat::Percent, Ok(v)) => format!("{}%", (v * 100.0).round()),
             _ => format!("{text}{suffix}"),
