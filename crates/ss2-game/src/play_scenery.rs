@@ -2,7 +2,7 @@
 //! scene is given the models its breakable placements turn into, the game its roster, and the
 //! static collision world follows the breaks.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ss2_core::math::Vec3;
 use ss2_render_api::{Aabb, Transform};
@@ -58,6 +58,74 @@ fn placed_model(scene: &LevelScene, at: PlacementRef) -> Option<(&str, Option<&C
             Some((&model.name, model.collision.as_ref()))
         }
     }
+}
+
+/// What baked placement `at` draws, for one without a skeleton.
+fn drawn_model(scene: &LevelScene, at: PlacementRef) -> Option<&ModelData> {
+    match at {
+        PlacementRef::Static(i) => scene.models.get(scene.instances.get(i)?.model as usize),
+        PlacementRef::Animated(_) => None,
+    }
+}
+
+/// What the game's roster needs of the static models of `serials`, which cannot break and are to tell of a hit
+/// (T09-261).
+fn telling_setups(scene: &LevelScene, serials: &BTreeSet<u32>) -> Vec<StaticSetup> {
+    let mut setups: BTreeMap<u32, StaticSetup> = BTreeMap::new();
+    // Set apart: hit by the boxes of its parts.
+    for (serial, model, at) in movable_models(scene) {
+        if serials.contains(&serial) {
+            let is = |m: &&ModelData| m.name.eq_ignore_ascii_case(model);
+            let fixed = scene.models.iter().find(is);
+            let animated = scene
+                .skinned_models
+                .iter()
+                .find(|m| m.name.eq_ignore_ascii_case(model));
+            let collision = fixed
+                .and_then(|m| m.collision.as_ref())
+                .or_else(|| animated.and_then(|m| m.collision.as_ref()));
+            let bounds = bounds_of(collision, fixed, at)
+                .unwrap_or_else(|| Aabb::new(at.translation, at.translation));
+            setups
+                .entry(serial)
+                .or_insert_with(|| StaticSetup::telling(serial, model, bounds, 0..0));
+        }
+    }
+    if serials.iter().all(|s| setups.contains_key(s)) {
+        return setups.into_values().collect();
+    }
+    // Baked: hit by its triangles of the static world.
+    let owners = ss2_world::collision::entity_triangles(scene).unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "T09-261: no owners of the level's collision");
+        Vec::new()
+    });
+    let fixed = (0..scene.instances.len()).map(PlacementRef::Static);
+    let animated = (0..scene.skinned_instances.len()).map(PlacementRef::Animated);
+    for placement in fixed.chain(animated) {
+        let Some((at, _, Some(serial))) = scene.placement(placement) else {
+            continue;
+        };
+        if !serials.contains(&serial) || setups.contains_key(&serial) {
+            continue;
+        }
+        let Some((model, collision)) = placed_model(scene, placement) else {
+            continue;
+        };
+        let bounds = bounds_of(collision, drawn_model(scene, placement), at)
+            .unwrap_or_else(|| Aabb::new(at.translation, at.translation));
+        // The triangles of its placements one after another.
+        let triangles = owners
+            .iter()
+            .filter(|(owner, _)| *owner == serial)
+            .map(|(_, range)| range.clone())
+            .reduce(|a, b| if a.end == b.start { a.start..b.end } else { a })
+            .unwrap_or(0..0);
+        setups.insert(
+            serial,
+            StaticSetup::telling(serial, model, bounds, triangles),
+        );
+    }
+    setups.into_values().collect()
 }
 
 /// The box around `collision` (or, without it, around what `model` draws) placed at `at`: around
@@ -174,14 +242,7 @@ fn static_setups(vfs: &dyn Vfs, scene: &LevelScene) -> Vec<StaticSetup> {
         };
         let mut phases = chains.of(vfs, name);
         phases.truncate(breakable.phases.len() + 1);
-        let drawn = match breakable.placement {
-            PlacementRef::Static(i) => scene
-                .instances
-                .get(i)
-                .and_then(|p| scene.models.get(p.model as usize)),
-            PlacementRef::Animated(_) => None,
-        };
-        let first = bounds_of(collision, drawn, at)
+        let first = bounds_of(collision, drawn_model(scene, breakable.placement), at)
             .unwrap_or_else(|| Aabb::new(at.translation, at.translation));
         let later = breakable.phases.iter().map(|&m| {
             let model = scene.models.get(m as usize);
@@ -255,10 +316,20 @@ impl PlaySession {
 
     /// Make the breaks asked for and let the static collision world follow them.
     pub(super) fn settle_scenery(&mut self) {
+        // T09-261: what a script asked to tell of a hit.
+        let asked = self.gameplay.take_unheard_statics();
+        if !asked.is_empty() {
+            let setups = telling_setups(&self.scene, &asked);
+            self.gameplay.register_static_breakables(setups);
+        }
         let changes = self.gameplay.settle_scenery();
         self.physics.set_static_solid(&changes);
     }
 }
+
+#[cfg(test)]
+#[path = "play_scenery_tests.rs"]
+mod level_tests;
 
 #[cfg(test)]
 mod tests {

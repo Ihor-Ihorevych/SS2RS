@@ -584,6 +584,11 @@ pub trait DamageTarget {
     fn owns_triangle(&self, _triangle: u32) -> bool {
         false
     }
+    /// Whether a blast reaches this target at all (`CanReceiveRangeDamage`); what it touches directly is hit all the
+    /// same. `true` by default.
+    fn takes_area_damage(&self) -> bool {
+        true
+    }
     /// How fast the target is moving, for a homing projectile's lead (`SeekParams::prediction_ratio`).
     /// Zero by default: this engine's puppets are moved by their own AI step, not by a velocity
     /// the projectile could read, so a target that does not say anything is taken as standing
@@ -714,7 +719,8 @@ pub fn apply_explosion(
                 .into_iter()
                 .map(|p| ((p - centre).length(), p))
                 .filter(|&(d, _)| {
-                    explosion.area_damage != 0.0
+                    t.takes_area_damage()
+                        && explosion.area_damage != 0.0
                         && (d < explosion.damage_falloff || d <= explosion.damage_hotspot)
                 })
                 .filter(|&(_, p)| blast_reaches(world, centre, p, Some(&**t)))

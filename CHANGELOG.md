@@ -107,8 +107,6 @@ mod author.
 - Co-op: a second player who gets into a vehicle, a turret or onto a mount now sees it from behind, with its health and shots left, and the others see that player sitting in it instead of standing. A second player who carries a barrel no longer has the gun up and firing as well.
 - Co-op: the second player sees how frozen they are; before, the cold took their health without a word.
 - The weapon in your hands moves smoothly from one animation to the next instead of jumping after a shot, a reload or a draw.
-- The repair items of the last fight mend the ship you fly.
-- Picking up a power-up or a key no longer writes a line of its own on the HUD: the original has none.
 - Rolling balls that are thrown into the level (Land of Giants, Chan's palace, Sky Islands) fly out of their launcher and roll on where they land, instead of dropping where they appear.
 - Third-person view: shots go to the enemy under the crosshair, not below him when the wall behind is far away, and the camera no longer looks through closed doors and big props.
 - Co-op: a portal takes only who walks into its doorway, not everyone who passes close by.
@@ -119,6 +117,9 @@ mod author.
 - Enemies and other characters who stay under water now run out of breath and drown.
 - Crates, barrels and chairs turn over when a shot or a blast hits them hard enough, and balls roll; "Press E to take" now shows only over the few things the original says it of (any other can still be taken).
 - Patrolling enemies follow their routes as in the original: on six levels some patrol points were read in the wrong place, and an enemy now stands still before it sets off on its patrol.
+- Secrets that wait for a shot at a piece of scenery work: the rabbit targets, the talking doll, the mushrooms, the arena's switch and others.
+- The repair items of the last fight mend the ship you fly.
+- Picking up a power-up or a key no longer writes a line of its own on the HUD: the original has none.
 - Hits on the dead skeleton, the mutilated Gnaar and a rope follow the original's hulls (the skeleton is still drawn in its rest pose), and a prop set to be active falls at level start if nothing holds it. The props whose models are stored in the level itself (`dm_metropolis`) are now drawn and can be hit (T09-154).
 - Whether a crate, a barrel or a broken piece floats now depends on what it is made of, as in the original, and it bobs in the water before it lies still.
 - Launch pads now throw the pickups and loose objects that touch them, not only you and the enemies.
