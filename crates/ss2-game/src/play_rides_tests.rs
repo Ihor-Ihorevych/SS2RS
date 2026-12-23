@@ -37,6 +37,7 @@ fn session() -> (PlaySession, ss2_sim::EntityId) {
         icon: None,
         ammo_icon: None,
         gun_pivot: None,
+        gun_limits: None,
     })
 }
 
@@ -165,6 +166,7 @@ fn a_walking_ride_with_a_brain_stays_put_under_the_player() {
         icon: None,
         ammo_icon: None,
         gun_pivot: None,
+        gun_limits: None,
     });
     // A walking character with a brain, as the level's dinosaurs are.
     s.gameplay.puppet_mut(ride).unwrap().passive = false;
@@ -214,6 +216,7 @@ fn a_driven_walker_goes_at_its_speed_and_stops() {
         icon: None,
         ammo_icon: None,
         gun_pivot: None,
+        gun_limits: None,
     });
     s.gameplay.puppet_mut(ride).unwrap().passive = false;
     press_use(&mut s);
@@ -311,6 +314,7 @@ fn the_fire_key_shoots_a_turret_gun_and_shows_it() {
         icon: None,
         ammo_icon: None,
         gun_pivot: None,
+        gun_limits: None,
     });
     press_use(&mut s);
     assert_eq!(s.riding(), Some(ride));
@@ -381,6 +385,7 @@ fn the_ride_camera_hangs_over_the_ride_s_eyes() {
         icon: None,
         ammo_icon: None,
         gun_pivot: None,
+        gun_limits: None,
     });
     press_use(&mut s);
     assert_eq!(s.riding(), Some(ride));
@@ -453,6 +458,7 @@ fn getting_on_and_off_plays_the_seat_s_sequences() {
         icon: None,
         ammo_icon: None,
         gun_pivot: None,
+        gun_limits: None,
     });
     s.rider_clips = Some(Arc::new(crate::model_clips::ModelClips::with_clips([(
         "Ride".to_string(),
@@ -524,6 +530,7 @@ fn the_player_s_turret_speeds_up_as_it_turns() {
         icon: None,
         ammo_icon: None,
         gun_pivot: None,
+        gun_limits: None,
     });
     press_use(&mut s);
     assert_eq!(s.riding(), Some(ride));
@@ -584,6 +591,7 @@ fn the_player_gets_back_into_a_turret_while_looking_at_its_gun() {
         icon: None,
         ammo_icon: None,
         gun_pivot: None,
+        gun_limits: None,
     });
     let hull = &mut s.gameplay.puppet_mut(ride).unwrap().hull;
     (hull.radius, hull.bottom, hull.top) = (0.5, 0.0, 0.57);
@@ -652,6 +660,7 @@ fn a_hovercraft_banks_into_its_turns_and_rights_itself() {
         icon: None,
         ammo_icon: None,
         gun_pivot: None,
+        gun_limits: None,
     });
     press_use(&mut s);
     assert!(bank_of(&s, ride).abs() < 1e-3, "level at first");
@@ -750,6 +759,7 @@ fn a_hovercraft_with_a_joint_leans_about_its_mass_centre() {
         icon: None,
         ammo_icon: None,
         gun_pivot: None,
+        gun_limits: None,
     });
     press_use(&mut s);
     for _ in 0..60 {
@@ -846,6 +856,7 @@ fn a_turret_gun_tilts_to_the_look_at_its_acceleration() {
         icon: None,
         ammo_icon: None,
         gun_pivot: Some(Vec3::Y),
+        gun_limits: None,
     });
     press_use(&mut s);
     let pitch = |s: &PlaySession| s.gameplay.puppet(ride).unwrap().gun.pitch;
@@ -914,6 +925,7 @@ fn aircraft(gun: Option<crate::rides::RideGun>) -> RideProfile {
         icon: None,
         ammo_icon: None,
         gun_pivot: None,
+        gun_limits: None,
     }
 }
 
@@ -1110,6 +1122,7 @@ fn a_hovercraft_jumps_and_bobs_on_its_spring() {
         icon: None,
         ammo_icon: None,
         gun_pivot: None,
+        gun_limits: None,
     });
     press_use(&mut s);
     for _ in 0..30 {
@@ -1180,6 +1193,7 @@ fn dino_like(
         icon: None,
         ammo_icon: None,
         gun_pivot: None,
+        gun_limits: None,
     });
     s.gameplay.puppet_mut(ride).unwrap().passive = false;
     press_use(&mut s);

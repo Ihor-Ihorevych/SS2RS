@@ -57,6 +57,7 @@ fn world(placed: f32, file: PuppetBody) -> (GameplayWorld, EntityId) {
     let resolved = ResolvedPuppet {
         turn_rate: None,
         gun_accel: None,
+        gun_limits: None,
         kill_score: 0,
         sniper_multiplier: 1.0,
         attack: EnemyAttackProfile::fallback(&AiProfile::default()),

@@ -114,6 +114,7 @@ pub mod think_rate;
 pub mod third_person;
 pub mod triggers;
 pub mod turret;
+pub mod turret_joint;
 pub mod way_markers;
 pub mod weapon_contact;
 pub mod weapon_data;

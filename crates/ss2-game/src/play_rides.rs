@@ -22,6 +22,10 @@
 //! T09-225: a hovercraft banks into its turns and side steps ([`crate::rides::Lean`]), a turret's gun
 //! tilts to the way the player looks, at the gun's own acceleration, and its muzzles tilt with it.
 //!
+//! T09-245: a ride tilted past 80 degrees refuses the player and rights itself
+//! ([`crate::entities::GameplayWorld::fix_ride`]; the prompt over it says "to fix"), and the
+//! eye of a gunner tilts with his gun ([`crate::entities::GameplayWorld::seat_point`]).
+//!
 //! T09-238: a driven ride that is a kicker (the rolling ball) kicks what it runs into
 //! ([`crate::entities::GameplayWorld::kick_from_ride`]); the kills are the player's.
 
@@ -244,6 +248,11 @@ impl PlaySession {
         let (ride, seat) = self
             .gameplay
             .ride_to_board(camera.position, camera.forward())?;
+        // T09-245: a tilted ride refuses him and rights itself (`PossesRide`, `AutoFixRide`).
+        if !self.gameplay.ride_is_fixed(ride) {
+            self.gameplay.fix_ride(ride);
+            return Some(ride);
+        }
         if !self.enter_ride(ride, seat) {
             return None;
         }
@@ -311,6 +320,14 @@ impl PlaySession {
             .map(|(ride, _)| ride)
     }
 
+    /// Whether the ride [`Self::ride_to_enter`] names is tilted too far to get into (T09-245): the
+    /// prompt over it says "to fix" and the use key rights it.
+    #[must_use]
+    pub fn ride_to_fix(&self) -> bool {
+        self.ride_to_enter()
+            .is_some_and(|ride| !self.gameplay.ride_is_fixed(ride))
+    }
+
     /// Sit the player in seat `seat` of `ride` at once (the use key picks both; a tool or a test
     /// names them).
     pub fn enter_ride(&mut self, ride: EntityId, seat: usize) -> bool {
@@ -356,7 +373,11 @@ impl PlaySession {
             spin: 0.0,
             bank: 0.0,
             bank_speed: 0.0,
-            tilt: crate::turret::GunMotion::default(),
+            tilt: crate::turret::GunMotion {
+                // T09-245: as far as the model's joint lets it.
+                limits: self.gameplay.ride_profile(ride).and_then(|p| p.gun_limits),
+                ..crate::turret::GunMotion::default()
+            },
             turning: crate::facing::Turning::default(),
             thrust: true,
             hover: match self.gameplay.ride_profile(ride).map(|p| p.kind) {
@@ -481,8 +502,7 @@ impl PlaySession {
     /// Where the player's eyes are in its seat.
     fn seat_eye(&self) -> Option<Vec3> {
         let (ride, seat) = self.gameplay.ride_of(self.me())?;
-        let at = self.gameplay.ride_profile(ride)?.seats.get(seat)?.at;
-        Some(self.gameplay.ride_point(ride, at)? + Vec3::Y * SITTING_EYE)
+        Some(self.gameplay.seat_point(ride, seat)? + Vec3::Y * SITTING_EYE)
     }
 
     /// One tick in the ride instead of walking.
