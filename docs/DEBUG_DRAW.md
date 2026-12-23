@@ -63,9 +63,8 @@ was given).
 
 The `r_debug` console command (`ss2_render_api::DebugConsole`) follows `ss2_game::cheats::Cheats`'s own pattern: a handle sharing
 state with the closure registered on a `ss2_core::console::Console`, applied to a `DebugDraw` once a tick with
-`DebugConsole::apply`. **Not wired into `ss2-app` itself**: nothing in `ss2-app` owns a `Console` yet (`Cheats` is in the same
-position), so hooking either into the running game, and the dev-console UI widget (`ss2_ui::devconsole`) that would show its
-replies, is split off to whichever task gives `ss2-app` its console loop.
+`DebugConsole::apply`. In `ss2-app` the developer console registers it (T10-134) with `gameplay` on at start, and the level applies it
+before the debug lines are drawn. Only the `gameplay` category draws anything there; the others have no caller in the app yet.
 
 ## Tests
 
@@ -84,5 +83,5 @@ byte-wise label cut, a depth compare swapped between the two pipelines) each fai
 
 ## Not covered
 
-A frustum shape (`Frustum` keeps planes, not corners); wiring `r_debug`/`Cheats` into `ss2-app`'s own console loop (above).
+A frustum shape (`Frustum` keeps planes, not corners); calling the `physics`, `net` and other drawing helpers from `ss2-app`.
 `RenderWorld` is unchanged (the recorder is separate, so the render contract of RFC 0002 did not change).

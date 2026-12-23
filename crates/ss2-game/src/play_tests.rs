@@ -4008,3 +4008,145 @@ fn auto_aim_chooses_an_enemy_s_solid_projectile_under_the_view_ray_only() {
     wide.look_at(camera.position + camera.forward() * 6.0 + camera.rotation * Vec3::X);
     assert_eq!(wide.auto_aimed(), None);
 }
+
+// ---- T10-134: what the console's cheat commands do to a session -----------------------------
+
+fn bullet(amount: f32) -> Damage {
+    Damage {
+        amount,
+        damage_type: DamageType::Bullet,
+        dealer: Dealer::World,
+        direction: Vec3::NEG_Z,
+        point: Vec3::ZERO,
+    }
+}
+
+fn bare_weapons() -> crate::weapon_switch::PlayerWeapons {
+    crate::weapon_switch::PlayerWeapons::new(
+        crate::weapon_switch::OwnedWeapons::EMPTY,
+        crate::weapon_switch::AutoChangeWeapon::Off,
+        12,
+        &mut crate::weapon_data::WeaponDataCache::new(false),
+        &ss2_vfs::MemoryVfs::new(),
+    )
+}
+
+#[test]
+fn god_mode_takes_no_hit_until_it_is_off_and_marks_the_level_cheated() {
+    let mut s = session();
+    s.set_cheats(false, false);
+    assert!(
+        !s.level_statistics(0).cheated,
+        "nothing on, nothing cheated"
+    );
+    s.set_cheats(true, false);
+    assert!(s.level_statistics(0).cheated);
+    let health = s.health();
+    s.apply_damage_to_player(bullet(20.0));
+    assert_eq!(s.health(), health);
+    s.set_cheats(false, false);
+    s.apply_damage_to_player(bullet(20.0));
+    assert!(s.health() < health);
+    assert!(s.level_statistics(0).cheated, "it stays cheated");
+}
+
+#[test]
+fn notarget_hides_the_player_from_the_enemies() {
+    let mut s = session();
+    assert_eq!(s.huntable_players().len(), 1);
+    s.set_cheats(false, true);
+    assert!(s.huntable_players().is_empty());
+    assert!(s.level_statistics(0).cheated);
+}
+
+#[test]
+fn noclip_flies_and_lands_again_and_marks_the_level_cheated() {
+    let mut s = session();
+    assert!(s.cheat_flying(false));
+    assert!(!s.level_statistics(0).cheated, "walking is no cheat");
+    assert!(s.cheat_flying(true));
+    assert_eq!(s.mode(), Mode::Fly);
+    assert!(s.level_statistics(0).cheated);
+    assert!(s.cheat_flying(false));
+    assert_eq!(s.mode(), Mode::Walk);
+    // The dead take no fly key, and no noclip either.
+    s.set_respawn_on_fire(true);
+    s.apply_damage_to_player(bullet(100_000.0));
+    assert!(!s.cheat_flying(true));
+    assert_eq!(s.mode(), Mode::Walk);
+}
+
+#[test]
+fn kill_all_kills_every_puppet_and_marks_the_level_cheated() {
+    let mut s = session();
+    let cam = s.camera();
+    for (i, off) in [2.0f32, 4.0].iter().enumerate() {
+        spawn_test_puppet(&mut s, 10 + i as u32, cam.position + cam.forward() * *off);
+    }
+    assert_eq!(s.cheat_kill_all(), 2);
+    assert_eq!(s.gameplay.puppet_count(), 0);
+    assert!(s.level_statistics(0).cheated);
+}
+
+#[test]
+fn skip_ends_a_level_that_names_a_next_one() {
+    let mut s = session();
+    assert!(!s.cheat_skip_level(), "the test room has none");
+    assert!(!s.level_statistics(0).cheated);
+    let record = Record {
+        placement: Some(Transform::from_translation([0.0, 0.0, 0.0])),
+        ..Record::new(1, "CChapterInfoEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(1))
+    .member(
+        "CChapterInfoEntity",
+        "4",
+        RecordValue::Text("Levels/1_2_Next/1_2_Next.wld".into()),
+    );
+    s.gameplay.spawn_records(&[record]);
+    assert_eq!(s.level_exit(), None);
+    assert!(s.cheat_skip_level());
+    assert_eq!(s.level_exit(), Some("Levels/1_2_Next/1_2_Next.wld"));
+    assert!(s.level_statistics(0).cheated);
+}
+
+#[test]
+fn give_hands_out_health_armour_weapons_and_ammunition() {
+    use crate::weapon_data::AmmoKind;
+    let mut s = session();
+    s.set_vitals(10.0, 0.0);
+    s.cheat_give(None, "health", 25).unwrap();
+    s.cheat_give(None, "Armor", 30).unwrap();
+    assert_eq!((s.health(), s.vitals().armor()), (35.0, 30.0));
+    assert!(s.level_statistics(0).cheated);
+
+    let mut w = bare_weapons();
+    s.cheat_give(Some(&mut w), "rocketlauncher", 1).unwrap();
+    assert!(w.owned().contains(6));
+    s.cheat_give(Some(&mut w), "cannonballs", 3).unwrap();
+    assert_eq!(w.ammo().count(AmmoKind::CannonBalls), 3);
+    s.cheat_give(Some(&mut w), "all", 1).unwrap();
+    for index in crate::weapon_data::player_weapon_indices() {
+        assert!(w.owned().contains(index), "weapon {index}");
+    }
+    for kind in AmmoKind::ALL {
+        assert_eq!(w.ammo().count(kind), w.ammo().most(kind), "{kind:?}");
+    }
+}
+
+#[test]
+fn give_refuses_what_it_cannot_hand_out_and_then_cheats_nothing() {
+    let mut s = session();
+    let mut w = bare_weapons();
+    assert!(s.cheat_give(Some(&mut w), "banana", 1).is_err());
+    assert!(s.cheat_give(None, "uzi", 1).is_err(), "no weapons here");
+    assert!(s.cheat_give(None, "all", 1).is_err());
+    assert!(!s.level_statistics(0).cheated);
+    s.set_respawn_on_fire(true);
+    s.apply_damage_to_player(bullet(100_000.0));
+    assert!(!s.vitals().is_alive());
+    assert!(
+        s.cheat_give(None, "health", 100).is_err(),
+        "the dead get nothing"
+    );
+}

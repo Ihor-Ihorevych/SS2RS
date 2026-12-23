@@ -64,7 +64,7 @@ use ss2_world::scene::LevelScene;
 use crate::controls::{self, KeyMap};
 use crate::crosshair::{CrosshairChoice, keep_unchosen};
 use crate::cutscene_view::CutsceneView;
-use crate::dev_console::{self, ConsoleRequest, DevConsole};
+use crate::dev_console::{self, ConsoleRequest, DevConsole, Picture};
 use crate::door_render::{self, DoorDraws, DoorModelCache};
 use crate::frame_limit::FrameLimiter;
 use crate::frame_stats::{self, FrameStats, Stage};
@@ -97,6 +97,8 @@ use ss2_game::save_game::SaveGame;
 use ss2_ui::hud::messages::Talker;
 use ss2_ui::statistics_screen::StatisticsSound;
 
+#[path = "app_cheats.rs"]
+mod cheats;
 #[path = "app_console_audio.rs"]
 mod console_audio;
 #[path = "app_coop_menu.rs"]
@@ -1349,9 +1351,7 @@ impl App {
         // Deathmatch sessions are not modeled yet, so this is always the single-player table
         // (`docs/re/weapon-pickups.md` section 2) — the saw, the zap gun and the Colt.
         let mut weapon_cache = WeaponDataCache::new(false);
-        // T09-039: no console exists yet to drive `r_debug gameplay` (`docs/DEBUG_DRAW.md`'s own
-        // "not wired into ss2-app itself"), so this overlay is simply left on for the whole
-        // session — the only way to see the feature at all until that console lands.
+        // T09-039: which overlays are on is `r_debug`'s (the gameplay one unless switched off).
         let mut debug_draw = DebugDraw::new(4096, 0);
         debug_draw.overlays_mut().set(DebugCategory::Gameplay, true);
         // T07-091: the loading thread has usually made the session and its effects already.
@@ -4320,6 +4320,7 @@ impl App {
                     .set_power_ups(hud_view::power_ups(&playing.session.active_power_ups()));
                 // The debug lines, freshly drawn from the session's own state every frame.
                 playing.debug_draw.clear();
+                self.dev.apply_debug(&mut playing.debug_draw);
                 draw_shot_marks(
                     &mut playing.debug_draw,
                     playing.session.projectiles(),
@@ -4727,9 +4728,8 @@ impl App {
         }
         // T10-007b: the console and the frame-rate overlay, over whatever is drawn.
         let dev_overlay = self.with_keyboard(self.dev.overlay());
-        let rendered = {
+        let (rendered, picture) = {
             profiling::profile_scope!("render");
-            let over = |frame| dev_console::with_overlay(frame, dev_overlay.as_ref());
             if let Some(overlay) = &dev_overlay
                 && world.is_none()
                 && !skinned
@@ -4747,25 +4747,30 @@ impl App {
                     self.coop_ux.page.set(renderer, &self.levels, None);
                 }
             }
-            self.renderer.as_mut().map(|renderer| match &world {
-                Some(camera) if !self.hud.frame().is_empty() || dev_overlay.is_some() => renderer
-                    .render_world_with_frame(
-                        camera,
-                        &self.draw_list,
-                        &over(self.hud.frame()),
-                        clear,
-                    ),
-                Some(camera) => renderer.render_world(camera, &self.draw_list, clear),
-                None if movie_shown => match &self.movie {
-                    Some(movie) => renderer.render_frame(&over(movie.frame()), clear),
-                    None => renderer.render(&self.draw_list, clear),
-                },
-                None if loading_shown => {
-                    renderer.render_frame(&over(self.loading_screen.frame()), clear)
-                }
-                None if skinned => renderer.render_frame(&over(self.menu_view.frame()), clear),
-                None => renderer.render(&self.draw_list, clear),
-            })
+            let screen = match () {
+                () if movie_shown => self.movie.as_ref().map(|movie| movie.frame()),
+                () if loading_shown => Some(self.loading_screen.frame()),
+                () if skinned => Some(self.menu_view.frame()),
+                () => None,
+            };
+            let picture = dev_console::picture(
+                world.is_some(),
+                self.hud.frame(),
+                screen,
+                dev_overlay.as_ref(),
+            );
+            let rendered = self
+                .renderer
+                .as_mut()
+                .map(|renderer| match (&world, &picture) {
+                    (Some(camera), Picture::WorldFrame(frame)) => {
+                        renderer.render_world_with_frame(camera, &self.draw_list, frame, clear)
+                    }
+                    (Some(camera), _) => renderer.render_world(camera, &self.draw_list, clear),
+                    (None, Picture::Frame(frame)) => renderer.render_frame(frame, clear),
+                    (None, _) => renderer.render(&self.draw_list, clear),
+                });
+            (rendered, picture)
         };
         frame_stats::lap(&mut self.stats, Stage::Render, rendering);
         if let Some(Err(e)) = rendered {
@@ -4776,21 +4781,15 @@ impl App {
         if self.capture_pending && self.canvas().is_some() {
             self.capture_pending = false;
             if let (Some(renderer), Some(dir)) = (&mut self.renderer, &self.screenshot_dir) {
-                let image = match &world {
-                    Some(camera) if !self.hud.frame().is_empty() => renderer
-                        .render_world_with_frame_to_image(
-                            camera,
-                            &self.draw_list,
-                            self.hud.frame(),
-                            clear,
-                        ),
-                    Some(camera) => {
+                // The picture that was just shown, the console and the overlays with it.
+                let image = match (&world, &picture) {
+                    (Some(camera), Picture::WorldFrame(frame)) => renderer
+                        .render_world_with_frame_to_image(camera, &self.draw_list, frame, clear),
+                    (Some(camera), _) => {
                         renderer.render_world_to_image(camera, Some(&self.draw_list), clear)
                     }
-                    None if skinned => {
-                        renderer.render_frame_to_image(self.menu_view.frame(), clear)
-                    }
-                    None => renderer.capture_frame(Some(&self.draw_list), clear),
+                    (None, Picture::Frame(frame)) => renderer.render_frame_to_image(frame, clear),
+                    (None, _) => renderer.capture_frame(Some(&self.draw_list), clear),
                 };
                 let capture = image
                     .map_err(|error| error.to_string())
@@ -5080,6 +5079,7 @@ impl AppHandler for App {
         self.clock += frame.delta;
         self.dev.record_frame(frame.delta);
         self.run_console_requests();
+        self.cheats_tick();
         self.console_audio_tick();
         self.touch_tick();
         self.keyboard_tick(frame.delta.as_secs_f32());
