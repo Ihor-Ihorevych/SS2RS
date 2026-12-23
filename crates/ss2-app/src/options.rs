@@ -166,6 +166,10 @@ pub(crate) fn panel(
         }
         crate::net_options::load(&mut screen, net.prefs, net.net_graph);
         screen.set_choices(LANGUAGE_ROW, language_words(net.languages, &game.language));
+        // A phone starts below the full render scale, and choosing a quality preset there keeps to it.
+        if cfg!(target_os = "android") {
+            screen.cap_presets("render_scale", crate::app::PHONE_RENDER_SCALE);
+        }
         Ok(screen)
     }) {
         Ok(mut screen) => match options_hub(&screen) {

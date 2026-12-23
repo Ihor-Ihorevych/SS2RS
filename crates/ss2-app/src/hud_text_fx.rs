@@ -11,12 +11,13 @@ use ss2_vfs::{Vfs, VfsPath};
 
 const DIR: &str = "content/serioussam2/misc/texteffects";
 
-/// Read the effect files of the pickup line, the extra life message and the three conversation lines.
+/// Read the effect files of the pickup line, the extra life message, the left weapon's choice and the three conversation lines.
 pub(crate) fn load(vfs: &dyn Vfs) -> TextEffects {
     let read = |name: &str| read_file(vfs, &format!("{DIR}/{name}.tfx"));
     TextEffects {
         pickup: read("itempicked"),
         extra_life: read("extralife"),
+        choose_left: read("changeleftweapon"),
         player: read("playerconversation"),
         puppet: read("puppetconversation"),
         netricsa: read("netricsaconversation"),
@@ -154,5 +155,15 @@ mod tests {
             assert_eq!(c.position, (320.0, 386.0));
             assert!(c.background[3] > 0.0);
         }
+    }
+
+    /// Data-gated: the left weapon's line is read with its letters' effects.
+    #[test]
+    fn the_left_weapon_choice_has_its_effect() {
+        let dir = ss2_testkit::require_game_data!();
+        let game = crate::level_session::GameData::open(&dir).expect("the install mounts");
+        let choose = load(game.vfs()).choose_left.expect("changeleftweapon.tfx");
+        assert!(choose.duration() > 0.0 && !choose.letters.is_empty());
+        assert!(choose.at(0.5, false).is_some());
     }
 }

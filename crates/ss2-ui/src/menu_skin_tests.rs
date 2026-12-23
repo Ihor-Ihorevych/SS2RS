@@ -608,3 +608,53 @@ fn the_about_page_has_the_frame_of_the_other_pages_and_its_back_entry() {
     menu.handle(UiInput::PointerReleased(middle));
     assert_eq!(menu.screen(), ScreenId::Title);
 }
+
+#[test]
+fn a_slider_and_a_key_row_stand_in_boxes_and_a_press_at_the_fill_s_end_keeps_the_value() {
+    use crate::settings_model::{RowKind, RowSpec, SettingsScreen, TabSpec};
+    let range = RowKind::Range {
+        min: 0.0,
+        max: 1.0,
+        step: 0.1,
+    };
+    let rows = vec![
+        RowSpec::new("volume", "Volume", range, "0.7"),
+        RowSpec::new("key_use", "Use", RowKind::Key, "F"),
+    ];
+    let screen = SettingsScreen::new(vec![TabSpec::new("Audio", rows)], 15.0).unwrap();
+    let mut menu = options_menu();
+    menu.set_options_panel(crate::options_panel::OptionsPanel::new(screen));
+    let mut frame = HudFrame::default();
+    assert!(skin().draw(&menu, 0.25, &mut frame));
+    let rects = |wanted: MenuImage| -> Vec<Rect> {
+        frame
+            .cmds
+            .iter()
+            .filter_map(|c| match c {
+                HudCmd::Image { image, rect, .. } if *image == HudImage::Menu(wanted) => {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    // The slider's box, its filled part and the key's box.
+    assert_eq!(rects(MenuImage::TextBoxTile).len(), 2);
+    assert_eq!(rects(MenuImage::TextBoxTileFill).len(), 1);
+    // Nine ticks, and the filled part ends where the value is.
+    assert_eq!(rects(MenuImage::BarMarker).len(), 9);
+    let fill = rects(MenuImage::TextBoxTileFill)[0];
+    let ends = rects(MenuImage::TextBoxCornerFill);
+    let right = ends
+        .iter()
+        .map(|r| r.x + r.w)
+        .fold(fill.x + fill.w, f32::max);
+    let at = Vec2 {
+        x: right,
+        y: fill.y + fill.h / 2.0,
+    };
+    let mut panel = menu.options_panel().unwrap().clone();
+    panel.handle(UiInput::PointerPressed(at));
+    panel.handle(UiInput::PointerReleased(at));
+    assert_eq!(panel.view().rows[0].value, "0.7");
+}

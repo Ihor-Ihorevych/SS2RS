@@ -69,6 +69,9 @@ const WHITE: Color = Color([1.0, 1.0, 1.0, 1.0]);
 const MESSAGE_CENTER: (f32, f32) = (320.0, 386.0);
 const MESSAGE_BOX: (f32, f32) = (400.0, 60.0);
 const MESSAGE_SCALE: f32 = 0.175;
+/// What the HUD writes while the left hand's weapon is chosen; the original gives this text no key.
+const CHOOSE_LEFT: &str = "Choose left weapon";
+
 /// The pickup line (`ItemPicked.tfx`): where it is centred and its font scale.
 const PICKUP_CENTER: (f32, f32) = (320.0, 280.0);
 const PICKUP_SCALE: f32 = 0.225;
@@ -483,6 +486,8 @@ pub struct Hud {
     pub effects: TextEffects,
     /// The extra life message while it is up: its text and the seconds since it appeared (`CExtraLifeHudElement`).
     extra_life: Option<(String, f32)>,
+    /// Seconds since the player began to choose the left hand's weapon, while the choice lasts.
+    choose_left: Option<f32>,
     /// The "Saving..." text while it is up: its text and the seconds since the save (`CSavingHudElement`).
     saving: Option<(String, f32)>,
     /// Seconds since the last life was added and whether the score gave it (`en_tmLifeAdded`,
@@ -511,6 +516,7 @@ impl Hud {
             damage: DamageFlashes::default(),
             effects: TextEffects::default(),
             extra_life: None,
+            choose_left: None,
             saving: None,
             life_added: None,
             flash_clock: 0.0,
@@ -532,6 +538,7 @@ impl Hud {
         self.pickup.clear();
         self.damage.clear();
         self.extra_life = None;
+        self.choose_left = None;
         self.saving = None;
         self.life_added = None;
         self.last = [None; SHAKING];
@@ -549,6 +556,12 @@ impl Hud {
     pub fn extra_life(&mut self, text: &str, by_score: bool) {
         self.extra_life = Some((text.to_owned(), 0.0));
         self.life_added = Some((0.0, by_score));
+    }
+
+    /// Whether the player is choosing the left hand's weapon: while it is so, "Choose left weapon" is written by
+    /// `ChangeLeftWeapon.tfx`, from the effect's beginning each time the choice starts.
+    pub fn set_choosing_left(&mut self, choosing: bool) {
+        self.choose_left = choosing.then(|| self.choose_left.unwrap_or(0.0));
     }
 
     /// The lives number shown: one lower than the real count until [`LIVES_PULSE_DELAY`] seconds after a life was
@@ -618,6 +631,9 @@ impl Hud {
         }
         if let Some((age, _)) = &mut self.life_added {
             *age = (*age + dt).min(LIFE_PULSE_END);
+        }
+        if let Some(age) = &mut self.choose_left {
+            *age += dt;
         }
         let stay = self.extra_life_stay();
         if let Some((_, age)) = &mut self.extra_life {
@@ -1040,6 +1056,7 @@ impl Hud {
         self.conversation_line(m, res, out);
         self.pickup_line(m, res, out);
         self.extra_life_line(m, res, out);
+        self.choose_left_line(m, res, out);
         self.saving_line(m, res, out);
     }
 
@@ -1089,6 +1106,16 @@ impl Hud {
         };
         if let Some(look) = look {
             paragraph(m, out, text, &look);
+        }
+    }
+
+    fn choose_left_line(&self, m: &HudMetrics, res: &HudResources<'_>, out: &mut HudFrame) {
+        let (Some(age), Some(fx)) = (self.choose_left, &self.effects.choose_left) else {
+            return;
+        };
+        if let Some(s) = fx.at(age, false) {
+            let look = Look::of(fx, s, age, false, res);
+            paragraph(m, out, CHOOSE_LEFT, &look);
         }
     }
 

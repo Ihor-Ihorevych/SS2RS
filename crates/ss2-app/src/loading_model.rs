@@ -75,7 +75,7 @@ impl ModelInfo {
             distance: (text("MODEL_DISTANCE").parse().ok())
                 .filter(|d: &f32| d.is_finite() && *d > 0.0)
                 .unwrap_or(1.0),
-            name: crate::play::display_name(text("MODEL_NAME")).to_string(),
+            name: text("MODEL_NAME").to_string(),
         })
     }
 }

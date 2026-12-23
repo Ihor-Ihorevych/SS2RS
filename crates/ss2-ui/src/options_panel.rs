@@ -1101,6 +1101,10 @@ impl OptionsPanel {
                 waiting: self.capturing.as_deref() == Some(row.id.as_str())
                     || self.editing.as_ref().is_some_and(|(id, _)| *id == row.id),
                 fraction: self.fraction(row),
+                key: self
+                    .screen
+                    .row(&row.id)
+                    .is_some_and(|r| r.kind == RowKind::Key),
                 can_decrease: row.can_decrease,
                 can_increase: row.can_increase,
             })
@@ -1209,6 +1213,8 @@ pub struct ViewRow {
     pub waiting: bool,
     /// How far along its range a slider is, 0 to 1.
     pub fraction: Option<f32>,
+    /// Whether the value is a key or a button, which the original writes in a box.
+    pub key: bool,
     /// Whether a step down changes the value.
     pub can_decrease: bool,
     /// Whether a step up changes the value.

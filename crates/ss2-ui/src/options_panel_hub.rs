@@ -226,13 +226,13 @@ impl OptionsPanel {
         };
         match self.actions().get(i) {
             Some(Action::Link(page)) => hub.pages[*page].title.clone(),
-            Some(Action::AutoDetect) => "AUTO DETECT QUALITY".to_owned(),
-            Some(Action::Defaults) => "DEFAULT SETTINGS".to_owned(),
+            Some(Action::AutoDetect) => hub.buttons.auto_detect.clone(),
+            Some(Action::Defaults) => hub.buttons.defaults.clone(),
             Some(Action::Apply) if self.screen.has_changes() => {
-                format!("APPLY ({})", self.screen.changed().len())
+                format!("{} ({})", hub.buttons.apply, self.screen.changed().len())
             }
-            Some(Action::Apply) => "APPLY".to_owned(),
-            Some(Action::Back) => "BACK".to_owned(),
+            Some(Action::Apply) => hub.buttons.apply.clone(),
+            Some(Action::Back) => hub.buttons.back.clone(),
             None => String::new(),
         }
     }
