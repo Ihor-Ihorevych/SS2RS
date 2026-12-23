@@ -307,7 +307,7 @@ bound that includes the test's own copying.
 Until the host's snapshot brought it (a round trip plus the snapshot gap later) a client did not see its own rocket leave.
 Now the shot is predicted like the sound and the flash:
 
-* **Identity.** `NetInput::fire_seq` (one more byte, the input is 21 bytes) is the sequence of the next missile shot of the
+* **Identity.** `NetInput::fire_seq` (one more byte) is the sequence of the next missile shot of the
   client (`PlaySession::next_fire_seq`: 1 to 255, never 0, wraps; the counter moves only when a shot made a missile).
   The host stamps every missile a seat's weapon shot makes from that input with it (`Projectile::shot`, set around the shot
   in `seat_weapons.rs`; the hand grenade is not stamped). The owner seat is the missile's `shooter`, which was replicated

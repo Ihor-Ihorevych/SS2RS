@@ -646,6 +646,10 @@ impl PlaySession {
                 s.world_phase = Some(slot) == first;
                 // The view is absolute; the weapon key is the app's to read.
                 s.camera.set_view(input.yaw, input.pitch);
+                // T08-092: his shots go where his own crosshair points (the host's player has his own view).
+                if slot != PlayerSlot::HOST {
+                    s.set_third_person(input.buttons & held::THIRD_PERSON != 0);
+                }
                 s.update_inner(&play, dt);
                 // T08-052: the world phase holds the prop of its own seat only.
                 if Some(slot) != first {

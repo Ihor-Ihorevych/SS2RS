@@ -148,9 +148,9 @@ pub(crate) fn with_default_port(addr: &str) -> String {
 // ---------------------------------------------------------------------------------------------------------------
 
 /// The size of an encoded [`NetInput`].
-pub const NET_INPUT_BYTES: usize = 21;
+pub const NET_INPUT_BYTES: usize = 22;
 
-/// A [`NetInput`] as a fixed 21-byte little-endian block.
+/// A [`NetInput`] as a fixed 22-byte little-endian block.
 pub fn encode_input(input: &NetInput) -> [u8; NET_INPUT_BYTES] {
     let mut out = [0u8; NET_INPUT_BYTES];
     for (i, m) in input.movement.iter().enumerate() {
@@ -163,6 +163,7 @@ pub fn encode_input(input: &NetInput) -> [u8; NET_INPUT_BYTES] {
     out[15] = input.weapon;
     out[16..20].copy_from_slice(&input.view_tick.to_le_bytes());
     out[20] = input.fire_seq;
+    out[21] = input.left_weapon;
     out
 }
 
@@ -183,6 +184,7 @@ pub fn decode_input(bytes: &[u8]) -> Option<NetInput> {
         weapon: b[15],
         view_tick: u32::from_le_bytes([b[16], b[17], b[18], b[19]]),
         fire_seq: b[20],
+        left_weapon: b[21],
     };
     input.is_sane().then_some(input)
 }
@@ -194,7 +196,7 @@ fn quantize(v: f32) -> i8 {
 
 /// What the frame's [`PlayInput`] says, as a [`NetInput`]. The view is absolute (`yaw`, `pitch` from the session);
 /// `extra_pressed` carries the keys the app handles outside [`PlayInput`] (reload, grenade, bomb, respawn), `weapon`
-/// the slot asked for (`0` for none) and `view_tick` the host tick the player was looking at.
+/// the chosen weapon ([`NetInput::weapon`]) and `view_tick` the host tick the player was looking at.
 pub fn net_from_play(
     input: &PlayInput,
     yaw: f32,
@@ -230,6 +232,7 @@ pub fn net_from_play(
         buttons,
         pressed: pressed_bits,
         weapon,
+        left_weapon: 0,
         view_tick,
         fire_seq: 0,
     }

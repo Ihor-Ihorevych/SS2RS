@@ -2370,10 +2370,6 @@ impl App {
     /// denied (`SwitchDenied::NotOwned`/`Empty`) — a no-op outside [`Phase::Playing`] or without
     /// a weapon inventory at all (no game data, module docs).
     fn request_weapon_switch(&mut self, req: SwitchRequest) {
-        // T08-043: a co-op host owns the weapons of a client's seat; it learns the key from the input.
-        if let Some(coop) = &mut self.coop {
-            coop.note_switch(req);
-        }
         let Some(Phase::Playing(playing)) = &mut self.phase else {
             return;
         };
@@ -2660,6 +2656,10 @@ impl App {
                                 .session
                                 .set_seat_inventory(local, weapons.inventory_net());
                         }
+                    }
+                    // T08-092: the host's copy of this player's hands follows what he has chosen here.
+                    if let Some(weapons) = &playing.weapons {
+                        coop.note_weapons(weapons.chosen(), weapons.chosen_left());
                     }
                     coop.frame(&mut playing.session, &input, dt);
                     if let Some(local) = coop.client_slot()

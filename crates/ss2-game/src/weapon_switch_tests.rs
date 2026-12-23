@@ -822,3 +822,67 @@ fn an_empty_weapon_changes_to_a_favourite_and_never_to_the_bomb() {
     assert_eq!(empty_choice(|i| i == 0 || i == 13), Some(13));
     assert_eq!(empty_choice(|_| false), None);
 }
+
+/// T08-092: whatever the client does in the ticks between two inputs, the host's copy ends with what he chose.
+#[test]
+fn the_host_s_copy_follows_what_the_client_chose_for_each_hand() {
+    let (mut client, mut cache, vfs) = client_with_host_weapons();
+    let (mut host, _, _) = client_with_host_weapons();
+    host.follow(client.chosen(), client.chosen_left());
+    assert_eq!(host.chosen(), client.chosen());
+    // Two notches of the wheel within one input.
+    let before = client.chosen();
+    for _ in 0..2 {
+        client
+            .request_switch(SwitchRequest::Next, &mut cache, &vfs)
+            .unwrap();
+    }
+    assert_ne!(client.chosen(), before);
+    let run = |w: &mut PlayerWeapons, cache: &mut WeaponDataCache| {
+        for _ in 0..40 {
+            w.step(0.05, false, cache, &vfs);
+        }
+    };
+    host.follow(client.chosen(), client.chosen_left());
+    run(&mut client, &mut cache);
+    run(&mut host, &mut cache);
+    assert_eq!(host.current(), client.current());
+    // A weapon the seat does not own is not taken.
+    host.follow(Some(31), None);
+    assert_eq!(host.chosen(), client.current());
+    // Two guns, each on its own button.
+    client.set_combo_weapons(true);
+    assert!(client.toggle_dual_wielding());
+    host.follow(client.chosen(), client.chosen_left());
+    run(&mut client, &mut cache);
+    run(&mut host, &mut cache);
+    assert!(host.fires_separately());
+    assert_eq!(host.left_weapon(), client.left_weapon());
+    assert!(host.left_weapon().is_some());
+    client.toggle_dual_wielding();
+    host.follow(client.chosen(), client.chosen_left());
+    assert!(!host.fires_separately());
+}
+
+/// T08-092: a client takes a stronger weapon it picked up into its hand, as a player alone does.
+#[test]
+fn a_client_s_new_weapon_comes_to_its_hand() {
+    let (mut client, mut cache, vfs) = client_with_host_weapons();
+    client.auto_change = AutoChangeWeapon::OnlyIfStronger;
+    let all = client.inventory_net();
+    let strongest = client
+        .owned()
+        .iter()
+        .max_by_key(|&w| strength_rank(w))
+        .unwrap();
+    let mut few = client.owned();
+    few.remove(strongest);
+    let less = InventoryNet {
+        owned: few.bits(),
+        ..all
+    };
+    client.apply_replicated(&less, None, true, &mut cache, &vfs);
+    assert_ne!(client.chosen(), Some(strongest));
+    client.apply_replicated(&all, None, true, &mut cache, &vfs);
+    assert_eq!(client.chosen(), Some(strongest));
+}

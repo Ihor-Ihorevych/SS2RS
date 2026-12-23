@@ -35,6 +35,9 @@ mod author.
 
 ### Fixed
 
+- Co-op: turning the mouse wheel fast could leave a second player with one gun on the screen while another one fired. The two can no longer differ, and a stronger weapon a second player picks up comes to the hand.
+- Co-op: a second player's scoped sniper shots do their full damage (four times as much as before), and two guns at once work for them too.
+- Co-op: the third-person view key works, and shots go where its crosshair points.
 - Co-op: a second player who gets into a vehicle, a turret or onto a mount now sees it from behind, with its health and shots left, and the others see that player sitting in it instead of standing. A second player who carries a barrel no longer has the gun up and firing as well.
 - Co-op: the second player sees how frozen they are; before, the cold took their health without a word.
 - Third-person view: shots go to the enemy under the crosshair, not below him when the wall behind is far away, and the camera no longer looks through closed doors and big props.
