@@ -26,6 +26,7 @@ use ss2_render_api::skinning::{MAX_BONES, SkinnedMeshData, SkinnedVertex};
 use ss2_render_api::{Aabb, Camera, DebugLine, Frustum, Visibility};
 use wgpu::util::DeviceExt;
 
+use crate::blend_order::{PlacedBox, far_to_near};
 use crate::context::RenderError;
 use crate::debug_lines::DebugLinesGpu;
 use crate::flares::FlaresGpu;
@@ -512,9 +513,10 @@ struct GpuBatch {
     /// What it is drawn with, shared with the batches that look alike and kept by a later list ([`kept`]).
     look: Arc<kept::GpuBatchLook>,
     instances: Range<u32>,
-    /// For a batch blended in an order-dependent mode (alpha, premultiplied): the centre of each instance's placement
-    /// box in the world, what it is sorted back to front by (RFC 0013 amendment 29); empty for the others.
-    centres: Vec<Vec3>,
+    /// For a batch blended in an order-dependent mode (alpha, premultiplied): each instance's placement box in the
+    /// world, what it is sorted back to front by its distance to (RFC 0013 amendment 29; [`crate::blend_order`]);
+    /// empty for the others.
+    boxes: Vec<PlacedBox>,
     /// For a batch whose mesh is a level of a model: which instances are drawn at this level, by distance.
     lod: Option<model_lod::BatchLod>,
 }
@@ -530,12 +532,6 @@ enum Sorted {
 /// Whether the blended pipeline pair `blend` (an index into [`ParticleBlend::ALL`]) blends in an order-dependent mode.
 fn order_dependent(blend: Option<usize>) -> bool {
     blend.is_some_and(|i| ParticleBlend::ALL[i].order_dependent())
-}
-
-/// `items` (with their distances from the eye) far first, the ones at the same distance in the order given.
-fn far_first<T>(mut items: Vec<(f32, T)>) -> impl Iterator<Item = T> {
-    items.sort_by(|a, b| b.0.total_cmp(&a.0));
-    items.into_iter().map(|(_, t)| t)
 }
 
 impl WorldGpu {
@@ -642,7 +638,7 @@ pub(crate) struct WorldGpu {
     srgb: bool,
     /// The view-distance option, a scale (1.0 = today's picture): see [`within_view_distance`].
     view_distance: f32,
-    /// The models' levels of detail by distance (RFC 0013 amendment 49, T04-024b).
+    /// The models' levels of detail by distance (RFC 0013 amendment 50, T04-024b).
     lod: model_lod::LodState,
     /// The device samples block-compressed textures itself (and `SS2_NO_BC` does not forbid it); when not, they are
     /// decoded to RGBA8 on upload (T04-130).
@@ -1615,7 +1611,7 @@ impl WorldGpu {
                     look
                 }
             };
-            let centres = if order_dependent(look.blend) {
+            let boxes = if order_dependent(look.blend) {
                 let placements =
                     placements.get_or_insert_with(|| self.placement_boxes(batches.iter()));
                 let own = self.meshes[mesh as usize].bounds;
@@ -1623,7 +1619,7 @@ impl WorldGpu {
                     .iter()
                     .map(|m| {
                         let bounds = placements.get(&matrix_key(m)).copied().unwrap_or(own);
-                        m.transform_point3(bounds.center())
+                        PlacedBox::new(*m, bounds)
                     })
                     .collect()
             } else {
@@ -1633,7 +1629,7 @@ impl WorldGpu {
                 mesh,
                 look,
                 instances: first..last,
-                centres,
+                boxes,
                 lod: self.lod.batch_of(mesh, &b.instances),
             });
         }
@@ -3025,15 +3021,15 @@ impl WorldGpu {
         let blended = draws
             .iter()
             .filter(|d| d.blend.is_some() && !order_dependent(d.blend));
-        let sorted = far_first(
-            draws
+        let sorted = far_to_near(
+            &draws
                 .iter()
                 .filter(|d| order_dependent(d.blend))
                 .map(|d| {
-                    let centre = d.transform.transform_point3(d.lit_box.center());
-                    (centre.distance_squared(camera.position), d)
+                    let placed = PlacedBox::new(d.transform, d.lit_box);
+                    (placed.distance_sq(camera.position), d)
                 })
-                .collect(),
+                .collect::<Vec<_>>(),
         );
         for d in opaque.chain(blended).chain(sorted) {
             let pipeline = match d.blend.and_then(|i| self.blend_pipelines[i].as_ref()) {
@@ -3068,8 +3064,8 @@ impl WorldGpu {
 
     /// The blended static batches and skinned draws, each with its blend mode's pipeline: first those of the order-free
     /// modes in the order they were given (static, then skinned), then those blended with alpha or premultiplied alpha
-    /// back to front, each static instance and skinned draw by the distance from `eye` to the centre of its
-    /// placement's box (RFC 0013 amendment 29; the original sorts its objects by that distance).
+    /// back to front, each static instance and skinned draw by the distance from `eye` to its placement's box
+    /// (RFC 0013 amendment 29; the original sorts its objects by that distance, [`crate::blend_order`]).
     fn encode_blended(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
@@ -3102,24 +3098,24 @@ impl WorldGpu {
         let mut sorted: Vec<(f32, Sorted)> = Vec::new();
         if self.instances.is_some() {
             for (batch, b) in self.batches.iter().enumerate() {
-                for (instance, c) in (b.instances.start..).zip(&b.centres) {
+                for (instance, placed) in (b.instances.start..).zip(&b.boxes) {
                     if b.lod
                         .as_ref()
                         .is_some_and(|l| !self.lod.shows(l, b.instances.start, instance))
                     {
                         continue;
                     }
-                    sorted.push((c.distance_squared(eye), Sorted::Static { batch, instance }));
+                    sorted.push((placed.distance_sq(eye), Sorted::Static { batch, instance }));
                 }
             }
         }
         for (i, d) in self.skinned.iter().enumerate() {
             if order_dependent(d.blend) && visible(d) {
-                let centre = d.transform.transform_point3(d.lit_box.center());
-                sorted.push((centre.distance_squared(eye), Sorted::Skinned(i)));
+                let placed = PlacedBox::new(d.transform, d.lit_box);
+                sorted.push((placed.distance_sq(eye), Sorted::Skinned(i)));
             }
         }
-        for item in far_first(sorted) {
+        for item in far_to_near(&sorted) {
             match item {
                 Sorted::Static { batch, instance } => {
                     if let Some(instances) = &self.instances {
@@ -3589,10 +3585,6 @@ mod skinned_culling_tests {
             .position(|m| *m == ParticleBlend::Additive);
         assert!(order_dependent(alpha));
         assert!(!order_dependent(additive) && !order_dependent(None));
-        // Far first; equal distances keep the order given (the parts of one model).
-        let order: Vec<char> =
-            far_first(vec![(1.0, 'a'), (9.0, 'b'), (4.0, 'c'), (9.0, 'd')]).collect();
-        assert_eq!(order, ['b', 'd', 'c', 'a']);
     }
 
     #[test]

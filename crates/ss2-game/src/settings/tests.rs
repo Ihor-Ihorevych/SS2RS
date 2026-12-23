@@ -25,6 +25,7 @@ fn everything_different() -> GameSettings {
     s.video.resolution = (2560, 1440);
     s.video.vsync = false;
     s.video.max_fps = 144;
+    s.video.crumbs = Some(2);
     s.video.fov = 105.0;
     s.video.ui = ScaleSettings {
         aspect: AspectMode::Letterbox,
@@ -42,6 +43,7 @@ fn everything_different() -> GameSettings {
         movie: 0.35,
         menu_music: false,
         voice_high: false,
+        max_sounds: 15,
     };
     s.speech = SpeechSettings {
         netricsa_voice: false,
@@ -864,8 +866,8 @@ fn the_window_request_carries_the_mode_and_the_resolution() {
 fn the_screen_can_be_driven_with_navigation_inputs_alone() {
     use ss2_core::input::NavInput;
     let mut screen = default_screen();
-    // Video tab: focus the vsync row (sixth) and flip it, then change the tab and lower the music volume
-    for _ in 0..5 {
+    // Video tab: focus the vsync row (seventh) and flip it, then change the tab and lower the music volume
+    for _ in 0..6 {
         screen.press(NavInput::Down).unwrap();
     }
     assert_eq!(screen.focused(), "vsync");
@@ -1197,8 +1199,13 @@ fn a_saved_graphics_choice_is_told_from_a_file_without_one() {
 fn the_anti_aliasing_row_offers_the_original_levels_and_is_saved_once_chosen() {
     let screen = default_screen();
     let row = screen.row("msaa").unwrap();
-    assert_eq!(row.label, "Anti-aliasing (MSAA)");
+    assert_eq!(row.label, "Anti-aliasing");
     assert_eq!(screen.display_value("msaa").unwrap(), "4x");
+    // The original's levels, then the post-process smoothing.
+    let RowKind::Choice(words) = &row.kind else {
+        panic!("a choice row");
+    };
+    assert_eq!(words, &["off", "2x", "4x", "8x", "16x", "FXAA"]);
     // Not chosen yet: the options text leaves the line out, so the install's Sam2.ini still decides.
     assert!(!options_text_has_row(
         &GameSettings::default().options_text(),
@@ -1212,6 +1219,31 @@ fn the_anti_aliasing_row_offers_the_original_levels_and_is_saved_once_chosen() {
     let back = GameSettings::default().with_options_text(&text);
     assert_eq!(back.video.anti_aliasing, Some(4));
     assert_eq!(back, s);
+}
+
+#[test]
+fn the_anti_aliasing_row_lists_only_what_the_device_can_do() {
+    use super::{AA_FXAA_LEVEL, aa_level_bits, aa_word, aa_words};
+    // A phone that multisamples 4 and 8 only: no 2x, no 16x, FXAA always.
+    let bits = aa_level_bits(&[4, 8]);
+    assert_eq!(aa_words(bits), ["off", "4x", "8x", "FXAA"]);
+    // A level the device lacks shows as the nearest lower one, as the renderer lowers it; off is the floor.
+    assert_eq!(aa_word(1, bits), "off");
+    assert_eq!(aa_word(2, bits), "4x");
+    assert_eq!(aa_word(4, bits), "8x");
+    assert_eq!(aa_word(AA_FXAA_LEVEL, bits), "FXAA");
+    // No multisampling at all.
+    assert_eq!(aa_words(aa_level_bits(&[])), ["off", "FXAA"]);
+    assert_eq!(aa_word(2, aa_level_bits(&[])), "off");
+    // A device with everything lists every word; a number the table lacks reads as the last.
+    assert_eq!(aa_words(aa_level_bits(&[2, 4, 8, 16])).len(), 6);
+    assert_eq!(aa_word(200, aa_level_bits(&[2, 4, 8, 16])), "FXAA");
+    // FXAA is a choice that is saved and comes back.
+    let mut s = GameSettings::default();
+    s.video.anti_aliasing = Some(AA_FXAA_LEVEL);
+    let text = s.options_text();
+    assert!(text.contains("msaa = \"FXAA\""), "{text}");
+    assert_eq!(GameSettings::default().with_options_text(&text), s);
 }
 
 #[test]
@@ -1688,14 +1720,15 @@ fn the_audio_page_has_the_menu_music_and_voice_boxes_after_its_four_sliders() {
     let mut screen = default_screen();
     let ids: Vec<String> = screen.rows_in(2).iter().map(|r| r.id.clone()).collect();
     assert_eq!(
-        &ids[..6],
+        &ids[..7],
         [
             "master_volume",
             "sfx_volume",
             "music_volume",
             "movie_volume",
             "menu_music",
-            "voice_level"
+            "voice_level",
+            "sound_count"
         ]
     );
     // on and high as the original starts
@@ -1957,6 +1990,37 @@ fn the_auto_aim_and_third_person_rows_start_on_and_off_and_are_kept_in_the_optio
     // A file from before the rows keeps the defaults.
     let old = GameSettings::default().with_options_text("fov = \"90\"\n");
     assert!(old.gameplay.auto_aiming && !old.gameplay.prefers_third_person);
+}
+
+#[test]
+fn the_sound_count_and_the_crumbs_level_are_chosen_saved_and_default_as_before() {
+    let mut screen = screen_for(&GameSettings::default());
+    assert_eq!(screen.pending("sound_count"), Some("25"));
+    assert_eq!(screen.pending("crumbs"), Some("as installed"));
+    for count in SOUND_COUNT_WORDS {
+        screen.set_text("sound_count", count).unwrap();
+        let chosen = pending_settings(&screen).unwrap();
+        assert_eq!(chosen.audio.max_sounds.to_string(), count);
+    }
+    for (level, word) in CRUMB_WORDS.iter().enumerate().skip(1) {
+        screen.set_text("crumbs", word).unwrap();
+        let chosen = pending_settings(&screen).unwrap();
+        assert_eq!(chosen.video.crumbs.map(usize::from), Some(level - 1));
+        let back = GameSettings::default().with_options_text(&chosen.options_text());
+        assert_eq!(
+            (back.audio, back.video.crumbs),
+            (chosen.audio, chosen.video.crumbs)
+        );
+    }
+    assert!(screen.set_text("sound_count", "40").is_err());
+    // A file saved before these rows.
+    let old = GameSettings::default().with_options_text("fov = \"90\"\n");
+    assert_eq!(
+        (old.audio.max_sounds, old.video.crumbs),
+        (DEFAULT_MAX_SOUNDS, None)
+    );
+    assert_eq!(section_of("sound_count"), Some(Section::Audio));
+    assert_eq!(section_of("crumbs"), Some(Section::Video));
 }
 
 /// T09-291: the puppet radar is off unless chosen (also for a file from before the row), and a chosen place is kept.

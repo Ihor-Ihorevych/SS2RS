@@ -385,6 +385,9 @@ pub struct LoadOptions {
     /// The largest texture side kept: larger textures drop their top mip levels (or are halved,
     /// for uncompressed ones) until both sides fit. 0 counts as 1.
     pub max_texture_size: u32,
+    /// The crumbs level the player chose, one of the original's five (0 none to 4 maximum, a higher number counts as 4), or
+    /// `None` for what the install's `Sam2.ini` says.
+    pub crumbs_level: Option<u8>,
 }
 
 impl Default for LoadOptions {
@@ -392,6 +395,7 @@ impl Default for LoadOptions {
     fn default() -> Self {
         Self {
             max_texture_size: 2048,
+            crumbs_level: None,
         }
     }
 }
@@ -1060,7 +1064,7 @@ fn scene_of_world(
         })
         .collect();
     let mut crumbs = Vec::with_capacity(world.crumbs.len());
-    let settings = crumbs::CrumbSettings::read(vfs);
+    let settings = crumbs::CrumbSettings::chosen(options.crumbs_level, vfs);
     let shown = crumb_models
         .iter()
         .take(if settings.rendering { usize::MAX } else { 0 });

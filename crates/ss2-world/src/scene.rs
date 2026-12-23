@@ -94,7 +94,7 @@ pub struct ModelData {
     /// What to draw: the finest level of detail.
     pub parts: Vec<ModelPart>,
     /// The coarser levels of detail the original draws it with farther away, with the distances it changes at
-    /// (RFC 0013 amendment 49, T04-024b); [`Lods::default`] for a model of one level. Only a placement of the level
+    /// (RFC 0013 amendment 50, T04-024b); [`Lods::default`] for a model of one level. Only a placement of the level
     /// itself is drawn with them; whatever else holds the model (a door, an item, a held tool) draws `parts`.
     pub lods: Lods<ModelPart>,
     /// What collides; `None` means the model does not collide. The model's own collision mesh
@@ -102,7 +102,7 @@ pub struct ModelData {
     pub collision: Option<CollisionData>,
 }
 
-/// The coarser levels of detail of a model, after its own parts (RFC 0013 amendment 49, T04-024b).
+/// The coarser levels of detail of a model, after its own parts (RFC 0013 amendment 50, T04-024b).
 ///
 /// `limits` has one switch distance per level, the model's own parts being level 0 and `coarser[k]` level `k + 1`:
 /// a level is drawn while the placement's [scaled distance](ss2_render_api::model_lod::lod_distance) is below its
@@ -412,7 +412,7 @@ pub struct SkinnedModelData {
     pub skeleton: SkeletonData,
     /// What to draw: the finest level of detail.
     pub parts: Vec<SkinnedPart>,
-    /// The coarser levels of detail, drawn farther away (RFC 0013 amendment 49, T04-024b); their parts are skinned to
+    /// The coarser levels of detail, drawn farther away (RFC 0013 amendment 50, T04-024b); their parts are skinned to
     /// the same skeleton as `parts`. Empty for a model of one level.
     pub lods: Lods<SkinnedPart>,
     /// The animations, at least one.

@@ -215,6 +215,16 @@ pub struct BodyMotion {
     pub pose: i32,
     /// The character tools in his hands (`PlayerWeapon_Colt_R`, ...).
     pub tools: Vec<String>,
+    /// Dead, and the way he fell ([`moving_anim::fall_direction`]).
+    pub fell: Option<i32>,
+}
+
+/// The clip a dead body falls with (T09-783).
+#[derive(Clone, Debug, PartialEq)]
+struct Fall {
+    /// It and its length, seconds; `None` for a model that has none.
+    clip: Option<(String, f32)>,
+    elapsed: f32,
 }
 
 /// A pose transition being played.
@@ -305,6 +315,7 @@ pub struct BodyAnimation {
     transition: Option<Transition>,
     actions: Vec<Action>,
     held: Vec<Held>,
+    fall: Option<Fall>,
 }
 
 /// The default animation blend time of the puppet parameter file at `path`, seconds.
@@ -351,7 +362,14 @@ impl BodyAnimation {
             transition: None,
             actions: Vec::new(),
             held: Vec::new(),
+            fall: None,
         }
+    }
+
+    /// Whether he lies dead, or falls, in a clip of his model's own.
+    #[must_use]
+    pub fn falls(&self) -> bool {
+        self.fall.as_ref().is_some_and(|f| f.clip.is_some())
     }
 
     /// The tools now in Sam's hands (module docs, "Drawing a weapon"): one that leaves goes at
@@ -437,6 +455,9 @@ impl BodyAnimation {
     /// when the scheme gives none.
     #[must_use]
     pub fn body_clip(&self) -> Option<(&str, f32)> {
+        if self.falls() {
+            return None;
+        }
         self.locomotion.body()
     }
 
@@ -497,6 +518,30 @@ impl BodyAnimation {
             emotion: crate::action_run::EMOTION_NORMAL as i32,
             tools: motion.tools.clone(),
         };
+        // T09-783: the dead fall as any puppet does, and stay down.
+        let Some(direction) = motion.fell else {
+            self.fall = None;
+            self.walk(motion, wanted, if moving { speed } else { 0.0 }, dt);
+            return;
+        };
+        if self.fall.is_none() {
+            self.actions.clear();
+            self.transition = None;
+            let from = Selector {
+                direction,
+                ..wanted
+            };
+            self.fall = Some(Fall {
+                clip: moving_anim::death_clip(&self.clips, &from, 0),
+                elapsed: 0.0,
+            });
+        } else if let Some(fall) = &mut self.fall {
+            fall.elapsed += dt;
+        }
+    }
+
+    /// One step of the living body, at `speed` along the ground.
+    fn walk(&mut self, motion: &BodyMotion, wanted: Selector, speed: f32, dt: f32) {
         if let Some(from) = self.pose
             && from != motion.pose
         {
@@ -528,7 +573,7 @@ impl BodyAnimation {
             }
         }
         let step = Step {
-            speed: if moving { speed } else { 0.0 },
+            speed,
             slow_limit: self.slow_limit,
             stretch: 1.0,
             dt,
@@ -553,6 +598,13 @@ impl BodyAnimation {
     /// The clip to show and how far into it, seconds; `None` when the scheme gives nothing.
     #[must_use]
     pub fn clip(&self) -> Option<(&str, f32)> {
+        if let Some((clip, seconds, elapsed)) = self
+            .fall
+            .as_ref()
+            .and_then(|f| f.clip.as_ref().map(|(c, s)| (c, *s, f.elapsed)))
+        {
+            return Some((clip, elapsed.min(seconds)));
+        }
         if let Some(t) = &self.transition {
             let at = if t.reverse {
                 (t.seconds - t.elapsed).max(0.0)

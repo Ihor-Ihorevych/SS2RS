@@ -3,6 +3,7 @@
 
 mod batch;
 mod bc;
+mod blend_order;
 mod bloom;
 mod context;
 mod debug_lines;
@@ -11,6 +12,9 @@ mod debug_lines_gpu_tests;
 mod flares;
 #[cfg(test)]
 mod flares_gpu_tests;
+mod fxaa;
+#[cfg(test)]
+mod fxaa_gpu_tests;
 mod gamma;
 #[cfg(test)]
 mod gamma_gpu_tests;

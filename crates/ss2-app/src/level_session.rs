@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_physics::controller::WalkConfig;
@@ -63,7 +64,12 @@ pub(crate) fn data_dir(explicit: Option<&Path>) -> Result<PathBuf, String> {
 pub(crate) struct GameData {
     vfs: Arc<dyn Vfs + Send + Sync>,
     levels: Vec<LevelInfo>,
+    /// The options screen's crumbs level for the levels loaded from now on ([`GameData::set_crumbs_level`]).
+    crumbs_level: AtomicU8,
 }
+
+/// No crumbs level chosen: the install's `Sam2.ini` decides.
+const CRUMBS_AS_INSTALLED: u8 = u8::MAX;
 
 impl GameData {
     /// Mount the install in `dir` and list its levels.
@@ -93,7 +99,17 @@ impl GameData {
     pub(crate) fn from_vfs(vfs: Arc<dyn Vfs + Send + Sync>) -> Result<Self, String> {
         let levels =
             discover_levels(vfs.as_ref()).map_err(|e| format!("cannot list the levels: {e}"))?;
-        Ok(Self { vfs, levels })
+        Ok(Self {
+            vfs,
+            levels,
+            crumbs_level: AtomicU8::new(CRUMBS_AS_INSTALLED),
+        })
+    }
+
+    /// Load the next levels with the player's crumbs level (`None`: the install's own).
+    pub(crate) fn set_crumbs_level(&self, level: Option<u8>) {
+        self.crumbs_level
+            .store(level.unwrap_or(CRUMBS_AS_INSTALLED), Ordering::Relaxed);
     }
 
     /// The description text of the level `id` (its `.dsc` next to its `.nfo`, T10-052), empty without one.
@@ -161,7 +177,11 @@ impl GameData {
         let scene = load_level(
             self.vfs.as_ref(),
             &level.wld,
-            &LoadOptions::default(),
+            &LoadOptions {
+                crumbs_level: Some(self.crumbs_level.load(Ordering::Relaxed))
+                    .filter(|level| *level != CRUMBS_AS_INSTALLED),
+                ..LoadOptions::default()
+            },
             progress,
         )
         .map_err(|e| format!("cannot load {}: {e}", level.id))?;
@@ -799,6 +819,16 @@ pub(crate) fn bloom_bias(vfs: &dyn Vfs) -> f32 {
         .unwrap_or(ss2_render::DEFAULT_BLOOM_BIAS)
 }
 
+/// The particle amount the original runs with: `efx_fParticleBias` in the install's options file (its video options write
+/// 0.75, 1, 1.25, 1.5 or 2 there), or the engine's default 1 ([`ss2_particles::ParticleSystem::set_bias`] keeps it in range).
+pub(crate) fn particle_bias(vfs: &dyn Vfs) -> f32 {
+    ss2_vfs::VfsPath::new(OPTIONS_FILE)
+        .ok()
+        .and_then(|path| vfs.read(&path).ok())
+        .and_then(|bytes| ini_number(&String::from_utf8_lossy(&bytes), "efx_fParticleBias"))
+        .unwrap_or(1.0)
+}
+
 /// The anti-aliasing level the original runs with: `gfx_iAntiAliasing` in the install's options file, clamped to 0 to
 /// 4 as the original clamps it, or its shipped 2 when the file or the line is missing. `SS2_ANTI_ALIASING` overrides it
 /// (a diagnostic, to compare pictures).
@@ -831,8 +861,15 @@ const ANDROID_DEFAULT_LEVEL: i64 = 0;
 
 /// Make the renderer draw with the anti-aliasing level: the player's choice on the options screen when they have made
 /// one (`chosen`), else the original's option (see [`anti_aliasing_level`]). A level `n` means `1 << n` samples, which
-/// the renderer lowers to what the device supports. Call before the level is uploaded (a change drops the world).
+/// the renderer lowers to what the device supports; the FXAA level draws without multisampling and smooths the picture. Call before the level is uploaded (a change drops the world).
 pub(crate) fn apply_anti_aliasing(renderer: &mut Renderer, vfs: &dyn Vfs, chosen: Option<u8>) {
+    // The options screen's FXAA word: no multisampling, a smoothing pass over the finished world instead (T04-029b).
+    if chosen == Some(ss2_game::settings::AA_FXAA_LEVEL) {
+        renderer.set_msaa(1);
+        renderer.set_fxaa(true);
+        return;
+    }
+    renderer.set_fxaa(false);
     let level = chosen.map_or_else(|| anti_aliasing_level(vfs), u32::from);
     let wanted = 1u32 << level;
     let used = renderer.set_msaa(wanted);
@@ -2424,6 +2461,8 @@ mod tests {
         let ini = "[ProcRender]\r\nefx_fBloomBias = 1.2;\r\nefx_fParticleBias = 2;\r\n";
         vfs.insert(OPTIONS_FILE, ini.as_bytes().to_vec()).unwrap();
         assert_eq!(bloom_bias(&vfs), 1.2);
+        assert_eq!(particle_bias(&vfs), 2.0);
+        assert_eq!(particle_bias(&ss2_vfs::MemoryVfs::new()), 1.0);
         assert_eq!(ini_number("a = 1;\nb=x;\n", "b"), None);
         assert_eq!(ini_number("efx_fBloomBias=0;", "efx_fBloomBias"), Some(0.0));
     }

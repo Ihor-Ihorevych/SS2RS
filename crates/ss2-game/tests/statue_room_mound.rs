@@ -31,6 +31,7 @@ fn bodies_dropped_on_the_mounds_under_the_statue_room_hatches_slide_down_to_the_
         .expect("the level exists");
     let options = LoadOptions {
         max_texture_size: 4,
+        ..LoadOptions::default()
     };
     let scene = load_level(&vfs, &level.wld, &options, &mut |_| {}).unwrap();
     let physics = build_static(&scene).unwrap();

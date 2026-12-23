@@ -23,10 +23,12 @@
 //!   the body.
 //!
 //! **Stand-ins**: a tool that takes a limb another tool holds pushes that one out at once (the
-//! original stores it with its store animation first); the store and pick animations are not
-//! played (no tool of `1_1` or `1_2` is stored or picked; a script's `macStoreTool`, the crossbow
-//! turret of `5_7_bossarena`, whose arrow has no store animation, puts the tool away at once); a draw without its animation still
-//! sends `ToolDrawn` (the original sends none, a script waiting for it would wait for ever).
+//! original stores it with its store animation first); the store animation is not played. No
+//! retail NPC script reaches it (the only `macStoreTool` is the crossbow turret's of
+//! `5_7_bossarena`, whose arrow has no draw or store animation); the player's weapon change as
+//! others see it does, and is open (T09-218). Picked items are not in these lists
+//! (`entities_pick.rs`). A draw without its animation still sends `ToolDrawn` (the original
+//! sends none, a script waiting for it would wait for ever).
 
 use std::sync::Arc;
 

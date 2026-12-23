@@ -106,6 +106,11 @@ impl Default for Ducking {
     }
 }
 
+/// The original's sound count held to what its library takes, 10 to 50.
+pub(crate) fn limit_of(requested: usize) -> usize {
+    requested.clamp(10, 50)
+}
+
 /// What a mixer needs to know.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MixerConfig {
@@ -499,6 +504,13 @@ impl Mixer {
         if self.environment.is_some() {
             self.reverb_params = self.environment;
         }
+    }
+
+    /// Change the most voices mixed at once ([`MixerConfig::max_voices`]) as the original's sound count option does, kept in
+    /// the library's 10 to 50. Takes effect from the next block: a lower count drops the lowest ranked voices
+    /// as the limit always does.
+    pub fn set_max_voices(&mut self, requested: usize) {
+        self.cfg.max_voices = limit_of(requested);
     }
 
     /// Change how far speech lowers the effects ([`MixerConfig::voice_attenuation`]): the original's options screen switches it between

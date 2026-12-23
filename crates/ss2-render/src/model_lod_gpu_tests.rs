@@ -1,4 +1,4 @@
-//! GPU tests of the levels of detail by distance (RFC 0013 amendment 49, T04-024b): a model's two levels are two
+//! GPU tests of the levels of detail by distance (RFC 0013 amendment 50, T04-024b): a model's two levels are two
 //! meshes (red near, green far); the level the picture shows follows the distance, the bias, and the placement's
 //! scale, for static batches and skinned draws. Every picture is made in code. They need a GPU adapter (a software
 //! one is fine) and skip with a message when there is none; each takes `gpu_test_guard`.

@@ -1279,6 +1279,7 @@ impl Vfs for CountingVfs {
 
 const OPTIONS: LoadOptions = LoadOptions {
     max_texture_size: 2048,
+    crumbs_level: None,
 };
 
 fn all_files() -> Vec<(&'static str, Vec<u8>)> {

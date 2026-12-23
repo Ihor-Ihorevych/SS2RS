@@ -285,29 +285,32 @@ pub fn standing_direction(rate: f32) -> i32 {
 
 /// Below this a push does not say which way a body falls, metres per second (or any unit).
 const MIN_FALL_PUSH: f32 = 0.01;
-/// A push this far above or below level falls up or down, radians (70 degrees).
+/// A blow from this far above or below level is from above or below, radians (70 degrees).
 const FALL_PITCH: f32 = 1.221_730_5;
-/// A push within this of the body's heading falls forward, radians (30 degrees).
+/// A blow from within this of the body's heading is from the front, radians (30 degrees).
 const FALL_FORWARD: f32 = std::f32::consts::FRAC_PI_6;
-/// A push beyond this from the body's heading falls backward, radians (150 degrees).
+/// A blow from beyond this from the body's heading is from behind, radians (150 degrees).
 const FALL_BACKWARD: f32 = 2.617_994;
 
-/// The way a body falls under `push`, seen from a body that faces the heading `yaw`
-/// ([`crate::facing::heading_of`]): the direction of its knock-out or death animation.
+/// The direction of the knock-out or death animation of a body that faces the heading `yaw`
+/// ([`crate::facing::heading_of`]) under `push`: the side the blow came *from*, so
+/// [`direction::FORWARD`] for one from the front (`Knockdown_Front`, on which it falls on its back,
+/// away from the shooter).
 #[must_use]
 pub fn fall_direction(push: Vec3, yaw: f32) -> i32 {
     let length = push.length();
     if !length.is_finite() || length < MIN_FALL_PUSH {
         return direction::FORWARD;
     }
-    let pitch = (push.y / length).clamp(-1.0, 1.0).asin();
+    let from = -push;
+    let pitch = (from.y / length).clamp(-1.0, 1.0).asin();
     if pitch >= FALL_PITCH {
         return direction::UP;
     }
     if pitch <= -FALL_PITCH {
         return direction::DOWN;
     }
-    let heading = wrap(heading_of(push) - yaw);
+    let heading = wrap(heading_of(from) - yaw);
     if heading.abs() < FALL_FORWARD {
         direction::FORWARD
     } else if heading.abs() > FALL_BACKWARD {

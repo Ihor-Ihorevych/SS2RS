@@ -125,6 +125,7 @@ fn a_swimmer_dropped_anywhere_in_the_first_levels_water_gets_out() {
     let vfs = ss2_vfs::mount_install(&dir).unwrap();
     let options = LoadOptions {
         max_texture_size: 4,
+        ..LoadOptions::default()
     };
     let mut trapped = Vec::new();
     for info in discover_levels(&vfs).unwrap() {
