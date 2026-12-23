@@ -2,7 +2,7 @@
 
 - **Roadmap task:** T01-154 (follow-up of [`behavior-mover-classes.md`](behavior-mover-classes.md) open question 1; the markers movers and the navigation moving type are T01-155)
 - **Author:** @Ihor-Ihorevych/agent · **Reviewer:** _none yet (T01-049)_
-- **Confidence:** **high** for the stored values, counts and graph curves (`tools/re/mover_steering_verify.py`) and for every constant (read as an exact float); **medium** for the rules read from `Sam2Game.dll` and `Engine.dll` (each steering function was decompiled and read once; calls whose arguments the decompiler lost were checked on the instruction level; **nothing was run**); **medium-low** where marked (the sign convention of the turning matrix, the flying attack's details).
+- **Confidence:** **high** for the stored values, counts and graph curves (`tools/re/mover_steering_verify.py`) and for every constant (read as an exact float); **medium** for the rules read from `Sam2Game.dll` and `Engine.dll` (each steering function was decompiled and read once; calls whose arguments the decompiler lost were checked on the instruction level; **nothing was run**); **medium-low** where marked.
 
 Prerequisites: [`behavior-mover-classes.md`](behavior-mover-classes.md) (the classes, the protocol, `CharacterMoverResult`), [`brain-movement.md`](brain-movement.md) (how the brain picks and keeps a mover, the movement record, the band lookup), [`brain-classes.md`](brain-classes.md), [`behavior-action-choice.md`](behavior-action-choice.md) (the situation record and the random generator), [`puppet-legged-classes.md`](puppet-legged-classes.md), `rsc-ctl.md` (global game parameters).
 
@@ -25,7 +25,7 @@ Findings an implementer needs first:
 - **Code (medium).** `SMoveCharacter::MoveCharacter`, `FirstTimeExecuted`, `IsNavigationAllowed`, `GetDestinationPoint`, `AdjustGPAltitude`, `ValidateAndSetGoalPoint`, `UsesNavigation`; the `MoveCharacter` of the nine movers above, `CMCCircleAroundFoe::FirstTimeExecuted` and `OnWallHit`; the puppet functions they call (`GetCurrentNominalVelocity`, `MovingIn3DArea`, `GetFrontDirection`, `SetGoalPoint`, `SetRunTroughPoint`, `StopMoving`); `CSineGraph::GetValue`, `CStepDownGraph::GetValue` (also the value of a step-up graph), `CLinearGraph::GetValue` and `CValueGraph::GetValue` of `Engine.dll`. Virtual slots were named from the virtual tables. The decompiler lost several local variables of the big functions (the circle, stay-in-area, diamond, mellon and air-attack movers); where a value could not be read from the decompiled text the instruction listing was read and the result is stated here in words (the final `ValidateAndSetGoalPoint` flags of every mover were checked that way).
 - **Constants.** Exact floats from the data section: 0.1, 0.01, 0.001, 0.5, 1, pi/4, the degree-to-radian factor, 2 pi (for the sine graph), the up vector (0, 1, 0); the global game parameters `ggp_fStayInAreaCoreRatio` 0.5, `ggp_fStayInAreaHysteresisRatio` 0.25, `ggp_fStayInAreaShellRatio` 0.25, `ggp_fCircleAroundFoeCoreRatio` 0.5 (`helper-classes-params.md`).
 - **Data (high).** `python -I tools/re/mover_steering_verify.py "<install>"` (about 5 minutes with the worlds; `--no-wld` about 15 seconds).
-- **Not checked.** Nothing was run. The movement step that turns a goal point into walking (T01-141), the markers movers and the navigation mover (T01-155), the sign convention of the turning matrix (section 3), the unused members.
+- **Not checked.** Nothing was run. The movement step that turns a goal point into walking (T01-141), the markers movers and the navigation mover (T01-155), the unused members.
 
 ## Layout / rules
 
@@ -63,7 +63,7 @@ All stored movers have `mc_fAutoOffTime` and `mc_fAutoOffDistance` -1 and `mc_bS
 
 `mc_fRnd` (the mover's own, drawn once at its first call, uniform in [0, 1], used by the diamond, mellon, air-attack movers as a coin and a blend) and **the puppet's `en_fRnd`** (a replicated float of the puppet, fixed for its life: the puppet's constructor draws it from the engine generator, uniform in [0, 1); the player puppet's `OnCreate` sets it to 0; whether a placed puppet's world data overwrites it was not checked, the member is in the puppet's data table) used as a per-puppet blend by the circle, stay-in-area, pattern and diamond movers and by the think period (`behavior-action-choice.md` 7). "`blend(a, b)`" below is `a + (b - a) x en_fRnd`.
 
-### 3. `CMCCircleAroundFoe` (medium; the matrix sign: medium-low)
+### 3. `CMCCircleAroundFoe` (medium)
 
 Members: `mc_fInnerRange`, `mc_fOuterRange`, `en_fChangeDirectionTimeMin/Max`, `en_icdInitialDirection`, `mc_bCircleRight` and run-time `mc_tmLastDirectionChange`, `mc_fCirclingRnd`, `mc_tmLastWallHitTime`.
 
