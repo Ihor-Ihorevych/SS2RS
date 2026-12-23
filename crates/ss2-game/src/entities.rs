@@ -6051,12 +6051,20 @@ impl GameplayWorld {
                 puppet.actions.interrupt();
                 continue;
             }
-            if source_runs
-                .get(&puppet.entity)
-                .is_some_and(spawners::SourceRun::is_playing)
-            {
-                // T09-114: a spawn source stands while its spawn animation plays; its brain
-                // resumes when the clip ends.
+            let source_run = source_runs.get(&puppet.entity);
+            if let Some(run) = source_run.filter(|r| r.stands()) {
+                // T09-114: a spawn source that stopped stands while it lets its spawnees go,
+                // turned to where it throws them (T09-804); its brain resumes afterwards.
+                if let Some((heading, rate)) = run.facing() {
+                    let turn = facing::wrap(heading - facing::heading_of(puppet_forward(puppet)));
+                    let at = puppet.position;
+                    place_puppet(
+                        &mut self.model,
+                        puppet,
+                        at,
+                        turn.clamp(-rate * dt, rate * dt),
+                    );
+                }
                 let run_threshold = puppet_anim::run_threshold_of(puppet, profile.chase_speed);
                 puppet.anim = puppet_anim::resolve_intent(false, None, 0.0, run_threshold);
                 puppet.actions.interrupt();
@@ -6616,6 +6624,7 @@ impl GameplayWorld {
             // the player, or standing at the player's old position, would still hit.
             let attack_allowed = !action_tick.blocking
                 && !puppet.script.ai_disabled
+                && !source_run.is_some_and(spawners::SourceRun::is_releasing)
                 && seen.is_some_and(|(_, foe)| match pending {
                     PendingAttack::Melee(_) => {
                         let reach = puppet
@@ -6887,7 +6896,10 @@ impl GameplayWorld {
                     ) || engagement.chase_speed > facing::MIN_WANTED_SPEED
                 });
                 let foe = foe_position.or(target);
+                let throw = source_run.and_then(spawners::SourceRun::facing);
                 let look = match foe {
+                    // T09-804: a source that goes on moving looks where it throws.
+                    _ if throw.is_some() => facing::Look::At(throw.map_or(0.0, |t| t.0)),
                     None => facing::Look::Nothing,
                     Some(_) if look_ahead => facing::Look::Ahead,
                     Some(f) => Vec3::new(f.x - puppet.position.x, 0.0, f.z - puppet.position.z)
