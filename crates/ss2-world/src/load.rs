@@ -47,10 +47,9 @@
 //! - **Materials** (`mtr.md`): the base colour texture ([`ss2_format_mtr::Material::base_color_texture`]);
 //!   the alpha mode from the common parameters of the config that supplies it: blend type above
 //!   `0x1F4` blends, `0x1F4` with the alpha test switch (`.5`) set masks at `.6` (0.5 by
-//!   default), otherwise opaque. Both readings are "medium" in the spec. The tint colours are
-//!   not used (their byte order is not confirmed), a material without base colour texture is
-//!   mid grey. Every material is double-sided: the front-face winding is not verified
-//!   (`bmf.md`) and mirrored placements flip it.
+//!   default), otherwise opaque. Both readings are "medium" in the spec. The colours of a
+//!   shade config tint its passes; a material without a texture is mid grey. Switch `.7` makes a
+//!   material double-sided (the default when a config does not say); mirrored placements flip the winding.
 //! - **Textures** (`tex.md`): DXT1/3/5 become BC1/2/3 with their mip chain, the 24- and 32-bit
 //!   layouts become RGBA8 (from BGR/BGRA). Top levels are dropped (block formats) or the image
 //!   is halved (RGBA8) until both sides fit [`LoadOptions::max_texture_size`]. Wrap code `0x51`
