@@ -314,6 +314,22 @@ impl Levels {
         read().unwrap_or(0)
     }
 
+    /// The episode level `id` belongs to (T10-157): the folder above the level's own, when a
+    /// file beside it, `<folder>.nfo`, describes it; with the episode's name.
+    pub(crate) fn episode_of(&self, id: &str) -> Option<(String, String)> {
+        let game = self.game.as_ref()?;
+        let level = game.levels().iter().find(|l| l.id == id)?;
+        let (own, _) = level.nfo.as_str().rsplit_once('/')?;
+        let (folder, _) = own.rsplit_once('/')?;
+        let path = ss2_vfs::VfsPath::new(&format!("{folder}.nfo")).ok()?;
+        let nfo = ss2_vfs::Nfo::parse(&game.vfs().read(&path).ok()?).ok()?;
+        if nfo.kind.as_deref() != Some("EPISODE") {
+            return None;
+        }
+        let name = display_name(nfo.get("NAME")?.trim());
+        Some((folder.to_string(), name.to_string()))
+    }
+
     /// The movies the `.nfo` of level `id` names (`EPISODE_MOVIE`, `INTRO_MOVIE`, `OUTRO_MOVIE`); none for a level that is not
     /// the install's or names none.
     pub(crate) fn movies_of(&self, id: &str) -> crate::app::movies::LevelMovies {

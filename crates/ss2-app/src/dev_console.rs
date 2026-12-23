@@ -192,6 +192,14 @@ impl DevConsole {
         self.debug.apply(debug);
     }
 
+    /// Run `line` as if it had been typed; what it says goes to the scrollback.
+    pub(crate) fn run(&mut self, line: &str) {
+        match self.console.execute(line) {
+            Ok(text) => self.view.print(text, LineKind::Output),
+            Err(e) => self.view.print(e.to_string(), LineKind::Error),
+        }
+    }
+
     /// Put a line in the scrollback (the app's answer to a request).
     pub(crate) fn print(&mut self, text: String, kind: LineKind) {
         self.view.print(text, kind);

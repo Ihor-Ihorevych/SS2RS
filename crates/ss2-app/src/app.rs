@@ -1904,6 +1904,7 @@ impl App {
                 MenuCommand::ContinuePlaying => self.continue_after_game_over(),
                 MenuCommand::RestartLevel => self.restart_level(),
                 MenuCommand::RestartChapter => self.restart_chapter(),
+                MenuCommand::Cheat(button) => self.cheat_button(button),
                 MenuCommand::OpenOptions => self.open_options(),
                 MenuCommand::OpenProfiles => self.open_profiles(),
                 MenuCommand::OpenProfileSettings => self.open_profile_settings(),
@@ -2314,6 +2315,11 @@ impl App {
                 self.state.scene = Scene::Playing;
                 self.quick_load();
             }
+        } else if key == KeyCode::F1
+            && self.state.scene == Scene::Menu
+            && self.slots.is_none()
+            && self.open_cheats_page()
+        {
         } else if self.profile_key(key) {
             // The list's own keys (new, change name, delete) were taken.
         } else if let Some(nav) = nav_for_key(key) {

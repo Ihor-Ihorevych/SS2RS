@@ -134,3 +134,21 @@ fn f12_asks_for_a_screenshot_with_the_console_open() {
     assert!(a.capture_pending);
     assert!(a.dev.is_open());
 }
+
+#[test]
+fn f1_opens_the_cheat_panel_over_the_pause_menu_only_with_cheats_on() {
+    let mut a = in_the_room();
+    key(&mut a, KeyCode::Backquote);
+    key(&mut a, KeyCode::Escape);
+    key(&mut a, KeyCode::F1);
+    assert_ne!(
+        a.menu.screen(),
+        ss2_ui::ScreenId::Cheats,
+        "sv_cheats is off"
+    );
+    a.dev.run("sv_cheats 1");
+    key(&mut a, KeyCode::F1);
+    assert_eq!(a.menu.screen(), ss2_ui::ScreenId::Cheats);
+    a.cheat_button(ss2_ui::CheatButton::God);
+    assert!(a.dev.cheats().flags().god);
+}

@@ -3,11 +3,30 @@
 
 use ss2_game::cheats::{CheatFlags, CheatRequest};
 use ss2_game::play::Mode;
+use ss2_ui::CheatButton;
 use ss2_ui::devconsole::LineKind;
 
 use super::{App, Phase};
 
 impl App {
+    /// F1 over the pause menu (T10-157): the cheat panel, when `sv_cheats` is on and the game is
+    /// not a co-op one.
+    pub(super) fn open_cheats_page(&mut self) -> bool {
+        let locked = self.coop.is_some() || self.coop_wait || self.dedicated.is_some();
+        !locked && self.dev.cheats_on() && self.menu.open_cheats()
+    }
+
+    /// A button of the cheat panel: the console's own command, so the two share their rules.
+    pub(super) fn cheat_button(&mut self, button: CheatButton) {
+        self.dev.run(match button {
+            CheatButton::Health => "give health 1000",
+            CheatButton::GiveAll => "give all",
+            CheatButton::God => "god",
+            CheatButton::KillAll => "killall",
+            CheatButton::Ghost => "noclip",
+        });
+    }
+
     /// One frame: what the cheat commands asked for, and the switches onto the session (a new level
     /// or a loaded game is a new one).
     pub(super) fn cheats_tick(&mut self) {
