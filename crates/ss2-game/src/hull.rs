@@ -431,6 +431,19 @@ impl Primitive {
     }
 }
 
+/// The centre of mass of a body of `shapes` of one density, in their space; `None` without
+/// shapes that have a volume.
+#[must_use]
+pub fn mass_centre(shapes: &[Primitive]) -> Option<Vec3> {
+    let (volume, sum) = shapes.iter().fold((0.0, Vec3::ZERO), |(volume, sum), p| {
+        let own = p.inertia(Vec3::Y).0;
+        (volume + own, sum + p.centre * own)
+    });
+    (volume.is_finite() && volume > 0.0)
+        .then(|| sum / volume)
+        .filter(|c| c.is_finite())
+}
+
 /// The moment of inertia per unit of mass, m^2, of a body of `shapes` of one density about the
 /// axis `about` through its centre of mass; `None` without shapes that have a volume.
 #[must_use]
@@ -447,7 +460,7 @@ pub fn inertia_about(shapes: &[Primitive], about: Vec3) -> Option<f32> {
     if !(volume.is_finite() && volume > 0.0) {
         return None;
     }
-    let middle = each.iter().map(|e| e.2 * e.0).sum::<Vec3>() / volume;
+    let middle = mass_centre(shapes)?;
     let total: f32 = each
         .iter()
         .map(|&(v, own, at)| own + v * (at - middle).reject_from_normalized(about).length_squared())

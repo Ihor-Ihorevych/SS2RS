@@ -157,6 +157,37 @@ fn the_hud_is_fed_health_armor_lives_and_score_while_playing() {
     );
 }
 
+/// T09-291: with the option off (the default) no radar is fed to the HUD; with a place chosen it is, and a hostile
+/// puppet ahead of the player is a mark in the upper half of the dial.
+#[test]
+fn the_radar_reaches_the_hud_only_when_the_option_places_it() {
+    use ss2_sim::{Record, RecordValue, Transform};
+    let mut a = app();
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    if let Some(Phase::Playing(p)) = &mut a.phase {
+        let at = p.session.feet() + p.session.camera().forward() * 6.0;
+        let record = Record {
+            placement: Some(Transform::from_translation([at.x, at.y, at.z])),
+            ..Record::new(100, "SLeggedCharacterEntity")
+        }
+        .member("CEntity", "1", RecordValue::Int(100))
+        .member("SPuppetEntity", "en_slHealth", RecordValue::Int(100))
+        .member("SPuppetEntity", "en_baAlignment", RecordValue::Int(1));
+        p.session.gameplay_mut().spawn_records(&[record]);
+    }
+    run_script(&mut a, [ScriptStep::Frame, ScriptStep::Frame]);
+    assert!(a.hud.radar().is_none(), "off unless chosen");
+
+    a.game.gameplay.puppet_radar = ss2_game::radar::RadarPlace::RightTop;
+    run_script(&mut a, [ScriptStep::Frame, ScriptStep::Frame]);
+    let shown = a.hud.radar().expect("the radar is on");
+    assert_eq!(shown.corner, (560.0, 45.0));
+    assert_eq!(shown.dots.len(), 1, "{:?}", shown.dots);
+    let (x, y) = shown.dots[0].at;
+    assert!(x.abs() < 0.01 && y < -0.01, "ahead is up: {x} {y}");
+}
+
 /// T09-050, T10-003: a session's own score reaches the HUD's values.
 #[test]
 fn the_hud_s_score_follows_the_session_s_real_score() {

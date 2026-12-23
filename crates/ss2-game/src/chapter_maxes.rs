@@ -50,7 +50,12 @@ struct Line {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ChapterMaxes {
     levels: Vec<(String, Vec<Line>)>,
+    /// The levels' `MIN_ENEMY_HEIGHT` and `MAX_ENEMY_HEIGHT` lines.
+    heights: Vec<(String, Heights)>,
 }
+
+/// The least and the most height a level's section gives its spawned enemies, where it does.
+type Heights = (Option<i32>, Option<i32>);
 
 /// The limit a level's section gives, before the session's option scales it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -103,10 +108,11 @@ impl ChapterMaxes {
         Ok(Some(Self::parse(&String::from_utf8_lossy(&bytes))))
     }
 
-    /// Parse the text. Blank lines, `//` comments and the two enemy height lines are passed over.
+    /// Parse the text. Blank lines and `//` comments are passed over.
     #[must_use]
     pub fn parse(text: &str) -> Self {
         let mut levels: Vec<(String, Vec<Line>)> = Vec::new();
+        let mut heights: Vec<(String, Heights)> = Vec::new();
         let mut name = None;
         let mut inside = false;
         for line in text.lines().map(str::trim) {
@@ -126,6 +132,19 @@ impl ChapterMaxes {
                     };
                     let chapter = chapter.trim();
                     if chapter.ends_with("_ENEMY_HEIGHT") {
+                        let height = quoted(value).and_then(|v| v.trim().parse().ok());
+                        if let Some((level, _)) = levels.last() {
+                            if heights.last().is_none_or(|(name, _)| name != level) {
+                                heights.push((level.clone(), (None, None)));
+                            }
+                            if let Some((_, (min, max))) = heights.last_mut() {
+                                match chapter {
+                                    "MIN_ENEMY_HEIGHT" => *min = height,
+                                    "MAX_ENEMY_HEIGHT" => *max = height,
+                                    _ => {}
+                                }
+                            }
+                        }
                         continue;
                     }
                     if let Some((_, lines)) = levels.last_mut() {
@@ -138,7 +157,16 @@ impl ChapterMaxes {
                 _ => name = quoted(line).map(str::to_owned),
             }
         }
-        Self { levels }
+        Self { levels, heights }
+    }
+
+    /// The `MIN_ENEMY_HEIGHT` and `MAX_ENEMY_HEIGHT` of the level whose world is named `world`.
+    #[must_use]
+    pub fn enemy_heights(&self, world: &str) -> (Option<i32>, Option<i32>) {
+        self.heights
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(world))
+            .map_or((None, None), |&(_, heights)| heights)
     }
 
     /// The limit of the level whose world is named `world` and whose first chapter is `first_chapter`; `None`
@@ -244,5 +272,19 @@ mod tests {
             assert_eq!(found, Some(LevelLimit::Scaled(limit)), "{id}");
         }
         assert_eq!(file.level_limit("1_3_Village", "Chapter001"), None);
+    }
+
+    #[test]
+    fn a_levels_enemy_heights_are_read_and_are_no_chapter_lines() {
+        let maxes = ChapterMaxes::parse(
+            "\"Tower\"\n{\n  MIN_ENEMY_HEIGHT = \"-50\";\n  Chapter001 = \"20\";\n  MAX_ENEMY_HEIGHT = \"300\";\n}\n\"Plain\"\n{\n  Chapter001 = \"30\";\n}\n",
+        );
+        assert_eq!(maxes.enemy_heights("tower"), (Some(-50), Some(300)));
+        assert_eq!(maxes.enemy_heights("Plain"), (None, None));
+        assert_eq!(
+            maxes.level_limit("Tower", "Chapter001"),
+            None,
+            "one chapter line"
+        );
     }
 }

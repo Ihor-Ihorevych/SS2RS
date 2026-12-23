@@ -4,8 +4,11 @@
 use ss2_sim::{EntityId, Record, RecordValue, Transform};
 
 use super::*;
+use crate::ai::AiProfile;
 use crate::difficulty::{CoopScaling, Difficulty, DifficultyTable, Effective};
+use crate::model_clips::{BlastEvent, BlastKind, Clip, ModelClips};
 use crate::spawn_shapes::Placement;
+use ss2_physics::query::QueryWorld;
 
 struct Spec {
     total: i64,
@@ -912,7 +915,7 @@ fn a_carrier_thrown_from_a_marker_on_the_floor_stays_above_it() {
     let mut shots = crate::projectile::ProjectileWorld::new();
     let shot = shots.spawn(crate::projectile::ProjectileSpawn {
         class: launch.class,
-        position: launch.position,
+        position: crate::projectile::clear_of_floor(&floor, launch.position, launch.rise),
         direction: Vec3::NEG_Z,
         launch_velocity: Some(10.0),
         shooter_velocity: Vec3::ZERO,
@@ -934,6 +937,48 @@ fn a_carrier_thrown_from_a_marker_on_the_floor_stays_above_it() {
         "from {marker} it ended at {}",
         ended[0].1
     );
+}
+
+/// T09-797: a carrier starts where its own shape clears the marker it lies on, however it is turned,
+/// and flies as the ball that fits in it.
+#[test]
+fn a_carrier_starts_and_flies_by_its_own_body() {
+    use crate::hull::Hull;
+    let body = |radius: f32, bottom: f32, top: f32| Hull {
+        radius,
+        bottom,
+        top,
+        reach: radius,
+    };
+    let capsule = body(0.25, -0.5, 0.5);
+    let upright = Quat::IDENTITY;
+    let on_its_side = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-5;
+    assert!(near(depth_below(&capsule, upright), 0.5));
+    assert!(near(depth_below(&capsule, on_its_side), 0.25));
+    // An egg whose origin is its lowest point has nothing below it.
+    let egg = body(0.8, 0.0, 2.2);
+    assert!(near(depth_below(&egg, upright), 0.0));
+
+    let launched = |body: Option<Hull>| {
+        let (mut world, id) = world_with_carrier();
+        if let Some(body) = body {
+            world.carrier_bodies.insert("Capsule.ep".into(), body);
+        }
+        assert!(world.trigger_spawner_simple(id, &effective()));
+        let _ = run_for(&mut world, 1.0);
+        let launch = world.take_carrier_launches()[0];
+        let marker = world.spawner_setups[&id].position;
+        assert_eq!(launch.position, marker, "where the marker is");
+        (launch.rise, launch.ball)
+    };
+    let (up, ball) = launched(Some(capsule));
+    assert!(near(up, 0.5) && near(ball, 0.25), "{up} {ball}");
+    // No less than the ball of every other projectile, and that one without a readable model.
+    let least = crate::projectile::PROBE_RADIUS;
+    for (up, ball) in [launched(Some(egg)), launched(None)] {
+        assert!(near(up, least) && near(ball, least), "{up} {ball}");
+    }
 }
 
 /// T09-311: a carrier that never reports its end does not lose the spawnee.
@@ -1281,6 +1326,234 @@ fn a_spawner_hears_of_its_source_s_death_at_once() {
     assert_eq!(world.named_event_counts().get("AllKilled"), Some(&1));
 }
 
+const SOURCE_PARAMS: &str = "content/test/source.ep";
+
+/// The `Spawn` clip of a source, `seconds` long, with a release event at each of `releases`.
+fn source_clips(seconds: f32, releases: &[f32]) -> Arc<ModelClips> {
+    let mut clip = Clip::plain("Spawn", seconds);
+    clip.blasts = releases
+        .iter()
+        .map(|&at| BlastEvent {
+            kind: BlastKind::ReleaseSpawnee,
+            id: "Egg".into(),
+            seconds: at,
+            period: 0.0,
+            places: Vec::new(),
+        })
+        .collect();
+    Arc::new(ModelClips::with_full_clips([clip]))
+}
+
+/// `spawners` spawners of `total` spawnees each, whose configuration names the source's `Spawn`
+/// animation, and a source whose model has `clips`, all given to it.
+fn animated_source(
+    spawners: u32,
+    total: i64,
+    clips: Arc<ModelClips>,
+) -> (GameplayWorld, Vec<EntityId>, EntityId) {
+    let mut world = GameplayWorld::new();
+    let config = object(
+        300,
+        "CSpawnEffectConfiguration",
+        &[(
+            "CSpawnEffectConfiguration",
+            "sfxc_idSpawnSourceAnimation",
+            RecordValue::Text("Spawn".into()),
+        )],
+    );
+    world.set_spawner_objects([(300, config)].into());
+    let source = puppet(201).member(
+        "SPuppetEntity",
+        "en_pppPuppetParams",
+        RecordValue::File(SOURCE_PARAMS.into()),
+    );
+    let mut records = vec![puppet(200), source];
+    records.extend((0..spawners).map(|n| {
+        with_member(
+            spawner(100 + n, 200, &Spec::new(total, total)),
+            "SSpawnerEntity",
+            "en_sfcSpawnEffectConfig",
+            RecordValue::Ref(Some(300)),
+        )
+    }));
+    let report = world.spawn_records(&records);
+    let id = |i: usize| report.entities[i].1.expect("spawned");
+    let source = id(1);
+    let ids: Vec<EntityId> = (0..spawners as usize).map(|n| id(2 + n)).collect();
+    world.set_puppet_model_clips(SOURCE_PARAMS, clips, 0.2);
+    for &spawner in &ids {
+        world.set_spawn_source(spawner, Some(source));
+        assert!(world.trigger_spawner_simple(spawner, &effective()));
+    }
+    (world, ids, source)
+}
+
+fn playing(world: &GameplayWorld, source: EntityId) -> bool {
+    world
+        .spawn_source_runs
+        .get(&source)
+        .is_some_and(SourceRun::is_playing)
+}
+
+/// T09-114: the spawnee leaves at the release event of the source's clip, and the source is free
+/// again when the clip ends.
+#[test]
+fn a_source_with_a_spawn_animation_releases_at_its_event() {
+    let (mut world, _, source) = animated_source(1, 1, source_clips(2.0, &[1.0]));
+    assert!(run_for(&mut world, 0.9).is_empty(), "not before the event");
+    assert!(playing(&world, source));
+    assert_eq!(world.macro_animations(source).len(), 1, "it plays the clip");
+    assert_eq!(run_for(&mut world, 0.3).len(), 1);
+    assert!(playing(&world, source), "until the clip ends");
+    run_for(&mut world, 1.0);
+    assert!(!playing(&world, source));
+    assert_eq!(world.running_spawner_count(), 0);
+    assert_eq!(world.named_event_counts().get("AllSpawned"), Some(&1));
+}
+
+/// A request made while the clip plays is served by its next event; one that finds no event left
+/// is served by the next play.
+#[test]
+fn a_later_request_is_served_by_the_next_event_or_the_next_play() {
+    let (mut world, _, source) = animated_source(1, 3, source_clips(2.0, &[0.5, 1.0]));
+    let made = run_for(&mut world, 1.3);
+    assert_eq!(made.len(), 2, "both events of one play");
+    assert!(made[1].0 - made[0].0 > 0.4);
+    let made = run_for(&mut world, 1.0);
+    assert!(
+        made.is_empty(),
+        "the third waits for the next play: {made:?}"
+    );
+    assert_eq!(run_for(&mut world, 1.0).len(), 1);
+    run_for(&mut world, 3.0);
+    assert!(!playing(&world, source));
+    assert_eq!(world.named_event_counts().get("AllSpawned"), Some(&1));
+}
+
+#[test]
+fn a_clip_without_a_release_event_releases_when_it_ends() {
+    let (mut world, _, _) = animated_source(1, 2, source_clips(1.0, &[]));
+    assert!(run_for(&mut world, 0.9).is_empty());
+    assert_eq!(run_for(&mut world, 0.3).len(), 1);
+    assert_eq!(
+        run_for(&mut world, 1.2).len(),
+        1,
+        "no spawner waits for ever"
+    );
+    assert_eq!(world.running_spawner_count(), 0);
+}
+
+#[test]
+fn two_spawners_of_one_source_are_both_served() {
+    let (mut world, _, _) = animated_source(2, 1, source_clips(1.0, &[0.5]));
+    assert_eq!(run_for(&mut world, 3.0).len(), 2);
+    assert_eq!(world.running_spawner_count(), 0);
+}
+
+#[test]
+fn a_source_that_dies_or_is_deleted_in_its_animation_ends_the_spawner_s_run() {
+    for delete in [false, true] {
+        let (mut world, _, source) = animated_source(1, 2, source_clips(2.0, &[1.0]));
+        assert!(run_for(&mut world, 0.5).is_empty());
+        if delete {
+            world.puppets.remove(&source);
+        } else {
+            world.puppets.get_mut(&source).unwrap().alive = false;
+        }
+        assert!(run_for(&mut world, 5.0).is_empty(), "delete {delete}");
+        assert_eq!(world.running_spawner_count(), 0, "delete {delete}");
+        assert_eq!(world.named_event_counts().get("AllKilled"), Some(&1));
+        assert!(world.spawn_source_runs.is_empty());
+    }
+}
+
+/// Given no source in the middle of the wait, the spawner makes its spawnees itself.
+#[test]
+fn a_spawner_that_loses_its_source_by_script_does_not_wait_for_it() {
+    let (mut world, ids, _) = animated_source(1, 1, source_clips(2.0, &[1.0]));
+    assert!(run_for(&mut world, 0.5).is_empty());
+    world.set_spawn_source(ids[0], None);
+    let made = run_for(&mut world, 0.3);
+    assert_eq!(made.len(), 1);
+    assert!(
+        (x_of(&world, made[0].1) - 5.0).abs() < 1e-3,
+        "at its own place"
+    );
+}
+
+#[test]
+fn a_game_saved_in_a_spawn_animation_loads_and_releases() {
+    let (mut world, _, source) = animated_source(1, 1, source_clips(2.0, &[1.0]));
+    assert!(run_for(&mut world, 0.5).is_empty());
+    let bytes = rmp_serde::to_vec_named(&world).expect("encodes");
+    let mut loaded: GameplayWorld = rmp_serde::from_slice(&bytes).expect("decodes");
+    loaded.adopt_level_data(&world);
+    assert!(playing(&loaded, source));
+    assert!(run_for(&mut loaded, 0.4).is_empty());
+    assert_eq!(run_for(&mut loaded, 0.3).len(), 1);
+}
+
+/// The source's brain is held while the clip plays and resumes after it.
+#[test]
+fn a_source_stands_while_its_spawn_animation_plays() {
+    let (mut world, _, source) = animated_source(1, 1, source_clips(2.0, &[1.0]));
+    let physics = QueryWorld::new();
+    let player = [Vec3::new(30.0, 2.0, 3.0)];
+    let think = |world: &mut GameplayWorld, ticks: usize| {
+        for _ in 0..ticks {
+            world.think_spawners(TICK as f32);
+            let _ = world.think_ai(&physics, &player, &AiProfile::default(), TICK as f32);
+        }
+        world.puppets[&source].position.x
+    };
+    let ticks = (1.0 / TICK) as usize;
+    let start = think(&mut world, ticks / 4);
+    assert!(playing(&world, source));
+    let held = think(&mut world, ticks);
+    assert!((held - start).abs() < 1e-3, "held: {start} then {held}");
+    let resumed = think(&mut world, 4 * ticks);
+    assert!(resumed - start > 0.5, "it goes on to the player: {resumed}");
+}
+
+/// T09-114: the source a level stores with the spawner (`en_henSpawnSource`) is used without any
+/// script, unless its configuration names no spawn animation.
+#[test]
+fn a_spawn_source_stored_with_the_spawner_is_used_when_it_has_an_animation() {
+    for (animation, x) in [(Some("Spawn"), 1.0), (None, 5.0)] {
+        let mut world = GameplayWorld::new();
+        let members: Vec<_> = animation
+            .map(|name| {
+                (
+                    "CSpawnEffectConfiguration",
+                    "sfxc_idSpawnSourceAnimation",
+                    RecordValue::Text(name.into()),
+                )
+            })
+            .into_iter()
+            .collect();
+        world.set_spawner_objects(
+            [(300, object(300, "CSpawnEffectConfiguration", &members))].into(),
+        );
+        let stored = with_member(
+            with_member(
+                spawner(100, 200, &Spec::new(1, 1)),
+                "SSpawnerEntity",
+                "en_sfcSpawnEffectConfig",
+                RecordValue::Ref(Some(300)),
+            ),
+            "SSpawnerEntity",
+            "31",
+            RecordValue::Ref(Some(201)),
+        );
+        let report = world.spawn_records(&[stored, puppet(200), puppet(201)]);
+        assert!(world.trigger_spawner_simple(report.entities[0].1.unwrap(), &effective()));
+        let made = run_for(&mut world, 1.0);
+        assert_eq!(made.len(), 1);
+        // The source's place (1, 2, 3), or the spawner's own (5, 0, 0).
+        assert!((x_of(&world, made[0].1) - x).abs() < 1e-3, "{animation:?}");
+    }
+}
+
 /// T03-047: the app reads these weapons as the level starts, so a spawner's must be among them.
 #[test]
 fn the_level_s_weapons_are_those_lying_in_it_and_those_its_spawners_make() {
@@ -1619,4 +1892,152 @@ fn a_spawnee_is_heard_as_it_appears_unless_its_spawner_is_quiet() {
             heard > 0
         );
     }
+}
+
+/// A spawner of `limit_type` makes one puppet that had a foe at time 0 and has had none since;
+/// `change` then has its way with it, and the world looks at `now`.
+fn lost(
+    limit_type: i64,
+    now: f32,
+    change: impl FnOnce(&mut crate::entities::PuppetRuntime),
+) -> bool {
+    let (mut world, id) = world_with(&Spec {
+        limit_type,
+        ..Spec::new(1, 1)
+    });
+    assert!(world.trigger_spawner_simple(id, &effective()));
+    let made = run_for(&mut world, 1.0)[0].1;
+    let puppet = world.puppet_mut(made).unwrap();
+    puppet.blackboard.foe = Some(crate::foe::Foe::Player(0));
+    assert_eq!(world.remove_lost_enemies(), 0, "it has a foe");
+    let puppet = world.puppet_mut(made).unwrap();
+    puppet.blackboard.foe = None;
+    change(puppet);
+    world.ai_time = now;
+    let killed = world.remove_lost_enemies();
+    world.sync_deaths();
+    let finished = world.named_event_counts().get("AllKilled") == Some(&1);
+    assert_eq!(killed == 1, finished, "the spawner counts the dead");
+    killed == 1
+}
+
+/// T09-794: an evil spawner's enemy that has lost its foe is removed after a minute, and every
+/// other one stays.
+#[test]
+fn an_evil_spawnee_long_without_a_foe_is_removed() {
+    assert!(lost(3, 60.5, |_| {}));
+    assert!(!lost(3, 59.5, |_| {}), "not yet");
+    assert!(
+        !lost(3, 200.0, |p| p.purge.spawned_at = Some(196.0)),
+        "just made"
+    );
+    assert!(!lost(2, 200.0, |_| {}), "a good spawner's");
+    assert!(!lost(4, 200.0, |_| {}), "a misc spawner's");
+    assert!(!lost(3, 200.0, |p| p.purge.spawned_at = None), "placed");
+    assert!(
+        !lost(3, 200.0, |p| p.blackboard.foe =
+            Some(crate::foe::Foe::Player(0))),
+        "a foe"
+    );
+    assert!(
+        !lost(3, 200.0, |p| p.blackboard.last_seen_at = 150.0),
+        "a foe seen lately"
+    );
+    assert!(!lost(3, 200.0, |p| p.script.boss = true), "a boss");
+    assert!(!lost(3, 200.0, |p| p.invulnerable = true), "invulnerable");
+    assert!(
+        !lost(3, 200.0, |p| p.alignment = crate::entities::Alignment::Good),
+        "a friend"
+    );
+    assert!(!lost(3, 200.0, |p| p.hidden = true), "hidden");
+    assert!(!lost(3, 200.0, |p| p.health = 8_000.0), "a thing");
+    assert!(
+        !lost(3, 200.0, |p| p.params_path =
+            Some("Puppets/Animals/Worm.ep".into())),
+        "the worm"
+    );
+}
+
+/// T09-794: a spawned puppet that never had a foe is not lost.
+#[test]
+fn a_spawnee_that_never_had_a_foe_stays() {
+    let (mut world, id) = world_with(&Spec::new(1, 1));
+    assert!(world.trigger_spawner_simple(id, &effective()));
+    run_for(&mut world, 1.0);
+    world.ai_time = 500.0;
+    assert_eq!(world.remove_lost_enemies(), 0);
+}
+
+/// T09-794: a puppet that sees through walls counts its foe as seen while it holds one.
+#[test]
+fn a_foe_held_by_one_that_sees_through_walls_counts_as_seen() {
+    assert!(!lost(3, 200.0, |p| {
+        p.senses.sensitivity = crate::senses::Sensitivity::SeeThroughWalls;
+        p.blackboard.foe = Some(crate::foe::Foe::Player(0));
+    }));
+    let (mut world, id) = world_with(&Spec::new(1, 1));
+    assert!(world.trigger_spawner_simple(id, &effective()));
+    let made = run_for(&mut world, 1.0)[0].1;
+    let puppet = world.puppet_mut(made).unwrap();
+    puppet.senses.sensitivity = crate::senses::Sensitivity::SeeThroughWalls;
+    puppet.blackboard.foe = Some(crate::foe::Foe::Player(0));
+    world.remove_lost_enemies();
+    world.ai_time = 200.0;
+    world.remove_lost_enemies();
+    world.puppet_mut(made).unwrap().blackboard.foe = None;
+    world.ai_time = 230.0;
+    assert_eq!(world.remove_lost_enemies(), 0, "seen 30 s ago");
+    world.ai_time = 261.0;
+    assert_eq!(world.remove_lost_enemies(), 1);
+}
+
+/// T09-794: below or above the level's enemy heights a spawned puppet dies, foe or not.
+#[test]
+fn a_spawnee_out_of_the_enemy_heights_dies() {
+    let at = |limit_type: i64, y: f32, change: fn(&mut crate::entities::PuppetRuntime)| {
+        let (mut world, id) = world_with(&Spec {
+            limit_type,
+            ..Spec::new(1, 1)
+        });
+        assert!(world.trigger_spawner_simple(id, &effective()));
+        let made = run_for(&mut world, 1.0)[0].1;
+        world.ai_time = 6.0;
+        let puppet = world.puppet_mut(made).unwrap();
+        puppet.position.y = y;
+        change(puppet);
+        world.set_enemy_heights(Some(-50), None);
+        world.remove_lost_enemies() == 1
+    };
+    assert!(at(3, -51.0, |_| {}));
+    assert!(at(3, 181.0, |_| {}));
+    assert!(!at(3, -49.0, |_| {}));
+    assert!(!at(3, 179.0, |_| {}));
+    assert!(at(3, -51.0, |p| p.invulnerable = true));
+    assert!(at(3, -51.0, |p| p.alignment = crate::entities::Alignment::Good));
+    assert!(!at(3, -51.0, |p| p.script.boss = true), "a boss");
+    assert!(!at(4, -51.0, |_| {}), "a misc spawner's");
+    assert!(!at(3, -51.0, |p| p.purge.spawned_at = None), "placed");
+    // Our own: one that appears above the height has time to come down (a fighter of `1_4`).
+    assert!(!at(3, 185.0, |p| p.purge.spawned_at = Some(2.0)), "new");
+}
+
+/// T09-794: a co-op replica removes nobody.
+#[test]
+fn a_replica_removes_no_enemy() {
+    let (mut world, id) = world_with(&Spec::new(1, 1));
+    assert!(world.trigger_spawner_simple(id, &effective()));
+    let made = run_for(&mut world, 1.0)[0].1;
+    world.puppet_mut(made).unwrap().position.y = -1000.0;
+    world.replica_mode = true;
+    assert_eq!(world.remove_lost_enemies(), 0);
+}
+
+/// T09-794: the enemy heights are the level's, not the save's.
+#[test]
+fn the_enemy_heights_are_taken_from_the_fresh_level() {
+    let mut fresh = GameplayWorld::new();
+    fresh.set_enemy_heights(Some(-200), Some(300));
+    let mut loaded = GameplayWorld::new();
+    loaded.adopt_level_data(&fresh);
+    assert_eq!(loaded.enemy_heights, fresh.enemy_heights);
 }

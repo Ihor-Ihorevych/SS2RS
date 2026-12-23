@@ -63,7 +63,7 @@ use crate::weapon_contact::{self, Touched, WeaponContact};
 use crate::weapon_fire::{self, FireOutcome, Placement};
 use crate::weapon_switch::PlayerWeapons;
 use crate::weights;
-use crate::world_sounds::WorldSound;
+use crate::world_sounds::{Jump, VoiceStep, WorldSound};
 use crate::{campaign::PlayerCarry, chapter_start::PlayerBoot};
 
 /// The player's own [`TargetId`] (T09-035; T09-001 gives the spawned puppets their own distinct
@@ -761,6 +761,10 @@ impl PlaySession {
         let world = crate::chapter_maxes::world_name(vfs, level);
         match crate::chapter_maxes::ChapterMaxes::read(vfs) {
             Ok(maxes) => {
+                let (low, high) = maxes
+                    .as_ref()
+                    .map_or((None, None), |m| m.enemy_heights(&world));
+                self.gameplay.set_enemy_heights(low, high);
                 let first = self.gameplay.first_chapter_name();
                 let limit = maxes.and_then(|m| m.level_limit(&world, first));
                 self.gameplay.set_level_spawn_limit(limit);
@@ -917,7 +921,11 @@ impl PlaySession {
             for launch in self.gameplay.take_carrier_launches() {
                 let id = self.projectiles.spawn(ProjectileSpawn {
                     class: launch.class,
-                    position: launch.position,
+                    position: projectile::clear_of_floor(
+                        &self.physics,
+                        launch.position,
+                        launch.rise,
+                    ),
                     direction: launch.direction,
                     launch_velocity: Some(launch.speed),
                     shooter_velocity: Vec3::ZERO,
@@ -929,6 +937,7 @@ impl PlaySession {
                 });
                 self.projectiles
                     .set_life_after_touch(id, launch.life_after_touch);
+                self.projectiles.set_ball(id, launch.ball);
                 self.projectiles.set_delivery(id, launch.token);
             }
             // T09-163: what has broken leaves the static world, and its next phase comes.
@@ -1349,7 +1358,7 @@ impl PlaySession {
                 self.door_rider = self
                     .gameplay
                     .door_rider_on(self.walker.ground_collider(), self.walker.position);
-                self.hear_walk(stood && walk.jump, walk.rise, dt);
+                self.hear_walk(stood && walk.jump, walk.crouch);
                 self.step_water(dt);
                 // The fall-damage hook (T09-007): `ss2_game::fall_damage` always returns `None`
                 // today (no formula was found, `docs/re/puppet-damage.md`, T01-436 open), but the
@@ -2130,6 +2139,8 @@ impl PlaySession {
         if world {
             // T09-660: a puppet that fell out of the level dies like the player does there.
             hits.puppets_killed += self.gameplay.kill_fallen_puppets(self.floor_limit);
+            // T09-794: spawned enemies out of the level's heights, or long without a foe.
+            hits.puppets_killed += self.gameplay.remove_lost_enemies();
             // T09-020a: what the boss scripts did to the fight.
             hits.puppets_killed += self.gameplay.take_script_kills();
             // T09-172: the world info's `macAddScore` (no multiplier, no kill counted).
@@ -2436,18 +2447,24 @@ impl PlaySession {
 
     /// What the walk just done sounds like (T06-030): a jump, a landing, the footsteps.
     /// `pressed_jump`: the walker stood and was asked to jump.
-    fn hear_walk(&mut self, pressed_jump: bool, rise: f32, dt: f32) {
-        // T07-018: a jump out of the water cries out too when the wish is mostly up.
-        // T09-289: a high auto-jump is heard as a jump too.
-        let jumped = (pressed_jump && self.walker.velocity.y > 0.0)
-            || self
-                .walker
-                .auto_jumped()
-                .is_some_and(|share| share >= ss2_physics::controller::LOUD_AUTO_JUMP)
-            || (self.walker.jumped_from_water() && rise >= crate::fluids::LOUD_SWIM_JUMP);
-        // In the water the player is held, not falling.
-        let held = self.walker.grounded || self.walker.pose() != WaterPose::Land;
-        if let Some(event) = self.voice.moved(held, jumped, dt) {
+    fn hear_walk(&mut self, pressed_jump: bool, crouched: bool) {
+        let pressed = pressed_jump && self.walker.velocity.y > 0.0;
+        let auto = self.walker.auto_jumped();
+        // A jump out of the water has no cry. T09-289: a high auto-jump is heard as a jump.
+        let jump = if self.walker.jumped_from_water() {
+            Some(Jump::Quiet)
+        } else if pressed || auto.is_some_and(|s| s >= ss2_physics::controller::LOUD_AUTO_JUMP) {
+            Some(Jump::Loud)
+        } else {
+            auto.map(|_| Jump::Quiet)
+        };
+        let step = VoiceStep {
+            grounded: self.walker.grounded,
+            swimming: self.walker.pose() != WaterPose::Land,
+            crouched,
+            jump,
+        };
+        if let Some(event) = self.voice.moved(step) {
             self.queue_voice(event);
         }
         // T08-063: another seat's steps are not queued: every machine derives them from the replicated
@@ -2631,7 +2648,8 @@ impl PlaySession {
                 "Death"
             })
         } else if outcome.scaled_amount > 0.0 {
-            self.voice.wounded(outcome.scaled_amount)
+            self.voice
+                .wounded(outcome.scaled_amount, self.breath.is_under())
         } else {
             None
         };
@@ -2701,6 +2719,8 @@ impl PlaySession {
                 }),
         };
         self.vitals = PlayerVitals::spawn(start_health, start_armor);
+        // A new body: its voice starts over.
+        self.voice = Default::default();
         self.recharge = crate::player::Recharge::default();
         self.freezing = crate::hazards::Freezing::default();
         self.leave_water();

@@ -6,9 +6,8 @@
 //!   `ep_fContinuePlayAfterFight`, `ep_fMinDurationOfWarMusic`); a world without that record has no music.
 //! * **Scripts.** `SetMusic`, `ForceMusic` and `SetMusicVolume` on the world-info entity ([`GameplayWorld::music_action`]).
 //! * **Fights.** [`GameplayWorld::puppet_with_foe_exists`]: the original's `PuppetWithFoeExists` asks whether some puppet of the
-//!   world's list that is evil, has less than 8,000 health and has a foe manager with a foe exists (it also removes enemies that fell
-//!   out of the world's height range, which is not part of the music and is not modelled here). The puppet's "name id differs from
-//!   one particular string" test could not be read (the string is not in the decompiled code) and is not applied.
+//!   world's list that is evil, has less than 8,000 health, is not the worm and has a foe manager with a foe exists (the same look
+//!   removes spawned enemies that are out of the game: `entities_purge.rs`).
 //! * **Time.** [`GameplayWorld::step_music`] is called once per update with the elapsed time; the sim never touches a device.
 
 use ss2_physics::controller::AirControlOverride;
@@ -35,9 +34,21 @@ pub(super) struct MusicState {
     pub(super) air_control: AirControlOverride,
 }
 
-/// An evil puppet that is there, and is no indestructible thing.
-fn is_living_enemy(p: &PuppetRuntime) -> bool {
-    p.present() && !p.passive && p.alignment == Alignment::Evil && p.health < ENEMY_HEALTH_LIMIT
+/// An evil puppet that is there, and is no indestructible thing and no worm.
+pub(super) fn is_living_enemy(p: &PuppetRuntime) -> bool {
+    p.present()
+        && !p.passive
+        && p.alignment == Alignment::Evil
+        && p.health < ENEMY_HEALTH_LIMIT
+        && !is_worm(p)
+}
+
+/// The original's look passes the worm by; we tell it by its parameter file's name.
+fn is_worm(p: &PuppetRuntime) -> bool {
+    p.params_path
+        .as_deref()
+        .and_then(|path| path.rsplit(['/', '\\']).next())
+        .is_some_and(|file| file.eq_ignore_ascii_case("Worm.ep"))
 }
 
 fn text_of(record: &Record, name: &str) -> Option<String> {

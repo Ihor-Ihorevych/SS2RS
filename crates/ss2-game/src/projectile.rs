@@ -40,7 +40,8 @@
 //!   (or a puppet). The body is a solid ball that spins (T09-310): a contact's friction acts on the
 //!   point of the ball that touches, so it slows the slide and turns the ball, and a ball that grips
 //!   (no slip left at the touching point) rolls on, its turn following its speed
-//!   ([`ProjectileView::turned`]). **Stand-ins:** the ball's radius is [`PROBE_RADIUS`], and a ball
+//!   ([`ProjectileView::turned`]). **Stand-ins:** the ball's radius is [`PROBE_RADIUS`] unless
+//!   [`ProjectileWorld::set_ball`] says another (a spawner's carrying projectile, T09-797), and a ball
 //!   that rolls loses a fifth of the friction a slide would, as a rolling resistance. The body's bounce
 //!   multiplier is taken as 1.
 //! - **Life after a touch** (`en_fProjectileLifeAfterTouch`, set by a spawn effect's carrying
@@ -92,14 +93,31 @@ const ROLL_SLOWING: f32 = 0.2;
 /// The gap a sliding body keeps from its surface, so that its next sweep does not start in it.
 const SLIDE_GAP: f32 = 0.002;
 
+/// Where a body that has to be `rise` metres above a floor starts when it is thrown from `at`: there,
+/// or higher when the level's floor is right under it (or a hair above it: the markers of a level lie
+/// on its floor to the last bit).
+#[must_use]
+pub fn clear_of_floor(world: &dyn SpatialQuery, at: Vec3, rise: f32) -> Vec3 {
+    let filter = QueryFilter {
+        dynamics: false,
+        front_only: true,
+        ..QueryFilter::default()
+    };
+    let from = at + Vec3::Y * PROBE_RADIUS;
+    let floor = ss2_physics::geometry::Ray::new(from, Vec3::NEG_Y)
+        .and_then(|ray| world.raycast(&ray, rise + PROBE_RADIUS, &filter));
+    let lift = floor.map_or(0.0, |hit| hit.point.y + rise - at.y);
+    at + Vec3::Y * lift.max(0.0)
+}
+
 /// The velocity and spin after a contact with a surface of unit `normal` (module docs, "Bounce"),
 /// and whether it bounced: an arrival no faster than `over` leaves the surface alone and only
-/// slides. The body is a solid ball of [`PROBE_RADIUS`]: the friction impulse (at most what
+/// slides. The body is a solid ball of `radius`: the friction impulse (at most what
 /// stops the touching point from slipping, the 2/7 of the slip) acts on the velocity and, through
 /// the lever of the radius, on the spin.
 fn contact(
-    velocity: Vec3,
-    spin: Vec3,
+    (velocity, spin): (Vec3, Vec3),
+    radius: f32,
     normal: Vec3,
     mu: f32,
     bounce: f32,
@@ -113,7 +131,7 @@ fn contact(
     let back = if bounced { into * bounce } else { 0.0 };
     let mut along = velocity + normal * into;
     let mut spin = spin;
-    let arm = -normal * PROBE_RADIUS;
+    let arm = -normal * radius;
     let slip = along + spin.cross(arm);
     let slip_speed = slip.length();
     let friction = mu.max(0.0) * (into + back);
@@ -121,7 +139,7 @@ fn contact(
     if slip_speed > 1e-6 {
         let impulse = -slip / slip_speed * friction.min(grip);
         along += impulse;
-        spin += arm.cross(impulse) * (2.5 / (PROBE_RADIUS * PROBE_RADIUS));
+        spin += arm.cross(impulse) * (2.5 / (radius * radius));
     }
     if friction >= grip {
         // Rolling: the resistance slows the roll and the turn together.
@@ -787,6 +805,9 @@ struct Projectile {
     looking_toward: bool,
     /// The age at which the last target search ran (`en_tmLastSeekTime`).
     last_seek_age: f32,
+    /// The radius of the ball that stands for its body ([`ProjectileWorld::set_ball`]).
+    #[serde(default = "probe_radius")]
+    ball: f32,
     /// The body's angular velocity, radians per second about the world axes (T09-310).
     #[serde(default)]
     spin: Vec3,
@@ -873,6 +894,10 @@ fn previous_shot(shot: u8) -> u8 {
         0 => u8::MAX,
         s => s,
     }
+}
+
+pub(crate) fn probe_radius() -> f32 {
+    PROBE_RADIUS
 }
 
 fn no_life_after_touch() -> f32 {
@@ -1043,8 +1068,8 @@ impl ProjectileWorld {
                 front_only: true,
                 ..QueryFilter::default()
             };
-            let hit = sweep_hit(world, PROBE_RADIUS, p.position, p.position + delta, &filter)
-                .unwrap_or(None);
+            let hit =
+                sweep_hit(world, p.ball, p.position, p.position + delta, &filter).unwrap_or(None);
             if hit.is_some_and(|h| h.distance <= delta.length()) {
                 // The host says what its own does there (a burst, a bounce): it waits at the wall.
                 p.coasted = MAX_COAST;
@@ -1107,6 +1132,14 @@ impl ProjectileWorld {
     #[must_use]
     pub fn surface_count(&self) -> usize {
         self.surfaces.len()
+    }
+
+    /// Fly projectile `id` as a ball of `radius` metres instead of [`PROBE_RADIUS`] (T09-797: a
+    /// spawner's carrying projectile, whose model says how big it is).
+    pub fn set_ball(&mut self, id: ProjectileId, radius: f32) {
+        if let Some(p) = self.live.iter_mut().find(|p| p.id == id) {
+            p.ball = radius.max(0.01);
+        }
     }
 
     /// Set `en_fProjectileLifeAfterTouch` of projectile `id` (module docs): seconds it lives after
@@ -1383,6 +1416,7 @@ impl ProjectileWorld {
             spin: Vec3::ZERO,
             turned: Quat::IDENTITY,
             touched_at: None,
+            ball: PROBE_RADIUS,
             life_after_touch: no_life_after_touch(),
             explode_at: None,
             hit_at_once: false,
@@ -1616,8 +1650,8 @@ impl ProjectileWorld {
         let mut passed: Vec<ColliderId> = Vec::new();
         for _ in 0..=skipped.len() {
             let filter = ignore_collider(exclude);
-            let found = sweep_hit(world, PROBE_RADIUS, p.position, p.position + delta, &filter)
-                .unwrap_or(None);
+            let found =
+                sweep_hit(world, p.ball, p.position, p.position + delta, &filter).unwrap_or(None);
             match found {
                 Some(h) if h.collider.is_some_and(|c| skipped.contains(&c)) => {
                     let c = h.collider?;
@@ -1646,7 +1680,7 @@ impl ProjectileWorld {
         let next = Self::sweep_past_pierced(p, world, delta, exclude, targets)
             .filter(|h| h.distance <= way);
         // A little short of it, so that the next sweep starts outside.
-        let share = next.map_or(1.0, |h| ((h.distance - PROBE_RADIUS) / way).clamp(0.0, 1.0));
+        let share = next.map_or(1.0, |h| ((h.distance - p.ball) / way).clamp(0.0, 1.0));
         p.position += delta * share;
     }
 
@@ -1712,11 +1746,11 @@ impl ProjectileWorld {
                     Self::fly_on(p, world, delta, exclude, targets);
                 } else {
                     // Breakable scenery is part of the static world until its damage is dealt.
-                    p.position = h.point + h.normal * PROBE_RADIUS;
+                    p.position = h.point + h.normal * p.ball;
                 }
                 return StepOutcome::Through(id, h.point, Some(deadly));
             }
-            p.position = h.point + h.normal * PROBE_RADIUS;
+            p.position = h.point + h.normal * p.ball;
             let counts_down = p.life_after_touch >= 0.0;
             if counts_down && p.explode_at.is_none() {
                 p.explode_at = Some(p.age + p.life_after_touch);
@@ -1743,7 +1777,8 @@ impl ProjectileWorld {
                 0.0
             };
             let over = bounce_over(pull, bounce) * dt;
-            let (velocity, spin, bounced) = contact(p.velocity, p.spin, h.normal, mu, bounce, over);
+            let (velocity, spin, bounced) =
+                contact((p.velocity, p.spin), p.ball, h.normal, mu, bounce, over);
             p.velocity = velocity;
             p.spin = spin;
             p.touched_at.get_or_insert(p.age);
@@ -1752,8 +1787,7 @@ impl ProjectileWorld {
                 p.position += h.normal * SLIDE_GAP;
                 let left = 1.0 - (h.distance / delta.length()).clamp(0.0, 1.0);
                 let to = p.position + velocity * (dt * left);
-                let blocked =
-                    sweep_hit(world, PROBE_RADIUS, p.position, to, &QueryFilter::default());
+                let blocked = sweep_hit(world, p.ball, p.position, to, &QueryFilter::default());
                 if matches!(blocked, Ok(None)) {
                     p.position = to;
                 }

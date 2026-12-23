@@ -22,12 +22,9 @@
 //! itself, and the navigation mover that answers it (T09-045), are `crate::navigation`'s: the
 //! caller asks it first each tick and only runs [`steer`] when navigation leaves the mover alone.
 //!
-//! **No tactics, no `.cb` reader, so always the band branch**: `CMCCircleAroundFoe`'s and
-//! `CMCStayInArea`'s own "tactic mover" case (`behavior-mover-steering.md` sections 3 and 4: a
-//! tactic mover reads its *own* stored `mc_fInnerRange`/`mc_fOuterRange` instead of the band's)
-//! never applies here — every band this crate ever builds comes from
-//! `crate::enemy_attacks::EnemyAttackProfile::bands` (T09-042), so `circle_around_foe` and
-//! `stay_in_area` always take the band's own `[start, end]`/area ratio.
+//! **Band or tactic ranges**: a tactic's circle or stay-in-area mover reads its own stored
+//! `mc_fInnerRange`/`mc_fOuterRange` instead of the band's (`behavior-mover-steering.md` sections 3
+//! and 4); the caller puts whichever applies in [`MoverContext::band_start`]/`band_end`.
 //!
 //! **Global game parameters hard-coded, not read**: `ggp_fCircleAroundFoeCoreRatio` (0.5),
 //! `ggp_fStayInAreaCoreRatio` (0.5) and `ggp_fStayInAreaShellRatio` (0.25) are
@@ -39,10 +36,9 @@
 //!
 //! **No per-mover config for these six classes without a `.cb`/tactic/`.ep` reader**:
 //! `circle_around_foe` itself never changes `circle_right`; the turn round on a clock
-//! (`en_fChangeDirectionTimeMin`/`Max`) and on a wall hit (`OnWallHit`) are the blackboard's
-//! ([`crate::ai::Blackboard::tick_circling`], [`crate::ai::Blackboard::circle_wall_hit`], T09-064)
-//! for a band's mover, the times coming from the behaviour file; a tactic's own circling mover
-//! keeps its way (T09-485). `CMCPatternMoving`'s own graphs (`pm_pgrHAngleMin`/`Max`,
+//! (`en_fChangeDirectionTimeMin`/`Max`) and on a wall hit (`OnWallHit`) are
+//! [`crate::ai::CircleClock`]'s, kept by the blackboard for a band's mover (T09-064) and by the
+//! tactic's run for a tactic's own (T09-485). `CMCPatternMoving`'s own graphs (`pm_pgrHAngleMin`/`Max`,
 //! `pm_pgrPatternMultiplier`) are a plain sine of one fixed scale given by the caller
 //! ([`MoverKind::PatternMoving::scale_degrees`]), with no area-ratio/distance multiplier term.
 //!
@@ -134,6 +130,9 @@ pub struct MoverContext {
     pub band_start: f32,
     /// The matched band's outer edge (`asd` field 11), or `0.0` with no band.
     pub band_end: f32,
+    /// The next band's distance (the behaviour's active range for the last band): what
+    /// `CMCAwayFromFoe` backs away by.
+    pub next_band_distance: f32,
     /// `crate::ai::BandMatch::area_ratio`, or `-1.0` with no band (`crate::ai::Blackboard`'s own
     /// sentinel, section 2.2 step 2).
     pub area_ratio: f32,
@@ -231,13 +230,12 @@ fn towards_foe(ctx: &MoverContext) -> SteerOutput {
     }
 }
 
-/// `CMCAwayFromFoe` (section 1.4): `own - unit(destination - own) * a`, `a` the "next band
-/// distance" — this crate has no band beyond the matched one, so [`MoverContext::band_end`]
-/// stands in (labelled provisional). Test vector: puppet at the origin, foe at `(10, 0, 0)`, next
+/// `CMCAwayFromFoe` (section 1.4): `own - unit(destination - own) * a`, `a` the next band's
+/// distance ([`MoverContext::next_band_distance`]). Test vector: puppet at the origin, foe at `(10, 0, 0)`, next
 /// band distance 70 -> goal `(-70, 0, 0)`.
 fn away_from_foe(ctx: &MoverContext) -> SteerOutput {
     let away = -unit_or(ctx.destination - ctx.position, Vec3::ZERO);
-    let goal = horizontal(ctx.position) + away * ctx.band_end;
+    let goal = horizontal(ctx.position) + away * ctx.next_band_distance;
     SteerOutput {
         goal: Vec3::new(goal.x, ctx.position.y, goal.z),
         pass_through: ctx.foe_seen_on_last_test,
@@ -260,8 +258,8 @@ pub fn circle_radius(start: f32, end: f32, rnd: f32) -> f32 {
 }
 
 /// `CMCCircleAroundFoe` (section 3): converges on [`circle_radius`] around the foe while
-/// advancing one step along the circle per tick; always a run-through point. `en_fRnd`'s own
-/// direction-change timer and `OnWallHit` are not implemented (module docs).
+/// advancing one step along the circle per tick; always a run-through point. The turn round
+/// (`circle_right`) is [`crate::ai::CircleClock`]'s.
 fn circle_around_foe(ctx: &MoverContext, circle_right: bool) -> SteerOutput {
     let radius = circle_radius(ctx.band_start, ctx.band_end, ctx.puppet_rnd);
     let step_len = ctx.speed * ctx.period;
@@ -367,6 +365,7 @@ mod tests {
             foe_seen_on_last_test: true,
             band_start: 0.0,
             band_end: 0.0,
+            next_band_distance: 0.0,
             area_ratio: -1.0,
             speed: 1.0,
             period: 1.0,
@@ -409,7 +408,9 @@ mod tests {
     #[test]
     fn away_from_foe_matches_the_spec_s_worked_example() {
         let mut c = ctx(Vec3::ZERO, Vec3::new(10.0, 0.0, 0.0));
-        c.band_end = 70.0;
+        c.band_start = 2.0;
+        c.band_end = 10.0;
+        c.next_band_distance = 70.0;
         let out = away_from_foe(&c);
         assert_eq!(out.goal, Vec3::new(-70.0, 0.0, 0.0));
     }

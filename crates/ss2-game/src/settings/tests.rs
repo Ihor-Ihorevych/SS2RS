@@ -58,6 +58,7 @@ fn everything_different() -> GameSettings {
         auto_aiming: false,
         prefers_third_person: true,
         vertical_weapons_list: true,
+        puppet_radar: crate::radar::RadarPlace::RightBottom,
         mouse_sensitivity: 2.5,
         invert_mouse: true,
         mouse_smoothing: false,
@@ -1956,4 +1957,24 @@ fn the_auto_aim_and_third_person_rows_start_on_and_off_and_are_kept_in_the_optio
     // A file from before the rows keeps the defaults.
     let old = GameSettings::default().with_options_text("fov = \"90\"\n");
     assert!(old.gameplay.auto_aiming && !old.gameplay.prefers_third_person);
+}
+
+/// T09-291: the puppet radar is off unless chosen (also for a file from before the row), and a chosen place is kept.
+#[test]
+fn the_puppet_radar_row_starts_off_and_is_kept_in_the_options_text() {
+    use crate::radar::RadarPlace;
+    let mut screen = default_screen();
+    assert_eq!(screen.row("puppet_radar").unwrap().default, "off");
+    screen.set_text("puppet_radar", "center bottom").unwrap();
+    assert_eq!(
+        pending_settings(&screen).unwrap().gameplay.puppet_radar,
+        RadarPlace::CenterBottom
+    );
+    let mut s = GameSettings::default();
+    assert_eq!(s.gameplay.puppet_radar, RadarPlace::Off);
+    s.gameplay.puppet_radar = RadarPlace::LeftMiddle;
+    let back = GameSettings::default().with_options_text(&s.options_text());
+    assert_eq!(back.gameplay.puppet_radar, RadarPlace::LeftMiddle);
+    let old = GameSettings::default().with_options_text("fov = \"90\"\n");
+    assert_eq!(old.gameplay.puppet_radar, RadarPlace::Off);
 }

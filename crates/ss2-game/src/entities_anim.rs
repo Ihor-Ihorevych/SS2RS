@@ -8,7 +8,13 @@
 //! `Engine.dll`'s animation length function (the decompiled tree was consulted, nothing copied),
 //! checked against `docs/re/door-mover-rules.md` section 8 (the latent-slot rules the movers
 //! already follow). The animation **lengths** are data the app gives the world at level load
-//! ([`GameplayWorld::resolve_animation_lengths`], `crate::model_clips`), never read mid-tick.
+//! ([`GameplayWorld::resolve_animation_lengths`], `crate::model_clips`), never read mid-tick; a
+//! static model embedded in the world file gets its clips as the level spawns.
+//!
+//! A target known only as the script runs (`GetLastSpawned`, `GetRiderOnSeat`) needs nothing of
+//! its own in the retail data: it is a character, whose clips are kept by parameter file for the
+//! placed ones, the spawners' templates and the mounts alike, or a camera, and no spawner copies a
+//! static model (T09-108's census of the shipped levels).
 //!
 //! ## What a command does
 //!
@@ -56,6 +62,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use ss2_format_ans::Animation;
+use ss2_format_mdl::AnimSetSource;
 use ss2_sim::{EntityId, Record, SpawnReport, ThinkQueue, Transform, due_tick_after};
 use ss2_vfs::Vfs;
 
@@ -392,6 +399,36 @@ impl GameplayWorld {
         }
     }
 
+    /// Give the static models whose model is stored in the world itself (a reference to a
+    /// `CModelConfiguration` object, not a file) the clips of its animation sets, which `sets_of`
+    /// reads by object id (T09-108). Such a model with no animation set has no clips; one with a
+    /// set that is not embedded too is left unresolved. Called by [`Self::spawn_level`].
+    pub(super) fn collect_embedded_anims(
+        &mut self,
+        records: &[Record],
+        report: &SpawnReport,
+        sets_of: impl Fn(u32) -> Option<Vec<AnimSetSource>>,
+    ) {
+        let mut cache: BTreeMap<u32, Option<Arc<ModelClips>>> = BTreeMap::new();
+        for (record, &(_, id)) in records.iter().zip(report.entities.iter()) {
+            let Some(id) = id else { continue };
+            if record.class != STATIC_MODEL_CLASS {
+                continue;
+            }
+            let Some(&ss2_sim::RecordValue::Ref(Some(object))) =
+                record.find(&MemberKey::named("CStaticModelProperties", "1"))
+            else {
+                continue;
+            };
+            let clips = cache
+                .entry(object)
+                .or_insert_with(|| ModelClips::from_embedded_sets(&sets_of(object)?).map(Arc::new));
+            if let Some(clips) = clips {
+                self.anims.static_clips.insert(id, Arc::clone(clips));
+            }
+        }
+    }
+
     /// Read model clips for static models with an authored auto-start animation or a script
     /// animation target (the static walk of scripts in `animation_targets`) through `vfs`, so that
     /// `PlayAnimWait` and `PlayAnimNLoops` last the clip's real time. Call it **after**
@@ -409,6 +446,13 @@ impl GameplayWorld {
             .collect();
         counts.targeted = targets.len();
         for t in targets {
+            // An embedded model's clips came with the level.
+            if matches!(self.anims.static_models.get(&t), Some(None))
+                && self.anims.static_clips.contains_key(&t)
+            {
+                counts.resolved += 1;
+                continue;
+            }
             let Some(Some(path)) = self.anims.static_models.get(&t).cloned() else {
                 counts.unreadable += 1;
                 continue;

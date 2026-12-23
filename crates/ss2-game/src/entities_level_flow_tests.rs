@@ -381,6 +381,59 @@ fn way_markers_are_the_current_beacon_and_open_scanner_objectives() {
     assert_eq!(world.way_markers().len(), 1);
 }
 
+/// T09-291: the radar points to the current beacon (by direction only when its record says so) and to the scanner's
+/// objectives while open or failed, not when done.
+#[test]
+fn radar_points_are_the_beacon_and_open_or_failed_scanner_objectives() {
+    use crate::radar::RadarKind;
+    let shown = |id| {
+        plain(id, "SMissionObjectiveEntity").member(
+            "SMissionObjectiveEntity",
+            "en_bVisibleOnScanner",
+            RecordValue::Int(1),
+        )
+    };
+    let (mut world, ids) = spawn(&[
+        plain(1, "SNavigationalBeaconEntity").member(
+            "SNavigationalBeaconEntity",
+            "en_bDirectionOnly",
+            RecordValue::Int(1),
+        ),
+        shown(2),
+        shown(3),
+        plain(4, "SMissionObjectiveEntity"),
+    ]);
+    assert!(world.radar_points().is_empty());
+    act(&mut world, ids[0], "SetCurrentBeacon", &[]);
+    for &id in &ids[1..] {
+        act(&mut world, id, "Activate", &[]);
+    }
+    let got = |world: &GameplayWorld| -> Vec<_> {
+        world
+            .radar_points()
+            .iter()
+            .map(|p| (p.kind, p.direction_only))
+            .collect()
+    };
+    assert_eq!(
+        got(&world),
+        vec![
+            (RadarKind::Beacon, true),
+            (RadarKind::Objective, false),
+            (RadarKind::Objective, false)
+        ]
+    );
+    act(&mut world, ids[1], "MarkDone", &[]);
+    act(&mut world, ids[2], "MarkFailed", &[]);
+    assert_eq!(
+        got(&world),
+        vec![
+            (RadarKind::Beacon, true),
+            (RadarKind::FailedObjective, false)
+        ]
+    );
+}
+
 /// T09-292: an effect's own sound plays by itself when the effect auto starts, else it goes with `Start` and
 /// `Terminate`.
 #[test]
