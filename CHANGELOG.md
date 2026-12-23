@@ -55,6 +55,7 @@ mod author.
 
 ### Fixed
 
+- An enemy's footsteps sound, and raise their dust, at the foot that comes down instead of under the middle of its body.
 - Co-op: a second player's shots meet an enemy's rocket where that player saw it, so shooting one down works through lag.
 - In a ride (a dinosaur, a turret, a hovercraft), the camera that a wall or door pulled in now glides back out once the way is clear, as the view behind Sam does, instead of jumping.
 - Co-op: a client's screens (the level statistics, the Netricsa page) show the host's difficulty, not the client's own setting.
