@@ -120,7 +120,7 @@ From the 124 puppet `.ep` files:
 
 ## Open questions
 
-1. **What the category `character_sees_character` collides with** (which entities and surfaces block it; whether glass and the sky box do; the table that assigns the categories) and what the avatar does: the engine's collision (`Engine.dll`, T01-220 for the ray cast; **T01-362** for the category table of the game).
+1. **What the category `character_sees_character` collides with** **(answered for the hulls by `wld-physics.md`, T09-135: `solid` and `prop` only, not characters, corpses, items, barrier fields or water)** (which entities and surfaces block it; whether glass and the sky box do; the table that assigns the categories) and what the avatar does: the engine's collision (`Engine.dll`, T01-220 for the ray cast; **T01-362** for the category table of the game).
 2. **The exact `GetViewTarget` and `GetViewOrigin` rules** (which parameter member is the view target and which the shoot target; the model unit; the player's view animation; what the origin does for vehicles and aircraft): **T01-363**.
 3. **`CacheBestMarker`** and the other users of the service (marker movers): T01-155, T01-242.
 4. **Run-time check** that a puppet with a clear line sees a puppet 1 m behind a thin wall (the ray-length test): T01-130, T01-038.
