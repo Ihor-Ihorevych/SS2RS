@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{self, BufReader, Cursor, Read, Seek, SeekFrom};
+use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -341,18 +341,23 @@ impl Vfs for ArchiveVfs {
 
     fn read(&self, path: &VfsPath) -> Result<Vec<u8>> {
         let entry = self.entry(path)?;
-        let mut archive_file = self
-            .file
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        // Cap the up-front allocation even when the archive declares a very large file.
-        let mut bytes = Vec::with_capacity(usize::try_from(entry.size).unwrap_or(0).min(64 << 20));
+        let lock = || {
+            self.file
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+        };
         if let Some(payload) = &entry.payload {
-            payload
-                .read(&mut archive_file, entry.size, &mut bytes)
-                .map_err(|e| Error::io(&self.path, e))?;
-            return Ok(bytes);
+            // The lock is for the file's position only: every thread that reads from this archive waits for it, so
+            // nothing is inflated or checked while it is held (T06-009: the music's thread held the game's for as
+            // long as a whole track took to inflate).
+            let stored = payload.fetch(&mut lock());
+            return stored
+                .and_then(|stored| payload.unpack(stored, entry.size))
+                .map_err(|e| Error::io(&self.path, e));
         }
+        let mut archive_file = lock();
+        // Cap the up-front allocation even when the archive declares a very large file.
+        let mut bytes = Vec::with_capacity(capacity(entry.size));
 
         // Keep the ZIP library's format handling and errors for other archive entries.
         let mut zip = ZipArchive::new(&mut *archive_file)
@@ -379,24 +384,38 @@ impl Vfs for ArchiveVfs {
     }
 }
 
+/// The most to set aside before reading: an archive may declare any size.
+fn capacity(size: u64) -> usize {
+    usize::try_from(size).unwrap_or(0).min(64 << 20)
+}
+
 impl Payload {
-    fn read(&self, file: &mut File, size: u64, bytes: &mut Vec<u8>) -> io::Result<()> {
+    /// The entry's bytes as the archive holds them.
+    fn fetch(&self, file: &mut File) -> io::Result<Vec<u8>> {
         file.seek(SeekFrom::Start(self.start))?;
-        let mut input = file.take(self.len);
-        if self.deflated {
-            flate2::bufread::DeflateDecoder::new(BufReader::new(input))
+        let mut stored = Vec::with_capacity(capacity(self.len));
+        file.take(self.len).read_to_end(&mut stored)?;
+        Ok(stored)
+    }
+
+    /// The file's bytes from the `stored` ones, inflated if need be and checked.
+    fn unpack(&self, stored: Vec<u8>, size: u64) -> io::Result<Vec<u8>> {
+        let bytes = if self.deflated {
+            let mut bytes = Vec::with_capacity(capacity(size));
+            flate2::bufread::DeflateDecoder::new(stored.as_slice())
                 .take(size.saturating_add(1))
-                .read_to_end(bytes)?;
+                .read_to_end(&mut bytes)?;
+            bytes
         } else {
-            input.read_to_end(bytes)?;
-        }
-        if bytes.len() as u64 > size || crc32fast::hash(bytes) != self.crc32 {
+            stored
+        };
+        if bytes.len() as u64 > size || crc32fast::hash(&bytes) != self.crc32 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "archive entry size or checksum is invalid",
             ));
         }
-        Ok(())
+        Ok(bytes)
     }
 }
 

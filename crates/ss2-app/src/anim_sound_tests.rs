@@ -12,6 +12,20 @@ fn each_event_is_passed_once_per_pass() {
     assert_eq!(passed(Some(0.5), 0.0, false), (-LATE, 0.0), "restarted");
 }
 
+#[test]
+fn a_plant_that_starts_by_itself_has_its_sounds_read_before_play() {
+    const PLANT: &str = "Content/SeriousSam2/Models/Plant.mdl";
+    let member = |v: &str| ss2_sim::RecordValue::Text(v.into());
+    let record = ss2_sim::Record::new(1, "CStaticModelEntity")
+        .member("CStaticModelProperties", "1", member(PLANT))
+        .member("CStaticModelProperties", "8", member("Sway"));
+    let mut world = GameplayWorld::new();
+    world.spawn_records(&[record]);
+    let mut anims = AnimAudio::new(Vec::new());
+    anims.prepare(&mut NullAudio::new(), &ss2_vfs::MemoryVfs::new(), &world);
+    assert!(anims.static_tables.contains_key(PLANT));
+}
+
 const GRUNT: &str = "Content/SeriousSam2/Databases/Puppets/Enemies/SciFi_Grunt.ep";
 
 /// The retail files (data-gated): a soldier of the first level that starts an animation with a
@@ -45,7 +59,14 @@ fn a_retail_soldier_s_animation_is_heard() {
             alive: true,
             wading: None,
         };
-        anims.hear(audio, &vfs, Vec3::ZERO, &|_| None, std::iter::once(now));
+        anims.hear(
+            audio,
+            &vfs,
+            Vec3::ZERO,
+            &|_| None,
+            &|_, _| None,
+            std::iter::once(now),
+        );
     };
     frame(&mut anims, &mut audio, delay);
     assert_eq!(anims.playing(&audio), 1);
@@ -75,7 +96,7 @@ fn a_retail_switch_and_footstep_are_heard() {
             .clips
             .values()
             .flatten()
-            .any(|(_, c)| *c == AnimCue::Step),
+            .any(|(_, c)| matches!(c, AnimCue::Step(_))),
         "the soldier's walk has footsteps"
     );
     let ranges = grunt.ranges.ranges(true);
@@ -95,7 +116,7 @@ fn a_puppet_s_step_in_water_splashes_by_its_own_stretch() {
         "walker.ep".into(),
         Some(Table {
             model: "walker.mdl".into(),
-            clips: BTreeMap::from([("walk".to_string(), vec![(0.1, AnimCue::Step)])]),
+            clips: BTreeMap::from([("walk".to_string(), vec![(0.1, AnimCue::Step(None))])]),
             ranges: PuppetSoundOverrides::default(),
             step_stretch: 2.5,
         }),
@@ -112,7 +133,14 @@ fn a_puppet_s_step_in_water_splashes_by_its_own_stretch() {
             alive: true,
             wading,
         };
-        anims.hear(audio, &vfs, Vec3::ZERO, &|_| None, std::iter::once(now))
+        anims.hear(
+            audio,
+            &vfs,
+            Vec3::ZERO,
+            &|_| None,
+            &|_, _| None,
+            std::iter::once(now),
+        )
     };
     let wading = |ratio| {
         Some(Wading {
@@ -167,7 +195,14 @@ fn a_retail_turret_s_fire_loop_goes_on_until_its_clip_ends() {
             alive: true,
             wading: None,
         };
-        anims.hear(audio, &vfs, Vec3::ZERO, &|_| None, std::iter::once(now));
+        anims.hear(
+            audio,
+            &vfs,
+            Vec3::ZERO,
+            &|_| None,
+            &|_, _| None,
+            std::iter::once(now),
+        );
     };
     // Three passes of the clip (0.367 s long), each passing its sound event at 0.033 s.
     for _ in 0..3 {
@@ -192,7 +227,8 @@ fn a_retail_turret_s_fire_loop_goes_on_until_its_clip_ends() {
     assert_eq!(audio.playing_count(), 1, "the tail");
 }
 
-/// A puppet's footstep on dry ground (T04-110) hands back the step effect of the material under it, by its own
+/// A puppet's footstep on dry ground (T04-110) hands back the step effect of the material under it, at the foot that
+/// comes down (T06-035), by its own
 /// stretch, once a pass of the clip; with no known ground it hands back none.
 #[test]
 fn a_puppet_s_step_on_the_ground_raises_the_materials_step_effect() {
@@ -204,12 +240,16 @@ fn a_puppet_s_step_on_the_ground_raises_the_materials_step_effect() {
         "walker.ep".into(),
         Some(Table {
             model: "walker.mdl".into(),
-            clips: BTreeMap::from([("walk".to_string(), vec![(0.1, AnimCue::Step)])]),
+            clips: BTreeMap::from([(
+                "walk".to_string(),
+                vec![(0.1, AnimCue::Step(Some("FootL".into())))],
+            )]),
             ranges: PuppetSoundOverrides::default(),
             step_stretch: 2.5,
         }),
     );
     let at = Vec3::new(4.0, 1.0, -2.0);
+    let foot = Vec3::new(4.6, 1.1, -2.3);
     let step =
         |anims: &mut AnimAudio, audio: &mut NullAudio, ears: Vec3, ground: Option<u16>, phase| {
             let now = Playing {
@@ -228,6 +268,7 @@ fn a_puppet_s_step_on_the_ground_raises_the_materials_step_effect() {
                 &vfs,
                 ears,
                 &|_| ground.map(PhysMaterialId),
+                &|_, slot| (slot == "FootL").then_some(foot),
                 std::iter::once(now),
             )
         };
@@ -237,7 +278,7 @@ fn a_puppet_s_step_on_the_ground_raises_the_materials_step_effect() {
         panic!("one step effect: {raised:?}");
     };
     assert_eq!(impact.surface, Surface::World(PhysMaterialId(3)));
-    assert_eq!((impact.point, impact.normal), (at, Vec3::Y));
+    assert_eq!((impact.point, impact.normal), (foot, Vec3::Y));
     assert_eq!(*stretch, 2.5);
     // No ground known: nothing; out of earshot, where the step is not played at all: nothing.
     assert!(step(&mut anims, &mut audio, Vec3::ZERO, None, 0.0).is_empty());

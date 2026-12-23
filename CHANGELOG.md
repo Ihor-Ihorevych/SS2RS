@@ -124,6 +124,8 @@ mod author.
 - Grenades and cannon balls now lose speed under water; rockets fly on as before.
 - Enemies and other characters who stay under water now run out of breath and drown.
 - Crates, barrels and chairs turn over when a shot or a blast hits them hard enough, and balls roll; "Press E to take" now shows only over the few things the original says it of (any other can still be taken).
+- A short hitch near swaying plants and trees: their models are now read while the level loads (T06-009).
+- The game no longer waits while the music's thread unpacks a track from the archives, which could stall a frame as the music started or changed (T06-009).
 - A puppet on patrol turns as fast as its patrol says, and one that steps off an edge runs on for half a second before it is seen falling.
 - The distance of an objective stands on its marker, with its unit.
 - Jetpack soldiers and the Mental's fighters that a spawner throws out now come flying out of it, as in the original,

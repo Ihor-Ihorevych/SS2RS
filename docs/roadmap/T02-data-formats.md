@@ -23,7 +23,7 @@ malformed input, borrowed/zero-copy where possible, every loader has a synthetic
 - [x] **T02-008b** · `serde`-style derive layer: typed structs from `Value` (`#[derive(MetaDeserialize)]`) · `L` · `P1` — `ss2_meta::FromValue`, `Decoded::typed`, new crate `ss2-meta-derive`
 - [x] **T02-009** · `ss2-assets`: `AssetManager` (handles, refcount, async load, dependency graph from `RFIL`, error reporting) · `L` · `P0` · Deps: T00-014 — `AssetOptions` (worker pool, eviction), `Handle::wait/wait_all`, `LoadContext::load_any`, `dependency_graph`, `stats`, `failures`; decisions in RFC 0001
 - [x] **T02-010** · Loader registry & extension → loader mapping; plugin-style registration per format crate · `S` · `P0`
-- [~] **T02-011** [INPRG @Ihor-Ihorevych/agent · branch `T02-011-cooked-cache-processed-asset` · 2026-12-23] · Cooked cache: processed-asset store with content hash, invalidation on archive/version change, background cooking · `L` · `P1`
+- [ ] **T02-011** · Cooked cache: processed-asset store with content hash, invalidation on archive/version change, background cooking · `L` · `P3` *Lowered 2026-12-23, nothing built:* a PC does not need it. The scene of a level is read and built in 0.6 to 0.8 s (`docs/PERF_BUDGETS.md` section 5.9), and in the logs of real play on the same laptop the rest of an entry, up to the first frame of play, took 2 to 3 s more, spent on the gameplay entities, sounds, weapons and enemy kinds rather than on converting textures (they are uploaded in the block compression they are stored in). Pick it up if a phone's load times ask for it.
 - [ ] **T02-011b** · Hot reload of loose files (dev mode) · `S` · `P2` · 🟢
 
 ## Asset format loaders (each: crate + spec ID + fuzz target + data-gated full-install test)
@@ -44,7 +44,7 @@ malformed input, borrowed/zero-copy where possible, every loader has a synthetic
 - [x] **T02-025** · `.fnt` font loader (+ glyph atlas data) · `S` · `P1` · Deps: T01-018 — new crate `ss2-format-fnt` (`Font`, `Glyph`, `FntLoader`; the atlas is an `ss2_format_tex::Texture`; glyph lookup, `layout`, `text_width`, `uv`): all 21 `.fnt` files of the retail install load with the counts of `fnt.md` (code tables 127 x 5, 8,231 x 3, 8,483 x 13; atlases DXT5 10, 32-bit 7, DXT3 4) and the GameConsoleFont test vector
 - [x] **T02-026** · Sound loaders: `.wav` (PCM/ADPCM?), `.ogg` (Vorbis, streaming) · `M` · `P1` · 🟢 · *Closed 2026-12-22: delivered as T06-002 (`ss2-audio/src/decode.rs`, `stream.rs`), used by `ss2-app`; MS ADPCM and A-law are T06-028.*
 - [ ] **T02-027** · Text/localization loaders (`.srt`?, `.dsc`, `.nfo`, string tables) · `S` · `P2`
-- [~] **T02-028** [INPRG @Alrighter · branch `T02-028-preload-lists-prefetch-plan` · 2026-12-23] · `.preload` lists → prefetch plan · `S` · `P2` · 🟢
+- [x] **T02-028** · `.preload` lists → prefetch plan · `S` · `P2` · 🟢 *Delivered: the reader, `ss2_vfs::{parse_preload, read_preload}` (never fails, property tests on garbage). **No prefetch plan was built**: the measurement of T06-009 found nothing a level reads from its list in play that needs one, so nothing calls the reader but that measurement. No fuzz target yet (T02-030b).*
 - [ ] **T02-029** · Config/script-ish text types (`.cfg .mac .scp …` per T01-019) · `M` · `P2`
 
 ## Quality

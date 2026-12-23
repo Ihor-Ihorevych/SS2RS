@@ -5,7 +5,8 @@
 //!   where the puppet is, as far as the puppet's parameters say.
 //! * Its **footstep events** (`SAnimEventStep`) play `Step` of the sound scheme of the ground's
 //!   material under it, and the same material's `Step` effect (T04-110, [`CombatFx::Step`], handed back to be
-//!   drawn like the splash below). The foot's own place is not used (**stand-in**: the puppet's feet). In shallow
+//!   drawn like the splash below). Both are at the foot that comes down: the attachment slot the event names, as
+//!   the puppet is drawn (T06-035; the puppet's own place when its model has no such slot). In shallow
 //!   water (T07-065) it is the water's own step instead, as for the player: `Step` of the shallow-water
 //!   material at the surface, with its splash grown by the puppet's `pfx_fStepEffectStretch`
 //!   ([`CombatFx::Wade`], handed back to be drawn); deeper than 0.6 of the body there is none.
@@ -110,11 +111,10 @@ impl AnimAudio {
         gameplay: &GameplayWorld,
     ) {
         self.steps.prepare(audio, vfs, STEP_EVENT);
-        for used in gameplay.animation_census() {
-            if used.kind == "static model" && !used.model.is_empty() {
-                self.static_table(audio, vfs, &used.model);
-                ss2_platform::system_ui::answer_input();
-            }
+        // T06-009: the plants that sway by themselves among them, or each one's model is read when it first plays.
+        for model in gameplay.animated_static_models() {
+            self.static_table(audio, vfs, model);
+            ss2_platform::system_ui::answer_input();
         }
     }
 
@@ -162,7 +162,8 @@ impl AnimAudio {
     }
 
     /// Play the events the puppets' animations have passed since the last frame. `ground` is the
-    /// material under a place; footsteps out of earshot of `ears` are left out. Gives back the
+    /// material under a place, `foot` where a puppet's attachment slot is as it is drawn;
+    /// footsteps out of earshot of `ears` are left out. Gives back the
     /// splashes of the steps taken in water, for the particles to draw.
     pub(crate) fn hear<'a>(
         &mut self,
@@ -170,6 +171,7 @@ impl AnimAudio {
         vfs: &dyn Vfs,
         ears: Vec3,
         ground: &dyn Fn(Vec3) -> Option<PhysMaterialId>,
+        foot: &dyn Fn(EntityId, &str) -> Option<Vec3>,
         playing: impl Iterator<Item = Playing<'a>>,
     ) -> Vec<CombatFx> {
         let mut splashes = Vec::new();
@@ -230,7 +232,7 @@ impl AnimAudio {
                             Err(why) => tracing::warn!("sound not played: {why}"),
                         }
                     }
-                    AnimCue::Step => {
+                    AnimCue::Step(slot) => {
                         if ears.distance(now.position) >= ranges.step.fall_off {
                             continue;
                         }
@@ -258,9 +260,14 @@ impl AnimAudio {
                         let Some(material) = ground(now.position) else {
                             continue;
                         };
+                        let point = slot
+                            .as_deref()
+                            .and_then(|slot| foot(now.id, slot))
+                            .filter(|at| at.is_finite())
+                            .unwrap_or(now.position);
                         let impact = SurfaceImpact {
                             surface: Surface::World(material),
-                            point: now.position,
+                            point,
                             normal: Vec3::Y,
                             direction: Vec3::NEG_Y,
                         };
