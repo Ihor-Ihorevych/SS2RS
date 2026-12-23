@@ -7155,3 +7155,28 @@ fn a_marker_parented_to_another_entity_is_placed_relative_to_it() {
     );
     assert!(marker.rotation.angle_between(turn) < 1e-3);
 }
+
+/// The one marker of `1_2_ApproachingVillage` the original moves at boot stands where it puts it; the
+/// same number in another level is left alone.
+#[test]
+fn the_marker_the_original_mends_at_boot_is_moved() {
+    let stands = |number: i32, at: [f32; 3]| {
+        let marker = Record {
+            placement: Some(Transform::from_translation(at)),
+            ..Record::new(1, "SPathMarkerEntity")
+        }
+        .member("CEntity", "1", RecordValue::Int(number.into()));
+        let mut world = GameplayWorld::new();
+        let records = [marker];
+        let report = world.spawn_records(&records);
+        world.collect_patrol_data(None, &records, &report);
+        let id = report.entities[0].1.unwrap();
+        world.path_markers().get(id).unwrap().position
+    };
+    let mended = Vec3::new(59.5, 9.25, -19.75);
+    assert!((stands(3325, [59.1, 9.0, -20.1]) - mended).length() < 1e-4);
+    let elsewhere = Vec3::new(5.0, 9.25, 2.0);
+    assert!((stands(3325, [5.0, 9.0, 2.0]) - elsewhere).length() < 1e-4);
+    let another = Vec3::new(59.1, 9.25, -20.1);
+    assert!((stands(3326, [59.1, 9.0, -20.1]) - another).length() < 1e-4);
+}

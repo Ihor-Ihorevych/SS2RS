@@ -119,6 +119,20 @@ fn world_placement(record: &Record, by_id: &BTreeMap<u32, &Record>) -> (Vec3, Qu
     (position, rotation)
 }
 
+/// Where marker `number`, placed at `at`, stands once the original has mended its level: at boot it
+/// moves one marker of `1_2_ApproachingVillage` by half a metre
+/// (`docs/re/worldcontent-markers-debug.md`). The level is known here by the marker being next to
+/// that place.
+fn mended(number: u32, at: Vec3) -> Vec3 {
+    const NUMBER: u32 = 3325;
+    let to = Vec3::new(59.5, at.y, -19.75);
+    if number == NUMBER && at.distance(to) < 1.0 {
+        to
+    } else {
+        at
+    }
+}
+
 fn mover_class(kind: &TacticMoverKind) -> &'static str {
     match kind {
         TacticMoverKind::Ordered(_) => "CMCMarkersMovingOrdered",
@@ -155,7 +169,12 @@ impl GameplayWorld {
             };
             match record.class.as_str() {
                 "SPathMarkerEntity" => {
+                    let number = match find(record, "CEntity", "1") {
+                        Some(RecordValue::Int(v)) => *v as u32,
+                        _ => 0,
+                    };
                     let (origin, rotation) = world_placement(record, &by_id);
+                    let origin = mended(number, origin);
                     self.markers.insert(
                         id,
                         PathMarker {
@@ -163,10 +182,7 @@ impl GameplayWorld {
                             rotation,
                             next: reference(record, "SPathMarkerEntity", "2").and_then(resolve),
                             back: reference(record, "SPathMarkerEntity", "4").and_then(resolve),
-                            number: match find(record, "CEntity", "1") {
-                                Some(RecordValue::Int(v)) => *v as u32,
-                                _ => 0,
-                            },
+                            number,
                         },
                     );
                 }
