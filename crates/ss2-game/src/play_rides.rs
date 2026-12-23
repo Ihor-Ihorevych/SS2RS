@@ -1002,7 +1002,11 @@ impl PlaySession {
         }
     }
 
-    /// One blast of the ride's guns, aimed at what the ride camera's middle looks at.
+    /// One blast of the ride's guns, aimed by whoever drives it (T09-120, `puppet-attacks.md`
+    /// section 5.2): at what the ride camera's
+    /// middle looks at, through the blast's own aim ([`aim::solve`]: its miss graphs, the flight
+    /// of its projectile, the decline of its barrel from where the ride faces). The shot is the
+    /// first of its series (a held key asks for one without end).
     fn fire_ride_blast(&mut self, blast: &crate::enemy_attacks::ShootBlast, barrel: Vec3) {
         let Some(ride) = self.riding() else {
             return;
@@ -1029,13 +1033,52 @@ impl PlaySession {
             .map(|hit| hit.point)
             .filter(|p| (*p - view.position).dot(forward) > (origin - view.position).dot(forward))
             .unwrap_or(view.position + forward * AIM_DISTANCE);
-        let direction = (target - origin).try_normalize().unwrap_or(forward);
+        // Where the ride faces, its gun's tilt and all: what the barrel clamp is about.
+        let tilt = self.drive.as_ref().map_or(0.0, |d| d.tilt.pitch);
+        let faces = self.gameplay.puppet(ride).map_or(forward, |p| {
+            let (_, rotation, _) = p.model_transform.to_scale_rotation_translation();
+            rotation * tilt_rotation(tilt) * Vec3::NEG_Z
+        });
+        let payload = match (blast.projectile, blast.bullets) {
+            (Some(class), _) if class.falls_under_gravity => aim::Payload::Lob {
+                g: self.scene.gravity.length(),
+            },
+            (Some(class), _) if class.flying_speed > 0.0 => aim::Payload::Flat {
+                speed: class.flying_speed,
+            },
+            (None, Some(b)) if !b.kind.is_ray() => aim::Payload::Bullet { speed: b.velocity },
+            _ => aim::Payload::Ray,
+        };
+        let input = aim::AimInput {
+            origin,
+            forward: faces,
+            foe: Some(aim::Foe {
+                target,
+                velocity: Vec3::ZERO,
+            }),
+        };
+        let aim::Solution::Fire { direction, speed } = aim::solve(&blast.aim, 0.0, payload, &input)
+        else {
+            return;
+        };
         if let Some(class) = blast.projectile {
+            // `bp_bAddShooterVelocity`: a flat shot also takes how fast the ride goes along it.
+            let moving = self
+                .drive
+                .as_ref()
+                .map_or(Vec3::ZERO, |d| d.flight.velocity + d.body.velocity);
+            let speed = speed.map(|s| {
+                if class.add_shooter_velocity && !class.falls_under_gravity {
+                    aim::with_shooter_velocity(direction, s, moving)
+                } else {
+                    s
+                }
+            });
             self.projectiles.spawn(ProjectileSpawn {
                 class,
                 position: origin,
                 direction,
-                launch_velocity: None,
+                launch_velocity: speed,
                 shooter_velocity: Vec3::ZERO,
                 fire_power: 0.0,
                 owner: PLAYER_TARGET,

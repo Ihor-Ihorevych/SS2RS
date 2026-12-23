@@ -60,6 +60,7 @@ mod author.
 
 ### Fixed
 
+- A vehicle's guns fire as their files say: a shot cannot leave further than the barrel turns from where the vehicle faces, and lobbed shots arc onto what you look at.
 - The helicopter and the air fighter you fly collide with the shape of the craft instead of a ball, hurt what they fly into if they kick, and the helicopter waits half a second after its rockets before you can fire again.
 - A shot on a hanging platform now pushes it: where and how hard it is hit decides how it swings on its hinge, and it can be knocked back up.
 - An enemy's footsteps sound, and raise their dust, at the foot that comes down instead of under the middle of its body.

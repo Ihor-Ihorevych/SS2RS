@@ -1554,3 +1554,63 @@ fn a_flown_kicker_kicks_what_it_flies_into() {
     }
     assert!(s.gameplay.puppet(victim).unwrap().health < 5000.0);
 }
+
+/// One ray bullet a tenth of a second, from a gun ahead of the ride's middle.
+fn one_ray_gun() -> crate::rides::RideGun {
+    use crate::enemy_attacks::ShootBlast;
+    use crate::enemy_bullets::{BulletKind, BulletShot};
+    let bullets = BulletShot {
+        count: 1,
+        damage: 10.0,
+        damage_type: DamageType::Bullet,
+        kind: BulletKind::RayStaticTrail,
+        velocity: 80.0,
+        reach: 160.0,
+    };
+    crate::rides::RideGun {
+        blasts: vec![ShootBlast::new("Blast01", None, Some(bullets))],
+        barrels: vec![Vec3::new(0.0, 1.0, -1.0)],
+        passes: vec![crate::rides::GunPass {
+            animation: String::new(),
+            period: 0.1,
+            speed: 1.0,
+            looping: false,
+            events: Vec::new(),
+        }],
+        reload: String::new(),
+        wait_after: 0.0,
+    }
+}
+
+/// T09-120: the driver aims the ride's shot, but no further from where the ride faces than the
+/// blast's barrel decline.
+#[test]
+fn a_ridden_gun_does_not_turn_further_than_its_barrel_declines() {
+    use crate::combat_fx::CombatFx;
+    let shot = |turn: f32| {
+        let (mut s, ride) = session_of(aircraft(Some(one_ray_gun())), "SAircraftCharacterEntity");
+        press_use(&mut s);
+        assert_eq!(s.riding(), Some(ride));
+        let eye = s.camera().position;
+        let way = ss2_core::math::Quat::from_rotation_y(turn.to_radians()) * s.camera().forward();
+        s.look_at(eye + way * 10.0);
+        let _ = s.take_combat_fx();
+        let fire = PlayInput {
+            fire: true,
+            ..PlayInput::default()
+        };
+        s.update(&fire, DT);
+        s.take_combat_fx()
+            .into_iter()
+            .find_map(|fx| match fx {
+                CombatFx::Impact(i) => Some(i.direction),
+                _ => None,
+            })
+            .expect("the room stops the bullet")
+    };
+    let ahead = shot(0.0);
+    let flat = |v: Vec3| Vec3::new(v.x, 0.0, v.z).normalize();
+    let aside = shot(110.0);
+    let angle = flat(ahead).angle_between(flat(aside)).to_degrees();
+    assert!((35.0..=55.0).contains(&angle), "{angle}");
+}

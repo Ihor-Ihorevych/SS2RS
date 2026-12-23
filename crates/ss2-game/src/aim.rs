@@ -38,7 +38,9 @@
 //! velocity along its direction ([`with_shooter_velocity`]; a puppet's velocity is what it moved
 //! over the last tick).
 //!
-//! Not modelled: the "operator" of a ridden puppet (the aim of whoever drives it).
+//! A ridden puppet the player drives is aimed by him: its target is what
+//! his view meets, with no lead (T09-120, `play_rides.rs`). An enemy that rides something aims
+//! as any puppet does.
 
 use ss2_core::math::{Quat, Vec3};
 use ss2_format_ep::{ParamObject, ParamValue};
