@@ -159,7 +159,7 @@ Not a weapon: the player puppet itself throws `ppp_pgppHandGrenade` (`HandGrenad
 Ranked by what blocks an implementer. New task IDs are appended to `docs/roadmap/T01-reverse-engineering.md`.
 
 1. **The weapon state machine around the shot**: **answered in `weapon-timing.md` (T01-117)** (`DoFiringsFromLastFireTime` and `OnStep` read in full: the exact shot-count arithmetic after a long frame, states and their durations, the firing cadence). Left open there: whether a pending charge survives a weapon switch (`PutDown` deletes the charging weapon's entity outright, so in the retail code it plainly does not — not cross-checked against the live oracle).
-2. **Whether a projectile that was given an "immediately hit" entity explodes at once** and what its `OnCreate` does with it (`projectile-classes.md` 5.1 open question 1). **T01-222.**
+2. ~~Whether a projectile that was given an "immediately hit" entity explodes at once.~~ **Answered (T01-222)**, see section 2.3: it ends with no delay unless it pierces and the entity is a living puppet.
 3. **Which scripts launch projectiles**: **answered (T01-223)**, section 8: none in the campaign.
 4. **Run-time checks on the original** of the numbers of this page (charge times, speeds, recoil periods, the zap gun's two powers): **T01-124.**
 5. The sign of the engine's Euler pitch and the identity of achievements 14 and 17: part of **T01-114** (the player puppet).

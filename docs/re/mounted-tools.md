@@ -50,8 +50,9 @@ After both lists the puppet updates its tools (`UpdateTools`), which attaches th
   - **with no identifier** (invalid): `ThrowPickedTool` and reports **success** (value 1): the tool taken from an entity (`GetToolAttachedFromEntity`: the first attached tool that has an entity, the picked object) is thrown with the **random launch** (no target);
   - **with an identifier**: `ThrowPickedToolAtTargetEntity(identifier, none)`: with no entity given the **puppet's current target entity** (a handle member of the puppet) is used; if there is none **nothing is thrown**; otherwise the same tool is thrown at it with that description. (The return value of this path was not read.)
   - In both paths nothing is thrown when the puppet holds no picked tool. The script functions `macThrowPickedTool` and `macThrowPickedToolAtTargetEntity(identifier, entity)` are the same two calls for level scripts (the entity argument defaults to none).
-  So the **civilians' behaviour throws the object it picked at its target with `ThrowItem`**: pitch 45 degrees, 3 m short from 10 m on (the under-hit graph), no lead, speed window 10 to 30; `ThrowFar` (window 10 to 80) and the boss descriptions are **not named by any behaviour file** and are used only by scripts or animation events (not resolved: T01-226).
-- **Picking.** `CBrainEntity::OnToolPicked` is the brain's notification after a tool was picked: it calls a virtual function of the brain with a fixed event identifier (the brain's behaviour system turns it into a behaviour event; the identifier text was not recovered): **T01-226**.
+  So the **civilians' behaviour throws the object it picked at its target with `ThrowItem`**: pitch 45 degrees, 3 m short from 10 m on (the under-hit graph), no lead, speed window 10 to 30; `ThrowFar` (window 10 to 80) and the boss descriptions are not named by any behaviour file (their users are below, T01-226).
+- **Who names the other descriptions (T01-226; 42 level scripts as text; medium).** `ThrowItem`: 15 script calls besides the behaviour files. `Exact`: 4 calls of `macThrowToolAtTargetEntity` on `5_6_skyislands` (two elvians throw health and an extra life at the player or a marker). `ThrowExact`: 4 calls of `macThrowPickedToolAtTargetEntity` on `2_4_woodstock` (three spawnees, at a platform). `Throw`: 4 calls on `1_8_bossarena` (the balista throws the catapult projectile at Kwongo). **`ThrowFar` and `CommonThrow`: no user found** in the scripts, the behaviour files or the module strings. In `Sam2Game.dll` a description is asked for by identifier only through the two script functions and `CBAThrowPickedTool` (death tools use the random launch), so the two are most likely unused; values stored in worlds and models were not searched.
+- **Picking.** `CBrainEntity::OnToolPicked` is the brain's notification after a tool was picked: it raises the brain event **`ToolPicked`** (the identifier text, read from the module; the same name the behaviour files' moment list uses).
 
 ### 4. What the player does with tools (**medium**)
 
@@ -69,7 +70,7 @@ After both lists the puppet updates its tools (`UpdateTools`), which attaches th
 
 ## Open questions
 
-1. **Who uses `ThrowFar`, `CommonThrow`, `Throw`, `Exact` and `ThrowExact`** (scripts, animation events of tools, the boss behaviours) and the event identifier of `OnToolPicked`: **T01-226.**
+1. **Who uses the unnamed descriptions** and the event of `OnToolPicked`: answered in section 3 (T01-226).
 2. **The tool state machine and what `AddDesiredTool`, `UpdateTools`, `DrawTool`, `StoreTool` do:** now specified in [`puppet-tools.md`](puppet-tools.md) (T01-144; the throw maths is complete in `puppet-attacks.md`). A null tool is ignored by `AddDesiredTool` (so open question 3 is answered: harmless; **medium**).
 3. **Whether a null pointer is harmless in `AddDesiredTool`** (no record of the shipped data has one after resolution, if the two identifier files are found): the handling was not read; with the run-time checks **T01-163**.
 
