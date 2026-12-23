@@ -70,6 +70,7 @@ use ss2_sim::{EntityId, Record, RecordValue, SpawnReport, ThinkQueue, World, due
 
 use super::{GameplayWorld, MemberKey, TRIGGER_TICK_HZ};
 use crate::macros::{ActionOutcome, MacroValue};
+use crate::radar::{RadarKind, RadarPoint};
 use crate::sound_environment::{SoundEnvironmentBox, environment_at};
 use crate::way_markers::{WayMarker, WayMarkerKind};
 
@@ -500,6 +501,8 @@ pub(super) struct LevelFlow {
     messages: Vec<ScriptMessage>,
     /// The objectives the level shows on the scanner and marks in the world (`en_bVisibleOnScanner`).
     scanner_objectives: BTreeSet<EntityId>,
+    /// The beacons that only give a direction (`en_bDirectionOnly`, T09-291).
+    direction_only_beacons: BTreeSet<EntityId>,
     /// Whether a player's Netricsa icon is shown (`ShowNetricsaIcon`/`HideNetricsaIcon`).
     icon_shown: BTreeSet<EntityId>,
     /// Script actions no handler took, by `"Name on Class"` (a diagnostic for the data-gated
@@ -610,6 +613,15 @@ impl GameplayWorld {
                 }
                 Kind::Beacon => {
                     flow.beacons.insert(id, false);
+                    if matches!(
+                        record.find(&MemberKey::named(
+                            "SNavigationalBeaconEntity",
+                            "en_bDirectionOnly"
+                        )),
+                        Some(RecordValue::Int(v)) if *v != 0
+                    ) {
+                        flow.direction_only_beacons.insert(id);
+                    }
                 }
                 Kind::Secret => {
                     flow.secrets.insert(id, false);
@@ -1347,6 +1359,33 @@ impl GameplayWorld {
             .filter_map(|id| at(id, WayMarkerKind::Beacon))
             .chain(objectives.filter_map(|&id| at(id, WayMarkerKind::Objective)))
             .collect()
+    }
+
+    /// What the radar points to (T09-291): the active beacons, and the objectives the level shows on the scanner,
+    /// open or failed.
+    #[must_use]
+    pub fn radar_points(&self) -> Vec<RadarPoint> {
+        let at = |id: EntityId, kind, direction_only| {
+            let position = self.model.world_transform(id).ok()?.translation;
+            Some(RadarPoint {
+                position: Vec3::from(position),
+                kind,
+                direction_only,
+            })
+        };
+        let beacons = self.active_beacons().filter_map(|id| {
+            let direction_only = self.flow.direction_only_beacons.contains(&id);
+            at(id, RadarKind::Beacon, direction_only)
+        });
+        let objectives = self.flow.scanner_objectives.iter().filter_map(|&id| {
+            let kind = match self.flow.objectives.get(&id)?.state {
+                ObjectiveState::Activated => RadarKind::Objective,
+                ObjectiveState::Failed => RadarKind::FailedObjective,
+                _ => return None,
+            };
+            at(id, kind, false)
+        });
+        beacons.chain(objectives).collect()
     }
 
     /// `gs_ctSecrets`: how many secrets scripts marked fulfilled.
