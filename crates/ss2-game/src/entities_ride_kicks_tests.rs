@@ -310,6 +310,70 @@ fn a_ball_stops_against_the_player_and_goes_on_kicking_him() {
     assert_eq!(hits, 3);
 }
 
+/// A ball 100 kg heavy at the origin that rolls at `speed` towards -Z, where a walker of 100 kg stands 4 m
+/// off, after `seconds`; `hold`: what stands there does not walk.
+fn roll_into(speed: f32, seconds: f32, hold: bool) -> (GameplayWorld, EntityId, EntityId) {
+    const EP: &str = "Content/Test/RollingBall.ep";
+    let (mut world, ball, other) = ball_and_foe(100_000);
+    world.note_ball_params(EP, &enemy_ball_params());
+    let puppet = world.puppets.get_mut(&ball).unwrap();
+    puppet.params_path = Some(EP.into());
+    puppet.mass = Some(100.0);
+    puppet.body = None;
+    puppet.vigour.note_ball(70, 0.25, 15.0);
+    let velocity = Vec3::NEG_Z * speed;
+    puppet.vigour.set_velocity(velocity);
+    let puppet = world.puppets.get_mut(&other).unwrap();
+    puppet.mass = Some(100.0);
+    puppet.legged = !hold;
+    world.place_upright(other, Vec3::NEG_Z * 4.0, None);
+    let (physics, dt) = (QueryWorld::default(), 1.0 / 60.0);
+    world.think_rides(&physics, dt);
+    for _ in 0..(seconds / dt) as usize {
+        let puppet = &world.puppets[&ball];
+        let to = puppet.position + puppet.vigour.velocity() * dt;
+        world.place_upright(ball, to, None);
+        world.step_flights(&physics, dt);
+        world.think_rides(&physics, dt);
+    }
+    (world, ball, other)
+}
+
+#[test]
+fn a_ball_throws_a_walker_out_of_its_way_and_loses_speed_by_it() {
+    let (world, ball, other) = roll_into(10.0, 0.5, false);
+    let thrown = world.flight_velocity(other).expect("thrown");
+    // The bounce of two default surfaces is 0.3: 0.65 of the speed goes over to an equal mass.
+    assert!((thrown.z + 6.5).abs() < 0.05, "{thrown}");
+    let left = world.puppets[&ball].vigour.velocity();
+    assert!((left.z + 3.5).abs() < 0.05, "{left}");
+}
+
+#[test]
+fn a_ball_comes_off_what_does_not_walk() {
+    let (world, ball, other) = roll_into(10.0, 0.5, true);
+    assert_eq!(world.puppets[&other].position, Vec3::NEG_Z * 4.0);
+    assert!(world.flight_velocity(other).is_none());
+    let ball = &world.puppets[&ball];
+    let left = ball.vigour.velocity();
+    assert!((left.z - 3.0).abs() < 0.05, "{left}");
+    // It never got nearer than the two hulls touch.
+    let apart = 4.0 + ball.position.z - BALL.radius - world.puppets[&other].hull.radius;
+    assert!(apart > -1e-3, "{apart}");
+}
+
+#[test]
+fn who_sits_in_the_ball_does_not_stop_it() {
+    let (mut world, ball, rider) = roll_into(10.0, 0.0, false);
+    world.place_upright(rider, Vec3::NEG_Z * 0.5, None);
+    let at = Vec3::new(0.0, 1.44, -0.1);
+    let moved = Vec3::NEG_Z * 0.1;
+    assert_eq!(world.stopped_at_puppets(ball, moved, at, 1.44).1.len(), 1);
+    world.rides.set_player(rider, Some((ball, 0)));
+    let (to, met) = world.stopped_at_puppets(ball, moved, at, 1.44);
+    assert_eq!((to, met.len()), (at, 0));
+}
+
 /// A level of one flat floor at `y`.
 fn floor_at(y: f32) -> QueryWorld {
     let vertices = [
