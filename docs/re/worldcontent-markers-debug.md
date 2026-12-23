@@ -48,7 +48,16 @@ Prerequisites: [`worldcontent-classes.md`](worldcontent-classes.md), `wld-naviga
 | `RenderRanges` | draws the path with arrows in the editor (P) |
 | `OnBoot` | **hard-coded fix** (below) |
 
-**The hard-coded fix (R, medium).** If the entity id (`CEntity.1`) is **3,325 (0xCFD)** *and* the world's name contains `1_2_ApproachingVillage`, `OnBoot` reads the current placement, replaces its horizontal position with **x = 59.5, z = −19.75** (the height is kept) and sets the placement. The record's own position in that world is (59.113, 9.183, −20.108), so the code moves the marker by about **(+0.39, 0, +0.36) m**; the script reports the marker in that world (and shows that the id 3,325 is a different marker, "DropShip02Marker", in `1_4_ApproachingCity`, which the name test excludes). Why the fix exists is unknown (it looks like a late correction of a path that a patch could not re-bake; **low**, T01-182).
+**Who calls the two path methods** (T01-182; **medium-low**: the calls are virtual, told apart by their table position in `Sam2Game.dll` and the object they are made on).
+
+| Method | Callers |
+|---|---|
+| `GetSinglePath` | the random and the closest-to-foe marker movers (`behavior-marker-movers.md` 3 and 4), and the editor's range drawing |
+| `GetNextMarker` | the brain's patrol (`SendPuppetTowardsCurrentMarker` and `OnBehaviorFinished`, `brain-movement.md` 5) and `CPuppetEntity::GetGoalMarker` (for which no caller was found) |
+
+The ordered mover walks the links without these calls; formations and tactics do not use them (a tactic holds one marker). No campaign script calls either, and no script text names marker 3,325. **Why** the fix below exists cannot be read from the code.
+
+**The hard-coded fix (R, medium).** If the entity id (`CEntity.1`) is **3,325 (0xCFD)** *and* the world's name contains `1_2_ApproachingVillage`, `OnBoot` reads the current placement, replaces its horizontal position with **x = 59.5, z = −19.75** (the height is kept) and sets the placement. The record's own position in that world is (59.113, 9.183, −20.108), so the code moves the marker by about **(+0.39, 0, +0.36) m**; the script reports the marker in that world (and shows that the id 3,325 is a different marker, "DropShip02Marker", in `1_4_ApproachingCity`, which the name test excludes). Why the fix exists is unknown (it looks like a late correction of a path that a patch could not re-bake; **low**).
 
 ### 2. `CVisBoxEntity`
 
@@ -56,7 +65,7 @@ Members: `en_hre` (the `CVisBoxRenderable`, `wld-visibility.md`). Record (3, res
 
 ### 3. `CNavMeshMarkerEntity`
 
-Member: `en_hre` (an editor primitive, drawn when selected). The record has no member. `OnCreate` builds the primitive (P); **`OnUpdate` and `OnDelete` each call a function of the world info entity** (R: one virtual call, `samGetWorldInfo`; the function is the navigation mesh's "markers changed" notification, **P**). 54 placed in 15 worlds; the bake that uses them is the editor's (`wld-navigation.md`). Hooks: `OnCreate`, `OnUpdate`, `OnDelete`, `SetAbsPlacement`, `GetAbsPlacement`, `GetBoundingBox`.
+Member: `en_hre` (an editor primitive, drawn when selected). The record has no member. `OnCreate` builds the primitive (P); **`OnUpdate` and `OnDelete` each call a function of the world info entity** (R: one virtual call, `samGetWorldInfo`; by its callers it is `CWorldInfoEntity::UpdateNavMeshStartingPositions`, **medium-low**: the chapter info's and the world info's `OnUpdate` call the same function; it gathers into a navigation object of the world info one position per link of a chain that starts at a world info reference (by its shape the chapters) and one per entity of a class looked up by name, the name not read, presumably these markers). 54 placed in 15 worlds; the bake that uses them is the editor's (`wld-navigation.md`). Hooks: `OnCreate`, `OnUpdate`, `OnDelete`, `SetAbsPlacement`, `GetAbsPlacement`, `GetBoundingBox`.
 
 ### 4. The debug helpers
 
@@ -81,7 +90,7 @@ Member: `en_hre` (an editor primitive, drawn when selected). The record has no m
 
 ## Open questions
 
-1. The consumers of `GetSinglePath` and `GetNextMarker` (patrol, formation, tactic), the hard-coded fix and the nav-mesh marker's notification: **T01-182**.
+1. ~~The consumers of `GetSinglePath` and `GetNextMarker`, the hard-coded fix and the nav-mesh marker's notification~~: answered by **T01-182** (sections 1 and 3); the reason for the fix is not in the code.
 2. The `samDbg...` functions, `CDebugDumpConfig` in full (modes, target entity, thinker dump) and the 2D overlay: **T01-183**.
 
 ## Test vectors
