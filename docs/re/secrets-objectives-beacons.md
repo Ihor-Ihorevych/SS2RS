@@ -128,6 +128,16 @@ Per chapter record (`scs_asedSecretEntities`, `scs_anbdNavigationalBeacons`, `sc
 - **`OnSecretFulfilled`** only counts for the statistics and achievements of the player (a secrets count and, for some named levels, their own flags); it announces nothing.
 - All the voice and subtitle options are on by default.
 
+### 8. The drawing of a world marker (T01-346)
+
+`RenderMissionObjectives` and `RenderNavigationalBeacons` of the puppet draw alike (**medium**: one reading; the constants read from the DLL):
+
+- **Which**: an objective in state 1 with its marker flag set; a beacon that is active. The position must project onto the screen.
+- **Distance colour**: with `d` the distance from the view, the marker's colour (objective `0xFF7F3F`, beacon yellow `0xFFFF00`) is blended in by `(d - near) / (far - near)`, at most 1 (near and far are the two global parameters of the rule above, 20 and 40; at or below near nothing is drawn). The Use-key fade ratio sets how opaque the colour is.
+- **Pulse**: `p = (sin(2 π t) + 1) / 2`, `t` the seconds since the Use key was last pressed (period **1 s**, `p` = 0.5 at the press). The crosshair picture is a square of side **size x p** (`ggp_pix...CrosshairSize`), and its colour goes from transparent white at `p` = 0 to the marker's colour at `p` = 1, so it grows and appears, then shrinks away.
+- **Distance text**: `%1 m`, the distance as a whole number (cut, not rounded), in the marker's distance colour, without the pulse, placed from the measured text size (where exactly relative to the picture was not read).
+- **Netricsa list order**: the objectives are sorted by the HUD slot alone, **largest first**, with the C library's `qsort`; there is **no tie rule**, so two objectives of one slot come in no defined order.
+
 ## Invariants
 
 1. Every placed secret, objective and beacon has exactly one record and one entity; at the start every secret is in state 0, every objective in state 0 with slot -1, every beacon inactive (data census, `tools/re/secrets_objectives_verify.py`).
@@ -138,7 +148,7 @@ Per chapter record (`scs_asedSecretEntities`, `scs_anbdNavigationalBeacons`, `sc
 ## Open questions
 
 1. **The announcement path inside the player**: answered (T01-345), section 7.
-2. **The geometry and numbers of the HUD markers** (the scanner's are answered, `hud-classes-special.md` section 3): the pulse and fade constants in pixels, the distance text format, and the comparison used by the Netricsa page sort when two objectives share a slot. **T01-346** (with `hud-classes-special.md`).
+2. **The geometry and numbers of the HUD markers**: answered (T01-346), section 8, but for the exact place of the distance text.
 3. **Run-time confirmation of the restore consequences** (found secrets after "Restart level" from a later chapter; the silent accomplish and fail of the retail data; the 7 s window of the Use key): **T01-174.**
 4. **The chapter link of these entities** (1 secret, 11 objectives and 15 beacons carry one) is not read by their own code, only by the boot rule (`chapter-restore.md` 3.3), which does not matter for them because they have no `OnBoot`. No question, listed for completeness.
 
