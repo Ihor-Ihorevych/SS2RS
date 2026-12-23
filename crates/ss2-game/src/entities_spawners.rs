@@ -785,6 +785,13 @@ impl GameplayWorld {
         self.slots.lag
     }
 
+    /// No enemy lives: the lag factor starts from nothing again (T09-791; the original does it in every step, in
+    /// `PuppetWithFoeExists`). A spawnee is counted when its spawn effect begins and lives only when that ends, so
+    /// the first of a fight is forgotten, and one more than the limit can be alive.
+    pub(super) fn forget_enemy_lag(&mut self) {
+        self.slots.lag = 0.0;
+    }
+
     /// How many spawners wait in the world info's containers (evil, good, misc).
     #[must_use]
     pub fn spawn_slot_waiting(&self) -> [usize; 3] {
