@@ -1772,6 +1772,7 @@ impl App {
                 MenuCommand::OpenOptions => self.open_options(),
                 MenuCommand::OpenProfiles => self.open_profiles(),
                 MenuCommand::OpenCoop => self.open_coop_menu(),
+                MenuCommand::OpenExtras => self.open_extras(),
                 MenuCommand::OptionsApplied => {
                     self.options_applied();
                     continue;

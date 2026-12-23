@@ -16,6 +16,9 @@ use ss2_platform_api::{InputEvent, KeyCode, PlatformEvent};
 use super::{App, Phase};
 use crate::movie_screen::{self, MovieEnv, MovieScreen};
 
+#[path = "app_extras.rs"]
+pub(crate) mod extras;
+
 /// What comes after the movies of a [`MovieScreen`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum MovieAfter {
@@ -62,6 +65,11 @@ impl App {
             self.movies_done(after);
             return;
         }
+        self.begin_movies(movies, after);
+    }
+
+    /// Play `movies` whether or not the story's are on: the player asked for them (T10-091).
+    pub(crate) fn begin_movies(&mut self, movies: Vec<String>, after: MovieAfter) {
         tracing::info!(?movies, ?after, "movies begin");
         self.controls.release_all();
         self.capture_cursor(false);

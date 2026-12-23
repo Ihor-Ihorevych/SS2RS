@@ -143,6 +143,59 @@ fn a_condition_by_box_matches_strictly_inside() {
     assert!(world.spawner_tweak_effects(b).unwrap().ignore_max);
 }
 
+/// The puppet that spawner `a` makes first under `multiplier` with `tweaks` on its own name.
+fn first_made(multiplier: i32, tweaks: Vec<Tweak>) -> (GameplayWorld, ss2_sim::EntityId) {
+    let named = puppet(200)
+        .member(
+            "SPuppetEntity",
+            "en_idPuppet",
+            RecordValue::Text("BoneSnake".into()),
+        )
+        .member("SPuppetEntity", "1102", RecordValue::Int(1));
+    let mut world = GameplayWorld::new();
+    let a = world.spawn_records(&[spawner(100, 200, 3), named]).entities[0]
+        .1
+        .expect("spawner");
+    let owner = |name: &str| TweakOwner::Name(name.into());
+    let hits = world.apply_spawner_tweaks(&level(vec![
+        condition(owner("bonesnake"), tweaks),
+        condition(owner("SLeggedCharacterEntity"), vec![Tweak::NoMulti]),
+        condition(owner("BoneSnake_Big"), vec![Tweak::NoMulti]),
+    ]));
+    assert_eq!(hits, 1);
+    assert!(!world.spawner_tweak_effects(a).unwrap().no_multiplier);
+    world.set_enemy_multiplier(multiplier);
+    assert!(world.trigger_spawner_simple(a, &solo()));
+    let made = (0..400).find_map(|_| world.think_spawners(0.005).first().copied());
+    (world, made.expect("a puppet"))
+}
+
+#[test]
+fn a_condition_by_name_changes_the_enemy_itself_only_under_a_multiplier() {
+    use crate::senses::Sensitivity;
+    let tweaks = || {
+        vec![
+            Tweak::NoAutoPatrol(false),
+            Tweak::PatrolSpeed(2.0),
+            Tweak::ChangeSenseRange(200.0),
+            Tweak::ThreatSensitivity(6),
+            Tweak::NullTactics,
+        ]
+    };
+    let (world, id) = first_made(2, tweaks());
+    let puppet = world.puppet(id).unwrap();
+    assert!(!puppet.patrol.auto_patrol);
+    assert!((puppet.patrol.patrol_speed - 2.0).abs() < 1e-6);
+    assert!((puppet.senses.sense_range - 200.0).abs() < 1e-6);
+    assert_eq!(puppet.senses.sensitivity, Sensitivity::LongSighted);
+    let (world, id) = first_made(1, tweaks());
+    let puppet = world.puppet(id).unwrap();
+    assert!(puppet.patrol.auto_patrol);
+    assert!((puppet.patrol.patrol_speed - 1.0).abs() < 1e-6);
+    assert!(puppet.senses.sense_range < 0.0);
+    assert_eq!(puppet.senses.sensitivity, Sensitivity::Standard);
+}
+
 #[test]
 fn a_single_player_session_never_meets_a_tweak() {
     let (mut world, a, _) = setup();

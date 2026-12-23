@@ -75,6 +75,18 @@ pub enum SlotMode {
     Save,
     /// Choose the game to load.
     Load,
+    /// The Extras page (T10-091): the entries are the game's movies; choosing one gives [`SlotCommand::Load`] with it.
+    Movies,
+}
+
+impl SlotMode {
+    /// What the page says when its list is empty.
+    pub(crate) fn nothing(self) -> &'static str {
+        match self {
+            Self::Movies => "No movies.",
+            _ => "No saved games.",
+        }
+    }
 }
 
 /// One saved game in the list.
@@ -327,7 +339,7 @@ impl SlotScreen {
                 self.confirm = Some(Confirm { entry, yes: false });
                 None
             }
-            (SlotMode::Load, Some(entry)) => self
+            (SlotMode::Load | SlotMode::Movies, Some(entry)) => self
                 .entries
                 .get(entry)
                 .map(|e| SlotCommand::Load(e.file.clone())),
@@ -501,6 +513,7 @@ impl SlotScreen {
         let caption = match self.mode {
             SlotMode::Save => "Save game",
             SlotMode::Load => "Load game",
+            SlotMode::Movies => "Movies",
         };
         let text = |out: &mut DrawList, pos: Vec2, text: String, size: f32, align| {
             out.texts.push(TextRun {
@@ -521,7 +534,7 @@ impl SlotScreen {
             text(
                 out,
                 at,
-                "No saved games.".to_string(),
+                self.mode.nothing().to_string(),
                 32.0,
                 TextAlign::Left,
             );
