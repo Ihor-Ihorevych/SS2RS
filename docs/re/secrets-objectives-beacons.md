@@ -119,6 +119,15 @@ Per chapter record (`scs_asedSecretEntities`, `scs_anbdNavigationalBeacons`, `sc
 | 6, 8, 11 | not restored | not restored |
 | 7, 9, 10 | restored if the record matches | not restored |
 
+### 7. The announcement path inside the player (T01-345)
+
+- **Who is told** (**high**). The game info's `SpreadSpeechNotificaton`, `SpreadShowNetricsaIcon` and `SpreadHideNetricsaIcon` walk its table of **17 player slots** and call `SayNetricsaInternal`, `ShowNetricsaIconInternal` and `HideNetricsaIconInternal` on the puppet of every slot that has one: **every player**, with no distance or team rule. A secret calls the finder's functions only. On a client the objective's state function runs again from the replicated state (section 1), so each machine announces for itself.
+- **`SayNetricsaInternal(sound, text, seconds)`** (**high**): nothing at all for a player who is not alive. With the option **Netricsa subtitles** on, the translated text goes to the conversation HUD element as talker 0 (`Say`, `hud-classes-special.md` section 5). With the option **Netricsa voice** on, a sound given, and the puppet local (or a demo playing), the sound is played at volume 1 and pitch 1 on the player's own Netricsa sound source. `SayPlayerInternal` is the same with the Sam options, talker 1 and the Sam source; `SayPuppetInternal` uses the NPC options, talker 2, and plays the sound **from the speaking puppet**, which must exist.
+- **The queue and the voice are separate** (**medium**): the sound starts at once, while the subtitle waits in the element's list behind the lines already waiting, for `seconds` each. `ClearConversationInternal` stops the Sam and Netricsa sources and resets the element. The exported `SayPlayer`, `SayNetricsa` and `SayPuppet` run on the host and send the call to the clients.
+- **Icon**: `ShowNetricsaIconInternal` shows the icon only for a living player with Netricsa subtitles on; `Hide` has no condition but the element's existence.
+- **`OnSecretFulfilled`** only counts for the statistics and achievements of the player (a secrets count and, for some named levels, their own flags); it announces nothing.
+- All the voice and subtitle options are on by default.
+
 ## Invariants
 
 1. Every placed secret, objective and beacon has exactly one record and one entity; at the start every secret is in state 0, every objective in state 0 with slot -1, every beacon inactive (data census, `tools/re/secrets_objectives_verify.py`).
@@ -128,7 +137,7 @@ Per chapter record (`scs_asedSecretEntities`, `scs_anbdNavigationalBeacons`, `sc
 
 ## Open questions
 
-1. **The announcement path inside the player** (`SpreadSpeechNotificaton`, `SpreadShowNetricsaIcon`, `SpreadHideNetricsaIcon`, the player's `ShowNetricsaIconInternal`, `SayNetricsaInternal`, `OnSecretFulfilled`): which players hear it, the Netricsa's text queue and the speech sound handling. **T01-345.**
+1. **The announcement path inside the player**: answered (T01-345), section 7.
 2. **The geometry and numbers of the HUD markers** (the scanner's are answered, `hud-classes-special.md` section 3): the pulse and fade constants in pixels, the distance text format, and the comparison used by the Netricsa page sort when two objectives share a slot. **T01-346** (with `hud-classes-special.md`).
 3. **Run-time confirmation of the restore consequences** (found secrets after "Restart level" from a later chapter; the silent accomplish and fail of the retail data; the 7 s window of the Use key): **T01-174.**
 4. **The chapter link of these entities** (1 secret, 11 objectives and 15 beacons carry one) is not read by their own code, only by the boot rule (`chapter-restore.md` 3.3), which does not matter for them because they have no `OnBoot`. No question, listed for completeness.

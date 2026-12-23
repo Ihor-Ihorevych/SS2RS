@@ -166,6 +166,13 @@ Script check (**high**): all **12** `AmmoIndex` captions (`Blades`, `Bullets`, `
 
 `ETRSHudElement.EnemyPurged.GotBoredAlone` (got bored and killed itself), `...GotBoredWithOthers` (got bored and killed themselves), `ETRSExtraLifeHudElement.Message` (EXTRA LIFE!), `ETRSHudElement.FragsCounter.FragsLeft` (frags left), `ETRSHudElement.PickedItem.MaxLimit` (full), `ETRSSavingHudElement.Saving` (Saving...), `ETRSHudElement.TimeRemain.MinutesLeft` (min left), `...SecondsLeft` (sec left), `...TimeExpired` (Time expired), the Netricsa keys `ETRSHUD.Netricsa.*` (Description, Statistic, Exit, Level, EstTime, Playtime, Secrets, Lives, Kills, Difficulty, Score, Lite, MissionObjectives) and the voting keys `ETRSVotingInfo.*` (NextMap, RestartMap, KickPlayer, TimeBanPlayer, VoteInProgress, VoteFailed, VotePassed). The tables are in `localization.md`.
 
+### 12. Engine pieces the HUD uses (T01-195)
+
+- **`CGradient`** (`Engine.dll`; **high**): a list of colour keys, each a position and a colour, kept sorted by position (`AddColorKeyFrame` inserts in order). `GetColor(t)`: the first key's colour at or before its position, the last key's at or after its position, between two keys a linear blend of the two colours. A new gradient has one key; the two-colour constructor makes keys at 0 and 1.
+- **`CFontInstance`** (`Engine.dll`; **medium**): a font plus style. A new one has glyph scale 1, shadow colour 0xFF000000 and text colour white (0xFFFFFFFF). `SetSize(type, size)` with type 8 sets the scale to `size` / the font's cell height, so `size` is the line height in canvas units (types 2 and 3 are relative to the draw port's height); the line step is (line spacing + a constant) x cell height x scale.
+- **`CTextEffectConfiguration`**: the `.tfx` resource (`fx.md`): time in, held and out, position and box on the 640 x 480 canvas, font, alignment, text and letter effects.
+- **`CTextQueue`** (in `ProcRender.dll`, not the engine DLL; **high** unless marked): a list of running texts, each with its configuration, string and start time. `AddText` appends (an empty string is ignored; no configuration is an error). `SetText` first removes every text **of the same configuration**, then adds; `SetTextFade` does the same but lets the old one fade. `ClearText(configuration)` removes at once; `ClearTextFade` moves the old text's start so that it is exactly at the start of its out time (a text already fading or past its held time is left alone). `ClearAllTexts` and `ClearAllTextsFade` do it for all. `Render2D` draws the background effects and then **every** text in the order added, and drops the ones whose time is over; texts of different configurations show together. `Reset` restarts all running texts from now.
+
 ## Invariants
 
 1. The database has **44** entries; the container creates **44** elements; the two sets of class names correspond one to one by the rule element name + `Params` (44 of 44, script for the names).
@@ -186,7 +193,7 @@ Script check (**high**): all **12** `AmmoIndex` captions (`Blades`, `Bullets`, `
 7. **Message-queue elements** (conversation, item picked, enemy purged, extra life, frags counter, time remain): the text-queue class, accumulation windows, text effects: **T01-192**.
 8. **Run-time check on the running original** (positions, stacks, which values appear): **T01-193**.
 9. **Icon tables**: the loop bounds, fallback for a missing file, the `none` icon, the `Sam2Renovation` branch: **T01-194**.
-10. **Engine pieces the HUD uses** but this DLL does not own (`CGradient`, `CFontInstance`, `CTextEffectConfiguration`, the text queue): **T01-195**.
+10. **Engine pieces the HUD uses**: answered (T01-195), section 12.
 
 ## Test vectors
 
