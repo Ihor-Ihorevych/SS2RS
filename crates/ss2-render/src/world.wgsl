@@ -50,7 +50,10 @@ struct Material {
 @group(1) @binding(6) var shade_2: texture_2d<f32>;
 @group(1) @binding(7) var shade_3: texture_2d<f32>;
 @group(1) @binding(8) var add_texture: texture_2d<f32>;
-@group(1) @binding(9) var tiled: sampler;
+@group(1) @binding(9) var wrap_1: sampler;
+@group(1) @binding(10) var wrap_2: sampler;
+@group(1) @binding(11) var wrap_3: sampler;
+@group(1) @binding(12) var wrap_add: sampler;
 
 // The skin matrices of one skinned instance (palette x inverse bind, computed on upload; T04-006). Only `vs_skinned`
 // reads it; the static pipeline's layout has no group 2.
@@ -204,9 +207,9 @@ fn layer_uv(f: VertexOut, bit: u32) -> vec2<f32> {
 // three more textures combined into one texel, in sampled values. The flags: bits 0 to 2 the first three textures are
 // masks, bits 3 to 5 those masks shade too.
 fn blend_layers(f: VertexOut, base: vec4<f32>, flags: u32) -> vec4<f32> {
-    let t2 = textureSample(shade_1, tiled, tile(layer_uv(f, 0u), material.shade_uv[0]));
-    let t3 = textureSample(shade_2, tiled, tile(layer_uv(f, 1u), material.shade_uv[1]));
-    let t4 = textureSample(shade_3, tiled, tile(layer_uv(f, 2u), material.shade_uv[2]));
+    let t2 = textureSample(shade_1, wrap_1, tile(layer_uv(f, 0u), material.shade_uv[0]));
+    let t3 = textureSample(shade_2, wrap_2, tile(layer_uv(f, 1u), material.shade_uv[1]));
+    let t4 = textureSample(shade_3, wrap_3, tile(layer_uv(f, 2u), material.shade_uv[2]));
     let count = material.look.y;
     let s1 = stored(base.rgb);
     let s2 = stored(t2.rgb);
@@ -330,20 +333,20 @@ fn fs_main(f: VertexOut) -> @location(0) vec4<f32> {
         }
         let count = select(material.look.y, 0.0, layered);
         if count > 0.5 {
-            c = c * 2.0 * stored(textureSample(shade_1, tiled, tile(layer_uv(f, 0u), material.shade_uv[0])).rgb);
+            c = c * 2.0 * stored(textureSample(shade_1, wrap_1, tile(layer_uv(f, 0u), material.shade_uv[0])).rgb);
         }
         if count > 1.5 {
-            c = c * 2.0 * stored(textureSample(shade_2, tiled, tile(layer_uv(f, 1u), material.shade_uv[1])).rgb);
+            c = c * 2.0 * stored(textureSample(shade_2, wrap_2, tile(layer_uv(f, 1u), material.shade_uv[1])).rgb);
         }
         if count > 2.5 {
-            c = c * 2.0 * stored(textureSample(shade_3, tiled, tile(layer_uv(f, 2u), material.shade_uv[2])).rgb);
+            c = c * 2.0 * stored(textureSample(shade_3, wrap_3, tile(layer_uv(f, 2u), material.shade_uv[2])).rgb);
         }
         // A lightmap is drawn even on a full-bright surface (the game bakes it into a shade slot).
         if (!full_bright && !level) || lightmapped {
             c = c * light;
         }
         if material.add_colour.w > 0.5 {
-            let added = stored(textureSample(add_texture, tiled, tile(layer_uv(f, 3u), material.add_uv)).rgb);
+            let added = stored(textureSample(add_texture, wrap_add, tile(layer_uv(f, 3u), material.add_uv)).rgb);
             c = c + material.add_colour.rgb * added;
         }
         c = min(c, vec3<f32>(1.0));

@@ -398,6 +398,7 @@ fn a_skinned_shade_texture_is_read_on_the_mesh_s_second_coordinates() {
             mips: vec![vec![0, 0, 0, 255, 128, 128, 128, 255]],
             repeat_u: true,
             repeat_v: true,
+            border: false,
             cube: false,
         })
         .unwrap();

@@ -297,6 +297,7 @@ pub(crate) fn disc_texture() -> TextureData {
         cube: false,
         repeat_u: false,
         repeat_v: false,
+        border: false,
     }
 }
 

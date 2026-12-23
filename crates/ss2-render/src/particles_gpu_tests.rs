@@ -283,6 +283,7 @@ fn particles_sample_their_texture_and_atlas_frame() {
             mips: vec![vec![255, 255, 255, 255, 0, 0, 0, 255]],
             repeat_u: false,
             repeat_v: false,
+            border: false,
             cube: false,
         })
         .unwrap();

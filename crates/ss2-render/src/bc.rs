@@ -254,6 +254,7 @@ pub(crate) fn to_rgba8(texture: &TextureData, max_side: u32) -> Decoded {
             cube: texture.cube,
             repeat_u: texture.repeat_u,
             repeat_v: texture.repeat_v,
+            border: texture.border,
         },
         dropped_levels: skip as u32,
     }
@@ -272,6 +273,7 @@ mod tests {
             cube: false,
             repeat_u: true,
             repeat_v: true,
+            border: false,
         }
     }
 

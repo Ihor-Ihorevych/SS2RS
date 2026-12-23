@@ -194,6 +194,7 @@ impl PassesGpu {
                 sampler(5),
                 texture(6, wgpu::TextureViewDimension::Cube),
                 sampler(7),
+                sampler(8),
             ],
         });
         let layout = |label: &str, groups: &[Option<&wgpu::BindGroupLayout>]| {
@@ -531,10 +532,7 @@ impl WorldGpu {
         t: Option<&'a GpuTexture>,
     ) -> (&'a wgpu::TextureView, &'a wgpu::Sampler) {
         match t {
-            Some(t) => (
-                &t.view,
-                &self.samplers[usize::from(t.repeat_u) + 2 * usize::from(t.repeat_v)],
-            ),
+            Some(t) => (&t.view, self.wrap(t)),
             None => (&self.white, &self.samplers[3]),
         }
     }
@@ -685,7 +683,9 @@ impl WorldGpu {
                         },
                         wgpu::BindGroupEntry {
                             binding: 5,
-                            resource: wgpu::BindingResource::Sampler(&self.samplers[3]),
+                            resource: wgpu::BindingResource::Sampler(
+                                self.sampled(height.or(detail)).1,
+                            ),
                         },
                         wgpu::BindGroupEntry {
                             binding: 6,
@@ -696,6 +696,10 @@ impl WorldGpu {
                         wgpu::BindGroupEntry {
                             binding: 7,
                             resource: wgpu::BindingResource::Sampler(&self.passes.cube_sampler),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 8,
+                            resource: wgpu::BindingResource::Sampler(self.sampled(shade).1),
                         },
                     ],
                 });

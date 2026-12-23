@@ -353,7 +353,7 @@ use ss2_format_mdl::{
 };
 use ss2_format_mtr::{Material, MaterialFile, Param, ShaderConfig, TextureRef};
 use ss2_format_skl::Skeleton;
-use ss2_format_tex::{PixelFormat, Texture, WRAP_CLAMP};
+use ss2_format_tex::{PixelFormat, Texture, WRAP_BORDER, WRAP_CLAMP};
 use ss2_format_wld::{Bloom, Haze, Light, LightKind, Marker, ModelRef, Sky, SkyFace, World};
 use ss2_render_api::Transform;
 use ss2_render_api::material_animation::{
@@ -4085,13 +4085,16 @@ fn texture_data(t: &Texture, max: u32) -> std::result::Result<TextureData, Strin
             (TexelFormat::Rgba8, vec![all], (w, h))
         }
     };
+    let repeats = |wrap| ![WRAP_CLAMP, WRAP_BORDER].contains(&wrap);
     let out = TextureData {
         width,
         height,
         format,
         mips,
-        repeat_u: t.wrap_u != WRAP_CLAMP,
-        repeat_v: t.wrap_v != WRAP_CLAMP,
+        repeat_u: repeats(t.wrap_u),
+        repeat_v: repeats(t.wrap_v),
+        // The one retail border with a colour is its image's own edge, so holding the edge shows it.
+        border: t.border_color == 0 && [t.wrap_u, t.wrap_v].contains(&WRAP_BORDER),
         cube,
     };
     out.validate().map_err(|e| e.to_string())?;

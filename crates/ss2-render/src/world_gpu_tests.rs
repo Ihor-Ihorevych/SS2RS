@@ -226,6 +226,7 @@ fn blend_layers_combine_by_their_masks() {
             mips: vec![c.to_vec()],
             repeat_u: true,
             repeat_v: true,
+            border: false,
             cube: false,
         })
         .unwrap()
@@ -314,6 +315,7 @@ fn a_shade_texture_is_read_on_the_mesh_s_second_coordinates() {
             mips: vec![vec![0, 0, 0, 255, 128, 128, 128, 255]],
             repeat_u: true,
             repeat_v: true,
+            border: false,
             cube: false,
         })
         .unwrap();
@@ -364,6 +366,7 @@ fn a_shade_texture_is_read_on_the_mesh_s_third_coordinates() {
             mips: vec![vec![0, 0, 0, 255, 128, 128, 128, 255]],
             repeat_u: true,
             repeat_v: true,
+            border: false,
             cube: false,
         })
         .unwrap();
@@ -646,6 +649,7 @@ fn a_reflection_pass_mirrors_the_view_into_its_cube_map() {
             mips: vec![faces],
             repeat_u: false,
             repeat_v: false,
+            border: false,
             cube: true,
         })
         .unwrap();
@@ -724,6 +728,7 @@ fn a_static_meshs_tangents_turn_the_bump_map_of_a_reflection() {
             mips: vec![texels.concat()],
             repeat_u: !cube,
             repeat_v: !cube,
+            border: false,
             cube,
         })
         .unwrap()
@@ -871,6 +876,7 @@ fn a_normal_map_turns_the_average_lights_part_of_the_light() {
             mips: vec![rgba.to_vec()],
             repeat_u: true,
             repeat_v: true,
+            border: false,
             cube: false,
         })
         .unwrap()
@@ -1030,6 +1036,72 @@ fn the_overlay_is_drawn_over_the_world() {
     assert!(close(px(&img, 900, 540), [255, 0, 0, 255], 2));
 }
 
+/// Every map of a material wraps as its own texture says (T04-139): past the edge a bordered one is transparent black
+/// (or holds its edge where the device has no borders), a clamped one its edge, a repeating one starts again.
+#[test]
+fn a_materials_maps_wrap_as_their_textures_say() {
+    use ss2_render_api::particles::ParticleBlend;
+    use ss2_render_api::scene_data::{ReflectionMaterial, TiledTexture};
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((64, 64)) else {
+        return;
+    };
+    let borders = r.has_texture_borders();
+    let mesh = r.create_mesh(&square()).unwrap();
+    // The left texel black, the right one white, both opaque.
+    let mut map = |repeat_u: bool, border: bool| {
+        r.create_texture(&TextureData {
+            width: 2,
+            height: 1,
+            format: TexelFormat::Rgba8,
+            mips: vec![vec![0, 0, 0, 255, 255, 255, 255, 255]],
+            repeat_u,
+            repeat_v: true,
+            border,
+            cube: false,
+        })
+        .unwrap()
+    };
+    let (repeating, clamped, bordered) = (map(true, false), map(false, false), map(false, true));
+    // Every pixel reads the middle of the left texel, five images along.
+    let past = |texture: TextureHandle| TiledTexture {
+        texture,
+        uv: [0.0, 0.0, 5.25, 0.5],
+    };
+    let mut shot = |bump: Option<TiledTexture<TextureHandle>>,
+                    shade: Option<TiledTexture<TextureHandle>>| {
+        r.set_world(vec![WorldBatch {
+            passes: vec![crate::PassLook {
+                texture: None,
+                alpha_cutoff: None,
+                program: crate::PassLookProgram::Reflection(ReflectionMaterial {
+                    colour: [0.25, 0.25, 0.25, 1.0],
+                    cube: None,
+                    fresnel: [0.0, 1.0],
+                    bump,
+                    bump_power: 0.0,
+                    shade,
+                    shade_strength: 1.0,
+                    height: None,
+                    full_bright: true,
+                    blend: ParticleBlend::AdditiveAlpha,
+                }),
+                replaces_base: false,
+            }],
+            ..batch(mesh, RED, -3.0)
+        }])
+        .unwrap();
+        let img = r.render_world_to_image(&camera(), None, SKY).unwrap();
+        px(&img, 32, 32)[1]
+    };
+    assert!(shot(Some(past(repeating)), None) > 100, "starts again");
+    assert!(shot(Some(past(clamped)), None) > 100, "holds its alpha");
+    let gone = shot(Some(past(bordered)), None);
+    assert_eq!(gone < 3, borders, "nothing past the border: {gone}");
+    assert!(shot(None, Some(past(repeating))) < 3, "the black texel");
+    assert!(shot(None, Some(past(clamped))) > 200, "the white edge");
+}
+
 #[test]
 fn textures_are_sampled_and_tinted_and_cut_out() {
     let _gpu = gpu_test_guard();
@@ -1051,6 +1123,7 @@ fn textures_are_sampled_and_tinted_and_cut_out() {
             mips: vec![texels],
             repeat_u: false,
             repeat_v: false,
+            border: false,
             cube: false,
         })
         .unwrap();
@@ -1082,6 +1155,7 @@ fn red_bc1() -> TextureData {
         mips: vec![red_block.clone(), red_block.clone(), red_block],
         repeat_u: true,
         repeat_v: true,
+        border: false,
         cube: false,
     }
 }
@@ -2060,6 +2134,7 @@ fn a_refracting_surface_shows_the_picture_behind_moved_by_its_bump_map() {
             mips: vec![vec![255, 128, 128, 255]],
             repeat_u: true,
             repeat_v: true,
+            border: false,
             cube: false,
         })
         .unwrap();
@@ -2364,6 +2439,7 @@ fn a_new_list_keeps_the_looks_it_holds_and_draws_as_a_full_build_does() {
                 mips: vec![mips],
                 repeat_u: true,
                 repeat_v: true,
+                border: false,
                 cube: false,
             })
             .unwrap()

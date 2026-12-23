@@ -965,6 +965,7 @@ impl LevelScene {
                     cube: t.cube,
                     repeat_u: t.repeat_u,
                     repeat_v: t.repeat_v,
+                    border: t.border,
                     ..TextureData::solid([255; 4])
                 };
                 std::mem::replace(t, stand_in)
@@ -1831,6 +1832,7 @@ pub fn test_lightmap() -> TextureData {
         mips: vec![texels],
         repeat_u: false,
         repeat_v: false,
+        border: false,
         cube: false,
     }
 }
@@ -1872,6 +1874,7 @@ pub fn test_sky_face(face: CubeFace) -> TextureData {
         mips: vec![texels],
         repeat_u: false,
         repeat_v: false,
+        border: false,
         cube: false,
     }
 }
@@ -1949,6 +1952,7 @@ fn checker_texture() -> TextureData {
         mips,
         repeat_u: true,
         repeat_v: true,
+        border: false,
         cube: false,
     }
 }
