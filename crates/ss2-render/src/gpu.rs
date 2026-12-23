@@ -105,6 +105,58 @@ pub const NEEDED_UNIFORM_BINDING: u64 = 256 * 64;
 /// See [`NEEDED_SAMPLED_TEXTURES`].
 pub const NEEDED_TEXTURE_SIDE: u32 = 2048;
 
+/// The text of `ss2-app --gpu-report` (T04-001b): every adapter the machine offers with the features each has, then the
+/// device the renderer would get (the choice of `SS2_GPU_BACKEND`, `SS2_GPU_POWER` and the software switch applies): its
+/// adapter, driver, limits, features, multisampling and the problems [`limit_problems`] finds. Opens no window.
+///
+/// # Errors
+/// [`RenderError::NoAdapter`] or [`RenderError::Device`] when no device can be made.
+pub fn gpu_report() -> Result<Vec<String>, RenderError> {
+    let config = GpuConfig::from_env();
+    let instance = make_instance(&config, None);
+    let backends = config
+        .backend
+        .backends()
+        .unwrap_or(wgpu::Backends::PRIMARY | wgpu::Backends::SECONDARY);
+    let mut lines = Vec::new();
+    let adapters = pollster::block_on(instance.enumerate_adapters(backends));
+    lines.push(format!("adapters found: {}", adapters.len()));
+    for adapter in &adapters {
+        let info = adapter.get_info();
+        lines.push(format!(
+            "  {} ({:?}, {:?}) offers: {}",
+            info.name,
+            info.backend,
+            info.device_type,
+            adapter
+                .features()
+                .iter_names()
+                .map(|(name, _)| name)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    lines.push("the renderer's device:".to_string());
+    let gpu = pollster::block_on(request_gpu(&instance, None, None, &config))?;
+    lines.extend(gpu.report.lines());
+    let colour = format!("{:?}", gpu.format.remove_srgb_suffix());
+    let counts = gpu
+        .report
+        .msaa
+        .iter()
+        .find(|(f, _)| *f == colour)
+        .map(|(_, c)| c.clone())
+        .unwrap_or_default();
+    let problems = limit_problems(&gpu.device.limits(), &counts);
+    if problems.is_empty() {
+        lines.push("nothing the renderer needs is missing".to_string());
+    } else {
+        lines.push("the renderer falls short of:".to_string());
+        lines.extend(problems.into_iter().map(|p| format!("  {p}")));
+    }
+    Ok(lines)
+}
+
 /// What a device with `limits` and `msaa` counts (of the colour target) falls short of, one line each, and what the
 /// renderer does about it. Empty when nothing is missing. Logged once at start (T04-132).
 pub fn limit_problems(limits: &wgpu::Limits, msaa: &[u32]) -> Vec<String> {
@@ -874,6 +926,13 @@ pub(crate) async fn request_gpu(
             alpha_mode,
             surface_usage,
         });
+    }
+    if crate::golden::adapter_required() {
+        // Not `NoAdapter`: the tests skip on that one, and this run must not pass on nothing.
+        return Err(RenderError::Device(format!(
+            "no GPU adapter, and {} says there must be one: {last_error}",
+            crate::golden::REQUIRE_ADAPTER_ENV
+        )));
     }
     Err(RenderError::NoAdapter(last_error))
 }

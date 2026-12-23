@@ -484,3 +484,33 @@ fn the_shipped_materials_give_their_numbers() {
     // A file that is not there is the default surface.
     assert_eq!(table.get(PhysMaterialId(3)), Surface::DEFAULT);
 }
+
+/// T09-248: friction brings a body up to the speed of what it lies on, and no faster.
+#[test]
+fn a_support_takes_a_body_along_only_as_hard_as_the_friction_holds() {
+    const GRAVITY: f32 = 30.0;
+    let dt = 1.0 / 60.0;
+    let ride = |grip: f32| {
+        let mut body = FreeBody::new(Vec3::ZERO, false);
+        body.grip = grip;
+        // The support starts at 3 m/s at once, and rises as it goes.
+        let mut went = Vec3::ZERO;
+        for _ in 0..60 {
+            went += body.carry(Vec3::new(3.0, 1.0, 0.0) * dt, GRAVITY, dt);
+        }
+        (body, went)
+    };
+    // Up with it in any case; v / (mu g) seconds of sliding leave it v^2 / (2 mu g) behind.
+    let (_, held) = ride(1.0);
+    assert!((held.y - 1.0).abs() < 1e-3);
+    assert!((held.x - (3.0 - 0.15)).abs() < 0.04, "{held:?}");
+    let (slick, slid) = ride(0.05);
+    assert!((slid.x - 0.75).abs() < 0.04, "{slid:?}");
+    // The support stops: the body goes on until the same friction has stopped it.
+    let mut slick = slick;
+    let after: Vec3 = (0..120).map(|_| slick.carry(Vec3::ZERO, GRAVITY, dt)).sum();
+    assert!((after.x - 0.75).abs() < 0.04, "{after:?}");
+    assert_eq!(slick.carry(Vec3::ZERO, GRAVITY, dt), Vec3::ZERO);
+    // Without a level pull or a time there is nothing to carry it by.
+    assert_eq!(slick.carry(Vec3::X, GRAVITY, 0.0), Vec3::ZERO);
+}

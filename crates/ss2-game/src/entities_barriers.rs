@@ -24,8 +24,9 @@
 //!   A puppet's category follows its `en_bcBarrierCollision` (0 `character`, 1
 //!   `character_through_barrier`, 2 `character_blocked_by_custom_barrier`), whatever the field's
 //!   state; the player's is `player`. [`PAIRS`] is that table; a disabled field's category
-//!   (`ignoreall`) pairs with nothing. Corpses (`corpse`, set up with `barrier` both ways) and
-//!   the other categories are not characters of this engine's barrier set.
+//!   (`ignoreall`) pairs with nothing. A corpse (`corpse`, set up with `barrier` both ways) is
+//!   stopped by a plain field, whoever it was (T09-381); props, items, debris and shots have no
+//!   pair with either kind and pass (T09-251).
 //! * A face of the hull touches a body only while the **middle of the body is in front** of the
 //!   face's plane (the side its winding faces), whichever way the body moves; a face whose
 //!   collision surface is double-sided turns towards the body. This is how the engine collides
@@ -118,6 +119,8 @@ pub enum HullCategory {
     CharacterBlockedByCustomBarrier,
     /// `player`: the player's hull.
     Player,
+    /// `corpse`: the body of a dead puppet.
+    Corpse,
 }
 
 /// The category of a barrier field's hull, switched on (a switched-off field is `ignoreall`:
@@ -132,7 +135,7 @@ pub enum FieldCategory {
 
 /// The pairs the game's category table sets for a barrier field's category against a character's
 /// (module docs): the field's default is "not tested", so a pair that is not here does not collide.
-pub const PAIRS: [(FieldCategory, HullCategory); 4] = [
+pub const PAIRS: [(FieldCategory, HullCategory); 5] = [
     (FieldCategory::Barrier, HullCategory::Character),
     (FieldCategory::Barrier, HullCategory::Player),
     (
@@ -143,6 +146,7 @@ pub const PAIRS: [(FieldCategory, HullCategory); 4] = [
         FieldCategory::CustomBarrier,
         HullCategory::CharacterBlockedByCustomBarrier,
     ),
+    (FieldCategory::Barrier, HullCategory::Corpse),
 ];
 
 impl HullCategory {
@@ -160,6 +164,8 @@ pub enum Mover {
     Player,
     /// A puppet with its own mode.
     Puppet(BarrierCollision),
+    /// The body of a dead puppet, whatever its mode was.
+    Corpse,
 }
 
 impl Mover {
@@ -169,6 +175,7 @@ impl Mover {
         match self {
             Self::Player => HullCategory::Player,
             Self::Puppet(mode) => mode.category(),
+            Self::Corpse => HullCategory::Corpse,
         }
     }
 
@@ -254,13 +261,13 @@ impl Active {
 
 /// The physical world with the enabled barrier fields that stop `who` ([`BarrierSet::around`]).
 /// Sphere and capsule casts and rays meet the fields; the other queries are the world's alone.
-pub struct Walled<'a> {
-    world: &'a dyn SpatialQuery,
+pub struct Walled<'a, W: SpatialQuery + ?Sized = dyn SpatialQuery> {
+    world: &'a W,
     fields: &'a BarrierSet,
     who: Mover,
 }
 
-impl SpatialQuery for Walled<'_> {
+impl<W: SpatialQuery + ?Sized> SpatialQuery for Walled<'_, W> {
     fn raycast(&self, ray: &Ray, max_distance: f32, filter: &QueryFilter) -> Option<Hit> {
         let mut best = self.world.raycast(ray, max_distance, filter);
         for field in self
@@ -421,7 +428,11 @@ impl BarrierSet {
 
     /// `world` with the fields that stop `who` as part of it: what a walker collides with.
     #[must_use]
-    pub fn around<'a>(&'a self, world: &'a dyn SpatialQuery, who: Mover) -> Walled<'a> {
+    pub fn around<'a, W: SpatialQuery + ?Sized>(
+        &'a self,
+        world: &'a W,
+        who: Mover,
+    ) -> Walled<'a, W> {
         Walled {
             world,
             fields: self,

@@ -7,12 +7,13 @@ use ss2_sim::EntityId;
 
 use super::{Alignment, GameplayWorld, PuppetRuntime};
 use crate::auto_aim::Candidate;
-use crate::projectile::DamageTarget;
+use crate::projectile::{DamageTarget, TargetId};
 
-/// The living puppet under the crosshair.
+/// The living puppet under the crosshair; [`crate::play::PlaySession::auto_aimed`] gives a
+/// projectile the same way.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AimedPuppet {
-    /// Which.
+    /// Which (for a projectile: the puppet that fired it).
     pub entity: EntityId,
     /// Its health over its full health.
     pub health_ratio: f32,
@@ -63,7 +64,7 @@ impl GameplayWorld {
     }
 
     /// The puppets the player's auto-aim may choose from (T09-236): present, alive and marked
-    /// ([`AimedPuppet::marked`]). The box of one is that of its movement hull, grown by the
+    /// ([`AimedPuppet::marked`]). The box of one is [`PuppetRuntime::auto_aim_box`], grown by the
     /// caller's margin; its key is the collider the line-of-sight test must find first.
     #[must_use]
     pub fn auto_aim_candidates(&self) -> Vec<Candidate<(EntityId, ColliderId)>> {
@@ -72,16 +73,27 @@ impl GameplayWorld {
             .filter(|p| p.present())
             .filter(|p| self.aimed(p).is_some_and(|a| a.marked))
             .map(|p| {
-                let hull = p.hull;
-                let radius = Vec3::new(hull.radius, 0.0, hull.radius);
+                let (origin, rotation, min, max) = p.auto_aim_box();
                 Candidate {
                     key: (p.entity, p.collider_id()),
                     point: p.shoot_target(),
-                    min: p.position + Vec3::Y * hull.bottom - radius,
-                    max: p.position + Vec3::Y * hull.top + radius,
+                    origin,
+                    rotation,
+                    min,
+                    max,
                 }
             })
             .collect()
+    }
+
+    /// The evil puppet, dead or alive but still in the level, that shoots as `owner`: whose
+    /// projectiles the player's auto-aim may choose (T09-240, `IsAimable`).
+    #[must_use]
+    pub fn evil_shooter(&self, owner: TargetId) -> Option<EntityId> {
+        self.puppets
+            .values()
+            .find(|p| p.target_id == owner && p.alignment == Alignment::Evil)
+            .map(|p| p.entity)
     }
 
     /// The living puppet `entity` as the player's view sees it ([`Self::aimed_puppet`]).

@@ -409,6 +409,33 @@ impl PuppetRuntime {
         best.filter(|(d, _)| *d <= PART_REACH).map(|(_, part)| part)
     }
 
+    /// The box the player's auto-aim grows its margin around (T09-240,
+    /// `GetBoundingBoxForAutoAiming`): `(origin, rotation, min, max)`, the corners from `origin`
+    /// along the axes of `rotation`. It is the box round every primitive hull of the model's
+    /// default mechanism at rest, at the puppet's stretch, turned with the body; the box of the
+    /// [`hull`](Self::hull), upright, when the model gave none.
+    #[must_use]
+    pub fn auto_aim_box(&self) -> (Vec3, Quat, Vec3, Vec3) {
+        let (mut min, mut max) = (Vec3::MAX, Vec3::MIN);
+        for solid in self.solids.iter() {
+            let half = half_extents(solid);
+            min = min.min(solid.centre - half);
+            max = max.max(solid.centre + half);
+        }
+        if min.cmple(max).all() {
+            let (_, rotation, _) = self.model_transform.to_scale_rotation_translation();
+            let stretch = self.puppet_stretch();
+            return (self.model_origin(), rotation, min * stretch, max * stretch);
+        }
+        let hull = &self.hull;
+        (
+            self.position,
+            Quat::IDENTITY,
+            Vec3::new(-hull.radius, hull.bottom, -hull.radius),
+            Vec3::new(hull.radius, hull.top, hull.radius),
+        )
+    }
+
     /// The upright volume of the [`hull`](Self::hull) (already at its stretch): a capsule; a
     /// body wider than it is tall (a lizard) is a box of its own height, so that nothing above or
     /// below it is hit.
@@ -495,6 +522,20 @@ pub fn posed_primitive<'a>(
         centre: moved.moved.transform_point3(solid.centre),
         axes: solid.axes.map(|a| moved.moved.transform_vector3(a)),
         ..*solid
+    }
+}
+
+/// Half the size of the box round `solid` along the axes of the space it is placed in.
+fn half_extents(solid: &Primitive) -> Vec3 {
+    let [x, y, z] = solid.axes.map(Vec3::abs);
+    let [a, b, c] = solid.size;
+    let r = a * 0.5;
+    match solid.kind {
+        0 => Vec3::splat(r),
+        1 => (x * a + y * b + z * c) * 0.5,
+        // A capsule's length (`b`) includes its two round ends.
+        2 => y * (b * 0.5 - r).max(0.0) + Vec3::splat(r),
+        _ => y * (b * 0.5) + (Vec3::ONE - y * y).max(Vec3::ZERO).map(f32::sqrt) * r,
     }
 }
 
