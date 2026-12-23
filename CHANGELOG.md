@@ -16,7 +16,6 @@ mod author.
 - About page in the look of the other menu pages (logo, caption, button bar, small font).
 - Menus: the yes/no and OK popups, the level-end statistics page and the game-over menu are drawn in the original's look and places (the in-game menu's box and title font).
 - "Profile Settings" on the main menu, as in the original: choose your player, then change its name, open the keyboard and mouse controls, the controller control, the game's advanced options or the page of multiplayer characters from one page. The name is no longer changed with F2 on the player list.
-- Developer console: in single player `sv_cheats 1` allows `god`, `noclip`, `notarget`, `give`, `killall` and `skip` (the level then counts as cheated), `r_debug` switches the debug boxes, and F12 screenshots show the console and overlays.
 - Far things now disappear where the original makes them disappear: every model is gone past its own distance (a Kleer at 150 m, the swamp's trees at 30 to 250 m) after fading out over its last metres, and the quality settings move that distance.
 - Developer console: change the sound volumes and "Max sounds" with the original's variable names, `play <path>` hears a sound of the game, and `sfxInfo` (or `snd_show_info 1`) shows the sound device, voices and underruns.
 - `ss2-app --gpu-report` prints your graphics cards, what each offers and what the game asks of them, then exits; if the card runs out of memory or the driver refuses something while a level loads, the log now says so plainly.
@@ -37,6 +36,7 @@ mod author.
 - "Extras" on the main menu: watch any of the game's movies again, by level, with the ending and its credits.
 - The beam gun's beam is seen from outside too: a teammate's in co-op, and your own in the third-person view.
 - Co-op: choose who you play as. CHARACTER on the multiplayer screen offers the game's eight characters (and those a mod adds), and the others see you as the one you chose.
+- Developer console: in single player `sv_cheats 1` allows `god`, `noclip`, `notarget`, `give`, `killall` and `skip` (the level then counts as cheated), `r_debug` switches the debug boxes, and F12 screenshots show the console and overlays.
 - Wind and updraughts now move rockets, bolts and some pieces of broken things too, and each projectile is pushed by its own weight.
 - Co-op: the host sets the rules before the game starts, on COOPERATIVE SETTINGS and COOPERATIVE ITEM SETTINGS: lives, friendly fire, respawn in place, infinite ammo, how many and how tough the enemies are, which items stay for the others, and whether there are Serious Bombs.
 - Co-op: the chat tells who joined and who left the game.
@@ -56,16 +56,9 @@ mod author.
 
 ### Fixed
 
-- Hits on the dead skeleton, the mutilated Gnaar and a rope follow the original's hulls (the skeleton is still drawn in its rest pose), and a prop set to be active falls at level start if nothing holds it. The props whose models are stored in the level itself (`dm_metropolis`) are now drawn and can be hit (T09-154).
-- How heavy a crate or barrel you can shove now depends on what it and the floor are made of, so many heavier ones give way; thrown enemies no longer bounce off walls.
 - Co-op: a second player's shots meet an enemy's rocket where that player saw it, so shooting one down works through lag.
 - In a ride (a dinosaur, a turret, a hovercraft), the camera that a wall or door pulled in now glides back out once the way is clear, as the view behind Sam does, instead of jumping.
-- Grenades and cannon balls now lose speed under water; rockets fly on as before.
-- Whether a crate, a barrel or a broken piece floats now depends on what it is made of, as in the original, and it bobs in the water before it lies still.
-- Enemies and other characters who stay under water now run out of breath and drown.
 - Co-op: a client's screens (the level statistics, the Netricsa page) show the host's difficulty, not the client's own setting.
-- Launch pads now throw the pickups and loose objects that touch them, not only you and the enemies.
-- Enemies find their way round corners, posts and walls better: they walk along what they bumped into, as in the original, and no longer stop at each turn of their route.
 - A crate or another loose thing put on a moving platform rides on it, and things slide when the platform starts or stops too sharply for them.
 - Auto-aim now measures from the whole body of an enemy, turned the way it faces, and it can choose an enemy's solid projectile (a rocket, a fireball) under the crosshair (T09-240).
 - An enemy that blows up as it dies hurts you even when another enemy stands between, as in the original, and the auto-aim can choose an enemy behind another character.
@@ -123,6 +116,10 @@ mod author.
 - Grenades and cannon balls now lose speed under water; rockets fly on as before.
 - Enemies and other characters who stay under water now run out of breath and drown.
 - Crates, barrels and chairs turn over when a shot or a blast hits them hard enough, and balls roll; "Press E to take" now shows only over the few things the original says it of (any other can still be taken).
+- Hits on the dead skeleton, the mutilated Gnaar and a rope follow the original's hulls (the skeleton is still drawn in its rest pose), and a prop set to be active falls at level start if nothing holds it. The props whose models are stored in the level itself (`dm_metropolis`) are now drawn and can be hit (T09-154).
+- Whether a crate, a barrel or a broken piece floats now depends on what it is made of, as in the original, and it bobs in the water before it lies still.
+- Launch pads now throw the pickups and loose objects that touch them, not only you and the enemies.
+- Enemies find their way round corners, posts and walls better: they walk along what they bumped into, as in the original, and no longer stop at each turn of their route.
 - Patrolling enemies follow their routes as in the original: on six levels some patrol points were read in the wrong place, and an enemy now stands still before it sets off on its patrol.
 - How heavy a crate or barrel you can shove now depends on what it and the floor are made of, so many heavier ones give way; thrown enemies no longer bounce off walls.
 - Kleerofski's arena: the bone hands round the crystals open as you shoot them, so you see how far each one is, and the crystals are glass. In co-op everybody sees the hands and the beams between them, not only the host. Host and players need the same version.
