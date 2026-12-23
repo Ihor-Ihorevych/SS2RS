@@ -161,7 +161,7 @@ This also settles that `CEntity::SetNextThink` is not a separate mechanism: it i
 
 ## Open questions
 
-1. What `en_lafLastAssignedFoe` does when a mod changes `en_baAlignment` at run time (not read; no data route does it).
+1. What `en_lafLastAssignedFoe` does when a mod changes `en_baAlignment` at run time (not read; no level script calls the alignment setter).
 2. ~~**The scheduler's rounding**: how "call after `t` seconds" maps to simulation steps (the entity base's `SetNextThink`, `Engine.dll`); until then every period of this page is "at least `t`, on a step boundary".~~ **Resolved by T01-361** (section 9): due time = clock at the call + `Time(t)`, nothing else; a second call on the same entity replaces the pending one (confirmed from the function body); a `t` below one step has no special case, it simply waits for the pool's next drain unless it rounds to zero ticks and is scheduled while the current step's drain is still running; calls due at the same instant run in scheduling order, because the pending-entry pool is a time-sorted linked list (not a heap) that splices new entries in after every existing entry whose due time is less than or equal to the new one's. Not read for section 9: whether `Sleep_t`/the latent-call machinery compute their own due times the same way (they share the same pool and ordering, confirmed as other callers of the same helpers, but their due-time arithmetic itself was not re-derived).
 3. **Run-time check** of the periods and of the reaction delay (T01-038/039, T01-130).
 
