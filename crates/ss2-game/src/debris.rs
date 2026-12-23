@@ -487,7 +487,10 @@ impl Debris {
 
     /// Throw one piece of `model` (T09-215: a tool that flew off a character): from `position`
     /// turned as `rotation`, at `velocity` turning `spin` radians a second about each axis, for
-    /// `life` seconds. `body` is what its model weighs and its box ([`piece_body`]).
+    /// `life` seconds, then breaks by its model's destruction configuration
+    /// ([`Self::take_broken`]; T09-218: every debris creator of the tool files says so,
+    /// `dtec_bExplodeOnTimer`, and none names a trail). `body` is what its model weighs and its
+    /// box ([`piece_body`]).
     #[allow(clippy::too_many_arguments)]
     pub fn fling(
         &mut self,
@@ -520,7 +523,7 @@ impl Debris {
             spin,
             left: life,
             toughness: 4,
-            explode_on_timer: false,
+            explode_on_timer: true,
             resting: false,
             still: 0.0,
             body: body.at_size(stretch),

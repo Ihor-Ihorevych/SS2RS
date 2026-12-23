@@ -2317,7 +2317,13 @@ impl PlaySession {
         let Some(thrower) = self.gameplay.puppet(throw.from) else {
             return;
         };
-        let origin = thrower.eye_point(self.ai_profile.eye_height) - Vec3::Y * THROWING_HAND_DROP;
+        // Where the item is in the hand (T09-218), else below the eyes.
+        let origin = self
+            .gameplay
+            .held_item_point(throw.item)
+            .unwrap_or_else(|| {
+                thrower.eye_point(self.ai_profile.eye_height) - Vec3::Y * THROWING_HAND_DROP
+            });
         let aim = match self.gameplay.puppet(throw.target) {
             Some(p) => p.shoot_target(),
             None => match self.gameplay.entity_position(throw.target) {
