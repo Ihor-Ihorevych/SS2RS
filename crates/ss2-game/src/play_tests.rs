@@ -980,6 +980,14 @@ fn running_out_of_lives_is_a_game_over_not_a_respawn_and_continuing_recovers() {
     assert!(loaded.game_mode().frozen_at().is_some());
 }
 
+/// T09-802: without a game over there is nothing to go on from: the statistics keep counting.
+#[test]
+fn continuing_without_a_game_over_freezes_nothing() {
+    let mut s = session();
+    s.continue_after_game_over();
+    assert_eq!(s.game_mode().frozen_at(), None);
+}
+
 /// Two identical sessions run through the same lethal, lives-exhausting sequence must end in the
 /// same game-over state, byte for byte (no wall-clock time, no hashing order).
 #[test]

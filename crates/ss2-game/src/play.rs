@@ -3546,13 +3546,16 @@ impl PlaySession {
     /// ([`crate::rules::SinglePlayerCampaign::go_on_frozen`]) and the player respawns as after a
     /// death. In a team it fills the lives and puts the level back to the current chapter, with
     /// the treasure taken since (T09-209, T09-210, module `checkpoint`). Calling it without a game
-    /// over in progress is harmless (an extra respawn). A caller that wants a full "new game"
+    /// over in progress is harmless (an extra respawn, nothing frozen). A caller that wants a full "new game"
     /// instead (lives, score, weapons and kills all from the chapter, boot type 0) builds a fresh
     /// [`PlaySession`].
     pub fn continue_after_game_over(&mut self) {
         // T09-802: alone, the menu only freezes the statistics and the respawn is a death's.
         if !self.is_coop() {
-            self.game_mode.go_on_frozen(self.play_time);
+            // Only a player out of lives is asked whether to go on.
+            if self.game_mode.is_game_over() {
+                self.game_mode.go_on_frozen(self.play_time);
+            }
             self.return_to_chapter(ResetKind::Death);
             self.boot = Some(PlayerBoot::Respawn);
             return;
