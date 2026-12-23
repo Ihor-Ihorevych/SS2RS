@@ -102,6 +102,9 @@ struct Predicted {
     grip: crate::solid_bodies::Grip,
 }
 
+/// How long (seconds of predicted time) a position error counts as the knockback of a hit the host reported.
+const HIT_WINDOW: f64 = 0.5;
+
 /// What the prediction did, for a future `net_graph` overlay ([`PlaySession::prediction_stats`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PredictionStats {
@@ -115,6 +118,10 @@ pub struct PredictionStats {
     /// Mismatches that went away when the acknowledged steps were run again with the puppet poses that had
     /// arrived by then (T08-071: nothing is seen of them either).
     pub resims: u64,
+    /// Position errors that came within half a second of a hit the host told this player about
+    /// (T08-071: the blow's knockback is added on the host and nothing the client has before the
+    /// snapshot says so, so one such error per hit is the floor; they are not counted in `corrections`).
+    pub hit_fixes: u64,
     /// Corrections that were too big to smooth (the player was put at the host's place).
     pub snaps: u64,
     /// Mean position error of the corrections, metres.
@@ -141,6 +148,10 @@ pub struct Prediction {
     checks: u64,
     corrections: u64,
     velocity_fixes: u64,
+    hit_fixes: u64,
+    /// When the host last told this player he was hurt, and the last correction counted (its time and error).
+    hurt_at: Option<f64>,
+    last_correction: Option<(f64, f32)>,
     snaps: u64,
     error_sum: f64,
     max_error: f32,
@@ -178,7 +189,27 @@ impl Prediction {
         }
     }
 
+    /// The host told this player he was hurt (T08-071): a correction just before it, or one just after,
+    /// follows the blow's knockback and is counted as such.
+    fn note_hurt(&mut self) {
+        self.hurt_at = Some(self.clock);
+        if let Some((at, error)) = self.last_correction.take()
+            && self.clock - at <= HIT_WINDOW
+        {
+            self.corrections = self.corrections.saturating_sub(1);
+            self.error_sum -= f64::from(error);
+            self.recent.pop_back();
+            self.hit_fixes += 1;
+        }
+    }
+
     fn note_correction(&mut self, error: f32, snapped: bool) {
+        if !snapped && self.hurt_at.is_some_and(|t| self.clock - t <= HIT_WINDOW) {
+            self.max_error = self.max_error.max(error);
+            self.hit_fixes += 1;
+            return;
+        }
+        self.last_correction = Some((self.clock, error));
         self.corrections += 1;
         self.snaps += u64::from(snapped);
         self.error_sum += f64::from(error);
@@ -192,6 +223,7 @@ impl Prediction {
             corrections: self.corrections,
             velocity_fixes: self.velocity_fixes,
             resims: self.resims,
+            hit_fixes: self.hit_fixes,
             snaps: self.snaps,
             mean_error: if self.corrections == 0 {
                 0.0
@@ -623,6 +655,13 @@ impl PlaySession {
     pub(super) fn restore_bodies(&mut self, moved: &[(EntityId, Vec3)]) {
         for (id, old) in moved {
             self.gameplay_mut().replica_set_puppet_position(*id, *old);
+        }
+    }
+
+    /// The host said the local player was hurt (T08-071): the position errors around it are the blow's.
+    pub(super) fn note_hurt_for_prediction(&mut self) {
+        if let Some(r) = self.replica.as_mut() {
+            r.predict.note_hurt();
         }
     }
 
