@@ -11,14 +11,17 @@
 //! [`crate::ground`] has it again. The brain goes on as for any puppet, but where the legs would
 //! take the puppet meanwhile is overruled by the arc.
 //!
+//! A **flier** (an aircraft, a puppet in its fly pose) has no arc: the launch velocity is what its
+//! flight starts with (T09-250). Its movers steer it on from there, and one with nowhere to fly
+//! to brakes to rest at its air record's deceleration.
+//!
 //! A **rolling ball** flies the same arc (T09-250) and rolls on from where it lands with the speed it
 //! had over the ground.
 //!
 //! The barrier fields that stop the puppet on its feet stop it in the air (T09-251).
 //!
 //! **Stand-ins, labelled.** A spawner's launch has no air control (a launch pad's throw has,
-//! [`crate::puppet_air`], T09-253); a thrown puppet passes through the other puppets; a flier
-//! (its own motor takes over at once) is not carried by its launch velocity.
+//! [`crate::puppet_air`], T09-253); a thrown puppet passes through the other puppets.
 //!
 //! Sim-safe: deterministic, no clock, no hash maps.
 
@@ -85,6 +88,17 @@ impl GameplayWorld {
                 air: None,
             },
         );
+    }
+
+    /// A spawner's launcher threw the puppet `id` at `velocity` (T09-250). A flier has no arc: its
+    /// flight starts at that velocity.
+    pub(super) fn launch_flier(&mut self, id: EntityId, velocity: Vec3) {
+        if let Some(puppet) = self.puppets.get_mut(&id).filter(|p| p.flies())
+            && velocity.is_finite()
+            && velocity != Vec3::ZERO
+        {
+            puppet.vigour.launch_flight(velocity);
+        }
     }
 
     /// A launch pad threw the puppet `id` at `velocity` and handed it the air window `air`

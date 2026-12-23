@@ -6880,19 +6880,19 @@ impl GameplayWorld {
                     .and_then(|m| m.environment(puppet.medium()))
                     .map_or((0.0, 0.0), |env| (env.acceleration, env.deceleration));
                 let to = match goal {
-                    Some((goal, pass)) => air::fly(
-                        &mut puppet.vigour,
-                        puppet.position,
-                        goal,
-                        pass,
-                        speed,
-                        thrust,
-                        dt,
-                    ),
-                    None => {
-                        puppet.vigour.stop_flying();
-                        puppet.position
+                    Some((goal, pass)) => {
+                        puppet.vigour.end_coast();
+                        air::fly(
+                            &mut puppet.vigour,
+                            puppet.position,
+                            goal,
+                            pass,
+                            speed,
+                            thrust,
+                            dt,
+                        )
                     }
+                    None => puppet.vigour.coast(puppet.position, thrust.1, dt),
                 };
                 // A scripted flight to a marker goes where it is sent.
                 if steering.movement_goal_override.is_some() && puppet.patrol.air.is_none() {
@@ -7147,10 +7147,13 @@ impl GameplayWorld {
                         .as_ref()
                         .and_then(|m| m.environment(Medium::Air))
                         .map_or((0.0, 0.0), |env| (env.acceleration, env.deceleration));
-                    let flown = if steered {
-                        let mut aim = crate::air_flight::aim(&flight);
+                    let aim = steered.then(|| crate::air_flight::aim(&flight));
+                    // T09-250: one with nowhere to fly to keeps what a launcher gave it.
+                    let coasting = puppet.vigour.is_coasting();
+                    let flown = if let Some(mut aim) = aim.filter(|a| a.speed > 0.0 || !coasting) {
                         // T09-121: a pass is flown through its point, not braked for it.
                         aim.pass |= pass.is_some() || puppet.patrol.air.is_some();
+                        puppet.vigour.end_coast();
                         air::fly(
                             &mut puppet.vigour,
                             from,
@@ -7161,8 +7164,7 @@ impl GameplayWorld {
                             dt,
                         )
                     } else {
-                        puppet.vigour.stop_flying();
-                        new_position
+                        puppet.vigour.coast(new_position, thrust.1, dt)
                     };
                     // T09-514: what an aircraft asked of this step, before the players' bodies
                     // cut it, is the speed its contact kick goes by (a flying boss kicks by

@@ -98,6 +98,9 @@ pub struct Vigour {
     /// When that step was, seconds.
     #[serde(default)]
     walked_at: f32,
+    /// Its velocity is still a launcher's, and it has had nothing to fly to since (T09-250).
+    #[serde(default)]
+    coasting: bool,
     /// An aircraft's pitch and bank as it flies (T09-513).
     #[serde(default)]
     lean: crate::air_lean::Lean,
@@ -204,6 +207,35 @@ impl Vigour {
     /// Stand still in the air.
     pub(super) fn stop_flying(&mut self) {
         self.velocity = Vec3::ZERO;
+        self.coasting = false;
+    }
+
+    /// A spawner's launcher threw the flier at `velocity` (T09-250).
+    pub(super) fn launch_flight(&mut self, velocity: Vec3) {
+        self.velocity = velocity;
+        self.coasting = true;
+    }
+
+    /// Where a flier that is not flying anywhere goes to from `at` in `dt` seconds: one thrown by
+    /// a launcher goes on and brakes at `deceleration`, any other stops.
+    pub(super) fn coast(&mut self, at: Vec3, deceleration: f32, dt: f32) -> Vec3 {
+        if !self.coasting || deceleration <= 0.0 {
+            self.stop_flying();
+            return at;
+        }
+        self.velocity -= self.velocity.clamp_length_max(deceleration * dt);
+        self.coasting = self.velocity != Vec3::ZERO;
+        at + self.velocity * dt
+    }
+
+    /// Whether its velocity is still a launcher's (T09-250).
+    pub(super) fn is_coasting(&self) -> bool {
+        self.coasting
+    }
+
+    /// The flier has somewhere to fly to: its movers steer it on from the velocity it has.
+    pub(super) fn end_coast(&mut self) {
+        self.coasting = false;
     }
 
     /// Lose the speed along the axes something held the flight on: it asked for `wanted` and got
