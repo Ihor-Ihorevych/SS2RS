@@ -346,7 +346,7 @@ remain data with no confirmed reader.
 
 Ranked by what blocks an implementer.
 
-1. ~~Falling damage~~ **Answered (T01-436, medium): puppets and players of this build have no fall damage formula was found in `Sam2Game.dll`.** `OnHullTouched` does record, each step, the largest speed at which the puppet ran into a contact (relative velocity along the contact normal, with that hull and normal), but no function of the puppet classes turns that number into damage; no direct evaluation of the graph `php_ghFallingHitDamage` was found (`puppet-record-members.md` section 3.4); `HandleFallingDamage` has no body; the legged movement step (`puppet-legged-movement.md`) only plays a landing sound. `ma_fAllowedFallHeight` is a navigation limit. An implementation gives no fall damage.
+1. ~~Falling damage~~ **Answered (T01-436, medium): no fall damage formula for puppets or players was found in `Sam2Game.dll`.** `OnHullTouched` does record, each step, the largest speed at which the puppet ran into a contact (relative velocity along the contact normal, with that hull and normal), but no function of the puppet classes turns that number into damage; no direct evaluation of the graph `php_ghFallingHitDamage` was found (`puppet-record-members.md` section 3.4); `HandleFallingDamage` has no body; the legged movement step (`puppet-legged-movement.md`) only plays a landing sound. `ma_fAllowedFallHeight` is a navigation limit. An implementation gives no fall damage.
 2. **The two `ApplyDamageImpact` impulse-scale constants' exact values**, and whether they are really
    `gpp_dmDamageMultipliers` entries or an unrelated, impulse-only tuning table: read the raw floats
    from the data section and compare against the documented `cutting 0.25`/`explosion 1.5`/`kicking 2`
