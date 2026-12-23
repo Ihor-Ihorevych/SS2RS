@@ -367,6 +367,66 @@ pub fn primitives_from_model(
         .unwrap_or_default()
 }
 
+impl Primitive {
+    /// Its volume, and its moment of inertia about the unit axis `about` through its own centre
+    /// per unit of density.
+    fn inertia(&self, about: Vec3) -> (f32, f32) {
+        use std::f32::consts::PI;
+        let along = |i: usize| self.axes[i].dot(about).powi(2);
+        let [a, b, c] = self.size;
+        let r = a * 0.5;
+        let ball = 4.0 / 3.0 * PI * r.powi(3);
+        // Turned about its length by `axial`, across it by `across`.
+        let round = |axial: f32, across: f32| axial * along(1) + across * (1.0 - along(1));
+        match self.kind {
+            0 => (ball, ball * 0.4 * r * r),
+            1 => {
+                let v = a * b * c;
+                let sum = a * a + b * b + c * c;
+                let about = (0..3).map(|i| along(i) * (sum - self.size[i].powi(2)));
+                (v, v / 12.0 * about.sum::<f32>())
+            }
+            2 => {
+                let l = (b - a).max(0.0);
+                let rod = PI * r * r * l;
+                let axial = rod * r * r * 0.5 + ball * 0.4 * r * r;
+                let across = rod * (l * l / 12.0 + r * r * 0.25)
+                    + ball * (0.4 * r * r + l * l * 0.25 + 0.375 * l * r);
+                (rod + ball, round(axial, across))
+            }
+            _ => {
+                let v = PI * r * r * b;
+                let across = v * (b * b / 12.0 + r * r * 0.25);
+                (v, round(v * r * r * 0.5, across))
+            }
+        }
+    }
+}
+
+/// The moment of inertia per unit of mass, m^2, of a body of `shapes` of one density about the
+/// axis `about` through its centre of mass; `None` without shapes that have a volume.
+#[must_use]
+pub fn inertia_about(shapes: &[Primitive], about: Vec3) -> Option<f32> {
+    let about = about.try_normalize()?;
+    let each: Vec<(f32, f32, Vec3)> = shapes
+        .iter()
+        .map(|p| {
+            let (volume, own) = p.inertia(about);
+            (volume, own, p.centre)
+        })
+        .collect();
+    let volume: f32 = each.iter().map(|e| e.0).sum();
+    if !(volume.is_finite() && volume > 0.0) {
+        return None;
+    }
+    let middle = each.iter().map(|e| e.2 * e.0).sum::<Vec3>() / volume;
+    let total: f32 = each
+        .iter()
+        .map(|&(v, own, at)| own + v * (at - middle).reject_from_normalized(about).length_squared())
+        .sum();
+    (total.is_finite() && total > 0.0).then_some(total / volume)
+}
+
 /// A rotation (a unit quaternion, x y z w) and a translation.
 #[derive(Clone, Copy, Debug)]
 struct Placement {
