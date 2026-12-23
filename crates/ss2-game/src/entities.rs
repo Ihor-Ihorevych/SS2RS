@@ -2596,6 +2596,7 @@ impl GameplayWorld {
         self.classes = fresh.classes;
         self.anims.adopt_clips(&fresh.anims);
         self.music.air_control = fresh.music.air_control;
+        self.enemy_heights = fresh.enemy_heights;
         // A copy of the router subscribes its own handler again; a read one has none.
         self.triggers = self.triggers.clone();
     }
@@ -2785,7 +2786,9 @@ pub struct GameplayWorld {
     custom_data: BTreeMap<EntityId, i64>,
     /// Who sits in which ride (module `rides_glue`).
     rides: rides_glue::RideState,
-    /// The level's enemy heights (T09-794).
+    /// The level's enemy heights (T09-794). Level data: not saved, taken again from the freshly
+    /// spawned level ([`Self::adopt_level_data`]).
+    #[serde(skip)]
     enemy_heights: purge_glue::EnemyHeights,
     /// The items picked, or spawnees killed, of each spawner that runs no procedure.
     gone_without_procedure: BTreeMap<EntityId, u32>,

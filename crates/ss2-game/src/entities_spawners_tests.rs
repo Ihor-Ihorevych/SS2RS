@@ -1654,6 +1654,10 @@ fn lost(
 fn an_evil_spawnee_long_without_a_foe_is_removed() {
     assert!(lost(3, 60.5, |_| {}));
     assert!(!lost(3, 59.5, |_| {}), "not yet");
+    assert!(
+        !lost(3, 200.0, |p| p.purge.spawned_at = Some(196.0)),
+        "just made"
+    );
     assert!(!lost(2, 200.0, |_| {}), "a good spawner's");
     assert!(!lost(4, 200.0, |_| {}), "a misc spawner's");
     assert!(!lost(3, 200.0, |p| p.purge.spawned_at = None), "placed");
@@ -1681,22 +1685,37 @@ fn an_evil_spawnee_long_without_a_foe_is_removed() {
     );
 }
 
-/// T09-794: a spawned puppet that never had a foe is not lost, and neither is one just made.
+/// T09-794: a spawned puppet that never had a foe is not lost.
 #[test]
-fn a_spawnee_that_never_had_a_foe_or_is_new_stays() {
+fn a_spawnee_that_never_had_a_foe_stays() {
+    let (mut world, id) = world_with(&Spec::new(1, 1));
+    assert!(world.trigger_spawner_simple(id, &effective()));
+    run_for(&mut world, 1.0);
+    world.ai_time = 500.0;
+    assert_eq!(world.remove_lost_enemies(), 0);
+}
+
+/// T09-794: a puppet that sees through walls counts its foe as seen while it holds one.
+#[test]
+fn a_foe_held_by_one_that_sees_through_walls_counts_as_seen() {
+    assert!(!lost(3, 200.0, |p| {
+        p.senses.sensitivity = crate::senses::Sensitivity::SeeThroughWalls;
+        p.blackboard.foe = Some(crate::foe::Foe::Player(0));
+    }));
     let (mut world, id) = world_with(&Spec::new(1, 1));
     assert!(world.trigger_spawner_simple(id, &effective()));
     let made = run_for(&mut world, 1.0)[0].1;
-    world.ai_time = 500.0;
-    assert_eq!(world.remove_lost_enemies(), 0, "never had a foe");
     let puppet = world.puppet_mut(made).unwrap();
-    puppet.purge.spawned_at = Some(496.0);
+    puppet.senses.sensitivity = crate::senses::Sensitivity::SeeThroughWalls;
     puppet.blackboard.foe = Some(crate::foe::Foe::Player(0));
     world.remove_lost_enemies();
+    world.ai_time = 200.0;
+    world.remove_lost_enemies();
     world.puppet_mut(made).unwrap().blackboard.foe = None;
-    world.ai_time = 500.5;
-    // Its foe clock is old enough only after a minute; the spawn's five seconds are the other gate.
-    assert_eq!(world.remove_lost_enemies(), 0);
+    world.ai_time = 230.0;
+    assert_eq!(world.remove_lost_enemies(), 0, "seen 30 s ago");
+    world.ai_time = 261.0;
+    assert_eq!(world.remove_lost_enemies(), 1);
 }
 
 /// T09-794: below or above the level's enemy heights a spawned puppet dies, foe or not.
@@ -1735,4 +1754,14 @@ fn a_replica_removes_no_enemy() {
     world.puppet_mut(made).unwrap().position.y = -1000.0;
     world.replica_mode = true;
     assert_eq!(world.remove_lost_enemies(), 0);
+}
+
+/// T09-794: the enemy heights are the level's, not the save's.
+#[test]
+fn the_enemy_heights_are_taken_from_the_fresh_level() {
+    let mut fresh = GameplayWorld::new();
+    fresh.set_enemy_heights(Some(-200), Some(300));
+    let mut loaded = GameplayWorld::new();
+    loaded.adopt_level_data(&fresh);
+    assert_eq!(loaded.enemy_heights, fresh.enemy_heights);
 }

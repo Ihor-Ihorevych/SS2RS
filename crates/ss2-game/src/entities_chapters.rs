@@ -498,6 +498,7 @@ impl GameplayWorld {
         next.scenery.set_revision(self.scenery_revision() + 1);
         next.keep_secrets_of(self);
         next.keep_music_channels(self);
+        next.enemy_heights = self.enemy_heights;
     }
 
     /// Empties what the new world would otherwise play of the old one, and shuts down the static

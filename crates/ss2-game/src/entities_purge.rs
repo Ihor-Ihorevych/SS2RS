@@ -26,6 +26,7 @@ use ss2_sim::EntityId;
 use super::music_glue::is_living_enemy;
 use super::{GameplayWorld, KILL_SENTINEL, PuppetRuntime};
 use crate::projectile::{DamageHit, DamageTarget as _, DamageType};
+use crate::senses::Sensitivity;
 
 /// `sam_fEnemyWithNoFoePurgeTime`, its default: seconds without a foe. We have no console variable.
 const PURGE_TIME: f32 = 60.0;
@@ -62,8 +63,10 @@ impl Default for EnemyHeights {
 }
 
 impl PurgeMemory {
-    fn note(&mut self, holds_foe: bool, last_seen: f32, now: f32) {
-        if holds_foe && !self.holds_foe {
+    /// `sees_through` is the sensitivity "see through walls": the original counts its foe as seen
+    /// at every look, without a line of sight.
+    fn note(&mut self, holds_foe: bool, sees_through: bool, last_seen: f32, now: f32) {
+        if holds_foe && (sees_through || !self.holds_foe) {
             self.foe_at = Some(now);
         }
         self.holds_foe = holds_foe;
@@ -100,7 +103,8 @@ impl GameplayWorld {
         for (id, puppet) in &mut self.puppets {
             let holds = puppet.blackboard.foe.is_some();
             let last_seen = puppet.blackboard.last_seen_at;
-            puppet.purge.note(holds, last_seen, now);
+            let sees_through = puppet.senses.sensitivity == Sensitivity::SeeThroughWalls;
+            puppet.purge.note(holds, sees_through, last_seen, now);
             let Some(spawned_at) = puppet.purge.spawned_at.filter(|_| puppet.present()) else {
                 continue;
             };
