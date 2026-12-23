@@ -98,6 +98,7 @@
 - [Simulation tick loop](SIMLOOP.md)
 - [Gameplay event bus](EVENTBUS.md)
 - [Entity model](ENTITIES.md)
+- [Adding an entity class, a weapon or an enemy](ADDING_CONTENT.md)
 - [Geometry primitives](GEOMETRY.md)
 - [Free-fly debug camera](FREEFLY.md)
 - [Spatial acceleration (BVH)](SPATIAL.md)
