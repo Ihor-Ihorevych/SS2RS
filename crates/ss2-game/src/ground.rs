@@ -274,6 +274,9 @@ pub const CLIMB_RETRY: f32 = 0.25;
 /// feet, and the ray down ends at their height, so the ground the puppet stands on is found when
 /// it lies beyond a thin fence; a ray from exactly the floor may or may not meet it).
 const JUMP_RAY_LIFT: f32 = 0.02;
+/// How far a resting body sinks into the floor before the original's contacts push it back,
+/// metres (T09-148).
+const CONTACT_DEPTH: f32 = 0.015;
 
 /// The horizontal speed, metres per second, of a puppet that lands on a face steeper than its motor holds and
 /// slides down it (T09-760, **stand-in**: the original's body has no friction and a motor that holds it only along
@@ -1187,7 +1190,7 @@ impl Ground {
                 self.no_climb = Some(NoClimb::NotStatic);
             }
             if let Some(contact) = touched.filter(|s| s.contact_static).and_then(|s| s.contact) {
-                match self.auto_jump(env, limits, from, flat, contact) {
+                match self.auto_jump(env, limits, hull.bottom, from, flat, contact) {
                     Ok(speed) => {
                         self.footing = Footing::Falling {
                             speed,
@@ -1226,6 +1229,7 @@ impl Ground {
         &self,
         env: &GroundEnv<'_, S>,
         limits: &Limits,
+        bottom: f32,
         from: Vec3,
         flat: Vec3,
         contact: Vec3,
@@ -1257,10 +1261,18 @@ impl Ground {
             return Err(Some(NoClimb::TooTall));
         }
         let over = up + direction * reach;
-        let Some(hit) = Ray::new(over, Vec3::NEG_Y).and_then(|ray| {
-            env.physics
-                .raycast(&ray, height + 2.0 * JUMP_RAY_LIFT, &filter)
-        }) else {
+        // T09-148: the original's ray down ends at the puppet's origin. A hull that reaches
+        // below the origin (`bottom` under 0) holds it that far over the floor, less the depth
+        // the contact lets it sink, so there the ray stops short of the floor.
+        let over_floor = -bottom - CONTACT_DEPTH;
+        let down = if over_floor > 0.0 {
+            height + JUMP_RAY_LIFT - over_floor
+        } else {
+            height + 2.0 * JUMP_RAY_LIFT
+        };
+        let Some(hit) =
+            Ray::new(over, Vec3::NEG_Y).and_then(|ray| env.physics.raycast(&ray, down, &filter))
+        else {
             return Ok(limits.jump);
         };
         if hit.normal.y < limits.jump_slope_cos {

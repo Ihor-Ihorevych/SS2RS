@@ -83,6 +83,8 @@ fn impulse_of(hit: &DamageHit) -> Vec3 {
 pub(super) struct DeathMotion {
     /// The speed its knock-out gave the living puppet, along the floor, metres per second.
     shove: Vec3,
+    /// What is left of the speed a melee kick gave its body (T09-122), metres per second.
+    kicked: Vec3,
     /// Where it was at the last tick.
     last: Option<Vec3>,
     /// How fast it moved over the last tick, metres per second.
@@ -131,21 +133,31 @@ impl DeathMotion {
         self.shove = (self.shove + dv).clamp_length_max(MAX_SHOVE);
     }
 
-    /// How far the shove carries the puppet over `dt` seconds; the shove slows by the drag.
-    pub(super) fn shove_step(&mut self, dt: f32) -> Vec3 {
-        let speed = self.shove.length();
-        if speed <= 0.0 || dt.is_nan() || dt <= 0.0 {
-            return Vec3::ZERO;
-        }
-        let left = (speed - SHOVE_DRAG * dt).max(0.0);
-        let step = self.shove * ((speed + left) * 0.5 * dt / speed);
-        self.shove *= left / speed;
-        step
+    /// A melee kick changed the speed of the living puppet's body by `speed` (T09-122).
+    pub(super) fn kick(&mut self, speed: Vec3) {
+        self.kicked = (self.kicked + speed).clamp_length_max(MAX_SPEED);
     }
 
-    /// The shove is over (the puppet met a wall).
+    /// How far the shove and the kick carry the puppet along the floor over `dt` seconds; the
+    /// shove slows by the drag, the kick by `brake` (the body's own deceleration) once the body
+    /// is not `airborne`: its motor brakes on the floor only.
+    pub(super) fn shove_step(&mut self, dt: f32, brake: Option<f32>, airborne: bool) -> Vec3 {
+        if dt.is_nan() || dt <= 0.0 {
+            return Vec3::ZERO;
+        }
+        // Its vertical part is the take-off's: the ground carries it from here.
+        self.kicked.y = 0.0;
+        let brake = if airborne {
+            0.0
+        } else {
+            brake.filter(|b| *b > 0.0).unwrap_or(SHOVE_DRAG)
+        };
+        slowing_step(&mut self.shove, SHOVE_DRAG, dt) + slowing_step(&mut self.kicked, brake, dt)
+    }
+
+    /// The shove and the kick are over (the puppet met a wall).
     pub(super) fn stop_shove(&mut self) {
-        self.shove = Vec3::ZERO;
+        (self.shove, self.kicked) = (Vec3::ZERO, Vec3::ZERO);
     }
 
     /// The living puppet has been put at `at`: it has no speed of its own.
@@ -173,8 +185,20 @@ impl DeathMotion {
         let mut thrown = self.burst / mass;
         // A shot from above does not drive the body into the floor.
         thrown.y = thrown.y.max(0.0);
-        (self.velocity + thrown).clamp_length_max(MAX_SPEED)
+        (self.velocity + self.kicked + thrown).clamp_length_max(MAX_SPEED)
     }
+}
+
+/// How far `velocity` carries over `dt` seconds while `drag` slows it, which it does.
+fn slowing_step(velocity: &mut Vec3, drag: f32, dt: f32) -> Vec3 {
+    let speed = velocity.length();
+    if speed <= 0.0 {
+        return Vec3::ZERO;
+    }
+    let left = (speed - drag * dt).max(0.0);
+    let step = *velocity * ((speed + left) * 0.5 * dt / speed);
+    *velocity *= left / speed;
+    step
 }
 
 /// A body that has not come to rest yet.

@@ -6495,7 +6495,7 @@ fn a_shot_does_not_move_a_living_puppet() {
     let p = world.puppet_mut(id).unwrap();
     p.receive_damage(hit);
     assert!(p.alive);
-    assert_eq!(p.death_motion.shove_step(0.1), Vec3::ZERO);
+    assert_eq!(p.death_motion.shove_step(0.1, None, false), Vec3::ZERO);
 }
 
 #[test]

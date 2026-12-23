@@ -155,10 +155,10 @@ fn a_hit_living_puppet_is_shoved_by_speed_that_fades() {
     // Speed is impulse over mass, along the floor only: 3 m/s.
     let mut moved = 0.0;
     for _ in 0..200 {
-        moved += motion.shove_step(0.01).x;
+        moved += motion.shove_step(0.01, None, false).x;
     }
     assert!(moved > 0.3 && moved < 1.2, "carried {moved}");
-    assert_eq!(motion.shove_step(0.01), Vec3::ZERO);
+    assert_eq!(motion.shove_step(0.01, None, false), Vec3::ZERO);
 }
 
 #[test]
@@ -167,8 +167,34 @@ fn a_heavy_body_barely_moves_and_the_speed_is_capped() {
     light.push(Vec3::new(1e6, 0.0, 0.0), Some(100.0));
     let mut heavy = DeathMotion::default();
     heavy.push(Vec3::new(300.0, 0.0, 0.0), Some(5000.0));
-    assert!(light.shove_step(0.01).length() <= 0.0401);
-    assert!(heavy.shove_step(0.01).length() < 0.001);
+    assert!(light.shove_step(0.01, None, false).length() <= 0.0401);
+    assert!(heavy.shove_step(0.01, None, false).length() < 0.001);
+}
+
+#[test]
+fn a_kick_is_braked_by_the_body_and_the_corpse_keeps_it() {
+    let carried = |brake| {
+        let mut motion = DeathMotion::default();
+        motion.kick(Vec3::X * 10.0);
+        (0..200)
+            .map(|_| motion.shove_step(0.01, Some(brake), false).x)
+            .sum::<f32>()
+    };
+    // v^2 / 2a.
+    assert!((carried(50.0) - 1.0).abs() < 0.01, "{}", carried(50.0));
+    assert!((carried(25.0) - 2.0).abs() < 0.01, "{}", carried(25.0));
+    // A fatal hit: the body starts with the kick and the record's impulse over its mass.
+    let mut motion = DeathMotion::default();
+    motion.kick(Vec3::X * 10.0);
+    motion.hit(&crate::projectile::DamageHit {
+        impulse: Some(Vec3::X * 1000.0),
+        amount: 20.0,
+        damage_type: crate::projectile::DamageType::Punch,
+        dealer: crate::projectile::TargetId(1),
+        direction: Vec3::X,
+        point: Vec3::ZERO,
+    });
+    assert!((motion.launch(Some(100.0)).x - 20.0).abs() < 0.01);
 }
 
 /// A body of 0.8 by 2 by 0.4 metres that goes limp half a second into its fall, already on its back.
