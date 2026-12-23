@@ -106,7 +106,7 @@ examples/mods/hellomod/content/hellomod/textures/checker.tex -> out/checker.png 
 size in every file; 24-bit, 32-bit, DXT1, DXT3 and DXT5 are converted by the exporter, DXT in software (a GPU may differ by one
 level per channel). **Unknown.** What format codes that share a layout are *for* (the codes `0, 2, 6` are all 24-bit, `1, 3,
 4, 5, 11` all 32-bit), the meaning of several flag bits (only `0x02` = cube map and `0x10` = baked lightmap are firm), the cube
-face order (medium confidence), and the 155 old version 4 to 7 textures (the reader refuses them with a message that says so).
+face order (medium confidence). The 155 old textures of container versions 4 to 7 are read too.
 Normal-map channels are not interpreted.
 **Spec:** [tex](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/docs/re/tex.md),
 [flags](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/docs/re/tex-flags.md).
@@ -211,7 +211,7 @@ PCM (1,861 mono, 7 stereo; mostly 44,100 or 22,050 Hz) and all 392 `.ogg` are 44
 decoder (`ss2_audio::decode`, [sound decoders](../AUDIO_DECODERS.md)) opens every one of them. **Also accepted** by the decoder, so a
 mod may use them: 8, 24 and 32-bit PCM, 32 and 64-bit float, **IMA ADPCM**, each also in the "extensible" form; refused, with a
 message that names the format: Microsoft ADPCM, A-law, mu-law, MP3 inside a WAV. Limits: at most 8 channels, 384 kHz, and half
-an hour per sound. **Advice** (not verified by playing it, since nothing plays yet): keep effects **mono**, because positional sounds
+an hour per sound. **Advice** (not verified by playing it, not tried by this page's author): keep effects **mono**, because positional sounds
 need a single channel (nearly every game effect is mono), and music stereo at 44,100 Hz as the game's is. There is no repository
 tool that prints a sound's header for you; `ffmpeg -i file` does (listed in [developer tools](../DEV_TOOLS.md)).
 [Spec](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/docs/re/audio.md).
