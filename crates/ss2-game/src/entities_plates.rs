@@ -16,9 +16,9 @@ use ss2_physics::geometry::{Aabb, Ray};
 use ss2_physics::query::{ColliderId, SpatialQuery};
 use ss2_sim::EntityId;
 
-use super::{GameplayWorld, player_entity_id};
+use super::{GameplayWorld, Riding, player_entity_id};
 use crate::fluids::{self, Fluid, PropSplash};
-use crate::free_body::{FreeBody, Wet, solid_filter};
+use crate::free_body::{FreeBody, Motion, Wet, solid_filter};
 use crate::hull::Hull;
 use crate::macros::{ActionOutcome, MacroValue};
 use crate::player_hull::PLAYER_HULL_RADIUS;
@@ -641,6 +641,7 @@ impl GameplayWorld {
         self.apply_prop_pushes();
         // T09-380: a force field's push and drag on the free props.
         self.apply_force_fields_to_props(dt);
+        let mut moved = self.carry_prop_riders(dt);
         let gravity = self.gravity;
         // The water of the level (a few boxes at most; none in most levels).
         let water: Vec<(Fluid, Mat4)> = self
@@ -648,7 +649,6 @@ impl GameplayWorld {
             .map(|(_, fluid, placement)| (fluid.clone(), placement))
             .collect();
         let mut splashes = Vec::new();
-        let mut moved = false;
         // T09-299: what flew in this step: where its middle was and how fast it went.
         let mut flew = Vec::new();
         // T09-176: what the player let go, with the velocity it had before this step.
@@ -760,12 +760,80 @@ impl GameplayWorld {
         if moved {
             self.items_revision += 1;
         }
+        self.note_prop_riders(physics);
         self.meet_with_props(physics, &flew, dt);
         self.bump_props(&flew);
         for (id, before) in tumbling {
             self.tumble_prop(id, before, dt);
         }
         splashes
+    }
+
+    /// T09-248: a mover's part carries the loose props lying on it, as the items
+    /// ([`FreeBody::carry`]). Whether any moved.
+    fn carry_prop_riders(&mut self, dt: f32) -> bool {
+        let riders: Vec<(EntityId, Option<(Vec3, Riding)>)> = self
+            .props
+            .iter()
+            .filter_map(|(&id, prop)| Some((id, self.carry_rider(prop.riding?, prop.position))))
+            .collect();
+        let gravity = self.gravity;
+        let mut moved = false;
+        for (id, carried) in riders {
+            let Some(prop) = self.props.get_mut(&id) else {
+                continue;
+            };
+            prop.riding = None;
+            if prop.carried || !prop.present() {
+                continue;
+            }
+            let (Some((to, riding)), Some(mut body)) = (carried, prop.loose) else {
+                continue;
+            };
+            prop.riding = Some(riding);
+            let by = body.carry(to - prop.position, gravity, dt);
+            prop.loose = Some(body);
+            if by.length() > MOVED {
+                prop.shift(by);
+                moved = true;
+            }
+        }
+        moved
+    }
+
+    /// T09-248: which loose props lie on a mover's part now.
+    fn note_prop_riders<S: SpatialQuery + ?Sized>(&mut self, physics: &S) {
+        if !self.has_mover_parts() {
+            return;
+        }
+        let found: Vec<(EntityId, Option<Riding>)> = self
+            .props
+            .iter()
+            .filter(|(_, prop)| prop.loose.is_some())
+            .map(|(&id, prop)| {
+                let resting = !prop.carried
+                    && prop.present()
+                    && prop
+                        .loose
+                        .is_some_and(|b| b.motion() == Motion::Resting { on_moving: true });
+                let foot = resting
+                    .then(|| bounds_of(prop.hulls()))
+                    .flatten()
+                    .map(|b| b.center().with_y(b.min.y));
+                let own = Some(ColliderId(id.to_u64()));
+                (id, self.riding_at(physics, foot, own, prop.riding))
+            })
+            .collect();
+        for (id, riding) in found {
+            if let Some(prop) = self.props.get_mut(&id) {
+                if riding.is_none()
+                    && let Some(body) = &mut prop.loose
+                {
+                    body.uncarried();
+                }
+                prop.riding = riding;
+            }
+        }
     }
 
     /// The player, who is where `slot` was last seen, lets go of what it holds when it dies.

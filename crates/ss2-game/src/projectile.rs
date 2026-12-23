@@ -1457,6 +1457,25 @@ impl ProjectileWorld {
             .collect()
     }
 
+    /// The solid projectiles in flight, hit points or none, each with who fired it: those the
+    /// player's auto-aim may choose when their owner is an enemy (T09-240, `IsAimable`).
+    #[must_use]
+    pub fn solid_in_flight(&self) -> Vec<(Missile, TargetId)> {
+        self.live
+            .iter()
+            .filter(|p| p.class.shot_down.radius > 0.0 && !p.hit_at_once)
+            .map(|p| {
+                let missile = Missile {
+                    id: p.id,
+                    at: p.position,
+                    radius: p.class.shot_down.radius,
+                    dealt: 0.0,
+                };
+                (missile, p.owner)
+            })
+            .collect()
+    }
+
     /// Take what `missiles` were dealt from the projectiles' hit points: one that has none left
     /// bursts where it is on its next step.
     pub fn wound(&mut self, missiles: &[Missile]) {

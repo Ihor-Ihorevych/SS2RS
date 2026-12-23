@@ -595,8 +595,9 @@ pub struct PuppetEffects {
     pub death: Vec<BurstEffect>,
     /// What trails the pieces it bursts into.
     pub trails: Vec<String>,
-    /// Its model's height at stretch 1, metres (the flames' size grows with it).
-    pub height: f32,
+    /// How high over its feet its model's box ends at stretch 1, metres: what the flames' size grows
+    /// with (T09-350; not how tall the box is, which may begin above or below the feet).
+    pub top: f32,
 }
 
 /// What the puppet of the parameter file at `params_path` looks like when shot and when it explodes.
@@ -655,18 +656,23 @@ pub fn puppet_effects(vfs: &dyn Vfs, params_path: &str) -> Result<PuppetEffects,
             })
         }));
     }
-    let height = crate::props::read_model(&bytes).map_or(0.0, |m| m.max.y - m.min.y);
+    let top = crate::props::read_model(&bytes).map_or(0.0, |m| box_top(m.max));
     Ok(PuppetEffects {
         model,
         surface,
         death,
         trails,
-        height: if height.is_finite() {
-            height.max(0.0)
-        } else {
-            0.0
-        },
+        top,
     })
+}
+
+/// [`PuppetEffects::top`] of a model whose stored box has its upper corner at `max`.
+fn box_top(max: Vec3) -> f32 {
+    if max.y.is_finite() {
+        max.y.max(0.0)
+    } else {
+        0.0
+    }
 }
 
 /// How the flames on a burning puppet look (`ggp_ffpFlamerFlameParams`).
@@ -687,7 +693,7 @@ pub struct FlameLook {
 }
 
 impl FlameLook {
-    /// The stretch of a flame on a puppet of `size` metres, `roll` (0 to 1) choosing between the smallest and the
+    /// The stretch of a flame on a puppet whose box ends `size` metres up, `roll` (0 to 1) choosing between the smallest and the
     /// largest. The graph is a step-up graph (`CStepUpGraph`): a straight ramp from its first point to its second,
     /// flat before the first and after the second; points beyond those two are not read (T09-328, read in the
     /// original's evaluation, which uses the first two only).

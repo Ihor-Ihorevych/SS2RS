@@ -623,6 +623,72 @@ fn a_platform_that_slides_carries_a_puppet_and_an_item_sideways() {
     );
 }
 
+/// T09-248: a loose prop lying on a platform goes with it, sideways and up; one that nobody has
+/// taken or hit has no body of its own and stays where the level put it.
+#[test]
+fn a_platform_carries_the_loose_prop_that_lies_on_it() {
+    use crate::prop_hulls::{DEFAULT_MECHANISM, HullKind, PropMechanism, TemplateHull};
+    const STONE: &str = "Models/Stone.mdl";
+    for (animation, by) in [
+        (slide_animation(), Vec3::X * 3.0),
+        (lift_animation(), Vec3::Y * 4.0),
+    ] {
+        let stone = |id, x: f32, z: f32| {
+            Record {
+                placement: Some(Transform::from_translation([x, 1.0, z])),
+                ..Record::new(id, "SPropEntity")
+            }
+            .member("SPropEntity", "200", RecordValue::File(STONE.into()))
+        };
+        let (mut rig, ids) = rig_with(vec![stone(10, -1.0, 0.0), stone(11, 1.0, 1.5)]);
+        let mechanism = PropMechanism {
+            hulls: vec![TemplateHull {
+                kind: HullKind::Box {
+                    half: Vec3::splat(0.2),
+                },
+                position: Vec3::ZERO,
+                rotation: Quat::IDENTITY,
+                part: String::new(),
+                body: true,
+                hinged: false,
+            }],
+            hinge: None,
+            slider: None,
+            mass: 20.0,
+        };
+        rig.world
+            .prop_mechanisms
+            .insert((STONE.into(), DEFAULT_MECHANISM.into()), Ok(mechanism));
+        for &id in &ids {
+            let mut prop = rig.world.props.remove(&id).unwrap();
+            rig.world.fit_prop(&mut prop);
+            rig.world.props.insert(id, prop);
+        }
+        // Only the first has been in somebody's hands.
+        let at = rig.world.prop(ids[0]).unwrap().position;
+        rig.world.props.get_mut(&ids[0]).unwrap().loose = Some(
+            crate::free_body::FreeBody::new(at, false)
+                .with_own_collider(ColliderId(ids[0].to_u64())),
+        );
+        rig.world.set_mover_envelope(rig.mover, animation);
+        let run = |rig: &mut Rig| {
+            for _ in 0..90 {
+                tick(rig);
+                rig.world.step_props(&rig.physics, DT);
+            }
+        };
+        run(&mut rig);
+        let rest = rig.world.prop(ids[0]).unwrap().position;
+        assert!((rest.y - 0.6).abs() < 0.03, "on the platform: {rest:?}");
+        rig.world.mover_play(rig.mover, 1.0);
+        run(&mut rig);
+        let now = rig.world.prop(ids[0]).unwrap().position;
+        assert!(now.distance(rest + by) < 0.05, "{now:?} from {rest:?}");
+        let other = rig.world.prop(ids[1]).unwrap().position;
+        assert_eq!(other, Vec3::new(1.0, 1.0, 1.5));
+    }
+}
+
 /// T09-641: a detector area the data parents to a mover goes up with it (the bird platform of
 /// `5_6_skyislands`' last arena carries the area that takes the player off), and one parented to
 /// nothing stays.

@@ -1,11 +1,12 @@
 //! The player's auto-aim in a session (roadmap T09-236, [`crate::auto_aim`] has the rules): which
 //! puppet the view has chosen this moment, for the shot to bend towards and for the HUD to ring.
 
-use ss2_physics::ballistics::ray_hit;
+use ss2_physics::ballistics::{ignore_collider, ray_hit};
 
 use super::PlaySession;
 use crate::auto_aim;
 use crate::entities::AimedPuppet;
+use crate::projectile::DamageTarget as _;
 
 impl PlaySession {
     /// Tell the session what the player holds: whether either hand's weapon allows auto-aim
@@ -36,9 +37,10 @@ impl PlaySession {
         )
     }
 
-    /// The puppet the player's auto-aim has chosen now (module docs of [`crate::auto_aim`]): the
-    /// one under the straight view ray when the original may aim at it, else the nearest one the
-    /// ray passes within the difficulty's margin of and can see. `None` when auto-aim is off, the
+    /// What the player's auto-aim has chosen now (module docs of [`crate::auto_aim`]): the puppet
+    /// or enemy's solid projectile under the straight view ray when the original may aim at it,
+    /// else the nearest puppet the ray passes within the difficulty's margin of and can see.
+    /// `None` when auto-aim is off, the
     /// hands hold nothing that supports it, or the player is dead or riding.
     #[must_use]
     pub fn auto_aimed(&self) -> Option<AimedPuppet> {
@@ -50,8 +52,12 @@ impl PlaySession {
             return None;
         }
         let camera = self.aim_camera();
+        // One view ray in the original: a projectile in front of a puppet is what it meets.
+        if let Some(projectile) = self.aimed_projectile(&camera) {
+            return Some(projectile);
+        }
         if let Some(direct) = self.aimed_puppet(&camera).filter(|a| a.marked) {
-            return Some(direct);
+            return Some(self.in_aim_box(direct));
         }
         let from = camera.position;
         let along = camera.forward();
@@ -72,6 +78,51 @@ impl PlaySession {
             )
             .is_none_or(|hit| hit.collider == Some(c.key.1))
         })?;
-        self.gameplay.aimed_entity(chosen.key.0)
+        self.gameplay
+            .aimed_entity(chosen.key.0)
+            .map(|a| self.in_aim_box(a))
+    }
+
+    /// `aimed` with the middle and the size of its auto-aim box, which the original's ring is
+    /// drawn from.
+    fn in_aim_box(&self, mut aimed: AimedPuppet) -> AimedPuppet {
+        if let Some(puppet) = self.gameplay.puppet(aimed.entity) {
+            let (origin, rotation, min, max) = puppet.auto_aim_box();
+            aimed.centre = origin + rotation * ((min + max) * 0.5);
+            aimed.diagonal = (max - min).length();
+        }
+        aimed
+    }
+
+    /// The enemy's solid projectile the straight view ray of `camera` meets before anything else
+    /// (T09-240), as a target: the shot bends to where it is now.
+    fn aimed_projectile(&self, camera: &ss2_render_api::Camera) -> Option<AimedPuppet> {
+        let solid: Vec<_> = self
+            .projectiles
+            .solid_in_flight()
+            .into_iter()
+            .filter_map(|(m, owner)| Some((m, self.gameplay.evil_shooter(owner)?)))
+            .collect();
+        if solid.is_empty() {
+            return None;
+        }
+        let missiles: Vec<_> = solid.iter().map(|(m, _)| *m).collect();
+        let met = ray_hit(
+            &crate::shot_down::WithMissiles::new(&self.physics, &missiles),
+            camera.position,
+            camera.forward(),
+            super::VIEW_RAY_DISTANCE,
+            &ignore_collider(None),
+        )?
+        .collider?;
+        let (missile, shooter) = solid.iter().find(|(m, _)| m.collider_id() == met)?;
+        Some(AimedPuppet {
+            entity: *shooter,
+            health_ratio: 1.0,
+            marked: true,
+            centre: missile.at,
+            diagonal: 2.0 * missile.radius * 3.0_f32.sqrt(),
+            shoot_point: missile.at,
+        })
     }
 }

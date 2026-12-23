@@ -105,9 +105,10 @@ pub fn load_projectile_class(vfs: &dyn Vfs, path: &VfsPath) -> Result<Projectile
     let health = of("gpp_slHealth")
         .and_then(ParamValue::as_i64)
         .unwrap_or(-1);
-    let shot_down = if solid && health > 0 {
+    // T09-240: a solid one without hit points keeps its body, for the player's auto-aim.
+    let shot_down = if solid {
         ShotDown {
-            health: health as f32,
+            health: health.max(0) as f32,
             radius: hull_of(vfs, &params).map_or(crate::projectile::PROBE_RADIUS, |h| h.radius),
         }
     } else {
