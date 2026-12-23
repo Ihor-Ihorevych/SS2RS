@@ -100,9 +100,33 @@ Door with the open animation of `Door_destructible.mdl` (`Open`, frames 0 to 90 
 
 A touch at any time in state 4 restarts the 1 s delay (the pending `AutoClose` is replaced). A touch at 3.8 + *s* (0.55 s into the closing): `DoOpening` from state 2: offset = 2.25 - 0.55 = 1.70; state 3 for **0.55 s**; the door is back to open (state 4) at 4.35 + 2*s* (about) and closes again after 1 s. A touch during state 3 does nothing.
 
-### 7. Detection area, sounds and replication (outline; low)
+### 7. Detection area, sounds and replication (read; medium; T01-306)
 
-`OnCreate` builds the door's model renderable from the record (stretch, cull distance, fade length), the mechanism named by `ep_idMechanismName` from the model (a warning "Model configuration for a door with ID ... doesn't have a mechanism." and no mechanism if missing), two sound sources (the door's own and one for the animation-event sounds), the animation event handler, and, when the record asks for it, the **detection hull**: a box derived from the model's bounding box, widened by `ep_fExtraArea` (0 in 110 records, 0.94 in 13, **negative in 28** (-6 in 9, -0.93 in 8, -1.16 in 5 ...), which shrinks it) and `ep_fSafetyOffset` (0 in 150 records, 0.5 in 9, 0.1 in 4 ...), with the sides chosen by `ep_bDetectorFront` / `ep_bDetectorBack` (data: back only 52, front only 33, both 46, **neither 45: exactly the 45 doors without a detection hull**); its collision category is "playerdetector" when `ep_bPlayersOnly` (102 of 176) else "detector". The exact box formula was not recovered (**T01-306**). Sound events of the open animation (`OnAnimEventProduceSound`) play through the second source; those flagged to terminate are stopped when the move ends. The replicated members and the client's start-at-offset rule are in `mechanism-classes-movers.md` and `replication.md`.
+`OnCreate` builds the door's model renderable from the record (stretch, cull distance, fade length), the mechanism named by `ep_idMechanismName` from the model (a warning "Model configuration for a door with ID ... doesn't have a mechanism." and no mechanism if missing), two sound sources, the animation event handler and the detection hull.
+
+**The hull is one box.** It starts as the renderable's bounding box (`min`, `max`, in the door's own axes; +x right, -z forward). With `e` = `ep_fExtraArea`, `s` = `ep_fSafetyOffset` (both metres):
+
+1. `min.x := min.x - e`, `max.x := max.x + e`; then `W := max.x - min.x` (the widened width). `y` is not changed.
+2. **`ep_bDetectorFront`:** set: `max.z := max(max.z, W) + e`; clear: `max.z := -s`.
+3. **`ep_bDetectorBack`:** set: `min.z := min(min.z, -W) - e`; clear: `min.z := +s`.
+4. The box is made **only if `max.z - min.z` is above 0**. It is centred in `[min, max]`, sized `max - min`, and placed with the door's position and rotation.
+
+So each enabled side reaches **at least the door's widened width** out from the door (a 4 m door with `e` = 0 is opened from 4 m away), a one-sided door starts `s` past the middle plane on its own side, and a door with neither side gets depth `-2 s`, hence no box. A negative `e` (28 records, down to -6) narrows the box and shortens the reach (twice over: through `W` and by the added `e`). Note that "front" is the side the code puts at **+z**, against the engine's forward axis; this was read from the property order `.2` front, `.3` back (`mechanism-classes-movers.md`) and was not run. The hull's collision category is "playerdetector" when `ep_bPlayersOnly` (102 of 176) else "detector". Data: `e` 0 in 110 records, 0.94 in 13, negative in 28; `s` 0 in 150, 0.5 in 9, 0.1 in 4; back only 52, front only 33, both 46, **neither 45: exactly the 45 doors without a hull**.
+
+A touch of the hull by a player or character (`OnHullTouched`) does nothing on a locked door; on an open door (state 4) it re-arms `AutoClose` after the closing delay; in the other states it asks the door to open.
+
+**Sounds.** `en_hssMoving` plays two sounds of the model's sound scheme, `Moving` and `Close` (`SetState`):
+
+| State change | Sound |
+|---|---|
+| at rest (1 or 4) to moving (2 or 3) | `Moving` (play mode 3), if the scheme has it |
+| moving to at rest | `Close` (play mode 2) replaces it; a scheme without `Close` just stops the source |
+| moving to moving (a reversal) | nothing: `Moving` goes on |
+| 1 to 2, or 4 to 3 (not produced by `DoOpening` / `DoClosing`) | no `Moving` |
+
+`en_hssAnimEvents`, the other source, plays the sound events of the door's animations (`OnAnimEventProduceSound`); an event sound flagged as terminable is remembered and stopped by the animation's own terminate event. Both sources get their distances (hot spot and fall-off) from the global game parameters' door values, or from the record's `ep_fDoorSoundHotSpot` / `ep_fDoorSoundFallOff` when those are not -1 (they are -1 in all 176).
+
+**Network.** The host sends the state, the current animation and its play flags and its play time (not above the animation's length). A client that receives a different animation or flags restarts it at the received time; a different state goes through `SetState`, and a state 1 or 4 also puts the mechanism in its final pose and stops it. Each step on a client the remaining time error is corrected with the network thresholds: below 0.05 s ignored, at or above 0.5 s applied at once, in between melted (`worldcontent-models-props.md`, `ApplyClientOffsetCorrection`; formula T01-098).
 
 ### 8. Animated movers (read; medium)
 
@@ -160,7 +184,7 @@ Slots 0 to 7 form a ring of eight spots around the chapter's start point, 8 to 1
 
 ## Open questions
 
-1. **The detection hull geometry** (the exact box from the model's bounding box, extra area and safety offset), the sound scheme tables and the client offset correction. **T01-306.**
+1. **Run check** of the hull: which side of a one-sided door opens it (section 7 puts `ep_bDetectorFront` at +z), and whether the bounding box includes the record's stretch. T01-174.
 2. **Mover animations**: what `OnTrigger` plays when no animation is current, the interpolation between keys, which scripts call `Start` / `Stop`, what a mover does at the end of a looping or one-shot animation in the retail levels (all by run time). **T01-307.**
 3. The value names of the game info's type field behind `samIsSinglePlayer` (1) and the mode used by `ShouldntSpawnAmmoItems` (2). **T01-307.**
 4. Run-time confirmation of the door and platform timings and of the portal offsets. T01-174.
