@@ -107,6 +107,7 @@ use ss2_render::{
     WorldBatch,
 };
 use ss2_render_api::Aabb;
+use ss2_render_api::model_lod::MeshLod;
 use ss2_render_api::scene_data::{MaterialData, TextureData};
 use ss2_render_api::skinning::{BoneTransform, attachment_transform};
 use ss2_sim::EntityId;
@@ -275,6 +276,9 @@ struct PuppetModel {
     /// How a walking character's upper body follows its look (T09-103).
     look: Option<LookParams>,
     meshes: Vec<SkinnedMeshHandle>,
+    /// The meshes of the coarser levels of detail, parallel to `skinned.lods.coarser` (T04-024b): each is drawn by the
+    /// renderer only at the distances of its level.
+    lod_meshes: Vec<Vec<SkinnedMeshHandle>>,
     textures: Vec<TextureHandle>,
     materials: Vec<MaterialData>,
     /// The visible, filled attachment slots, uploaded (module docs, "Held models").
@@ -366,12 +370,44 @@ fn load_and_upload(
             }
         }
     }
+    let mut lod_meshes = Vec::with_capacity(skinned.lods.coarser.len());
+    for parts in &skinned.lods.coarser {
+        let mut handles = Vec::with_capacity(parts.len());
+        for part in parts {
+            match create_skinned_part_mesh(renderer, part) {
+                Ok(h) => handles.push(h),
+                Err(e) => {
+                    tracing::warn!(model = model_path, error = %e, "puppet mesh not uploaded");
+                    return None;
+                }
+            }
+        }
+        lod_meshes.push(handles);
+    }
+    // T04-024b: each level's meshes are drawn only at the distances of that level.
+    if let Some(distances) = skinned.lods.distances() {
+        let levels = std::iter::once(&meshes).chain(&lod_meshes);
+        for (level, handles) in levels.enumerate() {
+            for &mesh in handles {
+                let tag = MeshLod::new(distances.clone(), level as u8);
+                if let Err(e) = tag.map_err(|e| e.to_string()).and_then(|tag| {
+                    renderer
+                        .set_skinned_mesh_lod(mesh, tag)
+                        .map_err(|e| e.to_string())
+                }) {
+                    tracing::warn!(model = model_path, error = %e, "puppet levels of detail not set");
+                    return None;
+                }
+            }
+        }
+    }
     let held = upload_held(renderer, model_path, &skinned, &built.materials, &textures);
     let bounds = idle_bounds(&skinned);
     Some(PuppetModel {
         skinned,
         look: None,
         meshes,
+        lod_meshes,
         textures,
         materials: built.materials,
         held,
@@ -798,7 +834,16 @@ fn push_draws(draws: &mut Vec<SkinnedDraw>, model: &PuppetModel, transform: Mat4
         .culling_bounds()
         .unwrap_or_else(|| Aabb::new(Vec3::ZERO, Vec3::ZERO));
     let mut pushed = 0;
-    for (part, mesh) in model.skinned.parts.iter().zip(&model.meshes) {
+    // The finest level's parts, then every coarser level's: the renderer draws the ones of the level the distance
+    // chooses (T04-024b); they are all posed and moved together.
+    let coarser = model
+        .skinned
+        .lods
+        .coarser
+        .iter()
+        .zip(&model.lod_meshes)
+        .flat_map(|(parts, meshes)| parts.iter().zip(meshes));
+    for (part, mesh) in model.skinned.parts.iter().zip(&model.meshes).chain(coarser) {
         let material = &model.materials[part.material as usize];
         draws.push(SkinnedDraw {
             mesh: *mesh,

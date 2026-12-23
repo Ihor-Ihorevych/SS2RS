@@ -1236,7 +1236,28 @@ pass as the disc of amendment 38; the renderer only draws the picture:
 - `ss2_render_api::frame_timing::gpu_lines` is the GPU rows of `overlay_lines` on their own.
 - The device is asked for `TIMESTAMP_QUERY` where it offers it.
 
-### Amendment 51: error scopes and the GPU report (T04-001b)
+### Amendment 51: levels of detail by distance (T04-024b)
+
+The meshes of the install carry one to four levels with a switch distance each (`docs/re/bmf.md`), and the original
+picks one by distance, not by screen coverage (`docs/LOD.md`). New:
+
+- `ss2_render_api::model_lod`: `DistanceLods` (a model's ascending switch distances, `select(distance)` the level),
+  `MeshLod` (one mesh as level `level` of such a model), `lod_distance` and `distance_factor`.
+- `ss2_world::scene::Lods<P>` (`limits` and the coarser levels' parts) is `ModelData::lods` and `SkinnedModelData::lods`;
+  `parts` stays the finest level, so everything that does not know levels keeps drawing it. The loader fills it for models
+  with more than one PC level; a static model with a layered, water or refracting material, a skinned one with a refracting
+  material or with a second mesh instance, gets none.
+- `ss2_render::Renderer::set_mesh_lod`, `set_skinned_mesh_lod` (before the batches or draws that use the mesh are set),
+  `set_lod_bias` and `lod_bias`. A mesh given no level is drawn everywhere, as before. The level is chosen per instance and
+  frame from the eye's distance to the instance's origin; a skinned draw that is not of the chosen level is not drawn and
+  not outlined. The app gives a static placement every level's batches and a puppet every level's draws, in this order: the
+  finest level's parts, then each coarser level's.
+- `QualitySettings::lod_bias` is read as 2 to its power times the distance: 0 is the original's own.
+
+The view's zoom factor (`tan(horizontal fov / 2)`) is inferred from the reciprocal of the factor the crumbs' draw distance
+takes (amendment 31); the original's cull distance and fade-out are not built.
+
+### Amendment 52: error scopes and the GPU report (T04-001b)
 
 - `Renderer::checked(what, work)` and `Renderer::gpu_problems()` are new: `work` runs with out-of-memory and validation errors caught and logged
   (one clear line each) instead of reaching wgpu's panicking handler. The renderer's own start-up is inside such a scope.
