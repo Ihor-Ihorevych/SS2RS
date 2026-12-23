@@ -106,7 +106,7 @@ impl PlayerVitals {
     /// `modifiers`' own difficulty multiplier: does nothing and reports no knockback/death once
     /// already dead — a second hit on a corpse cannot lower health/armour further,
     /// `docs/re/puppet-damage.md` section 1 invariant 4. Returns the full outcome so a caller
-    /// (`crate::play::PlaySession`) can apply the knockback impulse to its own walker.
+    /// (`crate::play::PlaySession`) knows the outcome; it does not push its walker by damage (T09-122).
     pub fn receive(
         &mut self,
         modifiers: &Modifiers,

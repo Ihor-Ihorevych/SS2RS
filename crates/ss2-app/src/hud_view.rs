@@ -43,6 +43,8 @@ pub(crate) struct HudView {
     ui: UiFrame,
     /// The registered boss's name and its health from 0 to 1 (T09-020a).
     boss: Option<(String, f32)>,
+    /// Whether that boss ignores damage now: its bar flashes (T10-056).
+    boss_invulnerable: bool,
     /// The boss's own picture (`mpp_ptxBossIcon`, T10-039), and the character file it was read for.
     boss_icon: Option<(String, Option<u8>)>,
     /// The character file's own boss name (`mpp_strBossName`, tagged), for a boss the script gave none (T10-109).
@@ -102,7 +104,7 @@ pub(crate) struct TargetMarker {
 pub(crate) struct WayMark {
     /// 0 to 1 from the left and from the top.
     pub(crate) at: (f32, f32),
-    /// The distance from the camera, written below the marker.
+    /// The distance from the camera, written on the marker.
     pub(crate) metres: u32,
     /// Yellow for a beacon, orange for an objective; the alpha is the marker's strength.
     pub(crate) color: Color,
@@ -208,6 +210,7 @@ impl HudView {
             narrow: false,
             ui: UiFrame::new(),
             boss: None,
+            boss_invulnerable: false,
             boss_icon: None,
             boss_own_name: None,
             prompt: None,
@@ -343,6 +346,11 @@ impl HudView {
     /// Show Netricsa's icon for `seconds`: a found secret's message.
     pub(crate) fn show_netricsa_for(&mut self, seconds: f32) {
         self.netricsa_left = self.netricsa_left.max(seconds);
+    }
+
+    /// Whether the boss of [`Self::set_boss`] ignores damage this frame.
+    pub(crate) fn set_boss_invulnerable(&mut self, invulnerable: bool) {
+        self.boss_invulnerable = invulnerable;
     }
 
     /// The boss fight's health bar for this frame, if one is on.
@@ -555,7 +563,8 @@ impl HudView {
                 )
             }) {
                 let icon = self.boss_icon.as_ref().and_then(|(_, icon)| *icon);
-                overlays::boss(m, &res, &mut self.frame, &name, ratio, icon);
+                let flash = self.hud.boss_flash(self.boss_invulnerable);
+                overlays::boss(m, &res, &mut self.frame, &name, ratio, icon, flash);
             }
             overlays::power_ups(m, &res, &mut self.frame, &self.power_ups);
             if let Some(radar) = &self.radar {
@@ -753,7 +762,7 @@ pub(crate) fn door_locked_prompt(strings: &StringTable) -> String {
         .into_owned()
 }
 
-/// A way point marker: the picture grows and comes in once a second, the distance stays written below the point.
+/// A way point marker: the picture grows and comes in once a second, the distance stays written in its middle (T10-154).
 fn way_mark(
     frame: &mut HudFrame,
     m: &HudMetrics,
@@ -777,11 +786,7 @@ fn way_mark(
     };
     let tint = Color([towards(r), towards(g), towards(b), a * pulse]);
     frame.image(HudImage::WayPoint, rect, tint);
-    let below = Vec2 {
-        x: centre.x,
-        y: centre.y + m.len(6.0),
-    };
-    overlays::distance(m, res, frame, i64::from(mark.metres), below, mark.color);
+    overlays::distance(m, res, frame, i64::from(mark.metres), centre, mark.color);
 }
 
 /// The game's weapon list as the HUD draws it; `vertical` is the profile option "weapons list" set to `VERTICAL`

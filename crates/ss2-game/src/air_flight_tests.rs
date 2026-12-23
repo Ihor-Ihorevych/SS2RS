@@ -152,3 +152,126 @@ fn a_flier_that_accelerates_aims_at_the_goal_of_the_original() {
 fn aim_of(f: &Flight) -> Aim {
     aim(f)
 }
+
+// ---- T09-100: the motors of an aircraft ----------------------------------------------------------
+
+const fn axis(top: f32, accel: f32) -> Axis {
+    Axis {
+        top,
+        accel,
+        decel: accel,
+    }
+}
+
+/// `Fighter01_Mental.ep`: next to no speed to the side, and a side motor that kills any slip.
+const FIGHTER: Motors = Motors {
+    front: axis(50.0, 100.0),
+    up: axis(30.0, 100.0),
+    right: axis(1.0, 2000.0),
+};
+
+/// `Witch_Flying.ep`: slower up and to the side than ahead.
+const WITCH: Motors = Motors {
+    front: axis(25.0, 30.0),
+    up: axis(10.0, 30.0),
+    right: axis(12.0, 30.0),
+};
+
+fn towards(point: Vec3, pass: bool, speed: f32, yaw: f32, strafes: bool) -> Drive {
+    Drive {
+        to: Some(Aim { point, pass, speed }),
+        yaw,
+        strafes,
+        thrust: (1.0, 1.0),
+    }
+}
+
+#[test]
+fn a_fighter_flies_along_its_nose_and_comes_round_by_turning() {
+    let dt = 1.0 / 60.0;
+    // It flies along -Z at full speed; its goal is far off, 45 degrees to its right.
+    let mut velocity = Vec3::new(0.0, 0.0, -50.0);
+    let goal = Vec3::new(1.0e4, 0.0, -1.0e4);
+    let held = towards(goal, true, 50.0, 0.0, false);
+    for _ in 0..60 {
+        let _ = FIGHTER.fly(&mut velocity, Vec3::ZERO, &held, dt);
+    }
+    assert!(
+        velocity.x < 1.0 && velocity.z < -30.0,
+        "no slip: {velocity}"
+    );
+    // Its heading comes round: the velocity goes with it, at once.
+    let turned = towards(goal, true, 50.0, -45f32.to_radians(), false);
+    let _ = FIGHTER.fly(&mut velocity, Vec3::ZERO, &turned, dt);
+    let way = velocity.normalize();
+    assert!((way - goal.normalize()).length() < 0.05, "{velocity}");
+}
+
+#[test]
+fn an_aircraft_that_strafes_goes_straight_at_its_goal_as_fast_as_its_motors_let_it() {
+    let dt = 1.0 / 60.0;
+    let fly = |way: Vec3| {
+        let mut velocity = Vec3::ZERO;
+        let drive = towards(way * 1.0e4, true, 25.0, 0.0, true);
+        for _ in 0..240 {
+            let _ = WITCH.fly(&mut velocity, Vec3::ZERO, &drive, dt);
+        }
+        velocity
+    };
+    assert!((fly(Vec3::NEG_Z).length() - 25.0).abs() < 1e-2);
+    let aslant = Vec3::new(0.48, 0.6, -0.64);
+    let velocity = fly(aslant);
+    assert!(
+        velocity.normalize().distance(aslant) < 1e-3,
+        "straight: {velocity}"
+    );
+    assert!(
+        (10.0..18.0).contains(&velocity.length()),
+        "its slower motors hold it: {velocity}"
+    );
+    // Behind it each motor takes its own part.
+    let back = fly(Vec3::Z);
+    assert!(back.distance(Vec3::Z * 25.0) < 1e-2, "{back}");
+}
+
+#[test]
+fn an_aircraft_that_may_not_fly_on_brakes() {
+    let mut velocity = Vec3::new(0.0, 0.0, -50.0);
+    let stand = Drive {
+        to: None,
+        ..towards(Vec3::ZERO, false, 0.0, 0.0, false)
+    };
+    let mut at = Vec3::ZERO;
+    for _ in 0..15 {
+        at = FIGHTER.fly(&mut velocity, at, &stand, 1.0 / 60.0);
+    }
+    assert!((velocity.z + 25.0).abs() < 1e-2, "{velocity}");
+    assert!(at.z < -8.0, "it goes on meanwhile: {at}");
+    for _ in 0..20 {
+        at = FIGHTER.fly(&mut velocity, at, &stand, 1.0 / 60.0);
+    }
+    assert_eq!(velocity, Vec3::ZERO);
+}
+
+#[test]
+fn an_aircraft_stops_at_a_marker_and_flies_through_a_pass() {
+    let marker = Vec3::new(0.0, 0.0, -60.0);
+    let fly = |pass: bool| {
+        let (mut velocity, mut at) = (Vec3::ZERO, Vec3::ZERO);
+        for _ in 0..600 {
+            at = FIGHTER.fly(
+                &mut velocity,
+                at,
+                &towards(marker, pass, 50.0, 0.0, false),
+                1.0 / 60.0,
+            );
+            if pass && at.z < -60.0 {
+                return (at, velocity);
+            }
+        }
+        (at, velocity)
+    };
+    assert_eq!(fly(false), (marker, Vec3::ZERO));
+    let (_, through) = fly(true);
+    assert!(through.z < -45.0, "at full speed: {through}");
+}

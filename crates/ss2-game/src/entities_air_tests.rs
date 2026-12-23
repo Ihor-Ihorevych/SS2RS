@@ -615,3 +615,55 @@ fn a_fighter_dies_on_what_never_breaks_and_on_nothing_else() {
     assert!(flown(true, false));
     assert!(flown(false, true));
 }
+
+/// An aircraft that brakes and speeds up by 5 m/s every second, with a brain and no foe yet.
+fn launched_aircraft() -> (GameplayWorld, EntityId) {
+    use crate::motion::tests::{cb_band, walker, world_with};
+    use crate::motion::{Model, Motion};
+    let mut flyer = Motion {
+        model: Model::Aircraft,
+        ..walker()
+    };
+    if let Some(air) = flyer.environments[1].as_mut() {
+        air.acceleration = 5.0;
+        air.deceleration = 5.0;
+    }
+    let bands = vec![cb_band("Far", 500.0, 1.0, 1.0)];
+    world_with(Vec::new(), bands, 1, Some(flyer))
+}
+
+/// T09-250: a thrown flier with nothing to fly to goes on along its launch and brakes to rest.
+#[test]
+fn a_launched_flier_with_nothing_to_fly_to_coasts_to_rest() {
+    let (mut world, id) = launched_aircraft();
+    world.launch_flier(id, Vec3::new(0.0, 0.0, -10.0));
+    let physics = ss2_physics::query::QueryWorld::new();
+    let profile = crate::ai::AiProfile::default();
+    for _ in 0..600 {
+        world.think_ai(&physics, &[], &profile, 1.0 / 60.0);
+    }
+    let puppet = world.puppet(id).unwrap();
+    // 10 m/s braked at 5 m/s2 goes 10 m.
+    assert!(
+        (puppet.position.z + 10.0).abs() < 0.3,
+        "{}",
+        puppet.position
+    );
+    assert_eq!(puppet.vigour.velocity(), Vec3::ZERO);
+}
+
+/// T09-250: one with a foe steers from the velocity it was thrown with.
+#[test]
+fn a_launched_flier_turns_to_its_foe_from_its_launch_velocity() {
+    let (mut world, id) = launched_aircraft();
+    let physics = ss2_physics::query::QueryWorld::new();
+    let profile = crate::ai::AiProfile::default();
+    let foe = [Vec3::new(90.0, 0.0, 0.0)];
+    world.wait_out_reaction_delay(&physics, &foe, &profile);
+    world.launch_flier(id, Vec3::new(0.0, 0.0, 10.0));
+    for _ in 0..60 {
+        world.think_ai(&physics, &foe, &profile, 1.0 / 60.0);
+    }
+    let puppet = world.puppet(id).unwrap();
+    assert!(puppet.position.z > 4.0, "{}", puppet.position);
+}

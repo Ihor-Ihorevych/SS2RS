@@ -3519,6 +3519,22 @@ fn a_registered_boss_shrugs_off_an_instant_kill() {
     assert!(boss.receive_damage(hit(100.0)), "ordinary damage kills it");
 }
 
+/// T10-056: the boss bar flashes while the registered boss is invulnerable.
+#[test]
+fn the_bars_boss_says_whether_it_is_invulnerable() {
+    use crate::macros::MacroValue;
+
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet_record(1, 100, 100, 0, 0)]);
+    let boss = MacroValue::Entity(report.entities[0].1.unwrap());
+    world.action_for_test(boss.clone(), "BeInvulnerable", &[]);
+    assert!(!world.boss_invulnerable(), "no boss is registered");
+    world.action_for_test(boss.clone(), "RegisterBoss", std::slice::from_ref(&boss));
+    assert!(world.boss_invulnerable());
+    world.action_for_test(boss, "BeInvulnerable", &[MacroValue::Int(0)]);
+    assert!(!world.boss_invulnerable());
+}
+
 fn macro_main(
     statements: Vec<ss2_sim::wld_macro::MacroStatement>,
 ) -> std::sync::Arc<ss2_sim::wld_macro::MacroProgram> {
@@ -6479,7 +6495,7 @@ fn a_shot_does_not_move_a_living_puppet() {
     let p = world.puppet_mut(id).unwrap();
     p.receive_damage(hit);
     assert!(p.alive);
-    assert_eq!(p.death_motion.shove_step(0.1), Vec3::ZERO);
+    assert_eq!(p.death_motion.shove_step(0.1, None, false), Vec3::ZERO);
 }
 
 #[test]
@@ -7150,6 +7166,41 @@ fn a_patrols_acceleration_multiplier_slows_its_start() {
     };
     let (slow, usual) = (walked(Some((0.1, 1.0))), walked(None));
     assert!(slow < usual * 0.9, "{slow} against {usual}");
+}
+
+/// T09-104: a patrol turns with its own multiplier and may have its own angle to walk at; both end with it.
+#[test]
+fn a_patrol_turns_at_its_own_rate_and_walks_at_its_own_angle() {
+    // Markers lie ahead (-Z); the puppet starts looking to the side.
+    let after = |rotate: f32, angle: Option<f32>| {
+        let (mut world, puppet, _) = patrol_world(2, &[]);
+        let physics = QueryWorld::new();
+        let profile = AiProfile::default();
+        let p = world.puppet_mut(puppet).unwrap();
+        p.motion = Some(crate::motion::tests::walker());
+        p.model_transform = Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2);
+        p.patrol.patrol_rotate_speed = rotate;
+        p.patrol.patrol_thrust_angle = angle;
+        p.patrol.patrol_abilities = Some(!crate::motion::MA_CAN_STRAFE_H);
+        assert_eq!(p.patrol.turn_multiplier(), 1.0, "not on patrol yet");
+        assert_eq!(p.patrol.thrust_angle(20.0), 20.0);
+        world.action_for_test(
+            MacroValue::Entity(puppet),
+            "PatrolMarkers",
+            &[MacroValue::Entity(EntityId::new(1001, 0))],
+        );
+        for _ in 0..12 {
+            world.think_ai(&physics, &[], &profile, 1.0 / 60.0);
+        }
+        let p = world.puppet(puppet).unwrap();
+        let left = facing::heading_of(puppet_forward(p)).abs().to_degrees();
+        (left, -p.position.z)
+    };
+    let (slow, usual, fast) = (after(0.5, None).0, after(1.0, None).0, after(2.0, None).0);
+    assert!(slow > usual && usual > fast, "{slow} {usual} {fast}");
+    // Free to walk whichever way it faces, it is on its way before it has turned.
+    let (held, free) = (after(0.5, Some(1.0)).1, after(0.5, Some(360.0)).1);
+    assert!(free > held, "{free} against {held}");
 }
 
 /// A marker with a parent stands where its placement, taken in the parent's frame, puts it.

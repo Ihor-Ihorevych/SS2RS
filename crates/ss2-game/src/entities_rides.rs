@@ -124,6 +124,9 @@ pub(super) struct RideState {
     /// How each aircraft's parameter file has it lean as it flies, by path (T09-513).
     #[serde(default)]
     air_leans: BTreeMap<String, crate::air_lean::AirLean>,
+    /// The motors each aircraft's parameter file gives it, by path (T09-100).
+    #[serde(default)]
+    air_motors: BTreeMap<String, crate::air_flight::Motors>,
 }
 
 /// The turn of a rolling ball's shell (T09-238): in the original the ball is a free sphere the
@@ -198,6 +201,14 @@ impl RideState {
     /// anything else (T09-513).
     pub(super) fn air_lean(&self, params_path: Option<&str>) -> Option<crate::air_lean::AirLean> {
         self.air_leans.get(params_path?).copied()
+    }
+
+    /// The motors of the aircraft whose parameter file is at `params_path`.
+    pub(super) fn air_motors(
+        &self,
+        params_path: Option<&str>,
+    ) -> Option<crate::air_flight::Motors> {
+        self.air_motors.get(params_path?).copied()
     }
 
     /// The damage a burst of hits must add up to for a push to move the ball whose parameter file
@@ -384,9 +395,14 @@ impl GameplayWorld {
         }
     }
 
-    /// Keep how the parameter file at `params_path` has an aircraft lean, if it is one's
-    /// (T09-513).
+    /// Keep how the parameter file at `params_path` has an aircraft fly and lean, if it is one's
+    /// (T09-100, T09-513).
     pub(crate) fn note_air_params(&mut self, params_path: &str, params: &EntityParams) {
+        if let Some(flight) = crate::ride_flight::Flight::read(&params.root) {
+            self.rides
+                .air_motors
+                .insert(params_path.to_string(), flight.into());
+        }
         if let Some(lean) = crate::air_lean::AirLean::read(&params.root) {
             self.rides.air_leans.insert(params_path.to_string(), lean);
         }

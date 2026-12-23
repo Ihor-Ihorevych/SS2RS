@@ -2078,3 +2078,46 @@ fn the_language_row_offers_the_folders_of_the_install() {
     assert_eq!(pending_settings(&screen).unwrap().language, "deu");
     assert!(!screen.set_choices(LANGUAGE_ROW, vec!["english".to_owned()]));
 }
+
+#[test]
+fn the_output_device_is_chosen_saved_and_kept_while_it_is_unplugged() {
+    let devices = ["Headphones (USB_Audio)".to_owned()];
+    let mut screen = screen_for(&GameSettings::default());
+    assert_eq!(screen.pending(OUTPUT_DEVICE_ROW), Some("System default"));
+    let words = output_device_words(&devices, None);
+    assert_eq!(words, ["System default", "Headphones (USB_Audio)"]);
+    assert!(screen.set_choices(OUTPUT_DEVICE_ROW, words));
+    screen.set_text(OUTPUT_DEVICE_ROW, &devices[0]).unwrap();
+    // A device's name is shown as the system spells it.
+    assert_eq!(
+        screen.display_value(OUTPUT_DEVICE_ROW).as_deref(),
+        Some("Headphones (USB_Audio)")
+    );
+    let chosen = pending_settings(&screen).unwrap();
+    assert_eq!(chosen.output_device.as_deref(), Some(devices[0].as_str()));
+    // The file keeps it, and a start without the device neither refuses nor forgets it.
+    let text = chosen.options_text();
+    let loaded = GameSettings::default().with_options_text(&text);
+    assert_eq!(loaded.output_device, chosen.output_device);
+    assert!(
+        loaded
+            .options_text()
+            .contains("output_device = \"Headphones")
+    );
+    assert_eq!(
+        screen_for(&loaded).pending(OUTPUT_DEVICE_ROW),
+        Some("Headphones (USB_Audio)")
+    );
+    assert_eq!(
+        output_device_words(&[], loaded.output_device.as_deref()),
+        ["System default", "Headphones (USB_Audio)"]
+    );
+    assert!(
+        !GameSettings::default()
+            .options_text()
+            .contains("output_device")
+    );
+    // Words without the value the row holds are refused.
+    let mut screen = screen_for(&loaded);
+    assert!(!screen.set_choices(OUTPUT_DEVICE_ROW, output_device_words(&[], None)));
+}

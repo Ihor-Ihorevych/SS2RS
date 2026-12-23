@@ -79,6 +79,35 @@ impl KnockedOut {
 }
 
 impl PuppetRuntime {
+    /// A melee kick of `impulse` on the body of the living puppet (T09-122;
+    /// `OnAnimEventMeleeDamage`): impulse over mass is added to its speed, also when the damage
+    /// that comes with it is refused. A walker is lifted off the floor by the upward part, and the
+    /// body's motor brakes the rest. **Stand-ins:** a boss is not moved (as by every other push
+    /// here), nor is a fixed mount.
+    pub(super) fn kick_body(&mut self, impulse: Vec3) {
+        if !self.alive || self.script.boss || self.fixed_mount || !impulse.is_finite() {
+            return;
+        }
+        let mass = self
+            .mass
+            .unwrap_or(crate::solid_bodies::PLAYER_MASS)
+            .max(1.0);
+        if self.vigour.is_ball() {
+            // A body of the physics itself: no burst of damage is needed to set it going.
+            self.vigour.push(impulse, i32::MAX, mass);
+            return;
+        }
+        let speed = impulse / mass;
+        if let Some(fall) = self.ko_body.as_mut().and_then(|b| b.fall.as_mut()) {
+            fall.push(speed);
+            return;
+        }
+        self.death_motion.kick(speed);
+        if speed.y > 0.0 && self.walks_on_ground() && !self.on_arc {
+            self.ground.leap(self.position, speed.y);
+        }
+    }
+
     /// Its body, while it falls or lies knocked out and has not begun to get up.
     pub(super) fn lying(&self) -> Option<&KnockedOut> {
         self.ko_body.as_ref().filter(|b| b.rise.is_none())

@@ -92,6 +92,7 @@ impl PlaySession {
                 } else {
                     swing.blow.environment_damage.map_or(hit.amount, f32::trunc)
                 };
+                target.body_kick(direction * swing.blow.kick_impulse);
                 target.receive_damage(DamageHit { amount, ..hit });
             }
         }
