@@ -43,6 +43,8 @@ pub(super) struct CoopUx {
     search: Option<crate::coop_discovery::LanSearch>,
     /// T09-009: the choices behind the rows of the character setting.
     looks: Vec<String>,
+    /// T09-783: the one with the focus while it is being chosen.
+    pub(super) page: crate::character_page::CharacterPage,
     /// T08-090: the passwords typed in this run, of the game hosted and of the one joined (they are not written down).
     host_password: String,
     join_password: String,
@@ -61,6 +63,7 @@ impl CoopUx {
             joined: false,
             search: None,
             looks: Vec::new(),
+            page: Default::default(),
             host_password: String::new(),
             join_password: String::new(),
         }
@@ -134,6 +137,15 @@ impl App {
         screen.set_paste_button(cfg!(target_os = "android"));
         self.coop_screen = Some(screen);
         self.coop_ux.search = None;
+    }
+
+    /// T09-783: the character with the focus stands beside the list.
+    pub(super) fn show_character(&mut self) {
+        let index = self.coop_screen.as_ref().and_then(|s| s.shown_character());
+        let id = index.and_then(|i| self.coop_ux.looks.get(i));
+        if let Some(renderer) = &mut self.renderer {
+            (self.coop_ux.page).set(renderer, &self.levels, id.map(String::as_str));
+        }
     }
 
     /// T08-019b: while the Join form is up, looks for games on the network and lists them on it.

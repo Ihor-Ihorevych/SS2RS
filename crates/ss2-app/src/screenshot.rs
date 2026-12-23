@@ -43,7 +43,7 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
     if let Ok(what) = std::env::var("SS2_SHOT_PROFILES") {
         return profiles_shot(&what, &mut renderer, &mut view, out);
     }
-    // A diagnostic: `SS2_SHOT_COOP=hub`, `hosts`, `empty`, `session`, `levels`, `address` or `problem` draws that multiplayer
+    // A diagnostic: `SS2_SHOT_COOP=hub`, `hosts`, `empty`, `session`, `levels`, `character`, `address` or `problem` draws that multiplayer
     // screen over made-up games (T10-150); `marks` the places a team marked (T09-012) and
     // the chat (T10-014b).
     if let Ok(what) = std::env::var("SS2_SHOT_COOP") {
@@ -309,8 +309,8 @@ fn coop_shot(
     let levels = Levels::new(game);
     let mut screen = CoopMenu::new(levels.entries(), "1_1_jungle", "Sam");
     let looks = levels.vfs().map(ss2_game::player_look::all);
-    let looks = looks.unwrap_or_default().into_iter().map(|l| l.name);
-    screen.set_characters(looks.collect(), 2);
+    let looks = looks.unwrap_or_default();
+    screen.set_characters(looks.iter().map(|l| l.name.clone()).collect(), 2);
     screen.set_max_players(4, crate::coop_lan::PLAYER_LIMITS);
     screen.set_rules(crate::coop_setup::offered(&Default::default()));
     screen.set_own_addresses(vec![std::net::Ipv4Addr::new(192, 168, 1, 20)]);
@@ -332,6 +332,7 @@ fn coop_shot(
             press(if what == "rules" { 5 } else { 6 });
         }
         "address" => press(2),
+        "character" => press(4),
         _ => {}
     }
     if what == "address" {
@@ -361,6 +362,18 @@ fn coop_shot(
     let mut list = DrawList::default();
     screen.draw(&mut list);
     let image = if view.build_coop(&screen.view(), 0.25) {
+        let mut page = crate::character_page::CharacterPage::default();
+        if let Some(look) = screen.shown_character().and_then(|i| looks.get(i)) {
+            // The figure is drawn on a thread of its own.
+            for _ in 0..200 {
+                page.set(renderer, &levels, Some(&look.id));
+                if page.ready() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+        view.draw_over(|fonts, frame| page.draw(fonts, frame));
         let overlay = keyboard_overlay(size);
         let frame = crate::dev_console::with_overlay(view.frame(), overlay.as_ref());
         renderer.render_frame_to_image(&frame, theme::BACKGROUND)

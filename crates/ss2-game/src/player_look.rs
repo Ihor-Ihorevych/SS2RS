@@ -60,6 +60,17 @@ pub fn find(vfs: &dyn Vfs, id: &str) -> Option<PlayerLook> {
     })
 }
 
+/// What is told about the character of the choice `id` (the `.dsc` file next to its `.nfo`); empty without one.
+#[must_use]
+pub fn story(vfs: &dyn Vfs, id: &str) -> String {
+    let id = clean_id(id);
+    let file = if id.is_empty() { SAM } else { &id };
+    let path = VfsPath::new(&format!("{FOLDER}/{file}.dsc")).ok();
+    let bytes = path.and_then(|p| vfs.read(&p).ok()).unwrap_or_default();
+    let text = String::from_utf8_lossy(&bytes).replace('\r', "");
+    text.trim_start_matches('\u{feff}').trim().to_owned()
+}
+
 /// Every character there is: Sam first, the others by name.
 #[must_use]
 pub fn all(vfs: &dyn Vfs) -> Vec<PlayerLook> {
@@ -114,6 +125,16 @@ mod tests {
         assert_eq!(looks[2].stretch, 0.5);
         assert_eq!(looks[1].stretch, 1.0);
         assert!(all(&MemoryVfs::new()).is_empty());
+    }
+
+    #[test]
+    fn a_character_has_a_story_when_there_is_a_file() {
+        let mut vfs = game();
+        let text = "\u{feff}Bob's story.\r\nThe end.\r\n";
+        vfs.insert(&format!("{FOLDER}/Bob.dsc"), text.into())
+            .unwrap();
+        assert_eq!(story(&vfs, "bob"), "Bob's story.\nThe end.");
+        assert_eq!(story(&vfs, "zed"), "");
     }
 
     #[test]

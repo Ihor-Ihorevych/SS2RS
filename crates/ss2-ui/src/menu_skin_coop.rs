@@ -56,7 +56,11 @@ impl MenuSkin {
                 y: r.y + (r.h - text_height) / 2.0,
             };
             let color = color_of(row.focused);
-            let room = r.w * 0.5;
+            let room = if row.right.is_empty() {
+                r.w * 0.94
+            } else {
+                r.w * 0.5
+            };
             Self::line(out, zurich, &row.label, at, text_height, left, color, room);
             if !row.right.is_empty() {
                 let x = (r.x + r.w - 8.0 * SX) / SX;

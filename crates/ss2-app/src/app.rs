@@ -3539,9 +3539,15 @@ impl App {
             (Scene::Menu, _) if self.coop_screen.is_some() => {
                 self.draw_list.clear();
                 self.poll_lan_games(); // T08-019b
+                self.show_character();
                 if let Some(screen) = &self.coop_screen {
                     screen.draw(&mut self.draw_list);
                     skinned = self.menu_view.build_coop(&screen.view(), menu_time);
+                }
+                if skinned {
+                    let page = &self.coop_ux.page;
+                    self.menu_view
+                        .draw_over(|fonts, frame| page.draw(fonts, frame));
                 }
                 theme::BACKGROUND
             }
@@ -4621,6 +4627,9 @@ impl App {
             }
             if let Some(renderer) = self.renderer.as_mut().filter(|_| !loading_shown) {
                 self.loading_screen.leave(renderer);
+                if self.coop_screen.is_none() {
+                    self.coop_ux.page.set(renderer, &self.levels, None);
+                }
             }
             self.renderer.as_mut().map(|renderer| match &world {
                 Some(camera) if !self.hud.frame().is_empty() || dev_overlay.is_some() => renderer
