@@ -171,6 +171,35 @@ The derived classes follow from index 46 (the player puppet uses indices up to a
 14,005); 83 stop at a member above 45 and 62 overrun, so one prefix member's kind is still wrong for some
 value (open question).
 
+### 6b. The game info (T09-791)
+
+The game info entity (class `0x16`) says what game was recorded. Its descriptor is the replicated members of its
+statistics, then those of the session parameters, then the screen size and the winner, each in the order of its own
+table (`players-session-classes.md` section 8, `replication.md` 3.4). The create carries what differs from a game
+with nothing chosen; an update carries the statistics that changed. With this table **every create and update of the
+five demos of this install reads to its end mark exactly** (high).
+
+| Index | Member | Kind |
+|---|---|---|
+| 0-5 | secrets found, secrets there are, kills, enemies there are, score, seconds played | integer |
+| 6-8 | cheating, saving, statistics frozen | bool |
+| 9, 10 | game type (1 is single player), difficulty (1 Tourist to 5 Serious; 3 when absent) | integer |
+| 11 | friendly fire | bool |
+| 12-16 | extra enemy strength, enemy strength per player, most lives, most players, private slots | integer |
+| 17-23 | voice, play for statistics, infinite ammunition, no serious bombs, weapons stay, ammunition stays, health and armour stay | bool |
+| 24, 25 | frag limit, time limit | integer |
+| 26-28 | lives are used, respawn in place, sprinting | bool |
+| 29-31 | enemy multiplier, multiplier per player, enemy max multiplier (per cent) | integer |
+| 32 | rocket jumping | bool |
+| 33 | seconds of invulnerability after a respawn | integer |
+| 34 | combo weapons | bool |
+| 35 | score for an extra life | integer |
+| 36 | spawner multiplier | float |
+| 37-39 | screen width, screen height, winner (not seen in any demo) | float, float, integer |
+
+The three shipped demos are of Normal games with nothing chosen. `ss2_format_dem::game_info` reads the entity, and
+`ss2-app --demo-compare` plays our level with the same difficulty, enemy multipliers and enemy strength.
+
 ### 7. Building a timeline
 
 Fold the stream in order: string index messages fill the string table; remap lists map server handles to
@@ -210,8 +239,8 @@ has 2,331 position samples. `Demo_0002` (`5_1_Village`, 38.2 s): 37 enemies (13 
 - The remote call function ids: which number is which call (`DoGenericShooting`, `OnItemPicked`, …) would
   give shots and pickups as events.
 - The two unknown bytes of the session parameters.
-- Whether the difficulty or the game parameters are in the stream: they are members of the game info entity
-  (`sgp_gdGameDifficulty`, `replication.md` 3.4), whose descriptor is not decoded yet.
+- Answered (T09-791): the difficulty and the game parameters are in the stream, in the game info entity
+  (section 6b).
 
 ## Test vectors
 

@@ -21,7 +21,9 @@ use std::sync::Arc;
 
 use ss2_core::math::Vec3;
 use ss2_format_dem::Demo;
+use ss2_format_dem::game_info::GameInfo;
 use ss2_format_dem::timeline::{Role, Timeline};
+use ss2_game::difficulty::Difficulty;
 use ss2_game::play::{PLAYER_TARGET, PlayInput, PlaySession};
 use ss2_game::projectile::{DamageHit, DamageTarget, DamageType};
 use ss2_sim::EntityId;
@@ -478,18 +480,21 @@ pub(crate) fn prepare(demo: &Demo, tl: &mut Timeline, data: &Path) -> Result<Pre
         load_level(&vfs, &wld, &options, &mut |_| {}).map_err(|e| format!("{world}: {e}"))?;
     let physics = build_static(&scene).map_err(|e| format!("{world}: collision: {e}"))?;
     let mut session = PlaySession::new(Arc::new(scene), physics);
-    // The original's "enemy multiplier" game option is not read from the demo: `SS2_DEMO_ENEMIES`
-    // says what the recorded game was played with (T09-782).
+    // The recorded game's own settings (T09-791). `SS2_DEMO_ENEMIES` plays another enemy multiplier (T09-782).
+    play_with_settings(&mut session, tl.game.unwrap_or_default());
     play_with_enemies(
         &mut session,
         std::env::var("SS2_DEMO_ENEMIES").ok().as_deref(),
     );
+    session.load_difficulty_table(&vfs);
     session
         .spawn_gameplay_entities(&wld_bytes)
         .map_err(|e| format!("{world}: entities: {e}"))?;
     resolve_placed_puppets(tl, session.gameplay());
     session.resolve_enemy_attacks(&vfs);
     session.resolve_kill_scores(&vfs);
+    // The level's limit of enemies at once and its spawner tweaks, as a played level has them (T09-791).
+    session.load_spawner_tweaks(&vfs, level_id(&world));
     session.resolve_macro_files(&vfs);
     session.respawn();
     session.gameplay_mut().set_event_log(true);
@@ -1141,6 +1146,15 @@ fn report(
         "- The recording starts {:.2} s into the original's level (its clock at the join snapshot); our level runs that long first (below).",
         to_seconds(tl.start_time)
     );
+    let game = tl.game.unwrap_or_default();
+    let _ = writeln!(
+        r,
+        "- The recorded game: difficulty {} (1 Tourist to 5 Serious), enemy multiplier {} (-1: not chosen), enemy max multiplier {} %, extra enemy strength {} %. Ours is played with the same.",
+        game.difficulty,
+        game.enemy_multiplier,
+        game.enemy_max_multiplier,
+        game.extra_enemy_strength
+    );
     let _ = writeln!(
         r,
         "- Ours: {} enemies seen alive ({} at the start), {} gone before the end; {} NPCs.",
@@ -1311,6 +1325,28 @@ fn report(
     r
 }
 
+/// The id of the level whose world is at `world`: the folder it lies in.
+fn level_id(world: &str) -> &str {
+    let mut parts = world.rsplit('/');
+    let file = parts.next().unwrap_or(world);
+    parts.next().unwrap_or(file)
+}
+
+/// Give the session the difficulty and the enemy settings the demo was recorded with.
+fn play_with_settings(session: &mut PlaySession, game: GameInfo) {
+    let rules = session.game_mode_mut().rules_mut();
+    let mut toggles = *rules.toggles();
+    toggles.enemy_multiplier = game.enemy_multiplier;
+    toggles.enemy_max_multiplier = game.enemy_max_multiplier;
+    toggles.extra_enemy_strength = game.extra_enemy_strength;
+    rules.set_toggles(toggles);
+    // The original counts from 1 (Tourist); 0 is none.
+    let level = u8::try_from(game.difficulty - 1).ok();
+    if let Some(difficulty) = level.and_then(Difficulty::from_index) {
+        session.set_difficulty(difficulty);
+    }
+}
+
 /// Give the session the "enemy multiplier" that `times` names (the value of `SS2_DEMO_ENEMIES`); without a value, or
 /// with one that is no number, the game keeps its own.
 fn play_with_enemies(session: &mut PlaySession, times: Option<&str>) {
@@ -1342,6 +1378,30 @@ mod tests {
         }
         play_with_enemies(&mut session, Some("3"));
         assert_eq!(multiplier(&mut session), 3);
+    }
+
+    /// T09-791: the replay is played with the difficulty and the enemy settings of the recording.
+    #[test]
+    fn the_settings_of_the_recording_are_played_with() {
+        let mut session = PlaySession::new(
+            Arc::new(ss2_world::scene::LevelScene::test_room()),
+            ss2_physics::query::QueryWorld::new(),
+        );
+        play_with_settings(
+            &mut session,
+            GameInfo {
+                difficulty: 4,
+                enemy_multiplier: 4,
+                enemy_max_multiplier: 50,
+                ..GameInfo::default()
+            },
+        );
+        let rules = session.game_mode_mut().rules_mut();
+        assert_eq!(rules.difficulty(), Difficulty::Hard);
+        assert_eq!(rules.enemy_multiplier(1), 4);
+        assert_eq!(rules.toggles().enemy_max_multiplier, 50);
+        assert_eq!(level_id("Content/Levels/1_4_City/1_4_City.wld"), "1_4_City");
+        assert_eq!(level_id("Lone.wld"), "Lone.wld");
     }
 
     #[test]

@@ -53,7 +53,11 @@
 //!   objects, `Send event`, calls. It answers [`ActionOutcome::Unsupported`]/`None` for what it
 //!   does not know, and the interpreter **counts** that by kind ([`MacroRuntime::unsupported`])
 //!   and carries on (an unsupported action finishes at once; an unsupported call yields `NULL`;
-//!   an unsupported condition never fires) instead of failing.
+//!   an unsupported condition never fires) instead of failing. What the levels' own scripts get
+//!   wrong is told apart (T09-793): an action or a `Run` on an empty variable, which the original
+//!   warns of too, and a `Run` of a function the program does not have (`LookTarget` of `1_1`,
+//!   `StartTanks` of `7_6`). A group with nobody in it and a target that is gone are no mistake
+//!   and are not counted.
 //!
 //! * **A call on a group** (a variable that holds an array of handles: `Simbas.GetLastSpawned()`)
 //!   is answered with nothing and never reaches the host ([`MacroRuntime::group_calls`] counts
@@ -159,6 +163,12 @@ impl MacroValue {
             Self::Entities(v) => v.clone(),
             _ => Vec::new(),
         }
+    }
+
+    /// Whether this is neither an object nor a group of them (`NULL`, a number, a text): an
+    /// action on it is a slip of the level's own script.
+    fn is_no_object(&self) -> bool {
+        !matches!(self, Self::Entities(_)) && self.entity().is_none()
     }
 
     /// The single entity this value names, if it names exactly one.
@@ -1067,6 +1077,8 @@ impl MacroRuntime {
                 }
                 match host.call(&target, name, &args) {
                     Some(v) => v,
+                    // T09-793: nothing is asked of an object that is gone.
+                    None if target.entity().is_some_and(|e| host.is_gone(e)) => MacroValue::Null,
                     None => {
                         self.count(format!("Call {name}"));
                         MacroValue::Null
@@ -1222,6 +1234,12 @@ impl MacroRuntime {
                     if name == "StartFunction" && self.start_function_action(&target, &args) {
                         continue;
                     }
+                    // T09-793: the original warns of an action on an empty variable and goes on;
+                    // an empty group is not worth a warning.
+                    if target.is_no_object() {
+                        self.count(format!("Action {name} (empty variable)"));
+                        continue;
+                    }
                     match host.action(&target, name, &args) {
                         ActionOutcome::Done => {}
                         ActionOutcome::Unsupported => self.count(format!("Action {name}")),
@@ -1326,8 +1344,13 @@ impl MacroRuntime {
                         }
                         Some(_) => {}
                         None => self.count(format!(
-                            "{} {function} (no such macro function)",
-                            if *is_async { "RunAsync" } else { "Run" }
+                            "{} {function} ({})",
+                            if *is_async { "RunAsync" } else { "Run" },
+                            if target.is_no_object() {
+                                "empty variable"
+                            } else {
+                                "no such macro function"
+                            }
                         )),
                     }
                 }
