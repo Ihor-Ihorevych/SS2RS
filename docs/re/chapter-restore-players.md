@@ -96,7 +96,7 @@ After the inventory is assigned to the puppet: for cell 1 or 2 with a saved play
 
 #### 2.3a Respawn invulnerability, after every column (T01-340, medium-low)
 
-At the end of every boot, when the game info's `sgp_iRespawnInvulnerability` is **greater than 0** (N seconds; the default -1 is off), the **invulnerability power-up's start time** (`PowerUpIndex` 5) is written directly: **now - 120 s + N**. A power-up is active while `start <= now < start + duration` (`item-classes-vitals.md`), and the duration of invulnerability is **60 s** in single player and co-op (30 s in deathmatch). So, as read, the protection lasts **duration - 120 + N** seconds: nothing for N up to 60 (90 in deathmatch) and N - 60 s above that. The constant 120 looks like it assumes a 120 s power-up; this was not checked in the running game.
+At the end of every boot, when the game info's `sgp_iRespawnInvulnerability` is **greater than 0** (N seconds; the default -1 is off; the single-player settings screen writes 3, `helper-classes-params.md` section 4.1), the **invulnerability power-up's start time** (`PowerUpIndex` 5) is written directly: **now - 120 s + N**. A power-up is active while `start <= now < start + duration` (`item-classes-vitals.md`), and the duration of invulnerability is **60 s** in single player and co-op (30 s in deathmatch). So, as read, the protection lasts **duration - 120 + N** seconds: nothing for N up to 60 (90 in deathmatch) and N - 60 s above that. The constant 120 looks like it assumes a 120 s power-up; this was not checked in the running game.
 
 #### 2.4 Column D: kills
 
