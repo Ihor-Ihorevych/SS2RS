@@ -23,7 +23,7 @@ A legged puppet is **"diving" while the fluid ratio of its body is above 0.99**.
 ## 1. Fluid ratio and `GetDipContent`
 
 - **`OnFluidTouched(own hull, fluid hull, ratio)`** (physics hook, read): `en_fFluidRatio` := `ratio` (the submerged fraction the physics reports; **0 to 1** as the code uses it) and `en_fFluidDensity` := the density member of the fluid hull's entity (0 when the other hull is not such a fluid). The base entity's hook is empty, so only legged puppets keep these values.
-- **At the end of every `OnStep`** both members are **reset to 0 when the puppet has no body or the body has a certain flag (bit value 2) set**. What that flag means was not resolved (T01-269): if it is the "no fluid touch was reported" state, the ratio is 0 in every step without a touch; if not, the ratio persists until the next touch (**medium-low**; the dive end test below needs the ratio to fall below 0.99, so the first reading is the likely one).
+- **At the end of every `OnStep`** both members are **reset to 0 when the puppet has no body or the body is active** (T01-269, **medium**: the tested body flag is the one `CBody::Activate` sets and `Deactivate` clears, so it marks a body that is being simulated). The physics then reports the contact again in each simulation step in which the puppet is in a fluid; a deactivated body keeps its last values.
 - **`GetDipContent`** (read): **pose `PP_FLY` (5) -> 1 (air), `PP_DIVE` (3) or `PP_SWIM` (4) -> 2 (water), every other pose -> 0 (land)**. The pose itself is set by the movement step (T01-141).
 
 ## 2. The dive in `OnStep` (read)
@@ -57,7 +57,7 @@ The player: `ss2_game::fluids::Breath` in the player's step (T07-018). Puppets (
 
 ## Open questions
 
-1. **The flag that clears the fluid ratio** at the end of `OnStep`, and the fluid contact itself (what the ratio measures, the density use, buoyancy of the dive and swim poses): **T01-269** (with T01-141 and `physics.md`).
+1. **The fluid contact itself:** how the physics computes the ratio and what else the density does there (not read; the pose limits and buoyancy multiplier are in `puppet-legged-movement.md`): **T01-269**.
 2. **Run-time check** of the periods (3 s bubbles, 2 s warning, 1 s damage), the 0.99 threshold and the damage per second on the running original: **T01-270** (with T01-146).
 3. The contents of the sound and effect schemes named here (`Diving`, `DiveIn`, `DiveOut`, `Inhale*`, `UnderWaterBubbles`, `Drown`): T01-057 (schemes) and the audio specs.
 4. The co-op scaling of `GetNominalHealth` (`puppet-entity-classes.md` section 7): T01-140.
