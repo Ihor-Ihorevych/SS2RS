@@ -41,7 +41,7 @@ mod author.
 
 ### Fixed
 
-- The big spider mechs and the ZumZum boss play their spawning animation when they release their young, which come out at the moment the animation shows; the ZumZum, the mask turrets and the Pyramid now send out their spawn from themselves.
+- The big spider mechs and the ZumZum boss play their spawning animation when they release their young, which come out at the moment the animation shows; the ZumZum and the mask turrets now send out their spawn from themselves.
 - Kleerofski's arena: the crystals glow again, and the one to shoot next glows red. The beam from the arena's centre to the first crystal is there too.
 - Level scripts wait for looped animations (`PlayAnimNLoops`) and for the last member of an animated group, and an animation too short to wait for no longer ends another script's wait (T07-058).
 - Sounds recorded at a low sample rate no longer carry a harsh false top end.

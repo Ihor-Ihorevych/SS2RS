@@ -235,8 +235,14 @@ impl GameplayWorld {
             return;
         };
         let extras = std::sync::Arc::clone(&self.spawners[i].extras);
-        let posed = event.and_then(|(_, place)| place).and_then(|place| {
-            let at = place.transformed(&self.puppets.get(&source)?.world_from_model());
+        // Where the event's attachment is at the event, else (a clip posed without it) at rest.
+        let posed = event.and_then(|(name, place)| {
+            let puppet = self.puppets.get(&source)?;
+            let place = place.or_else(|| {
+                let params = puppet.params_path.as_deref()?;
+                self.anims.puppet_clips.get(params)?.0.rest_attachment(name)
+            })?;
+            let at = place.transformed(&puppet.world_from_model());
             Some(Placement {
                 rotation: at.rotation,
                 position: at.position,

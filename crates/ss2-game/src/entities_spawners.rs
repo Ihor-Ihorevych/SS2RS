@@ -1968,6 +1968,14 @@ fn effect_of(object: &Record) -> SpawnEffect {
     }
 }
 
+/// Whether spawner `record` has an inline spawn effect configuration that names no animation for a
+/// spawn source (an external `.sfc` file is not read here).
+pub(super) fn releases_without_animation(record: &Record, objects: &BTreeMap<u32, Record>) -> bool {
+    reference(record, "SSpawnerEntity", "en_sfcSpawnEffectConfig")
+        .and_then(|id| objects.get(&id))
+        .is_some_and(|config| effect_of(config).source_animation.is_none())
+}
+
 /// `extras` as `SpawnReady` uses them: the spawn source replaced the formation.
 fn without_formation(extras: &SpawnExtras) -> SpawnExtras {
     SpawnExtras {

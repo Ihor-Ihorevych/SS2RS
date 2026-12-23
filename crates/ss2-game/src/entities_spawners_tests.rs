@@ -1474,28 +1474,42 @@ fn a_source_stands_while_its_spawn_animation_plays() {
 }
 
 /// T09-114: the source a level stores with the spawner (`en_henSpawnSource`) is used without any
-/// script.
+/// script, unless its configuration names no spawn animation.
 #[test]
-fn a_spawn_source_stored_with_the_spawner_is_used() {
-    let mut world = GameplayWorld::new();
-    world.set_spawner_objects([(300, object(300, "CSpawnEffectConfiguration", &[]))].into());
-    let stored = with_member(
-        with_member(
-            spawner(100, 200, &Spec::new(1, 1)),
+fn a_spawn_source_stored_with_the_spawner_is_used_when_it_has_an_animation() {
+    for (animation, x) in [(Some("Spawn"), 1.0), (None, 5.0)] {
+        let mut world = GameplayWorld::new();
+        let members: Vec<_> = animation
+            .map(|name| {
+                (
+                    "CSpawnEffectConfiguration",
+                    "sfxc_idSpawnSourceAnimation",
+                    RecordValue::Text(name.into()),
+                )
+            })
+            .into_iter()
+            .collect();
+        world.set_spawner_objects(
+            [(300, object(300, "CSpawnEffectConfiguration", &members))].into(),
+        );
+        let stored = with_member(
+            with_member(
+                spawner(100, 200, &Spec::new(1, 1)),
+                "SSpawnerEntity",
+                "en_sfcSpawnEffectConfig",
+                RecordValue::Ref(Some(300)),
+            ),
             "SSpawnerEntity",
-            "en_sfcSpawnEffectConfig",
-            RecordValue::Ref(Some(300)),
-        ),
-        "SSpawnerEntity",
-        "31",
-        RecordValue::Ref(Some(201)),
-    );
-    let report = world.spawn_records(&[stored, puppet(200), puppet(201)]);
-    assert!(world.trigger_spawner_simple(report.entities[0].1.unwrap(), &effective()));
-    let made = run_for(&mut world, 1.0);
-    assert_eq!(made.len(), 1);
-    // The source's place, not the spawner's (5, 0, 0).
-    assert!((x_of(&world, made[0].1) - 1.0).abs() < 1e-3);
+            "31",
+            RecordValue::Ref(Some(201)),
+        );
+        let report = world.spawn_records(&[stored, puppet(200), puppet(201)]);
+        assert!(world.trigger_spawner_simple(report.entities[0].1.unwrap(), &effective()));
+        let made = run_for(&mut world, 1.0);
+        assert_eq!(made.len(), 1);
+        // The source's place (1, 2, 3), or the spawner's own (5, 0, 0).
+        assert!((x_of(&world, made[0].1) - x).abs() < 1e-3, "{animation:?}");
+    }
 }
 
 /// T03-047: the app reads these weapons as the level starts, so a spawner's must be among them.
