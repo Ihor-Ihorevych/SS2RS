@@ -2375,6 +2375,15 @@ impl GameplayWorld {
             self.drop_puppet(id);
         }
         self.spawned_by.insert(id, spawner);
+        // T09-794: only an evil spawner's puppet can be removed as lost.
+        if self
+            .spawner_setups
+            .get(&spawner)
+            .is_some_and(|s| s.limit_type == 3)
+            && let Some(puppet) = self.puppets.get_mut(&id)
+        {
+            puppet.purge.spawned_at = Some(self.ai_time);
+        }
         self.last_spawned.insert(spawner, id);
         self.raise_spawner_event("SpawneeAvailable", spawner);
         // T06-030: it is heard as it appears, unless the level keeps the spawner quiet.

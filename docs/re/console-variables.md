@@ -519,7 +519,7 @@ Names only, from three sources: the decorated names that the modules export, the
 | `sam_bStartMainMenu` | bool | Sam2Game |  |
 | `sam_ctMaxDebris` | count | (cfg), Sam2Game | `20` [Sam2Game] |
 | `sam_fEndOfRoundDelay` | float | Sam2Game |  |
-| `sam_fEnemyWithNoFoePurgeTime` | float | Sam2Game |  |
+| `sam_fEnemyWithNoFoePurgeTime` | float | Sam2Game | 60 s by default, 1 to 360 (`mechanism-classes-world-info.md` section 5) |
 | `sam_fManualCameraAngVelocity` | float | Sam2Game |  |
 | `sam_fManualCameraVelocity` | float | Sam2Game |  |
 | `sam_fSafeAreaSize` | float | Sam2Game |  |

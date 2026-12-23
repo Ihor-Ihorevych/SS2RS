@@ -119,6 +119,9 @@ mod portals;
 #[path = "entities_music.rs"]
 mod music_glue;
 
+#[path = "entities_purge.rs"]
+mod purge_glue;
+
 #[path = "entities_corpse.rs"]
 mod corpse_body;
 #[path = "entities_corpse_fall.rs"]
@@ -672,6 +675,9 @@ pub struct PuppetRuntime {
     pub armor: f32,
     /// The Team component.
     pub alignment: Alignment,
+    /// What the removal of lost enemies remembers (T09-794, `entities_purge.rs`).
+    #[serde(default)]
+    purge: purge_glue::PurgeMemory,
     /// Whether the puppet is still alive (false once health has reached zero, until
     /// [`GameplayWorld::sync_deaths`] removes it).
     #[serde(default)]
@@ -2779,6 +2785,8 @@ pub struct GameplayWorld {
     custom_data: BTreeMap<EntityId, i64>,
     /// Who sits in which ride (module `rides_glue`).
     rides: rides_glue::RideState,
+    /// The level's enemy heights (T09-794).
+    enemy_heights: purge_glue::EnemyHeights,
     /// The items picked, or spawnees killed, of each spawner that runs no procedure.
     gone_without_procedure: BTreeMap<EntityId, u32>,
     /// How many `SpawnOne` calls each spawner has answered: the slot index of its formation.
@@ -3087,6 +3095,7 @@ impl GameplayWorld {
             local_slot: 0,
             custom_data: BTreeMap::new(),
             rides: rides_glue::RideState::default(),
+            enemy_heights: purge_glue::EnemyHeights::default(),
             gone_without_procedure: BTreeMap::new(),
             spawn_one_count: BTreeMap::new(),
             spawn_effect_files: BTreeMap::new(),
@@ -3315,6 +3324,7 @@ impl GameplayWorld {
             turning: facing::Turning::default(),
             actions: ActionRunner::for_key(id.to_u64()),
             moments: MomentLog::default(),
+            purge: purge_glue::PurgeMemory::default(),
             senses: Senses::default(),
             nav: Navigator::default(),
             patrol: crate::patrol::PatrolState::new(id.to_u64()),
