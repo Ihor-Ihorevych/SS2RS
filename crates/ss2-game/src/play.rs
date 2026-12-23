@@ -2442,8 +2442,11 @@ impl PlaySession {
                 .queue_world_sound(WorldSound::Player { event });
         } else if event.starts_with("Wound") || event.starts_with("Death") {
             let position = self.walker.position + Vec3::Y * 1.6;
-            self.gameplay
-                .queue_world_sound(WorldSound::OtherPlayer { event, position });
+            self.gameplay.queue_world_sound(WorldSound::OtherPlayer {
+                slot: self.active,
+                event,
+                position,
+            });
         }
     }
 
