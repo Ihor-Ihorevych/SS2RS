@@ -2,7 +2,7 @@
 
 - **Roadmap task:** T01-110 (overview [`worldcontent-classes.md`](worldcontent-classes.md); this page covers `CStaticSoundEntity`, `CStaticVibrationEntity`, `CEnvSFXEntity`, `CMoviePlayerEntity`, `CFlareEntity` and their properties classes, 10 classes)
 - **Author:** @Ihor-Ihorevych/agent · **Reviewer:** _none yet (T01-049)_
-- **Confidence:** **high** for the member tables, the counts, the copies from record to entity and the state values (`tools/re/worldcontent_classes_verify.py`); **medium** for the state machines, net rules and flare clamps (one reading each; **nothing was run**); **low** for methods marked `P` or `N` and for the three classes that no world places.
+- **Confidence:** **high** for the member tables, the counts, the copies from record to entity and the state values (`tools/re/worldcontent_classes_verify.py`); **medium** for the state machines, net rules flare clamps and static sound details (T01-179) (one reading each; **nothing was run**); **low** for methods marked `P` or `N` and for the three classes that no world places.
 
 Prerequisites: [`worldcontent-classes.md`](worldcontent-classes.md), `wld-sound-effects.md` and `wld-sound-effects-schema.md` (the sound environment data and the editor's `SfxEnvironment`), `audio.md`, `movie_verify`/`cutscenes.md` (movies), `lighting.md` (flares are `CFlareRenderable`), `replication.md`.
 
@@ -26,7 +26,8 @@ Prerequisites: [`worldcontent-classes.md`](worldcontent-classes.md), `wld-sound-
 - **Export table.** Static sound 30 + 10 symbols, static vibration 19 + 8, environment sound 11 + 11, movie player 14 + 8, flare 16 + 8: **135**, 65 named.
 - **Member tables.** `SStaticSoundEntity` (19) and `...Properties` (13), `CEnvSFXEntity` (4) and `CEnvSFXProperties` (5), `SFlareEntity` (4) and `SFlareProperties` (7) are saved and match the data (script section 2). `SMoviePlayerentity` (6) and `SMoviePlayerProperties` (4) are declared but not saved; `CStaticVibrationEntity` has **no member table** (its members are visible only in the constructor and functions).
 - **Methods.** Read: the static sound's `GetNetBehavior`, `PreSendUpdate`, `PostReceiveUpdate`, `GetRelevantDistance`, `SetState`, `OnBoot`, `OnStep`, `Play`, `PlayOnce`, `PlayLooping`, `Stop`, `OnShutDown`, `StatePlayOnce`, `StatePlayLooping`, `StateStopLooping`, `OnPlayWaitingSoundBegin`; the flare's `OnBoot`, `OnShutDown`, `ExecuteDestruction`, `GetCoverage`, `GetBoundingBox` and its `OnCreate` clamps; the environment sound's `OnBoot`, the properties' `OnStretch`, `OnGetStretch`, `GetBoundingBox`; the movie player's `PlayOnce`, `Pause`, `Stop`; the vibration's `OnBoot`, `PlayOnce`, `PlayLooping`, `Stop`, constructor. Profiled: the `OnCreate` functions, `RenderRanges`, `OnUpdate`.
-- **Not checked:** nothing was run; the sound flags `SndFlags`, the 20 `SfxEnvironment` presets, `CVibroSource`, `CMovieChannel` and the editor drawing (`RenderRanges`) were not read.
+- **T01-179** read the static sound's `OnCreate`, `OnBoot`, `Play`, `PlayOnceWait`, `OnPlayWaitingSoundBegin`, `OnStep`, `OnPlayFadingSoundEnd` and `RenderRanges`.
+- **Not checked:** nothing was run; the 20 `SfxEnvironment` presets, `CVibroSource`, `CMovieChannel` and the editor drawing (`RenderRanges`) were not read.
 
 ## Layout / rules
 
@@ -39,7 +40,7 @@ Prerequisites: [`worldcontent-classes.md`](worldcontent-classes.md), `wld-sound-
 | 1 `@` | `en_hss` | the sound source | set |
 | 2 `@` | `en_hre` | editor renderable (a cone or sphere showing the ranges) | set |
 | 3 | `en_pbs` | the sound resource | set in all |
-| 4 | `en_ulSoundFlags` | `SndFlags`; bit 0 means looping | 3 (170), 7 (163), 2 (139), 6 (124), 0 (5), 1 (4), ...; equals the record's `ep_ulFlags` in all |
+| 4 | `en_ulSoundFlags` | `SndFlags` ([`audio.md`](audio.md)): 1 looping, 2 positional, 4 centred inside the hot spot | 3 (170), 7 (163), 2 (139), 6 (124), 0 (5), 1 (4), ...; equals the record's `ep_ulFlags` in all |
 | 5 | `en_bAutoPlay` | start by itself | 1 in 266, 0 in 344; equals the record |
 | 20..23 | `en_fPitch`, `en_fPitchRnd`, `en_fVolume`, `en_fFallOff` | pitch (0.25..1.5), random pitch (0..0.5), volume (0.1..1), fall-off (4..100,001) | equal the record in all |
 | 6 | `en_fSoundLength` | length of the sound | 0 in all (set at play) |
@@ -53,7 +54,14 @@ Prerequisites: [`worldcontent-classes.md`](worldcontent-classes.md), `wld-sound-
 
 **Record** (labels): "Sound", "Volume" (default 1), "Pitch" (1), "Random pitch" (0.01), "Hot Spot" (10; 0..100,000), "Fall Off" (100; 4..100,001), "Cone angle" (360; 120 in 6, 90 in 1), "Soft angle" (360), "Outside cone volume" (0; 1 in 441), "Flags" (3 by default), "Autoplay" (1 by default), "Delay autoplay" (1), "Parent part". `OnStretch(s)` (editor) sets one range member to |s| and scales the other by the same ratio, so hot spot and fall-off keep their proportion (P); `OnGetStretch` returns that member on all three axes.
 
-**State machine (R).** `SetState(n)` stores the state and runs: 1 `StatePlayOnce`: clamp the volume to 0..1, set the pitch, play the sound **non-looping** (flags with bit 0 cleared) and schedule `Stop` after the sound's length; 2 `OnPlayWaitingSoundBegin`: start the step handler, remember the start time, play non-looping, **clamp the fade-in to the sound's length (the fade-out is clamped too, P)**, schedule the end; during `OnStep` the volume is `min(elapsed / fadeIn, remaining / fadeOut, 1)` times the volume; 3 `StatePlayLooping`: play **looping** (bit 0 set) and remember the start time; 4 stop the channel; 5 `StateStopLooping`: **let the current loop finish**, scheduling the stop at the next multiple of the sound length. `OnBoot` (R): attach to the parent part's aspect if there is a parent; **if auto play is on, schedule the start after a random fraction (0 to 1) of `en_fDelayPlay` seconds**. `OnShutDown` stops the channel. The macro functions `PlayOnce`, `PlayOnceWait` (blocks the macro until the end), `PlayLooping`, `Stop`, `StopLooping` call `SetState(1, 2, 3, 4, 5)`; **each prints `Can't execute macro command "..." on static sound entity (ID %1) that has enabled AutoPlay option.` and does nothing when auto play is on** (R). `PostReceiveUpdate`: apply the net state when it differs; `PreSendUpdate` copies the state to the net state. `GetRelevantDistance` is the fall-off (R). `RenderRanges` draws the ranges in the editor (P). **Hooks overridden:** `OnCreate`, `OnUpdate`, `OnDelete`, `OnStep`, `GetNetBehavior`, `GetRelevantDistance`, `PreSendUpdate`, `PostReceiveUpdate`, `RenderRanges`, `OnShutDown`, `OnBoot`; new: `Play`, `SetState`, `OnPlayFadingSoundEnd`.
+**State machine (R).** `SetState(n)` stores the state and runs: 1 `StatePlayOnce`: clamp the volume to 0..1, set the pitch, play the sound **non-looping** (flags with bit 0 cleared) and schedule `Stop` after the sound's length; 2 `OnPlayWaitingSoundBegin`: start the step handler, remember the start time, play non-looping, **clamp each fade to the sound's length**, schedule the end; during `OnStep` the volume is `min(elapsed / fadeIn, remaining / fadeOut, 1)` times the volume; 3 `StatePlayLooping`: play **looping** (bit 0 set) and remember the start time; 4 stop the channel; 5 `StateStopLooping`: **let the current loop finish**, scheduling the stop at the next multiple of the sound length. `OnBoot` (R): attach to the parent part's aspect if there is a parent; **if auto play is on, schedule the start after a random fraction (0 to 1) of `en_fDelayPlay` seconds**. `OnShutDown` stops the channel. The macro functions `PlayOnce`, `PlayOnceWait` (blocks the macro until the end), `PlayLooping`, `Stop`, `StopLooping` call `SetState(1, 2, 3, 4, 5)`; **each prints `Can't execute macro command "..." on static sound entity (ID %1) that has enabled AutoPlay option.` and does nothing when auto play is on** (R). `PostReceiveUpdate`: apply the net state when it differs; `PreSendUpdate` copies the state to the net state. `GetRelevantDistance` is the fall-off (R). `RenderRanges` draws the ranges in the editor (P). **Hooks overridden:** `OnCreate`, `OnUpdate`, `OnDelete`, `OnStep`, `GetNetBehavior`, `GetRelevantDistance`, `PreSendUpdate`, `PostReceiveUpdate`, `RenderRanges`, `OnShutDown`, `OnBoot`; new: `Play`, `SetState`, `OnPlayFadingSoundEnd`.
+
+**Details (T01-179, medium).**
+
+- **Creation from the record.** Volume is held to 0..1, pitch to 0.1..10, random pitch to 0..1, hot spot and fall-off to 0 or more, the cone angle to 0..360, the soft angle to between the cone angle and 360, the outside volume to 0..1. The channel gets hot spot, fall-off, outside volume and the two angles.
+- **A plain play** (`Play`) sets the volume, sets the pitch with its random part and plays with the record's flags as they are; the macro states override bit 1.
+- **Macro wait.** `PlayOnceWait(fadeIn, fadeOut)` takes seconds (negative counts as 0), blocks the macro and sets state 2. The sound plays non-looping; the volume is re-set on every simulation step from the envelope above; when its length has passed, stepping stops, the macro resumes and the state returns to 0.
+- **Cone.** The angles are full angles in degrees. The editor draws, when the cone angle is 360 or more, two spheres with the hot spot and the fall-off as radii; else two cones, the cone angle reaching to the hot spot and the soft angle to the fall-off, in translucent yellow. Volume between the two angles: `audio.md`.
 
 ### 2. `CEnvSFXEntity`
 
@@ -82,7 +90,7 @@ From the constructor and functions (P): handles to a `CVibroSource` and an edito
 
 ## Open questions
 
-1. The static sound's sound flags (`SndFlags` bits: bit 0 looping; the others), the fades, `RenderRanges`, the editor cone: **T01-179**.
+1. ~~Static sound flags, fades, `RenderRanges`, editor cone.~~ **Answered (T01-179)**: section 1 and [`audio.md`](audio.md).
 2. The `SfxEnvironment` presets 0..19 and what `CSoundEnvironment` does at run time: **T01-180**.
 3. Who creates the movie player and the static vibration (editor catalogue, macro vocabulary) and their run-time use: **T01-181**.
 
