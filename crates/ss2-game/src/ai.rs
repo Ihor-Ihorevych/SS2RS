@@ -638,6 +638,8 @@ impl AiProfile {
             min_cos: self.min_cos,
             sight: SightParams {
                 max_distance: self.sight_range,
+                // T07-062: who can be shot through the back of a wall can be seen through it.
+                filter: ss2_physics::ballistics::ignore_collider(None),
                 ..SightParams::default()
             },
         }

@@ -460,6 +460,11 @@ impl Triangle {
         Self { a, b, c }
     }
 
+    /// The normal of the front, the side from which the corners run anticlockwise; not of unit length.
+    fn turned_normal(&self) -> Vec3 {
+        (self.b - self.a).cross(self.c - self.a)
+    }
+
     /// The box around the triangle.
     pub fn aabb(&self) -> Aabb {
         Aabb::new(
@@ -949,6 +954,8 @@ pub struct MeshHit {
 pub struct TriMesh {
     triangles: Vec<Triangle>,
     layers: Vec<Layers>,
+    /// The triangles that stop a shot at their front only ([`TriMesh::set_one_sided`]); empty: none.
+    one_sided: Vec<bool>,
     bvh: Bvh<u32>,
     dropped_degenerate: usize,
 }
@@ -991,6 +998,7 @@ impl TriMesh {
         let mut mesh = Self {
             triangles,
             layers,
+            one_sided: Vec::new(),
             bvh: Bvh::build(Vec::new()),
             dropped_degenerate,
         };
@@ -1055,11 +1063,37 @@ impl TriMesh {
         self.rebuild();
     }
 
+    /// Say which triangles have a front only, one entry per triangle (T07-062): the queries for shots
+    /// ([`TriMesh::raycast_front`], [`TriMesh::raycast_all_front`], [`TriMesh::sweep_sphere_front`]) pass through one
+    /// from behind. The front is the side from which the corners run anticlockwise. Every other query meets both
+    /// sides, and a triangle without an entry has two.
+    pub fn set_one_sided(&mut self, one_sided: Vec<bool>) {
+        self.one_sided = one_sided;
+    }
+
+    /// Whether what comes along `dir` meets triangle `i` from behind, where it has no face.
+    fn back_faces(&self, i: u32, dir: Vec3) -> bool {
+        self.one_sided.get(i as usize) == Some(&true)
+            && self.triangles[i as usize].turned_normal().dot(dir) > 0.0
+    }
+
     /// The nearest triangle the ray hits within `max_t`, among triangles on a layer of `mask`.
     pub fn raycast(&self, ray: &Ray, max_t: f32, mask: Layers) -> Option<MeshHit> {
+        self.nearest_hit(ray, max_t, mask, false)
+    }
+
+    /// [`TriMesh::raycast`] for a shot: through one-sided triangles from behind ([`TriMesh::set_one_sided`]).
+    pub fn raycast_front(&self, ray: &Ray, max_t: f32, mask: Layers) -> Option<MeshHit> {
+        self.nearest_hit(ray, max_t, mask, true)
+    }
+
+    fn nearest_hit(&self, ray: &Ray, max_t: f32, mask: Layers, front: bool) -> Option<MeshHit> {
         let mut found: Option<TriHit> = None;
         let (t, triangle) = self.bvh.query_ray(ray, max_t, mask, 0.0, &mut |i, best| {
             let hit = self.triangles[*i as usize].raycast(ray, best)?;
+            if front && self.back_faces(*i, ray.dir) {
+                return None;
+            }
             // The tree takes a hit only if it is nearer than the best so far (or the first): keep
             // `found` in step with that rule, so a tie never replaces the winner's details.
             if found.is_none() || hit.t < best {
@@ -1081,9 +1115,20 @@ impl TriMesh {
     /// **appended** to `out` nearest first; hits at the same distance (a ray through the seam of
     /// two triangles meets both) are ordered by triangle index.
     pub fn raycast_all(&self, ray: &Ray, max_t: f32, mask: Layers, out: &mut Vec<MeshHit>) {
+        self.all_hits(ray, max_t, mask, false, out);
+    }
+
+    /// [`TriMesh::raycast_all`] for a shot: through one-sided triangles from behind ([`TriMesh::set_one_sided`]).
+    pub fn raycast_all_front(&self, ray: &Ray, max_t: f32, mask: Layers, out: &mut Vec<MeshHit>) {
+        self.all_hits(ray, max_t, mask, true, out);
+    }
+
+    fn all_hits(&self, ray: &Ray, max_t: f32, mask: Layers, front: bool, out: &mut Vec<MeshHit>) {
         let start = out.len();
         self.bvh.query_ray(ray, max_t, mask, 0.0, &mut |i, _| {
-            if let Some(hit) = self.triangles[*i as usize].raycast(ray, max_t) {
+            if let Some(hit) = self.triangles[*i as usize].raycast(ray, max_t)
+                && !(front && self.back_faces(*i, ray.dir))
+            {
                 out.push(MeshHit {
                     t: hit.t,
                     point: hit.point,
@@ -1107,7 +1152,7 @@ impl TriMesh {
         reach: Vec3,
         delta: Vec3,
         mask: Layers,
-        test: impl Fn(&Triangle) -> Option<SweepHit>,
+        test: impl Fn(u32, &Triangle) -> Option<SweepHit>,
     ) -> Option<(SweepHit, u32)> {
         let len = delta.length();
         let mut found: Option<(SweepHit, u32, f32)> = None;
@@ -1122,7 +1167,7 @@ impl TriMesh {
         if len <= 1e-12 {
             let region = Aabb::from_center_half(center, reach);
             self.bvh.query_aabb(&region, mask, &mut |i| {
-                if let Some(h) = test(&self.triangles[*i as usize]) {
+                if let Some(h) = test(*i, &self.triangles[*i as usize]) {
                     offer(h, *i, 0.0);
                 }
             });
@@ -1130,7 +1175,7 @@ impl TriMesh {
             let ray = Ray::new(center, delta)?;
             self.bvh
                 .query_ray(&ray, len, mask, reach.max_element(), &mut |i, best| {
-                    let hit = test(&self.triangles[*i as usize])?;
+                    let hit = test(*i, &self.triangles[*i as usize])?;
                     let distance = hit.t * len;
                     if distance > best {
                         return None;
@@ -1156,8 +1201,31 @@ impl TriMesh {
         if !center.is_finite() || !delta.is_finite() || !radius.is_finite() || radius < 0.0 {
             return None;
         }
-        self.first_touch(center, Vec3::splat(radius), delta, mask, |t| {
+        self.first_touch(center, Vec3::splat(radius), delta, mask, |_, t| {
             t.sweep_sphere(center, radius, delta)
+        })
+    }
+
+    /// [`TriMesh::sweep_sphere`] for a projectile: a one-sided triangle ([`TriMesh::set_one_sided`]) is touched only
+    /// while the middle of the sphere starts in front of it.
+    pub fn sweep_sphere_front(
+        &self,
+        center: Vec3,
+        radius: f32,
+        delta: Vec3,
+        mask: Layers,
+    ) -> Option<(SweepHit, u32)> {
+        /// What lies on a face and has sunk in by rounding is still in front of it.
+        const GIVE: f32 = 1e-3;
+        if !center.is_finite() || !delta.is_finite() || !radius.is_finite() || radius < 0.0 {
+            return None;
+        }
+        self.first_touch(center, Vec3::splat(radius), delta, mask, |i, t| {
+            let behind = self.one_sided.get(i as usize) == Some(&true)
+                && t.turned_normal()
+                    .try_normalize()
+                    .is_some_and(|n| n.dot(center - t.a) < -GIVE);
+            (!behind).then(|| t.sweep_sphere(center, radius, delta))?
         })
     }
 
@@ -1187,7 +1255,7 @@ impl TriMesh {
         // rounding) skips the triangles it cannot reach before the exact test.
         let start = Aabb::new(a.min(b), a.max(b)).expanded(radius + 1e-3);
         let swept = start.union(&Aabb::new(start.min + delta, start.max + delta));
-        self.first_touch((a + b) * 0.5, reach, delta, mask, |t| {
+        self.first_touch((a + b) * 0.5, reach, delta, mask, |_, t| {
             if !t.aabb().overlaps(&swept) {
                 return None;
             }
@@ -1212,7 +1280,7 @@ impl TriMesh {
         {
             return None;
         }
-        self.first_touch(center, half, delta, mask, |t| {
+        self.first_touch(center, half, delta, mask, |_, t| {
             t.sweep_aabb(center, half, delta)
         })
     }

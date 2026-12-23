@@ -52,11 +52,13 @@ use ss2_core::math::Vec3;
 /// The default filter, but ignoring `exclude` (the shooter's own collider) when it is `Some` —
 /// every ray or sweep a weapon casts starts at the shooter's own body, and the shooter must never
 /// hit itself (`docs/re/hitscan-shot.md` section 5.1: the ray's "owner as the avatar, never hit by
-/// its own ray"). `None` is the plain default filter (nothing excluded).
+/// its own ray"). `None` excludes nothing. A face of the level stops a shot at its front only, as in the original
+/// (T07-062): its back is not drawn, and what is not seen does not stop a bullet.
 #[must_use]
 pub fn ignore_collider(exclude: Option<ColliderId>) -> QueryFilter {
     QueryFilter {
         exclude,
+        front_only: true,
         ..QueryFilter::default()
     }
 }
@@ -149,6 +151,7 @@ pub fn splash_query(
                     statics: filter.statics,
                     dynamics: true,
                     mask: filter.mask,
+                    front_only: filter.front_only,
                 };
                 Ray::new(centre, position - centre)
                     .is_none_or(|ray| world.raycast(&ray, distance - 1e-3, &los_filter).is_none())

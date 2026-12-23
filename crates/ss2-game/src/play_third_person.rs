@@ -121,7 +121,7 @@ impl PlaySession {
         let start = camera.position + forward * ((camera.position - eye).length() * AIM_START);
         if let Some(hit) = Ray::new(start, forward).and_then(|ray| {
             self.physics
-                .raycast(&ray, VIEW_RAY_DISTANCE, &QueryFilter::default())
+                .raycast(&ray, VIEW_RAY_DISTANCE, &ballistics::ignore_collider(None))
         }) {
             self.third_person.aim_distance = hit.distance;
         }

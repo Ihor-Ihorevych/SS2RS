@@ -4,7 +4,8 @@
 //! space by its transform, goes into one triangle mesh with one physics material. Collidable
 //! animated placements ([`LevelScene::skinned_instances`]) add their model's collision in the bind
 //! pose: the collision does not follow the animation. Mirrored placements need no special care:
-//! the queries treat triangles as two-sided.
+//! the queries treat triangles as two-sided, but for those of shots
+//! ([`front_only`](ss2_physics::query::QueryFilter::front_only)), which pass a model's one-sided faces from behind.
 //!
 //! ```
 //! use ss2_core::math::Vec3;
@@ -211,6 +212,7 @@ pub fn build_static(scene: &LevelScene) -> Result<QueryWorld> {
     // The physical material of each triangle: 1 plus its place in `physical_materials`, 0 for none.
     let table = physical_materials(scene);
     let mut materials: Vec<PhysMaterialId> = Vec::new();
+    let mut one_sided: Vec<bool> = Vec::new();
     let mut later: Vec<(Range<u32>, bool)> = Vec::new();
     for p in &placed(scene)? {
         let base = u32::try_from(positions.len())
@@ -234,7 +236,9 @@ pub fn build_static(scene: &LevelScene) -> Result<QueryWorld> {
         let first = u32::try_from(materials.len()).unwrap_or(u32::MAX);
         for (t, corners) in p.triangles() {
             indices.extend(corners.map(|x| base + x));
-            let local = p.collision.surfaces.triangles.get(t).copied().unwrap_or(0);
+            let surfaces = &p.collision.surfaces;
+            one_sided.push(surfaces.one_sided.get(t).copied().unwrap_or(false));
+            let local = surfaces.triangles.get(t).copied().unwrap_or(0);
             materials.push(
                 usize::from(local)
                     .checked_sub(1)
@@ -247,7 +251,8 @@ pub fn build_static(scene: &LevelScene) -> Result<QueryWorld> {
             later.push((first..end, false));
         }
     }
-    let mesh = TriMesh::new(&positions, &indices).map_err(|e| bad(e.to_string()))?;
+    let mut mesh = TriMesh::new(&positions, &indices).map_err(|e| bad(e.to_string()))?;
+    mesh.set_one_sided(one_sided);
     let mut world = QueryWorld::new();
     world
         .set_static(mesh, materials)

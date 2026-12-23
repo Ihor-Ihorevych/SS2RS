@@ -69,6 +69,9 @@ pub struct CollisionSurfaces {
     /// One entry per triangle: 0 for no material, else 1 plus an index into `materials`. Empty: no triangle has
     /// one.
     pub triangles: Vec<u16>,
+    /// One entry per triangle: it has a front only, and a shot passes it from behind (T07-062). Empty: every triangle
+    /// has two sides.
+    pub one_sided: Vec<bool>,
 }
 
 impl CollisionData {

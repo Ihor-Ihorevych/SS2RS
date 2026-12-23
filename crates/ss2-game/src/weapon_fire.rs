@@ -108,6 +108,7 @@ fn muzzle_wall(eye: Placement, offset: Vec3, world: &dyn SpatialQuery) -> Option
     let along = eye.orientation * offset / length;
     let solid = QueryFilter {
         dynamics: false,
+        front_only: true,
         ..QueryFilter::default()
     };
     ray_hit(world, eye.position, along, length, &solid).map(|hit| (hit.distance, along))

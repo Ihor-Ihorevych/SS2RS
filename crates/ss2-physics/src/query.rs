@@ -58,6 +58,9 @@ pub struct QueryFilter {
     pub statics: bool,
     /// Look at the moving colliders.
     pub dynamics: bool,
+    /// The query is a shot's (or looks along one): a ray and a sphere cast pass through the static world's one-sided
+    /// triangles from behind ([`TriMesh::set_one_sided`], T07-062). Other shapes do not look at it.
+    pub front_only: bool,
 }
 
 impl Default for QueryFilter {
@@ -68,6 +71,7 @@ impl Default for QueryFilter {
             exclude: None,
             statics: true,
             dynamics: true,
+            front_only: false,
         }
     }
 }
@@ -773,7 +777,11 @@ impl SpatialQuery for QueryWorld {
         let mut best: Option<Hit> = None;
         if filter.statics
             && let Some(mesh) = &self.statics
-            && let Some(h) = mesh.raycast(ray, max_distance, filter.mask)
+            && let Some(h) = if filter.front_only {
+                mesh.raycast_front(ray, max_distance, filter.mask)
+            } else {
+                mesh.raycast(ray, max_distance, filter.mask)
+            }
         {
             best = Some(Hit {
                 distance: h.t,
@@ -821,7 +829,11 @@ impl SpatialQuery for QueryWorld {
             && let Some(mesh) = &self.statics
         {
             let mut hits = Vec::new();
-            mesh.raycast_all(ray, max_distance, filter.mask, &mut hits);
+            if filter.front_only {
+                mesh.raycast_all_front(ray, max_distance, filter.mask, &mut hits);
+            } else {
+                mesh.raycast_all(ray, max_distance, filter.mask, &mut hits);
+            }
             out.extend(hits.into_iter().map(|h| Hit {
                 distance: h.t,
                 point: h.point,
@@ -874,9 +886,12 @@ impl SpatialQuery for QueryWorld {
             let mask = filter.mask;
             // The sweep, the triangle and the contact point on it.
             let swept = match *shape {
-                Shape::Sphere { radius } => mesh
-                    .sweep_sphere(from, radius, delta, mask)
-                    .map(|(s, i)| (s, i, s.position - s.normal * radius)),
+                Shape::Sphere { radius } => if filter.front_only {
+                    mesh.sweep_sphere_front(from, radius, delta, mask)
+                } else {
+                    mesh.sweep_sphere(from, radius, delta, mask)
+                }
+                .map(|(s, i)| (s, i, s.position - s.normal * radius)),
                 Shape::Capsule {
                     half_height,
                     radius,
@@ -1065,6 +1080,53 @@ mod tests {
         let mut w = QueryWorld::new();
         w.set_static(mesh, vec![GRASS, METAL]).unwrap();
         w
+    }
+
+    /// T07-062: a shot passes a one-sided wall from behind, and only a shot does.
+    #[test]
+    fn a_shot_passes_the_back_of_a_one_sided_face_and_nothing_else_does() {
+        let v = [
+            Vec3::new(-5.0, 0.0, -5.0),
+            Vec3::new(5.0, 0.0, -5.0),
+            Vec3::new(5.0, 0.0, 5.0),
+            Vec3::new(-5.0, 0.0, 5.0),
+        ];
+        // The half towards -X and +Z has its front above; the other has two sides.
+        let mut mesh = TriMesh::new(&v, &[0, 2, 1, 0, 3, 2]).unwrap();
+        mesh.set_one_sided(vec![false, true]);
+        let mut w = QueryWorld::new();
+        w.set_static(mesh, vec![GRASS, METAL]).unwrap();
+        let shot = QueryFilter {
+            front_only: true,
+            ..QueryFilter::default()
+        };
+        let any = QueryFilter::default();
+        let (one, two) = (Vec3::new(-2.0, 0.0, 2.0), Vec3::new(2.0, 0.0, -2.0));
+        for (at, filter, up_stops) in [(one, shot, false), (one, any, true), (two, shot, true)] {
+            for (side, stops) in [(Vec3::Y, true), (Vec3::NEG_Y, up_stops)] {
+                let (from, way) = (at + side * 2.0, side * -4.0);
+                let ray = Ray::new(from, way).unwrap();
+                assert_eq!(
+                    w.raycast(&ray, 4.0, &filter).is_some(),
+                    stops,
+                    "{at} {side}"
+                );
+                let mut all = Vec::new();
+                w.raycast_all(&ray, 4.0, &filter, &mut all);
+                assert_eq!(!all.is_empty(), stops, "all: {at} {side}");
+                let ball = Shape::Sphere { radius: 0.1 };
+                let cast = w.shapecast(&ball, from, way, &filter).unwrap();
+                assert_eq!(cast.is_some(), stops, "ball: {at} {side}");
+            }
+        }
+        // What lies on the face still lies on it.
+        let ball = Shape::Sphere { radius: 0.1 };
+        let resting = one + Vec3::Y * -0.0005;
+        assert!(
+            w.shapecast(&ball, resting, Vec3::NEG_Y, &shot)
+                .unwrap()
+                .is_some()
+        );
     }
 
     fn collider(id: u64, shape: Shape, position: Vec3, layers: Layers) -> DynamicCollider {

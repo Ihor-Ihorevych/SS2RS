@@ -153,6 +153,7 @@ impl GameplayWorld {
             statics: false,
             dynamics: true,
             exclude: None,
+            front_only: false,
         };
         let found: Vec<(EntityId, Option<Riding>)> = self
             .items

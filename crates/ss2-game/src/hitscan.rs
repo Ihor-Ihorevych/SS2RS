@@ -231,6 +231,7 @@ fn thick_hit(
     let to_body = hit.point - centre;
     let geometry = QueryFilter {
         dynamics: false,
+        front_only: true,
         ..QueryFilter::default()
     };
     let blocked = ray_hit(world, centre, to_body, to_body.length() - 0.01, &geometry);
