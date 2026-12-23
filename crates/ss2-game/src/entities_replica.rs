@@ -385,6 +385,20 @@ impl GameplayWorld {
             .unwrap_or_else(|| EntityId::from_u64(host))
     }
 
+    /// Seat a player of a replica (`None`: he sits nowhere) as the host says (T08-091).
+    pub(crate) fn replica_seat(&mut self, player: EntityId, seat: Option<(EntityId, usize)>) {
+        self.rides.set_player(player, seat);
+    }
+
+    /// The shots the host says `ride` has left for each fire key (T08-091).
+    pub(crate) fn replica_ride_ammo(&mut self, ride: EntityId, left: [Option<i64>; 2]) {
+        if let Some(puppet) = self.puppets.get_mut(&ride) {
+            for (slot, left) in puppet.script.ammo.iter_mut().zip(left) {
+                *slot = left;
+            }
+        }
+    }
+
     /// Copy the sounds and lines for the co-op clients while `on` (T08-037); zero cost off.
     pub fn net_tap(&mut self, on: bool) {
         self.sounds.set_tap(on);

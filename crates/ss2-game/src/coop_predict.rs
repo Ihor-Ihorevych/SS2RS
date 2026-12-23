@@ -240,6 +240,7 @@ fn step_local(s: &mut PlaySession, input: &NetInput, dt: f32) {
 pub(super) fn predict(s: &mut PlaySession, tick: u32, input: &NetInput, dt: f32) {
     s.mechanisms_for(tick, false);
     step_local_among(s, tick, input, dt);
+    s.advance_riders(dt);
     s.feel_cold(dt);
     s.gameplay_mut().replica_advance(dt);
     // T08-078: the fades of the host's music run here (`update` steps them on a host only).
@@ -266,6 +267,11 @@ pub(super) fn predict(s: &mut PlaySession, tick: u32, input: &NetInput, dt: f32)
 /// The host's word about the local player, after its input `acked`; the active seat of `s` is the
 /// local player.
 pub(super) fn reconcile(s: &mut PlaySession, acked: u32, host: &PlayerNet) {
+    // T08-091: in a ride nothing is predicted.
+    if s.in_ride() {
+        s.forget_predictions();
+        return;
+    }
     let Some(mut pred) = s.replica.as_mut().map(|r| std::mem::take(&mut r.predict)) else {
         return;
     };
@@ -731,6 +737,16 @@ impl PlaySession {
         w.items.push_some(tick, &placed(&world.items), &destroyed);
     }
 
+    /// The local player was put somewhere else: what was predicted before means nothing (T08-091).
+    pub(super) fn forget_predictions(&mut self) {
+        let local = self.active;
+        if let Some(r) = self.replica.as_mut().filter(|r| r.local == local) {
+            r.predict.history.clear();
+            r.predict.base = None;
+            r.predict.offset = Vec3::ZERO;
+        }
+    }
+
     /// Put the remote players and the puppets where the interpolators say they are at the render
     /// time (or at the newest snapshot without one).
     pub(super) fn place_remote(&mut self) {
@@ -801,6 +817,12 @@ impl PlaySession {
                 continue;
             }
             self.as_player(slot, |s| {
+                // T08-091: one in a ride is where the ride is.
+                if s.in_ride() {
+                    s.camera.set_view(pose.yaw, pose.pitch);
+                    s.follow_the_ride();
+                    return;
+                }
                 s.teleport(pose.feet);
                 s.walker.velocity = pose.velocity;
                 s.walker.grounded = pose.grounded;

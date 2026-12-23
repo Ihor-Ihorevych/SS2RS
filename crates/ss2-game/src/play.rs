@@ -1213,6 +1213,11 @@ impl PlaySession {
             };
         }
         match self.mode {
+            // T08-091: on a co-op client the ride is the host's.
+            Mode::Walk if self.drive.is_some() && !host => {
+                self.sit_in_ride(input, dt);
+                self.leave_water();
+            }
             Mode::Walk if self.drive.is_some() => {
                 self.step_ride(input, dt);
                 self.leave_water();

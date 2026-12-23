@@ -33,6 +33,10 @@ use ss2_render_api::Camera;
 use ss2_sim::EntityId;
 
 use super::{PLAYER_TARGET, PlayInput, PlaySession};
+#[path = "play_ride_net.rs"]
+mod net;
+pub use net::{RideNet, RidePhase};
+
 /// How long nothing hurts a player who has just left a ride, seconds (T09-774).
 const AFTER_RIDE_PROTECTION: f32 = 1.0;
 use crate::aim;
@@ -209,6 +213,13 @@ impl PlaySession {
         self.gameplay.ride_of(self.me()).map(|(ride, _)| ride)
     }
 
+    /// Whether the player in `slot` sits in a ride (T08-091).
+    #[must_use]
+    pub fn seat_rides(&self, slot: crate::coop::PlayerSlot) -> bool {
+        let rider = crate::entities::player_entity_id(u32::from(slot.0));
+        self.gameplay.ride_of(rider).is_some()
+    }
+
     /// The use key as far as rides go: get out of the ride, or into the one whose free seat the
     /// view points nearest to ([`crate::entities::GameplayWorld::ride_to_board`]). Returns the
     /// ride, `None` when the key was not about a ride.
@@ -243,16 +254,30 @@ impl PlaySession {
     /// Start the entering (or exiting) sequence of the player's seat; one that takes no time
     /// (the seat has none, or the player's model none of its clips) ends at once.
     fn start_sequence(&mut self, exiting: bool) {
-        let Some((ride, seat)) = self.gameplay.ride_of(self.me()) else {
+        if self.gameplay.ride_of(self.me()).is_none() {
+            return;
+        }
+        let Some(steps) = self.sequence_steps(exiting) else {
+            if exiting {
+                self.dismount();
+            }
             return;
         };
-        let Some(seat) = self
-            .gameplay
-            .ride_profile(ride)
-            .and_then(|p| p.seats.get(seat).cloned())
-        else {
-            return;
-        };
+        if let Some(drive) = self.drive.as_mut() {
+            drive.sequence = Some(Sequence {
+                exiting,
+                steps,
+                elapsed: 0.0,
+            });
+            drive.spin = 0.0;
+        }
+    }
+
+    /// The steps of getting on (or off) the player's seat and their lengths; `None` when they take no time.
+    fn sequence_steps(&self, exiting: bool) -> Option<Vec<(RideAnim, f32)>> {
+        let (ride, seat) = self.gameplay.ride_of(self.me())?;
+        let profile = self.gameplay.ride_profile(ride)?;
+        let seat = profile.seats.get(seat)?;
         let clips = self.rider_clips.clone();
         let length = |name: &str| {
             clips
@@ -269,21 +294,7 @@ impl PlaySession {
         .iter()
         .map(|step| (step.clone(), length(&step.rider)))
         .collect();
-        let sequence = Sequence {
-            exiting,
-            steps,
-            elapsed: 0.0,
-        };
-        if sequence.seconds() <= 0.0 {
-            if exiting {
-                self.dismount();
-            }
-            return;
-        }
-        if let Some(drive) = self.drive.as_mut() {
-            drive.sequence = Some(sequence);
-            drive.spin = 0.0;
-        }
+        (steps.iter().map(|(_, s)| s).sum::<f32>() > 0.0).then_some(steps)
     }
 
     /// The ride the use key would get the player into now (T09-169: the HUD's prompt): the one

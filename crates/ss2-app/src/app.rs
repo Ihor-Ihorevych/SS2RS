@@ -3829,9 +3829,14 @@ impl App {
                             .player_info(*slot)
                             .map_or((None, None), |i| (i.held_weapon, i.held_left_weapon));
                         let cache = &mut playing.puppet_cache;
+                        let draws = &playing.puppet_draws;
                         let time = playing.animation_time;
-                        let posed = playing.session.as_seat(*slot, |s| {
-                            body.update(renderer, vfs, cache, s, (held, left), time)
+                        // T08-091: one in a ride sits on its seat.
+                        let posed = playing.session.as_seat(*slot, |s| match s.rider_pose() {
+                            Some(pose) => {
+                                body.update_riding(renderer, cache, draws, s, &pose, time)
+                            }
+                            None => body.update(renderer, vfs, cache, s, (held, left), time),
                         });
                         if let Some(Err(e)) = posed {
                             tracing::warn!(error = %e, ?slot, "a player's body not posed");
@@ -3861,8 +3866,9 @@ impl App {
                         .player_body
                         .tool_batches(&playing.puppet_cache, hands_busy),
                 );
-                for body in playing.seat_bodies.values() {
-                    held.extend(body.tool_batches(&playing.puppet_cache, false));
+                for (slot, body) in &playing.seat_bodies {
+                    let riding = playing.session.seat_rides(*slot);
+                    held.extend(body.tool_batches(&playing.puppet_cache, riding));
                 }
                 // T04-056: the projectiles' bodies, their solid parts with the world too.
                 let mut bodies = match (self.renderer.as_mut(), self.levels.vfs()) {
