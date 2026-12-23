@@ -38,6 +38,7 @@ mod author.
 - The beam gun's beam is seen from outside too: a teammate's in co-op, and your own in the third-person view.
 - Co-op: choose who you play as. CHARACTER on the multiplayer screen offers the game's eight characters (and those a mod adds), and the others see you as the one you chose.
 - Wind and updraughts now move rockets, bolts and some pieces of broken things too, and each projectile is pushed by its own weight.
+- Sound: choose the output device on the audio page of the options; 5.1 and 7.1 speaker setups now get sounds from the side they come from (music and menu sounds stay in front).
 - Languages: a Language row on the Game page of the options. Automatic takes the language of the install or of your system, so a German system now reads the install's German level descriptions; the first-run wizard and the language row are in German too, and translation tables now reach the menus, Netricsa, the script lines and the loading screen. Choose english to keep English.
 - Developer console: in single player `sv_cheats 1` allows `god`, `noclip`, `notarget`, `give`, `killall` and `skip` (the level then counts as cheated), `r_debug` switches the debug boxes, and F12 screenshots show the console and overlays.
 - Co-op: the host sets the rules before the game starts, on COOPERATIVE SETTINGS and COOPERATIVE ITEM SETTINGS: lives, friendly fire, respawn in place, infinite ammo, how many and how tough the enemies are, which items stay for the others, and whether there are Serious Bombs.

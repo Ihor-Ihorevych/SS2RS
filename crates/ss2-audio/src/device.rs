@@ -13,9 +13,10 @@
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::ring::RingReader;
+use crate::speakers::read_frames;
 
 /// Why a device could not be opened or was lost.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,6 +39,9 @@ pub struct DeviceCounters {
     pub callbacks: AtomicU64,
     /// Frames handed to the device.
     pub frames_played: AtomicU64,
+    /// The time from the last data callback to the moment its first frame plays, as the audio API predicts it, in
+    /// microseconds; 0 when the API has said nothing.
+    pub delay_us: AtomicU64,
 }
 
 /// What the mixer thread asks of a device.
@@ -45,6 +49,9 @@ pub struct DeviceCounters {
 pub struct DeviceRequest {
     /// The device buffer size to ask for, in frames at the device's rate; the device may clamp it or ignore it. 0: the driver's.
     pub buffer_frames: u32,
+    /// The name of the output device to open (as [`CpalBackend::output_device_names`] lists it); `None`: the system's default.
+    /// A device of that name that is not there is an error: the engine then asks again for the default.
+    pub device: Option<String>,
     /// Where the device side reports.
     pub counters: Arc<DeviceCounters>,
 }
@@ -56,7 +63,8 @@ pub struct OpenedDevice {
     pub name: String,
     /// Frames per second the device plays at: the ring must be filled at this rate.
     pub sample_rate: u32,
-    /// Channels of the device (stereo is mapped to the first two, or mixed down for one).
+    /// Channels of the device: 6 and 8 are fed as 5.1 and 7.1 ([`Speakers`](crate::Speakers)), one gets the mean of left and
+    /// right, any other count takes stereo on the first two.
     pub channels: u16,
     /// The buffer size in frames it was opened with, when known.
     pub buffer_frames: Option<u32>,
@@ -120,6 +128,10 @@ struct NullState {
     captured: Vec<f32>,
     opens: usize,
     drained_frames: u64,
+    /// The named devices this null "system" has besides its default.
+    devices: Vec<String>,
+    channels: u16,
+    delay: Duration,
 }
 
 /// A headless output: it "plays" by taking frames from the ring and, if asked, keeping them. Cloning gives another handle to the
@@ -152,6 +164,9 @@ impl NullDevice {
                 captured: Vec::new(),
                 opens: 0,
                 drained_frames: 0,
+                devices: Vec::new(),
+                channels: 2,
+                delay: Duration::ZERO,
             })),
         }
     }
@@ -175,7 +190,17 @@ impl NullDevice {
         self.lock().demand += frames;
     }
 
-    /// Keep what is played (interleaved stereo at the device rate), up to ten minutes at 48 kHz.
+    /// The channels the device opens with next (2 at first; 6 and 8 are surround).
+    pub fn set_channels(&self, channels: u16) {
+        self.lock().channels = channels.max(1);
+    }
+
+    /// The callback-to-playback delay the device claims, as a real audio API does (none at first).
+    pub fn set_delay(&self, delay: Duration) {
+        self.lock().delay = delay;
+    }
+
+    /// Keep what is played (interleaved in the device's channels at its rate), up to ten minutes of 48 kHz stereo.
     pub fn set_capture(&self, on: bool) {
         self.lock().capture = on;
     }
@@ -187,7 +212,8 @@ impl NullDevice {
 
     /// How many frames have been captured.
     pub fn captured_frames(&self) -> usize {
-        self.lock().captured.len() / 2
+        let s = self.lock();
+        s.captured.len() / usize::from(s.channels)
     }
 
     /// Frames taken from the ring since creation (captured or not).
@@ -209,6 +235,16 @@ impl NullDevice {
     /// The rate the device opens at next (a device that comes back with another rate).
     pub fn set_rate(&self, rate: u32) {
         self.lock().rate = rate;
+    }
+
+    /// The named devices that can be asked for besides the default (none at first).
+    pub fn set_devices(&self, names: &[&str]) {
+        self.lock().devices = names.iter().map(|n| (*n).to_owned()).collect();
+    }
+
+    /// The named devices, as [`set_devices`](Self::set_devices) gave them.
+    pub fn device_names(&self) -> Vec<String> {
+        self.lock().devices.clone()
     }
 
     /// How many times the device was opened.
@@ -247,18 +283,30 @@ impl OutputBackend for NullBackend {
         if !s.available {
             return Err(DeviceError("the null device is unplugged".to_owned()));
         }
+        if let Some(name) = &request.device
+            && !s.devices.contains(name)
+        {
+            return Err(DeviceError(format!("there is no output device {name:?}")));
+        }
         s.lost = false;
         s.opens += 1;
-        let rate = s.rate;
+        let (rate, channels, delay) = (s.rate, s.channels, s.delay);
         drop(s);
+        request
+            .counters
+            .delay_us
+            .store(delay.as_micros() as u64, Ordering::Relaxed);
         self.reader = Some(reader);
         self.last = Some(Instant::now());
         self.owed = 0.0;
         self.counters = Some(Arc::clone(&request.counters));
         Ok(OpenedDevice {
-            name: "null device".to_owned(),
+            name: request
+                .device
+                .clone()
+                .unwrap_or_else(|| "null device".to_owned()),
             sample_rate: rate,
-            channels: 2,
+            channels,
             buffer_frames: None,
         })
     }
@@ -282,16 +330,17 @@ impl OutputBackend for NullBackend {
             std::mem::take(&mut s.demand)
         };
         let capture = s.capture;
-        let room = s.capture_limit_frames.saturating_sub(s.captured.len() / 2);
+        let channels = usize::from(s.channels);
+        let limit = s.capture_limit_frames * 2;
+        let room = limit.saturating_sub(s.captured.len());
         let mut kept = Vec::new();
-        let got = reader.read_with(wanted, |l, r| {
+        let got = read_frames(reader, channels, wanted, |frame| {
             if capture {
-                kept.push(l);
-                kept.push(r);
+                kept.extend((0..channels).map(|i| frame.get(i).copied().unwrap_or(0.0)));
             }
         });
         if capture {
-            kept.truncate(room * 2);
+            kept.truncate(room - room % channels);
             s.captured.extend_from_slice(&kept);
         }
         s.drained_frames += got as u64;
@@ -351,6 +400,7 @@ mod tests {
             .open(
                 &DeviceRequest {
                     buffer_frames: 0,
+                    device: None,
                     counters: counters(),
                 },
                 r,
@@ -379,6 +429,7 @@ mod tests {
         let mut backend = dev.backend();
         let req = DeviceRequest {
             buffer_frames: 0,
+            device: None,
             counters: counters(),
         };
         let (_w, r) = frame_ring(8);
@@ -407,6 +458,7 @@ mod tests {
             .open(
                 &DeviceRequest {
                     buffer_frames: 0,
+                    device: None,
                     counters: Arc::clone(&c),
                 },
                 r,
