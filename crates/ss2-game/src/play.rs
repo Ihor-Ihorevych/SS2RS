@@ -974,6 +974,9 @@ impl PlaySession {
             self.last_explosions = if dt > 0.0 {
                 // T09-395: a force field in the level pushes the grenades in the air.
                 self.gameplay.push_projectiles(&mut self.projectiles, dt);
+                // T07-067: the water lifts and slows those that fall.
+                self.gameplay
+                    .soak_projectiles(&mut self.projectiles, self.scene.gravity, dt);
                 // T08-041: the other living players of a team, each with an id of its own.
                 if self.is_coop() {
                     let me = self.active;
@@ -2902,13 +2905,16 @@ impl PlaySession {
         }
     }
 
-    /// Whether the use key would take a prop now (the prompt "press to take", T09-176).
+    /// Whether the view rests on a prop that says it can be taken now (the prompt "press to take",
+    /// T09-176): the original says so only of a prop whose flags ask for the message (T09-124); any
+    /// other that can be taken is taken without a word.
     #[must_use]
     pub fn prop_to_take_in_view(&self) -> bool {
         self.riding().is_none()
             && self.vitals.is_alive()
             && self.gameplay.carried_prop().is_none()
-            && matches!(self.used_in_view(), Some(InView::Take(_)))
+            && matches!(self.used_in_view(), Some(InView::Take(prop))
+                if self.gameplay.prop(prop).is_some_and(|p| p.says_take()))
     }
 
     /// How far the use key reaches from the eye (`CPlayerBrainEntity::GetUsageDistance`, T09-731): the

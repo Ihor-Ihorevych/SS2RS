@@ -33,7 +33,15 @@ pub(super) fn walk_among(
     // T07-068: the free props at his side he pushes, and does not walk into.
     let pushed;
     let input = if dt.is_finite() && dt > 0.0 {
-        pushed = push_props(walker, gameplay, cfg, input, height, dt.min(MAX_FRAME));
+        pushed = push_props(
+            walker,
+            gameplay,
+            world,
+            cfg,
+            input,
+            height,
+            dt.min(MAX_FRAME),
+        );
         &pushed
     } else {
         input
@@ -141,6 +149,7 @@ impl Wanted {
 fn push_props(
     walker: &mut Walker,
     gameplay: &mut GameplayWorld,
+    world: &dyn SpatialQuery,
     cfg: &WalkConfig,
     input: &WalkInput,
     height: f32,
@@ -159,7 +168,7 @@ fn push_props(
         wish,
     } = Wanted::of(walker, cfg, input);
     for (id, way, into) in prop_push::pushes(wanted, feet, height, &props) {
-        gameplay.push_prop(id, way, into, dt);
+        gameplay.push_prop(id, way, into, dt, world);
     }
     let allowed = prop_push::limit(wanted, feet, height, &props, dt);
     let velocity = prop_push::limit(walker.velocity, feet, height, &props, dt);

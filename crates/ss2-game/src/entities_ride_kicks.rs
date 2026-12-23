@@ -339,18 +339,18 @@ impl GameplayWorld {
             });
             out.kicked += 1;
             struck = true;
-            kicked_at = Some((id, direction));
+            kicked_at = Some((id, direction, near));
         }
         // T09-124: a kicked prop is thrown off as a body: the kick's impulse, swung out and raised
         // as a character's is (a prop that is not free forgets it).
-        if let Some((id, direction)) = kicked_at {
+        if let Some((id, direction, near)) = kicked_at {
             let impulse = kick.push(direction, forward, 1.0);
             if let Some(prop) = self
                 .props
                 .values_mut()
                 .find(|p| DamageTarget::target_id(*p) == id && !p.carried)
             {
-                prop.push += impulse;
+                prop.strike(near, impulse);
             }
         }
         if struck && let Some(kicker) = self.puppets.get_mut(&ride) {
