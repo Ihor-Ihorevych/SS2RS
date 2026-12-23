@@ -6,9 +6,9 @@
 //! is its ordinary one, with its blast.
 //!
 //! Projectiles are in no collision world: nothing else in the game may bump into them. So the
-//! shots that can meet one are given the world *and* the projectiles ([`WithMissiles`]) and, next
+//! shots that can meet one are given the world *and* the projectiles (`WithMissiles`) and, next
 //! to the other targets, one [`Missile`] each, which only adds up what it was dealt;
-//! [`ProjectileWorld::wound`] takes that back to the projectiles.
+//! [`crate::projectile::ProjectileWorld::wound`] takes that back to the projectiles.
 //!
 //! **What reaches one here:** the player's bullets, beam and saw, the ray bullets of what the
 //! player drives, and the blasts of the player's side. **Not here:** the enemies' own shots and
