@@ -25,7 +25,14 @@ impl MenuSkin {
             SlotMode::Mods => "SELECT MOD",
         };
         let left = HAlign::Left;
-        Self::text(out, zurich, ZURICH_SCALE, caption, 54.5, 70.5, left, WHITE);
+        let page = match view.mode {
+            SlotMode::Save => "SaveGame",
+            SlotMode::Load => "LoadGame",
+            SlotMode::Movies => "Movies",
+            SlotMode::Mods => "Mods",
+        };
+        let caption = self.say(page, caption);
+        Self::text(out, zurich, ZURICH_SCALE, &caption, 54.5, 70.5, left, WHITE);
 
         let pulse = focus_color(time);
         let text_height = 15.0 * SY;
@@ -168,7 +175,7 @@ impl MenuSkin {
             out,
             verdana,
             small,
-            "back",
+            &self.say(page, "back"),
             at,
             bar_y + 2.0,
             start,
@@ -190,7 +197,7 @@ impl MenuSkin {
                 out,
                 zurich,
                 scale,
-                "OVERWRITE?",
+                &self.say("Popup", "OVERWRITE?"),
                 320.0,
                 202.0,
                 middle,
@@ -200,8 +207,8 @@ impl MenuSkin {
                 out, verdana, small, &ask.name, 320.0, 228.0, middle, PALE_BLUE,
             );
             for (rect, label, focused) in [
-                (ask.yes, "YES", ask.yes_focused),
-                (ask.no, "NO", !ask.yes_focused),
+                (ask.yes, self.say("Popup", "YES"), ask.yes_focused),
+                (ask.no, self.say("Popup", "NO"), !ask.yes_focused),
             ] {
                 if focused {
                     Self::highlight(out, rect);
@@ -212,7 +219,7 @@ impl MenuSkin {
                     y: rect.y + (rect.h - text_height) / 2.0,
                 };
                 let room = rect.w;
-                Self::line(out, zurich, label, at, text_height, middle, color, room);
+                Self::line(out, zurich, &label, at, text_height, middle, color, room);
             }
         }
         if let Some(name) = &view.naming {
@@ -230,7 +237,8 @@ impl MenuSkin {
         let centre = (name.panel.x + name.panel.w / 2.0) / SX;
         let top = name.panel.y / SY + 16.0;
         let title = ZURICH_SCALE * 0.8;
-        Self::text(out, zurich, title, name.title, centre, top, middle, WHITE);
+        let caption = self.say("Popup", name.title);
+        Self::text(out, zurich, title, &caption, centre, top, middle, WHITE);
 
         // The field: a lighter frame round a dark box, the text from its left edge.
         let border = 1.5 * SY;

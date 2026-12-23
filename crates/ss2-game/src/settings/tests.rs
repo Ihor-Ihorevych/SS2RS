@@ -2042,3 +2042,39 @@ fn the_puppet_radar_row_starts_off_and_is_kept_in_the_options_text() {
     let old = GameSettings::default().with_options_text("fov = \"90\"\n");
     assert_eq!(old.gameplay.puppet_radar, RadarPlace::Off);
 }
+
+#[test]
+fn the_language_is_saved_and_kept_even_when_no_folder_offers_it() {
+    let chosen = GameSettings {
+        language: "deu".to_owned(),
+        ..GameSettings::default()
+    };
+    let text = chosen.options_text();
+    assert!(text.contains("language = \"deu\""), "{text}");
+    assert_eq!(
+        GameSettings::default().with_options_text(&text).language,
+        "deu"
+    );
+    assert_eq!(
+        chosen
+            .clone()
+            .with_options_text("language = \"auto\"")
+            .language,
+        ""
+    );
+    assert_eq!(
+        chosen.with_options_text("language = \"../x\"").language,
+        "deu"
+    );
+}
+
+#[test]
+fn the_language_row_offers_the_folders_of_the_install() {
+    let mut screen = build_screen(&GameSettings::default(), &[], 15.0).unwrap();
+    let words = language_words(&["deu".to_owned()], "");
+    assert_eq!(words, ["auto", "english", "deu"]);
+    assert!(screen.set_choices(LANGUAGE_ROW, words));
+    screen.set_text(LANGUAGE_ROW, "deu").unwrap();
+    assert_eq!(pending_settings(&screen).unwrap().language, "deu");
+    assert!(!screen.set_choices(LANGUAGE_ROW, vec!["english".to_owned()]));
+}

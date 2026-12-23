@@ -186,6 +186,8 @@ session_state! {
         world_phase,
         respawn_due,
         killer_hits,
+        cheat_god,
+        cheat_notarget,
     }
 }
 

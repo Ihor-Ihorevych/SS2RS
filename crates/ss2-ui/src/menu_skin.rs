@@ -8,10 +8,14 @@
 //! pause). [`MenuSkin::draw_list`] puts the same background, fonts and highlight on any other screen's
 //! [`DrawList`] (options, level list, statistics, ...), keeping its positions.
 
+use std::borrow::Cow;
+
 use crate::draw::{Color, DrawList, TextAlign};
 use crate::geometry::{CANVAS_H, CANVAS_W, Rect, Vec2};
 use crate::hud::{BitmapFont, HAlign, HudFrame, HudImage};
+use crate::l10n::StringTable;
 use crate::menu::{Item, Menu, ScreenId, items};
+use crate::menu_strings::menu_text;
 use crate::options_panel::OptionsView;
 use crate::statistics_screen::Medal;
 use crate::theme;
@@ -104,6 +108,17 @@ const DIFFICULTY_TEXT: [&str; 5] = [
     "For experienced Serious Sam players.",
     "Are you serious?",
 ];
+
+/// The original's screen whose keys the texts of `screen` are looked up by.
+fn page_of(screen: ScreenId) -> &'static str {
+    match screen {
+        ScreenId::Title | ScreenId::Main | ScreenId::MainContinue => "MainMenu",
+        ScreenId::SingleNew | ScreenId::SingleContinue => "Singleplayer",
+        ScreenId::Difficulty => "SelectDifficulty",
+        ScreenId::PauseOriginal | ScreenId::Pause => "InGameMenu",
+        _ => "Options",
+    }
+}
 
 /// Where an item's text is anchored: the gadget's centre and width on the original screen.
 struct Spot {
@@ -273,6 +288,8 @@ pub struct MenuSkin {
     verdana: BitmapFont,
     /// What the window shows, in canvas units (the 1920 by 1080 reference area until the host says).
     area: std::cell::Cell<Rect>,
+    /// The translations the menus' texts are looked up in ([`MenuSkin::set_strings`]).
+    strings: StringTable,
 }
 
 impl MenuSkin {
@@ -280,6 +297,7 @@ impl MenuSkin {
     /// [`MenuImage::VerdanaFont`].
     pub fn new(zurich: BitmapFont, verdana: BitmapFont) -> MenuSkin {
         MenuSkin {
+            strings: StringTable::new(),
             zurich,
             verdana,
             area: std::cell::Cell::new(Rect {
@@ -383,6 +401,16 @@ impl MenuSkin {
         image(out, MenuImage::ActiveTile, middle, tint(0.5));
     }
 
+    /// The translations the menus are written with; without them they read English.
+    pub fn set_strings(&mut self, strings: StringTable) {
+        self.strings = strings;
+    }
+
+    /// A text of the screen `page` in the language in force.
+    fn say<'a>(&self, page: &str, text: &'a str) -> Cow<'a, str> {
+        menu_text(&self.strings, page, text)
+    }
+
     /// Draw `menu`'s screen into `out` (canvas units, appended) with the original's layout. `false`, and
     /// nothing drawn, for a screen without one: give its [`DrawList`] to [`MenuSkin::draw_list`].
     pub fn draw(&self, menu: &Menu, time: f32, out: &mut HudFrame) -> bool {
@@ -420,7 +448,9 @@ impl MenuSkin {
                     _ => "SINGLEPLAY",
                 };
                 let left = HAlign::Left;
-                Self::text(out, zurich, ZURICH_SCALE, caption, 54.5, 70.5, left, WHITE);
+                let page = page_of(screen);
+                let caption = self.say(page, caption);
+                Self::text(out, zurich, ZURICH_SCALE, &caption, 54.5, 70.5, left, WHITE);
                 if screen == ScreenId::About {
                     self.draw_about_text(out);
                 }
@@ -448,7 +478,8 @@ impl MenuSkin {
             } else {
                 IDLE_TEXT
             };
-            Self::text(out, zurich, scale, label, x, s.y - 16.0, s.align, color);
+            let label = self.say(page_of(screen), label);
+            Self::text(out, zurich, scale, &label, x, s.y - 16.0, s.align, color);
         }
 
         if screen == ScreenId::Difficulty
@@ -456,9 +487,9 @@ impl MenuSkin {
         {
             let head = shaped(343.0, 164.1, 130.0, 180.0);
             image(out, MenuImage::Difficulty(focus as u8), head, WHITE);
-            let text = DIFFICULTY_TEXT[focus];
+            let text = self.say("SelectDifficulty", DIFFICULTY_TEXT[focus]);
             let (middle, desc) = (HAlign::Center, DESCRIPTION_SCALE);
-            Self::text(out, verdana, desc, text, 320.0, 368.0, middle, PALE_BLUE);
+            Self::text(out, verdana, desc, &text, 320.0, 368.0, middle, PALE_BLUE);
         }
 
         // The button bar: what Enter and Escape do.
@@ -474,7 +505,7 @@ impl MenuSkin {
             out,
             verdana,
             small,
-            "select",
+            &self.say(page_of(screen), "select"),
             at,
             bar_y + 2.0,
             end,
@@ -489,7 +520,7 @@ impl MenuSkin {
                 out,
                 verdana,
                 small,
-                "back",
+                &self.say(page_of(screen), "back"),
                 at,
                 bar_y + 2.0,
                 start,
@@ -515,11 +546,11 @@ impl MenuSkin {
         );
         let left = HAlign::Left;
         let caption = if view.caption.is_empty() {
-            "OPTIONS"
+            self.say("Options", "OPTIONS")
         } else {
-            &view.caption
+            Cow::Borrowed(view.caption.as_str())
         };
-        Self::text(out, zurich, ZURICH_SCALE, caption, 54.5, 70.5, left, WHITE);
+        Self::text(out, zurich, ZURICH_SCALE, &caption, 54.5, 70.5, left, WHITE);
 
         let pulse = focus_color(time);
         // The links of the hub: the main menu's way, centred text and the focused one pulsing, without a strip.
@@ -728,7 +759,7 @@ impl MenuSkin {
             out,
             verdana,
             small,
-            "select",
+            &self.say("Options", "select"),
             right - key - 4.0,
             bar_y + 2.0,
             end,
@@ -739,7 +770,7 @@ impl MenuSkin {
             out,
             verdana,
             small,
-            "back",
+            &self.say("Options", "back"),
             54.5 + key + 4.0,
             bar_y + 2.0,
             start,

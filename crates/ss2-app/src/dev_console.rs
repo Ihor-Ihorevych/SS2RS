@@ -7,6 +7,7 @@
 //! (the network figures of a co-op run; in the single-player game the overlay says there is no session). Commands:
 //! `map <level>` starts a level by its id, `quit` leaves the program; the console's own `help`, `cvarlist`, `set`
 //! and `toggle` work as in any console. The sound variables and commands are in `dev_console_audio.rs` (T06-025).
+//! T10-134: the cheat commands of `ss2_game::cheats` (applied by `app_cheats.rs`, single player only) and `r_debug`.
 //!
 //! The model is [`DevConsole`]; `App` feeds it the platform's input events and each frame's time, and draws
 //! [`DevConsole::overlay`] over the frame that is rendered (`over`).
@@ -18,8 +19,10 @@ use std::time::Duration;
 
 use ss2_core::Error;
 use ss2_core::console::{CVarSpec, CVarValue, Console};
+use ss2_game::cheats::Cheats;
 use ss2_platform_api::{InputEvent, KeyCode};
 use ss2_render::UiFrame;
+use ss2_render_api::{DebugCategory, DebugConsole, DebugDraw};
 use ss2_ui::DrawList;
 use ss2_ui::devconsole::{
     ConsoleKey, ConsoleView, Corner, FrameStats, LineKind, draw_overlay, stats_lines,
@@ -64,6 +67,9 @@ pub(crate) struct DevConsole {
     /// T06-025: the sound variables' and `play`'s state.
     audio: ConsoleAudio,
     requests: Rc<RefCell<Vec<ConsoleRequest>>>,
+    /// T10-134: the cheat commands and `r_debug`.
+    cheats: Cheats,
+    debug: DebugConsole,
     /// The key that opened the console also sends its text right after it: drop that text.
     swallow_text: bool,
 }
@@ -76,6 +82,13 @@ impl DevConsole {
         // Every name is new on a fresh console, so none of these can fail.
         let registered = Self::register(&mut console, &requests);
         debug_assert!(registered.is_ok(), "{registered:?}");
+        let cheats = Cheats::register(&mut console);
+        let debug = DebugConsole::register(&mut console);
+        debug_assert!(cheats.is_ok() && debug.is_ok());
+        let (cheats, debug) = (cheats.unwrap_or_default(), debug.unwrap_or_default());
+        cheats.refuse_spawn(); // nothing creates an entity by a class name yet
+        // The boxes for what has no model are part of the picture, so that overlay starts on.
+        debug.set(DebugCategory::Gameplay, true);
         let mut view = ConsoleView::new(SCROLLBACK);
         view.print(
             "Developer console. help lists the commands, cvarlist the variables.".to_owned(),
@@ -89,6 +102,8 @@ impl DevConsole {
             gpu_lines: Vec::new(),
             audio: ConsoleAudio::default(),
             requests,
+            cheats,
+            debug,
             swallow_text: false,
         }
     }
@@ -160,6 +175,21 @@ impl DevConsole {
     /// Whether the console is showing (it then takes the keyboard).
     pub(crate) fn is_open(&self) -> bool {
         self.view.is_open()
+    }
+
+    /// T10-134: the cheat commands' switches and requests.
+    pub(crate) fn cheats(&self) -> &Cheats {
+        &self.cheats
+    }
+
+    /// Whether `sv_cheats` is on.
+    pub(crate) fn cheats_on(&self) -> bool {
+        self.flag("sv_cheats")
+    }
+
+    /// Switch `debug`'s overlays as `r_debug` left them.
+    pub(crate) fn apply_debug(&self, debug: &mut DebugDraw) {
+        self.debug.apply(debug);
     }
 
     /// Put a line in the scrollback (the app's answer to a request).
@@ -238,6 +268,10 @@ impl DevConsole {
                     None
                 }
             }
+            // F12 takes its screenshot with the console in it.
+            InputEvent::Key {
+                key: KeyCode::F12, ..
+            } => None,
             _ if !self.is_open() => None,
             InputEvent::Key {
                 key, pressed: true, ..
@@ -319,6 +353,35 @@ fn append(into: &mut DrawList, from: DrawList) {
     into.quads.extend(from.quads);
     into.texts.extend(from.texts);
     into.titles.extend(from.titles);
+}
+
+/// What a frame is made of, decided once for the window and for an F12 screenshot.
+pub(crate) enum Picture<'a> {
+    /// The world with this frame over it (the HUD, the console).
+    WorldFrame(Cow<'a, UiFrame>),
+    /// The world alone.
+    World,
+    /// A screen's own frame (a menu, a movie, the loading screen).
+    Frame(Cow<'a, UiFrame>),
+    /// The plain draw list, which already has the overlay in it.
+    Plain,
+}
+
+/// `world`: a level is drawn under `hud`; else `screen` is the frame of what shows, if it has one.
+pub(crate) fn picture<'a>(
+    world: bool,
+    hud: &'a UiFrame,
+    screen: Option<&'a UiFrame>,
+    overlay: Option<&DrawList>,
+) -> Picture<'a> {
+    match screen {
+        _ if world && (!hud.is_empty() || overlay.is_some()) => {
+            Picture::WorldFrame(with_overlay(hud, overlay))
+        }
+        _ if world => Picture::World,
+        Some(screen) => Picture::Frame(with_overlay(screen, overlay)),
+        None => Picture::Plain,
+    }
 }
 
 /// `frame`, with `overlay` drawn over it when there is one (borrowed when there is not).

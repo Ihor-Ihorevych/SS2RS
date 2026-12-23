@@ -1,6 +1,7 @@
 //! The co-op scoreboard (T08-048): while the scoreboard key is held in a co-op run, a list of the players with their
 //! kills, deaths and ping. Only the rows and the drawing live here; the numbers come from the session.
 
+use ss2_ui::l10n::StringTable;
 use ss2_ui::{Color, DrawList, Quad, Rect, TextAlign, TextRun, Vec2};
 
 /// One player's row.
@@ -67,8 +68,15 @@ pub(crate) fn player_lines(rows: &[Row]) -> Vec<String> {
 }
 
 /// Draws the board over the picture, in the 1920x1080-style canvas of the HUD text of the name tags.
-pub(crate) fn draw(list: &mut DrawList, area: Rect, rows: &[Row]) {
-    const HEADER: [&str; 5] = ["Player", "Kills", "Deaths", "Ping", "Loss"];
+pub(crate) fn draw(list: &mut DrawList, area: Rect, rows: &[Row], strings: &StringTable) {
+    // The original's column names where it has one (`ETRSScores.*`).
+    const HEADER: [&str; 5] = [
+        "ETRSScores.PlayerName=Player",
+        "ETRSScores.Frags=Kills",
+        "ETRSScores.Deaths=Deaths",
+        "SS2RSScores.Ping=Ping",
+        "SS2RSScores.Loss=Loss",
+    ];
     const LINE: f32 = 36.0;
     let width = area.w * 0.6;
     let left = area.x + (area.w - width) / 2.0;
@@ -97,7 +105,11 @@ pub(crate) fn draw(list: &mut DrawList, area: Rect, rows: &[Row]) {
             });
         }
     };
-    put(0.0, HEADER.map(str::to_owned), Color([0.8, 0.8, 0.8, 1.0]));
+    put(
+        0.0,
+        HEADER.map(|h| strings.translate(h).into_owned()),
+        Color([0.8, 0.8, 0.8, 1.0]),
+    );
     for (i, row) in rows.iter().enumerate() {
         let color = if row.local {
             Color([1.0, 0.95, 0.6, 1.0])
@@ -165,6 +177,7 @@ mod tests {
                 h: 1080.0,
             },
             &[row("Sam", Some(1), 0, true), row("Ann", Some(0), 1, false)],
+            &StringTable::new(),
         );
         assert_eq!(list.texts.len(), 15);
         assert_eq!(list.quads.len(), 1);

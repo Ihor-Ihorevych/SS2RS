@@ -4,24 +4,27 @@
 //! template of its model that its record names (`en_idMechanismName`: `Default` in nearly all):
 //! a tree of parts, each static or carried by a body, each with primitive hulls (sphere, box,
 //! capsule, cylinder; full sizes, `docs/re/wld-geometry.md`). The prop's stretch scales the
-//! placements of the parts and of the hulls and the hulls' sizes. Read in the decompiled engine and
-//! game code, and checked against the data: the mechanisms stored in the retail worlds carry the
-//! hulls this module computes (`crates/ss2-game/tests/prop_hulls.rs`). A model without the named
-//! template gets no mechanism, so such a prop collides with nothing.
+//! placements of the parts and of the hulls and the hulls' sizes. A part that has the name of a
+//! bone of the model is then moved to where that bone is, in the first frame of the prop's "appear
+//! pose animation" if its record names one (the dead skeleton's `Pose01`), else at rest (T09-154).
+//! Read in the decompiled engine and game code, and checked against the data: the mechanisms stored
+//! in the retail worlds carry the hulls this module computes
+//! (`crates/ss2-game/tests/prop_hulls.rs`). A model without the named template gets no mechanism,
+//! so such a prop collides with nothing.
 //!
 //! **What this module is.** [`PropMechanism::read`] reads that template out of a `.mdl` (or the
 //! `.mch` it names, the way [`crate::hull::Hull::from_model`] does for a puppet), keeping every
 //! hull where it is and how it is turned; [`TemplateHull::place`] puts one at a prop's live
 //! placement and stretch as a [`PlacedHull`], whose [`PlacedHull::shape`] is the moving collider.
 //!
-//! **Stand-ins, labelled.** There is no rigid-body solver: the hulls stand at the template's own
-//! pose, where the original's sleeping bodies are when a level starts, and a prop pushed or
-//! knocked over in the original stays put here (T09-124).
+//! **Stand-ins, labelled.** There is no rigid-body solver: a prop's hulls move together, as one
+//! free body ([`crate::free_body`]), never part against part.
 
-use ss2_core::math::{Quat, Vec2, Vec3};
+use ss2_core::math::{Mat4, Quat, Vec2, Vec3};
 use ss2_meta::{Container, Decoded, Struct, Value};
 use ss2_physics::geometry::Aabb;
 use ss2_physics::query::Shape;
+use ss2_vfs::{Vfs, VfsPath};
 
 use crate::free_body::Surface;
 
@@ -165,7 +168,7 @@ pub enum NoHull {
 
 /// A rotation and a translation.
 #[derive(Clone, Copy, Debug)]
-struct Pose {
+pub(crate) struct Pose {
     rotation: Quat,
     translation: Vec3,
 }
@@ -175,6 +178,15 @@ impl Pose {
         rotation: Quat::IDENTITY,
         translation: Vec3::ZERO,
     };
+
+    /// The pose of a bone's model-space matrix, its scale dropped.
+    pub(crate) fn of_bone(matrix: Mat4) -> Option<Self> {
+        let (_, rotation, translation) = matrix.to_scale_rotation_translation();
+        (rotation.is_finite() && translation.is_finite()).then_some(Self {
+            rotation,
+            translation,
+        })
+    }
 
     fn read(value: &Value) -> Option<Self> {
         let both = value.as_struct()?;
@@ -250,6 +262,8 @@ struct Walk<'a> {
     materials: Vec<(bool, Option<HullMaterial>)>,
     /// The template's own material.
     material: Option<HullMaterial>,
+    /// Where the model's bone of a name is, if it has one.
+    bones: Bones<'a>,
 }
 
 impl<'a> Walk<'a> {
@@ -381,7 +395,9 @@ impl<'a> Walk<'a> {
                 else {
                     continue;
                 };
-                let at = place.then(&own);
+                // The part is moved to its bone and takes its hulls along; what hangs on it in
+                // the template stays composed from the template's places.
+                let at = (self.bones)(name).unwrap_or(place).then(&own);
                 own_hulls = true;
                 let material = hull_material(
                     self.material_of(self.member(shape, "CMechanismShapeTemplate", "6")),
@@ -422,22 +438,34 @@ fn hull_material(
 }
 
 /// A template's hulls and the material its body meets things with ([`body_material`]).
-fn from_templates(bytes: &[u8], name: &str) -> TemplateRead {
+fn from_templates(bytes: &[u8], name: &str, bones: Bones<'_>) -> TemplateRead {
     let container = Container::parse(bytes).map_err(|_| NoHull::Unreadable)?;
     let decoded = container.decode_objects().map_err(|_| NoHull::Unreadable)?;
-    let mut walk = Walk {
-        decoded: &decoded,
-        container: &container,
-        out: PropMechanism::default(),
-        materials: Vec::new(),
-        material: None,
-    };
     let holder = decoded
         .objects
         .iter()
         .find(|o| decoded.types.type_name(o.type_id) == Some("CMechanismTemplateHolder"))
         .and_then(|o| o.value.as_struct())
         .ok_or(NoHull::NoTemplates)?;
+    from_holder(&container, &decoded, holder, name, bones)
+}
+
+/// [`from_templates`] for one holder of templates of a decoded file.
+fn from_holder<'a>(
+    container: &'a Container<'a>,
+    decoded: &'a Decoded,
+    holder: &'a Struct,
+    name: &str,
+    bones: Bones<'a>,
+) -> TemplateRead {
+    let mut walk = Walk {
+        decoded,
+        container,
+        out: PropMechanism::default(),
+        materials: Vec::new(),
+        material: None,
+        bones,
+    };
     let Some(Value::List(templates)) = walk.member(holder, "CMechanismTemplateHolder", "1") else {
         return Err(NoHull::NoTemplates);
     };
@@ -480,8 +508,9 @@ fn read_templates(
     bytes: &[u8],
     name: &str,
     read: &dyn Fn(&str) -> Option<Vec<u8>>,
+    bones: Bones<'_>,
 ) -> TemplateRead {
-    match from_templates(bytes, name) {
+    match from_templates(bytes, name, bones) {
         Err(NoHull::NoTemplates) => {
             let container = Container::parse(bytes).map_err(|_| NoHull::Unreadable)?;
             let path = container
@@ -494,7 +523,7 @@ fn read_templates(
                 .ok_or(NoHull::NoTemplates)?
                 .path
                 .to_string();
-            from_templates(&read(&path).ok_or(NoHull::NoTemplates)?, name)
+            from_templates(&read(&path).ok_or(NoHull::NoTemplates)?, name, bones)
         }
         other => other,
     }
@@ -511,6 +540,14 @@ pub enum HullMaterial {
 
 type TemplateRead = Result<(PropMechanism, Option<HullMaterial>), NoHull>;
 
+/// Where the bone of a name is in the model's space.
+type Bones<'a> = &'a dyn Fn(&str) -> Option<Pose>;
+
+/// A template read as it is.
+fn no_bone(_: &str) -> Option<Pose> {
+    None
+}
+
 /// The physical material of the body the template `name` of the model file `bytes`
 /// makes (T09-252): the original gives each hull it makes the material of its shape, else its
 /// part's, else the template's. A free body here is one ball, so its first hull on a body stands
@@ -521,7 +558,21 @@ pub fn body_material(
     name: &str,
     read: &dyn Fn(&str) -> Option<Vec<u8>>,
 ) -> Option<HullMaterial> {
-    read_templates(bytes, name, read).ok()?.1
+    read_templates(bytes, name, read, &no_bone).ok()?.1
+}
+
+/// The surface of the free body of the model at `path` (T09-252): its body hull's own material
+/// ([`body_material`]), else the model's; `None` when it names no readable material.
+#[must_use]
+pub fn body_surface(vfs: &dyn Vfs, path: &str) -> Option<Surface> {
+    let read = |path: &str| vfs.read(&VfsPath::new(path).ok()?).ok();
+    let bytes = read(path)?;
+    body_material(&bytes, DEFAULT_MECHANISM, &read)
+        .and_then(|material| match material {
+            HullMaterial::File(path) => Surface::read(vfs, &path),
+            HullMaterial::Own(surface) => Some(surface),
+        })
+        .or_else(|| Surface::of_model(vfs, &bytes))
 }
 
 impl PropMechanism {
@@ -535,7 +586,45 @@ impl PropMechanism {
         name: &str,
         read: &dyn Fn(&str) -> Option<Vec<u8>>,
     ) -> Result<Self, NoHull> {
-        read_templates(bytes, name, read).map(|(mechanism, _)| mechanism)
+        read_templates(bytes, name, read, &no_bone).map(|(mechanism, _)| mechanism)
+    }
+
+    /// [`Self::read`] as a prop makes it: each part that has the name of a bone of the model is
+    /// where `bones` says that bone is (module docs).
+    pub(crate) fn read_posed(
+        bytes: &[u8],
+        name: &str,
+        read: &dyn Fn(&str) -> Option<Vec<u8>>,
+        bones: &dyn Fn(&str) -> Option<Pose>,
+    ) -> Result<Self, NoHull> {
+        read_templates(bytes, name, read, bones).map(|(mechanism, _)| mechanism)
+    }
+
+    /// The template named `name` of the model configuration `configuration` stored in a world
+    /// file (T09-154), already decoded: the holder of templates it refers to inside the world (a
+    /// holder in a `.mch` file is not followed; no retail world needs it).
+    ///
+    /// # Errors
+    /// Why the model gives no hull.
+    pub fn read_in_world(
+        container: &Container<'_>,
+        decoded: &Decoded,
+        configuration: u32,
+        name: &str,
+    ) -> Result<Self, NoHull> {
+        let refers = decoded
+            .object(configuration)
+            .and_then(|o| o.value.as_struct())
+            .ok_or(NoHull::Unreadable)?;
+        let holder = refers
+            .values
+            .iter()
+            .filter_map(Value::as_ref_id)
+            .filter_map(|id| decoded.object(id))
+            .find(|o| decoded.types.type_name(o.type_id) == Some("CMechanismTemplateHolder"))
+            .and_then(|o| o.value.as_struct())
+            .ok_or(NoHull::NoTemplates)?;
+        from_holder(container, decoded, holder, name, &no_bone).map(|(mechanism, _)| mechanism)
     }
 }
 
@@ -673,27 +762,6 @@ impl PlacedHull {
         }
     }
 
-    /// The volume of the hull, cubic metres.
-    #[must_use]
-    pub fn volume(&self) -> f32 {
-        use std::f32::consts::PI;
-        match self.kind {
-            HullKind::Sphere { radius } => 4.0 / 3.0 * PI * radius.powi(3),
-            HullKind::Box { half } => 8.0 * half.x * half.y * half.z,
-            HullKind::Capsule {
-                half_length,
-                radius,
-            } => {
-                let straight = 2.0 * (half_length - radius).max(0.0);
-                PI * radius * radius * straight + 4.0 / 3.0 * PI * radius.powi(3)
-            }
-            HullKind::Cylinder {
-                half_length,
-                radius,
-            } => PI * radius * radius * 2.0 * half_length,
-        }
-    }
-
     /// The axis-aligned box around the hull.
     #[must_use]
     pub fn bounds(&self) -> Aabb {
@@ -727,12 +795,6 @@ pub fn bounds_of(hulls: &[PlacedHull]) -> Option<Aabb> {
         .reduce(|a, b| a.union(&b))
 }
 
-/// The volume of all of `hulls` together (overlaps counted twice), cubic metres.
-#[must_use]
-pub fn volume_of(hulls: &[PlacedHull]) -> f32 {
-    hulls.iter().map(PlacedHull::volume).sum()
-}
-
 #[cfg(test)]
 #[path = "prop_hulls_tests.rs"]
-mod tests;
+pub(crate) mod tests;

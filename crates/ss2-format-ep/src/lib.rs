@@ -400,9 +400,22 @@ pub fn objects_of_class(
 ) -> Result<std::collections::BTreeMap<u32, ParamObject>> {
     let container = Container::parse(bytes)?;
     let decoded = container.decode_objects()?;
+    objects_of_class_in(&container, &decoded, class, what)
+}
+
+/// [`objects_of_class`] of a file whose container and objects are already decoded.
+///
+/// # Errors
+/// [`Error::Invalid`] when one of the objects has a bad reference.
+pub fn objects_of_class_in(
+    container: &Container<'_>,
+    decoded: &Decoded,
+    class: &str,
+    what: &'static str,
+) -> Result<std::collections::BTreeMap<u32, ParamObject>> {
     let walker = Walker {
-        container: &container,
-        decoded: &decoded,
+        container,
+        decoded,
         what,
     };
     decoded

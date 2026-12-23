@@ -105,6 +105,8 @@ Reading: the pair (`.1`, `.2`) shapes the **appearing** phase and the pair (`.3`
 
 `CControlPoint.4` (an INDEX next to each point) is frequently `0xCCCCCCCC` or `0xCDCDCDCD` (uninitialised editor memory) and must be ignored, as in `rsc-ctl.md`.
 
+**How a letter effect is applied (T10-080, read in `CTextInQueue::Render`):** letter `i` of the whole text (spaces and newlines count) is evaluated at the line's time less `i` times the delay (`.5`), with the same states as the line; the whole-line graph is read at the line's progress less `i * delay / total`. The size effect's four floats are `x0, x1, y0, y1`, applied about the letter's own centre. The screen offset effect draws the letter at `(1 - power)` of an offset: `TextSide` 0 a canvas height (480) up, 1 down, 2 a canvas width (640) left, 3 right, any other value a point on those bounds chosen at random for each letter. The stretch effect's floats are likewise `x0, x1, y0, y1`, and stretch the drawn block without re-wrapping it. The box behind a line with a background colour is the text's rectangle, 5 units wider on each side and 2 taller at the bottom (read from machine code).
+
 ## `.vfx` vibration effect
 
 `CXboxVibroFX` (`CResource` base, then):

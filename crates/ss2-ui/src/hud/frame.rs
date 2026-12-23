@@ -83,6 +83,18 @@ pub enum HudImage {
     BarTile,
     /// The rounded end of a bar's holder.
     BarCorner,
+    /// `BarFillBoxCorner.tex`: the tip of a fill that is not full.
+    BarFillBoxCorner,
+    /// `BarFillTile2.tex`: the second fill.
+    BarFillTile2,
+    /// `BarFillCorner2.tex`: the second fill's tip.
+    BarFillCorner2,
+    /// `BarHolder.tex`: the holder between its front piece and the fill.
+    BarHolder,
+    /// `BarHolderTile.tex`: the holder's front piece.
+    BarHolderTile,
+    /// `BarHighlight.tex`: the gloss on the bar's upper half.
+    BarHighlight,
     /// The icon of an ammunition kind.
     Ammo(AmmoIcon),
     /// Crosshair number `n` of the player's choice (`PlayerCrosshairs.rsc`, 0 to 19).

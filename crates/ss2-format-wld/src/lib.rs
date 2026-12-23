@@ -1755,14 +1755,23 @@ impl World {
     /// `wld-navigation.md`).
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         let container = Container::parse(bytes)?;
+        let decoded = container.decode_objects()?;
+        Self::from_decoded(&container, &decoded)
+    }
+
+    /// [`Self::from_bytes`] of a file whose container and objects are already decoded, so that a caller
+    /// that reads other things from the same file decodes it once.
+    ///
+    /// # Errors
+    /// As [`Self::from_bytes`].
+    pub fn from_decoded(container: &Container<'_>, decoded: &Decoded) -> Result<Self> {
         if container.header.format_version != 8 {
             return Err(bad(format!(
                 "format version {}",
                 container.header.format_version
             )));
         }
-        let decoded = container.decode_objects()?;
-        let g = Graph::new(&container, &decoded)?;
+        let g = Graph::new(container, decoded)?;
 
         let mut roots = decoded.objects.iter().filter(|o| g.class_of(o) == "CWorld");
         let root = match (roots.next(), roots.next()) {
@@ -1942,7 +1951,7 @@ impl World {
             .into_iter()
             .map(|object| EmbeddedModel {
                 object,
-                model: Model::from_object(&container, &decoded, object).map_err(|e| e.to_string()),
+                model: Model::from_object(container, decoded, object).map_err(|e| e.to_string()),
             })
             .collect();
         Ok(world)

@@ -12,7 +12,7 @@ sv_cheats 1
 ```
 
 With `sv_cheats 0` (the default) a cheat command answers `cheats are disabled (set sv_cheats 1 to allow them)` and does
-nothing. The name starts with `sv_` because in a co-op game the **host** decides; see "Co-op" below.
+nothing. In a co-op game every command is refused; see "Co-op" below.
 
 ## The commands
 
@@ -50,13 +50,20 @@ the wrong number of arguments) queues nothing.
 
 ## Co-op
 
-A client must not change game state on its own. The game must turn each `CheatRequest` into a **simulation command**
-(T08) that the host validates (and that is refused when the host has `sv_cheats 0`), so that the host and all clients apply
-the same change on the same tick. This is not wired yet: there is no console window (T10) and no simulation to apply the
-requests to (T08, T09 player and entities). Until then the layer is tested with a plain `Console`.
+A client must not change game state on its own, and no cheat is a co-op command yet: a co-op game, hosted or joined, refuses
+every command (`Cheats::set_locked`). Allowing them would need each `CheatRequest` to be a **simulation command** that the
+host validates, so that the host and all clients apply the same change on the same tick.
 
 ## Not covered
 
 - Level selection by name (`map <name>`): needs the level list (T02, T09-027); `skip` goes to the next level only.
-- Saving a cheat state, or marking saves and scores as made with cheats.
+- Saving the switches (a level a cheat was used in is marked as cheated, also in its saves).
 - Cheats in the menu, and key bindings for them (the action map of T03-005 can bind console lines later).
+
+## In `ss2-app` (T10-134)
+
+The developer console (`docs/DEV_CONSOLE_UI.md`) registers the commands and `app_cheats.rs` applies them to the level, in the single-player
+game only (`Cheats::set_locked` refuses everything in co-op and on a dedicated server). `god` and `notarget` hold for the following levels;
+`noclip` is the fly mode and ends with the level. `give` takes `health`, `armor`, `all` (every weapon, full ammunition), a weapon by name
+(`rocketlauncher`) or an ammunition kind (`cannonballs`). `spawn` is not available yet. Stand-ins: these names, `killall` sparing a puppet
+told to be invulnerable, and `skip` taking the first next level the chapters name.

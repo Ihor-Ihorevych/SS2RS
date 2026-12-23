@@ -273,7 +273,11 @@ impl HudView {
     /// Open Netricsa's page over the game with these objectives, newest first (T10-008), and what is known of the
     /// level (T10-052).
     pub(crate) fn open_netricsa(&mut self, objectives: Vec<ObjectiveLine>, level: NetricsaLevel) {
-        self.page = Some(NetricsaPage::new(objectives).with_level(level));
+        self.page = Some(
+            NetricsaPage::new(objectives)
+                .with_level(level)
+                .with_strings(self.strings.clone()),
+        );
     }
 
     /// Let `dt` seconds pass on the open page (its ring turns while the world stands).
@@ -424,7 +428,8 @@ impl HudView {
 
     /// A script made someone say a line.
     pub(crate) fn say(&mut self, talker: Talker, text: &str, stay: f32) {
-        self.hud.messages.say(talker, text, stay);
+        let text = crate::strings::script_line(&self.strings, text);
+        self.hud.messages.say(talker, &text, stay);
     }
 
     /// A script cleared the conversation: the line on show and the ones waiting go.
@@ -836,9 +841,8 @@ pub(crate) fn ammo_icon(kind: AmmoKind) -> AmmoIcon {
 }
 
 /// The name and amount the "picked up" line shows for an effect (a treasure shows its money, T09-491). The names of health, armour, ammunition, the ammunition pack, a weapon and the extra life are the
-/// original's own strings (`ETRS<Item>Item.Name`, `ETRSExtraLifeHudElement.Message`, T10-011 and T10-085). **Stand-in:**
-/// the names of the power-ups and of a key are English words of the effect: no string of either is in the original's
-/// code or in the install's menu and HUD tables that this matches.
+/// original's own strings (`ETRS<Item>Item.Name`, `ETRSExtraLifeHudElement.Message`, T10-011 and T10-085). A power-up, a
+/// key and a repair item have no name in the original, and an item without a name writes no line (T09-321).
 pub(crate) fn pickup_label(strings: &StringTable, effect: &ItemEffect) -> Option<(String, i64)> {
     Some(match effect {
         ItemEffect::Health { amount, .. } => (
@@ -856,9 +860,9 @@ pub(crate) fn pickup_label(strings: &StringTable, effect: &ItemEffect) -> Option
             i64::from(*score),
         ),
         // T10-099: a life has its own message ([`HudView::extra_life`]), not a pickup line.
-        ItemEffect::Life => return None,
-        ItemEffect::PowerUp(index) => (index.hud_name().to_owned(), 0),
-        ItemEffect::Key => ("Key".to_owned(), 0),
+        ItemEffect::Life | ItemEffect::PowerUp(_) | ItemEffect::Key | ItemEffect::Repair { .. } => {
+            return None;
+        }
         ItemEffect::Ammo { kind, amount } => (
             strings.translate(ammo_name(*kind)).into_owned(),
             i64::from(*amount),
@@ -955,10 +959,16 @@ mod tests {
             view.hud.pickup.shown().map(|(t, _)| t),
             Some("Treasure 1000")
         );
-        // An item with no amount has no "full" line.
-        let mut view = HudView::new();
-        view.picked(&ItemEffect::Key, true);
-        assert_eq!(view.hud.pickup.shown(), None);
+        // What has no name in the original writes no line (T09-321).
+        for unnamed in [
+            ItemEffect::Key,
+            ItemEffect::PowerUp(PowerUpIndex::Speed),
+            ItemEffect::Repair { amount: 250.0 },
+        ] {
+            let mut view = HudView::new();
+            view.picked(&unnamed, false);
+            assert_eq!(view.hud.pickup.shown(), None, "{unnamed:?}");
+        }
     }
 
     #[test]
@@ -1130,6 +1140,12 @@ mod tests {
             I::BarFillCorner,
             I::BarTile,
             I::BarCorner,
+            I::BarFillBoxCorner,
+            I::BarFillTile2,
+            I::BarFillCorner2,
+            I::BarHolder,
+            I::BarHolderTile,
+            I::BarHighlight,
             I::DamageSide,
             I::DamageFlat,
             I::ArrowSide,

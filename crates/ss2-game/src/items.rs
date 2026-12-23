@@ -56,10 +56,8 @@
 //! returns the *unscaled* amount; the multiplying happens at the one place that actually calls
 //! `add_score`.
 //!
-//! **What this does not model yet** (split off, see the task's own PR body): the repair item
-//! (`CRepairItemEntity`, which needs a "ride" vehicle concept nothing in this codebase has yet)
-//! stays fully inert — [`effect_for_class`] returns `None` for it, so
-//! `crate::entities::GameplayWorld` never tracks it as a pickup at all. Power-up **effects** and **timing** (`item-classes-vitals.md` section
+//! **The repair item** (T09-321, `CRepairItemEntity`, [`ItemEffect::Repair`]) mends what the player rides, which only
+//! `crate::entities::GameplayWorld` knows: [`repairs`] is its rule, and [`try_apply`] refuses it. Power-up **effects** and **timing** (`item-classes-vitals.md` section
 //! 5) are now `crate::power_ups` (T09-049): this module still only remembers that a power-up was
 //! taken at least once ([`PlayerPickups::has_powerup`]); [`crate::play::PlaySession`] is what
 //! starts its actual timer and applies its effect. Keys ([`ItemEffect::Key`],
@@ -162,23 +160,6 @@ impl PowerUpIndex {
             .position(|&p| p == self)
             .expect("exhaustive")
     }
-
-    /// The HUD's own short name for this power-up (`docs/re/hud-classes-simple.md`'s
-    /// `CPowerUpHudElement` family — `CSeriousStrengthHudElement`, `...SpeedHudElement`, etc. —
-    /// restated as plain text, the same convention [`crate::weapon_data`] already uses for a
-    /// weapon's own display name).
-    #[must_use]
-    pub const fn hud_name(self) -> &'static str {
-        match self {
-            PowerUpIndex::Strength => "STRENGTH",
-            PowerUpIndex::Speed => "SPEED",
-            PowerUpIndex::Jump => "JUMP",
-            PowerUpIndex::Damage => "DAMAGE",
-            PowerUpIndex::Score => "SCORE",
-            PowerUpIndex::Invulnerability => "INVULNERABILITY",
-            PowerUpIndex::Invisibility => "INVISIBILITY",
-        }
-    }
 }
 
 /// What a touched item's own leaf class would do (module docs): the class constructor's constant
@@ -236,6 +217,29 @@ pub enum ItemEffect {
         /// The quantity of each ammunition kind, by the data's `ai_aiAmmoIndex`.
         amounts: [u32; AMMO_INDICES],
     },
+    /// The repair item (section 4): health for what the player rides. Last, so that what was saved before it still reads.
+    Repair {
+        /// `ep_slRepairAmount`, the record's own (`crate::entities` fills it in).
+        amount: f32,
+    },
+}
+
+/// What a repair item gives when its record does not say (`ep_slRepairAmount`; the data's own say 250).
+pub const REPAIR_AMOUNT: f32 = 100.0;
+
+/// What a repair item of `amount` leaves of a ride's `health`, and what the pickup is worth; `None` for a whole ride
+/// or a destroyed one (`item-classes-vitals.md` section 4, T09-321).
+#[must_use]
+pub fn repairs(amount: f32, health: f32, max: f32) -> Option<(f32, PickedUp)> {
+    (health > 0.0 && health < max).then(|| {
+        let mended = (health + amount.max(0.0)).min(max);
+        let picked = PickedUp {
+            effect: ItemEffect::Repair { amount },
+            score: amount.max(0.0).round() as u32,
+            full: mended >= max,
+        };
+        (mended, picked)
+    })
 }
 
 /// How many values `ai_aiAmmoIndex` has.
@@ -267,8 +271,7 @@ pub fn ammo_of_index(index: usize) -> Option<AmmoKind> {
 
 /// The [`ItemEffect`] a spawned item's own leaf class name would have (module docs' own
 /// restatement of the specs' per-class tables). `None` for a class this slice does not recognise
-/// at all, or recognises but does not model yet (`CRepairItemEntity`, module docs) — `crate::entities::GameplayWorld` then never tracks that entity as a pickup,
-/// exactly as before this task.
+/// at all — `crate::entities::GameplayWorld` then never tracks that entity as a pickup.
 #[must_use]
 pub fn effect_for_class(name: &str) -> Option<ItemEffect> {
     use AmmoKind::{
@@ -454,8 +457,9 @@ pub fn effect_for_class(name: &str) -> Option<ItemEffect> {
         "SAmmoPackItemEntity" => ItemEffect::AmmoPack {
             amounts: [0; AMMO_INDICES],
         },
-        // Not modelled yet (module docs): left inert.
-        "CRepairItemEntity" => return None,
+        "CRepairItemEntity" => ItemEffect::Repair {
+            amount: REPAIR_AMOUNT,
+        },
         _ => return None,
     })
 }
@@ -505,6 +509,11 @@ impl PlayerPickups {
     #[must_use]
     pub const fn score(&self) -> u32 {
         self.score
+    }
+
+    /// Count the score of a pickup [`try_apply`] does not make itself (a repair).
+    pub(crate) fn add_score(&mut self, score: u32) {
+        self.score += score;
     }
 }
 
@@ -558,6 +567,7 @@ pub fn try_apply(
             amount.max(0.0).round() as u32
         }
         ItemEffect::Treasure { score } => score,
+        ItemEffect::Repair { .. } => return None,
         ItemEffect::Life => {
             pickups.lives += 1;
             LIFE_SCORE
@@ -683,7 +693,10 @@ pub fn stays_for_others(effect: &ItemEffect, rules: Option<&crate::coop_rules::C
             *ammo_kind != Some(AmmoKind::SeriousBombs) && rules.pickup_stays(PickupKind::Weapon)
         }
         ItemEffect::PowerUp(index) => !matches!(index, PowerUpIndex::Damage | PowerUpIndex::Jump),
-        ItemEffect::Treasure { .. } | ItemEffect::Life | ItemEffect::Key => false,
+        ItemEffect::Treasure { .. }
+        | ItemEffect::Life
+        | ItemEffect::Key
+        | ItemEffect::Repair { .. } => false,
     }
 }
 

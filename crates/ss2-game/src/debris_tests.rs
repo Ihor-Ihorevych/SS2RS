@@ -190,13 +190,14 @@ fn a_retail_house_throws_debris() {
 }
 
 /// A pool from the floor up to height 2, as the game's water finds a body in it.
-fn pool(feet: Vec3, height: f32) -> Option<FluidColumn> {
-    let column = FluidColumn {
-        surface: 2.0,
-        bottom: 0.0,
+fn pool(feet: Vec3, height: f32) -> Option<Soak> {
+    let water = fluids::Fluid {
+        min: Vec3::new(-100.0, 0.0, -100.0),
+        max: Vec3::new(100.0, 2.0, 100.0),
         density: 1000.0,
+        damping: 0.85,
     };
-    (column.surface > feet.y && column.bottom < feet.y + height).then_some(column)
+    fluids::box_in([(&water, Mat4::IDENTITY)], feet, height)
 }
 
 /// One piece of the given weight, dropped from 6 m up (T07-064).
@@ -219,15 +220,16 @@ fn dropped_into_the_pool(density: f32) -> (Debris, QueryWorld) {
 #[test]
 fn a_light_piece_floats_in_water_and_a_heavy_one_sinks_to_the_bed() {
     let gravity = Vec3::new(0.0, -30.0, 0.0);
-    for (density, floats) in [(300.0, true), (4000.0, false)] {
+    // (The water takes its speed slowly: a floating piece bobs for some ten seconds, T09-798.)
+    for (density, floats) in [(500.0, true), (4000.0, false)] {
         let (mut debris, world) = dropped_into_the_pool(density);
-        for _ in 0..(5.0 * 60.0) as u32 {
+        for _ in 0..(15.0 * 60.0) as u32 {
             debris.step_in_water(&world, gravity, 1.0 / 60.0, &pool);
         }
         let y = debris.pieces()[0].position.y;
         if floats {
-            // About a third of its 0.4 m (stretch 2) is under.
-            assert!((y - 2.0).abs() < 0.3, "floats at {y}");
+            // Half of it is under.
+            assert!((y - 2.0).abs() < 0.05, "floats at {y}");
         } else {
             assert!(y < 0.3, "on the bed at {y}");
         }

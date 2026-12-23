@@ -27,6 +27,7 @@ mod directory;
 mod install;
 mod layered;
 pub mod levels;
+mod locale;
 mod locate;
 #[cfg(test)]
 mod locate_tests;
@@ -48,6 +49,7 @@ pub use check::{ArchiveInfo, Finding, InstallReport, PatchLevel, Severity, check
 pub use directory::DirectoryVfs;
 pub use install::{archive_load_order, mount_install};
 pub use layered::LayeredVfs;
+pub use locale::{LOCALES_DIR, LocalizedVfs, locale_folders};
 pub use locate::{
     ANCHOR_ARCHIVE, ANDROID_FOLDER_NAMES, ANDROID_PACKAGE, ANDROID_STORAGE_ROOTS, CHOICE_FILE_NAME,
     Candidate, CandidateSource, DATA_DIR_ENV, Discovery, Environment, FakeEnvironment,

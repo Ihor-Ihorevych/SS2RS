@@ -271,6 +271,15 @@ fn the_retail_scripts_name_the_static_models_they_hide() {
             continue;
         };
         let serials = macro_hidden_serials(&bytes, &records, Some(&vfs));
+        // T02-045: the load reads them from the world decoded once; both ways find the same.
+        let parsed = ss2_sim::wld_records::ParsedWld::parse(&bytes).unwrap();
+        let macros = ss2_sim::wld_macro::macro_world_in(&parsed);
+        assert_eq!(
+            serials,
+            super::macro_hidden_serials_in(&macros, &records, Some(&vfs)),
+            "{:?}",
+            level.wld
+        );
         let known: std::collections::BTreeSet<u32> = records
             .iter()
             .filter(|r| r.class == STATIC_MODEL_CLASS)

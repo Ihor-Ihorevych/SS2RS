@@ -542,11 +542,8 @@ impl GameplayWorld {
             .flat_map(|(index, part)| {
                 let matrix = self.mover_part_matrix(index);
                 let turn = turn_of(matrix);
-                // T09-163: the boxes of scenery that breaks are hit as the entity itself.
-                let breakable = part
-                    .entity
-                    .and_then(|e| self.static_breakable(e))
-                    .map(super::StaticBreakable::collider);
+                // T09-163, T09-261: the boxes of scenery that breaks or tells of a hit are hit as the entity itself.
+                let own = part.entity.and_then(|e| self.static_collider(e));
                 let first = PART_COLLIDER_BASE + index as u64 * BOXES_PER_PART;
                 // T09-277: a door's hulls, where the clip a script plays on it has them.
                 let mut colliders = match &part.hulls {
@@ -570,7 +567,7 @@ impl GameplayWorld {
                         })
                         .collect(),
                 };
-                if let Some(id) = breakable {
+                if let Some(id) = own {
                     colliders.iter_mut().for_each(|c| c.id = id);
                 }
                 colliders

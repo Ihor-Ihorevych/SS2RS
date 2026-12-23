@@ -6,8 +6,8 @@
 //! **Where the layout comes from.** `docs/re/hud-classes.md`, `hud-classes-params.md` and `hud-classes-simple.md`
 //! describe the original's HUD: 44 elements, each with a position on a 640 x 480 canvas, an icon, a number and up
 //! to two bars, all read from `Databases/HudParams.rsc`. The numbers in this module are those of that file
-//! (`hud_params_data` in `ss2-app` checks them against the install); what the spec could not give (the bars' exact
-//! drawing, text effects, the crosshair's size) is marked **chosen** where it is used. Nothing here reads a file:
+//! (`hud_params_data` in `ss2-app` checks them against the install); what the spec could not give (the crosshair's size,
+//! some fallbacks) is marked **chosen** where it is used. Nothing here reads a file:
 //! `ss2-app` loads the textures and fonts and hands the HUD their sizes ([`HudResources`]).
 //!
 //! The module is renderer independent: [`Hud::draw`] fills a [`HudFrame`] of quads, pictures and text in window
@@ -38,6 +38,7 @@ pub use scope::ScopeShown;
 pub use text::{
     BitmapFont, COUNT_BUF, GlyphRect, HAlign, format_count, strip_key, vital_text_value,
 };
+use textfx::LetterState;
 pub use textfx::{FxState, TextEffects, TextFx};
 pub use weapons::{ListedWeapon, VERTICAL_ROWS, WEAPON_COLUMNS, WeaponListShown};
 
@@ -47,10 +48,14 @@ use crate::accessibility::{AccessibilitySettings, SubtitleStyle};
 use crate::draw::Color;
 use crate::geometry::{Rect, Vec2};
 
-/// The height of a bar in texels of its pictures (32) times `cshep_fBarStretchY` (0.5), in canvas units.
+/// The height of a bar in texels of its pictures (32) times `cshep_fBarStretchY` (0.5), in canvas units: what an
+/// element with a bar takes in its stack.
 const BAR_HEIGHT: f32 = 16.0;
-/// The width of a bar's rounded end in canvas units (16 texels at 0.5).
-const BAR_CAP: f32 = 8.0;
+/// Canvas units per texel of a bar's pictures (`cshep_fBarStretchY`; `CSimpleHudElement::RenderBar` sizes every part by
+/// it, both ways).
+const BAR_STRETCH: f32 = 0.5;
+/// How much shorter than its share the second fill and its tip are drawn, canvas units (`RenderBar`).
+const BAR_SECOND_SHORT: f32 = 2.0;
 /// The scale of the counters' font (`shbp_fiFont`, 0.2) and of the ammunition text.
 const NUMBER_SCALE: f32 = 0.2;
 /// `CCommonSimpleHudElmParams`: the number's shake frequencies, damping.
@@ -78,18 +83,18 @@ const SAVING_SCALE: f32 = 0.13;
 struct BarCfg {
     /// Offset from the element's position.
     rel: (f32, f32),
-    /// The length of the fill when full, canvas units.
+    /// `hbc_fBarLength`: the length of the bar with its rounded end, canvas units.
     length: f32,
-    /// The period of the holder's strip (`hbc_fTilingHolderLength`).
-    tile: f32,
+    /// `hbc_fTilingHolderLength`: the length of the holder's piece in front of the fill, canvas units.
+    lead: f32,
     /// `hbc_colHolder`.
     holder: [f32; 4],
     /// `hbc_grPhase1`: the colour of the first bar (the lower half of the value).
     phase1: [f32; 4],
     /// `hbc_grPhase2`: the colour of the second bar (the upper half).
     phase2: [f32; 4],
-    /// `hbc_bFlipH`: the bar is mirrored, its fill growing from its right end leftwards and its
-    /// rounded ends on the left (**chosen**: mirrored about the bar's own length).
+    /// `hbc_bFlipH`: the bar is mirrored about its whole length (the front piece and the bar), its fill growing
+    /// from its right end leftwards.
     flip: bool,
 }
 
@@ -120,7 +125,7 @@ const HEALTH: SimpleCfg = SimpleCfg {
     bar: Some(BarCfg {
         rel: (24.0, 14.0),
         length: 120.0,
-        tile: 10.0,
+        lead: 10.0,
         holder: argb(0xFFFF_0000),
         phase1: argb(0xAFFF_0000),
         phase2: argb(0xEFFF_FFFF),
@@ -136,7 +141,7 @@ const ARMOR: SimpleCfg = SimpleCfg {
     bar: Some(BarCfg {
         rel: (24.0, 14.0),
         length: 120.0,
-        tile: 10.0,
+        lead: 10.0,
         holder: argb(0xFFDF_DFDF),
         phase1: argb(0xC300_FF22),
         phase2: argb(0xFFFF_FFFF),
@@ -155,7 +160,7 @@ const VEHICLE: SimpleCfg = SimpleCfg {
     bar: Some(BarCfg {
         rel: (39.982, 9.87),
         length: 120.0,
-        tile: 10.0,
+        lead: 10.0,
         holder: argb(0xFFDF_DFDF),
         phase1: argb(0xAF00_FF00),
         phase2: argb(0xFFFF_FFFF),
@@ -181,7 +186,7 @@ const AIR: SimpleCfg = SimpleCfg {
     bar: Some(BarCfg {
         rel: (30.0, 20.0),
         length: 200.0,
-        tile: 30.0,
+        lead: 30.0,
         holder: argb(0xFF82_A0C5),
         phase1: argb(0xFF20_FF00),
         phase2: argb(0xFFFF_FFFF),
@@ -214,8 +219,7 @@ fn gradient(keys: &[(f32, u32)], at: f32) -> [f32; 4] {
     argb(before.1)
 }
 
-/// `SFrozenSimpleHudElementParams`: how frozen the player is as one bar, the frost picture at its left. The fill's
-/// colour is not tabulated in the spec (**chosen**: ice blue).
+/// `SFrozenSimpleHudElementParams`: how frozen the player is as one bar, the frost picture at its left.
 const FROZEN: SimpleCfg = SimpleCfg {
     pos: (195.0, 45.0),
     text: (0.0, 0.0, 0.0),
@@ -223,16 +227,16 @@ const FROZEN: SimpleCfg = SimpleCfg {
     bar: Some(BarCfg {
         rel: (30.0, 20.0),
         length: 200.0,
-        tile: 15.0,
+        lead: 15.0,
         holder: argb(0xFFDF_DFDF),
-        phase1: argb(0xEF8C_D2FF),
+        phase1: argb(0xAFCF_EAFF),
         phase2: argb(0xFFFF_FFFF),
         flip: false,
     }),
 };
 
 /// `STimeSimpleHudElementParams`: the clock, one bar of the time left and the seconds as its text. It stacks under
-/// the air element (the same position, `docs/re/hud-classes.md` section 8). The fill's colour is **chosen**.
+/// the air element (the same position, `docs/re/hud-classes.md` section 8).
 const TIME: SimpleCfg = SimpleCfg {
     pos: (195.0, 55.0),
     text: (40.0, 10.0, 4.0),
@@ -240,17 +244,16 @@ const TIME: SimpleCfg = SimpleCfg {
     bar: Some(BarCfg {
         rel: (30.0, 20.0),
         length: 200.0,
-        tile: 30.0,
+        lead: 30.0,
         holder: argb(0xFFDF_DFDF),
-        phase1: argb(0xEFFF_FFFF),
+        phase1: argb(0xAFB6_00FF),
         phase2: argb(0xFFFF_FFFF),
         flip: false,
     }),
 };
 
 /// `SCounterSimpleHudElementParams`: the script counter, its picture, one bar of count over target and the count as
-/// its text, right-aligned and not shaking. It stacks under the frozen element (the same position). The fill's colour
-/// is **chosen**.
+/// its text, right-aligned and not shaking. It stacks under the frozen element (the same position).
 const COUNTER: SimpleCfg = SimpleCfg {
     pos: (195.0, 45.0),
     text: (40.0, 10.0, 0.0),
@@ -258,9 +261,9 @@ const COUNTER: SimpleCfg = SimpleCfg {
     bar: Some(BarCfg {
         rel: (30.0, 20.0),
         length: 200.0,
-        tile: 30.0,
+        lead: 30.0,
         holder: argb(0xFFDF_DFDF),
-        phase1: argb(0xEFFF_FFFF),
+        phase1: argb(0xAFFF_00FC),
         phase2: argb(0xFFFF_FFFF),
         flip: false,
     }),
@@ -717,7 +720,7 @@ impl Hud {
             };
             self.simple(&m, res, out, &bare, S_VEHICLE, image, 0.0, 0.0, None);
             if let Some(bar) = &VEHICLE.bar {
-                let fill = (v.health / max).clamp(0.0, 1.0);
+                let fill = (vital_text_value(v.health, max) as f32 / max).clamp(0.0, 1.0);
                 draw_bar(&m, res, out, VEHICLE.pos, bar, fill, 0.0);
             }
             let (sx, sy) = self.shake(S_VEHICLE, VEHICLE.text.2);
@@ -891,10 +894,12 @@ impl Hud {
             );
         }
         if let Some(bar) = &cfg.bar {
-            // Two bars, each covering half of the maximum: the first the lower half, the second the upper.
-            let half = (max / 2.0).max(1.0);
-            let first = (value / half).clamp(0.0, 1.0);
-            let second = ((value - half) / half).clamp(0.0, 1.0);
+            // Two bars, each covering half of the maximum: the first the lower half, the second the upper. The
+            // original's health and armour are whole numbers, so the bars show the number the text does.
+            let half = (max / 2.0).floor().max(1.0);
+            let whole = vital_text_value(value, max) as f32;
+            let first = (whole / half).clamp(0.0, 1.0);
+            let second = ((whole - half) / half).clamp(0.0, 1.0);
             draw_bar(m, res, out, cfg.pos, bar, first, second);
         }
         if let Some(n) = number {
@@ -1043,9 +1048,11 @@ impl Hud {
                 center: SAVING_CENTER,
                 width: 160.0,
                 scale: SAVING_SCALE,
+                stretch: [1.0, 1.0],
                 color: [1.0, 1.0, 1.0, 1.0],
                 shadow: Color([0.0, 0.0, 0.0, 1.0]),
                 background: None,
+                letters: None,
             },
         );
     }
@@ -1055,15 +1062,19 @@ impl Hud {
             return;
         };
         let look = match &self.effects.extra_life {
-            Some(fx) => fx.at(*age, false).map(|s| Look::of(fx, s, res)),
+            Some(fx) => fx
+                .at(*age, false)
+                .map(|s| Look::of(fx, s, *age, false, res)),
             None => Some(Look {
                 font: res.messages,
                 center: PICKUP_CENTER,
                 width: 400.0,
                 scale: PICKUP_SCALE,
+                stretch: [1.0, 1.0],
                 color: [1.0, 1.0, 1.0, messages::fade(*age, messages::PICKUP_STAY)],
                 shadow: Color([0.0, 0.0, 0.0, 1.0]),
                 background: None,
+                letters: None,
             }),
         };
         if let Some(look) = look {
@@ -1082,15 +1093,19 @@ impl Hud {
             // A conversation line stays for the seconds its script gave (the file's own time is only a repeat of
             // its held state).
             let look = match fx {
-                Some(fx) => fx.at(shown.age, true).map(|s| Look::of(fx, s, res)),
+                Some(fx) => fx
+                    .at(shown.age, true)
+                    .map(|s| Look::of(fx, s, shown.age, true, res)),
                 None => Some(Look {
                     font: res.messages,
                     center: MESSAGE_CENTER,
                     width: MESSAGE_BOX.0,
                     scale: MESSAGE_SCALE,
+                    stretch: [1.0, 1.0],
                     color: [1.0, 1.0, 1.0, shown.opacity()],
                     shadow,
                     background: None,
+                    letters: None,
                 }),
             };
             if let Some(mut look) = look {
@@ -1105,7 +1120,7 @@ impl Hud {
     fn pickup_line(&self, m: &HudMetrics, res: &HudResources<'_>, out: &mut HudFrame) {
         if let Some((text, age)) = self.pickup.shown_age() {
             let look = match &self.effects.pickup {
-                Some(fx) => fx.at(age, false).map(|s| Look::of(fx, s, res)),
+                Some(fx) => fx.at(age, false).map(|s| Look::of(fx, s, age, false, res)),
                 None => {
                     let (_, a) = self.pickup.shown().unwrap_or(("", 0.0));
                     Some(Look {
@@ -1113,9 +1128,11 @@ impl Hud {
                         center: PICKUP_CENTER,
                         width: 400.0,
                         scale: PICKUP_SCALE,
+                        stretch: [1.0, 1.0],
                         color: [1.0, 1.0, 1.0, a],
                         shadow: Color([0.0, 0.0, 0.0, 1.0]),
                         background: None,
+                        letters: None,
                     })
                 }
             };
@@ -1132,16 +1149,20 @@ struct Look<'a> {
     center: (f32, f32),
     width: f32,
     scale: f32,
+    /// The factors the drawn line is stretched by, across and down.
+    stretch: [f32; 2],
     /// Colour with its alpha.
     color: [f32; 4],
     shadow: Color,
     /// The colour of the box behind the text, if any.
     background: Option<[f32; 4]>,
+    /// A configuration with per-letter effects, the line's age and whether it repeats.
+    letters: Option<(&'a TextFx, f32, bool)>,
 }
 
 impl<'a> Look<'a> {
     /// A configuration's line in the state `s`.
-    fn of(fx: &TextFx, s: FxState, res: &HudResources<'a>) -> Self {
+    fn of(fx: &'a TextFx, s: FxState, age: f32, repeat: bool, res: &HudResources<'a>) -> Self {
         Self {
             font: match fx.font {
                 textfx::FxFont::Numbers => res.numbers,
@@ -1150,14 +1171,18 @@ impl<'a> Look<'a> {
             center: s.position,
             width: fx.box_width,
             scale: s.scale,
+            stretch: s.stretch,
             color: s.color,
             shadow: Color([fx.shadow[0], fx.shadow[1], fx.shadow[2], 1.0]),
             background: (fx.background[3] > 0.0).then_some(fx.background),
+            letters: (!fx.letters.is_empty()).then_some((fx, age, repeat)),
         }
     }
 }
 
-/// A bar of `cfg` at `pos`: its holder over the whole length and the two fills on it.
+/// A bar of `cfg` at `pos`, its two fills `first` and `second` (0 to 1), as `CSimpleHudElement::RenderBar` draws it:
+/// the fills and their tips first, then the frame over them. Each part has its picture's size times [`BAR_STRETCH`]
+/// and is centred on the bar's middle line; the fills, the frame's strip and the highlight are stretched along it.
 #[allow(clippy::too_many_arguments)]
 fn draw_bar(
     m: &HudMetrics,
@@ -1168,61 +1193,74 @@ fn draw_bar(
     first: f32,
     second: f32,
 ) {
-    if (res.image_size)(HudImage::BarFillTile).is_none() {
+    let size = |image| {
+        (res.image_size)(image).map(|(w, h)| (w as f32 * BAR_STRETCH, h as f32 * BAR_STRETCH))
+    };
+    let (Some((_, lead_height)), Some((cap, _))) =
+        (size(HudImage::BarHolderTile), size(HudImage::BarCorner))
+    else {
         return;
-    }
-    // The bar starts at a canvas position; everything along it is a length, scaled like every other size (T10-042:
-    // placing each tile at a canvas position stretched the bar on a wide window, cut gaps between the holder's
-    // tiles and left the holder sticking out past the fill).
+    };
+    let total = cfg.lead + cfg.length;
+    // The stretched parts run over the bar less its rounded end.
+    let usable = (cfg.length - cap).max(0.0);
+    // The bar starts at a canvas position; everything along it is a length, scaled like every other size (T10-042).
     let start = m.point(pos.0 + cfg.rel.0, pos.1 + cfg.rel.1);
-    // A flipped bar: `at` counts from its right end leftwards, and the pictures are mirrored.
-    let along = |at: f32, w: f32| Rect {
-        x: start.x + m.len(if cfg.flip { cfg.length - at - w } else { at }),
-        y: start.y,
-        w: m.len(w),
-        h: m.len(BAR_HEIGHT),
-    };
-    let uv = |[u0, v0, u1, v1]: [f32; 4]| {
-        if cfg.flip {
-            [u1, v0, u0, v1]
+    // `lift` raises a part by that share of its own height. A flipped bar counts `at` from its right end leftwards,
+    // and its pictures are mirrored.
+    let mut part = |image, at: f32, w: f32, lift: f32, color: [f32; 4]| {
+        let Some((_, h)) = size(image) else {
+            return;
+        };
+        if w <= 0.0 {
+            return;
+        }
+        let rect = Rect {
+            x: start.x + m.len(if cfg.flip { total - at - w } else { at }),
+            y: start.y + m.len(lead_height / 2.0 - h * (0.5 + lift)),
+            w: m.len(w),
+            h: m.len(h),
+        };
+        let uv = if cfg.flip {
+            [1.0, 0.0, 0.0, 1.0]
         } else {
-            [u0, v0, u1, v1]
-        }
+            [0.0, 0.0, 1.0, 1.0]
+        };
+        out.image_uv(image, rect, uv, Color(color));
     };
-    // The holder: the outline strip over the whole length, with its rounded end.
-    // The holder's strip is a 4-texel gradient meant to repeat: one copy every `tile` canvas units
-    // (`hbc_fTilingHolderLength`), the last cut off.
-    let mut at = 0.0;
-    while at < cfg.length {
-        let run = cfg.tile.min(cfg.length - at);
-        out.image_uv(
-            HudImage::BarTile,
-            along(at, run),
-            uv([0.0, 0.0, run / cfg.tile, 1.0]),
-            Color(cfg.holder),
-        );
-        at += cfg.tile;
-    }
-    let whole = uv([0.0, 0.0, 1.0, 1.0]);
-    out.image_uv(
-        HudImage::BarCorner,
-        along(cfg.length, BAR_CAP),
-        whole,
-        Color(cfg.holder),
-    );
-    for (fraction, color) in [(first, cfg.phase1), (second, cfg.phase2)] {
-        if fraction <= 0.0 {
-            continue;
+    let width = |image| size(image).map_or(0.0, |(w, _)| w);
+
+    if first > 0.0 {
+        let fill = usable * first;
+        part(HudImage::BarFillTile, cfg.lead, fill, 0.0, cfg.phase1);
+        // A tip past a fill still filling, the rounded end once it is full.
+        if first < 1.0 {
+            let tip = HudImage::BarFillBoxCorner;
+            part(tip, cfg.lead + fill, width(tip), 0.0, cfg.phase1);
+        } else {
+            let tip = HudImage::BarFillCorner;
+            part(tip, cfg.lead + usable, cap, 0.0, cfg.phase1);
         }
-        let len = cfg.length * fraction;
-        out.image_uv(HudImage::BarFillTile, along(0.0, len), whole, Color(color));
-        out.image_uv(
-            HudImage::BarFillCorner,
-            along(len, BAR_CAP),
-            whole,
-            Color(color),
+    }
+    if second > 0.0 {
+        let fill = (usable * second - BAR_SECOND_SHORT).max(0.0);
+        part(HudImage::BarFillTile2, cfg.lead, fill, 0.0, cfg.phase2);
+        let tip = HudImage::BarFillCorner2;
+        part(
+            tip,
+            cfg.lead + fill,
+            width(tip) - BAR_SECOND_SHORT,
+            0.0,
+            cfg.phase2,
         );
     }
+    let white = WHITE.0;
+    part(HudImage::BarTile, cfg.lead, usable, 0.0, white);
+    part(HudImage::BarCorner, cfg.lead + usable, cap, 0.0, white);
+    part(HudImage::BarHighlight, cfg.lead, usable, 0.5, white);
+    part(HudImage::BarHolderTile, 0.0, cfg.lead, 0.0, cfg.holder);
+    let holder = HudImage::BarHolder;
+    part(holder, cfg.lead, width(holder), 0.0, cfg.holder);
 }
 
 /// Seconds after a life was added when the lives icon starts to pulse and its number counts up
@@ -1285,7 +1323,8 @@ const MESSAGE_FALLBACK_PX: f32 = 18.0;
 /// centred vertically at `look.center.1`, in the look's colour with a one-pixel shadow.
 fn paragraph(m: &HudMetrics, out: &mut HudFrame, text: &str, look: &Look<'_>) {
     let a = look.color[3].clamp(0.0, 1.0);
-    if a <= 0.0 || look.scale <= 0.0 {
+    let [sx, sy] = look.stretch;
+    if a <= 0.0 || look.scale <= 0.0 || sx <= 0.0 || sy <= 0.0 {
         return;
     }
     let mid = m.point(look.center.0, look.center.1);
@@ -1312,7 +1351,12 @@ fn paragraph(m: &HudMetrics, out: &mut HudFrame, text: &str, look: &Look<'_>) {
     };
     let px = m.len(look.scale);
     let max_texels = (m.len(look.width) / px).max(1.0) as i32;
-    let line_px = font.line_height() as f32 * px;
+    // The lines are broken at the configuration's own scale; the effects then stretch the block about its place.
+    let glyph = Vec2 {
+        x: px * sx,
+        y: px * sy,
+    };
+    let line_px = font.line_height() as f32 * glyph.y;
     let mut lines = 0usize;
     let mut widest = 0i32;
     font.wrap(text, max_texels, |line| {
@@ -1321,15 +1365,16 @@ fn paragraph(m: &HudMetrics, out: &mut HudFrame, text: &str, look: &Look<'_>) {
     });
     let top = mid.y - lines as f32 * line_px / 2.0;
     if let Some(bg) = look.background {
-        // The box behind the text: the wrapped block with a margin (the margin is chosen).
-        let pad = m.len(BACKGROUND_PAD);
-        let w = widest as f32 * px + 2.0 * pad;
+        // The box behind the text, `CTextInQueue::Render`'s: the text's rectangle, wider by the margin on each side
+        // and taller by it at the bottom only, in the file's own colour.
+        let side = m.len(BACKGROUND_SIDE);
+        let w = widest as f32 * glyph.x + 2.0 * side;
         out.quad(
             Rect {
                 x: mid.x - w / 2.0,
-                y: top - pad,
+                y: top,
                 w,
-                h: lines as f32 * line_px + 2.0 * pad,
+                h: lines as f32 * line_px + m.len(BACKGROUND_BOTTOM),
             },
             Color([bg[0], bg[1], bg[2], bg[3] * a]),
         );
@@ -1340,8 +1385,29 @@ fn paragraph(m: &HudMetrics, out: &mut HudFrame, text: &str, look: &Look<'_>) {
             x: mid.x + 1.0,
             y: y + 1.0,
         };
-        font.draw_line(out, line, shadow_at, px, HAlign::Center, shade);
-        font.draw_line(out, line, Vec2 { x: mid.x, y }, px, HAlign::Center, tint);
+        // A letter's place is counted in the whole text, not in the wrapped line, which is a slice of it.
+        let skipped = (line.as_ptr() as usize).saturating_sub(text.as_ptr() as usize);
+        let first = text.get(..skipped).map_or(0, |s| s.chars().count());
+        let letter = |i: usize| match look.letters {
+            Some((fx, age, repeat)) => {
+                let l = fx.letter(first + i, age, repeat);
+                LetterState {
+                    scale: l.scale,
+                    offset: [m.len(l.offset[0]), m.len(l.offset[1])],
+                }
+            }
+            None => LetterState::PLAIN,
+        };
+        font.draw_letters(out, line, shadow_at, glyph, HAlign::Center, shade, letter);
+        font.draw_letters(
+            out,
+            line,
+            Vec2 { x: mid.x, y },
+            glyph,
+            HAlign::Center,
+            tint,
+            letter,
+        );
         y += line_px;
     });
 }
@@ -1359,5 +1425,7 @@ pub fn conversation_box(own: Option<[f32; 4]>, style: &SubtitleStyle) -> Option<
     }
 }
 
-/// The margin of the box behind a conversation line, in canvas units (**chosen**).
-const BACKGROUND_PAD: f32 = 4.0;
+/// How much wider on each side than its text the box behind a line is, canvas units.
+const BACKGROUND_SIDE: f32 = 5.0;
+/// How much lower than its text the box ends, canvas units.
+const BACKGROUND_BOTTOM: f32 = 2.0;

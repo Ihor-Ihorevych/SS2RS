@@ -41,8 +41,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ss2_sim::wld_macro::{
-    Binding, MacroBlock, MacroProgram, MacroStatement, ObjExpr, ProgramRef, macro_program_file,
-    macro_world,
+    Binding, MacroBlock, MacroProgram, MacroStatement, MacroWorld, ObjExpr, ProgramRef,
+    macro_program_file, macro_world,
 };
 use ss2_sim::{EntityId, Record, World};
 use ss2_vfs::Vfs;
@@ -262,13 +262,26 @@ pub fn macro_hidden_serials(
     records: &[Record],
     vfs: Option<&dyn Vfs>,
 ) -> BTreeSet<u32> {
+    macro_world(wld_bytes)
+        .map(|world| macro_hidden_serials_in(&world, records, vfs))
+        .unwrap_or_default()
+}
+
+/// [`macro_hidden_serials`] of the world's macro graph already read
+/// ([`ss2_sim::wld_macro::macro_world_in`]).
+#[must_use]
+pub fn macro_hidden_serials_in(
+    world: &MacroWorld,
+    records: &[Record],
+    vfs: Option<&dyn Vfs>,
+) -> BTreeSet<u32> {
     let actions = [
         "Disappear",
         "Appear",
         "macDestroyOnePhase",
         "DestroyOnePhase",
     ];
-    macro_target_serials(wld_bytes, records, vfs, &actions)
+    macro_target_serials(world, records, vfs, &actions)
 }
 
 /// The serials of the static model entities the level's scripts play clips on (`PlayAnim` and its
@@ -280,6 +293,18 @@ pub fn macro_animated_serials(
     records: &[Record],
     vfs: Option<&dyn Vfs>,
 ) -> BTreeSet<u32> {
+    macro_world(wld_bytes)
+        .map(|world| macro_animated_serials_in(&world, records, vfs))
+        .unwrap_or_default()
+}
+
+/// [`macro_animated_serials`] of the world's macro graph already read.
+#[must_use]
+pub fn macro_animated_serials_in(
+    world: &MacroWorld,
+    records: &[Record],
+    vfs: Option<&dyn Vfs>,
+) -> BTreeSet<u32> {
     let actions = [
         "PlayAnim",
         "PlayAnimStay",
@@ -287,19 +312,16 @@ pub fn macro_animated_serials(
         "PlayAnimNLoops",
         "PlayAnimWait",
     ];
-    macro_target_serials(wld_bytes, records, vfs, &actions)
+    macro_target_serials(world, records, vfs, &actions)
 }
 
 fn macro_target_serials(
-    wld_bytes: &[u8],
+    world: &MacroWorld,
     records: &[Record],
     vfs: Option<&dyn Vfs>,
     actions: &[&str],
 ) -> BTreeSet<u32> {
     let mut hidden = BTreeSet::new();
-    let Ok(world) = macro_world(wld_bytes) else {
-        return hidden;
-    };
     // Object id of a static model record -> its serial.
     let serials: BTreeMap<u32, u32> = records
         .iter()

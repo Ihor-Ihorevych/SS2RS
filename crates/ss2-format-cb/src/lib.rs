@@ -43,6 +43,7 @@ pub use model::{
 use ss2_assets::{AssetLoader, LoadContext};
 use ss2_core::Result;
 use ss2_format_ep::ParamTree;
+use ss2_meta::{Container, Decoded};
 
 const WHAT: &str = ".cb character behavior";
 
@@ -64,7 +65,33 @@ pub fn mover_from_object(object: &ss2_format_ep::ParamObject) -> Result<Mover> {
 pub fn world_moment_handlers(
     bytes: &[u8],
 ) -> Result<std::collections::BTreeMap<u32, MomentHandler>> {
-    ss2_format_ep::objects_of_class(bytes, "CAIMomentHandler", ".wld moment handler")?
+    handlers_of(ss2_format_ep::objects_of_class(
+        bytes,
+        "CAIMomentHandler",
+        ".wld moment handler",
+    )?)
+}
+
+/// [`world_moment_handlers`] of a world already decoded.
+///
+/// # Errors
+/// When a handler is not shaped like one.
+pub fn world_moment_handlers_in(
+    container: &Container<'_>,
+    decoded: &Decoded,
+) -> Result<std::collections::BTreeMap<u32, MomentHandler>> {
+    handlers_of(ss2_format_ep::objects_of_class_in(
+        container,
+        decoded,
+        "CAIMomentHandler",
+        ".wld moment handler",
+    )?)
+}
+
+fn handlers_of(
+    objects: std::collections::BTreeMap<u32, ss2_format_ep::ParamObject>,
+) -> Result<std::collections::BTreeMap<u32, MomentHandler>> {
+    objects
         .into_iter()
         .map(|(id, o)| Ok((id, read::handler_object(&o)?)))
         .collect()
