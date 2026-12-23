@@ -7,7 +7,7 @@ use crate::notice::NoticeView;
 use crate::profile_screen::ProfileView;
 
 /// What the keys of the list do besides Enter and Esc (the original binds the same two to buttons of a pad).
-const KEY_HINT: &str = "INS new     F2 change name     DEL delete";
+const KEY_HINT: &str = "INS new     DEL delete";
 
 impl MenuSkin {
     /// Draw the profile list `view` into `out` (canvas units, appended).
@@ -21,10 +21,21 @@ impl MenuSkin {
             WHITE,
         );
         let left = HAlign::Left;
-        let caption = "PROFILE SELECTION";
+        let caption = if view.hub.is_some() {
+            crate::profile_hub::CAPTION
+        } else {
+            "PROFILE SELECTION"
+        };
         Self::text(out, zurich, ZURICH_SCALE, caption, 54.5, 70.5, left, WHITE);
 
         let pulse = focus_color(time);
+        // The page of the player's settings: its links, the main menu's way (centred text, the focused one pulsing).
+        for link in view.hub.iter().flatten() {
+            let color = if link.focused { pulse } else { IDLE_TEXT };
+            let (centre, top) = (HAlign::Center, link.rect.y / SY);
+            let text = link.label;
+            Self::text(out, zurich, ZURICH_SCALE, text, 320.0, top, centre, color);
+        }
         let text_height = 15.0 * SY;
         let small = DESCRIPTION_SCALE * 0.8;
         for row in &view.rows {
@@ -72,17 +83,11 @@ impl MenuSkin {
         let at = 54.5 + key + 4.0;
         let text = "back";
         Self::text(out, verdana, small, text, at, bar_y + 2.0, start, PALE_BLUE);
-        let hint = KEY_HINT;
-        Self::text(
-            out,
-            verdana,
-            small,
-            hint,
-            320.0,
-            bar_y + 2.0,
-            middle,
-            PALE_BLUE,
-        );
+        if view.hub.is_none() {
+            let hint = KEY_HINT;
+            let at = bar_y + 2.0;
+            Self::text(out, verdana, small, hint, 320.0, at, middle, PALE_BLUE);
+        }
 
         if let Some(question) = &view.question {
             self.draw_question(question, time, out);
