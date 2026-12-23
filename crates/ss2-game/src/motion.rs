@@ -17,9 +17,9 @@
 //! include `MA_SWIM` and that is more than half under a fluid of density 1000 or more swims, and
 //! more than 0.99 under dives ([`FluidContact`]; the numbers are the original's, the fluid
 //! contact is the engine's own measure of the hull in the level's water, T07-065). The water
-//! medium looks its bands up in the water list and moves by the water record. **Stand-in:** it
-//! still walks the ground of the water (no buoyancy, no 3D swimming), so a dive is a swim
-//! pose that stays on the river bed; none of the 381 shipped bands is a water band, so a
+//! medium looks its bands up in the water list and moves by the water record. The water's lift
+//! holds it in those poses (T09-411, [`crate::ground::Immersion`]). **Stand-in:** no 3D chase
+//! under water (a diver swims straight up); none of the 381 shipped bands is a water band, so a
 //! swimmer in water has no band to engage by (as the data says it has in the original). Every
 //! other pose is land. An aircraft is always air. Everything else is land. The abilities are the
 //! `.ep`'s own, changed by whatever `CBAChangeMovingAbilities` did ([`crate::action_run::AbilityMask`]).
