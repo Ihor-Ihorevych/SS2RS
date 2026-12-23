@@ -1622,7 +1622,8 @@ impl PlaySession {
     /// The radius damage of the original (the damage service `ExplodeState` calls): everything
     /// with a hull within the fall-off distance of the exploding puppet, but the puppet itself,
     /// that a ray from the puppet reaches at one of three points of its hull (the middle and the
-    /// two ends of its longest axis; a body in the way blocks it). Of those points the nearest
+    /// two ends of its longest axis; the level and props block it, other characters do not,
+    /// T09-140). Of those points the nearest
     /// reached sets the damage: the full amount inside the hot spot, falling linearly to nothing
     /// at the fall-off distance, truncated to a whole number. The record is a `DMT_EXPLOSION` hit
     /// dealt by the puppet. The impulse of the record is not applied (no bodies to push).
@@ -1652,7 +1653,7 @@ impl PlaySession {
                         centre,
                         delta / distance,
                         distance,
-                        &ss2_physics::ballistics::ignore_collider(Some(blast.collider)),
+                        &crate::hull::past_characters(),
                     ) {
                         None => true,
                         Some(hit) => victim.is_some_and(|v| projectile::met(v, &hit)),
