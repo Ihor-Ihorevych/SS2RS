@@ -168,26 +168,30 @@ fn choose_or_silence(
         return None;
     }
     let (sound, alt) = pick(choices, at / voiced as f32)?;
-    let params = PlayParams::sfx()
-        .with_volume(alt.volume)
-        .with_pitch(vary_pitch(alt.pitch, alt.variation, u).clamp(0.1, 4.0));
-    Some((*sound, params))
+    Some((*sound, alt.params(u)))
 }
 
-/// `params` placed at `position`, full volume to `range.hot_spot` and silent from `range.fall_off`.
+/// The distances a source's hot spot and fall-off stand for: full volume to the first, silent from the second. The
+/// original's source keeps its fall-off past its hot spot, so a fall-off at or below it is a hard edge at the hot spot
+/// (by 1% here, a stand-in for the original's small constant). `None` when both are zero: the sound is not placed.
+pub(crate) fn source_range(hot_spot: f32, fall_off: f32) -> Option<(f32, f32)> {
+    if !(hot_spot > 0.0 || fall_off > 0.0) {
+        return None;
+    }
+    let min = hot_spot.max(0.01);
+    Some((min, fall_off.max(min * 1.01)))
+}
+
+/// `params` placed at `position` over `range` ([`source_range`]).
 pub(crate) fn placed(mut params: PlayParams, position: Vec3, range: SoundRange) -> PlayParams {
-    if position.is_finite() && range.fall_off > 0.0 {
-        let max = range.fall_off;
-        let min = if range.hot_spot < max {
-            range.hot_spot.max(0.01)
-        } else {
-            (max * 0.99).max(0.005)
-        };
+    if position.is_finite()
+        && let Some((min, max)) = source_range(range.hot_spot, range.fall_off)
+    {
         params.spatial = Some(Spatial {
             position,
             velocity: Vec3::ZERO,
             min_distance: min,
-            max_distance: max.max(min * 1.01),
+            max_distance: max,
             front_blend: false,
         });
     }

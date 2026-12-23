@@ -216,7 +216,10 @@ struct Voice {
 }
 
 impl Voice {
-    fn new(source: Source, sound: Option<SoundId>, params: PlayParams) -> Self {
+    fn new(source: Source, sound: Option<SoundId>, mut params: PlayParams) -> Self {
+        if let Some(s) = &mut params.spatial {
+            s.front_blend |= params.front_blend;
+        }
         Self {
             source,
             sound,

@@ -157,6 +157,7 @@ fn an_empty_slot_is_as_likely_as_its_weight() {
             pitch: 1.0,
             variation: 0.0,
             looped: false,
+            front_blend: false,
         },
     )];
     let mut rng = SoundRng::new(7);

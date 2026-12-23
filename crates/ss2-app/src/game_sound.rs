@@ -62,7 +62,7 @@ use crate::puppet_loops::PuppetLoops;
 use crate::puppet_render::Playing;
 use crate::speech_sound::SpeechAudio;
 use crate::weapon_loops::{BeamAudio, ChargeAudio, ContactAudio, SawAudio};
-use crate::world_sound::FightAudio;
+use crate::world_sound::{FightAudio, source_range};
 
 /// How long a sound that is cut off by another on its source fades out.
 const CUT: Duration = Duration::from_millis(15);
@@ -369,19 +369,15 @@ impl LevelSounds {
                 Priority::NORMAL
             });
         params.looped = looping;
-        // Full volume to the hot spot, silent past the fall-off. A fall-off that is not past the hot spot is a hard edge at the fall-off.
-        if s.flags & 2 != 0 && s.fall_off > 0.0 && s.position.is_finite() {
-            let max = s.fall_off;
-            let min = if s.hot_spot < max {
-                s.hot_spot.max(0.01)
-            } else {
-                (max * 0.99).max(0.005)
-            };
+        if s.flags & 2 != 0
+            && s.position.is_finite()
+            && let Some((min, max)) = source_range(s.hot_spot, s.fall_off)
+        {
             params.spatial = Some(Spatial {
                 position: s.position,
                 velocity: Vec3::ZERO,
                 min_distance: min,
-                max_distance: max.max(min * 1.01),
+                max_distance: max,
                 front_blend: s.flags & 4 != 0,
             });
         }
@@ -399,7 +395,8 @@ fn heard_volume(s: &StaticSoundSetup, listener: Vec3, volume: f32) -> f32 {
     if s.flags & 4 == 0 {
         return coned;
     }
-    let share = front_blend_amount(s.position.distance(listener), s.hot_spot, s.fall_off);
+    let (hot_spot, fall_off) = source_range(s.hot_spot, s.fall_off).unwrap_or_default();
+    let share = front_blend_amount(s.position.distance(listener), hot_spot, fall_off);
     volume + (coned - volume) * share
 }
 
@@ -514,10 +511,7 @@ impl WeaponAudio {
         }
         let (sound, alt) = chosen;
         let u = self.rng.next_f32();
-        let params = PlayParams::sfx()
-            .with_volume(alt.volume)
-            .with_pitch(vary_pitch(alt.pitch, alt.variation, u).clamp(0.1, 4.0))
-            .with_priority(Priority::HIGH);
+        let params = alt.params(u).with_priority(Priority::HIGH);
         match audio.play(*sound, &params) {
             Ok(voice) => self.zoom.voice = Some(voice),
             Err(why) => tracing::warn!("sniper zoom sound not played: {why}"),
@@ -667,10 +661,7 @@ impl WeaponAudio {
         }
         let (sound, alt) = chosen;
         let u = self.rng.next_f32();
-        let params = PlayParams::sfx()
-            .with_volume(alt.volume)
-            .with_pitch(vary_pitch(alt.pitch, alt.variation, u).clamp(0.1, 4.0))
-            .with_priority(Priority::HIGH);
+        let params = alt.params(u).with_priority(Priority::HIGH);
         Some((*sound, params, cue.delay))
     }
 
