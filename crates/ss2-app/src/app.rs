@@ -4053,6 +4053,8 @@ impl App {
                     let gameplay = playing.session.gameplay();
                     let water = |feet, height| gameplay.fluid_at(feet, height);
                     playing.debris.set_density(self.quality.particle_density);
+                    // T09-415: a force field in the level pushes the pieces.
+                    playing.debris.push(gameplay, dt.min(0.1));
                     playing.debris.draw(
                         renderer,
                         vfs,

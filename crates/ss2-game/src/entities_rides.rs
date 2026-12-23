@@ -1364,6 +1364,7 @@ impl GameplayWorld {
             let flat = Vec3::new(goal.point.x - from.x, 0.0, goal.point.z - from.z);
             if flat.length() <= crate::tactics::GOAL_REACHED_RADIUS {
                 let out = puppet.patrol.patrol_goal_reached(markers);
+                puppet.sync_patrol_abilities();
                 for event in out.events {
                     self.raise_spawner_event(event, id);
                 }
