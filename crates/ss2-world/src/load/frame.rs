@@ -20,8 +20,10 @@
 //! the file leaves out still runs), everything else is dropped. A UV map is never overwritten (the
 //! mesh's coordinates were chosen by the stored one), nor is an argument by a texture stored in the world or a
 //! missing texture where the look needs one. An oven modifier's lightmap is drawn on its own (module docs,
-//! "Lightmaps"): it takes its place in the frame but never overwrites an argument. A config whose own modifier renames
-//! it away is drawn without it ([`drops_lightmap`], T04-079).
+//! "Lightmaps"): in the frame it takes the place of the argument it is handed to, so a texture stored there is not
+//! drawn: mid grey, which leaves the others as they are, stands for it (T04-137: the ivy under the platforms of
+//! `2_3_branchester`, whose black cut-out picture the lightmap replaces). A config whose own modifier renames it away
+//! is drawn without it ([`drops_lightmap`], T04-079).
 
 use ss2_format_mtr::{Modifier, Param, ShaderConfig, TextureRef};
 
@@ -300,7 +302,11 @@ pub(super) fn effective(config: &ShaderConfig, outer: &Frame) -> ShaderConfig {
         let Some((at, m)) = frame.find(&name, kind) else {
             continue;
         };
-        if is_curve(m) {
+        if m.class == OVEN {
+            if !matches!(stored, Param::Texture(TextureRef::None)) {
+                *stored = Param::Texture(TextureRef::External(super::MID_GREY.into()));
+            }
+        } else if is_curve(m) {
             curves.push((at, renamed(m, name)));
         } else if m.class == "CConstantShaderModifier"
             && let Some(v) = m.value.as_ref().filter(|v| takes(class, member, v))
@@ -438,6 +444,22 @@ mod tests {
             effective(&config, &wrong).param(1),
             Some(&Param::Color(0xFFBF_BFBF))
         );
+    }
+
+    /// T04-137: the ivy under the platforms of `2_3_branchester`.
+    #[test]
+    fn a_lightmap_takes_the_place_of_the_texture_it_is_handed_to() {
+        let config = leaves(Vec::new());
+        let grey = Param::Texture(TextureRef::External(super::super::MID_GREY.into()));
+        let lit = effective(&config, &Frame::of(&[oven("0 texture")]));
+        assert_eq!(lit.param(10), Some(&grey));
+        // One handed to another slot leaves the texture, and an empty slot stays empty.
+        let other = effective(&config, &Frame::of(&[oven("3 texture")]));
+        assert_eq!(other.param(10), config.param(10));
+        let mut empty = config.clone();
+        empty.params[1].1 = Param::Texture(TextureRef::None);
+        let still = effective(&empty, &Frame::of(&[oven("0 texture")]));
+        assert_eq!(still.param(10), empty.param(10));
     }
 
     #[test]
