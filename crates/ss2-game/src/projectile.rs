@@ -954,6 +954,7 @@ impl ProjectileWorld {
             }
             let filter = QueryFilter {
                 dynamics: false,
+                front_only: true,
                 ..QueryFilter::default()
             };
             let hit = sweep_hit(world, PROBE_RADIUS, p.position, p.position + delta, &filter)

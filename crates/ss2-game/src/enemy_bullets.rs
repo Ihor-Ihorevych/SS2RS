@@ -450,6 +450,7 @@ impl Struck {
 fn thin_hit(ctx: &RayContext<'_>, origin: Vec3, direction: Vec3, reach: f32) -> Option<Hit> {
     let filter = QueryFilter {
         exclude: ctx.owner_collider,
+        front_only: true,
         ..QueryFilter::default()
     };
     if ctx.skip.is_empty() {

@@ -390,6 +390,7 @@ fn platforms_only() -> QueryFilter {
         statics: false,
         dynamics: true,
         exclude: None,
+        front_only: false,
     }
 }
 

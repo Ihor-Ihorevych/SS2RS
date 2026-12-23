@@ -3943,7 +3943,8 @@ fn collision_from_mesh(mesh: &CollisionMesh) -> CollisionData {
     }
 }
 
-/// The physical material of every triangle of `mesh` (its surface table; only external `.mat` files).
+/// The physical material of every triangle of `mesh` (its surface table; only external `.mat` files), and which have a
+/// front only.
 fn surfaces_of_mesh(mesh: &CollisionMesh) -> CollisionSurfaces {
     let mut out = CollisionSurfaces::default();
     let triangles: Vec<u16> = (0..mesh.triangle_count())
@@ -3968,6 +3969,9 @@ fn surfaces_of_mesh(mesh: &CollisionMesh) -> CollisionSurfaces {
     if !out.materials.is_empty() {
         out.triangles = triangles;
     }
+    // Also those whose surface is flagged double-sided: the original's bullet does not look at the flag. Its flying
+    // projectiles do; a stand-in, for 84 triangles of the seven levels looked at.
+    out.one_sided = vec![true; mesh.triangle_count()];
     out
 }
 

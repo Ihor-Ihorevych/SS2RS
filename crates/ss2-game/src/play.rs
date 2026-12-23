@@ -2873,7 +2873,7 @@ impl PlaySession {
             camera.position,
             camera.forward(),
             self.usage_reach(),
-            &ss2_physics::query::QueryFilter::default(),
+            &ss2_physics::ballistics::ignore_collider(None),
         )
         .is_some_and(|hit| hit.collider.is_some_and(|c| self.gameplay.locked_door(c)))
     }
@@ -2903,7 +2903,7 @@ impl PlaySession {
                 eye,
                 forward,
                 distance,
-                &ss2_physics::query::QueryFilter::default(),
+                &ss2_physics::ballistics::ignore_collider(None),
             )
             .is_none_or(|hit| hit.distance > distance - 0.05)
         {
@@ -2923,7 +2923,7 @@ impl PlaySession {
             eye,
             forward,
             distance,
-            &ss2_physics::query::QueryFilter::default(),
+            &ss2_physics::ballistics::ignore_collider(None),
         )
         .is_none_or(|hit| hit.distance >= distance - USE_SIGHT_SLACK)
     }

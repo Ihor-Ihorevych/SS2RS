@@ -599,7 +599,7 @@ impl PlaySession {
                 from,
                 delta / distance,
                 distance + 0.4,
-                &ss2_physics::ballistics::ignore_collider(None),
+                &ss2_physics::query::QueryFilter::default(),
             )
             .is_none()
     }

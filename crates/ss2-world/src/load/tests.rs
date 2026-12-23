@@ -1626,6 +1626,7 @@ fn a_model_with_a_collision_mesh_collides_with_it_and_draws_its_render_lod() {
     assert_eq!(model.parts[0].mesh.indices, [0, 2, 1, 1, 2, 3]);
     let collision = model.collision.as_ref().unwrap();
     assert!(collision.from_collision_mesh);
+    assert_eq!(collision.surfaces.one_sided, [true], "a shot passes it from behind");
     assert_eq!(collision.indices, [0, 2, 1]);
     assert_eq!(collision.positions.len(), 4);
     assert_eq!(collision.positions[3], Vec3::new(1.0, 0.0, 1.0));
