@@ -57,11 +57,19 @@ pub const DEFAULT_LOB_PITCH_DEG: f32 = 45.0;
 /// are the same code in the original: linear between the first two control points, held outside
 /// them). `Copy` so a blast's whole aim can be handed to the world as plain data.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct AimGraph {
     points: [(f32, f32); 3],
     count: u8,
     x_scale: f32,
     y_scale: f32,
+}
+
+impl Default for AimGraph {
+    /// A graph without points: 0 everywhere.
+    fn default() -> Self {
+        Self::linear(&[])
+    }
 }
 
 impl AimGraph {

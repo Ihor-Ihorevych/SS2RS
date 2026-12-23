@@ -38,7 +38,8 @@ const PINNED_RANGE: f32 = 4.0;
 pub const INITIAL_DELAY_SPREAD: f32 = 0.5;
 
 /// A curve of the file: a graph, or the plain value of a holder without one.
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 struct Curve {
     value: f32,
     graph: Option<AimGraph>,
@@ -68,6 +69,7 @@ impl Curve {
 
 /// `CGlobalSpawningParams`: the curves a multiplied spawner is set up by.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct SpawnCurves {
     delay_over_period: Curve,
     delay_over_health: Curve,
