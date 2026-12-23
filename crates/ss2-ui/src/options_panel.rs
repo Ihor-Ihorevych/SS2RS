@@ -303,6 +303,11 @@ impl OptionsPanel {
         &self.screen
     }
 
+    /// [`SettingsScreen::set_choices`] on the panel's screen.
+    pub fn set_choices(&mut self, id: &str, words: Vec<String>) -> bool {
+        self.screen.set_choices(id, words)
+    }
+
     /// Advance the clock to `now` seconds (any steady source, as the screen's own `apply` and `tick`): a countdown that ran out puts the old values back.
     /// Returns whether it did.
     pub fn tick(&mut self, now: f32) -> bool {

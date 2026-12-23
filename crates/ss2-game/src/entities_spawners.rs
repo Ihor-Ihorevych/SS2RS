@@ -2430,6 +2430,7 @@ impl GameplayWorld {
             item.body.launch(launch.velocity, launch.auto_fall);
         }
         self.launch_puppet(id, launch.velocity, launch.auto_fall);
+        self.launch_flier(id, launch.velocity);
         if launch.dropped {
             self.drop_puppet(id);
         }

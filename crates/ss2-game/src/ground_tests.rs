@@ -97,6 +97,7 @@ const LIMITS: Limits = Limits {
     jump: 10.0,
     jump_slope_cos: 0.5,
     brake: DEFAULT_BRAKE,
+    drive: DEFAULT_DRIVE,
 };
 
 /// What a walk along +x left behind.
@@ -1625,6 +1626,11 @@ fn a_puppet_in_the_air_or_somewhere_else_is_not_unwedged() {
 /// Walks +X at 8 m/s over a ledge 2 m deep, then wishes to go +Z; the z reached after `air_ticks`
 /// ticks in the air.
 fn z_after_leaving_the_edge(air_ticks: usize, leap: bool) -> f32 {
+    steered(air_ticks, leap, &LIMITS).0
+}
+
+/// The same for a puppet of these `limits`, and whether it is in the fall pose then.
+fn steered(air_ticks: usize, leap: bool, limits: &Limits) -> (f32, bool) {
     let mut level = Level::default();
     level.floor(0.0, (-50.0, 10.0), (-50.0, 50.0));
     level.floor(-2.0, (10.0, 60.0), (-50.0, 50.0));
@@ -1648,7 +1654,7 @@ fn z_after_leaving_the_edge(air_ticks: usize, leap: bool) -> f32 {
             ground.leap(at, 5.0);
         }
         let to = at + wish * 8.0 * DT;
-        at = ground.resolve(&env, &LIMITS, at, to, DT);
+        at = ground.resolve(&env, limits, at, to, DT);
         if ground.is_falling() {
             in_air += 1;
             if in_air > air_ticks {
@@ -1656,7 +1662,7 @@ fn z_after_leaving_the_edge(air_ticks: usize, leap: bool) -> f32 {
             }
         }
     }
-    at.z
+    (at.z, ground.in_fall_pose())
 }
 
 #[test]
@@ -1669,7 +1675,28 @@ fn a_puppet_that_walks_off_a_ledge_cannot_steer_at_first() {
 #[test]
 fn it_steers_in_the_window_of_the_air_control() {
     let z = z_after_leaving_the_edge(20, false);
-    assert!(z > 0.3, "{z}");
+    assert!(z > 0.05, "{z}");
+    // With half its force: a stronger puppet turns sooner, none at once (8 ticks of 8 m/s are 1.07 m).
+    let strong = Limits {
+        drive: 160.0,
+        ..LIMITS
+    };
+    let (far, _) = steered(20, false, &strong);
+    assert!(far > 2.0 * z && far < 0.8, "{far} against {z}");
+}
+
+#[test]
+fn the_fall_pose_waits_half_a_second_after_an_edge_and_not_after_a_leap() {
+    // The ledge is 2 m deep: the fall takes 0.36 s, so the run goes on to the floor.
+    assert!(!steered(5, false, &LIMITS).1);
+    assert!(!steered(20, false, &LIMITS).1);
+    assert!(steered(5, true, &LIMITS).1);
+    let mut ground = Ground::default();
+    ground.leap(Vec3::ZERO, 5.0);
+    ground.carry = Some([1.0, 0.0, 0.49]);
+    assert!(!ground.in_fall_pose());
+    ground.carry = Some([1.0, 0.0, 0.5]);
+    assert!(ground.in_fall_pose());
 }
 
 #[test]
@@ -1875,4 +1902,56 @@ fn a_swimmer_past_the_water_s_end_falls_again() {
     let (at, _) = swim(&physics, &mut ground, Vec3::ZERO, 3.0, 8.0, 12.0);
     assert!(at.x > 20.0 && at.y.abs() < 1e-3, "{at:?}");
     assert!(matches!(ground.footing(), Footing::Standing(_)));
+}
+
+#[test]
+fn a_walker_kicked_up_a_ramp_stays_on_it() {
+    let physics = ramp_over_floor(27.0);
+    let tan = 27.0_f32.to_radians().tan();
+    let mut world = GameplayWorld::new();
+    let start = Vec3::new(5.0, 5.0 * tan, 0.0);
+    let report = world.spawn_records(&[puppet_record(1, start)]);
+    let id = report.entities[0].1.unwrap();
+    let away = Vec3::new(-30.0, 1.7, 0.0);
+    world.puppet_mut(id).unwrap().passive = true;
+    think(&mut world, &physics, away, 0.5);
+    let before = world.puppet(id).unwrap().position;
+    // A blow of 1,000 at a launch pitch of 15 degrees.
+    let (sin, cos) = 15.0_f32.to_radians().sin_cos();
+    world.damage_targets_mut()[0].body_kick(Vec3::new(cos, sin, 0.0) * 1000.0);
+    think(&mut world, &physics, away, 3.0);
+    let p = world.puppet(id).unwrap().position;
+    assert!(p.x > before.x + 1.0, "{before} -> {p}");
+    assert!((p.y - p.x * tan).abs() < 0.1, "on the ramp: {p}");
+}
+
+#[test]
+fn a_puppet_whose_hull_reaches_below_its_origin_jumps_a_thin_fence() {
+    // The original's ray down ends at the puppet's origin: one that rests above the floor, on a
+    // hull that reaches below it, does not find the ground beyond the fence (T09-148).
+    let mut level = Level::default();
+    level.floor(0.0, (-50.0, 50.0), (-50.0, 50.0));
+    level.block(Vec3::new(5.0, -1.0, -50.0), Vec3::new(5.1, 1.0, 50.0));
+    let physics = level.world();
+    let jumps = |bottom: f32| {
+        let env = GroundEnv {
+            physics: &physics,
+            nav: None,
+            gravity: 30.0,
+            platforms: false,
+        };
+        let hull = Hull {
+            bottom,
+            ..Hull::STAND_IN
+        };
+        let (mut ground, mut at) = (Ground::default(), Vec3::ZERO);
+        for _ in 0..180 {
+            let to = at + Vec3::X * 8.0 * DT;
+            at = ground.resolve_with(&env, &LIMITS, Some(Walls::of(&hull)), at, to, DT);
+        }
+        ground.jumps()
+    };
+    // Within the contact's own slack it is met.
+    assert_eq!(jumps(-0.01), 0);
+    assert!(jumps(-0.1) >= 1);
 }

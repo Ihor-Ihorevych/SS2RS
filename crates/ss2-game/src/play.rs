@@ -10,7 +10,7 @@
 //! - **Fly**: the [`FreeFlyCamera`] moves freely through walls. Leaving fly mode drops the walker where the camera
 //!   is. Crouch and sprint have no effect while flying (`boost` already covers "faster flying").
 //!
-//! A walker that falls far below the level is put back at the start.
+//! A walker outside the level's enemy heights is put back over the chapter's place (T09-794).
 //!
 //! **Power-ups** (T09-049, `crate::power_ups` module docs): a pickup starts/extends one of the
 //! seven timers; speed and jump feed [`WalkInput::speed_multiplier`]/`jump_multiplier` above,
@@ -100,13 +100,17 @@ enum EnemyShot {
 /// whole session's shots deterministic for tests and replays).
 const SCATTER_SEED: u64 = 0x5EED;
 
-/// How far below the level's lowest point a walker may fall before it is put back at the start, metres.
+/// How far below the level's lowest point a puppet or a driven ride may fall before it is out of
+/// the level, metres.
 pub const FALL_LIMIT: f32 = 100.0;
 
 /// Chosen: how long [`PlaySession::just_died`] reports `true` after the player dies — purely
 /// cosmetic. It gates nothing: the respawn waits for the fire key
 /// ([`PlaySession::set_respawn_on_fire`]) or, by default, happens at once.
 pub const DEATH_MESSAGE_SECONDS: f32 = 2.0;
+
+/// How far forward the player must push to sprint, of 1.
+const SPRINT_FORWARD: f32 = 0.7;
 
 /// What the player does this frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -1324,7 +1328,11 @@ impl PlaySession {
                     // T09-002: `sgp_bEnableSprinting` is off by default in single player
                     // (`crate::rules` module docs); gate the input on it here so the walker
                     // itself (T09-007) never has to know about game rules.
-                    sprint: input.sprint && self.game_mode.rules().sprint_enabled(),
+                    // T01-114: only a push forward sprints, and not under the speed power-up.
+                    sprint: input.sprint
+                        && input.movement.z > SPRINT_FORWARD
+                        && self.game_mode.rules().sprint_enabled()
+                        && !self.is_power_up_active(PowerUpIndex::Speed),
                     // T09-049: "serious speed"/"serious jump" (`crate::power_ups` module docs) —
                     // resolved here, once per tick, so the walker itself never has to know about
                     // power-ups either, same convention as sprint just above.
@@ -1385,12 +1393,8 @@ impl PlaySession {
                     .walker
                     .landed_fall_height()
                     .and_then(crate::fall_damage::fall_damage);
-                if host
-                    && self.dying.is_none()
-                    && (self.walker.position.y < self.floor_limit
-                        || !self.walker.position.is_finite())
-                {
-                    self.fall_out_of_the_level();
+                if host {
+                    self.keep_in_the_level();
                 }
                 self.camera.set_position(self.walker.eye(&self.walk));
                 // The weapon's walk bob/lean and the view's landing-dip damping (T09-008), driven
@@ -1623,8 +1627,7 @@ impl PlaySession {
 
     /// Run one already-addressed [`Damage`] through T09-003's unified pipeline
     /// ([`PlayerVitals::receive`]) and apply its outcome exactly as [`PlaySession::update`]'s own
-    /// AI-attack handling always has (T09-041/T09-006): add any knockback to the walker's own
-    /// velocity (module docs there on why a speed kick, not an instant displacement) and, on a
+    /// AI-attack handling always has (T09-041/T09-006): no push from the damage itself and, on a
     /// fatal hit, count the death and either respawn at once or end the game
     /// ([`crate::rules::GameMode::on_player_death`]). Shared by a melee hit and a ranged shot's
     /// own arrival (T09-048) so the two paths cannot drift apart.
@@ -1644,7 +1647,8 @@ impl PlaySession {
     /// T09-140). Of those points the nearest
     /// reached sets the damage: the full amount inside the hot spot, falling linearly to nothing
     /// at the fall-off distance, truncated to a whole number. The record is a `DMT_EXPLOSION` hit
-    /// dealt by the puppet. The impulse of the record is not applied (no bodies to push).
+    /// dealt by the puppet, with the blast's impulse in the record: it pushes a prop, and for a
+    /// puppet counts towards a knock-out and the body it leaves, without moving a living one.
     ///
     /// The player is the three points of its hull ([`PlayerHull::blast_points`]).
     /// **Stand-ins**: a puppet is its one position; the rays start 0.2 m above the
@@ -1778,18 +1782,26 @@ impl PlaySession {
                 position,
                 ..
             } => {
-                let (damage_type, direction) = match geometry {
-                    AttackGeometry::Blow(blow) => {
-                        (blow.damage_type, rotation * blow.kick_direction_local())
-                    }
-                    _ => (DamageType::Unset, position - puppet.position),
+                let (damage_type, direction, kick) = match geometry {
+                    AttackGeometry::Blow(blow) => (
+                        blow.damage_type,
+                        rotation * blow.kick_direction_local(),
+                        Some(blow.kick_impulse),
+                    ),
+                    _ => (DamageType::Unset, position - puppet.position, None),
                 };
+                let direction = direction.try_normalize().unwrap_or(Vec3::ZERO);
+                // T09-122: the kick pushes the body, and the damage record carries it as well.
+                let impulse = kick.map(|size| direction * size);
+                if let Some(impulse) = impulse {
+                    self.gameplay.kick_target(target, impulse);
+                }
                 let hit = DamageHit {
-                    impulse: None,
+                    impulse,
                     amount: damage.trunc(),
                     damage_type,
                     dealer: owner,
-                    direction: direction.try_normalize().unwrap_or(Vec3::ZERO),
+                    direction,
                     point: aim,
                 };
                 self.gameplay.hurt_target(target, hit);
@@ -2157,7 +2169,7 @@ impl PlaySession {
             hits.player = mine;
         }
         if world {
-            // T09-660: a puppet that fell out of the level dies like the player does there.
+            // T09-660: a puppet that fell out of the level dies.
             hits.puppets_killed += self.gameplay.kill_fallen_puppets(self.floor_limit);
             // T09-794: spawned enemies out of the level's heights, or long without a foe.
             hits.puppets_killed += self.gameplay.remove_lost_enemies();
@@ -2681,9 +2693,8 @@ impl PlaySession {
                 towards_source: if directionless { None } else { towards },
             });
         }
-        if let Some(knockback) = outcome.knockback {
-            self.walker.velocity += knockback;
-        }
+        // T09-122: a hit's damage does not push the player. The original turns damage into a push
+        // only in deathmatch; kicks, bullets and the rocket-jumping option have their own.
         // T06-030: the death cry, or a cry of pain.
         let cry = if outcome.died {
             // T07-018: under water, the drowned cry.

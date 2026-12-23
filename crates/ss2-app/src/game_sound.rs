@@ -816,6 +816,9 @@ pub(crate) struct AppAudio {
     /// The most sounds mixed at once, the options screen's sound count, and whether the mixer has it yet.
     max_sounds: u32,
     max_sounds_sent: bool,
+    /// The options screen's output device (`None`: the system's default), and whether the engine has it yet.
+    output_device: Option<String>,
+    output_device_sent: bool,
     /// Seconds since the music's state was last logged.
     music_log: f32,
     /// The reverb preset the mixer has been given (`SfxEnvironment`, 0 for none), from the level's `CEnvSFXEntity` boxes at the listener.
@@ -836,6 +839,8 @@ impl AppAudio {
             attenuation_sent: false,
             max_sounds: ss2_game::settings::DEFAULT_MAX_SOUNDS,
             max_sounds_sent: false,
+            output_device: None,
+            output_device_sent: true,
             music_log: 0.0,
             environment: 0,
         }
@@ -873,6 +878,22 @@ impl AppAudio {
             self.max_sounds = max_sounds;
             self.max_sounds_sent = false;
         }
+    }
+
+    /// The options screen's output device; given to the engine by the next [`Self::sync`].
+    pub(crate) fn set_output_device(&mut self, device: Option<String>) {
+        if self.output_device != device {
+            self.output_device = device;
+            self.output_device_sent = false;
+        }
+    }
+
+    /// The output devices that can be chosen; none without a sound system.
+    pub(crate) fn output_devices(&self) -> Vec<String> {
+        self.audio
+            .as_ref()
+            .map(GameAudio::output_devices)
+            .unwrap_or_default()
     }
 
     /// The interface bus's volume (0 to 1) the options screen chose.
@@ -991,6 +1012,10 @@ impl AppAudio {
         if !self.attenuation_sent {
             audio.set_voice_attenuation(self.voice_attenuation);
             self.attenuation_sent = true;
+        }
+        if !self.output_device_sent {
+            audio.set_output_device(self.output_device.clone());
+            self.output_device_sent = true;
         }
         if !self.max_sounds_sent {
             audio.set_max_voices(self.max_sounds as usize);

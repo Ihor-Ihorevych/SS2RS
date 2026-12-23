@@ -501,6 +501,14 @@ impl GameplayWorld {
             .map(|p| (p.entity, ""))
     }
 
+    /// Whether the boss the bar shows ignores damage (`BeInvulnerable`): the HUD's bar flashes meanwhile.
+    #[must_use]
+    pub fn boss_invulnerable(&self) -> bool {
+        self.bar_boss()
+            .and_then(|(id, _)| self.puppets.get(&id))
+            .is_some_and(|p| p.invulnerable)
+    }
+
     /// What a boss health bar shows: the name the script gave the registered boss (empty when it gave none: the HUD
     /// then reads the character's own `mpp_strBossName`, `rides::boss_name`) and its health from 0 to 1, while it is
     /// alive.

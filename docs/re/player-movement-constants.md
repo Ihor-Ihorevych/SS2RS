@@ -208,6 +208,17 @@ motor of the measured strength (47) holds the wished speed up to a slope of atan
 and one of the stored 75 up to 68, so the limit is consistent with the numbers; it is not measured on the
 running original.
 
+*T09-148 (code and two engine constants):* the contact that feeds `AutoJump` is recorded only for a hull of the
+collision category `solid` or `prop` (never a character), and `AutoJump` drops a prop. The ray down ends at the
+puppet's origin; a resting contact is corrected only past 0.015 m of depth and there is no contact above the surface,
+so a body whose hull's bottom is at or above its origin rests slightly sunk, the ray meets the floor and a thin fence
+gives no jump (at most a hop of 1.5 cm). A hull that reaches further below the origin (stretch times bottom under
+-0.015 m: the bull soldier's 15 cm, among others) holds the origin over the floor, and the same fence gives a full
+jump. This part is read from the code and the hulls, not seen on the running original.
+`GetJumpMultiplier` of a puppet that is not a player is 1. The retail models named as stairs in the eight level
+groups looked at (`3_2`, `7_1` have them) have sloped collision faces; stepped stairs under other names were not
+looked for.
+
 ### Collision shape
 
 Not resolved with confidence, despite finding the real source. The player's actual collision/physics

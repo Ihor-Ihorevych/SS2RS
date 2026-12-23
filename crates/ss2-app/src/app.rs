@@ -871,6 +871,20 @@ pub(crate) struct RunOptions<'a> {
     pub combo_weapons: bool,
 }
 
+/// The sound device the player chose, read from the files of the profile [`run`] will use, so that the engine can open it
+/// at once.
+pub(crate) fn chosen_output_device(paths: Option<&PlatformPaths>) -> Option<String> {
+    let profile = paths.map(|paths| {
+        let store = crate::profiles::ProfileStore::open(&paths.config_dir, &paths.save_dir);
+        store.paths(store.active()).settings
+    });
+    let settings = profile.or_else(Settings::default_path)?;
+    let options = options::options_file(&settings);
+    options::load(&Settings::default(), Some(&options))
+        .game
+        .output_device
+}
+
 /// Run the interactive app.
 pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
     // T10-094: the player's files are those of the profile that was in use last (the first one's are where they always were).
@@ -905,6 +919,7 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
     app.sound
         .set_voice_attenuation(app.game.audio.voice_attenuation());
     app.sound.set_max_sounds(app.game.audio.max_sounds);
+    app.sound.set_output_device(app.game.output_device.clone());
     app.start_level = options.start_level;
     app.start_chapter = options.start_chapter;
     app.debug_shots = options.debug_shots;
@@ -1946,6 +1961,14 @@ impl App {
                 hosting: self.hosting_coop(),
             },
         ) {
+            // Listed when the screen is built: a device plugged in later is there the next time.
+            panel.set_choices(
+                ss2_game::settings::OUTPUT_DEVICE_ROW,
+                ss2_game::settings::output_device_words(
+                    &self.sound.output_devices(),
+                    shown.output_device.as_deref(),
+                ),
+            );
             self.profile_trip.open_page(&mut panel);
             self.menu.set_options_panel(panel);
         }
@@ -2041,6 +2064,8 @@ impl App {
                 .set_extra_volumes(self.game.audio.voice, self.game.audio.ui);
         }
         self.sound.set_max_sounds(self.game.audio.max_sounds);
+        self.sound
+            .set_output_device(self.game.output_device.clone());
         if old.audio.voice_high != self.game.audio.voice_high {
             self.sound
                 .set_voice_attenuation(self.game.audio.voice_attenuation());
@@ -3537,6 +3562,7 @@ impl App {
                     gameplay.boss_params_path(),
                     self.levels.vfs(),
                 );
+                self.hud.set_boss_invulnerable(gameplay.boss_invulnerable());
                 // T09-169: "press to use" over a ride the player can get into.
                 // T09-177: and "The door is locked" over a locked door.
                 let use_key = self.controls.keys().first_name(controls::USE, "E");

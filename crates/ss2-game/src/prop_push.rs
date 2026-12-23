@@ -26,7 +26,8 @@
 //!
 //! **Stand-ins, labelled.** The energy rule stands for the solver's contacts; the blast of a
 //! projectile whose file is not known any more (one that was in the air when the game was saved) pushes
-//! with [`BLAST_IMPULSE_PER_DAMAGE`] times the damage it does; melee blows, the saw (whose impulse is 1), flames, cold and the beam do not
+//! with [`BLAST_IMPULSE_PER_DAMAGE`] times the damage it does; of the melee blows only a scripted swing
+//! pushes; the saw (whose impulse is 1), flames, cold and the beam do not
 //! push; the player's push acts on the box round the prop's hulls, from the side only, and only on
 //! props taller than [`PUSH_OVER`] over his feet (lower ones he steps onto, as before).
 //!
