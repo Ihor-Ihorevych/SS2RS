@@ -41,6 +41,8 @@ mod author.
 
 ### Fixed
 
+- Enemies fall away from the shot that kills them. One shot from the front used to drop on its face, towards you.
+- In co-op a dead teammate falls with the character's own death animation instead of tipping over like a board.
 - Kleerofski's arena: the crystals glow again, and the one to shoot next glows red. The beam from the arena's centre to the first crystal is there too.
 - Level scripts wait for looped animations (`PlayAnimNLoops`) and for the last member of an animated group, and an animation too short to wait for no longer ends another script's wait (T07-058).
 - Sounds recorded at a low sample rate no longer carry a harsh false top end.

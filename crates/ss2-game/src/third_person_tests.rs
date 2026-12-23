@@ -162,6 +162,14 @@ fn body() -> BodyAnimation {
         transitions: vec![
             transition("JumpStart", pose::STAND, AIR_POSE),
             transition("JumpEnd", AIR_POSE, pose::STAND),
+            PoseTransition {
+                direction: direction::BACKWARD,
+                ..transition("Knockdown_Back", ANY, pose::KNOCKED_OUT)
+            },
+            PoseTransition {
+                direction: direction::FORWARD,
+                ..transition("Knockdown_Front", ANY, pose::KNOCKED_OUT)
+            },
         ],
         base: SchemeRef::None,
     };
@@ -176,6 +184,8 @@ fn body() -> BodyAnimation {
         ("FlyPose", 0.1),
         ("JumpStart", 0.2),
         ("JumpEnd", 0.6),
+        ("Knockdown_Back", 1.5),
+        ("Knockdown_Front", 1.5),
         ("Body_2Hands_IdleFight", 0.0667),
         ("Body_Swim_2ColtsPose", 0.1),
         ("Body_Idle", 2.7),
@@ -200,6 +210,7 @@ fn body() -> BodyAnimation {
 
 fn motion(velocity: Vec3, pose: i32, tools: &[&str]) -> BodyMotion {
     BodyMotion {
+        fell: None,
         velocity,
         yaw: 0.0,
         pose,
@@ -419,4 +430,27 @@ fn the_retail_players_camera_tools_and_body() {
         Some("Body_ColtActivate_R")
     );
     assert_eq!(b.tool_size(&path), 0.0);
+}
+
+#[test]
+fn a_dead_player_falls_the_way_the_blow_threw_him_and_stays_down_until_he_is_back() {
+    let mut b = body();
+    b.update(&motion(Vec3::ZERO, pose::STAND, &[COLT_R, COLT_L]), 0.05);
+    let dead = |fell| BodyMotion {
+        fell: Some(fell),
+        ..motion(Vec3::ZERO, pose::STAND, &[])
+    };
+    b.update(&dead(direction::BACKWARD), 0.05);
+    assert!(b.falls());
+    assert_eq!(b.clip(), Some(("Knockdown_Back", 0.0)));
+    assert_eq!(b.body_clip(), None, "the arms fall with him");
+    for _ in 0..100 {
+        b.update(&dead(direction::BACKWARD), 0.05);
+    }
+    assert_eq!(b.clip(), Some(("Knockdown_Back", 1.5)));
+    b.update(&motion(Vec3::ZERO, pose::STAND, &[]), 0.05);
+    assert!(!b.falls());
+    assert_eq!(b.clip().map(|c| c.0), Some("Idle"));
+    b.update(&dead(direction::FORWARD), 0.05);
+    assert_eq!(b.clip(), Some(("Knockdown_Front", 0.0)));
 }
