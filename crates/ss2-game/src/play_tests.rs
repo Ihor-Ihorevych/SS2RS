@@ -312,6 +312,21 @@ fn sprinting_speeds_up_walking_and_crouching_cancels_it() {
     let fast = forward_distance(&sprint);
     assert!(fast > normal * 1.2, "{fast} vs {normal}");
 
+    // Only a push forward sprints: sideways it is a walk.
+    let aside = |sprint| {
+        let mut s = session();
+        s.game_mode_mut().rules_mut().set_sprint_enabled(true);
+        let start = s.feet();
+        let input = PlayInput {
+            sprint,
+            movement: Vec3::X,
+            ..PlayInput::default()
+        };
+        run(&mut s, &input, 0.6);
+        (s.feet() - start).length()
+    };
+    assert!((aside(true) - aside(false)).abs() < 1e-4);
+
     let mut crouch_sprint = session();
     crouch_sprint
         .game_mode_mut()

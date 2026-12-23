@@ -6398,7 +6398,7 @@ impl GameplayWorld {
                 let ava = brain_plan
                     .as_ref()
                     .map_or_else(VelocityAdjuster::default, |p| p.velocity);
-                let rate = env.turn_rate(false, puppet_rnd, &ava);
+                let rate = env.turn_rate(false, puppet_rnd, &ava) * puppet.patrol.turn_multiplier();
                 if rate > 0.0 {
                     exec_ctx.turn_time = angle.to_radians() / rate;
                 }
@@ -6908,14 +6908,15 @@ impl GameplayWorld {
                     .as_ref()
                     .map_or_else(VelocityAdjuster::default, |p| p.velocity);
                 let yaw = facing::heading_of(puppet_forward(puppet));
+                let patrol_turn = puppet.patrol.turn_multiplier();
                 let result = puppet.turning.step(&facing::TurnInput {
                     yaw,
                     dt,
                     want: walk.map(facing::heading_of),
                     look,
-                    moving_rate: env.turn_rate(true, puppet_rnd, &ava),
-                    standing_rate: env.turn_rate(false, puppet_rnd, &ava),
-                    allowed_angle: motion.allowed_angle,
+                    moving_rate: env.turn_rate(true, puppet_rnd, &ava) * patrol_turn,
+                    standing_rate: env.turn_rate(false, puppet_rnd, &ava) * patrol_turn,
+                    allowed_angle: puppet.patrol.thrust_angle(motion.allowed_angle),
                     abilities: puppet.abilities(),
                     cone: if look_ahead {
                         0.0
@@ -7496,7 +7497,9 @@ fn moving_selector(puppet: &PuppetRuntime, direction: i32, speed: i32) -> moving
         || match puppet.medium() {
             // T09-131: a land puppet in the air (walked off a ledge, jumped, thrown) is in the
             // fall pose.
-            Medium::Land if puppet.in_the_air() => moving_anim::pose::FALL,
+            Medium::Land if puppet.on_arc || puppet.ground.in_fall_pose() => {
+                moving_anim::pose::FALL
+            }
             Medium::Land if status.crouching() => moving_anim::pose::CROUCH,
             Medium::Land => moving_anim::pose::STAND,
             Medium::Air => moving_anim::pose::FLY,

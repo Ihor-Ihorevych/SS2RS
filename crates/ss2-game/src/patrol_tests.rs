@@ -338,13 +338,20 @@ fn a_puppet_record_gives_its_default_tactic_auto_patrol_and_speeds() {
     assert_eq!(patrol.auto_marker_number, Some(118));
     assert_eq!(patrol.patrol_speed, 0.35);
     assert_eq!(patrol.patrol_rotate_speed, 2.0);
+    assert_eq!(patrol.patrol_thrust_angle, None, "no angle of its own");
 
     // -1 means no marker id; a negative speed is "not set".
     let record = Record::new(1, "SLeggedCharacterEntity")
         .member("SPuppetEntity", "1101", RecordValue::Int(4_294_967_295))
-        .member("SPuppetEntity", "901", RecordValue::Float(-1.0));
+        .member("SPuppetEntity", "901", RecordValue::Float(-1.0))
+        .member(
+            "SPuppetEntity",
+            "en_fPatrolThrustAddingAngle",
+            RecordValue::Float(360.0),
+        );
     let mut other = state();
     other.read_record(&record, &|id| Some(e(id)));
+    assert_eq!(other.patrol_thrust_angle, Some(360.0));
     assert_eq!(other.auto_marker_number, None);
     assert_eq!(other.patrol_speed, 1.0);
     assert_eq!(other.default_tactic, None);

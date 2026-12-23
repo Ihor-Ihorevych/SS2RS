@@ -7168,6 +7168,41 @@ fn a_patrols_acceleration_multiplier_slows_its_start() {
     assert!(slow < usual * 0.9, "{slow} against {usual}");
 }
 
+/// T09-104: a patrol turns with its own multiplier and may have its own angle to walk at; both end with it.
+#[test]
+fn a_patrol_turns_at_its_own_rate_and_walks_at_its_own_angle() {
+    // Markers lie ahead (-Z); the puppet starts looking to the side.
+    let after = |rotate: f32, angle: Option<f32>| {
+        let (mut world, puppet, _) = patrol_world(2, &[]);
+        let physics = QueryWorld::new();
+        let profile = AiProfile::default();
+        let p = world.puppet_mut(puppet).unwrap();
+        p.motion = Some(crate::motion::tests::walker());
+        p.model_transform = Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2);
+        p.patrol.patrol_rotate_speed = rotate;
+        p.patrol.patrol_thrust_angle = angle;
+        p.patrol.patrol_abilities = Some(!crate::motion::MA_CAN_STRAFE_H);
+        assert_eq!(p.patrol.turn_multiplier(), 1.0, "not on patrol yet");
+        assert_eq!(p.patrol.thrust_angle(20.0), 20.0);
+        world.action_for_test(
+            MacroValue::Entity(puppet),
+            "PatrolMarkers",
+            &[MacroValue::Entity(EntityId::new(1001, 0))],
+        );
+        for _ in 0..12 {
+            world.think_ai(&physics, &[], &profile, 1.0 / 60.0);
+        }
+        let p = world.puppet(puppet).unwrap();
+        let left = facing::heading_of(puppet_forward(p)).abs().to_degrees();
+        (left, -p.position.z)
+    };
+    let (slow, usual, fast) = (after(0.5, None).0, after(1.0, None).0, after(2.0, None).0);
+    assert!(slow > usual && usual > fast, "{slow} {usual} {fast}");
+    // Free to walk whichever way it faces, it is on its way before it has turned.
+    let (held, free) = (after(0.5, Some(1.0)).1, after(0.5, Some(360.0)).1);
+    assert!(free > held, "{free} against {held}");
+}
+
 /// A marker with a parent stands where its placement, taken in the parent's frame, puts it.
 #[test]
 fn a_marker_parented_to_another_entity_is_placed_relative_to_it() {

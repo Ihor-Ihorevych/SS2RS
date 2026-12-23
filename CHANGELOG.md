@@ -60,6 +60,7 @@ mod author.
 
 ### Fixed
 
+- An enemy's footsteps sound, and raise their dust, at the foot that comes down instead of under the middle of its body.
 - The wide bosses (Kwongo, Prince Chan, the Transformer, ZumZum) kick and break only what their own body parts touch, not everything within the radius of their model hull.
 - A turret's gun tilts only as far as its own joint lets it (the cannon 5 degrees down and 20 up, the plasma 15 each way, the machine gun 30), and the gunner's seat and view tilt with the gun; a ride that is tilted past 80 degrees says "Press E to fix" and the use key rights it instead of getting in.
 - Co-op: a second player's shots meet an enemy's rocket where that player saw it, so shooting one down works through lag.
@@ -118,13 +119,13 @@ mod author.
 - Third-person view: shots go to the enemy under the crosshair, not below him when the wall behind is far away, and the camera no longer looks through closed doors and big props.
 - Co-op: a portal takes only who walks into its doorway, not everyone who passes close by.
 - Co-op: Yollanda and Serious Sammy cry out, jump and breathe with a woman's voice instead of Sam's; a mod's character uses its own.
-- A puppet on patrol turns as fast as its patrol says, and one that steps off an edge runs on for half a second before it is seen falling.
-- The distance of an objective stands on its marker, with its unit.
 - With twice the enemies or more, the original's corrections per level now all count: Zum Zum's arena gets its swarm of flies, the bone snakes of the canyon come in greater numbers, some crowds are smaller, and guards on a post are no longer doubled into one another.
 - In co-op the other players see what only the host saw: fires, smoke and steam that a level turns on or off, the clubs and shields enemies hold, throw and drop, turrets tilting their guns, the rolling ball rolling, and splashes. Host and players need the same version.
 - Grenades and cannon balls now lose speed under water; rockets fly on as before.
 - Enemies and other characters who stay under water now run out of breath and drown.
 - Crates, barrels and chairs turn over when a shot or a blast hits them hard enough, and balls roll; "Press E to take" now shows only over the few things the original says it of (any other can still be taken).
+- A puppet on patrol turns as fast as its patrol says, and one that steps off an edge runs on for half a second before it is seen falling.
+- The distance of an objective stands on its marker, with its unit.
 - Jetpack soldiers and the Mental's fighters that a spawner throws out now come flying out of it, as in the original,
 - Falling out of a level on foot now puts you back at the chapter's start, without costing a life, where no abyss
 - An enemy's melee blow on another character now kicks its body, as in the original, and counts its own

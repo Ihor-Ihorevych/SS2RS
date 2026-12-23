@@ -104,15 +104,13 @@
 //! end at its height: whether the floor right there is met decides between holding a puppet at a
 //! thin fence and a full jump over it; taken as met), the retry delay of a failed jump test
 //! ([`CLIMB_RETRY`]), the solver's push out of a wall; a floor is
-//! the static world or a part a mover carries (a door or a prop under a puppet is not one);
-//! the air control of a fall (the horizontal move goes on while it falls); no pose or animation for
-//! a fall (the animation intent is the run or the idle of the horizontal speed). The walls are
-//! [`crate::hull`]'s, with its own stand-ins.
+//! the static world or a part a mover carries (a door or a prop under a puppet is not one).
+//! The walls are [`crate::hull`]'s, with its own stand-ins.
 //!
 //! Sim-safe: deterministic, no clock, no hash maps.
 
 use ss2_core::math::Vec3;
-use ss2_physics::controller::{WATER_DRAG, buoyancy_lift};
+use ss2_physics::controller::{AIR_CONTROL_FACTOR, WATER_DRAG, buoyancy_lift};
 use ss2_physics::geometry::Ray;
 use ss2_physics::query::{QueryFilter, SpatialQuery};
 use ss2_physics::spatial::Layers;
@@ -196,6 +194,8 @@ pub struct Limits {
     /// `pep_fDecceleration` of the land record: what the motor's brake force holds a body with, per unit of mass,
     /// metres per second squared (T09-760); infinite for a body without a motor (a corpse), which never slides.
     pub brake: f32,
+    /// `pep_fAcceleration` of the land record, metres per second squared: what it steers with in the air (T09-799).
+    pub drive: f32,
 }
 
 impl Limits {
@@ -242,12 +242,15 @@ impl Default for Limits {
             jump: crate::motion::DEFAULT_JUMP_SPEED,
             jump_slope_cos: DEFAULT_JUMP_SLOPE_COS,
             brake: DEFAULT_BRAKE,
+            drive: DEFAULT_DRIVE,
         }
     }
 }
 
 /// `pep_fDecceleration` of most legged records (238 of 258), metres per second squared.
 pub const DEFAULT_BRAKE: f32 = 40.0;
+/// The acceleration of a puppet without a record, metres per second squared (ours).
+pub const DEFAULT_DRIVE: f32 = 40.0;
 
 /// The cosine of the jump slope of a puppet without a record (60 degrees).
 pub const DEFAULT_JUMP_SLOPE_COS: f32 = 0.5;
@@ -264,6 +267,9 @@ pub const JUMP_LEAST: f32 = 0.01;
 pub const AIR_CONTROL_FROM: f32 = 0.2;
 /// Seconds in the air after which the control window (`en_fAirControlTime`, 0.5 s) is over.
 pub const AIR_CONTROL_UNTIL: f32 = 0.5;
+/// Seconds without a floor before a puppet that walked off an edge is in the fall pose (read: 0.5); one that jumps is in
+/// it at once.
+pub const FALL_POSE_FROM: f32 = 0.5;
 /// Seconds after a jump before the next auto-jump (read: the wall touched is forgotten for 1 s).
 pub const JUMP_COOLDOWN: f32 = 1.0;
 /// Seconds a puppet whose auto-jump test failed waits before it tests again (**stand-in**, a
@@ -698,6 +704,16 @@ impl Ground {
         matches!(self.footing, Footing::Falling { .. })
     }
 
+    /// Whether the puppet is in the fall pose (`PP_FALL`): a jump or a leap puts it there at once, an edge it walked
+    /// off only after [`FALL_POSE_FROM`], so a step down or a small drop does not break its run (T09-799).
+    #[must_use]
+    pub fn in_fall_pose(&self) -> bool {
+        self.is_falling()
+            && self
+                .carry
+                .is_none_or(|[_, _, seconds]| seconds >= FALL_POSE_FROM)
+    }
+
     /// Put the puppet in the water (`Some`) or take it out, before its step (T09-411).
     pub fn set_water(&mut self, water: Option<Immersion>) {
         match (water, &mut self.footing) {
@@ -982,7 +998,7 @@ impl Ground {
         if let Some(water) = self.water {
             return self.float(env, limits, walls, from, flat, water, dt);
         }
-        flat = self.in_the_air(flat, dt);
+        flat = self.in_the_air(flat, limits, dt);
         let moved = flat.length() > MOVE_EPSILON;
         let standing = matches!(self.footing, Footing::Standing(_));
         if !moved && standing {
@@ -1368,9 +1384,9 @@ impl Ground {
     /// no force to steer or brake with (its motion joint's limits are 0 in the air), so it goes on
     /// at the pace it left the edge, except in the window the original's air control opens (it
     /// has been pushing for 0.2 s and the window of 0.5 s since it left the floor is not over),
-    /// when it follows its wish. A **stand-in**: the wish is followed at full force, the original
-    /// steers at the control factor's share of it. A jump or a leap has its own horizontal move.
-    fn in_the_air(&mut self, wish: Vec3, dt: f32) -> Vec3 {
+    /// when it steers and brakes with the control factor's share of its forces (T09-799). A jump or a leap has its own
+    /// horizontal move.
+    fn in_the_air(&mut self, wish: Vec3, limits: &Limits, dt: f32) -> Vec3 {
         let Footing::Falling { .. } = self.footing else {
             self.carry = None;
             return wish;
@@ -1378,15 +1394,23 @@ impl Ground {
         let Some(carry) = &mut self.carry else {
             return wish;
         };
+        if !(dt.is_finite() && dt > 0.0) {
+            return Vec3::ZERO;
+        }
         let age = carry[2];
-        if dt.is_finite() && dt > 0.0 {
-            carry[2] += dt;
-        }
+        carry[2] += dt;
         if (AIR_CONTROL_FROM..=AIR_CONTROL_UNTIL).contains(&age) {
-            wish
-        } else {
-            Vec3::new(carry[0] * dt, 0.0, carry[1] * dt)
+            let force = if wish.length() > MOVE_EPSILON {
+                limits.drive
+            } else {
+                limits.brake
+            };
+            let was = Vec3::new(carry[0], 0.0, carry[1]);
+            let most = (AIR_CONTROL_FACTOR * force * dt).max(0.0);
+            let now = was + (wish / dt - was).clamp_length_max(most);
+            [carry[0], carry[1]] = [now.x, now.z];
         }
+        Vec3::new(carry[0] * dt, 0.0, carry[1] * dt)
     }
 
     /// A puppet rising from `from` to `to` (a jump) with `hull`: the move up is swept with the
