@@ -8,8 +8,10 @@
 //! hit came and looks at the body wherever it has got to (straight along the line to it; with
 //! the body right under or over the camera the heading is 0). The named `3rdPersonDeathCamera`
 //! is not used for a player's death, so its missing entry in `Cameras.rsc` costs nothing.
-//! **Falling out of the level** (T09-573) is such a death: this engine's safety net 100 m under
-//! the level deals the lethal abyss damage through the normal death path (a life is spent).
+//! **Falling out of the level** (T09-573) is such a death: it deals the lethal abyss damage
+//! through the normal death path (a life is spent). It is what becomes of a player outside the
+//! level's enemy heights where there is no chapter to put him back to (T09-794), and of a drive
+//! that falls 100 m under the level.
 
 use ss2_core::math::{Quat, Vec3};
 use ss2_physics::ballistics;
@@ -220,7 +222,7 @@ impl PlaySession {
         }
     }
 
-    /// The player went out of the level (the safety net under it): the lethal abyss damage of a
+    /// The player went out of the level (module docs): the lethal abyss damage of a
     /// killer, which is a death like any other (T09-573). `respawns` counts these falls.
     pub(super) fn fall_out_of_the_level(&mut self) {
         if !self.vitals.is_alive() {

@@ -16,8 +16,8 @@
 //! height of 180 m within a second: without the grace they would die as they appear. Whether they do
 //! in the original was not seen.
 //!
-//! **Not modelled.** The original moves a player out of the heights back to the chapter's place;
-//! ours keeps its own fall rule for players ([`crate::play::FALL_LIMIT`]).
+//! **The player** out of the same heights is not killed but put back over the chapter's place
+//! (`PlaySession::keep_in_the_level`, `play_checkpoint.rs`).
 //!
 //! **Stand-ins.** A rider and a ride with riders are left alone by the first rule (our rides keep
 //! their foes their own way). The HUD's "got bored" line is not shown: no caller of it was found in
@@ -87,6 +87,12 @@ impl GameplayWorld {
             min: min.map_or(default.min, |v| v as f32),
             max: max.map_or(default.max, |v| v as f32),
         };
+    }
+
+    /// Whether the height `y` is below or above the level's enemy heights.
+    #[must_use]
+    pub(crate) fn is_out_of_enemy_heights(&self, y: f32) -> bool {
+        y < self.enemy_heights.min || y > self.enemy_heights.max
     }
 
     /// Kill the spawned puppets that are out of the game (module docs), once per world tick after

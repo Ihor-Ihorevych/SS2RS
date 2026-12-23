@@ -10,7 +10,7 @@
 //! - **Fly**: the [`FreeFlyCamera`] moves freely through walls. Leaving fly mode drops the walker where the camera
 //!   is. Crouch and sprint have no effect while flying (`boost` already covers "faster flying").
 //!
-//! A walker that falls far below the level is put back at the start.
+//! A walker outside the level's enemy heights is put back over the chapter's place (T09-794).
 //!
 //! **Power-ups** (T09-049, `crate::power_ups` module docs): a pickup starts/extends one of the
 //! seven timers; speed and jump feed [`WalkInput::speed_multiplier`]/`jump_multiplier` above,
@@ -100,7 +100,8 @@ enum EnemyShot {
 /// whole session's shots deterministic for tests and replays).
 const SCATTER_SEED: u64 = 0x5EED;
 
-/// How far below the level's lowest point a walker may fall before it is put back at the start, metres.
+/// How far below the level's lowest point a puppet or a driven ride may fall before it is out of
+/// the level, metres.
 pub const FALL_LIMIT: f32 = 100.0;
 
 /// Chosen: how long [`PlaySession::just_died`] reports `true` after the player dies — purely
@@ -1385,12 +1386,8 @@ impl PlaySession {
                     .walker
                     .landed_fall_height()
                     .and_then(crate::fall_damage::fall_damage);
-                if host
-                    && self.dying.is_none()
-                    && (self.walker.position.y < self.floor_limit
-                        || !self.walker.position.is_finite())
-                {
-                    self.fall_out_of_the_level();
+                if host {
+                    self.keep_in_the_level();
                 }
                 self.camera.set_position(self.walker.eye(&self.walk));
                 // The weapon's walk bob/lean and the view's landing-dip damping (T09-008), driven
@@ -2165,7 +2162,7 @@ impl PlaySession {
             hits.player = mine;
         }
         if world {
-            // T09-660: a puppet that fell out of the level dies like the player does there.
+            // T09-660: a puppet that fell out of the level dies.
             hits.puppets_killed += self.gameplay.kill_fallen_puppets(self.floor_limit);
             // T09-794: spawned enemies out of the level's heights, or long without a foe.
             hits.puppets_killed += self.gameplay.remove_lost_enemies();
