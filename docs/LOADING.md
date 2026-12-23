@@ -47,6 +47,7 @@ When everything is ready, a single-player level started from the menu waits for 
 
 ## Not covered (follow-up T10-046)
 
-- **Tips** and their localization (T10-011).
+- **No tips and no time estimate on screen:** the original's `CMSLoading` layout has neither.
+- **Names** of the level and of its model are looked up in the install's text tables by their `TTRS:` keys; the `.dsc` description in another language waits for the `Locales` overlay (T10-085).
 - **No cancellation or error display** (a failed load goes back to the level list), no per-file names, and no persistence of how long loads took last time to improve the estimate.
 - **The speed (1.5 a second), the smoothing (0.9) and the two-second wait are my numbers**, not tuned on a screen.
