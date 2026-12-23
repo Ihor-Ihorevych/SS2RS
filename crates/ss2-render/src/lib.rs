@@ -27,12 +27,16 @@ mod hud_frame;
 mod image_diff;
 mod images;
 mod mips;
+#[cfg(test)]
+mod model_lod_gpu_tests;
 mod nine_slice;
 pub mod particles;
 #[cfg(test)]
 mod particles_gpu_tests;
 mod plan;
 mod scissor;
+#[cfg(test)]
+mod shader_validation_tests;
 #[cfg(test)]
 mod skinned_gpu_tests;
 mod text;

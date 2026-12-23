@@ -49,6 +49,7 @@ pub mod gpu_resources;
 mod ids;
 pub mod lod;
 pub mod material_animation;
+pub mod model_lod;
 pub mod particles;
 pub mod quality;
 mod renderer;

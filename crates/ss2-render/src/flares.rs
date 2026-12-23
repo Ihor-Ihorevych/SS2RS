@@ -43,18 +43,24 @@ pub(crate) struct FlaresGpu {
     srgb: bool,
 }
 
+/// The flares' shader as the device gets it: with the world's depth buffer read as a multisampled texture when the world's
+/// targets are (the one shader the renderer edits before use; `shader_validation_tests` checks both forms).
+pub(crate) fn wgsl(multisampled: bool) -> String {
+    let source = include_str!("flares.wgsl");
+    if multisampled {
+        source.replace("texture_depth_2d", "texture_depth_multisampled_2d")
+    } else {
+        source.to_string()
+    }
+}
+
 impl FlaresGpu {
     /// `samples` is the sample count of the world's targets: the flares are drawn into them (so they resolve with
     /// the rest) and read the world's depth buffer sample 0, while the screen glare, drawn over the finished frame,
     /// always has one sample.
     pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat, samples: u32) -> Self {
         let multisampled = samples > 1;
-        let source = include_str!("flares.wgsl");
-        let source = if multisampled {
-            source.replace("texture_depth_2d", "texture_depth_multisampled_2d")
-        } else {
-            source.to_string()
-        };
+        let source = wgsl(multisampled);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("flares"),
             source: wgpu::ShaderSource::Wgsl(source.into()),
