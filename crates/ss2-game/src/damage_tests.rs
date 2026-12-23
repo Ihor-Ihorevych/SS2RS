@@ -200,7 +200,7 @@ fn vector_e_the_kill_sentinel_bypasses_every_multiplier_and_the_split() {
     let outcome = receive_damage(&damage, Some(Alignment::Evil), &mut target, &ctx);
     assert_eq!(
         (target.health, target.armor, outcome.died),
-        (0.0, 0.0, true)
+        (0.0, 200.0, true)
     );
 }
 

@@ -115,10 +115,10 @@ fn zero_health_is_death_and_a_non_positive_amount_does_nothing() {
 }
 
 #[test]
-fn the_kill_sentinel_zeroes_both_directly() {
+fn the_kill_sentinel_takes_the_health_and_leaves_the_armour() {
     let (mut health, mut armor) = (200.0_f32, 200.0_f32);
     assert!(apply_armor_split(2_147_483_647.0, &mut health, &mut armor));
-    assert_eq!((health, armor), (0.0, 0.0));
+    assert_eq!((health, armor), (0.0, 200.0));
 }
 
 // ---- the player's own damage, scaled by difficulty (`docs/re/puppet-damage.md`) -------------
@@ -7372,12 +7372,4 @@ fn a_puppet_s_eyes_move_with_its_pose() {
     }
     puppet.moments.note_riding(true);
     assert!((puppet.eye_point(1.0).y - 1.6).abs() < 1e-5, "sitting wins");
-}
-
-/// T09-807: a lethal hit takes the health and leaves the armour.
-#[test]
-fn a_lethal_hit_leaves_the_armour() {
-    let (mut health, mut armor) = (100.0, 50.0);
-    assert!(apply_armor_split(INSTAKILL_DAMAGE, &mut health, &mut armor));
-    assert_eq!((health, armor), (0.0, 50.0));
 }
