@@ -61,6 +61,10 @@ fn loader(ext: &str) -> Option<(&'static str, Check)> {
             "ss2-format-mat",
             reads!(ss2_format_mat::PhysicalMaterial::from_bytes),
         ),
+        "mas" => (
+            "ss2-format-mat",
+            reads!(ss2_format_mat::MovingAnimationScheme::from_bytes),
+        ),
         "mdl" => ("ss2-format-mdl", reads!(ss2_format_mdl::Model::from_bytes)),
         "mtr" => (
             "ss2-format-mtr",
@@ -73,6 +77,10 @@ fn loader(ext: &str) -> Option<(&'static str, Check)> {
         "rsc" => (
             "ss2-format-rsc",
             reads!(ss2_format_rsc::ResourceDatabase::from_bytes),
+        ),
+        "sca" => (
+            "ss2-format-mat",
+            reads!(ss2_format_mat::AnimationScheme::from_bytes),
         ),
         "scp" => (
             "ss2-format-mat",
@@ -401,6 +409,47 @@ mod tests {
         assert_eq!(j["versions"][0]["format"], 8);
         assert_eq!(j["versions"][0]["files"], 2);
         assert!(table.to_text(true).contains("$Version"));
+    }
+
+    /// The types whose files are CTSEMETA.
+    const META: [&str; 21] = [
+        "ans", "bmf", "cb", "ctl", "ep", "fnt", "lfx", "mas", "mat", "mdl", "mtr", "pfx", "rsc",
+        "sca", "scp", "scs", "skl", "tex", "tfx", "vfx", "wld",
+    ];
+
+    /// What the reader of `ext` says to `bytes`.
+    fn refusal(ext: &str, bytes: &[u8]) -> String {
+        let (_, check) = loader(ext).unwrap();
+        check(bytes).expect_err(ext)
+    }
+
+    /// A file of a build the install does not have, with a layout the reader does not know.
+    fn unknown_build(format: u32) -> Vec<u8> {
+        let mut b = ss2_testkit::fixtures::ctsemeta::MetaBuilder::new();
+        b.version("$Version: Serious Sam 2; 9.999.00:1; 2099-mod$")
+            .format_version(format);
+        b.build().unwrap()
+    }
+
+    #[test]
+    fn every_reader_says_which_build_wrote_a_file_it_refuses() {
+        let changed = unknown_build(8);
+        for ext in META {
+            let e = refusal(ext, &changed);
+            assert!(e.contains("9.999.00"), "{ext}: {e}");
+            assert!(e.contains("format 8"), "{ext}: {e}");
+        }
+    }
+
+    #[test]
+    fn every_reader_refuses_a_newer_container_format_by_number() {
+        let newer = unknown_build(9);
+        for ext in META {
+            let e = refusal(ext, &newer);
+            assert!(e.contains("format version 9"), "{ext}: {e}");
+            assert!(e.contains("9.999.00"), "{ext}: {e}");
+            assert_eq!(e.matches("9.999.00").count(), 1, "{ext}: {e}");
+        }
     }
 
     #[test]

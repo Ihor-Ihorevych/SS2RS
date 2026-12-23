@@ -115,6 +115,10 @@ impl CharacterBehavior {
     /// one shared `CCharacterBehavior` root, or a member the model needs is missing or of the
     /// wrong type.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        ss2_meta::read_file(bytes, Self::read_bytes)
+    }
+
+    fn read_bytes(bytes: &[u8]) -> Result<Self> {
         let tree = ParamTree::from_bytes(bytes, WHAT)?;
         read::read_behavior(&tree.root)
     }

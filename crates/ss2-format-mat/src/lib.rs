@@ -118,6 +118,10 @@ impl SoundScheme {
     /// # Errors
     /// [`Error::Invalid`] naming what is wrong.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        ss2_meta::read_file(bytes, Self::read_bytes)
+    }
+
+    fn read_bytes(bytes: &[u8]) -> Result<Self> {
         let (container, decoded) = decode(bytes)?;
         let root = root_id(&decoded, "CSoundScheme")?;
         Self::from_object(&container, &decoded, root, 0)
@@ -220,6 +224,10 @@ impl ParticleScheme {
     /// # Errors
     /// [`Error::Invalid`] naming what is wrong.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        ss2_meta::read_file(bytes, Self::read_bytes)
+    }
+
+    fn read_bytes(bytes: &[u8]) -> Result<Self> {
         let (container, decoded) = decode(bytes)?;
         let root = root_id(&decoded, "CParticleScheme")?;
         Self::from_object(&container, &decoded, root, 0)
@@ -323,6 +331,10 @@ impl AnimationScheme {
     /// # Errors
     /// [`Error::Invalid`] naming what is wrong.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        ss2_meta::read_file(bytes, Self::read_bytes)
+    }
+
+    fn read_bytes(bytes: &[u8]) -> Result<Self> {
         let (container, decoded) = decode(bytes)?;
         let root = root_id(&decoded, "CAnimationScheme")?;
         Self::from_object(&container, &decoded, root, 0)
@@ -410,6 +422,10 @@ impl PhysicalMaterial {
     /// # Errors
     /// [`Error::Invalid`] naming what is wrong.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        ss2_meta::read_file(bytes, Self::read_bytes)
+    }
+
+    fn read_bytes(bytes: &[u8]) -> Result<Self> {
         let (container, decoded) = decode(bytes)?;
         let root = root_id(&decoded, "CSamMaterial")?;
         let raw: RawMaterial = decoded.typed(root)?;

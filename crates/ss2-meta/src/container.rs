@@ -71,6 +71,40 @@ impl Build {
     }
 }
 
+/// Read the CTSEMETA file `bytes` with `read`. A refusal also names the file's format version and
+/// `$Version` string, so that a file of another build whose class layout changed says where it
+/// comes from. Bytes without a readable header, and other errors, pass through unchanged.
+///
+/// # Errors
+/// What `read` returns.
+pub fn read_file<'a, T>(bytes: &'a [u8], read: impl FnOnce(&'a [u8]) -> Result<T>) -> Result<T> {
+    read(bytes).map_err(|e| match e {
+        Error::Invalid { what, mut detail } => {
+            // A refusal of the frame itself already says it.
+            if let Some((format, version)) = stamp(bytes)
+                && !detail.contains(version.as_ref())
+            {
+                detail = format!("{detail} [file format {format}, {version}]");
+            }
+            Error::invalid(what, detail)
+        }
+        other => other,
+    })
+}
+
+/// The format version and the `$Version` string at the head of a CTSEMETA file.
+fn stamp(bytes: &[u8]) -> Option<(u32, Cow<'_, str>)> {
+    let mut r = Reader {
+        data: bytes,
+        pos: 0,
+    };
+    if r.bytes(8).ok()? != MAGIC || r.u32().ok()? != BYTE_ORDER_MARKER {
+        return None;
+    }
+    let format = r.u32().ok()?;
+    Some((format, r.string().ok()?))
+}
+
 /// The file header.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Header<'a> {
@@ -424,9 +458,10 @@ impl<'a> Container<'a> {
         }
         let format_version = r.u32()?;
         if !(4..=8).contains(&format_version) {
+            let build = r.string().unwrap_or_default();
             r.pos = 12;
             return r.fail(format!(
-                "unsupported format version {format_version} (4 to 8 are known)"
+                "unsupported format version {format_version} (4 to 8 are known), {build}"
             ));
         }
         let version_string = r.string()?;

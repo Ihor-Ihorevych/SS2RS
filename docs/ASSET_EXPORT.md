@@ -31,7 +31,7 @@ failed and the first errors. `--each-archive` reads every copy in every archive 
 
 "Loaded" means the reader accepted the whole file. `.ogg` is only probed (no samples decoded), `.ogv` has its headers and pages read (no frame decoded), and the `.preload` and `.srt` readers never refuse a file.
 
-On the owner's install (2026-12-24): 10,657 of 10,657 files of a type with a reader load. With `--each-archive` one does not: the `.tfx` in `All_PC_01.gro` that both patches replace (`ChangeLeftWeapon.tfx`, a letter
+On the owner's install (2026-12-24): 10,681 of 10,681 files of a type with a reader load. With `--each-archive` one does not: the `.tfx` in `All_PC_01.gro` that both patches replace (`ChangeLeftWeapon.tfx`, a letter
 effect class our reader lacks).
 
 ## Textures: `tex`

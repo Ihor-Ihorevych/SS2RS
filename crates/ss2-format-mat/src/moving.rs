@@ -103,6 +103,10 @@ impl MovingAnimationScheme {
     /// # Errors
     /// [`ss2_core::Error::Invalid`] naming what is wrong.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        ss2_meta::read_file(bytes, Self::read_bytes)
+    }
+
+    fn read_bytes(bytes: &[u8]) -> Result<Self> {
         let (container, decoded) = decode(bytes)?;
         let root = root_id(&decoded, "CMovingAnimationScheme")?;
         Self::from_object(&container, &decoded, root, 0)

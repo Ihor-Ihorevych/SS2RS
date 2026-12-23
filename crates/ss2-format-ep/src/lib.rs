@@ -449,6 +449,10 @@ impl EntityParams {
     /// # Errors
     /// [`Error::Invalid`] naming what is wrong.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        ss2_meta::read_file(bytes, Self::read_bytes)
+    }
+
+    fn read_bytes(bytes: &[u8]) -> Result<Self> {
         let ParamTree { class_chain, root } = ParamTree::from_bytes(bytes, WHAT)?;
         if !class_chain.iter().any(|c| c == "CEntityParams") {
             return Err(bad(format!(

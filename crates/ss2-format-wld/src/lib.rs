@@ -1763,6 +1763,10 @@ impl World {
     /// `.mdl`, or the navigation mesh's own link data is corrupt (invariant 1/3 of
     /// `wld-navigation.md`).
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        ss2_meta::read_file(bytes, Self::read_bytes)
+    }
+
+    fn read_bytes(bytes: &[u8]) -> Result<Self> {
         let container = Container::parse(bytes)?;
         let decoded = container.decode_objects()?;
         Self::from_decoded(&container, &decoded)

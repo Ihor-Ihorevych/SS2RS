@@ -430,6 +430,10 @@ impl Model {
     /// # Errors
     /// [`Error::Invalid`] naming what is wrong.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        ss2_meta::read_file(bytes, Self::read_bytes)
+    }
+
+    fn read_bytes(bytes: &[u8]) -> Result<Self> {
         let container = Container::parse(bytes)?;
         if container.header.format_version != 8 {
             return Err(bad(format!(
