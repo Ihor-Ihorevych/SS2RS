@@ -1210,6 +1210,15 @@ pass as the disc of amendment 38; the renderer only draws the picture:
 - Not drawn as in the game: a blended surface with two sides has its backs drawn before its fronts there, and in the
   mesh's order here.
 
+### Amendment 48: later configs with baked light (T04-142)
+
+- `MaterialPass::lightmapped` is new, and `ss2_render::PassLook::lightmapped` with it: the placement's lightmap is one of
+  the pass's shade maps. A shade pass is multiplied by it; a specular or reflection pass reads it, on the lightmap's own
+  coordinates, in place of its shade map. The loader sets it when the name the lightmap is handed down under is one of the
+  config's shade textures (`docs/re/mtr.md`); under any other name the pass is drawn without, as in the game.
+- A bump-mapped static pass with a lightmap turns its map by screen-space derivatives, not by the mesh's tangents
+  (amendment 44): the vertex inputs are all taken.
+
 ## Open questions
 
 - How single-player and co-op choose their start (T01-210). Until then `start()` uses the first spawn point.

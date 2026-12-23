@@ -29,8 +29,9 @@ use ss2_world::scene::{
 
 use crate::scenery_render::{SceneryDraws, Tag};
 
-/// What the world is cleared to behind the level (no sky yet).
-pub(crate) const SKY: Color = Color([0.4, 0.6, 0.8, 1.0]);
+/// What shows where a level draws nothing, not even its sky (one with a ceiling has no floor): black, as the original clears
+/// every view.
+pub(crate) const SKY: Color = Color([0.0, 0.0, 0.0, 1.0]);
 
 /// The install folder to use: `explicit` (`--data`), then `SS2_DATA_DIR`, then the first install the search finds
 /// (Steam, the registry, common folders).
@@ -2507,6 +2508,7 @@ mod tests {
             alpha: AlphaMode::Opaque,
             replaces_base: false,
             double_sided: true,
+            lightmapped: false,
             program: PassProgram::Shade(shade),
         });
         assert!(reads_second_uvs(&pass_only, true));
@@ -2671,14 +2673,14 @@ mod tests {
             &clear_view.pixels[centre.clone()],
             &fogged_view.pixels[centre]
         );
-        // A level without a sky clears to the sky colour.
+        // A level without a sky is black behind.
         let mut bare = LevelScene::test_room();
         bare.sky = None;
         assert!(!upload(&mut renderer, &bare).unwrap().report.sky);
         let image = renderer.render_world_to_image(&up, None, SKY).unwrap();
         assert_eq!(
             &image.pixels[((45 * 160 + 80) * 4)..][..4],
-            &[102, 153, 204, 255]
+            &[0, 0, 0, 255]
         );
     }
 
