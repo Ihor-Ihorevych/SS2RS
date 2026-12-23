@@ -56,6 +56,8 @@ pub(crate) struct LevelParticles {
     files: EffectFiles,
     /// The effects of the fights.
     combat: CombatParticles,
+    /// The player's breath in the cold (T09-318).
+    breath: crate::cold_breath::ColdBreath,
     /// What the puppets' animations play at their slots.
     puppets: PuppetEffectsView,
     /// The glows of the items in the world.
@@ -122,6 +124,7 @@ impl LevelParticles {
             entities,
             files,
             combat: CombatParticles::default(),
+            breath: Default::default(),
             puppets: PuppetEffectsView::default(),
             items,
             next_seed: 1 << 32,
@@ -201,6 +204,26 @@ impl LevelParticles {
             vfs,
         };
         self.combat.update(fight, &mut play);
+    }
+
+    /// `dt` seconds of the breath of the player whose eyes are `eyes`, frozen to `ratio` (T09-318); how loud the shiver
+    /// is when one is due.
+    pub(crate) fn cold_breath(
+        &mut self,
+        ratio: f32,
+        eyes: &Camera,
+        dt: f32,
+        vfs: &dyn Vfs,
+    ) -> Option<f32> {
+        let owner = Owner {
+            placement: Placement {
+                position: eyes.position,
+                rotation: eyes.rotation,
+            },
+            ..Owner::default()
+        };
+        let (system, files) = (&mut self.system, &mut self.files);
+        self.breath.step(ratio, owner, dt, system, files, vfs)
     }
 
     /// The effects behind the flying pieces of debris ([`CombatParticles::debris_trails`]).

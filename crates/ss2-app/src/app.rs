@@ -4297,6 +4297,17 @@ impl App {
                             bones: &bones,
                         };
                         particles.fight(fight, vfs);
+                        // T09-318: the breath of a player who freezes.
+                        let session = &playing.session;
+                        let cold = if session.vitals().is_alive() {
+                            session.freezing_ratio()
+                        } else {
+                            0.0
+                        };
+                        let shiver = particles.cold_breath(cold, &session.camera(), dt, vfs);
+                        if let Some(volume) = shiver {
+                            self.sound.shiver(&mut playing.sounds, volume);
+                        }
                         particles.debris_trails(playing.debris.pieces(), vfs);
                         // T09-014: the flash and smoke at a shooting enemy's barrel.
                         let playing_now =

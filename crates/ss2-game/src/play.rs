@@ -2322,6 +2322,18 @@ impl PlaySession {
         }
     }
 
+    /// T09-318: how frozen the player of a co-op client is: the host counts it for the damage it deals, the client for
+    /// its own HUD and breath, once for each tick (a replay after a correction does not count again).
+    pub(super) fn feel_cold(&mut self, dt: f32) {
+        if self.mode == Mode::Walk && self.vitals.is_alive() {
+            let cold = self.gameplay.player_is_freezing(&self.player_hull());
+            // The point of damage is the host's to deal.
+            let _ = self.freezing.step(cold, dt);
+        } else {
+            self.freezing = crate::hazards::Freezing::default();
+        }
+    }
+
     /// How frozen the player is, from 0 to 1 (`crate::hazards`).
     #[must_use]
     pub fn freezing_ratio(&self) -> f32 {

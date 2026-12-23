@@ -12,6 +12,7 @@ mod author.
 
 ### Added
 
+- In the cold of the snow levels you see your breath and hear yourself shiver, more so the further you are frozen.
 - Press any other key during a cutscene and the game says which one skips it.
 - "Extras" on the main menu: watch any of the game's movies again, by level, with the ending and its credits.
 - The beam gun's beam is seen from outside too: a teammate's in co-op, and your own in the third-person view.
@@ -34,6 +35,7 @@ mod author.
 
 ### Fixed
 
+- Co-op: the second player sees how frozen they are; before, the cold took their health without a word.
 - Third-person view: shots go to the enemy under the crosshair, not below him when the wall behind is far away, and the camera no longer looks through closed doors and big props.
 - Co-op: Yollanda and Serious Sammy cry out, jump and breathe with a woman's voice instead of Sam's; a mod's character uses its own.
 - With twice the enemies or more, the original's corrections per level now all count: Zum Zum's arena gets its swarm of flies, the bone snakes of the canyon come in greater numbers, some crowds are smaller, and guards on a post are no longer doubled into one another.

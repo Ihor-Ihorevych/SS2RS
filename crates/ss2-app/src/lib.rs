@@ -10,6 +10,7 @@ mod beam_view;
 mod blob_shadow;
 mod burning_sound;
 mod cli;
+mod cold_breath;
 mod combat_particles;
 mod controls;
 // T08-040: co-op in the app: the connection (`coop_app`), the real endpoints (`coop_net`) and the loops (`coop_runtime`).

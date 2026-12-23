@@ -240,6 +240,7 @@ fn step_local(s: &mut PlaySession, input: &NetInput, dt: f32) {
 pub(super) fn predict(s: &mut PlaySession, tick: u32, input: &NetInput, dt: f32) {
     s.mechanisms_for(tick, false);
     step_local_among(s, tick, input, dt);
+    s.feel_cold(dt);
     s.gameplay_mut().replica_advance(dt);
     // T08-078: the fades of the host's music run here (`update` steps them on a host only).
     s.gameplay_mut().step_music(dt);
