@@ -42,6 +42,18 @@ Prerequisites: `enemies.md` (attacks, projectiles, kicking), `ai.md` (behavior f
 - **Animations:** `PlayAnimNet` (Kwongo 8, ZumZum 3, Prince Chan 1; a network-synchronised animation), `StopAnimNet`; Kwongo's fists send `LeftFistDown` and `RightFistDown`.
 - **Boss sound:** `PlaySchemeSound` (Dragon).
 
+## Fight order and timing (T01-077)
+
+Read in the arena scripts as text (confidence high for order and numbers in the scripts; what the built-in actions do inside is in the pages named). Common to all: the script registers the boss for the health bar (`RegisterBoss` takes the boss entity and, optionally, a title string; only the Dragon (`Cecil`) and the Pyramid pass one; the world info keeps one boss, the last registered). Death gives 5,000 points (not for the Pyramid) and starts the next level after the wait given below. The healing rule of `php_slHealingStart/End/PerSec` is in `puppet-record-members.md` section 3.2: healing starts under `Start`, stops at `End`, and only while recharging is allowed.
+
+- **Kwongo.** Three parts, each ending at 75 %, 50 % or 10 % of health **or after 30 s**, whichever is first; then he walks to the next marker. After the third comes the close-range part (state `UpClose`): he is placed at a marker, smashes the turrets (10,000 damage, all other enemies die), supplies appear, and he strikes with the fist that covers the area his foe is in; a fist landing does 50 damage to characters and 250 to turrets within 45 m. Next level after 4 s.
+- **ZumZum.** At 80 % or less, while a flower is alive, it flies to the flower and recharges: invulnerable, healing allowed until full (100 per second) or until the flower is destroyed (130 damage per flower phase). Below 20 % it is invulnerable while any flower lives (each invulnerable spell is capped at 10 s, then asserted again). Every 10 s a player standing in a shelter makes it charge that shelter at triple patrol speed; destroying it costs ZumZum 300 health. Next level after 5 s.
+- **Prince Chan.** Never invulnerable, never heals. A gong hit does 5,000 damage (a tenth of his health) and plays his reaction; the gong then rests (2 s, door closes, 10 s, 10 s before the next opening). Spawner waves run beside it (45 s limits on two of them). At 50 % health, or after the second wave is killed, he moves to the second area and takes the state `Agressive`, sweeping obstacles within 30 m and 60 degrees of his front. Next level after 2 s.
+- **Kleerofski.** At 80 % or less he flies to the diamond (teleported there after 15 s if he has not arrived), turns invulnerable and recharges until full (200 per second). Every 20 s (less one second per diamond already at zero health) he tries to close a diamond, restoring it to full health after a 3 s animation that damage can interrupt. Below 20 % he is invulnerable until the circle of diamonds is closed (spells capped at 50 s). Closing the circle removes the central diamond, ends healing, kills the other enemies and starts the second chapter: vulnerable, state `Agressive`. Next level after 6 s.
+- **Dragon.** No state changes and no invulnerability; a single hit of 5,000 or more plays a wound sound. Next level after 2 s.
+- **Transformer.** Invulnerable while it walks its route (chapters 1 to 8), smashing scenery; state `Outside` from 5 s after chapter 6 starts. At chapter 9 it takes `Static` and becomes vulnerable; after 30 s, or once below 80 % health, it takes `Flying` and may strafe. Next level after 6 s.
+- **Pyramid.** Invulnerable until the fight starts (7 s into its chapter). One pass of phases: kamikaze waves (3), state `ShootingFireballs` (42 s), bomber waves (3), `ShootingCannonballs` (42 s), fighter waves (3), `ShootingRockets` (42 s), then `Default` for good. A wave is: face `Frightened`, 2 s, spawn a group, 16 s, face `Normal`, 5 s. A repair-item spawner fires after each of the first five phases. Its death sends the end of the fight 7 s later, which starts the end chapter and the end sequence movie.
+
 ## Reader invariants
 
 1. A boss is an ordinary character (`enemies.md`) plus a **behavior file with named states** plus an **arena script**; load all three.
@@ -56,6 +68,4 @@ Prerequisites: `enemies.md` (attacks, projectiles, kicking), `ai.md` (behavior f
 
 ## Open questions
 
-- **Sequence and timing** (task T01-077): the order in which each script changes states, thresholds that are inside script conditions (only Kwongo's `HealthUnder…` names are visible), recharge timing and durations, what triggers the Transformer's modes, the healing rule (which side of `Start` heals), the use of `macSetEmotionState`, and the fights' reward and level-end logic (`macTheEndSequence`, chapters): oracle capture (T01-038) or a statement-level reading of the macro programs (`wld-macro.md`).
-- Whether each arena's `RegisterBoss` names exactly the boss entity (the action argument was not decoded here).
 - Boss intros and quotes (`Quote` functions, `SayPuppet`) belong to the cutscene and dialogue specs (`cutscenes.md`, `localization.md`).
