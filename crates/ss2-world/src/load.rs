@@ -498,6 +498,19 @@ pub fn load_level_with_report(
     Ok(scene_of_world(vfs, wld, &world, options, progress))
 }
 
+/// [`load_level`] of a world already read (T02-045), for a caller that reads other things from the same
+/// decoded file. `wld` is the path `world` was read from: it names the models stored in the world.
+/// [`LoadStage::World`] is the caller's to report.
+pub fn load_level_from_world(
+    vfs: &dyn Vfs,
+    wld: &VfsPath,
+    world: &World,
+    options: &LoadOptions,
+    progress: &mut dyn FnMut(LoadProgress),
+) -> LevelScene {
+    scene_of_world(vfs, wld, world, options, progress).0
+}
+
 /// A model loaded on its own, outside any `.wld` placement (T04-049: the player's view-model weapon loads its
 /// `.mdl` straight from its weapon parameters file). Unlike [`LevelScene`], which shares one material and texture
 /// table across everything a world places, this is one model's own, so `model.parts`' and `skinned`'s material
