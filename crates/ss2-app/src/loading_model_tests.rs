@@ -55,8 +55,8 @@ fn what_is_nearer_covers_what_is_behind_it_and_the_rest_is_clear() {
     let red = paint([1.0, 0.0, 0.0, 1.0], Lay::Solid(0.0));
     let blue = paint([0.0, 0.0, 1.0, 1.0], Lay::Solid(0.0));
     // The red one is drawn first and is nearer; a metre at two metres is half the picture.
-    c.part(&square(-2.0, false), &red, None, Mat4::IDENTITY);
-    c.part(&square(-3.0, false), &blue, None, Mat4::IDENTITY);
+    c.part(&square(-2.0, false), &red, None, Mat4::IDENTITY, Vec3::Z);
+    c.part(&square(-3.0, false), &blue, None, Mat4::IDENTITY, Vec3::Z);
     let image = c.picture();
     assert_eq!(pixel(&image, 32, 32), [255, 0, 0, 255]);
     assert_eq!(pixel(&image, 18, 18), [255, 0, 0, 255]);
@@ -69,7 +69,7 @@ fn a_back_side_is_drawn_only_by_a_material_with_two_sides() {
     for both in [false, true] {
         paint.both_sides = both;
         let mut c = canvas(16);
-        c.part(&square(-2.0, true), &paint, None, Mat4::IDENTITY);
+        c.part(&square(-2.0, true), &paint, None, Mat4::IDENTITY, Vec3::Z);
         assert_eq!(pixel(&c.picture(), 8, 8)[3] > 0, both);
     }
 }
@@ -87,7 +87,13 @@ fn a_texture_is_the_right_way_up_and_its_holes_are_holes() {
     });
     let mut c = canvas(64);
     let mask = paint([1.0; 4], Lay::Solid(0.5));
-    c.part(&square(-2.0, false), &mask, texels.as_ref(), Mat4::IDENTITY);
+    c.part(
+        &square(-2.0, false),
+        &mask,
+        texels.as_ref(),
+        Mat4::IDENTITY,
+        Vec3::Z,
+    );
     let image = c.picture();
     assert_eq!(pixel(&image, 24, 24), [255, 0, 0, 255]);
     assert_eq!(pixel(&image, 40, 24), [0, 255, 0, 255]);
@@ -115,4 +121,12 @@ fn the_level_s_file_says_what_stands_on_the_screen() {
     let bare = nfo("LEVEL\r\nLOADING_MODEL=\"a/b.mdl\"\r\nMODEL_ROTATE=\"NO\"\r\n").unwrap();
     assert_eq!((bare.turns, bare.distance), (false, 1.0));
     assert_eq!(nfo("LEVEL\r\nNAME=\"x\"\r\n"), None);
+}
+
+/// The light a model outside a level gets: brightest towards the lamp, never black behind it.
+#[test]
+fn the_lamp_reaches_round_the_model() {
+    let (front, side, back) = (light_on(1.0), light_on(0.0), light_on(-1.0));
+    assert!((front - 2.0 * 190.0 / 255.0).abs() < 0.01, "{front}");
+    assert!(front > side && side > 0.3 && back > 0.25, "{side} {back}");
 }

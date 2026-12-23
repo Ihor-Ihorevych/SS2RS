@@ -3,14 +3,17 @@
 //! `Menus/CMSLoading.rsc` are (a 640 by 480 screen, stretched here to the 16:9 canvas).
 //!
 //! T10-046: on the right the level's own model in its frame with its name ([`crate::loading_model`]), on the left the
-//! level's description. One that is longer than its box moves up by itself after a while (stand-in: the original has
-//! two arrows to click).
+//! level's description. One that is longer than its box is moved with the two arrows above and below it, the up and
+//! down keys, the cross of a gamepad or the wheel ([`Scroll`]); it never moves by itself, as in the original.
 //!
 //! Without game data (the test room) only the bar and the name are drawn.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use ss2_platform_api::{GamepadButton, InputEvent, KeyCode, MouseButton, TouchPhase};
 use ss2_render::{Filter, ImageHandle, Renderer, UiFrame, UvRect};
+use ss2_ui::hud::HAlign;
+use ss2_ui::menu_skin::LayoutFont;
 use ss2_ui::{CANVAS_H, CANVAS_W, Color, Rect, TextAlign, Vec2};
 use ss2_vfs::Vfs;
 
@@ -56,12 +59,31 @@ const FOIL_COLOR: [f32; 4] = [0.0, 6.0 / 255.0, 60.0 / 255.0, 180.0 / 255.0];
 const FOIL_STRIPS: usize = 48;
 /// The colour of the description and the model's name (the layout's `A0A6FF`).
 pub(crate) const WRITING: Color = Color([160.0 / 255.0, 166.0 / 255.0, 1.0, 1.0]);
-/// The height of a line of the description and of the model's name, canvas units.
-const LINE: f32 = 29.0;
-const NAME: f32 = 36.0;
-/// A description that is too long stands still this long, then moves a line in this time.
-const READ_FIRST: f32 = 12.0;
-const LINE_SECONDS: f32 = 2.5;
+/// The arrow above the description; the one below it is the same picture upside down.
+const ARROW: &str = "Content/SeriousSam2/Textures/Menu/arrow_selectedV.tex";
+const ARROWS: [[f32; 4]; 2] = [[160.0, 113.0, 64.0, 16.0], [160.0, 349.0, 64.0, 16.0]];
+/// How far beside an arrow a click still counts; a finger is wider than a mouse.
+const ARROW_ROOM: f32 = if cfg!(target_os = "android") {
+    16.0
+} else {
+    3.0
+};
+/// How far one press moves the description, and how fast it goes there a second.
+const SCROLL_STEP: f32 = 10.0;
+const SCROLL_SPEED: f32 = 180.0;
+/// An arrow or a key held for this long keeps the text moving.
+const SCROLL_HOLD: Duration = Duration::from_millis(300);
+/// How many presses a notch of the wheel is.
+const WHEEL_STEPS: f32 = 3.0;
+/// Where the labels stand.
+const MODEL_NAME: [f32; 4] = [339.0, 326.0, 248.0, 32.0];
+const MESSAGE_ROOM: [f32; 4] = [340.0, 382.0, 240.0, 16.0];
+const CONTINUE_ROOM: [f32; 4] = [50.5, 393.0, 539.0, 32.0];
+const LEVEL_NAME: [f32; 4] = [49.0, 423.0, 542.0, 20.0];
+/// The bar: its place, its edge and its colour.
+const BAR_AT: [f32; 4] = [0.0, 384.0, 640.0, 11.0];
+const BAR_EDGE: Color = Color([6.0 / 255.0, 6.0 / 255.0, 6.0 / 255.0, 243.0 / 255.0]);
+const BAR: Color = Color([72.0 / 255.0, 104.0 / 255.0, 154.0 / 255.0, 226.0 / 255.0]);
 /// The size of the model's picture, pixels.
 const MODEL_SIZE: (u32, u32) = if cfg!(target_os = "android") {
     (504, 369)
@@ -73,8 +95,6 @@ const MODEL_SIZE: (u32, u32) = if cfg!(target_os = "android") {
 pub(crate) const SX: f32 = CANVAS_W / 640.0;
 pub(crate) const SY: f32 = CANVAS_H / 480.0;
 
-/// The bar's colour (the layout's `FFD800`; the window's target takes the values as they are).
-const BAR: Color = Color([1.0, 216.0 / 255.0, 0.0, 1.0]);
 /// The colour of "Loading..." (the layout's `CACDFF`).
 const MESSAGE: Color = Color([202.0 / 255.0, 205.0 / 255.0, 1.0, 1.0]);
 const WHITE: Color = Color([1.0, 1.0, 1.0, 1.0]);
@@ -84,6 +104,53 @@ const CONTINUE: &str = if cfg!(target_os = "android") {
 } else {
     "Please press a key to continue"
 };
+
+/// How far the description is moved up, in the original's units.
+#[derive(Clone, Copy, Debug, Default)]
+struct Scroll {
+    at: f32,
+    to: f32,
+    /// How much of the text does not fit its box.
+    over: f32,
+    /// The direction held (1 is down the text), and since when.
+    held: Option<(f32, Instant)>,
+    /// When it last moved.
+    moved: Option<Instant>,
+}
+
+impl Scroll {
+    /// Move on by `steps`, down the text when positive. At the end a step of empty room is left under it.
+    fn press(&mut self, steps: f32) {
+        if self.over > 0.0 {
+            self.to = (self.to + steps * SCROLL_STEP).max(0.0);
+            if self.to > self.over {
+                self.to = self.over + SCROLL_STEP;
+            }
+        }
+    }
+
+    fn hold(&mut self, direction: f32, now: Instant) {
+        self.press(direction);
+        self.held = Some((direction, now));
+    }
+
+    /// The key or the arrow is let go: the text comes to rest at most a step further.
+    fn release(&mut self) {
+        self.held = None;
+        self.to = (self.to).clamp(self.at - SCROLL_STEP, self.at + SCROLL_STEP);
+    }
+
+    fn step(&mut self, now: Instant) {
+        if let Some((direction, since)) = self.held
+            && now.duration_since(since) > SCROLL_HOLD
+        {
+            self.press(direction);
+        }
+        let passed = (self.moved.replace(now)).map_or(0.0, |t| now.duration_since(t).as_secs_f32());
+        let way = passed.min(0.1) * SCROLL_SPEED;
+        self.at += (self.to - self.at).clamp(-way, way);
+    }
+}
 
 /// The pictures on the GPU and the frame built from them.
 #[derive(Default)]
@@ -99,8 +166,8 @@ pub(crate) struct LoadingScreen {
     show: Option<ModelShow>,
     /// The model's picture, once there is one.
     model_picture: Option<ImageHandle>,
-    /// Since when it is up.
-    since: Option<Instant>,
+    arrow: Option<ImageHandle>,
+    scroll: Scroll,
     frame: UiFrame,
 }
 
@@ -129,12 +196,6 @@ pub(crate) fn level_picture(
     upload(renderer, vfs, &[&named, DEFAULT_PICTURE])
 }
 
-/// Which line a text that is up since `since` starts at: one too long for its box moves up by itself.
-pub(crate) fn first_line(since: Option<Instant>) -> usize {
-    let shown = since.map_or(0.0, |s| s.elapsed().as_secs_f32());
-    ((shown - READ_FIRST).max(0.0) / LINE_SECONDS) as usize
-}
-
 fn rect_of([x, y, w, h]: [f32; 4]) -> Rect {
     rect(x, y, w, h)
 }
@@ -158,7 +219,7 @@ impl LoadingScreen {
         }
         self.leave(renderer);
         self.level = Some(id.to_string());
-        self.since = Some(Instant::now());
+        self.scroll = Scroll::default();
         let Some(vfs) = levels.vfs() else {
             return;
         };
@@ -170,6 +231,9 @@ impl LoadingScreen {
         }
         if self.logo.is_none() {
             self.logo = upload(renderer, vfs, &[LOGO]);
+        }
+        if self.arrow.is_none() {
+            self.arrow = upload(renderer, vfs, &[ARROW]);
         }
         self.pieces.get_or_insert_with(|| {
             PIECES.map(|(name, ..)| {
@@ -204,6 +268,71 @@ impl LoadingScreen {
         {
             renderer.destroy_image(image);
         }
+    }
+
+    /// Input for the description; `at` is where the mouse or the finger is, in canvas units.
+    /// `true` when it moved the text or let it go.
+    pub(crate) fn scroll_event(&mut self, input: &InputEvent, at: Option<Vec2>) -> bool {
+        if self.scroll.over <= 0.0 {
+            return false;
+        }
+        let arrow = || {
+            let p = at?;
+            let on = |[x, y, w, h]: [f32; 4]| {
+                let r = ARROW_ROOM;
+                let room = rect(x - r, y - r, w + 2.0 * r, h + 2.0 * r);
+                (room.x..room.x + room.w).contains(&p.x) && (room.y..room.y + room.h).contains(&p.y)
+            };
+            Some(if on(ARROWS[0]) {
+                -1.0
+            } else if on(ARROWS[1]) {
+                1.0
+            } else {
+                return None;
+            })
+        };
+        let (direction, pressed) = match *input {
+            InputEvent::Key { key, pressed, .. } => match key {
+                KeyCode::ArrowUp => (Some(-1.0), pressed),
+                KeyCode::ArrowDown => (Some(1.0), pressed),
+                _ => return false,
+            },
+            InputEvent::GamepadButton {
+                button, pressed, ..
+            } => match button {
+                GamepadButton::DPadUp => (Some(-1.0), pressed),
+                GamepadButton::DPadDown => (Some(1.0), pressed),
+                _ => return false,
+            },
+            InputEvent::MouseButton {
+                button: MouseButton::Left,
+                pressed,
+            } => (arrow(), pressed),
+            InputEvent::Touch { phase, .. } => match phase {
+                TouchPhase::Started => (arrow(), true),
+                TouchPhase::Moved => return false,
+                _ => (None, false),
+            },
+            InputEvent::Scroll { dy, .. } => {
+                self.scroll.press(-dy * WHEEL_STEPS);
+                return true;
+            }
+            _ => return false,
+        };
+        if !pressed {
+            let held = self.scroll.held.is_some();
+            if held {
+                self.scroll.release();
+            }
+            return held;
+        }
+        // A key held down repeats: it is held already.
+        if let Some(direction) = direction
+            && self.scroll.held.is_none_or(|(d, _)| d != direction)
+        {
+            self.scroll.hold(direction, Instant::now());
+        }
+        direction.is_some()
     }
 
     /// Build the frame for the level called `name`, with the bar at `share` (0 to 1).
@@ -262,31 +391,58 @@ impl LoadingScreen {
         );
         self.build_panels(fonts);
         let frame = &mut self.frame;
-        let mut bar = rect(0.0, 384.0, 640.0, 11.0);
-        bar.w *= share.clamp(0.0, 1.0);
-        frame.quad(bar, BAR);
-        let mut label = |text: String, x: f32, y: f32, size: f32, color: Color| {
-            let pos = Vec2 {
-                x: x * SX,
-                y: y * SY,
-            };
-            if fonts.centered_line(frame, &text, pos, size * 1.25, color) {
+        // A line of the edge's colour round the whole bar, one unit wide, and what is done inside it.
+        let whole = rect_of(BAR_AT);
+        for edge in [
+            Rect { h: 2.0, ..whole },
+            Rect {
+                y: whole.y + whole.h - 2.0,
+                h: 2.0,
+                ..whole
+            },
+        ] {
+            frame.quad(edge, BAR_EDGE);
+        }
+        let done = Rect {
+            y: whole.y + 2.0,
+            w: whole.w * share.clamp(0.0, 1.0),
+            h: whole.h - 4.0,
+            ..whole
+        };
+        frame.quad(done, BAR);
+        let mut label = |text: &str, font, room: [f32; 4], align, middle, color| {
+            let room = rect_of(room);
+            if text.is_empty() || fonts.label(frame, text, font, room, align, middle, color) {
                 return;
             }
-            let shadow = Vec2 {
-                x: pos.x + 3.0,
-                y: pos.y + 3.0,
+            // Without the game's fonts.
+            let (align, x) = match align {
+                HAlign::Right => (TextAlign::Right, room.x + room.w),
+                _ => (TextAlign::Center, room.x + room.w / 2.0),
+            };
+            let at = |off: f32| Vec2 {
+                x: x + off,
+                y: room.y + off,
             };
             let black = Color([0.0, 0.0, 0.0, 1.0]);
-            frame.text(shadow, text.clone(), size, black, TextAlign::Center);
-            frame.text(pos, text, size, color, TextAlign::Center);
+            frame.text(at(2.0), text.to_owned(), 34.0, black, align);
+            frame.text(at(0.0), text.to_owned(), 34.0, color, align);
         };
+        let (small, large) = (LayoutFont::Verdana, LayoutFont::Zurich);
         if asks {
-            label(CONTINUE.to_string(), 320.0, 397.0, 36.0, WHITE);
+            let middle = HAlign::Center;
+            label(CONTINUE, large, CONTINUE_ROOM, middle, true, WHITE);
         } else {
-            label("Loading...".to_string(), 460.0, 398.0, 36.0, MESSAGE);
+            label(
+                "Loading...",
+                small,
+                MESSAGE_ROOM,
+                HAlign::Right,
+                false,
+                MESSAGE,
+            );
         }
-        label(name.to_string(), 320.0, 422.0, 54.0, WHITE);
+        label(name, large, LEVEL_NAME, HAlign::Right, false, WHITE);
     }
 
     /// The description's box and the model in its frame, each only when the level has one.
@@ -328,22 +484,35 @@ impl LoadingScreen {
             frame.image_ex(picture, rect_of(MODEL), UvRect::FULL, WHITE, Filter::Linear);
         }
         if let Some(model) = &self.model {
-            let at = Vec2 {
-                x: 463.0 * SX,
-                y: 342.0 * SY - NAME / 2.0,
-            };
-            fonts.small_centered(frame, &model.name, at, NAME, WRITING, 248.0 * SX);
-        }
-        if text {
-            let first = first_line(self.since);
-            fonts.paragraph(
+            let (font, room) = (LayoutFont::VerdanaLarge, rect_of(MODEL_NAME));
+            fonts.label(
                 frame,
-                &self.description,
-                rect_of(TEXT),
-                LINE,
-                first,
+                &model.name,
+                font,
+                room,
+                HAlign::Center,
+                true,
                 WRITING,
             );
+        }
+        if text {
+            self.scroll.step(Instant::now());
+            let line = fonts.layout_line(LayoutFont::VerdanaLarge);
+            let (room, up) = (rect_of(TEXT), self.scroll.at * SY);
+            let height = fonts.paragraph(frame, &self.description, room, line, up, WRITING);
+            self.scroll.over = height / SY - TEXT[3];
+            if self.scroll.over > 0.0
+                && let Some(arrow) = self.arrow
+            {
+                let turned = UvRect {
+                    v0: UvRect::FULL.v1,
+                    v1: UvRect::FULL.v0,
+                    ..UvRect::FULL
+                };
+                for (at, uv) in ARROWS.into_iter().zip([UvRect::FULL, turned]) {
+                    frame.image_ex(arrow, rect_of(at), uv, WHITE, Filter::Linear);
+                }
+            }
         }
     }
 
@@ -361,6 +530,60 @@ mod tests {
 
     use super::*;
     use crate::play::{Loading, TEST_ROOM_ID};
+
+    #[test]
+    fn a_long_description_moves_only_when_told_and_stops_at_its_ends() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut s = Scroll {
+            over: 60.0,
+            ..Scroll::default()
+        };
+        for ms in (0..20_000).step_by(50) {
+            s.step(at(ms));
+        }
+        assert_eq!(s.at, 0.0, "it waits for the player");
+        s.step(at(20_000));
+        s.hold(1.0, at(20_000));
+        s.step(at(20_010));
+        assert!(s.at > 0.0 && s.at < SCROLL_STEP, "it glides: {}", s.at);
+        s.release();
+        for ms in (20_050..21_000).step_by(50) {
+            s.step(at(ms));
+        }
+        assert_eq!(s.at, SCROLL_STEP, "one press is one step");
+        s.hold(1.0, at(21_000));
+        for ms in (21_050..24_000).step_by(50) {
+            s.step(at(ms));
+        }
+        assert_eq!(s.at, 60.0 + SCROLL_STEP, "held, it goes to the end");
+        s.release();
+        s.press(-100.0);
+        for ms in (24_050..26_000).step_by(50) {
+            s.step(at(ms));
+        }
+        assert_eq!(s.at, 0.0);
+    }
+
+    #[test]
+    fn an_arrow_is_clicked_only_when_the_text_is_too_long() {
+        let click = |pressed| InputEvent::MouseButton {
+            button: MouseButton::Left,
+            pressed,
+        };
+        let below = Some(Vec2 {
+            x: 190.0 * SX,
+            y: 356.0 * SY,
+        });
+        let mut screen = LoadingScreen::default();
+        assert!(!screen.scroll_event(&click(true), below));
+        screen.scroll.over = 50.0;
+        assert!(!screen.scroll_event(&click(true), Some(Vec2 { x: 5.0, y: 5.0 })));
+        assert!(!screen.scroll_event(&click(false), below));
+        assert!(screen.scroll_event(&click(true), below));
+        assert_eq!(screen.scroll.to, SCROLL_STEP);
+        assert!(screen.scroll_event(&click(false), below));
+    }
 
     #[test]
     fn without_game_data_the_bar_and_the_name_are_drawn() {
@@ -381,7 +604,7 @@ mod tests {
         assert!(
             commands
                 .iter()
-                .any(|c| matches!(c, UiCommand::Quad(q) if (q.rect.w - CANVAS_W).abs() < 1.0)),
+                .any(|c| matches!(c, UiCommand::Quad(q) if (q.rect.w - CANVAS_W).abs() < 1.0 && q.color == BAR)),
             "the bar is full when the result is handed over"
         );
         assert!(

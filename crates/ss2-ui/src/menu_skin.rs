@@ -59,6 +59,18 @@ const SY: f32 = CANVAS_H / 480.0;
 const MAIN_MENU_SCALE: f32 = 0.235;
 const ZURICH_SCALE: f32 = 0.215;
 const DESCRIPTION_SCALE: f32 = 0.275;
+const VERDANA_SCALE: f32 = 0.25;
+
+/// A font of the menus' layouts by the size the layout asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayoutFont {
+    /// `SeriousZurich`.
+    Zurich,
+    /// `SeriousVerdana`.
+    Verdana,
+    /// `SeriousVerdanaLarge`.
+    VerdanaLarge,
+}
 
 /// The tints of the three background layouts (`CMSMainMenuUnderlay`, `CMSUnderlay`, the in-game box).
 const MAIN_TINT: Color = rgb(0x6D, 0x6D, 0x6D);
@@ -765,18 +777,44 @@ impl MenuSkin {
         }
     }
 
-    /// One line of the menus' large font, for a screen that places its own text (the loading screen): `at` is
-    /// the top middle and `height` the line's height, in canvas units; appended to `out`.
-    pub fn centered_line(
+    /// The height of a line of `font`, canvas units.
+    pub fn layout_line(&self, font: LayoutFont) -> f32 {
+        let (font, scale) = self.layout_font(font);
+        font.line_height() as f32 * scale * SY
+    }
+
+    fn layout_font(&self, font: LayoutFont) -> (&BitmapFont, f32) {
+        match font {
+            LayoutFont::Zurich => (&self.zurich, ZURICH_SCALE),
+            LayoutFont::Verdana => (&self.verdana, VERDANA_SCALE),
+            LayoutFont::VerdanaLarge => (&self.verdana, DESCRIPTION_SCALE),
+        }
+    }
+
+    /// One line of text as a label of the menus' layouts has it, for a screen that places its own (the loading
+    /// screen): in the box `room` (canvas units), at its top or (`middle`) in the middle of its height.
+    #[allow(clippy::too_many_arguments)]
+    pub fn label(
         &self,
         text: &str,
-        at: Vec2,
-        height: f32,
+        font: LayoutFont,
+        room: Rect,
+        align: HAlign,
+        middle: bool,
         color: Color,
         out: &mut HudFrame,
     ) {
-        let (font, align) = (&self.zurich, HAlign::Center);
-        Self::line(out, font, text, at, height, align, color, CANVAS_W);
+        let height = self.layout_line(font);
+        let at = Vec2 {
+            x: match align {
+                HAlign::Left => room.x,
+                HAlign::Center => room.x + room.w / 2.0,
+                HAlign::Right => room.x + room.w,
+            },
+            y: room.y + if middle { (room.h - height) / 2.0 } else { 0.0 },
+        };
+        let font = self.layout_font(font).0;
+        Self::line(out, font, text, at, height, align, color, room.w);
     }
 
     /// `text` broken into the lines that fit `room` canvas units in the menus' small font at `height`.
@@ -789,25 +827,19 @@ impl MenuSkin {
         lines
     }
 
-    /// One line of the menus' small font as [`Self::centered_line`] places one, starting at `at` or (`centred`)
-    /// about it, no wider than `room`.
+    /// One line of the menus' small font `height` canvas units high, starting at `at`, no wider than `room`.
     #[allow(clippy::too_many_arguments)]
     pub fn small_line(
         &self,
         text: &str,
         at: Vec2,
         height: f32,
-        centred: bool,
         color: Color,
         room: f32,
         out: &mut HudFrame,
     ) {
-        let align = if centred {
-            HAlign::Center
-        } else {
-            HAlign::Left
-        };
-        Self::line(out, &self.verdana, text, at, height, align, color, room);
+        let (font, align) = (&self.verdana, HAlign::Left);
+        Self::line(out, font, text, at, height, align, color, room);
     }
 }
 

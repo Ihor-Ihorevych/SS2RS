@@ -1154,8 +1154,10 @@ impl App {
     }
 
     fn capture_cursor(&self, captured: bool) {
-        // With the touch controls on the cursor stays free: the mouse is a finger then.
-        if captured && self.touch_prefs.enabled {
+        // With the touch controls on the cursor stays free: the mouse is a finger then. It does as well until the
+        // player starts the level.
+        let waits = self.entering() && self.start_key != entry::StartKey::Off;
+        if captured && (self.touch_prefs.enabled || waits) {
             return;
         }
         #[cfg(test)]
@@ -1496,7 +1498,6 @@ impl App {
             player_body: puppet_render::PlayerBody::default(),
             seat_bodies: Default::default(),
         })));
-        self.capture_cursor(true);
         // T10-045: the original saves as a level starts.
         if !resumed {
             self.autosave();
@@ -1507,6 +1508,8 @@ impl App {
         } else {
             entry::StartKey::Off
         };
+        // The loading screen's arrows are clicked while it waits.
+        self.capture_cursor(self.start_key == entry::StartKey::Off);
         if resumed {
             self.entry_movies = false;
         }
