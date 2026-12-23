@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
 use ss2_core::math::Vec3;
+use ss2_physics::query::{ColliderId, DynamicCollider, PhysMaterialId, Shape};
+use ss2_physics::spatial::Layers;
 use ss2_world::collision::build_static;
 use ss2_world::scene::LevelScene;
 
@@ -124,4 +126,49 @@ fn the_profile_preference_sets_the_view_without_the_key_and_the_key_still_turns_
     assert!(!s.third_person());
     s.set_third_person(false);
     assert!(!s.third_person());
+}
+
+/// Make a box of half size `half` at `at`, on `layers`, the only moving collider, and take one step of the view.
+fn step_with_box(s: &mut PlaySession, at: Vec3, half: Vec3, layers: Layers) {
+    s.physics.set_dynamic(vec![DynamicCollider {
+        id: ColliderId(900_001),
+        layers,
+        shape: Shape::Box { half_extents: half },
+        position: at,
+        material: PhysMaterialId(0),
+    }]);
+    s.step_third_person(DT);
+}
+
+/// T09-224: a body between the player and the wall is what the crosshair is on, and the shot meets it there.
+#[test]
+fn the_shots_go_to_the_enemy_under_the_crosshair_and_not_to_the_wall_behind() {
+    let mut s = session_at(Vec3::new(0.0, 0.0, 5.0));
+    let eye = s.camera().position;
+    s.look_at(eye + Vec3::new(0.0, -10f32.to_radians().tan() * 10.0, -10.0));
+    toggle(&mut s);
+    let (at, half) = (Vec3::new(0.0, 1.5, -0.5), Vec3::new(1.0, 1.5, 0.5));
+    step_with_box(&mut s, at, half, Layers::BODY);
+    let camera = s.rendered_camera(4.0 / 3.0);
+    let aim = s.aim_camera();
+    let at_face = |from: Vec3, forward: Vec3| from + forward * (-from.z / forward.z);
+    let seen = at_face(camera.position, camera.forward());
+    let shot = at_face(aim.position, aim.forward());
+    assert!((seen - shot).length() < 0.05, "{seen} {shot}");
+}
+
+/// T09-224: the camera stops at a closed door behind the player and not at an enemy there.
+#[test]
+fn a_door_behind_stops_the_camera_and_an_enemy_does_not() {
+    let distance = |layers: Layers| {
+        let mut s = session_at(Vec3::ZERO);
+        toggle(&mut s);
+        let (at, half) = (Vec3::new(0.0, 2.5, 2.5), Vec3::new(2.0, 2.5, 0.2));
+        step_with_box(&mut s, at, half, layers);
+        s.rendered_camera(4.0 / 3.0).position.z - s.feet().z
+    };
+    let door = distance(Layers(Layers::BODY.0 | Layers::PLATFORM.0));
+    assert!(door < 2.0, "{door}");
+    let enemy = distance(Layers::BODY);
+    assert!((enemy - 4.0).abs() < 0.05, "{enemy}");
 }
