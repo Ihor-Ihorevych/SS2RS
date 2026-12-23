@@ -1756,8 +1756,7 @@ impl PlaySession {
     /// whole number as `puppet-attacks.md` section 7 step 6 has it, of the blast's damage type
     /// (`DMT_PUNCH`), dealt by the puppet, with the blast's own kick direction (the puppet's
     /// frame turned by `mb_fLaunchHeading` and `mb_fLaunchPitch`); the body is pushed by
-    /// `mb_fFoeKickImpulse` along it (**provisional** conversion to a velocity, the one of
-    /// [`crate::damage`]'s knockback). A blow with no geometry (a hand-built puppet) keeps the old
+    /// `mb_fFoeKickImpulse` along it (T09-801: impulse over the player's mass is added to his speed). A blow with no geometry (a hand-built puppet) keeps the old
     /// stand-in: no type, pushed away from the attacker.
     fn land_enemy_blow(
         &mut self,

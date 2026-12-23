@@ -2266,7 +2266,7 @@ fn a_blow_hurts_as_a_punch_dealt_by_the_puppet_and_kicks_along_its_launch_direct
     // The puppet faces +Z (towards the player): heading 0, pitch 0 pushes along its front.
     let push = s.walker.velocity - before;
     assert!(
-        push.z > 3.0 && push.x.abs() < 1e-3 && push.y.abs() < 1e-3,
+        (push.z - 20.0).abs() < 1e-3 && push.x.abs() < 1e-3 && push.y.abs() < 1e-3,
         "{push:?}"
     );
     // A positive pitch lifts it.
@@ -4246,4 +4246,34 @@ fn the_damage_of_a_blast_does_not_push_the_player() {
     });
     assert!(s.health() < crate::player::NOMINAL_HEALTH);
     assert_eq!(s.walker.velocity, before);
+}
+
+/// T09-801: the data's commonest blow (1,000 at 15 degrees up) throws the player at 10 m/s, and the
+/// ground and the fall bring him to rest a few metres on.
+#[test]
+fn a_usual_blow_throws_the_player_a_few_metres() {
+    use crate::enemy_attacks::Blow;
+    let mut s = session();
+    let who = shooter_facing_the_player(&mut s, 106);
+    run(&mut s, &PlayInput::default(), 0.5);
+    let blow = Blow {
+        radius: 3.0,
+        origin: None,
+        damage_type: DamageType::Punch,
+        kick_impulse: 1000.0,
+        launch_heading: 0.0,
+        launch_pitch: 15.0,
+        environment_damage: None,
+    };
+    let (start, before) = (s.walker.position, s.walker.velocity);
+    s.land_enemy_blow(who, 1.0, AttackGeometry::Blow(blow));
+    let push = s.walker.velocity - before;
+    assert!((push.length() - 10.0).abs() < 1e-3, "{push:?}");
+    assert!(push.y > 2.0 && !s.walker.grounded, "lifted: {push:?}");
+    s.gameplay.puppet_mut(who).unwrap().alive = false;
+    run(&mut s, &PlayInput::default(), 3.0);
+    let way = s.walker.position - start;
+    let along = Vec3::new(way.x, 0.0, way.z).length();
+    println!("thrown {along} m");
+    assert!(along > 0.8 && along < 6.0, "{along}");
 }
