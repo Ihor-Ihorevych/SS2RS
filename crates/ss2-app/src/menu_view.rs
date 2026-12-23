@@ -37,6 +37,11 @@ fn pictures() -> impl Iterator<Item = (MenuImage, String)> {
         (MenuImage::BoxCorner, "ingame_menu_corner"),
         (MenuImage::BoxTile, "ingame_menu_tile"),
         (MenuImage::ActiveTile, "active_item_tile"),
+        (MenuImage::TextBoxCorner, "textbox_corner"),
+        (MenuImage::TextBoxTile, "textbox_tile"),
+        (MenuImage::TextBoxCornerFill, "textbox_corner_fill"),
+        (MenuImage::TextBoxTileFill, "textbox_tile_fill"),
+        (MenuImage::BarMarker, "bar_marker"),
         (MenuImage::Enter, "pc_enter"),
         (MenuImage::Esc, "pc_esc"),
     ]

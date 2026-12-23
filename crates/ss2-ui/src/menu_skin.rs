@@ -39,6 +39,16 @@ pub enum MenuImage {
     BoxTile,
     /// The strip behind the focused row of a list (`Menu/active_item_tile`).
     ActiveTile,
+    /// The rounded end of an option's box, a slider's and a key's (`Menu/textbox_corner`).
+    TextBoxCorner,
+    /// The middle of that box (`Menu/textbox_tile`).
+    TextBoxTile,
+    /// The rounded end of the part of a slider's box up to its value (`Menu/textbox_corner_fill`).
+    TextBoxCornerFill,
+    /// The middle of that part (`Menu/textbox_tile_fill`).
+    TextBoxTileFill,
+    /// The mark at a slider's value (`Menu/bar_marker`).
+    BarMarker,
     /// The head of difficulty 0 (Tourist) to 4 (Serious) (`Menu/Difficulty*`).
     Difficulty(u8),
     /// The Enter key of the button bar (`Menu/PC_Enter`).
@@ -251,6 +261,62 @@ fn menu_box(out: &mut HudFrame, width: f32) {
         [1.0, 0.0, 0.0, 1.0],
         BOX_TINT,
     );
+}
+
+/// How high a slider's and a key's box is, in the original's units.
+const BOX_H: f32 = 14.0;
+
+/// A box of the `textbox_*` pictures from `left` over `width`, around the height `middle`: two rounded ends, each
+/// half as wide as the box is high, and the tile between; `corner` and `tile` are the plain or the filled pair.
+fn text_box(
+    out: &mut HudFrame,
+    [corner, tile]: [MenuImage; 2],
+    left: f32,
+    width: f32,
+    middle: f32,
+) {
+    let height = BOX_H * SY;
+    let end = (height / 2.0).min(width / 2.0);
+    let part = |x: f32, w: f32| Rect {
+        x,
+        y: middle - height / 2.0,
+        w,
+        h: height,
+    };
+    image(out, corner, part(left, end), WHITE);
+    image(out, tile, part(left + end, width - 2.0 * end), WHITE);
+    out.image_uv(
+        HudImage::Menu(corner),
+        part(left + width - end, end),
+        [1.0, 0.0, 0.0, 1.0],
+        WHITE,
+    );
+}
+
+/// A slider along `track`: its box, the box filled as far as `fraction` and the mark there. The mark's middle is
+/// where a press on the track sets that value.
+fn slider(out: &mut HudFrame, track: Rect, fraction: f32) {
+    let middle = track.y + track.h / 2.0;
+    text_box(
+        out,
+        [MenuImage::TextBoxCorner, MenuImage::TextBoxTile],
+        track.x,
+        track.w,
+        middle,
+    );
+    let filled = track.w * fraction;
+    if filled > 0.0 {
+        let fill = [MenuImage::TextBoxCornerFill, MenuImage::TextBoxTileFill];
+        text_box(out, fill, track.x, filled, middle);
+    }
+    let (w, h) = (4.0 * SX, BOX_H * SY);
+    let mark = Rect {
+        x: track.x + filled - w / 2.0,
+        y: middle - h / 2.0,
+        w,
+        h,
+    };
+    image(out, MenuImage::BarMarker, mark, WHITE);
 }
 
 /// The menus' fonts.
@@ -602,16 +668,19 @@ impl MenuSkin {
             if let Some(fraction) = row.fraction {
                 let track = Rect {
                     x: r.x + r.w * 0.42,
-                    y: r.y + r.h / 2.0 - 1.5 * SY,
                     w: r.w * 0.2,
-                    h: 3.0 * SY,
+                    ..r
                 };
-                out.quad(track, Color([1.0, 1.0, 1.0, 0.18]));
-                let fill = Rect {
-                    w: track.w * fraction,
-                    ..track
-                };
-                out.quad(fill, PALE_BLUE);
+                slider(out, track, fraction);
+            }
+            if row.key {
+                text_box(
+                    out,
+                    [MenuImage::TextBoxCorner, MenuImage::TextBoxTile],
+                    r.x + r.w * 0.68,
+                    r.w * 0.24,
+                    r.y + r.h / 2.0,
+                );
             }
             let value_color = if row.waiting {
                 WHITE
