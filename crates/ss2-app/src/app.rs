@@ -445,6 +445,48 @@ fn hud_state_of(
     }
 }
 
+/// The radar (T09-291) around the local player, when `place` puts it on the screen.
+fn radar_of(
+    playing: &Playing,
+    place: ss2_game::radar::RadarPlace,
+    camera: &ss2_render_api::Camera,
+) -> Option<ss2_ui::hud::RadarShown> {
+    use ss2_game::radar::RadarCharacter;
+    let corner = place.corner()?;
+    let session = &playing.session;
+    let feet = session.feet();
+    let gameplay = session.gameplay();
+    // What the player rides is left out.
+    let ride = session.riding();
+    let puppets = gameplay
+        .alive_puppets()
+        .filter(|p| Some(p.entity) != ride)
+        .map(|p| RadarCharacter {
+            position: p.position,
+            alignment: p.alignment,
+            present: true,
+            invulnerable: p.invulnerable,
+        });
+    // The other players of a co-op run are friends on the radar.
+    let others = other_seats(session).into_iter().filter_map(|slot| {
+        let info = session.player_info(slot)?;
+        Some(RadarCharacter {
+            position: info.feet,
+            alignment: ss2_game::entities::Alignment::Good,
+            present: info.alive,
+            invulnerable: false,
+        })
+    });
+    let radar = ss2_game::radar::radar(
+        place,
+        feet,
+        camera.forward(),
+        &gameplay.radar_points(),
+        puppets.chain(others),
+    )?;
+    Some(hud_view::radar_shown(corner, &radar))
+}
+
 /// The sniper's scope while the rifle is zoomed (T09-015m): the zoom factor, the distance to what the view ray meets,
 /// the weapon's readiness and the wheel's turn (`ss2_ui::hud::scope`).
 fn scope_of(
@@ -3412,6 +3454,9 @@ impl App {
                 let way_marks = hud_view::way_marks(&camera, aspect, since_use, &way_markers);
                 self.hud
                     .set_way_marks(way_marks, ss2_game::way_markers::pulse(since_use));
+                // T09-291: the radar, where the game option puts it (off unless chosen).
+                let radar = radar_of(playing, self.game.gameplay.puppet_radar, &camera);
+                self.hud.set_radar(radar);
                 let player = ss2_game::entities::player_entity_id(playing.session.local_slot());
                 let netricsa = playing.session.gameplay().netricsa_icon_shown(player);
                 self.hud.set_netricsa(netricsa);

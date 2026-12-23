@@ -4,8 +4,11 @@
 use ss2_sim::{EntityId, Record, RecordValue, Transform};
 
 use super::*;
+use crate::ai::AiProfile;
 use crate::difficulty::{CoopScaling, Difficulty, DifficultyTable, Effective};
+use crate::model_clips::{BlastEvent, BlastKind, Clip, ModelClips};
 use crate::spawn_shapes::Placement;
+use ss2_physics::query::QueryWorld;
 
 struct Spec {
     total: i64,
@@ -1321,6 +1324,234 @@ fn a_spawner_hears_of_its_source_s_death_at_once() {
         world.credit_spawnee_death(spawnee);
     }
     assert_eq!(world.named_event_counts().get("AllKilled"), Some(&1));
+}
+
+const SOURCE_PARAMS: &str = "content/test/source.ep";
+
+/// The `Spawn` clip of a source, `seconds` long, with a release event at each of `releases`.
+fn source_clips(seconds: f32, releases: &[f32]) -> Arc<ModelClips> {
+    let mut clip = Clip::plain("Spawn", seconds);
+    clip.blasts = releases
+        .iter()
+        .map(|&at| BlastEvent {
+            kind: BlastKind::ReleaseSpawnee,
+            id: "Egg".into(),
+            seconds: at,
+            period: 0.0,
+            places: Vec::new(),
+        })
+        .collect();
+    Arc::new(ModelClips::with_full_clips([clip]))
+}
+
+/// `spawners` spawners of `total` spawnees each, whose configuration names the source's `Spawn`
+/// animation, and a source whose model has `clips`, all given to it.
+fn animated_source(
+    spawners: u32,
+    total: i64,
+    clips: Arc<ModelClips>,
+) -> (GameplayWorld, Vec<EntityId>, EntityId) {
+    let mut world = GameplayWorld::new();
+    let config = object(
+        300,
+        "CSpawnEffectConfiguration",
+        &[(
+            "CSpawnEffectConfiguration",
+            "sfxc_idSpawnSourceAnimation",
+            RecordValue::Text("Spawn".into()),
+        )],
+    );
+    world.set_spawner_objects([(300, config)].into());
+    let source = puppet(201).member(
+        "SPuppetEntity",
+        "en_pppPuppetParams",
+        RecordValue::File(SOURCE_PARAMS.into()),
+    );
+    let mut records = vec![puppet(200), source];
+    records.extend((0..spawners).map(|n| {
+        with_member(
+            spawner(100 + n, 200, &Spec::new(total, total)),
+            "SSpawnerEntity",
+            "en_sfcSpawnEffectConfig",
+            RecordValue::Ref(Some(300)),
+        )
+    }));
+    let report = world.spawn_records(&records);
+    let id = |i: usize| report.entities[i].1.expect("spawned");
+    let source = id(1);
+    let ids: Vec<EntityId> = (0..spawners as usize).map(|n| id(2 + n)).collect();
+    world.set_puppet_model_clips(SOURCE_PARAMS, clips, 0.2);
+    for &spawner in &ids {
+        world.set_spawn_source(spawner, Some(source));
+        assert!(world.trigger_spawner_simple(spawner, &effective()));
+    }
+    (world, ids, source)
+}
+
+fn playing(world: &GameplayWorld, source: EntityId) -> bool {
+    world
+        .spawn_source_runs
+        .get(&source)
+        .is_some_and(SourceRun::is_playing)
+}
+
+/// T09-114: the spawnee leaves at the release event of the source's clip, and the source is free
+/// again when the clip ends.
+#[test]
+fn a_source_with_a_spawn_animation_releases_at_its_event() {
+    let (mut world, _, source) = animated_source(1, 1, source_clips(2.0, &[1.0]));
+    assert!(run_for(&mut world, 0.9).is_empty(), "not before the event");
+    assert!(playing(&world, source));
+    assert_eq!(world.macro_animations(source).len(), 1, "it plays the clip");
+    assert_eq!(run_for(&mut world, 0.3).len(), 1);
+    assert!(playing(&world, source), "until the clip ends");
+    run_for(&mut world, 1.0);
+    assert!(!playing(&world, source));
+    assert_eq!(world.running_spawner_count(), 0);
+    assert_eq!(world.named_event_counts().get("AllSpawned"), Some(&1));
+}
+
+/// A request made while the clip plays is served by its next event; one that finds no event left
+/// is served by the next play.
+#[test]
+fn a_later_request_is_served_by_the_next_event_or_the_next_play() {
+    let (mut world, _, source) = animated_source(1, 3, source_clips(2.0, &[0.5, 1.0]));
+    let made = run_for(&mut world, 1.3);
+    assert_eq!(made.len(), 2, "both events of one play");
+    assert!(made[1].0 - made[0].0 > 0.4);
+    let made = run_for(&mut world, 1.0);
+    assert!(
+        made.is_empty(),
+        "the third waits for the next play: {made:?}"
+    );
+    assert_eq!(run_for(&mut world, 1.0).len(), 1);
+    run_for(&mut world, 3.0);
+    assert!(!playing(&world, source));
+    assert_eq!(world.named_event_counts().get("AllSpawned"), Some(&1));
+}
+
+#[test]
+fn a_clip_without_a_release_event_releases_when_it_ends() {
+    let (mut world, _, _) = animated_source(1, 2, source_clips(1.0, &[]));
+    assert!(run_for(&mut world, 0.9).is_empty());
+    assert_eq!(run_for(&mut world, 0.3).len(), 1);
+    assert_eq!(
+        run_for(&mut world, 1.2).len(),
+        1,
+        "no spawner waits for ever"
+    );
+    assert_eq!(world.running_spawner_count(), 0);
+}
+
+#[test]
+fn two_spawners_of_one_source_are_both_served() {
+    let (mut world, _, _) = animated_source(2, 1, source_clips(1.0, &[0.5]));
+    assert_eq!(run_for(&mut world, 3.0).len(), 2);
+    assert_eq!(world.running_spawner_count(), 0);
+}
+
+#[test]
+fn a_source_that_dies_or_is_deleted_in_its_animation_ends_the_spawner_s_run() {
+    for delete in [false, true] {
+        let (mut world, _, source) = animated_source(1, 2, source_clips(2.0, &[1.0]));
+        assert!(run_for(&mut world, 0.5).is_empty());
+        if delete {
+            world.puppets.remove(&source);
+        } else {
+            world.puppets.get_mut(&source).unwrap().alive = false;
+        }
+        assert!(run_for(&mut world, 5.0).is_empty(), "delete {delete}");
+        assert_eq!(world.running_spawner_count(), 0, "delete {delete}");
+        assert_eq!(world.named_event_counts().get("AllKilled"), Some(&1));
+        assert!(world.spawn_source_runs.is_empty());
+    }
+}
+
+/// Given no source in the middle of the wait, the spawner makes its spawnees itself.
+#[test]
+fn a_spawner_that_loses_its_source_by_script_does_not_wait_for_it() {
+    let (mut world, ids, _) = animated_source(1, 1, source_clips(2.0, &[1.0]));
+    assert!(run_for(&mut world, 0.5).is_empty());
+    world.set_spawn_source(ids[0], None);
+    let made = run_for(&mut world, 0.3);
+    assert_eq!(made.len(), 1);
+    assert!(
+        (x_of(&world, made[0].1) - 5.0).abs() < 1e-3,
+        "at its own place"
+    );
+}
+
+#[test]
+fn a_game_saved_in_a_spawn_animation_loads_and_releases() {
+    let (mut world, _, source) = animated_source(1, 1, source_clips(2.0, &[1.0]));
+    assert!(run_for(&mut world, 0.5).is_empty());
+    let bytes = rmp_serde::to_vec_named(&world).expect("encodes");
+    let mut loaded: GameplayWorld = rmp_serde::from_slice(&bytes).expect("decodes");
+    loaded.adopt_level_data(&world);
+    assert!(playing(&loaded, source));
+    assert!(run_for(&mut loaded, 0.4).is_empty());
+    assert_eq!(run_for(&mut loaded, 0.3).len(), 1);
+}
+
+/// The source's brain is held while the clip plays and resumes after it.
+#[test]
+fn a_source_stands_while_its_spawn_animation_plays() {
+    let (mut world, _, source) = animated_source(1, 1, source_clips(2.0, &[1.0]));
+    let physics = QueryWorld::new();
+    let player = [Vec3::new(30.0, 2.0, 3.0)];
+    let think = |world: &mut GameplayWorld, ticks: usize| {
+        for _ in 0..ticks {
+            world.think_spawners(TICK as f32);
+            let _ = world.think_ai(&physics, &player, &AiProfile::default(), TICK as f32);
+        }
+        world.puppets[&source].position.x
+    };
+    let ticks = (1.0 / TICK) as usize;
+    let start = think(&mut world, ticks / 4);
+    assert!(playing(&world, source));
+    let held = think(&mut world, ticks);
+    assert!((held - start).abs() < 1e-3, "held: {start} then {held}");
+    let resumed = think(&mut world, 4 * ticks);
+    assert!(resumed - start > 0.5, "it goes on to the player: {resumed}");
+}
+
+/// T09-114: the source a level stores with the spawner (`en_henSpawnSource`) is used without any
+/// script, unless its configuration names no spawn animation.
+#[test]
+fn a_spawn_source_stored_with_the_spawner_is_used_when_it_has_an_animation() {
+    for (animation, x) in [(Some("Spawn"), 1.0), (None, 5.0)] {
+        let mut world = GameplayWorld::new();
+        let members: Vec<_> = animation
+            .map(|name| {
+                (
+                    "CSpawnEffectConfiguration",
+                    "sfxc_idSpawnSourceAnimation",
+                    RecordValue::Text(name.into()),
+                )
+            })
+            .into_iter()
+            .collect();
+        world.set_spawner_objects(
+            [(300, object(300, "CSpawnEffectConfiguration", &members))].into(),
+        );
+        let stored = with_member(
+            with_member(
+                spawner(100, 200, &Spec::new(1, 1)),
+                "SSpawnerEntity",
+                "en_sfcSpawnEffectConfig",
+                RecordValue::Ref(Some(300)),
+            ),
+            "SSpawnerEntity",
+            "31",
+            RecordValue::Ref(Some(201)),
+        );
+        let report = world.spawn_records(&[stored, puppet(200), puppet(201)]);
+        assert!(world.trigger_spawner_simple(report.entities[0].1.unwrap(), &effective()));
+        let made = run_for(&mut world, 1.0);
+        assert_eq!(made.len(), 1);
+        // The source's place (1, 2, 3), or the spawner's own (5, 0, 0).
+        assert!((x_of(&world, made[0].1) - x).abs() < 1e-3, "{animation:?}");
+    }
 }
 
 /// T03-047: the app reads these weapons as the level starts, so a spawner's must be among them.
