@@ -201,6 +201,8 @@ The global defaults named in the table are the parameter file's `ggp_fProjectile
 | questions to other entities | `ForcesPiercingProjectileToExplode`, `GetPiercingProjectileResilience`, `BeDestroyedByPeircingProjectile` (sic), `CanBeKicked`, `EnablesDynamicShadow`, `ReceiveForceImpulse`, `GetCollisionCategory`, `GetDefaultMechanism` | what the projectile answers when another projectile or a kick asks: it **forces a piercing projectile to explode when its own piercing power is above 0**; its resilience is 0 (it never stops one); when it is itself hit by a piercing projectile it **explodes**; it **cannot be kicked**; it casts no dynamic shadow; it ignores force impulses; its collision category is `projectile_solid`; its default mechanism is a fixed identifier (read, name not resolved) |
 | placement and render | `GetAbsPlacement`, `GetBoundingBox`, `GetModelRenderable`, `GetVelocity`, `SetVelocity`, `GetViewTarget`, `RenderTranslucent`, `RenderDebugData` | the model's placement; the model's bounding box; the renderable; the root body's velocity (read, through the mechanism); the centre of the bounding box in the world, used as the view target for line-of-sight checks; a translucent draw and a debug draw of the homing state (name) |
 
+**Two projectiles (T09-786, medium).** Which ones meet is the category table's (`wld-physics.md`, "The projectile pairs"). The collision check ignores the owner during the launcher-ignore period and, for the first 2 s, a pair that both have a second entity link (believed to be the spawner, **low**). Then the piercing rule applies, and otherwise each takes it as any other touch.
+
 #### 5.2 `CGenericProjectileEntity` and `CFlamerProjectileEntity`
 
 | Class | What it adds (read) |
