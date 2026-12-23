@@ -96,7 +96,7 @@ Data (**38 movers: 10 in 9 `.cb` files and 28 in 16 worlds**; script blocks 1 an
 
 ### 6. `CMCDiamond` (medium)
 
-Members: `mc_amdAllovedMovingDirections` `AMD` (0 left, 1 right, 2 both), `mc_fMinOffset`, `mc_fMaxOffset`, `mc_fRandomOffset`, `mc_fRandomizeOffsetPeriod`, `mc_fDispersionDistance` `Dd`, `mc_fFocusingDistance` `Fd`, run-time `mc_fOffsetRnd`, `mc_tmLastOffsetRandomization`. Let `S` = the mover's **start position** (the puppet's position at its first call), `F` = the destination, `L` = |`F - S`| (3-D), `u` = unit(`F - S`), **`p` = `u` x (0, 1, 0)** (the horizontal perpendicular, of length 1 when `u` is horizontal; which side of the line a positive offset is on was not checked).
+Members: `mc_amdAllovedMovingDirections` `AMD` (0 left, 1 right, 2 both), `mc_fMinOffset`, `mc_fMaxOffset`, `mc_fRandomOffset`, `mc_fRandomizeOffsetPeriod`, `mc_fDispersionDistance` `Dd`, `mc_fFocusingDistance` `Fd`, run-time `mc_fOffsetRnd`, `mc_tmLastOffsetRandomization`. Let `S` = the mover's **start position** (the puppet's position at its first call), `F` = the destination, `L` = |`F - S`| (3-D), `u` = unit(`F - S`), **`p` = `u` x (0, 1, 0)** (the horizontal perpendicular, of length 1 when `u` is horizontal; **a positive offset is to the right** of the line, looking towards the destination; T01-281, **medium**).
 
 1. **Side offset** `O` = `blend(mc_fMinOffset, mc_fMaxOffset)`; **negated** when `AMD` is 0, or when `AMD` is 2 **and `mc_fRnd` > 0.5** (the mover's own coin: both sides are used by different movers).
 2. When `mc_fRandomizeOffsetPeriod` is above 0: every that many seconds `mc_fOffsetRnd` := a fresh draw minus 0.5 (in [-0.5, 0.5)); `O := O + mc_fOffsetRnd x mc_fRandomOffset`.
@@ -112,7 +112,7 @@ Members: `mc_amdAllovedMovingDirections` `AMD`, `mc_fMinAngle`, `mc_fMaxAngle`, 
 1. Base. `S` = start position, `F` = destination, `L` = |`F - S`|, `u` = unit(`F - S`), `w` = unit(`F` - own position) (3-D).
 2. **Distance fade** `fd`: 1; if `mc_bFadeOutOnDistance` and `Do` > 0: `fd = 1 - clamp(((own - S) . u - Do) / L, 0, 1)`.
 3. **Time fade** `ft`: 1; if `mc_bFadeOutOnTimer` and `To` > 0: `ft = 1 - clamp((now - start) / To, 0, 1)`.
-4. Angle `A` (degrees) = `(mc_fMinAngle + (mc_fMaxAngle - mc_fMinAngle) x mc_fRnd) x ft x fd`; **negated** when `AMD` is 0 or (`AMD` is 2 and `mc_fRnd` > 0.5) (note: the same `mc_fRnd` picks the angle and the side, so with `AMD` 2 the right-hand movers get the larger angles).
+4. Angle `A` (degrees) = `(mc_fMinAngle + (mc_fMaxAngle - mc_fMinAngle) x mc_fRnd) x ft x fd`; **negated** when `AMD` is 0 or (`AMD` is 2 and `mc_fRnd` > 0.5) (note: the same `mc_fRnd` picks the angle and the side, so with `AMD` 2 the movers that turn left get the larger angles).
 5. `w` is rotated by **`-A`** degrees of heading about the vertical axis (T01-281, **medium**: the original multiplies with the transposed heading matrix of `A`, so a positive `A` turns the direction to the puppet's right; `CMCPatternMoving` multiplies with the matrix itself and turns by `+A`), the goal point is **the puppet's position + the rotated vector x `v`** (one second of travel at nominal speed: **no move-period factor**), `AdjustGPAltitude`, **`ValidateAndSetGoalPoint(point, false, true)`**.
 
 So a Mellon swings its approach direction away from the foe by 0 to 90 degrees to one side and **fades the swing out** with time or distance only when the base auto-off values are positive: **in the stored movers `To` and `Do` are -1, so `ft` and `fd` are 1 and the angle stays constant**; only a tactic that copies a time or distance into the mover (`brain-movement.md` 3.3) makes the fade work. 14 stored (all in worlds), `AMD` 2 in 11, 0 or 1 in 3, `mc_fMinAngle` 0, 10, 20, `mc_fMaxAngle` 20 to 90, `mc_bFadeOutOnDistance` 1 in 11.
@@ -150,7 +150,7 @@ See the `Layout` sections for the numbers per mover; the script prints per class
 ## Open questions
 
 1. **The movement step** that consumes the goal and run-through points, `en_fSpeedMultiplier`, the look-ahead flag and the thrust cone: **T01-141**.
-2. **The turning matrix sign** is answered (section 3). Still open: the side of the diamond's `p`, and the run-time check of the circle radius, the pattern weave and the air-attack pass: **T01-158**.
+2. **The turning matrix sign and the diamond's side** are answered (sections 3 and 6). Still open: the run-time check of the circle radius, the pattern weave and the air-attack pass: **T01-158**.
 3. **`en_fRnd` of placed puppets**: answered (T01-281, **medium**). Only the constructor draws it (and copies carry it); no later code redraws it. The member is in the stored puppet record, so loading a world replaces the constructor's draw with the stored value. The stored values themselves were not counted.
 4. **The markers movers, `CachePath` and `RecheckWaypoints`**: **T01-155**.
 5. **Air attack step 5 and the matrix order**: answered (T01-281, sections 3, 7 and 8).
@@ -165,6 +165,6 @@ See the `Layout` sections for the numbers per mover; the script prints per class
 - **Stay in area** (4): band 8 .. 16, area ratio 0.5 (puppet in the middle): `StopMoving`; ratio 0.05: move to `D` = 8 + 8 x (0.25 + 0.5 `en_fRnd`).
 - **Pattern** (5): `P0` 3, `P1` 3, sine graph scale 30, 0.75 s into the cycle (`x` = 0.25): `A` = 30 x sin(pi/2) = 30 degrees; at `x` = 0.5: 0; with a step-down multiplier 1 -> 0 over [0, 1] and area ratio 0.5: `A` x 0.5.
 - **Diamond** (6): start (0, 0, 0), foe (0, 0, -100), `Dd` 20, `Fd` 30, `O` 10: phase A goal (0, 0, -20) + `p` x 10; at 10 m progress and 40 m: `t` = clamp(40/100 + 0.1) = 0.5 -> (0, 0, -50) + `p` x 10; at progress 75 (>= 100 - 30): goal = the foe.
-- **Mellon** (7): `mc_fMinAngle` 10, `mc_fMaxAngle` 30, `mc_fRnd` 0.25, `AMD` 2: `A` = 10 + 20 x 0.25 = 15 degrees, **not negated** (`mc_fRnd` <= 0.5), no fade (`To`, `Do` -1): goal = position + (the unit vector to the foe turned by 15 degrees) x `v`; with `mc_fRnd` 0.75 the angle is 25 degrees and negated.
+- **Mellon** (7): `mc_fMinAngle` 10, `mc_fMaxAngle` 30, `mc_fRnd` 0.25, `AMD` 2: `A` = 10 + 20 x 0.25 = 15 degrees, **not negated** (`mc_fRnd` <= 0.5), no fade (`To`, `Do` -1): goal = position + (the unit vector to the foe turned by 15 degrees to the puppet's right, that is heading -15,) x `v`; with `mc_fRnd` 0.75 the angle is 25 degrees and negated.
 - **Air attack** (8): `h` 15 with `Z` 20: the target freezes; altitude graph (0 -> 10, 100 -> 14.6) at `e` 50: 12.3; `K` 0.5: the height moves half of the way per step.
 - `tools/re/mover_steering_verify.py` prints, among others: `CMCPatternMoving` 10 objects, `pm_pgrHAngleMin` x10 sine graphs with scale 30 (6), 25 (2), 70 (1), 1 (1); `CMCAirAttack` 12 objects, `mc_fFreezeDirectionDistance` {20: 9, 50: 2, 75: 1}; the 12 altitude curves.
