@@ -3316,7 +3316,8 @@ fn a_shot_bends_towards_the_chosen_puppet_and_a_straight_one_misses() {
     let vfs = ss2_vfs::mount_install(&dir).expect("the real install mounts");
     let hit = |hands: bool| {
         let mut s = session();
-        spawn_auto_aim_foe(&mut s, 8.0, 0.9);
+        // Out of reach of the pellet's own thickness against bodies (T09-295), within the margin.
+        spawn_auto_aim_foe(&mut s, 8.0, 1.1);
         s.set_auto_aim_hands(hands);
         let mut no_targets: [&mut dyn DamageTarget; 0] = [];
         let shot = s
@@ -3360,7 +3361,8 @@ fn a_deathmatch_shot_and_one_with_nothing_that_supports_it_are_not_bent() {
     let vfs = ss2_vfs::mount_install(&dir).expect("the real install mounts");
     for (weapon, deathmatch, hands) in [(12, false, false), (12, true, true)] {
         let mut s = session();
-        spawn_auto_aim_foe(&mut s, 8.0, 0.9);
+        // Out of reach of the pellet's own thickness against bodies (T09-295), within the margin.
+        spawn_auto_aim_foe(&mut s, 8.0, 1.1);
         s.set_auto_aim_hands(hands);
         let mut no_targets: [&mut dyn DamageTarget; 0] = [];
         let shot = s

@@ -6,14 +6,18 @@
 
 ## Voices
 
-`play(sound, &PlayParams)` returns a `VoiceId` (ids are never reused, so a stale id is harmless). A voice plays its buffer with a **volume**, a **pitch** (the playback rate, resampled by **linear interpolation**; a source at another sample rate plays at the right
-speed), a **bus**, a **priority**, optional **looping** (the cursor wraps by the overshoot, so a fractional step does not drift) and an optional **position**:
+`play(sound, &PlayParams)` returns a `VoiceId` (ids are never reused, so a stale id is harmless). A voice plays its buffer with a **volume**, a **pitch** (the playback rate; a source at another sample rate plays at the right
+speed; see "Resampling"), a **bus**, a **priority**, optional **looping** (the cursor wraps by the overshoot, so a fractional step does not drift) and an optional **position**:
 
 - a **2D** voice is centred with an **equal-power** pan (each channel at 0.7071, so a centred sound is not louder than a panned one); **except on the music bus**, where a 2D track plays unpanned (each channel at 1, as the file is);
 - a **spatial** voice is attenuated **linearly** from `min_distance` (full volume) to `max_distance` (silent) and panned by where it is relative to the listener (the listener's right is `forward x up`; there is no front-back cue). The linear curve is
   a placeholder: the original game's curves are T01-034 / T06-003.
 - gains change by a **ramp across each block**, a new voice fades in over its first block, a stop fades out (`stop(voice, fade_ms)`, never shorter than the declick time, 10 ms by default), and **suspend** (`set_suspended`) fades the output to silence and back over the declick
   time **without dropping voices**: nothing clicks (tested at half way through each ramp, in blocks smaller than the ramp too).
+
+## Resampling (T06-027)
+
+A decoded buffer **below the mixer's rate** (in the install: 254 files at 22.05 kHz and 10 at 11.025 kHz) is read, at any pitch, with the Kaiser-windowed sinc of the output stage's resampler (48 taps, `ss2_audio::resample`), which **suppresses the images above its own Nyquist frequency**: by about 85 dB for a tone at 91 % of that Nyquist (linear interpolation: only a few dB), which itself comes out 0.5 dB down, where the roll-off starts. The last few percent of the source's band fall in the filter's transition and their images are only partly attenuated. It is done **per voice**, on the buffer as decoded: nothing more is held in memory (but one table of about 100 KiB per mixer), a loop wraps inside the kernel and a one-shot sees silence past its ends, and position, loop point, length and end are exactly as before, in source frames. Buffers at the mixer's rate or above, and **streams** (the music), are read by **linear interpolation** as before; so a pitch that steps through a source faster than the mix still aliases, as before. This is our quality choice: whether the original's mixer filters is not known.
 
 ## Buses and ducking (T06-017)
 
@@ -35,6 +39,8 @@ sum computed independently from the source samples; stored reference files are f
 ## Cost
 
 One machine (12th Gen Intel i5-12450HX, release, one thread), linearly interpolated mono sources with pitch and position, blocks of 512 frames (10.7 ms): **8 voices 20 us per block (0.2 % of the time the block lasts), 32 voices 83 us (0.8 %), 128 voices 325 us (3.0 %)**. Not measured on a phone, and the 3D and music parts do not exist yet.
+
+The band-limited read costs more (T06-027; the same machine while it was also busy with other work, 44.1 kHz mix, blocks of 512 frames = 11.6 ms, looped mono voices at pitch 1.01): at 44.1 kHz (linear) **8 voices 54 us, 32 voices 192 us**; at 22.05 kHz (band-limited) **8 voices 278 us (2.4 %), 32 voices 1,022 us (8.8 %)**. Only voices of low-rate sounds pay it (`cargo test --release -p ss2-audio --test mixer cost -- --ignored --nocapture`).
 
 ## How it was tested
 
