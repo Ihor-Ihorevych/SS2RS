@@ -10,6 +10,7 @@ use crate::draw::Color;
 use crate::geometry::{Rect, Vec2};
 
 use super::frame::{HudCmd, HudFrame, HudImage};
+use super::textfx::LetterState;
 
 /// One glyph: its rectangle in the atlas and how it is placed (`ss2_format_fnt::Glyph`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,27 +101,53 @@ impl BitmapFont {
         align: HAlign,
         tint: Color,
     ) {
-        let width = self.width(text) as f32 * px_per_texel;
+        let px = Vec2 {
+            x: px_per_texel,
+            y: px_per_texel,
+        };
+        self.draw_letters(out, text, at, px, align, tint, |_| LetterState::PLAIN);
+    }
+
+    /// [`draw_line`](Self::draw_line) with its own pixels per texel across and down (`px`), and each character changed
+    /// by what `letter` says of its place in `text`: its size about its own centre, and its offset in window pixels.
+    /// The pen is not changed.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_letters(
+        &self,
+        out: &mut HudFrame,
+        text: &str,
+        at: Vec2,
+        px: Vec2,
+        align: HAlign,
+        tint: Color,
+        letter: impl Fn(usize) -> LetterState,
+    ) {
+        let width = self.width(text) as f32 * px.x;
         let left = match align {
             HAlign::Left => at.x,
             HAlign::Center => at.x - width / 2.0,
             HAlign::Right => at.x - width,
         };
         let mut pen = 0i32;
-        for ch in text.chars() {
+        for (i, ch) in text.chars().enumerate() {
             if ch == '\n' || ch == '\r' {
                 continue;
             }
             let g = self.glyph(ch);
             if g.w > 0 && g.h > 0 {
+                let l = letter(i);
+                let (w, h) = (g.w as f32 * px.x, g.h as f32 * px.y);
                 let (aw, ah) = (self.atlas.0 as f32, self.atlas.1 as f32);
                 out.cmds.push(HudCmd::Image {
                     image: self.image,
                     rect: Rect {
-                        x: left + (pen + g.x_offset) as f32 * px_per_texel,
-                        y: at.y,
-                        w: g.w as f32 * px_per_texel,
-                        h: g.h as f32 * px_per_texel,
+                        x: left
+                            + (pen + g.x_offset) as f32 * px.x
+                            + w * (1.0 - l.scale[0]) / 2.0
+                            + l.offset[0],
+                        y: at.y + h * (1.0 - l.scale[1]) / 2.0 + l.offset[1],
+                        w: w * l.scale[0],
+                        h: h * l.scale[1],
                     },
                     uv: [
                         g.x as f32 / aw,
@@ -187,9 +214,10 @@ pub fn format_count(n: i64, buf: &mut [u8; COUNT_BUF]) -> &str {
     std::str::from_utf8(&buf[at..]).unwrap_or("0")
 }
 
-/// What a health or armour value shows as text: the value rounded **up** to a whole number (a player on 0.4
-/// health is alive and shows 1) and limited to `0..=max`. **Chosen:** the original's integer conversion could not
-/// be read (`docs/re/hud-classes-simple.md` section 3 "Not checked").
+/// What a health or armour value shows as text and as its bar: the value rounded **up** to a whole number and limited
+/// to `0..=max`. The original keeps health and armour as whole numbers, a hit's damage cut to one, and shows them as
+/// they are; ours are fractional, and rounding up gives the same number after one hit (a player on 0.4 health is alive
+/// and shows 1). **Stand-in:** fractions of several hits add up here and can show 1 less than the original.
 pub fn vital_text_value(value: f32, max: f32) -> i64 {
     if !value.is_finite() {
         return 0;

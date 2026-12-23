@@ -4,7 +4,9 @@
 use ss2_format_fx::graph::{Graph, GraphKind};
 use ss2_format_fx::tfx::{LetterEffectKind, TextEffectConfiguration, TextEffectKind};
 use ss2_ui::hud::TextEffects;
-use ss2_ui::hud::textfx::{Curve, CurveKind, FxFont, Part, PartKind, TextFx};
+use ss2_ui::hud::textfx::{
+    Curve, CurveKind, FxFont, LetterKind, LetterPart, Part, PartKind, Side, TextFx,
+};
 use ss2_vfs::{Vfs, VfsPath};
 
 const DIR: &str = "content/serioussam2/misc/texteffects";
@@ -63,8 +65,7 @@ fn curves(graphs: &[Option<Graph>; 4]) -> [Curve; 4] {
     std::array::from_fn(|i| curve(graphs[i].as_ref()))
 }
 
-/// The configuration as the HUD draws it. The per-letter effects with a delay between letters are left out; the
-/// per-letter size effects without a delay change all letters alike and are taken as whole-line stretches.
+/// The configuration as the HUD draws it.
 pub(crate) fn convert(cfg: &TextEffectConfiguration) -> TextFx {
     let mut parts = Vec::new();
     for e in cfg.effects.iter().filter(|e| e.base.enabled) {
@@ -81,16 +82,27 @@ pub(crate) fn convert(cfg: &TextEffectConfiguration) -> TextFx {
             curves: curves(&e.base.graphs),
         });
     }
-    for e in cfg.letter_effects.iter().filter(|e| e.base.enabled) {
-        if let LetterEffectKind::Size { values } = &e.kind
-            && e.letter_delay == 0.0
-        {
-            parts.push(Part {
-                kind: PartKind::Stretch(*values),
-                curves: curves(&e.base.graphs),
-            });
-        }
-    }
+    let letters = cfg
+        .letter_effects
+        .iter()
+        .filter(|e| e.base.enabled)
+        .map(|e| LetterPart {
+            delay: e.letter_delay,
+            kind: match &e.kind {
+                LetterEffectKind::Size { values } => LetterKind::Size(*values),
+                LetterEffectKind::ScreenOffsetAppear { side, .. } => {
+                    LetterKind::Appear(match side {
+                        0 => Side::Top,
+                        1 => Side::Bottom,
+                        2 => Side::Left,
+                        3 => Side::Right,
+                        _ => Side::Random,
+                    })
+                }
+            },
+            curves: curves(&e.base.graphs),
+        })
+        .collect();
     let font = cfg.font.font.as_deref().unwrap_or("").to_ascii_lowercase();
     TextFx {
         timing: cfg.timing,
@@ -106,6 +118,7 @@ pub(crate) fn convert(cfg: &TextEffectConfiguration) -> TextFx {
         shadow: rgba(cfg.font.shadow_color),
         background: rgba(cfg.background_color),
         parts,
+        letters,
     }
 }
 
@@ -125,12 +138,16 @@ mod tests {
         assert_eq!(pickup.position, (320.0, 300.0));
         assert_eq!(pickup.font, FxFont::Numbers);
         // It grows from nothing, is fully there while held, and fades out at the end.
-        assert_eq!(pickup.at(0.0, false).unwrap().scale, 0.0);
+        assert_eq!(pickup.at(0.0, false).unwrap().stretch, [0.0, 0.0]);
         let held = pickup.at(1.8, false).unwrap();
         assert_eq!(held.color[3], 1.0);
         assert_eq!(held.position, (320.0, 300.0));
         assert!(pickup.at(2.9, false).unwrap().color[3] < 1e-4);
-        assert!(fx.extra_life.expect("extralife.tfx").duration() > 0.0);
+        // The ripple: a size effect with a delay, and the letters' own growth without one.
+        let delays: Vec<f32> = pickup.letters.iter().map(|l| l.delay).collect();
+        assert_eq!(delays, [0.02, 0.0]);
+        let extra = fx.extra_life.expect("extralife.tfx");
+        assert!(extra.duration() > 0.0 && extra.letters.is_empty());
         for conversation in [fx.player, fx.puppet, fx.netricsa] {
             let c = conversation.expect("a conversation file");
             assert!(c.parts.is_empty());
