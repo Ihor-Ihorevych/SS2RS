@@ -108,6 +108,14 @@ For a reimplementation: model positional sources with `{volume, pitch, hot spot,
 3. Do not assume that the hot spot is smaller than the fall-off: 35 channels have a fall-off of 5 next to hot spots of 5 or 10, and 60 channels have zeros (probably "no distance attenuation"); a reader must accept both.
 4. Cone angles of 360 mean "omnidirectional".
 
+## Update (T06-003): the distance rule, read from the engine's behaviour
+
+**High confidence** (read from how a channel is updated each frame, not from data). A 3D channel's volume is its own volume times a plain factor from the distance to each listener: **1 up to the hot spot, 0 from the fall-off, and between the two `(fall-off - distance) / (fall-off - hot spot)`**, a straight line in distance and in amplitude. A listener farther than the fall-off does not count at all. With more than one listener the factors are combined by weight (the sum of factor squared over the sum of factors); with one it is the factor itself. A channel whose fall-off is not past its hot spot is therefore a hard edge at the **fall-off** (full volume inside it, silent beyond), not at the hot spot. The engine then hands the sound library a unit direction (not the real distance), so the library's own range does not add a second fall-off in practice. A channel can have a cone (inner and outer angle, and a volume outside it, blended linearly in the cosine); 1,518 of the 1,519 sampled channels are omnidirectional.
+
+**Not in the original:** no occlusion or muffling by walls (nothing in the update traces a ray or filters; the environment boxes only choose a reverb preset), and the 3D update has no low-pass by distance.
+
+**Not known: Doppler.** The engine does give the sound library each source's velocity relative to the listener (the source's own velocity, minus the listener's, turned into the listener's frame), but the library that would use it is not part of what was read, and every sampled channel has velocity 0 as data. Whether a flying rocket changes pitch in the original is open.
+
 ## Open questions
 
 The "What is not in the data" list, plus: the bits of `SndFlags`, member `.22`, and the values of `SfxEnvironment`.

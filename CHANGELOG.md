@@ -12,6 +12,7 @@ mod author.
 
 ### Added
 
+- Subtitles follow your choices: the story movies' lines are left out for a speaker (Netricsa, Sam, other characters) whose subtitle box you turned off in the Game options, long lines are wrapped instead of running off the screen, and the lines spoken in a level and over cutscene shots use your subtitle size and background (Options, Accessibility).
 - About page in the look of the other menu pages (logo, caption, button bar, small font).
 - Menus: the yes/no and OK popups, the level-end statistics page and the game-over menu are drawn in the original's look and places (the in-game menu's box and title font).
 - "Profile Settings" on the main menu, as in the original: choose your player, then change its name, open the keyboard and mouse controls, the controller control, the game's advanced options or the page of multiplayer characters from one page. The name is no longer changed with F2 on the player list.
@@ -53,7 +54,7 @@ mod author.
 
 ### Fixed
 
-- Big fights with many enemies in view cost less: their animation poses are sent to the graphics card only for the parts that are really drawn (about 3 ms of a frame less with 200 enemies in view).
+- Co-op: a second player's shots meet an enemy's rocket where that player saw it, so shooting one down works through lag.
 - In a ride (a dinosaur, a turret, a hovercraft), the camera that a wall or door pulled in now glides back out once the way is clear, as the view behind Sam does, instead of jumping.
 - Co-op: a client's screens (the level statistics, the Netricsa page) show the host's difficulty, not the client's own setting.
 - A crate or another loose thing put on a moving platform rides on it, and things slide when the platform starts or stops too sharply for them.
@@ -145,6 +146,7 @@ mod author.
 - A damaged save is loaded from a backup of the one before it, a save that could not be written is reported on screen, and a new save
   no longer takes the place of a damaged one.
 - Levels full of animated props (swaying plants and the like) take less of each frame: props that move the same way share one pose.
+- Big fights with many enemies in view cost less: their animation poses are sent to the graphics card only for the parts that are really drawn (about 3 ms of a frame less with 200 enemies in view).
 
 ## [0.1.0] - 2026-12-22
 

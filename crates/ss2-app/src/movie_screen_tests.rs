@@ -18,6 +18,7 @@ fn env(vfs: Option<Arc<dyn Vfs>>) -> MovieEnv<'static> {
         focused: true,
         volume: 1.0,
         style: ss2_ui::accessibility::AccessibilitySettings::default().subtitle_style([1.0; 3]),
+        speech: SpeechSettings::default(),
     }
 }
 

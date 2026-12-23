@@ -1656,3 +1656,107 @@ fn an_added_life_counts_up_late_and_pulses_the_lives_icon_and_a_scored_one_the_s
     hud.reset();
     assert_eq!(hud.lives_shown(3), 3);
 }
+
+/// T06-012b: the conversation lines are the game's subtitles, so they follow the player's subtitle size and box.
+#[test]
+fn a_conversation_line_follows_the_players_subtitle_size_and_box() {
+    use crate::accessibility::{SubtitleBackground, SubtitleSize};
+    let messages = font(HudImage::MessageFont, 8, 8, 8);
+    let size = |_: HudImage| Some((64, 64));
+    let res = HudResources {
+        numbers: None,
+        messages: Some(&messages),
+        image_size: &size,
+    };
+    // The look of the line when the player changed nothing, and with other choices.
+    let drawn = |settings: &AccessibilitySettings| {
+        let mut hud = Hud::new();
+        hud.set_subtitle_style(settings.subtitle_style([1.0; 3]));
+        hud.messages.say(Talker::Netricsa, "Watch out", 4.0);
+        let state = HudState {
+            visible: false,
+            on_camera: true,
+            ..HudState::default()
+        };
+        hud.update(0.0, &state);
+        hud.update(1.0, &state);
+        let mut out = HudFrame::default();
+        hud.draw((1280, 720), &state, &res, &mut out);
+        let glyph = out.cmds.iter().find_map(|c| match c {
+            HudCmd::Image {
+                image: HudImage::MessageFont,
+                rect,
+                ..
+            } => Some(rect.w),
+            _ => None,
+        });
+        let boxes: Vec<f32> = out
+            .cmds
+            .iter()
+            .filter_map(|c| match c {
+                HudCmd::Quad { color, .. } => Some(color.0[3]),
+                _ => None,
+            })
+            .collect();
+        (glyph.expect("the line is drawn"), boxes)
+    };
+    let default = AccessibilitySettings::default();
+    let (normal, boxes) = drawn(&default);
+    assert!(
+        boxes.is_empty(),
+        "without an effect file there is no box of its own"
+    );
+
+    let mut large = default;
+    large.subtitle_size = SubtitleSize::Large;
+    let (bigger, _) = drawn(&large);
+    assert!(
+        (bigger / normal - 1.3).abs() < 0.01,
+        "{bigger} against {normal}"
+    );
+    large.subtitle_size = SubtitleSize::Small;
+    let (smaller, _) = drawn(&large);
+    assert!((smaller / normal - 0.8).abs() < 0.01);
+
+    let mut solid = default;
+    solid.subtitle_background = SubtitleBackground::Opaque;
+    let (same, boxes) = drawn(&solid);
+    assert!((same - normal).abs() < 1e-3);
+    assert_eq!(boxes, [1.0], "one solid box behind the lines");
+    let mut contrast = default;
+    contrast.high_contrast = true;
+    assert_eq!(
+        drawn(&contrast).1,
+        [1.0],
+        "high contrast forces a solid box"
+    );
+}
+
+#[test]
+fn the_conversation_box_keeps_the_files_own_unless_the_player_chose_otherwise() {
+    let own = Some([0.0, 0.0, 0.0, 0.47]);
+    let style = |background_alpha| SubtitleStyle {
+        size_factor: 1.0,
+        background_alpha,
+        text: [1.0; 3],
+    };
+    assert_eq!(
+        conversation_box(own, &style(0.6)),
+        own,
+        "translucent: the original's look"
+    );
+    assert_eq!(conversation_box(None, &style(0.6)), None);
+    assert_eq!(
+        conversation_box(own, &style(0.0)),
+        None,
+        "none: no box at all"
+    );
+    assert_eq!(
+        conversation_box(own, &style(1.0)),
+        Some([0.0, 0.0, 0.0, 1.0])
+    );
+    assert_eq!(
+        conversation_box(None, &style(1.0)),
+        Some([0.0, 0.0, 0.0, 1.0])
+    );
+}

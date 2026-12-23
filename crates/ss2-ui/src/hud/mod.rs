@@ -43,6 +43,7 @@ pub use weapons::{ListedWeapon, VERTICAL_ROWS, WEAPON_COLUMNS, WeaponListShown};
 
 use std::borrow::Cow;
 
+use crate::accessibility::{AccessibilitySettings, SubtitleStyle};
 use crate::draw::Color;
 use crate::geometry::{Rect, Vec2};
 
@@ -486,6 +487,8 @@ pub struct Hud {
     life_added: Option<(f32, bool)>,
     last: [Option<i64>; SHAKING],
     since: [f32; SHAKING],
+    /// How the player wants subtitles drawn (T06-012b): the conversation lines follow its size and box.
+    subtitle: SubtitleStyle,
 }
 
 impl Default for Hud {
@@ -507,7 +510,14 @@ impl Hud {
             life_added: None,
             last: [None; SHAKING],
             since: [SHAKE_END; SHAKING],
+            subtitle: AccessibilitySettings::default().subtitle_style([1.0; 3]),
         }
+    }
+
+    /// The player's subtitle size and box (`AccessibilitySettings::subtitle_style`): the conversation lines, which are the
+    /// game's subtitles, are drawn at that size and with that box (T06-012b).
+    pub fn set_subtitle_style(&mut self, style: SubtitleStyle) {
+        self.subtitle = style;
     }
 
     /// Forget every line, flash and shake (a new level, a respawn).
@@ -1083,7 +1093,10 @@ impl Hud {
                     background: None,
                 }),
             };
-            if let Some(look) = look {
+            if let Some(mut look) = look {
+                // T06-012b: the player's subtitle size and box.
+                look.scale *= self.subtitle.size_factor;
+                look.background = conversation_box(look.background, &self.subtitle);
                 paragraph(m, out, &shown.text, &look);
             }
         }
@@ -1331,6 +1344,19 @@ fn paragraph(m: &HudMetrics, out: &mut HudFrame, text: &str, look: &Look<'_>) {
         font.draw_line(out, line, Vec2 { x: mid.x, y }, px, HAlign::Center, tint);
         y += line_px;
     });
+}
+
+/// The box behind a conversation line under the player's subtitle choice (T06-012b): none when the player wants none; a
+/// solid black one when the player wants it solid (or needs high contrast); otherwise what the line's own effect file
+/// gives (the original's three conversation files have a translucent black one), so the default look is the original's.
+pub fn conversation_box(own: Option<[f32; 4]>, style: &SubtitleStyle) -> Option<[f32; 4]> {
+    if style.background_alpha <= 0.0 {
+        None
+    } else if style.background_alpha >= 1.0 {
+        Some([0.0, 0.0, 0.0, 1.0])
+    } else {
+        own
+    }
 }
 
 /// The margin of the box behind a conversation line, in canvas units (**chosen**).
