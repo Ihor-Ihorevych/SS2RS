@@ -96,12 +96,24 @@ Read by T09-080 from the game module's own classes and checked on the retail dat
 
 1. Treat scripts as the only trigger system: build the interface from the sensor events and actuator actions; keep names as strings.
 2. Resolve an object expression through the macro entity's bindings; `This` is the function's class or the macro entity; an unbound variable with a declared type is only a type hint.
-3. A detector raises `Activated` once until a script calls `Recharge` (reading; confirm by measurement).
+3. A detector raises `Activated` once until a script calls `Recharge` (high: `mechanism-classes-triggers.md` section 2).
 4. Load the chapter chain from the world info's first chapter and `CChapterInfoEntity.2`; 11 chapters of the retail data are not on that chain (not analysed).
 5. An entity class that gets an action it does not implement must fail loudly in tests: the API file lists what the retail data uses.
 
+## Timing and ordering (T01-069)
+
+Each rule is read in the page named; this section only collects them.
+
+- **When a script runs, and `Wait`** (`main-loop.md` section 7, high): a started macro entity runs its threads every simulation step and also at once when a subscribed event is sent. A `Wait` is never passed on the step that reaches it. An event sent before the `Wait` was reached is not heard.
+- **`Recharge`** (`mechanism-classes-triggers.md` section 2, high): a detector switches itself off at its first touch and raises `Activated` once; `Recharge` re-creates its hull and re-arms it. A detector in custom mode stays on and raises `CustomDetection` once per registered entity.
+- **`AssureOpened` / `AssureLocked`** (`door-mover-rules.md` section 4, medium): the same entries as `Open` / `Lock`. Both set the lock flag, then open or close; a door already there does not move.
+- **`MarkDone` / `MarkFailed`** (`mechanism-classes-triggers.md` section 6, medium): set the objective state and play its sound at once; the text follows the Netricsa icon.
+- **`macDestroyOnePhase`** (`worldcontent-models-props.md` section 2, medium): runs one destruction phase of the model, as damage would.
+- **What ends a level** (`chapter-restore.md` section 5, high for the order): activating a chapter that has a next level path makes the host change the world at once. `StartNextLevelLink` is only a user event: the chapter control macro answers it by calling `Start` on the link chapter. A portal does not end a level; it moves the player to the start placement of its chapter.
+- **Chapters off the chain** (`chapter-restore.md` section 5): a script cannot make one current (the walk along next-chapter links does not find it, a message is logged). A portal can still send a player to its placement.
+- **Boss fights:** `bosses.md` (T01-077).
+
 ## Open questions
 
-- **Semantics and timing:** when and how often each event fires, what `Recharge`, `Assure…`, `MarkDone` and `macDestroyOnePhase` do, whether `Wait` conditions are re-evaluated every tick (T01-038/039, T01-022).
-- The 11 chapters off the chain, the 296 unresolved actions and 207 unresolved runs (expressions through calls and loops), and the declared-type classes (`~CLeggedCharacterEntity` are base class names of the editor and map to `SLeggedCharacterEntity` and relatives).
+- Which the 11 chapters off the chain are, and what the 296 unresolved actions and 207 unresolved runs point at: a tally over the world data, not made. At run time an unresolved expression is simply evaluated (the result of a call, or a loop variable). **T01-069**.
 - The per-entity details of the weapons, enemies, bosses and vehicles are T01-028, T01-029, T01-047 and T01-048.
