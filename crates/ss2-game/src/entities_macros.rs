@@ -660,7 +660,7 @@ impl GameplayWorld {
     /// Read the level's `CMacroEntity` placements and programs (`ss2_sim::wld_macro`) and queue
     /// them for the chapter boot (module docs). `report` is the spawn of the same bytes: it maps
     /// each record (object id) to its entity, for `This` and the variable bindings. Called by
-    /// [`Self::spawn_level`]; a world whose macro graph cannot be read only loses its scripts.
+    /// [`Self::spawn_level`]; a program that does not parse only loses that script.
     pub fn load_macros(&mut self, wld: &ParsedWld<'_>, report: &SpawnReport) {
         let entity_of: BTreeMap<u32, EntityId> = report
             .entities
