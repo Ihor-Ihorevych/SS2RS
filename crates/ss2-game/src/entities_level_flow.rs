@@ -454,6 +454,9 @@ pub(super) struct LevelFlow {
     thinks: ThinkQueue,
     /// Latent slots ended by thinks since the runtime last asked.
     ended: Vec<EntityId>,
+    /// The slots of a group's latent action other than the caller's, until the runtime takes them.
+    #[serde(skip)]
+    pub(super) superseded: Vec<EntityId>,
     /// `en_fPlayedAnimationLength` of each mover that has one set.
     mover_wait: BTreeMap<EntityId, f32>,
     objectives: BTreeMap<EntityId, Objective>,
