@@ -3115,7 +3115,7 @@ fn a_corpse_goes_limp_and_its_model_lies_with_it() {
     // The clip keeps the model's bone upright and tilted a little; the body has to fall over by itself.
     let shape = (Vec3::new(0.3, 1.0, 0.2), Vec3::Y);
     let tilt = (Vec3::ZERO, Quat::from_rotation_x(-0.4));
-    let limp = LimpBody::of_falls(vec![LimpFall::held("Fall", 0.1, shape, tilt)]);
+    let limp = LimpBody::of_falls(vec![LimpFall::held("Fall", 0.8, shape, tilt)]);
     world.anims.puppet_clips.insert(
         "a.ep".into(),
         (

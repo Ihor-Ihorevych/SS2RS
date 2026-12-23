@@ -428,7 +428,8 @@ impl GameplayWorld {
                 corpse.model_transform = Mat4::from_translation(shift) * corpse.model_transform;
                 corpse.moved(shift);
             }
-            if !rests {
+            // A body that lies still already goes limp all the same when its clip says so.
+            if !rests || (limp.is_some() && fall.age < LONGEST) {
                 corpse.fall = Some(fall);
             }
         }
