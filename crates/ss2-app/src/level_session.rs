@@ -313,6 +313,8 @@ pub(crate) struct WorldUpload {
     pub(crate) movers: crate::mover_render::MoverDraws,
     /// The placements that break (T09-163); `crate::scenery_render::show` switches their phases.
     pub(crate) scenery: crate::scenery_render::SceneryDraws,
+    /// The level's own flares, as they were sent (T09-264: the crystals' are sent with them).
+    pub(crate) flares: Vec<ss2_render_api::flares::Flare<TextureHandle>>,
 }
 
 /// The lightmap a part of a lit placement is drawn with: the placement's `lightmap`, unless the part has no
@@ -1269,6 +1271,7 @@ pub(crate) fn upload_world(
         renderer.texture_memory().summary()
     );
     Ok(WorldUpload {
+        flares,
         report,
         static_batches: batches,
         attachments,
