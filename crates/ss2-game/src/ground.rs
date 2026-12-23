@@ -384,7 +384,7 @@ fn statics_only() -> QueryFilter {
 }
 
 /// The moving colliders a walking body stands on (a mover's parts, closed doors, fixed props).
-fn platforms_only() -> QueryFilter {
+pub(crate) fn platforms_only() -> QueryFilter {
     QueryFilter {
         mask: Layers::PLATFORM,
         statics: false,
