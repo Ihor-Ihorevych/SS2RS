@@ -6,7 +6,7 @@
 //! GPU time of each pass, T04-019b) and `net_graph`
 //! (the network figures of a co-op run; in the single-player game the overlay says there is no session). Commands:
 //! `map <level>` starts a level by its id, `quit` leaves the program; the console's own `help`, `cvarlist`, `set`
-//! and `toggle` work as in any console.
+//! and `toggle` work as in any console. The sound variables and commands are in `dev_console_audio.rs` (T06-025).
 //!
 //! The model is [`DevConsole`]; `App` feeds it the platform's input events and each frame's time, and draws
 //! [`DevConsole::overlay`] over the frame that is rendered (`over`).
@@ -25,6 +25,11 @@ use ss2_ui::devconsole::{
     ConsoleKey, ConsoleView, Corner, FrameStats, LineKind, draw_overlay, stats_lines,
 };
 
+#[path = "dev_console_audio.rs"]
+mod audio;
+
+pub(crate) use audio::{AudioVars, ConsoleAudio};
+
 /// The lines of scrollback the console remembers.
 const SCROLLBACK: usize = 200;
 /// The frames the overlay's numbers are taken over (a second or two of play).
@@ -41,6 +46,10 @@ pub(crate) enum ConsoleRequest {
     Players,
     /// T10-018b: throw the player in this seat out of the game this machine hosts.
     Kick(u8),
+    /// T06-025: play the sound at this path of the game data.
+    Play(String),
+    /// T06-025: say what the sound system is doing.
+    SoundInfo,
 }
 
 /// The console, its view and the frame-time window of the overlay.
@@ -52,6 +61,8 @@ pub(crate) struct DevConsole {
     net_lines: Vec<String>,
     /// T04-019b: the lines of the `r_gpu_times` overlay, set by the app each frame while it is on.
     gpu_lines: Vec<String>,
+    /// T06-025: the sound variables' and `play`'s state.
+    audio: ConsoleAudio,
     requests: Rc<RefCell<Vec<ConsoleRequest>>>,
     /// The key that opened the console also sends its text right after it: drop that text.
     swallow_text: bool,
@@ -76,6 +87,7 @@ impl DevConsole {
             stats: FrameStats::new(STATS_WINDOW),
             net_lines: Vec::new(),
             gpu_lines: Vec::new(),
+            audio: ConsoleAudio::default(),
             requests,
             swallow_text: false,
         }
@@ -142,7 +154,7 @@ impl DevConsole {
                 )),
             },
         )?;
-        Ok(())
+        audio::register(console, requests)
     }
 
     /// Whether the console is showing (it then takes the keyboard).
@@ -258,6 +270,12 @@ impl DevConsole {
         }
         if self.flag("r_gpu_times") {
             append(&mut list, draw_overlay(&self.gpu_lines, Corner::TopLeft));
+        }
+        if self.sound_info_on() {
+            append(
+                &mut list,
+                draw_overlay(&self.audio.info, Corner::BottomLeft),
+            );
         }
         if self.flag("net_graph") {
             let lines = if self.net_lines.is_empty() {
