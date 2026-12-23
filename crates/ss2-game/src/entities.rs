@@ -7105,17 +7105,25 @@ impl GameplayWorld {
                 let key = puppet.entity.to_u64();
                 let mut wanted = new_position - from;
                 // T09-411: a swimmer on its way goes up and down too (`ground::water_drive`): to
-                // the marker it is sent to, or to the feet of the foe it goes at. One that goes
-                // some other way keeps its depth.
+                // the marker it is sent to, or to the feet of the foe it goes at (on a route too:
+                // the route's points are on the bed). One that goes some other way, or whose action
+                // moves or holds it, keeps its depth.
                 if puppet.medium() == Medium::Water {
-                    let goal = steering.movement_goal_override.or_else(|| {
-                        target
-                            .filter(|_| steering.mover == crate::movers::MoverKind::TowardsFoe)
-                            .map(|t| foe_floor(t, &player_feet))
-                    });
-                    let stays = steering.mover == crate::movers::MoverKind::DontMove
-                        || engagement.chase_speed <= facing::MIN_WANTED_SPEED;
-                    let vertical = match goal {
+                    let marker = steering
+                        .movement_goal_override
+                        .filter(|_| !matches!(nav_command, NavCommand::Goto(_)));
+                    let foe = target
+                        .filter(|_| steering.mover == crate::movers::MoverKind::TowardsFoe)
+                        .map(|t| foe_floor(t, &player_feet));
+                    let own_move = matches!(
+                        action_tick.movement,
+                        action_run::Movement::Free | action_run::Movement::Forced(_)
+                    );
+                    let stays = engagement.chase_speed <= facing::MIN_WANTED_SPEED
+                        || (marker.is_none()
+                            && steering.mover == crate::movers::MoverKind::DontMove);
+                    let vertical = match marker.or(foe) {
+                        _ if !own_move => Some(0.0),
                         _ if stays => None,
                         Some(goal) if thrust => {
                             let diving = puppet.water_pose() == Some(WaterPose::Dive);

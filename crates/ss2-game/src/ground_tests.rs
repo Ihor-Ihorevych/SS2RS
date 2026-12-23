@@ -2100,3 +2100,62 @@ fn a_patrol_held_back_short_of_its_braking_distance_never_arrives() {
     assert!(at.x < 11.0, "{at:?}");
     assert!(patrols, "{at:?}");
 }
+
+/// A diver walking a patrol to a marker on the bed, 20 m on.
+fn diver_to_a_marker(idle: bool) -> Vec3 {
+    let physics = flat_level();
+    let (mut world, id) = in_the_pool(crate::motion::MA_WALK | crate::motion::MA_SWIM);
+    let start = world.puppet(id).unwrap().position;
+    let marker = ss2_sim::EntityId::new(1001, 0);
+    world.insert_marker(
+        marker,
+        crate::markers::PathMarker {
+            position: Vec3::new(start.x + 20.0, 0.0, start.z),
+            rotation: ss2_core::math::Quat::IDENTITY,
+            next: None,
+            back: None,
+            number: 7001,
+        },
+    );
+    let puppet = world.puppet_mut(id).unwrap();
+    puppet.patrol.auto_patrol = true;
+    puppet.patrol.disable_stop_before_patrol = true;
+    if idle {
+        puppet.patrol.auto_patrol = false;
+    }
+    alone(&mut world, &physics, 2.0);
+    world.puppet(id).unwrap().position
+}
+
+#[test]
+fn a_diver_sent_to_a_marker_on_the_bed_stays_down_and_goes_to_it() {
+    let at = diver_to_a_marker(false);
+    assert!(at.x > 5.0 && at.y < 0.3, "{at:?}");
+    // With nowhere to go it comes up instead.
+    let idle = diver_to_a_marker(true);
+    assert!(idle.y > 0.3, "{idle:?}");
+}
+
+#[test]
+fn a_swimmer_at_the_surface_dives_for_a_foe_steeply_below() {
+    let physics = flat_level();
+    let (mut world, id) = in_the_pool(crate::motion::MA_WALK | crate::motion::MA_SWIM);
+    alone(&mut world, &physics, 20.0);
+    let start = world.puppet(id).unwrap().position;
+    assert!(start.y > 0.5, "it floats: {start:?}");
+    let foe = Vec3::new(start.x + 5.0, 0.0, start.z);
+    let mut lowest = start.y;
+    for _ in 0..240 {
+        think(&mut world, &physics, foe, DT);
+        let p = world.puppet(id).unwrap();
+        lowest = lowest.min(p.position.y);
+    }
+    let p = world.puppet(id).unwrap();
+    assert!(
+        lowest < start.y - 0.3,
+        "{start:?} {lowest} {:?} {:?} {:?}",
+        p.position,
+        p.blackboard.foe,
+        p.water_pose()
+    );
+}
