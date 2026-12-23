@@ -243,6 +243,11 @@ impl PlaySession {
     pub(super) fn resolve_static_destruction(&mut self, vfs: &dyn Vfs) {
         let setups = static_setups(vfs, &self.scene);
         let taken = self.gameplay.register_static_breakables(setups);
+        // T09-740: what a fighter dies on.
+        match ss2_world::collision::entity_triangles(&self.scene) {
+            Ok(owners) => self.gameplay.register_static_owners(&owners),
+            Err(e) => tracing::warn!(error = %e, "T09-740: no owners of the level's collision"),
+        }
         if taken > 0 {
             tracing::info!(models = taken, "static models that can break");
         }

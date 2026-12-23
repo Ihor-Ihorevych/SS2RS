@@ -479,6 +479,7 @@ fn a_tall_kicker_s_walking_kick_reaches_a_low_model() {
             launch_heading: 0.0,
             trampling: false,
             kick_all: false,
+            explodes: false,
             kicked_multiplier: 1.0,
             min_speed_ratio: 0.01,
             max_speed_ratio: 1.0,

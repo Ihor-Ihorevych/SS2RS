@@ -127,6 +127,9 @@ pub struct Kick {
     pub trampling: bool,
     /// `ka_bKickAllPuppets`: puppets of its own side are kicked too.
     pub kick_all: bool,
+    /// `ka_bExplodeWhenCantKick`: it dies on a thing that can never break (T09-740).
+    #[serde(default)]
+    pub explodes: bool,
     /// `ka_fKickedDamageMultiplier`: what a kicker that is kicked itself takes of the damage.
     pub kicked_multiplier: f32,
     /// `ka_fMinKickVelocityRatio`: the least speed towards the thing, as a part of the nominal
@@ -224,6 +227,7 @@ impl PuppetBody {
                     launch_heading: number(k, "ka_fLaunchAngleH")?,
                     trampling: number(k, "ka_bAllowTrampling")? != 0.0,
                     kick_all: number(k, "ka_bKickAllPuppets")? != 0.0,
+                    explodes: number(k, "ka_bExplodeWhenCantKick")? != 0.0,
                     kicked_multiplier: number(k, "ka_fKickedDamageMultiplier")?,
                     min_speed_ratio: number(k, "ka_fMinKickVelocityRatio")?,
                     max_speed_ratio: number(k, "ka_fMaxKickVelocityRatio")?,

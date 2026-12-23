@@ -46,6 +46,7 @@ mod author.
 
 - The big spider mechs and the ZumZum boss play their spawning animation when they release their young, which come out at the moment the animation shows; the ZumZum and the mask turrets now send out their spawn from themselves.
 - Scripts that wait for a model stored inside a level file (`Push` on Cockaleekie) no longer wait three seconds.
+- Enemy aircraft no longer fly through walls, houses and cliffs: they slide along them, and the mental fighters crash into what cannot be destroyed.
 - A spawned enemy that wandered off and lost track of you, or left the level's height range, is removed as in the original, so a fight no longer waits for an enemy nobody can find.
 - Kleerofski's arena: the crystals glow again, and the one to shoot next glows red. The beam from the arena's centre to the first crystal is there too.
 - Level scripts wait for looped animations (`PlayAnimNLoops`) and for the last member of an animated group, and an animation too short to wait for no longer ends another script's wait (T07-058).

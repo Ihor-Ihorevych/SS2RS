@@ -22,6 +22,7 @@ fn ball_kick() -> Kick {
         launch_heading: 20.0,
         trampling: true,
         kick_all: false,
+        explodes: false,
         kicked_multiplier: 1.0,
         min_speed_ratio: 0.01,
         max_speed_ratio: 1.0,
@@ -176,6 +177,7 @@ fn enemy_ball_kick() -> Kick {
         period: 0.5,
         period_non_puppets: 1.0,
         trampling: false,
+        explodes: false,
         kicked_multiplier: 0.1,
         ..ball_kick()
     }
@@ -523,6 +525,7 @@ fn walker_kick() -> Kick {
         period_non_puppets: 1.0,
         impulse: 4000.0,
         trampling: false,
+        explodes: false,
         kicked_multiplier: 1.0,
         min_speed_ratio: 0.25,
         max_speed_ratio: 1.0,
@@ -623,6 +626,7 @@ fn a_walker_spares_its_own_side_unless_it_kicks_everybody_and_a_kicker_takes_a_s
     // A victim that is a kicker itself takes the share its record says.
     let (mut world, walker, victim) = walker_and_victim(walker_kick(), 500);
     world.puppets.get_mut(&victim).unwrap().body = Some(kicking_body(Kick {
+        explodes: false,
         kicked_multiplier: 0.1,
         ..walker_kick()
     }));

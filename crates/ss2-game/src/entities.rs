@@ -5859,6 +5859,9 @@ impl GameplayWorld {
         let source_runs = &self.spawn_source_runs;
         let path_budget = &mut self.path_budget;
         let (path_markers, tactics) = (&self.markers, &self.tactics);
+        // T09-740: the aircraft that flew into something that never breaks.
+        let scenery = &self.scenery;
+        let mut crashed: Vec<EntityId> = Vec::new();
         let mut macro_events: Vec<(EntityId, String)> = Vec::new();
         let mut moment_swings: Vec<(EntityId, String)> = Vec::new();
         // T09-246: where a shot with no shots left clicked.
@@ -7184,12 +7187,27 @@ impl GameplayWorld {
                     if kept != clear {
                         puppet.vigour.hold_flight(clear, kept);
                     }
-                    match target {
+                    let kept = match target {
                         Some(foe) if pass.is_some() || puppet.patrol.air.is_some() => {
                             let floor = foe_floor(foe, &player_feet).y - puppet.hull.bottom;
                             crate::air_pass::above_floor(from.y, kept, floor)
                         }
                         _ => kept,
+                    };
+                    // T09-740: the level stops an aircraft (`air` module docs).
+                    if sent || puppet.flies_free() {
+                        kept
+                    } else {
+                        let (at, wall) = air::meet_level(physics, from, kept, &puppet.hull);
+                        if let Some(wall) = wall {
+                            if wall.triangle.is_some_and(|t| scenery.never_breaks(t))
+                                && puppet.dies_on(wall.normal, (flown - from) / dt, nominal)
+                            {
+                                crashed.push(puppet.entity);
+                            }
+                            puppet.vigour.slide_flight(wall.normal);
+                        }
+                        at
                     }
                 } else {
                     new_position
@@ -7306,6 +7324,7 @@ impl GameplayWorld {
             self.click_empty(at);
         }
         // T09-086: `CBAThrowMacroEvent`: the named event, with the puppet as its object.
+        self.crash_aircraft(&crashed);
         for (entity, name) in macro_events {
             self.send_event_after(
                 GameEvent::Named {
