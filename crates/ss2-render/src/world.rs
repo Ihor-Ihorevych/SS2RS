@@ -152,6 +152,8 @@ pub struct ShadeLook {
     pub colour: [f32; 4],
     /// Not lit.
     pub full_bright: bool,
+    /// Only the front of its faces is drawn (RFC 0013 amendment 47).
+    pub one_sided: bool,
     /// How it is laid over what is behind it; [`ParticleBlend::Opaque`] keeps the draw's own `alpha_cutoff`.
     pub blend: ParticleBlend,
     /// The base texture's mapping, as [`ss2_render_api::scene_data::ShadeMaterial::base_uv`].
@@ -454,7 +456,8 @@ fn material_uniform(
             let third = if look.third_uv[i] { 1 << (i + 4) } else { 0 };
             (second | third) as f32
         })
-        .sum();
+        .sum::<f32>()
+        + if look.one_sided { 256.0 } else { 0.0 };
     write_frame(
         &mut u,
         &look.frame(),
@@ -995,8 +998,8 @@ impl WorldGpu {
                         },
                     })],
                 }),
-                // No face culling: the winding of the game's meshes is not verified yet, and mirrored placements
-                // reverse it.
+                // No face culling here: the shader leaves out the back of a one-sided material's faces, which a
+                // mirrored placement in the same draw turns round (T04-141).
                 primitive: wgpu::PrimitiveState::default(),
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: DEPTH_FORMAT,
@@ -3527,6 +3530,7 @@ mod skinned_culling_tests {
             add: None,
             second_uv: [false; 4],
             third_uv: [false; 4],
+            one_sided: false,
             layers: None,
             animation: None,
         };

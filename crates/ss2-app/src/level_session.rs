@@ -454,6 +454,7 @@ pub(crate) fn shade_look(
     Some(ShadeLook {
         colour: s.colour,
         full_bright: s.full_bright,
+        one_sided: !material.double_sided,
         blend: if drawn_blended(s.blend) {
             s.blend
         } else {
@@ -538,6 +539,7 @@ pub(crate) fn water_batch(
         flatness: look.flatness,
         full_bright: look.full_bright,
         opaque: look.opaque,
+        one_sided: look.one_sided,
         animation: look.animation.clone(),
         instances,
     }
@@ -649,6 +651,7 @@ pub(crate) fn pass_looks(
                 PassProgram::Shade(s) => {
                     let shade = MaterialData {
                         shade: Some(s.clone()),
+                        double_sided: p.double_sided,
                         passes: Vec::new(),
                         ..MaterialData::FALLBACK
                     };
@@ -732,6 +735,7 @@ pub(crate) fn pass_looks(
                 alpha_cutoff,
                 program,
                 replaces_base: p.replaces_base,
+                one_sided: !p.double_sided,
             })
         })
         .collect()
@@ -2501,6 +2505,7 @@ mod tests {
             texture: Some(0),
             alpha: AlphaMode::Opaque,
             replaces_base: false,
+            double_sided: true,
             program: PassProgram::Shade(shade),
         });
         assert!(reads_second_uvs(&pass_only, true));

@@ -23,7 +23,7 @@ struct Pass {
     // y 1 = a shade map, z 1 = full bright, w 1 = a cube map. Normal-mapped: x the bump strength, z 1 = a diffuse map,
     // w 1 = a normal map (read through the shade texture's binding).
     b: vec4<f32>,
-    // Specular: x 1 = a shade map; y 1 = blended (the alpha is written for the blend unit).
+    // Specular: x 1 = a shade map; y 1 = blended (the alpha is written for the blend unit); z 1 = one-sided.
     c: vec4<f32>,
     // The diffuse map's mapping: u' = dot(base_u.xyz, (u, v, 1)), v' likewise.
     base_u: vec4<f32>,
@@ -114,7 +114,15 @@ struct VertexOut {
     @location(8) to_world_2: vec3<f32>,
     // The mesh's tangent in the world and the bitangent's sign; w = 0: the mesh has none.
     @location(9) tangent: vec4<f32>,
+    // Below 0 for a mirrored placement.
+    @location(10) @interpolate(flat) turned: f32,
 };
+
+// Whether this side of a one-sided surface is hidden: the game draws the front (counter-clockwise) side alone, and a
+// mirrored placement (`turned`: the sign of its matrix' determinant) turns its triangles round (T04-141).
+fn hidden(front: bool, turned: f32) -> bool {
+    return front == (turned < 0.0);
+}
 
 @vertex
 fn vs_main(v: VertexIn) -> VertexOut {
@@ -125,6 +133,7 @@ fn vs_main(v: VertexIn) -> VertexOut {
     out.world = world.xyz;
     out.normal = (model * vec4<f32>(v.position_nx.w, v.nyz_uv.xy, 0.0)).xyz;
     out.uv = v.nyz_uv.zw;
+    out.turned = determinant(mat3x3<f32>(model[0].xyz, model[1].xyz, model[2].xyz));
     let sh = array<vec4<f32>, 7>(v.sh_0, v.sh_1, v.sh_2, v.sh_3, v.sh_4, v.sh_5, v.sh_6);
     out.level = level_light(sh, unit(out.normal));
     out.towards = v.towards.xyz;
@@ -171,6 +180,7 @@ fn vs_skinned(v: SkinnedIn) -> VertexOut {
     out.world = world.xyz;
     out.normal = (model * (skin * vec4<f32>(v.normal, 0.0))).xyz;
     out.uv = v.uv;
+    out.turned = determinant(mat3x3<f32>(model[0].xyz, model[1].xyz, model[2].xyz));
     out.level = level_light(skinned_lighting.c, unit(out.normal));
     out.towards = skinned_lighting.towards.xyz;
     out.light = skinned_lighting.colour.rgb;
@@ -347,7 +357,10 @@ fn normal_mapped(f: VertexOut) -> vec4<f32> {
 }
 
 @fragment
-fn fs_main(f: VertexOut) -> @location(0) vec4<f32> {
+fn fs_main(f: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    if params.c.z > 0.5 && hidden(front, f.turned) {
+        discard;
+    }
     var out: vec4<f32>;
     if params.kind.x < 0.5 {
         out = specular(f);

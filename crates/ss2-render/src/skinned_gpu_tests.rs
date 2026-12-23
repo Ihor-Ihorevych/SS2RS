@@ -419,6 +419,7 @@ fn a_skinned_shade_texture_is_read_on_the_mesh_s_second_coordinates() {
         add: None,
         second_uv: [true, false, false, false],
         third_uv: [false; 4],
+        one_sided: false,
         layers: None,
         animation: None,
     };

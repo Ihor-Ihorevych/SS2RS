@@ -2738,7 +2738,7 @@ impl Loader<'_> {
             },
             base_texture: texture,
             alpha: alpha_of(config),
-            double_sided: true,
+            double_sided: double_sided(config),
             layered,
             water,
             shade,
@@ -2946,6 +2946,7 @@ impl Loader<'_> {
             alpha,
             program,
             replaces_base: false,
+            double_sided: double_sided(config),
         })
     }
 
@@ -3263,6 +3264,7 @@ impl Loader<'_> {
             flatness: float(6, 1.0).max(1.0),
             full_bright: matches!(config.common_param(8), Some(Param::Bool(true))),
             opaque: alpha_of(config) != AlphaMode::Blend,
+            one_sided: !double_sided(config),
             animation: (!tracks.is_empty()).then(|| Arc::new(WaterAnimation { tracks })),
         }
     }
@@ -3479,6 +3481,12 @@ fn program_uv_map(config: &ShaderConfig) -> Option<u32> {
             )
         })
         .and_then(|m| config.uv_map_of(*m))
+}
+
+/// Whether both sides of a config's surface are drawn (T04-141): the original leaves out the back of one that is not
+/// "double sided", the default.
+fn double_sided(config: &ShaderConfig) -> bool {
+    matches!(config.common_param(7), Some(Param::Bool(true)))
 }
 
 /// The alpha mode of a config (`mtr.md`, "Common parameters"): a blend type above `0x1F4`

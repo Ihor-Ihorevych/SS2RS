@@ -32,6 +32,7 @@ mod author.
 
 ### Fixed
 
+- Glass is clean again: jars, bottles and domes no longer show their far side over the near one, and glows, light cones and other see-through surfaces are no longer drawn twice.
 - Glass and water far off in haze or under water fade out softly, instead of standing there as flat sheets in the haze's colour.
 - The spotlights over the last fight on Kronor fade out on their way down; they filled the whole hall with white. Light strips and other glows no longer repeat where they should end.
 - The ivy hanging from the platforms and fences of Branchester and Woodstock is green, not black.

@@ -242,7 +242,9 @@ pub struct MaterialData {
     pub base_texture: Option<u32>,
     /// Alpha handling.
     pub alpha: AlphaMode,
-    /// Draw both faces.
+    /// Draw both faces; otherwise only the front, the counter-clockwise side, is drawn (RFC 0013 amendment 47). It speaks
+    /// for the surface and its shade look; [`MaterialPass::double_sided`], [`WaterMaterial::one_sided`] and
+    /// [`RefractionMaterial::two_sided`] for theirs.
     pub double_sided: bool,
     /// A ground painted from layers through a blend mask (RFC 0013 amendment 15, T04-065); `None` for a plain
     /// material. `base_texture` is then its first layer, for whoever draws only one texture.
@@ -283,6 +285,8 @@ pub struct MaterialPass {
     /// passes), depth tested and, unblended, depth written as that surface would be. Only a material's first pass can
     /// be one.
     pub replaces_base: bool,
+    /// Draw both faces, as [`MaterialData::double_sided`]: every config has its own (RFC 0013 amendment 47).
+    pub double_sided: bool,
 }
 
 /// The program a [`MaterialPass`] is drawn with.
@@ -564,6 +568,8 @@ pub struct WaterMaterial {
     /// Drawn over what is behind it, whatever its translucency (RFC 0013 amendment 45): the material's blend type is
     /// "none". The game uses the class for the cloth of flags, flesh and painted windows too.
     pub opaque: bool,
+    /// Only its front is drawn (RFC 0013 amendment 47): the material is not "double sided".
+    pub one_sided: bool,
     /// What the material's modifiers change over time; `None` for a still surface. The numbers above are its look
     /// before any modifier runs.
     pub animation: Option<Arc<WaterAnimation>>,
@@ -1350,6 +1356,7 @@ mod tests {
                 blend: ParticleBlend::Opaque,
             }),
             replaces_base,
+            double_sided: true,
         };
         let mut m = MaterialData::FALLBACK;
         m.passes = vec![pass(true), pass(false)];

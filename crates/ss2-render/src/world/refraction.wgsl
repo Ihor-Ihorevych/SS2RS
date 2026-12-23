@@ -23,7 +23,7 @@ struct Refraction {
     // x: the distortion (how far the normal moves the picture), y: the ripple (how far the bump map does; 0: none),
     // z: the least the angle term may be (0, or -1 for a surface bent alike from both sides), w: 1 = an sRGB target.
     params: vec4<f32>,
-    // x: 1 = a shade mask (without one the original reads mid grey).
+    // x: 1 = a shade mask (without one the original reads mid grey); y: 1 = one-sided.
     flags: vec4<f32>,
 };
 
@@ -87,7 +87,14 @@ struct VertexOut {
     @location(2) mask_uv: vec2<f32>,
     // The picture's place in the crop (projective: x, y, w) and, in z, the ripple times w.
     @location(3) behind: vec4<f32>,
+    // Below 0 for a mirrored placement.
+    @location(4) @interpolate(flat) turned: f32,
 };
+// Whether this side of a one-sided surface is hidden: the game draws the front (counter-clockwise) side alone, and a
+// mirrored placement (`turned`: the sign of its matrix' determinant) turns its triangles round (T04-141).
+fn hidden(front: bool, turned: f32) -> bool {
+    return front == (turned < 0.0);
+}
 
 @vertex
 fn vs_refraction(v: VertexIn) -> VertexOut {
@@ -120,6 +127,7 @@ fn surface(v: VertexIn, model: mat4x4<f32>) -> VertexOut {
     let f2 = facing * facing;
     var out: VertexOut;
     out.clip = camera.view_proj * world;
+    out.turned = determinant(mat3x3<f32>(model[0].xyz, model[1].xyz, model[2].xyz));
     out.colour = vec4<f32>(0.5 + (refraction.colour.rgb - 0.5) * f2, refraction.colour.a * s);
     // The normal as the eye sees it moves the picture, in clip units.
     let moved = out.clip.xy - vec2<f32>(dot(n, view.right.xyz), dot(n, view.up.xyz)) * facing * s * refraction.params.x;
@@ -141,8 +149,9 @@ fn stored(c: vec3<f32>) -> vec3<f32> {
 }
 
 @fragment
-fn fs_refraction(f: VertexOut) -> @location(0) vec4<f32> {
-    if f.colour.a <= 0.0 {
+fn fs_refraction(f: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    // The far side of a glass wall reads the unbent picture, and drew over the near side's bent one (T04-141).
+    if f.colour.a <= 0.0 || (refraction.flags.y > 0.5 && hidden(front, f.turned)) {
         discard;
     }
     var m = vec4<f32>(0.5, 0.5, 0.5, 1.0);

@@ -807,6 +807,7 @@ fn uniform_of(b: &RefractionLook, frame: &WaterFrame, srgb: bool) -> [f32; UNIFO
     u[18] = if b.two_sided { -1.0 } else { 0.0 };
     u[19] = if srgb { 1.0 } else { 0.0 };
     u[20] = if b.mask.is_some() { 1.0 } else { 0.0 };
+    u[21] = if b.two_sided { 0.0 } else { 1.0 };
     u
 }
 

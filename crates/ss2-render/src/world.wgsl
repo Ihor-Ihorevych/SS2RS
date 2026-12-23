@@ -1,5 +1,4 @@
-// The 3D world pass (RFC 0013): textured static and skinned meshes, one matrix per instance, reverse-Z depth, two-sided
-// because the winding of the game's meshes is not yet verified. A model without a lightmap is lit by the level's own
+// The 3D world pass (RFC 0013): textured static and skinned meshes, one matrix per instance, reverse-Z depth. A model without a lightmap is lit by the level's own
 // lights, folded per model into nine spherical-harmonic coefficients per channel (RFC 0013 amendment 19), or, when the
 // level's lights are not given, by a light that comes from the camera (a "headlight").
 
@@ -30,7 +29,7 @@ struct Material {
     look: vec4<f32>,
     // The base texture's mapping: u' = dot(base_u.xyz, (u, v, 1)), v' likewise with base_v; base_u.w: 1 = blended
     // (the alpha is written for the blend unit); base_v.w: which shade textures (bits 0 to 2) and whether the add
-    // texture (bit 3) are read with the mesh's second coordinates (RFC 0013 amendment 29).
+    // texture (bit 3) are read with the mesh's second coordinates (RFC 0013 amendment 29); bit 8: one-sided.
     base_u: vec4<f32>,
     base_v: vec4<f32>,
     // Each shade texture's tiling: uv * xy + zw.
@@ -117,7 +116,14 @@ struct VertexOut {
     @location(4) level: vec3<f32>,
     @location(5) second_uv: vec2<f32>,
     @location(6) third_uv: vec2<f32>,
+    // Below 0 for a mirrored placement.
+    @location(7) @interpolate(flat) turned: f32,
 };
+// Whether this side of a one-sided surface is hidden: the game draws the front (counter-clockwise) side alone, and a
+// mirrored placement (`turned`: the sign of its matrix' determinant) turns its triangles round (T04-141).
+fn hidden(front: bool, turned: f32) -> bool {
+    return front == (turned < 0.0);
+}
 
 @vertex
 fn vs_main(v: VertexIn) -> VertexOut {
@@ -131,6 +137,7 @@ fn vs_main(v: VertexIn) -> VertexOut {
     out.lightmap_uv = v.lightmap_uv;
     out.second_uv = v.second_uv.xy;
     out.third_uv = v.second_uv.zw;
+    out.turned = determinant(mat3x3<f32>(model[0].xyz, model[1].xyz, model[2].xyz));
     let sh = array<vec4<f32>, 7>(v.sh_0, v.sh_1, v.sh_2, v.sh_3, v.sh_4, v.sh_5, v.sh_6);
     out.level = level_light(sh, unit(out.normal));
     return out;
@@ -179,6 +186,7 @@ fn vs_skinned(v: SkinnedIn) -> VertexOut {
     out.lightmap_uv = v.lightmap_uv;
     out.second_uv = v.second_uv.xy;
     out.third_uv = v.second_uv.zw;
+    out.turned = determinant(mat3x3<f32>(model[0].xyz, model[1].xyz, model[2].xyz));
     out.level = level_light(skinned_lighting.c, unit(out.normal));
     return out;
 }
@@ -258,7 +266,10 @@ fn blend_layers(f: VertexOut, base: vec4<f32>, flags: u32) -> vec4<f32> {
 override A2C: bool = false;
 
 @fragment
-fn fs_main(f: VertexOut) -> @location(0) vec4<f32> {
+fn fs_main(f: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    if ((u32(material.base_v.w + 0.5) >> 8u) & 1u) == 1u && hidden(front, f.turned) {
+        discard;
+    }
     let shaded = material.params.w > 0.5;
     let layered = material.params.w > 1.5;
     let flags = u32(max(material.params.w - 1.5, 0.0));

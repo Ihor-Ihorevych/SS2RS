@@ -34,7 +34,7 @@ struct Water {
     wave1: vec4<f32>,
     wave2: vec4<f32>,
     wave3: vec4<f32>,
-    // The four directions' sum, which the waves' summed slope tilts the normal along.
+    // The four directions' sum, which the waves' summed slope tilts the normal along; w: 1 = one-sided.
     directions: vec4<f32>,
 };
 
@@ -85,7 +85,14 @@ struct VertexOut {
     @location(3) world: vec3<f32>,
     @location(4) screen: vec4<f32>,
     @location(5) light: vec3<f32>,
+    // Below 0 for a mirrored placement.
+    @location(6) @interpolate(flat) turned: f32,
 };
+// Whether this side of a one-sided surface is hidden: the game draws the front (counter-clockwise) side alone, and a
+// mirrored placement (`turned`: the sign of its matrix' determinant) turns its triangles round (T04-141).
+fn hidden(front: bool, turned: f32) -> bool {
+    return front == (turned < 0.0);
+}
 
 @vertex
 fn vs_water(v: VertexIn) -> VertexOut {
@@ -110,6 +117,7 @@ fn vs_water(v: VertexIn) -> VertexOut {
     var out: VertexOut;
     let world = model * vec4<f32>(position, 1.0);
     out.clip = camera.view_proj * world;
+    out.turned = determinant(mat3x3<f32>(model[0].xyz, model[1].xyz, model[2].xyz));
     // The reflection is laid on the screen, moved against the tilt of the normal.
     out.screen = vec4<f32>(out.clip.xy - n.xz * 0.75, out.clip.zw);
     out.world = world.xyz;
@@ -130,7 +138,10 @@ fn stored(c: vec3<f32>) -> vec3<f32> {
 }
 
 @fragment
-fn fs_water(f: VertexOut) -> @location(0) vec4<f32> {
+fn fs_water(f: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    if water.directions.w > 0.5 && hidden(front, f.turned) {
+        discard;
+    }
     // The bump map's stored values as a -1..1 offset (its texels are directions, not colours), its plain sample mixed
     // with one at the coordinates swapped and stretched.
     let plain = stored(textureSample(bump, tiled, f.bump_uv).rgb).xy;
