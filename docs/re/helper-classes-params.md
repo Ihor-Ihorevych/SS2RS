@@ -155,7 +155,7 @@ The table has 34 members: the 32 numeric ones listed above plus the two strings.
 | Option (default -1) | Who reads it | What -1 means |
 |---|---|---|
 | `sgp_iEnemyMultiplier` | `GetEnemyMultiplier` (single player and co-op only; every other game type gives 1) | any value below 1 counts as **1** |
-| `sgp_iEnemyMultiplierPerPlayer` | the co-op term of `GetEnemyMultiplier`, outside single player | **not read** (the term's arithmetic is lost) |
+| `sgp_iEnemyMultiplierPerPlayer` | the co-op term of `GetEnemyMultiplier`, outside single player | `trunc(value x 0.01 x active players)`, never below 0 (`players-session-classes.md` section 7.3; T09-053's reading) |
 | `sgp_iRespawnInvulnerability` | the player brain at the end of a boot | **off**: only a value above 0 does anything (`chapter-restore-players.md` section 2.3a) |
 | `sgp_iScoreForExtraLife` | **no reader and no writer found** | unused as far as read (low): the extra life comes every `ggp_slExtraLifeScore` points, a global parameter, in `ReceiveScore`, except in deathmatch |
 
