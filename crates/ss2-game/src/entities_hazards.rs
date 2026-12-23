@@ -313,9 +313,10 @@ impl GameplayWorld {
     /// the abyss, as the player does at the same depth ([`crate::play::FALL_LIMIT`] under the
     /// level), and the caller settles the dead ([`Self::sync_deaths`]) so that the scripts that wait
     /// for a group to be killed get their event (T09-660: a zombie that fell through a gap in the
-    /// collision kept `AllKilled` from ever coming). Returns how many it killed. **Stand-in**: the
-    /// original's rigid bodies leave the world's box and its fate there was not read; the player's
-    /// rule is applied to them.
+    /// collision kept `AllKilled` from ever coming). Returns how many it killed. **Stand-in**,
+    /// broader than the original, which removes by height only the puppets of evil-limited
+    /// spawners, outside the level's enemy heights ([`Self::remove_lost_enemies`], T09-794); this
+    /// applies the player's rule to every puppet.
     pub fn kill_fallen_puppets(&mut self, floor: f32) -> usize {
         let mut killed = 0;
         for puppet in self.puppets.values_mut().filter(|p| p.present()) {

@@ -217,6 +217,12 @@ pub trait MacroHost {
     fn advance(&mut self, _tick: u64) -> Vec<EntityId> {
         Vec::new()
     }
+    /// The latent slots the last [`ActionOutcome::Latent`] action began besides the one it
+    /// returned (a group: every member begins its own, only the last resumes the caller), so
+    /// that whoever held them is ended at once.
+    fn superseded(&mut self) -> Vec<EntityId> {
+        Vec::new()
+    }
     /// Whether `object` has raised `event` and cannot raise it again (T09-181: a one-shot
     /// detector that has reported and was not recharged).
     fn never_raises_again(&mut self, _object: EntityId, _event: &str) -> bool {
@@ -1139,6 +1145,13 @@ impl MacroRuntime {
         }
     }
 
+    /// End the other slots a group's latent action began ([`MacroHost::superseded`]).
+    fn end_superseded(&mut self, host: &mut dyn MacroHost) {
+        for slot in host.superseded() {
+            self.end_latent(slot);
+        }
+    }
+
     fn resume(&mut self, waiter: Waiter, slot: EntityId) {
         let Waiter::Thread(id) = waiter else {
             return;
@@ -1250,9 +1263,11 @@ impl MacroRuntime {
                         }
                         ActionOutcome::Yield => {}
                         ActionOutcome::Latent(slot) if *is_async => {
+                            self.end_superseded(host);
                             self.begin_latent(slot, Waiter::Async);
                         }
                         ActionOutcome::Latent(slot) => {
+                            self.end_superseded(host);
                             self.begin_latent(slot, Waiter::Thread(id));
                             if let Some(t) = self.threads.get_mut(&id) {
                                 t.state = ThreadState::Latent(slot);

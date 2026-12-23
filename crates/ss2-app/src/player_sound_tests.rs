@@ -19,7 +19,9 @@ fn the_retail_player_is_heard() {
         let before = audio.playing_count();
         let mut own = PlayerAudio::new(Vec::new());
         own.world(&mut audio, &vfs, &[WorldSound::Player { event }]);
-        assert_eq!(audio.playing_count(), before + 1, "{event}");
+        // The retail voices have nothing for a wound under water: the original is silent there.
+        let heard = usize::from(event != "WoundWater");
+        assert_eq!(audio.playing_count(), before + heard, "{event}");
     }
     player.world(
         &mut audio,

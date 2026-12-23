@@ -106,6 +106,11 @@ pub(super) struct RideState {
     /// The surface of each ball's model by its parameter file (T09-428).
     #[serde(default)]
     ball_surfaces: BTreeMap<String, Surface>,
+    /// In a level with a ball: the surface of every other puppet's model by its parameter file, and the player's (T09-795).
+    #[serde(default)]
+    met_surfaces: BTreeMap<String, Surface>,
+    #[serde(default)]
+    player_surface: Option<Surface>,
     /// The acceleration each of those files declares (T09-287).
     #[serde(default)]
     ball_accels: BTreeMap<String, f32>,
@@ -210,6 +215,19 @@ impl RideState {
             .unwrap_or(Surface::DEFAULT)
     }
 
+    /// The surface a ball meets on the puppet whose parameter file is at `params_path`: its model's, else the
+    /// engine's default (T09-795).
+    fn met_surface(&self, params_path: Option<&str>) -> Surface {
+        params_path
+            .and_then(|path| {
+                self.met_surfaces
+                    .get(path)
+                    .or_else(|| self.ball_surfaces.get(path))
+            })
+            .copied()
+            .unwrap_or(Surface::DEFAULT)
+    }
+
     /// A puppet was made from `record`: remember the riders it is placed with, to be put on it at
     /// the next think.
     pub(super) fn queue_mounts(&mut self, id: EntityId, record: &Record) {
@@ -296,7 +314,7 @@ impl GameplayWorld {
             .filter_map(|p| p.params_path.clone())
             .chain(templates.iter().map(|(p, _)| p.clone()))
             .collect();
-        for path in paths {
+        for path in paths.clone() {
             if let Some(params) = VfsPath::new(&path)
                 .ok()
                 .and_then(|p| vfs.read(&p).ok())
@@ -316,6 +334,7 @@ impl GameplayWorld {
                 self.rides.profiles.insert(path, Arc::new(profile));
             }
         }
+        self.read_met_surfaces(vfs, &paths);
         for (params, behavior) in self.mount_kinds() {
             if let Some(health) = rides::nominal_health(vfs, &params) {
                 self.rides.rider_health.insert(params, health);
@@ -326,6 +345,27 @@ impl GameplayWorld {
                 self.rides.rider_sides.insert(path, side);
             }
         }
+    }
+
+    /// In a level with a rolling ball: what it meets on the other puppets, whose parameter files are `paths`, and on
+    /// the player (T09-795).
+    fn read_met_surfaces(&mut self, vfs: &dyn Vfs, paths: &BTreeSet<String>) {
+        if self.rides.ball_speeds.is_empty() {
+            return;
+        }
+        let of = |model: &str| {
+            crate::combat_fx_data::model_surface(vfs, model)
+                .and_then(|material| Surface::read(vfs, &material))
+        };
+        for path in paths {
+            if !self.rides.ball_speeds.contains_key(path)
+                && let Some(surface) =
+                    crate::model_clips::puppet_model_path(vfs, path).and_then(|model| of(&model))
+            {
+                self.rides.met_surfaces.insert(path.clone(), surface);
+            }
+        }
+        self.rides.player_surface = of(crate::third_person::PLAYER_MODEL);
     }
 
     /// Keep what the parameter file at `params_path` declares for a rolling ball, if it is one's.
@@ -975,9 +1015,19 @@ impl GameplayWorld {
                     && let Some(puppet) = self.puppets.get_mut(&id)
                 {
                     let own = self.rides.ball_surface(puppet.params_path.as_deref());
+                    let his = self.rides.player_surface.unwrap_or(Surface::DEFAULT);
                     puppet
                         .vigour
-                        .rebound(-out, crate::ball_drive::player_restitution(own));
+                        .rebound(-out, crate::ball_drive::restitution(own, his));
+                }
+                // T09-795: nor does it go through the other puppets.
+                let (kept, met) = self.stopped_at_puppets(id, to - last, to, radius);
+                if kept != to {
+                    to = kept;
+                    self.place_upright(id, to, None);
+                }
+                for (other, out) in met {
+                    self.ball_hits(id, other, out);
                 }
             }
             let roll = self.rides.rolls.entry(id).or_insert(Roll {
@@ -985,7 +1035,14 @@ impl GameplayWorld {
                 turn: placed,
                 fall: 0.0,
             });
-            roll.turn = rolled(roll.turn, to - last, radius);
+            // The shell of a ball that moves by itself turns as fast as its motor and the floor have it turn
+            // (T09-795), whatever way it goes meanwhile.
+            let turned = self
+                .puppets
+                .get(&id)
+                .filter(|p| !driven && p.vigour.is_ball())
+                .map_or(to - last, |p| p.vigour.spin() * dt);
+            roll.turn = rolled(roll.turn, turned, radius);
             roll.last = to;
             let top = self
                 .puppets
@@ -1032,6 +1089,92 @@ impl GameplayWorld {
         }
         let to = Vec3::new(at.x - moved.x + step.x, at.y, at.z - moved.z + step.z);
         (to, touched)
+    }
+
+    /// Where the ball `id` of `radius`, moved by `moved` to `at`, ends among the other puppets, and whom it ran into, each
+    /// with the level way from the ball to it (T09-795). A puppet is its upright hull; whoever sits in a ride is
+    /// inside that ride's.
+    pub(super) fn stopped_at_puppets(
+        &self,
+        id: EntityId,
+        moved: Vec3,
+        at: Vec3,
+        radius: f32,
+    ) -> (Vec3, Vec<(EntityId, Vec3)>) {
+        let mut step = Vec3::new(moved.x, 0.0, moved.z);
+        let from = at - step;
+        let mut met = Vec::new();
+        for other in self.puppets.values().filter(|p| p.present()) {
+            let hull = other.hull;
+            if other.entity == id
+                || other.walks_free()
+                || self.rides.riders.contains_key(&other.entity)
+                || self.rides.approaching.contains_key(&other.entity)
+                || hull.radius <= 0.0
+            {
+                continue;
+            }
+            // How wide the ball is at the height the two meet.
+            let (low, high) = (
+                other.position.y + hull.bottom,
+                other.position.y + hull.top.max(hull.bottom),
+            );
+            let aside = at.y - at.y.clamp(low, high);
+            let wide = (radius * radius - aside * aside).max(0.0).sqrt();
+            if wide <= 0.05 {
+                continue;
+            }
+            let way = other.position - from;
+            let way = Vec3::new(way.x, 0.0, way.z);
+            let Some(out) = way.try_normalize() else {
+                continue;
+            };
+            let gap = way.length() - wide - hull.radius;
+            let over = step.dot(out) - gap.max(0.0);
+            if over > 0.0 {
+                step -= out * over;
+                met.push((other.entity, out));
+            }
+        }
+        (Vec3::new(from.x + step.x, at.y, from.z + step.z), met)
+    }
+
+    /// The ball `id` runs into the puppet `other`, which is `out` (level, unit) of it: they share the blow by their
+    /// masses, and a walker is thrown out of the way (T09-795). What does not walk holds like a wall.
+    fn ball_hits(&mut self, id: EntityId, other: EntityId, out: Vec3) {
+        let (Some(ball), Some(puppet)) = (self.puppets.get(&id), self.puppets.get(&other)) else {
+            return;
+        };
+        let walks = puppet.walks_on_ground() && !puppet.script.boss;
+        let rolls = puppet.vigour.is_ball();
+        let theirs = if rolls {
+            puppet.vigour.velocity()
+        } else {
+            self.flight_velocity(other).unwrap_or(Vec3::ZERO)
+        };
+        let closing = (ball.vigour.velocity() - theirs).dot(out);
+        if closing <= 0.0 {
+            return;
+        }
+        let back = crate::ball_drive::restitution(
+            self.rides.ball_surface(ball.params_path.as_deref()),
+            self.rides.met_surface(puppet.params_path.as_deref()),
+        );
+        let mass = |p: &super::PuppetRuntime| p.mass.unwrap_or(crate::solid_bodies::PLAYER_MASS);
+        let heavy = if walks || rolls {
+            mass(puppet)
+        } else {
+            f32::INFINITY
+        };
+        let (own, their) = crate::ball_drive::shared(closing, out, mass(ball), heavy, back);
+        if let Some(ball) = self.puppets.get_mut(&id) {
+            ball.vigour.set_velocity(ball.vigour.velocity() + own);
+        }
+        if rolls && let Some(puppet) = self.puppets.get_mut(&other) {
+            puppet.vigour.set_velocity(puppet.vigour.velocity() + their);
+        } else if walks {
+            self.shove(other, theirs + their);
+        }
     }
 
     /// One step of every character a script sent to a seat (T09-170): it walks straight to the

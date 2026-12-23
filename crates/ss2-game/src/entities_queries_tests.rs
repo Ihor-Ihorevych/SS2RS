@@ -1470,21 +1470,45 @@ fn a_dead_turret_is_also_destroyed() {
 }
 
 #[test]
-fn set_text_writes_a_line_for_everybody() {
+fn set_text_writes_a_line_with_a_text_effects_configuration_only() {
     let mut world = GameplayWorld::new();
-    let player = world.sync_player(0, Vec3::ZERO, true, 100.0);
-    let args = [
-        MacroValue::Null,
-        MacroValue::Str("Round one".into()),
-        MacroValue::Int(0),
-    ];
-    assert_eq!(
-        world.action_for_test(e(player), "SetText", &args),
-        ActionOutcome::Done
+    let entities = spawn(
+        &mut world,
+        &[
+            puppet_at(1, [1.0, 0.0, 2.0], 100),
+            Record::new(2, "CTextEffectEntity"),
+        ],
     );
-    let lines = world.take_script_messages();
-    assert_eq!(lines.len(), 1);
-    assert_eq!(lines[0].text, "Round one");
+    let player = world.sync_player(0, Vec3::ZERO, true, 100.0);
+    let config_of = |world: &mut GameplayWorld, target: MacroValue| {
+        world.call_macro_for_test(target, "GetTextConfig", &[])
+    };
+    // Only a text effect entity has a configuration; a variable bound to nothing has none.
+    assert_eq!(
+        config_of(&mut world, e(entities[0])),
+        Some(MacroValue::Null)
+    );
+    assert_eq!(
+        config_of(&mut world, MacroValue::Null),
+        Some(MacroValue::Null)
+    );
+    let config = config_of(&mut world, e(entities[1])).unwrap();
+    assert_eq!(config, e(entities[1]));
+
+    for (config, written) in [(MacroValue::Null, 0), (config, 1)] {
+        let args = [
+            config,
+            MacroValue::Str("Round one".into()),
+            MacroValue::Int(0),
+        ];
+        assert_eq!(
+            world.action_for_test(e(player), "SetText", &args),
+            ActionOutcome::Done
+        );
+        let lines = world.take_script_messages();
+        assert_eq!(lines.len(), written);
+        assert!(lines.iter().all(|l| l.text == "Round one"));
+    }
 }
 
 #[test]

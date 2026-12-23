@@ -533,6 +533,16 @@ impl PuppetRuntime {
         tick
     }
 
+    /// A wall stopped the puppet: the mover that walks it takes it, the tactic's while a tactic
+    /// runs and the brain's own otherwise (`CBrainEntity::OnWallHit`, `brain-movement.md` 4.5).
+    pub(super) fn circle_wall_hit(&mut self, now: f32) {
+        if self.blackboard.mover_reason != crate::ai::MoverReason::Tactic {
+            self.blackboard.circle_wall_hit(now);
+        } else if let Some(run) = self.patrol.run.as_mut() {
+            run.on_wall_hit(now);
+        }
+    }
+
     /// The puppet's report that it reached a goal point (`OnGoalPointReached`): horizontal, and
     /// in height too for a flier the app moves in three dimensions (T09-020b).
     fn at_goal_point(&self, point: Vec3) -> bool {
