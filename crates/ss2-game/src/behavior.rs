@@ -178,6 +178,9 @@ pub struct CompiledBehavior {
     pub sense_range: f32,
     /// `cb_fThreatRange`: a possible foe nearer than this takes over ([`crate::foe`]).
     pub threat_range: f32,
+    /// `cb_pgrThinkPeriodOveride`: the brain's move period by the distance to the foe, instead of
+    /// the global one ([`crate::navigation::move_period`]).
+    pub think_period: Option<ss2_format_cb::Graph>,
     /// `cb_pgrAltitudeMin`: how high over its foe a flier or swimmer wants to be, by the
     /// distance to it.
     pub altitude_min: Option<ss2_format_cb::Graph>,
@@ -266,6 +269,7 @@ impl CompiledBehavior {
             active_range: cb.active_range,
             sense_range: cb.sense_range,
             threat_range: cb.threat_range,
+            think_period: cb.think_period_override.clone(),
             altitude_min: cb.altitude_min.clone(),
             altitude_max: cb.altitude_max.clone(),
             auto_change_foe_chance: cb.auto_change_foe_chance,
