@@ -2791,6 +2791,8 @@ pub struct GameplayWorld {
     carriers_flown: bool,
     /// The carrying projectiles' classes, read by [`Self::resolve_spawn_effects`], by file.
     carrier_classes: BTreeMap<String, crate::projectile::ProjectileClass>,
+    /// The bodies of those projectiles' models (T09-797).
+    carrier_bodies: BTreeMap<String, crate::hull::Hull>,
     /// Carrying projectiles to start, not yet taken ([`Self::take_carrier_launches`]).
     carrier_launches: Vec<spawners::CarrierLaunch>,
     /// Spawnees a flying projectile carries, by the token it was launched with.
@@ -3094,6 +3096,7 @@ impl GameplayWorld {
             delayed_spawns: Vec::new(),
             carriers_flown: false,
             carrier_classes: BTreeMap::new(),
+            carrier_bodies: BTreeMap::new(),
             carrier_launches: Vec::new(),
             carriers_in_flight: BTreeMap::new(),
             next_carrier: 0,

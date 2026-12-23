@@ -40,6 +40,18 @@ const PARAMS_OWNER: &str = "SBaseProjectileParams";
 /// section 4.1, row 21: "the projectile parameter file; null means a hitscan weapon").
 const WEAPON_PROJECTILE_MEMBER_POS: usize = 21;
 
+/// The shape of the model of the projectile parameters file at `path` (`bp_pmcModel`, position 0).
+pub(crate) fn body_of(vfs: &dyn Vfs, path: &str) -> Option<crate::hull::Hull> {
+    let bytes = vfs.read(&VfsPath::new(path).ok()?).ok()?;
+    hull_of(vfs, &EntityParams::from_bytes(&bytes).ok()?)
+}
+
+fn hull_of(vfs: &dyn Vfs, params: &EntityParams) -> Option<crate::hull::Hull> {
+    let read = |p: &str| vfs.read(&VfsPath::new(p).ok()?).ok();
+    let model = nth_member(&params.root, PARAMS_OWNER, 0)?.as_file()?;
+    crate::hull::Hull::from_model(&read(model)?, &read)
+}
+
 /// Read one [`ProjectileClass`] from the projectile parameters file at `path`.
 ///
 /// # Errors
@@ -81,14 +93,9 @@ pub fn load_projectile_class(vfs: &dyn Vfs, path: &VfsPath) -> Result<Projectile
         .and_then(ParamValue::as_i64)
         .unwrap_or(-1);
     let shot_down = if solid && health > 0 {
-        let read = |p: &str| vfs.read(&VfsPath::new(p).ok()?).ok();
-        let hull = nth_member(&params.root, PARAMS_OWNER, 0)
-            .and_then(ParamValue::as_file)
-            .and_then(read)
-            .and_then(|bytes| crate::hull::Hull::from_model(&bytes, &read));
         ShotDown {
             health: health as f32,
-            radius: hull.map_or(crate::projectile::PROBE_RADIUS, |h| h.radius),
+            radius: hull_of(vfs, &params).map_or(crate::projectile::PROBE_RADIUS, |h| h.radius),
         }
     } else {
         ShotDown::default()

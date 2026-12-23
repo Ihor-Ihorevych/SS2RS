@@ -912,7 +912,7 @@ fn a_carrier_thrown_from_a_marker_on_the_floor_stays_above_it() {
     let mut shots = crate::projectile::ProjectileWorld::new();
     let shot = shots.spawn(crate::projectile::ProjectileSpawn {
         class: launch.class,
-        position: launch.position,
+        position: crate::projectile::clear_of_floor(&floor, launch.position, launch.rise),
         direction: Vec3::NEG_Z,
         launch_velocity: Some(10.0),
         shooter_velocity: Vec3::ZERO,
@@ -934,6 +934,48 @@ fn a_carrier_thrown_from_a_marker_on_the_floor_stays_above_it() {
         "from {marker} it ended at {}",
         ended[0].1
     );
+}
+
+/// T09-797: a carrier starts where its own shape clears the marker it lies on, however it is turned,
+/// and flies as the ball that fits in it.
+#[test]
+fn a_carrier_starts_and_flies_by_its_own_body() {
+    use crate::hull::Hull;
+    let body = |radius: f32, bottom: f32, top: f32| Hull {
+        radius,
+        bottom,
+        top,
+        reach: radius,
+    };
+    let capsule = body(0.25, -0.5, 0.5);
+    let upright = Quat::IDENTITY;
+    let on_its_side = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+    let near = |a: f32, b: f32| (a - b).abs() < 1e-5;
+    assert!(near(depth_below(&capsule, upright), 0.5));
+    assert!(near(depth_below(&capsule, on_its_side), 0.25));
+    // An egg whose origin is its lowest point has nothing below it.
+    let egg = body(0.8, 0.0, 2.2);
+    assert!(near(depth_below(&egg, upright), 0.0));
+
+    let launched = |body: Option<Hull>| {
+        let (mut world, id) = world_with_carrier();
+        if let Some(body) = body {
+            world.carrier_bodies.insert("Capsule.ep".into(), body);
+        }
+        assert!(world.trigger_spawner_simple(id, &effective()));
+        let _ = run_for(&mut world, 1.0);
+        let launch = world.take_carrier_launches()[0];
+        let marker = world.spawner_setups[&id].position;
+        assert_eq!(launch.position, marker, "where the marker is");
+        (launch.rise, launch.ball)
+    };
+    let (up, ball) = launched(Some(capsule));
+    assert!(near(up, 0.5) && near(ball, 0.25), "{up} {ball}");
+    // No less than the ball of every other projectile, and that one without a readable model.
+    let least = crate::projectile::PROBE_RADIUS;
+    for (up, ball) in [launched(Some(egg)), launched(None)] {
+        assert!(near(up, least) && near(ball, least), "{up} {ball}");
+    }
 }
 
 /// T09-311: a carrier that never reports its end does not lose the spawnee.
