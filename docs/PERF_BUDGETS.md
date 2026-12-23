@@ -58,8 +58,9 @@ HDD is not a reference tier.
 - Sim budget: a share of one tick (share TBD). Workloads already named: 300 AI and
   500 debris on a mid-range CPU (T07-017); a horde of hundreds (T09-017, T04-023).
 - **Physics queries of the named workload (MEASURED once, section 5.7):** one tick of 300 sight rays, 300 ground probes, 100 projectile
-  casts and 20 blasts over 800 moving colliders and a 131,000-triangle terrain took **about 5.8 ms** plus **0.8 ms** to rebuild the
-  moving colliders, on one laptop that is not a reference tier. At 60 ticks per second (a tick is 16.7 ms) that is about 40 %. **No
+  casts and 20 blasts over 800 moving colliders and a 131,000-triangle terrain took **about 0.9 ms** (T07-017b; 5.8 ms when first
+  measured), and the moving colliders 0.01 ms when they did not move, on one laptop that is not a reference tier. At 60 ticks per
+  second (a tick is 16.7 ms) that is about 5 %. **No
   budget is set**: the share is still open, and the workload has no AI or gameplay in it yet.
 
 ## 4. Memory, load time, and what the original data implies
@@ -189,6 +190,21 @@ over a 200 by 200 arena, a hilly terrain of two triangles per cell, capsules and
 The workload of T07-017 is the last two rows: 300 enemies (capsules) and 500 debris (small spheres), a 131,000-triangle terrain, every
 enemy looking at the player (a ray) and probing the ground (a sphere cast down), 100 projectiles (sphere casts) and 20 explosions
 (sphere overlaps). **One tick of it costs about 6.5 ms of physics queries**, single threaded.
+
+**Measured again (T07-017b, 2026-12-24)**, same command and the same processor model, one run before and one after the change. "Before" is already far
+below the table above (which was not explained; the machine's load at the time is unknown).
+
+| Benchmark | Before | After |
+|---|---|---|
+| `physics_bvh/build/1000`, `/10000`, `/100000` | 0.20, 3.96, 62.5 ms | 0.079, 1.30, 19.5 ms |
+| `physics_bvh/nearest_hit_256_rays/1000`, `/10000`, `/100000` | 0.40, 0.51, 0.36 ms | 0.14, 0.19, 0.15 ms |
+| `physics_mesh/raycast_256/8192`, `/131072` | 0.20, 0.19 ms | 0.074, 0.071 ms (0.28 us per ray) |
+| `physics_mesh/sphere_sweep_256/8192`, `/131072` | 0.33, 0.38 ms | 0.32, 0.36 ms (1.3 us per sweep) |
+| `physics_horde_tick/queries_...` | 1.25 ms | 0.90 ms |
+
+What changed: a walk keeps its nodes on the stack instead of a fresh `Vec`, a box test divides by the direction once per ray and
+gives only the distance, and the build selects the median instead of sorting (the same tree, item for item). A sphere sweep hardly gains: its
+cost is the exact test against each triangle it is offered. The findings below are of the first measurement.
 
 Findings (and what they do not say):
 
