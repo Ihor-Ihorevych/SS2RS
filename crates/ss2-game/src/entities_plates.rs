@@ -494,7 +494,7 @@ impl GameplayWorld {
         if self.carried.is_some() {
             return false;
         }
-        let Some(prop) = self.props.get_mut(&id).filter(|p| p.present()) else {
+        let Some(prop) = (self.props.get_mut(&id)).filter(|p| p.present() && !p.carried) else {
             return false;
         };
         prop.carried = true;

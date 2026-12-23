@@ -52,7 +52,8 @@ mod tests {
 
     fn world_with_info() -> (GameplayWorld, EntityId) {
         let mut world = GameplayWorld::new();
-        let info = EntityId::new(7, 0);
+        let report = world.spawn_records(&[ss2_sim::Record::new(1, "CWorldInfoEntity")]);
+        let info = report.entities[0].1.expect("a world info");
         world.music.world_info = Some(info);
         (world, info)
     }

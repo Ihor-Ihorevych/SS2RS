@@ -17,8 +17,8 @@
 //!
 //! **Stand-ins**: the pick and throw animations are not played (the item is in the hand at once
 //! and leaves at once; T09-218), the item is carried at the holder's chest height, not at the
-//! hand bone; only an item can be picked (a prop or other entity is left unsupported); the
-//! "immediately" flag and the tool argument of `macPickTool` are not read; a brain's throw with
+//! hand bone, and a prop (the crate a zixie of `2_3_branchester` brings, T09-793) keeps its turn;
+//! nothing but an item or a prop can be picked (the rest is left unsupported); the "immediately" flag and the tool argument of `macPickTool` are not read; a brain's throw with
 //! no foe goes to the closest player (the original throws at random without a target).
 //!
 //! The world holds and moves the item; the arc is the play session's, which knows the gravity
@@ -32,6 +32,7 @@ use ss2_sim::EntityId;
 use super::GameplayWorld;
 use crate::foe::Foe;
 use crate::macros::{ActionOutcome, MacroValue};
+use crate::prop_hulls::bounds_of;
 use crate::triggers::GameEvent;
 
 /// An item moved by less than this has not moved, metres.
@@ -101,7 +102,7 @@ impl GameplayWorld {
             let item = args.first().and_then(MacroValue::entity);
             if let Some(item) = item
                 && !self.is_gone(item)
-                && !self.items.contains_key(&item)
+                && !self.can_be_held(item)
             {
                 return None;
             }
@@ -128,12 +129,18 @@ impl GameplayWorld {
         Some(ActionOutcome::Done)
     }
 
+    /// Whether `id` is something a character can have in its hand: an item, or a prop in one piece.
+    fn can_be_held(&self, id: EntityId) -> bool {
+        self.items.contains_key(&id) || self.props.get(&id).is_some_and(|p| p.present())
+    }
+
     /// Character `holder` takes `item` in its hand. Nothing happens for a dead holder, an item
     /// that is gone or one somebody holds already; what the holder held before drops.
     fn pick_item(&mut self, holder: EntityId, item: EntityId) {
         if !self.puppets.get(&holder).is_some_and(|p| p.alive)
-            || !self.items.contains_key(&item)
+            || !self.can_be_held(item)
             || self.picks.is_held(item)
+            || self.props.get(&item).is_some_and(|p| p.carried)
         {
             return;
         }
@@ -141,6 +148,10 @@ impl GameplayWorld {
             self.drop_item(old);
         }
         self.picks.held.insert(item, holder);
+        if let Some(prop) = self.props.get_mut(&item) {
+            prop.carried = true;
+            prop.loose = None;
+        }
         self.carry_item(item, holder);
         // The brain hears it (`ToolPicked`) and its `HasTool` terms see it.
         if let Some(p) = self.puppets.get_mut(&holder) {
@@ -182,6 +193,15 @@ impl GameplayWorld {
         let Some(at) = self.puppets.get(&holder).map(|p| p.shoot_target()) else {
             return;
         };
+        if let Some(prop) = self.props.get_mut(&item) {
+            let middle = bounds_of(prop.hulls()).map_or(prop.position, |b| b.center());
+            let shift = at - middle;
+            if shift.length() > MOVED {
+                prop.shift(shift);
+                self.items_revision += 1;
+            }
+            return;
+        }
         let Some(runtime) = self.items.get_mut(&item) else {
             return;
         };
@@ -224,7 +244,7 @@ impl GameplayWorld {
         let held: Vec<(EntityId, EntityId)> =
             self.picks.held.iter().map(|(&i, &h)| (i, h)).collect();
         for (item, holder) in held {
-            if !self.items.contains_key(&item) {
+            if !self.can_be_held(item) {
                 self.picks.held.remove(&item);
             } else if self.puppets.get(&holder).is_some_and(|p| p.alive) {
                 self.carry_item(item, holder);
@@ -253,6 +273,11 @@ impl GameplayWorld {
         };
         if let Some(p) = self.puppets.get_mut(&holder) {
             p.moments.note_picked_tool_gone();
+        }
+        if let Some(prop) = self.props.get_mut(&item) {
+            prop.carried = false;
+            prop.tumbling = true;
+            self.drop_prop(item, velocity);
         }
         if let Some(runtime) = self.items.get_mut(&item) {
             runtime.body.launch(velocity, false);
