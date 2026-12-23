@@ -77,7 +77,13 @@ The binary's enumeration table (value, name): **-1 `DMT_NONE`**, 1 `DMT_PIERCING
 3. if the ratio exceeds 1 before clamping, the time of the last freezing damage := now; clamp the ratio to [0, 1];
 4. **if the ratio is exactly 1**: period := 1 / *R* (1 s when *R* is 0); if `now - last damage time > period`: last damage time += period; inflict **1 point of `DMT_COLD` (15)** on the player (the damage entry of section 3).
 
-So a player must stay **Tf seconds** in a damaging zone to freeze completely, thaws in **Tu seconds**, and then loses **R points per second** (steady rate, one point every 1/*R* s, catching up the schedule rather than resetting it). **Numbers (script section 5; high):** `ppp_fFreezeTime` **30 s in `player.ep` and `santa.ep`, 60 s in `playerpuppet.ep` and `playerpuppet_dm.ep`**; `ppp_fUnfrezeTime` **5 s**; `ppp_fFreezingDamagePerSec` **1.5**; `ppp_fFreezingExhalePeriod` **3 s** (the breath puffs of `UpdateFreezingExhalation`, not read). Which file applies to which player (the 30 s and 60 s files) is open (**T01-309**). The ratio also drives the freezing HUD element (`hud-classes-special.md`).
+So a player must stay **Tf seconds** in a damaging zone to freeze completely, thaws in **Tu seconds**, and then loses **R points per second** (steady rate, one point every 1/*R* s, catching up the schedule rather than resetting it). **Numbers (script section 5; high):** `ppp_fFreezeTime` **30 s in `player.ep` and `santa.ep`, 60 s in `playerpuppet.ep` and `playerpuppet_dm.ep`**; `ppp_fUnfrezeTime` **5 s**; `ppp_fFreezingDamagePerSec` **1.5**; `ppp_fFreezingExhalePeriod` **3 s**.
+
+**Which file a player uses** (T01-309; `CPuppetEntity::GetPuppetParameters`, **high**). The file is named after the entity's class without the leading `C` and the trailing `Entity`: every player puppet loads **`Databases/EntityParams/PlayerPuppet.ep`**, and in a deathmatch-type session the name's `.ep` is replaced by `_DM.ep`. Both freeze in **60 s**, so a player always takes 60 s. The **30 s** files (`player.ep`, `santa.ep`) are parameters of characters that are chosen by a character id, not by the player's class (**medium**).
+
+**The breath** (`UpdateFreezingExhalation`, called from the player's step; **medium**). Only for a live player who has the breath effect object. The effect is kept at the player's view origin. When the freezing ratio is above 0 and more than the exhale period has passed since the last puff: the effect (`en_pefExhalation`) is restarted with the values 1.0 and **the ratio** (which of the effect's properties the second one scales was not read), and the sound (`en_pbsExhalation`) is played on the player's sound source at **volume = the ratio** (clamped to 0 to 1).
+
+**The frost on the screen** (`CFreezingHudElement::Render`; **medium**). Nothing at ratio 0. Otherwise, on a 640 x 480 screen, each of the element's `fhep_ctMaxCount` sprites (held to 30 to 300) takes numbers from the random generator seeded by the sprite's index, so it is the same every frame: an angle (a random number times a full turn) and *r* (the square of another random number). The sprite is drawn only when **r <= ratio**, centred at **(320, 240) + (1 - r) x 400** pixels in the direction of the angle. Its side is `min + (max - min) x rand x (ratio - r)` (`fhep_fMinSize`, `fhep_fMaxSize`), and its colour is `fhep_gradColorOverLife` read at **ratio - r**. So frost starts outside the screen edges and creeps towards the middle, each flake growing and becoming more opaque as the player freezes further.
 
 **Data (script section 3; all 23 damagers).** `6_3_snow_base`: one cold zone (a box of **262.4 x 158.7 x 262.4 m** around the outdoor area) and 5 healing boxes (3.0 x 81.3 x 4.6, 28.3 x 6.7 x 30.9, 3.3 x 3.7 x 4.9, 6.9 x 5.9 x 8.0, 8.1 x 5.9 x 7.2 m); `6_4_alliance_headquarters`: one cold zone (**908.4 x 97.7 x 993.8 m**) and 15 healing boxes of 4 to 37 m. So **2 damaging and 21 healing**; the healing boxes are shelters. `ep_edtType` is 0 in all. Box sizes are as stored (relative to the damager's placement).
 
@@ -123,8 +129,7 @@ The lethal hit is stopped by invulnerability only for types **22** and **23** (t
 
 ## Open questions
 
-1. **Which parameter file** (30 s or 60 s freezing) each player uses, the breath puffs and the freezing HUD. **T01-309.**
-2. Run-time confirmation: killer periods, instant kill against god mode, freezing times. T01-174.
+1. Run-time confirmation: killer periods, instant kill against god mode, freezing times. T01-174.
 
 ## Test vectors
 
