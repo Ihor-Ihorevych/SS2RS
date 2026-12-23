@@ -729,13 +729,14 @@ impl CombatParticles {
         };
         for puppet in burning {
             let points = bones(puppet);
-            let height = puppet
+            // The top of its model's box, which `AddFlame` reads the size at (T09-350).
+            let top = puppet
                 .params_path
                 .as_deref()
                 .and_then(|p| self.puppet(p, play.vfs))
-                .map_or(2.0, |p| p.height)
+                .map_or(2.0, |p| p.top)
                 * puppet.stretch;
-            let middle = puppet.transform.transform_point3(Vec3::ZERO) + Vec3::Y * (height * 0.5);
+            let middle = puppet.transform.transform_point3(Vec3::ZERO) + Vec3::Y * (top * 0.5);
             let place = |bone: Option<usize>| bone.and_then(|b| points.get(b)).copied();
             let mut flames = self.flames.remove(&puppet.entity).unwrap_or_default();
             while flames.len() > puppet.flames {
@@ -766,7 +767,7 @@ impl CombatParticles {
                 let handle = play.system.spawn(
                     effect,
                     owner_at(position, Quat::IDENTITY),
-                    look.size(height, roll),
+                    look.size(top, roll),
                     self.roll(),
                     true,
                     false,

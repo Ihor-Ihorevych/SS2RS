@@ -1257,6 +1257,12 @@ picks one by distance, not by screen coverage (`docs/LOD.md`). New:
 The view's zoom factor (`tan(horizontal fov / 2)`) is inferred from the reciprocal of the factor the crumbs' draw distance
 takes (amendment 31); the original's cull distance and fade-out are not built.
 
+### Amendment 52: error scopes and the GPU report (T04-001b)
+
+- `Renderer::checked(what, work)` and `Renderer::gpu_problems()` are new: `work` runs with out-of-memory and validation errors caught and logged
+  (one clear line each) instead of reaching wgpu's panicking handler. The renderer's own start-up is inside such a scope.
+- `ss2_render::gpu::gpu_report()` returns the lines of `ss2-app --gpu-report`: the adapters, the features each offers, the renderer's device and what it falls short of.
+
 ## Open questions
 
 - How single-player and co-op choose their start (T01-210). Until then `start()` uses the first spawn point.
