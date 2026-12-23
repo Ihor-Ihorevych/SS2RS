@@ -41,6 +41,7 @@ mod author.
 
 ### Fixed
 
+- The enemies' rolling balls roll by their own spin, slip on ice, and knock other enemies aside instead of passing through them.
 - With an enemy multiplier the first enemy of a fight no longer takes a place under the level's limit, as in the original.
 - NETRICSA's first message of a chapter is heard again when the chapter starts over after a death.
 - A level's command to a group of enemies reaches the rest of the group when some of them are dead already.

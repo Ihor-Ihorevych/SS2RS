@@ -5758,7 +5758,8 @@ impl GameplayWorld {
             .values()
             .filter(|p| p.present() && !p.walks_free())
         {
-            if puppet.walks_on_ground() {
+            // T09-795: nor do they walk into a rolling ball.
+            if puppet.walks_on_ground() || puppet.vigour.is_ball() {
                 crowd.add_puppet(
                     puppet.entity.to_u64(),
                     crate::hull::Body {
@@ -6845,13 +6846,13 @@ impl GameplayWorld {
                     self.rides.ball_push_rule(puppet.params_path.as_deref());
                 puppet.vigour.note_ball(push_damage, push_rest, own_top);
                 // T09-297: after a push the motor rests, and the ball rolls on as it was set going.
-                let driven = if puppet.vigour.motor_resting(dt) {
-                    puppet.vigour.velocity()
+                let spin = if puppet.vigour.motor_resting(dt) {
+                    puppet.vigour.spin()
                 } else {
-                    crate::ball_drive::steer(puppet.vigour.velocity(), way, top, accel, dt)
+                    crate::ball_drive::turned(puppet.vigour.spin(), way, top, accel, dt)
                 };
                 let radius = (-puppet.hull.bottom).max(puppet.hull.radius.min(0.5));
-                let (to, mut velocity) = crate::ball_drive::roll(
+                let (to, mut velocity, spin) = crate::ball_drive::roll(
                     physics,
                     (
                         self.rides.ball_surface(puppet.params_path.as_deref()),
@@ -6859,7 +6860,7 @@ impl GameplayWorld {
                     ),
                     self.gravity,
                     from,
-                    driven,
+                    (puppet.vigour.velocity(), spin),
                     radius,
                     dt,
                 );
@@ -6873,6 +6874,7 @@ impl GameplayWorld {
                     velocity = (kept - from) / dt;
                 }
                 puppet.vigour.set_velocity(velocity);
+                puppet.vigour.set_spin(spin);
                 kept
             } else if puppet.walks_on_ground() {
                 // T09-130: the feelers and the de-blocking turn the step, then the hull keeps the
