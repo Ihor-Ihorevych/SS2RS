@@ -38,13 +38,13 @@ fn cube(mass: f32) -> PropMechanism {
     }
 }
 
-/// Props made from `records` (1 m boxes of 100 kg, `HEAVY` ones of 400 kg) over a floor at y = 0.
+/// Props made from `records` (1 m boxes of 100 kg, `HEAVY` ones of 600 kg) over a floor at y = 0.
 fn world(records: &[Record]) -> (GameplayWorld, QueryWorld, Vec<EntityId>) {
     let mut world = GameplayWorld::new();
     world.set_gravity(Vec3::new(0.0, -30.0, 0.0));
     let report = world.spawn_records(records);
     let ids: Vec<EntityId> = report.entities.iter().filter_map(|&(_, e)| e).collect();
-    for (path, m) in [(BOX, cube(100.0)), (HEAVY, cube(400.0))] {
+    for (path, m) in [(BOX, cube(100.0)), (HEAVY, cube(600.0))] {
         world
             .prop_mechanisms
             .insert((path.into(), DEFAULT_MECHANISM.into()), Ok(m));
@@ -118,6 +118,35 @@ fn a_shot_knocks_a_crate_along_the_floor() {
 }
 
 #[test]
+fn the_floors_friction_decides_whether_he_can_push_a_prop() {
+    let (mut world, mut physics, ids) = world(&[prop(2, [0.0, 0.5, 0.0], HEAVY)]);
+    // 600 kg under 30 m/s2 against his 7,500 N: it moves under a coefficient of 0.41.
+    let floor = TriMesh::new(
+        &[
+            Vec3::new(-100.0, 0.0, -100.0),
+            Vec3::new(100.0, 0.0, -100.0),
+            Vec3::new(100.0, 0.0, 100.0),
+            Vec3::new(-100.0, 0.0, 100.0),
+        ],
+        &[0, 2, 1, 0, 3, 2],
+    )
+    .unwrap();
+    physics
+        .set_static(floor, vec![ss2_physics::query::PhysMaterialId(1); 2])
+        .unwrap();
+    physics.set_dynamic(world.colliders());
+    for (friction, moves) in [(0.983, false), (0.173, true)] {
+        world.surfaces = crate::free_body::SurfaceTable::new(vec![crate::free_body::Surface {
+            friction,
+            bounce: 0.5,
+        }]);
+        world.push_prop(ids[0], Vec3::X, 7.5, DT, &physics);
+        let woken = world.props[&ids[0]].loose.is_some_and(|b| b.is_awake());
+        assert_eq!(woken, moves, "floor friction {friction}");
+    }
+}
+
+#[test]
 fn walking_into_a_crate_pushes_it_and_a_heavy_one_stays() {
     let (mut world, mut physics, ids) = world(&[
         prop(1, [0.0, 0.5, 0.0], BOX),
@@ -125,7 +154,7 @@ fn walking_into_a_crate_pushes_it_and_a_heavy_one_stays() {
     ]);
     for _ in 0..60 {
         for &id in &ids {
-            world.push_prop(id, Vec3::X, 7.5, DT);
+            world.push_prop(id, Vec3::X, 7.5, DT, &physics);
         }
         physics.set_dynamic(world.colliders());
         world.step_props(&physics, DT);
@@ -203,7 +232,7 @@ fn a_prop_on_a_joint_is_not_pushed() {
         .get_mut(&ids[0])
         .unwrap()
         .receive_damage(shot(Vec3::X));
-    world.push_prop(ids[0], Vec3::X, 7.5, DT);
+    world.push_prop(ids[0], Vec3::X, 7.5, DT, &physics);
     run(&mut world, &mut physics, 1.0);
     assert_eq!(at(&world, ids[0]), Vec3::new(0.0, 0.5, 0.0));
 }

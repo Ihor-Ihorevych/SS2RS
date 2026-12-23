@@ -29,7 +29,6 @@
 use ss2_core::math::Vec3;
 use ss2_sim::EntityId;
 
-use crate::free_body::FRICTION;
 use crate::player_hull::PLAYER_HULL_RADIUS;
 use crate::projectile::{DamageHit, DamageType};
 use crate::solid_bodies::PLAYER_DRIVE;
@@ -82,12 +81,13 @@ pub fn hit_impulse(hit: &DamageHit) -> Vec3 {
 /// How much faster a prop of `mass` kilograms that presses on the floor with `weight` newtons (its
 /// weight less what the water carries) becomes in `dt` seconds when the player pushes it at `wanted`
 /// metres per second and it already goes `along` that way: his drive over its mass, up to his speed.
-/// A prop whose friction ([`FRICTION`] times `weight`) his drive does not beat does not move; the
-/// friction of one that does is taken by its body's own contact as it slides.
+/// A prop whose friction (`friction`, the coefficient of its surface on the floor's, times
+/// `weight`) his drive does not beat does not move; the friction of one that does is taken by its
+/// body's own contact as it slides.
 #[must_use]
-pub fn push_kick(mass: f32, weight: f32, along: f32, wanted: f32, dt: f32) -> f32 {
+pub fn push_kick(mass: f32, weight: f32, friction: f32, along: f32, wanted: f32, dt: f32) -> f32 {
     if !(mass > 0.0 && mass.is_finite() && dt > 0.0 && dt.is_finite() && wanted > along)
-        || FRICTION * weight.max(0.0) >= PLAYER_DRIVE
+        || friction * weight.max(0.0) >= PLAYER_DRIVE
     {
         return 0.0;
     }

@@ -183,3 +183,33 @@ fn a_hull_has_the_volume_of_its_shape() {
     assert!((can.volume() - std::f32::consts::TAU).abs() < 1e-4);
     assert!((volume_of(&[cube, cube]) - 2.0).abs() < 1e-6);
 }
+
+#[test]
+fn a_hull_takes_its_shapes_material_then_its_parts_then_the_templates() {
+    let own = |s: &str| Some(s.to_string());
+    let template = own("template.mat");
+    let template = template.as_ref();
+    assert_eq!(
+        hull_material(own("shape.mat"), own("part.mat"), template),
+        own("shape.mat")
+    );
+    assert_eq!(
+        hull_material(None, own("part.mat"), template),
+        own("part.mat")
+    );
+    assert_eq!(hull_material(None, None, template), own("template.mat"));
+    assert_eq!(hull_material(None, None, None), None);
+}
+
+#[test]
+fn the_shipped_barrels_body_is_the_steel_of_its_hull() {
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let read = |p: &str| {
+        use ss2_vfs::Vfs;
+        vfs.read(&ss2_vfs::VfsPath::new(p).ok()?).ok()
+    };
+    let bytes = read("Content/SeriousSam2/Models/Generic/Objects/Barrel_08/Barrel.mdl").unwrap();
+    let material = body_material(&bytes, DEFAULT_MECHANISM, &read).unwrap();
+    assert!(material.ends_with("Steel.mat"), "{material}");
+}
