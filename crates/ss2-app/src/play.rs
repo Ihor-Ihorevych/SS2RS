@@ -326,6 +326,14 @@ impl Levels {
         Some(nfo.get("LOADING_SCREEN").unwrap_or_default().to_string())
     }
 
+    /// The model that stands on the loading screen of level `id` (T10-046); `None` when its `.nfo` names none.
+    pub(crate) fn loading_model(&self, id: &str) -> Option<crate::loading_model::ModelInfo> {
+        let game = self.game.as_ref()?;
+        let level = game.levels().iter().find(|l| l.id == id)?;
+        let nfo = ss2_vfs::Nfo::parse(&game.vfs().read(&level.nfo).ok()?).ok()?;
+        crate::loading_model::ModelInfo::read(&nfo)
+    }
+
     /// The display name of `id`.
     pub(crate) fn name_of(&self, id: &str) -> String {
         self.entries()

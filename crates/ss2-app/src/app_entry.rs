@@ -7,6 +7,7 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use ss2_game::combat_fx::ProjectileSource;
+use ss2_platform_api::{InputEvent, KeyCode, PlatformEvent, TouchPhase};
 use ss2_render::Renderer;
 use ss2_render_api::scene_data::TextureData;
 use ss2_ui::Rect;
@@ -30,6 +31,33 @@ const SOUND_WAIT: Duration = Duration::from_secs(5);
 pub(super) const READING_SHARE: f32 = 0.6;
 /// The share of the entry's part of the bar that the textures fill.
 const TEXTURE_SHARE: f32 = 0.3;
+
+/// "Please press a key to continue" (T10-046): the original starts a level that is loaded when the player says so.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StartKey {
+    /// The level starts by itself.
+    Off,
+    /// The level is still being entered; it will ask.
+    Wanted,
+    /// Everything is ready and the screen asks.
+    Asked,
+}
+
+/// Whether `input` is a press of anything that can be pressed.
+fn is_press(input: &InputEvent) -> bool {
+    match *input {
+        InputEvent::Key {
+            key,
+            pressed,
+            repeat,
+        } => pressed && !repeat && key != KeyCode::F12,
+        InputEvent::MouseButton { pressed, .. } | InputEvent::GamepadButton { pressed, .. } => {
+            pressed
+        }
+        InputEvent::Touch { phase, .. } => phase == TouchPhase::Started,
+        _ => crate::movie_screen::is_skip_input(input),
+    }
+}
 
 /// One thing to read and upload.
 enum Step {
@@ -90,6 +118,11 @@ impl Entry {
     /// The textures it holds, for an entry that starts over.
     pub(super) fn into_textures(self) -> Vec<TextureData> {
         self.textures
+    }
+
+    /// Whether nothing is left to read or upload.
+    fn finished(&self) -> bool {
+        self.upload.is_none() && self.steps.is_empty()
     }
 
     /// The loading bar, 0 to 1.
@@ -281,6 +314,21 @@ impl super::App {
         matches!(&self.phase, Some(super::Phase::Playing(p)) if p.entry.is_some())
     }
 
+    /// The input while the loaded level waits for a key. `true` when it was taken.
+    pub(super) fn start_event(&mut self, event: &PlatformEvent) -> bool {
+        let PlatformEvent::Input(input) = event else {
+            return false;
+        };
+        if self.start_key != StartKey::Asked || !self.entering() || !is_press(input) {
+            return false;
+        }
+        self.start_key = StartKey::Off;
+        // What is held was pressed for the screen, not for the game.
+        self.controls.release_all();
+        self.play_entry_movies();
+        true
+    }
+
     /// Let go of every finger and key when input was answered without being looked at
     /// ([`ss2_platform::system_ui::answer_input`]): the end of a press may have been in it.
     pub(super) fn forget_dropped_input(&mut self) {
@@ -329,17 +377,28 @@ impl super::App {
         };
         let combo = combo_option(self.combo_weapons, &self.state.settings);
         let bodies = self.coop.is_some() || playing.session.renders_in_third_person();
-        if entry
-            .frame(renderer, vfs, playing, &mut self.sound, combo, bodies)
-            .map_err(|e| format!("cannot upload {}: {e}", playing.name))?
+        let asked = self.start_key == StartKey::Asked && entry.finished();
+        if !asked
+            && entry
+                .frame(renderer, vfs, playing, &mut self.sound, combo, bodies)
+                .map_err(|e| format!("cannot upload {}: {e}", playing.name))?
         {
-            self.forget_dropped_input();
-            return Ok(false);
+            if self.start_key == StartKey::Off {
+                self.forget_dropped_input();
+                return Ok(false);
+            }
+            self.start_key = StartKey::Asked;
         }
+        let asks = self.start_key == StartKey::Asked && entry.finished();
         self.loading_screen
             .prepare(renderer, &self.levels, &playing.level_id);
-        self.loading_screen
-            .build(&playing.name, entry.displayed(), &self.menu_view, visible);
+        self.loading_screen.build(
+            &playing.name,
+            entry.displayed(),
+            asks,
+            &self.menu_view,
+            visible,
+        );
         playing.entry = Some(entry);
         Ok(true)
     }

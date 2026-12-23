@@ -60,6 +60,7 @@ mod item_render;
 mod level_end;
 mod level_preload;
 mod level_session;
+mod loading_model;
 mod loading_screen;
 mod menu_view;
 mod minigun_sound;

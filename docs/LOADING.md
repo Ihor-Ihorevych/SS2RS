@@ -35,9 +35,14 @@ Fifteen unit tests and two doctests: the weighted mean in three configurations, 
 
 `ss2-app/src/loading_screen.rs` draws it for every load (a new game or picked level, a level change, "Restart Level", quick load and "Continue"): the picture the level's `.nfo` names in `LOADING_SCREEN` (else `LoadingScreens/Default.tex`) over the whole window, `Menu/LevelLoadingOverlay.tex` (blank in the 2.100 patch) and `Menu/SeriousSam2Logo.tex`, the bar, "Loading..." and the level's name, placed by the numbers of `Menus/CMSLoading.rsc` on a 640 by 480 screen stretched to 16:9. The level loads on a worker thread, which reports the world, models, textures and collision stages; the level is entered one frame after the bar is filled. Entering it (spawning, sounds, the texture upload) still runs on the main thread with that last frame on the screen.
 
+## The model, the description and the key (T10-046)
+
+The level's `.nfo` also names a model (`LOADING_MODEL`), its clip, whether it turns, how far away it is and what it is called. `loading_model.rs` draws it on the processor, on a thread of its own, into a picture the screen shows in the original's frame: the renderer's one world is being filled with the level at that time. The camera is the original's (15 degrees to the side, 20 above, 60 across, the box six tenths of the picture at a distance of 1, half a radian a second); the light is a stand-in. The level's `.dsc` text stands in the box on the left; one that is too long scrolls by itself.
+
+When everything is ready, a single-player level started from the menu waits for a key, a click, a button or a finger, and only then plays its episode and intro movies. A loaded game, a co-op game, a level named on the command line and a run with a frame limit start by themselves.
+
 ## Not covered (follow-up T10-046)
 
-- **Tips** and their localization (T10-011), the original skin's fonts (the built-in text is used), the model preview and the description of the level's `LOADING_MODEL`, and "Please press a key to continue" after the load (the level starts by itself).
-- **The shader and pipeline-cache warm-up** is not a stage.
+- **Tips** and their localization (T10-011).
 - **No cancellation or error display** (a failed load goes back to the level list), no per-file names, and no persistence of how long loads took last time to improve the estimate.
 - **The speed (1.5 a second), the smoothing (0.9) and the two-second wait are my numbers**, not tuned on a screen.
