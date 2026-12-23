@@ -11,6 +11,11 @@
 //! * **Height range.** One below or above the level's enemy heights dies, whatever its side and
 //!   whether it ever had a foe. Only a registered boss survives.
 //!
+//! **Our own.** Both rules leave a spawnee alone for [`SPAWN_GRACE`]; the original does so only in
+//! the first. The fighters of `1_4_approachingcity` appear at 184 to 186 m and come under the upper
+//! height of 180 m within a second: without the grace they would die as they appear. Whether they do
+//! in the original was not seen.
+//!
 //! **Not modelled.** The original moves a player out of the heights back to the chapter's place;
 //! ours keeps its own fall rule for players ([`crate::play::FALL_LIMIT`]).
 //!
@@ -30,7 +35,7 @@ use crate::senses::Sensitivity;
 
 /// `sam_fEnemyWithNoFoePurgeTime`, its default: seconds without a foe. We have no console variable.
 const PURGE_TIME: f32 = 60.0;
-/// A spawnee is left alone by the first rule for this long after it was made.
+/// A spawnee is left alone for this long after it was made.
 const SPAWN_GRACE: f32 = 5.0;
 
 /// What the two rules remember of a puppet, in the AI clock's seconds.
@@ -108,13 +113,13 @@ impl GameplayWorld {
             let Some(spawned_at) = puppet.purge.spawned_at.filter(|_| puppet.present()) else {
                 continue;
             };
+            if now - spawned_at <= SPAWN_GRACE {
+                continue;
+            }
             let out = puppet.position.y < heights.min || puppet.position.y > heights.max;
             let damage_type = if out {
                 DamageType::Abyss
-            } else if is_lost(puppet, spawned_at, now)
-                && !puppet.is_riding()
-                && !carrying.contains(id)
-            {
+            } else if is_lost(puppet, now) && !puppet.is_riding() && !carrying.contains(id) {
                 // The original's purge: the kill-all damage, which invulnerability stops.
                 DamageType::KillAllCheat
             } else {
@@ -138,9 +143,8 @@ impl GameplayWorld {
 }
 
 /// The first rule: an enemy that had a foe and has been without one for too long.
-fn is_lost(puppet: &PuppetRuntime, spawned_at: f32, now: f32) -> bool {
+fn is_lost(puppet: &PuppetRuntime, now: f32) -> bool {
     is_living_enemy(puppet)
         && puppet.blackboard.foe.is_none()
-        && now - spawned_at > SPAWN_GRACE
         && puppet.purge.foe_at.is_some_and(|at| now - at > PURGE_TIME)
 }

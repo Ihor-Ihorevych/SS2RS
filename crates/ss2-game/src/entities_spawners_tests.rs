@@ -1728,6 +1728,7 @@ fn a_spawnee_out_of_the_enemy_heights_dies() {
         });
         assert!(world.trigger_spawner_simple(id, &effective()));
         let made = run_for(&mut world, 1.0)[0].1;
+        world.ai_time = 6.0;
         let puppet = world.puppet_mut(made).unwrap();
         puppet.position.y = y;
         change(puppet);
@@ -1743,6 +1744,8 @@ fn a_spawnee_out_of_the_enemy_heights_dies() {
     assert!(!at(3, -51.0, |p| p.script.boss = true), "a boss");
     assert!(!at(4, -51.0, |_| {}), "a misc spawner's");
     assert!(!at(3, -51.0, |p| p.purge.spawned_at = None), "placed");
+    // Our own: one that appears above the height has time to come down (a fighter of `1_4`).
+    assert!(!at(3, 185.0, |p| p.purge.spawned_at = Some(2.0)), "new");
 }
 
 /// T09-794: a co-op replica removes nobody.
