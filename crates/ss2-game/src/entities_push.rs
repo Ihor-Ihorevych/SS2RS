@@ -13,7 +13,7 @@ use crate::fluids;
 use crate::free_body::{FreeBody, Surface, solid_filter};
 use crate::macros::{ActionOutcome, MacroValue};
 use crate::projectile::DamageTarget;
-use crate::prop_hulls::{bounds_of, volume_of};
+use crate::prop_hulls::bounds_of;
 use crate::prop_push::{self, Obstacle};
 
 /// The time over which a hit's impulse loads a joint, seconds (T09-229, **stand-in**): the
@@ -424,13 +424,17 @@ impl GameplayWorld {
         let Some(b) = bounds_of(prop.hulls()) else {
             return 0.0;
         };
-        let volume = volume_of(prop.hulls());
-        if self.fluids.is_empty() || volume.is_nan() || volume <= 0.0 {
+        if self.fluids.is_empty() {
             return 0.0;
         }
-        let size = b.max.y - b.min.y;
-        self.fluid_at(b.min, size).map_or(0.0, |c| {
-            fluids::lift_in(c.density, c.height_ratio(b.min.y, size), prop.mass / volume).min(1.0)
+        let material = prop
+            .model_path
+            .as_ref()
+            .and_then(|p| self.model_surfaces.get(p))
+            .copied()
+            .unwrap_or_default();
+        self.soak_at(b.min, b.max.y - b.min.y).map_or(0.0, |s| {
+            fluids::lift_in(s.density, s.ratio, material.density).min(1.0)
         })
     }
 

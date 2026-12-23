@@ -17,7 +17,7 @@ use ss2_physics::query::{ColliderId, SpatialQuery};
 use ss2_sim::EntityId;
 
 use super::{GameplayWorld, Riding, player_entity_id};
-use crate::fluids::{self, Fluid, PropSplash};
+use crate::fluids::{self, Fluid, PropSplash, Soak};
 use crate::free_body::{FreeBody, Motion, Wet, solid_filter};
 use crate::hull::Hull;
 use crate::macros::{ActionOutcome, MacroValue};
@@ -687,14 +687,7 @@ impl GameplayWorld {
             let size = bounds.half_extents() * 2.0;
             let column = |origin: Vec3| {
                 let low = origin + Vec3::new(middle.x, middle.y - size.y * 0.5, middle.z);
-                fluids::column_over(water.iter().map(|(f, m)| (f, *m)), low, size.y)
-                    .map(|c| (c, c.height_ratio(low.y, size.y), low.y))
-            };
-            let density = crate::prop_hulls::volume_of(prop.hulls());
-            let density = if prop.mass > 0.0 && density > 0.0 {
-                prop.mass / density
-            } else {
-                0.0
+                fluids::box_in(water.iter().map(|(f, m)| (f, *m)), low, size.y).map(|s| (s, low.y))
             };
             let mut own = prop
                 .model_path
@@ -718,19 +711,7 @@ impl GameplayWorld {
                     surfaces,
                 )
             } else {
-                let wet = |origin: Vec3| match column(origin) {
-                    Some((c, ratio, _)) if ratio > 0.0 => Wet {
-                        lift: fluids::lift_in(c.density, ratio, density),
-                        drag: fluids::WATER_DRAG,
-                        quadratic: fluids::quadratic_drag(
-                            c.density,
-                            ratio,
-                            density,
-                            size.min_element().max(0.1),
-                        ),
-                    },
-                    _ => Wet::DRY,
-                };
+                let wet = |origin: Vec3| Wet::of(column(origin).map(|(soak, _)| soak), own.density);
                 body.step_wet(
                     physics,
                     &hull,
@@ -750,9 +731,9 @@ impl GameplayWorld {
                 moved = true;
             }
             if !water.is_empty() {
-                let touch = column(prop.position).filter(|&(_, ratio, _)| ratio > 0.0);
+                let touch = column(prop.position);
                 if fluids::splash_due(&mut prop.water_idle, touch.is_some(), dt)
-                    && let Some((_, ratio, low)) = touch
+                    && let Some((Soak { ratio, .. }, low)) = touch
                 {
                     splashes.push(PropSplash {
                         point: Vec3::new(

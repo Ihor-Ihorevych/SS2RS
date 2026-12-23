@@ -25,13 +25,13 @@ pub(crate) mod boxes;
 
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_format_mdl::{DestructionConfig, DestructionDebris, Spread, WeightedDebris};
-use ss2_physics::controller::FluidColumn;
 use ss2_physics::geometry::Ray;
 use ss2_physics::query::{QueryFilter, SpatialQuery};
 use ss2_vfs::{Vfs, VfsPath};
 
-use crate::fluids;
-use crate::prop_hulls::{DEFAULT_MECHANISM, PropMechanism, bounds_of, volume_of};
+use crate::fluids::{self, Soak};
+use crate::free_body::Wet;
+use crate::prop_hulls::{DEFAULT_MECHANISM, PropMechanism, body_surface, bounds_of};
 
 /// A model that broke: where it stood, for the presentation to play its destruction effects.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -107,8 +107,8 @@ pub fn destruction_of(vfs: &dyn Vfs, path: &str) -> Option<DestructionConfig> {
 /// What a piece weighs against water (T07-064): its model's mechanism at stretch 1.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PieceBody {
-    /// Mass over the volume of its hulls, kilograms per cubic metre; 0 when unknown (the piece is
-    /// then not lifted).
+    /// The density of its body's material, kilograms per cubic metre ([`crate::fluids`]); 0 when
+    /// unknown (the piece is then not lifted).
     pub density: f32,
     /// The height of the box round its hulls, metres; 0 when unknown.
     pub size: f32,
@@ -121,11 +121,10 @@ pub struct PieceBody {
 }
 
 impl PieceBody {
-    /// The same for the model drawn `stretch` times its size: the mass grows with the size, the volume with its
-    /// cube.
+    /// The same for the model drawn `stretch` times its size: the mass grows with the size.
     fn at_size(self, stretch: f32) -> Self {
         Self {
-            density: self.density / (stretch * stretch),
+            density: self.density,
             size: self.size * stretch,
             mass: self.mass * stretch,
             half: self.half * stretch,
@@ -144,14 +143,9 @@ pub fn piece_body(vfs: &dyn Vfs, path: &str) -> Option<PieceBody> {
         .iter()
         .map(|h| h.place(Vec3::ZERO, Quat::IDENTITY, 1.0))
         .collect();
-    let volume = volume_of(&hulls);
     let bounds = bounds_of(&hulls)?;
     Some(PieceBody {
-        density: if mechanism.mass > 0.0 && volume > 0.0 {
-            mechanism.mass / volume
-        } else {
-            0.0
-        },
+        density: body_surface(vfs, path).unwrap_or_default().density,
         size: bounds.half_extents().y * 2.0,
         mass: mechanism.mass.max(0.0),
         half: bounds.half_extents(),
@@ -575,7 +569,7 @@ impl Debris {
         world: &dyn SpatialQuery,
         gravity: Vec3,
         dt: f32,
-        water: &dyn Fn(Vec3, f32) -> Option<FluidColumn>,
+        water: &dyn Fn(Vec3, f32) -> Option<Soak>,
     ) {
         if !(dt > 0.0 && dt.is_finite()) {
             return;
@@ -603,19 +597,12 @@ impl Debris {
             };
             let h = dt / steps as f32;
             for _ in 0..steps {
-                let (lift, drag) = p.wet(water).map_or((0.0, 0.0), |(c, ratio)| {
-                    let length = p.body.size.max(0.1);
-                    (
-                        fluids::lift_in(c.density, ratio, p.body.density),
-                        fluids::WATER_DRAG
-                            + fluids::quadratic_drag(c.density, ratio, p.body.density, length)
-                                * p.velocity.length(),
-                    )
-                });
-                p.velocity += gravity * (h * (1.0 - lift));
-                p.velocity /= 1.0 + drag * h;
+                let wet = Wet::of(p.wet(water), p.body.density);
+                let left = fluids::damping_over(wet.damping, h);
+                p.velocity += gravity * (h * (1.0 - wet.lift));
+                p.velocity *= left;
+                p.spin *= left;
                 if p.is_box() {
-                    p.spin /= 1.0 + drag * h;
                     if let Some(speed) = p.tumble(world, &statics, h)
                         && breaks_on_touch(p.toughness, speed)
                     {
@@ -687,15 +674,13 @@ impl Piece {
 
     /// The fluid the piece's box is in and the fraction of it under (`None` out of water or with
     /// no known size).
-    fn wet(&self, water: &dyn Fn(Vec3, f32) -> Option<FluidColumn>) -> Option<(FluidColumn, f32)> {
+    fn wet(&self, water: &dyn Fn(Vec3, f32) -> Option<Soak>) -> Option<Soak> {
         let size = self.body.size;
         if !size.is_finite() || size <= 0.0 {
             return None;
         }
         let feet = self.middle() - Vec3::Y * (size * 0.5);
-        let column = water(feet, size)?;
-        let ratio = column.height_ratio(feet.y, size);
-        (ratio > 0.0).then_some((column, ratio))
+        water(feet, size)
     }
 }
 
