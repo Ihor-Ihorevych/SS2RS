@@ -27,15 +27,8 @@
 //! `entities_air`): the characters on the other side (or all, with `ka_bKickAllPuppets`), the
 //! props and the breakable scenery, each once in its period, the dead spared. A character that
 //! is a kicker itself takes `ka_fKickedDamageMultiplier` of the damage. The damage is credited
-//! to the kicker.
-//!
-//! **Every other kicker** (T09-204: a walking kicker, an aircraft; the player's own ride keeps
-//! the rule above) kicks the same way, on the side of its own alignment, at the speed its mover
-//! asked of the step ([`GameplayWorld::kick_around`], called by the contact kicks of
-//! `entities_air`): the characters on the other side (or all, with `ka_bKickAllPuppets`), the
-//! props and the breakable scenery, each once in its period, the dead spared. A character that
-//! is a kicker itself takes `ka_fKickedDamageMultiplier` of the damage. The damage is credited
-//! to the kicker.
+//! to the kicker. The character it runs into takes it as its foe, whomever it fought before, when
+//! their sides may fight (T09-750, `OnTouchedByBrain`, the rank `FH_TOUCHED`).
 //!
 //! A prop that holds under the kick is thrown off as a body by the kick's impulse, swung out and raised
 //! as a character's is (T09-124; `Kick::push` with a mass of 1: the body divides by its own).
@@ -210,6 +203,9 @@ impl GameplayWorld {
                 direction: way,
                 point: centre + way * hull.radius,
             });
+            if side == Kicker::Puppet {
+                puppet.touched_by = Some(ride_target);
+            }
             out.kicked += 1;
             if died {
                 out.killed.push(puppet.target_id());

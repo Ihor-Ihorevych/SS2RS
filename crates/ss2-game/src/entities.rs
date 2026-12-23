@@ -816,6 +816,9 @@ pub struct PuppetRuntime {
     /// Who damaged it since the foe manager last looked.
     #[serde(default)]
     pub(crate) damaged_by: Option<TargetId>,
+    /// The kicker that ran into it since the foe manager last looked (T09-750).
+    #[serde(default)]
+    pub(crate) touched_by: Option<TargetId>,
     /// The session's co-op enemy strength (T09-055), set by [`GameplayWorld::set_coop_strength`]
     /// before every update from the seats that are connected right now; every hit reads it.
     #[serde(skip)]
@@ -3319,6 +3322,7 @@ impl GameplayWorld {
             kind: crate::foe::Kind::default(),
             foes: crate::foe::FoeMemory::default(),
             damaged_by: None,
+            touched_by: None,
             coop_strength: damage::CoopEnemyStrength::SOLO,
             just_spawned: false,
             examine: None,
