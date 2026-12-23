@@ -67,7 +67,7 @@ Called by the player brain's `OnBoot` with `en_cbtChapterBootType` (not in death
 |---|---|
 | 3 | the puppet's `en_slHealth` := the chapter's `en_slHealth`, `en_slArmor` := the chapter's `en_slArmor`; the ammunition is set **from the chapter** (`SetAmmoFromChapter`, 2.6) |
 | 1 | health and armour := the saved player's `ps_slHealth` and `ps_slArmor`; the 12 ammunition counts := the saved player's `ps_aslAmmoQuantity` (the copy takes `sam_ctAmmoTypes` entries from the 11-entry saved array, `players-session-classes.md` open question 2; the saved health lies directly after that array, so with a count of 12 the twelfth value, napalm, is overwritten by health when saving and read back as health: **low**, the count's value was not read, T01-115) |
-| 2 | health := the **larger** of the chapter's and the puppet's current health; armour likewise; each ammunition count := the **larger** of the current count and the count `SetAmmoFromChapter` gives |
+| 2 | health := the **larger** of the chapter's and the puppet's current health; armour likewise; each ammunition count := the **larger** of the current count and the count `SetAmmoFromChapter` gives, **except the serious bomb** (kind 8): the chapter's count is dropped, so only the bombs already held stay, and with `en_bLoseWeapons` on the chapter none at all |
 | 0 | the ammunition is copied from the puppet's current inventory; health and armour untouched |
 | 4 | nothing is set: the new inventory keeps the default (**zero ammunition**), health and armour untouched |
 
@@ -110,7 +110,7 @@ Weapons := the default weapon set; pair flags := the default pair set; all `sam_
 
 1. `AssureAmmoRatioForAllPossessedWeapons(chapter ratio)` with the chapter's `en_fAmmoRatio`: every ammunition type of a weapon the inventory holds is raised to **ratio x that type's maximum** (`samGetMaxAmmoQuantity`; the rounding was not read). (T01-115 owns the ammunition numbers.)
 2. **Hand grenades (index 4) are raised to at least `trunc(maximum(4) x ratio)`**; since `ResetAllToDefault` made them 0 this means "ratio x max".
-3. `SetAmmoValues(chapter's ammunition container)` (`en_hcaiCustomAmmoItemsAddedToPlayer`): the container's counts are **added** by the inventory's own routine (details: T01-115).
+3. `SetAmmoValues(chapter's ammunition container)` (`en_hcaiCustomAmmoItemsAddedToPlayer`): each listed kind's count is **overwritten** with the container's value (not added, not multiplied by the enemy multiplier, not clamped to the cap), so a listed count can be lower than the ratio of step 1 gave (T01-115, `players-session-classes.md` section 7.3).
 
 #### 2.7 `AddWeaponsFromPastChapters(inventory, chapter)` (medium)
 
