@@ -448,7 +448,6 @@ impl MacroHost for WorldHost<'_> {
             "macIsSinglePlayer" => Some(MacroValue::Bool(self.world.single_player)),
             // T09-540: a text effect entity's configuration, which `SetText` asks for; the
             // entity stands for it. Anything else (a variable bound to nothing too) has none.
-            // T09-540: `entities_level_flow`.
             "GetTextConfig" => Some(self.world.flow_text_config(target)),
             // T09-080: the character's `PlayAnimNet` also answers the clip's length.
             "PlayAnimNet" => {
