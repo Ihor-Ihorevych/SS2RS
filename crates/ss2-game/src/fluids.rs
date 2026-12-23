@@ -58,8 +58,6 @@ const HARD_INHALE: f32 = 0.8;
 pub const WADE_UP_TO: f32 = 0.6;
 /// Under this much in the water, a step is a step on the ground.
 pub const WADE_FROM: f32 = 0.01;
-/// A jump out of the water cries out when the wish was at least this much up.
-pub const LOUD_SWIM_JUMP: f32 = 0.75;
 
 /// A prop that touched water splashes again only after this long without touching it, seconds.
 pub const SPLASH_GAP: f32 = 0.25;

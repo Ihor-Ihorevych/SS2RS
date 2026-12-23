@@ -32,7 +32,13 @@
 //! used here, so there is no extra damping step to guess. How hard it is to pitch comes from the
 //! shapes of its body, all of one density (T09-428; a body without shapes is a solid rod as long
 //! as the rays reach).
-//! **Stand-ins**: the model turns about its origin and not about the joint, no roll; a craft whose model has no readable joint rests at the walker's own height
+//!
+//! **Bank and turning point** (T09-796): the bank is the ride's, not the suspension's
+//! ([`crate::rides::Lean`]); it is steered only while a ray touches ground ([`Suspension::loose`]).
+//! The model pitches and banks about its body's centre of mass ([`Joint::shift`]), because the
+//! joint pins no point of it. The rays have no sideways offset, so the ground never rolls it.
+//!
+//! **Stand-ins**: a craft whose model has no readable joint turns about its origin, rests at the walker's own height
 //! with the old bump stops and one smoothed ground normal.
 
 use ss2_core::math::{Quat, Vec3};
@@ -170,6 +176,9 @@ pub struct Suspension {
     /// it changes (T09-436).
     pub pitch: f32,
     pub pitch_speed: f32,
+    /// Whether neither ray met ground at the last step: the joint then holds nothing, so the
+    /// bank is not steered either (T09-796).
+    pub loose: bool,
 }
 
 impl Default for Suspension {
@@ -184,6 +193,7 @@ impl Default for Suspension {
             origin_y: None,
             pitch: 0.0,
             pitch_speed: 0.0,
+            loose: false,
         }
     }
 }
@@ -292,11 +302,13 @@ impl Suspension {
         let damper = hover.damper().min(0.25 / RAY_SLICE);
         let limit = joint.max_tilt.clamp(0.0, 1.5);
         let mut left = dt;
+        let mut loose = true;
         while left > 1e-7 {
             let h = left.min(RAY_SLICE);
             left -= h;
             let (sin, cos) = self.pitch.sin_cos();
             let (mut push, mut torque) = (0.0, 0.0);
+            loose = true;
             for (ray, ground) in joint.rays.iter().zip(ground) {
                 let Some(ground) = ground else { continue };
                 let start = origin + joint.at.y + ray.offset * sin;
@@ -304,6 +316,7 @@ impl Suspension {
                 if dist >= ray.length {
                     continue;
                 }
+                loose = false;
                 let closing = -(self.speed + ray.offset * cos * self.pitch_speed) * cos;
                 let force = (spring * (ray.length - dist) + damper * closing).max(0.0);
                 push += force * cos;
@@ -331,6 +344,7 @@ impl Suspension {
         }
         if origin.is_finite() && self.speed.is_finite() && self.pitch.is_finite() {
             self.origin_y = Some(origin);
+            self.loose = loose;
             self.offset = origin - body_y - lift;
         } else {
             *self = Self {

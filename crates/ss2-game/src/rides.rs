@@ -181,6 +181,34 @@ impl Lean {
     pub fn wanted(&self, turn: f32, side: f32) -> f32 {
         (turn - side).clamp(-1.0, 1.0) * self.max
     }
+
+    /// The bank and its speed `dt` seconds on. With `wanted`, the joint's motor takes the bank
+    /// `bank` there at the banking speed and force; with `None` (no ray of the joint touches
+    /// ground, T09-796) nothing holds the body, so it keeps the speed `speed` it has, until it
+    /// reaches `limit` radians either way.
+    #[must_use]
+    pub fn step(
+        &self,
+        (bank, speed): (f32, f32),
+        wanted: Option<f32>,
+        limit: f32,
+        dt: f32,
+    ) -> (f32, f32) {
+        let Some(wanted) = wanted else {
+            let coasted = bank + speed * dt.max(0.0);
+            let held = coasted.clamp(-limit, limit);
+            return (held, if held == coasted { speed } else { 0.0 });
+        };
+        let (change, speed) = crate::turret::spin_step(
+            bank,
+            wanted,
+            speed,
+            self.speed,
+            (self.accel, self.accel),
+            dt,
+        );
+        (bank + change, speed)
+    }
 }
 
 /// How fast a hovercraft or a rolling ball turns to the way the player looks, radians per second

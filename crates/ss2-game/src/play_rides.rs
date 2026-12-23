@@ -332,8 +332,12 @@ impl PlaySession {
         };
         let (_, rotation, _) = puppet.model_transform.to_scale_rotation_translation();
         let yaw = crate::turret::yaw_of(rotation);
-        // The walker's feet are under the body, and not under the floor.
-        let middle = puppet.position;
+        // The walker's feet are under the body, and not under the floor. A craft left pitched
+        // was moved round its mass centre (T09-796): take that back.
+        let middle = puppet.position
+            - self
+                .ride_joint(ride)
+                .map_or(Vec3::ZERO, |joint| joint.shift(yaw, rotation));
         let lift = self.gameplay.ride_lift(ride);
         let level = QueryFilter {
             dynamics: false,
@@ -385,6 +389,27 @@ impl PlaySession {
         true
     }
 
+    /// The hover joint of `ride`'s model, for a hovercraft whose joint could be read.
+    fn ride_joint(&self, ride: EntityId) -> Option<crate::hover_joint::Joint> {
+        match self.gameplay.ride_profile(ride)?.kind {
+            RideKind::Ground(Mobility { hover, .. }) => hover?.joint,
+            _ => None,
+        }
+    }
+
+    /// Where the origin of the driven ride's model stands upright: a craft with a hover joint is
+    /// drawn off it while it pitches or banks, to turn about its mass centre (T09-796).
+    fn upright_origin(&self, drive: &RideDrive) -> Option<Vec3> {
+        let at = self.gameplay.puppet(drive.ride)?.position;
+        Some(match self.ride_joint(drive.ride) {
+            Some(_) => {
+                drive.body.position
+                    + Vec3::Y * (self.gameplay.ride_lift(drive.ride) + drive.hover.offset)
+            }
+            None => at,
+        })
+    }
+
     /// Get out of the ride: the player stands at the seat's enter point.
     pub(super) fn dismount(&mut self) {
         let drive = self.drive.take();
@@ -392,17 +417,18 @@ impl PlaySession {
         if drive.is_some() {
             self.spawn_protection = self.spawn_protection.max(AFTER_RIDE_PROTECTION);
         }
+        let upright = drive.as_ref().and_then(|drive| self.upright_origin(drive));
         // T09-225: a banked hovercraft rights itself.
         if let Some(drive) = &drive
             && drive.bank != 0.0
-            && let Some(at) = self.gameplay.puppet(drive.ride).map(|p| p.position)
+            && let Some(at) = upright
         {
             self.gameplay.place_banked(drive.ride, at, drive.yaw, 0.0);
         }
         // T09-243: a hovercraft off its spring and level.
         if let Some(drive) = &drive
             && !drive.hover.is_idle()
-            && let Some(at) = self.gameplay.puppet(drive.ride).map(|p| p.position)
+            && let Some(at) = upright
         {
             let body_at = at - Vec3::Y * drive.hover.offset;
             if drive.hover.floats_on_rays() && drive.body.grounded {
@@ -410,7 +436,10 @@ impl PlaySession {
                 // its spring holds it, tilted as its rays leave it.
                 let rotation =
                     drive.hover.level() * ss2_core::math::Quat::from_rotation_y(drive.yaw);
-                let at = body_at + Vec3::Y * drive.hover.range.rest;
+                let shift = self
+                    .ride_joint(drive.ride)
+                    .map_or(Vec3::ZERO, |joint| joint.shift(drive.yaw, rotation));
+                let at = body_at + Vec3::Y * drive.hover.range.rest + shift;
                 self.gameplay.place_turned(drive.ride, at, rotation);
             } else {
                 self.gameplay
@@ -610,17 +639,24 @@ impl PlaySession {
                     };
                     let side = if side > 0.0 { step } else { 0.0 };
                     if let Some(lean) = lean {
-                        let wanted = lean.wanted(if busy { 0.0 } else { turning }, side);
-                        let (change, speed) = crate::turret::spin_step(
-                            drive.bank,
-                            wanted,
-                            drive.bank_speed,
-                            lean.speed,
-                            (lean.accel, lean.accel),
+                        let joint = hover.and_then(|h| h.joint);
+                        // T09-796: a hovercraft does not turn in place, so one that is asked
+                        // nowhere does not lean to its look.
+                        let asked = input.movement.x != 0.0 || input.movement.z != 0.0;
+                        let turn = if busy || (joint.is_some() && !asked) {
+                            0.0
+                        } else {
+                            turning
+                        };
+                        let wanted = lean.wanted(turn, side);
+                        // T09-796: in the air the joint holds nothing.
+                        let loose = joint.is_some() && drive.hover.loose;
+                        (drive.bank, drive.bank_speed) = lean.step(
+                            (drive.bank, drive.bank_speed),
+                            (!loose).then_some(wanted),
+                            joint.map_or(lean.max, |j| j.max_tilt),
                             dt,
                         );
-                        drive.bank += change;
-                        drive.bank_speed = speed;
                     }
                     if let Some(hover) = hover {
                         // T09-436: a craft on its rays tilts as its body pitches.
@@ -631,7 +667,12 @@ impl PlaySession {
                         let rotation = drive.hover.level()
                             * ss2_core::math::Quat::from_rotation_y(drive.yaw)
                             * ss2_core::math::Quat::from_rotation_z(drive.bank);
-                        let at = at + Vec3::Y * drive.hover.offset;
+                        // T09-796: it pitches and banks about its mass centre.
+                        let at = at
+                            + Vec3::Y * drive.hover.offset
+                            + hover
+                                .joint
+                                .map_or(Vec3::ZERO, |j| j.shift(drive.yaw, rotation));
                         self.gameplay.place_turned(drive.ride, at, rotation);
                     } else {
                         self.gameplay
@@ -1087,13 +1128,12 @@ impl PlaySession {
         let ride = self
             .drive
             .as_ref()
-            .map(|d| d.ride)
-            .and_then(|r| self.gameplay.puppet(r));
+            .and_then(|d| Some((self.gameplay.puppet(d.ride)?, self.upright_origin(d)?)));
         match ride {
-            Some(ride) => {
+            Some((ride, at)) => {
                 let (low, high) = ride.hit_extent();
                 crate::player_hull::PlayerHull {
-                    feet: ride.position + Vec3::Y * low,
+                    feet: at + Vec3::Y * low,
                     height: (high - low).max(crate::player_hull::PLAYER_HULL_HEIGHT),
                 }
             }
