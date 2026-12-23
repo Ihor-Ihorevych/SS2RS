@@ -30,7 +30,7 @@ pub(crate) type SceneMaker = Box<dyn Fn() -> WizardScene>;
 /// The wizard of the main menu's "Choose Game Folder...": it says why it shows, and its quit rows go back to the menu.
 pub(crate) fn from_menu() -> DataWizard {
     let mut wizard = DataWizard::new(Some(
-        "Choose another Serious Sam 2 folder. The one in use stays until a new one is chosen."
+        "SS2RSWizard.ChooseAnother=Choose another Serious Sam 2 folder. The one in use stays until a new one is chosen."
             .into(),
     ));
     wizard.set_quit_label("Back to Menu");
