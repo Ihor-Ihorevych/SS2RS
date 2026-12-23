@@ -743,7 +743,7 @@ impl WorldGpu {
                             binding: 8,
                             resource: wgpu::BindingResource::Sampler(match lightmap {
                                 // It never repeats.
-                                Some(_) => &self.samplers[0],
+                                Some(_) => &self.lightmap_sampler,
                                 None => self.sampled(shade).1,
                             }),
                         },
