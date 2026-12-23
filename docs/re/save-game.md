@@ -97,25 +97,27 @@ Before step 1 the game (the user-level wrapper) **sets the game statistics' "sav
 
 - **Temporary** members are left out everywhere: they are not collected, not copied and not written.
 - **Do-not-copy** members are left out of a copy (so of the world copy a save is made from).
-- **Do-not-save** members are left out when the object is written. **No member of any table found in the engine or the game DLL carries this bit** (907 tables, 3,607 members).
+- **Do-not-save** members are left out when the object is written. **None of the member records read carries this bit** (5,655 records of the engine and game DLLs; the member counts of the session options, the game info, the player brain and the two temporary HUD members match the other pages).
 - Members flagged `SMF_EDIT` are also left out when the engine is set to discard editor data on save; whether that setting is on for a saved game was not read.
 
-The flagged members (**all** of them; every other member, including every member of the world info and game info entities and of the player brain, is saved):
+The flagged members among the records read. No member of the world info, the game info or the session options is flagged:
 
 | Owner | Member | Flag |
 |---|---|---|
-| player puppet | `en_tmStartedLiving`, `en_hcc3rdPersonDeathCamera` | temporary |
-| puppet brain | `en_asd` (the action selection record), and `asd_pbaSelectedAction` inside it | temporary |
-| parameter, editor, debug and animation-pattern records | `he_hhepParams`, `ep_hmpeiEditInterface`, `ddc_henDebugEntity`, `pat_pavPattern` | temporary |
-| sound channel | `sc_hsslList` (its list of sounds) | do not copy |
-| vibration channel, world vibration list | `vc_hvslList`, `wo_pvslVibroList` | do not copy |
-| music stream | `ms_iBufferStart`, `ms_iBufferEnd`, `msf_slReadOffset`, `msf_iSoundSource` | temporary |
-| collision | `cd_chuActiveHulls` | do not copy |
-| world light settings | `ls_sqCubeChanges` | temporary |
+| player brain | `en_tmStartedLiving` | temporary |
+| puppet | `en_hcc3rdPersonRideCamera`, `en_hcc3rdPersonCamera`, `en_hcc3rdPersonDeathCamera` (the looked-up third-person camera handles) | temporary |
+| brain | `en_asd` (the action selection record); inside it `asd_pcbaCurrentState`, `asd_pcbaCurrentArea`, `asd_pbaSelectedAction` | temporary |
+| parameter, editor, HUD, debug, pattern records | `ep_bPreviewTiles`, `ep_pbaLocalMove`, `ep_hmpeiEditInterface`, `he_hhepParams`, `hshe_pcshepCommonParams`, `ddc_henDebugEntity`, `pat_pavPattern`, `pat_iElements`, `ssq_pspiOwner` | temporary |
 | macro thread | `mt_hmsCurrentStatement`, `mt_hmsThreadStartStatement` | temporary |
-| editor primitive, macro program | `ep_penEntity`, `ep_qvPlacement`, `mp_ctIds` | do not copy |
+| macro program, editor entity record | `mp_ctIds`, `ep_penEntity`, `ep_qvPlacement` | do not copy |
+| sound | `sc_psfFeeder`, `sc_hsslList`, `se_hsslList`, `ssl_cscChannels`, `ssl_aslListeners`, `ssl_aseEnvironments` | do not copy |
+| music stream | `ms_iBufferStart`, `ms_iBufferEnd`, `ms_slBufferFilled`, `ms_aubDataBuffer`, `ms_aubTransBuffer`, `msf_slReadOffset`, `msf_iSoundSource`, `msf_slPacketSize` | temporary |
+| vibration, movies | `vc_hvslList`, `wo_pvslVibroList`, `wo_pmslMovieList` | do not copy |
+| rendering | `rd_creRenderables`, `rd_cliLights`, `rd_plgLightGrid`, `rd_prgVisGroups`, `rd_prgRenderables`, `rd_creHiPriRenderables`, `rd_creRootRenderables` | do not copy |
+| collision | `cd_chuHulls`, `cd_pcgCollisionGrid`, `cd_chuActiveHulls` | do not copy |
+| model, animation, light caches | `an_aelEnvelopeLookupTable`, `aq_ulAge`, `maq_pmiModel`, `mi_pmicCache`, `rms_prmsMasterSurface`, `slod_ablBoneLookupTable`, `ls_sqCubeChanges`, `re_fFrozenDistance` | temporary |
 
-So a save **does not keep** the sounds that are playing in a channel, the running vibrations, or the position inside a music stream (the three follow from the flags; what a load does in their place was not read). Cameras and the world info's current camera carry no flag, so **the camera is saved**. Projectiles, debris and effects are ordinary entities of the entity list and are not marked out. A macro thread's statement handles are temporary, so a load has to find the thread's place some other way; how was not read.
+From the flags, a save **does not keep** the sounds in the channels, the running vibrations, the movie list of the world or the position inside a music stream; what a load does in their place was not read. The world info's current camera carries no flag, so which camera is active is saved. Projectiles, debris and effects are ordinary entities of the entity list and are not marked out. A macro thread keeps its place as the saved number `mt_iCurrentStatement` (the statement **handle** beside it is temporary).
 
 ### 5. What a load does
 
@@ -217,7 +219,7 @@ Ranked by what blocks an implementer. Every item that needs the running game is 
 1. **A real save.** The container version, header bytes, the stored form of `CWorldSaveData`, the real size, the real content of the entity list (which members are left out), whether the file is compressed, and whether `CWorld.18` is the only change to the world: need one `.sav`, one `.nfo`, one `.preload` and one `Profile.dat` made by the original (a few seconds of play on a machine that has the game running; numbers and structure only, never committed): **T01-090** (deps T01-038, T11-008).
 2. **Resolved (T01-091):** chapter boot types, world resetting types, level travel and `EndGameChapter` are in `chapter-restore.md` and `chapter-restore-players.md`.
 3. **The medal formula** and the per-level best list of the profile (`pls_*`): **T01-342**. The score formula and the frozen-statistics flag are in `chapter-restore-players.md` sections 5 and 5a.
-4. **What a save leaves out** is answered above from the member flags (T01-093). Still unread: the sync lists, the state of particles and pending thinks across a save and a load, how a macro thread finds its place after a load, and which entity classes are only ever made at run time.
+4. **What a save leaves out** is answered above from the member flags (T01-093). Still unread: the sync lists, the state of particles and pending thinks across a save and a load, and which entity classes are only ever made at run time.
 5. **Run-time gating**: the in-game menu sets the state of `Save game`, `Load game` and seven other gadgets from: local session or not, the local player's lives and alive state, multiplayer, online, server or client. **Which condition feeds which gadget** could not be read (the gadget names of those calls are lost in the decompiled text). The quick save checks only that the session is local; no life or alive test was found on its path. The order of the middle `.nfo` lines is also unread. **T01-094.** The load failure path, the missing level and `gs_bSaving` are resolved in sections 4 and 5.
 6. **The demo format** (message framing, the version test, the second `TIME` chunk, which messages a snapshot contains): **T01-095**; relates to `T01-031` (what state is replicated).
 7. **Profile file layout and location**: the signed-stream block size and polynomial, the string hash behind `<H>`, where `Content/` is written (user folder or install), `Profile.txt`: already **T01-081**.

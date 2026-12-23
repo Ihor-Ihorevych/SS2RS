@@ -159,7 +159,7 @@ So: entities of the **booting chapter and of later chapters**, and every entity 
 
 So after a restore **no thread, wait or script variable value from before survives**: every script starts from its beginning with its stored values. A macro entity that the boot rule of 3.3 leaves shut down has no interpreter.
 
-**Disable (step 8).** Each thread has an "active" flag, set when the thread is made, and a run of the interpreter passes over threads without it. `DisableExecution` walks all threads; the body of the walk is **lost** in the reading, so that it clears this flag is an **inference** (low). The game never calls `EnableExecution`. Since the interpreters are destroyed in step 9, the disable can only matter for events raised while the other entities are being shut down.
+**Disable (step 8).** Each thread has an "active" flag, set when the thread is made, and a run of the interpreter passes over threads without it. `DisableExecution` walks all threads; the body of the walk is **lost** in the reading, so that it clears this flag is an **inference** (low; a thread has a saved member `mt_bAllowExecution`, presumably the flag, by its name only). The game never calls `EnableExecution`. Since the interpreters are destroyed in step 9, the disable can only matter for events raised while the other entities are being shut down.
 
 **One step** (step 18, and then once per simulation step): each thread runs once, in the order of the thread list, statement after statement until a statement is not ready or the thread ends; ended threads are removed. A thread that waits for an event is passed over. On a client nothing runs. An interpreter entered more than 100 times deep logs "Inifinite recursion occured in macro program interpreter." and does not run.
 
