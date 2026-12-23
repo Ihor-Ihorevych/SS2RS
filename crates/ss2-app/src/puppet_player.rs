@@ -103,6 +103,80 @@ struct PendingFlash {
     slot: String,
 }
 
+/// What the bodies of the players are made from, read once for all of them: reading a player model's clips or a
+/// weapon's flares held the frame a player joined in, or fired in, for up to a tenth of a second.
+#[derive(Default)]
+pub(crate) struct PlayerParts {
+    /// The animation at rest of each player model, by its path (`None`: it has none).
+    animations: BTreeMap<String, Option<BodyAnimation>>,
+    /// The flashing slots of each weapon model, by the tool's path in lower case (`None`: the model has none).
+    flash_slots: BTreeMap<String, Option<Vec<FlashSlot>>>,
+}
+
+impl PlayerParts {
+    /// The animation of the player model at `path`, at rest.
+    fn animation(&mut self, vfs: &dyn Vfs, path: &str) -> Option<BodyAnimation> {
+        self.animations
+            .entry(path.to_string())
+            .or_insert_with(|| BodyAnimation::load(vfs, path, PLAYER_PARAMS))
+            .clone()
+    }
+
+    fn flashes(&mut self, vfs: &dyn Vfs, tool: &str) -> &[FlashSlot] {
+        self.flash_slots
+            .entry(tool.to_ascii_lowercase())
+            .or_insert_with(|| read_flash_slots(vfs, tool))
+            .as_deref()
+            .unwrap_or_default()
+    }
+}
+
+/// Read what the body of a player who looks like Sam needs, before one is in the game.
+pub(crate) fn preload_body(renderer: &mut Renderer, vfs: &dyn Vfs, cache: &mut PuppetModelCache) {
+    load_body(renderer, vfs, cache, PLAYER_MODEL);
+    cache.players.animation(vfs, PLAYER_MODEL);
+}
+
+/// Read what a body that holds `weapon` needs: its model in the right and the left hand and their flares.
+pub(crate) fn preload_held(
+    renderer: &mut Renderer,
+    vfs: &dyn Vfs,
+    cache: &mut PuppetModelCache,
+    weapon: u16,
+) {
+    let (right, left) = third_person::weapon_tools(vfs, weapon);
+    let tools: Vec<String> = right.into_iter().chain(left).collect();
+    cache.load_tools(renderer, vfs, &tools);
+    for tool in &tools {
+        cache.players.flashes(vfs, tool);
+    }
+}
+
+/// Read and upload the player model at `path` if it is not yet; whether it can be drawn.
+fn load_body(
+    renderer: &mut Renderer,
+    vfs: &dyn Vfs,
+    cache: &mut PuppetModelCache,
+    path: &str,
+) -> bool {
+    if !cache.models.contains_key(path) {
+        let model = load_and_upload(renderer, vfs, path);
+        cache.models.insert(path.to_string(), model);
+    }
+    cache.models[path].is_some()
+}
+
+/// The bodies of the players in `seats`: those there are go on as they were (their pose, how long they have been dead,
+/// their flashes), whoever is new gets one and whoever left loses it.
+pub(crate) fn keep_seats<K: Copy + Ord>(bodies: &mut BTreeMap<K, PlayerBody>, seats: &[K]) {
+    bodies.retain(|s, _| seats.contains(s));
+    for seat in seats {
+        bodies
+            .entry(*seat)
+            .or_insert_with(PlayerBody::for_other_player);
+    }
+}
+
 /// Sam's draws and his animation.
 #[derive(Default)]
 pub(crate) struct PlayerBody {
@@ -128,8 +202,6 @@ pub(crate) struct PlayerBody {
     fading: Option<(Vec<BoneTransform>, f32)>,
     /// The animation clock at the last update.
     clock: Option<f64>,
-    /// The flashing slots of each weapon model, by the tool's path (`None`: the model has none).
-    flash_slots: BTreeMap<String, Option<Vec<FlashSlot>>>,
     pending: Vec<PendingFlash>,
     /// The flares' textures by path, for one world generation.
     textures: BTreeMap<String, Option<TextureHandle>>,
@@ -288,18 +360,11 @@ impl PlayerBody {
     ) {
         self.shown = false;
         self.slot = None;
-        let mut load = |path: &str| {
-            if !cache.models.contains_key(path) {
-                let model = load_and_upload(renderer, vfs, path);
-                cache.models.insert(path.to_string(), model);
-            }
-            cache.models[path].is_some()
-        };
-        if !load(self.model()) && self.look.is_some() {
+        if !load_body(renderer, vfs, cache, self.model()) && self.look.is_some() {
             tracing::warn!(look = %self.look_id, "the character's model cannot be drawn: Sam instead");
             self.look = None;
             self.forget_pose();
-            load(PLAYER_MODEL);
+            load_body(renderer, vfs, cache, PLAYER_MODEL);
         }
         let Some(Some(model)) = cache.models.get(self.model()) else {
             return;
@@ -383,7 +448,7 @@ impl PlayerBody {
         };
         if !self.looked {
             self.looked = true;
-            self.animation = BodyAnimation::load(vfs, self.model(), PLAYER_PARAMS);
+            self.animation = cache.players.animation(vfs, self.model());
         }
         let alive = session.vitals().is_alive();
         if self.other_player {
@@ -639,7 +704,7 @@ impl PlayerBody {
         &mut self,
         renderer: &mut Renderer,
         vfs: &dyn Vfs,
-        cache: &PuppetModelCache,
+        cache: &mut PuppetModelCache,
         time: f32,
     ) -> Vec<GlowRun> {
         let (due, waiting): (Vec<PendingFlash>, Vec<PendingFlash>) =
@@ -658,13 +723,10 @@ impl PlayerBody {
             let Some((world, _)) = self.tool_world(cache, &path) else {
                 continue;
             };
-            let slots = self
-                .flash_slots
-                .entry(path.to_ascii_lowercase())
-                .or_insert_with(|| read_flash_slots(vfs, &path));
-            let Some(slot) = slots
+            let Some(slot) = cache
+                .players
+                .flashes(vfs, &path)
                 .iter()
-                .flatten()
                 .find(|s| s.name.eq_ignore_ascii_case(&flash.slot))
             else {
                 continue;
@@ -799,6 +861,21 @@ mod remote_flash_tests {
             ..PlayerBody::default()
         };
         assert!(body.shadow(&PuppetModelCache::new()).is_none());
+    }
+
+    #[test]
+    fn a_body_goes_on_when_the_enemies_change_and_goes_with_its_player() {
+        let mut bodies = BTreeMap::new();
+        keep_seats(&mut bodies, &[1, 2]);
+        assert!(bodies.values().all(|b| b.other_player));
+        bodies.get_mut(&1).unwrap().dead_for = 3.0;
+        // An enemy died: everybody is still there.
+        keep_seats(&mut bodies, &[1, 2]);
+        assert_eq!(bodies[&1].dead_for, 3.0, "it does not fall over again");
+        keep_seats(&mut bodies, &[2, 3]);
+        assert_eq!(bodies.keys().copied().collect::<Vec<_>>(), [2, 3]);
+        keep_seats(&mut bodies, &[1, 2, 3]);
+        assert_eq!(bodies[&1].dead_for, 0.0, "somebody else's");
     }
 
     #[test]
