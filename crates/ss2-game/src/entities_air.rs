@@ -160,15 +160,16 @@ impl Vigour {
     }
 
     /// A hit's `impulse` reaches the ball when the burst it belongs to has added up to the rule's
-    /// damage (`accumulated`): the ball is set going and its motor rests. Whether it moved.
-    pub(super) fn push(&mut self, impulse: Vec3, accumulated: i32) -> bool {
+    /// damage (`accumulated`): the ball, of `mass` kilograms, is set going and its motor rests.
+    /// Whether it moved.
+    pub(super) fn push(&mut self, impulse: Vec3, accumulated: i32, mass: f32) -> bool {
         let Some((damage, rest)) = self.ball_rule else {
             return false;
         };
         if accumulated < damage {
             return false;
         }
-        self.velocity = crate::ball_drive::pushed(self.velocity, impulse);
+        self.velocity = crate::ball_drive::pushed(self.velocity, impulse, mass);
         self.motor_rest = rest;
         true
     }

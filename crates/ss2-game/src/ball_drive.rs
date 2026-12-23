@@ -11,9 +11,9 @@
 //! material, a player's body counts as the default surface.
 //!
 //! **Stand-ins.** The level velocity alone is kept (no spin, no slip, so the slope's pull is a
-//! sliding body's, not a rolling sphere's), its own surface is the engine's default one (its
-//! model's material is not read), its mass is the same 100 kg as every puppet's here, and it
-//! passes through other puppets.
+//! sliding body's, not a rolling sphere's), and it passes through other puppets. Its surface and
+//! its mass are its model's (T09-428); one without them has the engine's default surface and the
+//! player's mass.
 //!
 //! A shot or a blast pushes it (T09-297, `ReceiveForceImpulse`): only when the hits of one burst
 //! add up to `rbpp_slAccumulatedImpulseNonBraking` (70 for an enemy's), and then its motor rests
@@ -26,18 +26,16 @@ use ss2_physics::query::{PhysMaterialId, QueryFilter, SpatialQuery};
 
 use crate::free_body::{Surface, SurfaceTable};
 
-/// A ball's own surface (**stand-in**: its model's material is not read).
-const OWN_SURFACE: Surface = Surface::DEFAULT;
-
-/// How much of its speed into a player a ball gets back: its surface's bounce times the default
-/// surface's (**stand-in**: the player's body has no material of its own here).
-pub(crate) fn player_restitution() -> f32 {
-    OWN_SURFACE.bounce * Surface::DEFAULT.bounce
+/// How much of its speed into a player a ball of surface `own` gets back: its bounce times the
+/// default surface's (**stand-in**: the player's body has no material of its own here).
+pub(crate) fn player_restitution(own: Surface) -> f32 {
+    own.bounce * Surface::DEFAULT.bounce
 }
 
-/// How much of its speed into a level surface of material `material` a ball gets back.
-fn wall_restitution(surfaces: &SurfaceTable, material: PhysMaterialId) -> f32 {
-    OWN_SURFACE.bounce * surfaces.get(material).bounce
+/// How much of its speed into a level surface of material `material` a ball of surface `own`
+/// gets back.
+fn wall_restitution(own: Surface, surfaces: &SurfaceTable, material: PhysMaterialId) -> f32 {
+    own.bounce * surfaces.get(material).bounce
 }
 
 /// How far under its middle (beyond its radius) a floor still pulls it along.
@@ -45,9 +43,6 @@ const FLOOR_REACH: f32 = 0.25;
 
 /// A floor this flat is level: no pull.
 const LEVEL_FLOOR: f32 = 0.9995;
-
-/// A ball's mass, kilograms (**stand-in**: the body's mass is not read).
-const BALL_MASS: f32 = 100.0;
 
 /// A surface whose normal rises more than this is a floor to roll over, not a wall.
 const FLOOR_NORMAL: f32 = 0.7;
@@ -59,9 +54,10 @@ pub(crate) fn steer(velocity: Vec3, way: Vec3, top: f32, accel: f32, dt: f32) ->
     level + (way * top - level).clamp_length_max(accel * dt)
 }
 
-/// `velocity` after an `impulse` (in newton seconds) hit the ball; the level part only.
-pub(crate) fn pushed(velocity: Vec3, impulse: Vec3) -> Vec3 {
-    velocity + Vec3::new(impulse.x, 0.0, impulse.z) / BALL_MASS
+/// `velocity` after an `impulse` (in newton seconds) hit the ball of `mass` kilograms; the level
+/// part only.
+pub(crate) fn pushed(velocity: Vec3, impulse: Vec3, mass: f32) -> Vec3 {
+    velocity + Vec3::new(impulse.x, 0.0, impulse.z) / mass.max(1.0)
 }
 
 /// `velocity` after meeting something whose side `normal` (a unit vector) faces the ball.
@@ -80,10 +76,10 @@ pub(crate) fn pulled(velocity: Vec3, normal: Vec3, gravity: f32, dt: f32) -> Vec
 
 /// Where a ball of `radius` with its middle at `from` is after rolling `dt` seconds at
 /// `velocity` (first pulled down the floor under it by `gravity`), and its velocity then: it
-/// bounces off the level's walls by the material it meets.
+/// bounces off the level's walls by its `own` surface and the material it meets.
 pub(crate) fn roll<S: SpatialQuery>(
     physics: &S,
-    surfaces: &SurfaceTable,
+    (own, surfaces): (Surface, &SurfaceTable),
     gravity: f32,
     from: Vec3,
     velocity: Vec3,
@@ -117,7 +113,11 @@ pub(crate) fn roll<S: SpatialQuery>(
     let reached = hit.distance - radius;
     (
         from + way * reached.clamp(0.0, length),
-        bounce(velocity, normal, wall_restitution(surfaces, hit.material)),
+        bounce(
+            velocity,
+            normal,
+            wall_restitution(own, surfaces, hit.material),
+        ),
     )
 }
 

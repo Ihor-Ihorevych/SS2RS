@@ -797,3 +797,36 @@ fn a_body_with_its_head_in_a_ceiling_is_put_under_it() {
         "never under the floor: {put:?}"
     );
 }
+
+/// T09-428: the moment of inertia of a body of simple shapes, against the textbook's.
+#[test]
+fn the_inertia_of_shapes_is_the_textbooks() {
+    let shape = |kind: i64, centre: Vec3, size: [f32; 3]| Primitive {
+        kind,
+        centre,
+        axes: [Vec3::X, Vec3::Y, Vec3::Z],
+        size,
+        part: 0,
+    };
+    let near = |got: Option<f32>, want: f32| {
+        let got = got.unwrap();
+        assert!((got - want).abs() < want * 1e-3, "{got}, not {want}");
+    };
+    // A ball of radius 2 (its middle anywhere), a box 1 by 2 by 3, a rod 6 long.
+    let ball = shape(0, Vec3::new(5.0, 1.0, 0.0), [4.0, 0.0, 0.0]);
+    near(inertia_about(&[ball], Vec3::X), 0.4 * 4.0);
+    let slab = shape(1, Vec3::ZERO, [1.0, 2.0, 3.0]);
+    near(inertia_about(&[slab], Vec3::X), (4.0 + 9.0) / 12.0);
+    near(inertia_about(&[slab], Vec3::Y * 7.0), (1.0 + 9.0) / 12.0);
+    let rod = shape(3, Vec3::ZERO, [0.2, 6.0, 0.0]);
+    near(inertia_about(&[rod], Vec3::X), 36.0 / 12.0 + 0.01 / 4.0);
+    near(inertia_about(&[rod], Vec3::Y), 0.01 / 2.0);
+    // A capsule with no straight part is a ball.
+    let bead = shape(2, Vec3::ZERO, [4.0, 4.0, 0.0]);
+    near(inertia_about(&[bead], Vec3::Z), 0.4 * 4.0);
+    // Two balls 6 m apart along Z turn about the point between them, but not about their line.
+    let two = [-3.0, 3.0].map(|z| shape(0, Vec3::new(0.0, 0.0, z), [2.0, 0.0, 0.0]));
+    near(inertia_about(&two, Vec3::X), 9.0 + 0.4);
+    near(inertia_about(&two, Vec3::Z), 0.4);
+    assert_eq!(inertia_about(&[], Vec3::X), None);
+}

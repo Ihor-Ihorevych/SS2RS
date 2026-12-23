@@ -1772,7 +1772,8 @@ impl DamageTarget for PuppetRuntime {
             // T09-297: a rolling ball is a body of the physics: the hit's impulse sets it going if
             // the burst it belongs to is hard enough, and it is not moved by hand.
             let impulse = knockback / damage::KNOCKBACK_METRES_PER_IMPULSE;
-            self.vigour.push(impulse, self.accumulated_damage);
+            let mass = self.mass.unwrap_or(crate::solid_bodies::PLAYER_MASS);
+            self.vigour.push(impulse, self.accumulated_damage, mass);
         } else if !outcome.died && !self.script.boss {
             // A shot does not move a living puppet (the knock-back by damage is deathmatch's); the
             // impulses of the burst, added up, may knock it out, and then push it.
@@ -6852,7 +6853,10 @@ impl GameplayWorld {
                 let radius = (-puppet.hull.bottom).max(puppet.hull.radius.min(0.5));
                 let (to, mut velocity) = crate::ball_drive::roll(
                     physics,
-                    &self.surfaces,
+                    (
+                        self.rides.ball_surface(puppet.params_path.as_deref()),
+                        &self.surfaces,
+                    ),
                     self.gravity,
                     from,
                     driven,

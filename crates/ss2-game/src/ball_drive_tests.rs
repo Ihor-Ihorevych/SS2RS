@@ -39,7 +39,15 @@ fn a_wall_turns_it_back() {
     let mut world = QueryWorld::new();
     world.set_static(mesh, vec![PhysMaterialId(0); 2]).unwrap();
     let table = SurfaceTable::default();
-    let (at, velocity) = roll(&world, &table, 30.0, Vec3::ZERO, Vec3::X * 15.0, 1.5, 0.2);
+    let (at, velocity) = roll(
+        &world,
+        (Surface::DEFAULT, &table),
+        30.0,
+        Vec3::ZERO,
+        Vec3::X * 15.0,
+        1.5,
+        0.2,
+    );
     assert!((at.x - 1.5).abs() < 1e-3, "{at}");
     assert!((velocity.x + 4.5).abs() < 1e-3, "{velocity}");
     // A springier material gives more back.
@@ -53,9 +61,32 @@ fn a_wall_turns_it_back() {
             vec![PhysMaterialId(1); 2],
         )
         .unwrap();
-    let (_, bounced) = roll(&world, &springy, 30.0, Vec3::ZERO, Vec3::X * 15.0, 1.5, 0.2);
+    let (_, bounced) = roll(
+        &world,
+        (Surface::DEFAULT, &springy),
+        30.0,
+        Vec3::ZERO,
+        Vec3::X * 15.0,
+        1.5,
+        0.2,
+    );
     let back = -bounced.x / 15.0;
     assert!((back - Surface::DEFAULT.bounce).abs() < 1e-3, "{bounced}");
+    // So does a springier ball (T09-428).
+    let rubber = Surface {
+        friction: 0.5,
+        bounce: 0.75,
+    };
+    let (_, bounced) = roll(
+        &world,
+        (rubber, &springy),
+        30.0,
+        Vec3::ZERO,
+        Vec3::X * 15.0,
+        1.5,
+        0.2,
+    );
+    assert!((-bounced.x / 15.0 - 0.75).abs() < 1e-3, "{bounced}");
 }
 
 #[test]
@@ -84,7 +115,7 @@ fn it_speeds_up_rolling_down_a_slope_found_under_it() {
     let table = SurfaceTable::default();
     let (_, velocity) = roll(
         &world,
-        &table,
+        (Surface::DEFAULT, &table),
         30.0,
         Vec3::new(0.0, 0.5, 0.0),
         Vec3::ZERO,
@@ -93,4 +124,20 @@ fn it_speeds_up_rolling_down_a_slope_found_under_it() {
     );
     assert!(velocity.x < -0.5, "{velocity}");
     assert_eq!(velocity.y, 0.0);
+}
+
+/// Data-gated (T09-428): the enemy ball's mass and surface, as its model stores them.
+#[test]
+fn the_balls_model_says_how_heavy_and_how_springy_it_is() {
+    use ss2_vfs::Vfs;
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let read = |file: &str| vfs.read(&ss2_vfs::VfsPath::new(file).ok()?).ok();
+    let params = "Content/SeriousSam2/Databases/Puppets/Vehicles/RollingBall.ep";
+    let model = crate::model_clips::puppet_model_path(&vfs, params).expect("its model");
+    let mass = crate::hull::mass_from_model(&read(&model).unwrap(), &read).expect("its mass");
+    let material = crate::combat_fx_data::model_surface(&vfs, &model);
+    let surface = material.as_deref().and_then(|m| Surface::read(&vfs, m));
+    println!("ball: {mass} kg, {material:?}, {surface:?}");
+    assert!(mass >= 1.0);
 }

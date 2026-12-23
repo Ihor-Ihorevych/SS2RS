@@ -1641,3 +1641,13 @@ fn the_hosts_burst_does_not_touch_replicated_missiles() {
     assert!(!client.end_predicted_at(crate::combat_fx::ProjectileSource::NONE, at));
     assert_eq!(client.len(), 1);
 }
+
+/// The rocket's own numbers: 200 for what it touches, 2,500 for what its blast reaches.
+#[test]
+fn a_push_is_tilted_up_and_has_its_own_size() {
+    let push = tilted_impulse(Vec3::X, 0.5, 2500.0);
+    assert!((push.length() - 2500.0).abs() < 0.1);
+    assert!((push.y / push.x - 0.5).abs() < 1e-5);
+    // -1 in a file: it does not push.
+    assert_eq!(tilted_impulse(Vec3::X, 0.5, -1.0), Vec3::ZERO);
+}

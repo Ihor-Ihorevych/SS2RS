@@ -23,6 +23,7 @@ use ss2_vfs::{Vfs, VfsPath};
 
 use super::solid_glue::solid_of;
 use super::{Alignment, GameplayWorld};
+use crate::free_body::Surface;
 use crate::macros::{ActionOutcome, MacroValue};
 use crate::rides::{
     self, RideProfile, SEAT_NO_PLAYER, SEAT_NON_PLAYER_INVULNERABLE, SEAT_RIDER_DIES,
@@ -102,6 +103,9 @@ pub(super) struct RideState {
     /// The top speed each rolling ball's parameter file declares, by path: a ball nobody can sit
     /// in has no profile, and runs into the player all the same (T09-284).
     ball_speeds: BTreeMap<String, f32>,
+    /// The surface of each ball's model by its parameter file (T09-428).
+    #[serde(default)]
+    ball_surfaces: BTreeMap<String, Surface>,
     /// The acceleration each of those files declares (T09-287).
     #[serde(default)]
     ball_accels: BTreeMap<String, f32>,
@@ -195,6 +199,15 @@ impl RideState {
             .and_then(|path| self.ball_pushes.get(path))
             .copied()
             .unwrap_or((70, 0.25))
+    }
+
+    /// The surface of the ball whose parameter file is at `params_path`: its model's, else the
+    /// engine's default (T09-428).
+    pub(super) fn ball_surface(&self, params_path: Option<&str>) -> Surface {
+        params_path
+            .and_then(|path| self.ball_surfaces.get(path))
+            .copied()
+            .unwrap_or(Surface::DEFAULT)
     }
 
     /// A puppet was made from `record`: remember the riders it is placed with, to be put on it at
@@ -291,6 +304,13 @@ impl GameplayWorld {
             {
                 self.note_ball_params(&path, &params);
                 self.note_air_params(&path, &params);
+                if self.rides.ball_speeds.contains_key(&path)
+                    && let Some(surface) = crate::model_clips::puppet_model_path(vfs, &path)
+                        .and_then(|model| crate::combat_fx_data::model_surface(vfs, &model))
+                        .and_then(|material| Surface::read(vfs, &material))
+                {
+                    self.rides.ball_surfaces.insert(path.clone(), surface);
+                }
             }
             if let Some(profile) = rides::read_ride(vfs, &path) {
                 self.rides.profiles.insert(path, Arc::new(profile));
@@ -954,9 +974,10 @@ impl GameplayWorld {
                 if let Some(out) = touched
                     && let Some(puppet) = self.puppets.get_mut(&id)
                 {
+                    let own = self.rides.ball_surface(puppet.params_path.as_deref());
                     puppet
                         .vigour
-                        .rebound(-out, crate::ball_drive::player_restitution());
+                        .rebound(-out, crate::ball_drive::player_restitution(own));
                 }
             }
             let roll = self.rides.rolls.entry(id).or_insert(Roll {

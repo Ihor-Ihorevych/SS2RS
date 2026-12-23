@@ -1695,7 +1695,13 @@ impl PlaySession {
                 let amount = (e.damage * e.scale_at(distance)).trunc();
                 if amount >= 1.0 {
                     target.receive_damage(projectile::DamageHit {
-                        impulse: None,
+                        impulse: Some(
+                            projectile::tilted_impulse(
+                                (at - centre).normalize_or_zero(),
+                                e.up_ratio,
+                                e.impulse,
+                            ) * e.scale_at(distance),
+                        ),
                         amount,
                         damage_type: DamageType::Explosion,
                         dealer: blast.dealer,
