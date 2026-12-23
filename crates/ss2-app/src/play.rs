@@ -286,6 +286,11 @@ impl Levels {
         self.game.as_ref().map(GameData::vfs)
     }
 
+    /// The loose files watched in the developer mode (T02-011b).
+    pub(crate) fn loose(&self) -> Option<&ss2_vfs::LooseContent> {
+        self.game.as_ref().and_then(GameData::loose)
+    }
+
     /// The language folder the install's long texts are read from ([`GameData::set_locale`]).
     pub(crate) fn set_locale(&self, locale: &str) {
         if let Some(game) = &self.game {

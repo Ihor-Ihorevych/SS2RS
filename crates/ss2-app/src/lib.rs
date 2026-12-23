@@ -5,6 +5,7 @@
 
 mod anim_sound;
 mod app;
+mod app_hot_reload;
 mod audio_out;
 mod beam_view;
 mod blob_shadow;
@@ -152,6 +153,7 @@ pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let args = app_hot_reload::take_argument(args);
     let mode = match cli::parse_args(args) {
         Ok(mode) => mode,
         Err(message) => {

@@ -45,7 +45,7 @@ use ss2_audio_api::{
     Audio, AudioResources, Bus, Listener, PlayParams, Priority, SoundId, VoiceId, VoiceUpdate,
 };
 use ss2_core::Result;
-use ss2_vfs::Vfs;
+use ss2_vfs::{Vfs, VfsPath};
 
 use crate::bank::{BankConfig, SoundBank, SoundStatus};
 use crate::engine::{AudioEngine, EngineStatus};
@@ -176,6 +176,11 @@ impl GameAudio {
     /// The music player, to look at.
     pub fn music_player(&self) -> Option<&MusicPlayer> {
         self.player.as_ref()
+    }
+
+    /// Read the file of a sound again, if it is loaded ([`SoundBank::reload`]).
+    pub fn reload_sound(&self, path: &VfsPath) -> bool {
+        self.bank.reload(path)
     }
 
     /// Load sounds from `vfs` from now on (another game folder was chosen); the sounds and voices of the old one are dropped.

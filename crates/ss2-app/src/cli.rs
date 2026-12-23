@@ -519,6 +519,8 @@ pub const APP_HELP: &str = concat!(
     "  --name NAME            the name the other players see\n",
     "  --password WORD        the password of the co-op game to host or to join\n",
     "  --dedicated            host without playing: no window (needs the game files; type quit to stop)\n",
+    "  --hot-reload           developer mode: serve loose files of Content and read sounds and weapon numbers again\n",
+    "                         when they change\n",
     "  --log-level LEVEL      how much to log: off, error, warn, info (default), debug, trace (RUST_LOG wins)\n",
 );
 

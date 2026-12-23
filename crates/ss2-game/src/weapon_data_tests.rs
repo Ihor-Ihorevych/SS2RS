@@ -295,3 +295,21 @@ fn a_loaded_weapon_drives_a_real_machine_for_one_shot() {
     );
     assert_eq!(machine.state(), crate::weapon_state::WeaponState::Recoil);
 }
+
+#[test]
+fn a_reload_that_cannot_read_a_weapon_keeps_what_it_had() {
+    let data = WeaponData {
+        timing: WeaponTimingParams::default(),
+        ammo_kind: Some(AmmoKind::Rockets),
+        ammo_cap: 50,
+        ammo_cost: 1,
+        fuse_duration: None,
+        double_fire_delay: 0.0,
+    };
+    let mut cache = WeaponDataCache::new(false);
+    cache.insert(1, data);
+    let empty = ss2_vfs::MemoryVfs::new();
+    cache.reload(&empty);
+    assert_eq!(cache.get(&empty, 1).map(|d| d.ammo_cap), Some(50));
+    assert!(!cache.is_loaded(2), "a weapon nobody asked for is not read");
+}

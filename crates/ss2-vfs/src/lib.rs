@@ -31,6 +31,7 @@ mod locale;
 mod locate;
 #[cfg(test)]
 mod locate_tests;
+mod loose;
 mod memory;
 mod modcheck;
 mod modinstall;
@@ -59,6 +60,7 @@ pub use locate::{
     forget_choice, load_choice, parse_library_folders, parse_reg_query, resolve_startup,
     save_choice, summarize,
 };
+pub use loose::LooseContent;
 pub use memory::MemoryVfs;
 pub use modcheck::{
     Lint, ModCheckEnv, ModFinding, ModLayer, ModReport, ModSpec, ModSummary, ModUnderTest,
