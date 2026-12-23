@@ -310,9 +310,10 @@ fn a_refused_spawner_retries_every_half_second_until_a_death_hands_the_lag_back(
         0.0,
         "the dead spawnee's share is returned"
     );
-    let later = run_for(&mut world, 1.5);
+    // A multiplied enemy of 100 health comes after a second (T09-782), waited again by every attempt.
+    let later = run_for(&mut world, 3.0);
     assert_eq!(later.len(), 1, "allowed at the next attempt");
-    assert!(later[0].0 - at <= f64::from(SLOT_RETRY_SECONDS) + hops(3.0) + 2.0 * TICK);
+    assert!(later[0].0 - at <= f64::from(SLOT_RETRY_SECONDS) + 1.0 + hops(6.0) + 2.0 * TICK);
 }
 
 #[test]

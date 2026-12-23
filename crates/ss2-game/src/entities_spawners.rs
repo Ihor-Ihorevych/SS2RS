@@ -52,6 +52,7 @@ use crate::difficulty::Effective;
 use crate::spawn_shapes::{
     Formation, Launcher, MarkerList, Placement, Shape, SpawnCtx, choose_template, upright,
 };
+use crate::spawner_multiplier::{INITIAL_DELAY_SPREAD, Made, Plan, SpawnCurves, Spawnee, Stored};
 use crate::spawner_tweaks::{LevelTweaks, SpawnerTweakEffects, TweakOwner};
 
 /// What one `SetState` hop costs, in simulation seconds: the original runs each state function on
@@ -429,16 +430,16 @@ pub(super) struct SpawnerRuntime {
     /// `en_bIgnoreMax` (the "ignore max" tweak): the lag-factor gate does not refuse this spawner.
     #[serde(default)]
     ignore_max: bool,
+    /// Set for a spawner whose delays the enemy multiplier replaced (T09-782): its shortest single
+    /// delay (`en_fMinDelay`) and when it was started, by the spawner clock.
+    #[serde(default)]
+    pace: Option<(f32, f64)>,
 }
 
 /// What the tweaks of a spawner change when it starts under a multiplier (T09-345).
 struct TweakedStart {
-    no_multiplier: bool,
-    multiplier_factor: Option<f32>,
-    delay_initial: f32,
-    delay_group: f32,
     ignore_max: bool,
-    extras: Arc<SpawnExtras>,
+    extras: SpawnExtras,
 }
 
 impl TweakedStart {
@@ -466,16 +467,9 @@ impl TweakedStart {
         if let Some(y) = t.add_to_y {
             extras.add_to_y = y;
         }
-        let (initial, group) = t
-            .delays
-            .map_or((setup.delay_initial, setup.delay_group), |d| (d[2], d[1]));
         Self {
-            no_multiplier: t.no_multiplier,
-            multiplier_factor: t.multiplier_factor,
-            delay_initial: initial.max(0.0),
-            delay_group: group.max(0.0),
             ignore_max: t.ignore_max,
-            extras: Arc::new(extras),
+            extras,
         }
     }
 }
@@ -577,7 +571,10 @@ impl SpawnerRuntime {
     }
 
     /// `EntitySpawnedInternalNotification`, after the spawn events (section 8).
-    fn after_spawn_events(&mut self) {
+    fn after_spawn_events(&mut self, now: f64, curves: &SpawnCurves) {
+        if let Some((min_delay, started)) = self.pace {
+            self.delay_single = curves.single_delay((now - started) as f32, min_delay);
+        }
         let multiple = self.spawned.is_multiple_of(self.group.max(1));
         match self.kind {
             SpawnerKind::Group if multiple => {
@@ -611,6 +608,8 @@ pub(super) struct SpawnSlots {
     /// The level is one of the three arenas (`7_3` to `7_5`), whose spawners the original never
     /// multiplies (T09-560, [`is_arena_level`]).
     arena_level: bool,
+    /// How the multiplier changes a spawner ([`GameplayWorld::set_spawn_curves`], T09-782).
+    curves: SpawnCurves,
 }
 
 /// The levels whose every spawner the original's code sets to "no multiplier" before it reads the
@@ -635,6 +634,7 @@ impl Default for SpawnSlots {
             multiplier: 1,
             chapter_limit: None,
             arena_level: false,
+            curves: SpawnCurves::default(),
         }
     }
 }
@@ -682,14 +682,7 @@ impl GameplayWorld {
                         Some(RecordValue::Int(1))
                     )
             })
-            .map(|s| {
-                let base = s.ct_total.max(0) as u32;
-                if s.limit_type == 4 || self.slots.arena_level {
-                    base
-                } else {
-                    self.spawn_effective.spawn_count(base)
-                }
-            })
+            .map(|s| self.spawner_total(s, self.multiplier_plan(s).as_ref(), &self.spawn_effective))
             .sum();
         self.placed_enemies.saturating_add(spawned)
     }
@@ -740,6 +733,12 @@ impl GameplayWorld {
         self.slots.multiplier = multiplier.max(1);
     }
 
+    /// The curves an enemy multiplier sets the spawners up by (T09-782,
+    /// [`crate::spawner_multiplier`]); the retail file's until set.
+    pub fn set_spawn_curves(&mut self, curves: SpawnCurves) {
+        self.slots.curves = curves;
+    }
+
     /// Tell the world which level it is (T09-560, [`is_arena_level`]): in the three arenas the original
     /// gives every spawner the "no multiplier" result, so the count a spawner makes there never
     /// scales with the players.
@@ -769,6 +768,103 @@ impl GameplayWorld {
         ]
     }
 
+    /// Whether nothing multiplies `setup`: a "misc" spawner, an arena, a "no multiplier" tweak.
+    fn never_multiplied(&self, setup: &SpawnerSetup) -> bool {
+        setup.limit_type == 4
+            || self.slots.arena_level
+            || self.slots.multiplier >= 2 && setup.tweaks.no_multiplier
+    }
+
+    /// What the session's enemy multiplier makes of `setup` (T09-782, [`crate::spawner_multiplier`]);
+    /// `None` below a multiplier of 2 and for a spawner nothing multiplies.
+    fn multiplier_plan(&self, setup: &SpawnerSetup) -> Option<Plan> {
+        if self.slots.multiplier < 2 || self.never_multiplied(setup) {
+            return None;
+        }
+        let extras = &setup.extras;
+        let places = match (&extras.formation, &extras.launcher) {
+            (None, None) => Some(0),
+            (_, Some(Launcher::Markers { list, .. })) => Some(list.items.len()),
+            (Some(formation), _) => match &formation.shape {
+                Shape::Markers(list) => Some(list.items.len()),
+                _ => None,
+            },
+            (None, Some(Launcher::Cone { .. })) => None,
+        };
+        let stored = Stored {
+            total: setup.ct_total.max(1) as u32,
+            group: setup.ct_group.max(1) as u32,
+            single: setup.delay_single.max(0.0),
+            evil: setup.limit_type == 3,
+            launcher: extras.launcher.is_some(),
+            places: places.map(|n| n as u32),
+        };
+        Some(Plan::new(
+            &self.slots.curves,
+            self.slots.multiplier,
+            &stored,
+            &self.spawnee_of(&setup.template),
+            setup.tweaks.multiplier_factor,
+        ))
+    }
+
+    /// What `template` says about the enemy a spawner makes; its health and whether it flies come from
+    /// its parameter file ([`Self::resolve_enemy_attacks`]), the stored health is the same for all.
+    fn spawnee_of(&self, template: &Record) -> Spawnee {
+        let find = |name: &str| template.find(&MemberKey::named("SPuppetEntity", name));
+        let file = |name: &str| match find(name) {
+            Some(RecordValue::File(p) | RecordValue::Text(p)) if !p.is_empty() => Some(p.clone()),
+            _ => None,
+        };
+        let params = file("en_pppPuppetParams");
+        let stem = params
+            .as_deref()
+            .and_then(|p| p.rsplit(['/', '\\']).next())
+            .and_then(|name| name.split('.').next())
+            .unwrap_or_default();
+        let keeps_delays = ["worm", "spawner"]
+            .iter()
+            .any(|name| stem.eq_ignore_ascii_case(name));
+        let resolved = params
+            .map(|p| (p, file("en_pcbCharacterBehavior")))
+            .and_then(|key| self.resolved_cache.get(&key));
+        let health = resolved
+            .and_then(|r| r.body?.max_health)
+            .or_else(|| match find("en_slHealthMax") {
+                Some(RecordValue::Int(v)) => Some(*v as f32),
+                _ => None,
+            })
+            .unwrap_or(100.0);
+        Spawnee {
+            made: Made::of_class(&template.class),
+            health: health as i32,
+            flies: resolved
+                .and_then(|r| r.motion)
+                .is_some_and(|m| m.abilities & crate::motion::MA_FLY != 0),
+            moving_range: match find("en_fAllowedMovingRange") {
+                Some(RecordValue::Float(v)) => *v as f32,
+                _ => -1.0,
+            },
+            keeps_delays,
+        }
+    }
+
+    /// How many `setup` makes in all: `plan` times its count, else the count with the co-op step of
+    /// `effective` (1 unless a caller sets one).
+    fn spawner_total(
+        &self,
+        setup: &SpawnerSetup,
+        plan: Option<&Plan>,
+        effective: &Effective,
+    ) -> u32 {
+        let base = setup.ct_total.max(0) as u32;
+        match plan {
+            Some(plan) => base.saturating_mul(plan.times),
+            None if self.never_multiplied(setup) => base,
+            None => effective.spawn_count(base),
+        }
+    }
+
     /// Start a fresh spawner run of `kind` (shared by all four `trigger_spawner_*` methods below:
     /// section 4's command bodies all begin "only if type is 0"). Scales the design total by
     /// [`Effective::spawn_count`] (count/difficulty/player-count scaling,
@@ -792,31 +888,13 @@ impl GameplayWorld {
         let Some(setup) = self.spawner_setups.get(&spawner) else {
             return false;
         };
-        let base_total = setup.ct_total.max(0) as u32;
         // T09-345: the tweaks of `spawnertweaks.rsc` are applied by the code that sets a spawner up for a
         // multiplier, which the original skips when the multiplier is below 2 (module docs of
         // `crate::spawner_tweaks`): in a single-player game they change nothing.
         let tweaked = (self.slots.multiplier >= 2 && !setup.tweaks.is_empty())
             .then(|| TweakedStart::of(setup));
-        let no_multiplier = setup.limit_type == 4
-            || self.slots.arena_level
-            || tweaked.as_ref().is_some_and(|t| t.no_multiplier);
-        // T09-053: with the session's multiplier at 2 or more the count is the base times it, as
-        // the original's `GetMultiplier` returns; below that the older co-op count step of
-        // `effective` stays (it is 1 unless a caller sets a step).
-        let mut total = if no_multiplier {
-            base_total
-        } else if self.slots.multiplier >= 2 {
-            base_total.saturating_mul(self.slots.multiplier.unsigned_abs())
-        } else {
-            effective.spawn_count(base_total)
-        };
-        if let Some(factor) = tweaked.as_ref().and_then(|t| t.multiplier_factor)
-            && !no_multiplier
-        {
-            // **Chosen**: "reduce" and "increase multiplier" scale the multiplied count (never below 1).
-            total = ((total as f32 * factor).round().max(1.0)) as u32;
-        }
+        let plan = self.multiplier_plan(setup);
+        let total = self.spawner_total(setup, plan.as_ref(), effective);
         if total == 0 {
             return false;
         }
@@ -852,11 +930,41 @@ impl GameplayWorld {
             groups_to_spawn: u32::from(kind == SpawnerKind::Group),
             rbg_flag: false,
             ignore_max: false,
+            pace: None,
         };
+        if let Some(plan) = plan {
+            if plan.random_start {
+                runtime.delay_initial = self.spawn_fresh.next_fraction() * INITIAL_DELAY_SPREAD;
+            }
+            if let Some(cone) = plan.cone {
+                let mut extras = (*runtime.extras).clone();
+                extras.random_cone = Some(cone);
+                runtime.extras = Arc::new(extras);
+            }
+            // **Chosen:** a tweak that names the delays has the last word on them.
+            if let Some(pace) = plan.pace
+                && setup.tweaks.delays.is_none()
+            {
+                runtime.kind = SpawnerKind::Simple;
+                if let Some(alive) = pace.keep_alive {
+                    runtime.kind = SpawnerKind::MaintainGroup;
+                    runtime.group = alive;
+                }
+                runtime.delay_group = pace.group_delay;
+                runtime.delay_death = 0.0;
+                runtime.pace = Some((pace.min_delay, now));
+            }
+        }
         if let Some(tweaked) = tweaked {
-            runtime.delay_initial = tweaked.delay_initial;
-            runtime.delay_group = tweaked.delay_group;
-            runtime.extras = tweaked.extras;
+            // The cone the multiplier gave stays unless the tweak has its own.
+            let cone = runtime.extras.random_cone.clone();
+            if let Some([_, group, initial]) = setup.tweaks.delays {
+                runtime.delay_initial = initial.max(0.0);
+                runtime.delay_group = group.max(0.0);
+            }
+            let mut extras = tweaked.extras;
+            extras.random_cone = extras.random_cone.or(cone);
+            runtime.extras = Arc::new(extras);
             runtime.ignore_max = tweaked.ignore_max;
         }
         if let Some(c) = container_of(setup.limit_type)
@@ -1488,7 +1596,8 @@ impl GameplayWorld {
         let Some(i) = self.runtime_index(spawner) else {
             return;
         };
-        self.spawners[i].after_spawn_events();
+        let curves = self.slots.curves;
+        self.spawners[i].after_spawn_events(now, &curves);
         self.spawners[i].common_entry(now);
     }
 }
