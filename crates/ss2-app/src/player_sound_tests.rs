@@ -58,3 +58,18 @@ fn another_players_pickup_is_heard_only_near_and_quieter() {
     assert_eq!(other_pickup_volume(3.0), Some(OTHER_PICKUP_VOLUME));
     assert_eq!(other_pickup_volume(OTHER_PICKUP_NEAR + 1.0), None);
 }
+
+/// T09-783: a character without files of its own on this machine has Sam's voice, and a change of character is
+/// looked up once.
+#[test]
+fn who_has_no_voice_of_its_own_speaks_as_sam() {
+    let vfs = ss2_vfs::MemoryVfs::new();
+    let mut audio = NullAudio::new();
+    let mut player = PlayerAudio::new(Vec::new());
+    let other = Some(PlayerSlot(1));
+    player.speak_as(&mut audio, &vfs, [(None, ""), (other, "yollanda")]);
+    assert_eq!(player.voice_model(None), PLAYER_MODEL);
+    assert_eq!(player.voice_model(other), PLAYER_MODEL);
+    assert_eq!(player.speakers[&other].0, "yollanda");
+    assert_eq!(player.voice_model(Some(PlayerSlot(2))), PLAYER_MODEL);
+}

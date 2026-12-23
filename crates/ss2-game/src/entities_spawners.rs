@@ -49,6 +49,7 @@ use ss2_sim::{EntityId, MemberKey, Record, RecordValue, Transform, World};
 
 use super::{GameplayWorld, MAX_SPAWNS_PER_THINK};
 use crate::difficulty::Effective;
+use crate::senses::Sensitivity;
 use crate::spawn_shapes::{
     Formation, Launcher, MarkerList, Placement, Shape, SpawnCtx, choose_template, upright,
 };
@@ -446,7 +447,10 @@ impl TweakedStart {
     fn of(setup: &SpawnerSetup) -> Self {
         let t = &setup.tweaks;
         let mut extras = (*setup.extras).clone();
-        if let Some([min_pitch, max_pitch, angle_h, min_velocity, max_velocity]) = t.cone {
+        // A spawner that is not multiplied has no crowd to throw apart: the cone is dropped.
+        if let Some([min_pitch, max_pitch, angle_h, min_velocity, max_velocity]) =
+            t.cone.filter(|_| !t.no_multiplier)
+        {
             extras.random_cone = Some(Launcher::Cone {
                 min_pitch,
                 max_pitch,
@@ -803,7 +807,10 @@ impl GameplayWorld {
             &self.slots.curves,
             self.slots.multiplier,
             &stored,
-            &self.spawnee_of(&setup.template),
+            &Spawnee {
+                ignore_cant_move: setup.tweaks.ignore_cant_move,
+                ..self.spawnee_of(&setup.template)
+            },
             setup.tweaks.multiplier_factor,
         ))
     }
@@ -845,6 +852,7 @@ impl GameplayWorld {
                 Some(RecordValue::Float(v)) => *v as f32,
                 _ => -1.0,
             },
+            ignore_cant_move: false,
             keeps_delays,
         }
     }
@@ -894,6 +902,7 @@ impl GameplayWorld {
         let tweaked = (self.slots.multiplier >= 2 && !setup.tweaks.is_empty())
             .then(|| TweakedStart::of(setup));
         let plan = self.multiplier_plan(setup);
+        let times = plan.as_ref().map_or(1, |p| p.times);
         let total = self.spawner_total(setup, plan.as_ref(), effective);
         if total == 0 {
             return false;
@@ -952,15 +961,19 @@ impl GameplayWorld {
                 }
                 runtime.delay_group = pace.group_delay;
                 runtime.delay_death = 0.0;
-                runtime.pace = Some((pace.min_delay, now));
+                // One that makes no more than the level says keeps the level's wait inside a group.
+                runtime.pace = (plan.times > 1).then_some((pace.min_delay, now));
             }
         }
         if let Some(tweaked) = tweaked {
             // The cone the multiplier gave stays unless the tweak has its own.
             let cone = runtime.extras.random_cone.clone();
-            if let Some([_, group, initial]) = setup.tweaks.delays {
+            if let Some([shortest, group, initial]) = setup.tweaks.delays {
                 runtime.delay_initial = initial.max(0.0);
                 runtime.delay_group = group.max(0.0);
+                if setup.limit_type == 3 && times > 1 {
+                    runtime.pace = Some((shortest.max(0.0), now));
+                }
             }
             let mut extras = tweaked.extras;
             extras.random_cone = extras.random_cone.or(cone);
@@ -1978,7 +1991,7 @@ impl GameplayWorld {
     /// [`crate::spawner_tweaks::SpawnerTweakTable::for_level`]) into each spawner's setup. Call once after
     /// [`Self::spawn_records`]; returns how many spawners a condition matched.
     ///
-    /// A condition names its spawners by the entity id of the spawnee, the spawnee's class name or a box the
+    /// A condition names its spawners by the entity id of the spawnee, the spawnee's own name or a box the
     /// spawnee's placement is inside (strictly); the tweaks of every matching condition fold in file order, a
     /// later one of the same member winning. What they then do is decided when the spawner starts
     /// (`crate::spawner_tweaks` module docs: only under an enemy multiplier of 2 or more).
@@ -1989,11 +2002,17 @@ impl GameplayWorld {
                 Some(RecordValue::Int(v)) => Some(*v),
                 _ => None,
             };
+            let named = |name: &str| {
+                matches!(
+                    setup.template.find(&MemberKey::named("SPuppetEntity", "en_idPuppet")),
+                    Some(RecordValue::Text(own)) if own.eq_ignore_ascii_case(name)
+                )
+            };
             let mut effects = SpawnerTweakEffects::default();
             for condition in &tweaks.conditions {
                 let hit = match &condition.owner {
                     TweakOwner::Ids(ids) => id.is_some_and(|id| ids.contains(&id)),
-                    TweakOwner::Name(name) => setup.template.class.eq_ignore_ascii_case(name),
+                    TweakOwner::Name(name) => named(name),
                     TweakOwner::Location { min, max } => {
                         let p = setup.position;
                         min[0] < p.x
@@ -2212,6 +2231,54 @@ impl GameplayWorld {
         std::mem::take(&mut self.effect_events)
     }
 
+    /// What a multiplied spawner changes on the enemy it made (T09-345, T09-355): the tweaks of the
+    /// level's table that are about the enemy itself, and the long sight every multiplied flier gets (it is
+    /// thrown far out and would lose its foe). Nothing below a multiplier of 2; a multi-spawner's choice is
+    /// left as it is.
+    fn tweak_spawnee(&mut self, spawner: EntityId, id: EntityId) {
+        if self.slots.multiplier < 2 {
+            return;
+        }
+        let Some(setup) = self.spawner_setups.get(&spawner) else {
+            return;
+        };
+        let spawnee = self.spawnee_of(&setup.template);
+        if spawnee.made == Made::Other {
+            return;
+        }
+        let far_sight = spawnee.made == Made::Walker
+            && spawnee.flies
+            && setup.limit_type == 3
+            && !spawnee.keeps_delays;
+        let tweaks = setup.tweaks.clone();
+        if let Some(mode) = tweaks.barrier_collision {
+            self.set_barrier_mode(id, mode);
+        }
+        let Some(puppet) = self.puppets.get_mut(&id) else {
+            return;
+        };
+        if tweaks.null_tactics {
+            puppet.patrol.default_tactic = None;
+            puppet.patrol.desired_tactic = None;
+        }
+        if let Some(on) = tweaks.auto_patrol {
+            puppet.patrol.auto_patrol = on;
+        }
+        if let Some(speed) = tweaks.patrol_speed.filter(|s| *s > 0.0) {
+            puppet.patrol.patrol_speed = speed;
+            puppet.patrol.patrol_rotate_speed = speed;
+        }
+        if let Some(range) = tweaks.sense_range {
+            puppet.senses.sense_range = range;
+        }
+        if let Some(level) = tweaks.threat_sensitivity {
+            puppet.senses.sensitivity = Sensitivity::from_raw(level);
+        }
+        if far_sight {
+            puppet.senses.sensitivity = Sensitivity::LongSighted;
+        }
+    }
+
     /// Make the spawnee a spawner planned: the copy, its launch, its spawner link and
     /// `SpawneeAvailable` (`SpawnOneSpawnee`, spec section 9).
     fn make_spawnee(
@@ -2231,15 +2298,7 @@ impl GameplayWorld {
                 origin.rotation.w,
             ],
         )?;
-        // T09-345: the barrier mode a tweak gives the spawnee (under a multiplier of 2 or more only).
-        if self.slots.multiplier >= 2
-            && let Some(mode) = self
-                .spawner_setups
-                .get(&spawner)
-                .and_then(|s| s.tweaks.barrier_collision)
-        {
-            self.set_barrier_mode(id, mode);
-        }
+        self.tweak_spawnee(spawner, id);
         if launch.dropped {
             self.drop_prop(id, launch.velocity);
         }

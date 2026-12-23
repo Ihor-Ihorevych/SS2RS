@@ -13,7 +13,9 @@
 //! * the procedure the script asked for is replaced: everything up to 2,400 health comes one after the other,
 //!   what is stronger is kept at a small number alive at a time;
 //! * walkers without a launcher are thrown out in a cone, so that they do not stand in one another; an enemy
-//!   that may not leave its place (`ep_fAllowedMovingRange` below 4 m) is not.
+//!   that may not leave its place (`ep_fAllowedMovingRange` below 4 m) is not;
+//! * nor is that enemy multiplied: two guards cannot stand on one post. A tweak lifts this
+//!   ([`crate::spawner_tweaks::Tweak::IgnoreCantMove`]: the bone snakes of `4_2`).
 //!
 //! None of this happens below a multiplier of 2: single player and co-op at the default rules keep the level's
 //! own numbers. What is not an enemy (friends, turrets, scenery) is not multiplied.
@@ -192,6 +194,8 @@ pub struct Spawnee {
     pub flies: bool,
     /// `ep_fAllowedMovingRange`; negative for "anywhere".
     pub moving_range: f32,
+    /// It is multiplied even if it may not leave its place.
+    pub ignore_cant_move: bool,
     /// It keeps the level's delays all the same (the worm and the spawner creature).
     pub keeps_delays: bool,
 }
@@ -292,8 +296,14 @@ impl Plan {
         let walks = spawnee.made == Made::Walker;
         let pinned = (0.0..PINNED_RANGE).contains(&spawnee.moving_range);
         let thrown = !spawner.launcher && !(walks && pinned) && spawnee.made != Made::Aircraft;
+        let alone = walks && pinned && !spawnee.ignore_cant_move;
+        let times = if alone {
+            1
+        } else {
+            curves.times(multiplier, health, spawner.total, flies, factor)
+        };
         Self {
-            times: curves.times(multiplier, health, spawner.total, flies, factor),
+            times,
             pace: Some(Pace::of(curves, spawner, health)),
             random_start: walks,
             cone: thrown.then(|| cone(walks && flies, walks)),
@@ -363,6 +373,7 @@ mod tests {
             health,
             flies: false,
             moving_range: -1.0,
+            ignore_cant_move: false,
             keeps_delays: false,
         }
     }
@@ -424,7 +435,15 @@ mod tests {
             moving_range: 0.0,
             ..walker(60)
         };
-        assert!(plan(2, &ONES, &guard).cone.is_none());
+        let post = plan(2, &ONES, &guard);
+        assert!(post.cone.is_none());
+        assert_eq!(post.times, 1, "one guard to a post");
+        let freed = Spawnee {
+            ignore_cant_move: true,
+            ..guard
+        };
+        assert_eq!(plan(2, &ONES, &freed).times, 2);
+        assert!(plan(2, &ONES, &freed).cone.is_none());
         let launched = Stored {
             launcher: true,
             ..ONES
