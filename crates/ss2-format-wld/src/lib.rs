@@ -137,6 +137,13 @@ pub struct StaticModel {
     /// gives the model a dynamic shadow then (0 is the shadow baked into the lightmaps, 2 none). `false` without a
     /// record.
     pub casts_shadow: bool,
+    /// The placement's own cull distance in metres (`CStaticModelProperties.5`), `None` when the record has none
+    /// (the stored value is negative): the model draws nothing past it, and it can only shorten the model's own
+    /// distance (T04-024c).
+    pub cull_distance: Option<f32>,
+    /// The placement's own fade length in metres (`CStaticModelProperties.6`), `None` when the record has none: over
+    /// this many metres before the cull distance the model fades out instead of the mesh's own ten (T04-024c).
+    pub fade_length: Option<f32>,
 }
 
 /// What a placement's animation queue holds as the level is stored (`CModelInstance.2` → `CAnimQueue.1` →
@@ -1327,6 +1334,15 @@ struct StaticModelShadow {
     setting: i32,
 }
 
+/// A static model's cull distance and fade length, read apart: a record without them costs the cull, not the model.
+#[derive(MetaDeserialize)]
+struct StaticModelDistances {
+    #[meta(owner = "CStaticModelProperties", name = "5")]
+    cull: f32,
+    #[meta(owner = "CStaticModelProperties", name = "6")]
+    fade: f32,
+}
+
 /// Read apart from [`StaticModelEntity`]: a missing name costs the animation, not the model.
 #[derive(MetaDeserialize)]
 struct ConfiguredAnimation {
@@ -1974,6 +1990,9 @@ fn static_model(
     let instance_object = g.object(model.instance.0, &what)?;
     let instance: ModelInstance = g.typed(instance_object, &what)?;
     let (rotation, translation) = aspect.world.split();
+    let distances = record.and_then(|r| g.typed::<StaticModelDistances>(r, "").ok());
+    // A negative value is the original's "not set".
+    let own = |v: f32| (v.is_finite() && v >= 0.0).then_some(v);
     Ok(StaticModel {
         serial,
         name,
@@ -1991,6 +2010,8 @@ fn static_model(
         casts_shadow: record
             .and_then(|r| g.typed::<StaticModelShadow>(r, "").ok())
             .is_some_and(|s| s.setting == 1),
+        cull_distance: distances.as_ref().and_then(|d| own(d.cull)),
+        fade_length: distances.as_ref().and_then(|d| own(d.fade)),
     })
 }
 

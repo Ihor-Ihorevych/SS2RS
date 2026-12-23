@@ -374,8 +374,8 @@ use ss2_vfs::{Vfs, VfsPath};
 
 use crate::scene::{
     Attachment, BloomVolume, CollisionData, CollisionSurfaces, HazeVolume, Instance, LevelScene,
-    LoadProgress, LoadStage, Lods, ModelData, ModelPart, SkinnedInstance, SkinnedModelData,
-    SkyData, SpawnPoint,
+    LoadProgress, LoadStage, Lods, ModelCull, ModelData, ModelPart, SkinnedInstance,
+    SkinnedModelData, SkyData, SpawnPoint,
 };
 use frame::Frame;
 
@@ -593,6 +593,7 @@ impl LevelScene {
             entity: Some(entity),
             materials: None,
             casts_shadow: false,
+            cull: Default::default(),
         });
         Ok(())
     }
@@ -757,6 +758,7 @@ pub fn load_model_parted_by_bone(
     let model = StandaloneModel {
         model: ModelData {
             lods: Default::default(),
+            cull: None,
             name: path.as_str().to_string(),
             parts: rest,
             collision: None,
@@ -959,6 +961,7 @@ fn scene_of_world(
             entity: Some(m.serial),
             materials: None,
             casts_shadow: m.casts_shadow,
+            cull: placement_cull(m),
         });
         instance_source.push(m);
     }
@@ -1143,6 +1146,7 @@ fn scene_of_world(
                             instance.model = *index.get_or_insert_with(|| {
                                 models.push(ModelData {
                                     lods: Default::default(),
+                                    cull: models[base].cull,
                                     name: models[base].name.clone(),
                                     parts: std::mem::take(parts),
                                     collision: models[base].collision.clone(),
@@ -1549,6 +1553,14 @@ fn start_markers(world: &World) -> Vec<&Marker> {
 
 /// The heading of a rotation: the angle about +Y of its rotated -Z, 0 when it looks down -Z and
 /// positive towards -X. A rotation looking straight up or down has heading 0.
+/// The cull distance and fade length a static model's placement carries of its own (T04-024c).
+fn placement_cull(m: &ss2_format_wld::StaticModel) -> ss2_render_api::model_cull::PlacementCull {
+    ss2_render_api::model_cull::PlacementCull {
+        cull: m.cull_distance,
+        fade_length: m.fade_length,
+    }
+}
+
 fn yaw_of(rotation: Quat) -> f32 {
     let forward = rotation * Vec3::NEG_Z;
     if forward.x.abs() < 1e-6 && forward.z.abs() < 1e-6 {
@@ -1939,6 +1951,7 @@ impl Loader<'_> {
         Ok(Built {
             model: ModelData {
                 lods,
+                cull: ModelCull::from_files(mesh.distances[2], model.distances[2]),
                 name: name.to_string(),
                 parts: kept,
                 collision,
@@ -2172,6 +2185,7 @@ impl Loader<'_> {
         );
         Some(SkinnedModelData {
             lods,
+            cull: stat.cull,
             name: name.to_string(),
             skeleton,
             parts,
