@@ -76,7 +76,11 @@ fn the_medium_is_the_pose_s_answer_not_the_state_s_band_lists() {
 }
 
 fn wet(ratio: f32, density: f32) -> FluidContact {
-    FluidContact { ratio, density }
+    FluidContact {
+        ratio,
+        density,
+        ..FluidContact::default()
+    }
 }
 
 #[test]

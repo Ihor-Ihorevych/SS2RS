@@ -14,6 +14,11 @@ use crate::projectile::{DamageHit, DamageTarget, DamageType};
 use crate::triggers::Toucher;
 use ss2_physics::controller::FluidColumn;
 
+/// **Stand-ins** for a swimmer without a water record: the speed a diver swims up at, metres per
+/// second, and how fast it gets to it, metres per second squared.
+const DIVE_RISE: f32 = 2.0;
+const DIVE_ACCELERATION: f32 = 10.0;
+
 /// What the killers did in one step.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct KillerHits {
@@ -269,7 +274,8 @@ impl GameplayWorld {
     /// stands and keep it as its [`crate::entities::PuppetRuntime::fluid`] (T09-098, T09-410): the
     /// swim and dive poses, the water medium and its records and the drowning follow from it. Only
     /// a swimmer's medium changes with the water ([`crate::motion::Motion::water_pose`]); a level
-    /// with no water measures nothing.
+    /// with no water measures nothing. A living swimmer in a water pose is handed to its
+    /// [`crate::ground::Ground`], where the water's lift holds it (T09-411).
     pub fn step_fluid_contacts(&mut self) {
         let wet = !self.fluids.is_empty();
         let contacts: Vec<(EntityId, crate::motion::FluidContact)> = self
@@ -287,6 +293,10 @@ impl GameplayWorld {
                         .map_or_else(Default::default, |c| crate::motion::FluidContact {
                             ratio: c.ratio(feet.y, p.hull.radius, height),
                             density: c.density,
+                            afloat: matches!(
+                                p.ground.footing(),
+                                crate::ground::Footing::Floating { .. }
+                            ),
                         })
                 } else {
                     crate::motion::FluidContact::default()
@@ -297,6 +307,25 @@ impl GameplayWorld {
         for (id, contact) in contacts {
             if let Some(puppet) = self.puppets.get_mut(&id) {
                 puppet.fluid = contact;
+                let pose = puppet
+                    .water_pose()
+                    .filter(|_| puppet.alive && puppet.present());
+                let water = pose.map(|pose| {
+                    let env = puppet
+                        .motion
+                        .as_ref()
+                        .and_then(|m| m.environment(ss2_format_cb::Medium::Water));
+                    let rnd = crate::enemy_attacks::deterministic_unit(puppet.entity);
+                    crate::ground::Immersion {
+                        ratio: contact.ratio,
+                        density: contact.density,
+                        diving: pose == crate::motion::WaterPose::Dive,
+                        rise: env.map_or(DIVE_RISE, |e| e.speed.blend(rnd)),
+                        acceleration: env.map_or(DIVE_ACCELERATION, |e| e.acceleration),
+                        bed: None,
+                    }
+                });
+                puppet.ground.set_water(water);
             }
         }
     }

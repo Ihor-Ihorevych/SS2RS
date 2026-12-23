@@ -46,6 +46,8 @@ Applies **only when the puppet has legged parameters and its body and mechanism 
 
 The player: `ss2_game::fluids::Breath` in the player's step (T07-018). Puppets (T09-410): the same clock in `GameplayWorld::step_puppet_breath`, for every living puppet whose legged body record has a breath period, whatever its moving abilities (the dive test of section 2 asks for no pose). The damage goes through the ordinary damage rule with no attacker. Not done for puppets: the looped `Diving` sound and the two effects.
 
+**Buoyancy (T09-411).** The movement step (`LerpToDesiredVelocityAndLook`, read, medium) sets the mechanism's buoyancy multiplier only when the pose goes into, out of or between the water poses, and only a puppet with `MA_SWIM` ever gets one (a flier never does): a puppet without it has no water pose and no changed lift, so it stays on the bed and drowns. A swim or dive puppet moves in three dimensions (`MovingIn3DArea`). The engine: a living swimmer in a water pose is held by the player's lift (`ss2_physics::controller::buoyancy_lift`) instead of the floor probe (`ss2_game::ground::Immersion`): it floats about half under and walks ashore where the bed rises. **Stand-ins:** the damping of the bobbing; the swim pose is kept while a floating body touches the water; a diver swims straight up (its lift is nothing); no dive after a foe.
+
 ## Invariants
 
 1. `pbp_fKeepBreathPeriod` is 5.0 in 84 files and 60.0 in 2; none is 0 or less (script).

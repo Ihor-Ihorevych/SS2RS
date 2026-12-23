@@ -6396,7 +6396,10 @@ impl GameplayWorld {
                     let key = puppet.entity.to_u64();
                     let out = puppet.nav.drive(&NavInput {
                         graph,
-                        position: puppet.position,
+                        // T09-411: a floating puppet's route is on the bed under it.
+                        position: puppet.ground.bed().map_or(puppet.position, |y| {
+                            Vec3::new(puppet.position.x, y, puppet.position.z)
+                        }),
                         destination,
                         last_seen: puppet.blackboard.foe_last_seen,
                         now,

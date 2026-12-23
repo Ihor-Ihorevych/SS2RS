@@ -242,7 +242,7 @@ impl CorpseFall {
         let mut limp = self.limp.take().unwrap_or_else(|| {
             middle.y = middle.y.max(placed.position.y + LOWEST);
             let vertical = match self.ground.footing() {
-                Footing::Falling { speed, .. } => speed,
+                Footing::Falling { speed, .. } | Footing::Floating { speed } => speed,
                 Footing::Standing(_) | Footing::Unknown => 0.0,
             };
             Tumbler {
@@ -381,7 +381,7 @@ impl CorpseFall {
         }
         self.velocity *= (1.0 - AIR_DAMPING * dt).max(0.0);
         let fell = match self.ground.footing() {
-            Footing::Falling { speed, .. } => speed.abs(),
+            Footing::Falling { speed, .. } | Footing::Floating { speed } => speed.abs(),
             Footing::Standing(_) | Footing::Unknown => 0.0,
         };
         let to = from + self.velocity * dt;

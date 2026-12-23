@@ -205,19 +205,25 @@ pub struct FluidContact {
     pub ratio: f32,
     /// The fluid's density; 0 with no fluid.
     pub density: f32,
+    /// The puppet floats: the water holds it off the floor ([`crate::ground::Footing::Floating`]).
+    pub afloat: bool,
 }
 
 impl FluidContact {
     /// The pose this contact puts a puppet that **may swim** (`MA_SWIM`) in, if any: more than
     /// [`DIVE_FROM`] under dives, more than [`SWIM_FROM`] swims, and the fluid must be at least
     /// [`SWIM_MIN_DENSITY`] thick (`CLeggedPuppetEntity`'s movement step).
+    ///
+    /// A floating one keeps swimming as long as it touches the water: it floats at
+    /// [`SWIM_FROM`] under, the very threshold. **Stand-in** for the original, which keeps the
+    /// pose for a moment after the water last held the body.
     #[must_use]
     pub fn pose(self) -> Option<WaterPose> {
         if self.density < SWIM_MIN_DENSITY {
             None
         } else if self.ratio > DIVE_FROM {
             Some(WaterPose::Dive)
-        } else if self.ratio > SWIM_FROM {
+        } else if self.ratio > SWIM_FROM || (self.afloat && self.ratio > 0.0) {
             Some(WaterPose::Swim)
         } else {
             None
