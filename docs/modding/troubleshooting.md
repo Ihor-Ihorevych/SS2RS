@@ -38,7 +38,7 @@ three names.
 | MOD020 | warning | `REQUIRES_PATCH` is not a version. | Write `"2.100"` or `"2.100.800000"` ([example](#a-patch-the-install-does-not-have-mod020-mod021)) |
 | MOD021 | error | The install's newest patch is older than `REQUIRES_PATCH`, or the install has no patch. | Install the newer `Patch_02_*.gro` files, or lower the requirement if the mod does not really need it |
 | MOD022 | warning | An update archive (a name such as `z_Mod_Update_12_100.gro`) is named for a newer patch than the install has. This is **inferred from the name** (a guess from two shipped names, not a documented rule). | Install that patch, or ask the author |
-| MOD023 | warning | The `.mod` names a game module other than `Sam2Game`: native code this engine cannot load ([example](#a-game-module-of-your-own-mod023-mod024)). | For a data-only mod write `Sam2Game`; otherwise only the mod's content is used |
+| MOD023 | warning | The `.mod` names a game module other than `Sam2Game`: native code this engine cannot load ([example](#a-game-module-of-your-own-mod023-mod024)). | For a data-only mod write `Sam2Game`; otherwise the game does not start the mod |
 | MOD024 | warning | That module's `Bin/<Name>.dll` is not in the install (only judged when the install has a `Bin/` folder). | Copy the DLL, or name `Sam2Game` |
 | MOD030 | error | A `MODEL` names a `.mdl` that is neither in the mod nor in the game ([example](#a-file-that-does-not-exist-mod030-mod031)). | Add the model, or point `MODEL` at a game model |
 | MOD031 | warning | A `THUMBNAIL`, `LOADING_SCREEN`, `LOADING_MODEL` or movie key names a file that exists nowhere. | Add the file, or fix the path |
@@ -228,8 +228,8 @@ SS2RS mod check
 Install patch level: 2.100 (build 800000)
 
 Mod hellomod ("Hello Mod"): 1 layer, 4 files, 0 override base files
-  WARNING MOD023 content/hellomod.mod: the mod loads its own game module `HelloModGame`, native code that this engine cannot load; only its content can be used
-          -> Its gameplay changes will not run. A data-only mod names `Sam2Game` (docs/MODDING_POLICY.md).
+  WARNING MOD023 content/hellomod.mod: the mod loads its own game module `HelloModGame`, native code that this engine cannot run; the game does not start such a mod
+          -> The game does not start this mod. A data-only mod names `Sam2Game` (docs/MODDING_POLICY.md).
 
 No errors, 1 warning, 0 notes.
 ```
@@ -292,6 +292,7 @@ On the real mods of the install the doctor reports exactly this kind of finding:
 
 - A message that is not here: the codes are stable, so search for it in [Mod validation](../MOD_VALIDATION.md); if it is
   missing there too, that is a bug of the documentation.
-- A mod that passes but does nothing in the game: the game cannot load mods yet ([start here](start-here.md#what-is-supported-today-and-what-is-not)).
+- A mod that passes but does nothing in the game: switch it on (MODS on the main menu, or `--mod NAME`) and start the game again; if it is still not
+  there, the HUD names the reason at the first level (`The mod X was not started: ...`).
 - Something you think the doctor should catch (references inside `.ep` or `.mdl`, for instance): it does not look yet
   (T13-009b).

@@ -850,6 +850,8 @@ impl MenuSkin {
 mod about;
 #[path = "menu_skin_coop.rs"]
 mod coop;
+#[path = "menu_skin_mods.rs"]
+pub mod mods;
 #[path = "menu_skin_profiles.rs"]
 mod profiles;
 #[path = "menu_skin_question.rs"]

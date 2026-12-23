@@ -4,7 +4,7 @@
 //! tested once. The app adds its own developer modes (`--screenshot`, `--smoke-frames`) on top.
 //!
 //! ```text
-//! ss2-app    [--connect HOST[:PORT] | --listen] [--level NAME] [--data DIR] [--portable] [--set KEY=VALUE]...
+//! ss2-app    [--connect HOST[:PORT] | --listen] [--level NAME] [--data DIR] [--mod NAME[,NAME]...] [--portable] [--set KEY=VALUE]...
 //! ss2-server [--bind ADDR] [--level NAME] [--data DIR] [--portable] [--set KEY=VALUE]...
 //! ```
 //!
@@ -30,6 +30,10 @@ pub enum Role {
 pub struct LaunchOptions {
     /// `--data DIR`: the folder with the user's own Serious Sam 2 install.
     pub data_dir: Option<PathBuf>,
+    /// `--mod NAME[,NAME]...` (client, T13-001b): the mods to start with, first loaded first (a later one wins), by the
+    /// names of their `.mod` files with or without the ending. `Some` with no name (`--mod none`) is the plain game and
+    /// beats the saved choice and the install's own; `None` leaves the choice to those.
+    pub mods: Option<Vec<String>>,
     /// `--level NAME`: start directly in this level.
     pub level: Option<String>,
     /// `--connect HOST[:PORT]` (client): join a server.
@@ -64,9 +68,10 @@ fn invalid(detail: impl Into<String>) -> Error {
 pub fn usage(role: Role, program: &str) -> String {
     let (synopsis, specific) = match role {
         Role::Client => (
-            "[--connect HOST[:PORT] | --listen] [--level NAME] [--data DIR] [--portable] [--set KEY=VALUE]...",
+            "[--connect HOST[:PORT] | --listen] [--level NAME] [--data DIR] [--mod NAME[,NAME]...] [--portable] [--set KEY=VALUE]...",
             "  --connect HOST[:PORT]  join a server (IPv6 in brackets: [::1]:27960)\n  \
-             --listen               host a game from this client\n",
+             --listen               host a game from this client\n  \
+             --mod NAME[,NAME]...   start with these mods (`none`: the plain game); beats the saved choice\n",
         ),
         Role::Server => (
             "[--bind ADDR] [--level NAME] [--data DIR] [--portable] [--set KEY=VALUE]...",
@@ -109,6 +114,7 @@ pub fn parse_launch_options<I: IntoIterator<Item = String>>(role: Role, args: I)
             ("--portable", _) => "--portable",
             ("--listen", Role::Client) => "--listen",
             ("--data", _) => "--data",
+            ("--mod", Role::Client) => "--mod",
             ("--level", _) => "--level",
             ("--connect", Role::Client) => "--connect",
             ("--bind", Role::Server) => "--bind",
@@ -143,6 +149,7 @@ pub fn parse_launch_options<I: IntoIterator<Item = String>>(role: Role, args: I)
         match flag {
             "--data" => options.data_dir = Some(PathBuf::from(value)),
             "--level" => options.level = Some(value),
+            "--mod" => options.mods = Some(parse_mod_names(&value)?),
             "--set" => {
                 match value.split_once('=') {
                     Some((key, _)) if !key.trim().is_empty() => options.set.push(value),
@@ -165,6 +172,23 @@ pub fn parse_launch_options<I: IntoIterator<Item = String>>(role: Role, args: I)
         return Err(invalid("--connect and --listen cannot be combined"));
     }
     Ok(Parsed::Run(Box::new(options)))
+}
+
+/// The names of `--mod`: separated by commas, semicolons or white space; `none` alone is the plain game.
+fn parse_mod_names(value: &str) -> Result<Vec<String>> {
+    let names: Vec<String> = value
+        .split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+        .filter(|n| !n.is_empty())
+        .map(str::to_owned)
+        .collect();
+    match names.as_slice() {
+        [] => Err(invalid("--mod needs a mod name, or `none`")),
+        [one] if one.eq_ignore_ascii_case("none") => Ok(Vec::new()),
+        _ if names.iter().any(|n| n.eq_ignore_ascii_case("none")) => Err(invalid(
+            "--mod: `none` is the plain game and cannot be listed with other mods",
+        )),
+        _ => Ok(names),
+    }
 }
 
 fn unknown(arg: &str, role: Role) -> Error {
@@ -232,6 +256,26 @@ mod tests {
 
     fn err(role: Role, args: &[&str]) -> String {
         parse(role, args).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn mod_names_are_a_list_and_none_is_the_plain_game() {
+        assert_eq!(run(Role::Client, &[]).mods, None);
+        let o = run(Role::Client, &["--mod", "Sam2Renovation.mod,Other"]);
+        assert_eq!(
+            o.mods,
+            Some(vec!["Sam2Renovation.mod".to_owned(), "Other".to_owned()])
+        );
+        assert_eq!(
+            run(Role::Client, &["--mod=a; b"]).mods,
+            Some(vec!["a".to_owned(), "b".to_owned()])
+        );
+        assert_eq!(run(Role::Client, &["--mod", "NONE"]).mods, Some(Vec::new()));
+        assert!(err(Role::Client, &["--mod", "none,a"]).contains("none"));
+        assert!(err(Role::Client, &["--mod", ",;"]).contains("--mod"));
+        assert!(err(Role::Client, &["--mod", "a", "--mod", "b"]).contains("twice"));
+        // The dedicated server mounts no data, so it does not pretend to know the option.
+        assert!(err(Role::Server, &["--mod", "a"]).contains("--mod"));
     }
 
     #[test]
