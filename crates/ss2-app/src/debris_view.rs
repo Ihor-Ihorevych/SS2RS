@@ -230,6 +230,12 @@ impl DebrisView {
         }
     }
 
+    /// Let the level's force fields push the pieces for `dt` seconds (T09-415), before
+    /// [`Self::draw`] moves them.
+    pub(crate) fn push(&mut self, gameplay: &ss2_game::entities::GameplayWorld, dt: f32) {
+        gameplay.push_debris(&mut self.debris, dt);
+    }
+
     /// Move the pieces `dt` seconds on `world` (`water(feet, height)`: the fluid a body is in, T07-064) and add the
     /// batches that draw them to `bodies`.
     #[allow(clippy::too_many_arguments)]

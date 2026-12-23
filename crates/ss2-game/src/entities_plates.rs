@@ -33,6 +33,8 @@ const STAND_UNDER: f32 = 0.15;
 const STAND_OVER: f32 = 0.3;
 /// A movement smaller than this is not told to the renderer, metres.
 const MOVED: f32 = 1.0e-4;
+/// How much of its sliding friction holds back a ball that rolls (T09-124, **stand-in**).
+const ROLLING: f32 = 0.05;
 /// The most steps one call moves a plate.
 const MAX_STEPS: u32 = 30;
 
@@ -66,12 +68,14 @@ fn floor_follow<S: SpatialQuery + ?Sized>(
 
 /// The spin a heavy prop gets when it is thrown at `velocity` from where it was held: the
 /// impulse of a thing the grip cannot carry is applied at the grip, off its middle
-/// (`docs/re/puppet-carry-rides.md` 1.7). A lighter prop is struck at its middle and does not turn.
+/// (`docs/re/puppet-carry-rides.md` 1.7), and that of one whose flags say so. Another prop is struck
+/// at its middle and does not turn.
 fn off_centre_spin(prop: &super::props_glue::PropRuntime, velocity: Vec3) -> Vec3 {
     let Some(half) = bounds_of(prop.hulls()).map(|b| b.half_extents()) else {
         return Vec3::ZERO;
     };
-    if prop.mass < ObjectManipulation::PLAYER.max_carrying_mass || velocity.length() < 1.0e-3 {
+    let centred = prop.mass < ObjectManipulation::PLAYER.max_carrying_mass && !prop.by_grip;
+    if centred || velocity.length() < 1.0e-3 {
         return Vec3::ZERO;
     }
     // The impulse over the moment of inertia of a box, per unit mass: about a third of the sum
@@ -692,12 +696,15 @@ impl GameplayWorld {
             } else {
                 0.0
             };
-            let own = prop
+            let mut own = prop
                 .model_path
                 .as_ref()
                 .and_then(|p| self.model_surfaces.get(p))
                 .copied()
                 .unwrap_or_default();
+            if prop.is_round() {
+                own.friction *= ROLLING;
+            }
             let surfaces = self.surfaces.for_body(own);
             let to = if water.is_empty() {
                 body.step(

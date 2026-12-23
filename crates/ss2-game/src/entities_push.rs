@@ -289,24 +289,49 @@ impl GameplayWorld {
     /// Give the bodies of the props hit since the last step their impulses (over their masses);
     /// a prop that is not free forgets them. What lay on a prop that starts to move is woken too.
     pub(super) fn apply_prop_pushes(&mut self) {
-        let pushed: Vec<(EntityId, Vec3)> = self
+        let pushed: Vec<(EntityId, Vec3, Vec3)> = self
             .props
             .values_mut()
             .filter(|p| p.push != Vec3::ZERO)
-            .map(|p| (p.entity, std::mem::take(&mut p.push)))
+            .map(|p| {
+                let twist = std::mem::take(&mut p.twist);
+                (p.entity, std::mem::take(&mut p.push), twist)
+            })
             .collect();
         let mut moved = Vec::new();
-        for (id, impulse) in pushed {
+        for (id, impulse, twist) in pushed {
             let Some(mass) = self.props.get(&id).map(|p| p.mass) else {
                 continue;
             };
             self.break_joints_by(id, impulse);
             if let Some(body) = self.wake_prop(id) {
                 body.kick(impulse / mass);
+                self.start_turning(id, impulse, twist);
                 moved.extend(self.props.get(&id).and_then(|p| bounds_of(p.hulls())));
             }
         }
         self.wake_props_on(&moved);
+    }
+
+    /// The hit that gave the free prop `id` `impulse` and `twist` sets it turning, when it does
+    /// (T09-124): a ball always, one that is turning already or off the ground by the twist, one
+    /// that lies there only if the hit turns it over ([`prop_push::turns_over`]).
+    fn start_turning(&mut self, id: EntityId, impulse: Vec3, twist: Vec3) {
+        let gravity = self.gravity;
+        let Some(prop) = self.props.get_mut(&id) else {
+            return;
+        };
+        let Some(bounds) = bounds_of(prop.hulls()) else {
+            return;
+        };
+        let half = bounds.half_extents();
+        // In the air nothing has to be got over.
+        let pull = if prop.tumbling { 0.0 } else { gravity };
+        let spin = prop_push::turns_over(half, prop.mass, impulse, twist, pull);
+        if let Some(spin) = spin.or_else(|| prop.is_round().then_some(Vec3::ZERO)) {
+            prop.tumbling = true;
+            prop.spin = (prop.spin + spin).clamp_length_max(super::carry_glue::TURN_SPEED);
+        }
     }
 
     /// The free props near a player on `feet` ([`prop_push::Obstacle`]).
@@ -381,6 +406,9 @@ impl GameplayWorld {
         let by = prop_push::push_kick(mass, weight, friction, along, speed, dt);
         if by > 0.0 {
             body.kick(way * by);
+            if let Some(prop) = self.props.get_mut(&id).filter(|p| p.is_round()) {
+                prop.tumbling = true;
+            }
             let moved: Vec<Aabb> = self
                 .props
                 .get(&id)

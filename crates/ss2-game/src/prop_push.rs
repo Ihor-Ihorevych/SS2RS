@@ -18,7 +18,13 @@
 //! [`push_kick`]; [`limit`] keeps the walker from walking into the side of a prop he pushes (so he
 //! does not climb it: he pushes it, or jumps onto it).
 //!
-//! **Stand-ins, labelled.** The impulse acts at the centre (no turning); the blast of a
+//! **Turning** (T09-124). The impulse acts where the hit met the prop, so one off the middle turns
+//! it as well ([`twist`]). One that lies on the floor turns over only when the hit gives it the
+//! energy to get over its own edge or into the air ([`turns_over`]); a weaker one slides it. The
+//! body itself is still the ball of [`crate::free_body`], the turning is
+//! [`crate::entities::GameplayWorld`]'s for a thrown prop.
+//!
+//! **Stand-ins, labelled.** The energy rule stands for the solver's contacts; the blast of a
 //! projectile whose file is not known any more (one that was in the air when the game was saved) pushes
 //! with [`BLAST_IMPULSE_PER_DAMAGE`] times the damage it does; melee blows, the saw (whose impulse is 1), flames, cold and the beam do not
 //! push; the player's push acts on the box round the prop's hulls, from the side only, and only on
@@ -27,6 +33,7 @@
 //! Sim-safe: deterministic, no clock, no hash maps.
 
 use ss2_core::math::Vec3;
+use ss2_physics::geometry::Aabb;
 use ss2_sim::EntityId;
 
 use crate::player_hull::PLAYER_HULL_RADIUS;
@@ -51,6 +58,45 @@ pub const PUSH_OVER: f32 = 0.5;
 pub const TOUCH: f32 = 0.05;
 /// Props further than this from the player's feet are not looked at, metres.
 pub const NEAR: f32 = 6.0;
+
+/// A hit further than this from the box round a prop's hulls does not say where it met it (the
+/// middle of a blast, a puppet's reach), metres.
+const MET_WITHIN: f32 = 0.3;
+
+/// The angular impulse, about its middle, of `impulse` applied at `point` to a body in `bounds`
+/// (T09-124): zero for a point away from the body, whose push acts at the middle.
+#[must_use]
+pub fn twist(bounds: &Aabb, point: Vec3, impulse: Vec3) -> Vec3 {
+    let met = bounds.closest_point(point);
+    if !point.is_finite() || met.distance(point) > MET_WITHIN {
+        return Vec3::ZERO;
+    }
+    (met - bounds.center()).cross(impulse)
+}
+
+/// The spin, radians per second, of a box of half size `half` and `mass` kilograms lying on the
+/// floor under a pull of `gravity`, when `impulse` and the angular impulse `twist` about its middle
+/// turn it over; `None` when they only slide it. It turns over when the energy of its turning about
+/// its far lower edge and of its rise is more than getting over that edge takes.
+#[must_use]
+pub fn turns_over(half: Vec3, mass: f32, impulse: Vec3, twist: Vec3, gravity: f32) -> Option<Vec3> {
+    if mass.is_nan() || mass <= 0.0 || !(impulse + twist).is_finite() {
+        return None;
+    }
+    // Of a box the same all through, taken as equal about every axis.
+    let inertia = (mass * half.length_squared() * (2.0 / 9.0)).max(1.0e-3);
+    let rise = 0.5 * impulse.y.max(0.0).powi(2) / mass;
+    let level = Vec3::new(impulse.x, 0.0, impulse.z).normalize_or_zero();
+    // How far ahead of the middle the lower edge is that it would turn over.
+    let ahead = (half.x * level.x.abs()).max(half.z * level.z.abs());
+    let edge = level * ahead + Vec3::NEG_Y * half.y;
+    let over = (twist - edge.cross(impulse))
+        .dot(Vec3::Y.cross(level))
+        .max(0.0);
+    let turning = 0.5 * over * over / (inertia + mass * edge.length_squared());
+    let needed = mass * gravity.max(0.0) * (edge.length() - half.y).max(0.0);
+    (rise + turning > needed).then(|| twist / inertia)
+}
 
 /// The impulse a hit gives the body of the prop it hits, kilogram metres per second (zero for a hit
 /// that does not push).

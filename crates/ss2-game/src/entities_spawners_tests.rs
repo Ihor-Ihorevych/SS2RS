@@ -841,6 +841,7 @@ fn world_with_carrier() -> (GameplayWorld, EntityId) {
             body: crate::free_body::Surface::DEFAULT,
             source: crate::combat_fx::ProjectileSource::NONE,
             falls_under_gravity: true,
+            mass: 0.0,
             homing: false,
             add_shooter_velocity: false,
             horizontal_launch: false,

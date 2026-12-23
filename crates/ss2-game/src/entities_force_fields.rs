@@ -11,6 +11,7 @@ use ss2_sim::{EntityId, MemberKey, Record, RecordValue, SpawnReport};
 
 use super::hazard_glue::numbers;
 use super::{GameplayWorld, player_entity_id, transform_matrix};
+use crate::debris::Debris;
 use crate::force_fields::{self, ForceField};
 use crate::free_body::FRICTION;
 use crate::player_hull::PlayerHull;
@@ -259,9 +260,11 @@ impl GameplayWorld {
         }
     }
 
-    /// Run the force fields for `dt` seconds against the grenades in the air (T09-395): the
-    /// projectiles that fall (`PF_FALLING`; a rocket flies by its own engine) are pushed and
-    /// dragged over [`force_fields::PROJECTILE_MASS`] when they are inside a field's box.
+    /// Run the force fields for `dt` seconds against the projectiles in the air (T09-395,
+    /// T09-415): every one but a homing one that steers ([`ProjectileWorld::push_free`]) is
+    /// pushed and dragged over its body's mass when it is inside a field's box.
+    ///
+    /// [`ProjectileWorld::push_free`]: crate::projectile::ProjectileWorld::push_free
     pub fn push_projectiles(&self, projectiles: &mut crate::projectile::ProjectileWorld, dt: f32) {
         if self.barriers.volumes.is_empty() || !(dt.is_finite() && dt > 0.0) {
             return;
@@ -270,8 +273,36 @@ impl GameplayWorld {
         if fields.is_empty() {
             return;
         }
-        projectiles.push_falling(|at, velocity| {
-            LiveField::velocity_at(&fields, at, force_fields::PROJECTILE_MASS, velocity, dt)
+        projectiles.push_free(|at, velocity, mass| {
+            let mass = if mass > 0.0 {
+                mass
+            } else {
+                force_fields::PROJECTILE_MASS
+            };
+            LiveField::velocity_at(&fields, at, mass, velocity, dt)
+        });
+    }
+
+    /// Run the force fields for `dt` seconds against the pieces of broken models (T09-415): the
+    /// pieces that collide with everything (`debris_with_all`) and have a mass
+    /// ([`Debris::push`]). The pieces are presentation, so this is for who keeps them.
+    pub fn push_debris(&self, debris: &mut Debris, dt: f32) {
+        if self.barriers.volumes.is_empty() || !(dt.is_finite() && dt > 0.0) {
+            return;
+        }
+        let fields = self.force_fields_now();
+        if fields.is_empty() {
+            return;
+        }
+        debris.push(self.gravity, |at, velocity, mass| {
+            let toucher = Toucher::point(player_entity_id(0), at, false);
+            let after = LiveField::velocity_of(&fields, &toucher, mass, velocity, dt)?;
+            let strongest = fields
+                .iter()
+                .filter(|f| f.area.touches(&toucher))
+                .map(|f| f.field.push(f.direction, velocity).length())
+                .fold(0.0_f32, f32::max);
+            Some((after, strongest))
         });
     }
 
@@ -419,7 +450,7 @@ impl LiveField {
 }
 
 impl LiveField {
-    /// [`Self::velocity_of`] for a body that is one point (a grenade).
+    /// [`Self::velocity_of`] for a body that is one point (a projectile).
     pub(super) fn velocity_at(
         fields: &[Self],
         at: Vec3,

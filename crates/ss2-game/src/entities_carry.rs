@@ -6,8 +6,9 @@
 //! keeping the way it was held when taken; a heavier one gets no torque.
 //!
 //! **Stand-ins, labelled.** The body has no rotation of its own ([`crate::free_body`]): a thing
-//! let go that touches something rolls with its speed along it, and lays itself on the nearest of
-//! its sides as it comes to rest.
+//! let go, or set turning by a hit (T09-124, [`crate::prop_push`]), that touches something rolls
+//! with its speed along it, and lays itself on the nearest of its sides as it comes to rest. A
+//! ball rolls as long as it moves and stops as it is turned then.
 
 use std::f32::consts::{PI, TAU};
 
@@ -27,6 +28,8 @@ use crate::weights::ObjectManipulation;
 pub(super) const TURN_SPEED: f32 = 4.0 * PI;
 /// Below this speed a tumbling prop that touches something lays itself flat, m/s.
 const SETTLE_SPEED: f32 = 3.0;
+/// A ball that rises or falls more slowly than this rolls on what is under it, m/s.
+const ROLL_CLIMB: f32 = 1.5;
 /// A change of velocity, over what gravity gave it in a tick, that says the body met something,
 /// m/s.
 const TOUCH: f32 = 0.75;
@@ -117,13 +120,25 @@ impl GameplayWorld {
             return;
         };
         let rotation = prop.rotation;
+        let round = prop.is_round();
         if !body.is_awake() || matches!(body.motion(), Motion::Resting { .. }) {
             prop.tumbling = false;
             prop.spin = Vec3::ZERO;
-            self.turn_prop(id, flattened(rotation), true);
+            if !round {
+                self.turn_prop(id, flattened(rotation), true);
+            }
             return;
         }
         let now = body.velocity();
+        if round && now.y.abs() < ROLL_CLIMB {
+            // Near enough to level: it is on the floor, and rolls without slipping.
+            let radius = bounds.half_extents().min_element().max(0.05);
+            let level = Vec3::new(now.x, 0.0, now.z);
+            prop.spin = (Vec3::Y.cross(level) / radius).clamp_length_max(TURN_SPEED);
+            let to = Quat::from_scaled_axis(prop.spin * dt) * rotation;
+            self.turn_prop(id, to.normalize(), true);
+            return;
+        }
         let push = now - (before + Vec3::NEG_Y * gravity * dt);
         let touched = push.length() > TOUCH;
         if touched {
