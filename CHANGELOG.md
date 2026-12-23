@@ -49,6 +49,7 @@ mod author.
 ### Fixed
 
 - A crate or another loose thing put on a moving platform rides on it, and things slide when the platform starts or stops too sharply for them.
+- Auto-aim now measures from the whole body of an enemy, turned the way it faces, and it can choose an enemy's solid projectile (a rocket, a fireball) under the crosshair (T09-240).
 - An enemy that blows up as it dies hurts you even when another enemy stands between, as in the original, and the auto-aim can choose an enemy behind another character.
 - A character that a charging enemy of the other side runs into turns on it, as in the original.
 - Lava and other periodic killers no longer break the props that stand in them: as in the original, they hurt only characters and players.
