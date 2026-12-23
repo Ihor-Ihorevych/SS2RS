@@ -43,9 +43,10 @@
 //!
 //! The other four members of the band's velocity adjuster: acceleration and deceleration scale
 //! the motion joint's force (`GetCurrentAcceleration`/`Deceleration` = `en_ava` x the puppet's own
-//! multiplier x the record's number); this engine moves puppets kinematically at the wanted speed
-//! and has no joint, so they have no consumer (all 381 bands carry 1 for both, and for the two
-//! rotation multipliers). The rotation multipliers scale the turn rates ([`crate::facing`]).
+//! multiplier x the record's number). The walk's inertia (`crate::inertia`), the flights and the
+//! rolling ball use them; the puppet's own multiplier is the patrol's
+//! ([`Motion::patrol_thrust`], else 1). All 381 bands carry 1 for both, and for the two rotation
+//! multipliers. The rotation multipliers scale the turn rates ([`crate::facing`]).
 
 use ss2_format_cb::{Medium, VelocityAdjuster};
 use ss2_format_ep::{EntityParams, ParamObject, ParamValue};
@@ -162,6 +163,9 @@ pub struct Motion {
     /// `lpbp_fMaxValidSlopeForJump`, degrees: the steepest surface a jump starts from or lands on
     /// (60 or 70 in the retail files).
     pub jump_slope: f32,
+    /// `ma_fPatrolingAccelMultiplier` and `ma_fPatrolingDeccelMultiplier`: what the brain's own
+    /// patrol multiplies the acceleration and deceleration by (`None`: 1 and 1).
+    pub patrol_thrust: Option<(f32, f32)>,
 }
 
 /// `lpbp_fJumpUpVelocity` of a puppet without a legged body record (the human enemies' value:
@@ -348,6 +352,13 @@ impl Motion {
         let look_cone = legged_body("lpbp_fMaxLookAroundAngleH").unwrap_or(0.0);
         let jump_speed = legged_body("lpbp_fJumpUpVelocity").unwrap_or(DEFAULT_JUMP_SPEED);
         let jump_slope = legged_body("lpbp_fMaxValidSlopeForJump").unwrap_or(DEFAULT_JUMP_SLOPE);
+        let patrol_thrust = moving.map(|m| {
+            let get = |name| float(m, "SMovingAbilities", name).unwrap_or(1.0);
+            (
+                get("ma_fPatrolingAccelMultiplier"),
+                get("ma_fPatrolingDeccelMultiplier"),
+            )
+        });
         Some(Self {
             model,
             environments,
@@ -360,6 +371,7 @@ impl Motion {
             fall_height,
             jump_speed,
             jump_slope,
+            patrol_thrust,
         })
     }
 

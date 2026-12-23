@@ -46,6 +46,7 @@ mod author.
 
 ### Fixed
 
+- Patrolling enemies follow their routes as in the original: on six levels some patrol points were read in the wrong place, and an enemy now stands still before it sets off on its patrol.
 - An enemy that blows up as it dies hurts you even when another enemy stands between, as in the original, and the auto-aim can choose an enemy behind another character.
 - A character that a charging enemy of the other side runs into turns on it, as in the original.
 - Lava and other periodic killers no longer break the props that stand in them: as in the original, they hurt only characters and players.

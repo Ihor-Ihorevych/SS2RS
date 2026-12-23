@@ -204,7 +204,7 @@ So the result is **the sum of the segment lengths minus 1.0**, and -1.0 means in
 1. **When the puppet's movement step calls `OnGoalPointReached`** for a run-through point and for a point the puppet already stands on (5.3): T01-141 and the run-time check **T01-158**.
 2. **What `DoDisappear` and `ApplyLethalDamage` (type -1, weapon -1) do to the puppet and whether `BOLM_DIE` kills a puppet that is invulnerable or in a ride:** T01-400.
 3. **Whether the macro events `TacticMarkerReached` and `LastTacticMarkerReached` have handlers in the levels' scripts** (the script files were not searched): T01-401.
-4. **The meaning of the 6 worlds' 51 markers whose primitive is not at the record position** (whether they are moved by script or by the level data at load): T01-402.
+4. **The 6 worlds' 51 markers whose primitive is not at the record position** (answered by T09-127, measured over the retail worlds): they are exactly the 51 markers with a parent entity (29 static models, 16 path markers, 6 formation markers; no grandparents), and the parent's placement composed with the record's, plus the 0.25 m, gives the primitive's position in all 51. Open: whether a parent that moves in play takes them along (T01-402).
 
 ## Test vectors
 

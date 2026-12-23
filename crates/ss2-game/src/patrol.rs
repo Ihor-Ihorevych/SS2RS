@@ -26,15 +26,21 @@
 //!   but not performed: the forced look of the turn is T09-104.
 //! * A patrol speed multiplier of 0 or less (the data has -1 in some placed puppets) is read as
 //!   "not set" and stands for 1.
-//! * `PrepareForAutoPatroling`'s wait for the body to stand still (speed 0.01) is not modelled: a
-//!   puppet starts auto patrol on its first think.
+//! * The wait before an auto patrol goes on while anything moves the puppet (a fall, a launch, a
+//!   tactic); whether another puppet state ends the original's wait was not read.
 
 use ss2_core::math::{Quat, Vec3};
 use ss2_sim::EntityId;
 use ss2_sim::record::{MemberKey, Record, RecordValue};
 
+use crate::action_run::AbilityMask;
 use crate::markers::Markers;
 use crate::tactics::{MoverRng, PuppetMarkers, TacticDef, TacticRun};
+
+/// An auto patrol waits while the body is this fast or faster, metres per second.
+const STILL_SPEED: f32 = 0.01;
+/// How often the waiting puppet looks again, seconds.
+const STILL_RECHECK: f32 = 0.1;
 
 /// The brain's patrol state (`BS_PATROLLING_MARKERS`).
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -97,8 +103,14 @@ pub struct PatrolState {
     pub disable_stop_before_patrol: bool,
     /// The brain's patrol, `Some` while it is in `BS_PATROLLING_MARKERS`.
     pub brain: Option<BrainPatrol>,
-    /// The first think has run (`OnBoot`'s auto patrol decision is made once).
+    /// `OnBoot`'s auto patrol decision is made (once).
     pub booted: bool,
+    /// When a waiting auto patrol looks again whether the body stands still.
+    pub recheck_at: Option<f32>,
+    /// `en_maPatrolingMoveAbilities`: what a patrol leaves of the moving abilities (`None`: all).
+    pub patrol_abilities: Option<u32>,
+    /// `en_maMoveAbilitiesTemp`: the abilities to restore, while a patrol has them masked.
+    pub saved_abilities: Option<AbilityMask>,
     /// The patrol's latent call ended: the script waiting on it is woken by the caller.
     latent_ended: bool,
     /// The puppet's own stream for its movers.
@@ -124,6 +136,9 @@ impl PatrolState {
             disable_stop_before_patrol: false,
             brain: None,
             booted: false,
+            recheck_at: None,
+            patrol_abilities: None,
+            saved_abilities: None,
             latent_ended: false,
             rng: MoverRng::new(key),
         }
@@ -166,6 +181,13 @@ impl PatrolState {
         self.patrol_speed = if speed > 0.0 { speed } else { 1.0 };
         let rotate = float("SPuppetEntity", "en_fPatrolRotateSpeedMultiplier", 1.0);
         self.patrol_rotate_speed = if rotate > 0.0 { rotate } else { 1.0 };
+        // A 32-bit mask; most have every high bit set.
+        self.patrol_abilities = match find("SPuppetProperties", "ep_maPatrolMovingAbilities")
+            .or_else(|| find("SPuppetEntity", "en_maPatrolingMoveAbilities"))
+        {
+            Some(RecordValue::Int(v)) => Some(*v as u32),
+            _ => None,
+        };
     }
 
     /// `ObtainFirstPathMarker`: the marker the puppet's auto-patrol id names, else the closest
@@ -368,14 +390,32 @@ impl PatrolState {
         self.stop_patrol();
     }
 
-    /// `OnBoot`'s decision (`PS_START_AUTO_PATROLING`): a puppet with the auto-patrol flag starts
-    /// its patrol on its first marker, turning on the last one. Runs once. Returns whether a patrol
-    /// started.
-    pub fn boot(&mut self, markers: &Markers, position: Vec3, has_foe: bool) -> bool {
+    /// `OnBoot`'s decision (`PS_START_AUTO_PATROLING`): a puppet with the auto-patrol flag waits
+    /// until its body stands still (`speed`, unless `macDisableStopBeforePatrol`) and then starts
+    /// its patrol on its first marker, turning on the last one. Decides once; `now` is the AI
+    /// clock. Returns whether a patrol started.
+    pub fn boot(
+        &mut self,
+        markers: &Markers,
+        position: Vec3,
+        has_foe: bool,
+        speed: f32,
+        now: f32,
+    ) -> bool {
         if self.booted {
             return false;
         }
+        if self.auto_patrol && !self.disable_stop_before_patrol {
+            if self.recheck_at.is_some_and(|at| now < at) {
+                return false;
+            }
+            if speed >= STILL_SPEED {
+                self.recheck_at = Some(now + STILL_RECHECK);
+                return false;
+            }
+        }
         self.booted = true;
+        self.recheck_at = None;
         if !self.auto_patrol {
             return false;
         }

@@ -132,18 +132,18 @@ fn auto_patrol_starts_once_on_the_puppets_own_marker_and_turns_on_the_last() {
     let markers = chain(&[1, 2, 3]);
     let mut patrol = state();
     patrol.auto_patrol = true;
-    assert!(patrol.boot(&markers, Vec3::new(21.0, 0.0, 0.0), false));
+    assert!(patrol.boot(&markers, Vec3::new(21.0, 0.0, 0.0), false, 0.0, 0.0));
     assert_eq!(patrol.markers.current, Some(e(3)), "the closest marker");
     assert!(
         patrol.rotate_on_last,
         "an auto patrol rotates on the last marker"
     );
-    assert!(!patrol.boot(&markers, Vec3::ZERO, false), "once");
+    assert!(!patrol.boot(&markers, Vec3::ZERO, false, 0.0, 0.0), "once");
 
     let mut named = state();
     named.auto_patrol = true;
     named.auto_marker_number = Some(1002);
-    assert!(named.boot(&markers, Vec3::new(21.0, 0.0, 0.0), false));
+    assert!(named.boot(&markers, Vec3::new(21.0, 0.0, 0.0), false, 0.0, 0.0));
     assert_eq!(
         named.markers.current,
         Some(e(2)),
@@ -152,7 +152,7 @@ fn auto_patrol_starts_once_on_the_puppets_own_marker_and_turns_on_the_last() {
 
     let mut without = state();
     assert!(
-        !without.boot(&markers, Vec3::ZERO, false),
+        !without.boot(&markers, Vec3::ZERO, false, 0.0, 0.0),
         "no flag, no patrol"
     );
     assert!(without.booted);
@@ -160,7 +160,7 @@ fn auto_patrol_starts_once_on_the_puppets_own_marker_and_turns_on_the_last() {
     let mut with_foe = state();
     with_foe.auto_patrol = true;
     assert!(
-        !with_foe.boot(&markers, Vec3::ZERO, true),
+        !with_foe.boot(&markers, Vec3::ZERO, true, 0.0, 0.0),
         "a foe stops it at once"
     );
 }
@@ -348,4 +348,45 @@ fn a_puppet_record_gives_its_default_tactic_auto_patrol_and_speeds() {
     assert_eq!(other.auto_marker_number, None);
     assert_eq!(other.patrol_speed, 1.0);
     assert_eq!(other.default_tactic, None);
+}
+
+#[test]
+fn an_auto_patrol_waits_for_the_body_to_stand_still() {
+    let markers = chain(&[1, 2]);
+    let mut patrol = state();
+    patrol.auto_patrol = true;
+    assert!(
+        !patrol.boot(&markers, Vec3::ZERO, false, 3.0, 0.0),
+        "moving"
+    );
+    assert!(
+        !patrol.boot(&markers, Vec3::ZERO, false, 0.0, 0.05),
+        "it looks again only 0.1 s later"
+    );
+    assert!(
+        !patrol.boot(&markers, Vec3::ZERO, false, 0.01, 0.1),
+        "0.01 is moving"
+    );
+    assert!(patrol.boot(&markers, Vec3::ZERO, false, 0.009, 0.25));
+    assert!(patrol.is_patrolling());
+
+    let mut disabled = state();
+    disabled.auto_patrol = true;
+    disabled.disable_stop_before_patrol = true;
+    assert!(
+        disabled.boot(&markers, Vec3::ZERO, false, 3.0, 0.0),
+        "`macDisableStopBeforePatrol` starts it on the move"
+    );
+}
+
+#[test]
+fn a_puppet_record_gives_the_patrols_moving_ability_mask() {
+    let record = Record::new(1, "SLeggedCharacterEntity").member(
+        "SPuppetProperties",
+        "ep_maPatrolMovingAbilities",
+        RecordValue::Int(0xFFFF_FFFD),
+    );
+    let mut patrol = state();
+    patrol.read_record(&record, &|_| None);
+    assert_eq!(patrol.patrol_abilities, Some(0xFFFF_FFFD));
 }

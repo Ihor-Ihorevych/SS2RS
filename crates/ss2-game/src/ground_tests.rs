@@ -956,6 +956,7 @@ fn aircraft_motion() -> Motion {
         fall_height: 10_000.0,
         jump_speed: crate::motion::DEFAULT_JUMP_SPEED,
         jump_slope: crate::motion::DEFAULT_JUMP_SLOPE,
+        patrol_thrust: None,
     }
 }
 

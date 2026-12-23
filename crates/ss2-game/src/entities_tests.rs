@@ -7067,3 +7067,91 @@ fn the_enemy_multiplier_rule_makes_a_spawner_make_that_many_times_more() {
         "the defaults add nothing"
     );
 }
+
+/// `DoStartPatroling`/`DoStopPatroling`: the patrol's ability mask and thrust multipliers hold
+/// while the brain patrols and only then.
+#[test]
+fn a_patrol_masks_the_moving_abilities_and_scales_the_thrust_until_it_ends() {
+    use crate::motion::{MA_CAN_STRAFE_H, MA_WALK};
+    let (mut world, puppet, _) = patrol_world(2, &[]);
+    let physics = QueryWorld::new();
+    let profile = AiProfile::default();
+    let p = world.puppet_mut(puppet).unwrap();
+    p.motion = Some(crate::motion::Motion {
+        patrol_thrust: Some((0.1, 5.0)),
+        ..crate::motion::tests::walker()
+    });
+    p.patrol.patrol_abilities = Some(!MA_CAN_STRAFE_H);
+    assert_eq!(p.patrol_thrust(), (1.0, 1.0));
+    world.action_for_test(
+        MacroValue::Entity(puppet),
+        "PatrolMarkers",
+        &[MacroValue::Entity(EntityId::new(1001, 0))],
+    );
+    for _ in 0..30 {
+        world.think_ai(&physics, &[], &profile, 1.0 / 60.0);
+    }
+    let p = world.puppet(puppet).unwrap();
+    assert_eq!(p.abilities(), MA_WALK);
+    assert_eq!(p.patrol_thrust(), (0.1, 5.0));
+    world.action_for_test(MacroValue::Entity(puppet), "StopPatrolingMarkers", &[]);
+    let p = world.puppet(puppet).unwrap();
+    assert_eq!(p.abilities(), MA_WALK | MA_CAN_STRAFE_H);
+    assert_eq!(p.patrol_thrust(), (1.0, 1.0));
+}
+
+/// The acceleration multiplier reaches the walk: a patrol that accelerates slower is behind.
+#[test]
+fn a_patrols_acceleration_multiplier_slows_its_start() {
+    let walked = |thrust| {
+        let (mut world, puppet, _) = patrol_world(2, &[]);
+        let physics = QueryWorld::new();
+        let profile = AiProfile::default();
+        world.puppet_mut(puppet).unwrap().motion = Some(crate::motion::Motion {
+            patrol_thrust: thrust,
+            ..crate::motion::tests::walker()
+        });
+        world.action_for_test(
+            MacroValue::Entity(puppet),
+            "PatrolMarkers",
+            &[MacroValue::Entity(EntityId::new(1001, 0))],
+        );
+        for _ in 0..30 {
+            world.think_ai(&physics, &[], &profile, 1.0 / 60.0);
+        }
+        -world.puppet(puppet).unwrap().position.z
+    };
+    let (slow, usual) = (walked(Some((0.1, 1.0))), walked(None));
+    assert!(slow < usual * 0.9, "{slow} against {usual}");
+}
+
+/// A marker with a parent stands where its placement, taken in the parent's frame, puts it.
+#[test]
+fn a_marker_parented_to_another_entity_is_placed_relative_to_it() {
+    let turn = ss2_core::math::Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+    let place = |translation: [f32; 3], rotation: ss2_core::math::Quat| Transform {
+        rotation: rotation.to_array(),
+        ..Transform::from_translation(translation)
+    };
+    let parent = Record {
+        placement: Some(place([10.0, 0.0, 0.0], turn)),
+        ..Record::new(10, "CStaticModelEntity")
+    };
+    let marker = Record {
+        placement: Some(place([0.0, 0.0, 2.0], ss2_core::math::Quat::IDENTITY)),
+        parent: Some(10),
+        ..Record::new(11, "SPathMarkerEntity")
+    };
+    let mut world = GameplayWorld::new();
+    let records = [parent, marker];
+    let report = world.spawn_records(&records);
+    world.collect_patrol_data(None, &records, &report);
+    let id = report.entities[1].1.unwrap();
+    let marker = world.path_markers().get(id).unwrap();
+    assert!(
+        (marker.position - Vec3::new(12.0, 0.25, 0.0)).length() < 1e-4,
+        "{:?}",
+        marker.position
+    );
+    assert!(marker.rotation.angle_between(turn) < 1e-3);
+}
