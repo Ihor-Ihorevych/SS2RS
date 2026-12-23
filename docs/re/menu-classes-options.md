@@ -118,7 +118,7 @@ The class has a layout **only in `Content/Sam2Renovation/Menus/CMSRenovationOpti
 
 ### 9. `CGameOptionsMenuScreen`
 
-No method, **no layout in any tree** (script section 8). The data has a layout `coptionsmenuscreen` (class `SOptionsMenuScreen`: music and effects volume, picture gamma, blood colour `RED`/`GREEN`/`HIPPIE`/`NO BLOOD`, gore, language `ENGLISH`/`GERMAN`/`ITALIAN`/`KOREAN`) that no exported class names by stem: probably the older options screen this class belonged to (name evidence, low: T01-205).
+No method, **no layout in any tree** (script section 8). The data has a layout `coptionsmenuscreen` (class `SOptionsMenuScreen`: music and effects volume, picture gamma, blood colour `RED`/`GREEN`/`HIPPIE`/`NO BLOOD`, gore, language `ENGLISH`/`GERMAN`/`ITALIAN`/`KOREAN`) that no exported class names by stem: a leftover layout: its class name is in no binary, so no code belongs to it.
 
 ### 10. What each gadget writes
 
@@ -200,7 +200,6 @@ Read in the two sync directions of each screen (`Sync...FromGadgets`, `CollectPr
 
 1. The unit of `tex_iMaxSize` and `lmp_iMaxSize` (values 7 to 14; probably the base-2 logarithm of the largest side, **low**): it is read by the engine, not by these screens. The clamp bounds of the sliders and of the lightmap size were not read either.
 2. The name of the game number behind `opslMenuMusic`.
-3. `CGameOptionsMenuScreen` and `coptionsmenuscreen`: T01-205.
 
 ## Test vectors
 
