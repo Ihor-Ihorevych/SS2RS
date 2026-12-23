@@ -86,9 +86,20 @@ Read in the game module (`CPropEntity`'s damage and destruction methods and the 
 3. **A break** (`ExecuteDestruction`): the entity's death spawner fires (once), the children are deleted, the debris, particles, sound and shaker of the configuration are made, and one **phase** is destroyed: with a substitute model the entity changes to it (its own holder gives the next health and phase); without one the renderable is hidden and the mechanism deleted (the entity can no longer be hit). A break caused by damage types 3, 6, 7, 12 or 25 (or a script argument that is not 0) goes through **every** remaining phase at once. The script action `macDestroyOnePhase(everyPhase)` is the same break.
 4. The global numbers read from the data section: the accumulation window 0.15 s.
 
+## Debris and names (T01-071)
+
+Read in `CDebrisEntity` (`OnCreate`, `OnBoot`, `OnHullTouched`, `ExplodeAndDie`), `CWorldInfoEntity::AddDebris`, the renovation options menu and the enumeration tables of the game module. Nothing was run.
+
+- **A piece** (medium) is a physics body with the mechanism of its model; a model with no mechanism makes no piece. It takes its size, speed, turning, time, toughness and collision mode from the chosen `CWeightedModel` (the place, way and value ranges are in `crates/ss2-format-mdl/src/effects.rs`). When its time is up it breaks, if its record says so, else it goes.
+- **Collision mode** (`DebrisCollision`, high for the values): 0 meets nothing, 1 solids only, 3 everything. The obsolete mode 2 changes to solids only at the first touch slower than 0.1 m/s.
+- **Toughness** (`DebrisToughness`, high for the names, medium for the speeds): 0 breaks on any touch; 1 "Easy to break" above half of V; 2 "Normal to break" above V; 3 "Tough to break" above twice V; 4 "Never breaks". V is `ggp_fNormalDebrisBreakVelocity`, compared with the speed of the touch; a touch is judged on the host only. A break plays the effects of the piece's own model's destruction configuration and its "destruction" sound.
+- **Limits** (medium): `sam_bEnableDebris` off makes no pieces at all. The world holds at most `sam_ctMaxDebris` pieces (**20** by default; the menu offers 15, 20, 25, 30, 35, 40). One more makes the first of the list (about the oldest) break at once, without throwing pieces of its own.
+- **`ModelBodyType`** (high): 0 Flesh, 1 Rock, 2 Bones, 3 Wood, 4 Metal, 5 Ice, 6 Hard wood.
+- **`EDamageType`** (high): the table is `trigger-area-rules.md` section 1.
+- **`EPlatform`**: bit 0 PC, bit 1 Xbox (`gui.md`); the retail destruction data tests no other bit. The choice between configurations is made at load (`worldcontent-models-props.md`, "The model destruction data").
+- **Models without a holder** cannot break or be hurt (reader invariant 1).
+
 ## Open questions
 
-- **Run-time rules:** how damage accumulates, the exact break test (health versus accumulated damage, the damage type match), how a phase transition swaps the model, the debris simulation (speeds, lifetime, collision modes 0, 1, 3 and toughness 0 to 4) and how the platform bit is chosen: measurement (T01-038/039) and the game module.
-- The names of `ModelBodyType` (0 to 6) and `EDamageType` (7, 11, 19) and of the EPlatform bits beyond the two decoded in `gui.md` (bit 0 PC, bit 1 Xbox).
-- `CDestructionConfig.5` (shake names) and `.8` (an idle animation), `CBaseDFX.1` names, the weighted debris members with number-only names, and the 769 models without a holder (they cannot break).
+- The names of the `EPlatform` bits above 1, and which of two configurations with the same mask is meant (the first one in the list is used).
 - The editor classes (`CEdtDestructionConfig`, `CEdtDestructionEffect`, `CEdtDestructionHolder`) appear only as editor data (`mdl.md`).

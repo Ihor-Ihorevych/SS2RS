@@ -77,8 +77,18 @@ A physical material (`.mat`, `mat.md`) owns a **particle scheme** (`sm_ppsPartic
 
 `Databases/Materials/Flesh.mat` (`IDNT` = `['', 'BulletHit', 'ChainSaw', 'BeamHit']`): attributes 1200, 0.8472, 0.7722, 0.2; particle scheme: `BulletHit` → `Effects/Materials/Flesh_Bullet.pfx`, `ChainSaw` → `Flesh_Saw.pfx`, `BeamHit` → `Flesh_Beam.pfx` (weight 1 each); sound scheme base `Sounds/Materials/Flesh.scs`. `Stone.mat`: `BulletHit` → `Stone_Bullet.pfx`, `Step` → `Stone_Step.pfx`, `Thrust` → `Stone_Thrust.pfx`, `Dust` → `Stone_Dust.pfx`. `Flower.mat`: `BulletHit`, `ChainSaw`, `Step`, `Thrust` and `Dust` → `Pumpkin_Explode.pfx`, `BeamHit` → `Stone_Beam.pfx`.
 
+## Run-time rules (T01-074)
+
+Read in `samSpawnEffectForMaterial` and its seven callers, `CSimpleEffectEntity::OnCreate`, `CLeggedPuppetEntity::OnAnimEventStep` and `CPropEntity::OnHullTouched`. Nothing was run.
+
+- **Who raises what** (high). `Step`: the step animation event of a walking puppet. `Dust`: a prop that hits something hard enough, and a projectile whose `bp_idEffectType` is `Dust` (a projectile passes its effect type as the event name). Bullets, shooters, the saw and the beam pass event names of their own, which were not identified. **`Thrust`**: no code of the game module passes this name; it only has its own sound ranges in the spawn function. So the `Thrust` entries of the schemes are not played by the retail game unless data names them (none was found: `bp_idEffectType` is empty or `Dust`, `ep-schema.md`).
+- **One effect** (medium) is a one-shot effect entity: the particle effect of the material's scheme and the sound of the same event. It is given the hit point, the surface normal and the incoming direction; it also works out that direction mirrored in the surface, and the particle emitters pick which of them to face (`pfx.md`).
+- **Lifetime** (medium): the entity schedules its own end after the effect's dying time, or later if a second minimum, whose source was not identified, is larger. No limit on the number of effects alive was found in this path (debris has one, `destruction.md`).
+- **Sound range** (medium): 5 m hot spot and 20 m fall-off by default; the global game parameters override them per event (separate pairs for `Thrust`, `Step`, the saw with the beam, and two other events).
+- **Death parameters**: the thresholds and units are in `puppet-record-members.md` section 5 (accumulated damage against `pdp_slExplodingDamage`).
+- **Projectile explosions** come from the projectile model's particle scheme (see "Other effect sources"). **The player's own hits** show no particles (`playerflesh` has no events); the screen indication belongs to the HUD.
+
 ## Open questions
 
-- **Run-time rules** (task T01-074): which code raises `Thrust` and `Dust` exactly, the lifetime and limits of effects (how many at once), how the hit position and normal orient the effect, damage thresholds for exploding corpses (units of `.2` to `.4`), and which effect (if any) the player's own hits show (`playerflesh` has none).
 - Whether any effect draws geometry that stays after the effect ends (the effect format is in `pfx.md`; the effect classes of the retail files have no persistent mode: not verified for all 604).
-- Where sounds for `Thrust` and `Dust` come from (`mat.md`, `audio.md`).
+- Where sounds for `Step` and `Dust` effects are tuned per material (`mat.md`, `audio.md`).
