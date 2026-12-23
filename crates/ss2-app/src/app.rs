@@ -3009,7 +3009,7 @@ impl App {
                 if let Some(vfs) = self.levels.vfs() {
                     self.sound.sniper_zoom(&mut playing.sounds, vfs, zoom_full);
                 }
-                // T09-240: the options' "Auto aim" (local to this player; a client's shot is bent here before it is sent).
+                // T09-240: the options' "Auto aim" (local to this player; a client tells its host, T08-092).
                 playing
                     .session
                     .set_auto_aiming(self.game.gameplay.auto_aiming);

@@ -56,6 +56,8 @@ pub mod held {
     pub const THIRD_PERSON: u16 = 1 << 5;
     /// He looks through the sniper rifle's scope (T08-092): its shots do the zoomed damage.
     pub const ZOOMED: u16 = 1 << 6;
+    /// His "Auto aim" option is on (T08-092): the host bends his shots as his own screen marks them.
+    pub const AUTO_AIM: u16 = 1 << 7;
 }
 
 /// Bits of [`NetInput::pressed`]: keys that went down on this tick.

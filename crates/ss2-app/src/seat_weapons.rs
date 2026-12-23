@@ -13,6 +13,7 @@
 
 use std::collections::BTreeMap;
 
+use ss2_game::auto_aim;
 use ss2_game::campaign::PlayerCarry;
 use ss2_game::chapter_start;
 use ss2_game::coop::{NetInput, PlayerSlot, held, pressed};
@@ -240,6 +241,9 @@ impl SeatWeapons {
         weapons.set_alt_trigger(input.buttons & held::ALT_FIRE != 0 && alive && !riding && !busy);
         session.sync_weapon_rules(weapons);
         let events = weapons.step(dt, fire_held_of(&input, alive, riding, busy), cache, vfs);
+        // T08-092: his shots bend by his own option and his own guns, not by those of the host's player.
+        let hands = auto_aim::hands_support(weapons.current(), weapons.left_weapon());
+        let hosts = session.swap_auto_aim((input.buttons & held::AUTO_AIM != 0, hands));
         for event in events {
             // The Serious Bomb's fuse ran out: everything that lives dies (the white-out is the local player's).
             if let InventoryEvent::Weapon {
@@ -279,6 +283,7 @@ impl SeatWeapons {
                 tracing::warn!(?slot, weapon, error = %e, "a seat's weapon could not fire");
             }
         }
+        session.swap_auto_aim(hosts);
         // Ammunition and weapons lying around are the seat's to pick up too.
         // T08-045: and the client of the seat is told what each one gave, for its HUD line.
         let picked = session
@@ -374,6 +379,11 @@ mod tests {
         assert_eq!(frame(&mut s, behind), (true, false), "no rifle, no scope");
         assert_eq!(frame(&mut s, NetInput::default()), (false, false));
         assert!(!s.third_person(), "the host's own view is his");
+        assert_eq!(
+            s.swap_auto_aim((true, true)),
+            (true, false),
+            "his auto-aim is untouched"
+        );
     }
 
     #[test]

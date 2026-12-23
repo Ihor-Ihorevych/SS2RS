@@ -32,6 +32,9 @@ fn aim_buttons(session: &PlaySession) -> u16 {
     if session.is_zoomed() {
         bits |= held::ZOOMED;
     }
+    if session.auto_aiming() {
+        bits |= held::AUTO_AIM;
+    }
     bits
 }
 
