@@ -104,7 +104,7 @@ impl Bouncer {
     }
 
     /// Whether the box of the world's axes from `low` to `high` (a prop's hulls) is in the volume
-    /// of a bouncer whose entity stands at `placement`; a turned volume is taken by its box.
+    /// of a bouncer whose entity stands at `placement` (a turned box as it is turned).
     #[must_use]
     pub fn touches_box(&self, placement: Mat4, low: Vec3, high: Vec3) -> bool {
         self.active && volume_touches_box(self.kind, self.sizes, self.offset, placement, low, high)

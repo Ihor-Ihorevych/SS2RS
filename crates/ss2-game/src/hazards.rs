@@ -20,7 +20,7 @@
 
 use std::collections::BTreeMap;
 
-use ss2_core::math::{Mat4, Vec3};
+use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_sim::EntityId;
 
 use crate::projectile::DamageType;
@@ -126,8 +126,8 @@ pub fn volume_touches(
     area.touches(toucher)
 }
 
-/// [`volume_touches`] for a box of the world's axes from `low` to `high`
-/// ([`TriggerArea::touches_box`]).
+/// [`volume_touches`] for a box of the world's axes from `low` to `high`. A box volume is tested
+/// as it is turned; another shape is taken by its own box ([`TriggerArea::touches_box`]).
 #[must_use]
 pub fn volume_touches_box(
     kind: i64,
@@ -142,9 +142,32 @@ pub fn volume_touches_box(
     let Some((shape, radius)) = AreaShape::from_primitive(kind, sizes, rotation) else {
         return false;
     };
+    if let AreaShape::Box {
+        half_extents,
+        rotation,
+    } = shape
+    {
+        return boxes_meet(position, rotation, half_extents, low, high);
+    }
     let mut area = TriggerArea::new(position, radius);
     area.shape = shape;
     area.touches_box(low, high)
+}
+
+/// Whether the turned box (`centre`, `rotation`, `half`) meets the box of the world's axes from
+/// `low` to `high`: they do unless one of the fifteen separating axes parts them.
+fn boxes_meet(centre: Vec3, rotation: Quat, half: Vec3, low: Vec3, high: Vec3) -> bool {
+    let other = (high - low) * 0.5;
+    let apart = centre - (low + high) * 0.5;
+    let own = [rotation * Vec3::X, rotation * Vec3::Y, rotation * Vec3::Z];
+    let world = [Vec3::X, Vec3::Y, Vec3::Z];
+    let crossed = own.iter().flat_map(|a| world.iter().map(|b| a.cross(*b)));
+    own.iter().copied().chain(world).chain(crossed).all(|axis| {
+        let reach: f32 = (0..3)
+            .map(|k| half[k] * own[k].dot(axis).abs() + other[k] * axis[k].abs())
+            .sum();
+        apart.dot(axis).abs() <= reach + 1.0e-5
+    })
 }
 
 /// One freezing or healing box.
