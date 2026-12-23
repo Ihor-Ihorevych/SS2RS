@@ -1101,7 +1101,7 @@ pub(crate) fn pose(
                 }
             };
             let movement = puppet
-                .filter(|_| is_movement(intent) || acting)
+                .filter(|p| is_movement(intent) || acting || lies_down(intent, p))
                 .and_then(|p| movement_clip(&model.skinned, p));
             let body = puppet
                 .filter(|_| movement.is_some())
@@ -1118,7 +1118,11 @@ pub(crate) fn pose(
                 if acted || (slot.moving && changed) {
                     slot.fades.replace(before, time);
                 }
-                slot.player = AnimationPlayer::looping(animation, time - at);
+                slot.player = if puppet.is_some_and(|p| lies_down(intent, p)) {
+                    AnimationPlayer::once(animation, time - at)
+                } else {
+                    AnimationPlayer::looping(animation, time - at)
+                };
             } else {
                 // Under an action what already loops goes on.
                 let restart = if acting {
@@ -1445,6 +1449,11 @@ fn is_movement(intent: AnimIntent) -> bool {
             | AnimIntent::TurnLeft
             | AnimIntent::TurnRight
     )
+}
+
+/// Whether `puppet` is knocked out and falls, lies or gets up with a clip of its own (T09-066).
+fn lies_down(intent: AnimIntent, puppet: &PuppetRuntime) -> bool {
+    intent == AnimIntent::KnockedOut && puppet.locomotion.plays_once()
 }
 
 /// The animation of `skinned` and the time into it that `puppet`'s movement asks for; `None` when
