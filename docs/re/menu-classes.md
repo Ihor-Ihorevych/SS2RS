@@ -37,7 +37,7 @@ Prerequisites: `gui.md` and `menus-tables.md` (the 99 layouts, 845 gadgets, link
 - **Constructors and virtual tables.** The copy constructor of each of the 104 classes was read for its parent constructor call; the virtual function table of each was compared slot by slot (35 to 57 slots).
 - **Member tables.** The binary's member tables (name, type, flags) of the gadget layout classes, the menu parameters and the runtime gadgets were read (names only; offsets are not recorded, `conventions.md`).
 - **Data.** `tools/re/menu_classes_verify.py` (a fraction of a minute) reads the 99 layouts and prints sections 1 to 6 of this page and the pages that follow. It contains as constants the **export names** of the 104 classes, the **declared member names** of the gadget classes and the **numbers read once from the binary** (the tables above); everything else is computed.
-- **Binary build.** The `Sam2Game.dll` of the install used for the other specs; no other build was compared. **Not checked:** nothing was run (no screen was opened, no input sent); the gadget classes' own behaviour (focus, repeat, drawing); the exact enable rules of the in-game menu; the cvar each options gadget writes (parked, T01-196); the Xbox Live and online screens beyond their handler lists; the behaviour of the 33 classes with no handler of their own beyond their layouts.
+- **Binary build.** The `Sam2Game.dll` of the install used for the other specs; no other build was compared. **Not checked:** nothing was run (no screen was opened, no input sent); the gadget classes' own behaviour (focus, repeat, drawing); the Xbox Live and online screens beyond their handler lists; the behaviour of the 33 classes with no handler of their own beyond their layouts.
 
 ## Layout / rules
 
@@ -87,8 +87,8 @@ The script finds the layout of each class by **file stem**. Result (`tools/re/me
 
 - **95 classes have a layout of the same stem**; in 61 of them the class written inside the layout is the C class itself, in 22 it is the **S twin** (`CMSProfileSelection` is run by `SMSProfileSelection`), in 12 another name: `CMSCallAVote` (`SInGameMenu`, the same class as the in-game menu), `CMSCooperativeItemSettings` (`CMSCooperativeSettings`), `CMSInGameMenu` (`SInGameMenu`), `CMSMultiplayerCharacter` (`SMultiplayCharacterMenuScreen`), `CMSOptiMatchDetails` (`CMSOptimatchDetails`: a difference in case), the three popup underlays (`SPopupMenuUnderlay`), `CMSSessionSettings` (`CMSessionSettings`), `CMSSinglePlayer` (`SSingleplayerMenuScreen`), `CPopupMenuAbortGame` (`SPopupMenuOk`) and `CPopupMenuAbortGameLarge` (`CPopupMenuOkLarge`).
 - **9 classes have no layout** in this install: `CAssignNewProfileMenuScreen`, `CGameOptionsMenuScreen`, `CMSRenovationOptions`, `CMSTempTranslation`, `CMatchListDetailMenuScreen`, `CProfilesMenuScreen`, `CSLMatchListMenuScreen`, `CUpdateHighScoresMenuScreen`, `CViewHighScoresMenuScreen`. `CMatchListDetailMenuScreen` is the target of the one unresolved link of `gui.md` (`cmatchlistmenuscreen` links to `SMatchListDetailMenuScreen`, which has no layout); the others are screens the game defines but does not ship, or ships under another name.
-- **4 layouts have no class of the same stem**: `ccreditsmenuscreen` (a second layout of the class `CMSExtras`, the credits), `cloadgamemenuscreen` (class `SLoadGameMenuScreen`), `cmatchlistmenuscreen` (`SMatchListMenuScreen`), `coptionsmenuscreen` (`SOptionsMenuScreen`). Whether they belong to `CMSLoadGame`, `CSLMatchListMenuScreen`, `CGameOptionsMenuScreen` is not established (T01-205).
-- **Six screen classes have more than one layout** (`CMSExtras` 2, `SInGameMenu` 2, `CMSCooperativeSettings` 2, `SPopupMenuUnderlay` 3, `SPopupMenuOk` 2, `CPopupMenuOkLarge` 2); in these cases the **file stem** (what the code opens) selects the layout and the class is shared. The script counts **92 distinct screen classes** where `gui.md` says 93; the layouts are the same (99, 6 classes with 2 or 3), so one of the two counts is off by one (T01-205).
+- **4 layouts have no class of the same stem**: `ccreditsmenuscreen` (a second layout of the class `CMSExtras`, the credits), `cloadgamemenuscreen` (class `SLoadGameMenuScreen`), `cmatchlistmenuscreen` (`SMatchListMenuScreen`), `coptionsmenuscreen` (`SOptionsMenuScreen`). None of those three class names, with or without the `S`, is in any binary of `Bin`: the three layouts are **left over from an earlier menu** and have no code (`CMSLoadGame`, `CSLMatchListMenuScreen` and `CGameOptionsMenuScreen` are other classes).
+- **Six screen classes have more than one layout** (`CMSExtras` 2, `SInGameMenu` 2, `CMSCooperativeSettings` 2, `SPopupMenuUnderlay` 3, `SPopupMenuOk` 2, `CPopupMenuOkLarge` 2); in these cases the **file stem** (what the code opens) selects the layout and the class is shared. There are **92 distinct screen classes** in the 99 layouts (99 minus the 7 extra layouts of these six; recounted from the table in `menus-tables.md`; `gui.md` said 93 and is corrected).
 
 ### 4. Handlers and the popup protocol
 
@@ -226,16 +226,16 @@ Columns: **Page** where the class is described; **Layout** the file of that stem
 
 Ranked by what blocks an implementer; each names the task that will answer it (appended to the roadmap with this change).
 
-1. **The base `CMenuScreen` and the gadget classes at run time** (focus order, command routing, the meaning of the command numbers 11, 12, 21, 31, the popup stack, how links are opened, how events are raised and found by name, how the Large popups answer without handlers): T01-197 (with T01-078, `gui.md`).
-2. **Which variable each options gadget sets** (video, advanced video, audio, game, controls, profile options; the 15 quality variables are known, most others are not mapped to console variables): T01-196.
-3. **The in-game menu's enable rules**, the continue-playing and restart rules, the cheat functions and cheat levels: T01-198.
-4. **Profiles, saves, loads and demos**: file names, list contents, limits and deletion rules: T01-199.
-5. **Level lists, loading screen and the statistics screen** (level information, thumbnails, the bonus counters): T01-200.
+1. **The base `CMenuScreen` and the gadget classes at run time** (focus order, command routing, the popup stack (the command numbers are named in `gui.md`), how links are opened, how events are raised and found by name, how the Large popups answer without handlers): T01-197 (with T01-078, `gui.md`).
+2. **Which variable each options gadget sets**: answered in `menu-classes-options.md` section 10 (T01-196); left there are the unit of the texture size variables.
+3. **The in-game menu's enable rules, continue, restart and the cheats**: answered in `menu-classes-shell.md` sections 3 and 4 (T01-198).
+4. **Profiles, saves, loads and demos**: answered in `save-game.md` sections 2 and 6 and `menu-classes-play.md` (T01-199).
+5. **Level lists, loading screen and the statistics screen**: answered in `menu-classes-play.md` sections 2 and 2.1 (T01-200).
 6. **Multiplayer**: the mapping of every session setting to the session parameters, votes, the server and match list screens: T01-201.
 7. **Xbox Live and the online screens** (15 classes, 234 functions, Xbox only): T01-202. Needed only if the Xbox build is ever a target; the PC build hides their gadgets by the platform mask (`gui.md`).
-8. **Popup details** (timeouts, the progress callbacks, the Large variants): T01-203.
-9. **The layout classes and runtime gadget classes without a declared member table** (arranger, image button, name entry, custom keys, list items, ...): T01-204.
-10. **Layout bookkeeping**: 9 classes without layout, 4 layouts without class, 92 against 93 screen classes, the Renovation options screen: T01-205.
+8. **Popup details**: answered in `menu-classes-popups.md` (T01-203); the answers of the handler-less `Large` popups belong to T01-197.
+9. **The layout classes and runtime gadget classes without a declared member table**: names and captions are in `menu-gadget-members.md` section 5 (T01-204); the slider arithmetic is still open.
+10. **Layout bookkeeping**: answered above (section 3, T01-205).
 11. **Unused screens** (the high score screens, the chapter list, the temporary translation screen, the create-match screen): are they reachable at all: T01-206.
 
 ## Test vectors

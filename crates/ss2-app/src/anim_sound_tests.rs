@@ -12,6 +12,20 @@ fn each_event_is_passed_once_per_pass() {
     assert_eq!(passed(Some(0.5), 0.0, false), (-LATE, 0.0), "restarted");
 }
 
+#[test]
+fn a_plant_that_starts_by_itself_has_its_sounds_read_before_play() {
+    const PLANT: &str = "Content/SeriousSam2/Models/Plant.mdl";
+    let member = |v: &str| ss2_sim::RecordValue::Text(v.into());
+    let record = ss2_sim::Record::new(1, "CStaticModelEntity")
+        .member("CStaticModelProperties", "1", member(PLANT))
+        .member("CStaticModelProperties", "8", member("Sway"));
+    let mut world = GameplayWorld::new();
+    world.spawn_records(&[record]);
+    let mut anims = AnimAudio::new(Vec::new());
+    anims.prepare(&mut NullAudio::new(), &ss2_vfs::MemoryVfs::new(), &world);
+    assert!(anims.static_tables.contains_key(PLANT));
+}
+
 const GRUNT: &str = "Content/SeriousSam2/Databases/Puppets/Enemies/SciFi_Grunt.ep";
 
 /// The retail files (data-gated): a soldier of the first level that starts an animation with a

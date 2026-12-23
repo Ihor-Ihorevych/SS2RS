@@ -102,7 +102,7 @@ From the data: **chapter info** entities are the respawn points (`help-digest.md
 1. Pickup amounts, ammunition caps and the ammo each weapon pickup gives (not in the data; measure).
 2. The meaning of `CBaseItemParams.1` (respawn delay is a guess) and of the numbered `SPuppetDeathParams` and `SPuppetHealthParams.2` members.
 3. How armor absorbs damage; how damage multipliers combine (type multiplier × difficulty × power-up); the order of application.
-4. What "health recharging" in Tourist does (rate and delay): not in the data.
+4. "Health recharging" in Tourist: **answered** (T01-162): 1 health per second while below 100, up to 100 ([`item-classes-vitals.md`](item-classes-vitals.md) 3).
 5. Multiplayer score and frag rules (T01-037).
 
 ## Test vectors

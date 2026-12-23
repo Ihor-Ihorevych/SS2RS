@@ -137,10 +137,8 @@ before any of the below ever runs):
      - If the hit's damage type is **`DMT_SNIPER_BULLET` (20)**, D is further scaled by the
        *victim's own* `CMiscPupeptParams.mpp_fSniperDamageMultiplier` (default 1.0; 0.25/0.5/0.75 in
        12 of 126 files — `puppet-record-members.md` section 7, whose reader this resolves).
-     - A virtual notification call fires **only when the session is deathmatch-type**; its return
-       value is discarded. The best candidate by elimination is `OnDamageTaken` (an already-documented
-       override point for the player puppet, `players-session-classes.md` section 3); its purpose
-       beyond notification was not resolved here (**low**).
+     - **Only in a deathmatch-type session**, `ApplyDamageImpact` is called with the record (section 4;
+       **high**: the call is named by the DLL's export table).
      - Unless the death parameters set `pdp_bDisableBulletDamageAccumulation` **and** the hit's type
        is one of `DMT_BULLET` (19), `DMT_SNIPER_BULLET` (20) or `DMT_SLUG` (21): the **original**
        (pre-multiplier) amount is added to the accumulated-damage counter that the explosion check
@@ -168,18 +166,19 @@ before any of the below ever runs):
    a one-shot script macro event fires if and only if the local flag `PLF_REPORT_DAMAGE` (16) is set,
    and that flag is cleared immediately after (so it fires at most once per time the flag is
    re-armed by a script — the likely "damage effect" notification the roadmap line names; the exact
-   event name was not resolved, **low**). A virtual hook is then called unconditionally with the same
-   `CDamage` handle; by elimination (same handle, and the only other virtual override whose whole
-   purpose is to push the body from a `CDamage`) this is almost certainly `ApplyDamageImpact`
-   (section 4) — **medium**, not a confirmed slot-to-name match.
+   event name was not resolved, **low**). Then **`OnDamageTaken`** is called unconditionally with the
+   scaled amount (**high**: the call is named by the DLL's export table; the player's override plays the
+   pain sound).
 5. **Change health and armour.** See section 2 for the exact formula. In short: a kill-sentinel amount
-   zeroes both outright; a negative D raises health only (through the setter — armour's setter is
-   never called for a negative amount); otherwise the armour-absorption split runs. The health and
-   armour setters are each called only when the computed value actually differs from the stored one.
+   takes **health** to 0 and leaves **armour as it was**; a negative D raises health only; otherwise the
+   armour-absorption split runs. The changes go through `ReceiveHealth` and `ReceiveArmor` with their
+   "forced" flag set, each only when the value actually changes, so a healing record is **not** held to
+   half the maximum in deathmatch.
 6. **Death and kill credit.** If, after step 5, health is now 0 or below: the puppet's death damage
    type and current placement are recorded (already documented as `en_dmtDeathDamageType`/
    `en_qvDeathPlacement` in `puppet-entity-classes.md`'s member table — this page locates *where*
-   they are written); the puppet leaves any ride it is in first, then `DoDying` runs (its own rules
+   they are written); the puppet leaves any ride it is in first, then `DoDying` runs: through the brain's
+   `OnShouldDie` when the puppet has a brain (`brain-classes.md`), directly when it has none (its own rules
    are `puppet-entity-classes.md` section 8, unchanged by this page). If the dealer is itself a
    puppet entity (as opposed to the world, an environment hazard, or no dealer), its own operating
    player brain — if it has one — is notified through `CPlayerBrainEntity::OnIKilledPuppet`. This is
@@ -207,9 +206,12 @@ else:                                 // armour cannot cover its own two-thirds 
 So **armour absorbs two thirds of a hit and health the other third**, until armour is exhausted, at
 which point the part armour could not cover spills onto health — the **total** of health+armour lost
 is always exactly D, never more, never less. The kill-sentinel amount (2,147,483,647) bypasses this
-formula entirely and sets both health and armour to 0 directly; a negative D (healing) raises health
-by `−D` through the setter alone, clamped to the already-documented rules (maximum, and half-maximum
-in deathmatch unless forced: `puppet-entity-classes.md` section 7).
+formula entirely: `ReceiveHealth` is asked to add `−1 − H`, which clamps health to 0, and armour is not
+touched (T01-364, read in the machine code; **high**). A negative D (healing) raises health by `−D`,
+clamped to the maximum only (the call is forced).
+
+The damage type is not otherwise looked at here: the multiplier results and the two-thirds share are
+truncated towards zero (T01-364 confirms the order and the rounding of sections 1 and 2).
 
 ### 3. Where each multiplier enters (summary table)
 
@@ -354,21 +356,13 @@ remain data with no confirmed reader.
 Ranked by what blocks an implementer.
 
 1. ~~Falling damage~~ **Answered (T01-436, medium): no fall damage formula for puppets or players was found in `Sam2Game.dll`.** `OnHullTouched` does record, each step, the largest speed at which the puppet ran into a contact (relative velocity along the contact normal, with that hull and normal), but no function of the puppet classes turns that number into damage; no direct evaluation of the graph `php_ghFallingHitDamage` was found (`puppet-record-members.md` section 3.4); `HandleFallingDamage` has no body; the legged movement step (`puppet-legged-movement.md`) only plays a landing sound. `ma_fAllowedFallHeight` is a navigation limit. An implementation gives no fall damage.
-2. **The two `ApplyDamageImpact` impulse-scale constants' exact values**, and whether they are really
-   `gpp_dmDamageMultipliers` entries or an unrelated, impulse-only tuning table: read the raw floats
-   from the data section and compare against the documented `cutting 0.25`/`explosion 1.5`/`kicking 2`
-   values. **T01-162** or a live capture (see below). (T01-436: both are constants of the module's data, read directly, not entries of `gpp_dmDamageMultipliers`; their values were not read.)
-3. **Two call points named by elimination, not by a confirmed slot**: the deathmatch-only
-   notification hook (candidate `OnDamageTaken`) and the kick-applying hook (candidate
-   `ApplyDamageImpact`) of section 1. A second reading that resolves the vtable slot to its exported
-   name directly (rather than by signature/behaviour match) would raise both from medium to high.
-4. **The material-damage record's damage type** was not explicitly set in the reading of
+2. **The material-damage record's damage type** was not explicitly set in the reading of
    `ApplyMaterialDamage`; its effective default (whatever the constructor leaves it as) was not
    traced.
-5. **`en_tmLastPuppetKicked`/`en_tmLastNonPuppetKicked` and `OnKicked` itself** are not written by
+3. **`en_tmLastPuppetKicked`/`en_tmLastNonPuppetKicked` and `OnKicked` itself** are not written by
    any function read for this page; they most likely belong to the melee attack code of
    `puppet-attacks.md` (out of this page's scope) or to `CLeggedPuppetEntity`'s own override.
-6. **Live confirmation (T01-146, already listed by `puppet-entity-classes.md`), extended by this
+4. **Live confirmation (T01-146, already listed by `puppet-entity-classes.md`), extended by this
    page**: the oracle harness can now read a player's health and armour live
    (`docs/ORACLE_HARNESS.md`). A capture that fires a known, single-type hit (ideally a world kicker
    or a scripted `InflictDamage` of a fixed amount and type) at a player of known health/armour, on
@@ -378,7 +372,7 @@ Ranked by what blocks an implementer.
    below); and the sniper multiplier's existence and value for a chosen character. A second capture
    that lets an accumulating-damage puppet survive many small hits and then one big one, reading its
    health each time, would confirm the explosion-threshold accounting of invariant 2.
-7. **Which exact member (`ggp_fEnemyVSEnemyDamageMultiplier` vs. a `gpp_dmDamageMultipliers` entry)**
+5. **Which exact member (`ggp_fEnemyVSEnemyDamageMultiplier` vs. a `gpp_dmDamageMultipliers` entry)**
    the enemy-vs-enemy branch of section 1 step 1 reads: both are documented as the value 6, so no
    test vector can currently distinguish them without reading the raw bytes.
 
@@ -428,7 +422,7 @@ exactly D, since there was nothing to absorb it.
 
 **E. Kill-sentinel amount (2,147,483,647) of type `DMT_ABYSS` (25) on an invulnerable player:** per
 `puppet-entity-classes.md`'s own test vector, invulnerability does **not** block this (only
-`DMT_KILL_ALL_CHEAT`/`DMT_SERIOUS_BOMB` respect it). Health and armour are both set to **0** directly
+`DMT_KILL_ALL_CHEAT`/`DMT_SERIOUS_BOMB` respect it). Health goes to **0** and armour is left as it was
 (the armour-absorption formula is bypassed); the accumulated-damage counter is set to **1,000,000**
 rather than adding to it.
 

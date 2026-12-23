@@ -65,7 +65,8 @@ pull request that adds the reader (the definition of done of every reader task s
 | Reader | Why not yet |
 |---|---|
 | the full `.wld` world (T02-020; the minimal reader of T02-035 is `format_wld`), `.mdl` model (T02-017), `.skl` skeleton (T02-015) | the loader does not exist (`ss2-world` is an empty crate) |
-| `.srt .dsc` and string tables (T02-027), `.preload` (T02-028), `.cfg .mac .scp` (T02-029) | the loaders do not exist |
+| `.srt .dsc` and string tables (T02-027), `.cfg .mac .scp` (T02-029) | the loaders do not exist |
+| `.preload` (`ss2_vfs::parse_preload`, T02-028) | no target yet; property tests on garbage only |
 | `ss2-server` configuration (`ServerSettings::from_toml`), `ss2-app` command line (`parse_args`) and the remembered data location | these live in binary crates with no library target, so a fuzz crate cannot call them; moving them into a library is a change in another crate |
 | `ss2-render` golden-image PNG decoder, `ss2-render` GPU name parsing | test and diagnostics code behind `wgpu` (a large dependency for a fuzz binary); the PNG decoding itself is the `png` crate |
 | `ss2-script`, `ss2-shaderxlat` | empty crates |
