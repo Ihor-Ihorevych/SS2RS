@@ -3,7 +3,6 @@
 //! the data folder and the chat. What it types goes in as the events of a real keyboard, so the fields know nothing of it.
 
 use ss2_platform_api::{AppHandler, InputEvent, KeyCode, MouseButton, PlatformEvent, TouchPhase};
-use ss2_ui::scale::ScreenMetrics;
 use ss2_ui::touch_keyboard::Typed;
 use ss2_ui::{DrawList, Rect, Vec2};
 
@@ -44,7 +43,7 @@ impl App {
             return None;
         }
         let (w, h) = self.window.as_ref()?.size();
-        Some(ScreenMetrics::for_window(w, h)?.visible_area())
+        Some(crate::window_metrics(w, h)?.visible_area())
     }
 
     /// One finger report: `true` when it is the keyboard's.

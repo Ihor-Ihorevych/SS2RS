@@ -675,7 +675,7 @@ fn rows_read_the_way_a_player_expects() {
     assert_eq!(show("resolution"), "1920x1080");
     assert_eq!(show("vsync"), "On");
     assert_eq!(show("fov"), "80°");
-    assert_eq!(show("aspect"), "Expand");
+    assert_eq!(show("aspect"), "Spread out");
     assert_eq!(show("ui_scale"), "100%");
     assert_eq!(show("shadows"), "Medium");
     assert_eq!(show("anisotropy"), "8x");

@@ -638,21 +638,22 @@ mod tests;
 /// Draw `text` over the screen: on a black picture when `cover` (no world to show yet), else on a strip. A `\n` starts another line
 /// (T08-087: the host's banner has the router's answer on a second one, in smaller type).
 pub(crate) fn draw_banner(list: &mut ss2_ui::DrawList, text: &str, cover: bool) {
+    use ss2_ui::geometry::COVER;
     use ss2_ui::{CANVAS_H, CANVAS_W, Color, Quad, Rect, TextAlign, TextRun, Vec2};
     const STEP: f32 = 46.0;
     let lines: Vec<&str> = text.lines().collect();
     let extra = lines.len().saturating_sub(1) as f32 * STEP;
     let first_y = CANVAS_H * 0.46 - extra / 2.0;
     let (y, h, alpha) = if cover {
-        (0.0, CANVAS_H, 1.0)
+        (COVER.y, COVER.h, 1.0)
     } else {
         (first_y - 0.04 * CANVAS_H, 140.0 + extra, 0.6)
     };
     list.quads.push(Quad {
         rect: Rect {
-            x: 0.0,
+            x: COVER.x,
             y,
-            w: CANVAS_W,
+            w: COVER.w,
             h,
         },
         color: Color([0.0, 0.0, 0.0, alpha]),

@@ -78,8 +78,8 @@ fn the_main_menus_options_opens_the_hub_of_pages() {
             "Network"
         ]
     );
-    // the rows the app cannot use are not offered
-    assert!(screen.row("ui_scale").is_none() && screen.row("aspect").is_none());
+    // how the menus and the HUD meet the window (T10-057)
+    assert!(screen.row("ui_scale").is_some() && screen.row("aspect").is_some());
     // the rows earlier menus had are on it
     assert!(screen.row("combo_weapons").is_some() && screen.row("vertical_weapons_list").is_some());
     taps(&mut a, &[Escape]);

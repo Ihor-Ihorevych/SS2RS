@@ -16,7 +16,7 @@ use std::collections::VecDeque;
 use ss2_core::console::Console;
 
 use crate::draw::{Color, DrawList, Quad, TextAlign, TextRun};
-use crate::geometry::{CANVAS_H, CANVAS_W, Rect, Vec2};
+use crate::geometry::{CANVAS_H, CANVAS_W, COVER, Rect, Vec2};
 
 /// The longest input line, in characters.
 pub const MAX_INPUT_CHARS: usize = 256;
@@ -281,10 +281,10 @@ impl ConsoleView {
         let mut list = DrawList::default();
         list.quads.push(Quad {
             rect: Rect {
-                x: 0.0,
-                y: 0.0,
-                w: CANVAS_W,
-                h: PANEL_HEIGHT,
+                x: COVER.x,
+                y: COVER.y,
+                w: COVER.w,
+                h: PANEL_HEIGHT - COVER.y,
             },
             color: Color([0.02, 0.02, 0.05, 0.88]),
         });
@@ -796,13 +796,14 @@ mod tests {
         let list = v.draw();
         let panel = list.quads[0];
         assert!(
-            (panel.rect.w - crate::CANVAS_W).abs() < 1e-3
-                && panel.rect.x == 0.0
-                && panel.rect.y == 0.0,
+            panel.rect.x <= 0.0
+                && panel.rect.y <= 0.0
+                && panel.rect.x + panel.rect.w >= crate::CANVAS_W,
             "{panel:?}"
         );
         assert!(
-            panel.rect.h > 200.0 && panel.rect.h < crate::CANVAS_H * 0.7,
+            panel.rect.y + panel.rect.h > 200.0
+                && panel.rect.y + panel.rect.h < crate::CANVAS_H * 0.7,
             "a drop-down, not the whole screen: {}",
             panel.rect.h
         );

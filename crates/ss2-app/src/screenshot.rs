@@ -20,6 +20,14 @@ use crate::play::Levels;
 /// (`SS2_DATA_DIR`, or an install that is found) the menus are the original's, else the placeholder's.
 pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<(), String> {
     let mut renderer = Renderer::new_offscreen(size).map_err(|e| e.to_string())?;
+    // A diagnostic: `SS2_SHOT_UI_SCALE=0.7` draws the screen at that menu size (T10-057).
+    if let Some(scale) = std::env::var("SS2_SHOT_UI_SCALE")
+        .ok()
+        .and_then(|v| v.parse::<f32>().ok())
+    {
+        crate::set_ui_scale(scale);
+        renderer.set_ui_scale(scale);
+    }
     // A diagnostic: `SS2_SHOT_TOUCH=1` draws the touch controls (T03-094) at rest over bands of colour, `SS2_SHOT_TOUCH=held` with a
     // finger on every one; the `SS2_TOUCH_*` settings apply.
     if let Ok(what) = std::env::var("SS2_SHOT_TOUCH") {
@@ -187,7 +195,7 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
 /// A diagnostic: `SS2_SHOT_KEYBOARD=1` draws the keyboard of a phone (T10-153) over the screen.
 fn keyboard_overlay(size: (u32, u32)) -> Option<DrawList> {
     std::env::var("SS2_SHOT_KEYBOARD").ok()?;
-    let screen = ss2_ui::scale::ScreenMetrics::for_window(size.0, size.1)?.visible_area();
+    let screen = crate::window_metrics(size.0, size.1)?.visible_area();
     let mut list = DrawList::default();
     ss2_ui::touch_keyboard::TouchKeyboard::default().draw(screen, &mut list);
     Some(list)
