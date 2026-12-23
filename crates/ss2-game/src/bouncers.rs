@@ -17,9 +17,13 @@
 //! same numbers and steers by its brain's walk while the window lasts ([`crate::puppet_air`],
 //! T09-253); the velocity the multipliers act on is the puppet's own last-tick velocity.
 //!
+//! **Items and props** (T09-253). Any other entity the pad's hull meets only has its velocity
+//! set: no mass, no air window. The original's hull categories pair a bouncer with items, props
+//! and the characters, so projectiles, corpses, debris and floating items are never thrown.
+//!
 //! **Stand-ins, labelled.** A puppet's steering force numbers are the player's air numbers, not
-//! its own record's. Only the player and walking puppets are thrown (no props, items or
-//! projectiles). The data has stray velocity multipliers (a NaN, a denormal and one of 1e32); a number that is not
+//! its own record's. A prop touches by the box of its hulls, an item by its pickup hull. A body
+//! that lies still in a pad's volume counts as touching it. The data has stray velocity multipliers (a NaN, a denormal and one of 1e32); a number that is not
 //! finite or is over [`MAX_AIR_VELOCITY_MULTIPLIER`] counts as 1.
 //!
 //! Sim-safe: deterministic, no clock of its own, no hash maps.
@@ -28,7 +32,7 @@ use ss2_core::math::{Mat4, Vec3};
 use ss2_physics::controller::AirControl;
 use ss2_sim::EntityId;
 
-use crate::hazards::volume_touches;
+use crate::hazards::{volume_touches, volume_touches_box};
 use crate::triggers::Toucher;
 
 /// Below this a direction counts as none (the original's own tiny constant, `1e-6`-ish).
@@ -97,6 +101,13 @@ impl Bouncer {
     #[must_use]
     pub fn touches(&self, placement: Mat4, toucher: &Toucher) -> bool {
         self.active && volume_touches(self.kind, self.sizes, self.offset, placement, toucher)
+    }
+
+    /// Whether the box of the world's axes from `low` to `high` (a prop's hulls) is in the volume
+    /// of a bouncer whose entity stands at `placement`; a turned volume is taken by its box.
+    #[must_use]
+    pub fn touches_box(&self, placement: Mat4, low: Vec3, high: Vec3) -> bool {
+        self.active && volume_touches_box(self.kind, self.sizes, self.offset, placement, low, high)
     }
 
     /// The velocity a toucher that moves at `v` leaves with when the bounce direction is

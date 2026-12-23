@@ -3,6 +3,7 @@ use ss2_sim::{Record, RecordValue, Transform};
 
 use super::*;
 use crate::macros::ActionOutcome;
+use crate::prop_hulls::{DEFAULT_MECHANISM, HullKind, PropMechanism, TemplateHull};
 
 fn carrier(id: u32, at: [f32; 3]) -> Record {
     Record {
@@ -228,4 +229,134 @@ fn a_thrown_puppet_steers_by_its_walk_while_the_pad_s_window_is_open() {
         }),
         0.0
     );
+}
+
+// T09-253: items and props.
+
+fn health_item(id: u32, at: [f32; 3]) -> Record {
+    Record {
+        placement: Some(Transform::from_translation(at)),
+        ..Record::new(id, "SHealthItemMEntity")
+    }
+    .member("CEntityProperties", "4", RecordValue::Text("Health".into()))
+    .member("CEntity", "1", RecordValue::Int(id.into()))
+}
+
+/// A world with [`pad`] (throwing at 37) and one item on it.
+fn pad_with_item() -> (GameplayWorld, EntityId, EntityId) {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[carrier(1, [0.0, 0.0, 0.0]), health_item(2, [0.0; 3])]);
+    let (pad_id, item) = (report.entities[0].1.unwrap(), report.entities[1].1.unwrap());
+    world.insert_bouncer(pad_id, pad());
+    (world, pad_id, item)
+}
+
+fn item_velocity(world: &GameplayWorld, item: EntityId) -> Vec3 {
+    world.items[&item].body.velocity()
+}
+
+#[test]
+fn an_item_on_a_pad_is_thrown_and_not_again_at_once() {
+    let (mut world, _, item) = pad_with_item();
+    world.step_bouncers(None, 0.05);
+    assert_eq!(item_velocity(&world, item), Vec3::new(0.0, 37.0, 0.0));
+    let body = &mut world.items.get_mut(&item).unwrap().body;
+    body.set_velocity(Vec3::ZERO);
+    world.step_bouncers(None, 0.05);
+    assert_eq!(item_velocity(&world, item), Vec3::ZERO);
+    world.step_bouncers(None, 0.06);
+    assert_eq!(item_velocity(&world, item), Vec3::new(0.0, 37.0, 0.0));
+}
+
+#[test]
+fn the_pad_s_multipliers_act_on_the_item_s_own_velocity() {
+    let (mut world, pad_id, item) = pad_with_item();
+    world.bouncers.get_mut(&pad_id).unwrap().normal = 0.6;
+    let body = &mut world.items.get_mut(&item).unwrap().body;
+    body.set_velocity(Vec3::new(4.0, -5.0, 0.0));
+    world.step_bouncers(None, 0.05);
+    let v = item_velocity(&world, item);
+    assert!((v - Vec3::new(0.0, 40.0, 0.0)).length() < 1e-4, "{v}");
+}
+
+#[test]
+fn a_floating_item_and_a_switched_off_pad_move_nothing() {
+    let (mut world, _, item) = pad_with_item();
+    world.items.get_mut(&item).unwrap().no_gravity = true;
+    world.step_bouncers(None, 0.05);
+    assert_eq!(item_velocity(&world, item), Vec3::ZERO);
+
+    let (mut world, pad_id, item) = pad_with_item();
+    world.bouncer_action(&[pad_id], "Deactivate");
+    world.step_bouncers(None, 0.05);
+    assert_eq!(item_velocity(&world, item), Vec3::ZERO);
+}
+
+/// A world with [`pad`] and a crate of `mass` kilograms on it.
+fn pad_with_prop(mass: f32) -> (GameplayWorld, EntityId) {
+    let mut world = GameplayWorld::new();
+    let record = Record {
+        placement: Some(Transform::from_translation([0.0, 0.5, 0.0])),
+        ..Record::new(2, "SPropEntity")
+    }
+    .member(
+        "SPropEntity",
+        "200",
+        RecordValue::File("Models/Box.mdl".into()),
+    );
+    let report = world.spawn_records(&[carrier(1, [0.0, 0.0, 0.0]), record]);
+    let (pad_id, prop) = (report.entities[0].1.unwrap(), report.entities[1].1.unwrap());
+    world.insert_bouncer(pad_id, pad());
+    world.prop_mechanisms.insert(
+        ("Models/Box.mdl".into(), DEFAULT_MECHANISM.into()),
+        Ok(PropMechanism {
+            hulls: vec![TemplateHull {
+                kind: HullKind::Box {
+                    half: Vec3::splat(0.5),
+                },
+                position: Vec3::ZERO,
+                rotation: Quat::IDENTITY,
+                part: String::new(),
+                body: true,
+                hinged: false,
+            }],
+            hinge: None,
+            slider: None,
+            mass,
+        }),
+    );
+    let mut p = world.props.remove(&prop).unwrap();
+    world.fit_prop(&mut p);
+    world.props.insert(prop, p);
+    (world, prop)
+}
+
+#[test]
+fn a_prop_on_a_pad_is_thrown_at_the_same_speed_whatever_it_weighs() {
+    for mass in [10.0, 3_000.0] {
+        let (mut world, prop) = pad_with_prop(mass);
+        world.step_bouncers(None, 0.05);
+        let body = world.props[&prop].loose.expect("woken");
+        assert_eq!(body.velocity(), Vec3::new(0.0, 37.0, 0.0), "{mass}");
+    }
+}
+
+#[test]
+fn a_carried_prop_is_not_thrown() {
+    let (mut world, prop) = pad_with_prop(10.0);
+    world.props.get_mut(&prop).unwrap().carried = true;
+    world.step_bouncers(None, 0.05);
+    assert!(
+        world.props[&prop]
+            .loose
+            .is_none_or(|b| b.velocity() == Vec3::ZERO)
+    );
+}
+
+#[test]
+fn an_item_in_a_hand_is_not_thrown() {
+    let (mut world, _, item) = pad_with_item();
+    world.picks.hold_for_test(item, EntityId::new(9, 0));
+    world.step_bouncers(None, 0.05);
+    assert_eq!(item_velocity(&world, item), Vec3::ZERO);
 }

@@ -126,6 +126,27 @@ pub fn volume_touches(
     area.touches(toucher)
 }
 
+/// [`volume_touches`] for a box of the world's axes from `low` to `high`
+/// ([`TriggerArea::touches_box`]).
+#[must_use]
+pub fn volume_touches_box(
+    kind: i64,
+    sizes: [f32; 3],
+    offset: Mat4,
+    placement: Mat4,
+    low: Vec3,
+    high: Vec3,
+) -> bool {
+    let at = placement * offset;
+    let (_, rotation, position) = at.to_scale_rotation_translation();
+    let Some((shape, radius)) = AreaShape::from_primitive(kind, sizes, rotation) else {
+        return false;
+    };
+    let mut area = TriggerArea::new(position, radius);
+    area.shape = shape;
+    area.touches_box(low, high)
+}
+
 /// One freezing or healing box.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Zone {

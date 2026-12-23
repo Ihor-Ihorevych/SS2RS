@@ -111,6 +111,12 @@ impl Picks {
             .map(|(&item, _)| item)
     }
 
+    /// Put `item` in the hand of `holder`, without the clip and the checks.
+    #[cfg(test)]
+    pub(super) fn hold_for_test(&mut self, item: EntityId, holder: EntityId) {
+        self.held.insert(item, holder);
+    }
+
     /// Whether `item` is in somebody's hand.
     pub(super) fn is_held(&self, item: EntityId) -> bool {
         self.held.contains_key(&item)
