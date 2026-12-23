@@ -178,6 +178,7 @@ fn turret_gun(events: Vec<RideShot>) -> RideGun {
             events,
         }],
         reload: "Unprepare".into(),
+        wait_after: 0.0,
     }
 }
 
@@ -206,6 +207,36 @@ fn a_held_fire_button_fires_every_blast_of_each_pass() {
     assert_eq!(clock.step(&gun, true, dt).1.len(), 1);
     let rest: usize = (0..30).map(|_| clock.step(&gun, false, dt).1.len()).sum();
     assert_eq!(rest, 1);
+}
+
+/// T09-247: a series that ends is followed by the attack's wait: the helicopter's rockets start
+/// again half a second after the button was let go and the shot under way had its period.
+#[test]
+fn the_next_series_waits_after_the_last_one() {
+    let gun = turret_gun(Vec::new());
+    let mut clock = GunClock::default();
+    let dt = 1.0 / 60.0;
+    assert!(clock.step(&gun, true, dt).0.is_some());
+    assert!(!clock.ended(true, 0.5));
+    // Let go and press again at once: the series still ends first.
+    assert!(clock.step(&gun, false, dt).0.is_none());
+    assert!(
+        !clock.ended(false, 0.5),
+        "the shot under way has its period"
+    );
+    let mut ticks = 2;
+    let mut ended = 0;
+    loop {
+        if clock.step(&gun, true, dt).0.is_some() {
+            break;
+        }
+        ended += u32::from(clock.ended(true, 0.5));
+        ticks += 1;
+        assert!(ticks < 200);
+    }
+    assert_eq!(ended, 1);
+    let seconds = ticks as f32 * dt;
+    assert!((seconds - 0.7).abs() < 0.05, "{seconds}");
 }
 
 /// Without the clip's events a shot fires one blast at its start, the blasts in turn.
@@ -261,6 +292,31 @@ fn the_players_aircraft_fly_and_shoot_as_their_files_say() {
     let rockets = heli.gun.as_ref().unwrap();
     assert_eq!(rockets.passes.len(), 2);
     assert!(rockets.blasts.iter().all(|b| b.projectile.is_some()));
+    // T09-247: the rockets hold their next series back; T09-240: the file shoots.
+    assert!(
+        (rockets.wait_after - 0.5).abs() < 1e-6,
+        "{}",
+        rockets.wait_after
+    );
+    assert!(heli.shooting);
+    for name in [
+        "BossVehicles/PlayerHelicopter.ep",
+        "Vehicles/AirFighter_Rockets.ep",
+    ] {
+        let path = format!("Content/SeriousSam2/Databases/Puppets/{name}");
+        let bytes = vfs.read(&ss2_vfs::VfsPath::new(&path).unwrap()).unwrap();
+        let params = ss2_format_ep::EntityParams::from_bytes(&bytes).unwrap();
+        let kicker = params
+            .root
+            .members
+            .iter()
+            .filter_map(|m| m.value.as_object())
+            .find_map(|o| {
+                o.find("ka_bIsKicker")
+                    .and_then(ss2_format_ep::ParamValue::as_f64)
+            });
+        assert_eq!(kicker, Some(1.0), "{name}");
+    }
     let machine_gun = heli.secondary.as_ref().unwrap();
     assert!(machine_gun.blasts.iter().all(|b| b.bullets.is_some()));
     assert!((machine_gun.passes[0].period - 0.1).abs() < 1e-6);

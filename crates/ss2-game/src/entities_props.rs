@@ -1493,6 +1493,14 @@ impl DamageTarget for PropRuntime {
         {
             self.struck = true;
         }
+        // T09-146: the slab takes the hit's impulse on its hinge.
+        if hit.amount > 0.0
+            && self.meets_slab(&hit)
+            && let Some(h) = &mut self.hanging
+        {
+            h.swing
+                .kick(hit.point, crate::prop_push::hit_impulse(&hit), self.mass);
+        }
         let Some(custom) = self.custom.clone() else {
             return false;
         };

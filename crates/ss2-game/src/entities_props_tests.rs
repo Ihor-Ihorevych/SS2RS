@@ -1035,3 +1035,28 @@ fn an_effect_on_a_prop_that_breaks_stops_emitting() {
     world.sync_deaths();
     assert_eq!(world.effect_emitting(ids[1]), Some(false));
 }
+
+/// T09-146: the shot that lets a platform go also pushes its slab: by the mass of its mechanism.
+#[test]
+fn a_shot_on_the_slab_pushes_it_round_its_hinge() {
+    let turned = |mass: f32| {
+        let (mut world, platform, _) = hanging_world(&[tie(Some(2), Some(1))]);
+        world.props.get_mut(&platform).unwrap().mass = mass;
+        for target in world.damage_targets_mut() {
+            if target.target_id() == TargetId(platform.to_u64() + 1) {
+                target.receive_damage(DamageHit {
+                    impulse: Some(Vec3::NEG_Y * 1000.0),
+                    amount: 40.0,
+                    damage_type: DamageType::Piercing,
+                    dealer: PLAYER_TARGET,
+                    direction: Vec3::NEG_Y,
+                    point: Vec3::new(-3.0, 10.15, 0.0),
+                });
+            }
+        }
+        world.think_mechanisms(0.1);
+        world.prop(platform).unwrap().swing().unwrap().angle()
+    };
+    assert!(turned(200.0) > turned(2000.0));
+    assert!(turned(2000.0) > turned(0.0), "no mass, gravity alone");
+}
