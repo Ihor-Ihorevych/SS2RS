@@ -120,6 +120,8 @@ pub enum Mode {
         out: PathBuf,
         size: (u32, u32),
     },
+    /// Print the adapters, features and limits of the machine's graphics (T04-001b) and exit.
+    GpuReport,
     /// Open the window, render this many frames, then exit (automated smoke test).
     Smoke { frames: u32 },
     /// Load a level and render it from its start offscreen to a PNG, then exit.
@@ -494,6 +496,7 @@ fn parse_size(text: &str) -> Result<(u32, u32), String> {
 /// What `--help` adds to the shared launch options.
 pub const APP_HELP: &str = concat!(
     "  --forget-data          forget the remembered game folder and choose it again\n",
+    "  --gpu-report           print the graphics adapters, features and limits and exit (first argument)\n",
     "  --debug-shots          draw debug marks where shots hit and burst\n",
     "  --combo-weapons        allow a different weapon in each hand (Left Alt, Z)\n",
     "  --chapter NAME         start --level at its chapter NAME (e.g. Boss_Fight_Chapter)\n",
@@ -551,6 +554,10 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Mode, Strin
             }
             Ok(Mode::Screenshot { screen, out, size })
         }
+        "--gpu-report" => match args.next() {
+            None => Ok(Mode::GpuReport),
+            Some(extra) => Err(format!("unexpected argument '{extra}'\n{USAGE}")),
+        },
         "--demo-compare" => parse_demo_compare(args),
         "--play-sound" => parse_play_sound(args),
         "--demo-view" => parse_demo_view(args),
@@ -867,6 +874,8 @@ mod tests {
             parse(&["--smoke-frames", "30"]),
             Ok(Mode::Smoke { frames: 30 })
         );
+        assert_eq!(parse(&["--gpu-report"]), Ok(Mode::GpuReport));
+        assert!(parse(&["--gpu-report", "x"]).is_err());
         assert!(parse(&["--smoke-frames", "0"]).is_err());
         assert!(parse(&["--smoke-frames", "x"]).is_err());
     }
