@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use ss2_core::math::Vec3;
 use ss2_render_api::{Aabb, Transform};
 use ss2_vfs::{Vfs, VfsPath};
 use ss2_world::load::LoadOptions;
@@ -59,22 +60,24 @@ fn placed_model(scene: &LevelScene, at: PlacementRef) -> Option<(&str, Option<&C
     }
 }
 
-/// The box around `collision` (or, without it, around what `model` draws) placed at `at`.
+/// The box around `collision` (or, without it, around what `model` draws) placed at `at`: around
+/// the turned shape itself, not around its turned box, which would be up to 1.4 times as wide.
 fn bounds_of(
     collision: Option<&CollisionData>,
     model: Option<&ModelData>,
     at: Transform,
 ) -> Option<Aabb> {
-    let local = match collision {
-        Some(c) => Aabb::from_points(c.positions.iter().copied()),
+    let matrix = at.matrix();
+    let place = |p: Vec3| matrix.transform_point3(p);
+    match collision {
+        Some(c) => Aabb::from_points(c.positions.iter().copied().map(place)),
         None => Aabb::from_points(
             model?
                 .parts
                 .iter()
-                .flat_map(|p| p.mesh.vertices.iter().map(|v| v.position.into())),
+                .flat_map(|p| p.mesh.vertices.iter().map(|v| place(v.position.into()))),
         ),
-    }?;
-    Some(local.transformed(at.matrix()))
+    }
 }
 
 /// T09-027c/T09-163: give `scene` what its breakable placements turn into. A placement the scene
@@ -249,5 +252,37 @@ impl PlaySession {
     pub(super) fn settle_scenery(&mut self) {
         let changes = self.gameplay.settle_scenery();
         self.physics.set_static_solid(&changes);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ss2_core::math::Quat;
+
+    /// T09-789: a palm leaning and turned has the box of its own points; the box of its turned
+    /// box was up to 1.4 times as wide and stopped the dropships of `1_1`.
+    #[test]
+    fn a_turned_model_has_a_box_as_wide_as_itself() {
+        // A diamond: turned by 45 degrees it is a square of half its width by the root of two.
+        let palm = CollisionData {
+            positions: vec![
+                Vec3::new(10.0, 0.0, 0.0),
+                Vec3::new(-10.0, 0.0, 0.0),
+                Vec3::new(0.0, 0.0, 10.0),
+                Vec3::new(0.0, 30.0, -10.0),
+            ],
+            ..CollisionData::default()
+        };
+        let at = Transform {
+            translation: Vec3::new(100.0, 0.0, 0.0),
+            rotation: Quat::from_rotation_y(std::f32::consts::FRAC_PI_4),
+            ..Transform::default()
+        };
+        let b = bounds_of(Some(&palm), None, at).unwrap();
+        let half = 10.0 / std::f32::consts::SQRT_2;
+        assert!((b.max.x - 100.0 - half).abs() < 1e-3, "{b:?}");
+        assert!((b.min.z + half).abs() < 1e-3, "{b:?}");
+        assert_eq!((b.min.y, b.max.y), (0.0, 30.0));
     }
 }

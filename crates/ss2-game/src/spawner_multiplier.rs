@@ -18,7 +18,8 @@
 //!   ([`crate::spawner_tweaks::Tweak::IgnoreCantMove`]: the bone snakes of `4_2`).
 //!
 //! None of this happens below a multiplier of 2: single player and co-op at the default rules keep the level's
-//! own numbers. What is not an enemy (friends, turrets, scenery) is not multiplied.
+//! own numbers. What is not an enemy (friends, turrets, scenery) is not multiplied; a turret comes without a
+//! wait and does not count towards the enemies a level may have at once ([`crate::chapter_maxes`]).
 
 use ss2_format_ep::{ParamObject, ParamValue};
 use ss2_format_rsc::ResourceDatabase;
@@ -163,7 +164,9 @@ pub enum Made {
     Aircraft,
     /// A rolling ball.
     Ball,
-    /// A puppet that is never multiplied: a turret, a vehicle.
+    /// A gun on a mount: never multiplied.
+    Turret,
+    /// Another puppet that is never multiplied: a vehicle.
     Fixed,
     /// No puppet (an item, a prop, a multi-spawner's choice): only its count is multiplied.
     Other,
@@ -177,6 +180,7 @@ impl Made {
             "LeggedCharacterEntity" | "GenericLeggedPuppetEntity" => Self::Walker,
             "AircraftCharacterEntity" => Self::Aircraft,
             "RollingBallCharacterEntity" => Self::Ball,
+            "TurretCharacterEntity" => Self::Turret,
             c if c.ends_with("CharacterEntity") || c.ends_with("PuppetEntity") => Self::Fixed,
             _ => Self::Other,
         }
@@ -240,6 +244,8 @@ pub struct Plan {
     pub random_start: bool,
     /// Throw what it makes.
     pub cone: Option<Launcher>,
+    /// It makes turrets: no waits, and no share of the enemies a level may have at once.
+    pub turret: bool,
 }
 
 impl Plan {
@@ -249,6 +255,7 @@ impl Plan {
         pace: None,
         random_start: false,
         cone: None,
+        turret: false,
     };
 
     /// The plan for `spawner` making `spawnee` under the session's `multiplier`; `factor` is what a tweak of
@@ -285,6 +292,12 @@ impl Plan {
         if !spawner.evil || spawnee.made == Made::Fixed {
             return Self::NONE;
         }
+        if spawnee.made == Made::Turret {
+            return Self {
+                turret: true,
+                ..Self::NONE
+            };
+        }
         if spawnee.keeps_delays {
             return plain;
         }
@@ -307,6 +320,7 @@ impl Plan {
             pace: Some(Pace::of(curves, spawner, health)),
             random_start: walks,
             cone: thrown.then(|| cone(walks && flies, walks)),
+            turret: false,
         }
     }
 }
@@ -462,7 +476,19 @@ mod tests {
             made: Made::of_class(class),
             ..walker(60)
         };
-        assert_eq!(plan(3, &ONES, &of("CTurretCharacterEntity")), Plan::NONE);
+        let turret = plan(3, &ONES, &of("CTurretCharacterEntity"));
+        assert_eq!(
+            turret,
+            Plan {
+                turret: true,
+                ..Plan::NONE
+            }
+        );
+        assert_eq!(
+            plan(3, &friend, &of("CTurretCharacterEntity")),
+            Plan::NONE,
+            "a friend's turret keeps its waits"
+        );
         let prop = plan(3, &ONES, &of("CPropEntity"));
         assert_eq!((prop.times, prop.pace), (3, None));
         assert_eq!(Made::of_class("SAircraftCharacterEntity"), Made::Aircraft);

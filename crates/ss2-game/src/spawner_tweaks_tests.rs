@@ -330,6 +330,11 @@ fn a_tweak_file_of_the_install_reads_and_gives_the_two_focus_levels_their_tweaks
     assert_eq!(village.conditions[1].owner, TweakOwner::Ids(vec![3000]));
     assert_eq!(village.conditions[1].tweaks, vec![Tweak::IgnoreMax]);
 
+    // T09-788: the table names a level by its world, whose folder (the id) may have another name.
+    let suburbs = crate::chapter_maxes::world_name(&vfs, "1_5_city_suburbs");
+    assert!(!table.for_level(&suburbs).conditions.is_empty());
+    assert!(table.for_level("1_5_city_suburbs").conditions.is_empty());
+
     // A level with no table gives an empty one; the whole file has 98 tweaks.
     assert!(table.for_level("no_such_level").conditions.is_empty());
     assert_eq!(table.tweak_count(), 98);

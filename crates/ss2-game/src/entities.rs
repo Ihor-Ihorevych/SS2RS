@@ -7094,10 +7094,18 @@ impl GameplayWorld {
                     };
                     let clear = crowd.keep_flier_out(puppet.entity.to_u64(), &me, from, flown);
                     // T09-208: the standing breakable things stop an aircraft as they stop a
-                    // flying boss.
-                    let kept = air::keep_out(from, clear, &puppet.hull, &breakables);
+                    // flying boss. T09-789: and as his, its scripted flight to a marker goes
+                    // where it is sent.
+                    let sent = steering.movement_goal_override.is_some()
+                        && pass.is_none()
+                        && puppet.patrol.air.is_none();
+                    let kept = if sent {
+                        clear
+                    } else {
+                        air::keep_out(from, clear, &puppet.hull, &breakables)
+                    };
                     if kept != clear {
-                        puppet.vigour.stop_flying();
+                        puppet.vigour.hold_flight(clear, kept);
                     }
                     match target {
                         Some(foe) if pass.is_some() || puppet.patrol.air.is_some() => {
