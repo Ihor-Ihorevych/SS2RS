@@ -23,7 +23,8 @@ struct Water {
     mask_uv: vec4<f32>,
     // x: the fresnel factor, y: its bias; z: the ripple strength; w: 1 = an sRGB target.
     params: vec4<f32>,
-    // x: 1 = a mask texture (mid grey without one); y: the weight of the plain bump sample against the scattered one; z: the distance at which the waves have faded out.
+    // x: 1 = a mask texture (mid grey without one); y: the weight of the plain bump sample against the scattered one; z: the distance at which the waves have faded out;
+    // w: 1 = an opaque surface.
     light: vec4<f32>,
     // The four waves' heights (times the strength), frequencies (one over the length), and each wave's direction
     // (cos, 0, sin) with minus its offset.
@@ -155,5 +156,9 @@ fn fs_water(f: VertexOut) -> @location(0) vec4<f32> {
     let d = dot(f.world - camera.eye.xyz, camera.light_dir.xyz);
     let span = max(camera.fog_range.y - camera.fog_range.x, 1e-4);
     let fog = camera.fog_colour.a * clamp((d - camera.fog_range.x) / span, 0.0, 1.0);
-    return vec4<f32>(mix(c, camera.fog_colour.rgb, fog), alpha);
+    if water.light.w > 0.5 {
+        return vec4<f32>(mix(c, camera.fog_colour.rgb, fog), 1.0);
+    }
+    // A see-through surface fades out by the squared share the fog leaves of it, as in the game (T04-140).
+    return vec4<f32>(c, alpha * (1.0 - fog) * (1.0 - fog));
 }
