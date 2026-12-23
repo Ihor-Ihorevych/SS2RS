@@ -176,6 +176,7 @@ impl PlaySession {
                 in_air,
             ),
             tools,
+            fell: (!self.vitals.is_alive()).then_some(self.fell),
         }
     }
 

@@ -65,6 +65,8 @@ struct Placed<'a> {
     matrix: Mat4,
     /// `(breakable, phase)` when it is one of [`LevelScene::breakables`].
     phase: Option<(usize, usize)>,
+    /// The serial of the entity it belongs to.
+    entity: Option<u32>,
 }
 
 impl Placed<'_> {
@@ -116,6 +118,7 @@ fn placed(scene: &LevelScene) -> Result<Vec<Placed<'_>>> {
                 collision: c,
                 matrix: inst.transform.matrix(),
                 phase: first_phase.get(&(false, i)).map(|&b| (b, 0)),
+                entity: inst.entity,
             });
         }
     }
@@ -139,11 +142,12 @@ fn placed(scene: &LevelScene) -> Result<Vec<Placed<'_>>> {
                 collision: c,
                 matrix: inst.transform.matrix(),
                 phase: first_phase.get(&(true, i)).map(|&b| (b, 0)),
+                entity: inst.entity,
             });
         }
     }
     for (b, breakable) in scene.breakables.iter().enumerate() {
-        let Some((transform, true, _)) = scene.placement(breakable.placement) else {
+        let Some((transform, true, entity)) = scene.placement(breakable.placement) else {
             continue;
         };
         for (k, &m) in breakable.phases.iter().enumerate() {
@@ -158,6 +162,7 @@ fn placed(scene: &LevelScene) -> Result<Vec<Placed<'_>>> {
                     collision: c,
                     matrix: transform.matrix(),
                     phase: Some((b, k + 1)),
+                    entity,
                 });
             }
         }
@@ -192,6 +197,28 @@ pub fn breakable_triangles(scene: &LevelScene) -> Result<Vec<Vec<Range<u32>>>> {
         let end = first.saturating_add(count);
         if let Some((b, k)) = p.phase {
             out[b][k] = first..end;
+        }
+        first = end;
+    }
+    Ok(out)
+}
+
+/// Whose the triangles of [`build_static`]'s world are: the serial of the entity in the level file and its
+/// triangles, in the order of the triangles. A placement of no entity is left out; one that breaks is there once
+/// for each phase.
+///
+/// # Errors
+/// As [`build_static`].
+pub fn entity_triangles(scene: &LevelScene) -> Result<Vec<(u32, Range<u32>)>> {
+    let mut out = Vec::new();
+    let mut first = 0u32;
+    for p in placed(scene)? {
+        let count = u32::try_from(p.triangles().count()).unwrap_or(u32::MAX);
+        let end = first.saturating_add(count);
+        if let Some(serial) = p.entity
+            && count > 0
+        {
+            out.push((serial, first..end));
         }
         first = end;
     }

@@ -209,6 +209,9 @@ pub struct Budget {
     /// The share of particles that are made, 0 to 1 (the particle density option): 1 makes them all. The timeline is unchanged (an effect's
     /// count limit and its emission clock run as authored); only some of the particles are left out, evenly spread.
     pub density: f32,
+    /// The original's particle amount (`efx_fParticleBias`, [`crate::system::ParticleSystem::set_bias`]): multiplies the
+    /// emission rate and the count of an effect that plays once. 1 is as authored.
+    pub bias: f32,
 }
 
 impl EffectInstance {
@@ -498,7 +501,7 @@ impl EffectInstance {
                         cap: if life_type == LifeType::Looping {
                             u64::MAX
                         } else {
-                            u64::from(pe.max_particles)
+                            (f64::from(pe.max_particles) * f64::from(budget.bias)) as u64
                         },
                         per_emitter_cap: self.per_emitter_cap,
                         inherit_velocity: pe.member_9.then_some(owner.velocity),
@@ -568,7 +571,7 @@ struct EmitContext {
 /// immediately drops them), and nothing is made past the per-emitter cap or the system budget.
 fn emit(e: &mut Emitter, m: &MachineEffect, cx: EmitContext, budget: &mut Budget, rng: &mut Rng) {
     let em = &m.emission;
-    let rate = (sample(&em.emitting_freq, cx.ratio) * cx.rate_fade).max(0.001);
+    let rate = (sample(&em.emitting_freq, cx.ratio) * cx.rate_fade * budget.bias).max(0.001);
     let period = 1.0 / f64::from(rate);
     if cx.dt > 100.0 {
         e.next_emit += cx.dt - 100.0;

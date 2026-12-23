@@ -131,6 +131,12 @@ From `python -I tools/re/tools_state_verify.py` (68 `.ctl` files, 126 puppet fil
 3. The states a tool reaches by itself are, in order: draw 0 → 1 → 2 → 3 (or 0 → 3); store 4 → 5 → 6 → detached (or 4 → 7 → detached); pick 8 → 9 → 10 → 11 (or 8 → 14 → detached); throw 12 → 13 → 14 → detached (or 12 → launched → 14). A tool detaches **only** from 6, 7 (done) and 14, from `StoreTool`/`UpdateTools` immediately, from a throw or from a puppet's removal (**medium**).
 4. `ToolDrawn` is sent when a tool **arrives** in 3 through state 2, `ToolStored` when it leaves through 6 (done) or 7, `ToolPicked` when it arrives in 11 through state 10, `ToolThrown` from state 14. **No event** is sent for the shortcut 0 → 3 (no draw animation or event), for an immediate attach in 3 or 11, nor for a tool detached by `UpdateTools` of a client or by `StoreTool` with the flag (**medium**).
 
+## Port (T09-175, T09-215, T09-218)
+
+- The script macro's order is `macPickTool(entity, immediately, tool)`; 2.2 gives the function's order. Retail scripts never pass a tool.
+- Built: drawing, throwing, shields, death throws; picking an item or a prop (pick clip, flight to `Hands`, throw clip); debris that breaks when its time is up.
+- Open (T09-218): the store animation of the player's tools on a weapon change as others see it. Not built because no retail data reaches it (census of the `.wld` macro text and `.ctl` files): an NPC's store animation, the debris trail.
+
 ## Open questions
 
 1. **Who sets `TDT_STORE` (1)**: no function read writes it; the field starts at the default (0) and `ThrowTool` writes 2. If it is never written, a client always detaches a no-longer-desired tool at once (no store animation on clients). Also the **brain notification** at every attach (4) and the **random launch of a death tool** need a run-time check: **T01-320** (with the animation-event data: which animations of which models carry the draw, store, attach and detach events, and their lengths, a data task on `.mdl` files).

@@ -328,6 +328,8 @@ pub struct PlaySession {
     /// [`DEATH_MESSAGE_SECONDS`] on death, counted down by [`PlaySession::update`]'s own `dt`.
     /// Cosmetic only (module docs); does not delay the respawn itself.
     death_message: f32,
+    /// The way the player fell when he last died ([`crate::moving_anim::fall_direction`], T09-783).
+    fell: i32,
     /// Whether a death waits for the fire key ([`Self::set_respawn_on_fire`]).
     respawn_on_fire: bool,
     /// Seconds the player has lain dead, waiting for that key (module `death`).
@@ -516,6 +518,7 @@ impl PlaySession {
             game_mode: SinglePlayerCampaign::default(),
             deaths: 0,
             death_message: 0.0,
+            fell: 0,
             respawn_on_fire: false,
             dying: None,
             abyss_fall: None,
@@ -2317,7 +2320,13 @@ impl PlaySession {
         let Some(thrower) = self.gameplay.puppet(throw.from) else {
             return;
         };
-        let origin = thrower.eye_point(self.ai_profile.eye_height) - Vec3::Y * THROWING_HAND_DROP;
+        // Where the item is in the hand (T09-218), else below the eyes.
+        let origin = self
+            .gameplay
+            .held_item_point(throw.item)
+            .unwrap_or_else(|| {
+                thrower.eye_point(self.ai_profile.eye_height) - Vec3::Y * THROWING_HAND_DROP
+            });
         let aim = match self.gameplay.puppet(throw.target) {
             Some(p) => p.shoot_target(),
             None => match self.gameplay.entity_position(throw.target) {
@@ -2654,6 +2663,7 @@ impl PlaySession {
             self.queue_voice(event);
         }
         if outcome.died {
+            self.fell = crate::moving_anim::fall_direction(damage.direction, self.camera.yaw());
             self.note_abyss_death(&damage);
             self.note_death_cause(&damage, from);
             self.deaths += 1;

@@ -96,6 +96,18 @@ impl PlaySession {
         taken || carries
     }
 
+    /// The way the player in `slot` fell when he last died (T09-783).
+    pub(in super::super) fn seat_fell(&self, slot: PlayerSlot) -> u8 {
+        let fell = if slot == self.active {
+            self.fell
+        } else {
+            (self.parked.get(slot.index()))
+                .and_then(|p| p.as_ref())
+                .map_or(0, |p| p.fell)
+        };
+        u8::try_from(fell).unwrap_or(0)
+    }
+
     /// Seat the active player of a replica as the host says in `host`, or take him out of the ride he sits in.
     pub(in super::super) fn follow_ride(&mut self, host: &PlayerNet) {
         let me = self.me();

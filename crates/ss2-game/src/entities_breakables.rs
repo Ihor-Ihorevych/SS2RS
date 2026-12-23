@@ -344,6 +344,8 @@ pub(super) struct Scenery {
     pub(super) roster: BTreeMap<EntityId, StaticBreakable>,
     /// Records with "Disable destruction".
     disabled: Vec<EntityId>,
+    /// The static world's triangles of those, in order (T09-740).
+    unbreakable: Vec<Range<u32>>,
     /// The static models parented to a static model.
     children: BTreeMap<EntityId, Vec<EntityId>>,
     death_spawners: BTreeMap<EntityId, EntityId>,
@@ -353,6 +355,15 @@ pub(super) struct Scenery {
 }
 
 impl Scenery {
+    /// Whether `triangle` of the static world is a model's whose record says "Disable
+    /// destruction".
+    pub(super) fn never_breaks(&self, triangle: u32) -> bool {
+        let next = self.unbreakable.partition_point(|r| r.end <= triangle);
+        self.unbreakable
+            .get(next)
+            .is_some_and(|r| r.contains(&triangle))
+    }
+
     /// Set the counter a renderer watches ([`GameplayWorld::scenery_revision`]).
     pub(super) fn set_revision(&mut self, revision: u64) {
         self.revision = revision;
@@ -441,6 +452,22 @@ impl GameplayWorld {
         }
         self.scenery.revision += 1;
         taken
+    }
+
+    /// Take over which triangles of the static world belong to which static model (by the serial in
+    /// the level file, in the order of the triangles): kept are those of the models whose record
+    /// says "Disable destruction" (T09-740).
+    pub fn register_static_owners(&mut self, owners: &[(u32, Range<u32>)]) {
+        self.scenery.unbreakable = owners
+            .iter()
+            .filter(|(serial, _)| {
+                self.flow
+                    .static_serial
+                    .get(serial)
+                    .is_some_and(|id| self.scenery.disabled.contains(id))
+            })
+            .map(|(_, triangles)| triangles.clone())
+            .collect();
     }
 
     /// The static model `id`, if it can break.

@@ -2117,3 +2117,32 @@ fn what_is_said_is_cleaned_and_told_to_everybody() {
         assert_eq!(replica.take_replica_events(), [event]);
     }
 }
+
+/// T09-783: a player killed by a blow falls the way it threw him, on the other machines too.
+#[test]
+fn the_others_see_which_way_a_player_fell() {
+    let (mut host, mut replica) = replica_with_two();
+    let yaw = host.player_info(PlayerSlot(1)).unwrap().yaw;
+    // From his right: it throws him to his left.
+    let left = left_of(yaw);
+    host.as_player(PlayerSlot(1), |s| {
+        s.spawn_protection = 0.0;
+        s.apply_damage_to_player(crate::damage::Damage {
+            amount: 1.0e6,
+            damage_type: crate::projectile::DamageType::Explosion,
+            dealer: crate::damage::Dealer::World,
+            direction: left,
+            point: Vec3::ZERO,
+        });
+    });
+    apply_snapshot(&mut replica, 4, 0, &encode_snapshot(&host, PlayerSlot(1)));
+    replica.as_player(PlayerSlot(1), |s| {
+        let fell = s.body_motion(Vec::new()).fell;
+        assert_eq!(fell, Some(crate::moving_anim::direction::RIGHT));
+    });
+}
+
+/// To the left of a player turned by `yaw`.
+fn left_of(yaw: f32) -> Vec3 {
+    Vec3::new(-yaw.cos(), 0.0, yaw.sin())
+}

@@ -74,6 +74,7 @@ fn placed_puppets_and_spawnees_stand_on_the_retail_floors() {
     let levels = discover_levels(&vfs).unwrap();
     let options = LoadOptions {
         max_texture_size: 4,
+        ..LoadOptions::default()
     };
     let mut total = Tally::default();
     let (mut spawner_points, mut spawner_in_air, mut spawner_landed) = (0usize, 0usize, 0usize);

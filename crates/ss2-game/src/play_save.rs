@@ -147,6 +147,7 @@ session_state! {
         foe_slots: Vec<crate::coop::PlayerSlot>,
     }
     kept: {
+        fell,
         shake_strength,
         replica,
         net_tick,

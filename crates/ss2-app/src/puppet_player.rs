@@ -72,7 +72,8 @@ pub(crate) fn fall_progress(dead_for: f32) -> f32 {
     t * t
 }
 
-/// Where a body with its feet at `feet`, turned `yaw`, dead for `dead_for` seconds is (T08-065).
+/// Where a body with its feet at `feet`, turned `yaw`, dead for `dead_for` seconds is (T08-065), when its model has
+/// no clip to fall with.
 pub(crate) fn fallen_transform(feet: Vec3, yaw: f32, dead_for: f32) -> Mat4 {
     let fall = fall_progress(dead_for);
     let turn =
@@ -454,8 +455,9 @@ impl PlayerBody {
         if self.other_player {
             self.dead_for = if alive { 0.0 } else { self.dead_for + dt };
         }
-        // T08-065: another player's dead body stays, fallen, until the respawn: the original has no
-        // death clip for the player model, so this is a stand-in (the pose of standing, laid down).
+        // T08-065, T09-783: another player's dead body falls as a puppet's does, with the clip of his
+        // model for the way the blow came, and stays until the respawn. **Stand-in:** he lies as the
+        // clip leaves him, where the original's body goes limp on the way and rolls with the ground.
         let behind = if self.other_player {
             true
         } else {
@@ -536,7 +538,8 @@ impl PlayerBody {
             None => skinned.palette_of(&skinned.default_player(), time as f32),
         };
         let (feet, yaw) = session.body_placement();
-        let at = if self.other_player {
+        let falls = self.animation.as_ref().is_some_and(BodyAnimation::falls);
+        let at = if self.other_player && !falls {
             fallen_transform(feet, yaw, self.dead_for)
         } else {
             Mat4::from_rotation_translation(Quat::from_rotation_y(yaw), feet)

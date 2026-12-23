@@ -104,7 +104,7 @@ Applied to the worked examples of section 1 (`tools/re/enemy_runtime_verify.py`'
 | `ka_bAllowTrampling` | 0/1 | **no reader found** |
 | `ka_fKickedDamageMultiplier` | 0, 0.05, 0.1, 1 | **no reader found** — by name, how much a **kicked** puppet's kick-damage is itself scaled (a victim that is a kicker too?) |
 | `ka_bKickAllPuppets` | 0/1 | **no reader found** |
-| `ka_bExplodeWhenCantKick` | 0/1 | **no reader found** |
+| `ka_bExplodeWhenCantKick` | 0/1 | yes (T09-740): when a kicker with the flag touches a thing that cannot be destroyed, and the kick's other gates pass (kickable, speed, period), it dies; a static model can be destroyed unless its record says "Disable destruction" |
 | `ka_fMinKickVelocityRatio`/`MaxKickVelocityRatio` | -1..0.5 / 0,1,2 | **no reader found** — by name, a speed window the kicker must be moving within to deliver a kick |
 | `ka_fMinKickPeriodNonPuppets` | 0..5 s | **no reader found** |
 | `ka_fEnvDamageMultiplier` | 0.5..10,000 | **no reader found** |

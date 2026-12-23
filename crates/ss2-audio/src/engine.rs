@@ -102,7 +102,7 @@ impl Default for EngineConfig {
 impl EngineConfig {
     /// The most sounds at once the way the original's library limits the setting: at least 10 and at most 50.
     pub fn with_original_voice_limit(mut self, requested: usize) -> Self {
-        self.mixer.max_voices = requested.clamp(10, 50);
+        self.mixer.max_voices = crate::mixer::limit_of(requested);
         self
     }
 
@@ -173,6 +173,7 @@ enum Command {
     Suspend(bool),
     Environment(u8),
     VoiceAttenuation(f32),
+    MaxVoices(usize),
     Shutdown,
 }
 
@@ -447,6 +448,11 @@ impl AudioEngine {
         self.send(|_| Command::VoiceAttenuation(attenuation));
     }
 
+    /// The most sounds mixed at once ([`Mixer::set_max_voices`], the original's sound count option).
+    pub fn set_max_voices(&self, requested: usize) {
+        self.send(|_| Command::MaxVoices(requested));
+    }
+
     /// What the engine is doing.
     pub fn status(&self) -> EngineStatus {
         let mut status = lock(&self.shared.status).clone();
@@ -607,6 +613,7 @@ impl Engine {
             Command::Suspend(on) => self.mixer.set_suspended(on),
             Command::Environment(preset) => self.mixer.set_environment(preset),
             Command::VoiceAttenuation(a) => self.mixer.set_voice_attenuation(a),
+            Command::MaxVoices(n) => self.mixer.set_max_voices(n),
             Command::Shutdown => return true,
         }
         false

@@ -59,7 +59,7 @@ pub(super) enum Drawn {
 }
 
 /// `seconds` on the macro clock.
-fn ticks(seconds: f32) -> u64 {
+pub(super) fn ticks(seconds: f32) -> u64 {
     (f64::from(seconds.max(0.0)) * f64::from(TRIGGER_TICK_HZ)).round() as u64
 }
 
@@ -460,7 +460,7 @@ impl GameplayWorld {
     /// length and its first event of `kind`; `None` when the model's clips are not known, the
     /// term is empty or names no clip of the model, or the clip has no such event (the tool's
     /// step then happens at once).
-    fn tool_clip(
+    pub(super) fn tool_clip(
         &self,
         params: Option<&str>,
         term: &str,

@@ -78,6 +78,7 @@ pub struct ParticleSystem {
     draw_refs: Vec<(u32, u16)>,
     order: Vec<u32>,
     density: f32,
+    bias: f32,
 }
 
 impl ParticleSystem {
@@ -95,6 +96,7 @@ impl ParticleSystem {
             draw_refs: Vec::new(),
             order: Vec::new(),
             density: 1.0,
+            bias: 1.0,
         }
     }
 
@@ -102,6 +104,17 @@ impl ParticleSystem {
     pub fn set_density(&mut self, density: f32) {
         self.density = if density.is_finite() {
             density.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+    }
+
+    /// The original's particle amount, `efx_fParticleBias` of its options file: how many times the authored number of particles
+    /// its emitters make (the rate, and the count of an effect that plays once). Kept in 0.1 to 10 as the original keeps it; 1,
+    /// the default, for a value that is not a number. Takes effect from the next update.
+    pub fn set_bias(&mut self, bias: f32) {
+        self.bias = if bias.is_finite() {
+            bias.clamp(0.1, 10.0)
         } else {
             1.0
         };
@@ -297,6 +310,7 @@ impl ParticleSystem {
         let mut budget = Budget {
             remaining: self.config.budget.saturating_sub(self.live),
             density: self.density,
+            bias: self.bias,
         };
         let now = self.now;
         let mut live = 0;
