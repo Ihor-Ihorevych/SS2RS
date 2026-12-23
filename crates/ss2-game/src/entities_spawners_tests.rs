@@ -662,6 +662,8 @@ fn a_launcher_gives_a_flier_its_starting_velocity() {
             sniper_multiplier: 1.0,
             turn_rate: None,
             gun_accel: None,
+            gun_limits: None,
+            keep_breath: None,
             attack: crate::entities::EnemyAttackProfile {
                 chase_speed: 4.0,
                 melee: None,
