@@ -337,6 +337,7 @@ fn hit(world: &mut GameplayWorld, id: EntityId, at: Vec3, amount: f32) -> f32 {
     let p = world.puppet_mut(id).unwrap();
     let point = p.position + at;
     p.receive_damage(DamageHit {
+        impulse: None,
         amount,
         damage_type: DamageType::Bullet,
         dealer: crate::play::PLAYER_TARGET,
@@ -568,6 +569,7 @@ fn a_body_with_armour_of_its_own_is_not_hurt_by_its_own_shots() {
     let mut blast = |dealer| {
         let p = world.puppet_mut(id).unwrap();
         p.receive_damage(DamageHit {
+            impulse: None,
             amount: 50.0,
             damage_type: DamageType::Impact,
             dealer,

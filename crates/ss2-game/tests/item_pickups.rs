@@ -211,6 +211,7 @@ fn blast_props(world: &mut GameplayWorld, near: &[ColliderId]) {
             if near.contains(&target.collider_id()) {
                 let point = target.position();
                 target.receive_damage(DamageHit {
+                    impulse: None,
                     amount: 100_000.0,
                     damage_type: DamageType::Explosion,
                     dealer: PLAYER_TARGET,

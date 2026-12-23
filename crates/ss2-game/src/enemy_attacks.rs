@@ -408,7 +408,7 @@ pub struct ShootSeries {
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct KnockOutParams {
     /// `kop_fKOKickImpulse`: the impulse-vector-length threshold `CheckImpulseForKnockOut` gates
-    /// on (`crate::damage::knockback_impulse_magnitude`'s own units).
+    /// on, kilogram metres per second.
     pub kick_impulse: f32,
     /// `kop_fKOSleep`: the minimum knock-down time for a living puppet (section 1 step 3's own
     /// "the wait is ... `max(d, kop_fKOSleep)`"), used here as the whole knock-down wait itself —

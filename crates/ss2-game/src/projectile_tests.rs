@@ -49,6 +49,7 @@ fn floor_world() -> QueryWorld {
 /// rocket launcher).
 fn rocket_class(speed: f32) -> ProjectileClass {
     ProjectileClass {
+        push: None,
         shot_down: Default::default(),
         piercing: Default::default(),
         body: crate::free_body::Surface::DEFAULT,
@@ -82,6 +83,7 @@ fn rocket_class(speed: f32) -> ProjectileClass {
 /// 0).
 fn grenade_class(life_time: f32) -> ProjectileClass {
     ProjectileClass {
+        push: None,
         shot_down: Default::default(),
         piercing: Default::default(),
         body: crate::free_body::Surface::DEFAULT,
@@ -400,6 +402,7 @@ fn area_damage_at_matches_the_hand_computed_linear_falloff() {
 #[test]
 fn an_explosion_applies_direct_and_falling_off_area_damage_by_distance() {
     let explosion = Explosion {
+        push: None,
         position: Vec3::ZERO,
         owner: TargetId(1), // the shooter: none of the targets below.
         direct_hit: Some(DirectHit {
@@ -450,6 +453,7 @@ fn an_explosion_applies_direct_and_falling_off_area_damage_by_distance() {
 #[test]
 fn splash_does_not_go_through_a_floor() {
     let explosion = Explosion {
+        push: None,
         position: Vec3::new(0.0, 0.1, 0.0),
         owner: TargetId(1),
         direct_hit: None,
@@ -473,6 +477,7 @@ fn splash_does_not_go_through_a_floor() {
 #[test]
 fn the_owner_s_own_multipliers_apply_only_to_the_owner() {
     let explosion = Explosion {
+        push: None,
         position: Vec3::ZERO,
         owner: TargetId(1),
         direct_hit: Some(DirectHit {
@@ -1635,4 +1640,14 @@ fn the_hosts_burst_does_not_touch_replicated_missiles() {
     let at = client.views().next().unwrap().position;
     assert!(!client.end_predicted_at(crate::combat_fx::ProjectileSource::NONE, at));
     assert_eq!(client.len(), 1);
+}
+
+/// The rocket's own numbers: 200 for what it touches, 2,500 for what its blast reaches.
+#[test]
+fn a_push_is_tilted_up_and_has_its_own_size() {
+    let push = tilted_impulse(Vec3::X, 0.5, 2500.0);
+    assert!((push.length() - 2500.0).abs() < 0.1);
+    assert!((push.y / push.x - 0.5).abs() < 1e-5);
+    // -1 in a file: it does not push.
+    assert_eq!(tilted_impulse(Vec3::X, 0.5, -1.0), Vec3::ZERO);
 }

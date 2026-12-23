@@ -30,7 +30,7 @@ use ss2_vfs::{Vfs, VfsPath};
 
 use crate::combat_fx::ProjectileSource;
 use crate::free_body::Surface;
-use crate::projectile::{DamageType, Pair, ProjectileClass, SeekParams};
+use crate::projectile::{DamageType, Pair, ProjectileClass, Push, SeekParams};
 use crate::shot_down::ShotDown;
 use crate::weapon_data::{nth_member, weapon_params_path};
 
@@ -94,6 +94,16 @@ pub fn load_projectile_class(vfs: &dyn Vfs, path: &VfsPath) -> Result<Projectile
         ShotDown::default()
     };
     Ok(ProjectileClass {
+        push: Some({
+            let of =
+                |name, default| of(name).and_then(ParamValue::as_f64).unwrap_or(default) as f32;
+            Push {
+                impact: of("bp_fImpactForceImpulse", -1.0),
+                impact_up: of("bp_fImpactForceImpulseUpRatio", 0.5),
+                range: of("bp_fRangeForceImpulse", -1.0),
+                range_up: of("bp_fRangeForceImpulseUpRatio", 0.5),
+            }
+        }),
         shot_down,
         piercing: {
             let power = |name| of(name).and_then(ParamValue::as_f64).unwrap_or(-1.0) as f32;

@@ -252,6 +252,15 @@ list exactly**, a second confirmation of that fact. For every other type:
   physically consistent push instead of stacking additively, and a hit whose vector ends up
   unchanged produces no net impulse at all.
 
+**Correction (2026-12-23, read again in the instructions).** `OnReceiveDamage` calls this function **only in a
+deathmatch-type session**. Its constants are 1.5 for explosion and impact, 0.1 for drowning and cutting, and the
+impulse is 200 times the square root of the added-up amount. Outside deathmatch the only thing that moves a puppet is
+the force accumulator of section 1 step 2, the sum of the impulses the damage records carry (250 for a pellet, tilted
+up by half; a projectile's own impact and range impulses). A legged puppet's step hands it to
+`CheckImpulseForKnockOut`, and its death adds it to the body once. `ReceiveForceImpulse` of a puppet does nothing, so
+a living one is not moved by a shot, nor a corpse by a later one. The hits after the fatal one still add to both sums.
+**Section 5 is wrong where it says that this function makes a second impulse outside deathmatch.**
+
 ### 5. The melee "twice" question (`puppet-attacks.md` section 7), resolved for non-deathmatch (medium)
 
 `puppet-attacks.md` left open whether a melee victim takes the blast's impulse twice: once from

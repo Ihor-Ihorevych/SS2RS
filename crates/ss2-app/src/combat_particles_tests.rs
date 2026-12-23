@@ -284,6 +284,7 @@ impl Bench {
 fn bursts_of_a_real_flight() -> Vec<ProjectileBurst> {
     let mut world = ProjectileWorld::new();
     let class = ss2_game::projectile::ProjectileClass {
+        push: None,
         shot_down: Default::default(),
         piercing: Default::default(),
         body: ss2_game::free_body::Surface::DEFAULT,

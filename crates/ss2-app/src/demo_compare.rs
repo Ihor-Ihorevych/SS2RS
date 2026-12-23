@@ -646,6 +646,7 @@ fn reconcile_start(
                 // player got through that before the recording, whatever it took.
                 puppet.invulnerable = false;
                 puppet.receive_damage(DamageHit {
+                    impulse: None,
                     amount: 1.0e9,
                     damage_type: DamageType::Piercing,
                     dealer: PLAYER_TARGET,
@@ -854,6 +855,7 @@ pub(crate) fn mirror_deaths(
             // The original's death happened, whatever our script state says about invulnerability.
             puppet.invulnerable = false;
             puppet.receive_damage(DamageHit {
+                impulse: None,
                 amount: 1.0e9,
                 damage_type: DamageType::Piercing,
                 dealer: PLAYER_TARGET,

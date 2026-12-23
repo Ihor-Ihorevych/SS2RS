@@ -1883,6 +1883,7 @@ fn shoot_a_prop(
     for target in gameplay.damage_targets_mut() {
         if ss2_game::projectile::met(&*target, &hit) {
             target.receive_damage(ss2_game::projectile::DamageHit {
+                impulse: None,
                 amount: 40.0,
                 damage_type: ss2_game::projectile::DamageType::Piercing,
                 dealer: ss2_game::play::PLAYER_TARGET,
@@ -2914,6 +2915,7 @@ mod tests {
                 .find(|t| t.target_id() == drawn_target_id)
                 .expect("the puppet's own damage target");
             target.receive_damage(DamageHit {
+                impulse: None,
                 amount: 2_147_483_647.0,
                 damage_type: DamageType::from_raw(11),
                 dealer: TargetId(0),

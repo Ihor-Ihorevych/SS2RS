@@ -282,6 +282,7 @@ fn a_blast_at_a_big_puppets_head_reaches_it() {
     let top = world.puppet(id).unwrap().hull.top;
     let before = world.puppet(id).unwrap().health;
     let explosion = crate::projectile::Explosion {
+        push: None,
         position: AT + Vec3::new(0.0, top + 1.0, 0.0),
         owner: crate::play::PLAYER_TARGET,
         damage_type: DamageType::Explosion,

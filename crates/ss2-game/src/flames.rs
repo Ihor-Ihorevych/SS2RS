@@ -183,6 +183,7 @@ impl Flames {
             if burn.apply_in <= 0.0 && !burn.flames.is_empty() {
                 burn.apply_in += APPLY_INCREMENT;
                 let fatal = target.receive_damage(DamageHit {
+                    impulse: None,
                     amount: DAMAGE_AMOUNT,
                     damage_type: DamageType::Heat,
                     dealer,

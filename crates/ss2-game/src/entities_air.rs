@@ -599,6 +599,7 @@ impl GameplayWorld {
             {
                 puppet.vigour.kick_wait_other = kick.period_non_puppets;
                 model.receive_damage(DamageHit {
+                    impulse: None,
                     amount: kick.damage * kick.env_multiplier,
                     damage_type: DamageType::Kicking,
                     dealer: target,

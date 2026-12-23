@@ -254,6 +254,7 @@ pub fn cut(
             target = Some(t.target_id());
             if amount != 0.0 {
                 killed = t.receive_damage(DamageHit {
+                    impulse: None,
                     amount,
                     damage_type: DamageType::Cutting,
                     dealer: owner,

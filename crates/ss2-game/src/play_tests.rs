@@ -1054,6 +1054,7 @@ use crate::projectile::{Pair, ProjectileClass};
 /// fixture).
 fn test_projectile(direct_damage: f32, flying_speed: f32) -> ProjectileClass {
     ProjectileClass {
+        push: None,
         shot_down: Default::default(),
         piercing: Default::default(),
         body: crate::free_body::Surface::DEFAULT,
@@ -1972,6 +1973,7 @@ fn passive_puppet(s: &mut PlaySession, id: u32, at: Vec3) -> ss2_sim::EntityId {
 
 fn kill(s: &mut PlaySession, id: ss2_sim::EntityId) {
     let hit = projectile::DamageHit {
+        impulse: None,
         amount: 1000.0,
         damage_type: DamageType::Bullet,
         dealer: PLAYER_TARGET,
@@ -2534,6 +2536,7 @@ fn an_enemy_projectile_hits_the_player_s_body_from_the_shins_to_the_head() {
 /// A burst of `owner` at `position`: 80 area damage, hot spot 4, fall-off 10, half for the owner.
 fn burst(owner: TargetId, position: Vec3) -> Explosion {
     Explosion {
+        push: None,
         position,
         owner,
         direct_hit: None,
@@ -3744,6 +3747,7 @@ fn a_bullet_shoots_an_enemy_s_projectile_out_of_the_air() {
     assert_eq!(hit.collider, Some(missiles[0].collider_id()));
     assert!((hit.distance - 5.7).abs() < 1.0e-3, "{}", hit.distance);
     let bullet = |amount: f32| DamageHit {
+        impulse: None,
         amount,
         damage_type: DamageType::Unset,
         dealer: PLAYER_TARGET,

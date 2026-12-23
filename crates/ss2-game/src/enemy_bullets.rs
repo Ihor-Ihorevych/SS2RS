@@ -251,6 +251,7 @@ pub fn clamp_to_barrel(
 #[must_use]
 pub fn physical_bullet_class(shot: &BulletShot) -> ProjectileClass {
     ProjectileClass {
+        push: None,
         shot_down: Default::default(),
         piercing: Default::default(),
         body: crate::free_body::Surface::DEFAULT,
@@ -553,6 +554,7 @@ pub fn fire_rays(
         let direction = (orientation * local).try_normalize().unwrap_or(aim);
         let struck = wall.or_else(|| bullet_hit(ctx, origin, direction, shot.reach));
         let hit_of = |point| DamageHit {
+            impulse: None,
             amount,
             damage_type: shot.damage_type,
             dealer: ctx.owner,
