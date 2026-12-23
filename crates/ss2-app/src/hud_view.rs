@@ -270,7 +270,11 @@ impl HudView {
     /// Open Netricsa's page over the game with these objectives, newest first (T10-008), and what is known of the
     /// level (T10-052).
     pub(crate) fn open_netricsa(&mut self, objectives: Vec<ObjectiveLine>, level: NetricsaLevel) {
-        self.page = Some(NetricsaPage::new(objectives).with_level(level));
+        self.page = Some(
+            NetricsaPage::new(objectives)
+                .with_level(level)
+                .with_strings(self.strings.clone()),
+        );
     }
 
     /// Let `dt` seconds pass on the open page (its ring turns while the world stands).
@@ -421,7 +425,8 @@ impl HudView {
 
     /// A script made someone say a line.
     pub(crate) fn say(&mut self, talker: Talker, text: &str, stay: f32) {
-        self.hud.messages.say(talker, text, stay);
+        let text = crate::strings::script_line(&self.strings, text);
+        self.hud.messages.say(talker, &text, stay);
     }
 
     /// A script cleared the conversation: the line on show and the ones waiting go.

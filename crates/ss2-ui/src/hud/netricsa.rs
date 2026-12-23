@@ -23,6 +23,7 @@ use std::borrow::Cow;
 
 use crate::draw::Color;
 use crate::geometry::{Rect, Vec2};
+use crate::l10n::StringTable;
 
 use super::{BitmapFont, HAlign, HudCmd, HudFrame, HudImage, HudMetrics, HudResources};
 
@@ -166,6 +167,8 @@ enum Area {
 /// What the page shows and where it is scrolled to.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NetricsaPage {
+    /// The install's translations of the page's own labels (`ETRSHUD.Netricsa.*`).
+    strings: StringTable,
     objectives: Vec<ObjectiveLine>,
     level: NetricsaLevel,
     /// Whether the left box shows the description (`nhe_bShowLevelDesc`) and not the statistics.
@@ -200,21 +203,37 @@ fn clock_text(seconds: u32) -> String {
 }
 
 /// The statistic rows of `level`, label and value, in the order of the original's page.
-fn statistic_rows(level: &NetricsaLevel) -> Vec<(&'static str, String)> {
+fn statistic_rows(level: &NetricsaLevel, strings: &StringTable) -> Vec<(String, String)> {
+    let label = |tagged: &str| strings.translate(tagged).into_owned();
     let mut rows = vec![
-        ("SCORE:", level.score.to_string()),
-        ("DIFFICULTY:", level.difficulty.clone()),
-        ("KILLS:", level.kills.to_string()),
+        (
+            label("ETRSHUD.Netricsa.Score=SCORE:"),
+            level.score.to_string(),
+        ),
+        (
+            label("ETRSHUD.Netricsa.Difficulty=DIFFICULTY:"),
+            level.difficulty.clone(),
+        ),
+        (
+            label("ETRSHUD.Netricsa.Kills=KILLS:"),
+            level.kills.to_string(),
+        ),
     ];
     if let Some(lives) = level.lives {
-        rows.push(("LIVES:", lives.to_string()));
+        rows.push((label("ETRSHUD.Netricsa.Lives=LIVES:"), lives.to_string()));
     }
     rows.push((
-        "SECRETS:",
+        label("ETRSHUD.Netricsa.Secrets=SECRETS:"),
         format!("{}/{}", level.secrets, level.secrets_total),
     ));
-    rows.push(("PLAYTIME:", clock_text(level.playing_seconds)));
-    rows.push(("EST. TIME:", clock_text(level.par_seconds)));
+    rows.push((
+        label("ETRSHUD.Netricsa.Playtime=PLAYTIME:"),
+        clock_text(level.playing_seconds),
+    ));
+    rows.push((
+        label("ETRSHUD.Netricsa.EstTime=EST. TIME:"),
+        clock_text(level.par_seconds),
+    ));
     rows
 }
 
@@ -223,6 +242,7 @@ impl NetricsaPage {
     #[must_use]
     pub fn new(objectives: Vec<ObjectiveLine>) -> Self {
         Self {
+            strings: StringTable::new(),
             objectives,
             level: NetricsaLevel::default(),
             description: false,
@@ -240,6 +260,18 @@ impl NetricsaPage {
     pub fn with_level(mut self, level: NetricsaLevel) -> Self {
         self.level = level;
         self
+    }
+
+    /// The same page with its labels from these tables.
+    #[must_use]
+    pub fn with_strings(mut self, strings: StringTable) -> Self {
+        self.strings = strings;
+        self
+    }
+
+    /// A label of the page in the language in force.
+    fn say(&self, tagged: &str) -> String {
+        self.strings.translate(tagged).into_owned()
     }
 
     /// The objectives listed.
@@ -420,12 +452,13 @@ impl NetricsaPage {
 
         // The level's name.
         let pitch = line_pitch(font);
-        let label_width = text_width(font, "LEVEL", LIST_SCALE);
+        let level_label = self.say("ETRSHUD.Netricsa.Level=LEVEL");
+        let label_width = text_width(font, &level_label, LIST_SCALE);
         text(
             m,
             out,
             font,
-            "LEVEL",
+            &level_label,
             m.point(px + LEVEL_REL.0, py + LEVEL_REL.1),
             LIST_SCALE,
             HAlign::Left,
@@ -502,7 +535,7 @@ impl NetricsaPage {
             m,
             out,
             res.messages,
-            "v2.0 LITE",
+            &self.say("ETRSHUD.Netricsa.Lite=v2.0 LITE"),
             m.point(px + VERSION_REL.0, py + VERSION_REL.1),
             LIST_SCALE * VERSION_SIZE / 14.0,
             HAlign::Left,
@@ -523,13 +556,13 @@ impl NetricsaPage {
         if !self.description {
             let middle = bx + bw * 0.5;
             let mut y = by + STAT_TOP;
-            for (label, value) in statistic_rows(&self.level) {
+            for (label, value) in statistic_rows(&self.level, &self.strings) {
                 let at = |x: f32| m.point(x, y - pitch / 2.0);
                 text(
                     m,
                     out,
                     font,
-                    label,
+                    &label,
                     at(middle),
                     LIST_SCALE,
                     HAlign::Right,
@@ -596,7 +629,7 @@ impl NetricsaPage {
             m,
             out,
             font,
-            "MISSION OBJECTIVES",
+            &self.say("ETRSHUD.Netricsa.MissionObjectives=MISSION OBJECTIVES"),
             m.point(px + TITLE_REL.0, py + TITLE_REL.1),
             LIST_SCALE,
             HAlign::Left,
@@ -719,22 +752,22 @@ impl NetricsaPage {
             m,
             out,
             res.messages,
-            "exit",
+            &self.say("ETRSHUD.Netricsa.Exit=exit"),
             m.point(px + EXIT_TEXT_REL.0, py + EXIT_TEXT_REL.1),
             LIST_SCALE,
             HAlign::Left,
             PALE_BLUE,
         );
         let toggle = if self.description {
-            "statistic"
+            self.say("ETRSHUD.Netricsa.Statistic=statistic")
         } else {
-            "description"
+            self.say("ETRSHUD.Netricsa.Description=description")
         };
         text(
             m,
             out,
             res.messages,
-            toggle,
+            &toggle,
             m.point(px + USE_TEXT_REL.0, py + USE_TEXT_REL.1),
             LIST_SCALE,
             HAlign::Left,
@@ -1087,6 +1120,22 @@ mod tests {
         assert!(places.windows(2).all(|w| w[0] < w[1]), "{places:?}");
         for value in ["12345", "NORMAL", "42", "3", "1/4", "01:02:05", "00:10:00"] {
             assert!(shown.iter().any(|s| s == value), "{value} in {shown:?}");
+        }
+    }
+
+    #[test]
+    fn the_labels_are_looked_up_in_the_tables() {
+        let mut table = StringTable::new();
+        table.add_table(
+            "HUD.Netricsa.Score=A*\nHUD.Netricsa.EstTime=B*\nHUD.Netricsa.Exit=C*\n\
+             HUD.Netricsa.MissionObjectives=D*\nHUD.Netricsa.Level=E*\n",
+        );
+        let mut page = NetricsaPage::new(Vec::new())
+            .with_level(level())
+            .with_strings(table);
+        let shown = texts(&draw(&mut page, false));
+        for want in ["A*", "B*", "C*", "D*", "E*"] {
+            assert!(shown.iter().any(|s| s == want), "{want} in {shown:?}");
         }
     }
 

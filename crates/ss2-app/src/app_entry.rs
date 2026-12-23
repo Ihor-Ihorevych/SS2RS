@@ -416,6 +416,7 @@ impl super::App {
             asks,
             &self.menu_view,
             visible,
+            self.hud.strings(),
         );
         playing.entry = Some(entry);
         Ok(true)

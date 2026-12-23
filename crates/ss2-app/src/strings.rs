@@ -86,6 +86,19 @@ pub(crate) fn load_tables(vfs: &dyn Vfs, locale: &str) -> StringTable {
     table
 }
 
+/// A line of a level's script or an objective in the language in force: only a tagged text (`TTRS:`, `ETRS`, `DTRS`) is
+/// looked up, since a lookup cuts a text at its first `=`.
+pub(crate) fn script_line(table: &StringTable, text: &str) -> String {
+    if ["TTRS:", "ETRS", "DTRS"]
+        .iter()
+        .any(|tag| text.starts_with(tag))
+    {
+        ss2_ui::hud::strip_key(&table.translate(text)).to_owned()
+    } else {
+        text.to_owned()
+    }
+}
+
 /// The strings of the install `vfs` for the locale its `Sam2.ini` names.
 pub(crate) fn load(vfs: &dyn Vfs) -> StringTable {
     load_tables(vfs, &current_locale(vfs))
@@ -127,6 +140,16 @@ mod tests {
         assert_eq!(table.translate("ETRSArmorItem.Name=Armor"), "Armor");
         let base = load_tables(&vfs, "");
         assert_eq!(base.translate("ETRSArmorItem.Name=Armor"), "Base");
+    }
+
+    #[test]
+    fn script_lines_are_looked_up_only_when_tagged() {
+        let mut table = StringTable::new();
+        table.add_table("Obj.A=Ziel\n");
+        assert_eq!(script_line(&table, "TTRS:Obj.A=Goal"), "Ziel");
+        assert_eq!(script_line(&table, "TTRS:Obj.B=Other"), "Other");
+        assert_eq!(script_line(&table, "TTRS:nokey"), "nokey");
+        assert_eq!(script_line(&table, "a = b"), "a = b");
     }
 
     #[test]

@@ -3689,8 +3689,14 @@ impl App {
                 let visible =
                     ScreenMetrics::for_window(window_now.0, window_now.1).map(|m| m.visible_area());
                 let share = loading.displayed() * entry::READING_SHARE;
-                self.loading_screen
-                    .build(&loading.name, share, false, &self.menu_view, visible);
+                self.loading_screen.build(
+                    &loading.name,
+                    share,
+                    false,
+                    &self.menu_view,
+                    visible,
+                    self.hud.strings(),
+                );
                 loading_shown = true;
                 Color([0.0, 0.0, 0.0, 1.0])
             }
@@ -4709,6 +4715,7 @@ impl App {
                 &mut self.draw_list,
                 metrics.visible_area(),
                 &self.scoreboard,
+                self.hud.strings(),
             );
         }
         let rendering = Instant::now();

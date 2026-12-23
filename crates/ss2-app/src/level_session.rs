@@ -1927,7 +1927,7 @@ fn shot_hud(
         );
     }
     if shot.netricsa {
-        let mut lines = crate::app::netricsa::objective_lines(gameplay);
+        let mut lines = crate::app::netricsa::objective_lines(gameplay, hud.strings());
         eprintln!(
             "--netricsa: the level has listed {} objectives",
             lines.len()

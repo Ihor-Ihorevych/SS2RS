@@ -100,10 +100,12 @@ const MESSAGE: Color = Color([202.0 / 255.0, 205.0 / 255.0, 1.0, 1.0]);
 const WHITE: Color = Color([1.0, 1.0, 1.0, 1.0]);
 
 const CONTINUE: &str = if cfg!(target_os = "android") {
-    "Tap to continue"
+    "SS2RSLoading.Tap=Tap to continue"
 } else {
-    "Please press a key to continue"
+    "ETRSLoadingFinished.MessagePC=Please press a key to continue"
 };
+/// What the bar says while the level loads.
+const LOADING: &str = "ETRSSamProjectInstance.Loading=Loading...";
 
 /// How far the description is moved up, in the original's units.
 #[derive(Clone, Copy, Debug, Default)]
@@ -347,6 +349,7 @@ impl LoadingScreen {
         asks: bool,
         fonts: &MenuView,
         visible: Option<Rect>,
+        strings: &ss2_ui::l10n::StringTable,
     ) {
         let area = visible.unwrap_or(Rect {
             x: 0.0,
@@ -431,10 +434,17 @@ impl LoadingScreen {
         let (small, large) = (LayoutFont::Verdana, LayoutFont::Zurich);
         if asks {
             let middle = HAlign::Center;
-            label(CONTINUE, large, CONTINUE_ROOM, middle, true, WHITE);
+            label(
+                &strings.translate(CONTINUE),
+                large,
+                CONTINUE_ROOM,
+                middle,
+                true,
+                WHITE,
+            );
         } else {
             label(
-                "Loading...",
+                &strings.translate(LOADING),
                 small,
                 MESSAGE_ROOM,
                 HAlign::Right,
@@ -599,6 +609,7 @@ mod tests {
             false,
             &MenuView::default(),
             None,
+            &ss2_ui::l10n::StringTable::new(),
         );
         let commands = screen.frame().commands();
         assert!(
