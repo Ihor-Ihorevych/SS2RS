@@ -21,6 +21,7 @@ use std::fmt;
 use crate::geometry::{
     Aabb, Capsule, Obb, Ray, Sphere, SweepHit, closest_on_segment, closest_points_segment_segment,
 };
+use crate::probe::{Probe, solid_of, swept_bounds};
 use crate::spatial::{Bvh, Layers, TriMesh};
 use crate::turned::{Contact, Solid, capsule_axis, cylinder_reach};
 use ss2_core::math::{Quat, Vec3};
@@ -100,15 +101,15 @@ pub enum Shape {
         /// Half the size along each axis.
         half_extents: Vec3,
     },
-    /// A box turned about its centre. **A moving collider only** (RFC 0007 amendment 2): as the
-    /// probe of a cast or an overlap it is refused.
+    /// A box turned about its centre (RFC 0007 amendments 2 and 4).
     TurnedBox {
         /// Half the size along each of the box's own axes.
         half_extents: Vec3,
         /// Its orientation.
         rotation: Quat,
     },
-    /// A cylinder along its turned Y axis. A moving collider only.
+    /// A cylinder along its turned Y axis. **A moving collider only**: as the probe of a cast or an
+    /// overlap it is refused.
     Cylinder {
         /// Half its length.
         half_height: f32,
@@ -117,7 +118,7 @@ pub enum Shape {
         /// Its orientation.
         rotation: Quat,
     },
-    /// A capsule along its turned Y axis (see [`Shape::Capsule`]). A moving collider only.
+    /// A capsule along its turned Y axis (see [`Shape::Capsule`]).
     TurnedCapsule {
         /// Half the length of the straight part.
         half_height: f32,
@@ -234,13 +235,13 @@ impl Shape {
         }
     }
 
-    /// Whether the shape may probe the world (a turned shape is a moving collider only).
+    /// Whether the shape may probe the world (a cylinder is a moving collider only).
     fn probes(&self) -> Result<(), QueryError> {
         match self {
-            Self::Sphere { .. } | Self::Capsule { .. } | Self::Box { .. } => Ok(()),
-            Self::TurnedBox { .. } | Self::Cylinder { .. } | Self::TurnedCapsule { .. } => Err(
-                QueryError::Unsupported("a turned shape is a moving collider only"),
-            ),
+            Self::Cylinder { .. } => Err(QueryError::Unsupported(
+                "a cylinder is a moving collider only",
+            )),
+            _ => Ok(()),
         }
     }
 }
@@ -659,10 +660,32 @@ impl QueryWorld {
         }
     }
 
+    /// A box or a turned probe against a turned collider, or a turned probe against any
+    /// ([`Probe`]).
+    fn probe_candidate(
+        probe: &Shape,
+        from: Vec3,
+        c: &DynamicCollider,
+        delta: Vec3,
+    ) -> Option<Candidate> {
+        let Contact {
+            distance,
+            point,
+            normal,
+            overlapping,
+        } = Probe::of(probe, from)?.sweep(&solid_of(&c.shape, c.position), delta)?;
+        Some(Candidate {
+            distance,
+            point,
+            normal,
+            started_overlapping: overlapping,
+        })
+    }
+
     /// A moving box against one collider. Against a sphere or a capsule the roles turn round: the
     /// collider's sphere (or the sphere at the end of its straight part, against a box made taller
     /// by that part) moves the other way against the box, which meets at the same moment with the
-    /// opposite normal. Turned colliders are refused by the caller before this.
+    /// opposite normal. Turned colliders go to [`Self::probe_candidate`].
     fn box_cast_candidate(
         c: &DynamicCollider,
         from: Vec3,
@@ -695,7 +718,7 @@ impl QueryWorld {
                 }
             }
             Shape::TurnedBox { .. } | Shape::Cylinder { .. } | Shape::TurnedCapsule { .. } => {
-                return None;
+                return Self::probe_candidate(&Shape::Box { half_extents: half }, from, c, delta);
             }
         };
         Some(Candidate {
@@ -707,6 +730,16 @@ impl QueryWorld {
     }
 
     fn overlaps_pair(probe: &Shape, at: Vec3, c: &DynamicCollider) -> bool {
+        let turned = |s: &Shape| {
+            matches!(
+                s,
+                Shape::TurnedBox { .. } | Shape::Cylinder { .. } | Shape::TurnedCapsule { .. }
+            )
+        };
+        if turned(probe) || (matches!(probe, Shape::Box { .. }) && turned(&c.shape)) {
+            return Probe::of(probe, at)
+                .is_some_and(|p| p.overlaps(&solid_of(&c.shape, c.position)));
+        }
         if let Some(solid) = c.shape.solid_at(c.position) {
             let (a, b, radius) = match *probe {
                 Shape::Sphere { radius } => (at, at, radius),
@@ -717,7 +750,7 @@ impl QueryWorld {
                     let up = Vec3::new(0.0, half_height, 0.0);
                     (at - up, at + up, radius)
                 }
-                // A box probe against a turned collider is refused by the caller.
+                // Box probes went above; the rest are refused by the caller.
                 _ => return false,
             };
             return solid.probe_segment(a, b).0 <= radius;
@@ -777,15 +810,11 @@ impl QueryWorld {
                 Shape::Box { half_extents },
             ) => capsule_at(at, half_height, radius)
                 .overlaps_aabb(&Aabb::from_center_half(c.position, half_extents)),
-            // Turned shapes: colliders are answered above, probes are refused by the caller.
+            // Turned shapes are answered above; a cylinder probe is refused by the caller.
             _ => false,
         }
     }
 }
-
-/// A box probe that reaches a turned collider has no answer here.
-const BOX_AGAINST_TURNED: QueryError =
-    QueryError::Unsupported("a box probe against a turned collider");
 
 impl SpatialQuery for QueryWorld {
     fn raycast(&self, ray: &Ray, max_distance: f32, filter: &QueryFilter) -> Option<Hit> {
@@ -931,10 +960,28 @@ impl SpatialQuery for QueryWorld {
                 Shape::Box { half_extents } => mesh
                     .sweep_aabb(from, half_extents, delta, mask)
                     .map(|(s, i)| (s, i, s.position)),
-                // Refused above (`probes`).
-                Shape::TurnedBox { .. } | Shape::Cylinder { .. } | Shape::TurnedCapsule { .. } => {
-                    None
+                Shape::TurnedBox {
+                    half_extents,
+                    rotation,
+                } => mesh
+                    .sweep_obb(&Obb::new(from, half_extents, rotation), delta, mask)
+                    .map(|(s, i)| (s, i, s.position)),
+                Shape::TurnedCapsule {
+                    half_height,
+                    radius,
+                    rotation,
+                } => {
+                    let (a, b) = capsule_axis(from, rotation, half_height);
+                    mesh.sweep_capsule(a, b, radius, delta, mask).map(|(s, i)| {
+                        let shift = s.position - (a + b) * 0.5;
+                        let (_, contact) = mesh
+                            .triangle(i)
+                            .closest_points_segment(a + shift, b + shift);
+                        (s, i, contact)
+                    })
                 }
+                // Refused above (`probes`).
+                Shape::Cylinder { .. } => None,
             };
             if let Some((s, triangle, point)) = swept {
                 best = Some(Hit {
@@ -949,15 +996,13 @@ impl SpatialQuery for QueryWorld {
             }
         }
         if filter.dynamics {
-            let region = shape.bounds_at(from).union(&shape.bounds_at(from + delta));
+            let region = swept_bounds(&shape.bounds_at(from), delta);
             let mut nearest: Option<(Candidate, usize)> = None;
-            let mut turned_met = false;
             self.tree.query_aabb(&region, filter.mask, &mut |index| {
                 let c = &self.dynamics[*index as usize];
                 if filter.exclude == Some(c.id) {
                     return;
                 }
-                turned_met |= matches!(shape, Shape::Box { .. }) && c.shape.probes().is_err();
                 let cand = match *shape {
                     Shape::Sphere { radius } => Self::sphere_cast_candidate(c, from, radius, delta),
                     Shape::Capsule {
@@ -967,9 +1012,10 @@ impl SpatialQuery for QueryWorld {
                     Shape::Box { half_extents } => {
                         Self::box_cast_candidate(c, from, half_extents, delta)
                     }
-                    Shape::TurnedBox { .. }
-                    | Shape::Cylinder { .. }
-                    | Shape::TurnedCapsule { .. } => None,
+                    Shape::TurnedBox { .. } | Shape::TurnedCapsule { .. } => {
+                        Self::probe_candidate(shape, from, c, delta)
+                    }
+                    Shape::Cylinder { .. } => None,
                 };
                 if let Some(cand) = cand
                     && nearest.as_ref().is_none_or(|(n, i)| {
@@ -980,9 +1026,6 @@ impl SpatialQuery for QueryWorld {
                     nearest = Some((cand, *index as usize));
                 }
             });
-            if turned_met {
-                return Err(BOX_AGAINST_TURNED);
-            }
             if let Some((cand, index)) = nearest
                 && best.is_none_or(|b| cand.distance < b.distance)
             {
@@ -1025,8 +1068,20 @@ impl SpatialQuery for QueryWorld {
                     filter.mask,
                     &mut add,
                 ),
+                Shape::TurnedBox {
+                    half_extents,
+                    rotation,
+                } => mesh.query_obb(&Obb::new(at, half_extents, rotation), filter.mask, &mut add),
+                Shape::TurnedCapsule {
+                    half_height,
+                    radius,
+                    rotation,
+                } => {
+                    let (a, b) = capsule_axis(at, rotation, half_height);
+                    mesh.query_capsule(a, b, radius, filter.mask, &mut add);
+                }
                 // Refused above (`probes`).
-                Shape::TurnedBox { .. } | Shape::Cylinder { .. } | Shape::TurnedCapsule { .. } => {}
+                Shape::Cylinder { .. } => {}
             }
             out.extend(materials.into_iter().map(|material| Overlap {
                 collider: None,
@@ -1035,18 +1090,13 @@ impl SpatialQuery for QueryWorld {
         }
         if filter.dynamics {
             let mut touching: Vec<(ColliderId, PhysMaterialId)> = Vec::new();
-            let mut turned_met = false;
             self.tree
                 .query_aabb(&shape.bounds_at(at), filter.mask, &mut |index| {
                     let c = &self.dynamics[*index as usize];
-                    turned_met |= matches!(shape, Shape::Box { .. }) && c.shape.probes().is_err();
                     if filter.exclude != Some(c.id) && Self::overlaps_pair(shape, at, c) {
                         touching.push((c.id, c.material));
                     }
                 });
-            if turned_met {
-                return Err(BOX_AGAINST_TURNED);
-            }
             // One id may name several colliders (a body of several hulls): it is listed once.
             touching.sort_by_key(|(id, material)| (*id, *material));
             touching.dedup_by_key(|(id, _)| *id);

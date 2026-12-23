@@ -14,7 +14,7 @@
 use std::fmt;
 use std::ops::Range;
 
-use crate::geometry::{Aabb, Capsule, Ray, SweepHit, closest_points_segment_segment};
+use crate::geometry::{Aabb, Capsule, Obb, Ray, SweepHit, closest_points_segment_segment};
 use ss2_core::math::Vec3;
 
 /// A set of up to 32 layers, as bits. Things are on layers and a query has a mask: a thing is
@@ -1339,6 +1339,63 @@ impl TriMesh {
         self.first_touch(center, half, delta, mask, |_, t| {
             t.sweep_aabb(center, half, delta)
         })
+    }
+
+    /// [`TriMesh::sweep_aabb`] for a turned box: the sweep is done in the box's own frame, where
+    /// the box is axis aligned. [`SweepHit::position`] is the box's centre at the hit.
+    pub fn sweep_obb(&self, probe: &Obb, delta: Vec3, mask: Layers) -> Option<(SweepHit, u32)> {
+        let (center, half, turn) = (probe.center, probe.half_extents, probe.rotation);
+        if !center.is_finite()
+            || !delta.is_finite()
+            || !half.is_finite()
+            || !half.cmpge(Vec3::ZERO).all()
+            || !turn.is_finite()
+        {
+            return None;
+        }
+        let back = turn.inverse();
+        let local_delta = back * delta;
+        let start = probe.bounding_aabb().expanded(1e-3);
+        let swept = start.union(&Aabb::new(start.min + delta, start.max + delta));
+        self.first_touch(
+            center,
+            probe.bounding_aabb().half_extents(),
+            delta,
+            mask,
+            |_, t| {
+                if !t.aabb().overlaps(&swept) {
+                    return None;
+                }
+                let local = Triangle::new(
+                    back * (t.a - center),
+                    back * (t.b - center),
+                    back * (t.c - center),
+                );
+                let hit = local.sweep_aabb(Vec3::ZERO, half, local_delta)?;
+                Some(SweepHit {
+                    position: center + turn * hit.position,
+                    normal: turn * hit.normal,
+                    ..hit
+                })
+            },
+        )
+    }
+
+    /// [`TriMesh::query_box`] for a turned box.
+    pub fn query_obb(&self, probe: &Obb, mask: Layers, visit: &mut impl FnMut(u32)) {
+        let back = probe.rotation.inverse();
+        let local_box = Aabb::from_center_half(Vec3::ZERO, probe.half_extents);
+        self.bvh.query_aabb(&probe.bounding_aabb(), mask, &mut |i| {
+            let t = &self.triangles[*i as usize];
+            let local = Triangle::new(
+                back * (t.a - probe.center),
+                back * (t.b - probe.center),
+                back * (t.c - probe.center),
+            );
+            if local.overlaps_aabb(&local_box) {
+                visit(*i);
+            }
+        });
     }
 
     /// Call `visit` with every triangle (by index) the capsule around the segment `a..b` with
