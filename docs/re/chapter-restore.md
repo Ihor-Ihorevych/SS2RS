@@ -69,7 +69,7 @@ So after a **respawn (2)** objectives and beacons come back from the chapter sav
 | `macResetWorldToChapter(chapter)` | the argument, "Provided chapter is not valid." when none | 9 | 3 |
 | `macResetWorldToCurrentChapter()` | current | **3** | 2 |
 | `macResetWorldToFirstChapter()` | first | 9 | 3 |
-| `PrepareForTemplates()` | (not read) | **11**, then the previous boot type member is put back | 3 |
+| `PrepareForTemplates()` | the one `PrepareChapterToStart` picks | **11** (the internal function directly, no remote call); afterwards the boot type member is set to the value `PrepareChapterToStart` **returned** (T01-340) | 3 |
 
 The macro versions are what level scripts call (`level-logic.md`: `macResetWorldToCurrentChapter` is used, the others are listed in the API). `ResetWorldToNextChapter` and `...Previous...` print "Started chapter: ..." with the chapter's name.
 
@@ -146,7 +146,7 @@ For every `CBaseEntity` E, in the sorted order:
 3. If skip: E is **not booted** (it stays shut down; its shutdown bit stays set).
 4. Else if candidate and **bit 0 of E's flag word is set**: call E's `OnBoot` and **clear the bit**.
 
-So: entities of the **booting chapter and of later chapters**, and every entity **with no chapter link** (2,902 of 57,529 placed entities have one, `tools/re/chapter_restore_verify.py`), are booted; entities of chapters **before** the booting one are **left shut down**. They are booted later only through `AssureThatIsBooted(entity)` (which does the same bit test, `OnBoot`, bit clear; a null argument logs "Called with NULL entity argument."); the player brain calls it for its own puppet at the start of its `OnBoot`, which is why the puppet is booted before `BootPlayerOnChapter` runs even if it sorts later. Who else calls `AssureThatIsBooted` was not found (**open**, T01-340).
+So: entities of the **booting chapter and of later chapters**, and every entity **with no chapter link** (2,902 of 57,529 placed entities have one, `tools/re/chapter_restore_verify.py`), are booted; entities of chapters **before** the booting one are **left shut down**. They are booted later only through `AssureThatIsBooted(entity)` (which does the same bit test, `OnBoot`, bit clear; a null argument logs "Called with NULL entity argument."); the player brain calls it for its own puppet at the start of its `OnBoot`, which is why the puppet is booted before `BootPlayerOnChapter` runs even if it sorts later. No other caller was found in `Sam2Game.dll`, neither by name nor by a call of the same virtual slot on the world info (T01-340, **medium**): the on-demand boot serves the player puppet.
 
 **`scs_ceidUnableToResurrect`** is filled by `CBaseItemEntity::OnPicked` through `CGameInfoEntity::DisableChapterResurrection(item)`: **when an item that has no spawner and a valid entity id is picked and `IsChapterResurrectionEnabled()` is false**, its id is appended (once) to the list of the **current-chapter record**. The two item classes with a false answer in the retail data are **treasure and extra life** (`item-classes-vitals.md`). The list is **emptied whenever the chapter save is generated and the resetting type is not 2** (`GenerateChapterSaveGame`; companion page section 3), so it only lives from a chapter start until the next chapter start or restart. Result: after **dying**, picked health, armour, ammunition and weapon items **reappear** (their entities are booted), but **picked treasure and extra lives do not**; after a chapter restart (3, resetting type 2 but a table lives column of 1) everything is booted, including treasure.
 
@@ -195,7 +195,7 @@ So the chapter save is made **on every chapter start, including a restore**, and
 
 **`CChapterInfoEntity::OnTrigger(activator)`** (the chapter's reaction to being triggered, also by a detector area whose target it is, `trigger-area-rules.md`): does nothing when `en_bFinished` is set or when the chapter **already is** the current chapter. Otherwise (a world info exists; else "Can't play on this world because there is no world info."): it looks through the **17 player slots** of the game info for the first one that answers a brain predicate (not identified: some "is a real player" test) and then: `ActivateChapter(this)`; **if a reset is in progress, stop**; if the chapter's **next level path is empty, stop**; **on the host only**: `simChangeWorld(next level path)` (the host changes the level; clients follow), and for an online server the session attributes (level file name, game type description, player counts) are updated for the matchmaking service. **The level change happens at the chapter's activation, not at the end of a movie**: the retail levels reach the end through a chapter named "Next Level Link" (33 of the 307 chapters carry that name, 41 have a next level path) whose trigger the level's last detector fires; the outro movies are played by `TheEndSequence` which scripts call before or around it (companion page section 6).
 
-**`CChapterInfoEntity::Start`** (the script command `Chapter.Start`): in the retail game it calls the chapter's own `OnTrigger(chapter)`, i.e. **the same activation** (a global flag, read only here and written by no code found, selects the other branch: `ResetWorldToChapter(chapter, 9, 3)`; **low** that it is always 0 in the retail game). `JumpToNextLevel` (a developer key) finds the **last chapter of the chain** and calls its `OnTrigger` with the world info as the activator.
+**`CChapterInfoEntity::Start`** (the script command `Chapter.Start`): in the retail game it calls the chapter's own `OnTrigger(chapter)`, i.e. **the same activation** (a global flag, read only here; no write and no console variable registration of it was found anywhere in the decompiled binaries (T01-340); it selects the other branch: `ResetWorldToChapter(chapter, 9, 3)`; **low** that it is always 0 in the retail game). `JumpToNextLevel` (a developer key) finds the **last chapter of the chain** and calls its `OnTrigger` with the world info as the activator.
 
 `TeleportPlayersToCurentChapter` (a script command, 2 uses): for each of the 17 player slots that has a player, teleports the **player's puppet** to the placement `samGetPlayerPlacementOnChapter(chapter, slot, player)` for the **current chapter** (the same placement function the portal uses, `door-mover-rules.md`).
 
@@ -212,10 +212,10 @@ So the chapter save is made **on every chapter start, including a restore**, and
 
 ## Open questions
 
-1. **Who calls `PrepareForTemplates`, what the boot type 11 is for** (a boot without macros; the name says "templates") and the first argument it passes. **T01-340.**
-2. **The callers of `AssureThatIsBooted`**, and whether anything other than the player brain boots an earlier-chapter entity on demand. **T01-340.**
+1. **Who calls `PrepareForTemplates` and what boot type 11 is for** (a boot without the macro step; the name says "templates"). No caller was found by name in any decompiled binary; it is virtual, so a call through its table slot cannot be excluded. The chapter it passes is the one `PrepareChapterToStart` picks (section 2.1). **T01-340.**
+2. **Resolved (T01-340):** only the player brain's `OnBoot` was found to call `AssureThatIsBooted` (section 3.3).
 3. **The macro interpreter's step** (what one `OnStep` does after a disable) and the exact delivery time of the `Started`/`Finished`/`Booted` events relative to it. **T01-341** (with `level-logic.md`).
-4. Whether the **global flag** read by `Chapter.Start` is ever set (a console variable or an option). **T01-340.**
+4. **Resolved (T01-340, medium):** the global flag read by `Chapter.Start` is never set by anything found in the decompiled binaries (section 5).
 5. The sort order on a real world (which entities depend on which; the unnamed overrides). **T01-209** (the on-boot iterator's exact condition is now read; what remains is the order).
 6. Run-time confirmation of all rules: **T01-174**.
 
