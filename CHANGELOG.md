@@ -14,6 +14,7 @@ mod author.
 
 - In the cold of the snow levels you see your breath and hear yourself shiver, more so the further you are frozen.
 - The save and load lists show the difficulty, the time played, the score, the kills and the secrets of the highlighted save (saves made from now on).
+- The dedicated server stops cleanly on Ctrl+C and when a service manager stops it: the players are told at once instead of waiting for a time-out.
 - Co-op: a password for your game. Set PASSWORD on the session settings (or `--password` on the command line); whoever joins is asked for it, and the list of games shows which ones have one.
 - Co-op: a server nobody has to play on. `ss2-app --dedicated` hosts a game without a window, for a machine that stays on; type `quit` to stop it.
 - Press any other key during a cutscene and the game says which one skips it.

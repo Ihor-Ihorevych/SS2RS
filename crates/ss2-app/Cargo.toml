@@ -50,6 +50,10 @@ tracing.workspace = true
 puffin = { version = "0.20", optional = true }
 puffin_http = { version = "0.17", optional = true }
 
+# Ctrl+C and SIGTERM end the dedicated server as its `quit` does (T08-020b).
+[target.'cfg(any(windows, target_os = "linux", target_os = "macos"))'.dependencies]
+ctrlc = { version = "3.5", features = ["termination"] }
+
 [features]
 default = []
 # Serve puffin frame/scope data on 127.0.0.1:8585 (`SS2_PROFILE` picks another address).

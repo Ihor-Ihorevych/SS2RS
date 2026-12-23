@@ -42,6 +42,21 @@ enum Order {
     Unknown,
 }
 
+/// Ctrl+C, and what a service manager stops a program with, say `quit` (T08-020b): the players are told, and do not wait
+/// for a time-out.
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+fn quit_on_signal(say: mpsc::Sender<String>) {
+    let quit = move || {
+        let _ = say.send("quit".to_owned());
+    };
+    if let Err(e) = ctrlc::set_handler(quit) {
+        tracing::warn!(error = %e, "Ctrl+C will end the server without telling the players");
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+fn quit_on_signal(_say: mpsc::Sender<String>) {}
+
 fn order(line: &str) -> Option<Order> {
     let mut words = line.split_whitespace();
     let order = match (words.next()?, words.next().map(str::parse)) {
@@ -86,6 +101,7 @@ impl App {
     /// Run the server until it is told to stop.
     pub(super) fn serve(&mut self) -> Result<(), String> {
         let (say, said) = mpsc::channel();
+        quit_on_signal(say.clone());
         std::thread::Builder::new()
             .name("ss2-console".into())
             .spawn(move || {
@@ -96,7 +112,7 @@ impl App {
                 }
             })
             .map_err(|e| format!("cannot read the console: {e}"))?;
-        tracing::info!("dedicated server: type status, kick NUMBER or quit");
+        tracing::info!("dedicated server: type status, kick NUMBER or quit (Ctrl+C)");
         let mut last = Instant::now();
         let mut due = last;
         for index in 0.. {
