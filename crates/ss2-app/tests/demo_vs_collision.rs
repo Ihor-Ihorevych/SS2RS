@@ -54,6 +54,7 @@ fn the_originals_characters_do_not_cross_our_static_collision() {
         let wld = VfsPath::new(demo.world().unwrap()).unwrap();
         let options = LoadOptions {
             max_texture_size: 4,
+            ..LoadOptions::default()
         };
         let scene = load_level(&vfs, &wld, &options, &mut |_| {}).unwrap();
         let physics = build_static(&scene).unwrap();

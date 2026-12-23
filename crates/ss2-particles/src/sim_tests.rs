@@ -541,3 +541,29 @@ fn a_burst_at_low_density_keeps_its_timeline() {
     assert_eq!(sys.instance(h).unwrap().live_particles(), 3);
     assert!(super::kept_by_density(0, 1.0) && super::kept_by_density(7, f32::NAN));
 }
+
+#[test]
+fn the_particle_bias_multiplies_the_rate_and_the_count_of_a_burst() {
+    let steady = |bias: f32| {
+        let fx = effect(1, 5.0, particle_effect(machine(10.0, 1.0, 0.0)));
+        let mut sys = ParticleSystem::new(SystemConfig::default());
+        sys.set_bias(bias);
+        let h = sys.spawn(Arc::new(fx), owner_at(Vec3::ZERO), 1.0, 1, true, false);
+        run(&mut sys, 3.0);
+        sys.instance(h).unwrap().live_particles()
+    };
+    assert!((19..=21).contains(&steady(2.0)), "{}", steady(2.0));
+    assert!((9..=11).contains(&steady(f32::NAN)), "as authored");
+    let burst = |bias: f32| {
+        let mut pe = particle_effect(machine(1000.0, 0.5, 1.0));
+        pe.max_particles = 3;
+        let fx = effect(0, 1.0, pe);
+        let mut sys = ParticleSystem::new(SystemConfig::default());
+        sys.set_bias(bias);
+        let h = sys.spawn(Arc::new(fx), owner_at(Vec3::ZERO), 1.0, 1, true, true);
+        run(&mut sys, 0.1);
+        sys.instance(h).unwrap().live_particles()
+    };
+    assert_eq!(burst(2.0), 6);
+    assert_eq!(burst(0.75), 2, "the count is cut to a whole number");
+}

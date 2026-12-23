@@ -243,6 +243,30 @@ fn a_piece_of_no_known_weight_falls_through_water_as_it_always_did() {
     assert!(debris.pieces()[0].position.y < 0.3);
 }
 
+/// T09-218: every debris creator of the tool files explodes when its time is up.
+#[test]
+fn a_tool_that_flew_off_breaks_when_its_time_is_up() {
+    let mut debris = Debris::default();
+    debris.fling(
+        "zapgun.mdl",
+        Vec3::new(0.0, 1.0, 0.0),
+        Quat::IDENTITY,
+        1.0,
+        Vec3::ZERO,
+        Vec3::ZERO,
+        0.5,
+        PieceBody::default(),
+    );
+    let gravity = Vec3::new(0.0, -10.0, 0.0);
+    for _ in 0..16 {
+        debris.step(&floor(), gravity, 0.05);
+    }
+    assert!(debris.pieces().is_empty());
+    let broken = debris.take_broken();
+    assert_eq!(broken.len(), 1);
+    assert_eq!(broken[0].model, "zapgun.mdl");
+}
+
 #[test]
 fn a_blast_pushes_the_pieces_thrown_after_the_mark_away_from_its_centre() {
     let mut debris = Debris::default();

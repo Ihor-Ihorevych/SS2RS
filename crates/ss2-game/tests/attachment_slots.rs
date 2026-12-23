@@ -126,6 +126,7 @@ fn every_attachment_slot_of_every_model_sits_on_the_bone_it_names() {
         // The loader's attachments of an animated model: every slot on a bone, on that bone.
         let options = LoadOptions {
             max_texture_size: 4,
+            ..LoadOptions::default()
         };
         let Some(skinned) = load_standalone_model(&vfs, &path, &options)
             .ok()

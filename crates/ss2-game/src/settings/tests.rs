@@ -25,6 +25,7 @@ fn everything_different() -> GameSettings {
     s.video.resolution = (2560, 1440);
     s.video.vsync = false;
     s.video.max_fps = 144;
+    s.video.crumbs = Some(2);
     s.video.fov = 105.0;
     s.video.ui = ScaleSettings {
         aspect: AspectMode::Letterbox,
@@ -42,6 +43,7 @@ fn everything_different() -> GameSettings {
         movie: 0.35,
         menu_music: false,
         voice_high: false,
+        max_sounds: 15,
     };
     s.speech = SpeechSettings {
         netricsa_voice: false,
@@ -864,8 +866,8 @@ fn the_window_request_carries_the_mode_and_the_resolution() {
 fn the_screen_can_be_driven_with_navigation_inputs_alone() {
     use ss2_core::input::NavInput;
     let mut screen = default_screen();
-    // Video tab: focus the vsync row (sixth) and flip it, then change the tab and lower the music volume
-    for _ in 0..5 {
+    // Video tab: focus the vsync row (seventh) and flip it, then change the tab and lower the music volume
+    for _ in 0..6 {
         screen.press(NavInput::Down).unwrap();
     }
     assert_eq!(screen.focused(), "vsync");
@@ -1688,14 +1690,15 @@ fn the_audio_page_has_the_menu_music_and_voice_boxes_after_its_four_sliders() {
     let mut screen = default_screen();
     let ids: Vec<String> = screen.rows_in(2).iter().map(|r| r.id.clone()).collect();
     assert_eq!(
-        &ids[..6],
+        &ids[..7],
         [
             "master_volume",
             "sfx_volume",
             "music_volume",
             "movie_volume",
             "menu_music",
-            "voice_level"
+            "voice_level",
+            "sound_count"
         ]
     );
     // on and high as the original starts
@@ -1957,6 +1960,37 @@ fn the_auto_aim_and_third_person_rows_start_on_and_off_and_are_kept_in_the_optio
     // A file from before the rows keeps the defaults.
     let old = GameSettings::default().with_options_text("fov = \"90\"\n");
     assert!(old.gameplay.auto_aiming && !old.gameplay.prefers_third_person);
+}
+
+#[test]
+fn the_sound_count_and_the_crumbs_level_are_chosen_saved_and_default_as_before() {
+    let mut screen = screen_for(&GameSettings::default());
+    assert_eq!(screen.pending("sound_count"), Some("25"));
+    assert_eq!(screen.pending("crumbs"), Some("as installed"));
+    for count in SOUND_COUNT_WORDS {
+        screen.set_text("sound_count", count).unwrap();
+        let chosen = pending_settings(&screen).unwrap();
+        assert_eq!(chosen.audio.max_sounds.to_string(), count);
+    }
+    for (level, word) in CRUMB_WORDS.iter().enumerate().skip(1) {
+        screen.set_text("crumbs", word).unwrap();
+        let chosen = pending_settings(&screen).unwrap();
+        assert_eq!(chosen.video.crumbs.map(usize::from), Some(level - 1));
+        let back = GameSettings::default().with_options_text(&chosen.options_text());
+        assert_eq!(
+            (back.audio, back.video.crumbs),
+            (chosen.audio, chosen.video.crumbs)
+        );
+    }
+    assert!(screen.set_text("sound_count", "40").is_err());
+    // A file saved before these rows.
+    let old = GameSettings::default().with_options_text("fov = \"90\"\n");
+    assert_eq!(
+        (old.audio.max_sounds, old.video.crumbs),
+        (DEFAULT_MAX_SOUNDS, None)
+    );
+    assert_eq!(section_of("sound_count"), Some(Section::Audio));
+    assert_eq!(section_of("crumbs"), Some(Section::Video));
 }
 
 /// T09-291: the puppet radar is off unless chosen (also for a file from before the row), and a chosen place is kept.

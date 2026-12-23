@@ -71,6 +71,7 @@ fn a_standing_breakable_stops_a_flier_and_a_kick_throws_off() {
         launch_heading: 15.0,
         trampling: true,
         kick_all: false,
+        explodes: false,
         kicked_multiplier: 1.0,
         min_speed_ratio: 0.0,
         max_speed_ratio: 0.0,
@@ -144,6 +145,7 @@ fn rhino_kick() -> Kick {
         launch_heading: 30.0,
         trampling: false,
         kick_all: false,
+        explodes: false,
         kicked_multiplier: 1.0,
         min_speed_ratio: 0.25,
         max_speed_ratio: 1.0,
@@ -411,6 +413,7 @@ fn helicopter_kick() -> Kick {
         launch_heading: 30.0,
         trampling: false,
         kick_all: false,
+        explodes: false,
         kicked_multiplier: 1.0,
         min_speed_ratio: 0.1,
         max_speed_ratio: 1.0,
@@ -498,4 +501,117 @@ fn a_fighter_kicks_at_any_speed_every_step() {
     charge(&mut friend, fid, 5.0);
     friend.step_vigour(1.0 / 60.0);
     assert!(friend.take_script_player_damage().is_empty());
+}
+
+/// A wall across the way at x = `at`, facing -x.
+fn wall_across(at: f32) -> ss2_physics::query::QueryWorld {
+    let corners = [
+        Vec3::new(at, -50.0, -50.0),
+        Vec3::new(at, -50.0, 50.0),
+        Vec3::new(at, 50.0, 50.0),
+        Vec3::new(at, 50.0, -50.0),
+    ];
+    let mesh = ss2_physics::spatial::TriMesh::new(&corners, &[0, 1, 2, 0, 2, 3]).unwrap();
+    let materials = vec![ss2_physics::query::PhysMaterialId(0); mesh.triangle_count()];
+    let mut world = ss2_physics::query::QueryWorld::new();
+    world.set_static(mesh, materials).unwrap();
+    world
+}
+
+/// T09-740: the level stops an aircraft, which goes on along the wall.
+#[test]
+fn an_aircraft_stops_at_a_wall_and_slides_along_it() {
+    let hull = Hull {
+        radius: 3.0,
+        bottom: -1.0,
+        top: 3.0,
+        reach: 3.0,
+    };
+    let physics = wall_across(10.0);
+    let from = Vec3::new(7.0, 5.0, 0.0);
+    // The ball of its hull is 2 m in radius: half the height, less than the width.
+    let (at, wall) = meet_level(&physics, from, from + Vec3::new(3.0, 0.0, 1.0), &hull);
+    assert!((at.x - 8.0).abs() < 0.05, "stopped at the wall: {at}");
+    assert!((at.z - 1.0).abs() < 1e-3, "and went on along it: {at}");
+    let wall = wall.unwrap();
+    assert!(wall.normal.distance(Vec3::NEG_X) < 1e-3 && wall.triangle.is_some());
+    let mut vigour = Vigour {
+        velocity: Vec3::new(30.0, 0.0, 10.0),
+        ..Vigour::default()
+    };
+    vigour.slide_flight(wall.normal);
+    assert!(vigour.velocity.distance(Vec3::new(0.0, 0.0, 10.0)) < 1e-3);
+
+    // Nothing in the way.
+    let clear = from + Vec3::new(0.5, 1.0, 0.0);
+    assert_eq!(meet_level(&physics, from, clear, &hull), (clear, None));
+    // It is in the wall already: it can go away from it, but its middle cannot pass it.
+    let stuck = Vec3::new(9.0, 5.0, 0.0);
+    let away = stuck + Vec3::new(-0.5, 0.0, 0.5);
+    assert_eq!(meet_level(&physics, stuck, away, &hull), (away, None));
+    let (at, wall) = meet_level(&physics, stuck, stuck + Vec3::X * 3.0, &hull);
+    assert!((9.5..10.0).contains(&at.x) && wall.is_some(), "{at}");
+}
+
+/// T09-740: a fighter that explodes when it cannot kick dies on a model whose record says
+/// "Disable destruction"; on any other wall, and without the flag, it only stops.
+#[test]
+fn a_fighter_dies_on_what_never_breaks_and_on_nothing_else() {
+    use crate::motion::tests::{cb_band, walker, world_with};
+    use crate::motion::{MA_FLY, Motion};
+    let flown = |explodes: bool, never_breaks: bool| {
+        let flyer = Motion {
+            abilities: MA_FLY,
+            ..walker()
+        };
+        let bands = vec![cb_band("Far", 500.0, 1.0, 1.0)];
+        let (mut world, id) = world_with(Vec::new(), bands, 1, Some(flyer));
+        let record = Record {
+            placement: Some(Transform::from_translation([0.0; 3])),
+            ..Record::new(40, "CStaticModelEntity")
+        }
+        .member("CEntity", "1", RecordValue::Int(40))
+        .member(
+            "CStaticModelProperties",
+            "ep_bDisableDestruction",
+            RecordValue::Int(i64::from(never_breaks)),
+        );
+        world.spawn_records(&[record]);
+        world.register_static_owners(&[(40, 0..2), (41, 2..9)]);
+        assert_eq!(world.scenery.never_breaks(1), never_breaks);
+        assert!(!world.scenery.never_breaks(2), "nobody's");
+        let puppet = world.puppet_mut(id).unwrap();
+        puppet.body = Some(PuppetBody {
+            kick: Some(Kick {
+                explodes,
+                ..helicopter_kick()
+            }),
+            stretch: 1.0,
+            view_origin: Vec3::ZERO,
+            shoot_target: Vec3::ZERO,
+            forces_piercing_to_explode: false,
+            piercing_resilience: 1.0,
+            bones_move_hulls: false,
+            max_health: None,
+            healing: None,
+        });
+        let physics = wall_across(10.0);
+        let profile = crate::ai::AiProfile::default();
+        let foe = [Vec3::new(90.0, 0.0, 0.0)];
+        // It has seen its foe before the wall is between them.
+        world.wait_out_reaction_delay(&ss2_physics::query::QueryWorld::new(), &foe, &profile);
+        for _ in 0..240 {
+            world.think_ai(&physics, &foe, &profile, 1.0 / 60.0);
+        }
+        // The dead are taken out of the world.
+        let Some(puppet) = world.puppet(id).filter(|p| p.alive) else {
+            return false;
+        };
+        let x = puppet.position.x;
+        assert!((5.0..10.0).contains(&x), "it is at the wall: {x}");
+        true
+    };
+    assert!(!flown(true, true));
+    assert!(flown(true, false));
+    assert!(flown(false, true));
 }

@@ -83,6 +83,7 @@ impl LevelParticles {
     /// per entity; files that cannot be read are logged and skipped.
     pub(crate) fn load(gameplay: &GameplayWorld, vfs: &dyn Vfs) -> Self {
         let mut system = ParticleSystem::new(SystemConfig::default());
+        system.set_bias(crate::level_session::particle_bias(vfs));
         let mut files = EffectFiles::new();
         let mut entities = Vec::new();
         let mut settle = 0.0f32;

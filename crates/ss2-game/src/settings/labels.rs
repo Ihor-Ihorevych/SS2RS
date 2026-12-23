@@ -34,6 +34,8 @@ pub fn row_key(id: &str) -> Option<&'static str> {
         "movie_volume" => "AudioOptions.sldMovieVolume.Name",
         "menu_music" => "AudioOptions.opslMenuMusic.Name",
         "voice_level" => "AudioOptions.opslVoice.Name",
+        "sound_count" => "AudioOptions.opslMaxSounds.Name",
+        "crumbs" => "AdvancedVideoOptions.opslCrumbs.Name",
         "netricsa_voice" => "GameOptions.opslNetricsaVoice.Name",
         "netricsa_subtitles" => "GameOptions.opslNetricsaSubtitles.Name",
         "sam_voice" => "GameOptions.opslSamVoice.Name",

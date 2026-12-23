@@ -140,6 +140,7 @@ fn the_meshs_links_cross_walls_mostly_in_stubs() {
         };
         let options = LoadOptions {
             max_texture_size: 4,
+            ..LoadOptions::default()
         };
         let Ok(scene) = load_level(&vfs, &level.wld, &options, &mut |_| {}) else {
             continue;

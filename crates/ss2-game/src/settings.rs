@@ -95,6 +95,9 @@ pub struct VideoSettings {
     /// The most frames a second the game draws (the original's "Maximum FPS" box: 30, 60, 90, 120, 144 or 240), or `0` for no limit. The game waits out
     /// the rest of a frame's time (T10-130).
     pub max_fps: u32,
+    /// The original's "Crumbs" box (0 none, 1 low, 2 optimal, 3 high, 4 maximum): how far and how thick grass and pebbles are
+    /// drawn, or `None` when the player has not chosen: the install's `Sam2.ini` then decides. Applied when the next level loads.
+    pub crumbs: Option<u8>,
 }
 
 impl Default for VideoSettings {
@@ -107,6 +110,7 @@ impl Default for VideoSettings {
             ui: ScaleSettings::default(),
             anti_aliasing: None,
             max_fps: 0,
+            crumbs: None,
         }
     }
 }
@@ -169,7 +173,16 @@ pub struct AudioSettings {
     /// The original's "Voice" box (LOW or HIGH, high by default): how far speech lowers the other effects, 0.9 for high and 0.6 for low
     /// ([`VOICE_ATTENUATION_LOW`], [`VOICE_ATTENUATION_HIGH`]).
     pub voice_high: bool,
+    /// The original's "Max sounds" box (`sfx_iMaxActiveSounds`): the most sounds playing at once, one of [`SOUND_COUNT_WORDS`].
+    pub max_sounds: u32,
 }
+
+/// The "Max sounds" of a fresh install and of the original's restore-defaults button.
+pub const DEFAULT_MAX_SOUNDS: u32 = 25;
+/// The values of the "Max sounds" row, as the original's box lists them.
+pub const SOUND_COUNT_WORDS: [&str; 5] = ["10", "15", "20", "25", "30"];
+/// The words of the "Crumbs" row: no choice (the install's own), then the original's five levels from 0.
+pub const CRUMB_WORDS: [&str; 6] = ["as installed", "none", "low", "optimal", "high", "maximum"];
 
 /// How far speech lowers the effects at the original's "Voice: low" setting (`sfx_fAttenuationByVoice`).
 pub const VOICE_ATTENUATION_LOW: f32 = 0.6;
@@ -193,6 +206,7 @@ impl Default for AudioSettings {
             movie: DEFAULT_MOVIE_VOLUME,
             menu_music: true,
             voice_high: true,
+            max_sounds: DEFAULT_MAX_SOUNDS,
         }
     }
 }
@@ -715,12 +729,13 @@ const UI_SCALE_RANGE: (f32, f32) = (0.5, 1.0);
 pub const VOICE_WORDS: [&str; 2] = ["low", "high"];
 
 /// The names of the rows of the Video tab, in screen order.
-pub const VIDEO_ROWS: [&str; 11] = [
+pub const VIDEO_ROWS: [&str; 12] = [
     "window_mode",
     "resolution",
     "msaa",
     "texture_detail",
     "quality_preset",
+    "crumbs",
     "vsync",
     "max_fps",
     "fov",
@@ -745,8 +760,8 @@ const TIER_AA_LEVEL: [u8; 4] = [0, 1, 2, 2];
 /// sliders (T04-107). Its gamma slider stands on the Video page, as in the original's video options.
 pub const GRAPHICS_EXTRA_ROWS: [&str; 2] = ["brightness", "contrast"];
 
-/// The two rows of the Audio page that are no volume: the original's "Menu music" and "Voice" boxes (T10-141).
-pub const AUDIO_EXTRA_ROWS: [&str; 2] = ["menu_music", "voice_level"];
+/// The rows of the Audio page that are no volume: the original's "Menu music", "Voice" (T10-141) and "Max sounds" boxes.
+pub const AUDIO_EXTRA_ROWS: [&str; 3] = ["menu_music", "voice_level", "sound_count"];
 
 /// The names of the rows of the Audio tab (the bus order of `Bus::ALL`, then the movie volume, which is no bus).
 pub const AUDIO_ROWS: [&str; 6] = [
@@ -1028,6 +1043,14 @@ fn video_rows(resolutions: &[(u32, u32)], current: (u32, u32)) -> Vec<RowSpec> {
             RowKind::Choice(quality_preset_words()),
             &default_quality_word(),
         ),
+        // The original's "Crumbs" box (T04-091), of its advanced video options.
+        RowSpec::new(
+            "crumbs",
+            "Crumbs",
+            RowKind::Choice(CRUMB_WORDS.iter().map(|w| (*w).to_owned()).collect()),
+            CRUMB_WORDS[0],
+        )
+        .hint("Grass and pebbles. From the next level."),
         RowSpec::new(
             "vsync",
             "Vertical sync",
@@ -1173,6 +1196,15 @@ fn audio_rows() -> Vec<RowSpec> {
             "Voice affects volume",
             RowKind::Choice(VOICE_WORDS.iter().map(|w| (*w).to_owned()).collect()),
             VOICE_WORDS[usize::from(defaults.voice_high)],
+        ),
+    );
+    rows.insert(
+        6,
+        RowSpec::new(
+            "sound_count",
+            "Max sounds",
+            RowKind::Choice(SOUND_COUNT_WORDS.iter().map(|w| (*w).to_owned()).collect()),
+            &defaults.max_sounds.to_string(),
         ),
     );
     rows
@@ -1492,6 +1524,10 @@ fn values_of(settings: &GameSettings) -> Vec<(String, String)> {
             "msaa".to_owned(),
             AA_LEVEL_WORDS[usize::from(v.anti_aliasing.unwrap_or(DEFAULT_AA_LEVEL))].to_owned(),
         ),
+        (
+            "crumbs".to_owned(),
+            CRUMB_WORDS[v.crumbs.map_or(0, |level| usize::from(level.min(4)) + 1)].to_owned(),
+        ),
         ("fov".to_owned(), v.fov.to_string()),
         (
             "gamma".to_owned(),
@@ -1527,6 +1563,10 @@ fn values_of(settings: &GameSettings) -> Vec<(String, String)> {
     out.push((
         "voice_level".to_owned(),
         VOICE_WORDS[usize::from(settings.audio.voice_high)].to_owned(),
+    ));
+    out.push((
+        "sound_count".to_owned(),
+        settings.audio.max_sounds.to_string(),
     ));
     let sp = &settings.speech;
     for (id, on) in [
@@ -1900,6 +1940,14 @@ fn read_back(
     } else {
         Some(level)
     };
+    let crumbs = get("crumbs")?;
+    let word = CRUMB_WORDS
+        .iter()
+        .position(|w| *w == crumbs)
+        .ok_or_else(|| format!("crumbs {crumbs:?} is not a crumbs level"))?;
+    s.video.crumbs = word
+        .checked_sub(1)
+        .and_then(|level| u8::try_from(level).ok());
     let aspect = get("aspect")?;
     s.video.ui.aspect = ASPECTS
         .iter()
@@ -1920,6 +1968,10 @@ fn read_back(
     s.audio.movie = number(AUDIO_ROWS[5])?;
     s.audio.menu_music = get("menu_music")? == "on";
     s.audio.voice_high = get("voice_level")? == VOICE_WORDS[1];
+    let sounds = get("sound_count")?;
+    s.audio.max_sounds = sounds
+        .parse()
+        .map_err(|_| format!("sound_count {sounds:?} is not a number"))?;
     s.speech = SpeechSettings {
         netricsa_voice: get("netricsa_voice")? == "on",
         netricsa_subtitles: get("netricsa_subtitles")? == "on",

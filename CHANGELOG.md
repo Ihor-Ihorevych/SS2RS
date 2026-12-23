@@ -12,6 +12,8 @@ mod author.
 
 ### Added
 
+- The options screen has the original's "Max sounds" (audio) and "Crumbs" (video) boxes, and particle effects follow the particle amount set in the install's `Sam2.ini` (T06-041, T04-091).
+- People who hand you things now reach for them and swing their arm when they throw them to you.
 - The radar: turn on "Puppet radar" on the Game page of the options and choose where it stands; it shows enemies, friends and your objectives around you. It is off unless chosen.
 - Co-op: CHARACTER on the multiplayer screen opens a page with every character: see them turn and read their story before you choose.
 - The loading screen shows what the original's does: the level's own character, weapon or machine turning in its frame, its name, and what NETRICSA has to say about the level. A long text is moved with the arrows above and below it, the up and down keys or the wheel. In single player a level that is ready waits for "Please press a key to continue"; its movies play after that.
@@ -46,6 +48,7 @@ mod author.
 - In co-op a dead teammate falls with the character's own death animation instead of tipping over like a board.
 - The big spider mechs and the ZumZum boss play their spawning animation when they release their young, which come out at the moment the animation shows; the ZumZum and the mask turrets now send out their spawn from themselves.
 - Scripts that wait for a model stored inside a level file (`Push` on Cockaleekie) no longer wait three seconds.
+- Enemy aircraft no longer fly through walls, houses and cliffs: they slide along them, and the mental fighters crash into what cannot be destroyed.
 - A spawned enemy that wandered off and lost track of you, or left the level's height range, is removed as in the original, so a fight no longer waits for an enemy nobody can find.
 - Kleerofski's arena: the crystals glow again, and the one to shoot next glows red. The beam from the arena's centre to the first crystal is there too.
 - Level scripts wait for looped animations (`PlayAnimNLoops`) and for the last member of an animated group, and an animation too short to wait for no longer ends another script's wait (T07-058).

@@ -6,20 +6,28 @@
 //! What the original does (`CPuppetEntity::PickTool`, `docs/re/puppet-tools.md` section 2.2): the
 //! entity must be one that can be picked as a tool (an item is, once; it is then marked picked
 //! and does nothing in the world), the tool is the generic one of the game parameters, held on
-//! the "hands" limb, so a second pick pushes the first out. A held tool leaves by a throw (the
-//! tool's throw animation, then the item flies on the arc of the thrower's throw description at
-//! its target) or, when the holder dies, falls with the body.
+//! the "hands" limb, so a second pick pushes the first out. A held item is at the character's
+//! `Hands` attachment. A held tool leaves by a throw (the tool's throw animation, then the item
+//! flies on the arc of the thrower's throw description at its target) or, when the holder dies,
+//! falls with the body.
+//!
+//! Unless the script says "immediately" (the second argument of `macPickTool`), the pick
+//! animation plays and at its attach-tool event the item flies from where it lies into the hand
+//! over the event's period (T09-218). A throw plays the throw animation and the item leaves at
+//! its detach-tool event.
 //!
 //! The character's brain is told (the `ToolPicked` moment, [`crate::ai_moments`]) and its
 //! `HasTool("GenericEntity")` terms hold while it holds the item: the civilians' behaviours then
 //! go to their `ThrowItem` state, walk up to the player and throw the gift at them
 //! (`CBAThrowPickedTool`), so the gift reaches the player the way the original hands it over.
 //!
-//! **Stand-ins**: the pick and throw animations are not played (the item is in the hand at once
-//! and leaves at once; T09-218), the item is carried at the holder's chest height, not at the
-//! hand bone, and a prop (the crate a zixie of `2_3_branchester` brings, T09-793) keeps its turn;
-//! nothing but an item or a prop can be picked (the rest is left unsupported); the "immediately" flag and the tool argument of `macPickTool` are not read; a brain's throw with
-//! no foe goes to the closest player (the original throws at random without a target).
+//! **Stand-ins**: the `Hands` attachment is taken at its rest placement (it is the same in the
+//! pick and throw clips of the retail characters); a character without it holds the item at its
+//! chest; the item keeps its turn; without the pick or throw clip or its event the item is taken
+//! or leaves at once (the original throws away a pick it cannot animate); nothing but an item or
+//! a prop can be picked (the rest is left unsupported); the tool argument of `macPickTool` is not
+//! read (the generic tool's animations and slot are used); a brain's throw with no foe goes to
+//! the closest player (the original throws at random without a target).
 //!
 //! The world holds and moves the item; the arc is the play session's, which knows the gravity
 //! ([`GameplayWorld::take_picked_throws`], then [`GameplayWorld::throw_picked_item`]).
@@ -29,9 +37,11 @@ use std::collections::BTreeMap;
 use ss2_core::math::{Mat4, Vec3};
 use ss2_sim::EntityId;
 
-use super::GameplayWorld;
+use super::tools_glue::ticks;
+use super::{GameplayWorld, TRIGGER_TICK_HZ};
 use crate::foe::Foe;
 use crate::macros::{ActionOutcome, MacroValue};
+use crate::model_clips::BlastKind;
 use crate::prop_hulls::bounds_of;
 use crate::triggers::GameEvent;
 
@@ -39,6 +49,31 @@ use crate::triggers::GameEvent;
 const MOVED: f32 = 1e-4;
 /// The upward speed a dropped item starts with, metres a second: it wakes its body so it falls.
 const DROP_SPEED: f32 = 0.01;
+/// The pick animation term, throw animation term and attachment slot of the generic tool
+/// (`genericentity.ctl`), which a picked entity is held as.
+const PICK_TERM: &str = "Pick";
+const THROW_TERM: &str = "Throw";
+const HAND_SLOT: &str = "Hands";
+
+/// An item on its way into a hand.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+struct Reach {
+    /// The macro tick of the pick clip's attach-tool event: it lies still until then.
+    at: u64,
+    /// How long it flies, seconds.
+    period: f32,
+    /// Where it lay.
+    from: Vec3,
+}
+
+/// A throw whose clip plays and whose item has not left the hand yet.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct Winding {
+    /// The macro tick of the throw clip's detach-tool event.
+    detach: u64,
+    /// The throw.
+    throw: PickedThrow,
+}
 
 /// A throw of a held item that the play session has yet to launch.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -59,8 +94,12 @@ pub struct PickedThrow {
 pub(super) struct Picks {
     /// Every held item and its holder.
     held: BTreeMap<EntityId, EntityId>,
-    /// Throws asked for since the last [`GameplayWorld::take_picked_throws`].
+    /// Throws to launch: the next [`GameplayWorld::take_picked_throws`].
     throws: Vec<PickedThrow>,
+    /// The items still on their way into a hand, by item.
+    reaching: BTreeMap<EntityId, Reach>,
+    /// The throws not yet let go, by holder.
+    winding: BTreeMap<EntityId, Winding>,
 }
 
 impl Picks {
@@ -106,9 +145,10 @@ impl GameplayWorld {
             {
                 return None;
             }
+            let immediately = matches!(args.get(1), Some(MacroValue::Bool(true)));
             for &holder in targets {
                 if let Some(item) = item {
-                    self.pick_item(holder, item);
+                    self.pick_item(holder, item, immediately);
                 }
             }
             return Some(ActionOutcome::Done);
@@ -135,8 +175,9 @@ impl GameplayWorld {
     }
 
     /// Character `holder` takes `item` in its hand. Nothing happens for a dead holder, an item
-    /// that is gone or one somebody holds already; what the holder held before drops.
-    fn pick_item(&mut self, holder: EntityId, item: EntityId) {
+    /// that is gone or one somebody holds already; what the holder held before drops. Unless
+    /// `immediately`, the pick clip plays and brings the item to the hand.
+    fn pick_item(&mut self, holder: EntityId, item: EntityId, immediately: bool) {
         if !self.puppets.get(&holder).is_some_and(|p| p.alive)
             || !self.can_be_held(item)
             || self.picks.is_held(item)
@@ -152,27 +193,65 @@ impl GameplayWorld {
             prop.carried = true;
             prop.loose = None;
         }
-        self.carry_item(item, holder);
+        let params = self
+            .puppets
+            .get(&holder)
+            .and_then(|p| p.params_path.clone());
+        let clip = (!immediately)
+            .then(|| self.tool_clip(params.as_deref(), PICK_TERM, BlastKind::AttachTool))
+            .flatten();
+        match (clip, self.held_middle(item)) {
+            (Some((clip, seconds, event)), Some(from)) => {
+                self.play_tool_clip(holder, &clip, seconds);
+                let reach = Reach {
+                    at: self.anims.clock + ticks(event.seconds),
+                    period: event.period,
+                    from,
+                };
+                self.picks.reaching.insert(item, reach);
+            }
+            _ => self.carry_item(item, holder),
+        }
         // The brain hears it (`ToolPicked`) and its `HasTool` terms see it.
         if let Some(p) = self.puppets.get_mut(&holder) {
             p.moments.note_tool_picked();
         }
     }
 
-    /// Ask for a throw of what `holder` holds at `target`.
+    /// Ask for a throw of what `holder` holds at `target`: its throw clip plays first. A second
+    /// request while it does is ignored.
     fn queue_picked_throw(
         &mut self,
         holder: EntityId,
         target: EntityId,
         description: Option<String>,
     ) {
-        if let Some(item) = self.picks.item_of(holder) {
-            self.picks.throws.push(PickedThrow {
-                from: holder,
-                item,
-                target,
-                description,
-            });
+        let Some(item) = self.picks.item_of(holder) else {
+            return;
+        };
+        if self.picks.winding.contains_key(&holder) {
+            return;
+        }
+        let throw = PickedThrow {
+            from: holder,
+            item,
+            target,
+            description,
+        };
+        let params = self
+            .puppets
+            .get(&holder)
+            .and_then(|p| p.params_path.clone());
+        match self.tool_clip(params.as_deref(), THROW_TERM, BlastKind::DetachTool) {
+            Some((clip, seconds, event)) => {
+                self.play_tool_clip(holder, &clip, seconds);
+                // A pick still on its way ends in the hand.
+                self.picks.reaching.remove(&item);
+                let detach = self.anims.clock + ticks(event.seconds);
+                let winding = Winding { detach, throw };
+                self.picks.winding.insert(holder, winding);
+            }
+            None => self.picks.throws.push(throw),
         }
     }
 
@@ -188,11 +267,74 @@ impl GameplayWorld {
         }
     }
 
+    /// Where the `Hands` attachment of `holder` is in the world; `None` when its model's is not
+    /// known.
+    fn hand_of(&self, holder: EntityId) -> Option<Vec3> {
+        let p = self.puppets.get(&holder)?;
+        let (clips, _) = self.anims.puppet_clips.get(p.params_path.as_deref()?)?;
+        let hand = clips.rest_attachment(HAND_SLOT)?;
+        Some(p.world_from_model().transform_point3(hand.position))
+    }
+
+    /// The point of `item` a hand holds: an item's origin, a prop's middle.
+    fn held_middle(&self, item: EntityId) -> Option<Vec3> {
+        match self.props.get(&item) {
+            Some(prop) => Some(bounds_of(prop.hulls()).map_or(prop.position, |b| b.center())),
+            None => self.items.get(&item).map(|i| i.position),
+        }
+    }
+
+    /// Where the held `item` is, for the arc of its throw; `None` when nobody holds it or the
+    /// holder has no hand attachment.
+    #[must_use]
+    pub fn held_item_point(&self, item: EntityId) -> Option<Vec3> {
+        self.hand_of(*self.picks.held.get(&item)?)?;
+        self.held_middle(item)
+    }
+
     /// Put `item` where `holder` carries it, and move what shows it.
     fn carry_item(&mut self, item: EntityId, holder: EntityId) {
-        let Some(at) = self.puppets.get(&holder).map(|p| p.shoot_target()) else {
+        let chest = self.puppets.get(&holder).map(|p| p.shoot_target());
+        if let Some(at) = self.hand_of(holder).or(chest) {
+            self.move_item(item, at);
+        }
+    }
+
+    /// Keep `item`, on its way to `holder`, where its flight has it; the scripts hear
+    /// `ToolPicked` when it arrives.
+    fn reach_item(&mut self, item: EntityId, holder: EntityId, reach: Reach) {
+        let now = self.anims.clock;
+        if now < reach.at {
+            return;
+        }
+        let Some(hand) = self
+            .hand_of(holder)
+            .or_else(|| self.puppets.get(&holder).map(|p| p.shoot_target()))
+        else {
             return;
         };
+        let seconds = (now - reach.at) as f32 / TRIGGER_TICK_HZ as f32;
+        let t = if reach.period > 0.0 {
+            (seconds / reach.period).min(1.0)
+        } else {
+            1.0
+        };
+        self.move_item(item, reach.from.lerp(hand, t));
+        if t >= 1.0 {
+            self.picks.reaching.remove(&item);
+            self.triggers.send_after(
+                GameEvent::Named {
+                    name: "ToolPicked".to_string(),
+                    object: Some(holder),
+                },
+                0.0,
+                TRIGGER_TICK_HZ,
+            );
+        }
+    }
+
+    /// Move `item` (and what shows it) to `at`.
+    fn move_item(&mut self, item: EntityId, at: Vec3) {
         if let Some(prop) = self.props.get_mut(&item) {
             let middle = bounds_of(prop.hulls()).map_or(prop.position, |b| b.center());
             let shift = at - middle;
@@ -241,13 +383,31 @@ impl GameplayWorld {
                 self.queue_picked_throw(holder, target, description);
             }
         }
+        let now = self.anims.clock;
+        let due: Vec<EntityId> = self
+            .picks
+            .winding
+            .iter()
+            .filter(|(_, w)| w.detach <= now)
+            .map(|(&holder, _)| holder)
+            .collect();
+        for holder in due {
+            if let Some(winding) = self.picks.winding.remove(&holder) {
+                self.picks.throws.push(winding.throw);
+            }
+        }
         let held: Vec<(EntityId, EntityId)> =
             self.picks.held.iter().map(|(&i, &h)| (i, h)).collect();
         for (item, holder) in held {
             if !self.can_be_held(item) {
                 self.picks.held.remove(&item);
+                self.picks.reaching.remove(&item);
+                self.picks.winding.remove(&holder);
             } else if self.puppets.get(&holder).is_some_and(|p| p.alive) {
-                self.carry_item(item, holder);
+                match self.picks.reaching.get(&item).copied() {
+                    Some(reach) => self.reach_item(item, holder, reach),
+                    None => self.carry_item(item, holder),
+                }
             } else {
                 self.drop_item(item);
             }
@@ -271,6 +431,8 @@ impl GameplayWorld {
         let Some(holder) = self.picks.held.remove(&item) else {
             return false;
         };
+        self.picks.reaching.remove(&item);
+        self.picks.winding.remove(&holder);
         if let Some(p) = self.puppets.get_mut(&holder) {
             p.moments.note_picked_tool_gone();
         }
@@ -307,9 +469,14 @@ impl GameplayWorld {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use ss2_core::math::Quat;
     use ss2_sim::{Record, RecordValue, Transform};
 
     use super::*;
+    use crate::model_attach::Placement;
+    use crate::model_clips::{BlastEvent, Clip, ModelClips};
 
     fn puppet_at(id: u32, position: [f32; 3]) -> Record {
         Record {
@@ -342,6 +509,124 @@ mod tests {
             .throw_item("SHealthItemMEntity", None, at, Vec3::ZERO)
             .expect("an item");
         (world, giver, other, item)
+    }
+
+    const PARAMS: &str = "content/test/civilian.ep";
+    /// The `Hands` attachment of the test model, in model space.
+    const HAND: Vec3 = Vec3::new(0.0, 1.0, -1.0);
+
+    /// [`scene`] whose giver's model has the hand slot, a pick clip that takes hold at 0.2 s for
+    /// 0.4 s and a throw clip that lets go at 0.1 s.
+    fn animated(at: Vec3) -> (GameplayWorld, EntityId, EntityId, EntityId) {
+        let (mut world, giver, other, item) = scene(at);
+        let clip = |name: &str, kind, seconds, period| Clip {
+            name: name.into(),
+            seconds: 0.6,
+            blasts: vec![BlastEvent {
+                kind,
+                id: String::new(),
+                seconds,
+                period,
+                places: Vec::new(),
+            }],
+        };
+        let clips = ModelClips::with_full_clips([
+            clip("Pick", BlastKind::AttachTool, 0.2, 0.4),
+            clip("Throw", BlastKind::DetachTool, 0.1, 0.0),
+        ])
+        .with_rest_attachments(vec![("Hands".into(), Placement::new(HAND, Quat::IDENTITY))]);
+        world.puppet_mut(giver).unwrap().params_path = Some(PARAMS.into());
+        world.set_puppet_model_clips(PARAMS, Arc::new(clips), 0.2);
+        (world, giver, other, item)
+    }
+
+    /// Move the macro clock to `seconds` and the held items with it; the named events sent.
+    fn advance(world: &mut GameplayWorld, seconds: f32) -> Vec<String> {
+        world.anim_advance(ticks(seconds));
+        world.step_picks();
+        world
+            .triggers
+            .drain()
+            .delivered
+            .into_iter()
+            .filter_map(|e| match e {
+                GameEvent::Named { name, .. } => Some(name),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn place_of(world: &GameplayWorld, item: EntityId) -> Vec3 {
+        world
+            .alive_items()
+            .find(|i| i.entity == item)
+            .unwrap()
+            .position
+    }
+
+    fn hand_of(world: &GameplayWorld, who: EntityId) -> Vec3 {
+        let p = world.puppet(who).unwrap();
+        p.world_from_model().transform_point3(HAND)
+    }
+
+    #[test]
+    fn a_picked_item_waits_for_the_pick_clip_and_flies_into_the_hand() {
+        let lies = Vec3::new(3.0, 0.0, 0.0);
+        let (mut world, giver, _, item) = animated(lies);
+        advance(&mut world, 0.0);
+        world.pick_action(&[giver], "macPickTool", &[MacroValue::Entity(item)]);
+        assert_eq!(world.macro_animations(giver)[0].clip, "Pick");
+        assert!(advance(&mut world, 0.1).is_empty());
+        assert!((place_of(&world, item) - lies).length() < 1e-3);
+        // Half of the flight.
+        advance(&mut world, 0.4);
+        let hand = hand_of(&world, giver);
+        assert!((place_of(&world, item) - lies.lerp(hand, 0.5)).length() < 0.05);
+        assert_eq!(advance(&mut world, 0.7), ["ToolPicked"]);
+        assert!((place_of(&world, item) - hand).length() < 1e-3);
+        assert!(advance(&mut world, 0.8).is_empty());
+    }
+
+    #[test]
+    fn a_pick_said_to_be_immediate_puts_the_item_in_the_hand_at_once() {
+        let (mut world, giver, _, item) = animated(Vec3::new(3.0, 0.0, 0.0));
+        pick(&mut world, giver, item);
+        assert!(world.macro_animations(giver).is_empty());
+        let hand = hand_of(&world, giver);
+        assert!((place_of(&world, item) - hand).length() < 1e-3);
+        assert_eq!(world.held_item_point(item), Some(place_of(&world, item)));
+    }
+
+    #[test]
+    fn a_throw_plays_its_clip_and_lets_go_at_its_event() {
+        let (mut world, giver, other, item) = animated(Vec3::new(1.0, 0.0, 0.0));
+        advance(&mut world, 0.0);
+        pick(&mut world, giver, item);
+        let args = [MacroValue::Str(String::new()), MacroValue::Entity(other)];
+        world.pick_action(&[giver], "macThrowPickedToolAtTargetEntity", &args);
+        assert_eq!(world.macro_animations(giver)[0].clip, "Throw");
+        advance(&mut world, 0.05);
+        assert!(world.take_picked_throws().is_empty());
+        // Asked again while the arm swings: still one throw.
+        world.pick_action(&[giver], "macThrowPickedToolAtTargetEntity", &args);
+        advance(&mut world, 0.12);
+        assert_eq!(world.take_picked_throws().len(), 1);
+        advance(&mut world, 0.5);
+        assert!(world.take_picked_throws().is_empty());
+    }
+
+    #[test]
+    fn a_thrower_that_dies_in_the_swing_throws_nothing() {
+        let (mut world, giver, other, item) = animated(Vec3::new(1.0, 0.0, 0.0));
+        advance(&mut world, 0.0);
+        pick(&mut world, giver, item);
+        let args = [MacroValue::Str(String::new()), MacroValue::Entity(other)];
+        world.pick_action(&[giver], "macThrowPickedToolAtTargetEntity", &args);
+        world.puppet_mut(giver).unwrap().alive = false;
+        advance(&mut world, 0.05);
+        advance(&mut world, 0.5);
+        assert!(world.take_picked_throws().is_empty());
+        assert!(!world.is_item_held(item));
     }
 
     fn pick(world: &mut GameplayWorld, who: EntityId, item: EntityId) -> Option<ActionOutcome> {

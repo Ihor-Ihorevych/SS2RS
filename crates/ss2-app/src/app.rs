@@ -892,6 +892,7 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
         .set_extra_volumes(app.game.audio.voice, app.game.audio.ui);
     app.sound
         .set_voice_attenuation(app.game.audio.voice_attenuation());
+    app.sound.set_max_sounds(app.game.audio.max_sounds);
     app.start_level = options.start_level;
     app.start_chapter = options.start_chapter;
     app.debug_shots = options.debug_shots;
@@ -1305,6 +1306,7 @@ impl App {
         self.autosave_due = false;
         self.close_slots();
         self.state.scene = Scene::Playing;
+        self.levels.set_crumbs_level(self.game.video.crumbs);
         self.phase = Some(Phase::Loading(Loading::start(
             self.levels.clone(),
             id,
@@ -1457,6 +1459,16 @@ impl App {
             Some(particles)
         });
         lap("particles");
+        // T04-091: the muzzle effects have their own particle systems, which take the install's particle amount too.
+        let particle_bias = self
+            .levels
+            .vfs()
+            .map_or(1.0, crate::level_session::particle_bias);
+        let muzzle = || {
+            let mut muzzle = Muzzle::default();
+            muzzle.set_particle_bias(particle_bias);
+            muzzle
+        };
         // T08-040: `--host` / `--connect` open their socket as the first level starts. T08-049: later levels keep the
         // connection: the host seats the players again and announces the level, a client follows the announcement.
         let menu_args = self.coop_menu_args.take();
@@ -1503,7 +1515,7 @@ impl App {
             left_viewmodel: None,
             left_loaded_for: None,
             viewmodels: ViewModelCache::default(),
-            left_muzzle: Muzzle::default(),
+            left_muzzle: muzzle(),
             sniper_zoom: None,
             bomb_glare: None,
             team_out: false,
@@ -1533,7 +1545,7 @@ impl App {
             projectile_models: ProjectileModels::default(),
             diamond_glow: Default::default(),
             bodies_sent: false,
-            muzzle: Muzzle::default(),
+            muzzle: muzzle(),
             particles_clock: 0.0,
             debris: Default::default(),
             tracers: Default::default(),
@@ -1983,6 +1995,7 @@ impl App {
             self.sound
                 .set_extra_volumes(self.game.audio.voice, self.game.audio.ui);
         }
+        self.sound.set_max_sounds(self.game.audio.max_sounds);
         if old.audio.voice_high != self.game.audio.voice_high {
             self.sound
                 .set_voice_attenuation(self.game.audio.voice_attenuation());
