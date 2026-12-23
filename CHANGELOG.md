@@ -12,6 +12,7 @@ mod author.
 
 ### Added
 
+- Co-op: a server nobody has to play on. `ss2-app --dedicated` hosts a game without a window, for a machine that stays on; type `quit` to stop it.
 - The save and load lists show the difficulty, the time played, the score, the kills and the secrets of the highlighted save (saves made from now on).
 - Press any other key during a cutscene and the game says which one skips it.
 - "Extras" on the main menu: watch any of the game's movies again, by level, with the ending and its credits.

@@ -1,0 +1,96 @@
+use std::time::{Duration, Instant};
+
+use super::super::tests::{app, until_playing};
+use super::*;
+use crate::coop_runtime::{CoopArgs, CoopRole};
+use crate::play::TEST_ROOM_ID;
+use ss2_game::coop::PlayerSlot;
+
+fn frames(a: &mut App, seconds: f32) {
+    for index in 0..(seconds / FRAME.as_secs_f32()).ceil() as u64 {
+        a.frame(&FrameInfo {
+            index,
+            delta: FRAME,
+        });
+    }
+}
+
+/// A server in the test room, on a port the system picks.
+fn server() -> App {
+    let mut a = app();
+    a.coop_menu_args = Some(CoopArgs {
+        role: CoopRole::Host { port: 0 },
+        name: "Server".into(),
+        dedicated: true,
+    });
+    a.serve_from(TEST_ROOM_ID.to_owned());
+    until_playing(&mut a);
+    a
+}
+
+fn session(a: &mut App) -> &mut ss2_game::play::PlaySession {
+    match &mut a.phase {
+        Some(Phase::Playing(p)) => &mut p.session,
+        _ => panic!("not playing"),
+    }
+}
+
+#[test]
+fn nobody_plays_on_a_server_and_its_world_waits_for_the_first_player() {
+    let mut a = server();
+    assert_eq!(session(&mut a).seat_count(), 0);
+    frames(&mut a, 0.5);
+    let before = session(&mut a).stats().time;
+    frames(&mut a, 0.5);
+    assert_eq!(session(&mut a).stats().time, before, "the world stands");
+    assert!(session(&mut a).seat_player(PlayerSlot(1), "Ann"));
+    frames(&mut a, 0.5);
+    assert!(session(&mut a).stats().time > before + 0.3, "and goes on");
+}
+
+#[test]
+fn a_server_leaves_the_statistics_by_itself_and_starts_over_after_the_last_level() {
+    let mut a = server();
+    a.level_over(None, Some("END.ogv".into()));
+    frames(&mut a, STATISTICS_SECONDS - 1.0);
+    assert!(a.level_end.is_some(), "the players read them");
+    frames(&mut a, 1.5);
+    assert!(a.level_end.is_none());
+    let until = Instant::now() + Duration::from_secs(20);
+    while !a.is_playing() {
+        assert!(Instant::now() < until, "the first level never came back");
+        frames(&mut a, 0.05);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(a.coop.is_some(), "the players stay connected");
+    assert_eq!(session(&mut a).seat_count(), 0);
+}
+
+#[test]
+fn a_team_out_of_lives_goes_on_by_itself() {
+    let mut a = server();
+    let s = session(&mut a);
+    assert!(s.seat_player(PlayerSlot(1), "Ann"));
+    s.as_seat(PlayerSlot(1), |s| {
+        s.game_mode_mut().set_lives_state(0, true)
+    });
+    assert!(session(&mut a).game_over());
+    frames(&mut a, GAME_OVER_SECONDS + 0.5);
+    assert!(!session(&mut a).game_over());
+    assert_eq!(session(&mut a).seat_count(), 1);
+}
+
+#[test]
+fn the_console_knows_its_orders() {
+    assert_eq!(order(""), None);
+    assert_eq!(order(" status "), Some(Order::Status));
+    assert_eq!(order("kick 2"), Some(Order::Kick(2)));
+    assert_eq!(order("kick Ann"), Some(Order::Unknown));
+    assert_eq!(order("quit"), Some(Order::Quit));
+}
+
+#[test]
+fn a_server_without_the_games_files_says_so() {
+    let mut a = app();
+    assert!(a.make_dedicated(None).is_err_and(|e| e.contains("--data")));
+}

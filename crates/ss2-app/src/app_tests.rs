@@ -34,7 +34,7 @@ fn a_bad_override_is_an_error_naming_it() {
     assert!(message.contains("brightness"), "{message}");
 }
 
-fn app() -> App {
+pub(super) fn app() -> App {
     App::new(
         Settings::for_platform(ss2_core::settings::PlatformClass::current()),
         None,
@@ -58,7 +58,7 @@ fn tap(k: KeyCode) -> [ScriptStep; 2] {
 }
 
 /// Run frames until the level has loaded (the worker thread needs real time).
-fn until_playing(a: &mut App) {
+pub(super) fn until_playing(a: &mut App) {
     let until = Instant::now() + Duration::from_secs(20);
     while !a.is_playing() || a.entering() {
         assert!(Instant::now() < until, "the level never finished loading");
@@ -1927,6 +1927,7 @@ fn a_co_op_client_waits_on_the_statistics_for_the_host() {
             addr: "127.0.0.1:9".into(),
         },
         name: "Ann".into(),
+        dedicated: false,
     };
     a.coop = Some(crate::coop_app::CoopApp::start(&args, "").unwrap());
     a.autosave();

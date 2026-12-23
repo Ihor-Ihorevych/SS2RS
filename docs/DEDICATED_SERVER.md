@@ -1,10 +1,36 @@
 # The dedicated server
 
+## A server for a co-op game: `ss2-app --dedicated`
+
+The server that players can join is the game's own program, started without a window (T08-004):
+
+```
+ss2-app --dedicated --data /srv/ss2                              # the first level, UDP 25600
+ss2-app --dedicated --host 27000 --level 2_1_swamp --name "Our server" --data /srv/ss2
+```
+
+Use a level name of your own install. The players join with `--connect ADDRESS` or MULTIPLAYER > SPECIFY SERVER, as at any host (`docs/COOP.md`).
+
+- It opens no window, GPU or sound device. It needs the game's files (`--data`), as every player does.
+- Nobody plays on it: seat 0 is empty and nothing in the world sees a player there. The world stands while nobody is connected.
+- What a host decides with a key, it decides by a clock: the statistics after a level stay 15 seconds, a team out of lives goes on
+  from its chapter after 8, and after the last level the first one of the command line starts again.
+- The rules (difficulty, lives, friendly fire, enemy multipliers) are those of the options files of the account it runs under.
+- It writes no saves: a restart begins at `--level` again.
+- On standard input: `status`, `kick NUMBER`, `quit`. `quit` tells the players. With standard input closed (a service) it keeps running;
+  a killed process tells nobody, and the players wait for the time-out.
+- **There is no password and no encryption** (T08-027): whoever knows the address can join. Limit who reaches the port with a firewall.
+- Tried by unit tests only, among them a client joining over a local socket. **Not yet run with the game's levels or on Linux.**
+
+The rest of this page is about `ss2-server`, an older program of its own that does not serve a game.
+
+# The `ss2-server` program
+
 `ss2-server` (T08-020) is the headless server: no window, GPU or audio. This page says what it does **today** and what it does not.
 
-> **There is no network in it yet.** The transport (RFC 0006) does not exist, so the server cannot be joined. It runs the simulation
+> **There is no network in it.** Nobody can join it; use `ss2-app --dedicated` (above). It runs the simulation
 > loop over an **empty world**, reads its configuration, logs, answers console commands and serves metrics. That is what the task
-> delivers; the network is T08-004 and the transport.
+> delivers; whether it takes over the server above is T08-020b.
 
 ## Running it
 
@@ -77,7 +103,7 @@ now requires the 431.
 
 ## Not covered
 
-- **The network** (T08-004, the transport), so nobody can join; the `bind` address is read and validated but nothing listens on it.
+- **The network** (T08-020b), so nobody can join; the `bind` address is read and validated but nothing listens on it.
 - **Remote administration** and authentication for it; the metrics endpoint has none.
 - **Graceful stop on a signal** (SIGTERM from `docker stop`): the process is terminated; `quit` on the console stops it cleanly. A signal handler needs a dependency or `unsafe` and is a follow-up.
 - **Log levels from the configuration** (`RUST_LOG` works as for the other binaries), **log shipping**, a **systemd unit**.

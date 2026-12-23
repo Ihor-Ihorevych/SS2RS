@@ -176,6 +176,7 @@ session_state! {
         impact_marks,
         player_hits,
         active,
+        host_only,
         coop_friendly_fire,
         player_looks,
         local,
