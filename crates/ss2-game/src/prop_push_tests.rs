@@ -116,3 +116,46 @@ fn a_crate_further_off_low_or_under_him_is_not_pushed() {
     }];
     assert!(pushes(Vec3::X * 7.5, Vec3::ZERO, 2.2, &low).is_empty());
 }
+
+/// T09-124: a hit off the middle turns the body, one through it or away from it does not.
+#[test]
+fn a_hit_twists_a_body_by_how_far_off_its_middle_it_is() {
+    let bounds = Aabb::new(Vec3::splat(-0.5), Vec3::splat(0.5));
+    let push = Vec3::X * 100.0;
+    let high = twist(&bounds, Vec3::new(-0.5, 0.4, 0.0), push);
+    assert!(
+        (high - Vec3::new(0.0, 0.0, -40.0)).length() < 1e-3,
+        "{high}"
+    );
+    assert_eq!(twist(&bounds, Vec3::new(-0.5, 0.0, 0.0), push), Vec3::ZERO);
+    assert_eq!(twist(&bounds, Vec3::new(-5.0, 0.4, 0.0), push), Vec3::ZERO);
+    assert_eq!(twist(&bounds, Vec3::NAN, push), Vec3::ZERO);
+}
+
+/// T09-124: what lies on the floor turns over when the hit has the energy for it: a hard one, one
+/// high up, or on a box that stands on a small foot.
+#[test]
+fn a_hit_turns_a_box_over_when_it_takes_it_over_its_edge() {
+    const PULL: f32 = 30.0;
+    let over = |half: Vec3, impulse: Vec3, height: f32| {
+        let point = Vec3::new(-half.x, height, 0.0);
+        let bounds = Aabb::new(-half, half);
+        turns_over(half, 100.0, impulse, twist(&bounds, point, impulse), PULL)
+    };
+    let cube = Vec3::splat(0.5);
+    assert_eq!(over(cube, Vec3::X * 250.0, 0.45), None, "a nudge slides it");
+    assert_eq!(over(cube, Vec3::X * 500.0, 0.0), None);
+    let spin = over(cube, Vec3::X * 500.0, 0.45).expect("over its far edge");
+    assert!(
+        spin.z < -1.0 && spin.x.abs() + spin.y.abs() < 1e-3,
+        "{spin}"
+    );
+    let post = Vec3::new(0.2, 1.0, 0.2);
+    assert!(over(post, Vec3::X * 150.0, 0.9).is_some(), "a post falls");
+    assert!(over(cube, Vec3::Y * 800.0, 0.0).is_some(), "thrown up");
+    // Nothing holds it down in the air.
+    let bounds = Aabb::new(-cube, cube);
+    let nudge = twist(&bounds, Vec3::new(-0.5, 0.45, 0.0), Vec3::X * 20.0);
+    assert!(turns_over(cube, 100.0, Vec3::X * 20.0, nudge, 0.0).is_some());
+    assert_eq!(turns_over(cube, 0.0, Vec3::X, Vec3::ZERO, PULL), None);
+}

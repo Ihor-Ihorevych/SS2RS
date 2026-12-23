@@ -761,3 +761,110 @@ fn a_carried_prop_is_still_in_the_hands_after_a_load() {
         world.prop(heavy).unwrap().spin
     );
 }
+
+/// T09-124: a crate shot near its top turns over and comes to lie on another side; one shot weakly
+/// slides and stays as it stood.
+#[test]
+fn a_crate_hit_near_its_top_turns_over() {
+    for (shots, turns) in [(8, true), (1, false)] {
+        let (mut world, mut physics, ids) = world(&[prop(1, [0.0, 0.5, 0.0], BOX)]);
+        let level = DamageHit {
+            impulse: Some(Vec3::X * 100.0 + Vec3::Y * 20.0),
+            point: Vec3::new(-0.5, 0.95, 0.0),
+            ..shot(Vec3::X)
+        };
+        for _ in 0..shots {
+            world.props.get_mut(&ids[0]).unwrap().receive_damage(level);
+        }
+        let mut most = 0.0_f32;
+        for _ in 0..180 {
+            run(&mut world, &mut physics, DT);
+            most = most.max(
+                world
+                    .prop(ids[0])
+                    .unwrap()
+                    .rotation
+                    .angle_between(Quat::IDENTITY),
+            );
+        }
+        assert_eq!(most > 0.6, turns, "{shots} shots turned it {most}");
+        let crate_ = world.prop(ids[0]).unwrap();
+        let sides = [Vec3::X, Vec3::Y, Vec3::Z].map(|a| (crate_.rotation * a).y.abs());
+        assert!(
+            sides.iter().any(|s| *s > 0.999),
+            "it lies on a side: {sides:?}"
+        );
+        assert!((at(&world, ids[0]).y - 0.5).abs() < 0.05);
+    }
+}
+
+/// T09-124: a ball that is pushed rolls without slipping and stops as it is turned then.
+#[test]
+fn a_ball_rolls_as_far_as_it_goes() {
+    let (mut world, mut physics, ids) = world(&[prop(1, [0.0, 0.5, 0.0], BOX)]);
+    let ball = ids[0];
+    let mechanism = world
+        .prop_mechanisms
+        .get_mut(&(BOX.into(), DEFAULT_MECHANISM.into()))
+        .unwrap()
+        .as_mut()
+        .unwrap();
+    mechanism.hulls[0].kind = HullKind::Sphere { radius: 0.5 };
+    let mut fitted = world.props.remove(&ball).unwrap();
+    world.fit_prop(&mut fitted);
+    world.props.insert(ball, fitted);
+    world
+        .props
+        .get_mut(&ball)
+        .unwrap()
+        .receive_damage(DamageHit {
+            impulse: Some(Vec3::X * 200.0),
+            point: Vec3::new(-0.5, 0.5, 0.0),
+            ..shot(Vec3::X)
+        });
+    let mut rolled = 0.0;
+    let mut last = Quat::IDENTITY;
+    for _ in 0..600 {
+        run(&mut world, &mut physics, DT);
+        let now = world.prop(ball).unwrap().rotation;
+        rolled += now.angle_between(last);
+        last = now;
+    }
+    let went = at(&world, ball).x;
+    assert!(
+        went > 1.0,
+        "a ball goes on, a box would have stopped: {went}"
+    );
+    assert!(
+        (rolled - went / 0.5).abs() < 0.1 * rolled.max(0.1) + 0.05,
+        "{rolled} over {went}"
+    );
+    run(&mut world, &mut physics, 0.5);
+    assert_eq!(
+        world.prop(ball).unwrap().rotation,
+        last,
+        "it stays as it stopped"
+    );
+}
+
+/// T09-124: what a prop's manipulation flags let the player do: only one that asks for the message
+/// says that it can be taken, and "can be used" comes before "can be taken".
+#[test]
+fn a_prop_says_that_it_can_be_taken_only_when_its_flags_ask_for_it() {
+    let read = |flags: i64| {
+        let record = prop(1, [0.0, 0.5, 0.0], BOX).member(
+            "SPropEntity",
+            "en_ulCurrentObjectManipulationFlags",
+            RecordValue::Int(flags),
+        );
+        let (world, _, ids) = world(&[record]);
+        let p = world.prop(ids[0]).unwrap();
+        (p.take, p.by_grip, p.says_take())
+    };
+    assert_eq!(read(0), (false, false, false));
+    assert_eq!(read(2), (true, false, false));
+    assert_eq!(read(3), (true, false, false));
+    assert_eq!(read(6), (true, true, false));
+    assert_eq!(read(10), (true, false, true));
+    assert_eq!(read(11), (true, false, false));
+}

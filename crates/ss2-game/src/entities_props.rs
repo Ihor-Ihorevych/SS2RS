@@ -110,6 +110,15 @@ fn joint_place(record: &Record) -> Vec3 {
 /// A model matrix from a snapshot this close to another, entry by entry, is the same one rounded.
 const SNAPSHOT_ROUNDING: f32 = 0.02;
 
+/// The bits of a prop's `ObjectManipulationFlags`: it can be used.
+const OMF_USE: i64 = 1;
+/// It can be taken.
+const OMF_TAKE: i64 = 2;
+/// It is held as it was taken and thrown by the point it is held at.
+const OMF_DISABLE_CENTERING: i64 = 4;
+/// The view on it says what the use key does.
+const OMF_SHOW_MESSAGE: i64 = 8;
+
 /// One placed prop (module docs).
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct PropRuntime {
@@ -166,6 +175,12 @@ pub struct PropRuntime {
     pub mass: f32,
     /// The record lets the player take it (`OMF` take).
     pub(super) take: bool,
+    /// It is thrown by the point it was held at, however light (`OMF` disable centering, T09-124).
+    #[serde(default)]
+    pub(super) by_grip: bool,
+    /// The view on it says that it can be taken (`OMF` show message: 23 retail props, T09-124).
+    #[serde(default)]
+    pub(super) says_take: bool,
     /// The slider joint its body is on (a weight plate).
     pub(super) slider: Option<Slider>,
     /// Its body once it has been taken: it falls and lies where it is put.
@@ -205,6 +220,9 @@ pub struct PropRuntime {
     /// The impulse the hits since the last step have given its body, kilogram metres per second
     /// (T07-068, [`crate::prop_push::hit_impulse`]).
     pub(super) push: Vec3,
+    /// The angular impulse of the same hits about its middle (T09-124, [`crate::prop_push::twist`]).
+    #[serde(default)]
+    pub(super) twist: Vec3,
     /// A script armed `ReportDamage`: the next hit is told as `Damaged` (T09-166, the same
     /// one-shot as a static model's).
     pub(super) report: bool,
@@ -279,6 +297,12 @@ impl PropRuntime {
     #[must_use]
     pub fn break_pending(&self) -> bool {
         self.pending_break.is_some()
+    }
+
+    /// Whether the view on it says that the player can take it (T09-124).
+    #[must_use]
+    pub fn says_take(&self) -> bool {
+        self.says_take
     }
 
     /// The hulls it collides with, where they are now; none for a model without the mechanism it
@@ -383,6 +407,13 @@ impl GameplayWorld {
         let [x, y, z, w] = transform.rotation;
         let rotation = Quat::from_xyzw(x, y, z, w);
         let position = Vec3::from_array(transform.translation);
+        let manipulation = match record.find(&MemberKey::named(
+            "SPropEntity",
+            "en_ulCurrentObjectManipulationFlags",
+        )) {
+            Some(RecordValue::Int(flags)) => *flags,
+            _ => 0,
+        };
         let stretch = float(record, "SPropEntity", "en_fStretch")
             .or_else(|| float(record, "SPropProperties", "60"))
             .filter(|s| s.is_finite() && *s > 0.0)
@@ -422,14 +453,10 @@ impl GameplayWorld {
             struck: false,
             custom: None,
             mass: 0.0,
-            // `OMF_` take is bit 2.
-            take: matches!(
-                record.find(&MemberKey::named(
-                    "SPropEntity",
-                    "en_ulCurrentObjectManipulationFlags"
-                )),
-                Some(RecordValue::Int(f)) if f & 2 != 0
-            ),
+            take: manipulation & OMF_TAKE != 0,
+            by_grip: manipulation & OMF_DISABLE_CENTERING != 0,
+            says_take: manipulation & (OMF_USE | OMF_TAKE | OMF_SHOW_MESSAGE)
+                == OMF_TAKE | OMF_SHOW_MESSAGE,
             slider: None,
             loose: None,
             water_idle: crate::fluids::SPLASH_GAP * 4.0,
@@ -444,6 +471,7 @@ impl GameplayWorld {
             casts_shadow: casts_dynamic_shadow(record),
             physics_off: false,
             push: Vec3::ZERO,
+            twist: Vec3::ZERO,
             report: false,
             damaged: false,
         };
@@ -1193,6 +1221,21 @@ impl GameplayWorld {
     }
 }
 
+impl PropRuntime {
+    /// Something gives the body `impulse` at `point`: its share for the next step.
+    pub(super) fn strike(&mut self, point: Vec3, impulse: Vec3) {
+        self.push += impulse;
+        if let Some(bounds) = prop_hulls::bounds_of(&self.hulls) {
+            self.twist += crate::prop_push::twist(&bounds, point, impulse);
+        }
+    }
+
+    /// Whether it rolls: it is a ball.
+    pub(super) fn is_round(&self) -> bool {
+        matches!(self.hulls.as_slice(), [hull] if matches!(hull.kind, prop_hulls::HullKind::Sphere { .. }))
+    }
+}
+
 impl DamageTarget for PropRuntime {
     fn target_id(&self) -> TargetId {
         self.target_id
@@ -1234,7 +1277,7 @@ impl DamageTarget for PropRuntime {
         }
         // T07-068: the hit's impulse, for its body when it is free to move.
         if !self.carried {
-            self.push += crate::prop_push::hit_impulse(&hit);
+            self.strike(hit.point, crate::prop_push::hit_impulse(&hit));
         }
         // The stand-in's release (`crate::hanging`): the original's impulse wakes the body.
         if hit.amount > 0.0
