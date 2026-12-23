@@ -2765,6 +2765,8 @@ pub struct GameplayWorld {
     launch_velocities: BTreeMap<EntityId, Vec3>,
     /// T09-159: the puppet each spawner's spawnees come out of (`SetSpawnSource`).
     spawn_sources: BTreeMap<EntityId, EntityId>,
+    /// T09-114: the spawners each spawn source has still to serve with its own animation.
+    spawn_source_runs: BTreeMap<EntityId, spawners::SourceRun>,
     /// The items a player has taken, for a script's `GetPicker`.
     picked_items: BTreeSet<EntityId>,
     /// T08-055: which seat took each of them (`GetPicker`); an item missing here was taken by slot 0.
@@ -3081,6 +3083,7 @@ impl GameplayWorld {
             air_wishes: BTreeMap::new(),
             launch_velocities: BTreeMap::new(),
             spawn_sources: BTreeMap::new(),
+            spawn_source_runs: BTreeMap::new(),
             picked_items: BTreeSet::new(),
             picked_by: BTreeMap::new(),
             acting_slot: 0,
@@ -3506,6 +3509,17 @@ impl GameplayWorld {
             foes_glue::insert_puppet(&mut self.friends, &mut self.puppets, id, runtime);
             self.rides.queue_mounts(id, record);
             self.roster_serial += 1;
+        }
+        // T09-114: a spawn source the level stores with the spawner (`en_henSpawnSource`), as
+        // if a script had set it.
+        for record in records.iter().filter(|r| r.class == "SSpawnerEntity") {
+            if let Some(RecordValue::Ref(Some(source))) =
+                record.find(&MemberKey::named("SSpawnerEntity", "31"))
+                && let Some(&spawner) = self.record_entities.get(&record.id)
+                && let Some(&source) = self.record_entities.get(source)
+            {
+                self.spawn_sources.insert(spawner, source);
+            }
         }
         // T09-006: collect every spawned `CChapterInfoEntity` (module docs: player start/respawn
         // markers) so `PlaySession::respawn` can read a chapter's own start health/armour.
@@ -5816,6 +5830,8 @@ impl GameplayWorld {
         let seated = self.seated_riders();
         // T09-235: the puppets on a launch arc, which the arc moves, not their legs.
         let in_flight = &self.flights;
+        // T09-114: the spawn sources that play their spawn animation.
+        let source_runs = &self.spawn_source_runs;
         let path_budget = &mut self.path_budget;
         let (path_markers, tactics) = (&self.markers, &self.tactics);
         let mut macro_events: Vec<(EntityId, String)> = Vec::new();
@@ -5899,6 +5915,19 @@ impl GameplayWorld {
                 puppet.anim = AnimIntent::KnockedOut;
                 puppet.moments.discard_hits();
                 puppet.actions.interrupt();
+                continue;
+            }
+            if source_runs
+                .get(&puppet.entity)
+                .is_some_and(spawners::SourceRun::is_playing)
+            {
+                // T09-114: a spawn source stands while its spawn animation plays; its brain
+                // resumes when the clip ends.
+                let run_threshold = puppet_anim::run_threshold_of(puppet, profile.chase_speed);
+                puppet.anim = puppet_anim::resolve_intent(false, None, 0.0, run_threshold);
+                puppet.actions.interrupt();
+                animate_movement(puppet, &self.anims.puppet_clips, Movement::default(), dt);
+                settle_in_place(&mut self.model, puppet, &ground_env, dt);
                 continue;
             }
             if ridden.contains(&puppet.entity) {
