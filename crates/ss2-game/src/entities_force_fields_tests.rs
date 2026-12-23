@@ -382,6 +382,7 @@ fn a_grenade_in_a_field_is_carried_and_one_out_of_it_is_not() {
         body: crate::free_body::Surface::DEFAULT,
         source: crate::combat_fx::ProjectileSource::NONE,
         falls_under_gravity: true,
+        mass: 0.0,
         homing: false,
         add_shooter_velocity: false,
         horizontal_launch: false,
@@ -490,4 +491,55 @@ fn a_corpse_the_push_beats_is_carried_and_one_it_does_not_is_held() {
         world.tick_corpses(DT);
     }
     assert!(world.corpses().next().unwrap().position.x > before.x + 0.5);
+}
+
+/// One piece thrown still at `at` that weighs 10 kg and collides as `collision` says.
+fn piece_at(at: Vec3, collision: u32) -> crate::debris::Debris {
+    use ss2_format_mdl::{DestructionDebris, Spread, WeightedDebris};
+    let effect = DestructionDebris {
+        alternatives: vec![WeightedDebris {
+            weight: 1,
+            model: "stone.mdl".into(),
+            stretch: [1.0, 1.0],
+            speed: [0.0, 0.0],
+            direction: Vec3::Y,
+            fixed_direction: true,
+            disturbance: [[0.0; 2]; 3],
+            spin: [0.0, 0.0],
+            life: [5.0, 5.0],
+            trail: None,
+            toughness: 4,
+            explode_on_timer: false,
+            collision,
+        }],
+        translation: Vec3::ZERO,
+        rotation: Quat::IDENTITY,
+        bone: String::new(),
+        spread: Spread::Point,
+    };
+    let mut debris = crate::debris::Debris::default();
+    let broke = crate::debris::ModelBreak::new("rock.mdl".into(), at, Quat::IDENTITY, 1.0);
+    debris.spawn_weighing(&effect, &broke, &|_| crate::debris::PieceBody {
+        mass: 10.0,
+        ..Default::default()
+    });
+    debris
+}
+
+#[test]
+fn only_a_piece_that_collides_with_everything_is_pushed_by_a_field() {
+    let (world, _) = river_world();
+    let speed = |at: Vec3, collision: u32| {
+        let mut debris = piece_at(at, collision);
+        world.push_debris(&mut debris, DT);
+        debris.pieces()[0].flying().unwrap().x
+    };
+    let inside = Vec3::new(0.0, 2.0, 0.0);
+    assert!(speed(inside, crate::debris::COLLIDES_WITH_ALL) > 0.1);
+    assert!(speed(inside, 1).abs() < 1e-6, "solids only");
+    assert!(speed(inside, 0).abs() < 1e-6);
+    assert!(
+        speed(Vec3::new(60.0, 2.0, 0.0), 3).abs() < 1e-6,
+        "out of the field"
+    );
 }

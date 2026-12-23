@@ -3517,6 +3517,9 @@ impl App {
                 );
                 self.hud
                     .set_flash_strength(self.game.accessibility.flash_strength());
+                // T06-012b: the subtitle size and box of the options.
+                self.hud
+                    .set_subtitle_style(self.game.accessibility.subtitle_style([1.0; 3]));
                 self.hud.update(dt, &state);
                 let gameplay = playing.session.gameplay();
                 self.hud.set_boss(
@@ -4047,6 +4050,8 @@ impl App {
                     let gameplay = playing.session.gameplay();
                     let water = |feet, height| gameplay.fluid_at(feet, height);
                     playing.debris.set_density(self.quality.particle_density);
+                    // T09-415: a force field in the level pushes the pieces.
+                    playing.debris.push(gameplay, dt.min(0.1));
                     playing.debris.draw(
                         renderer,
                         vfs,

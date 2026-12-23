@@ -12,6 +12,9 @@ mod author.
 
 ### Added
 
+- Subtitles follow your choices: the story movies' lines are left out for a speaker (Netricsa, Sam, other characters) whose subtitle box you turned off in the Game options, long lines are wrapped instead of running off the screen, and the lines spoken in a level and over cutscene shots use your subtitle size and background (Options, Accessibility).
+- About page in the look of the other menu pages (logo, caption, button bar, small font).
+- Menus: the yes/no and OK popups, the level-end statistics page and the game-over menu are drawn in the original's look and places (the in-game menu's box and title font).
 - "Profile Settings" on the main menu, as in the original: choose your player, then change its name, open the keyboard and mouse controls, the controller control, the game's advanced options or the page of multiplayer characters from one page. The name is no longer changed with F2 on the player list.
 - Far things now disappear where the original makes them disappear: every model is gone past its own distance (a Kleer at 150 m, the swamp's trees at 30 to 250 m) after fading out over its last metres, and the quality settings move that distance.
 - Developer console: change the sound volumes and "Max sounds" with the original's variable names, `play <path>` hears a sound of the game, and `sfxInfo` (or `snd_show_info 1`) shows the sound device, voices and underruns.
@@ -33,6 +36,7 @@ mod author.
 - "Extras" on the main menu: watch any of the game's movies again, by level, with the ending and its credits.
 - The beam gun's beam is seen from outside too: a teammate's in co-op, and your own in the third-person view.
 - Co-op: choose who you play as. CHARACTER on the multiplayer screen offers the game's eight characters (and those a mod adds), and the others see you as the one you chose.
+- Wind and updraughts now move rockets, bolts and some pieces of broken things too, and each projectile is pushed by its own weight.
 - Co-op: the host sets the rules before the game starts, on COOPERATIVE SETTINGS and COOPERATIVE ITEM SETTINGS: lives, friendly fire, respawn in place, infinite ammo, how many and how tough the enemies are, which items stay for the others, and whether there are Serious Bombs.
 - Co-op: the chat tells who joined and who left the game.
 - Android: a keyboard on the screen for every text field: the address of a co-op game, names, saves and the chat, which has a button of its own.
@@ -48,10 +52,14 @@ mod author.
 - Touch screens: every on-screen button and the move stick have their own colourful picture, sharp at every size, that lights up under the
   thumb. In the left-handed layout the previous and next weapon buttons no longer swap sides.
 - The app has an icon of its own: a lit bomb, on Android's home screen and in the window's title bar on a PC.
+- Dedicated server: `ss2-app --log-level LEVEL` sets how much a run logs, and `cargo build -p ss2-app --no-default-features` makes a build for a Linux server that needs no sound or gamepad libraries.
 
 ### Fixed
 
 - A short hitch near swaying plants and trees: their models are now read while the level loads (T06-009).
+- Co-op: a second player's shots meet an enemy's rocket where that player saw it, so shooting one down works through lag.
+- In a ride (a dinosaur, a turret, a hovercraft), the camera that a wall or door pulled in now glides back out once the way is clear, as the view behind Sam does, instead of jumping.
+- Co-op: a client's screens (the level statistics, the Netricsa page) show the host's difficulty, not the client's own setting.
 - A crate or another loose thing put on a moving platform rides on it, and things slide when the platform starts or stops too sharply for them.
 - Auto-aim now measures from the whole body of an enemy, turned the way it faces, and it can choose an enemy's solid projectile (a rocket, a fireball) under the crosshair (T09-240).
 - An enemy that blows up as it dies hurts you even when another enemy stands between, as in the original, and the auto-aim can choose an enemy behind another character.
@@ -106,6 +114,11 @@ mod author.
 - Co-op: Yollanda and Serious Sammy cry out, jump and breathe with a woman's voice instead of Sam's; a mod's character uses its own.
 - With twice the enemies or more, the original's corrections per level now all count: Zum Zum's arena gets its swarm of flies, the bone snakes of the canyon come in greater numbers, some crowds are smaller, and guards on a post are no longer doubled into one another.
 - In co-op the other players see what only the host saw: fires, smoke and steam that a level turns on or off, the clubs and shields enemies hold, throw and drop, turrets tilting their guns, the rolling ball rolling, and splashes. Host and players need the same version.
+- Grenades and cannon balls now lose speed under water; rockets fly on as before.
+- Enemies and other characters who stay under water now run out of breath and drown.
+- Crates, barrels and chairs turn over when a shot or a blast hits them hard enough, and balls roll; "Press E to take" now shows only over the few things the original says it of (any other can still be taken).
+- Patrolling enemies follow their routes as in the original: on six levels some patrol points were read in the wrong place, and an enemy now stands still before it sets off on its patrol.
+- How heavy a crate or barrel you can shove now depends on what it and the floor are made of, so many heavier ones give way; thrown enemies no longer bounce off walls.
 - Kleerofski's arena: the bone hands round the crystals open as you shoot them, so you see how far each one is, and the crystals are glass. In co-op everybody sees the hands and the beams between them, not only the host. Host and players need the same version.
 - With the enemy multiplier at 2 or more, enemies come at the original's pace: weak ones quickly and in numbers, strong ones slowly and fewer at a time, thrown apart so they do not stand in one another. Friends are no longer multiplied.
 - Bones, statues, polished wood and other shiny things stand in the light and shadow of their place, instead of glowing at full brightness, and so does the water of the swamps; gaps between far rocks are dark, not light blue.
@@ -141,6 +154,7 @@ mod author.
 - A damaged save is loaded from a backup of the one before it, a save that could not be written is reported on screen, and a new save
   no longer takes the place of a damaged one.
 - Levels full of animated props (swaying plants and the like) take less of each frame: props that move the same way share one pose.
+- Big fights with many enemies in view cost less: their animation poses are sent to the graphics card only for the parts that are really drawn (about 3 ms of a frame less with 200 enemies in view).
 
 ## [0.1.0] - 2026-12-22
 

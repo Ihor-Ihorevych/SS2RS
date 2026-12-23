@@ -11,12 +11,17 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+# The real sound device (cpal: ALSA on Linux). A build without it (the dedicated server's) never opens one.
+default = ["device"]
+device = ["dep:cpal"]
+
 [dependencies]
 ss2-core = { path = "../ss2-core" }
 ss2-audio-api = { path = "../ss2-audio-api" }
 ss2-vfs = { path = "../ss2-vfs" }
 lewton.workspace = true
-cpal.workspace = true
+cpal = { workspace = true, optional = true }
 tracing.workspace = true
 
 # Thread priorities of the audio threads on Android (`priority.rs`).
@@ -25,3 +30,7 @@ libc = "0.2"
 
 [dev-dependencies]
 ss2-testkit = { path = "../ss2-testkit" }
+
+[[test]]
+name = "hardware"
+required-features = ["device"]

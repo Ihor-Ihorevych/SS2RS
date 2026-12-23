@@ -1243,17 +1243,16 @@ pub(crate) fn pose(
                 slot.blended = model.skinned.skeleton.model_transforms(&pose).ok();
             }
         }
-        let own;
-        let palette: &[Mat4] = match &slot.blended {
-            Some(p) => p,
-            None => {
-                own = model.skinned.palette_of(&slot.player, time);
-                &own
-            }
+        // T04-023b: kept by the renderer and multiplied and written in the first frame a part is drawn (T09-281),
+        // so the parts of a model's coarser levels and a puppet out of view or too far cost a reference, not a
+        // multiplication and a GPU write each (a horde of 200 spent 5.3 of 6 ms of this function on those writes).
+        let palette: std::sync::Arc<[Mat4]> = match &slot.blended {
+            Some(p) => p.as_slice().into(),
+            None => model.skinned.palette_of(&slot.player, time).into(),
         };
         for i in 0..slot.parts {
             renderer
-                .set_bone_palette(slot.first + i, palette)
+                .set_bone_palette_shared(slot.first + i, &palette)
                 .map_err(|e| e.to_string())?;
         }
     }

@@ -182,7 +182,13 @@ impl GameplayWorld {
                 gravity,
                 false,
                 dt,
-                self.surfaces.for_body(Surface::DEFAULT),
+                // T09-252: a ball's multipliers are 1, a walker's 0.
+                self.surfaces.for_body(
+                    match self.rides.ball_motor(puppet.params_path.as_deref()) {
+                        Some(_) => self.rides.ball_surface(puppet.params_path.as_deref()),
+                        None => Surface::LEGGED_BODY,
+                    },
+                ),
             );
             moved.push((id, flight.at));
             if flight.body.has_touched_floor() || !flight.body.is_awake() {

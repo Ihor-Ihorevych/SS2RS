@@ -34,6 +34,7 @@ fn plank(spread: Spread) -> DestructionDebris {
             trail: None,
             toughness: 4,
             explode_on_timer: false,
+            collision: 3,
         }],
         translation: Vec3::new(0.0, 2.0, 0.0),
         rotation: Quat::IDENTITY,
@@ -484,4 +485,28 @@ fn fewer_pieces_are_kept_at_a_lower_detail() {
     assert_eq!(debris.pieces()[0].id, 73, "the oldest went");
     debris.spawn(&plank(many), &broke());
     assert_eq!(debris.pieces().len(), 128);
+}
+
+#[test]
+fn a_lying_piece_moves_only_when_the_push_beats_its_friction() {
+    let mut debris = Debris::default();
+    debris.spawn_weighing(&plank(Spread::Point), &broke(), &|_| PieceBody {
+        mass: 10.0,
+        ..PieceBody::default()
+    });
+    debris.pieces[0].resting = true;
+    debris.pieces[0].velocity = Vec3::ZERO;
+    debris.push(10.0, |_, _, _| Some((Vec3::X, 50.0)));
+    assert!(debris.pieces()[0].flying().is_none(), "friction holds 60 N");
+    debris.push(10.0, |_, _, _| Some((Vec3::X, 2_000.0)));
+    assert_eq!(debris.pieces()[0].flying(), Some(Vec3::X));
+}
+
+#[test]
+fn a_piece_with_no_mass_is_not_pushed() {
+    let mut debris = Debris::default();
+    debris.spawn(&plank(Spread::Point), &broke());
+    let before = debris.pieces()[0].flying();
+    debris.push(10.0, |_, _, _| Some((Vec3::X * 99.0, 2_000.0)));
+    assert_eq!(debris.pieces()[0].flying(), before);
 }

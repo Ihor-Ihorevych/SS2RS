@@ -2,6 +2,7 @@
 //!
 //! Everything here is pure: no window or device access, so it is fully unit-testable.
 
+#[cfg(feature = "gamepad")]
 use gilrs::Button;
 use ss2_core::input::NavInput;
 use winit::keyboard::KeyCode;
@@ -26,6 +27,7 @@ pub fn map_key(key: KeyCode) -> Option<NavInput> {
     })
 }
 
+#[cfg(feature = "gamepad")]
 /// Gamepad navigation: D-pad moves, South (A/Cross) activates, East (B/Circle) and Start go back.
 pub fn map_gamepad_button(button: Button) -> Option<NavInput> {
     Some(match button {
@@ -87,6 +89,7 @@ impl StickNavigator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "gamepad")]
     use gilrs::Button;
     use ss2_core::input::NavInput;
     use winit::keyboard::KeyCode;
@@ -115,6 +118,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "gamepad")]
     fn gamepad_buttons() {
         assert_eq!(map_gamepad_button(Button::DPadUp), Some(NavInput::Up));
         assert_eq!(map_gamepad_button(Button::DPadDown), Some(NavInput::Down));

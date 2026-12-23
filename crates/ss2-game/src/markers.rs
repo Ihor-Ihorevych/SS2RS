@@ -7,8 +7,10 @@
 //! more: paths merge, and walking back from a merge follows the one back link).
 //!
 //! The position a mover uses is the marker's **editor primitive**: the record's placement moved
-//! 0.25 m along the marker's own up axis (10,588 of 10,639 markers in the retail data; the other 51
-//! stand elsewhere than their record says and are not read here: **labelled**).
+//! 0.25 m along the marker's own up axis. The record's placement is relative to the marker's parent
+//! when it has one (51 markers in 6 retail worlds, exactly those whose saved primitive is not at
+//! their record's position; their parents are placed in the world). **Stand-in:** a parent that
+//! moves in play does not take its markers along.
 
 use std::collections::BTreeMap;
 

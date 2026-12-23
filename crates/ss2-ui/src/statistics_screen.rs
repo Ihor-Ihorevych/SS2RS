@@ -376,9 +376,19 @@ impl StatisticsScreen {
         let (left, right) = (TextAlign::Left, TextAlign::Right);
         let s = &self.stats;
         let bonus: u32 = self.counted.iter().fold(0, |sum, &n| sum.saturating_add(n));
+        // The gadgets of `CMSStatistics` are given by their middle: a caption's left edge is its position less half its width (256 for the captions, so 72
+        // for the 200 of the layout) and a number ends at its position plus half its width, and a line's top is half its height above its position.
+        // A co-op level keeps the arrangement T10-077 made room for its list of players in (everything further right), which is not the original's.
+        let team = !self.players.is_empty();
+        let (title, caption_x, value_x, total_x) = if team {
+            ((232.0, 82.5), 200.0, 506.0, 505.0)
+        } else {
+            ((54.5, 70.5), 72.0, 378.0, 377.0)
+        };
+        let row_top = if team { 0.0 } else { -16.0 };
         line(
-            232.0,
-            82.5,
+            title.0,
+            title.1,
             Zurich,
             TITLE_SIZE,
             CAPTION,
@@ -386,11 +396,19 @@ impl StatisticsScreen {
             "STATISTICS".into(),
         );
 
-        // The captions on the left and the level's own numbers, each ending at 506.
         let mut row = |y: f32, caption: &'static str, value: String| {
-            line(200.0, y, Zurich, TEXT_SIZE, CAPTION, left, caption.into());
+            let y = y + row_top;
             line(
-                506.0,
+                caption_x,
+                y,
+                Zurich,
+                TEXT_SIZE,
+                CAPTION,
+                left,
+                caption.into(),
+            );
+            line(
+                value_x,
                 y,
                 VerdanaLarge,
                 TEXT_SIZE,
@@ -413,35 +431,49 @@ impl StatisticsScreen {
         row(275.0, "PLAYTIME:", hms(s.playing_seconds));
         row(300.0, "EST. TIME:", hms(s.par_seconds));
         // The total score is in the caption's own font.
-        line(
-            200.0,
-            385.0,
-            Zurich,
-            TEXT_SIZE,
-            CAPTION,
-            left,
-            "TOTAL SCORE:".into(),
-        );
+        let y = 385.0 + row_top;
+        let text = "TOTAL SCORE:".into();
+        line(caption_x, y, Zurich, TEXT_SIZE, CAPTION, left, text);
         let total = (s.score + i64::from(bonus)).to_string();
-        line(505.0, 385.0, Zurich, TEXT_SIZE, VALUE, right, total.into());
+        line(total_x, y, Zurich, TEXT_SIZE, VALUE, right, total.into());
 
-        // The bonuses in a column of their own, ending at 620.
+        // The bonuses in a column of their own, ending at 545 (620 when there are players).
+        let (bonus_x, total_y) = if team { (620.0, 331.0) } else { (545.0, 308.0) };
         let shown = [183.0, 206.0, 229.0, 251.0, 300.0];
         for (i, (y, n)) in shown.into_iter().zip(self.counted).enumerate() {
             if i != 3 || s.lives.is_some() {
                 let text = n.to_string().into();
-                line(620.0, y, VerdanaLarge, TEXT_SIZE, VALUE, right, text);
+                let y = y + row_top;
+                line(bonus_x, y, VerdanaLarge, TEXT_SIZE, VALUE, right, text);
             }
         }
         let text = bonus.to_string().into();
-        line(620.0, 331.0, VerdanaLarge, TEXT_SIZE, VALUE, right, text);
-        for (y, caption) in [
-            (164.0, "BONUSES:"),
-            (278.0, "TIME BONUS:"),
-            (320.0, "TOTAL BONUS:"),
-        ] {
-            let size = BONUS_CAPTION_SIZE;
-            line(620.0, y, ZurichSmall, size, CAPTION, right, caption.into());
+        line(
+            bonus_x,
+            total_y,
+            VerdanaLarge,
+            TEXT_SIZE,
+            VALUE,
+            right,
+            text,
+        );
+        let size = BONUS_CAPTION_SIZE;
+        if team {
+            for (y, caption) in [
+                (164.0, "BONUSES:"),
+                (278.0, "TIME BONUS:"),
+                (320.0, "TOTAL BONUS:"),
+            ] {
+                line(620.0, y, ZurichSmall, size, CAPTION, right, caption.into());
+            }
+        } else {
+            for (y, caption) in [
+                (148.0, "BONUSES:"),
+                (264.0, "TIME BONUS:"),
+                (311.0, "TOTAL BONUS:"),
+            ] {
+                line(392.0, y, ZurichSmall, size, CAPTION, left, caption.into());
+            }
         }
         // T10-077: what each player did.
         for (i, p) in self.players.iter().take(MAX_PLAYERS).enumerate() {
@@ -458,8 +490,14 @@ impl StatisticsScreen {
             let (y, size) = (y + PLAYER_NUMBERS, BONUS_CAPTION_SIZE);
             line(x, y, VerdanaSmall, size, VALUE, left, numbers.into());
         }
+        // The medal's caption and the cheat notice stand left of the medal's place (left edges 392 and 392.5, tops 352 and 337).
+        let (medal_at, cheated_at) = if team {
+            (MEDAL_CAPTION, CHEATED)
+        } else {
+            ([392.0, 352.0], [392.5, 337.0])
+        };
         if s.cheated {
-            let (x, y) = (CHEATED[0], CHEATED[1]);
+            let (x, y) = (cheated_at[0], cheated_at[1]);
             let text = "YOU CHEATED!".into();
             line(
                 x,
@@ -471,7 +509,7 @@ impl StatisticsScreen {
                 text,
             );
         } else if self.medal().is_some() {
-            let (x, y) = (MEDAL_CAPTION[0], MEDAL_CAPTION[1]);
+            let (x, y) = (medal_at[0], medal_at[1]);
             line(x, y, Zurich, TEXT_SIZE, CAPTION, left, "MEDAL:".into());
         }
         out
@@ -652,6 +690,27 @@ mod tests {
         assert_eq!(count(StatisticsSound::CountEnd), 4, "one per bonus counted");
         assert_eq!(count(StatisticsSound::Zero), 1, "the time bonus is nothing");
         assert!(screen.take_sounds().is_empty());
+    }
+
+    #[test]
+    fn alone_the_page_has_the_layouts_places_and_a_team_keeps_its_own() {
+        // `CMSStatistics` gives its labels by their middle: the 256-wide captions start at 72, the title at 54.5.
+        let at = |lines: &[StatisticsLine], text: &str| {
+            let l = lines.iter().find(|l| l.text == text).unwrap();
+            (l.x, l.y)
+        };
+        let alone = StatisticsScreen::new(stats(Some(2))).lines();
+        assert_eq!(at(&alone, "STATISTICS"), (54.5, 70.5));
+        assert_eq!(at(&alone, "SCORE:"), (72.0, 144.0));
+        assert_eq!(at(&alone, "BONUSES:"), (392.0, 148.0));
+        let team = StatisticsScreen::new(stats(Some(2))).with_players(vec![StatisticsPlayer {
+            name: "A".into(),
+            score: 1,
+            kills: 1,
+            deaths: 0,
+            local: true,
+        }]);
+        assert_eq!(at(&team.lines(), "SCORE:"), (200.0, 160.0));
     }
 
     #[test]

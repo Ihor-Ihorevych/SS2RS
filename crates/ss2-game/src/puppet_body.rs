@@ -271,6 +271,28 @@ impl PuppetBody {
     }
 }
 
+/// `pbp_fKeepBreathPeriod` of a parameter file's legged body record (`lpp_lpbBody`), seconds: how long the puppet stays
+/// under water before it drowns (T09-410). `None` for a file with no breath limit: no such member
+/// (only the legged body record has it) or a value below 0.
+#[must_use]
+pub fn keep_breath_period(params: &EntityParams) -> Option<f32> {
+    params
+        .root
+        .find("lpp_lpbBody")?
+        .as_object()?
+        .find("pbp_fKeepBreathPeriod")
+        .and_then(ParamValue::as_f64)
+        .map(|v| v as f32)
+        .filter(|v| v.is_finite() && *v >= 0.0)
+}
+
+/// [`keep_breath_period`] of the parameter file at `path`.
+#[must_use]
+pub fn read_keep_breath_period(vfs: &dyn Vfs, path: &str) -> Option<f32> {
+    let bytes = vfs.read(&VfsPath::new(path).ok()?).ok()?;
+    keep_breath_period(&EntityParams::from_bytes(&bytes).ok()?)
+}
+
 /// A `Vector3f` member of the body record.
 fn vector(body: &ParamObject, name: &str) -> Option<Vec3> {
     let v = body.get("SPuppetBodyParams", name)?.as_object()?;

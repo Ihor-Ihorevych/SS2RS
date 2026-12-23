@@ -335,6 +335,10 @@ pub struct ProjectileClass {
     /// `bp_bExplodesOnFirstTouch`: `false` means the projectile bounces instead of exploding, until
     /// its life time (or its bounces, see [`ProjectileSpawn::max_bounces`]) runs out.
     pub explodes_on_first_touch: bool,
+    /// The mass of its physics body at stretch 1, kilograms, from its model's mechanism; 0 when
+    /// unknown (a force field then takes [`crate::force_fields::PROJECTILE_MASS`]).
+    #[serde(default)]
+    pub mass: f32,
     /// The material of the projectile's physics body, for its bounces.
     #[serde(default)]
     pub body: Surface,
@@ -1110,15 +1114,41 @@ impl ProjectileWorld {
         }
     }
 
-    /// Let `push(position, velocity)` change the velocity of every live projectile that falls
-    /// under gravity (a thrown grenade; a rocket flies by its own engine), when it answers
-    /// `Some(new velocity)` (T09-395: a force field's push). Called before [`Self::step`].
-    pub fn push_falling(&mut self, push: impl Fn(Vec3, Vec3) -> Option<Vec3>) {
+    /// Let `push(position, velocity, mass)` change the velocity of every live projectile whose
+    /// flight keeps what is done to its body, when it answers `Some(new velocity)` (a force
+    /// field's push, T09-395, T09-415). `mass` is the class's, 0 when unknown. The original sets a
+    /// rocket's or a bolt's velocity once, at its launch, so a push stays; a homing one that
+    /// steers at a target sets it again from its own course every step, so it is left out.
+    /// Called before [`Self::step`].
+    pub fn push_free(&mut self, push: impl Fn(Vec3, Vec3, f32) -> Option<Vec3>) {
+        for p in &mut self.live {
+            let steering = p.class.homing
+                && p.homing_target.is_some()
+                && (!p.target_missed || p.class.seek.more_times);
+            if !steering && let Some(velocity) = push(p.position, p.velocity, p.class.mass) {
+                p.velocity = velocity;
+            }
+        }
+    }
+
+    /// What the fluids do to every live projectile that falls under gravity, over `dt` (T07-067,
+    /// [`crate::fluids`]): the lift against `gravity` by the density of its body's material, and
+    /// the damping of its speed and spin. `soak(centre, radius)` says how its ball is in a fluid.
+    /// One that flies by its own engine is not touched. Called before [`Self::step`].
+    pub fn soak_falling(
+        &mut self,
+        soak: impl Fn(Vec3, f32) -> Option<crate::fluids::Soak>,
+        gravity: Vec3,
+        dt: f32,
+    ) {
         for p in &mut self.live {
             if p.class.falls_under_gravity
-                && let Some(velocity) = push(p.position, p.velocity)
+                && let Some(water) = soak(p.position, p.ball)
             {
-                p.velocity = velocity;
+                let lift = crate::fluids::lift_in(water.density, water.ratio, p.class.body.density);
+                let left = crate::fluids::damping_over(water.damping, dt);
+                p.velocity = (p.velocity - gravity * (lift * dt)) * left;
+                p.spin *= left;
             }
         }
     }

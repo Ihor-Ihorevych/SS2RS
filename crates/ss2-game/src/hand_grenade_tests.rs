@@ -17,6 +17,7 @@ pub(crate) fn retail() -> HandGrenade {
             source: ProjectileSource::NONE,
             body: crate::free_body::Surface::DEFAULT,
             falls_under_gravity: true,
+            mass: 0.0,
             homing: false,
             add_shooter_velocity: false,
             horizontal_launch: false,

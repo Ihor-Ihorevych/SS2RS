@@ -30,13 +30,15 @@
 //! transparent black bar, no fade; credits are not scrolled but placed: each cue's text sits centred on the cue's `pos`
 //! (the cue's place is the corner of a 100 by 100 box the lines are centred in), the first line in a larger face, and
 //! fades in over the first second of the cue and out over the last. Ours follows that, with the player's subtitle
-//! size, bar and colour choice (`AccessibilitySettings::subtitle_style`) on the subtitles.
+//! size, bar and colour choice (`AccessibilitySettings::subtitle_style`) on the subtitles, long lines wrapped to the
+//! screen and the speakers the player turned off left out (T06-012b, `movie_subtitles`).
 //!
 //! **Stand-ins:** the movie's sound on the interface bus (the mixer keeps that bus while the level is suspended), so the
 //! interface slider is divided out of the movie volume; the sound's fade starts from the movie volume (the original's
 //! start value for it is not seen set anywhere); the font sizes (the original's are the fonts' own, scaled) and the
 //! width of the subtitle bars (estimated from the text, there is no text measure here).
 
+use crate::movie_subtitles;
 use std::collections::VecDeque;
 use std::io::Cursor;
 use std::sync::Arc;
@@ -44,6 +46,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use ss2_audio::{GameAudio, StreamConfig, StreamHandle, StreamHub};
 use ss2_audio_api::{Audio, PlayParams, SoundId, VoiceId, VoiceUpdate};
+use ss2_game::settings::SpeechSettings;
 use ss2_render::{Filter, ImageHandle, ImageRgba8, Renderer, UiFrame, UvRect};
 use ss2_ui::accessibility::SubtitleStyle;
 use ss2_ui::scale::ScreenMetrics;
@@ -78,6 +81,8 @@ pub(crate) struct MovieEnv<'a> {
     pub volume: f32,
     /// How the player wants subtitles to look (size, bar behind them, colour).
     pub style: SubtitleStyle,
+    /// Whose subtitles the player wants written (the Game options' boxes, T06-012b).
+    pub speech: SpeechSettings,
 }
 
 /// A movie opened on its own thread.
@@ -437,7 +442,7 @@ impl MovieScreen {
             return;
         };
         let text = text_area(env.window).unwrap_or(shown);
-        show.draw(&mut self.frame, shown, text, &env.style);
+        show.draw(&mut self.frame, shown, text, &env.style, &env.speech);
     }
 
     /// Stop everything and give the picture back to the renderer.
@@ -630,7 +635,14 @@ impl Show {
         self.rgba = image.pixels;
     }
 
-    fn draw(&self, frame: &mut UiFrame, shown: Rect, text: Rect, style: &SubtitleStyle) {
+    fn draw(
+        &self,
+        frame: &mut UiFrame,
+        shown: Rect,
+        text: Rect,
+        style: &SubtitleStyle,
+        speech: &SpeechSettings,
+    ) {
         let v = self.level;
         if let Some(image) = self.image {
             frame.image_ex(
@@ -644,19 +656,16 @@ impl Show {
         // The lines that belong to the clock: subtitles in a stack above the foot of the screen, credits where they say.
         let unit = text.w / TEXT_W;
         let size = SUBTITLE_SIZE * style.size_factor;
-        let lines: Vec<&str> = self
-            .subtitles
-            .iter()
-            .filter(|c| c.start <= self.clock && self.clock < c.end)
-            .flat_map(|c| c.text.lines())
-            .filter(|l| !l.trim().is_empty())
-            .collect();
+        // T06-012b: only the speakers the player wants written, wrapped to the text screen.
+        let lines = movie_subtitles::lines_at(&self.subtitles, self.clock, speech, size);
         let step = size + LINE_GAP;
         let mut y = SUBTITLE_BOTTOM - step * lines.len() as f32;
         for line in lines {
             let center = text.x + text.w / 2.0;
             // The bar is as wide as the line is estimated to be, with a margin.
-            let half = (line.chars().count() as f32 * size * 0.5 + 12.0) * unit / 2.0;
+            let half = (line.chars().count() as f32 * size * movie_subtitles::CHAR_WIDTH + 12.0)
+                * unit
+                / 2.0;
             if style.background_alpha > 0.0 {
                 frame.quad(
                     Rect {
@@ -674,7 +683,7 @@ impl Show {
                     x: center,
                     y: text.y + y * unit,
                 },
-                line.to_owned(),
+                line,
                 size * unit,
                 Color([r, g, b, v]),
                 TextAlign::Center,
