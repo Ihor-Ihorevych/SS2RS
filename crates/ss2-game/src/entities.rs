@@ -7000,19 +7000,19 @@ impl GameplayWorld {
                         (env.acceleration * drive, env.deceleration * brake)
                     });
                 let to = match goal {
-                    Some((goal, pass)) => air::fly(
-                        &mut puppet.vigour,
-                        puppet.position,
-                        goal,
-                        pass,
-                        speed,
-                        thrust,
-                        dt,
-                    ),
-                    None => {
-                        puppet.vigour.stop_flying();
-                        puppet.position
+                    Some((goal, pass)) => {
+                        puppet.vigour.end_coast();
+                        air::fly(
+                            &mut puppet.vigour,
+                            puppet.position,
+                            goal,
+                            pass,
+                            speed,
+                            thrust,
+                            dt,
+                        )
                     }
+                    None => puppet.vigour.coast(puppet.position, thrust.1, dt),
                 };
                 // A scripted flight to a marker goes where it is sent.
                 if steering.movement_goal_override.is_some() && puppet.patrol.air.is_none() {
@@ -7266,6 +7266,8 @@ impl GameplayWorld {
                         aim.pass |= pass.is_some() || puppet.patrol.air.is_some();
                         aim
                     });
+                    // T09-250: one with nowhere to fly to keeps what a launcher gave it.
+                    let coasting = puppet.vigour.is_coasting();
                     // T09-100: an aircraft flies by its three motors, and brakes when it may not
                     // fly on; a step of its action's own stays one.
                     let motors = self
@@ -7279,8 +7281,11 @@ impl GameplayWorld {
                             strafes: puppet.abilities() & crate::motion::MA_CAN_STRAFE_H != 0,
                             thrust: (drive, brake),
                         };
+                        // Thrown by a launcher (T09-250), it is steered or braked on from that velocity.
+                        puppet.vigour.end_coast();
                         puppet.vigour.fly_motors(&motors, from, &drive, dt)
-                    } else if let Some(aim) = aim {
+                    } else if let Some(aim) = aim.filter(|a| a.speed > 0.0 || !coasting) {
+                        puppet.vigour.end_coast();
                         air::fly(
                             &mut puppet.vigour,
                             from,
@@ -7291,8 +7296,7 @@ impl GameplayWorld {
                             dt,
                         )
                     } else {
-                        puppet.vigour.stop_flying();
-                        new_position
+                        puppet.vigour.coast(new_position, thrust.1, dt)
                     };
                     // T09-514: what an aircraft asked of this step, before the players' bodies
                     // cut it, is the speed its contact kick goes by (a flying boss kicks by

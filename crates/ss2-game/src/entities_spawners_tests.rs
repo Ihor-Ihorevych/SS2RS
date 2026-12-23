@@ -636,6 +636,77 @@ fn a_cone_launcher_gives_the_spawnee_an_upward_velocity() {
     }
 }
 
+/// T09-250: a launcher throws a flier too: it starts its flight with the launch velocity.
+#[test]
+fn a_launcher_gives_a_flier_its_starting_velocity() {
+    use crate::motion::{Model, Motion};
+    let mut world = GameplayWorld::new();
+    let members: Vec<RecordMember> = [
+        ("1", 90.0),
+        ("2", 90.0),
+        ("3", 0.0),
+        ("4", 12.0),
+        ("5", 12.0),
+    ]
+    .into_iter()
+    .map(|(n, v)| RecordMember::new("SRelativeRandomConeLauncher", n, RecordValue::Float(v)))
+    .collect();
+    let mut launcher = Record::new(910, "SRelativeRandomConeLauncher");
+    launcher.members = members;
+    world.set_spawner_objects([(910, launcher)].into());
+    let params = "content/test/fighter.ep";
+    world.resolved_cache.insert(
+        (params.to_string(), None),
+        super::super::ResolvedPuppet {
+            kill_score: 0,
+            sniper_multiplier: 1.0,
+            turn_rate: None,
+            gun_accel: None,
+            attack: crate::entities::EnemyAttackProfile {
+                chase_speed: 4.0,
+                melee: None,
+                shoot: None,
+                knockout: None,
+            },
+            speed_range: None,
+            brain: None,
+            behavior_failed: false,
+            motion: Some(Motion {
+                model: Model::Aircraft,
+                ..crate::motion::tests::walker()
+            }),
+            clips: None,
+            death: None,
+            corpse: Default::default(),
+            hull: None,
+            body: None,
+            solids: Default::default(),
+            mass: None,
+            loadout: None,
+        },
+    );
+    let spawner = with_member(
+        spawner(100, 200, &Spec::new(1, 1)),
+        "SSpawnerEntity",
+        "32",
+        RecordValue::Ref(Some(910)),
+    );
+    let template = with_member(
+        puppet(200),
+        "SPuppetEntity",
+        "en_pppPuppetParams",
+        RecordValue::File(params.into()),
+    );
+    let report = world.spawn_records(&[spawner, template]);
+    let id = report.entities[0].1.unwrap();
+    assert!(world.trigger_spawner_simple(id, &effective()));
+    let made = run_for(&mut world, 1.0);
+    assert_eq!(made.len(), 1);
+    let puppet = world.puppet(made[0].1).unwrap();
+    let v = puppet.vigour.velocity();
+    assert!((v - Vec3::Y * 12.0).length() < 1e-3, "{v}");
+}
+
 #[test]
 fn a_death_spawner_makes_its_spawnee_where_the_puppet_died_and_only_once() {
     let mut world = GameplayWorld::new();
