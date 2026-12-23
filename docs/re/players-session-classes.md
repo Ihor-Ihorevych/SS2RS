@@ -293,7 +293,7 @@ Rules (all **medium**):
 | Winner declared | `en_iWinnerIndex` is not -1 | `IsWinnerDeclared` |
 | Combo weapons | enabled only if the global setting `ggp_cwuComboWeaponsUsing` is 2, the session option `sgp_bUseComboWeapons` is set and the game type is single player or co-op | `IsComboWeaponsEnabled` |
 | Rocket jumping | `sgp_bEnableRocketJumping` and single player or co-op | `IsRocketJumpingEnabled` |
-| Item filter | in a deathmatch-type session on the host or locally: an item is allowed unless its type is in the session's disabled list | `IsItemAllowed` (the list's origin: T01-101) |
+| Item filter | in a deathmatch-type session on the host or locally: an item is allowed unless its type is in the session's disabled list | `IsItemAllowed` (the list is `sam_strDisabledItems`: `menu-classes-session.md` 6) |
 | Enemy multiplier | as in 7.3 | `GetEnemyMultiplier` |
 
 ### 8. Save and statistics records
@@ -341,7 +341,7 @@ Ranked by what blocks an implementer.
 2. **The value of the global count of ammunition kinds** (11 or 12), which decides whether napalm can be held at all (section 7.3). **T01-115**.
 3. **The player rules behind the methods** that were only described by name: weapon selection (favourite, strongest, next and previous, auto change), dual wielding and the combo mode, the invulnerability window after a spawn, the deathmatch speed factor of 1.3 and its condition, the deathmatch kill score of 100000 and the corpse period of -1. **T01-114** (read the functions; confirm by measurement with T01-038 and T01-039).
 4. **Run-time checks that need the running game:** that the member tables, the replicated flags and the net behaviours are what a live session shows, and the identification of the five numbered `SPlayerPuppetParams` members by hand-grenade throws. **T01-116**.
-5. The vote types and thresholds' configuration, the item filter list, the scoreboard and the ban commands: **T01-101**. The `ClientAction` content and the prediction: **T01-098**. The session parameter class (`CSamProjectParams` exported, `CSamTestRunParams` as the table's name) and the global parameter classes: **T01-113**. The weapon, projectile and puppet classes the player uses: **T01-103**, **T01-106**, **T01-107**. The HUD elements: **T01-111**.
+5. The vote types and thresholds, the item filter list and the ban commands: `replication.md` 3.14 and `menu-classes-session.md` 6; the scoreboard is not read. The `ClientAction` content and the prediction: **T01-098**. The session parameter class (`CSamProjectParams` exported, `CSamTestRunParams` as the table's name) and the global parameter classes: **T01-113**. The weapon, projectile and puppet classes the player uses: **T01-103**, **T01-106**, **T01-107**. The HUD elements: **T01-111**.
 6. Class sizes and vtable layouts: **T01-063** (not needed for a reimplementation).
 
 ## Test vectors
