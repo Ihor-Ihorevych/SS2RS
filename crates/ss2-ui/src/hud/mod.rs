@@ -6,8 +6,8 @@
 //! **Where the layout comes from.** `docs/re/hud-classes.md`, `hud-classes-params.md` and `hud-classes-simple.md`
 //! describe the original's HUD: 44 elements, each with a position on a 640 x 480 canvas, an icon, a number and up
 //! to two bars, all read from `Databases/HudParams.rsc`. The numbers in this module are those of that file
-//! (`hud_params_data` in `ss2-app` checks them against the install); what the spec could not give (the bars' exact
-//! drawing, text effects, the crosshair's size) is marked **chosen** where it is used. Nothing here reads a file:
+//! (`hud_params_data` in `ss2-app` checks them against the install); what the spec could not give (the crosshair's size,
+//! some fallbacks) is marked **chosen** where it is used. Nothing here reads a file:
 //! `ss2-app` loads the textures and fonts and hands the HUD their sizes ([`HudResources`]).
 //!
 //! The module is renderer independent: [`Hud::draw`] fills a [`HudFrame`] of quads, pictures and text in window

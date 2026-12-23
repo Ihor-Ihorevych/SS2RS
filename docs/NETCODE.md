@@ -278,6 +278,8 @@ snapshot tick. The host steps each remote seat in `ss2-app/src/seat_weapons.rs` 
 colliders are rewound; static geometry and the damage itself are live (nothing is hit through a wall that exists now, and a
 puppet that is already dead cannot be hit).
 
+**Projectiles a shot can shoot down (T09-786).** `LagHistory` also keeps, for the same 16 ticks, where each solid projectile in flight was. Inside `with_rewound_world` a hitscan shot, beam or saw of a remote seat (`fire_weapon_shot_from`) meets those projectiles at the positions of its `view_tick` (`LagHistory::missiles_as_seen`), and one that was made after that tick is not there for it; the damage it deals goes to the live projectile. Not rewound: the blasts of a remote player's rockets (they are judged where the blast is, as the other blasts) and the ray bullets of a ride. Nothing is sent: the host already has the history.
+
 | Weapon kind of a remote seat | Where the hit is resolved | Rewound |
 |---|---|---|
 | Hitscan (Colt, shotguns incl. every pellet, minigun, sniper) | `fire_weapon_shot_from` rays against `shot_colliders()` | yes |

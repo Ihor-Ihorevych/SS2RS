@@ -82,6 +82,14 @@ cargo run -p gro-tool -- find "*.ep"
 | Clean-room rules | [`CLEANROOM.md`](CLEANROOM.md) |
 | Instructions for AI agents | [`AGENTS.md`](AGENTS.md) |
 
+## Community
+
+- News: the Telegram channel [t.me/flipendodroid](https://t.me/flipendodroid).
+- Questions, play reports and talk about the project: the Telegram group [t.me/fd_rep](https://t.me/fd_rep).
+- Bugs: the [issue tracker](https://github.com/Ihor-Ihorevych/SS2RS/issues), so that they do not get lost in the chat.
+
+Please never post or ask for the game's files there: you need your own copy of *Serious Sam 2*.
+
 ## License
 
 [Apache-2.0](LICENSE). See [`NOTICE`](NOTICE) for attributions (including the bundled OFL-licensed placeholder font).

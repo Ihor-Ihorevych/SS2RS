@@ -30,6 +30,7 @@ use crate::geometry::{CANVAS_H, CANVAS_W, Rect, Vec2};
 use crate::menu::UiInput;
 use crate::name_entry::{NameAnswer, NameEntry, NameView};
 use crate::notice::{Notice, NoticeView};
+use crate::profile_hub::{self, HubLink, HubRow};
 use crate::question::{Answer, Asked, Question, QuestionView};
 use crate::slot_screen::RowView;
 use crate::theme;
@@ -145,6 +146,9 @@ pub enum ProfileCommand {
     Rename(usize, String),
     /// Delete this profile (the player said yes).
     Delete(usize),
+    /// A link of the page of the player's settings that opens a page of its own (T10-095): the host shows it. The link that changes the name is the
+    /// screen's own popup and gives [`ProfileCommand::Rename`].
+    Open(HubLink),
     /// Close the screen.
     Back,
 }
@@ -214,6 +218,10 @@ pub struct ProfileScreen {
     popup: Option<Popup>,
     pressed: Option<Pressed>,
     wheel_rest: f32,
+    /// Whether choosing a profile opens the page of its settings ("Profile Settings" of the main menu) rather than the single player screen (T10-095).
+    for_settings: bool,
+    /// The page of the player's settings, with the focused link, while it is up over the list.
+    hub: Option<usize>,
 }
 
 /// Everything a skin needs to draw the screen.
@@ -231,6 +239,8 @@ pub struct ProfileView {
     pub question: Option<QuestionView>,
     /// The "OK" message, if there is one.
     pub notice: Option<NoticeView>,
+    /// The page of the player's settings (T10-095): when there is one it is drawn in place of the list.
+    pub hub: Option<Vec<HubRow>>,
 }
 
 impl ProfileScreen {
@@ -245,9 +255,43 @@ impl ProfileScreen {
             popup: None,
             pressed: None,
             wheel_rest: 0.0,
+            for_settings: false,
+            hub: None,
         };
         screen.set_focus(active);
         screen
+    }
+
+    /// A list whose choice opens the page of that profile's settings (T10-095), the way the original's "Profile Settings" does.
+    pub fn for_settings(names: Vec<String>, active: usize) -> Self {
+        Self {
+            for_settings: true,
+            ..Self::new(names, active)
+        }
+    }
+
+    /// Whether the choice of a profile opens the page of its settings ([`ProfileScreen::for_settings`]).
+    pub fn is_for_settings(&self) -> bool {
+        self.for_settings
+    }
+
+    /// Show the page of the player's settings over the list, the focus on its first link.
+    pub fn open_settings(&mut self) {
+        self.pressed = None;
+        self.hub = Some(0);
+    }
+
+    /// Whether the page of the player's settings is up.
+    pub fn in_settings(&self) -> bool {
+        self.hub.is_some()
+    }
+
+    /// Say something in an "OK" popup (a link that has nothing to open).
+    pub fn show_message(&mut self, text: &str) {
+        self.popup = Some(Popup::Notice {
+            notice: Notice::new(text),
+            retry: None,
+        });
     }
 
     /// The profile that a delete must not take (the first, with the saves the game had before profiles).
@@ -280,7 +324,7 @@ impl ProfileScreen {
 
     /// The focused row, for the sound of moving it.
     pub fn focus(&self) -> usize {
-        self.focus
+        self.hub.unwrap_or(self.focus)
     }
 
     fn rows(&self) -> usize {
@@ -307,7 +351,7 @@ impl ProfileScreen {
 
     /// Scroll by a mouse wheel or trackpad: `lines` notches, positive up the list.
     pub fn wheel(&mut self, lines: f32) {
-        if !lines.is_finite() || self.popup.is_some() {
+        if !lines.is_finite() || self.popup.is_some() || self.hub.is_some() {
             return;
         }
         self.wheel_rest -= lines * ROWS_PER_NOTCH;
@@ -351,11 +395,16 @@ impl ProfileScreen {
 
     /// Ask for the new name of the focused profile.
     pub fn begin_rename(&mut self) {
+        self.rename(self.focus);
+    }
+
+    /// Ask for the new name of profile `index`.
+    fn rename(&mut self, index: usize) {
         if self.popup.is_some() {
             return;
         }
-        if let Some(name) = self.names.get(self.focus).cloned() {
-            self.ask_name(Target::Rename(self.focus), &name);
+        if let Some(name) = self.names.get(index).cloned() {
+            self.ask_name(Target::Rename(index), &name);
         }
     }
 
@@ -435,6 +484,49 @@ impl ProfileScreen {
         }
     }
 
+    /// One input on the page of the player's settings, `focus` being the focused link.
+    fn handle_settings(&mut self, focus: usize, input: UiInput) -> Option<ProfileCommand> {
+        let links = profile_hub::LINKS.len();
+        let open = |screen: &mut Self, i: usize| match profile_hub::LINKS.get(i) {
+            Some(HubLink::ChangeName) => {
+                screen.rename(screen.active);
+                None
+            }
+            Some(&link) => Some(ProfileCommand::Open(link)),
+            None => None,
+        };
+        match input {
+            UiInput::Nav(NavInput::Back) => self.hub = None,
+            UiInput::Nav(NavInput::Activate) => return open(self, focus),
+            UiInput::Nav(NavInput::Down) => self.hub = Some((focus + 1) % links),
+            UiInput::Nav(NavInput::Up) => self.hub = Some((focus + links - 1) % links),
+            UiInput::Nav(NavInput::Left | NavInput::Right) => {}
+            UiInput::PointerMoved(p) => {
+                if let Some(i) = profile_hub::link_at(p) {
+                    self.hub = Some(i);
+                }
+            }
+            UiInput::PointerPressed(p) => {
+                self.pressed = if back_rect().contains(p) {
+                    Some(Pressed::Back)
+                } else {
+                    profile_hub::link_at(p).map(Pressed::Row)
+                };
+                if let Some(Pressed::Row(i)) = self.pressed {
+                    self.hub = Some(i);
+                }
+            }
+            UiInput::PointerReleased(p) => match self.pressed.take() {
+                Some(Pressed::Row(i)) if profile_hub::link_at(p) == Some(i) => {
+                    return open(self, i);
+                }
+                Some(Pressed::Back) if back_rect().contains(p) => self.hub = None,
+                _ => {}
+            },
+        }
+        None
+    }
+
     /// React to one input.
     pub fn handle(&mut self, input: UiInput) -> Option<ProfileCommand> {
         match &mut self.popup {
@@ -464,6 +556,9 @@ impl ProfileScreen {
                 };
             }
             None => {}
+        }
+        if let Some(focus) = self.hub {
+            return self.handle_settings(focus, input);
         }
         match input {
             UiInput::Nav(NavInput::Back) => return Some(ProfileCommand::Back),
@@ -525,12 +620,13 @@ impl ProfileScreen {
             None => {}
         }
         ProfileView {
-            rows,
-            more_above: self.scroll > 0,
-            more_below: self.scroll + VISIBLE_ROWS < self.rows(),
+            rows: if self.hub.is_some() { Vec::new() } else { rows },
+            more_above: self.hub.is_none() && self.scroll > 0,
+            more_below: self.hub.is_none() && self.scroll + VISIBLE_ROWS < self.rows(),
             naming,
             question,
             notice,
+            hub: self.hub.map(profile_hub::rows),
         }
     }
 
@@ -550,13 +646,28 @@ impl ProfileScreen {
             x: CANVAS_W / 2.0,
             y: 40.0,
         };
-        text(
-            out,
-            top,
-            "Profile selection".to_string(),
-            56.0,
-            TextAlign::Center,
-        );
+        let caption = if view.hub.is_some() {
+            "Profile settings"
+        } else {
+            "Profile selection"
+        };
+        text(out, top, caption.to_string(), 56.0, TextAlign::Center);
+        for row in view.hub.iter().flatten() {
+            let color = if row.focused {
+                theme::FOCUSED
+            } else {
+                theme::IDLE
+            };
+            out.quads.push(Quad {
+                rect: row.rect,
+                color,
+            });
+            let at = Vec2 {
+                x: row.rect.x + row.rect.w / 2.0,
+                y: row.rect.y + 4.0,
+            };
+            text(out, at, row.label.to_string(), 28.0, TextAlign::Center);
+        }
         for row in &view.rows {
             let color = if row.focused {
                 theme::FOCUSED
