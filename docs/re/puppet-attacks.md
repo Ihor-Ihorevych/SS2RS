@@ -231,6 +231,14 @@ Up is the y axis. Start with `T = T0`, previous time 0. Repeat at most 10 times:
 4. 3 blasts have a minimum speed above 0 and are the only ones with a maximum below 1000 (all `PF_FALLING`); all 30 throw descriptions have graphs of kinds value, linear (underhit only) and value.
 5. State 6 allows one series at a time (`CanPerformGenericShooting` is false inside it) and the shot index increases exactly once per finished shot (and once more per looping shot start).
 
+## 10. Small reads (T01-260; medium)
+
+- **Execution-ability bit 4** is the brain's "keep moving" ability. While it is set, the brain's handlers for the running generic action and generic attack keep running its character movement (`MoveCharacter`) and schedule themselves again; clearing it therefore stops brain-driven movement. `SetExecutionAbilities` also calls the puppet's `StopMoving` (the branch condition was lost). Bit 1 is a different ability: whether the brain handles an event now or stores it for later.
+- **`GetLookRotationVelocity`.** The base puppet returns 0, so the look time is the 0.00001 s floor. A legged puppet returns its `lpbp_fLookRotationOverride` in degrees per second (converted to radians), and the global `ggp_fLeggedPuppetLookRotation` (90) when the override is below 0.
+- **The operator of `GetExactShootTarget`** is a player brain: the question is "is a player driving this puppet". With a player, the result comes from the entity the player brain holds from its view ray (its view target if it is a puppet, else its position), or, with none, from a point along the shoot direction from the view origin. Without one, it comes from the puppet's current target; a target puppet that rides something is aimed at through the ride.
+- **Shooter velocity.** The sign given above is right: the launch velocity gets **plus** the owner's velocity component along its direction.
+- **`SPuppetProjectileParams`:** besides the type's registration and the puppet parameters that hold it, no code of `Sam2Game.dll` that reads it was found (**medium-low**, a search for readers).
+
 ## Open questions
 
 1. **Run-time check.** Nothing here was measured: the timings of section 4 (cadence, the turn pause, the wait after shooting), that the prediction maximum is truly never read, the 45 degree default pitch, and the melee direction frame should each be confirmed on the running original (instrumentation): **T01-263** (with T01-146).
@@ -238,7 +246,7 @@ Up is the y axis. Start with `T = T0`, previous time 0. Repeat at most 10 times:
 3. **Placement of a launched tool and the entity creator interface** (the first path of `LaunchTool`, `CBaseItemToolEntityCreator`, the thrown entity's own start): **T01-262** (with T01-144 and T01-161).
 4. **The run-over attack's run** (`ROFS_` stages, speed multiplier, kick distance): T01-152. **The leap**: T01-147. **The damage path** (`OnReceiveDamage` and the kick): T01-140. **Hitscan firing and scatter in `FireBullets`**: T01-118, T01-133. **Projectile flight**: T01-131.
 5. **The player puppet's own attack functions**: answered in section 3.1 (T01-264).
-6. **Small unresolved reads:** the meaning of execution-ability bit 4; the member names of the three times and the shot counter (section Evidence); what `GetExactShootTarget`'s operator question is; whether the owner-velocity correction of a projectile that adds the shooter's velocity has the sign given (low): **T01-260** (small follow-up, with the movement spec T01-141 for the look rotation velocity).
+6. **Small unresolved reads:** answered in section 10 (T01-260). Left: the member names of the three times and the shot counter (section Evidence).
 
 ## Test vectors
 
