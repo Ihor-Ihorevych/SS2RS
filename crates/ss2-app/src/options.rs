@@ -27,7 +27,8 @@ use crate::controls::KeyMap;
 /// The rows of the settings screen the app cannot put to work yet, so it does not show them: how the UI meets a wide window and the UI size (the screens
 /// take their metrics from `ScreenMetrics::for_window` with the default settings and the renderer draws with its own `Canvas::fit`, so a changed value would be
 /// laid out one way and drawn another until the renderer's canvas comes from `ScreenMetrics`, T10-057). They keep the value the options file has.
-pub(crate) const HIDDEN_ROWS: [&str; 2] = ["aspect", "ui_scale"];
+/// "Text size" is left out too: it would only repeat "Subtitle size", nothing else is drawn with it (T10-010b).
+pub(crate) const HIDDEN_ROWS: [&str; 3] = ["aspect", "ui_scale", "text_scale"];
 
 /// How long a changed window mode or resolution is shown before it is put back unless the player keeps it (the model's own number is a guess too).
 pub(crate) const CONFIRM_SECS: f32 = 15.0;
