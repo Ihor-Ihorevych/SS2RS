@@ -22,7 +22,9 @@
 //!
 //! * A script's `PatrolMarkers` that the brain refuses (the puppet has a foe, or no marker is
 //!   found) returns at once; in the original the latent call has already begun and nothing ends
-//!   it (`brain-movement.md` 5.1, "not read, low"), which would hang the script.
+//!   it until something else ends the brain's latent slot (`brain-movement.md` 5.6,
+//!   medium-low). Kept: this engine does not have every way of ending that slot, and a script
+//!   that waits for good would stop its level.
 //! * A forced mover (a shooting process) pauses a running tactic mover for its duration instead
 //!   of replacing it.
 
@@ -621,7 +623,20 @@ impl PuppetRuntime {
             return tick;
         };
         let in_3d = self.flies_free();
-        let reached = self.at_goal_point(goal.point)
+        // T09-127: one that something holds back within its braking distance is there too.
+        let deceleration = self
+            .motion
+            .as_ref()
+            .and_then(|m| m.environment(self.medium()))
+            .map_or(0.0, |e| e.deceleration * self.patrol_thrust().1);
+        let held = !in_3d
+            && self.patrol.held_short(
+                (goal.point.x - self.position.x).hypot(goal.point.z - self.position.z),
+                self.vigour.walk(env.now, env.dt).length(),
+                deceleration,
+            );
+        let reached = held
+            | self.at_goal_point(goal.point)
             | (goal.pass_through
                 && RunThrough::look(
                     &mut self.patrol.run_through,

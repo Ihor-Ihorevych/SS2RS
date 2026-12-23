@@ -2043,3 +2043,60 @@ fn a_diver_on_its_way_to_a_foe_above_the_water_comes_up() {
     let p = world.puppet(id).unwrap();
     assert!(p.position.y > 0.3, "{:?}", p.position);
 }
+
+/// A patrol to its only marker, 20 m on, with a wall `short` metres before it; the walker brakes
+/// by 8 m/s², so from 8 m/s within 4 m. Returns whether it still patrols.
+fn patrol_at_a_wall(short: f32) -> (bool, Vec3) {
+    let mut level = Level::default();
+    level.floor(0.0, (-10.0, 40.0), (-10.0, 10.0));
+    let p = Vec3::new;
+    let x = 20.0 - short;
+    level.quad(
+        p(x, 0.0, -10.0),
+        p(x, 0.0, 10.0),
+        p(x, 4.0, 10.0),
+        p(x, 4.0, -10.0),
+    );
+    let physics = level.world();
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet_record(1, Vec3::ZERO)]);
+    let id = report.entities[0].1.unwrap();
+    let marker = ss2_sim::EntityId::new(1001, 0);
+    world.insert_marker(
+        marker,
+        crate::markers::PathMarker {
+            position: Vec3::new(20.0, 0.0, 0.0),
+            rotation: ss2_core::math::Quat::IDENTITY,
+            next: None,
+            back: None,
+            number: 7001,
+        },
+    );
+    let mut motion = crate::motion::tests::walker();
+    if let Some(land) = motion.environments[0].as_mut() {
+        land.deceleration = 8.0;
+    }
+    let puppet = world.puppet_mut(id).unwrap();
+    puppet.motion = Some(motion);
+    puppet.patrol.auto_patrol = true;
+    let profile = AiProfile::default();
+    for _ in 0..600 {
+        world.think_ai(&physics, &[], &profile, DT);
+    }
+    let puppet = world.puppet(id).unwrap();
+    (puppet.patrol.is_patrolling(), puppet.position)
+}
+
+#[test]
+fn a_patrol_held_back_within_its_braking_distance_has_arrived() {
+    let (patrols, at) = patrol_at_a_wall(1.0);
+    assert!(at.x < 19.0 && at.x > 16.0, "{at:?}");
+    assert!(!patrols, "{at:?}");
+}
+
+#[test]
+fn a_patrol_held_back_short_of_its_braking_distance_never_arrives() {
+    let (patrols, at) = patrol_at_a_wall(9.0);
+    assert!(at.x < 11.0, "{at:?}");
+    assert!(patrols, "{at:?}");
+}
