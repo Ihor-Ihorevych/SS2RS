@@ -259,7 +259,7 @@ Read: `CBeamGunWeaponEntity` (`FireStart`, `FireStop`, `OnStep`, `DoDamage`), `C
 
 **Plasma rifle ampules** (a display of the ammunition, not a magazine). The model has **8 ampules** (made by the constructor) of `prwp_iAmpuleSegments` = 3 steps each. With `a` rounds, ampule `i` (0 to 7) shows `(a div 8) / 3`, plus 1/3 when `i >= 8 - (a mod 8)`, at most 1; so every ampule is full from 24 rounds up. Each shot lowers one ampule by 1/3, taking them in turn (below 24 rounds, the ampule that the count says is next), and the ampules move back to their targets over `prwp_fRefillLength` (0.5 s); releasing the trigger uses `prwp_fReleaseLength` (0.8 s). Bringing the rifle up fills them from empty.
 
-**The circular saw blades entity.** `samCreateWeaponProperties` has a case for 16 weapons (0 to 13, 15, 16) and none for `CCircularSawBladesWeaponEntity`, which has no weapon index: no caller creates it in normal play (**medium**: the class is still registered by name, so a script could in principle ask for it; no such use was found).
+**The circular saw blades entity.** `samCreateWeaponProperties` has a case for 16 weapons (0 to 13, 15, 16) and none for `CCircularSawBladesWeaponEntity`, which has no weapon index: no caller creates it in normal play (**medium**: the class is still registered by name, so a script could in principle ask for it; none of the 42 level scripts names it).
 
 ## Invariants
 

@@ -277,7 +277,7 @@ carried inside the `CDamage` record's own force-impulse fields. This page's read
   impulse that lands is the melee code's own direct one.
 
 This does not resolve the **hull-category** half of that same open question (`puppet-attacks.md`
-open question 2, T01-261), which is unrelated to the puppet's own damage code.
+open question 2; since answered in its section 7, T01-261), which is unrelated to the puppet's own damage code.
 
 ### 6. `OnHullTouched`: material damage, falling damage and world "kickers" (medium)
 
