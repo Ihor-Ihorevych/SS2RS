@@ -534,7 +534,7 @@ impl GameplayWorld {
         }
     }
 
-    fn is_static_model(&self, id: EntityId) -> bool {
+    pub(super) fn is_static_model(&self, id: EntityId) -> bool {
         let world = self.model.world();
         world
             .class_of(id)
