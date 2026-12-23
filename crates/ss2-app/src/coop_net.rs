@@ -80,9 +80,41 @@ pub fn handshake() -> Handshake {
     }
 }
 
-/// What the handshake's `mod_hash` carries: the game and mod set, not the level (T08-049: the host tells the level, and a
-/// level change keeps the connection). There are no mods yet.
+/// What the handshake's `mod_hash` carries with no mod: the game and mod set, not the level (T08-049: the host tells the
+/// level, and a level change keeps the connection). A game with mods has [`mod_hash`] instead.
 pub const MOD_HASH: u64 = 0;
+
+/// The hash of the mods this run plays with (0: none), set once at start-up by [`set_mods`].
+static MODS_HASH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(MOD_HASH);
+
+/// The `mod_hash` of the handshake and of the LAN answer (T13-001b): [`MOD_HASH`] for the plain game, else a hash of the ids of
+/// the mods in load order, so that a host and a client with other mods refuse each other ("your mods do not match the server's")
+/// instead of playing a game that differs. It names the mods, not their versions: two builds of one mod are not told apart.
+pub fn mod_hash() -> u64 {
+    MODS_HASH.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The hash of a load order of mods: FNV-1a over the ids and a separator; no mod is [`MOD_HASH`], so a plain game talks to a
+/// plain game as it always did.
+pub fn hash_of_mods(ids: &[String]) -> u64 {
+    if ids.is_empty() {
+        return MOD_HASH;
+    }
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for id in ids {
+        for byte in id.bytes().chain(std::iter::once(b'\n')) {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    // Never the plain game's value.
+    hash.max(1)
+}
+
+/// Tell the co-op code which mods this run plays with (once, at start-up).
+pub fn set_mods(ids: &[String]) {
+    MODS_HASH.store(hash_of_mods(ids), std::sync::atomic::Ordering::Relaxed);
+}
 
 /// A monotonic microsecond clock.
 pub struct AppClock(Instant);
@@ -358,7 +390,7 @@ pub fn host_with<T: Transport>(transport: T, password: &str) -> HostRuntime<NetH
     let mut cfg = HostConfig::new(handshake());
     cfg.max_players = max_players();
     cfg.tick_hz = TICK_HZ;
-    cfg.mod_hash = MOD_HASH;
+    cfg.mod_hash = mod_hash();
     cfg.password = (!password.is_empty()).then(|| password.as_bytes().to_vec());
     HostRuntime::new(NetHostLink::new(HostEndpoint::new(transport, cfg)))
 }
@@ -468,7 +500,7 @@ pub fn client_with<T: Transport>(
 ) -> ClientRuntime<NetClientLink<T>> {
     let mut cfg = ClientConfig::new(handshake(), name);
     cfg.password = password.as_bytes().to_vec();
-    cfg.mod_hash = MOD_HASH;
+    cfg.mod_hash = mod_hash();
     // T08-074: a host that is really gone is given up after about 35 s (10 s idle, then 25 s of tries), not 100 s; the seat
     // is held for 60 s on the host's side.
     cfg.reconnect = Some(ss2_net::reconnect::BackoffPolicy {

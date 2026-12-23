@@ -75,7 +75,7 @@ cannot work as it is. **Warning** = probably not what the author wants. **Info**
 | MOD020 | warning | `REQUIRES_PATCH` is not a version (`2.100` or `2.100.800000`) | fix the value |
 | MOD021 | error | the install's newest patch is older than `REQUIRES_PATCH`, or there is no patch | install the newer patches |
 | MOD022 | warning | an update archive is named for a newer patch than the install has (inferred from the name, see below) | install that patch, or check with the author |
-| MOD023 | warning | the `.mod` names a game module other than `Sam2Game`: native code this engine cannot load | only the mod's content is used |
+| MOD023 | warning | the `.mod` names a game module other than `Sam2Game`: native code this engine cannot load | the game does not start such a mod |
 | MOD024 | warning | that game module's DLL is not in `Bin/` (only judged when `Bin/` exists) | copy the DLL |
 | MOD030 | error | a `MODEL` file exists neither in the mod nor in the install | add the model or fix the path |
 | MOD031 | warning | another referenced file (thumbnail, loading screen or model, movie) exists nowhere | add the file or fix the path |

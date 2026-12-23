@@ -1,8 +1,8 @@
 # Mod loading (`ss2_vfs`, T13-001)
 
 How SS2RS finds the mods of an install, puts them in a load order, mounts them on the file system stack and reports which
-mod overrides which file. It is a **library plus two `ss2-doctor` options**; the game window does not mount a mod yet
-(that needs the mod browser, T13-007, and the data-only run of Renovation, T13-003).
+mod overrides which file. It is a **library plus two `ss2-doctor` options**; the game window mounts the chosen mod at start-up
+(section "Starting the game with a mod", T13-001b), with a mod page in the menus (T13-007).
 
 The file formats (`.mod`, `.nfo`, `DefaultMod.txt`, overlay archives) are in the spec `docs/re/mods.md`; the modder's view is in
 [Modding: start here](modding/start-here.md); the lints are in [Mod validation](MOD_VALIDATION.md).
@@ -112,6 +112,37 @@ Files that more than one mod provides: 168
   insamnity2 wins over sam2renovation: 168 files (identical: 0, different: 168, not compared: 0): ...
 ```
 
+## Starting the game with a mod (`start_mods`, T13-001b)
+
+The game mounts mods **once, at start-up**. The page in the menus and `--mod` only change what the next start mounts.
+
+Which mods are asked for, the first rule that has an answer wins:
+
+1. **Command line**: `ss2-app --mod NAME[,NAME]...` (the names of `ss2-doctor --list-mods`; `--mod none` is the plain game
+   even when a mod is saved or installed).
+2. **Our own saved choice**: `mods.toml` in the config folder (`enabled = ["sam2renovation"]`), written by the MODS page.
+3. **What the install says**: `Content/CurrentMod.txt`, then `Content/DefaultMod.txt` (a loose file, then one in an archive).
+   The base game (`SeriousSam2.mod`) means no mod.
+
+**`CurrentMod.txt` is never written**: our choice lives in `mods.toml`, the install stays as the player's launcher left it.
+
+No mod asked for means the plain game, exactly as before. A mod that cannot be started (not installed, damaged archive, a
+`REQUIRES_MOD` that is missing) is not half mounted: the whole request is dropped, the game starts plain, and the HUD says once
+"The mod X was not started: ... The game runs without it." (`ModStart::notices`). All archives are opened before the first one is
+mounted. A mod with **program code of its own** (a native module such as `InSamnity2Game`; `is_data_only()` is false) is
+refused the same way, with the module named, because this engine cannot run a game DLL.
+
+A mod can carry a `ReplaceHistory.txt` (`Content/<Mod>/`, in its archive or on disk): pairs `"old path" "new path"`. The original
+reads it and serves the new file where the old one is asked for; Renovation uses it to point the game's databases at its own
+copies (588 pairs). `LayeredVfs::set_redirects` does the same here: the old path is served from the new path when that file
+exists, and from itself otherwise; a later mod's pair wins.
+
+Saves remember the mods they were made with (`SaveInfo.mods`, ids in load order, empty for the plain game and for older
+saves). Loading a save made with other mods than the running ones says so on the HUD and loads anyway, so the two kinds of
+saves are never silently mixed. Co-op: the mod ids are part of the handshake hash (`mod_hash`), so a host with a mod refuses a
+client without it (and the reverse) with "your mods do not match the server's"; only the ids are compared, not versions or
+file contents.
+
 ## How it was verified
 
 See the pull request for the commands run. Unit and property tests (`modload.rs`, `modinstall.rs`, `overlay.rs`, and
@@ -120,11 +151,11 @@ See the pull request for the commands run. Unit and property tests (`modload.rs`
 with the archive counts of the spec, every mod mounts, and the overlay counts equal the spec's measurements (Renovation 3,194 files,
 1,963 replacing base files; InSamnity! 2 399 replacing; 168 files provided by both, all different).
 
-## Not done (T13-001b)
+## Not done
 
-- The game window and the engine do not call this yet: no mod is mounted at start-up, and there is no "write `CurrentMod.txt`"
-  function (how the original launcher switches mods is not in the data).
-- Per-profile or per-save mod lists, enabling and disabling in a UI (T13-007), and mod list/hash in the network handshake (T13-006).
+- Per-profile mod lists, and an order editor on the MODS page (the order is the `.mod` requirements, then the name).
+- Changing mods without leaving the game: the page says a restart is needed.
+- Mods with their own program code (InSamnity! 2): recognised and refused, not run.
 - No version checks between mods; `REQUIRES_MOD` is only an order and a pull-in.
 - Whether the original engine could load several mods together is unknown, so the multi-mod rules above are SS2RS's own and
   have not been compared with any original behaviour.

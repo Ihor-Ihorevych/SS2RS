@@ -21,7 +21,7 @@ need to know Rust. It has five pages:
 | | Today |
 |---|---|
 | Reading a mod's `.mod` and `.nfo` descriptors | **Yes** (`ss2_vfs::ModManifest`, `Nfo`, `discover_mods`) |
-| Stacking a mod's `.gro` archives, or a loose folder, over the game's files | **Yes, as library code** (`ss2_vfs::mount_mod`, `DirectoryVfs`, `LayeredVfs`), tested; the game window does not call it yet, so there is no way to *choose* a mod in the program |
+| Stacking a mod's `.gro` archives, or a loose folder, over the game's files | **Yes, as library code** (`ss2_vfs::mount_mod`, `DirectoryVfs`, `LayeredVfs`), tested; **the game mounts the chosen mod at start-up** (`ss2-app --mod NAME`, or the MODS page of the main menu, see [Mod loading](../MOD_LOADING.md)) |
 | Checking a mod for mistakes | **Yes**: `ss2-doctor --mod NAME`, `--mod-dir DIR`, `--all-mods` ([lint list](api.md#the-lint-codes)) |
 | Replacing the game's textures, sounds, parameters by path | **Yes in principle** (a mod file with the same path wins); nothing plays them yet |
 | Looking inside the game's files | **Yes**: `gro-tool`, `meta-dump`, `asset-export` ([formats](formats.md)) |
@@ -31,7 +31,7 @@ need to know Rust. It has five pages:
 | A Rust plugin interface, a "Mod API" with events, spawning, UI hooks | **No** (T13-005 is planned for after the entity API is stable) |
 | Native game modules (`.dll`) like the one `InSamnity! 2` ships | **Never**: a Rust engine cannot load them; the checker warns (`MOD023`) |
 | Mods that must be the same on every player of a co-op game | **Not decided** (T13-006) |
-| A mod list screen to enable or disable mods | **No** (T13-007) |
+| A mod list screen to enable or disable mods | **Yes**: MODS on the main menu lists the installed mods and switches them on or off; it takes effect at the next start (an order editor and per-profile lists are not there) |
 
 If you want a mod that only changes **data** (textures, sounds, parameter files, level descriptions) you are on firm ground:
 that is what the descriptor and the overlay rules below describe. If you want new behaviour, there is nothing to build on yet.
@@ -174,10 +174,9 @@ Two mods ship in the retail install (counted with `ss2-doctor --all-mods`; no co
 | Mod | Archives | Files | Replace game files | Native module |
 |---|---|---|---|---|
 | Renovation | 1 | 3,194 | 1,963 | none (uses `Sam2Game`) |
-| InSamnity! 2 | 8 real + 8 placeholders | 3,169 | 399 | its own `.dll`: `MOD023` |
+| InSamnity! 2 | 8 real + 8 placeholders | 3,169 | 399 | its own `.dll`: `MOD023`; the game recognises it and does not start it |
 
-The doctor finds no error in either. Renovation is a pure content mod and is the model for what SS2RS aims to load first
-(T13-003). The descriptor of Renovation uses exactly three keys, `NAME`, `AUTHOR` and `THUMBNAIL`.
+The doctor finds no error in either. Renovation is a pure content mod and is the mod SS2RS loads (T13-003: tested on three levels, with its `ReplaceHistory.txt` redirects honoured). The descriptor of Renovation uses exactly three keys, `NAME`, `AUTHOR` and `THUMBNAIL`.
 
 ## Next
 

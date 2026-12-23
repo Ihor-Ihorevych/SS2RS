@@ -569,10 +569,10 @@ fn the_original_main_menu_has_profile_settings_below_options() {
         vec![MenuCommand::OpenProfileSettings]
     );
     assert_eq!(menu.screen(), ScreenId::Title, "the host shows the list");
-    // The rows stand 25 units apart from 185, Quit at 360 as in the original's layout.
+    // The rows stand 25 units apart from 185, Quit at 360 as in the original's layout; the MODS row (T13-007) is one more.
     let rects = menu.item_rects();
     let quit = rects.last().expect("rows");
-    assert!((quit.y / SY - (360.0 - 16.0)).abs() < 1e-3);
+    assert!((quit.y / SY - (385.0 - 16.0)).abs() < 1e-3);
 }
 
 #[test]
