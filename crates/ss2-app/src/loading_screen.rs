@@ -526,6 +526,11 @@ impl LoadingScreen {
         }
     }
 
+    /// Whether the pictures of a level being loaded are still held: its frame can be drawn.
+    pub(crate) fn is_up(&self) -> bool {
+        self.level.is_some()
+    }
+
     /// The frame last built.
     pub(crate) fn frame(&self) -> &UiFrame {
         &self.frame

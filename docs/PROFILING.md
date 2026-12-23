@@ -64,7 +64,8 @@ level are counted: not the menus, the pause screen, loading or the frame that en
 | `particles` | the `particles` scope (muzzle flashes and smoke are in `upload`) |
 | `pose` | the `pose` scope: puppets only, not the other animated things |
 | `upload` | the rest of `redraw`: rebuilds, the other poses, the HUD, the uploads |
-| `render` | the `render` scope, so the wait for the window's next picture counts too |
+| `render` | the `render` scope without the wait: encode, submit, present |
+| `wait` | waiting for the window's next picture (`Renderer::picture_wait`, T03-046): the display or the GPU is behind |
 | `frame` | the whole of the app's frame |
 
 The times are the main thread's. Turn vsync off (Options, or `--set vsync=off`), or waiting for the display counts.
@@ -99,9 +100,9 @@ What these captures do not show:
 - **No fights.** Up to eleven puppets in the jungle and one in the arena, and next to no particles. A play log of a
   fight can overturn the two failed gates.
 - **How much of `render` is waiting for the GPU.** The stage holds the wait for the window's next picture, and no
-  capture at a smaller size was taken to separate it from the CPU's work.
-- **What `upload` is made of.** It is the largest stage, half of the frame, and no task of the plan is aimed at it
-  (T03-046).
+  capture at a smaller size was taken to separate it from the CPU's work. Since T03-046 the wait is a stage of its own.
+- **What `upload` is made of.** It is the largest stage, half of the frame, and no task of the plan is aimed at it.
+  Since T07-092 a slow frame's log line names the longest step of it.
 - **What a render thread would gain.** In the design the uploads need the renderer, so only `logic` can run beside
   `render`: by these means a frame would be at most 0.9 ms (jungle, 9%) and 2.2 ms (arena, 18%) shorter. That is
   arithmetic on the table, not a measurement.

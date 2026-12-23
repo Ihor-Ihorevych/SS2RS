@@ -4,7 +4,7 @@
 //! play, so that the cost of a frame can be read without a profiler or a viewer. Only frames of a running level are
 //! counted: menus, the pause screen and loading are not.
 //!
-//! Without the variable the stages are timed too, for two things: a frame of play longer than 50 ms is logged with
+//! Without the variable the stages are timed too, for two things: a frame of play longer than 34 ms (50 on a phone) is logged with
 //! its longest stages, at most one line per two seconds (T07-092), so that a hitch somebody felt is in their log; and
 //! every ten seconds of play one line gives the frame rate and the average, 95th percentile and worst frame time
 //! (T03-091), on every platform, so a phone's log says how it ran.
@@ -17,8 +17,10 @@ const REPORT_EVERY: Duration = Duration::from_secs(5);
 /// How much frame time one line of the always-on summary covers.
 const SUMMARY_EVERY: Duration = Duration::from_secs(10);
 
-/// A frame of play longer than this is a hitch.
-const SLOW_FRAME: Duration = Duration::from_millis(50);
+/// A frame of play longer than this is a hitch: two frames of a 60 Hz screen lost. A phone is that slow in every
+/// frame, so there it takes more.
+const SLOW_FRAME: Duration =
+    Duration::from_millis(if cfg!(target_os = "android") { 50 } else { 34 });
 
 /// The least time between two lines about hitches.
 const SLOW_FRAME_EVERY: Duration = Duration::from_secs(2);
@@ -37,19 +39,22 @@ pub(crate) enum Stage {
     Pose,
     /// The rest of `App::redraw`: rebuilds, the other poses, the HUD and the uploads.
     Upload,
-    /// Waiting for the window's next picture, encoding, submit and present.
+    /// Encoding, submit and present.
     Render,
+    /// Waiting for the window's next picture: the display or the GPU is behind.
+    Wait,
     /// The whole of the app's frame.
     Frame,
 }
 
 impl Stage {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Logic,
         Self::Particles,
         Self::Pose,
         Self::Upload,
         Self::Render,
+        Self::Wait,
         Self::Frame,
     ];
 
@@ -60,6 +65,7 @@ impl Stage {
             Self::Pose => "pose",
             Self::Upload => "upload",
             Self::Render => "render",
+            Self::Wait => "wait",
             Self::Frame => "frame",
         }
     }
@@ -160,9 +166,17 @@ impl FrameStats {
         self.current[stage as usize] += time;
     }
 
+    /// `time` of the frame's rendering was waiting for the window's next picture.
+    pub(crate) fn record_wait(&mut self, time: Duration) {
+        let render = &mut self.current[Stage::Render as usize];
+        let time = time.min(*render);
+        *render -= time;
+        self.record(Stage::Wait, time);
+    }
+
     /// The frame's redraw took `whole`: what its particles, posing and rendering did not is the upload stage.
     pub(crate) fn record_redraw(&mut self, whole: Duration) {
-        let timed: Duration = [Stage::Particles, Stage::Pose, Stage::Render]
+        let timed: Duration = [Stage::Particles, Stage::Pose, Stage::Render, Stage::Wait]
             .iter()
             .map(|&stage| self.current[stage as usize])
             .sum();
@@ -347,7 +361,7 @@ mod tests {
             stats.end_frame();
             line
         };
-        assert_eq!(frame(&mut stats, 50, 0), None);
+        assert_eq!(frame(&mut stats, 34, 0), None);
         assert_eq!(
             frame(&mut stats, 83, 0).as_deref(),
             Some("slow frame: 83 ms (render 60, pose 12, logic 7 ms)")
@@ -357,6 +371,19 @@ mod tests {
             frame(&mut stats, 70, 2000).as_deref(),
             Some("slow frame: 70 ms (render 60, pose 12, logic 7 ms); 1 more since the last line")
         );
+    }
+
+    #[test]
+    fn waiting_for_the_window_is_not_counted_as_drawing() {
+        let mut stats = FrameStats::from_value(Some("1"));
+        stats.record(Stage::Render, ms(9));
+        stats.record_wait(ms(6));
+        stats.record_redraw(ms(20));
+
+        stats.end_frame();
+        assert_eq!(of(&stats, Stage::Render).0, ms(3));
+        assert_eq!(of(&stats, Stage::Wait).0, ms(6));
+        assert_eq!(of(&stats, Stage::Upload).0, ms(11));
     }
 
     #[test]

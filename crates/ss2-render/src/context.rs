@@ -135,6 +135,8 @@ pub struct Renderer {
     render_scale: f32,
     /// The player's UI size ([`Renderer::set_ui_scale`]).
     ui_scale: f32,
+    /// How long the last frame waited for the window's next picture ([`Renderer::picture_wait`]).
+    picture_wait: std::time::Duration,
     /// The offscreen target the world (and bloom) are drawn into when `render_scale < 1.0`, its bind group (for
     /// the upscale pass) and the size it was made at; remade when that size changes.
     scaled_target: Option<(
@@ -432,6 +434,7 @@ impl Renderer {
             gamma_ramp: GammaRamp::default(),
             render_scale: 1.0,
             ui_scale: 1.0,
+            picture_wait: std::time::Duration::ZERO,
             scaled_target: None,
             fxaa: false,
             fxaa_gpu: None,
@@ -852,6 +855,12 @@ impl Renderer {
         self.timer.as_ref().and_then(GpuTimer::latest)
     }
 
+    /// How long the last frame drawn to the window waited for the window's next picture: the display or the GPU was
+    /// behind, not the CPU's work (T03-046).
+    pub fn picture_wait(&self) -> std::time::Duration {
+        self.picture_wait
+    }
+
     /// Whether FXAA is on ([`Renderer::set_fxaa`]).
     pub fn fxaa(&self) -> bool {
         self.fxaa
@@ -942,7 +951,10 @@ impl Renderer {
                 "render() needs a windowed renderer".into(),
             ));
         };
-        let frame = match surface.get_current_texture() {
+        let asked = Instant::now();
+        let picture = surface.get_current_texture();
+        self.picture_wait = asked.elapsed();
+        let frame = match picture {
             wgpu::CurrentSurfaceTexture::Success(frame) => frame,
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
                 return Ok(());

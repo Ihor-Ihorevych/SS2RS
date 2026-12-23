@@ -27,6 +27,9 @@ use crate::viewmodel::ViewModelCache;
 const FRAME_BUDGET: Duration = Duration::from_millis(80);
 /// The longest the entry waits for the level's sounds.
 const SOUND_WAIT: Duration = Duration::from_secs(5);
+/// How many of the level's first pictures are drawn under the loading screen (T03-046): the graphics driver takes in
+/// what it was given when it is first drawn with, which held the first picture of play for a tenth of a second.
+const COVERED_FRAMES: u8 = 2;
 /// The share of the loading bar that reading the level fills; the entry fills the rest.
 pub(super) const READING_SHARE: f32 = 0.6;
 /// The share of the entry's part of the bar that the textures fill.
@@ -387,6 +390,10 @@ impl super::App {
                 if textures.is_empty() && again {
                     textures = self.levels.reload_textures(&playing.level_id);
                 }
+                // T03-046: the HUD's pictures too, not in the first picture that shows them.
+                if let Some(vfs) = vfs {
+                    self.hud.preload(renderer, vfs);
+                }
                 // The original's anti-aliasing option, before the level (a change of the count drops the world).
                 if let Some(vfs) = vfs {
                     crate::level_session::apply_anti_aliasing(
@@ -413,6 +420,7 @@ impl super::App {
                 .map_err(|e| format!("cannot upload {}: {e}", playing.name))?
         {
             if self.start_key == StartKey::Off {
+                self.covered = COVERED_FRAMES;
                 self.forget_dropped_input();
                 return Ok(false);
             }

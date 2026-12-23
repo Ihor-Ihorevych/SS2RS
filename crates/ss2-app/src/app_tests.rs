@@ -1157,6 +1157,29 @@ fn a_level_is_entered_in_steps_with_the_world_standing() {
     assert!(session(&a).feet().z < feet.z, "and then W walks");
 }
 
+/// T03-046: the first two pictures of a level are drawn under the loading screen, which goes only then.
+#[test]
+fn a_levels_first_pictures_are_drawn_under_the_loading_screen() {
+    let _gpu = crate::test_frames::gpu_guard();
+    let mut a = app();
+    let Ok(renderer) = ss2_render::Renderer::new_offscreen((64, 64)) else {
+        return;
+    };
+    a.renderer = Some(renderer);
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    assert_eq!(
+        a.covered, 1,
+        "the picture that ended the entry was the first"
+    );
+    assert!(a.loading_screen.is_up());
+    a.redraw();
+    assert_eq!(a.covered, 0);
+    assert!(a.loading_screen.is_up());
+    a.redraw();
+    assert!(!a.loading_screen.is_up(), "and now the level is seen");
+}
+
 /// T10-046: a level loaded from the menu waits for a key; a loaded game does not.
 #[test]
 fn a_level_that_is_ready_waits_for_a_key_and_the_key_does_nothing_else() {
