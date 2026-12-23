@@ -132,6 +132,21 @@ Exported as `CSamProjectParams`; the DLL's member table is named **`CSamTestRunP
 
 The table has 34 members: the 32 numeric ones listed above plus the two strings. Reading: the default game is a **single-player game on Normal with 3 lives**; the options screen presets (`menu-classes-session.md`) override them. `-1` means "not set": the screen's lists for the enemy multipliers and the extra-life score start from values the screen writes; `players-session-classes.md` says `GetEnemyMultiplier` uses the option with a floor of 1 (**low** for the meaning of -1; `T01-217`). Enumerations: `GT_` and `GD_` values in `players-session-classes.md`.
 
+#### 4.1 Where the options come from, and the four `-1` values (T01-217, partly; medium unless said)
+
+**Copies.** The session screens edit one record held by the project instance. The **game info entity's constructor copies that record** into `en_sgpGameParams`; "Continue playing" copies the record stored with the level status back over it (`chapter-restore.md` section 2.3); the session settings screen's back command replaces it by a new default.
+
+**Writers found.** The co-operative settings screen writes `sgp_bUseLives`, `sgp_bRespawnInPlaceInCoop`, `sgp_iEnemyMultiplier`, `sgp_iEnemyMultiplierPerPlayer`, `sgp_iEnemyMaxMultiplier`, `sgp_bEnableRocketJumping` and `sgp_bUseComboWeapons` (several of them into the running game info as well; the value lists are in `menu-classes-session.md` section 4). The single-player settings screen, when it refreshes its boxes from the profile, writes the maximum multiplier, rocket jumping, combo weapons and **`sgp_iRespawnInvulnerability` := 3**.
+
+| Option (default -1) | Who reads it | What -1 means |
+|---|---|---|
+| `sgp_iEnemyMultiplier` | `GetEnemyMultiplier` (single player and co-op only; every other game type gives 1) | any value below 1 counts as **1** |
+| `sgp_iEnemyMultiplierPerPlayer` | the co-op term of `GetEnemyMultiplier`, outside single player | **not read** (the term's arithmetic is lost) |
+| `sgp_iRespawnInvulnerability` | the player brain at the end of a boot | **off**: only a value above 0 does anything (`chapter-restore-players.md` section 2.3a) |
+| `sgp_iScoreForExtraLife` | **no reader and no writer found** | unused as far as read (low): the extra life comes every `ggp_slExtraLifeScore` points, a global parameter, in `ReceiveScore`, except in deathmatch |
+
+`sgp_iEnemyMaxMultiplier`, where the chapter's enemy maxima are built, counts as 100 below 50 and is capped at 1000 (percent). No reader of `sgp_fSpawnerMultiplier` was found either (low: members are read by position, and only the places that reach the game info were looked at).
+
 ### 5. `COperatingParams` (4 members; parent none; 6 functions)
 
 The data's `SOperatingParams` (126 instances, one in each puppet parameter file as `pp_opOperatingParams`; constructed by the `CPuppetParams` constructor). Members in order: `op_bPreferesTurningControl` (default 0; the file has 1 in **4** of 126), `op_fCameraOriginOffsetY` (default 0; 0 in 121, **1.2 in 4**, **2 in 1**), `op_idOperatorSeat` (default the invalid identifier; `Seat` in some files, see `vehicles.md`), `op_bRequiresIgnition` (default 0; **0 in all 126**). The declared order equals the data's (script). Meanings from the names: whether the rider steers by turning rather than strafing, the camera's vertical offset while operating, the seat that operates the vehicle, whether the engine must be started first (**medium**). **Low**: nothing sets "requires ignition", so the feature is unused in the retail data.
@@ -190,7 +205,7 @@ The class every `.ep` parameter class derives from (324 files hold the class: 32
 1. **Consumers of the 80 global members not already named in other parts: T01-212, partially resolved.** `om_ompOnProteins` is fully resolved (section 6). Newly found, with evidence, in section 1's table: the stay-in-area/circle-around-foe ratios, the legged puppet rotation limits, the wheeled-vehicle/aircraft fall-out limits, the object shoot-out time ratio, the auto-aiming-angle graph, the door and weapon sound ranges, the AI sight/delay members and the damage-multiplier chain (roughly 20 to 25 of the members that had no consumer before, depending on how the sound-range and difficulty-table groups are counted). **Still open, no consumer found:** the beacon/objective fade members (`ggp_fBeaconAndObjFadeOutHotSpot/FallOff/StayTime/FadeOutTime`), the three crosshair pairs (`ggp_ptxCrosshair` and its nav-beacon/objective siblings — possibly unused, see headline finding 6), the health-bar textures and the extra-life/extra-score sounds (`ggp_pbsExtraLife/ExtraScore`, `ggp_ptxPuppetHealthBarEdge/Tile`), `ggp_sndNoAmmoClick`, the generic-entity-tool reference (`ggp_pctGenericEntityTool`), the give-all-weapons flag word, and the exact byte-offset identity of the `gpp_msr` (`CMaterialSoundRanges`) fall-off/hot-spot pairs and of the serious-bomb/corpse-sink/debris members. A future pass with a real game install (to read `GlobalGameParameters.rsc`'s own reflection header) could turn the offset-based findings here into certain ones and may find the remaining consumers.
 2. **The six spawning graphs**: points, units, readers: **T01-213**.
 3. **The environment record's roles** (the first two and the rotation members), the users of `GetInstanceMoveSpeed` and the meaning of `CFeelerSetup`: **T01-214**.
-4. **The meaning of the session options' -1 values** and the writers and readers of each option: **T01-217** (with the menu parts).
+4. **The session options** (section 4.1): left are the per-player enemy term and the writers and readers of the other members: **T01-217** (with the menu parts).
 
 ## Test vectors
 
