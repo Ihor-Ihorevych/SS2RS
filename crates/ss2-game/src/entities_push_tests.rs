@@ -123,6 +123,7 @@ fn a_tick_notes_what_each_props_collider_is_made_of() {
     let ice = crate::free_body::Surface {
         friction: 0.173,
         bounce: 0.548,
+        ..Default::default()
     };
     world.model_surfaces.insert(BOX.into(), ice);
     world.step_items(&physics, DT);
@@ -155,6 +156,7 @@ fn the_floors_friction_decides_whether_he_can_push_a_prop() {
         world.surfaces = crate::free_body::SurfaceTable::new(vec![crate::free_body::Surface {
             friction,
             bounce: 0.5,
+            ..Default::default()
         }]);
         world.push_prop(ids[0], Vec3::X, 7.5, DT, &physics);
         let woken = world.props[&ids[0]].loose.is_some_and(|b| b.is_awake());

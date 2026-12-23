@@ -31,6 +31,7 @@ use ss2_vfs::{Vfs, VfsPath};
 use crate::combat_fx::ProjectileSource;
 use crate::free_body::Surface;
 use crate::projectile::{DamageType, Pair, ProjectileClass, Push, SeekParams};
+use crate::prop_hulls::{DEFAULT_MECHANISM, PropMechanism};
 use crate::shot_down::ShotDown;
 use crate::weapon_data::{nth_member, weapon_params_path};
 
@@ -50,6 +51,16 @@ fn hull_of(vfs: &dyn Vfs, params: &EntityParams) -> Option<crate::hull::Hull> {
     let read = |p: &str| vfs.read(&VfsPath::new(p).ok()?).ok();
     let model = nth_member(&params.root, PARAMS_OWNER, 0)?.as_file()?;
     crate::hull::Hull::from_model(&read(model)?, &read)
+}
+
+/// The mass of the default mechanism of the parameters' model (`bp_pmcModel`, position 0).
+fn mass_of(vfs: &dyn Vfs, params: &EntityParams) -> Option<f32> {
+    let read = |p: &str| vfs.read(&VfsPath::new(p).ok()?).ok();
+    let model = nth_member(&params.root, PARAMS_OWNER, 0)?.as_file()?;
+    let mass = PropMechanism::read(&read(model)?, DEFAULT_MECHANISM, &read)
+        .ok()?
+        .mass;
+    (mass.is_finite() && mass > 0.0).then_some(mass)
 }
 
 /// Read one [`ProjectileClass`] from the projectile parameters file at `path`.
@@ -95,6 +106,8 @@ pub fn load_projectile_class(vfs: &dyn Vfs, path: &VfsPath) -> Result<Projectile
     } else {
         material
     };
+    // T09-415: what a force field's push is shared by.
+    let mass = mass_of(vfs, &params).unwrap_or(0.0);
     // T09-785: a solid one with hit points can be shot out of the air.
     let of = |name: &str| params.root.find(name);
     let solid = of("gpp_pnProjectileNature").and_then(ParamValue::as_i64) == Some(0);
@@ -130,6 +143,7 @@ pub fn load_projectile_class(vfs: &dyn Vfs, path: &VfsPath) -> Result<Projectile
             }
         },
         source: ProjectileSource::of(path.as_str()),
+        mass,
         body,
         falls_under_gravity: flags == 1,
         homing: flags == 2,

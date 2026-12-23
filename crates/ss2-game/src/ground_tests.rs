@@ -1690,6 +1690,7 @@ fn pool(world: &mut GameplayWorld, x: (f32, f32)) {
             min: Vec3::new(x.0, -5.0, -100.0),
             max: Vec3::new(x.1, SURFACE, 100.0),
             density: 1000.0,
+            damping: 0.85,
         },
     );
 }

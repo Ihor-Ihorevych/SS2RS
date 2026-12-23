@@ -117,6 +117,7 @@ impl Surface {
     pub const LEGGED_BODY: Self = Self {
         friction: 0.0,
         bounce: 0.0,
+        ..Self::DEFAULT
     };
 
     /// What a contact with no material on a side counts as (the engine's own defaults, the numbers

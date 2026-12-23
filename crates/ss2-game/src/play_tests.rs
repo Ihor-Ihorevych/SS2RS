@@ -1060,6 +1060,7 @@ fn test_projectile(direct_damage: f32, flying_speed: f32) -> ProjectileClass {
         body: crate::free_body::Surface::DEFAULT,
         source: crate::combat_fx::ProjectileSource::NONE,
         falls_under_gravity: false,
+        mass: 0.0,
         homing: false,
         add_shooter_velocity: false,
         horizontal_launch: false,

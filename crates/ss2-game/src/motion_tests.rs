@@ -645,6 +645,7 @@ fn drowning_walker(keep_breath: Option<f32>) -> (GameplayWorld, EntityId) {
             min: Vec3::new(-100.0, -5.0, -100.0),
             max: Vec3::new(100.0, 4.0, 100.0),
             density: 1000.0,
+            damping: 0.85,
         },
     );
     let p = w.puppet_mut(id).unwrap();

@@ -278,6 +278,7 @@ impl<'a> Walk<'a> {
             return Some(HullMaterial::Own(Surface {
                 friction: number("2")?,
                 bounce: number("3")?,
+                density: number("1").unwrap_or(Surface::DEFAULT.density),
             }));
         }
         self.container
