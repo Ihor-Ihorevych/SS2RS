@@ -197,6 +197,8 @@ struct Voice {
     virtualized: bool,
     /// Frames left of a fade-out, and its length; `None` while playing normally.
     stop: Option<(u64, u64)>,
+    /// Frames done of a fade-in, and its length; `None` once it is at its own level.
+    rise: Option<(u64, u64)>,
     gain: [f32; 2],
     fresh: bool,
     /// A pause was asked for: the voice fades out over its next block and then holds its place.
@@ -216,6 +218,7 @@ impl Voice {
             cursor: 0.0,
             virtualized: false,
             stop: None,
+            rise: None,
             gain: [0.0; 2],
             fresh: true,
             pause_asked: false,
@@ -397,6 +400,18 @@ impl Mixer {
     /// Whether a voice is held (the pause has completed).
     pub fn is_paused(&self, voice: VoiceId) -> bool {
         self.voices.get(&voice).is_some_and(|v| v.paused)
+    }
+
+    /// Let a voice come up from silence over `fade_ms` milliseconds, counted from its first sound (a stream's from when its file is
+    /// open). Asked for before the voice's first block; nothing for a length that is not above 0, or a finished voice.
+    pub fn fade_in(&mut self, voice: VoiceId, fade_ms: f32) {
+        if !(fade_ms.is_finite() && fade_ms > 0.0) {
+            return;
+        }
+        let frames = self.ms_to_frames(fade_ms).max(1);
+        if let Some(v) = self.voices.get_mut(&voice) {
+            v.rise = Some((0, frames));
+        }
     }
 
     /// Stop a voice, fading out over `fade_ms` milliseconds (at least the declick time). Does nothing for a finished voice.
@@ -776,7 +791,14 @@ impl Mixer {
             } else {
                 virtual_count += 1;
             }
-            let target = target.unwrap_or([0.0; 2]);
+            let mut target = target.unwrap_or([0.0; 2]);
+            // A fade-in: this block climbs to the share of the level it is due by the block's end.
+            let rise = v
+                .rise
+                .map(|(done, total)| ((done + frames as u64).min(total), total));
+            if let Some((done, total)) = rise {
+                target = target.map(|g| g * (done as f64 / total as f64) as f32);
+            }
             if v.fresh {
                 // A new voice starts at its gain (with the declick fade-in below) rather than ramping from zero over the block.
                 v.gain = [0.0; 2];
@@ -826,6 +848,7 @@ impl Mixer {
                 v.fresh = true;
             } else {
                 v.gain = target;
+                v.rise = rise.filter(|(done, total)| done < total);
             }
             if v.pause_asked {
                 v.paused = true;
