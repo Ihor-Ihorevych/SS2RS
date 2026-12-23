@@ -12,6 +12,8 @@ mod author.
 
 ### Added
 
+- Far things now disappear where the original makes them disappear: every model is gone past its own distance (a Kleer at 150 m, the swamp's trees at 30 to 250 m) after fading out over its last metres, and the quality settings move that distance.
+- Developer console: change the sound volumes and "Max sounds" with the original's variable names, `play <path>` hears a sound of the game, and `sfxInfo` (or `snd_show_info 1`) shows the sound device, voices and underruns.
 - `ss2-app --gpu-report` prints your graphics cards, what each offers and what the game asks of them, then exits; if the card runs out of memory or the driver refuses something while a level loads, the log now says so plainly.
 - Developer console: `r_gpu_times 1` shows how long your graphics card spends on each part of the picture (world, bloom, interface and so on); `SS2_FRAME_STATS=1` logs the same.
 - Options, Video: the anti-aliasing box now lists only the multisampling your graphics card really has (up to 16x) and a new FXAA choice that smooths edges without multisampling; each choice takes effect when the next level loads.
@@ -50,9 +52,12 @@ mod author.
 
 - The dead skeleton, the mutilated Gnaar and a rope are hit and walked against where they are drawn, the props of the models a level stores itself now collide, and props set to be active fall at level start if nothing holds them (T09-154).
 - How heavy a crate or barrel you can shove now depends on what it and the floor are made of, so many heavier ones give way; thrown enemies no longer bounce off walls.
+- A crate or another loose thing put on a moving platform rides on it, and things slide when the platform starts or stops too sharply for them.
+- Auto-aim now measures from the whole body of an enemy, turned the way it faces, and it can choose an enemy's solid projectile (a rocket, a fireball) under the crosshair (T09-240).
 - An enemy that blows up as it dies hurts you even when another enemy stands between, as in the original, and the auto-aim can choose an enemy behind another character.
 - A character that a charging enemy of the other side runs into turns on it, as in the original.
 - Lava and other periodic killers no longer break the props that stand in them: as in the original, they hurt only characters and players.
+- The invisible barriers that stop an enemy on foot now also stop it when it is thrown, and stop its body when it dies, as in the original.
 - Enemies fall away from the shot that kills them. One shot from the front used to drop on its face, towards you.
 - In co-op a dead teammate falls with the character's own death animation instead of tipping over like a board.
 - The big spider mechs and the ZumZum boss play their spawning animation when they release their young, which come out at the moment the animation shows; the ZumZum and the mask turrets now send out their spawn from themselves.

@@ -30,7 +30,8 @@
 //!   box for a floor and remembers which part ([`Riding`]); an item's body that comes to rest on
 //!   one does too. Every tick the part's motion since ([`GameplayWorld::mover_part_matrix`] now
 //!   against then) carries them: the place a puppet is drawn and hit at, and the place an item is
-//!   drawn and picked up at. The player's walker rides one too (T07-056: `PlaySession` carries it
+//!   drawn and picked up at. An item and a loose prop
+//!   (T09-248) go along only as far as friction takes them ([`crate::free_body::FreeBody`]). The player's walker rides one too (T07-056: `PlaySession` carries it
 //!   by `ss2_physics::controller::Walker::ride`, a slide that cannot go through a wall). The level data parents no door, puppet, item or spawner to a mover
 //!   (none in any campaign or multiplayer level), so standing on a part is the only way anything
 //!   rides one.

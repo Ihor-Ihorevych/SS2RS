@@ -14,6 +14,8 @@
 //! A **rolling ball** flies the same arc (T09-250) and rolls on from where it lands with the speed it
 //! had over the ground.
 //!
+//! The barrier fields that stop the puppet on its feet stop it in the air (T09-251).
+//!
 //! **Stand-ins, labelled.** A spawner's launch has no air control (a launch pad's throw has,
 //! [`crate::puppet_air`], T09-253); a thrown puppet passes through the other puppets; a flier
 //! (its own motor takes over at once) is not carried by its launch velocity.
@@ -25,6 +27,7 @@ use ss2_physics::query::SpatialQuery;
 use ss2_sim::EntityId;
 
 use super::GameplayWorld;
+use super::barriers::Mover;
 use super::force_field_glue::LiveField;
 use crate::free_body::{FreeBody, Surface, auto_fall_position};
 use crate::hull::Hull;
@@ -121,6 +124,7 @@ impl GameplayWorld {
         let gravity = self.gravity;
         // T09-380: the force fields push a puppet in the air.
         let fields = self.force_fields_now();
+        let walls = self.barrier_set();
         let mut done = Vec::new();
         let mut moved = Vec::new();
         let mut landed = Vec::new();
@@ -169,8 +173,9 @@ impl GameplayWorld {
             }
             let middle = Vec3::Y * ((hull.bottom + hull.top) * 0.5);
             let over_ground = flight.body.velocity() * Vec3::new(1.0, 0.0, 1.0);
+            let mode = self.barriers.mode_of(id);
             flight.at = flight.body.step(
-                physics,
+                &walls.around(physics, Mover::Puppet(mode)),
                 &hull,
                 middle,
                 flight.at,

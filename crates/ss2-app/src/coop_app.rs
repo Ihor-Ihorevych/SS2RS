@@ -364,6 +364,7 @@ impl CoopApp {
                     let p = session.prediction_stats();
                     tracing::info!(
                         corrections = p.corrections,
+                        hit_fixes = p.hit_fixes,
                         snaps = p.snaps,
                         checks = p.checks,
                         max_error = p.max_error,

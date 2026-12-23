@@ -23,7 +23,8 @@
 //!   `foreach` variable goes to whichever of the two has it, the thread first, otherwise to the
 //!   thread. So two loops of `i` in two threads (`4_4_bossarena`'s `VulnerabilityControl`: its
 //!   `Main` and its `Invulnerable` handler) count apart, while a declared `global var` is seen by
-//!   every thread of the instance.
+//!   every thread of the instance. `foreach` passes over a member of its group that is gone when its
+//!   turn comes (T09-272).
 //! * **`This`** belongs to a thread. `Run Obj.Function` starts the function of the running
 //!   thread's program as a new thread of the **same instance** with `This` = `Obj` (one more
 //!   thread of the caller's interpreter, whatever `Obj` is: a puppet, a flower, another macro
@@ -241,6 +242,14 @@ pub trait MacroHost {
 struct Root {
     function: usize,
     handler: Option<usize>,
+}
+
+/// The next member of a `foreach`'s group from place `from` on, and its place: one that is gone when
+/// its turn comes is passed over (T09-272).
+fn next_member(items: &[EntityId], from: usize, host: &dyn MacroHost) -> Option<(usize, EntityId)> {
+    (from..items.len())
+        .map(|at| (at, items[at]))
+        .find(|&(_, member)| !host.is_gone(member))
 }
 
 /// How to get from a block to one of its statement's nested blocks: the statement index and which
@@ -1376,15 +1385,15 @@ impl MacroRuntime {
                         .read(scope, collection)
                         .map(MacroValue::entities)
                         .unwrap_or_default();
-                    if let Some(&first) = items.first() {
-                        self.assign_loop(scope, var.clone(), MacroValue::Entity(first));
+                    if let Some((at, member)) = next_member(&items, 0, host) {
+                        self.assign_loop(scope, var.clone(), MacroValue::Entity(member));
                         self.push(
                             id,
                             (index, 0),
                             FrameKind::Foreach {
                                 var: var.clone(),
                                 items,
-                                next: 1,
+                                next: at + 1,
                             },
                         );
                     }
@@ -1467,8 +1476,8 @@ impl MacroRuntime {
         match &mut frame.kind {
             FrameKind::Plain => {}
             FrameKind::Foreach { var, items, next } => {
-                if let Some(&item) = items.get(*next) {
-                    *next += 1;
+                if let Some((at, item)) = next_member(items, *next, host) {
+                    *next = at + 1;
                     frame.pc = 0;
                     let var = var.clone();
                     self.assign_loop(scope, var, MacroValue::Entity(item));

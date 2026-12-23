@@ -1809,6 +1809,47 @@ impl Renderer {
         self.world.set_skinned_mesh_lod(mesh, lod)
     }
 
+    /// Give `mesh` its model's cull distance and fade-out (RFC 0013 amendment 53, T04-024c;
+    /// `ss2_render_api::model_cull`): a placement of it is drawn only within the distance (judged from the model's box),
+    /// fading out over the last metres, and a placement given its own values with [`Renderer::set_placement_culls`] takes
+    /// them. Call it before the batches that use the mesh are given to [`Renderer::set_world`]; a mesh never given this
+    /// is drawn at every distance.
+    ///
+    /// # Errors
+    /// [`RenderError`] for a handle that is stale or unknown.
+    pub fn set_mesh_cull(
+        &mut self,
+        mesh: MeshHandle,
+        cull: ss2_render_api::model_cull::MeshCull,
+    ) -> Result<(), RenderError> {
+        self.world.set_mesh_cull(mesh, cull)
+    }
+
+    /// [`Renderer::set_mesh_cull`] for a skinned mesh: the draws that use it fade out and are gone at the distance.
+    ///
+    /// # Errors
+    /// [`RenderError`] for a handle that is stale or unknown.
+    pub fn set_skinned_mesh_cull(
+        &mut self,
+        mesh: SkinnedMeshHandle,
+        cull: ss2_render_api::model_cull::MeshCull,
+    ) -> Result<(), RenderError> {
+        self.world.set_skinned_mesh_cull(mesh, cull)
+    }
+
+    /// The placements that carry a cull distance or a fade length of their own (RFC 0013 amendment 53), by their
+    /// model-to-world matrix: a static instance placed by exactly that matrix takes the values, which can only shorten
+    /// its mesh's distance. Replaces the earlier list; call it before [`Renderer::set_world`].
+    pub fn set_placement_culls(
+        &mut self,
+        placements: &[(
+            ss2_core::math::Mat4,
+            ss2_render_api::model_cull::PlacementCull,
+        )],
+    ) {
+        self.world.set_placement_culls(placements);
+    }
+
     /// Set the quality's `lod_bias` (-1 to 3; [`ss2_render_api::quality::QualitySettings::lod_bias`]): every model is
     /// judged at 2 to the power of it times its distance, so a higher bias draws coarser levels sooner and 0 is the
     /// original's own distances. It takes effect on the next frame. A caller that has the original's multiplier

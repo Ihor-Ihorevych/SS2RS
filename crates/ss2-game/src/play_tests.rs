@@ -3766,13 +3766,21 @@ fn a_pickup_goes_to_the_player_who_touches_it() {
 /// T09-785: an enemy's projectile `ahead` metres before the player's eye, hanging there, with
 /// `health` hit points.
 fn enemy_missile(s: &mut PlaySession, owner: TargetId, ahead: f32, health: f32) -> ProjectileId {
+    missile_of_radius(s, owner, ahead, health, 0.3)
+}
+
+/// [`enemy_missile`] with a body of `radius` (0: not solid).
+fn missile_of_radius(
+    s: &mut PlaySession,
+    owner: TargetId,
+    ahead: f32,
+    health: f32,
+    radius: f32,
+) -> ProjectileId {
     let camera = s.aim_camera();
     let class = ProjectileClass {
         source: crate::combat_fx::ProjectileSource::NONE,
-        shot_down: crate::shot_down::ShotDown {
-            health,
-            radius: 0.3,
-        },
+        shot_down: crate::shot_down::ShotDown { health, radius },
         life_time: 1000.0,
         ..test_projectile(0.0, 0.0)
     };
@@ -3908,4 +3916,95 @@ fn a_piercing_ball_kills_an_enemy_and_flies_on() {
             assert!(p.z < middle.z - 1.0, "it flew on: {p}");
         }
     }
+}
+
+/// T09-240: the box is the one round the body's hulls, turned with the body, not the upright
+/// capsule of the movement hull.
+#[test]
+fn auto_aim_grows_its_margin_round_the_body_s_own_box() {
+    let long_body: std::sync::Arc<[crate::hull::Primitive]> = [crate::hull::Primitive {
+        kind: 1,
+        centre: Vec3::new(0.0, 0.5, 0.0),
+        axes: [Vec3::X, Vec3::Y, Vec3::Z],
+        size: [1.0, 1.0, 6.0],
+        part: 0,
+    }]
+    .into();
+    // 2.5 m to the side of the ray: a body 6 m long reaches it when it lies across the view.
+    let chosen = |yaw: f32| {
+        let mut s = session();
+        let id = spawn_auto_aim_foe(&mut s, 8.0, 2.5);
+        s.set_auto_aim_hands(true);
+        let across = Quat::from_rotation_arc(Vec3::Z, s.camera().rotation * Vec3::X);
+        let puppet = s.gameplay.puppet_mut(id).unwrap();
+        puppet.solids = long_body.clone();
+        puppet.model_transform = ss2_core::math::Mat4::from_rotation_translation(
+            Quat::from_rotation_y(yaw) * across,
+            puppet.position,
+        );
+        s.auto_aimed().is_some()
+    };
+    assert!(chosen(0.0), "its length reaches the ray");
+    assert!(
+        !chosen(std::f32::consts::FRAC_PI_2),
+        "its narrow side does not"
+    );
+}
+
+/// T09-240: an evil puppet's solid projectile under the view ray is chosen, hit points or none;
+/// one the ray only passes, a magic one and one of nobody evil are not.
+#[test]
+fn auto_aim_chooses_an_enemy_s_solid_projectile_under_the_view_ray_only() {
+    use crate::projectile::DamageTarget as _;
+    let mut s = session();
+    run(&mut s, &PlayInput::default(), 0.5);
+    let enemy = spawn_auto_aim_foe(&mut s, 30.0, 20.0);
+    let owner = s.gameplay.puppet(enemy).unwrap().target_id();
+    s.set_auto_aim_hands(true);
+    assert_eq!(s.auto_aimed(), None);
+    enemy_missile(&mut s, owner, 6.0, 0.0);
+    let at = s.projectiles.positions().next().unwrap();
+    let aimed = s.auto_aimed().unwrap();
+    assert_eq!((aimed.shoot_point, aimed.entity), (at, enemy));
+    s.gameplay.puppet_mut(enemy).unwrap().alignment = crate::entities::Alignment::Good;
+    assert_eq!(s.auto_aimed(), None, "its owner is not an enemy");
+
+    // A dead shooter's projectile is still an enemy's.
+    let puppet = s.gameplay.puppet_mut(enemy).unwrap();
+    (puppet.alignment, puppet.alive) = (crate::entities::Alignment::Evil, false);
+    assert_eq!(s.auto_aimed().map(|a| a.shoot_point), Some(at));
+
+    // One ray: whichever of the projectile and the puppet it meets first.
+    for (ahead, first) in [(6.0, true), (20.0, false)] {
+        let mut s = session();
+        run(&mut s, &PlayInput::default(), 0.5);
+        let enemy = spawn_auto_aim_foe(&mut s, 12.0, 0.0);
+        let puppet = s.gameplay.puppet(enemy).unwrap();
+        let (owner, body) = (puppet.target_id(), puppet.shoot_target());
+        s.set_auto_aim_hands(true);
+        enemy_missile(&mut s, owner, ahead, 5.0);
+        let at = s.projectiles.positions().next().unwrap();
+        let aimed = s.auto_aimed().unwrap();
+        assert_eq!(aimed.shoot_point, if first { at } else { body });
+    }
+
+    // A magic one has no body to aim at.
+    let mut magic = session();
+    run(&mut magic, &PlayInput::default(), 0.5);
+    let enemy = spawn_auto_aim_foe(&mut magic, 30.0, 20.0);
+    let owner = magic.gameplay.puppet(enemy).unwrap().target_id();
+    magic.set_auto_aim_hands(true);
+    missile_of_radius(&mut magic, owner, 6.0, 0.0, 0.0);
+    assert_eq!(magic.auto_aimed(), None);
+
+    // No margin: the ray has to meet the body itself (0.3 m).
+    let mut wide = session();
+    run(&mut wide, &PlayInput::default(), 0.5);
+    let enemy = spawn_auto_aim_foe(&mut wide, 30.0, 20.0);
+    let owner = wide.gameplay.puppet(enemy).unwrap().target_id();
+    wide.set_auto_aim_hands(true);
+    enemy_missile(&mut wide, owner, 6.0, 5.0);
+    let camera = wide.camera();
+    wide.look_at(camera.position + camera.forward() * 6.0 + camera.rotation * Vec3::X);
+    assert_eq!(wide.auto_aimed(), None);
 }
