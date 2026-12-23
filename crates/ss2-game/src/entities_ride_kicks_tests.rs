@@ -774,3 +774,93 @@ fn a_ball_its_spawner_throws_flies_and_rolls_on_where_it_lands() {
     let v = puppet.vigour.velocity();
     assert!((v - Vec3::new(0.0, 0.0, -6.0)).length() < 0.5, "{v}");
 }
+
+/// The walker of [`walker_and_crate`] made a boss as wide as a house (its model hull is 10 m in
+/// radius) with one part: a box 2 m a side at `part` from its origin.
+fn boss_with_part(health: i32, part: Vec3) -> (GameplayWorld, EntityId, EntityId) {
+    use crate::hull::Primitive;
+    let (mut world, boss, crate_id) = walker_and_crate(health);
+    let puppet = world.puppets.get_mut(&boss).unwrap();
+    puppet.script.boss = true;
+    puppet.hull = Hull {
+        radius: 10.0,
+        bottom: 0.0,
+        top: 10.0,
+        reach: 10.0,
+    };
+    puppet.solids = vec![Primitive {
+        kind: 1,
+        centre: part,
+        axes: [Vec3::X, Vec3::Y, Vec3::Z],
+        size: [2.0, 2.0, 2.0],
+        part: 1,
+    }]
+    .into();
+    assert!(puppet.walks_free());
+    (world, boss, crate_id)
+}
+
+/// T09-262: a boss too wide for one capsule breaks what its part touches: a crate against the part
+/// of it that walks into it.
+#[test]
+fn a_wide_boss_breaks_the_crate_its_part_walks_into() {
+    // The part reaches to 0.2 m of the crate (which is 1.2 m ahead, 1 m wide).
+    let (mut world, boss, _) = boss_with_part(400, Vec3::new(0.0, 1.0, -0.2));
+    walk(&mut world, boss, 1.0);
+    assert_eq!(world.sync_deaths(), 0, "too slow");
+    walk(&mut world, boss, 6.0);
+    assert_eq!(world.sync_deaths(), 1, "broken");
+}
+
+/// T09-262: the same crate inside the boss's 10 m capsule but far from every part of it is not
+/// touched, as it was when the touch was measured to the capsule.
+#[test]
+fn a_wide_boss_spares_what_none_of_its_parts_touches() {
+    let (mut world, boss, _) = boss_with_part(400, Vec3::new(8.0, 1.0, 0.0));
+    walk(&mut world, boss, 6.0);
+    walk(&mut world, boss, 6.0);
+    assert_eq!(world.sync_deaths(), 0);
+    assert_eq!(world.prop_count(), 1);
+}
+
+/// T09-262: and the characters of the other side it touches are kicked, the others left.
+#[test]
+fn a_wide_boss_kicks_a_character_only_where_a_part_reaches() {
+    let (mut world, boss, victim) = walker_and_victim(walker_kick(), 500);
+    {
+        use crate::hull::Primitive;
+        let puppet = world.puppets.get_mut(&boss).unwrap();
+        puppet.script.boss = true;
+        puppet.hull = Hull {
+            radius: 10.0,
+            bottom: 0.0,
+            top: 10.0,
+            reach: 10.0,
+        };
+        puppet.solids = vec![Primitive {
+            kind: 1,
+            centre: Vec3::new(8.0, 1.0, 0.0),
+            axes: [Vec3::X, Vec3::Y, Vec3::Z],
+            size: [2.0, 2.0, 2.0],
+            part: 1,
+        }]
+        .into();
+    }
+    walk(&mut world, boss, 6.0);
+    assert_eq!(
+        world.puppet(victim).unwrap().health,
+        500.0,
+        "no part is near him"
+    );
+    // A part that reaches him.
+    world.puppets.get_mut(&boss).unwrap().solids = vec![crate::hull::Primitive {
+        kind: 1,
+        centre: Vec3::new(0.0, 1.0, -0.2),
+        axes: [Vec3::X, Vec3::Y, Vec3::Z],
+        size: [2.0, 2.0, 2.0],
+        part: 1,
+    }]
+    .into();
+    walk(&mut world, boss, 6.0);
+    assert_eq!(world.puppet(victim).unwrap().health, 450.0);
+}

@@ -1490,7 +1490,9 @@ impl ResolveFiles {
 /// The widest hull radius, metres, a boss has and still collides with the scenery as any character does
 /// (T09-262). At the size they are placed: Kleerofski's is 3.0 m (one capsule), ZumZum's 5.3 m, the
 /// Transformer's 8.3 m (a hanging prop of its arena stops it for good), Prince Chan's 13 m and Kwongo's
-/// 129 m.
+/// 129 m. A wider one is not stopped by the scenery and is not in the crowd (the characters walk
+/// through it), but what it kicks and breaks is measured to its own parts' hulls
+/// (`entities_ride_kicks`, T09-262).
 const ORDINARY_BOSS_RADIUS: f32 = 3.5;
 
 /// What a puppet model's default mechanism gives: the hull it collides with, every primitive
