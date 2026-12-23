@@ -3819,18 +3819,17 @@ fn mask_uv_map(material: &Material) -> Option<u32> {
         })
 }
 
-/// Append one surface's texture coordinates from the stream with map id `uv_map` (else the first) to `uvs`, one per
-/// vertex (zero where the stream is missing or not finite).
+/// Append one surface's texture coordinates from the stream with map id `uv_map` to `uvs`, one per vertex (zero where a
+/// value is missing or not finite). A surface that has no such stream is read at its vertices' own positions, across and
+/// up, as the original does (T04-138: the painted windows of Mdigbo's house groups name a map the mesh lacks; on the
+/// first stream, their lightmap's, one window's black middle covered whole walls).
 fn append_uv_stream(uvs: &mut Vec<[f32; 2]>, surface: &Surface, uv_map: Option<u32>) {
-    let stream = uv_map
-        .and_then(|id| surface.uv_map_ids.iter().position(|m| *m == id))
-        .filter(|i| *i < surface.uv_sets.len())
-        .unwrap_or(0);
-    let set = surface.uv_sets.get(stream);
-    uvs.extend((0..surface.positions.len()).map(|i| {
-        set.and_then(|u| u.get(i))
-            .copied()
-            .filter(|u| u.iter().all(|c| c.is_finite()))
+    let finite = |uv: [f32; 2]| Some(uv).filter(|u| u.iter().all(|c| c.is_finite()));
+    let named = uv_map.and_then(|id| surface.uv_map_ids.iter().position(|m| *m == id));
+    let set = named.and_then(|i| surface.uv_sets.get(i));
+    uvs.extend(surface.positions.iter().enumerate().map(|(i, p)| {
+        set.map_or(Some([p[0], p[1]]), |set| set.get(i).copied())
+            .and_then(finite)
             .unwrap_or([0.0, 0.0])
     }));
 }

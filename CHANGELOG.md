@@ -33,6 +33,7 @@ mod author.
 ### Fixed
 
 - The ivy hanging from the platforms and fences of Branchester and Woodstock is green, not black.
+- The lower walls of some houses in M'digbo's suburbs show their stone and openings; they were solid black.
 - The flags in Prince Chan's arena show their cloth and pattern, and lamps, light panels and bouncers their own colour, instead of plain grey.
 - Co-op: things that fall or are thrown move smoothly for the players who join, and enemies on a moving lift stand on it.
 - No more hitch when something shiny or glowing of a new kind comes into view for the first time: its shaders are prepared while the level loads.
