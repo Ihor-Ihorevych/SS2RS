@@ -177,7 +177,8 @@ before any of the below ever runs):
 6. **Death and kill credit.** If, after step 5, health is now 0 or below: the puppet's death damage
    type and current placement are recorded (already documented as `en_dmtDeathDamageType`/
    `en_qvDeathPlacement` in `puppet-entity-classes.md`'s member table — this page locates *where*
-   they are written); the puppet leaves any ride it is in first, then `DoDying` runs (its own rules
+   they are written); the puppet leaves any ride it is in first, then `DoDying` runs: through the brain's
+   `OnShouldDie` when the puppet has a brain (`brain-classes.md`), directly when it has none (its own rules
    are `puppet-entity-classes.md` section 8, unchanged by this page). If the dealer is itself a
    puppet entity (as opposed to the world, an environment hazard, or no dealer), its own operating
    player brain — if it has one — is notified through `CPlayerBrainEntity::OnIKilledPuppet`. This is
