@@ -90,6 +90,9 @@ pub struct WeightedDebris {
     pub toughness: u32,
     /// Whether the piece breaks when its time is up (`.40`).
     pub explode_on_timer: bool,
+    /// `DebrisCollision` (`.20`): 0 meets nothing, 1 solids only, 2 (obsolete, unused) characters until it
+    /// stops, 3 everything. 0 when the file has none.
+    pub collision: u32,
 }
 
 /// One `CDFXDebris` of a destruction configuration.
@@ -407,6 +410,9 @@ fn weighted_debris(c: &Container<'_>, d: &Decoded, effect: &Value) -> Vec<Weight
                     .filter_map(Value::as_ref_id)
                     .filter_map(|id| external(c, id))
                     .find(|path| path.to_ascii_lowercase().ends_with(".pfx")),
+                collision: member(d, item, "CWeightedModel", "20")
+                    .and_then(Value::as_i64)
+                    .map_or(0, |v| u32::try_from(v).unwrap_or(0)),
                 toughness: member(d, item, "CWeightedModel", "21")
                     .and_then(Value::as_i64)
                     .map_or(4, |v| u32::try_from(v).unwrap_or(4)),

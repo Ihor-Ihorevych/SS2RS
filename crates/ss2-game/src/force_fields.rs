@@ -29,20 +29,26 @@
 //! * not pushed (default 1, and no pair with the empty category): `item_no_gravity` (a floating
 //!   pickup), `debris_with_solids`, the detectors, `killer`, `bouncer`, `barrier` and the rays.
 //!
-//! What is done here for each: the player, free props, items, grenades (the projectiles that
-//! fall), corpses and the puppets in the air are pushed and dragged over their mass; a puppet
+//! What is done here for each: the player, free props, items, projectiles, the pieces of broken
+//! models that collide with everything, corpses and the puppets in the air are pushed and
+//! dragged over their mass; a puppet
 //! that walks is lifted by a field whose push up beats the pull of gravity on it (it then flies,
 //! [`lifts_off`]). A body that lies on a floor does not slide unless the push beats its weight's
 //! friction ([`beats_floor_friction`]), as for props.
 //!
+//! **Projectiles** (T09-415): the original sets a projectile's velocity at its launch and then
+//! only while a homing one steers at a target, so rockets and bolts are pushed like grenades and
+//! a steering one keeps its course. **Debris** (T09-415): a piece's `DebrisCollision` says whether
+//! a field meets it; most pieces collide with solids only. **Fliers** are bodies on a motor joint
+//! that drives them to their wished velocity with a force of mass times acceleration; no flier of
+//! the campaign's four worlds with fields was found placed in one, so they are not swept.
+//!
 //! **Stand-ins**: a walking puppet or the player on the floor is not swept along: the river's
 //! 20 m/s^2 is under the walker's ground friction (57) and acceleration (47), and the original
-//! drives its legs with a motor stronger than the push. Items weigh [`ITEM_MASS`] and grenades
-//! [`PROJECTILE_MASS`] (their models' masses are not read); a corpse drifts only while it is in
-//! a field and is not stopped by walls; debris pieces are not pushed (the pieces do not keep
-//! their collision mode, `debris_with_all` or `debris_with_solids`, which the destruction
-//! files carry); the projectiles that do not fall (rockets, bolts) fly by their own engine and
-//! are not pushed; fliers (aircraft, flying bosses) are held by their own flight motor.
+//! drives its legs with a motor stronger than the push. Items weigh [`ITEM_MASS`] (their models'
+//! masses are not read), a projectile with no mechanism [`PROJECTILE_MASS`]; a corpse drifts only
+//! while it is in a field and is not stopped by walls; a piece with no mechanism and a tool that
+//! flew off a character are not pushed; fliers are not pushed.
 //!
 //! Sim-safe: deterministic, no clock, no hash maps.
 
@@ -55,7 +61,7 @@ pub const SPIN_KEPT: f32 = 0.99;
 
 /// What an item weighs in a field, kilograms (**stand-in**: its model's mass is not read).
 pub const ITEM_MASS: f32 = 10.0;
-/// What a grenade weighs in a field, kilograms (**stand-in**).
+/// What a projectile with no mass of its own weighs in a field, kilograms (**stand-in**).
 pub const PROJECTILE_MASS: f32 = 5.0;
 /// What a corpse weighs in a field when its puppet's mass is not at hand, kilograms.
 pub const CORPSE_MASS: f32 = 100.0;

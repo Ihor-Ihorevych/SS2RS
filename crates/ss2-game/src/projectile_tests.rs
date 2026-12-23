@@ -55,6 +55,7 @@ fn rocket_class(speed: f32) -> ProjectileClass {
         body: crate::free_body::Surface::DEFAULT,
         source: crate::combat_fx::ProjectileSource::NONE,
         falls_under_gravity: false,
+        mass: 0.0,
         homing: false,
         add_shooter_velocity: false,
         horizontal_launch: false,
@@ -89,6 +90,7 @@ fn grenade_class(life_time: f32) -> ProjectileClass {
         body: crate::free_body::Surface::DEFAULT,
         source: crate::combat_fx::ProjectileSource::NONE,
         falls_under_gravity: true,
+        mass: 0.0,
         homing: false,
         add_shooter_velocity: false,
         horizontal_launch: false,
@@ -892,6 +894,7 @@ fn a_bouncing_projectile_bounces_off_a_bare_wall_until_its_life_time() {
         piercing: Default::default(),
         source: crate::combat_fx::ProjectileSource::NONE,
         falls_under_gravity: false,
+        mass: 0.0,
         ..grenade_class(5.0)
     };
     let mut world = ProjectileWorld::new();
@@ -1286,14 +1289,35 @@ fn a_pierced_prop_is_dealt_enough_to_break_and_no_more_than_that() {
 }
 
 #[test]
-fn push_falling_changes_a_grenade_and_leaves_a_rocket_alone() {
+fn a_push_stays_on_a_grenade_and_on_a_rocket() {
     let mut world = ProjectileWorld::new();
     let grenade = world.spawn(basic_spawn(grenade_class(5.0), Vec3::ZERO, Vec3::NEG_Z));
-    let rocket = world.spawn(basic_spawn(rocket_class(30.0), Vec3::X, Vec3::NEG_Z));
-    let before_rocket = world.velocity(rocket).unwrap();
-    world.push_falling(|_, v| Some(v + Vec3::new(7.0, 0.0, 0.0)));
+    let mut class = rocket_class(30.0);
+    class.mass = 10.0;
+    let rocket = world.spawn(basic_spawn(class, Vec3::X, Vec3::NEG_Z));
+    let masses = std::cell::RefCell::new(Vec::new());
+    world.push_free(|_, v, mass| {
+        masses.borrow_mut().push(mass);
+        Some(v + Vec3::new(7.0, 0.0, 0.0))
+    });
     assert!((world.velocity(grenade).unwrap().x - 7.0).abs() < 1e-4);
-    assert_eq!(world.velocity(rocket).unwrap(), before_rocket);
+    assert!((world.velocity(rocket).unwrap().x - 7.0).abs() < 1e-4);
+    assert_eq!(masses.into_inner(), [0.0, 10.0]);
+}
+
+#[test]
+fn a_push_is_lost_on_a_homing_projectile_that_steers() {
+    let mut world = ProjectileWorld::new();
+    let mut class = rocket_class(30.0);
+    class.homing = true;
+    let mut aimed = basic_spawn(class, Vec3::ZERO, Vec3::NEG_Z);
+    aimed.homing_target = Some(TargetId(7));
+    let steering = world.spawn(aimed);
+    let idle = world.spawn(basic_spawn(class, Vec3::X, Vec3::NEG_Z));
+    let before = world.velocity(steering).unwrap();
+    world.push_free(|_, v, _| Some(v + Vec3::new(7.0, 0.0, 0.0)));
+    assert_eq!(world.velocity(steering).unwrap(), before);
+    assert!((world.velocity(idle).unwrap().x - 7.0).abs() < 1e-4);
 }
 
 // ---------------------------------------------------------------------------------------------
