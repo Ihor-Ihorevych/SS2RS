@@ -20,7 +20,7 @@ Prerequisites: [`mechanism-classes-triggers.md`](mechanism-classes-triggers.md),
 
 - **Code.** `CSecretEntity`: `SetState`, `MarkFulfilled`, `StateFulfilled`, `SendSecretFulfilledNotification`, `OnNetricsaIconAppeared`, `SpeechFinished`, `ContributeToGameTotalStats`, `OnShutDown`, `OnDelete`, `PreSendUpdate`, `PostReceiveUpdate`, `OnCreate` (head); `CMissionObjectiveEntity`: `Activate`, `MarkDone`, `MarkFailed`, `SetState`, `StateActivate`, `StateAccomplished`, `StateFailed`, `SendAccomplishedNotification`, `SendFailedNotification`, the three `OnNetricsaIconAppearedAfter...`, `SpeechFinished`, `OnShutDown`, `PreSendUpdate`, `PostReceiveUpdate`, `OnCreate`; `CNavigationalBeaconEntity`: `AddBeacon`, `SetCurrentBeacon`, `OnCreate`; `CWorldInfoEntity`: `CollectSecretEntities`, `CollectMissionObjectives`, `CollectNavigationalBeacons`, `DeactivateAllNavigationalBeacons`, `GetRenderingIndexForObjective`; `CGameInfoEntity`: `GenerateChapterSaveGame`, `RestoreSavedSecrets`, `RestoreSavedObjectivesAndNavBeacons`, `DisableChapterResurrection`, `OnBoot`; the HUD side: `CPuppetEntity::RenderMissionObjectives`, `RenderNavigationalBeacons`, `CPlayerPuppetEntity::GetBeaconsAndObjectivesFadeRatio`, `CPlayerBrainEntity::OnShowWayPoint`, `CNetricsaHudElement::RenderObjTextBox`, `CScannerHudElement::Render`. The two enumerations are static tables of the DLL (value, name); the member names were matched to byte positions in the binary's member tables (`en_`, `ep_`, `sed_`, `nbd_`, `mod_`, `scs_`, `gs_`). The game info's three "announce" slots were identified by their positions in the class's virtual table: the speech notification, the show-icon and the hide-icon functions.
 - **Data.** `python -I tools/re/secrets_objectives_verify.py` (about 10 minutes): all placed secrets, objectives and beacons and their records, member by member, and the per-world counts.
-- **Not checked.** Nothing was run. What `SpreadSpeechNotificaton`, `ShowNetricsaIconInternal` and the player's `OnSecretFulfilled` do to the player, the exact geometry of the HUD markers (the scanner's is in `hud-classes-special.md` section 3), the sort order of the Netricsa page on real data.
+- **Not checked.** Nothing was run. The sort order of the Netricsa page on real data (the player-side announcement is in section 7, the marker drawing in section 8, the scanner's in `hud-classes-special.md` section 3).
 
 ## Layout / rules
 
@@ -135,7 +135,8 @@ Per chapter record (`scs_asedSecretEntities`, `scs_anbdNavigationalBeacons`, `sc
 - **Which**: an objective in state 1 with its marker flag set; a beacon that is active. The position must project onto the screen.
 - **Distance colour**: with `d` the distance from the view, the marker's colour (objective `0xFF7F3F`, beacon yellow `0xFFFF00`) is blended in by `(d - near) / (far - near)`, at most 1 (near and far are the two global parameters of the rule above, 20 and 40; at or below near nothing is drawn). The Use-key fade ratio sets how opaque the colour is.
 - **Pulse**: `p = (sin(2 π t) + 1) / 2`, `t` the seconds since the Use key was last pressed (period **1 s**, `p` = 0.5 at the press). The crosshair picture is a square of side **size x p** (`ggp_pix...CrosshairSize`), and its colour goes from transparent white at `p` = 0 to the marker's colour at `p` = 1, so it grows and appears, then shrinks away.
-- **Distance text**: `%1 m`, the distance as a whole number (cut, not rounded), in the marker's distance colour, without the pulse, placed from the measured text size (where exactly relative to the picture was not read).
+- **Distance text**: `%1 m`, the distance as a whole number (cut, not rounded), in the marker's distance colour, without the pulse, **centred on the same screen point as the picture** (its measured width and height are halved).
+- **The colour carries over** (**high**: seen in the decompiled code and in the instruction listing): the Use-key fade sets one colour before the loop, and each drawn marker's distance blend starts from the colour **the previous one left**, not from that first value. So a marker between near and far also dims every marker drawn after it in the same list, however far away; objectives and beacons are two lists and do not affect each other.
 - **Netricsa list order**: the objectives are sorted by the HUD slot alone, **largest first**, with the C library's `qsort`; there is **no tie rule**, so two objectives of one slot come in no defined order.
 
 ## Invariants
@@ -148,7 +149,7 @@ Per chapter record (`scs_asedSecretEntities`, `scs_anbdNavigationalBeacons`, `sc
 ## Open questions
 
 1. **The announcement path inside the player**: answered (T01-345), section 7.
-2. **The geometry and numbers of the HUD markers**: answered (T01-346), section 8, but for the exact place of the distance text.
+2. **The geometry and numbers of the HUD markers**: answered (T01-346), section 8.
 3. **Run-time confirmation of the restore consequences** (found secrets after "Restart level" from a later chapter; the silent accomplish and fail of the retail data; the 7 s window of the Use key): **T01-174.**
 4. **The chapter link of these entities** (1 secret, 11 objectives and 15 beacons carry one) is not read by their own code, only by the boot rule (`chapter-restore.md` 3.3), which does not matter for them because they have no `OnBoot`. No question, listed for completeness.
 

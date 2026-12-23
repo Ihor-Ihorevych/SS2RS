@@ -141,7 +141,7 @@ Sum: 2+2+4+3+4+4+4+2+12+4+13+6+2+2+3+2+6+8 = **83**. Their slots are in `hud-cla
 ## Open questions
 
 1. **Netricsa statistics: answered (T01-188)**, see section 2 above: the exact 7-row order and translation keys of `RenderLevelStatistic`/`RenderStatisticLine` are confirmed, including that the difficulty row shows the enum's own name. **Netricsa background, left side, sign, description, objective box and shadow drawing stay open** (`RenderBackground`, `RenderLeftSide`, `RenderNetricsaSign`, `RenderLevelDescription`, `RenderObjTextBox`, `RenderShadow` were not read as wholes). **Scanner**: T01-189. **Weapon elements**: T01-190. **Damage, freezing, auto-aim, object action, saving, voting, online notification** drawing: answered (T01-191), section 4. **Queue elements** (accumulation windows, formats, `CTextQueue`): T01-192. **Run-time checks**: T01-193.
-2. The player getter is `IsAlive` and the option behind `she_iPosition` is the radar option (section 3). The game info time behind the saving element is still not named.
+2. The player getter is `IsAlive` and the option behind `she_iPosition` is the radar option (section 3). The game info member behind the saving element's 1 s is not named.
 3. The talker enumeration and the queue numbers: answered (T01-192), section 5. Who calls the player's `OnEnemyPurged` was not found.
 
 ## Test vectors
