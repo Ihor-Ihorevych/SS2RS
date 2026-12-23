@@ -501,13 +501,16 @@ impl HudView {
                 let icon = self.boss_icon.as_ref().and_then(|(_, icon)| *icon);
                 overlays::boss(m, &res, &mut self.frame, &name, ratio, icon);
             }
-            if let Some(prompt) = &self.prompt {
-                overlays::action_prompt(m, &res, &mut self.frame, prompt);
-            }
             overlays::power_ups(m, &res, &mut self.frame, &self.power_ups);
             for mark in &self.way_marks {
                 way_mark(&mut self.frame, m, &res, mark, self.way_pulse);
             }
+        }
+        // The use key's prompt, or over a cutscene's shot the one that says how to skip it (T10-021).
+        if (state.visible || state.on_camera)
+            && let (Some(m), Some(prompt)) = (&metrics, &self.prompt)
+        {
+            overlays::action_prompt(m, &res, &mut self.frame, prompt);
         }
         // T09-582: the icon is one of the elements drawn over a cutscene camera's shot too.
         if (state.visible || state.on_camera)
@@ -662,6 +665,14 @@ pub(crate) fn use_prompt(strings: &StringTable, use_key: &str) -> String {
     strings.translate_with(
         "ETRSObjectActionMessage.UseButtonToUse=Press {plcmdUse} to use",
         &[("plcmdUse", use_key)],
+    )
+}
+/// The prompt over a cutscene (T10-021): the original has none, so the text is ours; a mod or a translation can
+/// give `ETRSCutscene.PressToSkip`.
+pub(crate) fn skip_prompt(strings: &StringTable, fire_key: &str) -> String {
+    strings.translate_with(
+        "ETRSCutscene.PressToSkip=Press {plcmdFire} to skip",
+        &[("plcmdFire", fire_key)],
     )
 }
 /// The prompt over a locked door (`ETRSObjectActionMessage.TheDoorIsLocked`).
@@ -930,6 +941,7 @@ mod tests {
     fn the_prompts_name_the_bound_keys() {
         use crate::controls::{FIRE, KeyMap, USE};
         assert_eq!(ride_prompt(&StringTable::new(), "F"), "Press F to enter");
+        assert_eq!(skip_prompt(&StringTable::new(), "RT"), "Press RT to skip");
         assert_eq!(
             take_prompt(&StringTable::new(), "Enter"),
             "Press Enter to take"
