@@ -1,0 +1,71 @@
+//! The console's cheat commands (`ss2_game::cheats`, T10-134) applied to the level: in the single-player game only.
+//! A co-op game, hosted or joined, and a dedicated server allow none.
+
+use ss2_game::cheats::{CheatFlags, CheatRequest};
+use ss2_game::play::Mode;
+use ss2_ui::devconsole::LineKind;
+
+use super::{App, Phase};
+
+impl App {
+    /// One frame: what the cheat commands asked for, and the switches onto the session (a new level
+    /// or a loaded game is a new one).
+    pub(super) fn cheats_tick(&mut self) {
+        let locked = self.coop.is_some() || self.coop_wait || self.dedicated.is_some();
+        self.dev.cheats().set_locked(locked);
+        let requests = self.dev.cheats().take_requests();
+        let allowed = !locked && self.dev.cheats_on();
+        let Some(Phase::Playing(playing)) = &mut self.phase else {
+            // God and notarget are switches: they hold for the next level. The rest is not kept.
+            if requests
+                .iter()
+                .any(|r| !matches!(r, CheatRequest::SetGod(_) | CheatRequest::SetNotarget(_)))
+            {
+                self.dev.cheats().set_noclip_flag(false);
+                self.dev.print(
+                    "no level is running: nothing done".to_owned(),
+                    LineKind::Error,
+                );
+            }
+            return;
+        };
+        for request in requests {
+            let said = match request {
+                // The switches are put on the session below.
+                CheatRequest::SetGod(_) | CheatRequest::SetNotarget(_) => continue,
+                CheatRequest::SetNoclip(on) if playing.session.cheat_flying(on) => continue,
+                CheatRequest::SetNoclip(_) => Err("not while dead or at the wheel".to_owned()),
+                CheatRequest::Give { item, amount } => {
+                    playing
+                        .session
+                        .cheat_give(playing.weapons.as_mut(), &item, amount)
+                }
+                CheatRequest::KillAll => Ok(format!(
+                    "{} enemies killed",
+                    playing.session.cheat_kill_all()
+                )),
+                CheatRequest::SkipLevel if playing.session.cheat_skip_level() => continue,
+                CheatRequest::SkipLevel => Err("this level names no next level".to_owned()),
+                // The command itself refuses it (`Cheats::refuse_spawn`).
+                CheatRequest::Spawn { .. } => continue,
+            };
+            match said {
+                Ok(text) => self.dev.print(text, LineKind::Output),
+                Err(text) => self.dev.print(text, LineKind::Error),
+            }
+        }
+        let flags = if allowed {
+            self.dev.cheats().flags()
+        } else {
+            CheatFlags::default()
+        };
+        playing.session.set_cheats(flags.god, flags.notarget);
+        self.dev
+            .cheats()
+            .set_noclip_flag(playing.session.mode() == Mode::Fly);
+    }
+}
+
+#[cfg(test)]
+#[path = "app_cheats_tests.rs"]
+mod tests;

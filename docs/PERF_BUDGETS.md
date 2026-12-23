@@ -264,7 +264,7 @@ loaded` (what `LevelScene::memory` counts, by kind), and the `--level NAME --scr
 
 What a load does (unchanged by T02-021): it reads and parses the whole `.wld` (embedded models and every lit
 placement's lightmap with it), reads and builds every model the world places, then reads and converts every texture
-the materials, the sky and the crumbs name, all before the first frame. The app then reads the `.wld` again for its
+the materials, the sky and the crumbs name, all before the first frame. Until T02-045 the app then read the `.wld` again for its
 entity records (movers, script-hidden models, the gameplay entities). The first frame uploads everything to the GPU.
 
 Measured on 2026-12-10 with the release profile, 640 x 360 offscreen shots, Windows 11, 12th Gen Intel Core i5-12450HX
@@ -292,6 +292,14 @@ Findings:
 - **Not measured:** the interactive app (a window), the sound bank's decoded sounds, GPU memory, and a low-RAM
   machine. The load itself still holds every decoded texture until the first frame (the peak during the load phase
   is unchanged); the follow-ups in `docs/roadmap/T02-data-formats.md` stream them to the GPU during the load.
+
+**One read and one decode per load (T02-045).** The app now reads and decodes the `.wld` once: the scene, what
+movers and scripts carry out of the baked batches, the gameplay entities (on a second thread, T07-091) and the
+navigation mesh all come from that one decoded file, which is dropped before the models and textures are read
+unless the entity spawn is still running. Before, one load read the file three times and decoded it up to eight
+times. Measured on 2026-12-23 on the same laptop with a temporary test that calls the interactive app's whole load
+(collision, session and particle effects included, no GPU upload) on `1_1_jungle` four times in one process,
+release profile, median of runs 2 to 4: **3.81 s before, 2.37 s after**. Peak memory was not measured.
 
 ## 6. Regression policy
 

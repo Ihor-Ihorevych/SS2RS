@@ -134,13 +134,24 @@ pub fn read_model(bytes: &[u8]) -> Option<ModelDestruction> {
                 member(&decoded, s, "CResource", "1").and_then(Value::as_i64) == Some(1)
             })
     })?;
-    let s = main.value.as_struct()?;
+    read_object(&container, &decoded, main.id)
+}
+
+/// [`read_model`] of the model configuration `configuration` of a decoded file (T09-154: a model
+/// stored in a world).
+#[must_use]
+pub(crate) fn read_object(
+    container: &Container<'_>,
+    decoded: &Decoded,
+    configuration: u32,
+) -> Option<ModelDestruction> {
+    let s = decoded.object(configuration)?.value.as_struct()?;
     let corner = |box3: &Struct, i: &str| {
-        member(&decoded, box3, "Box3f", i)
+        member(decoded, box3, "Box3f", i)
             .and_then(Value::as_f64)
             .unwrap_or(0.0) as f32
     };
-    let bounds = member(&decoded, s, "CModelConfiguration", "1").and_then(Value::as_struct)?;
+    let bounds = member(decoded, s, "CModelConfiguration", "1").and_then(Value::as_struct)?;
     let min = Vec3::new(
         corner(bounds, "1"),
         corner(bounds, "2"),
@@ -158,22 +169,22 @@ pub fn read_model(bytes: &[u8]) -> Option<ModelDestruction> {
         substitute: Substitute::None,
         breakable: false,
     };
-    let holder = member(&decoded, s, "CModelConfiguration", "14")
+    let holder = member(decoded, s, "CModelConfiguration", "14")
         .and_then(Value::as_ref_id)
-        .and_then(|id| struct_of(&decoded, id));
+        .and_then(|id| struct_of(decoded, id));
     let Some(holder) = holder else {
         return Some(out);
     };
-    let Some(Value::List(configs)) = member(&decoded, holder, "CDestructionHolder", "1") else {
+    let Some(Value::List(configs)) = member(decoded, holder, "CDestructionHolder", "1") else {
         return Some(out);
     };
     // The first configuration whose platform mask has the PC bit (`destruction.md`: bit 0).
     let config = configs
         .iter()
         .filter_map(Value::as_ref_id)
-        .filter_map(|id| struct_of(&decoded, id))
+        .filter_map(|id| struct_of(decoded, id))
         .find(|c| {
-            member(&decoded, c, "CDestructionConfig", "9")
+            member(decoded, c, "CDestructionConfig", "9")
                 .and_then(Value::as_i64)
                 .is_none_or(|mask| mask & 1 != 0)
         });
@@ -181,16 +192,16 @@ pub fn read_model(bytes: &[u8]) -> Option<ModelDestruction> {
         return Some(out);
     };
     out.breakable = true;
-    out.custom = member(&decoded, config, "CDestructionConfig", "4")
+    out.custom = member(decoded, config, "CDestructionConfig", "4")
         .and_then(Value::as_ref_id)
-        .and_then(|id| struct_of(&decoded, id))
+        .and_then(|id| struct_of(decoded, id))
         .map(|c| Custom {
-            range: range_damage(&decoded, c),
-            health: member(&decoded, c, "CModelDestructionCustomData", "mdcd_slHealth")
+            range: range_damage(decoded, c),
+            health: member(decoded, c, "CModelDestructionCustomData", "mdcd_slHealth")
                 .and_then(Value::as_i64)
                 .map_or(-1, |v| v as i32),
             body_type: member(
-                &decoded,
+                decoded,
                 c,
                 "CModelDestructionCustomData",
                 "mdcd_mbtBodyType",
@@ -199,12 +210,12 @@ pub fn read_model(bytes: &[u8]) -> Option<ModelDestruction> {
             .map_or(0, |v| v as u32),
         });
     out.substitute =
-        match member(&decoded, config, "CDestructionConfig", "2").and_then(Value::as_ref_id) {
+        match member(decoded, config, "CDestructionConfig", "2").and_then(Value::as_ref_id) {
             None => Substitute::None,
             // The model as its own substitute (`house_25` of chapter 1, `swamptree_01/phase02`, the
             // deathmatch `house_15`): the original reports an "infinite destruction loop" and the model
             // disappears.
-            Some(id) if id == main.id => Substitute::None,
+            Some(id) if id == configuration => Substitute::None,
             // A helper configuration of the file (`platform_glass`) with no mesh: a model that draws and
             // collides with nothing, so the model disappears as well.
             Some(id)
@@ -212,7 +223,7 @@ pub fn read_model(bytes: &[u8]) -> Option<ModelDestruction> {
                     decoded.types.type_name(o.type_id) == Some("CModelConfiguration")
                         && o.value.as_struct().is_some_and(|c| {
                             matches!(
-                                member(&decoded, c, "CModelConfiguration", "3"),
+                                member(decoded, c, "CModelConfiguration", "3"),
                                 Some(Value::List(meshes)) if meshes.is_empty()
                             )
                         })

@@ -59,10 +59,7 @@
 //!   stands in for the original's contact solver pushing the two apart. In a mover's box, too deep
 //!   in a hull, and for props and puppets, the body still stays until that thing is gone.
 //! - A body that cannot be moved out of what it is in rests where it was before the step.
-//! - In water (T07-064, [`Wet`]) a body is lifted by the fluid and slowed by a drag of its own: the
-//!   lift is Archimedes' (the fluid's density over the body's, times the fraction under) and the drag a
-//!   stand-in. Both differ from the solver's force, read later for projectiles (T07-067,
-//!   [`crate::fluids`]).
+//! - In water ([`Wet`]) a body is lifted and slowed by the original's rule ([`crate::fluids`]).
 //!
 //! Sim-safe: deterministic, no clock, no hash maps.
 
@@ -72,29 +69,34 @@ use ss2_physics::query::{ColliderId, PhysMaterialId, QueryFilter, Shape, Spatial
 use ss2_physics::spatial::Layers;
 
 use crate::entities::mover_part_of_collider;
+use crate::fluids::{Soak, damping_over, lift_in};
 use crate::hull::{Hull, PUPPET_LAYER};
 
-/// What water does to a body for one step (T07-064): the fluid's pull on it and its drag.
+/// What water does to a body for one step (T07-064, T09-798; the rule is in [`crate::fluids`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Wet {
-    /// The fluid's lift as a multiple of the pull of gravity: the fluid's density over the body's,
-    /// times the fraction of the body under (0 out of water). Over 1 the body rises.
+    /// The fluid's lift as a multiple of the pull of gravity ([`lift_in`], 0 out of water). Over 1
+    /// the body rises.
     pub lift: f32,
-    /// The drag on the body's velocity, per second (0 out of water). **Stand-in**: the original's
-    /// is the solver's.
-    pub drag: f32,
-    /// The drag that grows with the speed, per metre: the body's velocity loses `quadratic` times its speed
-    /// per second (0 out of water). **Stand-in** as well.
-    pub quadratic: f32,
+    /// How fast the fluid takes its speed, per second ([`damping_over`], 0 out of water).
+    pub damping: f32,
 }
 
 impl Wet {
     /// Out of water.
     pub const DRY: Self = Self {
         lift: 0.0,
-        drag: 0.0,
-        quadratic: 0.0,
+        damping: 0.0,
     };
+
+    /// A body whose material has the density `material`, in the fluid `soak`.
+    #[must_use]
+    pub fn of(soak: Option<Soak>, material: f32) -> Self {
+        soak.map_or(Self::DRY, |s| Self {
+            lift: lift_in(s.density, s.ratio, material),
+            damping: s.damping,
+        })
+    }
 }
 
 /// What a surface does to a body that touches it: the two numbers of its physical material that a
@@ -759,7 +761,7 @@ impl FreeBody {
             }
             let water = wet(origin);
             // A body in water moves in finer steps: its lift is a stiff spring at the surface.
-            let finest = if water.lift > 0.0 || water.drag > 0.0 {
+            let finest = if water.lift > 0.0 || water.damping > 0.0 {
                 SUBSTEP / WET_SUBSTEPS
             } else {
                 SUBSTEP
@@ -785,11 +787,7 @@ impl FreeBody {
                 // Bobbing on the water is not being wedged.
                 self.wedged = 0.0;
             }
-            let slow = water.drag.max(0.0) + water.quadratic.max(0.0) * self.velocity.length();
-            if slow > 0.0 && slow.is_finite() {
-                // (Implicit, so that a hard drag stops a body instead of throwing it back.)
-                self.velocity /= 1.0 + slow * h;
-            }
+            self.velocity *= damping_over(water.damping, h);
         }
         origin
     }

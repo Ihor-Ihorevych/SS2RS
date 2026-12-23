@@ -24,8 +24,9 @@
 //! ## The mover
 //!
 //! [`Navigator`] is the per-puppet half of that: the brain's mover reason (`MR_NAVIGATION`,
-//! `MR_NAVIGATION_FAILED`) and the `CMNavigationMovingType` it installs. One call per tick, in the
-//! order of the original's `MoveCharacter`:
+//! `MR_NAVIGATION_FAILED`) and the `CMNavigationMovingType` it installs. One call per **move
+//! period** ([`move_period`]: 0.1 s beside the foe, 0.25 s at 20 m, 2 s from 100 m on), in the order
+//! of the original's `MoveCharacter`:
 //!
 //! 1. no path: ask the path service (`find_waypoints` with the puppet's step limits) for the
 //!    waypoints from the puppet to the foe; fewer than 2 (no route) is a **failure**;
@@ -45,10 +46,15 @@
 //!
 //! ## Deviations, each labelled
 //!
-//! * **The puppet's own goal bookkeeping** (`UpdateGoalPoint`, `OnGoalPointReached`, T01-141 is
-//!   open) is a stand-in: the puppet "reaches" a waypoint when it is within
-//!   [`GOAL_REACHED_RADIUS`] of it. The engine's step lands exactly on a goal it is a step away
-//!   from, so the radius only has to catch a puppet a barrier or the floor held back.
+//! * **A waypoint is reached** when the puppet has run through it ([`crate::goal_point`], T09-133,
+//!   the original's rule, looked at every tick) or stands on it ([`GOAL_REACHED_RADIUS`]). When the
+//!   look-ahead then accepts only the very next waypoint, the original gives no new goal: the next
+//!   move period counts the old one as reached once more and plans again. Here the next waypoint
+//!   becomes the goal at once.
+//! * **Between two move periods** the puppet keeps its goal, as in the original; but a path that is
+//!   gone is asked for at once, and the last waypoint hands over to the band's mover at once,
+//!   where the original stands until the period ends. The period is that of the global curve; the
+//!   10 behaviours with one of their own (0.1 s, one 0.01 s) are not told apart.
 //! * **Path-finding is budgeted** (`crate::ai_budget::PathBudget`, T09-017b): a puppet that needs
 //!   a path files a request and stands until its turn comes (the original plans at once). With
 //!   the default 8 requests per tick a horde is spread over several ticks; a lone puppet waits one
@@ -116,6 +122,7 @@ use ss2_world::nav::NavGraph;
 
 use crate::ai::MoverReason;
 use crate::ai_budget::mix;
+use crate::goal_point::RunThrough;
 
 /// `ma_fStepUpHeight2` of a puppet with no record (Kleer's own value, a labelled stand-in).
 pub const DEFAULT_STEP_UP: f32 = 2.0;
@@ -171,6 +178,26 @@ pub const FALSE_LINK_RISE: f32 = 1.0;
 pub const FALSE_LINK_MEMORY: f32 = 30.0;
 /// How many such crossings a puppet remembers at a time (T09-673); the oldest is forgotten first.
 pub const FALSE_LINK_MAX: usize = 6;
+
+/// The retail `ggp_ghMovePeriodOverDistance`: how long the brain waits between two calls of its
+/// mover, by its distance to the foe: `(metres, seconds)`, linear between.
+const MOVE_PERIODS: [(f32, f32); 3] = [(0.0, 0.1), (20.0, 0.25), (100.0, 2.0)];
+
+/// The brain's move period at `distance` metres from the foe, seconds (`GetMovePeriod`, T09-138).
+#[must_use]
+pub fn move_period(distance: f32) -> f32 {
+    let [first, .., last] = MOVE_PERIODS;
+    if distance.is_nan() || distance <= first.0 {
+        return first.1;
+    }
+    MOVE_PERIODS
+        .windows(2)
+        .find(|w| distance <= w[1].0)
+        .map_or(last.1, |w| {
+            let share = (distance - w[0].0) / (w[1].0 - w[0].0);
+            w[0].1 + share * (w[1].1 - w[0].1)
+        })
+}
 
 /// What the path service needs of the puppet: how high it steps up and how far it drops.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -378,6 +405,8 @@ pub struct NavInput<'a> {
     pub fall: f32,
     /// The puppet's own key, the seed of the failure's random time.
     pub key: u64,
+    /// The behaviour's own move period by the distance to the foe, when it has one.
+    pub period: Option<&'a ss2_format_cb::Graph>,
 }
 
 /// A path being walked (`CMNavigationMovingType`'s own members).
@@ -440,6 +469,10 @@ pub struct Navigator {
     /// The crossings that did not lift this puppet, each with the time it is forgotten
     /// (T09-673, module docs).
     false_links: Vec<(u32, u32, f32)>,
+    /// The waypoint being walked to, from where it was given (T09-133).
+    run: Option<RunThrough>,
+    /// When the brain calls its mover next ([`move_period`], T09-138).
+    next_move: f32,
 }
 
 impl Navigator {
@@ -495,9 +528,22 @@ impl Navigator {
     pub fn reset(&mut self) {
         self.phase = Phase::Idle;
         self.careful = 0;
+        self.run = None;
+        self.next_move = 0.0;
     }
 
-    /// One call of the brain's `MoveCharacter` as far as navigation is concerned (module docs).
+    /// Whether the brain calls its mover this tick; the next call is a move period later.
+    fn due(&mut self, i: &NavInput<'_>) -> bool {
+        let due = i.now >= self.next_move;
+        if due {
+            let distance = i.position.distance(i.destination);
+            let own = i.period.and_then(|g| g.value(distance));
+            self.next_move = i.now + own.unwrap_or_else(|| move_period(distance));
+        }
+        due
+    }
+
+    /// One tick of the brain's `MoveCharacter` as far as navigation is concerned (module docs).
     #[must_use]
     pub fn drive(&mut self, i: &NavInput<'_>) -> NavOutput {
         let out = |command, mode| NavOutput {
@@ -508,6 +554,9 @@ impl Navigator {
         self.false_links.retain(|&(_, _, until)| i.now < until);
         match &mut self.phase {
             Phase::Idle => {
+                if !self.due(i) {
+                    return out(NavCommand::Mover, NavMode::Off);
+                }
                 // The base mover's request: the line to the last seen position is not free.
                 let free = i
                     .graph
@@ -560,6 +609,7 @@ impl Navigator {
     fn fail(&mut self, i: &NavInput<'_>, cause: FailureCause) -> NavOutput {
         self.failures += 1;
         self.last_failure = Some(cause);
+        self.run = None;
         if cause == FailureCause::LostThePath {
             self.careful = CAREFUL_WAYPOINTS;
         }
@@ -590,6 +640,7 @@ impl Navigator {
 
     /// `CMNavigationMovingType::MoveCharacter`.
     fn step_mover(&mut self, i: &NavInput<'_>) -> NavOutput {
+        let mut call = self.due(i);
         let Phase::Navigating { path, held_goal } = &mut self.phase else {
             unreachable!("step_mover is called in the navigating phase only");
         };
@@ -601,8 +652,14 @@ impl Navigator {
 
         let window = if self.careful > 0 { 1 } else { LOOK_AHEAD };
         // The puppet's own report that it reached its goal point (`OnGoalPointReached`).
+        let run = &mut self.run;
+        let mut reached = |goal: Vec3| {
+            RunThrough::look(run, goal, i.position, false)
+                || horizontal_distance(i.position, goal) <= GOAL_REACHED_RADIUS
+        };
         if let Some(p) = path.as_mut() {
-            if horizontal_distance(i.position, p.goal) <= GOAL_REACHED_RADIUS {
+            if reached(p.goal) {
+                call = true;
                 p.index += 1;
                 self.careful = self.careful.saturating_sub(1);
                 // T09-673: a crossing that left the puppet under the floor it enters.
@@ -623,10 +680,12 @@ impl Navigator {
                     // A path that stops being walkable is planned again from where the puppet is.
                     *held_goal = None;
                     *path = None;
+                } else if let Some(&next) = p.waypoints.get(p.index) {
+                    p.goal = next;
                 }
             }
         } else if let Some(goal) = *held_goal
-            && horizontal_distance(i.position, goal) <= GOAL_REACHED_RADIUS
+            && reached(goal)
         {
             *held_goal = None;
         }
@@ -654,18 +713,21 @@ impl Navigator {
                 return self.fail(i, FailureCause::RefusedAtOnce);
             }
             *path = Some(made);
+            call = true;
         }
         let Some(p) = path.as_mut() else {
             unreachable!("a path was made above");
         };
+        if !call {
+            return navigating(NavCommand::Goto(p.goal), false);
+        }
         // `RecheckWaypoints` again (it runs twice in the call that made the path, and every call).
         if !recheck(p, i, window, &avoid_pairs(&self.false_links)) {
             return self.fail(i, FailureCause::LostThePath);
         }
         // The last waypoint is the foe itself: the mover has done its part.
         if p.index + 1 >= p.waypoints.len() {
-            self.phase = Phase::Idle;
-            self.careful = 0;
+            self.reset();
             return NavOutput {
                 command: NavCommand::Stand,
                 mode: NavMode::Released,

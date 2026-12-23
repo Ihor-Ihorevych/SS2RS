@@ -145,6 +145,7 @@ fn kind(effect: ItemEffect) -> &'static str {
         ItemEffect::Life => "extra life",
         ItemEffect::PowerUp(_) => "power-up",
         ItemEffect::Key => "key",
+        ItemEffect::Repair { .. } => "repair",
     }
 }
 

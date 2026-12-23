@@ -7,6 +7,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use ss2_core::math::{Mat4, Quat, Vec3};
+use ss2_format_wld::World;
+use ss2_game::entities::GameplayError;
+use ss2_game::play::SpawnedLevel;
 use ss2_physics::controller::WalkConfig;
 use ss2_render::{
     CrumbField, CrumbInstance, CrumbLighting, CrumbPart, CrumbRun, CrumbTile, LayerTexture,
@@ -20,13 +23,15 @@ use ss2_render_api::scene_data::{
 };
 use ss2_render_api::skinning::attachment_transform;
 use ss2_render_api::{Aabb, Camera};
+use ss2_sim::wld_macro::macro_world_in;
+use ss2_sim::wld_records::{ParsedWld, world_records_in};
 use ss2_ui::Color;
 use ss2_vfs::levels::{LevelInfo, discover_levels};
 use ss2_vfs::{SystemEnvironment, Vfs};
-use ss2_world::load::{LoadOptions, ini_number, load_level};
+use ss2_world::load::{LoadOptions, ini_number, load_level_from_world};
 use ss2_world::scene::{
-    AnimationPlayer, LevelScene, LoadProgress, ModelPart, PlacementRef, PlayMode, SkinnedModelData,
-    SkinnedPart,
+    AnimationPlayer, LevelScene, LoadProgress, LoadStage, ModelPart, PlacementRef, PlayMode,
+    SkinnedModelData, SkinnedPart,
 };
 
 use crate::scenery_render::{SceneryDraws, Tag};
@@ -62,7 +67,8 @@ pub(crate) fn data_dir(explicit: Option<&Path>) -> Result<PathBuf, String> {
 
 /// A mounted install and its levels.
 pub(crate) struct GameData {
-    vfs: Arc<dyn Vfs + Send + Sync>,
+    /// The install, its long texts read in the chosen language ([`GameData::set_locale`]).
+    vfs: Arc<ss2_vfs::LocalizedVfs>,
     levels: Vec<LevelInfo>,
     /// The options screen's crumbs level for the levels loaded from now on ([`GameData::set_crumbs_level`]).
     crumbs_level: AtomicU8,
@@ -133,11 +139,16 @@ impl GameData {
         let levels =
             discover_levels(vfs.as_ref()).map_err(|e| format!("cannot list the levels: {e}"))?;
         Ok(Self {
-            vfs,
+            vfs: Arc::new(ss2_vfs::LocalizedVfs::new(vfs)),
             levels,
             crumbs_level: AtomicU8::new(CRUMBS_AS_INSTALLED),
             mods: crate::mod_choice::ModsInUse::default(),
         })
+    }
+
+    /// The language folder the long texts are read from, from now on; empty for none.
+    pub(crate) fn set_locale(&self, locale: &str) {
+        self.vfs.set_locale(locale);
     }
 
     /// Load the next levels with the player's crumbs level (`None`: the install's own).
@@ -199,7 +210,7 @@ impl GameData {
     }
 
     /// Load `level` with the default options, reporting progress, and give its scene with the raw `.wld` bytes it
-    /// read (empty when they could not be read a second time), so that the caller need not read them again.
+    /// read, so that the caller need not read them again.
     ///
     /// # Errors
     /// When the world file itself cannot be read (anything else is listed in [`LevelScene::skipped`]).
@@ -208,49 +219,90 @@ impl GameData {
         level: &LevelInfo,
         progress: &mut dyn FnMut(LoadProgress),
     ) -> Result<(LevelScene, Vec<u8>), String> {
-        let scene = load_level(
+        self.load_world(level, false, progress)
+            .map(|loaded| (loaded.scene, loaded.wld_bytes))
+    }
+
+    /// [`Self::load_scene`], with `spawn` also making the level's gameplay entities on a second thread while the
+    /// scene is built (T07-091). The `.wld` is read and decoded once for all of it (T02-045), and the decoded file
+    /// is dropped as soon as the world, what is carried in it and the entities are read from it.
+    ///
+    /// # Errors
+    /// As [`Self::load_scene`].
+    pub(crate) fn load_world(
+        &self,
+        level: &LevelInfo,
+        spawn: bool,
+        progress: &mut dyn FnMut(LoadProgress),
+    ) -> Result<LoadedWorld, String> {
+        let failed = |e: &dyn std::fmt::Display| format!("cannot load {}: {e}", level.id);
+        let options = LoadOptions {
+            crumbs_level: Some(self.crumbs_level.load(Ordering::Relaxed))
+                .filter(|level| *level != CRUMBS_AS_INSTALLED),
+            ..LoadOptions::default()
+        };
+        let world_stage = |done| LoadProgress {
+            stage: LoadStage::World,
+            done,
+            total: 1,
+        };
+        progress(world_stage(0));
+        let wld_bytes = self.vfs.read(&level.wld).map_err(|e| failed(&e))?;
+        let parsed = Arc::new(ParsedWld::parse(&wld_bytes).map_err(|e| failed(&e))?);
+        let (mut scene, carried, animated, spawned) = std::thread::scope(|scope| {
+            let spawner = spawn
+                .then(|| {
+                    let parsed = Arc::clone(&parsed);
+                    std::thread::Builder::new()
+                        .name(format!("spawn {}", level.id))
+                        .spawn_scoped(scope, move || SpawnedLevel::from_parsed(&parsed))
+                        .ok()
+                })
+                .flatten();
+            let mut world =
+                World::from_decoded(&parsed.container, &parsed.decoded).map_err(|e| failed(&e))?;
+            let nav_mesh = world.nav_mesh.take();
+            // T07-059: what a mover carries is drawn and collided at its live placement, so it leaves the baked
+            // batches and the static collision. A world that cannot be read for its records keeps everything baked.
+            // T09-081: so are the static models a level script makes `Disappear`/`Appear`, which must be
+            // drawn and collided only while they are there.
+            // T09-277: so are the doors a script opens by a clip, whose hulls then move with it.
+            let (carried, animated) = world_records_in(&parsed)
+                .ok()
+                .map(|records| {
+                    let macros = macro_world_in(&parsed);
+                    let vfs = Some(self.vfs.as_ref() as &dyn Vfs);
+                    let mut carried = ss2_game::entities::mover_child_serials(&records);
+                    carried.extend(ss2_game::entities::macro_hidden_serials_in(
+                        &macros, &records, vfs,
+                    ));
+                    let mut animated =
+                        ss2_game::entities::macro_animated_serials_in(&macros, &records, vfs);
+                    // T09-275: and those the level configures a clip for.
+                    animated.extend(ss2_game::entities::posed_hull_candidates(&records));
+                    (carried, animated)
+                })
+                .unwrap_or_default();
+            // The spawner holds the other reference: the decoded file goes when both are done with it.
+            drop(parsed);
+            progress(world_stage(1));
+            let scene =
+                load_level_from_world(self.vfs.as_ref(), &level.wld, &world, &options, progress);
+            // A spawner that panicked leaves the spawn to `build_session`.
+            let spawned = spawner.and_then(|s| s.join().ok()).map(|spawned| {
+                spawned.map(|mut spawned| {
+                    spawned.set_nav_mesh(nav_mesh);
+                    spawned
+                })
+            });
+            Ok::<_, String>((scene, carried, animated, spawned))
+        })?;
+        let mut carried = carried;
+        carried.extend(ss2_game::entities::animated_hull_serials(
             self.vfs.as_ref(),
-            &level.wld,
-            &LoadOptions {
-                crumbs_level: Some(self.crumbs_level.load(Ordering::Relaxed))
-                    .filter(|level| *level != CRUMBS_AS_INSTALLED),
-                ..LoadOptions::default()
-            },
-            progress,
-        )
-        .map_err(|e| format!("cannot load {}: {e}", level.id))?;
-        let mut scene = scene;
-        // T07-059: what a mover carries is drawn and collided at its live placement, so it leaves the baked
-        // batches and the static collision. A world that cannot be read for its records keeps everything baked.
-        // T09-081: so are the static models a level script makes `Disappear`/`Appear`, which must be
-        // drawn and collided only while they are there.
-        // T09-277: so are the doors a script opens by a clip, whose hulls then move with it.
-        let wld_bytes = self.vfs.read(&level.wld).unwrap_or_default();
-        let carried = Some(wld_bytes.as_slice())
-            .filter(|b| !b.is_empty())
-            .and_then(|bytes| {
-                let records = ss2_sim::wld_records::world_records(bytes).ok()?;
-                let mut serials = ss2_game::entities::mover_child_serials(&records);
-                serials.extend(ss2_game::entities::macro_hidden_serials(
-                    bytes,
-                    &records,
-                    Some(self.vfs.as_ref()),
-                ));
-                let mut animated = ss2_game::entities::macro_animated_serials(
-                    bytes,
-                    &records,
-                    Some(self.vfs.as_ref()),
-                );
-                // T09-275: and those the level configures a clip for.
-                animated.extend(ss2_game::entities::posed_hull_candidates(&records));
-                serials.extend(ss2_game::entities::animated_hull_serials(
-                    self.vfs.as_ref(),
-                    &scene,
-                    &animated,
-                ));
-                Some(serials)
-            })
-            .unwrap_or_default();
+            &scene,
+            &animated,
+        ));
         let detached = scene.detach_entities(&carried);
         if detached > 0 {
             tracing::info!(level = %level.id, placements = detached, "placements carried by a mover set apart");
@@ -271,8 +323,21 @@ impl GameData {
             );
         }
         log_memory(&level.id, &scene, "scene memory as loaded");
-        Ok((scene, wld_bytes))
+        Ok(LoadedWorld {
+            scene,
+            wld_bytes,
+            spawned,
+        })
     }
+}
+
+/// What [`GameData::load_world`] read.
+pub(crate) struct LoadedWorld {
+    pub(crate) scene: LevelScene,
+    /// The raw `.wld` bytes.
+    pub(crate) wld_bytes: Vec<u8>,
+    /// The level's gameplay entities and navigation mesh, when they were asked for and the thread for them ran.
+    pub(crate) spawned: Option<Result<SpawnedLevel, GameplayError>>,
 }
 
 /// Log what a loaded level keeps on the CPU, in KiB by kind (T02-021).
@@ -1961,7 +2026,7 @@ fn shot_hud(
         );
     }
     if shot.netricsa {
-        let mut lines = crate::app::netricsa::objective_lines(gameplay);
+        let mut lines = crate::app::netricsa::objective_lines(gameplay, hud.strings());
         eprintln!(
             "--netricsa: the level has listed {} objectives",
             lines.len()
@@ -2223,6 +2288,13 @@ pub(crate) fn take_level_screenshot(
                     gameplay.settle_items(&physics, 20.0);
                 }
                 let mut item_cache = crate::item_render::ItemModelCache::new();
+                // T09-154: the models a level stores itself for its props.
+                item_cache.load_in_world(
+                    &mut renderer,
+                    game.vfs(),
+                    &info.wld,
+                    &gameplay.in_world_prop_models(),
+                );
                 let (item_batches, item_draws, item_report) = crate::item_render::rebuild(
                     &mut renderer,
                     game.vfs(),

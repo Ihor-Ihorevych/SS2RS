@@ -721,6 +721,8 @@ pub struct GameSettings {
     pub rules: RulesSettings,
     /// Which speakers are heard and written.
     pub speech: SpeechSettings,
+    /// The language the player chose: a language folder of the install or `english`; empty is automatic.
+    pub language: String,
     /// Accessibility options.
     pub accessibility: AccessibilitySettings,
     /// The connection type and its limits.
@@ -825,7 +827,7 @@ pub const AUDIO_ROWS: [&str; 6] = [
 ];
 
 /// The names of the rows of the Gameplay tab (T09-002, T09-192, T09-186, T04-052), in screen order.
-pub const GAMEPLAY_ROWS: [&str; 30] = [
+pub const GAMEPLAY_ROWS: [&str; 31] = [
     "difficulty",
     "netricsa_voice",
     "netricsa_subtitles",
@@ -856,7 +858,45 @@ pub const GAMEPLAY_ROWS: [&str; 30] = [
     "ammo_stays",
     "health_armor_stay",
     "disable_serious_bombs",
+    LANGUAGE_ROW,
 ];
+/// The row of the game's language: [`LANGUAGE_WORDS`] and, added by the host ([`language_words`]), the language folders
+/// of the install.
+pub const LANGUAGE_ROW: &str = "language";
+/// The two words the language row always has: the install's and the system's choice, and English.
+pub const LANGUAGE_WORDS: [&str; 2] = ["auto", "english"];
+/// The longest name of a language folder an options file may hold.
+const LANGUAGE_MAX: usize = 16;
+
+/// The words of the language row for an install with the language folders `folders`, with `current`
+/// ([`GameSettings::language`]) among them.
+pub fn language_words(folders: &[String], current: &str) -> Vec<String> {
+    let mut words: Vec<String> = LANGUAGE_WORDS.iter().map(|w| (*w).to_owned()).collect();
+    for name in folders.iter().map(String::as_str).chain([current]) {
+        if !name.is_empty() && !words.iter().any(|w| w == name) {
+            words.push(name.to_owned());
+        }
+    }
+    words
+}
+
+fn language_word(language: &str) -> &str {
+    if language.is_empty() {
+        LANGUAGE_WORDS[0]
+    } else {
+        language
+    }
+}
+
+/// The setting a word of the language row stands for.
+fn language_of(word: &str) -> String {
+    if word == LANGUAGE_WORDS[0] {
+        String::new()
+    } else {
+        word.to_owned()
+    }
+}
+
 /// The names of the rows of the Network tab, in screen order.
 pub const NETWORK_ROWS: [&str; 3] = ["connection_type", "max_bps_down", "max_bps_up"];
 /// The rows of the Controls tab that are plain settings, before the key rows.
@@ -1299,7 +1339,7 @@ fn speech_row(id: &str, label: &str) -> RowSpec {
     RowSpec::new(id, label, RowKind::Toggle, on_off(true))
 }
 
-fn gameplay_rows() -> Vec<RowSpec> {
+fn gameplay_rows(language: &str) -> Vec<RowSpec> {
     let defaults = GameplaySettings::default();
     vec![
         RowSpec::new(
@@ -1387,6 +1427,13 @@ fn gameplay_rows() -> Vec<RowSpec> {
     ]
     .into_iter()
     .chain(rule_rows())
+    .chain([RowSpec::new(
+        LANGUAGE_ROW,
+        "Language",
+        RowKind::Choice(language_words(&[], language)),
+        LANGUAGE_WORDS[0],
+    )
+    .hint("Of the game's texts. Auto takes the language of the install or of the system.")])
     .collect()
 }
 
@@ -1564,6 +1611,10 @@ fn controls_rows() -> Vec<RowSpec> {
 fn values_of(settings: &GameSettings) -> Vec<(String, String)> {
     let v = &settings.video;
     let mut out = vec![
+        (
+            LANGUAGE_ROW.to_owned(),
+            language_word(&settings.language).to_owned(),
+        ),
         (
             "window_mode".to_owned(),
             name_of(&WINDOW_MODES, v.window_mode).to_owned(),
@@ -1861,7 +1912,10 @@ pub fn build_screen_with_all_rows(
             ),
         ),
         TabSpec::new(Section::Audio.title(), visible(audio_rows())),
-        TabSpec::new(Section::Gameplay.title(), visible(gameplay_rows())),
+        TabSpec::new(
+            Section::Gameplay.title(),
+            visible(gameplay_rows(&current.language)),
+        ),
         TabSpec::new(Section::Controls.title(), {
             let mut rows = visible(controls_rows());
             rows.extend(host_rows);
@@ -1953,7 +2007,10 @@ fn read_back(
             .parse::<f32>()
             .map_err(|_| format!("{id} is not a number"))
     };
-    let mut s = GameSettings::default();
+    let mut s = GameSettings {
+        language: language_of(&get(LANGUAGE_ROW)?),
+        ..GameSettings::default()
+    };
     let mode = get("window_mode")?;
     s.video.window_mode = WINDOW_MODES
         .iter()
@@ -2229,6 +2286,7 @@ impl GameSettings {
         };
         let mut mode = None;
         let mut size = None;
+        let mut language = None;
         let mut crosshair = CrosshairSettings::default();
         for line in text.lines() {
             let line = line.trim();
@@ -2241,6 +2299,12 @@ impl GameSettings {
             let (id, value) = (id.trim(), value.trim().trim_matches('"'));
             match id {
                 _ if CORE_ROWS.contains(&id) => {}
+                // The install's folders are not known here: any plain name is kept.
+                LANGUAGE_ROW => {
+                    let plain = value.len() <= LANGUAGE_MAX
+                        && value.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+                    language = plain.then(|| language_of(value));
+                }
                 "window_mode" => mode = WINDOW_MODES.iter().find(|(n, _)| *n == value),
                 "resolution" => {
                     size = parse_size(value).filter(|&(w, h)| {
@@ -2266,6 +2330,7 @@ impl GameSettings {
             return self;
         };
         out.video.resolution = size.unwrap_or(self.video.resolution);
+        out.language = language.unwrap_or_else(|| self.language.clone());
         out.crosshair = CrosshairSettings {
             picture: crosshair.picture.or(self.crosshair.picture),
             color: crosshair.color.or(self.crosshair.color),

@@ -147,7 +147,7 @@ Of the 2,730 placed items, the member values equal the class constructor default
 
 **Who can create them** (T01-164; **high** for the game and editor DLLs of the install).
 
-- **Editor.** None of the 13 `EditKit_*.dll`, the editor program or the engine DLLs names an item class: there is no hand-made catalogue. The editor can only offer what the game DLL registers with the type system, so all 16 can in principle be placed in it (an obsolete one then only logs its message).
+- **Editor.** None of the 14 `EditKit_*.dll`, the editor program or the engine DLLs names an item class: there is no hand-made catalogue. The editor can only offer what the game DLL registers with the type system, so all 16 can in principle be placed in it (an obsolete one then only logs its message).
 - **Scripts.** No macro of the game DLL creates an item, and no level script names one of these classes.
 - **Run time.** The only item factories are `samCreateWeaponItemProperties` (called when a player drops a weapon) and `samCreatePowerUpItemProperties` (called when a dying player drops an **active** power-up). There is no factory for ammunition pickups. So: the **flamer** pickup appears only as a drop; the **Colt**, **zap gun** and **napalm** pickups never appear.
 - **Strength power-up.** A power-up becomes active only through `CPowerUpItemEntity::OnPicked`; no world places a strength item and no spawner record holds one, and the drop needs it to be active already. **In the retail data the strength power-up cannot be obtained at all.**

@@ -17,6 +17,17 @@ pub(crate) struct LevelEnd {
 }
 
 /// The difficulty's own name, as the original's enumeration names it.
+/// The name of a difficulty as the original's own string (`ETRSPlayerProfile.Difficulty.*`).
+pub(crate) fn difficulty_string(difficulty: Difficulty) -> &'static str {
+    match difficulty {
+        Difficulty::Tourist => "ETRSPlayerProfile.Difficulty.Tourist=TOURIST",
+        Difficulty::Easy => "ETRSPlayerProfile.Difficulty.Easy=EASY",
+        Difficulty::Normal => "ETRSPlayerProfile.Difficulty.Normal=NORMAL",
+        Difficulty::Hard => "ETRSPlayerProfile.Difficulty.Hard=HARD",
+        Difficulty::Serious => "ETRSPlayerProfile.Difficulty.Serious=SERIOUS",
+    }
+}
+
 pub(crate) fn difficulty_name(difficulty: Difficulty) -> &'static str {
     match difficulty {
         Difficulty::Tourist => "TOURIST",
@@ -72,7 +83,7 @@ impl LevelEnd {
                     bonuses.lives,
                     bonuses.time,
                 ],
-                // The medal's rule is the profile's (T01-342).
+                // The original never earns one (T10-075).
                 medal: None,
                 cheated: level.cheated,
             })

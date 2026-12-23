@@ -31,7 +31,7 @@ use ss2_ui::data_wizard::{DataWizard, WizardCandidate, WizardCommand, WizardInpu
 use ss2_ui::devconsole::{ConsoleView, Corner, FrameStats, LineKind, draw_overlay, stats_lines};
 use ss2_ui::hud::{
     AmmoIcon, AmmoShown, BitmapFont, CrosshairShown, DEFAULT_CROSSHAIR_SIZE, Edge, GlyphRect, Hud,
-    HudFrame, HudImage, HudResources, HudState, Talker,
+    HudCmd, HudFrame, HudImage, HudResources, HudState, Talker,
 };
 use ss2_ui::lobby::{
     CharacterChoice, CharacterId, ConnectionState, ItemId, JoinRoute, LevelChoice, Lobby,
@@ -1711,11 +1711,17 @@ fn hud_picture(image: HudImage) -> ImageRgba8 {
         HudImage::Ammo(AmmoIcon::Rockets) => disc([60, 170, 80]),
         HudImage::Ammo(_) => disc([160, 160, 160]),
         HudImage::Crosshair(_) => ring(),
-        HudImage::BarFillTile => image_from(4, 32, |_, y| {
-            let v = 255 - (y as i32 - 16).unsigned_abs() as u8 * 6;
-            [v, v, v, 255]
-        }),
-        HudImage::BarFillCorner => cap([255, 255, 255, 255]),
+        HudImage::BarFillTile | HudImage::BarFillTile2 | HudImage::BarFillBoxCorner => {
+            image_from(4, 32, |_, y| {
+                let v = 255 - (y as i32 - 16).unsigned_abs() as u8 * 6;
+                [v, v, v, 255]
+            })
+        }
+        HudImage::BarFillCorner | HudImage::BarFillCorner2 => cap([255, 255, 255, 255]),
+        HudImage::BarHolder | HudImage::BarHolderTile => {
+            image_from(8, 32, |_, _| [150, 150, 155, 255])
+        }
+        HudImage::BarHighlight => image_from(4, 16, |_, _| [255, 255, 255, 60]),
         HudImage::BarTile => image_from(4, 32, |x, _| [20, 20, 25, 200 - x as u8 * 40]),
         HudImage::BarCorner => cap([20, 20, 25, 160]),
         HudImage::DamageSide => damage(),
@@ -1769,7 +1775,7 @@ fn hud_font(image: HudImage) -> BitmapFont {
     BitmapFont::new(image, (1024, 1024), glyphs, table, 64).unwrap()
 }
 
-const HUD_ROLES: [HudImage; 15] = [
+const HUD_ROLES: [HudImage; 21] = [
     HudImage::Health,
     HudImage::Armor,
     HudImage::Lives,
@@ -1779,6 +1785,12 @@ const HUD_ROLES: [HudImage; 15] = [
     HudImage::BarFillCorner,
     HudImage::BarTile,
     HudImage::BarCorner,
+    HudImage::BarFillBoxCorner,
+    HudImage::BarFillTile2,
+    HudImage::BarFillCorner2,
+    HudImage::BarHolder,
+    HudImage::BarHolderTile,
+    HudImage::BarHighlight,
     HudImage::DamageSide,
     HudImage::DamageFlat,
     HudImage::ArrowSide,
@@ -1844,6 +1856,17 @@ fn hud_scene(shot: Shot2d, r: &mut Renderer, size: (u32, u32)) -> UiFrame {
     }
     let mut hud_frame = HudFrame::default();
     hud.draw(size, &state, &res, &mut hud_frame);
+    // A bar without one of its pictures is not drawn at all, which a new golden would hide.
+    assert!(
+        hud_frame.cmds.iter().any(|c| matches!(
+            c,
+            HudCmd::Image {
+                image: HudImage::BarFillTile,
+                ..
+            }
+        )),
+        "the health bar is drawn"
+    );
     let canvas = Canvas::fit(size.0, size.1).unwrap();
     let mut f = UiFrame::new();
     // A stand-in world: four grey bands over the whole window (outside the canvas too).

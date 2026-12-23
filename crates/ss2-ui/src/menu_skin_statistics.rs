@@ -37,7 +37,8 @@ impl MenuSkin {
                 TextAlign::Right => HAlign::Right,
             };
             let (x, y, color) = (line.x, line.y, line.color);
-            Self::text(out, font, scale, &line.text, x, y, align, color);
+            let text = self.say("Statistics", &line.text);
+            Self::text(out, font, scale, &text, x, y, align, color);
         }
 
         // The button bar: "back" at the left, "continue" at the right.

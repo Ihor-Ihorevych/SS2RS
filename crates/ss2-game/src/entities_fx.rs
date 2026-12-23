@@ -78,6 +78,8 @@ impl GameplayWorld {
         out.breaking.extend(
             self.prop_models
                 .iter()
+                // A model stored in the world has no file to read its pieces from.
+                .filter(|(path, _)| !path.starts_with('\n'))
                 .filter(|(_, d)| d.as_ref().is_some_and(|d| d.breakable))
                 .map(|(path, _)| path.clone()),
         );

@@ -34,6 +34,7 @@ ss2-render = { path = "../ss2-render" }
 ss2-render-api = { path = "../ss2-render-api" }
 ss2-physics = { path = "../ss2-physics" }
 ss2-sim = { path = "../ss2-sim" }
+ss2-format-wld = { path = "../ss2-format-wld" }
 ss2-game = { path = "../ss2-game" }
 ss2-world = { path = "../ss2-world" }
 ss2-net = { path = "../ss2-net" }
@@ -66,6 +67,7 @@ profile = ["dep:puffin", "dep:puffin_http"]
 
 [dev-dependencies]
 ss2-testkit = { path = "../ss2-testkit" }
+ss2-fuzzkit = { path = "../ss2-fuzzkit" }
 ss2-format-ans = { path = "../ss2-format-ans" }
 tempfile.workspace = true
 

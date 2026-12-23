@@ -205,6 +205,12 @@ impl DoorRuntime {
         }
     }
 
+    /// A reset of the level leaves this door shut down (its chapter is over, T09-242): it stays as
+    /// it is and only forgets the wait for its auto-close, as the reset drops every pending think.
+    pub(crate) fn leave_shut_down(&mut self) {
+        self.auto_close = None;
+    }
+
     /// `OnHullTouched` (section 4): ignored while [`Self::locked`]; re-arms the auto-close while
     /// [`DoorState::Open`], otherwise starts opening.
     pub fn touch(&mut self) {

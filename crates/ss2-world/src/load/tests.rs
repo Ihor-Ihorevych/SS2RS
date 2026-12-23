@@ -3809,3 +3809,16 @@ fn a_config_is_one_sided_unless_it_says_otherwise() {
     assert!(!double_sided(&config(vec![(7, Param::Bool(false))])));
     assert!(double_sided(&config(vec![(7, Param::Bool(true))])));
 }
+
+#[test]
+fn a_scene_made_from_a_read_world_is_the_loaded_one_and_reads_no_world() {
+    let vfs = CountingVfs::new(&all_files());
+    let path = VfsPath::new(WLD).unwrap();
+    let (loaded, _) = load(&vfs);
+    let world = World::from_bytes(&vfs.read(&path).unwrap()).unwrap();
+    let mut events = Vec::new();
+    let scene = load_level_from_world(&vfs, &path, &world, &OPTIONS, &mut |p| events.push(p));
+    assert!(!scene.instances.is_empty());
+    assert_eq!(scene, loaded);
+    assert!(events.iter().all(|p| p.stage != LoadStage::World));
+}

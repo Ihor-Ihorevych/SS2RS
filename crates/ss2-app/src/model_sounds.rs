@@ -301,8 +301,9 @@ fn in_scheme(vfs: &dyn Vfs, scheme: &SoundScheme, event: &str, depth: usize) -> 
 pub(crate) enum AnimCue {
     /// This event of the model's sound scheme.
     Scheme(String),
-    /// A foot comes down (`SAnimEventStep`, `CAnimEventStep`): the ground's step sound.
-    Step,
+    /// A foot comes down (`SAnimEventStep`, `CAnimEventStep`): the ground's step sound, at the
+    /// attachment slot of the model the event names (T06-035).
+    Step(Option<String>),
 }
 
 /// A sound of an animation: `delay` seconds into `clip`.
@@ -341,7 +342,7 @@ pub(crate) fn anim_sounds(
         for animation in &set.animations {
             for event in &animation.events {
                 let cue = if event.class.ends_with("AnimEventStep") {
-                    AnimCue::Step
+                    AnimCue::Step(event.name_param("aes_idAttachment").map(str::to_owned))
                 } else {
                     match event.name_param("ssae_idSound") {
                         Some(name) if event.class.ends_with("SoundAnimEvent") => {

@@ -11,9 +11,9 @@ use ss2_game::combat_fx::{CombatFx, DeathBurst};
 use ss2_game::debris::{
     BlastPush, Debris, ModelBreak, Piece, PieceBody, destruction_of, piece_body,
 };
+use ss2_game::fluids::Soak;
 use ss2_game::model_clips::puppet_model_path;
 use ss2_game::shaker::ShakingParams;
-use ss2_physics::controller::FluidColumn;
 use ss2_physics::query::SpatialQuery;
 use ss2_render::Renderer;
 use ss2_vfs::Vfs;
@@ -244,7 +244,7 @@ impl DebrisView {
         renderer: &mut Renderer,
         vfs: &dyn Vfs,
         world: &dyn SpatialQuery,
-        water: &dyn Fn(Vec3, f32) -> Option<FluidColumn>,
+        water: &dyn Fn(Vec3, f32) -> Option<Soak>,
         gravity: Vec3,
         dt: f32,
         bodies: &mut Bodies,

@@ -276,6 +276,63 @@ fn a_house_shrugs_off_every_bullet_and_falls_to_a_blast() {
 
 /// A grenade that goes off between a wall (no destruction data), a house whose record says
 /// "Disable destruction" and a palm: the first two stand, the palm breaks.
+/// T09-261 (`CStaticModelEntity::ReportDamage`, the targets of `1_5`): a model that cannot break joins the roster when
+/// a script asks, tells of one direct hit and stays as it is; a blast beside it is not a hit.
+#[test]
+fn a_model_that_cannot_break_tells_of_a_direct_hit_when_asked() {
+    use crate::projectile::{Explosion, apply_explosion};
+    let (mut world, ids) = world(&[model(7), model(8)], Vec::new());
+    assert!(world.take_unheard_statics().is_empty());
+    world.action_for_test(MacroValue::Entity(ids[0]), "ReportDamage", &[]);
+    assert_eq!(
+        world.take_unheard_statics().into_iter().collect::<Vec<_>>(),
+        [7]
+    );
+    assert!(world.take_unheard_statics().is_empty(), "asked for once");
+    let revision = world.scenery_revision();
+    let around = Aabb::new(Vec3::splat(-1.0), Vec3::splat(1.0));
+    let setup = StaticSetup::telling(7, "doll.mdl", around, 4..6);
+    assert_eq!(world.register_static_breakables(vec![setup]), 1);
+    assert_eq!(world.scenery_revision(), revision, "it looks as it did");
+    assert_eq!(world.static_breakables().count(), 0, "it does not break");
+    assert!(world.damage_target_refs()[0].owns_triangle(5));
+
+    let damaged = |world: &mut GameplayWorld| {
+        for _ in 0..3 {
+            world.think_triggers(0.05, Vec3::splat(100.0));
+        }
+        let log = world.take_event_log();
+        log.iter().filter(|(name, _)| name == "Damaged").count()
+    };
+    let blast = Explosion {
+        push: None,
+        position: Vec3::Y * 2.0,
+        owner: PLAYER_TARGET,
+        direct_hit: None,
+        direct_damage: 0.0,
+        area_damage: 500.0,
+        damage_hotspot: 10.0,
+        damage_falloff: 20.0,
+        damage_type: DamageType::Impact,
+        range_damage_owner_multiplier: 1.0,
+        direct_damage_owner_multiplier: 1.0,
+        shooter: 0,
+    };
+    let physics = ss2_physics::query::QueryWorld::new();
+    apply_explosion(&blast, &physics, &mut world.damage_targets_mut());
+    assert_eq!(damaged(&mut world), 0, "a blast beside it");
+    hit(&mut world, 1.0e6, DamageType::Piercing);
+    hit(&mut world, 1.0e6, DamageType::Piercing);
+    assert_eq!(damaged(&mut world), 1);
+    assert!(world.settle_scenery().is_empty());
+    assert!(!world.is_hidden(ids[0]));
+    // Asked again it is armed at once.
+    world.action_for_test(MacroValue::Entity(ids[0]), "ReportDamage", &[]);
+    assert!(world.take_unheard_statics().is_empty());
+    hit(&mut world, 1.0, DamageType::Piercing);
+    assert_eq!(damaged(&mut world), 1);
+}
+
 #[test]
 fn a_blast_breaks_only_what_the_data_and_the_record_let_break() {
     use crate::projectile::{Explosion, apply_explosion};

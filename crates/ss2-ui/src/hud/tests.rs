@@ -566,42 +566,67 @@ fn fill_widths(frame: &HudFrame) -> Vec<f32> {
         .collect()
 }
 
-/// T10-042: on a wide window the bar keeps its length: the holder's tiles touch end to end and the holder ends where a
-/// full fill ends, 128 canvas units (bar 120 and its rounded end 8) from the bar's start, about 375 pixels from the
-/// left at 1920x1080 as in the original (it was about 460, with gaps between the tiles past the fill).
+/// T10-042 and T10-080: the parts of a bar in the original's places, in canvas units from the bar's start: the holder's
+/// front piece (10), then the fill and the frame over 120 less the rounded end. The harness's pictures are 8 texels
+/// wide, so 4 units at the bar's stretch: a usable length of 116.
 #[test]
-fn the_bar_is_as_long_as_its_scaled_length_on_a_wide_window() {
+fn a_bar_has_the_originals_parts_at_their_places() {
     let hud = Hud::new();
-    let state = HudState {
-        health: 100.0,
-        armor: 0.0,
-        ..HudState::default()
-    };
     let window = (1920, 1080);
     let m = HudMetrics::new(window.0, window.1).unwrap();
-    let frame = draw(&hud, window, &state);
-    let tiles = images(&frame, HudImage::BarTile);
-    assert_eq!(tiles.len(), 12, "120 units in tiles of 10");
-    for pair in tiles.windows(2) {
-        assert!((pair[0].x + pair[0].w - pair[1].x).abs() < 0.01, "{pair:?}");
-    }
-    let start = tiles[0].x;
-    let holder_end = images(&frame, HudImage::BarCorner)
-        .iter()
-        .map(|r| r.x + r.w)
-        .next()
-        .unwrap();
-    let fill_end = images(&frame, HudImage::BarFillCorner)
-        .iter()
-        .map(|r| r.x + r.w)
-        .next()
-        .unwrap();
-    assert!((holder_end - (start + m.len(128.0))).abs() < 0.01);
-    assert!(
-        (fill_end - holder_end).abs() < 0.01,
-        "{fill_end} vs {holder_end}"
-    );
-    assert!((370.0..380.0).contains(&holder_end), "{holder_end}");
+    let draw_at = |health| {
+        let state = HudState {
+            health,
+            armor: 0.0,
+            ..HudState::default()
+        };
+        draw(&hud, window, &state)
+    };
+    let frame = draw_at(50.0);
+    let start = images(&frame, HudImage::BarHolderTile)[0];
+    let at = |frame: &HudFrame, image| {
+        let r = images(frame, image)[0];
+        ((r.x - start.x) / m.scale, r.w / m.scale)
+    };
+    let near = |got: (f32, f32), want: (f32, f32)| {
+        assert!(
+            (got.0 - want.0).abs() < 0.01 && (got.1 - want.1).abs() < 0.01,
+            "{got:?} {want:?}"
+        );
+    };
+    near(at(&frame, HudImage::BarHolderTile), (0.0, 10.0));
+    near(at(&frame, HudImage::BarHolder), (10.0, 4.0));
+    near(at(&frame, HudImage::BarFillTile), (10.0, 58.0));
+    near(at(&frame, HudImage::BarFillBoxCorner), (68.0, 4.0));
+    near(at(&frame, HudImage::BarTile), (10.0, 116.0));
+    near(at(&frame, HudImage::BarCorner), (126.0, 4.0));
+    assert_eq!(count_of(&frame, HudImage::BarFillCorner), 0, "not full");
+    assert_eq!(count_of(&frame, HudImage::BarFillTile2), 0);
+    // The highlight covers the upper half: raised by half its own height.
+    let gloss = images(&frame, HudImage::BarHighlight)[0];
+    assert!((gloss.y - (start.y - gloss.h / 2.0)).abs() < 0.01);
+    // Past half of the maximum the first fill has its rounded end and the second is 2 units short of its share.
+    let frame = draw_at(150.0);
+    near(at(&frame, HudImage::BarFillCorner), (126.0, 4.0));
+    assert_eq!(count_of(&frame, HudImage::BarFillBoxCorner), 0);
+    near(at(&frame, HudImage::BarFillTile2), (10.0, 56.0));
+    near(at(&frame, HudImage::BarFillCorner2), (66.0, 2.0));
+}
+
+/// The original's health is a whole number: the bar is as full as the number beside it says.
+#[test]
+fn a_bar_shows_the_whole_number_of_its_text() {
+    let hud = Hud::new();
+    let fill = |health| {
+        let state = HudState {
+            health,
+            armor: 0.0,
+            ..HudState::default()
+        };
+        fill_widths(&draw(&hud, (1280, 720), &state))
+    };
+    assert_eq!(fill(49.2), fill(50.0));
+    assert!(!fill(0.4).is_empty());
 }
 
 #[test]
@@ -615,7 +640,8 @@ fn the_bars_follow_the_value_in_two_halves() {
         };
         fill_widths(&draw(&hud, (1280, 720), &state))
     };
-    let full_half = 120.0 * HudMetrics::new(1280, 720).unwrap().scale;
+    // The bar's 120 less its rounded end, a 4 unit picture here.
+    let full_half = 116.0 * HudMetrics::new(1280, 720).unwrap().scale;
     assert!(at(0.0).is_empty(), "no fill at 0");
     let w = at(50.0);
     assert_eq!(w.len(), 1);
@@ -629,10 +655,63 @@ fn the_bars_follow_the_value_in_two_halves() {
         "the first bar is full at half of the maximum"
     );
     let w = at(150.0);
-    assert_eq!(w.len(), 2, "the second bar starts over 100");
-    assert!((w[1] - full_half / 2.0).abs() < 0.01);
-    let w = at(200.0);
-    assert!((w[1] - full_half).abs() < 0.01, "both full at the maximum");
+    assert_eq!(w.len(), 1);
+    let second = |health| {
+        let state = HudState {
+            health,
+            armor: 0.0,
+            ..HudState::default()
+        };
+        let frame = draw(&hud, (1280, 720), &state);
+        images(&frame, HudImage::BarFillTile2).first().map(|r| r.w)
+    };
+    let scale = HudMetrics::new(1280, 720).unwrap().scale;
+    assert_eq!(second(100.0), None, "the second bar starts over 100");
+    assert!((second(150.0).unwrap() - (full_half / 2.0 - 2.0 * scale)).abs() < 0.01);
+    assert!((second(200.0).unwrap() - (full_half - 2.0 * scale)).abs() < 0.01);
+}
+
+/// T10-080: the box behind a conversation line is its text's rectangle with 5 canvas units at each side and 2 below.
+#[test]
+fn the_conversation_box_is_the_text_rectangle_and_its_margins() {
+    use super::textfx::{FxFont, TextFx};
+    let mut hud = Hud::new();
+    hud.set_effects(super::TextEffects {
+        player: Some(TextFx {
+            timing: [0.0, 2.0, 0.0],
+            position: (320.0, 386.0),
+            box_width: 400.0,
+            font: FxFont::Messages,
+            scale: 1.0,
+            color: [1.0; 4],
+            shadow: [0.0, 0.0, 0.0, 1.0],
+            background: [0.0, 0.0, 0.0, 0.5],
+            parts: Vec::new(),
+            letters: Vec::new(),
+        }),
+        ..super::TextEffects::default()
+    });
+    hud.messages.say(Talker::Player, "ab", 3.0);
+    let state = HudState::default();
+    hud.update(0.016, &state);
+    let frame = draw(&hud, (640, 480), &state);
+    let boxes: Vec<Rect> = frame
+        .cmds
+        .iter()
+        .filter_map(|c| match c {
+            HudCmd::Quad { rect, color } if color.0 == [0.0, 0.0, 0.0, 0.5] => Some(*rect),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(boxes.len(), 1);
+    // The harness's message font: glyphs 7 apart, lines 8 high.
+    let want = Rect {
+        x: 320.0 - 7.0 - 5.0,
+        y: 386.0 - 4.0,
+        w: 14.0 + 10.0,
+        h: 8.0 + 2.0,
+    };
+    assert_eq!(boxes[0], want);
 }
 
 #[test]
@@ -1099,10 +1178,10 @@ fn the_frozen_and_time_bars_are_drawn_and_the_time_stacks_under_the_air() {
     let time = with(0.0, None, timer);
     assert_eq!(count_of(&time, HudImage::Clock), 1);
     assert_eq!(fill_of(&time), 1);
-    // A quarter of the bar is filled: the fill is a quarter of the 200-unit bar (720 / 480 scale 1.5).
+    // A quarter of the bar is filled: the fill is a quarter of the 200-unit bar less its 4-unit end (720 / 480 scale 1.5).
     let widths = fill_widths(&time);
     assert!(
-        (widths[widths.len() - 1] - 200.0 * 0.25 * 1.5).abs() < 0.5,
+        (widths[widths.len() - 1] - 196.0 * 0.25 * 1.5).abs() < 0.5,
         "{widths:?}"
     );
     // The seconds are drawn in the number font.
@@ -1144,7 +1223,7 @@ fn the_counter_is_drawn_and_stacks_under_the_frost() {
     assert_eq!(count_of(&shown, HudImage::Counter), 1);
     let widths = fill_widths(&shown);
     assert!(
-        (widths[widths.len() - 1] - 200.0 * 0.25 * 1.5).abs() < 0.5,
+        (widths[widths.len() - 1] - 196.0 * 0.25 * 1.5).abs() < 0.5,
         "{widths:?}"
     );
     assert!(count_of(&shown, HudImage::NumberFont) > count_of(&base, HudImage::NumberFont));
@@ -1173,7 +1252,7 @@ fn a_ride_shows_its_own_element_in_place_of_health_and_armour() {
     let icon = images(&frame, HudImage::Vehicle(1));
     assert_eq!(icon.len(), 1);
     assert!((icon[0].x - 570.5).abs() < 1e-3 && (icon[0].y - 430.0).abs() < 1e-3);
-    // The fill: a quarter of 120 units, at the bar's right end (it ends at 420 + 39.98 + 120), mirrored.
+    // The fill: a quarter of 120 units less the 4-unit end, at the bar's right end (it ends at 420 + 39.98 + 120), mirrored.
     let fill: Vec<_> = frame
         .cmds
         .iter()
@@ -1189,7 +1268,7 @@ fn a_ride_shows_its_own_element_in_place_of_health_and_armour() {
         .collect();
     assert_eq!(fill.len(), 1);
     let (rect, uv) = fill[0];
-    assert!((rect.w - 30.0).abs() < 1e-3, "{rect:?}");
+    assert!((rect.w - 29.0).abs() < 1e-3, "{rect:?}");
     assert!(
         (rect.x + rect.w - (420.0 + 39.982 + 120.0)).abs() < 1e-2,
         "{rect:?}"
@@ -1413,6 +1492,7 @@ fn fade_out_effect() -> TextFx {
         color: [1.0; 4],
         shadow: [0.0, 0.0, 0.0, 1.0],
         background: [0.0; 4],
+        letters: Vec::new(),
         parts: vec![Part {
             kind: PartKind::Blend {
                 from: [1.0, 1.0, 1.0, 0.0],
@@ -1543,6 +1623,7 @@ fn the_extra_life_message_is_drawn_by_its_own_effect_until_it_ends() {
             shadow: [0.0, 0.0, 0.0, 1.0],
             background: [0.0; 4],
             parts: Vec::new(),
+            letters: Vec::new(),
         }),
         ..Default::default()
     });

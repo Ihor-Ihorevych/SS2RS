@@ -46,10 +46,7 @@
 //!
 //! ## Not modelled
 //!
-//! `ReportDamage` on a static model only records the request ([`GameplayWorld::damage_reports`]):
-//! static models take no damage in this engine yet, so the event it would arm never fires. The
-//! rest of the unsupported queries on classes without an implementation here (vectors for
-//! `macGetLinearVelocity`/`macLenV3f`) stay unsupported and counted.
+//! A query on a class without an implementation here stays unsupported and counted.
 
 use ss2_core::math::{Quat, Vec3};
 use ss2_sim::{EntityId, World};
@@ -537,7 +534,7 @@ impl GameplayWorld {
         }
     }
 
-    fn is_static_model(&self, id: EntityId) -> bool {
+    pub(super) fn is_static_model(&self, id: EntityId) -> bool {
         let world = self.model.world();
         world
             .class_of(id)

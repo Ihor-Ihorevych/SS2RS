@@ -232,7 +232,7 @@ If **`gs_bCheating` is 0**:
 | time bonus | **trunc(max(0, par seconds - playing seconds))**: 1 per second under the par time (the playing time is the integer `gs_slPlayingTime`) |
 | total | time + secrets + lives + kills + difficulty + `gs_slScore` |
 
-With **`gs_bCheating` 1** every bonus is 0 and the total is just `gs_slScore`. The record built holds (level path, score, kills, kill total, secrets, secret total, playing time, medal 0, difficulty, lives, total, cheating). **"Current"** only stores it as the profile's running statistics; **"final"** also hands it to the profile's per-level best list (the medal is decided there; **not read**, T01-342) and **zeroes** the running statistics' playing time and score. **Example:** Normal, 2 lives left, 61 of 63 kills, 4 of 5 secrets, score 12,300, played 700 s with `ETA` 00:15:00: 5,000 + 2,000 + 610 + 800 + 200 + 12,300 = **20,910**.
+With **`gs_bCheating` 1** every bonus is 0 and the total is just `gs_slScore`. The record built holds (level path, score, kills, kill total, secrets, secret total, playing time, medal 0, difficulty, lives, total, cheating). **"Current"** only stores it as the profile's running statistics; **"final"** also hands it to the profile's per-level list (T01-342, read, medium: the entry of the same level is **replaced** whole, so it holds the last finished result and not the best, and the medal stays 0: nothing in the game library computes one or loads the silver, bronze and serious pictures, and the gold one is only the "open" mark of a row of locks) and **zeroes** the running statistics' playing time and score. **Example:** Normal, 2 lives left, 61 of 63 kills, 4 of 5 secrets, score 12,300, played 700 s with `ETA` 00:15:00: 5,000 + 2,000 + 610 + 800 + 200 + 12,300 = **20,910**.
 
 ### 6. `TheEndSequence(movie name)` and its script wrapper (medium)
 
@@ -261,7 +261,7 @@ A restore needs: the chapter chain and the entity-to-chapter links; a **shutdown
 
 ## Open questions
 
-1. **The profile's medal and per-level best rules** (`pls_mtMedal`), the unlocking test for levels and what the "always open" test (a level list function) is. **T01-342.**
+1. (Answered: there is no medal rule, section 5.) **The unlocking test for levels** and what the "always open" test (a level list function) is. **T01-342.**
 2. **The player hooks `OnChapterFinished` and `OnLevelFinished`** (what each does to a player puppet: award, heal, reset?). **T01-343.**
 3. **The movie sequencer's actions** (the two markers of the end sequence, the queue's play and skip behaviour, the effect of the volume argument). **T01-344.**
 4. **Whether the game info entity's boot order lets its restore stick** (section 3.3) and the exact `OnBoot` of secrets, objectives and beacons. **T01-170** (the secrets and objectives page) and **T01-209**.
