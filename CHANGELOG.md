@@ -41,6 +41,7 @@ mod author.
 
 ### Fixed
 
+- Shots no longer go through the visible side of mirrored walls, such as two houses in the first part of the city (7_1).
 - The first level can be finished again: the two dropships at its end got stuck at palm trees and never landed. Helicopters and fighters slide past trees and towers instead of stopping dead at them.
 - The Alliance headquarters can be finished: some of its enemies appeared deep under the floor, where nobody could kill them.
 - Levels with many moving parts, such as the wasteland and the last one, run much faster: the game sorted all of them anew several times a frame.

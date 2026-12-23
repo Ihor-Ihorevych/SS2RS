@@ -234,7 +234,10 @@ pub fn build_static(scene: &LevelScene) -> Result<QueryWorld> {
             })
             .collect();
         let first = u32::try_from(materials.len()).unwrap_or(u32::MAX);
-        for (t, corners) in p.triangles() {
+        // A mirrored placement turns the corners round, and with them the side a face is seen from.
+        let mirrored = p.matrix.determinant() < 0.0;
+        for (t, [a, b, c]) in p.triangles() {
+            let corners = if mirrored { [a, c, b] } else { [a, b, c] };
             indices.extend(corners.map(|x| base + x));
             let surfaces = &p.collision.surfaces;
             one_sided.push(surfaces.one_sided.get(t).copied().unwrap_or(false));
@@ -293,6 +296,31 @@ mod tests {
             .raycast(&down, 100.0, &QueryFilter::default())
             .unwrap();
         assert_eq!(hit.material, PhysMaterialId(0));
+    }
+
+    /// T07-094: a shot meets the front of a mirrored model's faces and passes them from behind, as it
+    /// does those of any other model.
+    #[test]
+    fn a_shot_meets_a_mirrored_model_where_it_is_seen() {
+        let mut room = LevelScene::test_room();
+        for c in room.models.iter_mut().filter_map(|m| m.collision.as_mut()) {
+            c.surfaces.one_sided = vec![true; c.indices.len() / 3];
+        }
+        let world = build_static(&room).unwrap();
+        let shot = QueryFilter {
+            front_only: true,
+            ..QueryFilter::default()
+        };
+        let y = |from: f32, way: Vec3| {
+            let ray = Ray::new(Vec3::new(-6.0, from, 5.0), way).unwrap();
+            world.raycast(&ray, 100.0, &shot).map(|h| h.point.y)
+        };
+        // The mirrored pillar stands at (-6, _, 5), 2 m tall.
+        assert!(
+            (y(10.0, Vec3::NEG_Y).unwrap() - 2.0).abs() < 1e-4,
+            "its top"
+        );
+        assert_eq!(y(1.0, Vec3::Y), None, "its top from inside");
     }
 
     fn down_from(x: f32, z: f32, world: &QueryWorld) -> Option<f32> {
