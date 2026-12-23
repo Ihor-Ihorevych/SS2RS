@@ -209,7 +209,7 @@ The first kind ("in the data, no export") are classes the data has and the DLL d
 |---|---|---|
 | Classes named on a page but described only by a family rule | 146 classes (mostly empty shells) | none needed unless a family turns out not to be empty; the parts' own open questions apply |
 | Member names of the DLL's tables that no page spells out | up to 36 tables | **T01-216** |
-| The 605 data classes with no export in this DLL (engine classes, `S` value classes, editor classes) | 605 | `classes.md` and `classes-catalog.md` list them; no spec reads them from the engine modules (**T01-218**) |
+| The 605 data classes with no export in this DLL (engine classes, `S` value classes, editor classes) | 605 | `classes.md` and `classes-catalog.md` list them; inventoried with their exporting modules in `class-inventory-engine.md` (T01-218, which counts 614 by its own rule) |
 | The engine and tool modules' own classes (`Engine.dll`, `Core.dll`, the GUI and graphics modules) | not surveyed | **T01-218** |
 | The depth of each part (each page lists its own open questions with follow-up tasks) | all | the parts' open questions (T01-114 to T01-206 and T01-207 to T01-219) |
 | The umbrella T01-026 line | to be ticked by its owner after review | not ticked by this part |
@@ -223,7 +223,7 @@ The first kind ("in the data, no export") are classes the data has and the DLL d
 
 ## Open questions
 
-1. Whether the engine and GUI modules' classes (which the data also uses) need their own inventory: **T01-218**.
+1. ~~Whether the engine and GUI modules' classes need their own inventory~~: `class-inventory-engine.md` (T01-218).
 2. The member names missing from the pages (section 6): **T01-216**.
 3. Whether the T01-026 line can be ticked: the owner decides after reading this page; this part does not tick it and does not touch the umbrella issue.
 
