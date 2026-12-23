@@ -29,8 +29,9 @@ use ss2_world::scene::{
 
 use crate::scenery_render::{SceneryDraws, Tag};
 
-/// What the world is cleared to behind the level (no sky yet).
-pub(crate) const SKY: Color = Color([0.4, 0.6, 0.8, 1.0]);
+/// What shows where a level draws nothing, not even its sky (one with a ceiling has no floor): black, as the original clears
+/// every view.
+pub(crate) const SKY: Color = Color([0.0, 0.0, 0.0, 1.0]);
 
 /// The install folder to use: `explicit` (`--data`), then `SS2_DATA_DIR`, then the first install the search finds
 /// (Steam, the registry, common folders).
@@ -736,6 +737,7 @@ pub(crate) fn pass_looks(
                 program,
                 replaces_base: p.replaces_base,
                 one_sided: !p.double_sided,
+                lightmapped: p.lightmapped,
             })
         })
         .collect()
@@ -1101,7 +1103,7 @@ pub(crate) fn upload_world(
                         tint: [1.0; 4],
                         alpha_cutoff: None,
                         instances: placed.iter().map(|s| s.0).collect(),
-                        lightmap: None,
+                        lightmap,
                         shade: None,
                         passes: pass_looks(&over, uvs, |t| textures.get(t as usize).copied()),
                     });
@@ -2506,6 +2508,7 @@ mod tests {
             alpha: AlphaMode::Opaque,
             replaces_base: false,
             double_sided: true,
+            lightmapped: false,
             program: PassProgram::Shade(shade),
         });
         assert!(reads_second_uvs(&pass_only, true));
@@ -2611,7 +2614,7 @@ mod tests {
         let image = renderer
             .render_world_to_image(&start_camera(&room), None, SKY)
             .unwrap();
-        let sky = [102, 153, 204, 255];
+        let sky = [0, 0, 0, 255];
         let not_sky = image.pixels.chunks(4).filter(|p| *p != sky).count();
         assert!(not_sky > 160 * 90 / 2, "the room fills the view: {not_sky}");
         // Uploading again replaces the world.
@@ -2670,15 +2673,12 @@ mod tests {
             &clear_view.pixels[centre.clone()],
             &fogged_view.pixels[centre]
         );
-        // A level without a sky clears to the sky colour.
+        // A level without a sky is black behind.
         let mut bare = LevelScene::test_room();
         bare.sky = None;
         assert!(!upload(&mut renderer, &bare).unwrap().report.sky);
         let image = renderer.render_world_to_image(&up, None, SKY).unwrap();
-        assert_eq!(
-            &image.pixels[((45 * 160 + 80) * 4)..][..4],
-            &[102, 153, 204, 255]
-        );
+        assert_eq!(&image.pixels[((45 * 160 + 80) * 4)..][..4], &[0, 0, 0, 255]);
     }
 
     #[test]
@@ -3067,7 +3067,7 @@ mod tests {
         let png = std::fs::read(&path).unwrap();
         let image = ss2_render::golden::decode_png(&png).unwrap();
         assert_eq!((image.width, image.height), (320, 180));
-        let sky = [102, 153, 204, 255];
+        let sky = [0, 0, 0, 255];
         let not_sky = image.pixels.chunks(4).filter(|p| *p != sky).count();
         assert!(
             not_sky * 10 > 320 * 180 * 3,

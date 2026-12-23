@@ -595,6 +595,7 @@ fn a_later_config_lands_on_its_first_configs_pixels() {
         }),
         replaces_base: false,
         one_sided: false,
+        lightmapped: false,
     };
     let red = WorldBatch {
         passes: vec![pass],
@@ -677,6 +678,7 @@ fn a_reflection_pass_mirrors_the_view_into_its_cube_map() {
         }),
         replaces_base: false,
         one_sided: false,
+        lightmapped: false,
     };
     let mut shot = |pass: crate::PassLook| {
         r.set_world(vec![WorldBatch {
@@ -710,10 +712,10 @@ fn the_pipelines_of_the_passes_are_made_ready_one_at_a_time() {
             break;
         }
         times.push(began.elapsed().as_millis());
-        assert!(times.len() <= 16);
+        assert!(times.len() <= 24);
     }
     eprintln!("milliseconds: {times:?}");
-    assert_eq!(times.len(), 16);
+    assert_eq!(times.len(), 24);
     assert!(!r.prepare_pipelines());
 }
 
@@ -782,6 +784,7 @@ fn a_static_meshs_tangents_turn_the_bump_map_of_a_reflection() {
                 }),
                 replaces_base: true,
                 one_sided: false,
+                lightmapped: false,
             }],
             ..batch(mesh, RED, -3.0)
         }])
@@ -830,6 +833,7 @@ fn a_specular_pass_adds_the_highlight_of_the_average_light() {
             }),
             replaces_base: false,
             one_sided: false,
+            lightmapped: false,
         }],
         ..batch(mesh, RED, -3.0)
     };
@@ -933,6 +937,7 @@ fn a_normal_map_turns_the_average_lights_part_of_the_light() {
                 }),
                 replaces_base: true,
                 one_sided: false,
+                lightmapped: false,
             }],
             ..batch(mesh, RED, -3.0)
         };
@@ -998,6 +1003,7 @@ fn a_first_config_drawn_by_its_own_program_replaces_the_draw() {
         }),
         replaces_base: true,
         one_sided: false,
+        lightmapped: false,
     };
     let body = |blend| WorldBatch {
         passes: vec![specular(blend)],
@@ -1023,6 +1029,90 @@ fn a_first_config_drawn_by_its_own_program_replaces_the_draw() {
     let mut twice = body(ParticleBlend::Opaque);
     twice.passes.push(specular(ParticleBlend::Opaque));
     assert!(r.set_world(vec![twice]).is_err());
+}
+
+/// A shiny, a mirror-like and a plain pass that say so are darkened by the draw's lightmap, read on its own coordinates
+/// (T04-142); one that does not say so is drawn as bright as without.
+#[test]
+fn a_pass_reads_the_draws_lightmap() {
+    use ss2_render_api::particles::ParticleBlend;
+    use ss2_render_api::scene_data::{ReflectionMaterial, SpecularMaterial};
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((64, 64)) else {
+        return;
+    };
+    // The lightmap's coordinates run against the mesh's: its dark left half is on the right.
+    let mut data = square();
+    data.lightmap_uvs = Some(
+        data.vertices
+            .iter()
+            .map(|v| [1.0 - v.uv[0], v.uv[1]])
+            .collect(),
+    );
+    let mesh = r.create_mesh(&data).unwrap();
+    let mut texture = |texels: [u8; 2]| {
+        let texel = |v: u8| [v, v, v, 255];
+        r.create_texture(&TextureData {
+            width: 2,
+            height: 1,
+            format: TexelFormat::Rgba8,
+            mips: vec![texels.into_iter().flat_map(texel).collect()],
+            repeat_u: false,
+            repeat_v: false,
+            ..TextureData::solid([255; 4])
+        })
+        .unwrap()
+    };
+    let lightmap = texture([32, 128]);
+    let grey = texture([128, 128]);
+    let shiny = crate::PassLookProgram::Specular(SpecularMaterial {
+        colour: [0.5, 0.5, 0.5, 1.0],
+        specular_colour: [0.0; 3],
+        power: 1.0,
+        gloss: 0.0,
+        full_bright: true,
+        blend: ParticleBlend::Opaque,
+        base_uv: ss2_render_api::scene_data::ShadeMaterial::IDENTITY_UV,
+        detail: None,
+        shade: None,
+    });
+    let mirror = crate::PassLookProgram::Reflection(ReflectionMaterial {
+        colour: [0.25, 0.25, 0.25, 1.0],
+        cube: None,
+        fresnel: [0.0, 1.0],
+        bump: None,
+        bump_power: 1.0,
+        shade: None,
+        shade_strength: 1.0,
+        height: None,
+        full_bright: true,
+        blend: ParticleBlend::Opaque,
+    });
+    let plain = crate::PassLookProgram::Shade(shade_on(grey, false, ParticleBlend::Opaque));
+    for (name, program) in [("shiny", shiny), ("mirror", mirror), ("plain", plain)] {
+        let mut shot = |lightmapped| {
+            r.set_world(vec![WorldBatch {
+                lightmap: Some(lightmap),
+                passes: vec![crate::PassLook {
+                    texture: Some(grey),
+                    alpha_cutoff: None,
+                    program: program.clone(),
+                    replaces_base: !matches!(program, crate::PassLookProgram::Shade(_)),
+                    one_sided: false,
+                    lightmapped,
+                }],
+                ..batch(mesh, RED, -3.0)
+            }])
+            .unwrap();
+            let img = r.render_world_to_image(&camera(), None, SKY).unwrap();
+            [px(&img, 24, 32)[1], px(&img, 40, 32)[1]]
+        };
+        let [left, right] = shot(false);
+        assert!(left.abs_diff(right) <= 2, "{name}: {left} {right}");
+        let [lit, dark] = shot(true);
+        assert!(lit.abs_diff(left) <= 12, "{name}: {lit} of {left}");
+        assert!(dark < left / 2, "{name}: {dark} of {left}");
+    }
 }
 
 #[test]
@@ -1100,6 +1190,7 @@ fn a_materials_maps_wrap_as_their_textures_say() {
                 }),
                 replaces_base: false,
                 one_sided: false,
+                lightmapped: false,
             }],
             ..batch(mesh, RED, -3.0)
         }])
@@ -1809,6 +1900,7 @@ fn a_one_sided_surface_shows_its_front_alone() {
                 }),
                 replaces_base: true,
                 one_sided,
+                lightmapped: false,
             }]
         } else {
             Vec::new()
@@ -2619,6 +2711,7 @@ fn a_new_list_keeps_the_looks_it_holds_and_draws_as_a_full_build_does() {
         }),
         replaces_base: false,
         one_sided: false,
+        lightmapped: false,
     };
 
     let textured = WorldBatch {

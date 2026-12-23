@@ -43,6 +43,9 @@ pub struct PassLook {
     pub replaces_base: bool,
     /// Only the front of its faces is drawn (RFC 0013 amendment 47; for a shade pass its look says so too).
     pub one_sided: bool,
+    /// The draw's lightmap is one of its shade maps (RFC 0013 amendment 48): a shade pass is multiplied by it, a specular
+    /// or reflection one reads it in place of its shade map. Nothing changes for a draw without a lightmap.
+    pub lightmapped: bool,
 }
 
 /// The program of a [`PassLook`].
@@ -87,6 +90,8 @@ pub(crate) enum PassShader {
     World,
     /// `passes.wgsl` (a specular, reflection or normal-mapped config).
     Program,
+    /// The same with the draw's lightmap as the shade map (a specular or reflection config).
+    LitProgram,
 }
 
 /// A [`PassLook`] on the GPU.
@@ -136,6 +141,7 @@ pub(crate) struct PassesGpu {
     /// Per [`ParticleBlend::ALL`] entry, the (static, skinned) pipelines of each shader, once built.
     world: [OnceLock<(wgpu::RenderPipeline, wgpu::RenderPipeline)>; 8],
     program: [OnceLock<(wgpu::RenderPipeline, wgpu::RenderPipeline)>; 8],
+    lit_program: [OnceLock<(wgpu::RenderPipeline, wgpu::RenderPipeline)>; 8],
     /// A white cube, for a reflection without a cube map.
     white_cube: wgpu::TextureView,
     cube_sampler: wgpu::Sampler,
@@ -273,6 +279,7 @@ impl PassesGpu {
             material_layout,
             world: Default::default(),
             program: Default::default(),
+            lit_program: Default::default(),
             white_cube,
             cube_sampler,
         }
@@ -288,6 +295,7 @@ impl PassesGpu {
         let slot = match shader {
             PassShader::World => &self.world[mode],
             PassShader::Program => &self.program[mode],
+            PassShader::LitProgram => &self.lit_program[mode],
         };
         slot.get_or_init(|| {
             (
@@ -302,6 +310,7 @@ impl PassesGpu {
         let kinds = [
             (PassShader::World, &self.world),
             (PassShader::Program, &self.program),
+            (PassShader::LitProgram, &self.lit_program),
         ];
         for (shader, slots) in kinds {
             if let Some(mode) = slots.iter().position(|s| s.get().is_none()) {
@@ -320,6 +329,7 @@ impl PassesGpu {
         match p.shader {
             PassShader::World => self.world[p.mode].get(),
             PassShader::Program => self.program[p.mode].get(),
+            PassShader::LitProgram => self.lit_program[p.mode].get(),
         }
     }
 
@@ -361,6 +371,10 @@ impl PassesGpu {
             11 => Float32x4, 12 => Float32x4, 13 => Float32x4, 14 => Float32x4, 15 => Float32x4
         ];
         let lightmap = wgpu::vertex_attr_array![7 => Float32x2];
+        // A lightmapped program pass reads the lightmap's coordinates: a static one where the tangent would be (all
+        // sixteen inputs are taken; its bump map then turns by the screen's derivatives), a skinned one beside it.
+        let program_lightmap = wgpu::vertex_attr_array![2 => Float32x2];
+        let program_skinned_lightmap = wgpu::vertex_attr_array![11 => Float32x2];
         // The world shader's second coordinates (RFC 0013 amendment 29): bound with the draw, never read by a pass.
         let second_uv = wgpu::vertex_attr_array![15 => Float32x4];
         let skinned_lightmap = wgpu::vertex_attr_array![10 => Float32x2];
@@ -393,23 +407,33 @@ impl PassesGpu {
                 None,
                 buffer(16, Vertex, &tangent),
             ],
-            (PassShader::Program, true) => vec![
+            (PassShader::LitProgram, false) => vec![
+                buffer(vertex, Vertex, &packed_mesh_attributes),
+                buffer(instance_stride, Instance, &pass_instance),
+                buffer(8, Vertex, &program_lightmap),
+            ],
+            (PassShader::Program | PassShader::LitProgram, true) => vec![
                 buffer(skinned_vertex, Vertex, &program_skinned_attributes),
                 buffer(64, Instance, &model_attributes),
+                buffer(8, Vertex, &program_skinned_lightmap),
             ],
         };
         let (module, layout) = match (shader, skinned) {
             (PassShader::World, false) => (&self.world_shader, &self.world_layout),
             (PassShader::World, true) => (&self.world_shader, &self.world_skinned_layout),
-            (PassShader::Program, false) => (&self.pass_shader, &self.pass_layout),
-            (PassShader::Program, true) => (&self.pass_shader, &self.pass_skinned_layout),
+            (_, false) => (&self.pass_shader, &self.pass_layout),
+            (_, true) => (&self.pass_shader, &self.pass_skinned_layout),
         };
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("material pass"),
             layout: Some(layout),
             vertex: wgpu::VertexState {
                 module,
-                entry_point: Some(if skinned { "vs_skinned" } else { "vs_main" }),
+                entry_point: Some(match (shader, skinned) {
+                    (_, true) => "vs_skinned",
+                    (PassShader::LitProgram, false) => "vs_lightmapped",
+                    _ => "vs_main",
+                }),
                 compilation_options: Default::default(),
                 buffers: &buffers,
             },
@@ -448,6 +472,7 @@ fn pass_uniform(
     one_sided: bool,
     cutoff: f32,
     srgb: bool,
+    lightmapped: bool,
     present: [bool; 5],
 ) -> [f32; PASS_FLOATS] {
     let flag = |b: bool| if b { 1.0 } else { 0.0 };
@@ -459,6 +484,7 @@ fn pass_uniform(
     u[3] = cutoff;
     u[17] = flag(blend != ParticleBlend::Opaque);
     u[18] = flag(one_sided);
+    u[19] = flag(lightmapped);
     u[20..24].copy_from_slice(&[1.0, 0.0, 0.0, 0.0]);
     u[24..28].copy_from_slice(&[0.0, 1.0, 0.0, 0.0]);
     u[28..32].copy_from_slice(&[1.0, 1.0, 0.0, 0.0]);
@@ -521,13 +547,17 @@ impl WorldGpu {
         &self,
         device: &wgpu::Device,
         looks: &[PassLook],
+        lightmap: Option<&wgpu::TextureView>,
     ) -> Result<Vec<GpuPass>, RenderError> {
         if looks.iter().skip(1).any(|l| l.replaces_base) {
             return Err(RenderError::World(
                 "only a draw's first pass can replace it".into(),
             ));
         }
-        looks.iter().map(|l| self.build_pass(device, l)).collect()
+        looks
+            .iter()
+            .map(|l| self.build_pass(device, l, lightmap.filter(|_| l.lightmapped)))
+            .collect()
     }
 
     /// A texture's view and the sampler its wrapping needs; white without one.
@@ -545,6 +575,7 @@ impl WorldGpu {
         &'a self,
         device: &wgpu::Device,
         look: &PassLook,
+        lightmap: Option<&'a wgpu::TextureView>,
     ) -> Result<GpuPass, RenderError> {
         let cutoff = look.alpha_cutoff.unwrap_or(0.0);
         if !cutoff.is_finite() {
@@ -567,7 +598,7 @@ impl WorldGpu {
                     [1.0; 4],
                     cutoff,
                     false,
-                    None,
+                    lightmap,
                     Some(&shade),
                 );
                 (PassShader::World, material, animated)
@@ -642,15 +673,19 @@ impl WorldGpu {
                     .map(|t| self.texture(t))
                     .transpose()?
                     .and_then(|t| t.cube.as_ref());
+                // A normal-mapped config has no shade map to take the lightmap.
+                let lightmap =
+                    lightmap.filter(|_| !matches!(program, PassLookProgram::NormalMapped(_)));
                 let uniform = pass_uniform(
                     program,
                     look.one_sided,
                     cutoff,
                     self.srgb,
+                    lightmap.is_some(),
                     [
                         base.is_some(),
                         detail.is_some(),
-                        shade.is_some(),
+                        shade.is_some() || lightmap.is_some(),
                         cube_view.is_some(),
                         height.is_some(),
                     ],
@@ -684,7 +719,9 @@ impl WorldGpu {
                         },
                         wgpu::BindGroupEntry {
                             binding: 4,
-                            resource: wgpu::BindingResource::TextureView(view(shade)),
+                            resource: wgpu::BindingResource::TextureView(
+                                lightmap.unwrap_or(view(shade)),
+                            ),
                         },
                         wgpu::BindGroupEntry {
                             binding: 5,
@@ -704,7 +741,11 @@ impl WorldGpu {
                         },
                         wgpu::BindGroupEntry {
                             binding: 8,
-                            resource: wgpu::BindingResource::Sampler(self.sampled(shade).1),
+                            resource: wgpu::BindingResource::Sampler(match lightmap {
+                                // It never repeats.
+                                Some(_) => &self.samplers[0],
+                                None => self.sampled(shade).1,
+                            }),
                         },
                     ],
                 });
@@ -724,7 +765,11 @@ impl WorldGpu {
                     }
                     _ => None,
                 };
-                (PassShader::Program, material, animated)
+                let shader = match lightmap {
+                    Some(_) => PassShader::LitProgram,
+                    None => PassShader::Program,
+                };
+                (shader, material, animated)
             }
         };
         self.passes.pipelines(device, shader, mode);
@@ -762,6 +807,7 @@ mod tests {
             false,
             0.0,
             true,
+            false,
             [true, false, false, true, false],
         );
         assert_eq!(
@@ -810,6 +856,7 @@ mod tests {
             &PassLookProgram::Reflection(r),
             false,
             0.0,
+            false,
             false,
             [true, false, false, false, true],
         );

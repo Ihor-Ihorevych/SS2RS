@@ -230,6 +230,39 @@ fn arguments(class: &str) -> Vec<(u32, String)> {
             add(20, "shade mask texture".into());
             add(21, "shade mask uvmap".into());
         }
+        // T04-142: these two by the member tables of `Shaders.dll`.
+        "CSpecularShaderArgs" => {
+            add(1, "diffuse gloss".into());
+            add(8, "specular power".into());
+            add(9, "specular color".into());
+            add(10, "detail texture".into());
+            add(11, "detail uvmap".into());
+            tiling(&mut add, 12, "detail");
+            add(20, "diffuse color".into());
+            add(21, "diffuse texture".into());
+            add(22, "diffuse uvmap".into());
+            tiling(&mut add, 23, "diffuse");
+            add(28, "diffuse rotation".into());
+            add(30, "shade texture".into());
+            add(31, "shade uvmap".into());
+            tiling(&mut add, 32, "shade");
+        }
+        "CReflectionShaderArgs" => {
+            add(1, "reflection color".into());
+            add(2, "reflection texture".into());
+            add(5, "fresnel term".into());
+            add(6, "fresnel angle".into());
+            add(10, "shade texture".into());
+            add(11, "shade uvmap".into());
+            add(12, "shade strength".into());
+            tiling(&mut add, 13, "shade");
+            add(20, "bump map".into());
+            add(21, "bump uvmap".into());
+            tiling(&mut add, 23, "bump");
+            add(27, "bump strength".into());
+            add(30, "height map".into());
+            add(31, "height bias".into());
+        }
         _ => {}
     }
     out
@@ -350,6 +383,29 @@ pub(super) fn drops_lightmap(config: &ShaderConfig, outer: &Frame) -> bool {
         Some(after) if after != before => !arguments(&config.args_class)
             .iter()
             .any(|(_, name)| name == after),
+        _ => false,
+    }
+}
+
+/// Whether `config`, drawn as a pass of its own in `outer`, reads the lightmap an oven modifier in `outer` hands down
+/// (T04-142): the name it goes by once the config's own modifiers have run is one of the config's shade textures. Under
+/// any other name (`3 texture` for a specular config) the original's argument does not find it.
+pub(super) fn takes_lightmap(config: &ShaderConfig, outer: &Frame) -> bool {
+    if outer.lightmap_name().is_none() {
+        return false;
+    }
+    let mut frame = outer.clone();
+    for m in &config.modifiers {
+        frame.push(m);
+    }
+    let Some(name) = frame.lightmap_name() else {
+        return false;
+    };
+    match config.args_class.as_str() {
+        "CSpecularShaderArgs" | "CReflectionShaderArgs" => name == "shade texture",
+        "CShadeShaderArgs" | "CBlendShaderArgs" => {
+            ["0 texture", "1 texture", "2 texture", "3 texture"].contains(&name)
+        }
         _ => false,
     }
 }
@@ -554,6 +610,36 @@ mod tests {
             effective(&terrain, &Frame::default()).param(16),
             Some(&Param::Color(0xFF7F_7F7F))
         );
+    }
+
+    #[test]
+    fn a_pass_takes_the_lightmap_under_the_name_of_its_shade_texture() {
+        let of = |class: &str, modifiers| ShaderConfig {
+            args_class: class.into(),
+            params: Vec::new(),
+            ..leaves(modifiers)
+        };
+        let shiny = |modifiers| of("CSpecularShaderArgs", modifiers);
+        let under = |name| Frame::of(&[oven(name)]);
+        assert!(takes_lightmap(&shiny(Vec::new()), &under("shade texture")));
+        assert!(!takes_lightmap(&shiny(Vec::new()), &under("3 texture")));
+        assert!(!takes_lightmap(&shiny(Vec::new()), &Frame::default()));
+        // Its own modifier may bring it there.
+        let brings = shiny(vec![constant(
+            "3 texture",
+            "shade texture",
+            Param::Texture(TextureRef::None),
+        )]);
+        assert!(takes_lightmap(&brings, &under("3 texture")));
+        assert!(!drops_lightmap(&brings, &under("3 texture")));
+        let mirror = of("CReflectionShaderArgs", Vec::new());
+        assert!(takes_lightmap(&mirror, &under("shade texture")));
+        // A shade config over them counts its textures.
+        let shade = leaves(Vec::new());
+        assert!(takes_lightmap(&shade, &under("3 texture")));
+        assert!(!takes_lightmap(&shade, &under("shade texture")));
+        let bumped = of("CPixelightShaderArgs", Vec::new());
+        assert!(!takes_lightmap(&bumped, &under("3 texture")));
     }
 
     #[test]

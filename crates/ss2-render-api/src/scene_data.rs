@@ -287,6 +287,9 @@ pub struct MaterialPass {
     pub replaces_base: bool,
     /// Draw both faces, as [`MaterialData::double_sided`]: every config has its own (RFC 0013 amendment 47).
     pub double_sided: bool,
+    /// The placement's lightmap is one of its shade maps (RFC 0013 amendment 48, T04-142): a shade pass is multiplied by
+    /// it, a specular or reflection one reads it in place of its shade map. A placement without one draws it as it is.
+    pub lightmapped: bool,
 }
 
 /// The program a [`MaterialPass`] is drawn with.
@@ -1357,6 +1360,7 @@ mod tests {
             }),
             replaces_base,
             double_sided: true,
+            lightmapped: false,
         };
         let mut m = MaterialData::FALLBACK;
         m.passes = vec![pass(true), pass(false)];
