@@ -32,6 +32,7 @@ mod author.
 
 ### Fixed
 
+- The flags in Prince Chan's arena show their cloth and pattern, and lamps, light panels and bouncers their own colour, instead of plain grey.
 - Co-op: things that fall or are thrown move smoothly for the players who join, and enemies on a moving lift stand on it.
 - No more hitch when something shiny or glowing of a new kind comes into view for the first time: its shaders are prepared while the level loads.
 - Co-op: the game no longer hitches each time an enemy appears or dies, nor when somebody joins, and a fallen teammate stays down instead of falling over again.

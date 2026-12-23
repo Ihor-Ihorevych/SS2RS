@@ -125,6 +125,9 @@
 //! config is read too, into [`MaterialData::refraction`]: what is under the surface, bent, drawn before it. How it is
 //! drawn is the renderer's matter (RFC 0013 amendments 16, 23 and 25).
 //!
+//! An empty reflection image is mid grey, and a config whose blend type is "none" is drawn opaque
+//! ([`WaterMaterial::opaque`]): the class is also the cloth of flags, flesh and painted windows (T04-136).
+//!
 //! ## Glass and refraction
 //!
 //! A refraction config (`CRefractionShaderArgs`, `mtr.md` "Refraction", T04-078) bends the picture already drawn
@@ -137,6 +140,9 @@
 //! mask.
 //!
 //! ## Shade materials
+//!
+//! A shade material may have no base texture at all: the slot is then a mid-grey texel, as in the game, and the
+//! surface shows its constant colour, lit (lamps, light panels, bouncers; T04-136).
 //!
 //! The game's standard material (`CShadeShaderArgs`, `mtr.md`) is more than its base texture (T04-067). Its
 //! constant colour `.1` multiplies the texture (doubled: mid grey leaves it as it is) and, when a gradient modifier
@@ -178,7 +184,7 @@
 //! `.20` tiled by `.23` to `.26` with power `.27`, shade map `.10` tiled by `.13` to `.16` at strength `.12`, and, for
 //! its parallax variant, the height map `.30` with coefficient `.31`: [`ReflectionMaterial::height`], T04-083), clamped
 //! as the original clamps them. A config of another class, a pass whose own texture is on other coordinates than the
-//! first config's and a shade pass without a base texture are left out; so is the water's refraction config (drawn
+//! first config's are left out; so is the water's refraction config (drawn
 //! as the water's, above). The exception is a shade pass with a shade texture on the first config's coordinates: its
 //! base and that texture change places, the base becoming a shade texture on the part's second coordinates (T04-119).
 //! Configs before the first one drawn (a preset whose first config has no base texture
@@ -2587,6 +2593,8 @@ impl Loader<'_> {
         let config = pc
             .iter()
             .find(|c| c.args_class == "CWaterShaderArgs")
+            // T04-136: one without a texture is drawn in its own colour, and the others over it.
+            .or_else(|| pc.first().filter(|c| is_plain_shade(c)))
             .or_else(|| pc.iter().find(|c| c.base_color_texture().is_some()))
             .or(pc.first())
             .copied()
@@ -2615,6 +2623,8 @@ impl Loader<'_> {
         let config = &effective;
         let uv_map = if config.args_class == "CWaterShaderArgs" {
             config.uv_map_of(20)
+        } else if is_plain_shade(config) {
+            plain_shade_uv_map(config)
         } else {
             config
                 .base_color_slot()
@@ -2631,12 +2641,12 @@ impl Loader<'_> {
                 None
             }
         });
+        // T04-136: a shade config's empty texture slot is mid grey, which its colour tints.
+        let texture = texture.or_else(|| is_plain_shade(config).then(|| self.mid_grey()));
         let layered = (config.args_class == "CTerrainShaderArgs")
             .then(|| self.layered(config))
             .flatten();
-        let water = (config.args_class == "CWaterShaderArgs")
-            .then(|| self.water(config))
-            .flatten();
+        let water = (config.args_class == "CWaterShaderArgs").then(|| self.water(config));
         // T04-078: a water surface's refraction config draws what is under it, bent.
         let refraction = match pc.iter().find(|c| c.args_class == "CRefractionShaderArgs") {
             Some(r) if water.is_some() => Some(self.refraction(&frame::effective(r, outer))),
@@ -2798,13 +2808,17 @@ impl Loader<'_> {
                 // T04-119: a base texture on the part's second coordinates is drawn as a shade texture there, the
                 // pass's base being one of its layers on the mesh's own coordinates.
                 let swapped;
-                let config = if config.uv_map_of(10) == uv_map {
+                let config = if config.uv_map_of(10) == uv_map || is_plain_shade(config) {
                     config
                 } else {
                     swapped = swap_base_with_layer(config, uv_map, extra.0)?;
                     &swapped
                 };
-                let texture = self.texture_param(config, 10)?;
+                let texture = if is_plain_shade(config) {
+                    self.mid_grey()
+                } else {
+                    self.texture_param(config, 10)?
+                };
                 (
                     Some(texture),
                     PassProgram::Shade(self.shade(config, uv_map, extra)?),
@@ -2949,8 +2963,17 @@ impl Loader<'_> {
         }
     }
 
-    /// A shade config's own settings (module docs, "Shade materials"); `None` without a base texture (the grey
-    /// stand-in is drawn then, as before). `uv_map` is the UV map of the mesh's coordinates, `second` that of the
+    /// The texture of an empty slot, as in the original (T04-136): twice it is white, so that a material's colour shows
+    /// as it is.
+    fn mid_grey(&mut self) -> u32 {
+        match VfsPath::new(MID_GREY) {
+            Ok(p) => self.texture_id(p),
+            // Not reached: the name is a valid path.
+            Err(_) => 0,
+        }
+    }
+
+    /// A shade config's own settings (module docs, "Shade materials"). `uv_map` is the UV map of the mesh's coordinates, `second` that of the
     /// part's second ones when it has them ([`second_uv_map`]).
     fn shade(
         &mut self,
@@ -2966,7 +2989,6 @@ impl Loader<'_> {
             Some(Param::Texture(TextureRef::External(raw))) => Some(raw.clone()),
             _ => None,
         };
-        texture_path(10)?;
         let stored = |c: u32| [16, 8, 0, 24].map(|s| ((c >> s) & 0xFF) as f32 / 255.0);
         // A gradient on the constant colour replaces it every frame; the colour given is the start of its cycle.
         let colour = config
@@ -3174,8 +3196,8 @@ impl Loader<'_> {
         })
     }
 
-    /// A water config as a water surface (module docs, "Water"); `None` without a reflection image.
-    fn water(&mut self, config: &ShaderConfig) -> Option<WaterMaterial> {
+    /// A water config as a water surface (module docs, "Water").
+    fn water(&mut self, config: &ShaderConfig) -> WaterMaterial {
         let float = |member: u32, default: f32| match config.param(member) {
             Some(Param::Float(v)) if v.is_finite() => *v,
             _ => default,
@@ -3190,7 +3212,7 @@ impl Loader<'_> {
             },
             _ => None,
         };
-        let reflection = texture(2)?;
+        let reflection = texture(2);
         let layer = |texture: Option<u32>, group: u32| {
             texture.map(|texture| MaterialLayer {
                 texture,
@@ -3219,7 +3241,9 @@ impl Loader<'_> {
             ]
         });
         let tracks = material_tracks(config, water_target);
-        Some(WaterMaterial {
+        // T04-136: without an image to reflect the surface is its mask's pattern in its colour (the cloth of flags).
+        let reflection = reflection.unwrap_or_else(|| self.mid_grey());
+        WaterMaterial {
             reflection,
             // The mask's group has no tiling members.
             mask: mask.map(|texture| MaterialLayer {
@@ -3238,8 +3262,9 @@ impl Loader<'_> {
             wave_strength: float(7, 0.0).clamp(0.0, 2.0),
             flatness: float(6, 1.0).max(1.0),
             full_bright: matches!(config.common_param(8), Some(Param::Bool(true))),
+            opaque: alpha_of(config) != AlphaMode::Blend,
             animation: (!tracks.is_empty()).then(|| Arc::new(WaterAnimation { tracks })),
-        })
+        }
     }
 
     /// A terrain config as a layered material (module docs, "Layered ground"); `None` without a mask texture or
@@ -3341,6 +3366,9 @@ impl Loader<'_> {
 
     /// Read and convert one texture; white on failure.
     fn texture(&mut self, path: &VfsPath, max: u32) -> TextureData {
+        if path.as_str() == MID_GREY {
+            return TextureData::solid([128, 128, 128, 255]);
+        }
         let read = self
             .vfs
             .read(path)
@@ -3395,6 +3423,33 @@ fn is_glass(material: &Material) -> bool {
             .any(|c| c.platform_mask & 0x1 != 0 && c.args_class == class)
     };
     has("CRefractionShaderArgs") && !has("CWaterShaderArgs")
+}
+
+/// The name the loader gives the texture of an empty slot (`Loader::mid_grey`): no file of the game.
+const MID_GREY: &str = "ss2rs/mid_grey";
+
+/// A shade config without a base texture (T04-136): a surface of one colour (lamps, light panels, bouncers), or of its
+/// shade textures alone.
+fn is_plain_shade(config: &ShaderConfig) -> bool {
+    config.args_class == "CShadeShaderArgs"
+        && !matches!(
+            config.param(10),
+            Some(Param::Texture(TextureRef::External(_)))
+        )
+}
+
+/// The coordinates a plain shade config is drawn on: its first texture's, or without one those its empty base names.
+fn plain_shade_uv_map(config: &ShaderConfig) -> Option<u32> {
+    [20, 30, 40, 10]
+        .into_iter()
+        .find(|m| {
+            *m == 10
+                || matches!(
+                    config.param(*m),
+                    Some(Param::Texture(TextureRef::External(_)))
+                )
+        })
+        .and_then(|m| config.uv_map_of(m))
 }
 
 /// Whether a preset's first config is drawn by its own pass program in place of the plain base draw (module docs,
