@@ -332,6 +332,20 @@ pub fn death_clip(clips: &ModelClips, wanted: &Selector, seed: u64) -> Option<(S
     Some((alternative.clip.clone(), alternative.seconds?))
 }
 
+/// The clip that takes a model from the pose of `wanted` into pose `to`, and its length. `None` for a model that has none.
+#[must_use]
+pub fn transition_clip(
+    clips: &ModelClips,
+    wanted: &Selector,
+    to: i32,
+    seed: u64,
+) -> Option<(String, f32)> {
+    let record = choose_transition(clips.moving_schemes(), wanted, to)?;
+    let resolved = clips.resolve(&record.animation);
+    let picked = pick(&resolved.alternatives, || unit_of(seed))?;
+    Some((picked.clip.clone(), picked.seconds.filter(|s| *s > 0.0)?))
+}
+
 /// The clip playing for the movement, and where in it.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Playing {
@@ -458,6 +472,35 @@ impl Locomotion {
             b.phase = 0.0;
         }
         l
+    }
+
+    /// Play `clip`, `seconds` long, once and hold its end, until [`Self::start_afresh`] (a knock-out, T09-066):
+    /// [`Self::advance`] moves it on.
+    pub fn play_once(&mut self, clip: String, seconds: f32) {
+        self.changes = self.changes.wrapping_add(1);
+        self.body = None;
+        self.playing = Some(Playing {
+            id: clip.clone(),
+            clip,
+            seconds,
+            reverse: false,
+            nominal: -1.0,
+            rate: 1.0,
+            phase: 0.0,
+            body: None,
+        });
+        self.change = Some(PoseChange { left: seconds });
+    }
+
+    /// Whether [`Self::playing`] plays once and holds its end.
+    #[must_use]
+    pub fn plays_once(&self) -> bool {
+        self.change.is_some()
+    }
+
+    /// Forget what is playing: the next step chooses anew.
+    pub fn start_afresh(&mut self) {
+        (self.playing, self.body, self.change, self.pose) = (None, None, None, None);
     }
 
     /// Plays the clips on by `dt` seconds without choosing anything: what a co-op replica does
