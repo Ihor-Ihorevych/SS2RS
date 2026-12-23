@@ -36,8 +36,9 @@ mod author.
 - "Extras" on the main menu: watch any of the game's movies again, by level, with the ending and its credits.
 - The beam gun's beam is seen from outside too: a teammate's in co-op, and your own in the third-person view.
 - Co-op: choose who you play as. CHARACTER on the multiplayer screen offers the game's eight characters (and those a mod adds), and the others see you as the one you chose.
-- Developer console: in single player `sv_cheats 1` allows `god`, `noclip`, `notarget`, `give`, `killall` and `skip` (the level then counts as cheated), `r_debug` switches the debug boxes, and F12 screenshots show the console and overlays.
 - Wind and updraughts now move rockets, bolts and some pieces of broken things too, and each projectile is pushed by its own weight.
+- Languages: a Language row on the Game page of the options. Automatic takes the language of the install or of your system, so a German system now reads the install's German level descriptions; the first-run wizard and the language row are in German too, and translation tables now reach the menus, Netricsa, the script lines and the loading screen. Choose english to keep English.
+- Developer console: in single player `sv_cheats 1` allows `god`, `noclip`, `notarget`, `give`, `killall` and `skip` (the level then counts as cheated), `r_debug` switches the debug boxes, and F12 screenshots show the console and overlays.
 - Co-op: the host sets the rules before the game starts, on COOPERATIVE SETTINGS and COOPERATIVE ITEM SETTINGS: lives, friendly fire, respawn in place, infinite ammo, how many and how tough the enemies are, which items stay for the others, and whether there are Serious Bombs.
 - Co-op: the chat tells who joined and who left the game.
 - Android: a keyboard on the screen for every text field: the address of a co-op game, names, saves and the chat, which has a button of its own.
@@ -53,6 +54,7 @@ mod author.
 - Touch screens: every on-screen button and the move stick have their own colourful picture, sharp at every size, that lights up under the
   thumb. In the left-handed layout the previous and next weapon buttons no longer swap sides.
 - The app has an icon of its own: a lit bomb, on Android's home screen and in the window's title bar on a PC.
+- Dedicated server: `ss2-app --log-level LEVEL` sets how much a run logs, and `cargo build -p ss2-app --no-default-features` makes a build for a Linux server that needs no sound or gamepad libraries.
 
 ### Fixed
 

@@ -89,12 +89,15 @@ impl MenuSkin {
 
     /// Draw `question` over what is already in `out` (canvas units, appended).
     pub(crate) fn draw_question(&self, question: &QuestionView, time: f32, out: &mut HudFrame) {
-        self.draw_popup_message(&question.lines.join(" "), out);
+        // The original's question is one text, so it is looked up with its lines joined by breaks.
+        let asked = question.lines.join("\n");
+        let asked = self.say("Popup", &asked).replace('\n', " ");
+        self.draw_popup_message(&asked, out);
         for (rect, label, focused) in [
-            (question.yes, "YES", question.yes_focused),
-            (question.no, "NO", !question.yes_focused),
+            (question.yes, self.say("Popup", "YES"), question.yes_focused),
+            (question.no, self.say("Popup", "NO"), !question.yes_focused),
         ] {
-            self.draw_popup_button(rect, label, focused, time, out);
+            self.draw_popup_button(rect, &label, focused, time, out);
         }
     }
 }
