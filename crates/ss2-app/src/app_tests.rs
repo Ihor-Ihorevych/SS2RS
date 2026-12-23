@@ -2201,6 +2201,33 @@ fn the_profile_settings_page_renames_and_opens_the_pages_it_links_to() {
     assert!(screen.in_settings() && screen.popup_open());
 }
 
+/// T10-155: the autosave written as a level is left already counts that level's record.
+#[test]
+fn the_next_level_s_autosave_counts_the_level_just_left() {
+    let (mut a, dir) = playing_with_saves("totals-autosave");
+    let Some(Phase::Playing(playing)) = &mut a.phase else {
+        panic!("not playing");
+    };
+    playing.session.game_mode_mut().add_score(1234);
+    let level = playing.session.level_statistics(0);
+    let bonuses = level.bonuses();
+    let total = level.score
+        + i64::from(
+            bonuses.difficulty + bonuses.kills + bonuses.secrets + bonuses.lives + bonuses.time,
+        );
+    a.leave_level(Some(TEST_ROOM_ID));
+    crate::save_writer::flush();
+    let info = ss2_game::save_game::SaveInfo::read(&dir.join(saves::AUTO_SAVE)).expect("autosaved");
+    let totals = info.totals.expect("totals");
+    assert_eq!(
+        (totals.score, totals.seconds),
+        (total, level.playing_seconds)
+    );
+    assert!(total > 1234);
+    let _ = std::fs::remove_file(dir.join("level_records.toml"));
+    drop_saves(&dir);
+}
+
 /// An app playing the test room, saving into a folder of its own.
 fn playing_with_saves(name: &str) -> (App, PathBuf) {
     let dir = std::env::temp_dir().join(format!("ss2rs-test-{name}-{}", std::process::id()));

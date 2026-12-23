@@ -1625,15 +1625,17 @@ impl App {
         }
     }
 
-    /// T10-020b: put the statistics of the level being played on screen.
-    fn show_statistics(&mut self, next: Option<String>) {
+    /// The level is left for `next` (`None`: the campaign's end): its record is kept (T10-155) and then, with a
+    /// level to come, what is carried there is taken and the next level autosaved (T09-578). The record comes
+    /// first: the autosave's totals count it.
+    fn leave_level(&mut self, next: Option<&str>) {
         let Some(Phase::Playing(playing)) = &self.phase else {
             return;
         };
-        let par = self.levels.par_seconds(&playing.level_id);
-        // T10-155: the level's record, replaced by this result.
         if let Some(dir) = &self.save_dir {
-            let level = playing.session.level_statistics(par);
+            let level = playing
+                .session
+                .level_statistics(self.levels.par_seconds(&playing.level_id));
             let bonuses = level.bonuses();
             let finished = SaveTotals {
                 seconds: level.playing_seconds,
@@ -1649,6 +1651,25 @@ impl App {
                 tracing::warn!("cannot keep the level's record: {e}");
             }
         }
+        let Some(id) = next else {
+            return;
+        };
+        let carry = carry_from_playing(playing);
+        self.pending_carry = Some(carry.clone());
+        // T08-022c: the others keep what they hold too.
+        self.pending_team = playing.seat_weapons.team();
+        // T10-077: a client's own campaign is not where the host's game is.
+        if !self.coop.as_ref().is_some_and(|c| c.is_client()) {
+            self.autosave_next_level(id, carry);
+        }
+    }
+
+    /// T10-020b: put the statistics of the level being played on screen.
+    fn show_statistics(&mut self, next: Option<String>) {
+        let Some(Phase::Playing(playing)) = &self.phase else {
+            return;
+        };
+        let par = self.levels.par_seconds(&playing.level_id);
         self.level_end = Some(LevelEnd::new(&playing.session, par, next));
         self.sound.load_statistics_sounds();
         self.controls.release_all();
@@ -3111,16 +3132,7 @@ impl App {
                 }
                 playing.the_end = (playing.the_end - dt).max(0.0);
                 if let Some(next_id) = statistics {
-                    if let Some(id) = &next_id {
-                        let carry = carry_from_playing(playing);
-                        self.pending_carry = Some(carry.clone());
-                        // T08-022c: the others keep what they hold too.
-                        self.pending_team = playing.seat_weapons.team();
-                        // T10-077: a client's own campaign is not where the host's game is.
-                        if !self.coop.as_ref().is_some_and(|c| c.is_client()) {
-                            self.autosave_next_level(id, carry);
-                        }
-                    }
+                    self.leave_level(next_id.as_deref());
                     // The level's outro movie, then its statistics (and then the ending movie at the campaign's end).
                     self.level_over(next_id, end_movie);
                     return;
@@ -3650,6 +3662,7 @@ impl App {
             self.start_loading(&level);
         }
         if let Some(movie) = client_end {
+            self.leave_level(None);
             self.level_over(None, Some(movie));
         }
     }
