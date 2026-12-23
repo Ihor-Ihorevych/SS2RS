@@ -96,7 +96,8 @@ pub struct QualitySettings {
     pub texture_detail: TextureDetail,
     /// Anisotropic filtering: 1, 2, 4, 8 or 16.
     pub anisotropy: u8,
-    /// Model level-of-detail bias, -1.0 (sharper, further) to 3.0 (coarser, sooner): added to the LOD level.
+    /// Model level-of-detail bias, -1.0 (sharper, further) to 3.0 (coarser, sooner): the distance a model's levels of detail are chosen by is
+    /// multiplied by 2 to this power (`Renderer::set_lod_bias`, T04-024b); 0 is the original's own distances.
     pub lod_bias: f32,
     /// Multiplier on how far things are drawn, 0.5 to 2.0.
     pub view_distance: f32,
@@ -108,7 +109,8 @@ pub struct QualitySettings {
     pub render_scale: f32,
     /// Let [`DynamicResolution`] lower `render_scale` when frames are slow (it never raises it above the setting).
     pub dynamic_resolution: bool,
-    /// The most decals kept alive, 0 to 1000.
+    /// The most decals kept alive, 0 to 1000. Nothing reads it: the original leaves no bullet hole, scorch or stain on a surface
+    /// (`docs/re/effects-pipeline.md`, T04-014), so the game has no decals to cap; it is kept for a mod or an effect that adds some.
     pub max_decals: u32,
 }
 
