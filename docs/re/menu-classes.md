@@ -37,7 +37,7 @@ Prerequisites: `gui.md` and `menus-tables.md` (the 99 layouts, 845 gadgets, link
 - **Constructors and virtual tables.** The copy constructor of each of the 104 classes was read for its parent constructor call; the virtual function table of each was compared slot by slot (35 to 57 slots).
 - **Member tables.** The binary's member tables (name, type, flags) of the gadget layout classes, the menu parameters and the runtime gadgets were read (names only; offsets are not recorded, `conventions.md`).
 - **Data.** `tools/re/menu_classes_verify.py` (a fraction of a minute) reads the 99 layouts and prints sections 1 to 6 of this page and the pages that follow. It contains as constants the **export names** of the 104 classes, the **declared member names** of the gadget classes and the **numbers read once from the binary** (the tables above); everything else is computed.
-- **Binary build.** The `Sam2Game.dll` of the install used for the other specs; no other build was compared. **Not checked:** nothing was run (no screen was opened, no input sent); the gadget classes' own behaviour (focus, repeat, drawing); the exact enable rules of the in-game menu; the cvar each options gadget writes (parked, T01-196); the Xbox Live and online screens beyond their handler lists; the behaviour of the 33 classes with no handler of their own beyond their layouts.
+- **Binary build.** The `Sam2Game.dll` of the install used for the other specs; no other build was compared. **Not checked:** nothing was run (no screen was opened, no input sent); the gadget classes' own behaviour (focus, repeat, drawing); the cvar each options gadget writes (parked, T01-196); the Xbox Live and online screens beyond their handler lists; the behaviour of the 33 classes with no handler of their own beyond their layouts.
 
 ## Layout / rules
 
@@ -228,7 +228,7 @@ Ranked by what blocks an implementer; each names the task that will answer it (a
 
 1. **The base `CMenuScreen` and the gadget classes at run time** (focus order, command routing, the meaning of the command numbers 11, 12, 21, 31, the popup stack, how links are opened, how events are raised and found by name, how the Large popups answer without handlers): T01-197 (with T01-078, `gui.md`).
 2. **Which variable each options gadget sets** (video, advanced video, audio, game, controls, profile options; the 15 quality variables are known, most others are not mapped to console variables): T01-196.
-3. **The in-game menu's enable rules**, the continue-playing and restart rules, the cheat functions and cheat levels: T01-198.
+3. **The in-game menu's enable rules, continue, restart and the cheats**: answered in `menu-classes-shell.md` sections 3 and 4 (T01-198).
 4. **Profiles, saves, loads and demos**: file names, list contents, limits and deletion rules: T01-199.
 5. **Level lists, loading screen and the statistics screen** (level information, thumbnails, the bonus counters): T01-200.
 6. **Multiplayer**: the mapping of every session setting to the session parameters, votes, the server and match list screens: T01-201.

@@ -12,7 +12,7 @@ The shell group is everything around the **start of the game**: the main menu wi
 
 ## Evidence
 
-The 25 classes' exported names (`tools/re/menu_classes_verify.py`, sections 1 to 3), the profiles of all their 114 named methods and the decompiled bodies of `CMainMenu` (all start-up checks, quit, multiplayer, render), `CMSInGameMenu` (commands, enable, lives, restart, quit), `CCheatsMenuScreen` (enable table, cheats), `CMSProfileSelection`, `CMSCreateNewProfile` and `CMSModSelection` (partly). Layout facts come from `gui.md`, `menus-tables.md` and the script. **Not checked:** the exact enable condition of each in-game menu gadget; the effect bodies of the cheat functions (they live in `CGameInfoEntity`); the profile storage (`player-rules.md`, `save-game.md`).
+The 25 classes' exported names (`tools/re/menu_classes_verify.py`, sections 1 to 3), the profiles of all their 114 named methods and the decompiled bodies of `CMainMenu` (all start-up checks, quit, multiplayer, render), `CMSInGameMenu` (commands, enable, lives, restart, quit; the gadget names behind each flag from the machine code, read-only), `CCheatsMenuScreen` (enable table, cheats), the cheat functions of `CGameInfoEntity`, `CPlayerBrainEntity` and `CPlayerPuppetEntity`, `CMSProfileSelection`, `CMSCreateNewProfile` and `CMSModSelection` (partly). Layout facts come from `gui.md`, `menus-tables.md` and the script. **Not checked:** the profile storage (`player-rules.md`, `save-game.md`).
 
 ## Layout / rules
 
@@ -61,8 +61,8 @@ The **pause menu** (underlay `CMSPopupMenuUnderlay`, no overlay). Layout (data):
 
 | Method | Purpose | Basis |
 |---|---|---|
-| `OnSetCurrent` | clears the "back pressed" flag and **enables or disables the gadgets** from the game state: single player or not (`netIsLocal`), the local player's **lives** and **alive** state, multiplayer, online, server or client. The gadgets set by name are `btnContinuePlaying`, `btnRestartChapter`, `btnRestartLevel`, `lnkCallAVote`, `lnkLoadGame`, `lnkPlayerList`, `lnkPlayerListPC`, `lnkSaveGame`, `lnkXboxLive`; finally it focuses a gadget by name. Which condition feeds which gadget is **not mapped** (T01-198) | read in part, low for the matrix |
-| `UpdateState` / `Step` | `Step` calls `UpdateState` every frame; it shows the **cheat** entry (a button-bar entry with the text `cheats`, the button type 8) when the cheat level is non-zero, and shows `btnStopRecording` and hides `lnkRecordDemo` while a demo is being recorded | read |
+| `OnSetCurrent` | clears the "back pressed" flag, **enables or disables nine gadgets** from the game state and **focuses `btnContinuePlaying`** (table below) | read, medium |
+| `UpdateState` / `Step` | `Step` calls `UpdateState` every frame; when the cheat level is non-zero it gives the button bar a `cheats` entry (button type 8), else type 0; while a demo is being recorded `lnkRecordDemo` is disabled and `btnStopRecording` enabled, otherwise the reverse | read |
 | `OnCommandPressed` / `OnCommandReleased` | command 12 (back) on **press** only sets a flag; the menu **closes on the release** of 12 (so the same key press that opened it does not close it again); command 21 opens the cheat screen when the cheat level is non-zero | read |
 | `GetPlayerLives`, `IsPlayerAlive` | scan the first **17** player slots of the game info entity for the local player puppet and return its lives or whether it is alive; if there is no game info entity they close the menu | read |
 | `btnContinuePlaying_OnClick` / `_OnYes` | allowed only when the local player has **no lives left and is dead** (single player): asks "Are you sure you want to continue playing? Your score will be frozen until the end of this level." and on yes sets the game info flag that **freezes the score** and closes the menu; in every other case just closes the menu | read |
@@ -74,13 +74,49 @@ The **pause menu** (underlay `CMSPopupMenuUnderlay`, no overlay). Layout (data):
 | `btnStopRecording_OnClick` | stops demo recording (1 call) | profiled |
 | `PostCreate`, `OnUnsetCurrent` | base calls | read |
 
+**Enable rules (read, medium; T01-198).** "Local" means the game has no network (`netIsLocal`). "Out of lives" means the local player is dead **and** has 0 lives. Evidence: the gadget names were matched to their flags by the string references in the machine code (read-only).
+
+| Gadget | Enabled when |
+|---|---|
+| `btnContinuePlaying` | not touched (always), and it gets the focus |
+| `btnRestartLevel` (Xbox layout only) | local |
+| `btnRestartChapter` (Xbox layout only) | local **and not** out of lives |
+| `lnkLoadGame`, `lnkSaveGame` | local |
+| `lnkCallAVote` | multiplayer, and an object that the game info entity holds (probably the voting entity) exists and answers "no" to one unnamed yes/no question |
+| `lnkXboxLive` | online |
+| `lnkPlayerList` | **never** |
+| `lnkPlayerListPC` | server or client |
+| `lnkRecordDemo`, `btnStopRecording` | by demo recording (above) |
+| `btnQuit`, `lnkPlayerSettings`, `lnkOptions` | not touched |
+
+**Continue and restart (read, medium).** `btnContinuePlaying`: if there is no game info entity, or the score is **already frozen**, the menu just closes. In a local game, when out of lives, it asks first (focus on `btnNo`); yes sets the frozen flag and closes. Closing the menu is all the screen does: the respawn is the game's. `Restart chapter` uses **chapter boot type 3** (`CBT_INGAME_MENU_RESTART_CHAPTER`), `Restart level` calls the world info with the level, boot type **5** (`CBT_GAME_OVER_MENU_RESTART_LEVEL`, also from this menu) and a third argument 3 (`players-session-classes.md`, `save-game.md`; mapping by value).
+
 ### 4. `CCheatsMenuScreen` (layout `ccheatsmenuscreen`, class `SCheatsMenuScreen`, 14 gadgets; 14 named methods)
 
 A **cheat panel**. Layout (data): the link `lnkChapters` (to the chapter list `SChapterListMenuScreen`), nine buttons, an arranger. The code has handlers for **11** buttons; the layout holds **9**.
 
 - **Enable by cheat level (read, medium).** `Step` runs every frame and sets, for each of ten gadgets, the enabled flag to "the global cheat level is at least the gadget's level". **Level 1:** `btnRefreshHealth`, `btnAddExtraLife`, `btnGiveAllItems`, `btnGodMode`, `btnUnlockLevels`. **Level 2:** `lnkChapters`, `btnTurboMode`, `btnKillAllEnemies`, `btnToggleHud`, `btnToggleGhost`. The global is non-zero only when cheats are allowed; it is probably `sam_iEnableCheats` (`console-config.md`; `main-loop.md` found a cheat level of exactly 2 for the single-player time-scale key: **consistent**). The nine layout buttons are exactly the nine in `Step`'s table (script: the layout has `btnGiveAllItems`, `btnGodMode`, `btnTurboMode`, `btnKillAllEnemies`, `btnRefreshHealth`, `btnAddExtraLife`, `btnToggleHud`, `btnToggleGhost`, `btnUnlockLevels`).
 - **What each handler does (read for the first four; profiled for the others).** The cheat buttons call the **game info entity's cheat functions** and close the panel: `OnAddLivesCheat` (extra life), `OnGiveAllCheat` (all items), `OnGodCheat` (god mode), `OnKillAllCheat` (kill all enemies), `OnArmorCheat` (`btnRefreshArmor`, no button), `OnHealthCheat`, `OnFlyCheat` (`btnToggleFly`, no button), `OnGhostCheat`, `OnTurboCheat`. `btnToggleHud_OnClick` flips a global HUD-visible switch (read). `btnUnlockLevels_OnClick` takes the profile and **marks every level of a list of level names as unlocked**, then closes (read in part). `ExitCheatsMenu` closes the panel; if the gadget with focus is not found it goes back instead.
-- The cheat functions of `CGameInfoEntity` are specified with the players and session classes (`players-session-classes.md`); their exact effects: T01-198.
+- The cheat functions themselves: section 4.1.
+
+#### 4.1 What the cheats do (read, medium; T01-198)
+
+Each button asks the game info entity, which passes it to the **local player** (the first local one of 17 slots); a client sends it to the server. There are two gates: the session's **cheating-enabled** flag (`IsCheatingEnabled`) and, for some cheats, **bit 2 of the global cheat level** (levels 2 and 3; the HUD then says developer cheats). The level-1 buttons need only the flag in the game code; the panel adds "level at least 1".
+
+| Cheat | Gate | Effect |
+|---|---|---|
+| Give all | flag | every weapon of the "give all" mask (`ggp_wfGiveAllWeaponsFlags`, `player-rules.md`), without the serious bombs when bombs are disabled and without the combo bit when a global game parameter (name not read) is 0; the ammunition of every owned weapon to **100%**, and ammunition kind number 4 to 100% |
+| God | flag | **toggles** the god bit |
+| Health | flag | health := maximum health |
+| Armor (no button) | flag | armor := maximum armor |
+| Add extra life | flag | lives **+1** |
+| Turbo | flag and level bit 2 | the player's multiplier becomes `5 - current`, clamped to 1 .. 4: from 1 it toggles **4 and 1** |
+| Ghost | level bit 2 | toggles flying through walls; the velocity is zeroed both ways |
+| Fly (no button) | flag | toggles flying; does nothing while ghost is on |
+| Kill all | level bit 2, not on a client | every creature entity of the world whose side field equals 1 (the enemies; the field's name is not read) gets one damage or death call of damage type **22**, no amount (-1), credited to the closest player |
+| Toggle HUD | panel only | flips a global HUD switch |
+
+The variable behind the global level is not established by a binding (`sam_iEnableCheats` stays the likely one).
 
 ### 5. Extras, achievements, mods (3 classes)
 
@@ -117,8 +153,8 @@ A **cheat panel**. Layout (data): the link `lnkChapters` (to the chapter list `S
 
 ## Open questions
 
-1. The in-game menu's enable matrix (which gadget needs which state) and the exact `OnSetCurrent` focus choice: T01-198.
-2. The effects and the level numbers of the cheats; whether the cheat level is `sam_iEnableCheats`: T01-198.
+1. The question `lnkCallAVote` asks, and which object answers it (T01-197).
+2. The console variable bound to the global cheat level, and the engine-side condition each cheat effect still checks (a flag of the script machine).
 3. Profile storage details (the damaged and dropped profile counters, the maximum `plp_iMaxPlayerProfiles`, where the profile screens write): T01-199.
 4. Which screen the main menu's `btnMultiplayer` popup answers (`GamespyConnect_OnSuccess`) are delivered to: the class has none, `CMSMultiplayer` has; the popup returns to the screen that opened it: T01-197.
 5. The unused screens (high scores, chapter list, assign profile, profiles): T01-206.
