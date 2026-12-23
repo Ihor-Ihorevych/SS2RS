@@ -778,6 +778,37 @@ impl MenuSkin {
         let (font, align) = (&self.zurich, HAlign::Center);
         Self::line(out, font, text, at, height, align, color, CANVAS_W);
     }
+
+    /// `text` broken into the lines that fit `room` canvas units in the menus' small font at `height`.
+    pub fn small_lines(&self, text: &str, room: f32, height: f32) -> Vec<String> {
+        let texels = room / height * self.verdana.line_height().max(1) as f32;
+        let mut lines = Vec::new();
+        (self.verdana).wrap(text, texels as i32, |line: &str| {
+            lines.push(line.to_string())
+        });
+        lines
+    }
+
+    /// One line of the menus' small font as [`Self::centered_line`] places one, starting at `at` or (`centred`)
+    /// about it, no wider than `room`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn small_line(
+        &self,
+        text: &str,
+        at: Vec2,
+        height: f32,
+        centred: bool,
+        color: Color,
+        room: f32,
+        out: &mut HudFrame,
+    ) {
+        let align = if centred {
+            HAlign::Center
+        } else {
+            HAlign::Left
+        };
+        Self::line(out, &self.verdana, text, at, height, align, color, room);
+    }
 }
 
 #[path = "menu_skin_coop.rs"]

@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 
 use ss2_render::{ImageHandle, Renderer, UiFrame, push_hud_frame};
+use ss2_ui::Rect;
 use ss2_ui::hud::{HudFrame, HudImage};
 use ss2_ui::menu_skin::{MenuImage, MenuSkin};
 use ss2_ui::profile_screen::ProfileView;
@@ -240,6 +241,53 @@ impl MenuView {
         assets.skin.centered_line(text, at, height, color, &mut hud);
         push_canvas_frame(&hud, assets, out);
         true
+    }
+
+    /// `text` in the menus' small font inside `room`, in lines of `height`, from its line `first` on; how many
+    /// lines did not fit (0 without the menus' assets, where nothing is drawn).
+    pub(crate) fn paragraph(
+        &self,
+        out: &mut UiFrame,
+        text: &str,
+        room: Rect,
+        height: f32,
+        first: usize,
+        color: Color,
+    ) -> usize {
+        let Some(assets) = &self.assets else {
+            return 0;
+        };
+        let lines = assets.skin.small_lines(text, room.w, height);
+        let fit = ((room.h / height) as usize).max(1);
+        let over = lines.len().saturating_sub(fit);
+        let mut hud = HudFrame::default();
+        let mut at = Vec2 {
+            x: room.x,
+            y: room.y,
+        };
+        for line in lines.iter().skip(first.min(over)).take(fit) {
+            (assets.skin).small_line(line, at, height, false, color, room.w, &mut hud);
+            at.y += height;
+        }
+        push_canvas_frame(&hud, assets, out);
+        over
+    }
+
+    /// One centred line of the menus' small font, no wider than `room`; `at` is its top middle.
+    pub(crate) fn small_centered(
+        &self,
+        out: &mut UiFrame,
+        text: &str,
+        at: Vec2,
+        height: f32,
+        color: Color,
+        room: f32,
+    ) {
+        if let Some(assets) = &self.assets {
+            let mut hud = HudFrame::default();
+            (assets.skin).small_line(text, at, height, true, color, room, &mut hud);
+            push_canvas_frame(&hud, assets, out);
+        }
     }
 
     /// The frame last built.

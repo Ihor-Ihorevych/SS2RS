@@ -576,6 +576,10 @@ struct App {
     movies_on: bool,
     /// T10-014b: what the players of a co-op game say, and the line being typed.
     chat: crate::chat::Chat,
+    /// T10-046: whether a level just loaded waits for a key: in an interactive run that opened on the menu.
+    asks_key: bool,
+    /// Where the level being entered is with that key.
+    start_key: entry::StartKey,
     /// The program's own opening movies (`boot.ogv`) have not played yet: set at the start of an interactive run that opens on
     /// the menu, taken by the first frame that can show them.
     boot_movies: bool,
@@ -855,6 +859,7 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
     // `SS2_SKIP_MOVIES=1` (the original's `sam_bSkipMovies`) play none.
     app.movies_on = options.smoke_frames.is_none()
         && !std::env::var("SS2_SKIP_MOVIES").is_ok_and(|v| !v.is_empty() && v != "0");
+    app.asks_key = app.movies_on && app.start_level.is_none();
     app.stats = Some(FrameStats::from_env());
     app.wizard = options.wizard;
     // The original plays its opening movies when the program starts on its menu; a level named on the command line starts
@@ -959,6 +964,8 @@ impl App {
             movie_after: movies::MovieAfter::Nothing,
             movies_on: false,
             chat: Default::default(),
+            asks_key: false,
+            start_key: entry::StartKey::Off,
             boot_movies: false,
             pending_end_movie: None,
             campaign_ending: false,
@@ -1494,13 +1501,17 @@ impl App {
         if !resumed {
             self.autosave();
         }
-        // A new campaign or the next level: its episode and intro movies play before the world starts.
-        if std::mem::take(&mut self.entry_movies) && !resumed {
-            let id = match &self.phase {
-                Some(Phase::Playing(playing)) => playing.level_id.clone(),
-                _ => String::new(),
-            };
-            self.entry_movies_for(&id);
+        // T10-046: the player starts it with a key; nobody else waits for them, and a loaded game goes straight on.
+        self.start_key = if self.asks_key && !resumed && self.coop.is_none() {
+            entry::StartKey::Wanted
+        } else {
+            entry::StartKey::Off
+        };
+        if resumed {
+            self.entry_movies = false;
+        }
+        if self.start_key == entry::StartKey::Off {
+            self.play_entry_movies();
         }
     }
 
@@ -3580,7 +3591,7 @@ impl App {
                     ScreenMetrics::for_window(window_now.0, window_now.1).map(|m| m.visible_area());
                 let share = loading.displayed() * entry::READING_SHARE;
                 self.loading_screen
-                    .build(&loading.name, share, &self.menu_view, visible);
+                    .build(&loading.name, share, false, &self.menu_view, visible);
                 loading_shown = true;
                 Color([0.0, 0.0, 0.0, 1.0])
             }
@@ -4608,6 +4619,9 @@ impl App {
                 self.draw_list.texts.extend(overlay.texts.iter().cloned());
                 self.draw_list.titles.extend(overlay.titles.iter().cloned());
             }
+            if let Some(renderer) = self.renderer.as_mut().filter(|_| !loading_shown) {
+                self.loading_screen.leave(renderer);
+            }
             self.renderer.as_mut().map(|renderer| match &world {
                 Some(camera) if !self.hud.frame().is_empty() || dev_overlay.is_some() => renderer
                     .render_world_with_frame(
@@ -4695,6 +4709,9 @@ impl AppHandler for App {
                 }
                 return self.control();
             }
+        }
+        if self.start_event(&event) {
+            return self.control();
         }
         // T03-004: a finger is a mouse in the menus (and, with T03-009, the touch controls in a level).
         if let PlatformEvent::Input(InputEvent::Touch { id, phase, x, y }) = event {
