@@ -23,5 +23,9 @@ fn the_hover_models_name_their_rays() {
     assert!((fighter.rays[0].length - 1.0).abs() < 1e-5);
     assert!((fighter.max_tilt - 60f32.to_radians()).abs() < 1e-5);
     assert!(fighter.front.dot(Vec3::Z) > 0.99);
+    // T09-428: its body's own resistance to pitching.
+    let inertia = fighter.inertia.expect("the hover fighter has a body");
+    println!("hover fighter: {inertia} m^2");
+    assert!((0.05..5.0).contains(&inertia), "{inertia}");
     assert!(joint_of("Content/SeriousSam2/Databases/Puppets/Vehicles/hoversaucer.ep").is_some());
 }

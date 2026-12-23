@@ -29,10 +29,10 @@
 //! the body's own response, held to the joint's steepest angle, not a smoothed target. The
 //! original's damper is `hpp_fDampingCoef` times the spring (it is a time, not a rate), and its
 //! solver, which takes a spring and a damper as one soft row per ray, comes to the implicit step
-//! used here, so there is no extra damping step to guess.
-//! **Stand-ins**: the pitch's moment of inertia (a solid rod as long as the rays reach; the
-//! original's comes from the body's shapes), the model turns about its origin and not about the
-//! joint, no roll; a craft whose model has no readable joint rests at the walker's own height
+//! used here, so there is no extra damping step to guess. How hard it is to pitch comes from the
+//! shapes of its body, all of one density (T09-428; a body without shapes is a solid rod as long
+//! as the rays reach).
+//! **Stand-ins**: the model turns about its origin and not about the joint, no roll; a craft whose model has no readable joint rests at the walker's own height
 //! with the old bump stops and one smoothed ground normal.
 
 use ss2_core::math::{Quat, Vec3};
@@ -285,8 +285,8 @@ impl Suspension {
             .rays
             .iter()
             .fold(0.5f32, |reach, ray| reach.max(ray.offset.abs()));
-        // A solid rod as long as the rays reach (a stand-in for the body's own inertia).
-        let inertia = reach * reach / 3.0;
+        // The body's own, else a solid rod as long as the rays reach.
+        let inertia = joint.inertia.unwrap_or(reach * reach / 3.0).max(0.01);
         let g = -gravity.abs();
         let spring = hover.spring.max(0.0);
         let damper = hover.damper().min(0.25 / RAY_SLICE);

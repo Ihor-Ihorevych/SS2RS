@@ -34,6 +34,11 @@ pub struct Joint {
     pub max_tilt: f32,
     /// The joint's front axis in model space (the rays' offsets lie along it).
     pub front: Vec3,
+    /// How hard the body is to pitch: its moment of inertia about the side axis through its
+    /// middle, per unit of mass, m^2 ([`crate::hull::inertia_about`], T09-428). `None` when the
+    /// mechanism has no shapes.
+    #[serde(default)]
+    pub inertia: Option<f32>,
 }
 
 impl Joint {
@@ -42,8 +47,12 @@ impl Joint {
     /// when the model has no hover joint.
     #[must_use]
     pub fn from_model(bytes: &[u8], read: &dyn Fn(&str) -> Option<Vec<u8>>) -> Option<Self> {
-        Self::from_template_bytes(bytes)
-            .or_else(|| Self::from_template_bytes(&crate::hull::external_templates(bytes, read)?))
+        let mut joint = Self::from_template_bytes(bytes).or_else(|| {
+            Self::from_template_bytes(&crate::hull::external_templates(bytes, read)?)
+        })?;
+        let shapes = crate::hull::primitives_from_model(bytes, read);
+        joint.inertia = crate::hull::inertia_about(&shapes, Vec3::Y.cross(joint.front));
+        Some(joint)
     }
 
     /// [`Self::from_model`] without the external file.
@@ -159,6 +168,7 @@ fn read_joint(decoded: &Decoded, part: &Struct) -> Option<Joint> {
         rays: [ray(1, 2)?, ray(3, 4)?],
         max_tilt: number(5)?.to_radians(),
         front: turn * Vec3::Z,
+        inertia: None,
     })
 }
 

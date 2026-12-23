@@ -225,6 +225,7 @@ fn fighter_joint() -> Joint {
         ],
         max_tilt: 60f32.to_radians(),
         front: Vec3::Z,
+        inertia: None,
     }
 }
 
