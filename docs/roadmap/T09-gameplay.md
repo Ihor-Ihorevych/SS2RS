@@ -184,7 +184,7 @@ codebase does not have at all yet.
   simplification, so a dual-capable enemy (Kleer's `Slash` band plus its behavior-wide
   `Chainballs`, the common shape of `enemy-runtime-tables.md`) can shoot while still approaching,
   not only melee once in range · `L` · `P2` · Deps: T09-048, T01-126 *Delivered by T09-063: the reader (`ss2-format-cb`) and the real evaluation. A dual-capable enemy shoots while it is still approaching: Kleer's `Middle` band lists "do nothing" and "pass on" at equal weights, so half of its think points there fall through to the behaviour-wide `Chainballs` shot while the band's `CMCTowardsFoe` mover keeps walking (a `think_ai` test with a walking puppet shows shots at more than 10 m). The "concurrent" evaluation needed no separate machinery: the brain thinks at every band's own period whatever the mover does. Only the shot's own latency stays provisional (T09-087).*
-- [ ] **T09-060** · Power-up HUD icons: replace T09-049's plain `NAME Ns` text line with the real
+- [~] **T09-060** [INPRG @Alrighter · branch `T09-060-power-up-hud-icons` · 2026-12-23] · Power-up HUD icons: replace T09-049's plain `NAME Ns` text line with the real
   per-index icon and bar (`docs/re/hud-classes-simple.md`'s `CPowerUpHudElement`: bar maximum the
   power-up's own duration, bar value duration-minus-elapsed, remaining seconds as text over the
   icon; `docs/re/hud-classes-params.md`'s own 7-entry position/icon table, one `CSeriousStrength/
