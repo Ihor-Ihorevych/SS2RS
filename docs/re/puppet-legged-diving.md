@@ -23,7 +23,7 @@ A legged puppet is **"diving" while the fluid ratio of its body is above 0.99**.
 ## 1. Fluid ratio and `GetDipContent`
 
 - **`OnFluidTouched(own hull, fluid hull, ratio)`** (physics hook, read): `en_fFluidRatio` := `ratio` (the submerged fraction the physics reports; **0 to 1** as the code uses it) and `en_fFluidDensity` := the density member of the fluid hull's entity (0 when the other hull is not such a fluid). The base entity's hook is empty, so only legged puppets keep these values.
-- **At the end of every `OnStep`** both members are **reset to 0 when the puppet has no body or the body is active** (T01-269, **medium**: the tested body flag is the one `CBody::Activate` sets and `Deactivate` clears, so it marks a body that is being simulated). The physics then reports the contact again in each simulation step in which the puppet is in a fluid; a deactivated body keeps its last values.
+- **At the end of every `OnStep`** both members are **reset to 0 when the puppet has no body or the body is active** (T01-269, **medium**: the tested body flag is the one `CBody::Activate` sets and `Deactivate` clears, so it marks a body that is being simulated). By inference (the caller of the fluid hook was not found) the physics reports the contact again in each simulation step in which the puppet is in a fluid; a deactivated body keeps its last values.
 - **`GetDipContent`** (read): **pose `PP_FLY` (5) -> 1 (air), `PP_DIVE` (3) or `PP_SWIM` (4) -> 2 (water), every other pose -> 0 (land)**. The pose itself is set by the movement step (T01-141).
 
 ## 2. The dive in `OnStep` (read)

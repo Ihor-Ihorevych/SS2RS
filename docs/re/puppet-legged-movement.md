@@ -1,6 +1,7 @@
 # The movement step of legged puppets
 
 - **Roadmap task:** T01-141 (partly), with T01-384, T01-269, T01-436
+- **Author:** @Alrighter/agent · **Reviewer:** _none yet (T01-049)_
 - **Confidence:** **medium** for the rules (one reading of `CLeggedPuppetEntity::LerpToDesiredVelocityAndLook` and the floor part of `CPuppetEntity::OnStep`); **medium-low** where marked. Nothing was run.
 
 Prerequisites: [`puppet-legged-classes.md`](puppet-legged-classes.md), [`puppet-record-members.md`](puppet-record-members.md) section 8, [`bouncer-motor-joint-rules.md`](bouncer-motor-joint-rules.md) section 2.
@@ -13,7 +14,7 @@ What a walking puppet does each step with its **desired tempo** (a vector: x sid
 
 Read: `LerpToDesiredVelocityAndLook` (member names partly from its debug print-outs), `DoJump`, `ResetAirControl`, the air-control getters of the legged and the player puppet, the floor test of `CPuppetEntity::OnStep`, `ResetTouchingData`, `OnHullTouched`. **A number is given only where the constant is the same stored one that another rule already states; otherwise "value not read".** Not read: the code that turns a goal point into a desired tempo.
 
-## Rules
+## Layout / rules
 
 ### 1. Floor contact
 
@@ -22,7 +23,9 @@ Read: `LerpToDesiredVelocityAndLook` (member names partly from its debug print-o
 
 ### 2. Pose
 
-A puppet sitting in a ride is moved by its seat; the step does nothing else. Otherwise, first match:
+A puppet sitting in a ride is moved by its seat; the step does nothing else.
+
+**Goal-point walkers have no vertical wish:** with move type `MT_GOAL_POINT` and no `MA_FLY` the desired y is set to 0 before every test below, so such a puppet neither jumps nor crouches through this step (the three-dimensional drive direction of section 4 is taken before that). Otherwise, first match:
 
 1. Ability `MA_FLY`: `PP_FLY`.
 2. `MA_SWIM`, fluid ratio above 0.99, density at least 1000: `PP_DIVE`.
@@ -50,7 +53,7 @@ A forced moving-animation pose (`en_mapDesiredPose`) overrides the result while 
 - **Thrust** is added when it desires moving and either the desired y is above a limit (value not read) or `CanAddHorizontalThrustInDirection` allows the direction (move type `MT_DRIVE_STEER_LOOK`: always). The joint's target speed is the wished speed with thrust and 0 without.
 - **Axes:** swimmers, divers and fliers drive the joint in three dimensions. On land the direction is horizontal, and on the floor, more than 0.2 s after a jump, its part along the floor normal is removed (the walk follows the slope). A swimmer whose desired y is above the sine of a stored angle (value not read) drives horizontally only.
 - **Forces:** acceleration = mass x `pep_fAcceleration` x the puppet's multiplier x the band's; braking the same with `pep_fDecceleration`. In the two-dimensional case:
-  - on the floor, both x `2 x k x n`, `n` = the downward part of the floor normal; `k` = **0.5**, or a member of the floor's material times a constant (value not read). Flat ground with `k` = 0.5 gives factor 1;
+  - on the floor, both x `2 x k x n`, `n` = the downward part of the floor normal; `k` = (a member of the floor's material, or **0.707** when the contact has no material) x a constant whose value was not read (0.5 is only the value kept while nothing was touched). On flat ground without a material the factor is about 1 if that constant is 0.707 (an inference);
   - off the floor, the air-control rule of `bouncer-motor-joint-rules.md` section 2;
   - a puppet that never touched the floor gets 0 for both.
 
@@ -63,11 +66,11 @@ A forced moving-animation pose (`en_mapDesiredPose`) overrides the result while 
 
 ### 6. Water
 
-Entering, leaving or changing between the water poses sets the mechanism's buoyancy multiplier (one stored factor times: a swim value, a dive value equal to the density limit 1000, or a third value for the rest; only the 1000 was identified) and switches the mechanism, keeping the velocity except between swim and dive.
+Entering, leaving or changing between the water poses sets the mechanism's buoyancy multiplier (one stored factor times: a swim value, a dive value equal to the density limit 1000, or a third value for the rest; only the 1000 was identified) and switches the mechanism, keeping the velocity except from dive to swim.
 
 ## Invariants
 
-- No forces in the air without air control. A crouching puppet cannot jump.
+- In two-dimensional movement there are no forces in the air without air control (fliers, swimmers and divers skip that rule). A crouching puppet cannot jump from the ground.
 
 ## Open questions
 
@@ -76,6 +79,6 @@ Entering, leaving or changing between the water poses sets the mechanism's buoya
 
 ## Test vectors
 
-- Flat floor, `k` = 0.5: force factor `2 x 0.5 x 1` = 1.
+- Floor factor with `k` = 0.6 and `n` = 0.8: `2 x 0.6 x 0.8` = 0.96.
 - Desired (0, 1, 0), jump velocity 10, multiplier 1, current vy -2: new vy 10. Current vy 12: stays 12.
 - Walking off a ledge: still `PP_STAND` after 0.4 s, `PP_FALL` after 0.5 s.
