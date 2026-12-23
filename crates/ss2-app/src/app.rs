@@ -2685,7 +2685,9 @@ impl App {
             self.autosave();
         }
         self.tell_save_problems();
-        let standing = self.state.scene == Scene::Playing && self.netricsa_open();
+        // T10-158: a single-player game also stands behind the console, as in the original.
+        let console = self.dev.is_open() && self.coop.is_none();
+        let standing = self.state.scene == Scene::Playing && (self.netricsa_open() || console);
         let mut follow_level: Option<String> = None;
         let mut client_end: Option<String> = None; // T09-269
         match &mut self.phase {
@@ -2728,7 +2730,7 @@ impl App {
                     follow_level = coop.level_to_follow();
                 }
             }
-            // T10-008: the world stands while Netricsa's page is open (as in the original, which pauses the
+            // T10-008: the world stands while Netricsa's page or the console is open (as in the original, which pauses the
             // simulation then); T10-052: the page's own clock goes on, for its ring.
             Some(Phase::Playing(_)) if standing => self.hud.tick_netricsa(dt),
             Some(Phase::Playing(playing)) if self.state.scene == Scene::Playing => {

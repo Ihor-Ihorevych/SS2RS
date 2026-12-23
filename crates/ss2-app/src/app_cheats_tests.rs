@@ -134,3 +134,17 @@ fn f12_asks_for_a_screenshot_with_the_console_open() {
     assert!(a.capture_pending);
     assert!(a.dev.is_open());
 }
+
+/// T10-158: the original pauses while the console is open.
+#[test]
+fn the_world_stands_behind_the_open_console() {
+    let mut a = in_the_room();
+    frame(&mut a);
+    let before = session(&a).stats().time;
+    a.advance(0.5);
+    assert_eq!(session(&a).stats().time, before, "the console is open");
+    key(&mut a, KeyCode::Backquote);
+    assert!(!a.dev.is_open());
+    a.advance(0.5);
+    assert!(session(&a).stats().time > before, "and closed");
+}
