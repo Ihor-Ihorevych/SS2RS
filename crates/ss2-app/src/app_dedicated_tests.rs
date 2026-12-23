@@ -95,3 +95,18 @@ fn a_server_without_the_games_files_says_so() {
     let mut a = app();
     assert!(a.make_dedicated(None).is_err_and(|e| e.contains("--data")));
 }
+
+/// T08-020b: what `systemctl stop` and `docker stop` send is a `quit`, not the process's end.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_service_manager_stops_the_server_as_quit_does() {
+    let (say, said) = std::sync::mpsc::channel();
+    super::quit_on_signal(say);
+    let me = std::process::id().to_string();
+    let sent = std::process::Command::new("kill")
+        .args(["-TERM", &me])
+        .status();
+    assert!(sent.unwrap().success());
+    let line = said.recv_timeout(std::time::Duration::from_secs(10));
+    assert_eq!(line.as_deref(), Ok("quit"));
+}
