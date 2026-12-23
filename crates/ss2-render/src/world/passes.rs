@@ -41,6 +41,8 @@ pub struct PassLook {
     /// tint and shade look are not drawn), in the draw's place among the opaque or blended surfaces by this pass's
     /// blend, depth written when unblended. Only a draw's first pass can be one.
     pub replaces_base: bool,
+    /// Only the front of its faces is drawn (RFC 0013 amendment 47; for a shade pass its look says so too).
+    pub one_sided: bool,
 }
 
 /// The program of a [`PassLook`].
@@ -443,6 +445,7 @@ pub(super) const TANGENT_SLOT: u32 = 4;
 /// A program pass's uniform (`Pass` in `passes.wgsl`).
 fn pass_uniform(
     program: &PassLookProgram,
+    one_sided: bool,
     cutoff: f32,
     srgb: bool,
     present: [bool; 5],
@@ -455,6 +458,7 @@ fn pass_uniform(
     u[2] = fog_neutral(blend);
     u[3] = cutoff;
     u[17] = flag(blend != ParticleBlend::Opaque);
+    u[18] = flag(one_sided);
     u[20..24].copy_from_slice(&[1.0, 0.0, 0.0, 0.0]);
     u[24..28].copy_from_slice(&[0.0, 1.0, 0.0, 0.0]);
     u[28..32].copy_from_slice(&[1.0, 1.0, 0.0, 0.0]);
@@ -640,6 +644,7 @@ impl WorldGpu {
                     .and_then(|t| t.cube.as_ref());
                 let uniform = pass_uniform(
                     program,
+                    look.one_sided,
                     cutoff,
                     self.srgb,
                     [
@@ -754,6 +759,7 @@ mod tests {
         };
         let u = pass_uniform(
             &PassLookProgram::Reflection(r),
+            false,
             0.0,
             true,
             [true, false, false, true, false],
@@ -802,6 +808,7 @@ mod tests {
         };
         let u = pass_uniform(
             &PassLookProgram::Reflection(r),
+            false,
             0.0,
             false,
             [true, false, false, false, true],

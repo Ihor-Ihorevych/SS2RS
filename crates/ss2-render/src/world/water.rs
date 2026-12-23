@@ -49,6 +49,8 @@ pub struct WaterBatch {
     /// Drawn over what is behind it, whatever its translucency, and hiding what is drawn after it (RFC 0013 amendment
     /// 45): the cloth of flags, flesh, painted windows.
     pub opaque: bool,
+    /// Only its front is drawn (RFC 0013 amendment 47).
+    pub one_sided: bool,
     /// What the material's modifiers change every frame, at the clock of [`crate::Renderer::set_animation_time`];
     /// `None` for a still surface.
     pub animation: Option<Arc<WaterAnimation>>,
@@ -355,6 +357,7 @@ fn uniform_of(b: &WaterBatch, frame: &WaterFrame, srgb: bool) -> [f32; UNIFORM_F
     }
     u[48] = sum[0];
     u[50] = sum[1];
+    u[51] = f32::from(u8::from(b.one_sided));
     u
 }
 
@@ -554,6 +557,7 @@ mod tests {
             flatness: 1000.0,
             full_bright: false,
             opaque: false,
+            one_sided: false,
             animation: None,
             instances: vec![Mat4::IDENTITY],
         }

@@ -163,6 +163,7 @@ fn an_additive_shade_surface_adds_its_colour_to_what_is_behind() {
             add: None,
             second_uv: [false; 4],
             third_uv: [false; 4],
+            one_sided: false,
             layers: None,
             animation: None,
         }),
@@ -202,6 +203,7 @@ fn shade_on(
         add: None,
         second_uv: [second, false, false, false],
         third_uv: [false; 4],
+        one_sided: false,
         layers: None,
         animation: None,
     }
@@ -424,6 +426,7 @@ fn alpha_blended_shade_surfaces_are_drawn_back_to_front() {
         shade: Some(crate::ShadeLook {
             colour,
             full_bright: true,
+            one_sided: false,
             blend: ParticleBlend::Alpha,
             base_uv: ss2_render_api::scene_data::ShadeMaterial::IDENTITY_UV,
             shades: [None; 3],
@@ -482,6 +485,7 @@ fn a_shade_look_s_gradient_runs_at_the_animation_clock() {
             add: None,
             second_uv: [false; 4],
             third_uv: [false; 4],
+            one_sided: false,
             layers: None,
             animation: Some(std::sync::Arc::new(animation)),
         }),
@@ -521,6 +525,7 @@ fn a_shade_surface_is_lit_by_the_level_s_sun_from_the_front_only() {
             add: None,
             second_uv: [false; 4],
             third_uv: [false; 4],
+            one_sided: false,
             layers: None,
             animation: None,
         }),
@@ -584,10 +589,12 @@ fn a_later_config_lands_on_its_first_configs_pixels() {
             add: None,
             second_uv: [false; 4],
             third_uv: [false; 4],
+            one_sided: false,
             layers: None,
             animation: None,
         }),
         replaces_base: false,
+        one_sided: false,
     };
     let red = WorldBatch {
         passes: vec![pass],
@@ -669,6 +676,7 @@ fn a_reflection_pass_mirrors_the_view_into_its_cube_map() {
             blend: ParticleBlend::Additive,
         }),
         replaces_base: false,
+        one_sided: false,
     };
     let mut shot = |pass: crate::PassLook| {
         r.set_world(vec![WorldBatch {
@@ -773,6 +781,7 @@ fn a_static_meshs_tangents_turn_the_bump_map_of_a_reflection() {
                     blend: ParticleBlend::Opaque,
                 }),
                 replaces_base: true,
+                one_sided: false,
             }],
             ..batch(mesh, RED, -3.0)
         }])
@@ -820,6 +829,7 @@ fn a_specular_pass_adds_the_highlight_of_the_average_light() {
                 shade: None,
             }),
             replaces_base: false,
+            one_sided: false,
         }],
         ..batch(mesh, RED, -3.0)
     };
@@ -922,6 +932,7 @@ fn a_normal_map_turns_the_average_lights_part_of_the_light() {
                     animation,
                 }),
                 replaces_base: true,
+                one_sided: false,
             }],
             ..batch(mesh, RED, -3.0)
         };
@@ -986,6 +997,7 @@ fn a_first_config_drawn_by_its_own_program_replaces_the_draw() {
             shade: None,
         }),
         replaces_base: true,
+        one_sided: false,
     };
     let body = |blend| WorldBatch {
         passes: vec![specular(blend)],
@@ -1087,6 +1099,7 @@ fn a_materials_maps_wrap_as_their_textures_say() {
                     blend: ParticleBlend::AdditiveAlpha,
                 }),
                 replaces_base: false,
+                one_sided: false,
             }],
             ..batch(mesh, RED, -3.0)
         }])
@@ -1756,6 +1769,70 @@ fn a_viewer_high_in_the_cube_sees_the_ceiling_sooner() {
         "{:?}",
         px(&img, 32, 32)
     );
+}
+
+/// RFC 0013 amendment 47, T04-141: a one-sided surface is drawn from its front alone, and a mirrored placement's front
+/// is still its front; every other surface from both sides.
+#[test]
+fn a_one_sided_surface_shows_its_front_alone() {
+    use ss2_render_api::scene_data::SpecularMaterial;
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((64, 64)) else {
+        return;
+    };
+    let white = r.create_texture(&TextureData::solid([255; 4])).unwrap();
+    let mesh = r.create_mesh(&square()).unwrap();
+    let mut seen = |one_sided: bool, in_pass: bool, place: Mat4| {
+        let look = crate::ShadeLook {
+            shades: [None; 3],
+            one_sided: one_sided && !in_pass,
+            ..shade_on(
+                white,
+                false,
+                ss2_render_api::particles::ParticleBlend::Opaque,
+            )
+        };
+        let passes = if in_pass {
+            vec![crate::PassLook {
+                texture: None,
+                alpha_cutoff: None,
+                program: crate::PassLookProgram::Specular(SpecularMaterial {
+                    colour: [0.5; 4],
+                    specular_colour: [0.0; 3],
+                    power: 1.0,
+                    gloss: 0.0,
+                    full_bright: true,
+                    base_uv: ss2_render_api::scene_data::ShadeMaterial::IDENTITY_UV,
+                    detail: None,
+                    shade: None,
+                    blend: ss2_render_api::particles::ParticleBlend::Opaque,
+                }),
+                replaces_base: true,
+                one_sided,
+            }]
+        } else {
+            Vec::new()
+        };
+        r.set_world(vec![WorldBatch {
+            texture: Some(white),
+            shade: Some(look),
+            instances: vec![Mat4::from_translation(Vec3::new(0.0, 0.0, -3.0)) * place],
+            passes,
+            ..batch(mesh, [1.0; 4], -3.0)
+        }])
+        .unwrap();
+        let img = r.render_world_to_image(&camera(), None, SKY).unwrap();
+        px(&img, 32, 32) != SKY_PX
+    };
+    let turned = Mat4::from_rotation_y(std::f32::consts::PI);
+    let mirrored = Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0));
+    for in_pass in [false, true] {
+        assert!(seen(true, in_pass, Mat4::IDENTITY), "the front");
+        assert!(!seen(true, in_pass, turned), "the back");
+        assert!(seen(true, in_pass, mirrored), "a mirrored front");
+        assert!(!seen(true, in_pass, turned * mirrored), "a mirrored back");
+        assert!(seen(false, in_pass, turned), "the back of a two-sided one");
+    }
 }
 
 /// A see-through surface does not turn the fog's colour: it fades out by the squared share the fog leaves (T04-140).
@@ -2510,6 +2587,7 @@ fn a_new_list_keeps_the_looks_it_holds_and_draws_as_a_full_build_does() {
         add: None,
         second_uv: [false; 4],
         third_uv: [false; 4],
+        one_sided: false,
         layers: None,
         animation,
     };
@@ -2540,6 +2618,7 @@ fn a_new_list_keeps_the_looks_it_holds_and_draws_as_a_full_build_does() {
             shade: None,
         }),
         replaces_base: false,
+        one_sided: false,
     };
 
     let textured = WorldBatch {

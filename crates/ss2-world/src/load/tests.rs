@@ -3787,3 +3787,19 @@ fn a_material_without_a_texture_keeps_its_colour() {
     }
     assert!(loader.skipped.is_empty(), "{:?}", loader.skipped);
 }
+
+/// Only a config that says "double sided" shows both its sides (T04-141).
+#[test]
+fn a_config_is_one_sided_unless_it_says_otherwise() {
+    let config = |common| ShaderConfig {
+        shader: ss2_format_mtr::ShaderClass::Shade,
+        platform_mask: 3,
+        args_class: "CShadeShaderArgs".into(),
+        common,
+        params: Vec::new(),
+        modifiers: Vec::new(),
+    };
+    assert!(!double_sided(&config(Vec::new())));
+    assert!(!double_sided(&config(vec![(7, Param::Bool(false))])));
+    assert!(double_sided(&config(vec![(7, Param::Bool(true))])));
+}

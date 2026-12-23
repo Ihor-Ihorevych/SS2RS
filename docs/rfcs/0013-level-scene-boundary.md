@@ -1201,8 +1201,15 @@ pass as the disc of amendment 38; the renderer only draws the picture:
 - Every map of a material (shade, add, detail, height, bump) wraps as its own texture says; the shade, add, detail and
   height ones always repeated before.
 
+### Amendment 47: the backs of one-sided surfaces (T04-141)
+
+- The front of a mesh is its **counter-clockwise** side; a mirrored placement (a matrix with a negative determinant) turns
+  it round. `MaterialData::double_sided` now says what the file says, `false` leaves the back undrawn.
+- `MaterialPass::double_sided` and `WaterMaterial::one_sided` are new, and `ss2_render::ShadeLook::one_sided`,
+  `PassLook::one_sided` and `WaterBatch::one_sided` with them. `RefractionMaterial::two_sided`, which was there, is obeyed.
+- Not drawn as in the game: a blended surface with two sides has its backs drawn before its fronts there, and in the
+  mesh's order here.
+
 ## Open questions
 
-- The UV v-direction and front-face winding of meshes are not yet verified (`docs/re/bmf.md`). The first
-  rendered comparison settles them; any flip is done in the loader so the boundary stays "as drawn".
 - How single-player and co-op choose their start (T01-210). Until then `start()` uses the first spawn point.
