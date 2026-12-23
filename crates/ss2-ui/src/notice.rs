@@ -25,11 +25,12 @@ fn stretched(x: f32, y: f32, w: f32, h: f32) -> Rect {
     }
 }
 
-/// The box and its button.
+/// The box and its button, where the original's `CPopupMenuOk` has them: the box of the in-game menu (338 by 256 around the middle of the screen) and OK,
+/// 100 by 32 with its middle at 320 across and 333 down.
 fn places() -> (Rect, Rect) {
     (
-        stretched(130.0, 170.0, 380.0, 150.0),
-        stretched(255.0, 272.0, 130.0, 26.0),
+        stretched(151.0, 112.0, 338.0, 256.0),
+        stretched(270.0, 317.0, 100.0, 32.0),
     )
 }
 

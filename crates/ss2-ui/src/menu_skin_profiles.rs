@@ -100,27 +100,9 @@ impl MenuSkin {
         }
     }
 
-    /// The "OK" message over the dimmed screen: the box, its lines and the one button, focused.
+    /// The "OK" message over the dimmed screen: the popup's box and message, and the one button, focused.
     pub(super) fn draw_notice(&self, notice: &NoticeView, time: f32, out: &mut HudFrame) {
-        let (zurich, verdana) = (&self.zurich, &self.verdana);
-        out.quad(self.area.get(), Color([0.0, 0.0, 0.0, 0.6]));
-        out.quad(notice.panel, Color([0.0, 0.0, 0.0, 0.85]));
-        let middle = HAlign::Center;
-        let centre = (notice.panel.x + notice.panel.w / 2.0) / SX;
-        let first = notice.panel.y / SY + 20.0;
-        for (i, line) in notice.lines.iter().enumerate() {
-            let y = first + 20.0 * i as f32;
-            let scale = DESCRIPTION_SCALE;
-            Self::text(out, verdana, scale, line, centre, y, middle, PALE_BLUE);
-        }
-        let rect = notice.ok;
-        Self::highlight(out, rect);
-        let text_height = 15.0 * SY;
-        let at = Vec2 {
-            x: rect.x + rect.w / 2.0,
-            y: rect.y + (rect.h - text_height) / 2.0,
-        };
-        let color = focus_color(time);
-        Self::line(out, zurich, "OK", at, text_height, middle, color, rect.w);
+        self.draw_popup_message(&notice.lines.join(" "), out);
+        self.draw_popup_button(notice.ok, "OK", true, time, out);
     }
 }

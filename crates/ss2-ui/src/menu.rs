@@ -428,15 +428,15 @@ pub(crate) fn items(screen: ScreenId) -> &'static [Item] {
         ],
         ScreenId::GameOver => &[
             Item::Button {
-                label: "Continue Playing",
+                label: "CONTINUE PLAYING",
                 action: ContinuePlaying,
             },
             Item::Button {
-                label: "Restart Level",
+                label: "RESTART LEVEL",
                 action: RestartLevel,
             },
             Item::Button {
-                label: "Load Game",
+                label: "LOAD GAME",
                 action: LoadGame,
             },
         ],
@@ -1209,7 +1209,7 @@ mod tests {
         assert!(matches!(
             items(ScreenId::GameOver)[0],
             Item::Button {
-                label: "Continue Playing",
+                label: "CONTINUE PLAYING",
                 ..
             }
         ));
@@ -1233,7 +1233,7 @@ mod tests {
         assert!(matches!(
             items(ScreenId::GameOver)[1],
             Item::Button {
-                label: "Restart Level",
+                label: "RESTART LEVEL",
                 ..
             }
         ));

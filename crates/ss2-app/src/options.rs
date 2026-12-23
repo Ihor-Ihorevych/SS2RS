@@ -23,8 +23,9 @@ use ss2_ui::options_panel::OptionsPanel;
 
 use crate::controls::KeyMap;
 
-/// The rows of the settings screen the app cannot put to work yet, so it does not show them: how the UI meets a wide window and the UI size (the app
-/// lays every screen out on the fixed 16:9 canvas, `ss2_ui::Canvas::fit`). They keep the value the options file has.
+/// The rows of the settings screen the app cannot put to work yet, so it does not show them: how the UI meets a wide window and the UI size (the screens
+/// take their metrics from `ScreenMetrics::for_window` with the default settings and the renderer draws with its own `Canvas::fit`, so a changed value would be
+/// laid out one way and drawn another until the renderer's canvas comes from `ScreenMetrics`, T10-057). They keep the value the options file has.
 pub(crate) const HIDDEN_ROWS: [&str; 2] = ["aspect", "ui_scale"];
 
 /// How long a changed window mode or resolution is shown before it is put back unless the player keeps it (the model's own number is a guess too).

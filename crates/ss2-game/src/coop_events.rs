@@ -44,7 +44,7 @@ use ss2_physics::query::PhysMaterialId;
 /// Revision of the bytes of the events. **Raise it (never lower it) with every new tag and every changed layout**: it is
 /// part of the number the connect handshake carries (T08-080). The test `the_event_layout_is_pinned` fails when the
 /// bytes change without it.
-pub const LAYOUT: u16 = 8;
+pub const LAYOUT: u16 = 9;
 
 /// The most bytes of one event (the transport carries at most 900).
 pub const MAX_EVENT_BYTES: usize = 900;
@@ -312,6 +312,10 @@ pub enum NetEvent {
     /// T08-076: the host's music (which slot plays, what each slot starts with and how loud), told when it
     /// changes and with the roster, so a client that joined late hears what the host's scripts started. A key event.
     Music(crate::music::MusicSync),
+    /// T08-023b: the host's difficulty (its index in [`crate::difficulty::Difficulty::ALL`]), sent with the roster:
+    /// the difficulty of a co-op game is the host's, and a client's menus (the level statistics, the saves) show it.
+    /// A key event.
+    Difficulty(u8),
     /// T06-015b: a command a script gave one of the level's sound entities (the level's own id). A key event.
     StaticSound(StaticSoundCommand),
     /// T06-015b: every sound entity the host has looping, told with the roster, so a client that joined late or
@@ -706,6 +710,10 @@ impl NetEvent {
                 w.u8(slot.0);
             }
             Self::Checkpoint => w.u8(22),
+            Self::Difficulty(level) => {
+                w.u8(44);
+                w.u8(*level);
+            }
             Self::Music(sync) => {
                 w.u8(33);
                 w.u8(sync.current.unwrap_or(u8::MAX));
@@ -1029,6 +1037,7 @@ impl NetEvent {
                 slot: slot(&mut r)?,
             },
             22 => Self::Checkpoint,
+            44 => Self::Difficulty(r.u8()?),
             33 => {
                 let current = r.u8()?;
                 let mut slots: [(Option<String>, f32); 6] = Default::default();
