@@ -1052,7 +1052,7 @@ use crate::projectile::{Pair, ProjectileClass};
 /// A straight-flying, non-homing projectile class with only a direct-hit amount (module docs on
 /// `crate::projectile`: not loaded from any real file here — a small, deliberately simple test
 /// fixture).
-fn test_projectile(direct_damage: f32, flying_speed: f32) -> ProjectileClass {
+pub(in crate::play) fn test_projectile(direct_damage: f32, flying_speed: f32) -> ProjectileClass {
     ProjectileClass {
         push: None,
         shot_down: Default::default(),
