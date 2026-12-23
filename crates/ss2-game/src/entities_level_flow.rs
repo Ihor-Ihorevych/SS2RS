@@ -102,6 +102,8 @@ enum Kind {
     StaticSound,
     Barrier,
     ForceField,
+    /// Takes no command; a script asks its configuration (T09-540).
+    TextEffect,
 }
 
 /// `MissionObjectiveState` (`secrets-objectives-beacons.md` section 1).
@@ -563,6 +565,7 @@ impl GameplayWorld {
                 "SStaticSoundEntity" => Kind::StaticSound,
                 "SBarrierFieldEntity" => Kind::Barrier,
                 "CForceFieldEntity" => Kind::ForceField,
+                "CTextEffectEntity" => Kind::TextEffect,
                 "CStaticModelEntity" => {
                     if let Some(serial) = super::mover_parts::serial_of(record) {
                         self.flow.static_serial.insert(serial, id);
@@ -695,7 +698,7 @@ impl GameplayWorld {
                         });
                     }
                 }
-                Kind::Portal | Kind::Barrier | Kind::ForceField => {}
+                Kind::Portal | Kind::Barrier | Kind::ForceField | Kind::TextEffect => {}
             }
         }
     }
@@ -762,6 +765,15 @@ impl GameplayWorld {
         self.flow.thinks.set(id, due, THINK_WAIT_MOVER);
     }
 
+    /// `GetTextConfig` of a text effect entity, which `SetText` asks for (T09-540): the entity
+    /// stands for its configuration. Anything else (a variable bound to nothing too) has none.
+    pub(super) fn flow_text_config(&self, target: &MacroValue) -> MacroValue {
+        target
+            .entity()
+            .filter(|t| self.flow.kinds.get(t) == Some(&Kind::TextEffect))
+            .map_or(MacroValue::Null, MacroValue::Entity)
+    }
+
     /// `CAnimatedMoverEntity::OnTrigger`'s own latent side (called by `mover_on_trigger`): a
     /// mover that was not moving forgets any wait length and enters state 1.
     pub(super) fn flow_mover_triggered(&mut self, id: EntityId, was_moving: bool) {
@@ -805,12 +817,14 @@ impl GameplayWorld {
         name: &str,
         args: &[MacroValue],
     ) -> Option<ActionOutcome> {
-        // T09-772 (`SetText(configuration, text, _)` of a player or a camera): a title written
-        // over the screen. Stand-in: it is shown to everybody as a message line for
+        // T09-772 (`SetText(configuration, text, repeat)` of a player or a camera): a title
+        // written over the screen; without a configuration the original writes nothing
+        // (T09-540). Stand-in: it is shown to everybody as a message line for
         // [`SCRIPT_TEXT_SECONDS`], not with the text effect's own looks and length.
         if name == "SetText" {
+            let configured = !matches!(args.first(), None | Some(MacroValue::Null));
             let text = args.get(1).and_then(MacroValue::as_str).unwrap_or("");
-            if !text.is_empty() {
+            if configured && !text.is_empty() {
                 self.flow_push_message(ScriptMessage {
                     player: ScriptMessage::everyone(),
                     speaker: Speaker::Player,
@@ -869,6 +883,7 @@ impl GameplayWorld {
             Kind::Effect => self.flow_effect_action(targets, name),
             Kind::StaticSound => self.flow_sound_action(targets, name, args),
             Kind::Barrier | Kind::ForceField => self.barrier_action(targets, name),
+            Kind::TextEffect => None,
         }
     }
 

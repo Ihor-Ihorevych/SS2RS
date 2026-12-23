@@ -39,6 +39,10 @@ pub struct Joint {
     /// mechanism has no shapes.
     #[serde(default)]
     pub inertia: Option<f32>,
+    /// The body's centre of mass in model space, the point it pitches and banks about
+    /// ([`crate::hull::mass_centre`], T09-796). `None` when the mechanism has no shapes.
+    #[serde(default)]
+    pub centre: Option<Vec3>,
 }
 
 impl Joint {
@@ -52,6 +56,7 @@ impl Joint {
         })?;
         let shapes = crate::hull::primitives_from_model(bytes, read);
         joint.inertia = crate::hull::inertia_about(&shapes, Vec3::Y.cross(joint.front));
+        joint.centre = crate::hull::mass_centre(&shapes);
         Some(joint)
     }
 
@@ -62,6 +67,21 @@ impl Joint {
             let root = template.values.get(2)?.as_struct()?;
             read_joint(decoded, root)
         })
+    }
+
+    /// The point of the model the body pitches and banks about: its centre of mass, else (no
+    /// shapes) the joint's place. The joint itself pins no point of the body: it holds only its
+    /// heading and its bank, and pushes (`docs/re/puppet-vehicle-classes.md`).
+    #[must_use]
+    pub fn pivot(&self) -> Vec3 {
+        self.centre.unwrap_or(self.at)
+    }
+
+    /// What to add to the origin of the model turned by `yaw` alone, when it is drawn turned by
+    /// `rotation` (heading, pitch and bank) instead, so that [`Self::pivot`] stays where it is.
+    #[must_use]
+    pub fn shift(&self, yaw: f32, rotation: Quat) -> Vec3 {
+        Quat::from_rotation_y(yaw) * self.pivot() - rotation * self.pivot()
     }
 
     /// The distance from the joint to the floor when the spring holds the craft still against
@@ -169,6 +189,7 @@ fn read_joint(decoded: &Decoded, part: &Struct) -> Option<Joint> {
         max_tilt: number(5)?.to_radians(),
         front: turn * Vec3::Z,
         inertia: None,
+        centre: None,
     })
 }
 

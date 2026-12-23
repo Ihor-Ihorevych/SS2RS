@@ -302,6 +302,11 @@ pub fn plan(
         (Some(_), Some(d)) if def.active_range > 0.0 => d / def.active_range,
         _ => -1.0,
     };
+    // The last band's "next band distance" is the behaviour's active range.
+    let matched = matched.map(|m| BandMatch {
+        next: m.next.or(Some(def.active_range)),
+        ..m
+    });
     BrainPlan {
         engagement: Engagement {
             chase_speed: chase_speed * band.map_or(1.0, CompiledBand::speed_factor),
