@@ -93,6 +93,30 @@ Before step 1 the game (the user-level wrapper) **sets the game statistics' "sav
 
 **What a save contains.** Everything the copy reaches: the **entity list** (`CWorld.1`) with every entity's members, the entity property records (`CWorld.5`), the five domains (rendering, physics, collision, scripting with the **state manager (think queue)**, macro with the **macro threads**), the world info entity and its members, and **entities that exist only at run time** (players and their brains, the game info entity, projectiles, effects, pickups dropped; the handle to the game info entity, `CWorldInfoEntity.53`, is null in all 59 shipped worlds, `wld-entity-schema.md`, so it is filled only in a world that has been played). Because the copy uses the same type-table machinery as `.wld` files, the member lists in the data (`wld-entity-schema.md`, `classes-catalog.md`) are the per-class member lists of a save for the 1,043 classes the data defines; the classes that exist **only at run time** (`CPlayerPuppetEntity`, `CPlayerBrainEntity`, `CGameInfoEntity`, `CPlayerInventory`, the saved-player and stored-status records of section 6: none is defined by any data file) are known from the binaries' name tables only. A member flagged by the class declaration as not saved (`SMF_DONTSAVE`, `SMF_TEMPORARY`, `SMF_DONTCOPY`, `SMF_NOCLIPBOARD`; the names of the flags are in the engine) is left out; **which members carry those flags was not extracted** (T01-093).
 
+**What the copy and the writer leave out (T01-093; medium: the engine's collect, copy and write routines read once, the member tables read as data).** Each member record of a class has a flags word. The bits that matter here are `SMF_EDIT` 0x100, `SMF_DONTSAVE` 0x400, `SMF_DONTCOPY` 0x800, `SMF_TEMPORARY` 0x1000 and `SMF_NOCLIPBOARD` 0x8000.
+
+- **Temporary** members are left out everywhere: they are not collected, not copied and not written.
+- **Do-not-copy** members are left out of a copy (so of the world copy a save is made from).
+- **Do-not-save** members are left out when the object is written. **No member of any table found in the engine or the game DLL carries this bit** (907 tables, 3,607 members).
+- Members flagged `SMF_EDIT` are also left out when the engine is set to discard editor data on save; whether that setting is on for a saved game was not read.
+
+The flagged members (**all** of them; every other member, including every member of the world info and game info entities and of the player brain, is saved):
+
+| Owner | Member | Flag |
+|---|---|---|
+| player puppet | `en_tmStartedLiving`, `en_hcc3rdPersonDeathCamera` | temporary |
+| puppet brain | `en_asd` (the action selection record), and `asd_pbaSelectedAction` inside it | temporary |
+| parameter, editor, debug and animation-pattern records | `he_hhepParams`, `ep_hmpeiEditInterface`, `ddc_henDebugEntity`, `pat_pavPattern` | temporary |
+| sound channel | `sc_hsslList` (its list of sounds) | do not copy |
+| vibration channel, world vibration list | `vc_hvslList`, `wo_pvslVibroList` | do not copy |
+| music stream | `ms_iBufferStart`, `ms_iBufferEnd`, `msf_slReadOffset`, `msf_iSoundSource` | temporary |
+| collision | `cd_chuActiveHulls` | do not copy |
+| world light settings | `ls_sqCubeChanges` | temporary |
+| macro thread | `mt_hmsCurrentStatement`, `mt_hmsThreadStartStatement` | temporary |
+| editor primitive, macro program | `ep_penEntity`, `ep_qvPlacement`, `mp_ctIds` | do not copy |
+
+So a save **does not keep** the sounds that are playing in a channel, the running vibrations, or the position inside a music stream (the three follow from the flags; what a load does in their place was not read). Cameras and the world info's current camera carry no flag, so **the camera is saved**. Projectiles, debris and effects are ordinary entities of the entity list and are not marked out. A macro thread's statement handles are temporary, so a load has to find the thread's place some other way; how was not read.
+
 ### 5. What a load does
 
 `CSimulation::Load_t(path)` logs the time stamp and `Loading '<path>'.`, then runs **`Start_t(path, 1)`**, the same start as for a level but with the flag "from a saved game". The game's start function (shared by new game, continue, the quick-load and menu-load commands and the start-up path that starts a game from the command line or session parameters) calls `simLoad_t` when the **file extension is `.sav`** and `simStart_t` otherwise. In order (medium):
@@ -193,7 +217,7 @@ Ranked by what blocks an implementer. Every item that needs the running game is 
 1. **A real save.** The container version, header bytes, the stored form of `CWorldSaveData`, the real size, the real content of the entity list (which members are left out), whether the file is compressed, and whether `CWorld.18` is the only change to the world: need one `.sav`, one `.nfo`, one `.preload` and one `Profile.dat` made by the original (a few seconds of play on a machine that has the game running; numbers and structure only, never committed): **T01-090** (deps T01-038, T11-008).
 2. **Resolved (T01-091):** chapter boot types, world resetting types, level travel and `EndGameChapter` are in `chapter-restore.md` and `chapter-restore-players.md`.
 3. **The medal formula** and the per-level best list of the profile (`pls_*`): **T01-342**. The score formula and the frozen-statistics flag are in `chapter-restore-players.md` sections 5 and 5a.
-4. **Which members of which classes are not saved** (`SMF_DONTSAVE`, `SMF_TEMPORARY`, `SMF_DONTCOPY`), what the sync lists, the music source, particles and pending events do across a save, whether the camera is saved: **T01-093** (static reading of the class declarations of the ~1,000 classes, or the oracle).
+4. **What a save leaves out** is answered above from the member flags (T01-093). Still unread: the sync lists, the state of particles and pending thinks across a save and a load, how a macro thread finds its place after a load, and which entity classes are only ever made at run time.
 5. **Run-time gating**: the in-game menu sets the state of `Save game`, `Load game` and seven other gadgets from: local session or not, the local player's lives and alive state, multiplayer, online, server or client. **Which condition feeds which gadget** could not be read (the gadget names of those calls are lost in the decompiled text). The quick save checks only that the session is local; no life or alive test was found on its path. The order of the middle `.nfo` lines is also unread. **T01-094.** The load failure path, the missing level and `gs_bSaving` are resolved in sections 4 and 5.
 6. **The demo format** (message framing, the version test, the second `TIME` chunk, which messages a snapshot contains): **T01-095**; relates to `T01-031` (what state is replicated).
 7. **Profile file layout and location**: the signed-stream block size and polynomial, the string hash behind `<H>`, where `Content/` is written (user folder or install), `Profile.txt`: already **T01-081**.
