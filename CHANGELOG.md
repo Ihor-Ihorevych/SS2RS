@@ -39,6 +39,7 @@ mod author.
 
 ### Fixed
 
+- Turrets that appear during a fight are seen tilting their guns up and down at you and swing them with some weight; only those there from the start did.
 - Many grunts, tanks, gunners, witches and others in 20 levels fight as their level tells them to, most of them firing short bursts while they run at you, instead of all alike.
 - Platforms, bridges and doors that move and stand at an angle are solid exactly where you see them, instead of in a bigger block around them.
 - Android: the game no longer hangs when you swipe it away and open it again, or open it again after EXIT.
