@@ -199,7 +199,7 @@ impl GameplayWorld {
         let top = kicker.position.y + hull.top;
         // T09-262: a boss too wide for one capsule touches with its parts.
         let parts: Option<Vec<(Vec3, Shape)>> =
-            (side == Kicker::Puppet && kicker.walks_free()).then(|| kicker.hit_volumes());
+            (side == Kicker::Puppet && kicker.walks_free()).then(|| kicker.upright_volumes());
         let riders: BTreeSet<EntityId> = self.riders_of(ride).into_iter().collect();
         let mut characters = BTreeSet::new();
         let mut victim = None;

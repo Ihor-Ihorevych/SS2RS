@@ -11,7 +11,7 @@ use ss2_sim::{Record, RecordValue, Transform};
 use super::*;
 use crate::hull::{Hull, Primitive};
 use crate::model_attach::Placement;
-use crate::projectile::DamageTarget;
+use crate::projectile::{DamageTarget, blast_reaches};
 use crate::puppet_body::PuppetBody;
 
 /// The parameter file's stretch and the placed puppet's: together 3.
@@ -280,14 +280,60 @@ fn a_blast_measures_to_the_nearest_point_of_any_hull() {
     .into();
     let centre = AT + Vec3::new(7.0, 1.0, 0.0) * s;
     let points = p.blast_points_at(centre);
-    assert!(
-        close(points[0], AT + Vec3::new(6.0, 1.0, 0.0) * s),
-        "{points:?}"
-    );
-    // Much nearer than the vertical axis, 7 units off.
-    assert!((points[0].distance(centre) - s).abs() < 1e-4);
+    // The arm's end, much nearer than the vertical axis 7 units off.
+    let end = AT + Vec3::new(6.0, 1.0, 0.0) * s;
+    assert_eq!(points.len(), 6);
+    assert!(points.iter().any(|p| close(*p, end)), "{points:?}");
+    assert!(points.iter().all(|p| p.distance(centre) >= s - 1e-4));
     // A kick still goes by the vertical axis.
     assert!((p.kick_point_at(centre).x - AT.x).abs() < 1e-4);
+}
+
+/// T09-151: every point of every hull is tried, so a boss behind a wall but for one far part
+/// is still hurt through that part.
+#[test]
+fn a_blast_reaches_a_far_hull_when_the_near_ones_are_behind_a_wall() {
+    let (mut world, id) = world(1.0, body());
+    let p = world.puppet_mut(id).unwrap();
+    let s = p.puppet_stretch();
+    let ball = |x: f32, y: f32| Primitive {
+        kind: 0,
+        centre: Vec3::new(x, y, 0.0),
+        axes: [Vec3::X, Vec3::Y, Vec3::Z],
+        size: [0.2, 0.2, 0.2],
+        part: 0,
+    };
+    // Three small hulls low and near, one high up and farther off.
+    p.solids = vec![
+        ball(0.0, 0.5),
+        ball(0.0, 0.7),
+        ball(0.0, 0.9),
+        ball(0.0, 6.0),
+    ]
+    .into();
+    let centre = AT + Vec3::new(4.0, 0.5, 0.0) * s;
+    // A wall between them, up to the height of 1.5 units.
+    let x = AT.x + 2.0 * s;
+    let (low, high) = (AT.y - 5.0, AT.y + 1.5 * s);
+    let corners = [
+        Vec3::new(x, low, AT.z - 9.0),
+        Vec3::new(x, high, AT.z - 9.0),
+        Vec3::new(x, high, AT.z + 9.0),
+        Vec3::new(x, low, AT.z + 9.0),
+    ];
+    let mesh = TriMesh::new(&corners, &[0, 1, 2, 0, 2, 3]).unwrap();
+    let mut physics = QueryWorld::new();
+    physics
+        .set_static(mesh, vec![PhysMaterialId::default(); 2])
+        .unwrap();
+    let far = AT + Vec3::Y * 6.0 * s;
+    let seen: Vec<Vec3> = p
+        .blast_points_at(centre)
+        .into_iter()
+        .filter(|&point| blast_reaches(&physics, centre, point, None))
+        .collect();
+    assert!(!seen.is_empty(), "the far hull is in view");
+    assert!(seen.iter().all(|point| point.distance(far) < 0.2 * s));
 }
 
 /// Whether a shot straight at the puppet's axis, `height` above its feet, meets it.

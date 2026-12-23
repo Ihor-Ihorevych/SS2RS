@@ -16,7 +16,7 @@
 //! | the eye point (sight, scream, the fallback shot origin) | [`PuppetRuntime::eye_point`] |
 //! | where a homing shot steers | [`PuppetRuntime::shoot_target`] |
 //! | the hull (collision) | [`PuppetRuntime::hull`], scaled when the files are resolved |
-//! | what a shot meets and the points a blast measures to | [`PuppetRuntime::hit_volumes`], [`PuppetRuntime::blast_points_from`] |
+//! | what a shot meets and the points a blast measures to | [`PuppetRuntime::hit_volumes`], [`PuppetRuntime::hull_points`] |
 //!
 //! # What a shot meets
 //!
@@ -42,9 +42,8 @@
 //!
 //! The original's range damage takes three points of **every** hull, the middle and both ends of
 //! its longest side, and the nearest one that the blast reaches sets the damage
-//! ([`PuppetRuntime::blast_points_from`]). **Stand-in:** only the three nearest of them are tried
-//! for a line to the blast, and the distance is to the point itself (whether the original's ray
-//! stops at the hull's surface first was not determined).
+//! ([`PuppetRuntime::hull_points`]). The distance is to the point itself: the blast's ray does
+//! not meet characters ([`crate::hull::past_characters`]).
 //!
 //! [`PuppetRuntime::model_transform`] itself stays the **placement** (rotation and position, no
 //! scale), as the original keeps the placement and the stretch apart.
@@ -550,28 +549,20 @@ impl PuppetRuntime {
         [low, (low + high) * 0.5, high].map(|height| self.position + Vec3::Y * height)
     }
 
-    /// The points a blast at `centre` measures its distance to (the module docs, "Where a blast
-    /// measures to"): the three nearest among the middle and the ends of the longest side of
-    /// every hull.
+    /// The points a blast measures its distance to (the module docs, "Where a blast measures
+    /// to"): the middle and the ends of the longest side of every hull, in the hulls' order.
     #[must_use]
-    pub fn blast_points_from(&self, centre: Vec3) -> [Vec3; 3] {
+    pub fn hull_points(&self) -> Vec<Vec3> {
         if self.solids.is_empty() {
-            return self.blast_points();
+            return self.blast_points().to_vec();
         }
         let (_, rotation, _) = self.model_transform.to_scale_rotation_translation();
         let stretch = self.puppet_stretch();
-        let mut nearest = [(f32::INFINITY, self.position); 3];
-        for solid in self.solids.iter() {
-            for point in axis_points(&self.posed(solid)) {
-                let point = self.model_origin() + rotation * (point * stretch);
-                let distance = point.distance(centre);
-                if distance < nearest[2].0 {
-                    nearest[2] = (distance, point);
-                    nearest.sort_by(|a, b| a.0.total_cmp(&b.0));
-                }
-            }
-        }
-        nearest.map(|(_, point)| point)
+        self.solids
+            .iter()
+            .flat_map(|solid| axis_points(&self.posed(solid)))
+            .map(|point| self.model_origin() + rotation * (point * stretch))
+            .collect()
     }
 }
 

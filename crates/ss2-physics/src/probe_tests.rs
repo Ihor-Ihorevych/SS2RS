@@ -184,17 +184,13 @@ fn a_box_turned_by_nothing_answers_as_the_box() {
             from,
             delta,
         );
-        // Against a capsule the box's old form rounds only the ends; against the others the two
-        // are the same.
-        if round % 3 != 1 {
-            assert_eq!(plain.is_some(), turned.is_some(), "{round}: {target:?}");
-            if let (Some(a), Some(b)) = (plain, turned) {
-                assert!(
-                    (a.distance - b.distance).abs() < 0.02,
-                    "{round}: {a:?} {b:?}"
-                );
-                assert_eq!(a.started_overlapping, b.started_overlapping);
-            }
+        assert_eq!(plain.is_some(), turned.is_some(), "{round}: {target:?}");
+        if let (Some(a), Some(b)) = (plain, turned) {
+            assert!(
+                (a.distance - b.distance).abs() < 0.02,
+                "{round}: {a:?} {b:?}"
+            );
+            assert_eq!(a.started_overlapping, b.started_overlapping);
         }
     }
 }

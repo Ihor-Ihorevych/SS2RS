@@ -1688,8 +1688,8 @@ impl DamageTarget for PuppetRuntime {
         PuppetRuntime::blast_points(self)
     }
 
-    fn blast_points_at(&self, centre: Vec3) -> [Vec3; 3] {
-        self.blast_points_from(centre)
+    fn blast_points_at(&self, _centre: Vec3) -> Vec<Vec3> {
+        self.hull_points()
     }
 
     /// A kick still touches the body on its vertical axis.
