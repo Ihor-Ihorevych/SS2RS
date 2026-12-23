@@ -1876,3 +1876,55 @@ fn a_swimmer_past_the_water_s_end_falls_again() {
     assert!(at.x > 20.0 && at.y.abs() < 1e-3, "{at:?}");
     assert!(matches!(ground.footing(), Footing::Standing(_)));
 }
+
+#[test]
+fn a_walker_kicked_up_a_ramp_stays_on_it() {
+    let physics = ramp_over_floor(27.0);
+    let tan = 27.0_f32.to_radians().tan();
+    let mut world = GameplayWorld::new();
+    let start = Vec3::new(5.0, 5.0 * tan, 0.0);
+    let report = world.spawn_records(&[puppet_record(1, start)]);
+    let id = report.entities[0].1.unwrap();
+    let away = Vec3::new(-30.0, 1.7, 0.0);
+    world.puppet_mut(id).unwrap().passive = true;
+    think(&mut world, &physics, away, 0.5);
+    let before = world.puppet(id).unwrap().position;
+    // A blow of 1,000 at a launch pitch of 15 degrees.
+    let (sin, cos) = 15.0_f32.to_radians().sin_cos();
+    world.damage_targets_mut()[0].body_kick(Vec3::new(cos, sin, 0.0) * 1000.0);
+    think(&mut world, &physics, away, 3.0);
+    let p = world.puppet(id).unwrap().position;
+    assert!(p.x > before.x + 1.0, "{before} -> {p}");
+    assert!((p.y - p.x * tan).abs() < 0.1, "on the ramp: {p}");
+}
+
+#[test]
+fn a_puppet_whose_hull_reaches_below_its_origin_jumps_a_thin_fence() {
+    // The original's ray down ends at the puppet's origin: one that rests above the floor, on a
+    // hull that reaches below it, does not find the ground beyond the fence (T09-148).
+    let mut level = Level::default();
+    level.floor(0.0, (-50.0, 50.0), (-50.0, 50.0));
+    level.block(Vec3::new(5.0, -1.0, -50.0), Vec3::new(5.1, 1.0, 50.0));
+    let physics = level.world();
+    let jumps = |bottom: f32| {
+        let env = GroundEnv {
+            physics: &physics,
+            nav: None,
+            gravity: 30.0,
+            platforms: false,
+        };
+        let hull = Hull {
+            bottom,
+            ..Hull::STAND_IN
+        };
+        let (mut ground, mut at) = (Ground::default(), Vec3::ZERO);
+        for _ in 0..180 {
+            let to = at + Vec3::X * 8.0 * DT;
+            at = ground.resolve_with(&env, &LIMITS, Some(Walls::of(&hull)), at, to, DT);
+        }
+        ground.jumps()
+    };
+    // Within the contact's own slack it is met.
+    assert_eq!(jumps(-0.01), 0);
+    assert!(jumps(-0.1) >= 1);
+}

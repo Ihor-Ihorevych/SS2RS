@@ -1676,6 +1676,10 @@ impl DamageTarget for PuppetRuntime {
         self.alignment == Alignment::Evil
     }
 
+    fn body_kick(&mut self, impulse: Vec3) {
+        self.kick_body(impulse);
+    }
+
     fn is_puppet(&self) -> bool {
         true
     }
@@ -1699,9 +1703,9 @@ impl DamageTarget for PuppetRuntime {
     }
 
     /// Runs `hit` through [`crate::damage::receive_damage`] (module docs on the armour split,
-    /// `crate::damage` module docs on the pipeline itself) and applies any resulting knockback to
-    /// [`Self::position`] directly, since this engine's puppets have no velocity to apply a real
-    /// impulse to. A dealer is evil unless it is the player or a character that is not evil; the
+    /// `crate::damage` module docs on the pipeline itself). The hit's impulse does not move a
+    /// living puppet: it adds up in `corpse_fall::DeathMotion` for the knock-out and the body it
+    /// leaves (a melee kick's own push is [`Self::body_kick`]). A dealer is evil unless it is the player or a character that is not evil; the
     /// co-op divisor is exercised by `crate::damage`'s own unit tests only, until a co-op session
     /// exists.
     fn receive_damage(&mut self, hit: DamageHit) -> bool {
@@ -5938,18 +5942,39 @@ impl GameplayWorld {
             puppet.forget_damage(dt);
             puppet.on_arc = in_flight.contains_key(&puppet.entity);
             puppet.death_motion.tick(puppet.position, dt);
-            // The shove of the hits it took (`DeathMotion::push`), stopped by a wall.
-            let shove = puppet.death_motion.shove_step(dt);
+            // The shove of the hits it took (`DeathMotion::push`) and a melee kick's, stopped by
+            // a wall.
+            let brake = puppet
+                .motion
+                .as_ref()
+                .and_then(|m| m.environment(puppet.medium()))
+                .map(|e| e.deceleration);
+            let airborne = puppet.ground.is_falling();
+            let shove = puppet.death_motion.shove_step(dt, brake, airborne);
             if shove != Vec3::ZERO {
                 let chest = Vec3::new(0.0, 0.8, 0.0);
+                let side = shove.normalize_or_zero() * puppet.hull.radius;
                 if clear_line(
                     physics,
                     puppet.position + chest,
-                    puppet.position + shove + chest,
+                    puppet.position + shove + side + chest,
                     puppet.collider_id(),
                 ) {
                     puppet.position += shove;
                     puppet.death_motion.shoved(shove);
+                    // One in the air goes on with its jump; one on a floor, or carried into
+                    // one that rises (a ramp), looks for its floor again.
+                    let under = shove.length() + 0.05;
+                    if puppet.ground.is_falling()
+                        && clear_line(
+                            physics,
+                            puppet.position + Vec3::Y * under,
+                            puppet.position + Vec3::Y * 0.02,
+                            puppet.collider_id(),
+                        )
+                    {
+                        puppet.ground.carried_to(puppet.position);
+                    }
                 } else {
                     puppet.death_motion.stop_shove();
                 }

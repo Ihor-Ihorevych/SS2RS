@@ -559,6 +559,17 @@ impl GameplayWorld {
         }
     }
 
+    /// A melee blow's kick on the body of the puppet `target` ([`PuppetRuntime::body_kick`]).
+    pub(crate) fn kick_target(&mut self, target: TargetId, impulse: Vec3) {
+        if let Some(puppet) = self
+            .puppets
+            .values_mut()
+            .find(|p| p.present() && p.target_id() == target)
+        {
+            puppet.body_kick(impulse);
+        }
+    }
+
     /// Hurt the puppet whose damage target is `target`.
     pub(crate) fn hurt_target(&mut self, target: TargetId, hit: crate::projectile::DamageHit) {
         if let Some(puppet) = self

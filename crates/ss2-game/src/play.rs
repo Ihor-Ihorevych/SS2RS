@@ -1604,8 +1604,7 @@ impl PlaySession {
 
     /// Run one already-addressed [`Damage`] through T09-003's unified pipeline
     /// ([`PlayerVitals::receive`]) and apply its outcome exactly as [`PlaySession::update`]'s own
-    /// AI-attack handling always has (T09-041/T09-006): add any knockback to the walker's own
-    /// velocity (module docs there on why a speed kick, not an instant displacement) and, on a
+    /// AI-attack handling always has (T09-041/T09-006): no push from the damage itself and, on a
     /// fatal hit, count the death and either respawn at once or end the game
     /// ([`crate::rules::GameMode::on_player_death`]). Shared by a melee hit and a ranged shot's
     /// own arrival (T09-048) so the two paths cannot drift apart.
@@ -1625,7 +1624,8 @@ impl PlaySession {
     /// T09-140). Of those points the nearest
     /// reached sets the damage: the full amount inside the hot spot, falling linearly to nothing
     /// at the fall-off distance, truncated to a whole number. The record is a `DMT_EXPLOSION` hit
-    /// dealt by the puppet. The impulse of the record is not applied (no bodies to push).
+    /// dealt by the puppet, with the blast's impulse in the record: it pushes a prop, and for a
+    /// puppet counts towards a knock-out and the body it leaves, without moving a living one.
     ///
     /// The player is the three points of its hull ([`PlayerHull::blast_points`]).
     /// **Stand-ins**: a puppet is its one position; the rays start 0.2 m above the
@@ -1759,18 +1759,26 @@ impl PlaySession {
                 position,
                 ..
             } => {
-                let (damage_type, direction) = match geometry {
-                    AttackGeometry::Blow(blow) => {
-                        (blow.damage_type, rotation * blow.kick_direction_local())
-                    }
-                    _ => (DamageType::Unset, position - puppet.position),
+                let (damage_type, direction, kick) = match geometry {
+                    AttackGeometry::Blow(blow) => (
+                        blow.damage_type,
+                        rotation * blow.kick_direction_local(),
+                        Some(blow.kick_impulse),
+                    ),
+                    _ => (DamageType::Unset, position - puppet.position, None),
                 };
+                let direction = direction.try_normalize().unwrap_or(Vec3::ZERO);
+                // T09-122: the kick pushes the body, and the damage record carries it as well.
+                let impulse = kick.map(|size| direction * size);
+                if let Some(impulse) = impulse {
+                    self.gameplay.kick_target(target, impulse);
+                }
                 let hit = DamageHit {
-                    impulse: None,
+                    impulse,
                     amount: damage.trunc(),
                     damage_type,
                     dealer: owner,
-                    direction: direction.try_normalize().unwrap_or(Vec3::ZERO),
+                    direction,
                     point: aim,
                 };
                 self.gameplay.hurt_target(target, hit);
@@ -2662,9 +2670,8 @@ impl PlaySession {
                 towards_source: if directionless { None } else { towards },
             });
         }
-        if let Some(knockback) = outcome.knockback {
-            self.walker.velocity += knockback;
-        }
+        // T09-122: a hit's damage does not push the player. The original turns damage into a push
+        // only in deathmatch; kicks, bullets and the rocket-jumping option have their own.
         // T06-030: the death cry, or a cry of pain.
         let cry = if outcome.died {
             // T07-018: under water, the drowned cry.

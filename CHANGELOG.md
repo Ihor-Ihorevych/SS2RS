@@ -105,6 +105,9 @@ mod author.
 - Co-op: turning the mouse wheel fast could leave a second player with one gun on the screen while another one fired. The two can no longer differ, and a stronger weapon a second player picks up comes to the hand.
 - Co-op: a second player's scoped sniper shots do their full damage (four times as much as before), and two guns at once work for them too.
 - Co-op: the third-person view key works, and shots go where its crosshair points. Auto aim follows each player's own gun and option instead of the host's, and works on a dedicated server.
+- An enemy's melee blow on another character now kicks its body, as in the original, and counts its own
+  impulse towards knocking it out; damage alone no longer nudges the player (T09-122). Enemies whose body reaches below their
+  origin (the bull soldier) now jump thin fences as they do in the original (T09-148).
 - Co-op: a second player who gets into a vehicle, a turret or onto a mount now sees it from behind, with its health and shots left, and the others see that player sitting in it instead of standing. A second player who carries a barrel no longer has the gun up and firing as well.
 - Co-op: the second player sees how frozen they are; before, the cold took their health without a word.
 - The weapon in your hands moves smoothly from one animation to the next instead of jumping after a shot, a reload or a draw.

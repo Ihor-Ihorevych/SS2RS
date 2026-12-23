@@ -169,3 +169,50 @@ fn a_body_stands_up_with_its_feet_ahead_from_its_back_and_its_head_ahead_from_it
     let (facing, back) = stands_up(&Mat4::IDENTITY, Quat::from_rotation_x(-quarter));
     assert!(!back && facing.distance(Vec3::NEG_Z) < 1e-3, "{facing}");
 }
+
+#[test]
+fn a_melee_kick_moves_a_living_puppet_and_the_impulse_of_a_hit_does_not() {
+    let (mut world, id) = world(false);
+    // T09-122: a blast's or a bullet's impulse only counts towards the knock-out and the body.
+    shoot(&mut world, Vec3::new(0.0, 0.0, 400.0), 1.0);
+    run(&mut world, 0.5);
+    assert!(world.puppet(id).unwrap().position.z.abs() < 1e-3);
+    // The kick goes to the body, even on a puppet that takes no damage.
+    world.puppet_mut(id).unwrap().invulnerable = true;
+    world.damage_targets_mut()[0].body_kick(Vec3::new(0.0, 0.0, 1000.0));
+    run(&mut world, 1.0);
+    let at = world.puppet(id).unwrap().position;
+    assert!(at.z > 1.0, "kicked to {at}");
+}
+
+#[test]
+fn a_kick_with_an_upward_part_lifts_a_walker_off_the_floor() {
+    let (mut world, id) = world(false);
+    run(&mut world, 0.1);
+    world.damage_targets_mut()[0].body_kick(Vec3::new(0.0, 700.0, 700.0));
+    run(&mut world, 0.1);
+    let p = world.puppet(id).unwrap();
+    assert!(
+        p.ground.is_falling() && p.position.y > 0.2,
+        "{}",
+        p.position
+    );
+    run(&mut world, 2.0);
+    let p = world.puppet(id).unwrap();
+    assert!(
+        !p.ground.is_falling() && p.position.y.abs() < 0.1,
+        "{}",
+        p.position
+    );
+}
+
+#[test]
+fn a_kicked_body_keeps_its_speed_until_it_lands() {
+    let (mut world, id) = world(false);
+    run(&mut world, 0.1);
+    world.damage_targets_mut()[0].body_kick(Vec3::new(0.0, 700.0, 700.0));
+    // 7 m/s for 0.4 s of the flight: the motor does not brake in the air.
+    run(&mut world, 0.4);
+    let z = world.puppet(id).unwrap().position.z;
+    assert!(z > 2.6, "{z}");
+}

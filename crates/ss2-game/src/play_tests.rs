@@ -3065,7 +3065,8 @@ fn arm_with_a_swing(s: &mut PlaySession, id: ss2_sim::EntityId) {
 }
 
 /// What the swinger, the character beside it and the player lose to one scripted swing.
-fn scripted_swing_losses(with_foe: bool, look_at_other: bool) -> (f32, f32, f32) {
+/// What the swinger, the other puppet and the player lose, and how far the other one is moved.
+fn scripted_swing_losses(with_foe: bool, look_at_other: bool) -> (f32, f32, f32, f32) {
     use crate::macros::MacroValue;
 
     let mut s = session();
@@ -3089,6 +3090,17 @@ fn scripted_swing_losses(with_foe: bool, look_at_other: bool) -> (f32, f32, f32)
         .environment_damage = Some(500.0);
     s.gameplay.puppet_mut(other).unwrap().senses.sensitivity =
         crate::senses::Sensitivity::DeadHorse;
+    s.gameplay
+        .puppet_mut(swinger)
+        .unwrap()
+        .brain
+        .as_mut()
+        .unwrap()
+        .attacks
+        .swings[0]
+        .1
+        .blasts[0]
+        .kick_impulse = 1000.0;
     run(&mut s, &PlayInput::default(), 0.5);
     let health = |s: &PlaySession, id| s.gameplay.puppet(id).map_or(0.0, |p| p.health);
     let before = (health(&s, swinger), 1000.0, s.vitals().health());
@@ -3105,29 +3117,35 @@ fn scripted_swing_losses(with_foe: bool, look_at_other: bool) -> (f32, f32, f32)
             &[MacroValue::Entity(other)],
         );
     }
+    let stood = s.gameplay.puppet(other).unwrap().position;
     s.gameplay.action_for_test(
         MacroValue::Entity(swinger),
         "AttackMelee",
         &[MacroValue::Str("Melee".into())],
     );
     run(&mut s, &PlayInput::default(), 0.7);
+    let moved = s.gameplay.puppet(other).map_or(0.0, |p| {
+        Vec3::new(p.position.x - stood.x, 0.0, p.position.z - stood.z).length()
+    });
     (
         before.0 - health(&s, swinger),
         before.1 - health(&s, other),
         before.2 - s.vitals().health(),
+        moved,
     )
 }
 
 #[test]
 fn a_scripted_swing_without_a_foe_hurts_nothing() {
-    assert_eq!(scripted_swing_losses(false, false), (0.0, 0.0, 0.0));
+    assert_eq!(scripted_swing_losses(false, false), (0.0, 0.0, 0.0, 0.0));
 }
 
 #[test]
 fn a_scripted_swing_with_a_foe_hurts_everything_in_reach_but_the_swinger() {
-    let (swinger, other, player) = scripted_swing_losses(true, false);
+    let (swinger, other, player, moved) = scripted_swing_losses(true, false);
     assert_eq!(swinger, 0.0);
     assert!(other > 0.0, "the character beside it");
+    assert!(moved > 0.5, "its body is kicked: {moved}");
     assert!(player > 0.0, "the player");
 }
 
@@ -3136,7 +3154,7 @@ fn a_scripted_swing_with_a_foe_hurts_everything_in_reach_but_the_swinger() {
 /// damage.
 #[test]
 fn a_scripted_swing_lands_on_what_the_script_has_the_puppet_look_at() {
-    let (swinger, other, player) = scripted_swing_losses(false, true);
+    let (swinger, other, player, _) = scripted_swing_losses(false, true);
     assert_eq!(swinger, 0.0);
     // 20 from the blow: six times that to the evil character, not the environment's 500.
     assert_eq!((other, player), (120.0, 20.0));
@@ -4151,4 +4169,66 @@ fn give_refuses_what_it_cannot_hand_out_and_then_cheats_nothing() {
         s.cheat_give(None, "health", 100).is_err(),
         "the dead get nothing"
     );
+}
+
+#[test]
+fn a_blow_on_a_puppet_kicks_its_body_and_puts_the_impulse_in_the_record() {
+    use crate::enemy_attacks::{Blow, EnemyAttackProfile, KnockOutParams};
+    let mut s = session();
+    let cam = s.camera();
+    let at = cam.position + cam.forward() * 12.0 - Vec3::Y * 1.6;
+    let swinger = spawn_test_puppet(&mut s, 1, at);
+    let other = spawn_test_puppet(&mut s, 2, at + Vec3::X * 2.0);
+    let victim = s.gameplay.puppet_mut(other).unwrap();
+    victim.senses.sensitivity = crate::senses::Sensitivity::DeadHorse;
+    (victim.health, victim.max_health) = (1000.0, 1000.0);
+    s.gameplay.puppet_mut(swinger).unwrap().blackboard.foe = Some(crate::foe::Foe::Puppet(other));
+    run(&mut s, &PlayInput::default(), 0.2);
+    let blow = Blow {
+        radius: 3.0,
+        origin: None,
+        damage_type: DamageType::Punch,
+        kick_impulse: 1000.0,
+        launch_heading: 0.0,
+        launch_pitch: 0.0,
+        environment_damage: None,
+    };
+    let z = |s: &PlaySession| s.gameplay.puppet(other).unwrap().position.z;
+    let before = z(&s);
+    s.land_enemy_blow(swinger, 1.0, AttackGeometry::Blow(blow));
+    run(&mut s, &PlayInput::default(), 0.5);
+    // The swinger's front is -Z.
+    assert!(before - z(&s) > 1.0, "{before} -> {}", z(&s));
+    // Its knock-out goes by the blast's kick impulse, not by the one point of damage.
+    s.gameplay.puppet_mut(other).unwrap().attack = Some(EnemyAttackProfile {
+        chase_speed: 0.0,
+        melee: None,
+        shoot: None,
+        knockout: Some(KnockOutParams {
+            kick_impulse: 500.0,
+            sleep: 2.0,
+        }),
+    });
+    run(&mut s, &PlayInput::default(), 0.5);
+    s.gameplay.puppet_mut(swinger).unwrap().blackboard.foe = Some(crate::foe::Foe::Puppet(other));
+    s.land_enemy_blow(swinger, 1.0, AttackGeometry::Blow(blow));
+    assert!(matches!(
+        s.gameplay.puppet(other).unwrap().ko,
+        crate::entities::KnockOutState::Down { .. }
+    ));
+}
+
+#[test]
+fn the_damage_of_a_blast_does_not_push_the_player() {
+    let mut s = session();
+    let before = s.walker.velocity;
+    s.apply_damage_to_player(Damage {
+        amount: 50.0,
+        damage_type: DamageType::Explosion,
+        dealer: Dealer::World,
+        direction: Vec3::X,
+        point: s.camera().position,
+    });
+    assert!(s.health() < crate::player::NOMINAL_HEALTH);
+    assert_eq!(s.walker.velocity, before);
 }

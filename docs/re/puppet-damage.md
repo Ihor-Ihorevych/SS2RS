@@ -261,6 +261,13 @@ up by half; a projectile's own impact and range impulses). A legged puppet's ste
 a living one is not moved by a shot, nor a corpse by a later one. The hits after the fatal one still add to both sums.
 **Section 5 is wrong where it says that this function makes a second impulse outside deathmatch.**
 
+**Melee is the exception (T09-122).** The melee-damage event adds its blast's impulse to the victim's body itself
+(`CBody::AddImpulse`, not `ReceiveForceImpulse`), before `OnReceiveDamage` and whatever that then refuses, so a kick
+does move a living puppet; its record carries the same impulse for the knock-out and the death. The area damage of a
+blast goes through `ReceiveForceImpulse`, which a puppet leaves empty, so a blast moves props and no living puppet.
+The player's puppet hands every hit on to the same `OnReceiveDamage`: outside deathmatch damage does not push it
+(the rocket-jumping option is a push of its own).
+
 ### 5. The melee "twice" question (`puppet-attacks.md` section 7), resolved for non-deathmatch (medium)
 
 `puppet-attacks.md` left open whether a melee victim takes the blast's impulse twice: once from
