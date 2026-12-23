@@ -226,7 +226,7 @@ Columns: **Page** where the class is described; **Layout** the file of that stem
 
 Ranked by what blocks an implementer; each names the task that will answer it (appended to the roadmap with this change).
 
-1. **The base `CMenuScreen` and the gadget classes at run time** (focus order, command routing, the meaning of the command numbers 11, 12, 21, 31, the popup stack, how links are opened, how events are raised and found by name, how the Large popups answer without handlers): T01-197 (with T01-078, `gui.md`).
+1. **The base `CMenuScreen` and the gadget classes at run time** (focus order, command routing, the popup stack (the command numbers are named in `gui.md`), how links are opened, how events are raised and found by name, how the Large popups answer without handlers): T01-197 (with T01-078, `gui.md`).
 2. **Which variable each options gadget sets**: answered in `menu-classes-options.md` section 10 (T01-196); left there are the unit of the texture size variables and one unnamed number behind the menu music box.
 3. **The in-game menu's enable rules, continue, restart and the cheats**: answered in `menu-classes-shell.md` sections 3 and 4 (T01-198).
 4. **Profiles, saves, loads and demos**: answered in `save-game.md` sections 2 and 6 and `menu-classes-play.md` (T01-199).
