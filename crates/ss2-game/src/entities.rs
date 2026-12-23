@@ -1915,6 +1915,18 @@ pub struct ItemRuntime {
     /// `en_ulVisible` seen the other way round. The item is hidden for those seats.
     #[serde(default)]
     pub taken: u8,
+    /// On a co-op replica: where it is drawn, between two snapshots (T08-088); `None` where it is.
+    #[serde(skip)]
+    pub(crate) shown: Option<Mat4>,
+}
+
+impl ItemRuntime {
+    /// Model-to-world to draw it with: [`Self::model_transform`], but on a co-op replica an item that falls or flies is
+    /// drawn between two snapshots (T08-088). Its pickup hull stays at the newest.
+    #[must_use]
+    pub fn drawn_transform(&self) -> Mat4 {
+        self.shown.unwrap_or(self.model_transform)
+    }
 }
 
 /// The classes this module registers, by family (`docs/re/wld-entities.md`'s own families).
@@ -3378,6 +3390,7 @@ impl GameplayWorld {
             thrown: false,
             made_as: None,
             taken: 0,
+            shown: None,
         })
     }
 
@@ -6796,7 +6809,7 @@ impl GameplayWorld {
                 // puppet out of the barrier fields, the other puppets and the level's solid
                 // things, and the floor under the place it goes to is looked for (T09-125,
                 // `crate::ground`); the horizontal speed is what the animation sees.
-                let limits = puppet.nav.settings.ground_limits(puppet.motion.as_ref());
+                let mut limits = puppet.nav.settings.ground_limits(puppet.motion.as_ref());
                 let hull = puppet.hull;
                 let from = puppet.position;
                 // A puppet on a route of the mesh is not stopped by the level's static collision
@@ -6850,6 +6863,46 @@ impl GameplayWorld {
                         &mut clear,
                     )
                 };
+                // T09-099: it gets up to its speed and skids to a stop (`crate::inertia`); a boss that nothing
+                // stops and an action's own move go as they are told.
+                let own_walk = !free
+                    && !puppet.fixed_mount
+                    && !puppet.ground.is_falling()
+                    && matches!(
+                        action_tick.movement,
+                        action_run::Movement::Free
+                            | action_run::Movement::Forced(_)
+                            | action_run::Movement::Halt
+                    );
+                let env = puppet
+                    .motion
+                    .as_ref()
+                    .and_then(|m| m.environment(puppet.medium()));
+                let driven = match env {
+                    Some(env) if own_walk => {
+                        let ava = brain_plan
+                            .as_ref()
+                            .map_or_else(VelocityAdjuster::default, |p| p.velocity);
+                        let forces = crate::inertia::Forces {
+                            drive: env.acceleration * ava.acceleration,
+                            brake: env.deceleration * ava.deceleration,
+                        };
+                        crate::inertia::step(puppet.vigour.walk(now, dt), steered, forces, dt)
+                    }
+                    _ => steered,
+                };
+                let skids = steered.length_squared() < 1e-12 && driven != Vec3::ZERO;
+                if skids {
+                    limits.step_down = limits.step_down.min(crate::inertia::SKID_DROP);
+                    limits.fall = limits.fall.min(crate::inertia::SKID_DROP);
+                }
+                // What the ramp leaves of the wanted step is not held back by anything.
+                let share = if steered.length_squared() > 1e-12 {
+                    driven.length() / Vec3::new(steered.x, 0.0, steered.z).length().max(1e-6)
+                } else {
+                    1.0
+                };
+                let steered = driven;
                 let target = Vec3::new(from.x + steered.x, new_position.y, from.z + steered.z);
                 let barred = BarrierBody::puppet_sized(
                     barrier_modes.mode_of(puppet.entity),
@@ -6887,8 +6940,12 @@ impl GameplayWorld {
                 }
                 crowd.moved(key, landed);
                 // Held: a wall, a body or a field cut the move to under half of what was wanted.
-                let want = Vec3::new(wanted.x, 0.0, wanted.z).length();
-                let got = Vec3::new(landed.x - from.x, 0.0, landed.z - from.z).length();
+                let want = Vec3::new(wanted.x, 0.0, wanted.z).length() * share.min(1.0);
+                let moved = Vec3::new(landed.x - from.x, 0.0, landed.z - from.z);
+                let got = moved.length();
+                // Its own walk only: not what a crowd or a wall pushed it on top of that.
+                let own = moved.clamp_length_max(Vec3::new(steered.x, 0.0, steered.z).length());
+                puppet.vigour.set_walk(own / dt, now);
                 let held = want > 1e-4 && got < 0.5 * want;
                 puppet.steer.note_move(held);
                 puppet.steer.note_progress(landed, want, dt);
