@@ -102,6 +102,8 @@ pub(crate) fn draw(list: &mut DrawList, area: Rect, rows: &[Row], strings: &Stri
                 size: 30.0,
                 color,
                 align: TextAlign::Left,
+                wrap: None,
+                spans: Vec::new(),
             });
         }
     };

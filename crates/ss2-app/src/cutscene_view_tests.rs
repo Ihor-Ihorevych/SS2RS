@@ -86,6 +86,8 @@ fn a_frame_draws_its_bars_and_fade_in_canvas_units_and_nothing_else() {
         size: 10.0,
         color: Color([1.0; 4]),
         align: ss2_ui::TextAlign::Left,
+        wrap: None,
+        spans: Vec::new(),
     });
     frame.draw_into(&canvas, &mut list);
     assert!(list.texts.is_empty(), "no HUD during a cutscene");

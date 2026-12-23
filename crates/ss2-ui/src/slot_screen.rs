@@ -536,6 +536,8 @@ impl SlotScreen {
                 size,
                 color: theme::TEXT,
                 align,
+                wrap: None,
+                spans: Vec::new(),
             });
         };
         let top = Vec2 {

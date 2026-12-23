@@ -2,6 +2,7 @@ use ss2_core::input::NavInput;
 use ss2_core::settings::Settings;
 
 use super::*;
+use crate::draw::TextSpan;
 use crate::hud::{GlyphRect, HudCmd};
 use crate::menu::{MenuCommand, UiInput};
 
@@ -657,4 +658,51 @@ fn a_slider_and_a_key_row_stand_in_boxes_and_a_press_at_the_fill_s_end_keeps_the
     panel.handle(UiInput::PointerPressed(at));
     panel.handle(UiInput::PointerReleased(at));
     assert_eq!(panel.view().rows[0].value, "0.7");
+}
+
+#[test]
+fn a_wrapped_run_of_two_colours_is_drawn_line_by_line_in_both() {
+    let red = Color([1.0, 0.0, 0.0, 1.0]);
+    let white = Color([1.0; 4]);
+    let list = DrawList {
+        texts: vec![TextRun {
+            pos: Vec2 { x: 100.0, y: 50.0 },
+            // Every glyph of the test font is 10 texels of 100 wide: at 25 canvas units a line, 2.5 units.
+            text: "aa bb cc".into(),
+            size: 20.0,
+            color: white,
+            align: TextAlign::Left,
+            wrap: Some(8.0),
+            spans: vec![TextSpan {
+                range: 3..5,
+                color: red,
+            }],
+        }],
+        ..DrawList::default()
+    };
+    let mut frame = HudFrame::default();
+    skin().draw_list(&list, &mut frame);
+    // The background comes first; the letters are the narrow images after it.
+    let letters: Vec<_> = frame
+        .cmds
+        .iter()
+        .filter_map(|c| match c {
+            HudCmd::Image {
+                image, rect, tint, ..
+            } if *image == HudImage::Menu(MenuImage::VerdanaFont) => Some((rect.x, rect.y, *tint)),
+            _ => None,
+        })
+        .filter(|(_, _, tint)| *tint == white || *tint == red)
+        .collect();
+    assert_eq!(
+        letters,
+        [
+            (100.0, 50.0, white),
+            (102.5, 50.0, white),
+            (100.0, 75.0, red),
+            (102.5, 75.0, red),
+            (100.0, 100.0, white),
+            (102.5, 100.0, white),
+        ]
+    );
 }

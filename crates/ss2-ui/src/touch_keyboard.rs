@@ -254,6 +254,8 @@ impl TouchKeyboard {
                     [1.0, 0.97, 0.88, 1.0]
                 }),
                 align: TextAlign::Center,
+                wrap: None,
+                spans: Vec::new(),
             });
         }
     }

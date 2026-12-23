@@ -795,6 +795,8 @@ impl OptionsPanel {
             size: 80.0,
             color: theme::TEXT,
             align: TextAlign::Center,
+            wrap: None,
+            spans: Vec::new(),
         });
         if matches!(self.slot, Slot::Hub(_)) {
             self.draw_hub_entries(list);
@@ -830,6 +832,8 @@ impl OptionsPanel {
             size: TEXT_SIZE,
             color: theme::TEXT,
             align,
+            wrap: None,
+            spans: Vec::new(),
         });
     }
 
@@ -940,6 +944,8 @@ impl OptionsPanel {
                     theme::TEXT
                 },
                 align: TextAlign::Center,
+                wrap: None,
+                spans: Vec::new(),
             });
         }
     }
@@ -955,6 +961,8 @@ impl OptionsPanel {
                 size: TEXT_SIZE,
                 color: theme::TEXT,
                 align: TextAlign::Center,
+                wrap: None,
+                spans: Vec::new(),
             });
         }
         if first + self.visible() < total {
@@ -967,6 +975,8 @@ impl OptionsPanel {
                 size: TEXT_SIZE,
                 color: theme::TEXT,
                 align: TextAlign::Center,
+                wrap: None,
+                spans: Vec::new(),
             });
         }
     }
@@ -1006,6 +1016,8 @@ impl OptionsPanel {
             size: 26.0,
             color: theme::TEXT,
             align: TextAlign::Center,
+            wrap: None,
+            spans: Vec::new(),
         });
     }
 
@@ -1169,6 +1181,8 @@ impl OptionsPanel {
             size: 44.0,
             color: theme::TEXT,
             align: TextAlign::Center,
+            wrap: None,
+            spans: Vec::new(),
         });
         list.texts.push(TextRun {
             pos: Vec2 {
@@ -1179,6 +1193,8 @@ impl OptionsPanel {
             size: 32.0,
             color: theme::TEXT,
             align: TextAlign::Center,
+            wrap: None,
+            spans: Vec::new(),
         });
     }
 }

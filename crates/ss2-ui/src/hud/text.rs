@@ -164,7 +164,7 @@ impl BitmapFont {
 
     /// Break `text` into lines no wider than `max_width` texels, at spaces (a word wider than the box stays on
     /// a line of its own); `\n` starts a line. Calls `line` once per line, in order.
-    pub fn wrap(&self, text: &str, max_width: i32, mut line: impl FnMut(&str)) {
+    pub fn wrap<'t>(&self, text: &'t str, max_width: i32, mut line: impl FnMut(&'t str)) {
         for paragraph in text.split('\n') {
             let mut start = 0usize;
             let mut width = 0i32;

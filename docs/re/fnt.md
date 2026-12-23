@@ -56,6 +56,22 @@ A font is a **bitmap atlas** plus a table of glyph rectangles. The file holds th
 
 The large code tables (8,231 and 8,483 entries) cover **Latin and more**: for example `0x20`–`0x7E` (without `0x60` in some), Latin-1 (`0xA1`–`0xFF`), Latin Extended-A (from `0x106`), and further ranges up to `0x2122` (the highest mapped code of the 8,483-entry tables; `0x2026` for the 8,231-entry ones); the exact coverage per font is printed by `fnt_verify.py`. The game's text is therefore addressed by Unicode-like code points (UTF-16 or similar; the string encoding is not part of this file's format). `seriousverdana` also maps `0x0A` and `0x1F`.
 
+## Letters of other languages (T10-002, measured)
+
+Of the fonts the engine draws with (the HD Zurich, the HD and menu Verdana):
+
+| Letters | `seriouszurich_hd` lacks | `seriousverdana_hd`, `_menu` lack |
+|---|---|---|
+| Russian | `Ё ё` | `Ъ Ё` |
+| Ukrainian `Ґ ґ Є є І і Ї ї` | none | none |
+| German | `„` | none |
+| French, Italian | none | `Â Ç Ê Ë Î Ï Ô Ù Û Œ Ÿ œ ÿ Ò` |
+| Polish | `Ą Ę Ń Ś Ź Ż` and small | none |
+| Czech | `Ď Ě Ň Ř Ť Ů` and small | `Ď Ť ď` |
+| Belarusian `Ў ў` | both | both |
+
+`seriouszurich` (not HD) has no Cyrillic at all, `seriousverdana_server` has ASCII only. **Glyph 0 is blank** in the game's fonts (its rectangle of `seriouszurich_hd` has no coverage; `A` has): a missing letter is a gap, not a box. The engine puts no other letter in its place. The embedded Inter font of the screens drawn without the data has all of these (`ss2-render`, `text.rs`).
+
 ## Reader invariants
 
 1. Require exactly one `CFont` and its atlas object; fail on a glyph rectangle outside the atlas or a table value ≥ the glyph count.

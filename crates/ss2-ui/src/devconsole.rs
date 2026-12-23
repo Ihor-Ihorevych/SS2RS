@@ -308,6 +308,8 @@ impl ConsoleView {
                 size: TEXT_SIZE,
                 color,
                 align: TextAlign::Left,
+                wrap: None,
+                spans: Vec::new(),
             });
         }
         let mut prompt = String::from("> ");
@@ -323,6 +325,8 @@ impl ConsoleView {
             size: TEXT_SIZE,
             color: Color([1.0, 1.0, 1.0, 1.0]),
             align: TextAlign::Left,
+            wrap: None,
+            spans: Vec::new(),
         });
         list
     }
@@ -464,6 +468,8 @@ pub fn draw_overlay(lines: &[String], corner: Corner) -> DrawList {
             size: 18.0,
             color: Color([0.9, 1.0, 0.9, 1.0]),
             align: TextAlign::Left,
+            wrap: None,
+            spans: Vec::new(),
         });
     }
     list

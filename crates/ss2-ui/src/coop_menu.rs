@@ -1162,6 +1162,8 @@ impl CoopMenu {
                 size,
                 color: theme::TEXT,
                 align,
+                wrap: None,
+                spans: Vec::new(),
             });
         }
         fn boxed(out: &mut DrawList, r: Rect, label: &str, focused: bool) {

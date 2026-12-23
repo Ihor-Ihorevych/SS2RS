@@ -158,6 +158,8 @@ impl TeamNotes {
                 size: SIZE,
                 color: Color([1.0, 1.0, 1.0, alpha]),
                 align: TextAlign::Left,
+                wrap: None,
+                spans: Vec::new(),
             });
         }
     }
