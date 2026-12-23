@@ -442,9 +442,27 @@ impl QueryWorld {
     }
 
     /// Replace the moving colliders (call it each tick). They are kept sorted by id, so the
-    /// order they are given in never changes an answer.
+    /// order they are given in never changes an answer. While the same colliders are given again, moved or
+    /// not, the tree over them is kept and only fitted to where they are now (T07-093); no answer depends on
+    /// which of the two was done.
     pub fn set_dynamic(&mut self, mut colliders: Vec<DynamicCollider>) {
         colliders.sort_by_key(|c| c.id);
+        let same = self.tree.len() == colliders.len()
+            && self.dynamics.len() == colliders.len()
+            && self
+                .dynamics
+                .iter()
+                .zip(&colliders)
+                .all(|(a, b)| a.id == b.id);
+        if same
+            && self.tree.refit(|&i| {
+                let c = &colliders[i as usize];
+                (c.shape.bounds_at(c.position), c.layers)
+            })
+        {
+            self.dynamics = colliders;
+            return;
+        }
         let items = colliders
             .iter()
             .enumerate()
@@ -804,10 +822,14 @@ impl SpatialQuery for QueryWorld {
                     }
                     let cand = Self::ray_candidate(c, ray, best_t)?;
                     let distance = cand.distance;
-                    // Keep `found` in step with the tree's rule (a hit is taken only if it is the
-                    // first or nearer than the best): a tie must not replace the winner.
-                    if found.is_none() || distance < best_t {
-                        found = Some((cand, *index as usize));
+                    // Of two at the same distance the first by id is met, whichever the tree offers
+                    // first (the tree's own rule keeps the distance, which is the same).
+                    let index = *index as usize;
+                    if found
+                        .as_ref()
+                        .is_none_or(|(_, met)| distance < best_t || index < *met)
+                    {
+                        found = Some((cand, index));
                     }
                     Some(distance)
                 });
@@ -1792,6 +1814,91 @@ mod tests {
             err,
             Err(QueryError::BadInput("one material per triangle is needed"))
         );
+    }
+
+    /// T07-093: a world whose colliders moved bit by bit, its tree fitted again and again, answers as a
+    /// world that was just given them, and a collider that jumps across the level is found where it went.
+    #[test]
+    fn a_world_that_followed_its_colliders_answers_as_a_new_one() {
+        let mut rng = Lcg(93);
+        let mut colliders: Vec<DynamicCollider> = (0..300)
+            .map(|i| DynamicCollider {
+                id: ColliderId(i / 2),
+                layers: Layers::bit((i % 3) as u32),
+                shape: if i % 2 == 0 {
+                    Shape::Sphere {
+                        radius: rng.range(0.2, 1.5),
+                    }
+                } else {
+                    Shape::Box {
+                        half_extents: Vec3::splat(rng.range(0.2, 1.5)),
+                    }
+                },
+                position: rng.vec(25.0),
+                material: METAL,
+            })
+            .collect();
+        let mut followed = QueryWorld::new();
+        for round in 0..40 {
+            for (i, c) in colliders.iter_mut().enumerate() {
+                if i % 5 == 0 {
+                    c.position += rng.vec(0.6);
+                }
+            }
+            if round % 13 == 7 {
+                colliders[round].position = rng.vec(200.0);
+            }
+            followed.set_dynamic(colliders.clone());
+            assert_eq!(followed.tree.check(), Ok(()));
+            let mut fresh = QueryWorld::new();
+            fresh.set_dynamic(colliders.clone());
+            let filter = QueryFilter::default();
+            for _ in 0..60 {
+                let (from, to) = (rng.vec(30.0), rng.vec(30.0));
+                let ray = Ray::new(from, to - from).unwrap();
+                assert_eq!(
+                    followed.raycast(&ray, 80.0, &filter),
+                    fresh.raycast(&ray, 80.0, &filter)
+                );
+                let (mut a, mut b) = (Vec::new(), Vec::new());
+                followed.raycast_all(&ray, 80.0, &filter, &mut a);
+                fresh.raycast_all(&ray, 80.0, &filter, &mut b);
+                assert_eq!(a, b);
+                let ball = Shape::Sphere { radius: 0.4 };
+                assert_eq!(
+                    followed.shapecast(&ball, from, to - from, &filter),
+                    fresh.shapecast(&ball, from, to - from, &filter)
+                );
+                let (mut a, mut b) = (Vec::new(), Vec::new());
+                followed.overlap(&ball, from, &filter, &mut a).unwrap();
+                fresh.overlap(&ball, from, &filter, &mut b).unwrap();
+                assert_eq!(a, b);
+            }
+        }
+    }
+
+    /// T07-093: the ray meets the lower id of two colliders at one place, also when they came there
+    /// from different ends of the level.
+    #[test]
+    fn colliders_that_met_at_one_place_give_the_lower_id() {
+        let ball = |id: u64, position: Vec3| DynamicCollider {
+            id: ColliderId(id),
+            layers: Layers::bit(0),
+            shape: Shape::Sphere { radius: 0.5 },
+            position,
+            material: METAL,
+        };
+        let far = |id: u64| Vec3::new(20.0 - id as f32 * 4.0, 0.0, 3.0);
+        let mut world = QueryWorld::new();
+        world.set_dynamic((0..10).map(|i| ball(i, far(i))).collect());
+        world.set_dynamic(
+            (0..10)
+                .map(|i| ball(i, if i == 2 || i == 8 { Vec3::ZERO } else { far(i) }))
+                .collect(),
+        );
+        let ray = Ray::new(Vec3::new(0.0, 0.0, -5.0), Vec3::Z).unwrap();
+        let hit = world.raycast(&ray, 20.0, &QueryFilter::default()).unwrap();
+        assert_eq!(hit.collider, Some(ColliderId(2)));
     }
 
     #[test]
