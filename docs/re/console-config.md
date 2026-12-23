@@ -175,7 +175,7 @@ Read from the binding lists in the code (command, control, device). Confidence *
 | Menu; menu or leave a test; screenshot | `F10`; `Escape`; `F11` |
 | Debug settings (with a running game or cheats) | `.` |
 
-**Gamepad, default set:** A jump, B Netricsa, X toggle sprint, Y use, shoulders previous / next weapon, left / right trigger secondary / primary fire, left stick click duck, D-pad up grenade, down third person, left combo weapons, Start the menu. A second set in the code differs in: B grenade, X use, Y Netricsa, D-pad unbound.
+**Gamepad, default set:** A jump, B Netricsa, X toggle sprint, Y use, shoulders previous / next weapon, left / right trigger secondary / primary fire, left stick click duck, D-pad up grenade, down third person, left combo weapons, Start the menu. The code holds seven such button lists (as many as the named presets other than `custom`; which list is which name was not traced) and four shorter lists, presumably the axis presets (not read). One other button list, for example, has B grenade, X use, Y Netricsa and nothing on the D-pad.
 
 
 ## What is not in the data

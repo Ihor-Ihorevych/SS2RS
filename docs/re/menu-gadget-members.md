@@ -25,7 +25,7 @@ Notation: `.n` is the data's own member number (the data names only about half o
 | `CMenuGadgetLayout` | None | 98 | `.1` IDENT = `mgl_idName`; `.2` Vector2f = `mgl_vPos`; `.3` Vector2f = `mgl_vSize`; `.4` CMenuText = `mgl_mtxtGadgetText`; `.5` COLOR = `mgl_colColor`; `.6` BOOL = `mgl_bHidden`; `.7` EPlatform = `mgl_plaPlatform` |
 | `CMenuText` | None | 98 | `.1` CTransString = `mtxt_strText`; `.2` IDENT = `mtxt_idFontTemplate`; `.5` ETextAlignHorizontal = `mtxt_taTextAlignH`; `.6` ETextAlignVertical = `mtxt_taTextAlignV`; `.4` Vector2f = `mtxt_vTextOffset` |
 | `CMenuControllerButton` | None | 78 | `.1` EMenuButtonTypes = `mcb_mbtButtonType`; `.2` CTransString = `mcb_strText`; `.3` Vector2f = `mcb_vOffset`; `.4` Vector2f = `mcb_vSize`; `.5` FLOAT = `mcb_fStretch` |
-| `CMenuScreenLayout` | CResource | 99 | `.1` IDENT = `msl_idName`; `.3` CString = `ms_strUnderlay`; `.4` CString = `ms_strOverlay`; `.2` `CDynamicContainer<CMenuGadgetLayout>` = `?` |
+| `CMenuScreenLayout` | CResource | 99 | `.1` IDENT = `msl_idName`; `.3` CString = `ms_strUnderlay`; `.4` CString = `ms_strOverlay`; `.2` `CDynamicContainer<CMenuGadgetLayout>` = `msl_cmglGadgets` |
 | `CMenuGadgetImageLayout` | CMenuGadgetLayout | 74 | `.1` `Ptr<CTexture>` = `mgl_ptexTexture`; `.2` BOOL = `mgl_bFlipX`; `.3` BOOL = `mgl_bFlipY` |
 | `CMenuGadgetLabelLayout` | CMenuGadgetLayout | 90 | `.1` BOOL = `mgl_bBackground`; `.2` COLOR = `mgl_colBackgroundColor`; `.3` BOOL = `mgl_bOutline`; `.4` COLOR = `mgl_colOutlineColor`; `.5` BOOL = `mgl_bStrikeThrough`; `.6` FLOAT = `mgl_fStrikeHeight`; `.7` COLOR = `mgl_colStrikeBegin`; `.8` COLOR = `mgl_colStrikeEnd` |
 | `CMenuGadgetButtonBarLayout` | CMenuGadgetLayout | 78 | `.2` CMenuControllerButton[4] = `mgl_amcbLeftSideButtons`; `.3` CMenuControllerButton[4] = `mgl_amcbRightSideButtons`; `.4` FLOAT = `mgl_fPadding` |
@@ -51,7 +51,7 @@ Notation: `.n` is the data's own member number (the data names only about half o
 
 ### 2. Where the binary and the data differ (the three classes that do not match in full)
 
-- **`CMenuScreenLayout`**: the data has 4 members (`.1` name, `.3` underlay, `.4` overlay, `.2` gadget list); the binary declares 3 (`msl_idName`, `ms_strUnderlay`, `ms_strOverlay`). **The gadget list has no declared name**; the three named members sit at their positions.
+- **`CMenuScreenLayout`**: the data has 4 members (`.1` name, `.3` underlay, `.4` overlay, `.2` gadget list); the compared table held only 3 names (`msl_idName`, `ms_strUnderlay`, `ms_strOverlay`). The gadget list's name, `msl_cmglGadgets` ("Gadgets"), stands beside them in the string block (section 5).
 - **`CMenuGadgetListLayout`**: the names `mgl_fArrowSize` and `mgl_fArrowOffset` say float, but the data's type is `Vector2f` (two numbers each); the binary's `CMenuGadgetVerticalSliderLayout` and `CMenuGadgetSelectBoxLayout` use `mgl_vArrowSize` and `mgl_vArrowOffset` for the same kind of member. **The data's type is the truth** (high); the list's names are loose.
 - **`CMenuGadgetSliderBoxLayout.5`** (`mg_fValueAdd`) is typed `INDEX` in the data (a whole number) although the name begins with `f`; `.4` `mg_fValueMultiplier` is a float. In every slider box of the data both are -1 (script section 5 prints the five members of all 15), so the data never shows what they do; the pair looks like a linear map "value times multiplier plus add" for the displayed number (name evidence, low).
 - **`CListColumnInfo`** matches in count and order but its names are borrowed (`mgl_taValueAlignment` and `mgl_idValueFont` at `.5` and `.4`: read as the alignment and font of the column's values; `.11` and `.12` the horizontal and vertical alignment of the column **caption**).
@@ -59,7 +59,7 @@ Notation: `.n` is the data's own member number (the data names only about half o
 
 ### 3. The menu parameters and the layout database (data, `Databases/MenuLayout.rsc`)
 
-The file `Content/SeriousSam2/Databases/MenuLayout.rsc` holds one **`CMenuLayoutDatabase`** (8 data members; three declared names are known without position: `mld_mpaMenuParameters`, `mld_idDefaultFontTemplate` and `mld_iGridSizeIndex`; the data shows the default font template `SeriousZurich`, the grid sizes `[1, 5, 10, 20]` with index 0, and 10 font instances) and the **`CMenuParameters`** record (7 members, names declared in the binary, data types `SLONG` x6 and `BOOL`: script section 9):
+The file `Content/SeriousSam2/Databases/MenuLayout.rsc` holds one **`CMenuLayoutDatabase`** (8 data members, their names in section 5; the data shows the default font template `SeriousZurich`, the grid sizes `[1, 5, 10, 20]` with index 0, and 10 font instances) and the **`CMenuParameters`** record (7 members, names declared in the binary, data types `SLONG` x6 and `BOOL`: script section 9):
 
 | Member | Value | Meaning (by the name) |
 |---|---|---|

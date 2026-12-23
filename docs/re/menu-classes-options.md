@@ -178,9 +178,9 @@ Read in the two sync directions of each screen (`Sync...FromGadgets`, `CollectPr
 | `opslEAX` | `sfx_bAllowEAX` | 1 for index 0, else 0 |
 | `opslMaxSounds` | `sfx_iMaxActiveSounds` | (index + 2) x 5 |
 | `opslSoftwareEmulation` | `dsd_iSoftwareProcessing` | index |
-| `opslMenuMusic` | a game number whose name was not found | 1.0 for index 0, else 0 |
+| `opslMenuMusic` | `men_fMusicVolume` | 1.0 for index 0, else 0 |
 
-**Game.** `opslNetricsaSubtitles`, `opslNetricsaVoice`, `opslSamSubtitles`, `opslSamVoice`, `opslNpcSubtitles`, `opslNpcVoice`: `sam_bNetricsaSubtitles`, `sam_bNetricsaVoice`, `sam_bSamSubtitles`, `sam_bSamVoice`, `sam_bNpcSubtitles`, `sam_bNpcVoice`, each 1 for index 0 (yes), else 0. `opslShowPuppetRadar`, `opslUseComboWeapons` and `opslEnableSprinting` are not console variables: they are written to the player's profile and, when a game is running, to its game information entity.
+**Game.** `opslNetricsaSubtitles`, `opslNetricsaVoice`, `opslSamSubtitles`, `opslSamVoice`, `opslNpcSubtitles`, `opslNpcVoice`: `sam_bNetricsaSubtitles`, `sam_bNetricsaVoice`, `sam_bSamSubtitles`, `sam_bSamVoice`, `sam_bNpcSubtitles`, `sam_bNpcVoice`, each 1 for index 0 (yes), else 0. `opslShowPuppetRadar`, `opslUseComboWeapons` and `opslEnableSprinting` are not console variables: the radar is written to the player's profile; combo weapons and sprinting are each written to two places, the profile and, by the order of the code, the running game's information entity (**low** for which store is which).
 
 **Player options** (`CMSAdvancedOptions`): everything goes to the **profile's options** (`save-game.md`), not to console variables: invert look, view bobbing, auto centre, auto aim, auto jump, flipped fire buttons, third person, weapon change, weapon list layout, radar, crosshair colour, texture and size (v x 0.01), sensitivity (v x 0.01). Two also set input variables: `opslMouseSmoothing` sets `inp_bMouseSmoothing`, and `sldDeadZone` stores v x 0.01 and sets `inp_iControllerDeadzone` = (v x 0.01) x 20,000 + 5,000, clamped. `opslMouseLook` is absent from the layout: the code asks for it and nothing on screen corresponds.
 
@@ -199,7 +199,6 @@ Read in the two sync directions of each screen (`Sync...FromGadgets`, `CollectPr
 ## Open questions
 
 1. The unit of `tex_iMaxSize` and `lmp_iMaxSize` (values 7 to 14; probably the base-2 logarithm of the largest side, **low**): it is read by the engine, not by these screens. The clamp bounds of the sliders and of the lightmap size were not read either.
-2. The name of the game number behind `opslMenuMusic`.
 
 ## Test vectors
 

@@ -61,7 +61,7 @@ Read from the enumerations and strings of `Sam2Game.dll`; confidence **medium**.
 - **Menu commands** (`MenuCommand`): `NONE` 0, `OK` 11, `BACK` 12, `LEFT` 13, `RIGHT` 14, `UP` 15, `DOWN` 16, `F1` to `F4` 21 to 24, `MOUSE1` 31, `MOUSE2` 32, wheel down 33, wheel up 34. So the "command 21" that opens the cheat screen is `F1`, and 31 is a left click.
 - **Button bar types** (`EMenuButtonTypes`, shown names): 0 None, 1 Ok, 2 Back, 3 Left, 4 Right, 5 Up, 6 Down, 7 Menu, 8 to 11 F1 to F4, 12 Custom.
 - **Menu sounds**: three files under `Content/SeriousSam2/Sounds/Menu/`, loaded together: `Move1.wav`, `Select2.wav`, `Back2.wav` (by name: moving the focus, choosing, going back; which event plays which was not traced). The menu music is a member of the layout database (`mld_pbsMenuMusic`).
-- **Which layout a screen uses** when its class has several: the name the code opens (the layout's file stem) selects the layout.
+- **Which layout a screen uses** when its class has several (**inferred, low**): the name the code opens decides, probably as the layout's file stem; but code also opens names such as `SPopupMenuOk` that are a class shared by two layouts, and the function that resolves the name was not read (T01-197).
 - **Popups are modal**: `BACK` is swallowed by the yes/no, ok, cancel and please-wait popups, and a please-wait or loading screen takes no input (`menu-classes-popups.md`).
 
 ## Open questions
