@@ -5261,6 +5261,10 @@ mod options_tests;
 mod sound_tests;
 
 #[cfg(test)]
+#[path = "preload_measure_tests.rs"]
+mod preload_measure_tests;
+
+#[cfg(test)]
 #[path = "app_music_tests.rs"]
 mod music_tests;
 

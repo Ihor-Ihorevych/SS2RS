@@ -1278,6 +1278,17 @@ impl GameplayWorld {
             .map(|(&id, _)| id)
     }
 
+    /// The model files of the static models that may be animated in this level, by an authored auto-start animation or
+    /// by a script: those whose animation sounds are to be read before play.
+    #[must_use]
+    pub fn animated_static_models(&self) -> BTreeSet<&str> {
+        self.animation_targets()
+            .into_iter()
+            .chain(self.anims.static_auto_start.keys().copied())
+            .filter_map(|id| self.anims.static_models.get(&id)?.as_deref())
+            .collect()
+    }
+
     /// The model file of static model entity `id` and how far its animation sounds are heard.
     #[must_use]
     pub fn static_model_sound(&self, id: EntityId) -> Option<(&str, SoundRange)> {

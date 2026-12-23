@@ -37,6 +37,7 @@ mod modload;
 mod mods;
 mod overlay;
 mod path;
+mod preload;
 
 use std::io::{Read, Seek};
 
@@ -77,6 +78,7 @@ pub use overlay::{
     overlay_report,
 };
 pub use path::VfsPath;
+pub use preload::{PreloadEntry, parse_preload, preload_path, read_preload};
 
 /// A readable, seekable byte stream returned by [`Vfs::open`].
 ///
