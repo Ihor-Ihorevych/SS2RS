@@ -1231,6 +1231,40 @@ impl MacroHost for Destroyed {
     }
 }
 
+/// T09-272: a `foreach` passes over the members of its group that are gone, wherever they stand.
+#[test]
+fn a_foreach_passes_over_a_member_that_is_gone() {
+    for (group, visited) in [
+        (vec![4, 2, 4, 3, 4], vec![eid(2), eid(3)]),
+        (vec![4], vec![]),
+        (vec![], vec![]),
+    ] {
+        let program = main_fn(
+            vec![
+                MacroStatement::Foreach {
+                    var: "M".into(),
+                    collection: "Group".into(),
+                    body: block(vec![action(var("M"), "Recharge", false)]),
+                },
+                send("End"),
+            ],
+            vec![],
+        );
+        let mut rt = MacroRuntime::new(HZ);
+        let members = MacroValue::Entities(group.into_iter().map(eid).collect());
+        rt.add_instance(eid(1), program, "Main", vars(&[("Group", members)]));
+        let mut host = Destroyed(Log::default());
+        rt.boot(&mut host);
+        let (last, on) = host.0.lines.split_last().unwrap();
+        let wanted: Vec<String> = visited
+            .into_iter()
+            .map(|e: EntityId| format!("action Recharge {:?}", MacroValue::Entity(e)))
+            .collect();
+        assert_eq!(on, wanted);
+        assert!(last.contains("End"), "the macro goes on: {last}");
+    }
+}
+
 #[test]
 fn a_destroyed_entity_compares_equal_to_null() {
     // `If (Crew Eq NULL) Send Gone  else Send Here` and the same with `Ne`.

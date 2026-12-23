@@ -42,6 +42,42 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@v2
       - run: cargo test --workspace --locked
 
+  # The golden-image tests (docs/GOLDEN_IMAGES.md) on a software adapter, so a rendering change is caught on a machine without a GPU
+  # (T04-021b): Mesa's lavapipe (a Vulkan driver that runs on the CPU) on Linux and WARP (Direct3D 12 on the CPU) on Windows.
+  # SS2_FORCE_SOFTWARE_ADAPTER makes the result independent of any GPU; SS2_REQUIRE_GPU_ADAPTER turns "no adapter" from a skipped
+  # test into a failure, so a runner without one cannot pass on nothing. A failure leaves the rendered and difference images as an artifact.
+  golden:
+    name: golden (software adapter, ${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      SS2_FORCE_SOFTWARE_ADAPTER: "1"
+      SS2_REQUIRE_GPU_ADAPTER: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - name: Mesa lavapipe (the Vulkan driver that runs on the CPU)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers libvulkan1 vulkan-tools
+          vulkaninfo --summary || true
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+      - name: Golden images of the screens
+        run: cargo test -p ss2-render --locked --test golden_menu --test golden_screens
+      - name: Golden images of the 3D world passes
+        run: cargo test -p ss2-render --locked --lib -- golden
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: golden-failures-${{ matrix.os }}
+          path: target/golden-failures
+          if-no-files-found: ignore
+          retention-days: 7
+
   lint:
     runs-on: ubuntu-latest
     steps:

@@ -1750,8 +1750,10 @@ impl WorldGpu {
     }
 
     /// Relight skinned `draws` if they moved or the lights changed: each is in the world at `place` of its own
-    /// transform, its directions turned by `frame`.
+    /// transform, its directions turned by `frame`. A draw that `wanted` says is not drawn this frame (another level
+    /// of detail of the model is, T04-010) keeps its old light and is relit when it is wanted again.
     fn relight(
+        wanted: impl Fn(&GpuSkinnedDraw) -> bool,
         lights: Option<&lighting::LevelLights>,
         generation: u64,
         queue: &wgpu::Queue,
@@ -1763,6 +1765,9 @@ impl WorldGpu {
             return;
         };
         for d in draws {
+            if !wanted(d) {
+                continue;
+            }
             let world = place(d.transform);
             if d.lit_for == Some((world, generation)) {
                 continue;
@@ -2625,7 +2630,9 @@ impl WorldGpu {
         uniform[31] = if self.lights.is_some() { 1.0 } else { 0.0 };
         queue.write_buffer(&self.camera, 0, bytemuck::cast_slice(&uniform));
         self.last_camera = Some(*camera);
+        let lod = &self.lod;
         Self::relight(
+            |d| lod.shows_skinned(d.mesh, &d.transform),
             self.lights.as_ref(),
             self.lights_generation,
             queue,
@@ -3005,6 +3012,7 @@ impl WorldGpu {
             .last_camera
             .map_or(Quat::IDENTITY, |c| c.rotation.inverse());
         Self::relight(
+            |_| true,
             self.lights.as_ref(),
             self.lights_generation,
             queue,

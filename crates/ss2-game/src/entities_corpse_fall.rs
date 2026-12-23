@@ -8,6 +8,8 @@
 //! [`crate::limp_body`]): from there it is one stiff box that keeps its speed, trips and rolls over
 //! its corners and comes to lie as the ground does, and the clip moves the skeleton about it.
 //!
+//! A barrier field stops it, whoever it was (T09-381, [`super::barriers`]).
+//!
 //! **Stand-ins**, there being no rigid-body solver here: until it goes limp (and for good when its
 //! model has no such body) it is stepped with the walkers' own [`Ground`] (floor, walls, fall), keeps
 //! the hull it stood in and slides on the floor against a fixed friction; the limp box meets the
@@ -450,8 +452,9 @@ impl GameplayWorld {
             return;
         }
         let platforms = self.has_mover_parts();
+        let fields = self.barrier_set();
         let env = GroundEnv {
-            physics,
+            physics: &fields.around(physics, super::barriers::Mover::Corpse),
             nav: None,
             gravity: self.gravity,
             platforms,
