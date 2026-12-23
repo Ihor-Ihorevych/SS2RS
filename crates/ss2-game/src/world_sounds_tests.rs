@@ -121,3 +121,26 @@ fn the_empty_click_is_the_global_parameters_sound() {
     let vfs = ss2_vfs::mount_install(&dir).unwrap();
     assert!(read_no_ammo_click(&vfs).eq_ignore_ascii_case(NO_AMMO_CLICK));
 }
+
+/// A save from before T06-048 holds other members under this voice.
+#[test]
+fn a_voice_saved_before_still_loads() {
+    #[derive(serde::Serialize)]
+    struct Old {
+        wound_wait: f32,
+        land_wait: f32,
+        airborne: f32,
+    }
+    let bytes = rmp_serde::to_vec_named(&Old {
+        wound_wait: 1.0,
+        land_wait: 0.2,
+        airborne: 0.3,
+    })
+    .unwrap();
+    let mut voice: PlayerVoice = rmp_serde::from_slice(&bytes).expect("an old save loads");
+    assert_eq!(
+        voice.wounded(1.0, false),
+        None,
+        "the cry of pain still waits"
+    );
+}

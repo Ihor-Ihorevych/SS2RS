@@ -193,6 +193,11 @@ pub enum Jump {
 /// When the player cries out: which event of its sound scheme a wound, a jump or a landing plays,
 /// if any. The death cry (`Death`, `DeathWater` under water) has no condition. The water's own
 /// events (diving, surfacing, bubbles, the breath warning) come from `crate::fluids::Breath`.
+///
+/// Stand-ins: a drop of up to 0.45 m that our walker follows without leaving the ground is silent;
+/// a co-op client picks its cry of pain by size, also under water (the original is silent there);
+/// for another player `crate::seat_feel` takes any quick lift-off for a jump with a cry, a low
+/// auto-jump too.
 #[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct PlayerVoice {
@@ -201,7 +206,7 @@ pub struct PlayerVoice {
     age: f32,
     since_jump: Option<f32>,
     since_swim: Option<f32>,
-    airborne: bool,
+    in_air: bool,
 }
 
 impl PlayerVoice {
@@ -239,9 +244,9 @@ impl PlayerVoice {
         }
         if step.swimming {
             self.since_swim = Some(0.0);
-            self.airborne = false;
+            self.in_air = false;
         } else if !step.grounded {
-            self.airborne |= self.since_swim.is_none_or(|t| t > AIR_AFTER_SWIM);
+            self.in_air |= self.since_swim.is_none_or(|t| t > AIR_AFTER_SWIM);
         }
         if step.jump == Some(Jump::Loud) {
             return Some("Jump");
@@ -249,7 +254,7 @@ impl PlayerVoice {
         if step.swimming || !step.grounded {
             return None;
         }
-        let fell = std::mem::take(&mut self.airborne);
+        let fell = std::mem::take(&mut self.in_air);
         let landed = fell
             && !step.crouched
             && self.age > LAND_AFTER_BIRTH
