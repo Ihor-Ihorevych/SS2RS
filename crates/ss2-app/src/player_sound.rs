@@ -2,7 +2,9 @@
 //! sounds like when it is taken.
 //!
 //! * **Voice**: events of the player model's sound scheme (`ss2_game::world_sounds::PlayerVoice`
-//!   says when), not placed: the player is the listener.
+//!   says when), not placed: the player is the listener. The model is that of the character the player chose
+//!   ([`ss2_game::player_look`], T09-783), so the women have the women's voice; one whose model names no
+//!   scheme that exists speaks as Sam.
 //! * **Pickup**: `Pickup` of the item model's sound scheme, not placed.
 //! * **Footsteps**: `Step` of the sound scheme of the material underfoot, at the feet. How often
 //!   is the walker's own stride, not the original's animation events (**stand-in**). A step in
@@ -11,10 +13,11 @@
 //!
 //! Presentation only.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ss2_audio_api::{Audio, Priority, VoiceId};
 use ss2_game::combat_fx::{Surface, SurfaceImpact};
+use ss2_game::coop::PlayerSlot;
 use ss2_game::weapon_contact::WeaponContact;
 use ss2_game::world_sounds::{SHALLOW_WATER_MATERIAL, WorldSound};
 use ss2_vfs::Vfs;
@@ -78,6 +81,8 @@ pub(crate) struct PlayerAudio {
     listener: ss2_core::math::Vec3,
     /// The diving loop while it plays.
     diving: Option<VoiceId>,
+    /// Who each player looks like and the model whose voice that is; `None` is the listener.
+    speakers: BTreeMap<Option<PlayerSlot>, (String, String)>,
     rng: SoundRng,
 }
 
@@ -92,6 +97,7 @@ impl PlayerAudio {
             others: Voices::new(6),
             listener: ss2_core::math::Vec3::ZERO,
             diving: None,
+            speakers: BTreeMap::new(),
             rng: SoundRng::new(0x9A7_0030),
         }
     }
@@ -111,6 +117,37 @@ impl PlayerAudio {
             self.book.choices(audio, vfs, &model, PICKUP_EVENT);
         }
         self.steps.prepare(audio, vfs, STEP_EVENT);
+    }
+
+    /// Who the players look like now (`None`: the listener), by the choice of [`ss2_game::player_look`]. A
+    /// new one's cries are asked of the bank at once.
+    pub(crate) fn speak_as<'a>(
+        &mut self,
+        audio: &mut dyn Audio,
+        vfs: &dyn Vfs,
+        looks: impl IntoIterator<Item = (Option<PlayerSlot>, &'a str)>,
+    ) {
+        for (who, look) in looks {
+            if self.speakers.get(&who).is_some_and(|(id, _)| id == look) {
+                continue;
+            }
+            let model = ss2_game::player_look::find(vfs, look)
+                .map(|l| l.model)
+                .filter(|model| self.book.speaks(vfs, model))
+                .unwrap_or_else(|| PLAYER_MODEL.to_owned());
+            for event in VOICE_EVENTS.into_iter().chain([DIVING_EVENT]) {
+                self.book.choices(audio, vfs, &model, event);
+            }
+            self.speakers.insert(who, (look.to_owned(), model));
+        }
+    }
+
+    /// The model whose voice `who` has.
+    fn voice_model(&self, who: Option<PlayerSlot>) -> String {
+        self.speakers
+            .get(&who)
+            .map_or(PLAYER_MODEL, |(_, model)| model)
+            .to_owned()
     }
 
     /// Where the ears are, for the pickups of other players that are heard only near.
@@ -134,7 +171,8 @@ impl PlayerAudio {
         for event in events {
             match event {
                 WorldSound::Player { event } => {
-                    let choices = self.book.choices(audio, vfs, PLAYER_MODEL, event);
+                    let model = self.voice_model(None);
+                    let choices = self.book.choices(audio, vfs, &model, event);
                     if let Some((sound, params)) = choose(choices, &mut self.rng) {
                         self.voice
                             .play(audio, sound, &params.with_priority(Priority::HIGH));
@@ -146,8 +184,13 @@ impl PlayerAudio {
                         self.pickups.play(audio, sound, &params);
                     }
                 }
-                WorldSound::OtherPlayer { event, position } => {
-                    let choices = self.book.choices(audio, vfs, PLAYER_MODEL, event);
+                WorldSound::OtherPlayer {
+                    slot,
+                    event,
+                    position,
+                } => {
+                    let model = self.voice_model(Some(*slot));
+                    let choices = self.book.choices(audio, vfs, &model, event);
                     if let Some((sound, params)) = choose(choices, &mut self.rng) {
                         self.others.play(audio, sound, &params.at(*position));
                     }
@@ -208,7 +251,8 @@ impl PlayerAudio {
         if !on {
             return;
         }
-        let choices = self.book.choices(audio, vfs, PLAYER_MODEL, DIVING_EVENT);
+        let model = self.voice_model(None);
+        let choices = self.book.choices(audio, vfs, &model, DIVING_EVENT);
         if let Some((sound, params)) = choose(choices, &mut self.rng) {
             match audio.play(sound, &params.looped()) {
                 Ok(voice) => self.diving = Some(voice),

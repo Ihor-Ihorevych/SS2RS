@@ -76,6 +76,8 @@ pub enum WorldSound {
     /// seat's head (the jumps, landings and steps of other seats are derived by
     /// [`crate::seat_feel`] from what is replicated).
     OtherPlayer {
+        /// Whose cry: each character has the voice of its own model (T09-783).
+        slot: crate::coop::PlayerSlot,
         /// The scheme event.
         event: &'static str,
         /// Where the head is.

@@ -57,8 +57,8 @@
 //! `Barrel01` slot, from the eye) in the third person too: the original takes the shooting
 //! placement from the weapon's own (view) model whatever the view.
 //!
-//! **Stand-ins.** The wall probe and the aim ray see the level's static world only (the
-//! original's rays also meet models); nothing of the view animation of the first person (bob,
+//! **Stand-ins.** The wall probe stops at the level, doors, lifts and fixed props, not at characters
+//! and loose props (the original's meets models); nothing of the view animation of the first person (bob,
 //! roll, swim wobble) applies behind him. Clips change without the original's blend, except an
 //! action's; an action fades out over the lerp time once it has played (the meaning of the
 //! original's play mode for it was not read); the upper-body override stays on through a pose

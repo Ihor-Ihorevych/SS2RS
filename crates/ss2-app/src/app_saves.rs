@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use ss2_game::campaign::PlayerCarry;
 use ss2_game::play::PlaySession;
 use ss2_game::rules::GameMode as _;
-use ss2_game::save_game::{SaveGame, SaveInfo};
+use ss2_game::save_game::{SaveGame, SaveInfo, SaveProgress};
 use ss2_game::weapon_switch::PlayerWeapons;
 use ss2_ui::hud::messages::Talker;
 use ss2_ui::slot_screen::SlotMode;
@@ -40,6 +40,7 @@ fn save_of(playing: &Playing, name: &str) -> Result<SaveGame, String> {
         carry: None,
         team: playing.seat_weapons.team(),
         difficulty: Some(playing.session.game_mode().rules().difficulty()),
+        progress: Some(SaveProgress::of(&playing.session)),
     };
     SaveGame::of(info, &playing.session, playing.weapons.as_ref()).map_err(|e| e.to_string())
 }
@@ -229,6 +230,7 @@ impl App {
                     Some(Phase::Playing(p)) => p.session.game_mode().rules().difficulty(),
                     _ => self.game.gameplay.difficulty,
                 }),
+                progress: None,
             },
             weapons: None,
             state: Vec::new(),
