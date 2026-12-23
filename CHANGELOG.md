@@ -41,6 +41,7 @@ mod author.
 
 ### Fixed
 
+- Level scripts wait for looped animations (`PlayAnimNLoops`) and for the last member of an animated group, and an animation too short to wait for no longer ends another script's wait (T07-058).
 - NETRICSA's first message of a chapter is heard again when the chapter starts over after a death.
 - A level's command to a group of enemies reaches the rest of the group when some of them are dead already.
 - The zixie of 2_3 who brings a crate carries it.

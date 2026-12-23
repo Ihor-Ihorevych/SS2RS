@@ -18,13 +18,13 @@
 //!
 //! * **Static model.** `PlayAnim` plays once and `PlayAnimStay` once holding the last frame,
 //!   `PlayAnimLoop` loops, each starting a fresh state and replacing a clip of the same name; none
-//!   waits and **none touches the entity's pending think**. `PlayAnimWait(id, fade, offset)`
+//!   waits and none touches the entity's pending think. `PlayAnimWait(id, fade, offset)`
 //!   plays once and is latent: the wait lasts `length - offset - 0.2` s (the engine's own fixed
 //!   0.2 s trim, whatever the fade argument), scheduled as the entity's one pending think, so a
 //!   later `PlayAnim` does not cancel it and a later `PlayAnimWait` replaces it (the script that
-//!   waited first is ended by the new `BeginLatent`). `PlayAnimNLoops(id, n)` loops and schedules
-//!   the end of its own clip `n` lengths later (that think also ends the latent slot, and removes
-//!   the clip). `StopAnim(id)` removes one clip, `StopAllAnims` all of them; neither touches the
+//!   waited first is ended by the new `BeginLatent`). `PlayAnimNLoops(id, n)` loops and is
+//!   latent as well: the pending think is the end of its own clip `n` lengths later (it ends the
+//!   latent slot and removes the clip); a count of -1 loops for ever and does not wait. `StopAnim(id)` removes one clip, `StopAllAnims` all of them; neither touches the
 //!   think.
 //! * **Character.** A character that is gone (`alive` false) ignores every command. `PlayAnim` and `PlayAnimLoop` play on the macro layer (one clip at a time: the
 //!   layer is cleared first); `PlayAnimWait(id, blend, offset)` plays once and waits `length -
@@ -40,8 +40,9 @@
 //!
 //! ## Where this differs from the original (and why)
 //!
-//! The original never wakes a `PlayAnimWait` whose wait would be 0 or less (a missing clip, a clip
-//! shorter than the trim): the script thread would wait forever. Here such a wait ends at once. A
+//! None. A `PlayAnimWait` whose wait would be 0 or less (a missing clip, a clip shorter than the
+//! trim, a character that is gone) begins no latent slot in the original, so its script goes on
+//! at once and an earlier waiter keeps waiting; such waits are counted here. A
 //! model whose clips were never resolved (the entity was not named by a script the static walk
 //! could follow, or its model cannot be read) waits the 3 s placeholder the movers use; both are
 //! counted ([`GameplayWorld::animation_report`]).
@@ -179,7 +180,7 @@ pub struct AnimationReport {
     pub missing_clip: usize,
     /// Plays on an entity whose model's clips were never resolved (the 3 s placeholder).
     pub unresolved: usize,
-    /// Waits that would never have ended in the original and end at once here.
+    /// Waits with nothing to wait for (too short, no clip, gone): the script went straight on.
     pub instant_waits: usize,
 }
 
@@ -646,7 +647,7 @@ impl GameplayWorld {
                 };
                 if clip.is_empty() {
                     // No animation named: nothing plays (`PlayAnimation` tests for the invalid id).
-                    return self.finish_wait_at_once(id, wait);
+                    return wait && self.skip_wait();
                 }
                 let (name, length) = self.static_length(id, clip);
                 self.start_clip(id, (name, length), mode, loops, offset);
@@ -657,9 +658,11 @@ impl GameplayWorld {
                         self.think_in(id, remaining - WAIT_TRIM, THINK_END);
                         return true;
                     }
-                    return self.finish_wait_at_once(id, true);
+                    return self.skip_wait();
                 }
-                if let Some(n) = loops {
+                // `PlayAnimNLoops` is latent too, with no trim and no floor: a length of 0 still
+                // takes the slot and ends one step later. A count of -1 is the original's "none".
+                if let Some(n) = loops.filter(|n| *n != -1.0) {
                     let clip = self
                         .anims
                         .playing
@@ -670,13 +673,21 @@ impl GameplayWorld {
                         self.anims.latent_clip.insert(id, clip);
                     }
                     self.think_in(id, remaining * n, THINK_END);
+                    return true;
                 }
                 false
             }
         }
     }
 
-    /// A wait that the original would never end: ends at once here (module docs).
+    /// A `PlayAnimWait` too short to be scheduled begins no latent slot: the script goes on in
+    /// the same step, and the entity's think and earlier waiter are left alone (module docs).
+    fn skip_wait(&mut self) -> bool {
+        self.anims.report.instant_waits += 1;
+        false
+    }
+
+    /// An `AttackMelee` with nothing to wait for: ends at once, taking the latent slot.
     fn finish_wait_at_once(&mut self, id: EntityId, wait: bool) -> bool {
         if !wait {
             return false;
@@ -869,7 +880,11 @@ impl GameplayWorld {
         let wait = matches!(name, "PlayAnimWait" | "AttackMelee");
         if !alive {
             // `this[0x1c] & 1`: a character that is gone ignores every command.
-            return self.finish_wait_at_once(id, wait);
+            return if name == "PlayAnimWait" {
+                self.skip_wait()
+            } else {
+                self.finish_wait_at_once(id, wait)
+            };
         }
         if name == "StopAnim" {
             self.anims.touched.insert(id);
@@ -935,7 +950,7 @@ impl GameplayWorld {
             self.think_in(id, remaining - lerp, THINK_END);
             true
         } else {
-            self.finish_wait_at_once(id, true)
+            self.skip_wait()
         }
     }
 
