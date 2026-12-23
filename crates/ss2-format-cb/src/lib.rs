@@ -24,12 +24,22 @@
 //! disappearing, so a corpus walk can count and list them. A damaged file (a missing member, a
 //! wrong member type, a non-null `cb_pcbBasedOnCharacter`) fails with [`ss2_core::Error`].
 //!
-//! ```ignore
-//! let cb = ss2_format_cb::CharacterBehavior::from_bytes(&bytes)?;
-//! let (_, state) = cb.state_named("Default").unwrap();
-//! for band in state.bands(ss2_format_cb::Medium::Land) {
-//!     println!("{} up to {} m", band.name, band.distance);
+//! ```
+//! # #[allow(dead_code)]
+//! # mod fixture { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../ss2-fuzzkit/src/builders/cb.rs")); }
+//! # fn main() -> ss2_core::Result<()> {
+//! // `bytes` is the content of a `.cb` file, from the VFS or `std::fs::read`.
+//! # let bytes = fixture::behavior_file();
+//! use ss2_format_cb::{CharacterBehavior, Medium};
+//! let cb = CharacterBehavior::from_bytes(&bytes)?;
+//! # assert!(cb.state_named("Default").is_some_and(|(_, s)| !s.bands(Medium::Land).is_empty()));
+//! if let Some((_, state)) = cb.state_named("Default") {
+//!     for band in state.bands(Medium::Land) {
+//!         println!("{} up to {} m", band.name, band.distance);
+//!     }
 //! }
+//! # Ok(())
+//! # }
 //! ```
 
 mod model;

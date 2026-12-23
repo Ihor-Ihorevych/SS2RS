@@ -1,12 +1,13 @@
 # Modding: start here
 
 This section is for someone who owns the game, has a text editor and wants to make or check a mod for SS2RS. You do not
-need to know Rust. It has five pages:
+need to know Rust. It has six pages:
 
 | Page | What it is for |
 |---|---|
 | **Start here** (this page) | what a mod is, what works today, how a mod is laid out and mounted |
 | [File formats](formats.md) | the game's file types, how to look inside them, what is known |
+| [Materials and shaders](materials.md) | what a material says, which shader draws it, what is left out |
 | [Mod API reference](api.md) | the descriptor keys, the lint codes, the settings; and what does **not** exist yet |
 | [Tutorial: the example mod](tutorial.md) | make, check, inspect and load a tiny mod, step by step |
 | [Troubleshooting](troubleshooting.md) | every message of `ss2-doctor --mod`, its cause and its fix |

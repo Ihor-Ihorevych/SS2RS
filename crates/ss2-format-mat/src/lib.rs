@@ -15,13 +15,21 @@
 //! moving-animation scheme (`.mas`, [`MovingAnimationScheme`]) picks the animation of a character
 //! that stands, walks or falls.
 //!
-//! ```ignore
-//! let m = ss2_format_mat::PhysicalMaterial::from_bytes(&bytes)?;
-//! if let ss2_format_mat::SchemeRef::Embedded(sounds) = &m.sound_scheme {
+//! ```
+//! # #[allow(dead_code)]
+//! # mod fixture { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/../ss2-fuzzkit/src/builders/mat.rs")); }
+//! # fn main() -> ss2_core::Result<()> {
+//! // `bytes` is the content of a `.mat` file, from the VFS or `std::fs::read`.
+//! # let bytes = fixture::material_file();
+//! use ss2_format_mat::{PhysicalMaterial, SchemeRef};
+//! let material = PhysicalMaterial::from_bytes(&bytes)?;
+//! if let SchemeRef::Embedded(sounds) = &material.sound_scheme {
 //!     for alt in sounds.event("BulletHit").into_iter().flat_map(|e| &e.alternatives) {
-//!         // alt.weight, alt.sound (a .wav path), alt.volume, alt.pitch ...
+//!         println!("{alt:?}");
 //!     }
 //! }
+//! # Ok(())
+//! # }
 //! ```
 
 use ss2_assets::{AssetLoader, LoadContext};

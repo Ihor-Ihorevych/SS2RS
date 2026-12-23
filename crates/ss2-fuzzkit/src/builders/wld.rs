@@ -1,4 +1,4 @@
-//! From `crates/ss2-format-wld/src/tests.rs` (the synthetic world of its unit tests).
+// From `crates/ss2-format-wld/src/tests.rs` (the synthetic world of its unit tests).
 
 use std::f32::consts::FRAC_1_SQRT_2;
 
