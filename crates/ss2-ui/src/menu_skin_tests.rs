@@ -130,7 +130,12 @@ fn every_original_screen_draws_and_the_others_are_reskinned() {
     frame.clear();
     assert!(skin.draw(&menu, 0.0, &mut frame));
     assert!(draws(&frame, MenuImage::BoxCorner));
+    // The game-over menu has no layout of its own in the original: the in-game menu's box and rows.
     menu.open_game_over();
+    frame.clear();
+    assert!(skin.draw(&menu, 0.0, &mut frame));
+    assert!(draws(&frame, MenuImage::BoxCorner));
+    menu.perform(crate::menu::Action::Open(ScreenId::About));
     frame.clear();
     assert!(!skin.draw(&menu, 0.0, &mut frame));
     assert!(frame.is_empty());
