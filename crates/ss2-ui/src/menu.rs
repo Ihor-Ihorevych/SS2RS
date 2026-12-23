@@ -86,6 +86,8 @@ pub enum MenuCommand {
     OpenProfiles,
     /// "Co-op" of the main menu (T08-044): the host shows the host and join screen.
     OpenCoop,
+    /// "Extras" of the main menu (T10-091): the host shows the list of the game's movies.
+    OpenExtras,
     /// A setting changed; carries the full new settings. Only the built-in options screen (no panel attached, see [`Menu::set_options_panel`]) sends this.
     SettingsChanged(Settings),
     /// The player opened the options screen: build the settings screen from the settings in force now and attach it with [`Menu::set_options_panel`]
@@ -131,6 +133,8 @@ pub(crate) enum Action {
     Profiles,
     /// The co-op screen (T08-044).
     Coop,
+    /// The movies (T10-091).
+    Extras,
     /// Ask the question first (the original's screens): "yes" does what the plain quit would.
     Ask(Question),
     Back,
@@ -319,6 +323,10 @@ pub(crate) fn items(screen: ScreenId) -> &'static [Item] {
             Item::Button {
                 label: "OPTIONS",
                 action: Open(ScreenId::Options),
+            },
+            Item::Button {
+                label: "EXTRAS",
+                action: Extras,
             },
             Item::Button {
                 label: "CHOOSE GAME FOLDER",
@@ -905,6 +913,7 @@ impl Menu {
             }
             Action::Profiles => vec![MenuCommand::OpenProfiles],
             Action::Coop => vec![MenuCommand::OpenCoop],
+            Action::Extras => vec![MenuCommand::OpenExtras],
             Action::Ask(question) => {
                 self.pressed = None;
                 let question = if question == Question::LeaveGame {
