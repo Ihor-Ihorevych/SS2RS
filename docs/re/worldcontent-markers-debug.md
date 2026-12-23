@@ -77,9 +77,22 @@ Member: `en_hre` (an editor primitive, drawn when selected). The record has no m
 | view (override the 3D render hooks) | `CDebugViewP` (a point or sphere; `SetRadius`), `CDebugViewPV` (point and vector), `CDebugViewPR` (point and rotation), `CDebugViewQV` (placement as an arrow), `CDebugViewBB` (a bounding box), `CDebugViewAngleH`, `CDebugViewAngleP` (a horizontal and a pitch angle), `CDebugViewEntityPath` (the path an entity walked, with a start time) | a drawing in the 3D view, optionally with the text of the value |
 | `CDebugDumpConfig` (not a `CDebugObject`; 9 symbols) | `ShouldDebug`, `DumpThinkersOn`, `DumpThinkersOff` | which entities to dump |
 
-**`CDebugObject`** (R): constructor defaults: empty name and description texts, **life time 3.0e38** (never expires), start time = now, flag 1, two colors, **ink 0xffffffff and paper 0x80000000** (by the setter names); `SetFlags`, `SetInkColor`, `SetPaperColor`, `SetLifeTime`, `SetDescriptionText`, `DisplayTextIn3DView` are setters; `CreateDumpText` formats `%1: %2\n` or, when a class name is attached, `(%1) %2: %3\n` (class name, name, value); `Render2D` draws the dump text lines on the 2D overlay with the current font and the two colors; `RenderTextIn3DView` draws the text at a world point. **`CDebugDumpConfig::ShouldDebug(entity)`** (R): a mode member (0, 1 or 2; some modes are host-only) is tested first (P); then it asks the entity (virtual `AddDebugEntites`, slot 100) for the entities to be dumped together with it (itself, its brain, its behaviours: the class names `CPuppetEntity`, `CBrainEntity`, `CFoeManagerEntity`, `CBehaviorEntity` are looked up once) and returns true when one of them is the configured target entity or, when no target is set, is derived from the configured class name. `DumpThinkersOn` writes, via the debug string function, one line per entity that has a think scheduled (class name and id; P); `DumpThinkersOff` clears it.
+**`CDebugObject`** (R): constructor defaults: empty name and description texts, **life time 3.0e38** (never expires), start time = now, flag 1, two colors, **ink 0xffffffff and paper 0x80000000** (by the setter names); `SetFlags`, `SetInkColor`, `SetPaperColor`, `SetLifeTime`, `SetDescriptionText`, `DisplayTextIn3DView` are setters; `CreateDumpText` formats `%1: %2\n` or, when a class name is attached, `(%1) %2: %3\n` (class name, name, value); `Render2D` draws the dump text lines on the 2D overlay with the current font and the two colors; `RenderTextIn3DView` draws the text at a world point.
 
-**Creation.** Every instance is made by a `samDbg...` function (the callers of `CDebugObject`'s constructor): `samDbgI` (index), `samDbgB` (bool), `samDbgF` (float), `samDbgStr` (string), `samDbgV3f`, `samDbgEul` and `samDbgEul3f` (angles), `samDbgQV`, `samDbgViewP`, `samDbgViewSphere`, `samDbgViewPV`, `samDbgViewPR`, `samDbgViewQV`, `samDbgViewBB`, `samDbgViewAngleH`, `samDbgViewAngleP` and the entity path view. The AI classes call them through the debug-dump switch (`ShouldDebug`); no placed entity is a debug object. Nothing of this is saved or replicated.
+**The object list (T01-183, medium).** Every `samDbg...` call takes an entity and a name. It reuses the live object with the same name and entity (else makes one of the matching class and adds it to one global list), stores the new value and, where given, the flags. `samDbgOff` removes the object. `samDbgOnStep` deletes the objects whose age has passed their life time. The world info entity drives it all: its opaque and translucent 3D passes call `samDbgRender3DOpaque` and `samDbgRender3DTranslucent`, and its overlay pass calls `samDbgOnStep` and then `samDbgRender2D`.
+
+**2D overlay (medium).** `samDbgRender2D` joins the dump text of every object in list order and, when the text is not empty, draws it with the current font over a half-transparent black box (`0x80000000`), placed against the draw port's width. The exact offsets were not verified.
+
+**`CDebugDumpConfig`** (the one global instance is `sam_ddc`; constructor defaults: **mode 0, no target entity, empty class name**). `ShouldDebug(entity)`:
+
+1. Mode 0 goes on everywhere, 1 only on a client (a remote machine), 2 only on the host; otherwise the answer is no.
+2. It asks the entity (virtual `AddDebugEntites`) for the entities to be dumped with it (itself, its brain, its behaviours).
+3. With a target entity set, a gathered entity must be that entity. With no target, an empty class name answers yes at once; else a gathered entity must derive from that class (and the next step then judges the entity that was asked about).
+4. A match passes a kind mask: 1 any class, 2 puppets (`CPuppetEntity`), 4 brains (`CBrainEntity`), 8 foe managers (`CFoeManagerEntity`), 16 behaviours (`CBehaviorEntity`). Which member holds the mask, and so its default, was not established.
+
+**Thinker dump (medium).** `DumpThinkersOn(entity, title)` gathers the same related entities and writes into a debug string named "Thinkers" one line per entity that has a thinker: the thinker's description, the class name and the entity's id. `DumpThinkersOff` removes that string (`samDbgOff`).
+
+**Creation.** The `samDbg...` functions (`samDbgI` index, `samDbgB` bool, `samDbgF` float, `samDbgStr` string, `samDbgV3f`, `samDbgEul` and `samDbgEul3f` angles, `samDbgQV`, `samDbgMR` the animation queue of a model renderable as a string, `samDbgViewP`, `samDbgViewSphere`, `samDbgViewPV`, `samDbgViewPP` a vector from one point to another, `samDbgViewPR`, `samDbgViewQV`, `samDbgViewBB`, `samDbgViewAngleH`, `samDbgViewAngleP`, `samDbgViewEntityPath`, and `samDbgAtt`/`samDbgAttOff` for a model's attachments) are called from the AI and puppet code; no placed entity is a debug object. Nothing of this is saved or replicated.
 
 ## Invariants
 
@@ -91,7 +104,7 @@ Member: `en_hre` (an editor primitive, drawn when selected). The record has no m
 ## Open questions
 
 1. ~~The consumers of `GetSinglePath` and `GetNextMarker`, the hard-coded fix and the nav-mesh marker's notification~~: answered by **T01-182** (sections 1 and 3); the reason for the fix is not in the code.
-2. The `samDbg...` functions, `CDebugDumpConfig` in full (modes, target entity, thinker dump) and the 2D overlay: **T01-183**.
+2. ~~`samDbg...`, `CDebugDumpConfig` and the 2D overlay.~~ **Answered (T01-183)**, section 4. Where `sam_ddc` gets its values from (console or a debug menu) was not looked for.
 
 ## Test vectors
 

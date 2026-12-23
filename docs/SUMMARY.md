@@ -175,6 +175,7 @@
 - [Binary meshes and collision trees](re/bmf.md)
 - [Materials and shader presets](re/mtr.md)
 - [Physical materials and animation schemes](re/mat.md)
+- [Audio of the original](re/audio.md)
 - [Shader program structure and selection](re/shaders.md)
 - [Textures (version 8)](re/tex.md)
 - [Legacy texture storage (versions 4–7)](re/tex-legacy.md)

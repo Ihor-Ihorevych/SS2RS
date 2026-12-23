@@ -147,7 +147,7 @@ Each is a follow-up line in the roadmap (`T01-207` to `T01-217`, `T01-219`):
 2. **T01-208** who runs the three iterators that no exported function constructs, and the debug dump configuration.
 3. **T01-209** the boot iterator's exact condition and the order of a chapter restore.
 4. **T01-210** which start marker single player and co-op use; the last test of the spawn marker iterator.
-5. **T01-211** the engine's iteration service.
+5. ~~**T01-211** the engine's iteration service.~~ Answered in `helper-classes-iterators.md` section 1.
 6. **T01-212** consumers of the 80 global parameter members and the meaning of the second carry record.
 7. **T01-213** the six spawning graphs.
 8. **T01-214** the environment record's roles, the callers of `GetInstanceMoveSpeed`, `CFeelerSetup`.
