@@ -6874,11 +6874,14 @@ impl GameplayWorld {
                         false,
                     )),
                 };
+                let (drive, brake) = puppet.patrol_thrust();
                 let thrust = puppet
                     .motion
                     .as_ref()
                     .and_then(|m| m.environment(puppet.medium()))
-                    .map_or((0.0, 0.0), |env| (env.acceleration, env.deceleration));
+                    .map_or((0.0, 0.0), |env| {
+                        (env.acceleration * drive, env.deceleration * brake)
+                    });
                 let to = match goal {
                     Some((goal, pass)) => air::fly(
                         &mut puppet.vigour,
@@ -6918,7 +6921,8 @@ impl GameplayWorld {
                     * motion::puppet_speed_multiplier(puppet.motion.as_ref(), evil, enemy_speed)
                     * adjust.map_or(1.0, |v| v.speed)
                     * patrol.speed_factor;
-                let accel = accel * adjust.map_or(1.0, |v| v.acceleration);
+                let accel =
+                    accel * adjust.map_or(1.0, |v| v.acceleration) * puppet.patrol_thrust().0;
                 let (push_damage, push_rest) =
                     self.rides.ball_push_rule(puppet.params_path.as_deref());
                 puppet.vigour.note_ball(push_damage, push_rest, own_top);
@@ -7032,9 +7036,10 @@ impl GameplayWorld {
                         let ava = brain_plan
                             .as_ref()
                             .map_or_else(VelocityAdjuster::default, |p| p.velocity);
+                        let (drive, brake) = puppet.patrol_thrust();
                         let forces = crate::inertia::Forces {
-                            drive: env.acceleration * ava.acceleration,
-                            brake: env.deceleration * ava.deceleration,
+                            drive: env.acceleration * ava.acceleration * drive,
+                            brake: env.deceleration * ava.deceleration * brake,
                         };
                         crate::inertia::step(puppet.vigour.walk(now, dt), steered, forces, dt)
                     }
@@ -7142,11 +7147,14 @@ impl GameplayWorld {
                         dt,
                     };
                     // T09-208: the flight accelerates and brakes as the air record says.
+                    let (drive, brake) = puppet.patrol_thrust();
                     let thrust = puppet
                         .motion
                         .as_ref()
                         .and_then(|m| m.environment(Medium::Air))
-                        .map_or((0.0, 0.0), |env| (env.acceleration, env.deceleration));
+                        .map_or((0.0, 0.0), |env| {
+                            (env.acceleration * drive, env.deceleration * brake)
+                        });
                     let flown = if steered {
                         let mut aim = crate::air_flight::aim(&flight);
                         // T09-121: a pass is flown through its point, not braked for it.
