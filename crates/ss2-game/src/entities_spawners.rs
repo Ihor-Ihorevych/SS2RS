@@ -232,14 +232,20 @@ pub struct CarrierLaunch {
     pub token: u64,
     /// The projectile file's class.
     pub class: crate::projectile::ProjectileClass,
-    /// Where it starts.
+    /// Where it starts: at the marker, off its floor ([`crate::projectile::clear_of_floor`]).
     pub position: Vec3,
+    /// How far above a floor its body has to start, metres.
+    #[serde(default = "crate::projectile::probe_radius")]
+    pub rise: f32,
     /// The way it flies (a unit vector).
     pub direction: Vec3,
     /// How fast: the length of the launch velocity.
     pub speed: f32,
     /// `en_fProjectileLifeAfterTouch`.
     pub life_after_touch: f32,
+    /// The radius of the ball that stands for its body ([`ball_in`]).
+    #[serde(default = "crate::projectile::probe_radius")]
+    pub ball: f32,
     /// The spawn source if there is one, else the spawner.
     pub owner: EntityId,
 }
@@ -1959,6 +1965,23 @@ fn without_formation(extras: &SpawnExtras) -> SpawnExtras {
     }
 }
 
+/// The radius of the ball about a carrying projectile's origin that stands for its `body` in flight
+/// (T09-797): what fits in the body, no less than the one every other projectile has.
+fn ball_in(body: &crate::hull::Hull) -> f32 {
+    body.radius
+        .min(-body.bottom)
+        .max(crate::projectile::PROBE_RADIUS)
+}
+
+/// How far a carrying projectile's `body`, a capsule along its own vertical axis, reaches below its
+/// origin when it is turned by `facing`.
+pub(super) fn depth_below(body: &crate::hull::Hull, facing: Quat) -> f32 {
+    let up = (facing * Vec3::Y).y;
+    let middle = 0.5 * (body.top + body.bottom);
+    let straight = (0.5 * (body.top - body.bottom) - body.radius).max(0.0);
+    body.radius + straight * up.abs() - middle * up
+}
+
 /// The rotation of a spawn effect (spec section 6, "Orientation"): its forward axis along the
 /// launch velocity when there is one, else the origin's own forward axis; no banking, heading 0
 /// when the axis is (nearly) vertical.
@@ -2228,6 +2251,9 @@ impl GameplayWorld {
                 .and_then(|path| crate::projectile_data::load_projectile_class(vfs, &path));
             match class {
                 Ok(class) => {
+                    if let Some(body) = crate::projectile_data::body_of(vfs, &file) {
+                        self.carrier_bodies.insert(file.clone(), body);
+                    }
                     self.carrier_classes.insert(file, class);
                 }
                 Err(why) => tracing::warn!("a spawn projectile does not load: {why}"),
@@ -2621,16 +2647,23 @@ impl GameplayWorld {
         self.next_carrier += 1;
         let velocity = d.launch.velocity;
         let owner = self.spawn_source_of(d.spawner).unwrap_or(d.spawner);
-        // T09-790: the projectile is a ball, and a marker lies on the floor: with its middle there it
-        // starts half in the floor, may leave it downwards and brings its spawnee under the level.
-        let on_the_marker = Vec3::Y * crate::projectile::PROBE_RADIUS;
+        // T09-790, T09-797: a marker may lie on the floor, and the original starts the projectile right
+        // there: its physics pushes the body out. Nothing pushes here: a body that starts half in the
+        // floor may leave it downwards and bring its spawnee under the level. So the session lifts it
+        // by what its own shape needs ([`crate::projectile::clear_of_floor`]).
+        let facing = effect_facing(velocity, d.origin.rotation);
+        let body = d.carrier.as_ref().and_then(|f| self.carrier_bodies.get(f));
+        let ball = body.map_or(crate::projectile::PROBE_RADIUS, ball_in);
+        let rise = body.map_or(ball, |b| depth_below(b, facing).max(ball));
         self.carrier_launches.push(CarrierLaunch {
             token,
             class,
-            position: d.origin.position + on_the_marker,
-            direction: effect_facing(velocity, d.origin.rotation) * Vec3::NEG_Z,
+            position: d.origin.position,
+            rise,
+            direction: facing * Vec3::NEG_Z,
             speed: velocity.length(),
             life_after_touch: d.life_after_touch,
+            ball,
             owner,
         });
         // Should the projectile never report its end, the spawnee is made where it started once its

@@ -918,7 +918,11 @@ impl PlaySession {
             for launch in self.gameplay.take_carrier_launches() {
                 let id = self.projectiles.spawn(ProjectileSpawn {
                     class: launch.class,
-                    position: launch.position,
+                    position: projectile::clear_of_floor(
+                        &self.physics,
+                        launch.position,
+                        launch.rise,
+                    ),
                     direction: launch.direction,
                     launch_velocity: Some(launch.speed),
                     shooter_velocity: Vec3::ZERO,
@@ -930,6 +934,7 @@ impl PlaySession {
                 });
                 self.projectiles
                     .set_life_after_touch(id, launch.life_after_touch);
+                self.projectiles.set_ball(id, launch.ball);
                 self.projectiles.set_delivery(id, launch.token);
             }
             // T09-163: what has broken leaves the static world, and its next phase comes.
