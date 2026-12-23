@@ -205,6 +205,26 @@ fn a_craft_of_several_hulls_stops_where_any_of_them_meets_the_level() {
     assert!(at.z > -5.51 && at.z < -5.3, "{at}");
 }
 
+/// T09-247: a part that has dipped into the floor still meets the wall.
+#[test]
+fn a_part_inside_the_floor_still_stops_at_the_wall() {
+    let world = room();
+    let filter = QueryFilter::default();
+    let part = [(
+        Vec3::ZERO,
+        Shape::Box {
+            half_extents: Vec3::splat(1.0),
+        },
+    )];
+    let mut at = Vec3::new(0.0, 0.9, 0.0);
+    let mut velocity = Vec3::new(0.0, 0.0, -30.0);
+    for _ in 0..60 {
+        at = fly_through(&world, at, &part, &mut velocity, DT, &filter);
+    }
+    // Held off the wall by the ball inside it, half its size.
+    assert!(at.z > -9.51, "{at}");
+}
+
 #[test]
 fn the_ball_stops_short_of_a_wall_and_slides_along_it() {
     let world = room();

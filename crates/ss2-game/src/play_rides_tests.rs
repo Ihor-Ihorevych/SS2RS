@@ -1516,9 +1516,16 @@ fn a_co_op_client_knows_that_his_hands_are_full() {
     assert!(!client.hands_busy());
 }
 
-/// T09-247: an aircraft that kicks, flown into an enemy, hurts it.
+/// T09-247: an aircraft that kicks, flown into an enemy, hurts it: with what its hulls reach,
+/// here also a nose far ahead of the upright capsule.
 #[test]
 fn a_flown_kicker_kicks_what_it_flies_into() {
+    for nose in [None, Some(Vec3::new(0.0, 1.0, -2.0))] {
+        flies_into_an_enemy(nose);
+    }
+}
+
+fn flies_into_an_enemy(nose: Option<Vec3>) {
     use crate::puppet_body::{Kick, PuppetBody};
     let (mut s, ride) = session_of(aircraft(None), "SAircraftCharacterEntity");
     s.gameplay.puppet_mut(ride).unwrap().body = Some(PuppetBody {
@@ -1547,9 +1554,19 @@ fn a_flown_kicker_kicks_what_it_flies_into() {
             max_speed_ratio: 1.0,
         }),
     });
+    if let Some(centre) = nose {
+        s.gameplay.puppet_mut(ride).unwrap().solids = vec![crate::hull::Primitive {
+            kind: 1,
+            centre,
+            axes: [Vec3::X, Vec3::Y, Vec3::Z],
+            size: [0.5, 0.5, 0.5],
+            part: 1,
+        }]
+        .into();
+    }
     press_use(&mut s);
     assert_eq!(s.riding(), Some(ride));
-    let at = s.gameplay.puppet(ride).unwrap().position + Vec3::new(0.0, 0.0, -3.0);
+    let at = s.gameplay.puppet(ride).unwrap().position + Vec3::new(0.0, 0.0, -5.0);
     let record = Record {
         placement: Some(Transform::from_translation(at.to_array())),
         ..Record::new(2, "SLeggedCharacterEntity")
@@ -1621,18 +1638,23 @@ fn a_rider_s_auto_aim_bends_the_ride_s_own_shots() {
         s.physics.set_dynamic(s.gameplay.colliders());
         // Look a little beside the foe along the ride camera, which moves as the view turns.
         for _ in 0..8 {
-            let way = at + Vec3::new(0.9, 1.0, 0.0) - s.ride_view().position;
+            let way = at + Vec3::new(1.5, 1.0, 0.0) - s.ride_view().position;
             let eye = s.camera().position;
             s.look_at(eye + way);
         }
         (s, foe)
     };
+    // Unbent, the shot passes beside the foe the view looks past.
     let (mut s, foe) = ride_with(true, 0);
-    assert_eq!(s.auto_aimed().map(|a| a.entity), Some(foe));
+    s.set_auto_aiming(false);
     let fire = PlayInput {
         fire: true,
         ..PlayInput::default()
     };
+    s.update(&fire, DT);
+    assert_eq!(s.gameplay.puppet(foe).unwrap().health, 1000.0);
+    let (mut s, foe) = ride_with(true, 0);
+    assert_eq!(s.auto_aimed().map(|a| a.entity), Some(foe));
     s.update(&fire, DT);
     assert!(s.gameplay.puppet(foe).unwrap().health < 1000.0);
     // A file with no shooting attack gives none, whatever he holds.
@@ -1677,4 +1699,50 @@ fn a_ridden_gun_does_not_turn_further_than_its_barrel_declines() {
     let aside = shot(110.0);
     let angle = flat(ahead).angle_between(flat(aside)).to_degrees();
     assert!((35.0..=55.0).contains(&angle), "{angle}");
+}
+
+/// T09-120: a ride's projectile flies as its class says: a falling one is lobbed onto what the
+/// driver looks at, and one that adds its shooter's velocity leaves faster from a moving craft.
+#[test]
+fn a_ride_s_projectiles_are_lobbed_and_take_the_craft_s_speed() {
+    use crate::enemy_attacks::ShootBlast;
+    let gun = |falls: bool, adds: bool| {
+        let mut gun = one_ray_gun();
+        let mut class =
+            crate::enemy_bullets::physical_bullet_class(&gun.blasts[0].bullets.unwrap());
+        class.falls_under_gravity = falls;
+        class.add_shooter_velocity = adds;
+        class.flying_speed = 40.0;
+        gun.blasts = vec![ShootBlast::new("Blast01", Some(class), None)];
+        gun
+    };
+    // How far the one projectile gets in its second step, after `fly` steps of flying forward.
+    let step = |falls: bool, adds: bool, fly: u32| {
+        let (mut s, ride) =
+            session_of(aircraft(Some(gun(falls, adds))), "SAircraftCharacterEntity");
+        press_use(&mut s);
+        assert_eq!(s.riding(), Some(ride));
+        let ahead = PlayInput {
+            movement: Vec3::Z,
+            ..PlayInput::default()
+        };
+        for _ in 0..fly {
+            s.update(&ahead, DT);
+        }
+        let fire = PlayInput {
+            fire: true,
+            ..ahead
+        };
+        s.update(&fire, DT);
+        let first = s.projectiles.positions().next().expect("it left");
+        s.update(&ahead, DT);
+        let second = s.projectiles.positions().next().expect("it flies");
+        second - first
+    };
+    let flat = step(false, false, 0);
+    let lobbed = step(true, false, 0);
+    assert!(lobbed.y > flat.y + 0.1, "{flat} {lobbed}");
+    let plain = step(false, false, 15);
+    let added = step(false, true, 15);
+    assert!(added.length() > plain.length() + 0.1, "{plain} {added}");
 }

@@ -197,9 +197,14 @@ impl GameplayWorld {
         // The lowest and the highest point of the ride's hull.
         let underside = kicker.position.y + hull.bottom;
         let top = kicker.position.y + hull.top;
-        // T09-262: a boss too wide for one capsule touches with its parts.
+        // T09-262: a boss too wide for one capsule touches with its parts, and so does a flown
+        // craft, which its hulls stop (T09-247).
+        let flown = side == Kicker::PlayersRide
+            && self
+                .ride_profile(ride)
+                .is_some_and(|p| matches!(p.kind, crate::rides::RideKind::Air(_)));
         let parts: Option<Vec<(Vec3, Shape)>> =
-            (side == Kicker::Puppet && kicker.walks_free()).then(|| kicker.hit_volumes());
+            (flown || side == Kicker::Puppet && kicker.walks_free()).then(|| kicker.hit_volumes());
         let riders: BTreeSet<EntityId> = self.riders_of(ride).into_iter().collect();
         let mut characters = BTreeSet::new();
         let mut victim = None;

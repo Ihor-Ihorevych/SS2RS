@@ -138,8 +138,12 @@ impl Swing {
     /// Swing for `dt` seconds under a pull of `gravity` metres per second squared. Returns
     /// whether it moved.
     pub fn tick(&mut self, dt: f32, gravity: f32) -> bool {
-        let stopped = self.angle >= self.limit && self.rate >= 0.0;
-        if !self.released || stopped || !(dt > 0.0 && gravity > 0.0) {
+        if !self.released || !(dt > 0.0 && gravity > 0.0) {
+            return false;
+        }
+        if self.angle >= self.limit && self.rate >= 0.0 {
+            // What drives it into the stop is lost there.
+            self.rate = 0.0;
             return false;
         }
         let before = self.angle;

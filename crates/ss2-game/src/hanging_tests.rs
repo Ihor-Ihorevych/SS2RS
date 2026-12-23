@@ -164,6 +164,28 @@ fn only_a_prop_below_its_joint_hangs() {
     assert!(Pendulum::new(Vec3::ZERO, Vec3::new(2.0, -0.5, 0.0)).is_none());
 }
 
+/// T09-146: hits that drive the slab into its stop leave no speed behind there: the next hit the
+/// other way lifts it.
+#[test]
+fn hits_into_the_stop_are_not_stored_up() {
+    let mut s = swing();
+    s.release();
+    for _ in 0..240 {
+        s.tick(1.0 / 60.0, 30.0);
+    }
+    assert_eq!(s.angle(), s.limit);
+    // Hanging, the end is under the hinge: a push along -X drives it on past the limit.
+    let hanging = Vec3::new(0.0, 6.0, 0.0);
+    for _ in 0..5 {
+        s.kick(hanging, Vec3::X * 1500.0, 100.0);
+        s.tick(1.0 / 60.0, 30.0);
+    }
+    assert_eq!(s.angle(), s.limit);
+    s.kick(hanging, Vec3::X * -300.0, 100.0);
+    assert!(s.tick(0.05, 30.0), "one hit lifts it");
+    assert!(s.angle() < s.limit);
+}
+
 /// T09-146: a hit's impulse turns the slab about its hinge, up or down, between the two stops.
 #[test]
 fn a_hit_s_impulse_turns_the_slab_about_its_hinge() {

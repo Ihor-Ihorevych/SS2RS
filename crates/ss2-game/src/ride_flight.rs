@@ -402,6 +402,12 @@ impl Flight {
 /// How far short of what it meets a flying body stops, metres.
 const SKIN: f32 = 0.05;
 
+/// The radius of a ball well inside `shape`, one [`fly_through`] can sweep.
+fn core_radius(shape: &Shape) -> f32 {
+    let half = shape.bounds_at(Vec3::ZERO).half_extents();
+    half.x.min(half.y).min(half.z) * 0.5
+}
+
 /// Move a body made of `parts` (each a shape and where its middle is from `origin`) by `velocity`
 /// for `dt` seconds through what `filter` lets `physics` see, sliding along what any part meets:
 /// the part of the move and of the velocity into a surface is taken away. Returns the new origin.
@@ -449,6 +455,17 @@ pub fn fly_through<S: SpatialQuery>(
                     *velocity -= hit.normal * velocity.dot(hit.normal).min(0.0);
                     turned = true;
                     break;
+                }
+                // The cast says nothing beyond what the part is in: what else lies ahead is
+                // found with a ball inside the part (**stand-in**).
+                let core = Shape::Sphere {
+                    radius: core_radius(&shape),
+                };
+                if let Ok(Some(hit)) = physics.shapecast(&core, at + offset, left, filter)
+                    && !hit.started_overlapping
+                    && first.is_none_or(|(d, _)| hit.distance < d)
+                {
+                    first = Some((hit.distance, hit.normal));
                 }
             } else if first.is_none_or(|(d, _)| hit.distance < d) {
                 first = Some((hit.distance, hit.normal));

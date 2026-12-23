@@ -292,6 +292,31 @@ fn the_players_aircraft_fly_and_shoot_as_their_files_say() {
     let rockets = heli.gun.as_ref().unwrap();
     assert_eq!(rockets.passes.len(), 2);
     assert!(rockets.blasts.iter().all(|b| b.projectile.is_some()));
+    // T09-247: the rockets hold their next series back; T09-240: the file shoots.
+    assert!(
+        (rockets.wait_after - 0.5).abs() < 1e-6,
+        "{}",
+        rockets.wait_after
+    );
+    assert!(heli.shooting);
+    for name in [
+        "BossVehicles/PlayerHelicopter.ep",
+        "Vehicles/AirFighter_Rockets.ep",
+    ] {
+        let path = format!("Content/SeriousSam2/Databases/Puppets/{name}");
+        let bytes = vfs.read(&ss2_vfs::VfsPath::new(&path).unwrap()).unwrap();
+        let params = ss2_format_ep::EntityParams::from_bytes(&bytes).unwrap();
+        let kicker = params
+            .root
+            .members
+            .iter()
+            .filter_map(|m| m.value.as_object())
+            .find_map(|o| {
+                o.find("ka_bIsKicker")
+                    .and_then(ss2_format_ep::ParamValue::as_f64)
+            });
+        assert_eq!(kicker, Some(1.0), "{name}");
+    }
     let machine_gun = heli.secondary.as_ref().unwrap();
     assert!(machine_gun.blasts.iter().all(|b| b.bullets.is_some()));
     assert!((machine_gun.passes[0].period - 0.1).abs() < 1e-6);
