@@ -20,6 +20,7 @@ use ss2_core::input::NavInput;
 
 use crate::draw::{Color, DrawList, Quad, TextAlign, TextRun};
 use crate::geometry::{CANVAS_W, Rect, Vec2};
+use crate::l10n::StringTable;
 use crate::menu::UiInput;
 use crate::theme;
 
@@ -322,7 +323,18 @@ pub enum WizardView {
 const MANUAL_FIELD: usize = 0;
 const MANUAL_CHECK: usize = 1;
 const MANUAL_BACK: usize = 2;
-const ACTION_ROWS: [&str; 3] = ["Enter a folder path", "Search again", "Quit"];
+/// The rows under the folders found. Every text of the wizard is tagged `"<Key>=<English text>"` ([`crate::l10n`]): the keys
+/// are ours (`SS2RSWizard.*`), since the wizard shows before there is any game data.
+const ACTION_ROWS: [&str; 3] = [
+    "SS2RSWizard.EnterPath=Enter a folder path",
+    "SS2RSWizard.SearchAgain=Search again",
+    "SS2RSWizard.Quit=Quit",
+];
+/// What a message or notice of the app starts with when it is one of the wizard's own tagged texts.
+const OWN_TAG: &str = "SS2RSWizard.";
+/// The two names the quit rows have ([`DataWizard::set_quit_label`]).
+const QUIT: &str = "Quit";
+const BACK_TO_MENU: &str = "SS2RSWizard.BackToMenu";
 
 /// The first-run wizard. See the module documentation.
 #[derive(Clone, Debug)]
@@ -339,6 +351,7 @@ pub struct DataWizard {
     focus: usize,
     pressed: Option<usize>,
     quit_label: &'static str,
+    strings: StringTable,
 }
 
 impl DataWizard {
@@ -356,7 +369,8 @@ impl DataWizard {
             return_to: WizardView::Candidates,
             focus: 0,
             pressed: None,
-            quit_label: "Quit",
+            quit_label: QUIT,
+            strings: StringTable::new(),
         }
     }
 
@@ -369,6 +383,39 @@ impl DataWizard {
     /// The name of the rows that give [`WizardCommand::Quit`].
     pub fn quit_label(&self) -> &'static str {
         self.quit_label
+    }
+
+    /// The translations the screens are written with; without them they read English.
+    pub fn set_strings(&mut self, strings: StringTable) {
+        self.strings = strings;
+    }
+
+    /// A tagged text of ours in the language in force.
+    fn say(&self, tagged: &str) -> String {
+        self.strings.translate(tagged).into_owned()
+    }
+
+    /// [`Self::say`] with `{name}` places filled in.
+    fn say_with(&self, tagged: &str, values: &[(&str, &str)]) -> String {
+        self.strings.translate_with(tagged, values)
+    }
+
+    /// A message or notice as it is shown: the app's own tagged texts translated, anything else as given.
+    fn shown(&self, text: &str) -> String {
+        if text.starts_with(OWN_TAG) {
+            self.say(text)
+        } else {
+            text.to_owned()
+        }
+    }
+
+    /// The name of the quit rows as it is shown.
+    fn quit_text(&self) -> String {
+        if self.quit_label == QUIT {
+            self.say(ACTION_ROWS[2])
+        } else {
+            self.say(&format!("{BACK_TO_MENU}={}", self.quit_label))
+        }
     }
 
     /// Begin (or begin again): shows the searching screen and asks the app to search.
@@ -411,7 +458,12 @@ impl DataWizard {
 
     /// The notice under the message, if there is one.
     pub fn notice(&self) -> Option<&str> {
-        self.notice.as_deref()
+        self.notice
+            .as_deref()
+            .map(|text| match text.split_once('=') {
+                Some((_, english)) if text.starts_with(OWN_TAG) => english,
+                _ => text,
+            })
     }
 
     /// Show a notice (for example that the choice could not be saved). It goes away with the next input that changes something.
@@ -453,8 +505,15 @@ impl DataWizard {
 
     fn result_buttons(&self) -> &'static [&'static str] {
         match &self.report {
-            Some(r) if r.usable => &["Use this folder", "Choose another folder", "Quit"],
-            _ => &["Choose another folder", "Quit"],
+            Some(r) if r.usable => &[
+                "SS2RSWizard.UseFolder=Use this folder",
+                "SS2RSWizard.ChooseOther=Choose another folder",
+                ACTION_ROWS[2],
+            ],
+            _ => &[
+                "SS2RSWizard.ChooseOther=Choose another folder",
+                ACTION_ROWS[2],
+            ],
         }
     }
 
@@ -507,7 +566,8 @@ impl DataWizard {
         match self.typed_path() {
             Some(dir) => self.validate(dir, WizardView::Manual),
             None => {
-                self.notice = Some("Type or paste the folder path first".to_owned());
+                self.notice =
+                    Some("SS2RSWizard.TypeFirst=Type or paste the folder path first".to_owned());
                 None
             }
         }
@@ -802,7 +862,7 @@ impl DataWizard {
         );
     }
 
-    fn button(&self, list: &mut DrawList, row: usize, rect: Rect, label: &'static str) {
+    fn button(&self, list: &mut DrawList, row: usize, rect: Rect, label: String) {
         list.quads.push(Quad {
             rect,
             color: if row == self.focus {
@@ -817,7 +877,8 @@ impl DataWizard {
     /// Replace the contents of `list` with the screen. (The paths and lines are built at run time, so this allocates a few short strings.)
     pub fn draw_into(&self, list: &mut DrawList) {
         list.clear();
-        Self::centered(list, 60.0, 72.0, theme::TEXT, "Find Serious Sam 2");
+        let title = self.say("SS2RSWizard.Title=Find Serious Sam 2");
+        Self::centered(list, 60.0, 72.0, theme::TEXT, title);
         // The reason for the wizard is no use on a result: it would only crowd the verdict.
         let message = self
             .message
@@ -826,7 +887,8 @@ impl DataWizard {
         let line = self.notice.as_deref().or(message);
         if let Some(text) = line {
             let color = if self.notice.is_some() { WARN } else { DIM };
-            Self::centered(list, 160.0, 28.0, color, shorten_middle(text, 120));
+            let text = shorten_middle(&self.shown(text), 120);
+            Self::centered(list, 160.0, 28.0, color, text);
         }
         match self.view {
             WizardView::Searching => {
@@ -835,9 +897,10 @@ impl DataWizard {
                     420.0,
                     40.0,
                     theme::TEXT,
-                    "Looking for your Serious Sam 2 install...",
+                    self.say("SS2RSWizard.Looking=Looking for your Serious Sam 2 install..."),
                 );
-                Self::centered(list, 480.0, 28.0, DIM, "This takes a moment.");
+                let moment = self.say("SS2RSWizard.Moment=This takes a moment.");
+                Self::centered(list, 480.0, 28.0, DIM, moment);
             }
             WizardView::Candidates => self.draw_candidates(list),
             WizardView::Manual => self.draw_manual(list),
@@ -851,13 +914,16 @@ impl DataWizard {
                         shorten_middle(&dir, MAX_SHOWN_PATH_CHARS),
                     );
                 }
-                Self::centered(list, 460.0, 40.0, theme::TEXT, "Checking the folder...");
+                let checking = self.say("SS2RSWizard.Checking=Checking the folder...");
+                Self::centered(list, 460.0, 40.0, theme::TEXT, checking);
                 Self::centered(
                     list,
                     520.0,
                     28.0,
                     DIM,
-                    "It reads every archive, which takes a moment.",
+                    self.say(
+                        "SS2RSWizard.ReadsArchives=It reads every archive, which takes a moment.",
+                    ),
                 );
             }
             WizardView::Result => self.draw_result(list),
@@ -871,7 +937,8 @@ impl DataWizard {
                         shorten_middle(&r.dir.display().to_string(), MAX_SHOWN_PATH_CHARS),
                     );
                 }
-                Self::centered(list, 460.0, 44.0, GOOD, "Saved. Starting...");
+                let saved = self.say("SS2RSWizard.Saved=Saved. Starting...");
+                Self::centered(list, 460.0, 44.0, GOOD, saved);
             }
         }
     }
@@ -884,18 +951,24 @@ impl DataWizard {
     fn draw_candidates(&self, list: &mut DrawList) {
         let n = self.candidates.len();
         if n == 0 {
-            Self::centered(list, 212.0, 28.0, DIM, "No install was found on its own.");
+            let none = self.say("SS2RSWizard.NoneFound=No install was found on its own.");
+            Self::centered(list, 212.0, 28.0, DIM, none);
         } else {
+            let count = n.to_string();
             let text = if n > VISIBLE_CANDIDATES {
-                format!(
-                    "Found {n} folders (showing {}-{}). Choose one:",
-                    self.scroll + 1,
-                    self.scroll + VISIBLE_CANDIDATES
+                let first = (self.scroll + 1).to_string();
+                let last = (self.scroll + VISIBLE_CANDIDATES).to_string();
+                self.say_with(
+                    "SS2RSWizard.FoundSome=Found {n} folders (showing {first}-{last}). Choose one:",
+                    &[("n", &count), ("first", &first), ("last", &last)],
                 )
             } else if n == 1 {
-                "Found one folder. Choose it, or enter another:".to_owned()
+                self.say("SS2RSWizard.FoundOne=Found one folder. Choose it, or enter another:")
             } else {
-                format!("Found {n} folders. Choose one:")
+                self.say_with(
+                    "SS2RSWizard.FoundMany=Found {n} folders. Choose one:",
+                    &[("n", &count)],
+                )
             };
             Self::centered(list, 212.0, 28.0, DIM, text);
         }
@@ -911,7 +984,9 @@ impl DataWizard {
                 r.y + 20.0,
                 32.0,
                 DIM,
-                "Nothing found. Enter the folder that holds All_PC_01.gro.",
+                self.say(
+                    "SS2RSWizard.Nothing=Nothing found. Enter the folder that holds All_PC_01.gro.",
+                ),
             );
         }
         for (row, rect) in self.row_rects() {
@@ -942,8 +1017,8 @@ impl DataWizard {
                 );
             } else {
                 let label = match row - n {
-                    k if k + 1 == ACTION_ROWS.len() => self.quit_label,
-                    k => ACTION_ROWS[k],
+                    k if k + 1 == ACTION_ROWS.len() => self.quit_text(),
+                    k => self.say(ACTION_ROWS[k]),
                 };
                 Self::centered(list, rect.y + 16.0, 34.0, theme::TEXT, label);
             }
@@ -958,7 +1033,7 @@ impl DataWizard {
             30.0,
             theme::TEXT,
             TextAlign::Left,
-            "The folder that contains All_PC_01.gro",
+            self.say("SS2RSWizard.Contains=The folder that contains All_PC_01.gro"),
         );
         let rects = self.row_rects();
         let field = rects[MANUAL_FIELD].1;
@@ -994,15 +1069,14 @@ impl DataWizard {
             24.0,
             DIM,
             TextAlign::Left,
-            "Paste a path or type it. Enter checks it, Escape goes back.",
+            self.say(
+                "SS2RSWizard.Paste=Paste a path or type it. Enter checks it, Escape goes back.",
+            ),
         );
-        self.button(
-            list,
-            MANUAL_CHECK,
-            rects[MANUAL_CHECK].1,
-            "Check this folder",
-        );
-        self.button(list, MANUAL_BACK, rects[MANUAL_BACK].1, "Back");
+        let check = self.say("SS2RSWizard.Check=Check this folder");
+        self.button(list, MANUAL_CHECK, rects[MANUAL_CHECK].1, check);
+        let back = self.say("SS2RSWizard.Back=Back");
+        self.button(list, MANUAL_BACK, rects[MANUAL_BACK].1, back);
     }
 
     fn draw_result(&self, list: &mut DrawList) {
@@ -1038,8 +1112,9 @@ impl DataWizard {
         if lines.len() > MAX_REPORT_LINES {
             let more = lines.len() - (MAX_REPORT_LINES - 1);
             lines.truncate(MAX_REPORT_LINES - 1);
-            lines.push(format!(
-                "... and {more} more lines (ss2-doctor prints all of them)"
+            lines.push(self.say_with(
+                "SS2RSWizard.MoreLines=... and {n} more lines (ss2-doctor prints all of them)",
+                &[("n", &more.to_string())],
             ));
         }
         for (i, line) in lines.into_iter().enumerate() {
@@ -1063,9 +1138,9 @@ impl DataWizard {
         let labels = self.result_buttons();
         for (row, rect) in self.row_rects() {
             let label = if row + 1 == labels.len() {
-                self.quit_label
+                self.quit_text()
             } else {
-                labels[row]
+                self.say(labels[row])
             };
             self.button(list, row, rect, label);
         }

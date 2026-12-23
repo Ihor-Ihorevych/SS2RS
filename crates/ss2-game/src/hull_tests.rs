@@ -557,6 +557,18 @@ fn a_body_pressed_into_a_pocket_settles_in_it_instead_of_shaking() {
     assert!(still, "it keeps moving on the spot: {moves:?}");
 }
 
+/// The step of a puppet at `at` whose mover wants `wanted`, after a touch at `touch`.
+fn walk_of(at: Vec3, wanted: Vec3, dt: f32, touch: Option<Vec3>) -> crate::steer::Walk {
+    crate::steer::Walk {
+        at,
+        wanted,
+        dt,
+        acceleration: 0.0,
+        touch,
+        turns_aside: true,
+    }
+}
+
 #[test]
 fn a_crowd_held_on_the_way_to_its_foe_does_not_run_on_the_spot() {
     // Nine characters run at a player in a file; the first ones stop at reach, the rest are held
@@ -594,23 +606,14 @@ fn a_crowd_held_on_the_way_to_its_foe_does_not_run_on_the_spot() {
             } else {
                 Vec3::ZERO
             };
-            let crowd_now = &crowd;
-            let mut clear = |direction: Vec3, length: f32| {
-                let goes = from + direction * length;
-                (crowd_now.constrain(key, &me, from, goes) - goes).length() < 0.05
-            };
             let steered = steer[i].adjust(
                 crate::steer::Switches::default(),
-                from,
-                wanted,
-                dt,
-                None,
-                &mut clear,
+                &walk_of(from, wanted, dt, None),
+                &mut |_| None,
             );
             let landed = crowd.constrain(key, &me, from, from + steered);
             crowd.moved(key, landed);
             let (want, got) = (wanted.length(), (landed - from).length());
-            steer[i].note_move(want > 1e-4 && got < 0.5 * want);
             trail[i].push(landed);
             let runs = want > 0.0 && got / dt > crate::facing::MIN_WANTED_SPEED;
             let n = trail[i].len();
@@ -663,7 +666,8 @@ fn chase_along(count: usize, width: Option<f32>, reach: f32, seconds: f32) -> Ve
         .collect();
     let mut trail: Vec<Vec<Vec3>> = vec![Vec::new(); count];
     let mut on_the_spot = vec![0u32; count];
-    let mut last_block: Vec<Option<Vec3>> = vec![None; count];
+    let mut touch: Vec<Option<Vec3>> = vec![None; count];
+    let mut strikes = vec![false; count];
     for _ in 0..(seconds / dt) as usize {
         let mut crowd = Crowd::new();
         for (i, p) in at.iter().enumerate() {
@@ -675,36 +679,25 @@ fn chase_along(count: usize, width: Option<f32>, reach: f32, seconds: f32) -> Ve
             let key = i as u64 + 1;
             let me = body(from);
             let to_foe = Vec3::new(-from.x, 0.0, -from.z);
-            let wanted = if to_foe.length() > reach {
-                to_foe.normalize() * speed * dt
-            } else {
+            // One that strikes does not run again at once when its neighbours push it out of reach
+            // (in the game a strike lasts much longer than a tick).
+            strikes[i] = to_foe.length() <= reach + if strikes[i] { 0.2 } else { 0.0 };
+            let wanted = if strikes[i] {
                 Vec3::ZERO
-            };
-            let crowd_now = &crowd;
-            let world_now = &world;
-            let mut clear = |direction: Vec3, length: f32| {
-                let swept = slide(world_now, &HULL, STEP, from, direction * length, true);
-                if swept.delta.length() + 0.05 < length {
-                    return false;
-                }
-                let goes = from + direction * length;
-                (crowd_now.constrain(key, &me, from, goes) - goes).length() < 0.05
+            } else {
+                to_foe.normalize() * speed * dt
             };
             let steered = steer[i].adjust(
                 crate::steer::Switches::default(),
-                from,
-                wanted,
-                dt,
-                last_block[i],
-                &mut clear,
+                &walk_of(from, wanted, dt, touch[i]),
+                &mut |probe| feel(&world, from, probe),
             );
             let kept = crowd.constrain(key, &me, from, from + steered);
             let swept = slide(&world, &HULL, STEP, from, kept - from, true);
-            last_block[i] = swept.normal.filter(|_| swept.blocked);
+            touch[i] = swept.contact.filter(|_| swept.blocked);
             let landed = from + swept.delta;
             crowd.moved(key, landed);
             let (want, got) = (wanted.length(), (landed - from).length());
-            steer[i].note_move(want > 1e-4 && got < 0.5 * want);
             steer[i].note_progress(landed, want, dt);
             trail[i].push(landed);
             let runs =
@@ -717,6 +710,34 @@ fn chase_along(count: usize, width: Option<f32>, reach: f32, seconds: f32) -> Ve
         }
     }
     on_the_spot
+}
+
+/// T09-136: a puppet whose foe is behind the middle of a wall 8 m wide walks along the wall and round
+/// its end.
+#[test]
+fn a_puppet_walks_round_a_wall_between_it_and_its_foe() {
+    let dt = 1.0 / 60.0;
+    let mut level = Boxes::default();
+    level.block(Vec3::new(-4.0, -1.0, 4.0), Vec3::new(4.0, 4.0, 5.0));
+    let world = level.world();
+    for x in [-1.0_f32, 0.2, 1.5] {
+        let mut steer = crate::steer::Steering::for_key(5);
+        let (mut at, mut touch, mut ticks) = (Vec3::new(x, 0.0, 9.0), None, 0);
+        while at.length() > 1.0 && ticks < 600 {
+            let wanted = -at.normalize() * 5.0 * dt;
+            let steered = steer.adjust(
+                crate::steer::Switches::default(),
+                &walk_of(at, wanted, dt, touch),
+                &mut |probe| feel(&world, at, probe),
+            );
+            let swept = slide(&world, &HULL, STEP, at, steered, true);
+            touch = swept.contact.filter(|_| swept.blocked);
+            at += swept.delta;
+            ticks += 1;
+        }
+        assert!(ticks < 600, "from {x}: ended at {at:?}");
+        assert_eq!(steer.deblock_count(), 0, "from {x}");
+    }
 }
 
 /// T09-732: characters queueing in a corridor behind those that stopped at reach are shown standing, not

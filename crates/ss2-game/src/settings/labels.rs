@@ -44,6 +44,8 @@ pub fn row_key(id: &str) -> Option<&'static str> {
         "npc_subtitles" => "GameOptions.opslNpcSubtitles.Name",
         "combo_weapons" => "GameOptions.opslUseComboWeapons.Name",
         "sprinting" => "GameOptions.opslEnableSprinting.Name",
+        // Ours: the original has no language row.
+        "language" => "SS2RSOptions.opslLanguage.Name",
         "connection_type" => "NetworkOptions.opslConnectionType.Name",
         "max_bps_down" => "NetworkOptions.islMaxBPSDown.Name",
         "max_bps_up" => "NetworkOptions.islMaxBPSUp.Name",

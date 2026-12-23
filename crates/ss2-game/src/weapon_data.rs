@@ -93,6 +93,16 @@ pub const WEAPON_STEMS: &[(u16, &str)] = &[
     (16, "Flamer"),
 ];
 
+/// The index of the weapon called `name` (its files' own stem, such as `RocketLauncher`), in any
+/// letter case.
+#[must_use]
+pub fn weapon_named(name: &str) -> Option<u16> {
+    WEAPON_STEMS
+        .iter()
+        .find(|(_, stem)| stem.eq_ignore_ascii_case(name))
+        .map(|(index, _)| *index)
+}
+
 /// The Serious Bomb's `WeaponIndex` ([`WeaponData::fuse_duration`]).
 pub const SERIOUS_BOMB_INDEX: u16 = 11;
 

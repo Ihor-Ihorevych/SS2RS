@@ -1,0 +1,136 @@
+//! The console's cheat commands through the app (T10-134), on the test room.
+
+use ss2_game::play::Mode;
+use ss2_platform_api::{AppHandler, InputEvent, KeyCode, PlatformEvent, ScriptStep, run_script};
+
+use super::super::tests::{app, until_playing};
+use super::super::*;
+use crate::play::TEST_ROOM_ID;
+
+fn key(a: &mut App, key: KeyCode) {
+    a.event(PlatformEvent::Input(InputEvent::Key {
+        key,
+        pressed: true,
+        repeat: false,
+    }));
+}
+
+fn type_line(a: &mut App, line: &str) {
+    a.dev.event(&InputEvent::Text(line.into()), false);
+    key(a, KeyCode::Enter);
+    frame(a);
+}
+
+/// One whole frame of the app.
+fn frame(a: &mut App) {
+    run_script(a, [ScriptStep::Frame]);
+}
+
+fn in_the_room() -> App {
+    let mut a = app();
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    key(&mut a, KeyCode::Backquote);
+    a.dev.event(&InputEvent::Text("`".into()), false);
+    a
+}
+
+fn session(a: &App) -> &ss2_game::play::PlaySession {
+    match &a.phase {
+        Some(Phase::Playing(p)) => &p.session,
+        _ => panic!("no level"),
+    }
+}
+
+fn shown(a: &App) -> String {
+    let list = a.dev.overlay().expect("the console is open");
+    list.texts
+        .iter()
+        .map(|t| &*t.text)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn a_cheat_needs_sv_cheats_and_then_marks_the_level() {
+    let mut a = in_the_room();
+    type_line(&mut a, "god");
+    assert!(!session(&a).level_statistics(0).cheated);
+    type_line(&mut a, "sv_cheats 1");
+    type_line(&mut a, "god");
+    assert!(session(&a).level_statistics(0).cheated);
+}
+
+#[test]
+fn god_holds_in_the_next_level_and_ends_with_sv_cheats() {
+    let mut a = in_the_room();
+    type_line(&mut a, "sv_cheats 1");
+    type_line(&mut a, "god");
+    a.start_loading(TEST_ROOM_ID);
+    until_playing(&mut a);
+    frame(&mut a);
+    assert!(session(&a).level_statistics(0).cheated, "the new session");
+    type_line(&mut a, "sv_cheats 0");
+    a.start_loading(TEST_ROOM_ID);
+    until_playing(&mut a);
+    frame(&mut a);
+    assert!(!session(&a).level_statistics(0).cheated);
+}
+
+#[test]
+fn a_co_op_session_refuses_the_cheats() {
+    let mut a = in_the_room();
+    type_line(&mut a, "sv_cheats 1");
+    a.coop_wait = true;
+    a.cheats_tick();
+    a.dev.event(&InputEvent::Text("god".into()), false);
+    key(&mut a, KeyCode::Enter);
+    a.cheats_tick();
+    assert!(shown(&a).contains("single-player"), "{}", shown(&a));
+    assert!(!a.dev.cheats().flags().god);
+    assert!(!session(&a).level_statistics(0).cheated);
+}
+
+#[test]
+fn noclip_flies_and_toggles_back() {
+    let mut a = in_the_room();
+    type_line(&mut a, "sv_cheats 1");
+    type_line(&mut a, "noclip");
+    assert_eq!(session(&a).mode(), Mode::Fly);
+    type_line(&mut a, "noclip");
+    assert_eq!(session(&a).mode(), Mode::Walk);
+}
+
+#[test]
+fn what_cannot_be_done_is_said() {
+    let mut a = in_the_room();
+    type_line(&mut a, "sv_cheats 1");
+    type_line(&mut a, "spawn walker");
+    assert!(shown(&a).contains("not available"), "{}", shown(&a));
+    type_line(&mut a, "give uzi");
+    assert!(shown(&a).contains("no weapons here"), "{}", shown(&a));
+    type_line(&mut a, "skip");
+    assert!(shown(&a).contains("no next level"), "{}", shown(&a));
+    type_line(&mut a, "killall");
+    assert!(shown(&a).contains("0 enemies killed"), "{}", shown(&a));
+}
+
+#[test]
+fn a_cheat_typed_with_no_level_does_not_wait_for_one() {
+    let mut a = app();
+    key(&mut a, KeyCode::Backquote);
+    a.dev.event(&InputEvent::Text("`".into()), false);
+    type_line(&mut a, "sv_cheats 1");
+    type_line(&mut a, "killall");
+    assert!(shown(&a).contains("no level is running"), "{}", shown(&a));
+    assert!(a.dev.cheats().take_requests().is_empty());
+}
+
+#[test]
+fn f12_asks_for_a_screenshot_with_the_console_open() {
+    let mut a = in_the_room();
+    a.screenshot_dir = Some(std::env::temp_dir());
+    key(&mut a, KeyCode::F12);
+    assert!(a.capture_pending);
+    assert!(a.dev.is_open());
+}

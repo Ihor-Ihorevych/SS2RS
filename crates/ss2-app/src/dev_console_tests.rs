@@ -161,3 +161,40 @@ fn the_overlay_goes_over_a_frame() {
     // The picture underneath is first.
     assert_eq!(both.commands()[0], base.commands()[0]);
 }
+
+/// T10-134: what is rendered and what F12 captures are one decision, with the console over it.
+#[test]
+fn the_console_is_part_of_every_picture() {
+    let mut dev = DevConsole::new();
+    open(&mut dev);
+    let overlay = dev.overlay().unwrap();
+    let count = overlay.quads.len() + overlay.texts.len() + overlay.titles.len();
+    let empty = UiFrame::new();
+    match picture(true, &empty, None, Some(&overlay)) {
+        Picture::WorldFrame(frame) => assert_eq!(frame.commands().len(), count),
+        _ => panic!("a world with an empty HUD still shows the console"),
+    }
+    match picture(false, &empty, Some(&empty), Some(&overlay)) {
+        Picture::Frame(frame) => assert_eq!(frame.commands().len(), count),
+        _ => panic!("a screen shows the console"),
+    }
+    assert!(matches!(picture(true, &empty, None, None), Picture::World));
+    // The plain list already carries the overlay.
+    assert!(matches!(
+        picture(false, &empty, None, Some(&overlay)),
+        Picture::Plain
+    ));
+}
+
+#[test]
+fn r_debug_switches_the_overlays_and_the_gameplay_one_starts_on() {
+    use ss2_render_api::{DebugCategory, DebugDraw};
+    let mut dev = DevConsole::new();
+    let mut debug = DebugDraw::new(16, 0);
+    dev.apply_debug(&mut debug);
+    assert!(debug.overlays().is_enabled(DebugCategory::Gameplay));
+    open(&mut dev);
+    type_line(&mut dev, "r_debug gameplay");
+    dev.apply_debug(&mut debug);
+    assert!(!debug.overlays().is_enabled(DebugCategory::Gameplay));
+}

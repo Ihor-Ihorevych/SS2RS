@@ -86,7 +86,7 @@ impl HostBeacon {
     /// game goes on, friends type the address.
     pub(crate) fn open(port: u16, locked: bool) -> Option<Self> {
         Self::open_at(
-            SocketAddr::from((Ipv4Addr::UNSPECIFIED, DISCOVERY_PORT)),
+            SocketAddr::from((coop_net::LISTEN, DISCOVERY_PORT)),
             port,
             locked,
         )

@@ -87,6 +87,7 @@ fn input<'a>(graph: &'a NavGraph, position: Vec3, destination: Vec3, now: f32) -
         plan_granted: true,
         fall: 0.0,
         key: 7,
+        period: None,
     }
 }
 
@@ -211,22 +212,61 @@ fn a_puppet_that_lost_its_path_takes_the_next_one_waypoint_by_waypoint() {
         6,
         "the six of the look-ahead"
     );
-    // The puppet is put where none of the path is in reach: the path is lost.
+    // The puppet is put where none of the path is in reach: between two move periods it goes on
+    // to its goal, and the brain's next call loses the path.
     let out = nav.drive(&input(&graph, apart, foe, 0.04));
+    assert!(matches!(out.command, NavCommand::Goto(_)), "{out:?}");
+    let out = nav.drive(&input(&graph, apart, foe, 2.5));
     assert_eq!(out.mode, NavMode::Failed);
     assert_eq!(nav.last_failure(), Some(FailureCause::LostThePath));
     // Back on the route, after the stand: the new path is walked one waypoint at a time.
-    let mut now = 4.0;
+    let mut now = 6.0;
     let _ = nav.drive(&input(&graph, from, foe, now));
     now += 0.02;
     let _ = nav.drive(&input(&graph, from, foe, now));
     let (waypoints, index) = nav.path().expect("a new path");
     assert!(index <= 1, "careful: index {index} of {}", waypoints.len());
-    // Walked to the end, it gets there and the look-ahead has its six again.
+    // Walked to the end (`walk` starts the clock anew), it gets there and the look-ahead has its
+    // six again.
+    nav.next_move = 0.0;
     let (end, modes, _) = walk(&mut nav, &graph, from, foe, 20.0);
     assert!(modes.contains(&NavMode::Released), "{modes:?}");
     assert!((end - foe).length() < 0.5, "{end:?}");
     assert_eq!(nav.careful, 0);
+}
+
+#[test]
+fn the_move_period_grows_with_the_distance_to_the_foe() {
+    for (metres, seconds) in [
+        (0.0, 0.1),
+        (10.0, 0.175),
+        (20.0, 0.25),
+        (60.0, 1.125),
+        (100.0, 2.0),
+        (500.0, 2.0),
+        (f32::NAN, 0.1),
+    ] {
+        let got = move_period(metres);
+        assert!((got - seconds).abs() < 1e-5, "{metres} m: {got} s");
+    }
+}
+
+/// A behaviour's own periods replace the global ones.
+#[test]
+fn a_behaviour_s_own_move_period_replaces_the_global_one() {
+    let graph = ring();
+    let own = ss2_format_cb::Graph::Constant(0.5);
+    let (from, to) = (Vec3::new(10.0, 0.0, 10.0), Vec3::new(10.0, 0.0, 10.5));
+    let mut nav = Navigator::default();
+    let asks = |nav: &mut Navigator, now: f32| {
+        nav.due(&NavInput {
+            period: Some(&own),
+            ..input(&graph, from, to, now)
+        })
+    };
+    assert!(asks(&mut nav, 1.0));
+    assert!(!asks(&mut nav, 1.4));
+    assert!(asks(&mut nav, 1.5));
 }
 
 #[test]

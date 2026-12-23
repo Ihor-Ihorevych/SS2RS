@@ -55,19 +55,23 @@ closes it too. While it is open it takes every key, typed character, mouse movem
 the game behind it; the level goes on running underneath. Where a menu text field is open (the first-run wizard, a save or profile name, a key waiting to be bound) the back
 quote is typed, not taken. The text the opening key makes is dropped.
 
+- **Cheats (T10-134, `docs/CHEATS.md`):** `sv_cheats 1` first, then `god`, `noclip`, `notarget`, `give <item> [amount]`, `killall`, `skip`, applied by
+  `app_cheats.rs` to the level. Single player only: in a co-op game (hosted or joined) and on a dedicated server every command is refused. Each marks the level as
+  cheated (no medal or bonus). `spawn` says it is not available.
+- **`r_debug [<category>|all|none]`:** the debug overlays of `docs/DEBUG_DRAW.md`. `gameplay` (projectile crosses, boxes for what has no model) starts on. **Only that
+  category has anything to draw in the app**; the others switch on and show nothing.
 - **Variables:** `r_show_fps` draws the frame rate, the average and worst frame time and the 1 % low in the top right corner (the window is the last 120 frames, the time of
-  each frame the platform's delta); `net_graph` shows a bottom right box that says there is no network session (the single-player game has none; the figures of
-  `ss2_net::netstats` need a session to read, T08-018b). Both are off at start.
+  each frame the platform's delta); `net_graph` shows the network figures of a co-op run in a bottom right box (T08-044; in single player it says there is no
+  session); `r_gpu_times` shows the GPU time of each render pass (T04-019b). All are off at start.
 - **Commands:** `map <level id>` starts a level (a wrong id is answered in the console), `quit` leaves the program, plus the console's own `help`, `cvarlist`, `set`, `toggle`, `reset`.
 - **Drawing:** the overlay is a `DrawList` appended to whatever frame is rendered (`dev_console::with_overlay`), so it uses the plain placeholder font on top of the original's look.
+- **Screenshots:** F12 is not taken by the open console, and its picture is the one on screen, console and overlays with it (`dev_console::picture` decides both).
 - **A diagnostic frame:** `SS2_SHOT_CONSOLE=1 ss2-app --screenshot main out.png` draws the console open with `r_show_fps` on and `help` run.
-- Tests: `dev_console` (7: closed console leaves events alone, open takes them, text fields keep the back quote, `r_show_fps`, `net_graph`, `map` and `quit` requests,
-  the overlay over a frame).
+- Tests: `dev_console` (the console's events, variables, requests, `r_debug` and `picture`) and `app_cheats` (the cheat commands and F12 through the app).
 
 ## Not covered
 
-- Cheat commands (`ss2_game::cheats`) and `r_debug` are not registered: nothing in the app applies a cheat request or reads the debug categories yet.
+- `spawn` (nothing creates an entity from a class name), and drawings for the `r_debug` categories other than `gameplay`.
 - **Text metrics.** The cursor is a bar character inside the text (the UI has no font metrics to place a caret exactly), so with a proportional font the line may shift slightly as the bar moves.
 - Selection, copy and paste, a mouse wheel, a **key to scroll to the end**, a log line filter.
-- The **network overlay** figures (T08-018b) and **GPU timing** (T04-019).
-- The overlay is not in an F12 screenshot of the running game.
+- Not tried with keys in the running window.

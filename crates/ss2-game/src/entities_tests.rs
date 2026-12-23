@@ -1427,18 +1427,6 @@ fn a_recognised_item_class_is_tracked_touched_and_removed_on_pickup() {
 }
 
 #[test]
-fn an_unrecognised_item_class_is_never_tracked_as_a_pickup() {
-    let mut world = GameplayWorld::new();
-    let report = world.spawn_records(&[item_record(1, "CRepairItemEntity", [0.0, 0.0, 0.0])]);
-    assert_eq!(
-        report.unknown.len(),
-        0,
-        "the class is still registered, just not a pickup yet"
-    );
-    assert_eq!(world.item_count(), 0);
-}
-
-#[test]
 fn an_item_out_of_touch_range_is_left_alone() {
     let mut world = GameplayWorld::new();
     world.spawn_records(&[item_record(1, "SHealthItemMEntity", [0.0, 0.0, 0.0])]);
@@ -1577,6 +1565,7 @@ fn branchester_s_items_are_spawned_and_counted_per_kind() {
     let mut key = 0u32;
     let mut ammo = 0u32;
     let mut weapon = 0u32;
+    let mut repair = 0u32;
     for effect in world.item_effects() {
         match effect {
             crate::items::ItemEffect::Health { .. } => health += 1,
@@ -1585,6 +1574,7 @@ fn branchester_s_items_are_spawned_and_counted_per_kind() {
             crate::items::ItemEffect::Life => life += 1,
             crate::items::ItemEffect::PowerUp(_) => powerup += 1,
             crate::items::ItemEffect::Key => key += 1,
+            crate::items::ItemEffect::Repair { .. } => repair += 1,
             crate::items::ItemEffect::Ammo { .. } | crate::items::ItemEffect::AmmoPack { .. } => {
                 ammo += 1
             }
@@ -1593,7 +1583,7 @@ fn branchester_s_items_are_spawned_and_counted_per_kind() {
     }
     eprintln!(
         "2_3_branchester items: health={health} armor={armor} treasure={treasure} life={life} \
-         powerup={powerup} key={key} ammo={ammo} weapon={weapon} total={}",
+         powerup={powerup} key={key} ammo={ammo} weapon={weapon} repair={repair} total={}",
         world.item_count()
     );
     assert!(
@@ -5701,6 +5691,40 @@ fn a_reset_to_a_chapter_boots_the_level_again_without_the_chapters_before() {
     assert!(world.items.contains_key(&since));
     world.reset_to_chapter(&level, &mut save, true);
     assert!(!world.items.contains_key(&since));
+}
+
+/// T09-242: a reset does not boot the doors of the chapters before, so they stay as they were left.
+#[test]
+fn a_reset_leaves_an_earlier_chapters_door_as_it_was() {
+    let mut records = chapter_chain_records(1, [10, 11, 12], 20);
+    let first = records.len();
+    for (id, chapter) in [(60, 10), (61, 11)] {
+        let door = door_record(id, [0.0, 0.0, -50.0], false, 1.0, false, "Open");
+        records.push(in_chapter(door, chapter));
+    }
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&records);
+    let id = |k: usize| report.entities[k].1.unwrap();
+    let (second, earlier, current) = (id(2), id(first), id(first + 1));
+    let level = world.clone();
+    let away = Vec3::new(1.0e6, 1.0e6, 1.0e6);
+    world.think_triggers(0.05, away);
+    assert!(world.activate_chapter(second));
+    let mut save = world.chapter_save().unwrap();
+    for door in [earlier, current] {
+        let door = world.doors.get_mut(&door).unwrap();
+        door.touch();
+        door.tick(10.0);
+        assert_eq!(door.state, DoorState::Open);
+    }
+
+    world.reset_to_chapter(&level, &mut save, true);
+    assert_eq!(world.doors[&earlier].state, DoorState::Open);
+    assert_eq!(world.doors[&current].state, DoorState::Closed);
+    // Its wait to close by itself was dropped with every other pending think.
+    let door = world.doors.get_mut(&earlier).unwrap();
+    door.tick(10.0);
+    assert_eq!(door.state, DoorState::Open);
 }
 
 /// T09-241: a restart of the chapter gives the secrets back as the chapter began and the treasure with them;

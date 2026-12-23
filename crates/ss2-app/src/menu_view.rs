@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use ss2_render::{ImageHandle, Renderer, UiFrame, push_hud_frame};
 use ss2_ui::Rect;
 use ss2_ui::hud::{HAlign, HudFrame, HudImage};
+use ss2_ui::l10n::StringTable;
 use ss2_ui::menu_skin::{LayoutFont, MenuImage, MenuSkin};
 use ss2_ui::profile_screen::ProfileView;
 use ss2_ui::scale::ScreenMetrics;
@@ -87,6 +88,8 @@ impl Assets {
 /// The menus' assets and the frame built from them.
 #[derive(Default)]
 pub(crate) struct MenuView {
+    /// The install's translations, given to the skin each time the assets are loaded.
+    strings: StringTable,
     assets: Option<Assets>,
     /// Whether loading was tried (once per game folder).
     tried: bool,
@@ -102,9 +105,20 @@ impl MenuView {
         }
         self.tried = true;
         match Assets::load(renderer, vfs) {
-            Ok(assets) => self.assets = Some(assets),
+            Ok(mut assets) => {
+                assets.skin.set_strings(self.strings.clone());
+                self.assets = Some(assets);
+            }
             Err(e) => tracing::warn!("the menus keep the placeholder skin: {e}"),
         }
+    }
+
+    /// The translations the menus are written with from now on.
+    pub(crate) fn set_strings(&mut self, strings: StringTable) {
+        if let Some(assets) = &mut self.assets {
+            assets.skin.set_strings(strings.clone());
+        }
+        self.strings = strings;
     }
 
     /// Forget the assets (another game folder was chosen).

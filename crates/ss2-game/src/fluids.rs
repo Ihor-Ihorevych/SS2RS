@@ -31,17 +31,16 @@
 //! throws up its splash effect (`en_pfxSplash`, `propsplash.pfx` for all 1,726 placed props):
 //! once, then again only after a quarter of a second without touching ([`splash_due`]), at the
 //! height of the surface over the prop's box ([`PropSplash`]), as big as the prop ([`splash_stretch`]).
-//! A prop that is free to move floats or sinks with the physics: this engine lifts it by
-//! Archimedes' rule ([`lift_in`]) and slows it by a drag of its own ([`WATER_DRAG`], a stand-in).
 //!
-//! **Thrown and fired bodies** (T07-067, from the decompiled original, medium). The solver's fluid
+//! **What a fluid does to a body** (T07-067, from the decompiled original, medium). The solver's fluid
 //! force acts only on a body whose gravity is on. It lifts it by the fluid's weight under the
 //! volume that is in, times the body's mass over its volume over its **material's** density, so as
 //! a multiple of the body's own weight the lift is the fluid's density over the material's, times
 //! the fraction under; and it multiplies the body's velocity and spin by `exp(-k * step)`, `k`
 //! being the fluid's second number ([`Fluid::damping`]), however little of the body is in.
-//! Projectiles that fall do this ([`ball_in`], [`lift_in`], [`damping_over`]); props, debris and
-//! corpses still use the stand-ins above.
+//! Projectiles that fall do this as balls ([`ball_in`]), free props and the pieces of broken things as
+//! upright boxes ([`box_in`], T09-798). Not done: a corpse and a floating item get none of it, and the
+//! force, which acts at the middle of the part under, turns nothing.
 //!
 //! Sim-safe: deterministic, no clock, no hash maps.
 
@@ -73,11 +72,6 @@ pub const SPLASH_GAP: f32 = 0.25;
 /// A prop's splash is this much bigger than its effect's own per metre of the diagonal of its
 /// hulls' box (the original's effect size is `1 + 0.1 * (diagonal / 2)`).
 const SPLASH_PER_METRE: f32 = 0.05;
-/// The drag of water on a free body, per second (**stand-in**: not the original's [`Fluid::damping`]).
-pub const WATER_DRAG: f32 = 4.0;
-/// The drag coefficient of a free body that goes through water fast ([`quadratic_drag`], **stand-in**).
-const WATER_DRAG_COEFFICIENT: f32 = 1.0;
-
 /// What one prop's splash looks like (T07-064).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PropSplash {
@@ -111,25 +105,12 @@ pub fn splash_due(idle: &mut f32, touching: bool, dt: f32) -> bool {
     }
 }
 
-/// How hard water lifts a body, as a multiple of its weight: the fluid's density over the body's,
-/// times the fraction `ratio` of the body under (a body of no known density is not lifted).
+/// How hard water lifts a body, as a multiple of its weight: the fluid's density over that of the body's
+/// material, times the fraction `ratio` of the body under (a body of no known density is not lifted).
 #[must_use]
 pub fn lift_in(fluid_density: f32, ratio: f32, body_density: f32) -> f32 {
     if body_density > 0.0 && body_density.is_finite() && fluid_density > 0.0 && ratio > 0.0 {
         fluid_density * ratio.min(1.0) / body_density
-    } else {
-        0.0
-    }
-}
-
-/// How hard a body of `body_density` and `length` metres across, `ratio` of it under water of `fluid_density`, is
-/// slowed per metre of its speed: half the fluid's weight over the body's, per metre of the body
-/// (**stand-in**: a stone thrown into a pond stops in the first handful of centimetres, a light box much
-/// sooner than a heavy one).
-#[must_use]
-pub fn quadratic_drag(fluid_density: f32, ratio: f32, body_density: f32, length: f32) -> f32 {
-    if body_density > 0.0 && body_density.is_finite() && length > 0.0 && ratio > 0.0 {
-        0.5 * WATER_DRAG_COEFFICIENT * fluid_density * ratio.min(1.0) / (body_density * length)
     } else {
         0.0
     }
@@ -186,14 +167,14 @@ fn water_damping() -> f32 {
     0.85
 }
 
-/// How a ball stands in a fluid (T07-067).
+/// How a body stands in a fluid (T07-067).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Soak {
     /// [`Fluid::density`].
     pub density: f32,
     /// [`Fluid::damping`].
     pub damping: f32,
-    /// The fraction of the ball's volume in the fluid, above 0 and up to 1.
+    /// The fraction of the body's volume in the fluid, above 0 and up to 1.
     pub ratio: f32,
 }
 
@@ -219,6 +200,31 @@ pub fn ball_in<'a>(
         .filter_map(|(fluid, placement)| {
             let column = fluid.column_at(placement, centre)?;
             let ratio = below(column.surface) - below(column.bottom);
+            (ratio > 0.0).then_some((
+                column.surface,
+                Soak {
+                    density: column.density,
+                    damping: fluid.damping,
+                    ratio,
+                },
+            ))
+        })
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, soak)| soak)
+}
+
+/// The fluid of `boxes` that an upright box `height` tall standing at `feet` is in ([`deepest`]).
+#[must_use]
+pub fn box_in<'a>(
+    boxes: impl IntoIterator<Item = (&'a Fluid, Mat4)>,
+    feet: Vec3,
+    height: f32,
+) -> Option<Soak> {
+    boxes
+        .into_iter()
+        .filter_map(|(fluid, placement)| {
+            let column = fluid.column_at(placement, feet)?;
+            let ratio = column.height_ratio(feet.y, height);
             (ratio > 0.0).then_some((
                 column.surface,
                 Soak {

@@ -1850,3 +1850,13 @@ fn the_loader_plugs_into_the_asset_manager() {
     assert_eq!(h.wait(), LoadState::Ready);
     assert_eq!(h.get().unwrap().static_models.len(), 2);
 }
+
+#[test]
+fn a_world_read_from_an_already_decoded_file_is_the_same_world() {
+    let bytes = world_file(NORMAL);
+    let container = Container::parse(&bytes).unwrap();
+    let decoded = container.decode_objects().unwrap();
+    let world = World::from_decoded(&container, &decoded).unwrap();
+    assert!(!world.static_models.is_empty());
+    assert_eq!(world, World::from_bytes(&bytes).unwrap());
+}

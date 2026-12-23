@@ -42,10 +42,10 @@ const BOSS_ICON: (f32, f32, f32) = (4.723, 6.92, 0.19);
 const BOSS_BAR: BarCfg = BarCfg {
     rel: (30.0, 20.0),
     length: 200.0,
-    tile: 20.0,
+    lead: 20.0,
     holder: argb(0xFFDF_DFDF),
-    phase1: argb(0xEFFF_0000),
-    phase2: argb(0xFFFF_FFFF),
+    phase1: argb(0xAFF3_FF1C),
+    phase2: argb(0xFF00_82FF),
     flip: false,
 };
 
@@ -61,7 +61,7 @@ const fn power_bar(holder: u32) -> BarCfg {
     BarCfg {
         rel: (30.0, 20.0),
         length: 70.0,
-        tile: 10.0,
+        lead: 10.0,
         holder: argb(holder),
         phase1: argb(0xEFFF_FFFF),
         phase2: argb(0xFFFF_FFFF),

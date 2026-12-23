@@ -4,8 +4,12 @@
 //! hulls ([`crate::prop_hulls`], T09-145); the hanging platforms are let go by a hit
 //! ([`crate::hanging`], a stand-in).
 
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+
 use ss2_core::math::{Mat4, Quat, Vec3};
-use ss2_physics::query::{ColliderId, DynamicCollider, PhysMaterialId};
+use ss2_physics::geometry::Ray;
+use ss2_physics::query::{ColliderId, DynamicCollider, PhysMaterialId, QueryFilter, SpatialQuery};
 use ss2_physics::spatial::Layers;
 use ss2_sim::{EntityId, MemberKey, Record, RecordValue, SpawnReport};
 use ss2_vfs::{Vfs, VfsPath};
@@ -144,6 +148,16 @@ pub struct PropRuntime {
     rest_transform: Mat4,
     /// The mechanism template its record names.
     pub mechanism: String,
+    /// The "appear pose animation" its record names (empty: none): the pose its hulls are made in.
+    #[serde(default)]
+    pose: String,
+    /// The object id of its model, when the record's model is stored in the world file itself
+    /// (T09-154).
+    #[serde(default)]
+    pub(super) in_world: Option<u32>,
+    /// Its record has it "active on start": its body is awake when the level starts (T09-154).
+    #[serde(default)]
+    active_at_start: bool,
     /// The damage sum ([`crate::props::Accumulator`]).
     pub accumulator: Accumulator,
     /// The prop is gone (hidden, no collision): its last phase broke.
@@ -371,6 +385,130 @@ fn float(record: &Record, owner: &str, name: &str) -> Option<f32> {
     }
 }
 
+/// The "appear pose animation" of a prop's record.
+fn pose_of(record: &Record) -> String {
+    text(record, "SPropEntity", "24")
+        .or_else(|| text(record, "SPropProperties", "24"))
+        .unwrap_or_default()
+}
+
+/// The object id of the model a prop's record names, when that model is stored in the world file.
+fn in_world(record: &Record) -> Option<u32> {
+    [("SPropEntity", "200"), ("SPropProperties", "2")]
+        .iter()
+        .find_map(
+            |(owner, name)| match record.find(&MemberKey::named(owner, name)) {
+                Some(RecordValue::Ref(Some(id))) => Some(*id),
+                _ => None,
+            },
+        )
+}
+
+/// A yes-or-no setting a prop's record holds under either of two members.
+fn flag_of(record: &Record, members: [(&str, &str); 2]) -> bool {
+    members.iter().any(|(owner, name)| {
+        matches!(
+            record.find(&MemberKey::named(owner, name)),
+            Some(RecordValue::Int(v)) if *v != 0
+        )
+    })
+}
+
+/// What the hulls of a model are kept under: the model, the mechanism's name and, where a pose
+/// animation changes them, that pose after it.
+fn mechanism_key(model: &str, mechanism: &str, pose: &str) -> (String, String) {
+    let mechanism = match pose {
+        "" => mechanism.to_string(),
+        pose => format!("{mechanism}\n{pose}"),
+    };
+    (model.to_string(), mechanism)
+}
+
+/// What [`mechanism_key`] has for a model stored in the world, which has no path: no file is
+/// named so.
+fn in_world_name(object: u32) -> String {
+    format!("\nworld#{object}")
+}
+
+/// The hulls of the model at `path` as a prop in the pose `pose` makes them
+/// ([`PropMechanism::read_posed`]).
+fn posed_mechanism(
+    vfs: &dyn Vfs,
+    path: &str,
+    mechanism: &str,
+    pose: &str,
+) -> Result<PropMechanism, NoHull> {
+    let file = |path: &str| vfs.read(&VfsPath::new(path).ok()?).ok();
+    let bytes = file(path).ok_or(NoHull::Unreadable)?;
+    let bones = ss2_format_mdl::Model::from_bytes(&bytes)
+        .ok()
+        .and_then(|m| crate::model_attach::bones_at(vfs, &m, pose))
+        .unwrap_or_default();
+    PropMechanism::read_posed(&bytes, mechanism, &file, &|name| {
+        let (_, at) = bones.iter().find(|(bone, _)| bone == name)?;
+        prop_hulls::Pose::of_bone(*at)
+    })
+}
+
+impl PropRuntime {
+    /// What the model it shows now is known by: its path, else for a model stored in the world
+    /// itself a name of its object there (no file is named so).
+    #[must_use]
+    pub fn model_key(&self) -> Option<Cow<'_, str>> {
+        match (&self.model_path, self.in_world) {
+            (Some(path), _) => Some(Cow::Borrowed(path)),
+            (None, object) => object.map(|o| Cow::Owned(in_world_name(o))),
+        }
+    }
+
+    /// What the hulls of the model it shows now are kept under ([`mechanism_key`]); `None` for a
+    /// prop with no model.
+    pub(super) fn mechanism_key(&self) -> Option<(String, String)> {
+        match (&self.model_path, self.in_world) {
+            (Some(path), _) => Some(mechanism_key(path, &self.mechanism, &self.pose)),
+            (None, Some(object)) => {
+                Some(mechanism_key(&in_world_name(object), &self.mechanism, ""))
+            }
+            (None, None) => None,
+        }
+    }
+}
+
+/// How far under a prop's hulls something may be for it to lie on that, metres.
+const AT_REST: f32 = 0.1;
+
+/// Whether anything but `prop` itself is just under its hulls: under their middle or one of the
+/// four corners of the box round them.
+fn lies_on_something<S: SpatialQuery + ?Sized>(prop: &PropRuntime, physics: &S) -> bool {
+    let Some(bounds) = prop_hulls::bounds_of(&prop.hulls) else {
+        return false;
+    };
+    let filter = QueryFilter {
+        exclude: Some(prop.collider_id),
+        ..QueryFilter::default()
+    };
+    let (centre, half) = (bounds.center(), bounds.half_extents() * 0.8);
+    // From above the foot, so that a surface the hulls already reach into is met.
+    let lift = half.y.min(0.3);
+    [
+        (0.0, 0.0),
+        (1.0, 1.0),
+        (1.0, -1.0),
+        (-1.0, 1.0),
+        (-1.0, -1.0),
+    ]
+    .into_iter()
+    .any(|(x, z)| {
+        let from = Vec3::new(
+            centre.x + x * half.x,
+            bounds.min.y + lift,
+            centre.z + z * half.z,
+        );
+        Ray::new(from, Vec3::NEG_Y)
+            .is_some_and(|ray| physics.raycast(&ray, lift + AT_REST, &filter).is_some())
+    })
+}
+
 /// Whether the record's shadow setting (`EntityShadowType`) is the dynamic one, 1: what the original gives a prop
 /// the renderable flag that makes its model cast a dynamic shadow for (0 and 2 leave it without).
 fn casts_dynamic_shadow(record: &Record) -> bool {
@@ -444,6 +582,9 @@ impl GameplayWorld {
             model_transform,
             rest_transform: model_transform,
             mechanism,
+            pose: pose_of(record),
+            in_world: in_world(record),
+            active_at_start: flag_of(record, [("SPropEntity", "53"), ("SPropProperties", "52")]),
             accumulator: Accumulator::FRESH,
             destroyed: false,
             substituted: 0,
@@ -486,9 +627,8 @@ impl GameplayWorld {
     /// The hulls and the health of the model the prop shows now, once its model has been read.
     pub(super) fn fit_prop(&self, prop: &mut PropRuntime) {
         let data = prop
-            .model_path
-            .as_ref()
-            .and_then(|p| self.prop_models.get(p))
+            .model_key()
+            .and_then(|k| self.prop_models.get(k.as_ref()))
             .and_then(Option::as_ref);
         prop.custom = data.and_then(|d| d.custom.clone());
         let (mass, slider) = match self.mechanism_of(prop) {
@@ -518,9 +658,8 @@ impl GameplayWorld {
 
     /// The model `prop` turns into when its present one breaks.
     fn substitute_of(&self, prop: &PropRuntime) -> Substitute {
-        prop.model_path
-            .as_ref()
-            .and_then(|m| self.prop_models.get(m))
+        prop.model_key()
+            .and_then(|k| self.prop_models.get(k.as_ref()))
             .and_then(Option::as_ref)
             .map_or(Substitute::None, |d| d.substitute.clone())
     }
@@ -549,10 +688,75 @@ impl GameplayWorld {
         changed
     }
 
+    /// Read the hulls of the models the props of `records` have stored in the world file itself
+    /// (T09-154), for [`Self::resolve_props`] to give them.
+    pub(super) fn collect_in_world_mechanisms(
+        &mut self,
+        records: &[Record],
+        parsed: &ss2_sim::wld_records::ParsedWld<'_>,
+    ) {
+        for record in records {
+            let Some(object) = in_world(record) else {
+                continue;
+            };
+            if !record.members.iter().any(|m| m.owner == "SPropEntity") {
+                continue;
+            }
+            let mechanism = text(record, "SPropEntity", "7")
+                .or_else(|| text(record, "SPropProperties", "10"))
+                .unwrap_or_else(|| DEFAULT_MECHANISM.to_string());
+            let hulls = PropMechanism::read_in_world(
+                &parsed.container,
+                &parsed.decoded,
+                object,
+                &mechanism,
+            );
+            // Object ids are the world's own, so a later level's replace these.
+            self.prop_models.insert(
+                in_world_name(object),
+                props::read_object(&parsed.container, &parsed.decoded, object),
+            );
+            self.prop_mechanisms
+                .insert(mechanism_key(&in_world_name(object), &mechanism, ""), hulls);
+        }
+    }
+
+    /// The bodies of the props whose record has them active at level start (T09-154), looked at
+    /// once, when their surroundings are in `physics`: one that nothing holds up is woken and
+    /// falls. One that lies on something stays asleep: the original's body is awake and at rest
+    /// at once, where this one's single ball would shift it.
+    pub(super) fn wake_active_props<S: SpatialQuery + ?Sized>(&mut self, physics: &S) {
+        let ids: Vec<EntityId> = self
+            .props
+            .values()
+            .filter(|p| p.active_at_start)
+            .map(|p| p.entity)
+            .collect();
+        for id in ids {
+            let Some(prop) = self.props.get_mut(&id) else {
+                continue;
+            };
+            prop.active_at_start = false;
+            if prop.loose.is_none() && !lies_on_something(prop, physics) {
+                self.wake_prop(id);
+            }
+        }
+    }
+
+    /// The object ids of the models stored in the world that its props show (T09-154), for the
+    /// presentation to load ([`PropRuntime::model_key`] names them).
+    #[must_use]
+    pub fn in_world_prop_models(&self) -> BTreeMap<u32, String> {
+        self.props
+            .values()
+            .filter(|p| p.model_path.is_none())
+            .filter_map(|p| Some((p.in_world?, p.model_key()?.into_owned())))
+            .collect()
+    }
+
     fn mechanism_of(&self, prop: &PropRuntime) -> Option<Result<&PropMechanism, NoHull>> {
-        let key = (prop.model_path.clone()?, prop.mechanism.clone());
         self.prop_mechanisms
-            .get(&key)
+            .get(&prop.mechanism_key()?)
             .map(|m| m.as_ref().map_err(|&e| e))
     }
 
@@ -882,10 +1086,10 @@ impl GameplayWorld {
     /// ([`crate::hanging`]). Called by [`Self::resolve_enemy_attacks`]; props whose model does
     /// not read stay unhurtable and without a collider. Returns how many distinct models read.
     pub(super) fn resolve_props(&mut self, vfs: &dyn Vfs) -> usize {
-        let mut wanted: Vec<(String, String)> = self
+        let mut wanted: Vec<(String, String, String)> = self
             .props
             .values()
-            .filter_map(|p| Some((p.model_path.clone()?, p.mechanism.clone())))
+            .filter_map(|p| Some((p.model_path.clone()?, p.mechanism.clone(), p.pose.clone())))
             // A spawner's prop template shows its model once it is made.
             .chain(self.spawner_setups.values().filter_map(|s| {
                 let model = text(&s.template, "SPropEntity", "200")
@@ -893,16 +1097,16 @@ impl GameplayWorld {
                 let mechanism = text(&s.template, "SPropEntity", "7")
                     .or_else(|| text(&s.template, "SPropProperties", "10"))
                     .unwrap_or_else(|| DEFAULT_MECHANISM.to_string());
-                Some((model, mechanism))
+                Some((model, mechanism, pose_of(&s.template)))
             }))
             .collect();
-        let file = |path: &str| vfs.read(&VfsPath::new(path).ok()?).ok();
         let mut read = 0;
-        while let Some(key) = wanted.pop() {
+        while let Some((path, mechanism, pose)) = wanted.pop() {
+            let key = mechanism_key(&path, &mechanism, &pose);
             if self.prop_mechanisms.contains_key(&key) {
                 continue;
             }
-            let (path, mechanism) = (&key.0, &key.1);
+            let path = &path;
             if !self.prop_models.contains_key(path) {
                 let data = props::read_path(vfs, path);
                 read += usize::from(data.is_some());
@@ -911,11 +1115,9 @@ impl GameplayWorld {
             if let Some(Some(d)) = self.prop_models.get(path)
                 && let Substitute::Model(next) = &d.substitute
             {
-                wanted.push((next.clone(), mechanism.clone()));
+                wanted.push((next.clone(), mechanism.clone(), pose.clone()));
             }
-            let hulls = file(path).map_or(Err(NoHull::Unreadable), |bytes| {
-                PropMechanism::read(&bytes, mechanism, &file)
-            });
+            let hulls = posed_mechanism(vfs, path, &mechanism, &pose);
             self.prop_mechanisms.insert(key, hulls);
         }
         let ids: Vec<EntityId> = self.props.keys().copied().collect();
@@ -997,9 +1199,8 @@ impl GameplayWorld {
             .props
             .values()
             .filter(|p| {
-                p.model_path
-                    .as_ref()
-                    .and_then(|m| self.prop_models.get(m))
+                p.model_key()
+                    .and_then(|k| self.prop_models.get(k.as_ref()))
                     .and_then(Option::as_ref)
                     .is_some_and(|d| d.custom.is_some())
             })

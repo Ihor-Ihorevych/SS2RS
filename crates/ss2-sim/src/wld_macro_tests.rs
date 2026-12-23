@@ -511,3 +511,12 @@ fn mutated_files_never_panic() {
         let _ = macro_program_file(&bytes);
     }
 }
+
+#[test]
+fn the_macro_graph_of_a_decoded_world_is_the_one_of_its_bytes() {
+    let bytes = platform_world(&[], |_| {});
+    let parsed = crate::wld_records::ParsedWld::parse(&bytes).unwrap();
+    let world = macro_world_in(&parsed);
+    assert!(!world.entities.is_empty() && !world.programs.is_empty());
+    assert_eq!(world, macro_world(&bytes).unwrap());
+}

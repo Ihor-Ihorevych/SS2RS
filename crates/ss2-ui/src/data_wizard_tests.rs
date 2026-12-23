@@ -1325,3 +1325,31 @@ fn the_quit_rows_can_be_renamed_and_still_quit() {
     assert!(shown.iter().any(|t| t == "Back to Menu"), "{shown:?}");
     assert!(shown.iter().any(|t| t == "Use this folder"), "{shown:?}");
 }
+
+#[test]
+fn every_screen_is_written_through_the_table() {
+    let mut table = crate::l10n::StringTable::new();
+    table.add_table(
+        "SS2RSWizard.Title=T*\nSS2RSWizard.Looking=L*\nSS2RSWizard.Moment=M*\nSS2RSWizard.EnterPath=E*\n\
+         SS2RSWizard.SearchAgain=S*\nSS2RSWizard.BackToMenu=B*\nSS2RSWizard.FoundMany={n} found*\n\
+         SS2RSWizard.ChooseAnother=why*\n",
+    );
+    let mut wizard = DataWizard::new(Some("SS2RSWizard.ChooseAnother=Choose another".into()));
+    wizard.set_quit_label("Back to Menu");
+    wizard.set_strings(table);
+    let texts = |w: &DataWizard| -> Vec<String> {
+        w.draw().texts.iter().map(|t| t.text.to_string()).collect()
+    };
+    wizard.start();
+    for want in ["T*", "why*", "L*", "M*"] {
+        assert!(texts(&wizard).iter().any(|t| t == want), "{want}");
+    }
+    let found = |dir: &str| WizardCandidate {
+        dir: dir.into(),
+        detail: String::new(),
+    };
+    wizard.set_candidates(vec![found("a"), found("b")]);
+    for want in ["2 found*", "E*", "S*", "B*"] {
+        assert!(texts(&wizard).iter().any(|t| t == want), "{want}");
+    }
+}

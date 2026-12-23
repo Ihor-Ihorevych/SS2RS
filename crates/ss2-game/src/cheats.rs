@@ -67,6 +67,10 @@ pub enum CheatRequest {
 struct Shared {
     flags: CheatFlags,
     queue: Vec<CheatRequest>,
+    /// The session allows no cheats (a co-op game).
+    locked: bool,
+    /// The game cannot create what `spawn` asks for.
+    no_spawn: bool,
 }
 
 /// The cheat commands registered on a console, and what they asked for.
@@ -115,8 +119,13 @@ fn count_arg(what: &'static str, text: &str, max: u32) -> Result<u32> {
     }
 }
 
-fn require_cheats(cvars: &CVars) -> Result<()> {
-    if cvars.get_bool("sv_cheats").unwrap_or(false) {
+fn require_cheats(cvars: &CVars, shared: &RefCell<Shared>) -> Result<()> {
+    if shared.borrow().locked {
+        Err(Error::invalid(
+            "cheat",
+            "cheats are for the single-player game, not for co-op",
+        ))
+    } else if cvars.get_bool("sv_cheats").unwrap_or(false) {
         Ok(())
     } else {
         Err(Error::invalid(
@@ -171,7 +180,7 @@ impl Cheats {
         for (name, help, make) in switches {
             let shared = Rc::clone(&cheats.shared);
             console.register_command(name, help, move |cvars, args| {
-                require_cheats(cvars)?;
+                require_cheats(cvars, &shared)?;
                 if args.len() > 1 {
                     return Err(Error::invalid(
                         "cheat",
@@ -198,7 +207,7 @@ impl Cheats {
             "give",
             "give <item> [amount]: add an item to the player's inventory",
             move |cvars, args| {
-                require_cheats(cvars)?;
+                require_cheats(cvars, &shared)?;
                 let (item, amount) = match args {
                     [item] => (name_arg("item", item)?, 1),
                     [item, amount] => (
@@ -220,7 +229,13 @@ impl Cheats {
             "spawn",
             "spawn <class> [count]: create enemies in front of the player",
             move |cvars, args| {
-                require_cheats(cvars)?;
+                require_cheats(cvars, &shared)?;
+                if shared.borrow().no_spawn {
+                    return Err(Error::invalid(
+                        "cheat",
+                        "spawn is not available in this game yet",
+                    ));
+                }
                 let (class, count) = match args {
                     [class] => (name_arg("class", class)?, 1),
                     [class, count] => (
@@ -242,7 +257,7 @@ impl Cheats {
             "killall",
             "kill every enemy of the level",
             move |cvars, args| {
-                require_cheats(cvars)?;
+                require_cheats(cvars, &shared)?;
                 no_arguments("killall", args)?;
                 shared.borrow_mut().queue.push(CheatRequest::KillAll);
                 Ok("kill all enemies".to_owned())
@@ -250,12 +265,34 @@ impl Cheats {
         )?;
         let shared = Rc::clone(&cheats.shared);
         console.register_command("skip", "finish the level at once", move |cvars, args| {
-            require_cheats(cvars)?;
+            require_cheats(cvars, &shared)?;
             no_arguments("skip", args)?;
             shared.borrow_mut().queue.push(CheatRequest::SkipLevel);
             Ok("skip to the next level".to_owned())
         })?;
         Ok(cheats)
+    }
+
+    /// Refuse every command (`true`) while the session allows no cheats, such as a co-op game; the
+    /// switches and what was queued are dropped with it.
+    pub fn set_locked(&self, locked: bool) {
+        let mut state = self.shared.borrow_mut();
+        state.locked = locked;
+        if locked {
+            state.flags = CheatFlags::default();
+            state.queue.clear();
+        }
+    }
+
+    /// Make `spawn` say that it is not available, for a game that cannot create entities by name.
+    pub fn refuse_spawn(&self) {
+        self.shared.borrow_mut().no_spawn = true;
+    }
+
+    /// Tell the `noclip` switch what the player is really doing (the fly key changes it too), so
+    /// that `noclip` without a value toggles the right way.
+    pub fn set_noclip_flag(&self, on: bool) {
+        self.shared.borrow_mut().flags.noclip = on;
     }
 
     /// The sticky switches as the commands left them.
@@ -480,5 +517,44 @@ mod tests {
             cheats.flags().god,
             "only the owner of the game decides what to do with it"
         );
+    }
+
+    #[test]
+    fn a_session_that_allows_no_cheats_refuses_every_command_and_keeps_the_switches_off() {
+        let (mut console, cheats) = enabled();
+        cheats.set_locked(true);
+        for line in [
+            "god",
+            "noclip 1",
+            "notarget",
+            "give all",
+            "spawn walker",
+            "killall",
+            "skip",
+        ] {
+            let err = console.execute(line).unwrap_err().to_string();
+            assert!(err.contains("single-player"), "{line}: {err}");
+        }
+        assert!(cheats.take_requests().is_empty());
+        assert_eq!(cheats.flags(), CheatFlags::default());
+        cheats.set_locked(false);
+        console.execute("god").unwrap();
+        assert!(cheats.flags().god);
+    }
+
+    #[test]
+    fn a_game_that_cannot_spawn_says_so_and_queues_nothing() {
+        let (mut console, cheats) = enabled();
+        cheats.refuse_spawn();
+        let err = console.execute("spawn walker").unwrap_err().to_string();
+        assert!(err.contains("not available"), "{err}");
+        assert!(cheats.take_requests().is_empty());
+    }
+
+    #[test]
+    fn the_noclip_switch_follows_what_the_player_is_really_doing() {
+        let (mut console, cheats) = enabled();
+        cheats.set_noclip_flag(true);
+        assert_eq!(console.execute("noclip").unwrap(), "noclip off");
     }
 }

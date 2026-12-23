@@ -1,5 +1,7 @@
 use ss2_core::math::{Mat4, Quat, Vec3};
-use ss2_physics::query::{QueryFilter, QueryWorld, SpatialQuery};
+use ss2_physics::query::{
+    ColliderId, DynamicCollider, PhysMaterialId, QueryFilter, QueryWorld, Shape, SpatialQuery,
+};
 use ss2_physics::spatial::{Layers, TriMesh};
 use ss2_sim::{EntityId, Record, RecordValue, Transform};
 
@@ -941,4 +943,77 @@ fn a_character_carries_a_crate_and_drops_it_when_it_dies() {
     assert!(!world.is_item_held(crate_));
     let body = world.props[&crate_].loose.expect("a body of its own");
     assert!(body.is_awake() && !world.props[&crate_].carried);
+}
+
+#[test]
+fn a_prop_of_a_model_stored_in_the_world_has_its_hulls_and_is_free() {
+    let bytes = crate::prop_hulls::tests::world_with_a_model();
+    let parsed = ss2_sim::wld_records::ParsedWld::parse(&bytes).unwrap();
+    let record = Record {
+        placement: Some(Transform::from_translation([3.0, 0.0, 0.0])),
+        ..Record::new(1, "SPropEntity")
+    }
+    .member("SPropEntity", "200", RecordValue::Ref(Some(9)));
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(std::slice::from_ref(&record));
+    let id = report.entities[0].1.unwrap();
+    world.collect_in_world_mechanisms(&[record], &parsed);
+    let mut prop = world.props.remove(&id).unwrap();
+    world.fit_prop(&mut prop);
+    // A mass and a body part, as a free prop has.
+    prop.mass = 1.0;
+    for hull in &mut prop.hulls {
+        hull.body = true;
+    }
+    assert_eq!(prop.hulls.len(), 2);
+    assert!((prop.hulls[1].position - Vec3::new(3.0, 1.25, 0.0)).length() < 1e-5);
+    assert!(world.prop_is_free(&prop), "it moves like any other prop");
+    assert_eq!(prop.model_key().as_deref(), Some("\nworld#9"));
+    world.props.insert(id, prop);
+    assert_eq!(
+        world.in_world_prop_models().into_iter().collect::<Vec<_>>(),
+        [(9, "\nworld#9".to_string())]
+    );
+}
+
+#[test]
+fn a_prop_active_on_start_falls_only_when_nothing_holds_it_up() {
+    let active =
+        |id, at: [f32; 3], value| prop(id, at).member("SPropEntity", "53", RecordValue::Int(value));
+    // One in the air, one in the air but not active, one on the first floor below.
+    let (mut world, ids) = world_with(
+        &[
+            active(1, [0.0, 3.0, 0.0], 1),
+            active(2, [5.0, 3.0, 0.0], 0),
+            active(3, [10.0, 0.05, 0.0], 1),
+        ],
+        &[(CRATE, data(10, 0, Substitute::None))],
+    );
+    for id in &ids {
+        world.props.get_mut(id).unwrap().mass = 10.0;
+    }
+    let mut physics = QueryWorld::new();
+    physics.set_dynamic(vec![DynamicCollider {
+        id: ColliderId(999),
+        layers: Layers::BODY,
+        shape: Shape::Box {
+            half_extents: Vec3::new(20.0, 0.5, 20.0),
+        },
+        position: Vec3::new(0.0, -0.5, 0.0),
+        material: PhysMaterialId::default(),
+    }]);
+    world.wake_active_props(&physics);
+    assert!(world.props[&ids[0]].loose.is_some_and(|b| b.is_awake()));
+    assert!(world.props[&ids[1]].loose.is_none());
+    assert!(world.props[&ids[2]].loose.is_none());
+}
+
+#[test]
+fn a_record_s_pose_animation_keys_its_hulls() {
+    let posed = prop(1, [0.0; 3]).member("SPropEntity", "24", RecordValue::Text("Pose01".into()));
+    let (world, ids) = world_with(&[posed], &[]);
+    assert_eq!(
+        world.props[&ids[0]].mechanism_key(),
+        Some((CRATE.to_string(), format!("{DEFAULT_MECHANISM}\nPose01")))
+    );
 }

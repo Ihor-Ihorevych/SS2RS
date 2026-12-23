@@ -55,6 +55,12 @@ For a reimplementation: keep the **key → default text** mapping, load translat
 
 Read from the engine's behaviour (medium confidence): every text in the game's code is written `"<Key>=<English text>"`. A lookup cuts the key at the first `=`, drops a leading `DTRS`, `ETRS` or `TTRS:`, and searches the loaded tables; no hit gives the text after the `=`. The tables are the `*.tbl` files of `Content/SeriousSam2/Locales/` (the files below `Locales/<locale>/` when the `str_strCurrentLocale` option of `Sam2.ini` names a locale; empty by default). A table is text with a header, an entry count and `key=text` lines in which `\n` is a line break. No `.tbl` is in the retail install. Our reader is `ss2_ui::l10n` and `ss2-app`'s `strings.rs`.
 
+## Update (T10-085): which language, and the keys the menus use
+
+The original asks the system for the abbreviated language name of the user's locale (`ENU`, `DEU`) and looks for a folder of `Locales/` with that name, then for one that shares its leading letters (medium confidence; how many letters is not certain). With a locale set, a file is read from `Locales/<locale>/<full path>` when it is there, else from the base tree.
+
+Ours (`ss2-app`'s `strings.rs`, `ss2_vfs::LocalizedVfs`): the options row, else `str_strCurrentLocale`, else the system's language (exact folder name, else its first two letters); `english` asks for `enu`. The overlay is applied to `.dsc`, `.crt` and `.srt` only. The menu screens' keys that our menus use are listed in `ss2_ui`'s `menu_strings.rs`. Our own strings (`SS2RS*` keys) come with the build (`own_deu.txt`, German only). No language folder of the retail install has fonts.
+
 ## Reader invariants
 
 1. `CTransString`: two strings; an empty default text is valid.
