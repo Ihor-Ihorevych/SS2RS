@@ -35,6 +35,7 @@ mod author.
 
 ### Fixed
 
+- The weapon in your hands moves smoothly from one animation to the next instead of jumping after a shot, a reload or a draw.
 - Rolling balls that are thrown into the level (Land of Giants, Chan's palace, Sky Islands) fly out of their launcher and roll on where they land, instead of dropping where they appear.
 - Third-person view: shots go to the enemy under the crosshair, not below him when the wall behind is far away, and the camera no longer looks through closed doors and big props.
 - Co-op: Yollanda and Serious Sammy cry out, jump and breathe with a woman's voice instead of Sam's; a mod's character uses its own.

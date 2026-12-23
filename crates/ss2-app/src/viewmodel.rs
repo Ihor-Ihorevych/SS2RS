@@ -39,7 +39,8 @@
 //! **What it plays** (T09-155, [`WeaponViewModel::set_state`]): its idle loop; `Activate` as it comes up and
 //! the same backwards as it goes down; `Boring...` and `Reload` in those states; `Fire...` for a shot. The
 //! saw's blades and the minigun's and beam gun's barrels turn with the spin-up. A weapon's hand is a further
-//! mesh of the same model and is drawn with it.
+//! mesh of the same model and is drawn with it. The idle loop, the bored clip, the reload and the put-down come in
+//! over [`BLEND`] from the pose before them; a draw and a shot start at once (T09-188, [`Motion`]).
 //!
 //! **Charging** (T09-187): while the zap gun, the grenade launcher or the cannon charges, its model shakes and
 //! is drawn back, and comes forward again in the recoil (`docs/re/weapon-view.md` section 2,
@@ -58,10 +59,10 @@ use ss2_game::weapon_state::{ChargeClock, WeaponState};
 use ss2_render::{Renderer, SkinnedDraw, SkinnedMeshHandle, TextureHandle, ViewModel};
 use ss2_render_api::Aabb;
 use ss2_render_api::scene_data::{MaterialData, TextureData};
-use ss2_render_api::skinning::attachment_transform;
+use ss2_render_api::skinning::{BoneTransform, SkeletonData, attachment_transform};
 use ss2_vfs::{Vfs, VfsPath};
 use ss2_world::load::{LoadOptions, load_standalone_model};
-use ss2_world::scene::{AnimationPlayer, PlayMode, SkinnedModelData};
+use ss2_world::scene::{AnimationPlayer, PlayMode, SkeletalAnimation, SkinnedModelData};
 
 use crate::beam_view::BeamModel;
 use crate::level_session::{
@@ -287,7 +288,7 @@ pub(crate) struct WeaponViewModel {
     textures: Vec<TextureHandle>,
     materials: Vec<MaterialData>,
     view: WeaponView,
-    player: AnimationPlayer,
+    motion: Motion,
     /// The first animation named "Fire..." (`ss2_game::weapon_data`'s own recoil-animation
     /// fallback convention), with its own length; `None` when the model names none (module docs:
     /// [`note_fired`](WeaponViewModel::note_fired) is then a no-op and [`pose`] always shows the
@@ -296,9 +297,6 @@ pub(crate) struct WeaponViewModel {
     /// The zap gun's second fire clip (`Fire02`): its shots pick one of the two at random
     /// (`CZapGunWeaponEntity::GetRecoilAnim`, T09-480).
     fire_second: Option<u32>,
-    /// How many times as long as its own length the clip of the last shot plays: the shot's recoil duration over the
-    /// clip's length (`DoRecoil`, T09-480). 1 for every other clip.
-    stretch: f32,
     /// Shots so far, for the zap gun's pick of a clip.
     shot_count: u32,
     /// What a shot shows at the muzzle (T04-050, [`crate::muzzle`]).
@@ -307,8 +305,6 @@ pub(crate) struct WeaponViewModel {
     displacement: Vec3,
     /// The weapon's state when last told ([`WeaponViewModel::set_state`]).
     state: Option<WeaponState>,
-    /// `player` runs from its end to its start (the put-down).
-    backwards: bool,
     spin: Spin,
     /// The left hand's weapon.
     left: bool,
@@ -317,6 +313,86 @@ pub(crate) struct WeaponViewModel {
     /// Widens or narrows this weapon so that it looks as with its own field of view in a pass drawn with
     /// another's.
     squeeze: f32,
+}
+
+/// How long a clip that is blended in takes, seconds.
+const BLEND: f32 = 0.2;
+
+/// What the weapon's model plays.
+#[derive(Clone)]
+struct Motion {
+    player: AnimationPlayer,
+    /// How many times as long as its own length the clip of the last shot plays: the shot's recoil duration over the
+    /// clip's length (`DoRecoil`, T09-480). 1 for every other clip.
+    stretch: f32,
+    /// `player` runs from its end to its start (the put-down).
+    backwards: bool,
+    /// The pose the clip comes in from over [`BLEND`], and since when.
+    from: Option<(Vec<BoneTransform>, f32)>,
+}
+
+/// `from` moved `t` (0 to 1) of the way to `to`, bone by bone.
+fn mix(from: &[BoneTransform], to: &mut [BoneTransform], t: f32) {
+    for (to, from) in to.iter_mut().zip(from) {
+        to.rotation = from.rotation.slerp(to.rotation, t);
+        to.translation = from.translation.lerp(to.translation, t);
+    }
+}
+
+impl Motion {
+    /// `player` from its start, at once.
+    fn new(player: AnimationPlayer) -> Self {
+        Self {
+            player,
+            stretch: 1.0,
+            backwards: false,
+            from: None,
+        }
+    }
+
+    /// The parent-relative pose at `time`. A clip played once gives way to `idle` when it is over: the idle clip
+    /// starts then and comes in over [`BLEND`].
+    fn pose(
+        &self,
+        skeleton: &SkeletonData,
+        clips: &[SkeletalAnimation],
+        idle: AnimationPlayer,
+        time: f32,
+    ) -> Vec<BoneTransform> {
+        let play = |player: AnimationPlayer, time: f32| {
+            let Some(clip) = clips.get(player.animation as usize) else {
+                return skeleton.rest_pose();
+            };
+            let since = time - player.start;
+            match player.mode {
+                _ if self.backwards => clip.local_pose_once(skeleton, clip.duration - since),
+                PlayMode::Once => clip.local_pose_once(skeleton, since / self.stretch),
+                PlayMode::Loop => clip.local_pose(skeleton, since),
+            }
+        };
+        let end = clips
+            .get(self.player.animation as usize)
+            .filter(|_| !self.backwards && self.player.mode == PlayMode::Once)
+            .map(|clip| self.player.start + clip.duration * self.stretch)
+            .filter(|end| time >= *end);
+        let (mut pose, from) = if let Some(end) = end {
+            let mut idle = idle;
+            if idle.mode == PlayMode::Loop {
+                idle.start = end;
+            }
+            let last = (time - end < BLEND).then(|| (play(self.player, end), end));
+            (play(idle, time), last)
+        } else {
+            (play(self.player, time), self.from.clone())
+        };
+        if let Some((from, since)) = from {
+            let t = (time - since) / BLEND;
+            if (0.0..1.0).contains(&t) {
+                mix(&from, &mut pose, t);
+            }
+        }
+        pose
+    }
 }
 
 /// The turning parts of a spinning weapon.
@@ -369,7 +445,7 @@ pub(crate) struct Posed<'a> {
 
 impl ViewModelSlots for Posed<'_> {
     fn shot_stretch(&self) -> f32 {
-        self.model.stretch
+        self.model.motion.stretch
     }
 
     fn shots(&self) -> &WeaponShots {
@@ -433,36 +509,21 @@ impl WeaponViewModel {
         self.view.fov(self.two)
     }
 
-    /// The animation player in force at `time`: what was started while it runs, else the idle one.
-    fn player_at(&self, time: f32) -> AnimationPlayer {
-        let finished = !self.backwards
-            && self.player.mode == PlayMode::Once
-            && self
-                .skinned
-                .animations
-                .get(self.player.animation as usize)
-                .is_some_and(|a| time - self.player.start >= a.duration * self.stretch);
-        if finished {
-            self.skinned.default_player()
-        } else {
-            self.player
-        }
+    /// The parent-relative pose at `time`, without the turning parts' turn.
+    fn local_pose(&self, time: f32) -> Vec<BoneTransform> {
+        let model = &self.skinned;
+        self.motion.pose(
+            &model.skeleton,
+            &model.animations,
+            model.default_player(),
+            time,
+        )
     }
 
     /// The bone palette at `time`, the turning parts where they have got to.
     fn palette(&self, time: f32) -> Vec<Mat4> {
         let skeleton = &self.skinned.skeleton;
-        let player = self.player_at(time);
-        let mut local = match self.skinned.animations.get(player.animation as usize) {
-            Some(a) if self.backwards => {
-                a.local_pose_once(skeleton, a.duration - (time - player.start))
-            }
-            Some(a) if player.mode == PlayMode::Once => {
-                a.local_pose_once(skeleton, (time - player.start) / self.stretch)
-            }
-            Some(a) => a.local_pose(skeleton, time - player.start),
-            None => skeleton.rest_pose(),
-        };
+        let mut local = self.local_pose(time);
         for &(bone, factor) in &self.spin.bones {
             if let Some(part) = local.get_mut(bone) {
                 part.rotation *= Quat::from_rotation_z(self.spin.angle * factor);
@@ -488,7 +549,7 @@ impl WeaponViewModel {
         if self.state == Some(state) {
             return;
         }
-        self.state = Some(state);
+        let before = self.state.replace(state);
         let once = match state {
             WeaponState::BringingUp | WeaponState::PuttingDown => self.animation("Activate"),
             WeaponState::Boring => self.animation("Boring"),
@@ -496,14 +557,18 @@ impl WeaponViewModel {
             _ => None,
         };
         if let Some(animation) = once {
-            self.player = AnimationPlayer::once(animation, time);
-            self.stretch = 1.0;
-            self.backwards = state == WeaponState::PuttingDown;
-        } else if self.backwards || matches!(state, WeaponState::Charging | WeaponState::SpinFiring)
+            // A weapon that comes up starts at once.
+            let from = (state != WeaponState::BringingUp).then(|| (self.local_pose(time), time));
+            self.motion = Motion {
+                backwards: state == WeaponState::PuttingDown,
+                from,
+                ..Motion::new(AnimationPlayer::once(animation, time))
+            };
+        } else if self.motion.backwards
+            || (before == Some(WeaponState::Boring) && state != WeaponState::Idle)
         {
-            self.player = self.skinned.default_player();
-            self.stretch = 1.0;
-            self.backwards = false;
+            // The trigger ends the bored clip at once.
+            self.motion = Motion::new(self.skinned.default_player());
         }
     }
 
@@ -532,9 +597,10 @@ impl WeaponViewModel {
                 .animations
                 .get(animation as usize)
                 .map_or(0.0, |a| a.duration);
-            self.player = AnimationPlayer::once(animation, time);
-            self.stretch = fire_stretch(length, recoil);
-            self.backwards = false;
+            self.motion = Motion {
+                stretch: fire_stretch(length, recoil),
+                ..Motion::new(AnimationPlayer::once(animation, time))
+            };
         }
     }
 }
@@ -712,7 +778,6 @@ pub(crate) fn load_hand_viewmodel(
     };
     Some(WeaponViewModel {
         state: None,
-        backwards: false,
         spin,
         shots,
         skinned,
@@ -720,10 +785,9 @@ pub(crate) fn load_hand_viewmodel(
         textures,
         materials: built.materials,
         view,
-        player,
+        motion: Motion::new(player),
         fire,
         fire_second,
-        stretch: 1.0,
         shot_count: 0,
         displacement: Vec3::ZERO,
         left,
@@ -805,6 +869,59 @@ mod tests {
 
     /// T09-480: the zap gun's tap (clip 0.495 s, recoil 0.25 s) plays twice as fast; the auto shotgun's clip
     /// (0.833 s in 1.0 s) plays slower; a clip with no usable length or recoil keeps its own.
+    /// T09-188: a shot starts at once, the idle clip comes in over 0.2 s after it, and so does a put-down.
+    #[test]
+    fn the_idle_clip_comes_in_over_a_fifth_of_a_second_after_a_shot() {
+        use ss2_render_api::skinning::SkeletonBone;
+        use ss2_world::scene::{AnimKey, BoneTrack};
+        let skeleton = SkeletonData::new(vec![SkeletonBone {
+            id: 0,
+            inverse_bind: Mat4::IDENTITY,
+            parent: None,
+            rest: BoneTransform::IDENTITY,
+        }])
+        .unwrap();
+        let clip = |name: &str, keys: &[(f32, f32)]| SkeletalAnimation {
+            name: name.into(),
+            duration: 1.0,
+            tracks: vec![BoneTrack {
+                bone: 0,
+                translations: keys
+                    .iter()
+                    .map(|&(time, x)| AnimKey {
+                        time,
+                        value: [x, 0.0, 0.0],
+                    })
+                    .collect(),
+                rotations: Vec::new(),
+            }],
+        };
+        let clips = [
+            clip("Idle", &[(0.0, 0.0)]),
+            clip("Fire", &[(0.0, 2.0), (1.0, 4.0)]),
+        ];
+        let idle = AnimationPlayer::looping(0, 0.0);
+        let x = |m: &Motion, time: f32| m.pose(&skeleton, &clips, idle, time)[0].translation.x;
+        // Stretched to half a second, from 10 s on.
+        let shot = Motion {
+            stretch: 0.5,
+            ..Motion::new(AnimationPlayer::once(1, 10.0))
+        };
+        assert_eq!(x(&shot, 10.0), 2.0, "at once");
+        assert!((x(&shot, 10.25) - 3.0).abs() < 1e-4);
+        assert!((x(&shot, 10.6) - 2.0).abs() < 1e-3, "half way to idle");
+        assert_eq!(x(&shot, 10.75), 0.0);
+        // Put down from the idle pose: backwards, from the clip's end.
+        let down = Motion {
+            backwards: true,
+            from: Some((skeleton.rest_pose(), 10.0)),
+            ..Motion::new(AnimationPlayer::once(1, 10.0))
+        };
+        assert_eq!(x(&down, 10.0), 0.0);
+        assert!((x(&down, 10.1) - 1.9).abs() < 1e-3);
+        assert!((x(&down, 10.5) - 3.0).abs() < 1e-3);
+    }
+
     #[test]
     fn a_fire_clip_is_stretched_to_the_recoil() {
         assert!((fire_stretch(0.495, 0.25) - 0.505).abs() < 0.001);
