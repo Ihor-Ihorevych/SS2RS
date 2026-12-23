@@ -899,8 +899,8 @@ fn death_from_an_enemy_attack_respawns_with_the_chapters_start_values() {
 /// T09-002: with only one life, a fatal hit is a game over, not a respawn — the player stays dead
 /// and put where they died (`crate::rules::SinglePlayerCampaign::on_player_death`,
 /// `docs/re/chapter-restore-players.md` §2.2's "no lives left" reading) until
-/// [`PlaySession::continue_after_game_over`] (boot type 4) gives a fresh set of lives and respawns
-/// at the chapter's start values.
+/// [`PlaySession::continue_after_game_over`] respawns them at the chapter's start values, without
+/// lives.
 #[test]
 fn running_out_of_lives_is_a_game_over_not_a_respawn_and_continuing_recovers() {
     let mut s = session();
@@ -951,14 +951,26 @@ fn running_out_of_lives_is_a_game_over_not_a_respawn_and_continuing_recovers() {
         Some(crate::chapter_start::PlayerBoot::Continue)
     );
     assert!(!s.game_over());
-    assert_eq!(
-        s.game_mode().lives_left(),
-        Some(1),
-        "boot type 4: back to the cap"
-    );
+    assert_eq!(s.game_mode().lives_left(), Some(0), "he goes on with none");
     assert!(s.vitals().is_alive());
     assert_eq!((s.health(), s.armor()), (60.0, 20.0));
     assert_eq!(s.feet(), start);
+
+    // T09-802: the statistics stand still from here, and a death is always a respawn.
+    let before = s.stats();
+    for _ in 0..30 {
+        s.update(&PlayInput::default(), DT);
+    }
+    s.game_mode_mut().add_score(50_000);
+    s.game_mode_mut().grant_life(1);
+    assert_eq!(s.stats().time, before.time);
+    assert_eq!(s.stats().score, before.score);
+    assert_eq!(s.game_mode().lives_left(), Some(0));
+    assert_eq!(
+        s.game_mode_mut().on_player_death(),
+        crate::rules::DeathOutcome::Respawn
+    );
+    assert!(!s.game_over());
 }
 
 /// Two identical sessions run through the same lethal, lives-exhausting sequence must end in the
