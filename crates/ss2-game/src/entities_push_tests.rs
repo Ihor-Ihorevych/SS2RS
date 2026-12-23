@@ -118,6 +118,22 @@ fn a_shot_knocks_a_crate_along_the_floor() {
 }
 
 #[test]
+fn a_tick_notes_what_each_props_collider_is_made_of() {
+    let (mut world, physics, ids) = world(&[prop(1, [0.0, 0.5, 0.0], BOX)]);
+    let ice = crate::free_body::Surface {
+        friction: 0.173,
+        bounce: 0.548,
+    };
+    world.model_surfaces.insert(BOX.into(), ice);
+    world.step_items(&physics, DT);
+    let collider = DamageTarget::collider_id(&world.props[&ids[0]]);
+    let met = world
+        .surfaces
+        .met(Some(collider), ss2_physics::query::PhysMaterialId(0));
+    assert_eq!(met, ice);
+}
+
+#[test]
 fn the_floors_friction_decides_whether_he_can_push_a_prop() {
     let (mut world, mut physics, ids) = world(&[prop(2, [0.0, 0.5, 0.0], HEAVY)]);
     // 600 kg under 30 m/s2 against his 7,500 N: it moves under a coefficient of 0.41.

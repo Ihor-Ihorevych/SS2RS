@@ -180,7 +180,6 @@ pub struct SurfaceTable {
     #[serde(skip)]
     colliders: std::collections::BTreeMap<ColliderId, Surface>,
     /// The surfaces of the movers' parts, by part (each part has several colliders).
-    #[serde(skip)]
     parts: Vec<Surface>,
 }
 
