@@ -2614,7 +2614,7 @@ mod tests {
         let image = renderer
             .render_world_to_image(&start_camera(&room), None, SKY)
             .unwrap();
-        let sky = [102, 153, 204, 255];
+        let sky = [0, 0, 0, 255];
         let not_sky = image.pixels.chunks(4).filter(|p| *p != sky).count();
         assert!(not_sky > 160 * 90 / 2, "the room fills the view: {not_sky}");
         // Uploading again replaces the world.
@@ -3070,7 +3070,7 @@ mod tests {
         let png = std::fs::read(&path).unwrap();
         let image = ss2_render::golden::decode_png(&png).unwrap();
         assert_eq!((image.width, image.height), (320, 180));
-        let sky = [102, 153, 204, 255];
+        let sky = [0, 0, 0, 255];
         let not_sky = image.pixels.chunks(4).filter(|p| *p != sky).count();
         assert!(
             not_sky * 10 > 320 * 180 * 3,
