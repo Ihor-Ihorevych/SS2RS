@@ -357,9 +357,9 @@ pub const CIRCLE_WALL_HIT_DEBOUNCE: f32 = 1.0;
 
 /// What a [`crate::movers::MoverKind::CircleAroundFoe`] mover keeps besides its direction
 /// (`mc_tmLastDirectionChange`, `mc_fCirclingRnd`, `mc_tmLastWallHitTime`; T09-064): the time of
-/// its last turn round, the draw that sets the next one, and the time of the last wall hit that
-/// turned it. A circling puppet turns round every `Min + (Max - Min) x draw` seconds (the band's
-/// mover gives the two times) and when a wall stops it, at most once a second.
+/// its last turn round, the draw that sets the next one, and the time of the last wall hit. A
+/// circling puppet turns round every `Min + (Max - Min) x draw` seconds (the mover gives the two
+/// times) and when a wall stops it after more than a second without a hit.
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct CircleClock {
@@ -370,30 +370,28 @@ pub struct CircleClock {
     pub changed_at: f32,
     /// `mc_fCirclingRnd`: the draw in `[0, 1)` that places the next turn between the two times.
     pub draw: f32,
-    /// `mc_tmLastWallHitTime`: when a wall last turned the mover round, `None` before the first.
+    /// `mc_tmLastWallHitTime`: when a wall last stopped the puppet, `None` before the first.
     pub wall_hit_at: Option<f32>,
 }
 
-impl Blackboard {
-    /// One step of a circling mover's turning clock (T09-064, `CMCCircleAroundFoe::MoveCharacter`
-    /// after `FirstTimeExecuted`): the first step starts the clock and draws; later, once more than
-    /// `Min + (Max - Min) x draw` seconds have passed since the last turn and both times are above
-    /// zero (`flip`), the mover turns round (`mc_bCircleRight` flips), the clock restarts and a new
-    /// draw is made. Does nothing while the brain's mover is not a circling one.
-    pub fn tick_circling(
+impl CircleClock {
+    /// One step of the turning clock of the mover that started at `started`
+    /// (`CMCCircleAroundFoe::MoveCharacter`): the first step starts the clock and draws; later, once
+    /// more than `Min + (Max - Min) x draw` seconds have passed since the last turn and both times
+    /// are above zero (`flip`), `circle_right` flips, the clock restarts and a new draw is made.
+    pub fn tick(
         &mut self,
+        circle_right: &mut bool,
+        started: f32,
         flip: Option<(f32, f32)>,
         now: f32,
-        rng: &mut dyn crate::action_select::UnitRng,
+        draw: &mut dyn FnMut() -> f32,
     ) {
-        let crate::movers::MoverKind::CircleAroundFoe { circle_right } = &mut self.mover else {
-            return;
-        };
-        if self.circle.for_mover != Some(self.mover_started) {
-            self.circle = CircleClock {
-                for_mover: Some(self.mover_started),
+        if self.for_mover != Some(started) {
+            *self = Self {
+                for_mover: Some(started),
                 changed_at: now,
-                draw: rng.next_unit(),
+                draw: draw(),
                 wall_hit_at: None,
             };
             return;
@@ -401,26 +399,50 @@ impl Blackboard {
         if let Some((min, max)) = flip
             && min > 0.0
             && max > 0.0
-            && now - self.circle.changed_at > min + (max - min) * self.circle.draw
+            && now - self.changed_at > min + (max - min) * self.draw
         {
             *circle_right = !*circle_right;
-            self.circle.changed_at = now;
-            self.circle.draw = rng.next_unit();
+            self.changed_at = now;
+            self.draw = draw();
         }
     }
 
-    /// A wall stopped the puppet (`CMCCircleAroundFoe::OnWallHit`): a circling mover turns round
-    /// when more than [`CIRCLE_WALL_HIT_DEBOUNCE`] seconds have passed since the last wall hit that
-    /// turned it (the first always does). Does nothing while the mover is not a circling one.
-    pub fn circle_wall_hit(&mut self, now: f32) {
-        if let crate::movers::MoverKind::CircleAroundFoe { circle_right } = &mut self.mover
-            && self
-                .circle
-                .wall_hit_at
-                .is_none_or(|at| now - at > CIRCLE_WALL_HIT_DEBOUNCE)
+    /// A wall stopped the puppet (`CMCCircleAroundFoe::OnWallHit`): `circle_right` flips when more
+    /// than [`CIRCLE_WALL_HIT_DEBOUNCE`] seconds have passed since the previous wall hit (the first
+    /// always flips). Every hit is remembered, so a puppet that stays against a wall turns once.
+    pub fn wall_hit(&mut self, circle_right: &mut bool, now: f32) {
+        if self
+            .wall_hit_at
+            .is_none_or(|at| now - at > CIRCLE_WALL_HIT_DEBOUNCE)
         {
             *circle_right = !*circle_right;
-            self.circle.wall_hit_at = Some(now);
+        }
+        self.wall_hit_at = Some(now);
+    }
+}
+
+impl Blackboard {
+    /// One step of the turning clock of the brain's circling mover (T09-064,
+    /// [`CircleClock::tick`]). Does nothing while the brain's mover is not a circling one.
+    pub fn tick_circling(
+        &mut self,
+        flip: Option<(f32, f32)>,
+        now: f32,
+        rng: &mut dyn crate::action_select::UnitRng,
+    ) {
+        if let crate::movers::MoverKind::CircleAroundFoe { circle_right } = &mut self.mover {
+            self.circle
+                .tick(circle_right, self.mover_started, flip, now, &mut || {
+                    rng.next_unit()
+                });
+        }
+    }
+
+    /// A wall stopped the puppet: the brain's circling mover takes it ([`CircleClock::wall_hit`]).
+    /// Does nothing while the mover is not a circling one.
+    pub fn circle_wall_hit(&mut self, now: f32) {
+        if let crate::movers::MoverKind::CircleAroundFoe { circle_right } = &mut self.mover {
+            self.circle.wall_hit(circle_right, now);
         }
     }
 }
@@ -1913,8 +1935,13 @@ mod tests {
         assert!(!right_of(&bb), "half a second later: ignored");
         bb.circle_wall_hit(6.1);
         assert!(
+            !right_of(&bb),
+            "0.6 s after the last hit: still the same contact"
+        );
+        bb.circle_wall_hit(7.2);
+        assert!(
             right_of(&bb),
-            "more than a second after the first: turned again"
+            "more than a second without a hit: turned again"
         );
     }
 

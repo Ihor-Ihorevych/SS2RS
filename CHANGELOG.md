@@ -41,6 +41,7 @@ mod author.
 
 ### Fixed
 
+- Enemies that a level's tactic sends circling around you no longer all start the same way round, some turn back from time to time and at a wall, and a circling enemy held against a wall no longer swings back and forth every second.
 - NETRICSA's first message of a chapter is heard again when the chapter starts over after a death.
 - A level's command to a group of enemies reaches the rest of the group when some of them are dead already.
 - The zixie of 2_3 who brings a crate carries it.

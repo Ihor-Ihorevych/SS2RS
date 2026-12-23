@@ -7027,7 +7027,7 @@ impl GameplayWorld {
                 // T09-064: a circling puppet that a wall stopped turns round (`OnWallHit`;
                 // stand-in: the wall the ground step met, `Ground::last_block`).
                 if puppet.ground.last_block().is_some() {
-                    puppet.blackboard.circle_wall_hit(now);
+                    puppet.circle_wall_hit(now);
                 }
                 landed
             } else {

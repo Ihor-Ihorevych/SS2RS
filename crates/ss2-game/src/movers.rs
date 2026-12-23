@@ -22,12 +22,9 @@
 //! itself, and the navigation mover that answers it (T09-045), are `crate::navigation`'s: the
 //! caller asks it first each tick and only runs [`steer`] when navigation leaves the mover alone.
 //!
-//! **No tactics, no `.cb` reader, so always the band branch**: `CMCCircleAroundFoe`'s and
-//! `CMCStayInArea`'s own "tactic mover" case (`behavior-mover-steering.md` sections 3 and 4: a
-//! tactic mover reads its *own* stored `mc_fInnerRange`/`mc_fOuterRange` instead of the band's)
-//! never applies here — every band this crate ever builds comes from
-//! `crate::enemy_attacks::EnemyAttackProfile::bands` (T09-042), so `circle_around_foe` and
-//! `stay_in_area` always take the band's own `[start, end]`/area ratio.
+//! **Band or tactic ranges**: a tactic's circle or stay-in-area mover reads its own stored
+//! `mc_fInnerRange`/`mc_fOuterRange` instead of the band's (`behavior-mover-steering.md` sections 3
+//! and 4); the caller puts whichever applies in [`MoverContext::band_start`]/`band_end`.
 //!
 //! **Global game parameters hard-coded, not read**: `ggp_fCircleAroundFoeCoreRatio` (0.5),
 //! `ggp_fStayInAreaCoreRatio` (0.5) and `ggp_fStayInAreaShellRatio` (0.25) are
@@ -39,10 +36,9 @@
 //!
 //! **No per-mover config for these six classes without a `.cb`/tactic/`.ep` reader**:
 //! `circle_around_foe` itself never changes `circle_right`; the turn round on a clock
-//! (`en_fChangeDirectionTimeMin`/`Max`) and on a wall hit (`OnWallHit`) are the blackboard's
-//! ([`crate::ai::Blackboard::tick_circling`], [`crate::ai::Blackboard::circle_wall_hit`], T09-064)
-//! for a band's mover, the times coming from the behaviour file; a tactic's own circling mover
-//! keeps its way (T09-485). `CMCPatternMoving`'s own graphs (`pm_pgrHAngleMin`/`Max`,
+//! (`en_fChangeDirectionTimeMin`/`Max`) and on a wall hit (`OnWallHit`) are
+//! [`crate::ai::CircleClock`]'s, kept by the blackboard for a band's mover (T09-064) and by the
+//! tactic's run for a tactic's own (T09-485). `CMCPatternMoving`'s own graphs (`pm_pgrHAngleMin`/`Max`,
 //! `pm_pgrPatternMultiplier`) are a plain sine of one fixed scale given by the caller
 //! ([`MoverKind::PatternMoving::scale_degrees`]), with no area-ratio/distance multiplier term.
 //!
@@ -262,8 +258,8 @@ pub fn circle_radius(start: f32, end: f32, rnd: f32) -> f32 {
 }
 
 /// `CMCCircleAroundFoe` (section 3): converges on [`circle_radius`] around the foe while
-/// advancing one step along the circle per tick; always a run-through point. `en_fRnd`'s own
-/// direction-change timer and `OnWallHit` are not implemented (module docs).
+/// advancing one step along the circle per tick; always a run-through point. The turn round
+/// (`circle_right`) is [`crate::ai::CircleClock`]'s.
 fn circle_around_foe(ctx: &MoverContext, circle_right: bool) -> SteerOutput {
     let radius = circle_radius(ctx.band_start, ctx.band_end, ctx.puppet_rnd);
     let step_len = ctx.speed * ctx.period;
