@@ -1154,6 +1154,39 @@ mod tests {
         w
     }
 
+    /// T07-062: a flying sphere meets a double-sided surface from behind, where a ray still passes.
+    #[test]
+    fn a_flying_sphere_meets_the_back_of_a_double_sided_face_and_a_ray_does_not() {
+        let v = [
+            Vec3::new(-5.0, 0.0, -5.0),
+            Vec3::new(5.0, 0.0, -5.0),
+            Vec3::new(5.0, 0.0, 5.0),
+            Vec3::new(-5.0, 0.0, 5.0),
+        ];
+        let mut mesh = TriMesh::new(&v, &[0, 2, 1, 0, 3, 2]).unwrap();
+        mesh.set_one_sided(vec![true, true]);
+        mesh.set_double_sided(vec![false, true]);
+        let mut w = QueryWorld::new();
+        w.set_static(mesh, vec![GRASS, METAL]).unwrap();
+        let shot = QueryFilter {
+            front_only: true,
+            ..QueryFilter::default()
+        };
+        for (at, stops) in [
+            (Vec3::new(2.0, 0.0, -2.0), false),
+            (Vec3::new(-2.0, 0.0, 2.0), true),
+        ] {
+            let (from, way) = (at - Vec3::Y * 2.0, Vec3::Y * 4.0);
+            let ball = Shape::Sphere { radius: 0.1 };
+            let cast = w.shapecast(&ball, from, way, &shot).unwrap();
+            assert_eq!(cast.is_some(), stops, "{at}");
+            assert!(
+                w.raycast(&Ray::new(from, way).unwrap(), 4.0, &shot)
+                    .is_none()
+            );
+        }
+    }
+
     /// T07-062: a shot passes a one-sided wall from behind, and only a shot does.
     #[test]
     fn a_shot_passes_the_back_of_a_one_sided_face_and_nothing_else_does() {

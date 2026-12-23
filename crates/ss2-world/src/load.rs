@@ -4194,8 +4194,14 @@ fn surfaces_of_mesh(mesh: &CollisionMesh) -> CollisionSurfaces {
         out.triangles = triangles;
     }
     // Also those whose surface is flagged double-sided: the original's bullet does not look at the flag. Its flying
-    // projectiles do; a stand-in, for 84 triangles of the seven levels looked at.
+    // projectiles do (84 triangles of the seven levels looked at).
     out.one_sided = vec![true; mesh.triangle_count()];
+    let double: Vec<bool> = (0..mesh.triangle_count())
+        .map(|t| mesh.surface_of(t).is_some_and(|s| s.double_sided))
+        .collect();
+    if double.contains(&true) {
+        out.double_sided = double;
+    }
     out
 }
 

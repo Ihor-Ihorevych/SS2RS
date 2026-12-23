@@ -1012,6 +1012,8 @@ pub struct TriMesh {
     layers: Vec<Layers>,
     /// The triangles that stop a shot at their front only ([`TriMesh::set_one_sided`]); empty: none.
     one_sided: Vec<bool>,
+    /// The one-sided triangles a moving shape touches from both sides ([`TriMesh::set_double_sided`]); empty: none.
+    double_sided: Vec<bool>,
     bvh: Bvh<u32>,
     dropped_degenerate: usize,
 }
@@ -1055,6 +1057,7 @@ impl TriMesh {
             triangles,
             layers,
             one_sided: Vec::new(),
+            double_sided: Vec::new(),
             bvh: Bvh::build(Vec::new()),
             dropped_degenerate,
         };
@@ -1125,6 +1128,13 @@ impl TriMesh {
     /// sides, and a triangle without an entry has two.
     pub fn set_one_sided(&mut self, one_sided: Vec<bool>) {
         self.one_sided = one_sided;
+    }
+
+    /// Say which triangles' surfaces are double-sided, one entry per triangle (T07-062). Such a triangle of those
+    /// [`TriMesh::set_one_sided`] names still lets a ray pass from behind, but [`TriMesh::sweep_sphere_front`] touches
+    /// it from both sides: the original turns it towards whatever body meets it.
+    pub fn set_double_sided(&mut self, double_sided: Vec<bool>) {
+        self.double_sided = double_sided;
     }
 
     /// Whether what comes along `dir` meets triangle `i` from behind, where it has no face.
@@ -1263,7 +1273,8 @@ impl TriMesh {
     }
 
     /// [`TriMesh::sweep_sphere`] for a projectile: a one-sided triangle ([`TriMesh::set_one_sided`]) is touched only
-    /// while the middle of the sphere starts in front of it.
+    /// while the middle of the sphere starts in front of it, unless its surface is double-sided
+    /// ([`TriMesh::set_double_sided`]).
     pub fn sweep_sphere_front(
         &self,
         center: Vec3,
@@ -1278,6 +1289,7 @@ impl TriMesh {
         }
         self.first_touch(center, Vec3::splat(radius), delta, mask, |i, t| {
             let behind = self.one_sided.get(i as usize) == Some(&true)
+                && self.double_sided.get(i as usize) != Some(&true)
                 && t.turned_normal()
                     .try_normalize()
                     .is_some_and(|n| n.dot(center - t.a) < -GIVE);
