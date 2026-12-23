@@ -39,6 +39,7 @@ mod author.
 
 ### Fixed
 
+- You hear enemies and items appear: the short sound the original plays where something is spawned was missing.
 - Destroy what brings the enemies and the fight ends as soon as the last of them is dead, without a wait for the ones that can no longer come.
 - Platforms, bridges and doors that move and stand at an angle are solid exactly where you see them, instead of in a bigger block around them.
 - Android: the game no longer hangs when you swipe it away and open it again, or open it again after EXIT.

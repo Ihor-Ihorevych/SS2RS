@@ -133,6 +133,10 @@ pub(super) struct SpawnExtras {
     pub(super) random_cone: Option<Launcher>,
     /// `en_iAddToY`: metres added to the spawn position of a single-template spawner.
     pub(super) add_to_y: f32,
+    /// `en_bDisableSpawnSound` is stored and not set: whatever it makes is heard as it appears
+    /// ([`crate::world_sounds::SPAWN_SOUND`]).
+    #[serde(default)]
+    pub(super) heard: bool,
 }
 
 /// A spawner's spawn effect configuration (`CSpawnEffectConfiguration`, spec section 6).
@@ -2142,6 +2146,10 @@ impl GameplayWorld {
             },
             random_cone: None,
             add_to_y: 0.0,
+            heard: matches!(
+                record.find(&MemberKey::named("SSpawnerEntity", "en_bDisableSpawnSound")),
+                Some(RecordValue::Int(0))
+            ),
         }
     }
 
@@ -2215,12 +2223,15 @@ impl GameplayWorld {
         }
     }
 
-    /// Every sound file a spawner of the level may play with its spawn effect.
+    /// Every sound file a spawner of the level may play: with its spawn effect, and as what it
+    /// makes appears.
     #[must_use]
     pub fn spawn_effect_sound_files(&self) -> std::collections::BTreeSet<String> {
+        let heard = self.spawner_setups.values().any(|s| s.extras.heard);
         self.spawner_setups
             .values()
             .filter_map(|s| self.spawn_effect(&s.extras)?.sound.clone())
+            .chain(heard.then(|| crate::world_sounds::SPAWN_SOUND.to_owned()))
             .collect()
     }
 
@@ -2334,6 +2345,17 @@ impl GameplayWorld {
         self.spawned_by.insert(id, spawner);
         self.last_spawned.insert(spawner, id);
         self.raise_spawner_event("SpawneeAvailable", spawner);
+        // T06-030: it is heard as it appears, unless the level keeps the spawner quiet.
+        if self
+            .spawner_setups
+            .get(&spawner)
+            .is_some_and(|s| s.extras.heard)
+        {
+            self.sounds.push(crate::world_sounds::WorldSound::Spawned {
+                sound: crate::world_sounds::SPAWN_SOUND.to_owned(),
+                position: origin.position,
+            });
+        }
         Some(id)
     }
 

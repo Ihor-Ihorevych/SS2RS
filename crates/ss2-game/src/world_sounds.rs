@@ -19,6 +19,10 @@ pub const MAX_QUEUED: usize = 256;
 /// The event of a puppet model's sound scheme played when it dies and leaves a body (`PlayDeathSound`).
 pub const DEATH_EVENT: &str = "Death";
 
+/// What is heard where a spawner's enemy or item appears, unless the level keeps that spawner
+/// quiet (1,763 of the campaign's 3,774 are).
+pub const SPAWN_SOUND: &str = "Content/SeriousSam2/Sounds/Vehicles/SpawnPods/SpawnEffect.wav";
+
 /// One thing the game wants heard.
 #[derive(Clone, Debug, PartialEq)]
 pub enum WorldSound {
@@ -29,7 +33,8 @@ pub enum WorldSound {
         /// Where.
         position: Vec3,
     },
-    /// A spawn effect started: its sound, where it plays.
+    /// A spawn effect started, or something a spawner made appeared ([`SPAWN_SOUND`]): the
+    /// sound, where it plays.
     Spawned {
         /// The sound file.
         sound: String,
