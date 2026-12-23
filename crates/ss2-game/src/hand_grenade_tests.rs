@@ -78,6 +78,10 @@ fn the_install_s_own_numbers_are_the_ones_above() {
     want.class.min_power_seeking_ratio = read.class.min_power_seeking_ratio;
     want.class.seeking_angular_velocity_deg = read.class.seeking_angular_velocity_deg;
     want.class.seek = read.class.seek;
+    // T09-065: the file's own push and piercing, which the grenade without a file has none of.
+    assert!(read.class.push.is_some(), "a grenade's blast pushes");
+    want.class.push = read.class.push;
+    want.class.piercing = read.class.piercing;
     assert_eq!(read, want);
     assert_ne!(read.class.source, ProjectileSource::NONE);
 }
