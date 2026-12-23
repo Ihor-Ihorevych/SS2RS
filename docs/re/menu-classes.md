@@ -230,7 +230,7 @@ Ranked by what blocks an implementer; each names the task that will answer it (a
 2. **Which variable each options gadget sets** (video, advanced video, audio, game, controls, profile options; the 15 quality variables are known, most others are not mapped to console variables): T01-196.
 3. **The in-game menu's enable rules, continue, restart and the cheats**: answered in `menu-classes-shell.md` sections 3 and 4 (T01-198).
 4. **Profiles, saves, loads and demos**: answered in `save-game.md` sections 2 and 6 and `menu-classes-play.md` (T01-199).
-5. **Level lists, loading screen and the statistics screen** (level information, thumbnails, the bonus counters): T01-200.
+5. **Level lists, loading screen and the statistics screen**: answered in `menu-classes-play.md` sections 2 and 2.1 (T01-200).
 6. **Multiplayer**: the mapping of every session setting to the session parameters, votes, the server and match list screens: T01-201.
 7. **Xbox Live and the online screens** (15 classes, 234 functions, Xbox only): T01-202. Needed only if the Xbox build is ever a target; the PC build hides their gadgets by the platform mask (`gui.md`).
 8. **Popup details** (timeouts, the progress callbacks, the Large variants): T01-203.

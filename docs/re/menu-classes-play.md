@@ -82,8 +82,9 @@ The three data links of `cmssingleplayer` are `lnkCustomLevel` (to `SMSSelectLev
 **`CMSStatistics`** (layout `cmsstatistics`, class `CMSStatistics`, 31 gadgets: 28 labels; 7 named methods). The **statistics screen** shown at the **end of a level** and from the in-game menu.
 
 - `OnSetCurrent` calls `DisplayStaticStats` (894 bytes: difficulty, **kills `%1/%2`**, **secrets `%1/%2`**, score, playtime, lives and the lives caption **only when the game uses lives**, `samIsUsingLives`), `InitDynamicCounters` (1,008 bytes: creates the animated **bonus counters** for difficulty, kills, lives, secrets and time and the `lblCheated` flag) and `InitSoundChannels`. The variable `LevelFinished` tells the two uses apart (profiled).
-- **`Step` (read, medium to low).** Every frame: **bonus total = time bonus + kills bonus + secrets bonus + difficulty bonus (+ lives bonus when lives are used)**, written to `lblBonusTotal`; **total score = bonus total + the base score**, written to `lblTotalScore`; then every counter in a list of counters is advanced by its increment, clamped at its target, and the counting sound is started on the first advance; when a counter reaches its target its label shows the final value. The values of the bonuses are **not computed here**: they are filled in by the game info and are the same numbers the level end uses (`inventory.md`, `players-session-classes.md`).
-- `OnCommandPressed` (80 bytes) skips the animation or leaves; `OnUnsetCurrent` stops the sounds.
+- **`Step` (read, medium).** Every frame: **bonus total = time bonus + kills bonus + secrets bonus + difficulty bonus (+ lives bonus)**, written to `lblBonusTotal`; **total score = bonus total + the base score**, written to `lblTotalScore`. The counters run **one after another**: each rises by `ceil(target / 60)` a frame (so in at most 60 frames), with the counting sound, and the next starts no sooner than 0.5 s after it did; a bonus of nothing has a sound of its own. `OnCommandPressed` leaves at any time.
+- **The bonuses (read, medium; T01-200).** Difficulty 1 to 5 gives **1,000 / 3,000 / 5,000 / 7,000 / 10,000**; kills **10 each**; secrets **10 per rounded percent** found; lives **1,000 each**; time **10 per second under the level's `ETA`** (never below 0). A level with cheating gives no bonus at all. The same arithmetic is in the function that stores the level's record in the profile.
+- `OnUnsetCurrent` stops the sounds.
 
 **`CMSMultiplayerCharacter`** (layout `cmsmultiplayercharacter`, class `SMultiplayCharacterMenuScreen`, 6 gadgets: scroll list; 7 named methods) and **`CMSMultiCharDesc`** (layout `cmsmultichardesc`, 7 gadgets: a render-model gadget and a scrolling description; 4 named methods). The **choice of the multiplayer player model**, reached from the profile settings (`btnMultiPlayerCharacters`).
 
@@ -94,6 +95,17 @@ The three data links of `cmssingleplayer` are `lnkCustomLevel` (to `SMSSelectLev
 **`CMSSelectEpisodeMovies`** (layout `cmsselectepisodemovies`, 6 gadgets; 5 named methods) and **`CMSSelectMovie`** (layout `cmsselectmovie`, 6 gadgets; 5 named methods). The **movie browser** of the extras (`lnkMovies`): the first lists the **episodes** (`PostCreate` fills it; the list item has a world path), `SelectEpisodeItem_OnSelect` stores `SelectedEpisode` and opens `CMSSelectMovie`, whose `OnSetCurrent` (291 bytes) reads that variable and lists the episode's **movies**; `SelectMovieItem_OnSelect` (102 bytes) **plays** the chosen movie (`cutscenes.md`). Arrow buttons scroll (profiled).
 
 **Demo lists (read, medium; T01-199).** Both demo screens read one fixed folder, `Content/SeriousSam2/Demos` (not per profile and not per mod): every `*.nfo` that has a `.dem` beside it, with `NAME` and `TIMESTAMP`, sorted in **descending** order of file name. The record list adds the row `< save a new one >`. A new demo file is `Demo_<n>`, the highest existing number plus 1, zero-padded to 4 digits (`Demo_0000` in an empty folder). Saved games, profiles, their limits and the `.nfo` of a save: `save-game.md` sections 2 and 6.
+
+### 2.1 Where the lists come from (read, medium; T01-200)
+
+The level, episode and movie tables are built by **reading `.nfo` text files** under `Content/SeriousSam2/Levels/` (searched recursively; `Multiplayer/` is its own branch). The first line names the kind: `EPISODE` or `LEVEL`.
+
+- **Episode file:** `NAME=` and `THUMBNAIL=` (a missing one is logged; the default is `Textures/Thumbnails/Default.tex`).
+- **Level file:** `MAP_TYPE=` (the words `DM`, `CTF`, `COOP`), `NAME=` (translated), `THUMBNAIL=`, `ETA=` (`hh:mm:ss`, the par time), `LOCKED=no`, `LOADING_SCREEN=`, `LOADING_MODEL=`, `MODEL_NAME=` (translated), `MODEL_ANIMATION=` (may repeat), `MODEL_DISTANCE=`, `MODEL_ROTATE=yes`, `EPISODE_MOVIE=`, `INTRO_MOVIE=`, `OUTRO_MOVIE=` (each may repeat). The world is the file of the same name with `.wld`; the description shown on the loading screen is the one with `.dsc`.
+- **A `.wld` without `.nfo`** still gets an entry: episode `Custom`, `ETA` `00:00:00`, the default thumbnail.
+- **Level list (single player):** sorted by the world's file path; it holds the levels whose `MAP_TYPE` has `COOP`, or that have none. An entry is **locked** unless its file says `LOCKED=no` or the profile's played list (`pp_apliLevelsPlayed`) holds it. A console variable of the range 0 to 2 (name not read) overrides this at 2; a second flag of the record, whose source was not read, hides a level below that value. The session level list takes the levels whose map type matches the game type.
+- **Movie list:** the levels of the chosen episode in table order; for each, its episode, intro and outro movies, captioned with the level name and a number, and locked unless the level was played (or the variable is 2). The episode named `SIRIUS` adds **`The End`** (`Movies/NTSC/End.ogv`) once the profile has finished the game.
+- **Loading screen:** the picture is `LOADING_SCREEN` when the file exists, else `Textures/LoadingScreens/Default.tex`; the two captions are the level's and the episode's names; the rotating model is `LOADING_MODEL` with the `MODEL_*` settings and `MODEL_NAME` under it.
 
 ### 3. Yes/no option boxes
 
@@ -108,9 +120,9 @@ Nine screens export `GetBOOLValue(gadget id)` and `SetBOOLValue(gadget id, flag)
 
 ## Open questions
 
-1. Where the level, character, episode and movie lists come from, and the exact default level names: T01-200.
+1. The name of the 0 to 2 unlock variable and the source of the second flag of a level record (T01-342).
 2. The difficulty storage in the profile (`player-rules.md`) and what exactly the continue button restores (`save-game.md`, T01-091).
-3. The statistics bonuses (formulas, the sound channels) and the pairing with the level end: T01-200.
+3. What calls the statistics screen at the level end (the pairing with the level end).
 5. The three `Proceed` branches' exact conditions: T01-197.
 
 ## Test vectors

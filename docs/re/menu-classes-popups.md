@@ -101,7 +101,7 @@ Only the **loading screen** class is not a "popup" in the flow: it is opened by 
 
 1. The name resolution function that maps `SPopupMenuYesNo` and the other open names to a layout, and the answer delivery: T01-197.
 2. The base initialisation slot called by `PostCreate`, the `Large` classes without methods, `StepTimed` details, and the caller of the timed popup: T01-203.
-3. The level information record (`CMenuLevelInfo`): its picture path, the two names, the loading model and description: T01-200.
+3. Answered (T01-200): the level information comes from the level's `.nfo` (`menu-classes-play.md` section 2.1).
 
 ## Test vectors
 
