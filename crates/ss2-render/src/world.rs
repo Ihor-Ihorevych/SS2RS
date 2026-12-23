@@ -1247,6 +1247,11 @@ impl WorldGpu {
         self.generation += 1;
     }
 
+    /// [`crate::Renderer::prepare_pipelines`].
+    pub(crate) fn prepare_pipelines(&self, device: &wgpu::Device) -> bool {
+        self.passes.build_next(device)
+    }
+
     pub(crate) fn create_mesh(
         &mut self,
         device: &wgpu::Device,

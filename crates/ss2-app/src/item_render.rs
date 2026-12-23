@@ -47,7 +47,7 @@
 //! (`ss2_world::load::load_model_parted_by_bone`).
 //!
 //! **Moved and removed**: an item is drawn at its body's place
-//! (`ItemRuntime::model_transform`, the same matrix its pickup hull follows). When one falls or
+//! (`ItemRuntime::drawn_transform`). When one falls or
 //! is thrown ([`ss2_game::entities::GameplayWorld::items_revision`]) or is picked up or made
 //! ([`ss2_game::entities::GameplayWorld::item_count`]), the caller calls [`rebuild`] again,
 //! which replaces the whole item batch set from whatever
@@ -528,7 +528,7 @@ pub(crate) fn shadow_casters(
         .alive_items()
         .zip(world.item_effects())
         .filter(|(_, effect)| matches!(effect, ItemEffect::Weapon { .. }))
-        .map(|(item, _)| (item.model_path.as_deref(), item.model_transform));
+        .map(|(item, _)| (item.model_path.as_deref(), item.drawn_transform()));
     let props = world
         .alive_props()
         .filter(|p| p.casts_shadow && p.swung_part().is_none())
@@ -591,7 +591,7 @@ pub(crate) fn rebuild(
     // one is not here).
     let drawn = world
         .alive_items()
-        .map(|i| (i.model_path.as_deref(), i.model_transform, i.entity))
+        .map(|i| (i.model_path.as_deref(), i.drawn_transform(), i.entity))
         .chain(
             world
                 .alive_props()

@@ -23,14 +23,20 @@ pub(crate) enum PlayStep {
     Tool(String),
     /// A weapon in one hand, by its index and whether it is the left hand.
     Weapon(u16, bool),
+    /// The body of a player seen from outside.
+    Body,
+    /// A weapon in the hands of such a body.
+    Held(u16),
 }
 
 /// What to read for the level of `gameplay`. `combo` is the session's combo weapons option: with it any weapon may be
-/// in the left hand, without it only the doubled ones.
+/// in the left hand, without it only the doubled ones. `bodies`: players are seen from outside, the others of a co-op
+/// game or oneself.
 pub(crate) fn steps(
     gameplay: &GameplayWorld,
     inventory: Option<&PlayerWeapons>,
     combo: bool,
+    bodies: bool,
 ) -> Vec<PlayStep> {
     let kinds = gameplay.puppet_kinds();
     let mut out: Vec<PlayStep> = kinds
@@ -38,6 +44,9 @@ pub(crate) fn steps(
         .map(|(params, _)| PlayStep::Kind(params.clone()))
         .collect();
     out.extend(gameplay.tool_paths().into_iter().map(PlayStep::Tool));
+    if bodies {
+        out.push(PlayStep::Body);
+    }
     let found = gameplay.level_weapons();
     let owned = inventory.map(PlayerWeapons::owned);
     for &(index, _) in WEAPON_STEMS {
@@ -49,6 +58,9 @@ pub(crate) fn steps(
         // The Uzi and the Colt are in both hands.
         if combo || is_doubled(index) {
             out.push(PlayStep::Weapon(index, true));
+        }
+        if bodies {
+            out.push(PlayStep::Held(index));
         }
     }
     out
@@ -71,6 +83,10 @@ impl PlayStep {
                 weapons.get(vfs, *index);
                 views.get(renderer, vfs, *index, *left);
             }
+            Self::Body => crate::puppet_render::preload_body(renderer, vfs, puppets),
+            Self::Held(weapon) => {
+                crate::puppet_render::preload_held(renderer, vfs, puppets, *weapon);
+            }
         }
     }
 
@@ -80,6 +96,8 @@ impl PlayStep {
             Self::Kind(_) => "enemy",
             Self::Tool(_) => "tool",
             Self::Weapon(..) => "weapon",
+            Self::Body => "player",
+            Self::Held(_) => "held weapon",
         }
     }
 }
@@ -112,7 +130,7 @@ mod tests {
         let mut puppets = PuppetModelCache::new();
         let mut weapons = WeaponDataCache::new(false);
         let mut views = ViewModelCache::default();
-        for step in steps(&gameplay, None, false) {
+        for step in steps(&gameplay, None, false, true) {
             step.run(&mut renderer, &vfs, &mut puppets, &mut weapons, &mut views);
         }
         let kinds = gameplay.puppet_kinds();
@@ -126,5 +144,13 @@ mod tests {
         assert!(!views.holds(AUTO_SHOTGUN, true));
         // Not found in this level and not carried: read only if it is ever taken up.
         assert!(!views.holds(COLT, false));
+        // The bodies of the players of a co-op game, only when there may be some.
+        let count = |bodies| {
+            let all = steps(&gameplay, None, false, bodies);
+            let of = |s: &&PlayStep| matches!(s, PlayStep::Body | PlayStep::Held(_));
+            all.iter().filter(of).count()
+        };
+        assert_eq!(count(false), 0);
+        assert!(count(true) > 1);
     }
 }

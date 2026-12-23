@@ -41,6 +41,8 @@ enum Step {
     Piece(String),
     Item(String),
     Play(PlayStep),
+    /// Build the pipelines of one more kind of material pass (T05-008); it comes again until there are none left.
+    Pipeline,
 }
 
 /// A level on its way to the GPU.
@@ -110,6 +112,7 @@ impl Entry {
         playing: &mut Playing,
         sound: &mut AppAudio,
         combo: bool,
+        bodies: bool,
     ) -> Result<bool, String> {
         let began = Instant::now();
         self.frames += 1;
@@ -119,7 +122,7 @@ impl Entry {
                 if upload.step(renderer, playing.session.scene(), &self.textures) {
                     "texture"
                 } else {
-                    self.finish_world(renderer, vfs, playing, combo)?;
+                    self.finish_world(renderer, vfs, playing, combo, bodies)?;
                     "world"
                 }
             } else if let Some(next) = self.steps.pop_front() {
@@ -155,6 +158,7 @@ impl Entry {
         vfs: Option<&dyn Vfs>,
         playing: &mut Playing,
         combo: bool,
+        bodies: bool,
     ) -> Result<(), String> {
         let Some(upload) = self.upload.take() else {
             return Ok(());
@@ -184,6 +188,7 @@ impl Entry {
         steps.extend(flying.breaking.iter().cloned().map(Step::Breaking));
         steps.extend(kinds.iter().map(|(p, _)| Step::BreakingKind(p.clone())));
         steps.extend(flying.items.iter().cloned().map(Step::Item));
+        steps.push_back(Step::Pipeline);
         // The models the placed items and props show, and a broken prop's next phase.
         steps.extend(
             crate::item_render::warm_paths(gameplay, &flying.substitutes)
@@ -192,7 +197,7 @@ impl Entry {
         );
         // T03-047: and what a spawner or a weapon switch would read in play.
         steps.extend(
-            level_preload::steps(gameplay, playing.weapons.as_ref(), combo)
+            level_preload::steps(gameplay, playing.weapons.as_ref(), combo, bodies)
                 .into_iter()
                 .map(Step::Play),
         );
@@ -228,6 +233,12 @@ impl Entry {
             Step::Item(model) => {
                 playing.item_cache.load(renderer, vfs, &model);
                 "item"
+            }
+            Step::Pipeline => {
+                if renderer.prepare_pipelines() {
+                    self.steps.push_front(Step::Pipeline);
+                }
+                "pipeline"
             }
             Step::Play(step) => {
                 step.run(
@@ -317,8 +328,9 @@ impl super::App {
             _ => return Ok(false),
         };
         let combo = combo_option(self.combo_weapons, &self.state.settings);
+        let bodies = self.coop.is_some() || playing.session.renders_in_third_person();
         if entry
-            .frame(renderer, vfs, playing, &mut self.sound, combo)
+            .frame(renderer, vfs, playing, &mut self.sound, combo, bodies)
             .map_err(|e| format!("cannot upload {}: {e}", playing.name))?
         {
             self.forget_dropped_input();
