@@ -174,7 +174,11 @@ pub(crate) struct LoadingScreen {
 }
 
 /// The picture of the first of `paths` that can be read, on the GPU.
-fn upload(renderer: &mut Renderer, vfs: &dyn Vfs, paths: &[&str]) -> Option<ImageHandle> {
+pub(crate) fn upload(
+    renderer: &mut Renderer,
+    vfs: &dyn Vfs,
+    paths: &[&str],
+) -> Option<ImageHandle> {
     for path in paths {
         match read_texture(vfs, path) {
             Ok(image) => match renderer.create_image(&image) {
