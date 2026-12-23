@@ -41,6 +41,8 @@ mod author.
 
 ### Fixed
 
+- The double-barrelled shotgun tears enemies to pieces up close, as in the original: every pellet of the shot counts, also those that land after the one that kills.
+- A killed enemy is thrown as in the original: each pellet adds its own push, so a full shot at close range sends a light enemy flying and hardly moves a heavy one. A shot no longer shoves an enemy that is still alive.
 - The first level can be finished again: the two dropships at its end got stuck at palm trees and never landed. Helicopters and fighters slide past trees and towers instead of stopping dead at them.
 - Levels hold back enemies as the original does when many are alive: each level has its own limit, some lower and some higher than before, and a turret never waits for it. The spawn settings of `1_5` are read at last.
 - The cannon's ball rolls on through every enemy it kills, as in the original, and the more you charge it the stronger the enemies it goes through; it used to burst on the first one.

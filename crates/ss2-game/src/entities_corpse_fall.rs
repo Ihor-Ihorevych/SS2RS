@@ -1,6 +1,8 @@
 //! The body of a dead puppet moves (T09-585, T09-586). In the original the body stays a body of
 //! the physics after its death: it keeps the speed it had, gravity takes it to the floor, and the
-//! impulse of the hits that killed it (`docs/re/puppet-damage.md` section 4) throws it.
+//! impulses of the burst of hits that killed it, added up, throw it: 250 for every pellet, along its
+//! way and half as much up (`docs/re/hitscan-shot.md` section 5.2), over the body's mass. A living
+//! puppet is not moved by a shot; the same sum decides whether it is knocked out.
 //!
 //! **Stand-ins**, there being no rigid-body solver here: the body is stepped with the walkers'
 //! own [`Ground`] (floor, walls, fall), keeps the hull it stood in, does not tumble, and slides on
@@ -11,24 +13,25 @@ use ss2_physics::query::SpatialQuery;
 
 use super::{GameplayWorld, PuppetRuntime};
 use crate::damage::is_impact_exempt;
-use crate::ground::{Ground, GroundEnv, Limits, Walls};
+use crate::ground::{Footing, Ground, GroundEnv, Limits, Walls};
 use crate::hull::Hull;
 use crate::projectile::{DamageHit, DamageType};
+use crate::prop_push::hit_impulse;
 use ss2_format_cb::Medium;
 
 /// Hits no further apart than this are one burst, seconds (`puppet-damage.md` section 1).
 const BURST_SECONDS: f32 = 0.25;
-/// The most damage of one hit that counts towards the push (section 4).
-const MOST_DAMAGE: f32 = 5000.0;
-/// The impulse of a burst is this times the square root of its scaled damage (section 4).
-const IMPULSE_SCALE: f32 = 200.0;
 /// The mass of a puppet whose model was not read, kilograms (**stand-in**).
 const DEFAULT_MASS: f32 = 100.0;
 /// The fastest a body is thrown or carries on, metres per second (**stand-in**).
-const MAX_SPEED: f32 = 20.0;
+const MAX_SPEED: f32 = 40.0;
+/// The share of its speed a body loses to the air in a second (the original's default).
+const AIR_DAMPING: f32 = 0.5;
+/// The furthest a body goes in one look at the level around it, metres.
+const STRIDE: f32 = 0.3;
 /// How hard the floor slows a sliding body, as a share of gravity (**stand-in**).
 const FRICTION: f32 = 0.8;
-/// The fastest a living puppet is shoved by a hit, metres per second (**stand-in**).
+/// The fastest a knocked-out living puppet is shoved, metres per second (**stand-in**).
 const MAX_SHOVE: f32 = 4.0;
 /// How fast a shoved living puppet slows down, metres per second squared (**stand-in**).
 const SHOVE_DRAG: f32 = 6.0;
@@ -37,26 +40,37 @@ const STILL: f32 = 0.3;
 /// The longest a body is stepped, seconds: one that has found no floor by then is left be.
 const LONGEST: f32 = 6.0;
 
-/// The part of a hit's damage that pushes, by its type (section 4).
-fn push_scale(damage_type: DamageType) -> f32 {
-    match damage_type {
-        DamageType::Explosion | DamageType::Impact => 1.5,
-        DamageType::Drowning | DamageType::Cutting => 0.1,
-        _ => 1.0,
+/// The impulse a hit gives the body it kills, kilogram metres per second: a pellet's own, or a
+/// blast's ([`hit_impulse`]). **Stand-in:** a blow or a kick pushes by its damage, as a blast does.
+fn impulse_of(hit: &DamageHit) -> Vec3 {
+    if hit.direction.try_normalize().is_none() || is_impact_exempt(hit.damage_type) {
+        return Vec3::ZERO;
     }
+    let damage_type = match hit.damage_type {
+        DamageType::Kicking
+        | DamageType::Punch
+        | DamageType::Blunt
+        | DamageType::Crushing
+        | DamageType::Cut => DamageType::Impact,
+        other => other,
+    };
+    hit_impulse(&DamageHit {
+        damage_type,
+        ..*hit
+    })
 }
 
 /// What a living puppet keeps for the body it may leave.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub(super) struct DeathMotion {
-    /// The speed the hits on the living puppet gave it, along the floor, metres per second.
+    /// The speed its knock-out gave the living puppet, along the floor, metres per second.
     shove: Vec3,
     /// Where it was at the last tick.
     last: Option<Vec3>,
     /// How fast it moved over the last tick, metres per second.
     velocity: Vec3,
-    /// The scaled damage of the running burst of hits, along their directions.
+    /// The impulses of the running burst of hits, added up.
     burst: Vec3,
     /// Seconds since the burst's last hit.
     quiet: f32,
@@ -84,14 +98,16 @@ impl DeathMotion {
             self.burst = Vec3::ZERO;
         }
         self.quiet = 0.0;
-        if let Some(direction) = hit.direction.try_normalize() {
-            self.burst += direction * hit.amount.min(MOST_DAMAGE) * push_scale(hit.damage_type);
-        }
+        self.burst += impulse_of(hit);
     }
 
-    /// A hit's impulse `impulse` (`ApplyDamageImpact`'s units) on a living puppet of `mass`
-    /// kilograms: a change of speed of impulse over mass, along the floor. The original has no
-    /// immunity list of its own: a heavy body just barely moves (the caller leaves bosses out).
+    /// The impulses of the running burst of hits, added up.
+    pub(super) fn burst(&self) -> Vec3 {
+        self.burst
+    }
+
+    /// The knock-out impulse `impulse` on a living puppet of `mass` kilograms: a change of speed of
+    /// impulse over mass, along the floor.
     pub(super) fn push(&mut self, impulse: Vec3, mass: Option<f32>) {
         let mass = mass.unwrap_or(DEFAULT_MASS).max(1.0);
         let dv = Vec3::new(impulse.x, 0.0, impulse.z) / mass;
@@ -125,12 +141,9 @@ impl DeathMotion {
     /// The speed a body of `mass` kilograms starts with: what it had, and the burst's impulse.
     fn launch(&self, mass: Option<f32>) -> Vec3 {
         let mass = mass.unwrap_or(DEFAULT_MASS).max(1.0);
-        let thrown = self.burst.try_normalize().map_or(Vec3::ZERO, |along| {
-            let mut push = along * (IMPULSE_SCALE * self.burst.length().sqrt() / mass);
-            // A shot from above does not drive the body into the floor.
-            push.y = push.y.max(0.0);
-            push
-        });
+        let mut thrown = self.burst / mass;
+        // A shot from above does not drive the body into the floor.
+        thrown.y = thrown.y.max(0.0);
         (self.velocity + thrown).clamp_length_max(MAX_SPEED)
     }
 }
@@ -201,6 +214,11 @@ impl CorpseFall {
             }
             self.velocity.y = 0.0;
         }
+        self.velocity *= (1.0 - AIR_DAMPING * dt).max(0.0);
+        let fell = match self.ground.footing() {
+            Footing::Falling { speed, .. } => speed.abs(),
+            Footing::Standing(_) | Footing::Unknown => 0.0,
+        };
         let to = from + self.velocity * dt;
         let landed =
             self.ground
@@ -209,10 +227,11 @@ impl CorpseFall {
             let into = self.velocity.dot(wall).min(0.0);
             self.velocity -= wall * into;
         }
-        let standing = matches!(self.ground.footing(), crate::ground::Footing::Standing(_));
+        let standing = matches!(self.ground.footing(), Footing::Standing(_));
         if standing {
             let speed = self.velocity.length();
-            let left = (speed - FRICTION * env.gravity * dt).max(0.0);
+            // The floor's friction, and that of the blow it lands with.
+            let left = (speed - FRICTION * (env.gravity * dt + fell)).max(0.0);
             self.velocity = self.velocity.normalize_or_zero() * left;
         }
         self.age += dt;
@@ -239,7 +258,17 @@ impl GameplayWorld {
             let Some(mut fall) = corpse.fall.take() else {
                 continue;
             };
-            let (at, rests) = fall.step(&env, corpse.position, dt.min(0.05));
+            let dt = dt.min(0.05);
+            let strides = (fall.velocity.length() * dt / STRIDE)
+                .ceil()
+                .clamp(1.0, 8.0);
+            let (mut at, mut rests) = (corpse.position, false);
+            for _ in 0..strides as u32 {
+                (at, rests) = fall.step(&env, at, dt / strides);
+                if rests {
+                    break;
+                }
+            }
             let shift = at - corpse.position;
             if shift != Vec3::ZERO {
                 corpse.position = at;

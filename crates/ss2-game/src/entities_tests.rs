@@ -2758,13 +2758,10 @@ fn knockout_profile(kick_impulse: f32, sleep: f32) -> EnemyAttackProfile {
     }
 }
 
-/// `PuppetRuntime::receive_damage` of a punch-type hit whose amount (and so, undoing the
-/// knockback-to-metres conversion, `crate::damage::knockback_impulse_magnitude`'s own impulse
-/// magnitude) equals `amount`, in a direction that is never zero (so a knockback always exists to
-/// gate on).
-fn punch_hit(amount: f32) -> crate::projectile::DamageHit {
+/// A punch that pushes with `impulse` kilogram metres per second (15 for a point of damage).
+fn punch_hit(impulse: f32) -> crate::projectile::DamageHit {
     crate::projectile::DamageHit {
-        amount,
+        amount: impulse / crate::prop_push::BLAST_IMPULSE_PER_DAMAGE,
         damage_type: DamageType::Punch,
         dealer: TargetId(0),
         direction: Vec3::new(0.0, 0.0, -1.0),
@@ -2791,6 +2788,12 @@ fn an_impulse_just_below_the_threshold_does_not_knock_out_and_just_above_does() 
         KnockOutState::None,
         "799 is below the 800 threshold: nothing"
     );
+    // The burst is over: what it pushed with is forgotten.
+    world
+        .puppet_mut(id)
+        .unwrap()
+        .death_motion
+        .tick(Vec3::ZERO, 1.0);
 
     {
         let mut targets = world.damage_targets_mut();
@@ -3041,10 +3044,7 @@ fn a_non_fatal_hit_does_not_interrupt_the_animation() {
         let mut targets = world.damage_targets_mut();
         targets[0].receive_damage(punch_hit(10.0));
     }
-    assert!(
-        world.puppet(id).unwrap().alive,
-        "10 of a million is non-fatal"
-    );
+    assert!(world.puppet(id).unwrap().alive, "a weak punch is non-fatal");
 
     world.think_ai(&physics, &[], &profile, 1.0 / 60.0);
     assert_eq!(world.puppet(id).unwrap().anim, AnimIntent::Idle);
@@ -3066,7 +3066,7 @@ fn a_fatal_hit_leaves_a_corpse_that_is_cleaned_up_after_its_own_budget() {
 
     {
         let mut targets = world.damage_targets_mut();
-        targets[0].receive_damage(punch_hit(10.0));
+        assert!(targets[0].receive_damage(punch_hit(300.0)));
     }
     assert_eq!(world.corpses().count(), 0, "not a corpse until synced");
     world.sync_deaths();
@@ -6285,6 +6285,35 @@ fn a_kill_amount_counts_as_a_million_and_bullets_may_not_count_at_all() {
     // A heal is not damage.
     hit_of(&mut world, id, -30.0, DamageType::Unset);
     assert_eq!(world.puppet(id).unwrap().accumulated_damage, 20);
+}
+
+/// The double shotgun's shot: up to 14 pellets of 12 points at a soldier of 19 health that bursts
+/// at 100 (`SciFi_Grunt.ep`). It dies of the second pellet, and the rest of the shot still counts.
+#[test]
+fn all_the_pellets_of_the_shot_that_kills_count_towards_tearing_it_apart() {
+    for (pellets, bursts) in [(8, 0), (9, 1), (14, 1)] {
+        let (mut world, id) = puppet_with_death(100, false);
+        let mut pellet = punch_hit(12.0 * crate::prop_push::BLAST_IMPULSE_PER_DAMAGE);
+        pellet.damage_type = DamageType::Slug;
+        let soldier = world.puppets.get_mut(&id).unwrap();
+        soldier.health = 19.0;
+        for _ in 0..pellets {
+            soldier.receive_damage(pellet);
+        }
+        assert!(!soldier.alive);
+        assert_eq!(world.take_death_explosions().len(), bursts, "{pellets}");
+    }
+}
+
+#[test]
+fn a_shot_does_not_move_a_living_puppet() {
+    let (mut world, id) = puppet_with_death(100, false);
+    let mut hit = punch_hit(1000.0);
+    hit.damage_type = DamageType::Slug;
+    let p = world.puppet_mut(id).unwrap();
+    p.receive_damage(hit);
+    assert!(p.alive);
+    assert_eq!(p.death_motion.shove_step(0.1), Vec3::ZERO);
 }
 
 #[test]
