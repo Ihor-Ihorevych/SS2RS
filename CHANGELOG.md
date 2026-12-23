@@ -12,6 +12,7 @@ mod author.
 
 ### Added
 
+- "Profile Settings" on the main menu, as in the original: choose your player, then change its name, open the keyboard and mouse controls, the controller control, the game's advanced options or the page of multiplayer characters from one page. The name is no longer changed with F2 on the player list.
 - `ss2-app --gpu-report` prints your graphics cards, what each offers and what the game asks of them, then exits; if the card runs out of memory or the driver refuses something while a level loads, the log now says so plainly.
 - Developer console: `r_gpu_times 1` shows how long your graphics card spends on each part of the picture (world, bloom, interface and so on); `SS2_FRAME_STATS=1` logs the same.
 - Options, Video: the anti-aliasing box now lists only the multisampling your graphics card really has (up to 16x) and a new FXAA choice that smooths edges without multisampling; each choice takes effect when the next level loads.

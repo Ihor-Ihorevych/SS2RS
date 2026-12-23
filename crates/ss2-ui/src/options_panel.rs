@@ -135,6 +135,8 @@ pub struct OptionsPanel {
     dragging: Option<String>,
     /// The "Auto-detect quality" button of the page that has the row: the row and the value the host's detection chose for it (T10-142).
     auto_detect: Option<(String, String)>,
+    /// The page the panel was opened straight on ([`OptionsPanel::open_direct`]): leaving that page leaves the screen, whatever page links to it.
+    direct: Option<usize>,
 }
 
 impl OptionsPanel {
@@ -153,6 +155,7 @@ impl OptionsPanel {
             asking: None,
             after_confirm: None,
             dragging: None,
+            direct: None,
             auto_detect: None,
         }
     }
@@ -316,7 +319,11 @@ impl OptionsPanel {
 
     /// Handle one input.
     pub fn handle(&mut self, input: UiInput) -> PanelOutcome {
-        let outcome = self.handle_input(input);
+        let mut outcome = self.handle_input(input);
+        // A page opened straight (from the profile settings) has no page of links behind it: Back from it leaves the screen.
+        if self.direct.is_some() && self.on_hub() {
+            outcome.close = true;
+        }
         self.follow_focus();
         outcome
     }
