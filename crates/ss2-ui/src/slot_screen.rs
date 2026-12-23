@@ -104,6 +104,8 @@ pub struct SlotEntry {
     pub date: String,
     /// How long ago, short, shown in the row.
     pub age: String,
+    /// How far the game was, a line each under the date (T10-053).
+    pub details: Vec<String>,
 }
 
 impl SlotEntry {
@@ -116,6 +118,7 @@ impl SlotEntry {
             level: level.to_string(),
             date: String::new(),
             age: String::new(),
+            details: Vec::new(),
         }
     }
 }

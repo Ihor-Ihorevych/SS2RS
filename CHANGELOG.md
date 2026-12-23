@@ -12,6 +12,7 @@ mod author.
 
 ### Added
 
+- The save and load lists show the difficulty, the time played, the score, the kills and the secrets of the highlighted save (saves made from now on).
 - "Extras" on the main menu: watch any of the game's movies again, by level, with the ending and its credits.
 - The beam gun's beam is seen from outside too: a teammate's in co-op, and your own in the third-person view.
 - Co-op: choose who you play as. CHARACTER on the multiplayer screen offers the game's eight characters (and those a mod adds), and the others see you as the one you chose.

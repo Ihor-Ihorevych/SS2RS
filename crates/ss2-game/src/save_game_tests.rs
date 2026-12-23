@@ -26,6 +26,12 @@ fn info() -> SaveInfo {
         level_id: "test_room".to_string(),
         level_name: "Test room".to_string(),
         name: "Before the bridge".to_string(),
+        progress: Some(SaveProgress {
+            score: 1200,
+            kills: [3, 40],
+            secrets: [1, 5],
+            seconds: 75,
+        }),
     }
 }
 
@@ -329,8 +335,8 @@ fn a_save_without_a_field_of_its_weapons_or_header_still_loads() {
             .map(|_| ())
             .map_err(|e| e.to_string())
     });
-    // The six fields of the header and the six of what a teammate carries.
-    assert_eq!(tried, 12);
+    // The seven fields of the header, the six of what a teammate carries and the four of the progress.
+    assert_eq!(tried, 17);
     assert!(refused.is_empty(), "refused:\n{}", refused.join("\n"));
 }
 
