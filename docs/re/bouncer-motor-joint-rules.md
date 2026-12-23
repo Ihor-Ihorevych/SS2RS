@@ -76,6 +76,8 @@ All 43 placed motors store the template defaults, so they have **no position lim
 
 **4.4 Other facts.** `macGetLinearVelocity` returns the relative linear velocity of the two bodies. `LinkTargets` with one entity joins it to the world. The entity is `NEB_DYNAMIC` and replicates the joint values (`PostReceiveUpdate`).
 
+**4.5 What the shipped levels use (measured 2026-12-23, T09-293; high).** All 43 motors join a prop to the world: 40 a body on a slider, each commanded along that slider, and 3 a hinge platform (`2_3`), commanded by pitch. None is on a free body and no script commands the heading axis.
+
 ### 5. External joints and the joint templates (**medium**)
 
 **5.1 Templates** (`ep_pjtJoint`): the **ball** template (`CBallJointTemplate`, 69 of 93 joints) **has no members**: its `CreateJoint` only builds a ball joint (three rotational degrees free, no limits); the **fixed** template (16) has no members and builds a fixed joint (the joint gets the manipulator limits of 5.2); the **hinge** template (1) has two numbers, `jt_fLoLimit` and `jt_fHiLimit` (**degrees**, converted to radians for the joint's angle limits; the player-model hinges in the data use -30 to 30 and -65 to 80). With no template (7 joints) the entity builds a plain ball joint itself (`OnCreate`).
