@@ -247,6 +247,27 @@ If **`gs_bCheating` is 0**:
 
 With **`gs_bCheating` 1** every bonus is 0 and the total is just `gs_slScore`. The record built holds (level path, score, kills, kill total, secrets, secret total, playing time, medal 0, difficulty, lives, total, cheating). **"Current"** only stores it as the profile's running statistics; **"final"** also hands it to the profile's per-level best list (the medal is decided there; **not read**, T01-342) and **zeroes** the running statistics' playing time and score. **Example:** Normal, 2 lives left, 61 of 63 kills, 4 of 5 secrets, score 12,300, played 700 s with `ETA` 00:15:00: 5,000 + 2,000 + 610 + 800 + 200 + 12,300 = **20,910**.
 
+### 5a. Frozen statistics, the running record, `TOTAL_PLAYTIME` and `HIGHSCORE` (T01-092, medium)
+
+**The frozen-statistics flag** (`gs_bFrozen` of the game info's statistics) is set by one thing: "Continue playing" in the in-game menu of a player with no lives left (`menu-classes-shell.md`). While it is set:
+
+- the playing time (`gs_tmPlayingTime`, `gs_slPlayingTime`, otherwise "now minus world start" at every host step) no longer advances;
+- score is not received, so no extra life comes from score, and extra life pickups add nothing;
+- the lives and points HUD elements are hidden;
+- a death respawns the player although there is no life left (`chapter-restore.md` section 2.2).
+
+The statistics reset of a level start (`CalculateGameTotalStats`, `chapter-restore.md` section 3 step 2) clears the flag. Kill and secret counting was not found to test it.
+
+**The per-level records.** The profile holds one **running record** and a list with one record per level path, both with the fields of section 5 (level path, score, kills, kill total, secrets, secret total, playing time, medal, difficulty, lives, total, cheating). How a "final" record enters the list, and the medal, are T01-342.
+
+**`TOTAL_PLAYTIME` and `HIGHSCORE`** are not running counters. They are worked out **each time a save's `.nfo` is written** (`save-game.md` section 2):
+
+- *play time sum* = the playing times of all records of the list, plus the running record's playing time when its level has no record in the list;
+- *score sum* = the **totals** (score with bonuses) of all records of the list, plus the running record's **plain score** when its level has no record in the list;
+- `TOTAL_PLAYTIME` = the larger of the play time sum and the current playing time, as time text; `HIGHSCORE` = the larger of the score sum and the current score.
+
+So a replayed level does not count twice, and the two values only move when the list or the running game moves.
+
 ### 6. `TheEndSequence(movie name)` and its script wrapper (medium)
 
 `macTheEndSequence(movie)` is the level script's command (`level-logic-api.md`: 2 uses); it forwards to `TheEndSequence`. `TheEndSequence` first runs on the host as a **remote call** to every machine (clients run it only when called that way). Then, only if the project instance exists (otherwise a "guard breach" log):
