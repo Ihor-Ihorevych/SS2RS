@@ -38,20 +38,21 @@ found, 2 wrong command line. More: [meta-dump](../META_DUMP.md), [asset-export](
 | `.tex` | texture | CTSEMETA | `ss2-format-tex` | no |
 | `.bmf` | mesh | CTSEMETA | `ss2-format-bmf` | no |
 | `.mtr` | material (shader presets) | CTSEMETA | `ss2-format-mtr` | no |
-| `.mat`, `.scs`, `.scp`, `.sca`, `.mas` | physical materials and sound, particle, animation schemes | CTSEMETA | `ss2-format-mat` (`.mat`, `.scs`, `.scp`) | no |
+| `.mat`, `.scs`, `.scp`, `.sca`, `.mas` | physical materials and sound, particle, animation schemes | CTSEMETA | `ss2-format-mat` | no |
 | `.ep` | entity parameters (damage, speed, models of a weapon, enemy, pickup) | CTSEMETA | `ss2-format-ep` | no |
 | `.rsc`, `.ctl` | resource databases and menu screens; character tools | CTSEMETA | `ss2-format-rsc` | no |
 | `.cb` | character behavior (states, distance bands, movers, weighted actions) | CTSEMETA | `ss2-format-cb` | no |
 | `.fnt` | bitmap font | CTSEMETA | `ss2-format-fnt` | no |
 | `.ans` | animation set | CTSEMETA | `ss2-format-ans` | no |
 | `.pfx`, `.lfx`, `.tfx`, `.vfx` | particle effect, lens flare, text effect, vibration | CTSEMETA | `ss2-format-fx` | no |
-| `.mdl` | model | CTSEMETA | `ss2-format-mdl` (static mesh and materials only) | no |
-| `.skl` | skeleton | CTSEMETA | not yet (specified only) | no |
-| `.wld` | world (level) | CTSEMETA | `ss2-format-wld` (minimal: gravity, static model placements, spawn markers) | no |
+| `.mdl` | model | CTSEMETA | `ss2-format-mdl` | no |
+| `.skl` | skeleton | CTSEMETA | `ss2-format-skl` | no |
+| `.wld` | world (level) | CTSEMETA | `ss2-format-wld` (the part that is drawn and walked) | no |
 | `.wav`, `.ogg` | sound | RIFF, Ogg Vorbis | `ss2-audio::decode` | any audio tool |
-| `.ogv` | movie | Ogg Theora/Vorbis | not yet (T06-010) | any video tool |
+| `.ogv` | movie | Ogg Theora/Vorbis | `ss2-video` | any video tool |
 | `.xmv` | Xbox movie | proprietary | **ignored by design** | no |
-| `.dsc`, `.srt`, `.crt`, `.preload` | descriptions, subtitles, credits, preload lists | text | specified only (`.preload`: `ss2_vfs::read_preload`) | a text editor |
+| `.dsc`, `.srt`, `.crt`, `.preload` | descriptions, subtitles, credits, preload lists | text | the game (`.dsc`), `ss2-video` (`.srt`, `.crt`), `ss2_vfs::read_preload` | a text editor |
+| `.dem` | recorded game of the original | own binary | `ss2-format-dem` | no |
 
 ## CTSEMETA: the container of almost everything
 
@@ -116,8 +117,8 @@ Normal-map channels are not interpreted.
 buffers and every surface says where its streams start. The reader gives indices, positions, normals, optional tangents, UV sets
 and bone weights. `asset-export mesh FILE -o out.glb` writes glTF (`--lod N`, `--all-lods`, `--flip-winding`); real fixtures
 are in `testdata/asset-export/`. **Verified:** the layout on all 76 distinct format-8 meshes. **Unknown:** handedness, winding
-and the direction of the UV v axis (the exporter writes the numbers as stored and says so); morph maps and the collision mesh
-are not read; a skinned mesh is exported without its skeleton. [Spec](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/docs/re/bmf.md).
+and the direction of the UV v axis (the exporter writes the numbers as stored and says so). The collision mesh is read too;
+morph maps are not; a skinned mesh is exported without its skeleton. [Spec](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/docs/re/bmf.md).
 
 **`.mtr`** is a material: one or more *shader presets*, each a list of configs that pair a shader class (shade, specular,
 reflection, refraction, blended layers, terrain, ...) with numbered parameters and texture references. The same preset
@@ -129,17 +130,23 @@ the textures that fill it. What SS2RS draws of a material: [materials and shader
 **`.mdl`** is a model: a mesh reference, materials, attachments, animation host, physics and destruction parts (3,707 files).
 `ss2-format-mdl` reads the part a static renderer needs: the bounding box, the mesh of each mesh instance (embedded in the model
 in 3,517 instances, an external `.bmf` in 127) and the material presets its surfaces use, with the base colour texture of each.
-**Verified:** all 3,707 models read, with the spec's counts. **Not read:** skeleton, animation, attachment children, physics,
-destruction and custom data. **`.skl`** is a skeleton (31 files, 564 bones); no reader exists yet, `meta-dump` prints it.
-[mdl](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/docs/re/mdl.md), [skl](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/docs/re/skl.md).
+**Verified:** all 3,707 models read, with the spec's counts. It also reads the skeleton, the animation sets (embedded or external),
+the attachment children and each mesh instance's mesh modifiers (the materials of an external `.bmf`). **Not part of the model
+it returns:** physics, destruction and custom data; `destruction_particles` and `mechanism_material` read one thing each of
+the first two. [Spec](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/docs/re/mdl.md).
+
+**`.skl`** is a skeleton (31 files, 564 bones): one or more levels of detail, each a list of bones with an id, a name, a parent,
+a rest pose and an inverse bind matrix. `ss2-format-skl` reads it. An animation track finds its bone by **name**.
+[Spec](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/docs/re/skl.md).
 
 ## `.mat`, `.scs`, `.scp`, `.sca`, `.mas`: what a surface is made of
 
 A `.mat` file gives a physical material: density and friction-like numbers, a speed multiplier, damage over time, and two
 schemes: a **sound scheme** (`.scs`) and a **particle scheme** (`.scp`) that map events such as `BulletHit` or `Step` to
 weighted alternatives of sounds (`.wav` paths) or effects (`.pfx` paths). A scheme may name a base scheme that is searched when
-an event is not found. `.sca` and `.mas` are the animation-side schemes. **Verified:** structure of all 35 `.mat`, 37 `.scs`, 7
-`.scp`, 4 `.sca` and 20 `.mas`; the reader covers the first three. **Unknown:** the units of density and friction (medium),
+an event is not found. `.sca` maps the animation name a behavior or script asks for to the model's own animations; `.mas` picks
+the animation of a character that stands, walks or falls. **Verified:** structure of all 35 `.mat`, 37 `.scs`, 7
+`.scp`, 4 `.sca` and 20 `.mas`; `ss2-format-mat` reads all five. **Unknown:** the units of density and friction (medium),
 `CMaterialAttributes.3/.4` and the flag bits (low). [Spec](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/docs/re/mat.md).
 
 ## `.ep`: entity parameters
@@ -167,7 +174,7 @@ yet (T13-009b).
 - **`.cb`** (82 files) is one character's behavior: states, and in each state three lists (land, air, water) of distance bands
   around the foe, each with a mover, a think period and weighted action lists keyed by moment, plus a behavior-wide handler.
   A placed enemy names its `.cb` itself (`en_pcbCharacterBehavior`), not by file name. `ss2-format-cb` (typed on top of the
-  generic tree of `ss2-format-ep`); the game runs shoot, melee and change-state actions and parses the rest.
+  generic tree of `ss2-format-ep`); an action class the reader does not know is kept by name and not run.
   [Spec](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/docs/re/ai.md).
 - **`.fnt`** (21 files, 13 for the game) is a bitmap atlas plus glyph rectangles and a code table; glyph shapes are in the
   alpha channel; glyph 0 is the fallback. Verified by rendering test strings from the decoded data; two glyph members are
@@ -180,19 +187,20 @@ yet (T13-009b).
 ## `.wld`: levels
 
 A world holds entities (73,098 in the 59 worlds), aspects, lighting, navigation, physics, visibility and the level's macro
-program. `ss2-format-wld` reads the minimum needed to show and walk a level: the gravity, every placed static model (the
-`.mdl` path, world placement, per-axis scale, whether it has a collision hull), the spawn markers and the chapter info
-entities; the rest is not read yet, and there is **no level editor**. A
-level in a mod is a `.wld` plus its description `.nfo` in the same folder (the checker warns about a level `.nfo` with no `.wld`,
-`MOD035`). [Overview](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/docs/re/wld-root.md).
+program. `ss2-format-wld` reads what is drawn and walked: gravity, every placed static model (the `.mdl` path or the model embedded in
+the world, world placement, per-axis scale, hull), the baked lightmaps, the sky, haze and bloom volumes, lights, lens flares,
+ground crumbs, the navigation mesh, the spawn markers and the chapters. Entities and their members are read generically by the
+gameplay code; `meta-dump` prints everything. There is **no level editor**. A level in a mod is a `.wld` plus its description
+`.nfo` in the same folder (the checker warns about a level `.nfo` with no `.wld`, `MOD035`).
+[Overview](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/docs/re/wld-root.md).
 
 ## `.nfo` and the small text files
 
 `.nfo` is described in [start here](start-here.md#contentmodnfo) and the [Mod API](api.md#nfo-keys). The other text types
 (`.dsc` a description paragraph that goes with an `.nfo`; `.srt` subtitles that also schedule voice lines; `.crt` credits;
-`.preload` lists of files to load first) are specified in [the spec](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/docs/re/misc-types.md): UTF-8 (sometimes with a BOM, a few Latin-1), CRLF or LF. **Only
-`.preload` has a reader in the repository (`ss2_vfs::read_preload`), and the game does not use it: the lists do not
-have to be shipped or updated by a mod.** Localised copies of text live under `Content/SeriousSam2/Locales/<lang>/` with the
+`.preload` lists of files to load first) are specified in [the spec](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/docs/re/misc-types.md): UTF-8 (sometimes with a BOM, a few Latin-1), CRLF or LF. The game reads `.dsc`; `ss2_video::cues::parse_cues` reads
+`.srt` and `.crt`; `ss2_vfs::read_preload` reads `.preload`, which the game does not use: the lists do not have to be shipped or
+updated by a mod. Localised copies of text live under `Content/SeriousSam2/Locales/<lang>/` with the
 original path repeated below it; the retail install has English plus a partial German overlay, no translation tables
 ([spec](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/docs/re/localization.md)).
 
@@ -213,9 +221,17 @@ tool that prints a sound's header for you; `ffmpeg -i file` does (listed in [dev
 Movies are Ogg containers with Theora video and Vorbis audio (`.ogv`). A level or episode `.nfo` names them with
 `INTRO_MOVIE`, `OUTRO_MOVIE` and `EPISODE_MOVIE`; each movie has a same-named `.srt` subtitle file. **`.xmv`** is the Xbox
 console format: the engine **skips** it with a warning (the cutscene is skipped, no error); the doctor accepts only `.ogv` for the
-movie keys, so a mod that names an `.xmv` gets `MOD036` (or `MOD031` when the file is not there). The decoder and cutscene player do not exist yet (T06-010, T06-011).
+movie keys, so a mod that names an `.xmv` gets `MOD036` (or `MOD031` when the file is not there). `ss2-video` decodes `.ogv` and the game plays it.
 The install has 98 `.ogv` and 1 `.xmv`. [Video formats](../VIDEO_FORMATS.md),
 [cutscene spec](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/docs/re/cutscenes.md).
+
+## `.dem`: recorded games
+
+The original records a game as the stream of messages its server sends, one block per simulation step. It holds no player input,
+only what the server decided: entities made and deleted, member updates, remote calls. `ss2-format-dem` reads the container,
+the messages, the member bits of puppets and the game's settings, and builds an entity timeline. It is **not** a CTSEMETA file,
+so `meta-dump` cannot read it, and it is of no use to a mod. **Verified:** every byte of the three shipped demos is accounted for.
+[Spec](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/docs/re/demo-format.md).
 
 ## `.gro`: archives
 
