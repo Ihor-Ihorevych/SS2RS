@@ -38,8 +38,8 @@ mod author.
 - The beam gun's beam is seen from outside too: a teammate's in co-op, and your own in the third-person view.
 - Co-op: choose who you play as. CHARACTER on the multiplayer screen offers the game's eight characters (and those a mod adds), and the others see you as the one you chose.
 - Wind and updraughts now move rockets, bolts and some pieces of broken things too, and each projectile is pushed by its own weight.
-- Sound: choose the output device on the audio page of the options; 5.1 and 7.1 speaker setups now get sounds from the side they come from (music and menu sounds stay in front).
 - Languages: a Language row on the Game page of the options. Automatic takes the language of the install or of your system, so a German system now reads the install's German level descriptions; the first-run wizard and the language row are in German too, and translation tables now reach the menus, Netricsa, the script lines and the loading screen. Choose english to keep English.
+- Sound: choose the output device on the audio page of the options; 5.1 and 7.1 speaker setups now get sounds from the side they come from (music and menu sounds stay in front).
 - Developer console: in single player `sv_cheats 1` allows `god`, `noclip`, `notarget`, `give`, `killall` and `skip` (the level then counts as cheated), `r_debug` switches the debug boxes, and F12 screenshots show the console and overlays.
 - Co-op: the host sets the rules before the game starts, on COOPERATIVE SETTINGS and COOPERATIVE ITEM SETTINGS: lives, friendly fire, respawn in place, infinite ammo, how many and how tough the enemies are, which items stay for the others, and whether there are Serious Bombs.
 - Co-op: the chat tells who joined and who left the game.
@@ -124,6 +124,12 @@ mod author.
 - Grenades and cannon balls now lose speed under water; rockets fly on as before.
 - Enemies and other characters who stay under water now run out of breath and drown.
 - Crates, barrels and chairs turn over when a shot or a blast hits them hard enough, and balls roll; "Press E to take" now shows only over the few things the original says it of (any other can still be taken).
+- After a death, a door of a chapter already passed stays as you left it instead of going back to how the level began (T09-242).
+- Levels load faster: the level's world file is read and decoded once instead of several times (T02-045).
+- The HUD's bars look as the original's do, the "picked up" line ripples and grows letter by letter, and the box behind spoken lines has the original's size.
+- Secrets that wait for a shot at a piece of scenery work: the rabbit targets, the talking doll, the mushrooms, the arena's switch and others.
+- The repair items of the last fight mend the ship you fly.
+- Picking up a power-up or a key no longer writes a line of its own on the HUD: the original has none.
 - A short hitch near swaying plants and trees: their models are now read while the level loads (T06-009).
 - The game no longer waits while the music's thread unpacks a track from the archives, which could stall a frame as the music started or changed (T06-009).
 - A puppet on patrol turns as fast as its patrol says, and one that steps off an edge runs on for half a second before it is seen falling.
@@ -133,12 +139,6 @@ mod author.
 - An enemy's melee blow on another character now kicks its body, as in the original, and counts its own
 - A boss's health bar flashes while the boss cannot be hurt, and keeps a sliver while it lives, as in the original.
 - Enemy aircraft fly by the speeds and accelerations of their own files: fighters no longer slide sideways but fly along their nose and turn, and flying enemies climb and strafe slower than they fly ahead (T09-100).
-- After a death, a door of a chapter already passed stays as you left it instead of going back to how the level began (T09-242).
-- Levels load faster: the level's world file is read and decoded once instead of several times (T02-045).
-- The HUD's bars look as the original's do, the "picked up" line ripples and grows letter by letter, and the box behind spoken lines has the original's size.
-- Secrets that wait for a shot at a piece of scenery work: the rabbit targets, the talking doll, the mushrooms, the arena's switch and others.
-- The repair items of the last fight mend the ship you fly.
-- Picking up a power-up or a key no longer writes a line of its own on the HUD: the original has none.
 - Hits on the dead skeleton, the mutilated Gnaar and a rope follow the original's hulls (the skeleton is still drawn in its rest pose), and a prop set to be active falls at level start if nothing holds it. The props whose models are stored in the level itself (`dm_metropolis`) are now drawn and can be hit (T09-154).
 - Whether a crate, a barrel or a broken piece floats now depends on what it is made of, as in the original, and it bobs in the water before it lies still.
 - Launch pads now throw the pickups and loose objects that touch them, not only you and the enemies.
