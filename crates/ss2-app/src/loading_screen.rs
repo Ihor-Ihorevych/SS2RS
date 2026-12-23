@@ -55,7 +55,7 @@ const FOIL: [f32; 4] = [337.0, 93.0, 250.0, 269.0];
 const FOIL_COLOR: [f32; 4] = [0.0, 6.0 / 255.0, 60.0 / 255.0, 180.0 / 255.0];
 const FOIL_STRIPS: usize = 48;
 /// The colour of the description and the model's name (the layout's `A0A6FF`).
-const WRITING: Color = Color([160.0 / 255.0, 166.0 / 255.0, 1.0, 1.0]);
+pub(crate) const WRITING: Color = Color([160.0 / 255.0, 166.0 / 255.0, 1.0, 1.0]);
 /// The height of a line of the description and of the model's name, canvas units.
 const LINE: f32 = 29.0;
 const NAME: f32 = 36.0;
@@ -70,8 +70,8 @@ const MODEL_SIZE: (u32, u32) = if cfg!(target_os = "android") {
 };
 
 /// Canvas units per unit of the original's 640 by 480 screen, across and down.
-const SX: f32 = CANVAS_W / 640.0;
-const SY: f32 = CANVAS_H / 480.0;
+pub(crate) const SX: f32 = CANVAS_W / 640.0;
+pub(crate) const SY: f32 = CANVAS_H / 480.0;
 
 /// The bar's colour (the layout's `FFD800`; the window's target takes the values as they are).
 const BAR: Color = Color([1.0, 216.0 / 255.0, 0.0, 1.0]);
@@ -129,6 +129,12 @@ pub(crate) fn level_picture(
     upload(renderer, vfs, &[&named, DEFAULT_PICTURE])
 }
 
+/// Which line a text that is up since `since` starts at: one too long for its box moves up by itself.
+pub(crate) fn first_line(since: Option<Instant>) -> usize {
+    let shown = since.map_or(0.0, |s| s.elapsed().as_secs_f32());
+    ((shown - READ_FIRST).max(0.0) / LINE_SECONDS) as usize
+}
+
 fn rect_of([x, y, w, h]: [f32; 4]) -> Rect {
     rect(x, y, w, h)
 }
@@ -179,15 +185,9 @@ impl LoadingScreen {
 
     /// Take the model's newest picture.
     fn show_model(&mut self, renderer: &mut Renderer) {
-        let Some(picture) = self.show.as_ref().and_then(ModelShow::take) else {
-            return;
-        };
-        let taken = match self.model_picture {
-            Some(handle) => renderer.update_image(handle, &picture),
-            None => (renderer.create_image(&picture)).map(|h| self.model_picture = Some(h)),
-        };
-        if let Err(e) = taken {
-            tracing::warn!(error = %e, "the loading model's picture is not shown");
+        if let Some(show) = &self.show
+            && !show.update(renderer, &mut self.model_picture)
+        {
             self.show = None;
         }
     }
@@ -335,8 +335,7 @@ impl LoadingScreen {
             fonts.small_centered(frame, &model.name, at, NAME, WRITING, 248.0 * SX);
         }
         if text {
-            let shown = self.since.map_or(0.0, |s| s.elapsed().as_secs_f32());
-            let first = ((shown - READ_FIRST).max(0.0) / LINE_SECONDS) as usize;
+            let first = first_line(self.since);
             fonts.paragraph(
                 frame,
                 &self.description,

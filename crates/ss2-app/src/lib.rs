@@ -15,6 +15,7 @@ mod combat_particles;
 mod controls;
 // T08-040: co-op in the app: the connection (`coop_app`), the real endpoints (`coop_net`) and the loops (`coop_runtime`).
 mod app_icon;
+mod character_page;
 mod chat;
 mod coop_app;
 mod coop_discovery;

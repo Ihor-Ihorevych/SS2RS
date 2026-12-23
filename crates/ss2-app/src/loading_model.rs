@@ -16,7 +16,7 @@ use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 
 use ss2_core::math::{Mat4, Quat, Vec2, Vec3};
-use ss2_render::ImageRgba8;
+use ss2_render::{ImageHandle, ImageRgba8, Renderer};
 use ss2_render_api::Aabb;
 use ss2_render_api::particles::ParticleBlend;
 use ss2_render_api::scene_data::{AlphaMode, MaterialData, TexelFormat, TextureData};
@@ -542,9 +542,16 @@ impl ModelShow {
         Some(Self { pictures })
     }
 
-    /// The newest picture, when there is one that was not taken yet.
-    pub(crate) fn take(&self) -> Option<ImageRgba8> {
-        self.pictures.try_iter().last()
+    /// Put the newest picture into `image`, when there is one that was not taken yet. `false`: it cannot be shown.
+    pub(crate) fn update(&self, renderer: &mut Renderer, image: &mut Option<ImageHandle>) -> bool {
+        let Some(picture) = self.pictures.try_iter().last() else {
+            return true;
+        };
+        let taken = match *image {
+            Some(handle) => renderer.update_image(handle, &picture),
+            None => (renderer.create_image(&picture)).map(|handle| *image = Some(handle)),
+        };
+        (taken.map_err(|e| tracing::warn!(error = %e, "a model's picture is not shown"))).is_ok()
     }
 }
 

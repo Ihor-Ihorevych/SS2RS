@@ -144,6 +144,8 @@ enum Page {
     /// `CMSCooperativeItemSettings`.
     ItemRules,
     Levels,
+    /// Who the player looks like (T09-783): the names; the app shows the one with the focus.
+    Characters,
 }
 
 /// An entry of the hub or of the session settings.
@@ -524,7 +526,7 @@ impl CoopMenu {
                 let all = 0..self.rules.len();
                 all.filter(on_page).map(Entry::Rule).collect()
             }
-            Page::Hosts | Page::Levels => Vec::new(),
+            Page::Hosts | Page::Levels | Page::Characters => Vec::new(),
         }
     }
 
@@ -532,6 +534,7 @@ impl CoopMenu {
         match self.page {
             Page::Hosts => self.games.len(),
             Page::Levels => self.levels.len(),
+            Page::Characters => self.characters.len(),
             Page::Hub | Page::Session | Page::Rules | Page::ItemRules => self.entries().len(),
         }
     }
@@ -540,7 +543,7 @@ impl CoopMenu {
     fn visible(&self) -> usize {
         match self.page {
             Page::Hosts => 12,
-            Page::Levels => 10,
+            Page::Levels | Page::Characters => 10,
             Page::Hub | Page::Session | Page::Rules | Page::ItemRules => usize::MAX,
         }
     }
@@ -568,6 +571,7 @@ impl CoopMenu {
             Page::Session => stretched(54.5, 148.0 + 27.0 * y, 531.0, 25.0),
             Page::Rules | Page::ItemRules => stretched(54.5, 152.0 + 30.0 * y, 531.0, 26.0),
             Page::Levels => stretched(51.0, 122.0 + 25.0 * y, 539.0, 24.0),
+            Page::Characters => stretched(51.0, 122.0 + 25.0 * y, 165.0, 24.0),
         })
     }
 
@@ -596,7 +600,11 @@ impl CoopMenu {
         self.pressed = None;
         self.scroll = 0;
         self.pan_rest = 0.0;
-        self.set_focus(if page == Page::Levels { self.level } else { 0 });
+        self.set_focus(match page {
+            Page::Levels => self.level,
+            Page::Characters => usize::from(self.character),
+            _ => 0,
+        });
     }
 
     fn set_focus(&mut self, index: usize) {
@@ -615,6 +623,11 @@ impl CoopMenu {
         if n > 0 {
             self.set_focus((self.focus as isize + delta).rem_euclid(n) as usize);
         }
+    }
+
+    /// The character with the focus while one is being chosen: the app draws it beside the list.
+    pub fn shown_character(&self) -> Option<usize> {
+        (self.page == Page::Characters && self.popup.is_none()).then_some(self.focus)
     }
 
     /// Whether a finger can drag the page's list.
@@ -767,6 +780,10 @@ impl CoopMenu {
                 self.level = self.focus;
                 return Some(self.start(true, &id));
             }
+            Page::Characters => {
+                self.character = u8::try_from(self.focus).unwrap_or(0);
+                return self.back();
+            }
             Page::Hub | Page::Session | Page::Rules | Page::ItemRules => {}
         }
         match *self.entries().get(self.focus)? {
@@ -779,7 +796,8 @@ impl CoopMenu {
             Entry::Password => self.ask(Field::Password, &self.password.clone()),
             Entry::CoopSettings => self.open(Page::Rules),
             Entry::ItemSettings => self.open(Page::ItemRules),
-            entry @ (Entry::Difficulty | Entry::MaxPlayers | Entry::Character | Entry::Rule(_)) => {
+            Entry::Character => self.open(Page::Characters),
+            entry @ (Entry::Difficulty | Entry::MaxPlayers | Entry::Rule(_)) => {
                 // Enter and a click on the value go round.
                 if let Some((value, least, most)) = self.range(entry) {
                     self.set_value(entry, if value >= most { least } else { value + 1 });
@@ -847,6 +865,11 @@ impl CoopMenu {
                 if self.page == Page::Hub {
                     self.focus = 1;
                 }
+            }
+            Page::Characters => {
+                self.open(Page::Hub);
+                let row = self.entries().iter().position(|e| *e == Entry::Character);
+                self.set_focus(row.unwrap_or(0));
             }
             Page::Rules | Page::ItemRules | Page::Levels => {
                 let from = match self.page {
@@ -926,7 +949,12 @@ impl CoopMenu {
                         let at = self.rect_of(i).map_or(0.0, |r| (p.x - r.x) / r.w);
                         if matches!(
                             self.entries().get(i),
-                            Some(Entry::Difficulty | Entry::MaxPlayers | Entry::Rule(_))
+                            Some(
+                                Entry::Difficulty
+                                    | Entry::MaxPlayers
+                                    | Entry::Character
+                                    | Entry::Rule(_)
+                            )
                         ) && at > 0.62
                         {
                             if at < 0.74 {
@@ -955,6 +983,7 @@ impl CoopMenu {
                 Page::Rules => "COOPERATIVE SETTINGS",
                 Page::ItemRules => "COOPERATIVE ITEM SETTINGS",
                 Page::Levels => "SELECT LEVEL",
+                Page::Characters => "SELECT CHARACTER",
             },
             hints_y: 330.0,
             ..CoopView::default()
@@ -1062,6 +1091,11 @@ impl CoopMenu {
                         focused: false,
                     });
                 }
+            }
+            Page::Characters => {
+                view.list = (self.characters.iter().enumerate())
+                    .filter_map(|(i, name)| row(i, name, String::new()))
+                    .collect();
             }
             Page::Session => {
                 view.hints_y = 366.0;

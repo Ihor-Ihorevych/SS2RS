@@ -243,6 +243,13 @@ impl MenuView {
         true
     }
 
+    /// Draw more over the frame last built.
+    pub(crate) fn draw_over(&mut self, draw: impl FnOnce(&Self, &mut UiFrame)) {
+        let mut frame = std::mem::take(&mut self.frame);
+        draw(self, &mut frame);
+        self.frame = frame;
+    }
+
     /// `text` in the menus' small font inside `room`, in lines of `height`, from its line `first` on; how many
     /// lines did not fit (0 without the menus' assets, where nothing is drawn).
     pub(crate) fn paragraph(

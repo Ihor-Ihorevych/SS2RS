@@ -290,8 +290,23 @@ fn a_character_is_chosen_on_the_hub() {
     m.set_characters(vec!["Serious Sam".into(), "Billie Bob".into()], 7);
     let shown = |m: &CoopMenu| m.view().rows[1].value.clone();
     assert_eq!(shown(&m), "Serious Sam", "a choice that is not there");
+    assert_eq!(m.shown_character(), None);
+    // T09-783: the row opens the list; the one with the focus is shown, and choosing it goes back to the row.
     enter_at(&mut m, 4);
+    assert_eq!((m.shown_character(), m.view().list.len()), (Some(0), 2));
+    m.step(1);
+    assert_eq!(m.shown_character(), Some(1));
+    m.handle(WizardInput::Ui(UiInput::Nav(NavInput::Back)));
+    assert_eq!(shown(&m), "Serious Sam", "Esc changes nothing");
+    assert!(m.view().rows[1].focused);
+    m.activate();
+    m.step(1);
+    m.activate();
     assert_eq!(shown(&m), "Billie Bob");
+    assert_eq!(m.shown_character(), None);
+    m.change(-1);
+    assert_eq!(shown(&m), "Serious Sam", "the arrows still change it");
+    m.change(1);
     let Some(CoopMenuCommand::Start(r)) = Some(m.start(false, "")) else {
         panic!()
     };
