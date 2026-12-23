@@ -115,9 +115,25 @@ use std::process::ExitCode;
 
 /// The canvas the screens and the pointer use in a window of `width` by `height` pixels (T10-017b): the
 /// 1920 by 1080 reference area centred, `ScreenMetrics::screen_canvas` (what the window shows beyond it is
-/// `ScreenMetrics::visible_area`). The renderer's own `Canvas::fit` is the same map.
+/// `ScreenMetrics::visible_area`). The renderer draws with the same map (`Renderer::set_ui_scale`).
 pub(crate) fn window_canvas(width: u32, height: u32) -> Option<ss2_ui::Canvas> {
-    ss2_ui::scale::ScreenMetrics::for_window(width, height).map(|m| m.screen_canvas())
+    window_metrics(width, height).map(|m| m.screen_canvas())
+}
+
+thread_local! {
+    /// The player's UI size (T10-057), set with the renderer's by [`set_ui_scale`]. The screens, the pointer and the
+    /// renderer all live on the main thread.
+    static UI_SCALE: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
+}
+
+/// Lay the screens out at the UI size `scale` from now on; the renderer must be told the same.
+pub(crate) fn set_ui_scale(scale: f32) {
+    UI_SCALE.set(scale);
+}
+
+/// The metrics the screens and the pointer use in a window of `width` by `height` pixels, at the player's UI size.
+pub(crate) fn window_metrics(width: u32, height: u32) -> Option<ss2_ui::scale::ScreenMetrics> {
+    ss2_ui::scale::ScreenMetrics::scaled(width, height, UI_SCALE.get())
 }
 
 /// Run the client with the command line `args` (without the program name) and report how it ended. The desktop
@@ -368,4 +384,23 @@ fn launch(
         debug_shots,
         combo_weapons,
     })
+}
+
+#[cfg(test)]
+mod ui_scale_tests {
+    #[test]
+    fn a_smaller_ui_is_centred_and_the_window_is_still_covered() {
+        crate::set_ui_scale(0.5);
+        let m = crate::window_metrics(1920, 1080).unwrap();
+        let canvas = crate::window_canvas(1920, 1080).unwrap();
+        crate::set_ui_scale(1.0);
+        assert_eq!(canvas.scale, 0.5);
+        assert_eq!((canvas.offset.x, canvas.offset.y), (480.0, 270.0));
+        let (shown, cover) = (m.visible_area(), ss2_ui::geometry::COVER);
+        assert_eq!((shown.x, shown.w), (-960.0, 3840.0));
+        assert!(cover.x <= shown.x && cover.x + cover.w >= shown.x + shown.w);
+        // The middle of the window is the middle of the screen's layout at any size.
+        let middle = canvas.to_canvas(ss2_ui::Vec2 { x: 960.0, y: 540.0 });
+        assert_eq!((middle.x, middle.y), (960.0, 540.0));
+    }
 }

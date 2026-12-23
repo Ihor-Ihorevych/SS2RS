@@ -30,7 +30,7 @@ pub mod weapons;
 pub use damage::{DamageFlashes, Edge, edge_for};
 pub use frame::{AmmoIcon, HudCmd, HudFrame, HudImage};
 pub use messages::{MessageLog, PickupLine, Talker};
-pub use metrics::{HUD_H, HUD_W, HudMetrics, Insets};
+pub use metrics::{HUD_H, HUD_W, HudMetrics, Insets, MAX_ASPECT, NARROW_ASPECT};
 pub use netricsa::{NetricsaLevel, NetricsaPage, ObjectiveLine};
 pub use overlays::PowerUpShown;
 pub use radar::{RadarDot, RadarShown};

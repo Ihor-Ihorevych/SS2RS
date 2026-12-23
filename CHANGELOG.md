@@ -12,6 +12,7 @@ mod author.
 
 ### Added
 
+- **Menu size and wide screens:** Options, Video has "Menu size" (50 to 100 %) and "HUD on wide screens", which keeps the HUD near the middle of an ultrawide monitor instead of out at 21:9 (T10-057).
 - Subtitles follow your choices: the story movies' lines are left out for a speaker (Netricsa, Sam, other characters) whose subtitle box you turned off in the Game options, long lines are wrapped instead of running off the screen, and the lines spoken in a level and over cutscene shots use your subtitle size and background (Options, Accessibility).
 - About page in the look of the other menu pages (logo, caption, button bar, small font).
 - Menus: the yes/no and OK popups, the level-end statistics page and the game-over menu are drawn in the original's look and places (the in-game menu's box and title font).
@@ -60,6 +61,7 @@ mod author.
 
 ### Fixed
 
+- On a 4:3 screen the menus' background reaches the top and bottom of the window instead of leaving black strips (T10-057).
 - An enemy's footsteps sound, and raise their dust, at the foot that comes down instead of under the middle of its body.
 - The wide bosses (Kwongo, Prince Chan, the Transformer, ZumZum) kick and break only what their own body parts touch, not everything within the radius of their model hull.
 - A turret's gun tilts only as far as its own joint lets it (the cannon 5 degrees down and 20 up, the plasma 15 each way, the machine gun 30), and the gunner's seat and view tilt with the gun; a ride that is tilted past 80 degrees says "Press E to fix" and the use key rights it instead of getting in.

@@ -55,7 +55,6 @@ use ss2_ui::hud::{
 };
 use ss2_ui::level_select::{LevelPicker, PickerCommand};
 use ss2_ui::profile_screen::ProfileScreen;
-use ss2_ui::scale::ScreenMetrics;
 use ss2_ui::slot_screen::{SlotMode, SlotScreen};
 use ss2_ui::{Canvas, Color, DrawList, Menu, MenuCommand, UiInput, Vec2, theme};
 #[cfg(doc)]
@@ -3649,7 +3648,7 @@ impl App {
         // T03-095: a level just loaded goes to the GPU a few steps a frame.
         let entering = if self.is_playing() && self.wizard.is_none() {
             let visible =
-                ScreenMetrics::for_window(window_now.0, window_now.1).map(|m| m.visible_area());
+                crate::window_metrics(window_now.0, window_now.1).map(|m| m.visible_area());
             match self.enter_step(visible) {
                 Ok(more) => more,
                 Err(e) => {
@@ -3734,7 +3733,7 @@ impl App {
                         .prepare(renderer, &self.levels, &loading.id);
                 }
                 let visible =
-                    ScreenMetrics::for_window(window_now.0, window_now.1).map(|m| m.visible_area());
+                    crate::window_metrics(window_now.0, window_now.1).map(|m| m.visible_area());
                 let share = loading.displayed() * entry::READING_SHARE;
                 self.loading_screen.build(
                     &loading.name,
@@ -4740,8 +4739,7 @@ impl App {
         // T09-775: the team's deaths.
         if self.state.scene == Scene::Playing
             && let Some(Phase::Playing(playing)) = &self.phase
-            && let Some(metrics) =
-                ss2_ui::scale::ScreenMetrics::for_window(window_px.0, window_px.1)
+            && let Some(metrics) = crate::window_metrics(window_px.0, window_px.1)
         {
             playing
                 .team_notes
@@ -4754,8 +4752,7 @@ impl App {
         // T08-044: the other players' names, over the picture.
         if self.state.scene == Scene::Playing
             && !self.name_tags.is_empty()
-            && let Some(metrics) =
-                ss2_ui::scale::ScreenMetrics::for_window(window_px.0, window_px.1)
+            && let Some(metrics) = crate::window_metrics(window_px.0, window_px.1)
         {
             let area = metrics.visible_area();
             crate::name_tags::draw(&self.name_tags, &mut self.draw_list, area);
@@ -4763,8 +4760,7 @@ impl App {
         // T08-061 begin: the watched teammate's name and the switch keys.
         if self.state.scene == Scene::Playing
             && let Some(lines) = &self.spectating
-            && let Some(metrics) =
-                ss2_ui::scale::ScreenMetrics::for_window(window_px.0, window_px.1)
+            && let Some(metrics) = crate::window_metrics(window_px.0, window_px.1)
         {
             crate::spectate_hud::draw(&mut self.draw_list, metrics.visible_area(), lines);
         }
@@ -4772,8 +4768,7 @@ impl App {
         // T08-048: the co-op scoreboard.
         if self.state.scene == Scene::Playing
             && !self.scoreboard.is_empty()
-            && let Some(metrics) =
-                ss2_ui::scale::ScreenMetrics::for_window(window_px.0, window_px.1)
+            && let Some(metrics) = crate::window_metrics(window_px.0, window_px.1)
         {
             crate::scoreboard::draw(
                 &mut self.draw_list,
@@ -5169,6 +5164,15 @@ impl AppHandler for App {
                 self.quality.render_scale
             };
             renderer.set_render_scale(scale);
+            // T10-057: the UI size, for the layout and the drawing at once, and how far a wide HUD spreads.
+            let ui = self.game.video.ui;
+            // A slider in hand would run away from the pointer: the new size waits for its release.
+            if !self.menu.options_dragging() {
+                crate::set_ui_scale(ui.user_scale);
+                renderer.set_ui_scale(ui.user_scale);
+            }
+            self.hud
+                .set_narrow(ui.aspect == ss2_ui::scale::AspectMode::Letterbox);
             // T04-107: the display gamma ramp, the options screen's sliders over the install's own biases.
             renderer.set_gamma_ramp(crate::display_ramp::ramp(
                 &self.install_ramp,

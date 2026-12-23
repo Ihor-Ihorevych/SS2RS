@@ -147,6 +147,8 @@ pub enum ValueFormat {
     Percent,
     /// The value followed by a unit: `90°`, `16x`.
     Suffix(&'static str),
+    /// A choice shown in the player's words: the stored name and what is shown for it.
+    Words(&'static [(&'static str, &'static str)]),
     /// The value exactly as spelled: a word that is somebody's name for a thing (a sound device).
     Verbatim,
 }
@@ -977,8 +979,14 @@ fn format_value(row: &RowSpec, text: &str) -> String {
                 "Off".to_owned()
             }
         }
-        RowKind::Choice(_) if row.format == ValueFormat::Verbatim => text.to_owned(),
-        RowKind::Choice(_) => format!("{}{suffix}", humanize(text)),
+        RowKind::Choice(_) => match row.format {
+            ValueFormat::Words(words) => words
+                .iter()
+                .find(|(name, _)| *name == text)
+                .map_or_else(|| humanize(text), |(_, shown)| (*shown).to_owned()),
+            ValueFormat::Verbatim => text.to_owned(),
+            _ => format!("{}{suffix}", humanize(text)),
+        },
         RowKind::Range { .. } => match (row.format, text.parse::<f32>()) {
             (ValueFormat::Percent, Ok(v)) => format!("{}%", (v * 100.0).round()),
             _ => format!("{text}{suffix}"),

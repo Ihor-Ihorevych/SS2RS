@@ -13,6 +13,7 @@ use crate::bloom::BloomGpu;
 use crate::fxaa::FxaaGpu;
 use crate::gamma::{GammaGpu, GammaRamp};
 use crate::gpu_timer::GpuTimer;
+use ss2_ui::scale::ScreenMetrics;
 use ss2_ui::{Canvas, Color, DrawList, Vec2};
 use wgpu::util::DeviceExt;
 
@@ -132,6 +133,8 @@ pub struct Renderer {
     /// T04-020b, [`Renderer::set_render_scale`]); the UI is always drawn at the window's own resolution. 1.0
     /// draws the world straight into the window (no offscreen target, no upscale pass).
     render_scale: f32,
+    /// The player's UI size ([`Renderer::set_ui_scale`]).
+    ui_scale: f32,
     /// The offscreen target the world (and bloom) are drawn into when `render_scale < 1.0`, its bind group (for
     /// the upscale pass) and the size it was made at; remade when that size changes.
     scaled_target: Option<(
@@ -428,6 +431,7 @@ impl Renderer {
             gamma,
             gamma_ramp: GammaRamp::default(),
             render_scale: 1.0,
+            ui_scale: 1.0,
             scaled_target: None,
             fxaa: false,
             fxaa_gpu: None,
@@ -554,6 +558,7 @@ impl Renderer {
         // Multisampling is kept when the new device has it for this format, else it falls back as `set_msaa` does.
         fresh.msaa = fresh.supported_samples(self.msaa);
         fresh.set_fxaa(self.fxaa);
+        fresh.ui_scale = self.ui_scale;
         fresh.world = WorldGpu::new(
             &fresh.device,
             &fresh.queue,
@@ -692,6 +697,22 @@ impl Renderer {
         if scale.is_finite() {
             self.render_scale = scale.clamp(0.5, 1.0);
         }
+    }
+
+    /// The player's UI size, 0.5 to 1.0 (1.0, the default, is the design size; T10-057): the canvas of the draw lists
+    /// and UI frames is `ss2_ui::scale::ScreenMetrics::scaled` of the window with it, the one the app must lay
+    /// its screens out with. A value outside the range is limited; one that is not a number is ignored.
+    pub fn set_ui_scale(&mut self, scale: f32) {
+        if scale.is_finite() {
+            self.ui_scale = scale.clamp(0.5, 1.0);
+        }
+    }
+
+    /// The canvas the UI is drawn on in a window of `size` pixels (neither side 0).
+    fn ui_canvas(&self, size: (u32, u32)) -> Canvas {
+        ScreenMetrics::scaled(size.0, size.1, self.ui_scale)
+            .expect("size is non-zero")
+            .screen_canvas()
     }
 
     /// The largest sample count up to `wanted` (a power of two, 1 to 8) the device can draw the world with into the
@@ -946,7 +967,7 @@ impl Renderer {
                 label: Some("frame"),
             });
         let size = (self.size.0.max(1), self.size.1.max(1));
-        let canvas = Canvas::fit(size.0, size.1).expect("size is non-zero");
+        let canvas = self.ui_canvas(size);
         // GPU time per pass (T04-019b): the finished frames are read first, then this one's passes take their slots.
         let timed = match self.timer.as_mut().filter(|_| self.timing) {
             Some(timer) => {
@@ -1161,7 +1182,7 @@ impl Renderer {
                 label: Some("capture"),
             });
         let size = (self.size.0.max(1), self.size.1.max(1));
-        let canvas = Canvas::fit(size.0, size.1).expect("size is non-zero");
+        let canvas = self.ui_canvas(size);
         let timed = match self.timer.as_mut().filter(|_| self.timing) {
             Some(timer) => timer.begin_frame(),
             None => None,

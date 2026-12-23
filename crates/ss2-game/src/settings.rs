@@ -1207,13 +1207,18 @@ fn video_rows(resolutions: &[(u32, u32)], current: (u32, u32)) -> Vec<RowSpec> {
         slider_row("gamma", "Gamma"),
         RowSpec::new(
             "aspect",
-            "UI on wide screens",
+            "HUD on wide screens",
             RowKind::Choice(ASPECTS.iter().map(|(n, _)| (*n).to_owned()).collect()),
             name_of(&ASPECTS, defaults.ui.aspect),
-        ),
+        )
+        .format(ValueFormat::Words(&[
+            ("letterbox", "Centred"),
+            ("expand", "Spread out"),
+        ]))
+        .hint("Where the HUD sits on a screen wider than 16:9: near the middle, or out to 21:9."),
         RowSpec::new(
             "ui_scale",
-            "UI size",
+            "Menu size",
             RowKind::Range {
                 min: UI_SCALE_RANGE.0,
                 max: UI_SCALE_RANGE.1,
@@ -1221,7 +1226,8 @@ fn video_rows(resolutions: &[(u32, u32)], current: (u32, u32)) -> Vec<RowSpec> {
             },
             &defaults.ui.user_scale.to_string(),
         )
-        .format(ValueFormat::Percent),
+        .format(ValueFormat::Percent)
+        .hint("The size of the menus, the chat and the scoreboard. The HUD keeps its size."),
     ]
 }
 
