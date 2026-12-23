@@ -3517,6 +3517,9 @@ impl App {
                 );
                 self.hud
                     .set_flash_strength(self.game.accessibility.flash_strength());
+                // T06-012b: the subtitle size and box of the options.
+                self.hud
+                    .set_subtitle_style(self.game.accessibility.subtitle_style([1.0; 3]));
                 self.hud.update(dt, &state);
                 let gameplay = playing.session.gameplay();
                 self.hud.set_boss(

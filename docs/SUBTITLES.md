@@ -35,7 +35,11 @@ Sixty-five unit tests, six property tests (400 random cases each) and one doctes
 
 **Mutation checks.** About ninety deliberate one-line breakages (comparisons flipped, off-by-ones, clamps dropped, constants changed, orderings reversed) were applied one at a time and the module's tests run. Real gaps that survived at first, each now covered by a test or by simpler code: the late-shift of a cue (where the wait counts from), three eviction tie-breaks (shown longest, then lowest id), a redundant `max` in the step loop and two redundant zero-fade branches (**removed**: the NaN/infinite ratios already do the right thing and a test covers each fade being off), a seek landing exactly on the end of a cue on screen, the lower clamp of the box alpha, and the upper clamp of `fade_out`. **Three survivors are equivalent and remain:** `dt <= 0.0` against `dt < 0.0` (a step of exactly zero changes nothing either way), `to >= now` against `to > now` in `seek` (a seek to the current time does nothing in either branch), and the insertion test `is_lt` against `is_le` (ids are unique, so two cues never compare equal). One more "survivor" was my script's own no-op mutation. Some mutants ran until a 60 s timeout (an endless loop in the step loop) and count as killed.
 
-## Not covered (follow-up T06-012b)
+## What T06-012b did with it
+
+The queue in this file is **not** what draws the game's subtitles: the original shows a cue for exactly its span, so a movie's `.srt` lines are drawn straight from the movie's clock (`ss2-app`'s `movie_screen` and `movie_subtitles`) and the in-level lines are the HUD's conversation lines (`ss2_ui::hud`, the player's size and box from `AccessibilitySettings::subtitle_style`). The queue is kept for a caller that needs reading-time minimums or fades (a mod, captions of sounds). The list below is what the model itself does not do.
+
+## Not covered
 
 - **Nothing draws it.** No text, outline, box or layout (wrapping, width, where on the screen) is drawn; the model only says what is shown, where in the stack and how opaque.
 - **There is no real audio or video clock.** The caller must supply the time; nothing here follows the audio mixer or the video player (T06-010 and T06-011 do not exist yet), so lip-sync drift and a stalled stream are not handled.

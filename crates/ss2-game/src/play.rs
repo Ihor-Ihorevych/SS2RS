@@ -3773,6 +3773,8 @@ impl PlaySession {
         }
         // T09-785: the enemies' rockets and the like can be shot out of the air.
         let mut missiles = self.projectiles.shootable(PLAYER_TARGET);
+        // T09-786: a remote player's shot meets them where he saw them.
+        self.lag_history.missiles_as_seen(&mut missiles);
         let in_flight: Vec<_> = crate::shot_down::colliders(&missiles).collect();
         let sight = crate::shot_down::WithMissiles::new(&self.physics, &missiles);
         all_targets.extend(missiles.iter_mut().map(|m| m as &mut dyn DamageTarget));
