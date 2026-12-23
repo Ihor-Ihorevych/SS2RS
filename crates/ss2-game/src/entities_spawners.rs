@@ -243,7 +243,7 @@ pub struct CarrierLaunch {
     pub speed: f32,
     /// `en_fProjectileLifeAfterTouch`.
     pub life_after_touch: f32,
-    /// The radius of the ball that stands for its body ([`ball_in`]).
+    /// The radius of the ball that stands for its body (`ball_in`).
     #[serde(default = "crate::projectile::probe_radius")]
     pub ball: f32,
     /// The spawn source if there is one, else the spawner.
