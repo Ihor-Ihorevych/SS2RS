@@ -8,7 +8,7 @@
 //! back to the runtime's tick.
 
 use std::collections::VecDeque;
-use std::net::{SocketAddr, ToSocketAddrs};
+use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs};
 use std::time::Instant;
 
 use ss2_game::coop::{CoopHost, CoopReplica, NetInput, TICK_HZ};
@@ -338,12 +338,29 @@ impl<T: Transport> ClientLink for NetClientLink<T> {
 // Construction and the per-frame drivers.
 // ---------------------------------------------------------------------------------------------------------------
 
+/// The address a hosted game listens on: every interface. The unit tests talk to themselves and listen on loopback
+/// only, so that a firewall has nothing to ask about.
+pub(crate) const LISTEN: Ipv4Addr = if cfg!(test) {
+    Ipv4Addr::LOCALHOST
+} else {
+    Ipv4Addr::UNSPECIFIED
+};
+
+/// The socket of a client that joins `remote`: on loopback only in the unit tests, as [`LISTEN`].
+fn client_socket(remote: SocketAddr) -> std::io::Result<UdpTransport> {
+    if cfg!(test) && remote.is_ipv4() && remote.ip().is_loopback() {
+        UdpTransport::bind((LISTEN, 0))
+    } else {
+        UdpTransport::bind_for(remote)
+    }
+}
+
 /// The host's runtime over UDP on `0.0.0.0:port` (`0` picks a free port).
 ///
 /// # Errors
 /// The port could not be bound.
 pub fn udp_host(port: u16) -> Result<HostRuntime<NetHostLink<UdpTransport>>, String> {
-    let transport = UdpTransport::bind(("0.0.0.0", port))
+    let transport = UdpTransport::bind((LISTEN, port))
         .map_err(|e| format!("--host: cannot listen on UDP port {port}: {e}"))?;
     Ok(host_over(transport))
 }
@@ -383,8 +400,8 @@ pub fn udp_client(
         .or(found.first())
         .copied()
         .ok_or_else(|| format!("--connect: {addr:?} has no address"))?;
-    let mut transport = UdpTransport::bind_for(remote)
-        .map_err(|e| format!("--connect: cannot open a UDP socket: {e}"))?;
+    let mut transport =
+        client_socket(remote).map_err(|e| format!("--connect: cannot open a UDP socket: {e}"))?;
     let server = transport.connect_to(remote);
     Ok(client_over(transport, server, name, now_us))
 }
@@ -397,7 +414,7 @@ pub fn app_host(
     port: u16,
     password: &str,
 ) -> Result<HostRuntime<NetHostLink<AppTransport>>, String> {
-    let udp = UdpTransport::bind(("0.0.0.0", port))
+    let udp = UdpTransport::bind((LISTEN, port))
         .map_err(|e| format!("--host: cannot listen on UDP port {port}: {e}"))?;
     // T08-086: a tunnel program on this PC (`ngrok tcp PORT`) connects here. Without it the game goes on over UDP.
     let tcp = udp
@@ -436,8 +453,8 @@ pub fn app_client(
         .map_err(|e| format!("--connect: cannot resolve {addr:?}: {e}"))?
         .next()
         .ok_or_else(|| format!("--connect: {addr:?} has no address"))?;
-    let mut udp = UdpTransport::bind_for(remote)
-        .map_err(|e| format!("--connect: cannot open a UDP socket: {e}"))?;
+    let mut udp =
+        client_socket(remote).map_err(|e| format!("--connect: cannot open a UDP socket: {e}"))?;
     let server = udp.connect_to(remote);
     Ok(client_with(
         AppTransport::new(Socket::Udp(udp)),
