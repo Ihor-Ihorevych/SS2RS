@@ -251,6 +251,26 @@ mod tests {
     }
 
     #[test]
+    fn every_question_of_single_player_has_a_key() {
+        use crate::question::Question as Q;
+        for question in [
+            Q::QuitProgram,
+            Q::LeaveGame,
+            Q::RestartChapter,
+            Q::ApplyChanges,
+            Q::ApplySettings,
+            Q::RestoreDefaults,
+            Q::DeleteProfile,
+        ] {
+            let asked = question.lines().join("\n");
+            assert!(
+                KEYS.iter().any(|(p, t, _)| *p == "Popup" && *t == asked),
+                "{question:?}"
+            );
+        }
+    }
+
+    #[test]
     fn no_screen_names_a_text_twice() {
         for (i, (page, text, _)) in KEYS.iter().enumerate() {
             assert!(
