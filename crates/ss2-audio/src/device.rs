@@ -48,6 +48,9 @@ pub struct DeviceCounters {
 pub struct DeviceRequest {
     /// The device buffer size to ask for, in frames at the device's rate; the device may clamp it or ignore it. 0: the driver's.
     pub buffer_frames: u32,
+    /// The name of the output device to open (as [`CpalBackend::output_device_names`] lists it); `None`: the system's default.
+    /// A device of that name that is not there is an error: the engine then asks again for the default.
+    pub device: Option<String>,
     /// Where the device side reports.
     pub counters: Arc<DeviceCounters>,
 }
@@ -123,6 +126,8 @@ struct NullState {
     captured: Vec<f32>,
     opens: usize,
     drained_frames: u64,
+    /// The named devices this null "system" has besides its default.
+    devices: Vec<String>,
 }
 
 /// A headless output: it "plays" by taking frames from the ring and, if asked, keeping them. Cloning gives another handle to the
@@ -155,6 +160,7 @@ impl NullDevice {
                 captured: Vec::new(),
                 opens: 0,
                 drained_frames: 0,
+                devices: Vec::new(),
             })),
         }
     }
@@ -214,6 +220,16 @@ impl NullDevice {
         self.lock().rate = rate;
     }
 
+    /// The named devices that can be asked for besides the default (none at first).
+    pub fn set_devices(&self, names: &[&str]) {
+        self.lock().devices = names.iter().map(|n| (*n).to_owned()).collect();
+    }
+
+    /// The named devices, as [`set_devices`](Self::set_devices) gave them.
+    pub fn device_names(&self) -> Vec<String> {
+        self.lock().devices.clone()
+    }
+
     /// How many times the device was opened.
     pub fn opens(&self) -> usize {
         self.lock().opens
@@ -250,6 +266,11 @@ impl OutputBackend for NullBackend {
         if !s.available {
             return Err(DeviceError("the null device is unplugged".to_owned()));
         }
+        if let Some(name) = &request.device
+            && !s.devices.contains(name)
+        {
+            return Err(DeviceError(format!("there is no output device {name:?}")));
+        }
         s.lost = false;
         s.opens += 1;
         let rate = s.rate;
@@ -259,7 +280,10 @@ impl OutputBackend for NullBackend {
         self.owed = 0.0;
         self.counters = Some(Arc::clone(&request.counters));
         Ok(OpenedDevice {
-            name: "null device".to_owned(),
+            name: request
+                .device
+                .clone()
+                .unwrap_or_else(|| "null device".to_owned()),
             sample_rate: rate,
             channels: 2,
             buffer_frames: None,
@@ -334,7 +358,7 @@ struct CpalFlags {
     reason: Mutex<String>,
 }
 
-/// The default output device through `cpal` (WASAPI, CoreAudio, ALSA, ...), opened at its own preferred rate and channel layout
+/// An output device through `cpal` (WASAPI, CoreAudio, ALSA, ...), the default one or one asked for by name, opened at its own preferred rate and channel layout
 /// so the system does not convert behind our back.
 #[derive(Default)]
 pub struct CpalBackend {
@@ -346,7 +370,7 @@ pub struct CpalBackend {
 }
 
 impl CpalBackend {
-    /// A backend that opens the default output device when asked.
+    /// A backend that opens the output device a [`DeviceRequest`] names when asked.
     pub fn new() -> Self {
         Self::default()
     }
@@ -355,6 +379,20 @@ impl CpalBackend {
     pub fn default_device_name() -> Option<String> {
         let device = cpal::default_host().default_output_device()?;
         device_name(&device)
+    }
+
+    /// The names of the host's output devices, each once, in the host's order. Asks the system every time.
+    pub fn output_device_names() -> Vec<String> {
+        let Ok(devices) = cpal::default_host().output_devices() else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = Vec::new();
+        for name in devices.filter_map(|d| device_name(&d)) {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        names
     }
 }
 
@@ -438,9 +476,17 @@ impl OutputBackend for CpalBackend {
         self.close();
         let describe = |what: &str, e: cpal::Error| DeviceError(format!("{what}: {e}"));
         let host = cpal::default_host();
-        let device = host
-            .default_output_device()
-            .ok_or_else(|| DeviceError("there is no audio output device".to_owned()))?;
+        // Only a stream on the default device is told by cpal when the default changes.
+        let device = match &request.device {
+            None => host
+                .default_output_device()
+                .ok_or_else(|| DeviceError("there is no audio output device".to_owned()))?,
+            Some(wanted) => host
+                .output_devices()
+                .map_err(|e| describe("cannot list the output devices", e))?
+                .find(|d| device_name(d).as_ref() == Some(wanted))
+                .ok_or_else(|| DeviceError(format!("there is no output device {wanted:?}")))?,
+        };
         let name = device_name(&device).unwrap_or_else(|| "unnamed device".to_owned());
         let supported = device
             .default_output_config()
@@ -598,6 +644,7 @@ mod tests {
             .open(
                 &DeviceRequest {
                     buffer_frames: 0,
+                    device: None,
                     counters: counters(),
                 },
                 r,
@@ -626,6 +673,7 @@ mod tests {
         let mut backend = dev.backend();
         let req = DeviceRequest {
             buffer_frames: 0,
+            device: None,
             counters: counters(),
         };
         let (_w, r) = frame_ring(8);
@@ -654,6 +702,7 @@ mod tests {
             .open(
                 &DeviceRequest {
                     buffer_frames: 0,
+                    device: None,
                     counters: Arc::clone(&c),
                 },
                 r,

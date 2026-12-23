@@ -546,3 +546,26 @@ fn start_up_does_not_wait_for_a_slow_device_and_commands_queue_until_it_is_open(
     assert!(engine.is_playing(voice));
     engine.shutdown();
 }
+
+#[test]
+fn a_chosen_device_is_opened_once_and_one_that_is_gone_falls_back_to_the_default() {
+    let device = NullDevice::manual(48_000);
+    device.set_devices(&["Headset", "Speakers"]);
+    let engine = started(&device);
+    assert_eq!(engine.output_devices(), ["Headset", "Speakers"]);
+    let name = |engine: &AudioEngine| match engine.status().device {
+        DeviceState::Open { name, .. } => name,
+        DeviceState::Closed { reason } => reason,
+    };
+    engine.set_output_device(Some("Headset".to_owned()));
+    wait_for(5.0, "the headset", || name(&engine) == "Headset");
+    assert_eq!(device.opens(), 2);
+    assert_eq!(engine.status().device_losses, 0, "a choice is not a loss");
+    // The same choice again opens nothing.
+    engine.set_output_device(Some("Headset".to_owned()));
+    engine.set_output_device(Some("Unplugged".to_owned()));
+    wait_for(5.0, "the default", || name(&engine) == "null device");
+    assert_eq!(device.opens(), 3);
+    engine.set_output_device(Some("Speakers".to_owned()));
+    wait_for(5.0, "the speakers", || name(&engine) == "Speakers");
+}

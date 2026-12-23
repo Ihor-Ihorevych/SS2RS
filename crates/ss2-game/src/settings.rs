@@ -715,6 +715,9 @@ pub struct GameSettings {
     pub quality: QualitySettings,
     /// Bus volumes.
     pub audio: AudioSettings,
+    /// The name of the sound device the player chose to play on (T06-023); `None` is the system's default. A name that no
+    /// device has at the moment is kept.
+    pub output_device: Option<String>,
     /// The campaign difficulty (T09-002).
     pub gameplay: GameplaySettings,
     /// The session rules of the Game page (lives, rocket jumping, enemy multipliers, ...).
@@ -811,8 +814,41 @@ const TIER_AA_LEVEL: [u8; 4] = [0, 1, 2, 2];
 /// sliders (T04-107). Its gamma slider stands on the Video page, as in the original's video options.
 pub const GRAPHICS_EXTRA_ROWS: [&str; 2] = ["brightness", "contrast"];
 
-/// The rows of the Audio page that are no volume: the original's "Menu music", "Voice" (T10-141) and "Max sounds" boxes.
-pub const AUDIO_EXTRA_ROWS: [&str; 3] = ["menu_music", "voice_level", "sound_count"];
+/// The rows of the Audio page that are no volume: the original's "Menu music", "Voice" (T10-141) and "Max sounds" boxes, and
+/// our own "Output device" box (T06-023).
+pub const AUDIO_EXTRA_ROWS: [&str; 4] = [
+    "menu_music",
+    "voice_level",
+    "sound_count",
+    OUTPUT_DEVICE_ROW,
+];
+
+/// The id of the "Output device" row.
+pub const OUTPUT_DEVICE_ROW: &str = "output_device";
+/// The first word of the "Output device" row: play on whatever the system plays on.
+pub const SYSTEM_DEFAULT_DEVICE: &str = "System default";
+
+/// The words of the "Output device" row: the system's default, the `devices` that are there, and the `chosen` one if it is
+/// not among them; each once.
+pub fn output_device_words(devices: &[String], chosen: Option<&str>) -> Vec<String> {
+    let mut words = vec![SYSTEM_DEFAULT_DEVICE.to_owned()];
+    for name in devices.iter().map(String::as_str).chain(chosen) {
+        if !words.iter().any(|w| w == name) {
+            words.push(name.to_owned());
+        }
+    }
+    words
+}
+
+fn output_device_row(chosen: Option<&str>) -> RowSpec {
+    RowSpec::new(
+        OUTPUT_DEVICE_ROW,
+        "Output device",
+        RowKind::Choice(output_device_words(&[], chosen)),
+        SYSTEM_DEFAULT_DEVICE,
+    )
+    .format(ValueFormat::Verbatim)
+}
 
 /// The names of the rows of the Audio tab (the bus order of `Bus::ALL`, then the movie volume, which is no bus).
 pub const AUDIO_ROWS: [&str; 6] = [
@@ -1619,6 +1655,13 @@ fn values_of(settings: &GameSettings) -> Vec<(String, String)> {
         "sound_count".to_owned(),
         settings.audio.max_sounds.to_string(),
     ));
+    out.push((
+        OUTPUT_DEVICE_ROW.to_owned(),
+        settings
+            .output_device
+            .clone()
+            .unwrap_or_else(|| SYSTEM_DEFAULT_DEVICE.to_owned()),
+    ));
     let sp = &settings.speech;
     for (id, on) in [
         ("netricsa_voice", sp.netricsa_voice),
@@ -1860,7 +1903,11 @@ pub fn build_screen_with_all_rows(
                     .collect(),
             ),
         ),
-        TabSpec::new(Section::Audio.title(), visible(audio_rows())),
+        TabSpec::new(Section::Audio.title(), {
+            let mut rows = audio_rows();
+            rows.push(output_device_row(current.output_device.as_deref()));
+            visible(rows)
+        }),
         TabSpec::new(Section::Gameplay.title(), visible(gameplay_rows())),
         TabSpec::new(Section::Controls.title(), {
             let mut rows = visible(controls_rows());
@@ -2023,6 +2070,8 @@ fn read_back(
     s.audio.max_sounds = sounds
         .parse()
         .map_err(|_| format!("sound_count {sounds:?} is not a number"))?;
+    let device = get(OUTPUT_DEVICE_ROW)?;
+    s.output_device = (device != SYSTEM_DEFAULT_DEVICE).then_some(device);
     s.speech = SpeechSettings {
         netricsa_voice: get("netricsa_voice")? == "on",
         netricsa_subtitles: get("netricsa_subtitles")? == "on",
@@ -2208,6 +2257,10 @@ impl GameSettings {
             {
                 continue;
             }
+            // No line is the system's default.
+            if id == OUTPUT_DEVICE_ROW && self.output_device.is_none() {
+                continue;
+            }
             if !CORE_ROWS.contains(&id.as_str()) {
                 out.push_str(&format!(
                     "{id} = \"{text}\"
@@ -2229,6 +2282,7 @@ impl GameSettings {
         };
         let mut mode = None;
         let mut size = None;
+        let mut device = None;
         let mut crosshair = CrosshairSettings::default();
         for line in text.lines() {
             let line = line.trim();
@@ -2241,6 +2295,11 @@ impl GameSettings {
             let (id, value) = (id.trim(), value.trim().trim_matches('"'));
             match id {
                 _ if CORE_ROWS.contains(&id) => {}
+                // Any name is taken: the device may be unplugged, and the screen here has no list of them.
+                OUTPUT_DEVICE_ROW => {
+                    device = (!value.is_empty() && value != SYSTEM_DEFAULT_DEVICE)
+                        .then(|| value.to_owned());
+                }
                 "window_mode" => mode = WINDOW_MODES.iter().find(|(n, _)| *n == value),
                 "resolution" => {
                     size = parse_size(value).filter(|&(w, h)| {
@@ -2266,6 +2325,7 @@ impl GameSettings {
             return self;
         };
         out.video.resolution = size.unwrap_or(self.video.resolution);
+        out.output_device = device.or_else(|| self.output_device.clone());
         out.crosshair = CrosshairSettings {
             picture: crosshair.picture.or(self.crosshair.picture),
             color: crosshair.color.or(self.crosshair.color),

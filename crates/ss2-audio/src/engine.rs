@@ -175,6 +175,7 @@ enum Command {
     Environment(u8),
     VoiceAttenuation(f32),
     MaxVoices(usize),
+    Device(Option<String>),
     Shutdown,
 }
 
@@ -217,6 +218,8 @@ pub struct AudioEngine {
     tx: Sender<Command>,
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
+    /// Lists the output devices that can be chosen.
+    devices: Box<dyn Fn() -> Vec<String> + Send + Sync>,
 }
 
 impl AudioEngine {
@@ -226,7 +229,18 @@ impl AudioEngine {
     /// # Errors
     /// For an unusable configuration or when the thread cannot be started.
     pub fn start_default(cfg: EngineConfig) -> Result<Self> {
-        Self::start(cfg, || Box::new(CpalBackend::new()))
+        Self::start_default_on(cfg, None)
+    }
+
+    /// [`start_default`](Self::start_default) on the output device named `device` (`None`: the default), as
+    /// [`set_output_device`](Self::set_output_device) would choose it, without opening the default first.
+    ///
+    /// # Errors
+    /// As [`start_default`](Self::start_default).
+    pub fn start_default_on(cfg: EngineConfig, device: Option<String>) -> Result<Self> {
+        let mut engine = Self::start_on(cfg, device, || Box::new(CpalBackend::new()))?;
+        engine.devices = Box::new(CpalBackend::output_device_names);
+        Ok(engine)
     }
 
     /// Start the engine on a [`NullDevice`]: headless, for servers and tests.
@@ -235,7 +249,10 @@ impl AudioEngine {
     /// As [`start_default`](Self::start_default).
     pub fn start_null(cfg: EngineConfig, device: &NullDevice) -> Result<Self> {
         let backend = device.backend();
-        Self::start(cfg, move || Box::new(backend) as Box<dyn OutputBackend>)
+        let mut engine = Self::start(cfg, move || Box::new(backend) as Box<dyn OutputBackend>)?;
+        let device = device.clone();
+        engine.devices = Box::new(move || device.device_names());
+        Ok(engine)
     }
 
     /// Start the engine on any backend. The backend is made on the mixer thread (a real device's stream may not leave the thread
@@ -245,6 +262,14 @@ impl AudioEngine {
     /// As [`start_default`](Self::start_default).
     pub fn start(
         cfg: EngineConfig,
+        make_backend: impl FnOnce() -> Box<dyn OutputBackend> + Send + 'static,
+    ) -> Result<Self> {
+        Self::start_on(cfg, None, make_backend)
+    }
+
+    fn start_on(
+        cfg: EngineConfig,
+        device: Option<String>,
         make_backend: impl FnOnce() -> Box<dyn OutputBackend> + Send + 'static,
     ) -> Result<Self> {
         cfg.validate()?;
@@ -277,6 +302,7 @@ impl AudioEngine {
             .spawn(move || {
                 crate::priority::raise(crate::priority::ThreadRole::Mixer);
                 let mut engine = Engine::new(cfg, mixer, make_backend(), rx, thread_shared);
+                engine.wanted = device;
                 engine.try_open();
                 engine.publish();
                 engine.shared.ready.store(true, Ordering::Release);
@@ -287,6 +313,7 @@ impl AudioEngine {
             tx,
             shared,
             thread: Some(thread),
+            devices: Box::new(Vec::new),
         })
     }
 
@@ -470,6 +497,18 @@ impl AudioEngine {
         self.send(|_| Command::MaxVoices(requested));
     }
 
+    /// The output devices that can be chosen: the host's for a real engine, a null device's own for a headless one, none
+    /// for one on a backend of the caller's. Asks the system every time.
+    pub fn output_devices(&self) -> Vec<String> {
+        (self.devices)()
+    }
+
+    /// Play on the device named `device` (`None`: the system's default), reopening the stream if that is another choice;
+    /// voices keep their places. A device that is not there is replaced by the default, with one line in the log.
+    pub fn set_output_device(&self, device: Option<String>) {
+        self.send(|_| Command::Device(device));
+    }
+
     /// What the engine is doing.
     pub fn status(&self) -> EngineStatus {
         let mut status = lock(&self.shared.status).clone();
@@ -533,6 +572,12 @@ struct Engine {
     shared: Arc<Shared>,
     sink: Sink,
     latency_ms: f32,
+    /// The output device the player chose; `None` is the system's default.
+    wanted: Option<String>,
+    /// The choice changed: open again at the next tick.
+    reopen: bool,
+    /// The log has said that the chosen device cannot be used.
+    missing_logged: bool,
     /// Commands applied so far (compared with the sequence numbers of the voices).
     applied: u64,
     block: Vec<f32>,
@@ -564,6 +609,9 @@ impl Engine {
                 last: Instant::now(),
             },
             latency_ms: cfg.latency_ms,
+            wanted: None,
+            reopen: false,
+            missing_logged: false,
             applied: 0,
             block: vec![0.0; cfg.block_frames * 2],
             out: Vec::new(),
@@ -635,12 +683,33 @@ impl Engine {
             Command::Environment(preset) => self.mixer.set_environment(preset),
             Command::VoiceAttenuation(a) => self.mixer.set_voice_attenuation(a),
             Command::MaxVoices(n) => self.mixer.set_max_voices(n),
+            Command::Device(device) => {
+                // Only noted here: a player stepping through the list costs one open, not one per step.
+                if device != self.wanted {
+                    self.wanted = device;
+                    self.missing_logged = false;
+                    self.reopen = true;
+                }
+            }
             Command::Shutdown => return true,
         }
         false
     }
 
     fn tick(&mut self) {
+        if std::mem::take(&mut self.reopen) {
+            // A choice, not a loss: no delay and nothing counted.
+            if matches!(self.sink, Sink::Open(_)) {
+                self.close_device("another output device was chosen".to_owned());
+            }
+            if let Sink::Closed {
+                next_try, attempts, ..
+            } = &mut self.sink
+            {
+                *next_try = Instant::now();
+                *attempts = 0;
+            }
+        }
         match &mut self.sink {
             Sink::Open(_) => {
                 match self.backend.poll() {
@@ -784,18 +853,36 @@ impl Engine {
             &[0]
         };
         let mut last_error = String::new();
-        for &buffer_frames in sizes {
-            let (writer, reader) = frame_ring(RING_FRAMES);
-            let request = DeviceRequest {
-                buffer_frames,
-                counters: Arc::clone(&counters),
-            };
-            match self.backend.open(&request, reader) {
-                Ok(info) => {
-                    result = Some((writer, info));
-                    break;
+        // The chosen device first, then the default.
+        let mut wanted_error = None;
+        let fallback = self.wanted.is_some().then_some(None);
+        'devices: for device in std::iter::once(self.wanted.clone()).chain(fallback) {
+            for &buffer_frames in sizes {
+                let (writer, reader) = frame_ring(RING_FRAMES);
+                let request = DeviceRequest {
+                    buffer_frames,
+                    device: device.clone(),
+                    counters: Arc::clone(&counters),
+                };
+                match self.backend.open(&request, reader) {
+                    Ok(info) => {
+                        if device.is_some() {
+                            self.missing_logged = false;
+                        } else if let Some(error) = wanted_error.take()
+                            && !std::mem::replace(&mut self.missing_logged, true)
+                        {
+                            tracing::warn!(
+                                "the chosen output device cannot be used ({error}); playing on the default"
+                            );
+                        }
+                        result = Some((writer, info));
+                        break 'devices;
+                    }
+                    Err(e) => last_error = e.to_string(),
                 }
-                Err(e) => last_error = e.to_string(),
+            }
+            if device.is_some() {
+                wanted_error = Some(last_error.clone());
             }
         }
         let opened = result.and_then(|(writer, info)| {
