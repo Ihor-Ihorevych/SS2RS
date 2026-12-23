@@ -146,7 +146,7 @@ The maximum is the puppet's own `en_slHealthMax` / `en_slArmorMax` (the player's
 1. The remaining flow details of the base pickup (events `Picked`/`OnePicked`, scheduling, chapter resurrection) and the creation function: **T01-160**, **T01-161** (see [`item-classes.md`](item-classes.md)).
 2. **The power-up effects** (strength, speed multiplier 2 in `ppp_fSpeedPowerUpMultiplier`, damage 4 and 2.5, score multiplier 5, invulnerability, invisibility) and the HUD (`CPowerUpHudElement`) belong to the player rules: `players-session-classes.md`, **T01-114**, **T01-111**.
 3. **Run-time checks** of amounts, the deathmatch half rule, respawn delays, power-up durations and the dropped remaining time: **T01-163**.
-4. Whether the strength power-up can be placed or created by anything but a drop: **T01-164**.
+4. Where the strength power-up comes from: **answered** (T01-164, [`item-classes.md`](item-classes.md) 7): nowhere in the retail data.
 
 ## Test vectors
 
