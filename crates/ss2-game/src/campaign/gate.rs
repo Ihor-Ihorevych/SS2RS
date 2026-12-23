@@ -9,7 +9,7 @@
 //!   state they had, and the list of them is handed to the game (so it can show that they were left behind).
 //! * With nobody connected and alive the gate never opens (`NobodyAlive`).
 
-use crate::level_progress::MAX_PLAYERS;
+use crate::campaign::MAX_PLAYERS;
 
 /// Where a player is, for the gate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

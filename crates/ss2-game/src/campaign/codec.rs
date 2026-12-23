@@ -2,7 +2,7 @@
 //! strings as a `u16` length and UTF-8) and the CRC-32 of everything before it.
 
 use super::BytesError;
-use crate::level_progress::crc32;
+use crate::checksum::crc32;
 
 /// Writes the envelope.
 pub(super) struct Writer {

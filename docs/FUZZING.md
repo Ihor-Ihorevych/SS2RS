@@ -39,7 +39,7 @@ because it needs nightly Rust). Each target is one file in `fuzz/fuzz_targets/` 
 | `format_wld` | `ss2_format_wld::World::from_bytes` | read or refused; a world that reads has no more models and markers than entities, and every model transform builds |
 | `audio_decode` | `ss2_audio::decode` (`sniff`, `probe`, `decode`, `decode_wav`, `VorbisStream`, `last_granule`) and `ss2_audio::wav::decode` | decoded or refused, **no panic even one the decoder catches itself**; decoded sound has whole frames and finite samples |
 | `audio_event` | `ss2_audio_api::replication::AudioEvent::decode` | decoded or refused; what decodes encodes to the same bytes again |
-| `game_state_bytes` | `ss2_game` `CarryOver`, `UnlockSet`, `CampaignNote`, `CampaignDifficulty`, `LevelProgress` `from_bytes` (the last also with a corrected checksum) | read or refused; what reads writes and reads again to the same bytes |
+| `game_state_bytes` | `ss2_game` `CarryOver`, `UnlockSet`, `CampaignNote`, `CampaignDifficulty` `from_bytes` | read or refused; what reads writes and reads again to the same bytes |
 | `mods_text` | `ss2_vfs::ModManifest::parse`, `Nfo::parse`, `parse_current_mod` | read or refused; every key that was read is found again |
 | `locate_text` | `ss2_vfs::parse_reg_query`, `parse_library_folders`, `load_choice` | always an answer |
 | `lobby_text` | `ss2_ui::lobby::parse_address`, `normalize_invite` | read or refused; normalizing an invite twice changes nothing |

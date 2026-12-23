@@ -8,15 +8,14 @@
 //! * A table of rules, supplied by the caller, may unlock any level, cheat or mode when a level is finished, when enough of its secrets were found, or
 //!   when the campaign is complete (`UnlockTriggers`).
 //!
-//! [`unlocks_after`] is a pure function of the rules, the level list and what happened in the level (the counters of
-//! [`crate::level_progress::LevelSummary`]); [`UnlockSet`] is the persisted set.
+//! [`unlocks_after`] is a pure function of the rules, the level list and what happened in the level ([`LevelResult`]);
+//! [`UnlockSet`] is the persisted set.
 
 use std::collections::BTreeSet;
 
 use super::BytesError;
 use super::codec::{Reader, Writer};
 use super::list::{Destination, LevelKind, LevelList, ListError, valid_id};
-use crate::level_progress::LevelSummary;
 
 /// The most things that can be unlocked at once.
 pub const MAX_UNLOCKS: usize = 4096;
@@ -265,17 +264,6 @@ pub struct LevelResult {
 }
 
 impl LevelResult {
-    /// Take the counters from the level's summary (`level_progress`).
-    #[must_use]
-    pub fn from_summary(level: &str, exit: u8, summary: &LevelSummary) -> Self {
-        Self {
-            level: level.to_string(),
-            exit,
-            secrets_found: summary.secrets,
-            secrets_total: summary.secrets_total,
-        }
-    }
-
     /// Whether the numbers can be true.
     ///
     /// # Errors

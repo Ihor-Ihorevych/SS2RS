@@ -36,6 +36,9 @@ pub use unlocks::{
 
 pub use crate::difficulty::Provenance;
 
+/// The most player slots the campaign's rules and byte formats hold.
+pub const MAX_PLAYERS: u8 = 64;
+
 /// Why bytes written by one of this module's `to_bytes` were refused. The state of the caller is never changed by a refusal, and no input, however
 /// damaged, panics.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

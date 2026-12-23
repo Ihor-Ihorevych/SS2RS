@@ -708,11 +708,11 @@ impl PlaySession {
     }
 
     /// Set how many players this session's spawners scale their count for. `count` of `0` or
-    /// above [`crate::level_progress::MAX_PLAYERS`] is ignored (module docs: never produced by
+    /// above [`crate::campaign::MAX_PLAYERS`] is ignored (module docs: never produced by
     /// anything in this crate yet, so refusing it keeps [`Self::effective_difficulty`] always
     /// valid rather than silently clamping a caller's mistake).
     pub fn set_player_count(&mut self, count: u8) {
-        if (1..=crate::level_progress::MAX_PLAYERS).contains(&count) {
+        if (1..=crate::campaign::MAX_PLAYERS).contains(&count) {
             self.player_count = count;
         }
     }

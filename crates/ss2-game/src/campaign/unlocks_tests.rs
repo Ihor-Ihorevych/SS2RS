@@ -1,6 +1,5 @@
 use super::*;
 use crate::campaign::list::{LevelEntry, Next};
-use crate::level_progress::{LevelProgress, LevelSetup};
 
 fn e(id: &str) -> LevelEntry {
     LevelEntry::new(id, "ep", "N")
@@ -243,19 +242,6 @@ fn an_impossible_result_or_an_unknown_level_or_exit_is_refused() {
     );
 }
 
-#[test]
-fn a_result_is_built_from_a_level_summary() {
-    let mut p = LevelProgress::new(LevelSetup {
-        secrets: 3,
-        ..LevelSetup::default()
-    })
-    .unwrap();
-    p.find_secret(0, Some(0)).unwrap();
-    p.find_secret(2, None).unwrap();
-    let s = p.summary(30).unwrap();
-    assert_eq!(LevelResult::from_summary("b", 1, &s), result("b", 1, 2, 3));
-}
-
 // ---- the rule table ------------------------------------------------------------------------------------------
 
 #[test]
@@ -443,7 +429,7 @@ fn busy() -> UnlockSet {
 
 fn reseal(bytes: &mut [u8]) {
     let n = bytes.len() - 4;
-    let crc = crate::level_progress::crc32(&bytes[..n]);
+    let crc = crate::checksum::crc32(&bytes[..n]);
     bytes[n..].copy_from_slice(&crc.to_le_bytes());
 }
 

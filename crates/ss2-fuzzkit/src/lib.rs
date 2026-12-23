@@ -133,7 +133,7 @@ pub const TARGETS: &[Target] = &[
     },
     Target {
         name: "game_state_bytes",
-        parsers: "ss2_game::{campaign::CarryOver, campaign::UnlockSet, campaign::CampaignNote, difficulty::CampaignDifficulty, level_progress::LevelProgress}::from_bytes",
+        parsers: "ss2_game::{campaign::CarryOver, campaign::UnlockSet, campaign::CampaignNote, difficulty::CampaignDifficulty}::from_bytes",
         run: game_state_bytes,
         seeds: seeds::game_state_bytes,
     },

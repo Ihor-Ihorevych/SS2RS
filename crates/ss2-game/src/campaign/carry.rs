@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 
 use super::BytesError;
 use super::codec::{Reader, Writer};
-use crate::level_progress::MAX_PLAYERS;
+use crate::campaign::MAX_PLAYERS;
 
 /// The most entries of one map (weapons, ammo or items) of one player.
 pub const MAX_ENTRIES: usize = 256;
