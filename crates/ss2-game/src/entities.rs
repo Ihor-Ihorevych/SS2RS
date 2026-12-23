@@ -1326,6 +1326,8 @@ struct ResolveFiles {
     hulls: BTreeMap<String, ModelHulls>,
     /// The body record of each parameter file (T09-147).
     bodies: BTreeMap<String, Option<crate::puppet_body::PuppetBody>>,
+    /// Each parameter file's breath period (T09-410).
+    breaths: BTreeMap<String, Option<f32>>,
     /// What each parameter file says about tools (T09-215).
     loadouts: BTreeMap<String, Option<Arc<crate::puppet_tools::Loadout>>>,
     /// Each tool file those name, by its path in lower case.
@@ -1438,8 +1440,12 @@ impl ResolveFiles {
                 )
             })
         });
-        let keep_breath =
-            params.and_then(|path| crate::puppet_body::read_keep_breath_period(vfs, path));
+        let keep_breath = params.and_then(|path| {
+            *self
+                .breaths
+                .entry(path.to_string())
+                .or_insert_with(|| crate::puppet_body::read_keep_breath_period(vfs, path))
+        });
         let turret = params.and_then(|path| {
             *self.turrets.entry(path.to_string()).or_insert_with(|| {
                 let rate = crate::turret::read_turn_rate(vfs, path)?;
