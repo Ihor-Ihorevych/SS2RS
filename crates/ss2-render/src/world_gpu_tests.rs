@@ -2245,6 +2245,108 @@ fn a_changed_world_sampling_drops_the_world_and_an_unchanged_one_does_not() {
     assert_ne!(r.world_generation(), start, "the world is uploaded again");
 }
 
+/// A grey checker of `size` squared texels, squares of `size / 8`, with its whole mip chain (box filtered).
+fn checker_with_mips(size: u32) -> TextureData {
+    let mut level: Vec<u8> = (0..size * size)
+        .flat_map(|i| {
+            let (x, y) = (i % size, i / size);
+            let v = if ((x * 8 / size) + (y * 8 / size)) % 2 == 0 {
+                230
+            } else {
+                25
+            };
+            [v, v, v, 255]
+        })
+        .collect();
+    let mut mips = vec![level.clone()];
+    let mut side = size;
+    while side > 1 {
+        let half = side / 2;
+        level = (0..half * half)
+            .flat_map(|i| {
+                let (x, y) = (i % half, i / half);
+                let at = |dx: u32, dy: u32| {
+                    u32::from(level[(((y * 2 + dy) * side + x * 2 + dx) * 4) as usize])
+                };
+                let v = ((at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1)) / 4) as u8;
+                [v, v, v, 255]
+            })
+            .collect();
+        mips.push(level.clone());
+        side = half;
+    }
+    TextureData {
+        width: size,
+        height: size,
+        format: TexelFormat::Rgba8,
+        mips,
+        repeat_u: false,
+        repeat_v: false,
+        ..TextureData::solid([255; 4])
+    }
+}
+
+/// T05-010: a lightmap is read without anisotropy whatever the quality setting says (the original sets a lightmap's
+/// anisotropy to 1; its `lmp_bAllowAnisotropy` is 0 at every quality level), while a base texture follows the setting.
+/// A big floor seen at a grazing angle with a checker as its lightmap looks the same at 16x and at 1x.
+#[test]
+fn a_lightmap_is_read_without_anisotropy_whatever_the_quality_says() {
+    use ss2_render_api::texture_sampling::WorldSampling;
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((128, 128)) else {
+        return;
+    };
+    let mut data = square();
+    data.lightmap_uvs = Some(data.vertices.iter().map(|v| v.uv).collect());
+    let floor = Mat4::from_scale_rotation_translation(
+        Vec3::splat(20.0),
+        Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2),
+        Vec3::ZERO,
+    );
+    let camera = Camera {
+        position: Vec3::new(0.0, 0.4, 4.0),
+        rotation: Quat::from_rotation_x(-0.02),
+        ..Camera::default()
+    };
+    let mut shot = |anisotropy: u8, lightmapped: bool| {
+        r.set_world_sampling(WorldSampling {
+            anisotropy,
+            skipped_mips: 0,
+        });
+        let mesh = r.create_mesh(&data).unwrap();
+        let checker = r.create_texture(&checker_with_mips(64)).unwrap();
+        r.set_world(vec![WorldBatch {
+            mesh,
+            texture: (!lightmapped).then_some(checker),
+            tint: [1.0; 4],
+            alpha_cutoff: None,
+            instances: vec![floor],
+            lightmap: lightmapped.then_some(checker),
+            shade: None,
+            passes: Vec::new(),
+        }])
+        .unwrap();
+        r.render_world_to_image(&camera, None, SKY).unwrap()
+    };
+    let (sharp, plain) = (shot(16, true), shot(1, true));
+    assert!(
+        sharp.pixels == plain.pixels,
+        "a lightmap's anisotropy follows the quality setting"
+    );
+    // The checker is there to see (the picture is not one flat colour).
+    let first = px(&sharp, 64, 80);
+    assert!(
+        (0..128).any(|y| px(&sharp, 64, y) != first),
+        "the lightmap's checker shows"
+    );
+    // A base texture does follow it where the adapter filters anisotropically (a software one may not).
+    let (base_sharp, base_plain) = (shot(16, false), shot(1, false));
+    eprintln!(
+        "base texture differs between 16x and 1x: {}",
+        base_sharp.pixels != base_plain.pixels
+    );
+}
+
 #[test]
 fn a_render_at_half_scale_uses_a_half_size_intermediate_and_a_full_size_final_image() {
     let _gpu = gpu_test_guard();
