@@ -41,6 +41,8 @@ mod author.
 
 ### Fixed
 
+- The hover fighter and the saucer lean and tip about their body's middle instead of swinging about the point under them, and keep the lean they had while in the air.
+
 - Enemies that are knocked out, such as the zombie agents, fall the way they were hit, lie there for a moment and get up again from where they lie. They used to freeze and then snap back to their feet.
 - With an enemy multiplier the first enemy of a fight no longer takes a place under the level's limit, as in the original.
 - NETRICSA's first message of a chapter is heard again when the chapter starts over after a death.

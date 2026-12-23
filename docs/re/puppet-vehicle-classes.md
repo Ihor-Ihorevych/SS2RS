@@ -173,6 +173,19 @@ Columns: method; what it does; **Basis** (`R` the function was decompiled and re
 | `ResetDynamicMembers` | Base reset plus the jump members. | P |
 | `SetCurrentMechanism` | Base switch plus the hover setup (error `... root joint doesn't exist or is not of CHovercraftJoint class`). | P |
 
+#### The hover joint and the bank (read in full, T09-796)
+
+From `CHovercraftPuppetEntity` (`SetCurrentMechanism`, `LerpToDesiredVelocityAndLook`), `CHovercraftJoint::GetJik` and `GetDistToGround`, `CJointLimit::AddAngularLimit` and `CPuppetEntity::CalculateMovingAndRotatingRatio`. **High** where not said otherwise.
+
+- **What the joint holds.** Two angles of the body, its heading (about the joint's up axis) and its bank (about the joint's back axis), each with a motor; pitch is free. It pushes with two spring-and-damper rays and with the forward and side jets (through the body's centre, no turning). **It pins no point of the body**, so the body turns about its own centre of mass, not about the joint's place (**medium**: the body's reference point is taken to be its mass centre; in the hover fighter's model the joint is at that point fore and aft, 0.26 m below it).
+- **The bank angle** is how far the joint's right axis is above level: positive is right side up, a lean to the left.
+- **The wished bank** is (turn - side), held to -1..1, times `hpp_fMaxLeanBanking`. `turn` is positive to the left: the angle from the body's heading to the wished heading over `ma_fHorAngleForMaxSteering`, held to -1..1 (a ride that drives and steers uses the steering key instead). `side` is positive to the right: the sideways part of the wished movement in the body's frame. So it leans into a turn and into a side step. Speed is not part of it (speed only slows the turning).
+- **How it gets there.** The motor wants a speed in proportion to the angle left, held to `hpp_fMaxBVelocity`, with a torque of the body's moment of inertia about the axis times `hpp_fAngAccelB`: the inertia cancels, so the bank speeds up and slows down at `hpp_fAngAccelB` degrees per second squared.
+- **In the air** (both rays at their full length, or the body tilted past the joint's steepest angle) the joint adds nothing at all: no heading or bank motor and no jets. The body keeps the turning it had.
+- **The ground never rolls it:** the rays start on the joint's front axis, none to a side.
+
+Shipped values: the hover fighter 15 degrees, 60 degrees per second, 1000 degrees per second squared; the saucer 15, 60, 500.
+
 ### `CWheeledVehiclePuppetEntity` (Wheeled vehicle, 13 methods)
 
 | Method | What it does | Basis |
