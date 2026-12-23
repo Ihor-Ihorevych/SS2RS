@@ -40,6 +40,7 @@ fn a_puppet_on_the_spiral_ramp_does_not_wedge_at_the_link_to_the_slab_over_it() 
     let graph = NavGraph::from_wld_bytes(&bytes).unwrap().expect("a mesh");
     let options = LoadOptions {
         max_texture_size: 4,
+        ..LoadOptions::default()
     };
     let scene = load_level(&vfs, &level.wld, &options, &mut |_| {}).unwrap();
     let physics = build_static(&scene).unwrap();

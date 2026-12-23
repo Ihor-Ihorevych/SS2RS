@@ -431,6 +431,7 @@ fn puppets_walk_round_the_geometry_on_the_retail_nav_meshes() {
         // The level's own collision under the puppets' feet.
         let options = LoadOptions {
             max_texture_size: 4,
+            ..LoadOptions::default()
         };
         let Ok(scene) = load_level(&vfs, &level.wld, &options, &mut |_| {}) else {
             continue;
@@ -584,6 +585,7 @@ fn a_crowd_on_the_largest_mesh_plans_within_the_budget_and_a_tick_stays_cheap() 
     let records = ss2_sim::wld_records::world_records(&bytes).unwrap();
     let options = LoadOptions {
         max_texture_size: 4,
+        ..LoadOptions::default()
     };
     let scene = load_level(&vfs, &level.wld, &options, &mut |_| {}).unwrap();
     let real = build_static(&scene).unwrap();

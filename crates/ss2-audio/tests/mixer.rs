@@ -1642,3 +1642,19 @@ fn cost_of_a_block_of_resampled_voices() {
         }
     }
 }
+
+#[test]
+fn the_sound_count_changes_on_a_running_mixer_and_stays_in_the_librarys_range() {
+    let mut m = mixer_with(30);
+    // Twelve sounds of one loudness, each its own: the same-sound cap must not be what limits them.
+    for sound in 1..=12 {
+        m.add_sound(id(sound), constant(0.01, 48_000));
+        m.play(id(sound), &PlayParams::sfx().looped()).unwrap();
+    }
+    render(&mut m, 480);
+    assert_eq!(m.stats().audible, 12);
+    // A count below the library's lowest is held at 10.
+    m.set_max_voices(1);
+    render(&mut m, 480);
+    assert_eq!(m.stats().audible, 10);
+}

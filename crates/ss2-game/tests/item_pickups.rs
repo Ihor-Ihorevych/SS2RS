@@ -41,6 +41,7 @@ fn enter(vfs: &(dyn Vfs + Send + Sync), id: &str) -> Level {
     let info = levels.iter().find(|l| l.id == id).unwrap();
     let options = LoadOptions {
         max_texture_size: 4,
+        ..LoadOptions::default()
     };
     let scene = load_level(vfs, &info.wld, &options, &mut |_| {}).unwrap();
     let physics = build_static(&scene).unwrap();
@@ -233,6 +234,7 @@ fn every_item_of_the_campaign_comes_to_rest_where_a_standing_player_takes_it() {
     let levels = discover_levels(&vfs).unwrap();
     let options = LoadOptions {
         max_texture_size: 4,
+        ..LoadOptions::default()
     };
     let mut table: BTreeMap<(&str, &str), Count> = BTreeMap::new();
     let mut unreached = Vec::new();
@@ -470,6 +472,7 @@ fn the_detector_areas_of_the_campaign_are_entered_by_the_player_s_hull() {
     let levels = discover_levels(&vfs).unwrap();
     let options = LoadOptions {
         max_texture_size: 4,
+        ..LoadOptions::default()
     };
     let (mut areas, mut by_point, mut by_hull) = (0usize, 0usize, 0usize);
     let mut gained = Vec::new();

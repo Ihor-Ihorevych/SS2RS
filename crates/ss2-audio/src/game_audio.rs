@@ -139,6 +139,11 @@ impl GameAudio {
         self.engine.set_voice_attenuation(attenuation);
     }
 
+    /// The most sounds mixed at once, 25 by default (the original's sound count option), see `Mixer::set_max_voices`.
+    pub fn set_max_voices(&mut self, requested: usize) {
+        self.engine.set_max_voices(requested);
+    }
+
     /// Bring the dynamic music in step with the game's slots (`ss2_game::music::MusicView`, mapped by the app): streamed voices on the
     /// music bus, started, held, resumed and set to their volume as the slots say (`crate::music`). Returns the slots whose track (one
     /// that does not loop) has played to its end.

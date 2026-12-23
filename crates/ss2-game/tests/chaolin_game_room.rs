@@ -32,6 +32,7 @@ fn a_player_thrown_by_a_pad_of_the_game_room_comes_down_on_a_gallery() {
     world.spawn_level(&bytes).unwrap();
     let options = LoadOptions {
         max_texture_size: 4,
+        ..LoadOptions::default()
     };
     let scene = load_level(&vfs, &level.wld, &options, &mut |_| {}).unwrap();
     let physics = build_static(&scene).unwrap();

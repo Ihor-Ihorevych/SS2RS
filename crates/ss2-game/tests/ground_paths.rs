@@ -183,6 +183,7 @@ fn run(dir: &std::path::Path, step_up: Option<f32>) -> Tally {
     let spec = std::env::var("SS2_COLUMNS").ok();
     let options = LoadOptions {
         max_texture_size: 4,
+        ..LoadOptions::default()
     };
     let limits = Limits {
         step_up: step_up.unwrap_or(Limits::default().step_up),

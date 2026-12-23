@@ -223,6 +223,13 @@ impl Levels {
         Ok(level)
     }
 
+    /// The options screen's crumbs level, for the levels loaded from now on.
+    pub(crate) fn set_crumbs_level(&self, level: Option<u8>) {
+        if let Some(game) = self.game.as_ref() {
+            game.set_crumbs_level(level);
+        }
+    }
+
     /// The scene of the level `id` and, for an install's level, its raw `.wld` bytes.
     fn scene(
         &self,

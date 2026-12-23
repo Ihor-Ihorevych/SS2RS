@@ -12,6 +12,7 @@ mod author.
 
 ### Added
 
+- The options screen has the original's "Max sounds" (audio) and "Crumbs" (video) boxes, and particle effects follow the particle amount set in the install's `Sam2.ini` (T06-041, T04-091).
 - Co-op: CHARACTER on the multiplayer screen opens a page with every character: see them turn and read their story before you choose.
 - The loading screen shows what the original's does: the level's own character, weapon or machine turning in its frame, its name, and what NETRICSA has to say about the level. A long text is moved with the arrows above and below it, the up and down keys or the wheel. In single player a level that is ready waits for "Please press a key to continue"; its movies play after that.
 - In the cold of the snow levels you see your breath and hear yourself shiver, more so the further you are frozen.

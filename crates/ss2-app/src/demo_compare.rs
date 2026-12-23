@@ -475,6 +475,7 @@ pub(crate) fn prepare(demo: &Demo, tl: &mut Timeline, data: &Path) -> Result<Pre
     let wld_bytes = vfs.read(&wld).map_err(|e| format!("{world}: {e}"))?;
     let options = LoadOptions {
         max_texture_size: 4,
+        ..LoadOptions::default()
     };
     let scene =
         load_level(&vfs, &wld, &options, &mut |_| {}).map_err(|e| format!("{world}: {e}"))?;

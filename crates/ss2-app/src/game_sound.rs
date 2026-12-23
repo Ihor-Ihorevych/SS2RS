@@ -813,6 +813,9 @@ pub(crate) struct AppAudio {
     /// How far speech lowers the effects at the options screen's "Voice" setting, and whether the mixer has it yet.
     voice_attenuation: f32,
     attenuation_sent: bool,
+    /// The most sounds mixed at once, the options screen's sound count, and whether the mixer has it yet.
+    max_sounds: u32,
+    max_sounds_sent: bool,
     /// Seconds since the music's state was last logged.
     music_log: f32,
     /// The reverb preset the mixer has been given (`SfxEnvironment`, 0 for none), from the level's `CEnvSFXEntity` boxes at the listener.
@@ -831,6 +834,8 @@ impl AppAudio {
             extra_sent: false,
             voice_attenuation: ss2_game::settings::VOICE_ATTENUATION_HIGH,
             attenuation_sent: false,
+            max_sounds: ss2_game::settings::DEFAULT_MAX_SOUNDS,
+            max_sounds_sent: false,
             music_log: 0.0,
             environment: 0,
         }
@@ -849,6 +854,14 @@ impl AppAudio {
         if self.voice_attenuation != attenuation {
             self.voice_attenuation = attenuation;
             self.attenuation_sent = false;
+        }
+    }
+
+    /// The options screen's sound count; given to the mixer by the next [`Self::sync`].
+    pub(crate) fn set_max_sounds(&mut self, max_sounds: u32) {
+        if self.max_sounds != max_sounds {
+            self.max_sounds = max_sounds;
+            self.max_sounds_sent = false;
         }
     }
 
@@ -968,6 +981,10 @@ impl AppAudio {
         if !self.attenuation_sent {
             audio.set_voice_attenuation(self.voice_attenuation);
             self.attenuation_sent = true;
+        }
+        if !self.max_sounds_sent {
+            audio.set_max_voices(self.max_sounds as usize);
+            self.max_sounds_sent = true;
         }
         if !self.extra_sent {
             audio.set_bus_volume(Bus::Voice, self.extra[0]);

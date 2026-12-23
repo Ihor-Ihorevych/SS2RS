@@ -27,6 +27,7 @@ fn every_level_collides_with_its_collision_meshes_and_a_walker_lands_at_its_star
     // Textures do not matter here: keep them tiny.
     let options = LoadOptions {
         max_texture_size: 4,
+        ..LoadOptions::default()
     };
     let (mut total_real, mut total_fallback) = (0usize, 0usize);
     let (mut inst_real, mut inst_fallback) = (0usize, 0usize);

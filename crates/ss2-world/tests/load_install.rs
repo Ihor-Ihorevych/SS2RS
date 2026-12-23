@@ -694,6 +694,7 @@ fn every_embedded_model_loads() {
     let mut failures = Vec::new();
     let options = LoadOptions {
         max_texture_size: 4,
+        ..LoadOptions::default()
     };
     for info in &levels {
         let bytes = vfs.read(&info.wld).unwrap();
@@ -1548,6 +1549,7 @@ fn the_hanging_platform_s_model_parts_by_its_slab_s_bone() {
     .unwrap();
     let options = LoadOptions {
         max_texture_size: 4,
+        ..LoadOptions::default()
     };
     let whole = ss2_world::load::load_standalone_model(&vfs, &path, &options).unwrap();
     let (rest, moved) =

@@ -133,6 +133,7 @@ fn the_small_islands_of_the_city_suburbs_mesh_give_a_drop() {
     // The same puppets on the level's own collision: how many get off the island in 20 s.
     let options = LoadOptions {
         max_texture_size: 4,
+        ..LoadOptions::default()
     };
     let scene = load_level(&vfs, &level.wld, &options, &mut |_| {}).unwrap();
     let physics = build_static(&scene).unwrap();

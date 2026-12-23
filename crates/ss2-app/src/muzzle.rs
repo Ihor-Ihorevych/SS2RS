@@ -516,6 +516,14 @@ impl Default for Muzzle {
     }
 }
 
+impl Muzzle {
+    /// The original's particle amount for the flashes, smoke and casings ([`ParticleSystem::set_bias`]).
+    pub(crate) fn set_particle_bias(&mut self, bias: f32) {
+        self.system.set_bias(bias);
+        self.casings.set_bias(bias);
+    }
+}
+
 /// An angle in 0 to 2 pi for choice `n` (SplitMix64's mixer).
 pub(crate) fn angle(n: u64) -> f32 {
     let mut z = n.wrapping_add(0x9E37_79B9_7F4A_7C15);
