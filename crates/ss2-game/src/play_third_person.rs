@@ -6,6 +6,7 @@ use ss2_physics::ballistics;
 use ss2_physics::controller::WaterPose;
 use ss2_physics::geometry::Ray;
 use ss2_physics::query::{QueryFilter, SpatialQuery};
+use ss2_physics::spatial::Layers;
 use ss2_render_api::Camera;
 use ss2_vfs::Vfs;
 
@@ -14,10 +15,11 @@ use crate::third_person::{
     self, AIM_START, BodyMotion, PLAYER_PARAMS, PROBE_RADIUS, PlayerCameras, WALL_GAP,
 };
 
-/// The level's own geometry only: the probe and the aim ray do not stop on characters or props.
-fn level_only() -> QueryFilter {
+/// What the camera does not go through (T09-224): the level, and what a walking body stops at: doors, lifts and
+/// fixed props. Not the characters: an enemy at the player's back would push the view into his neck.
+fn stops_the_camera() -> QueryFilter {
     QueryFilter {
-        dynamics: false,
+        mask: Layers::PLATFORM,
         ..QueryFilter::default()
     }
 }
@@ -91,22 +93,30 @@ impl PlaySession {
         let to = wanted - target;
         let length = to.length();
         let hit = if length > f32::EPSILON {
-            ballistics::sweep_hit(&self.physics, PROBE_RADIUS, target, wanted, &level_only())
-                .ok()
-                .flatten()
-                .map(|h| ((h.distance - WALL_GAP).max(0.0) / length).min(1.0))
+            ballistics::sweep_hit(
+                &self.physics,
+                PROBE_RADIUS,
+                target,
+                wanted,
+                &stops_the_camera(),
+            )
+            .ok()
+            .flatten()
+            .map(|h| ((h.distance - WALL_GAP).max(0.0) / length).min(1.0))
         } else {
             None
         };
         self.third_person.ratio = third_person::pulled_in(self.third_person.ratio, hit, dt);
-        // The aim ray, from the camera this step draws.
+        // The aim ray, from the camera this step draws: it stops at whatever a shot would hit (T09-224), or
+        // the shots at an enemy with the wall far behind him would pass under the crosshair.
         let camera = self.third_person_camera();
         let eye = self.camera.position();
         let forward = camera.forward();
         let start = camera.position + forward * ((camera.position - eye).length() * AIM_START);
-        if let Some(hit) = Ray::new(start, forward)
-            .and_then(|ray| self.physics.raycast(&ray, VIEW_RAY_DISTANCE, &level_only()))
-        {
+        if let Some(hit) = Ray::new(start, forward).and_then(|ray| {
+            self.physics
+                .raycast(&ray, VIEW_RAY_DISTANCE, &QueryFilter::default())
+        }) {
             self.third_person.aim_distance = hit.distance;
         }
     }

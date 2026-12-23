@@ -95,6 +95,22 @@ impl SchemeBook {
         choose_or_silence(self.choices(audio, vfs, model, event), silent, rng)
     }
 
+    /// Whether the model file `model` has a sound scheme that is there: one inside the file, or a file that
+    /// exists (some of the players' models name one that was never shipped).
+    pub(crate) fn speaks(&mut self, vfs: &dyn Vfs, model: &str) -> bool {
+        let scheme = self
+            .schemes
+            .entry(model.to_ascii_lowercase())
+            .or_insert_with(|| read_scheme(vfs, model));
+        match scheme {
+            Some(SchemeRef::Embedded(_)) => true,
+            Some(SchemeRef::External(path)) => {
+                VfsPath::new(path).is_ok_and(|path| vfs.exists(&path))
+            }
+            Some(SchemeRef::None) | None => false,
+        }
+    }
+
     /// The alternatives of `event` in the sound scheme of the model file `model`.
     pub(crate) fn choices(
         &mut self,
