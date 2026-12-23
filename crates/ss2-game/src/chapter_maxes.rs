@@ -15,8 +15,8 @@
 //! What the original does with it, as read from its code:
 //!
 //! * the lines are matched with the chapters **by position**: a line whose name is not that chapter's gives
-//!   [`MISMATCH_LIMIT`], one whose number does not read gives [`UNREADABLE_LIMIT`];
-//! * a number is scaled by the session's "enemy max multiplier" option, a percentage ([`percent`]), and kept
+//!   `MISMATCH_LIMIT`, one whose number does not read gives `UNREADABLE_LIMIT`;
+//! * a number is scaled by the session's "enemy max multiplier" option, a percentage (`percent`), and kept
 //!   within 10 and 1,000;
 //! * a section of a single line is not used, nor is the last line of any other;
 //! * the index of the current chapter is never moved on, so the **first** line holds for the whole level. That
