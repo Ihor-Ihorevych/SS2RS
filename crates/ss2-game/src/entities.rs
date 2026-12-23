@@ -6412,6 +6412,10 @@ impl GameplayWorld {
                 }
                 _ => band_ranges,
             };
+            // T09-486: a stand-in band list has no active range, its last band's own edge stands in.
+            let next_band_distance = matched.map_or(crate::ai::NO_BAND_NEXT_DISTANCE, |m| {
+                m.next.unwrap_or(m.end)
+            });
             // A tactic's or patrol's speed: the nominal speed, the band's velocity adjuster and the
             // mover's own multipliers (`GetCurrentVelocityMultiplier`).
             let engagement = if patrol.drive == patrol_glue::Drive::Free {
@@ -6460,6 +6464,7 @@ impl GameplayWorld {
                 foe_seen_on_last_test: puppet.blackboard.foe_seen_on_last_test,
                 band_start,
                 band_end,
+                next_band_distance,
                 area_ratio,
                 puppet_rnd,
                 time_since_start: now - puppet.blackboard.mover_started,

@@ -134,6 +134,9 @@ pub struct MoverContext {
     pub band_start: f32,
     /// The matched band's outer edge (`asd` field 11), or `0.0` with no band.
     pub band_end: f32,
+    /// The next band's distance (the behaviour's active range for the last band): what
+    /// `CMCAwayFromFoe` backs away by.
+    pub next_band_distance: f32,
     /// `crate::ai::BandMatch::area_ratio`, or `-1.0` with no band (`crate::ai::Blackboard`'s own
     /// sentinel, section 2.2 step 2).
     pub area_ratio: f32,
@@ -231,13 +234,12 @@ fn towards_foe(ctx: &MoverContext) -> SteerOutput {
     }
 }
 
-/// `CMCAwayFromFoe` (section 1.4): `own - unit(destination - own) * a`, `a` the "next band
-/// distance" — this crate has no band beyond the matched one, so [`MoverContext::band_end`]
-/// stands in (labelled provisional). Test vector: puppet at the origin, foe at `(10, 0, 0)`, next
+/// `CMCAwayFromFoe` (section 1.4): `own - unit(destination - own) * a`, `a` the next band's
+/// distance ([`MoverContext::next_band_distance`]). Test vector: puppet at the origin, foe at `(10, 0, 0)`, next
 /// band distance 70 -> goal `(-70, 0, 0)`.
 fn away_from_foe(ctx: &MoverContext) -> SteerOutput {
     let away = -unit_or(ctx.destination - ctx.position, Vec3::ZERO);
-    let goal = horizontal(ctx.position) + away * ctx.band_end;
+    let goal = horizontal(ctx.position) + away * ctx.next_band_distance;
     SteerOutput {
         goal: Vec3::new(goal.x, ctx.position.y, goal.z),
         pass_through: ctx.foe_seen_on_last_test,
@@ -367,6 +369,7 @@ mod tests {
             foe_seen_on_last_test: true,
             band_start: 0.0,
             band_end: 0.0,
+            next_band_distance: 0.0,
             area_ratio: -1.0,
             speed: 1.0,
             period: 1.0,
@@ -409,7 +412,9 @@ mod tests {
     #[test]
     fn away_from_foe_matches_the_spec_s_worked_example() {
         let mut c = ctx(Vec3::ZERO, Vec3::new(10.0, 0.0, 0.0));
-        c.band_end = 70.0;
+        c.band_start = 2.0;
+        c.band_end = 10.0;
+        c.next_band_distance = 70.0;
         let out = away_from_foe(&c);
         assert_eq!(out.goal, Vec3::new(-70.0, 0.0, 0.0));
     }

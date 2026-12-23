@@ -152,7 +152,15 @@ pub struct BandMatch<Id> {
     /// `1 - (d - start) / (end - start)`: `1.0` at the inner edge, `0.0` at the outer edge
     /// (section 2.2 step 5).
     pub area_ratio: f32,
+    /// The next band's distance (`en_asd`'s third band number), `None` for the last band of the
+    /// list: [`crate::brain::plan`] puts the behaviour's active range there, as the original does.
+    pub next: Option<f32>,
 }
+
+/// What `CMCAwayFromFoe` backs away by with a foe and no band: the original leaves the record's
+/// next-band distance at a practically unlimited number, so only the direction matters. 1000 km
+/// stands for it (a number whose square is still finite).
+pub const NO_BAND_NEXT_DISTANCE: f32 = 1.0e6;
 
 /// The two attack kinds this crate can resolve without a `.cb` reader (module docs), standing in
 /// for a real band's own identifier (`cba_idArea`).
@@ -228,7 +236,7 @@ pub fn band_lookup<Id: Copy>(
         return None;
     }
     let mut start = 0.0;
-    for band in bands {
+    for (index, band) in bands.iter().enumerate() {
         if horizontal_distance < band.distance {
             let end = band.distance;
             let area_ratio = if horizontal_distance <= start {
@@ -241,6 +249,7 @@ pub fn band_lookup<Id: Copy>(
                 start,
                 end,
                 area_ratio,
+                next: bands.get(index + 1).map(|b| b.distance),
             });
         }
         start = band.distance;
@@ -729,6 +738,8 @@ pub struct Steering {
     pub band_start: f32,
     /// The matched band's own outer edge, or `0.0` with no band.
     pub band_end: f32,
+    /// How far `CMCAwayFromFoe` backs away: the next band's distance ([`BandMatch::next`]).
+    pub next_band_distance: f32,
     /// [`Blackboard::area_ratio`].
     pub area_ratio: f32,
     /// The puppet's own fixed per-life random draw in `[0, 1)`.
@@ -762,6 +773,7 @@ impl Default for Steering {
             foe_seen_on_last_test: true,
             band_start: 0.0,
             band_end: 0.0,
+            next_band_distance: 0.0,
             area_ratio: -1.0,
             puppet_rnd: 0.0,
             movement_goal_override: None,
@@ -995,6 +1007,7 @@ pub fn step_moving(
         foe_seen_on_last_test: steering.foe_seen_on_last_test,
         band_start: steering.band_start,
         band_end: steering.band_end,
+        next_band_distance: steering.next_band_distance,
         area_ratio: steering.area_ratio,
         speed: engagement.chase_speed,
         period: dt,
@@ -1372,6 +1385,7 @@ mod tests {
                 foe_seen_on_last_test: bb.foe_seen_on_last_test,
                 band_start: matched.map(|m| m.start).unwrap_or(0.0),
                 band_end: matched.map(|m| m.end).unwrap_or(0.0),
+                next_band_distance: 0.0,
                 area_ratio: bb.area_ratio,
                 puppet_rnd: 0.0,
                 time_since_start: now - bb.mover_started,
@@ -1569,6 +1583,15 @@ mod tests {
                 "identical input must give an identical answer"
             );
         }
+    }
+
+    #[test]
+    fn band_lookup_hands_over_the_next_band_s_distance() {
+        let bands = kleer_bands();
+        let jump = band_lookup(&bands, 4.5).expect("in Jump");
+        assert_eq!(jump.next, Some(bands[2].distance));
+        let last = band_lookup(&bands, 499.0).expect("in Far");
+        assert_eq!(last.next, None, "the last band has no next one");
     }
 
     // ---- T09-042: blackboard ------------------------------------------------------------------
