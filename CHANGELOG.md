@@ -41,6 +41,7 @@ mod author.
 
 ### Fixed
 
+- A spawned enemy that wandered off and lost track of you, or left the level's height range, is removed as in the original, so a fight no longer waits for an enemy nobody can find.
 - Level scripts wait for looped animations (`PlayAnimNLoops`) and for the last member of an animated group, and an animation too short to wait for no longer ends another script's wait (T07-058).
 - Enemies that a level's tactic sends circling around you no longer all start the same way round, some turn back from time to time and at a wall, and a circling enemy held against a wall no longer swings back and forth every second.
 - Your character cries out as in the original: a short drop off a ledge is heard, a swimmer's jump is not, and a wound under water is silent.

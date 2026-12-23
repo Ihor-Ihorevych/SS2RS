@@ -758,6 +758,10 @@ impl PlaySession {
         let world = crate::chapter_maxes::world_name(vfs, level);
         match crate::chapter_maxes::ChapterMaxes::read(vfs) {
             Ok(maxes) => {
+                let (low, high) = maxes
+                    .as_ref()
+                    .map_or((None, None), |m| m.enemy_heights(&world));
+                self.gameplay.set_enemy_heights(low, high);
                 let first = self.gameplay.first_chapter_name();
                 let limit = maxes.and_then(|m| m.level_limit(&world, first));
                 self.gameplay.set_level_spawn_limit(limit);
@@ -2127,6 +2131,8 @@ impl PlaySession {
         if world {
             // T09-660: a puppet that fell out of the level dies like the player does there.
             hits.puppets_killed += self.gameplay.kill_fallen_puppets(self.floor_limit);
+            // T09-794: spawned enemies out of the level's heights, or long without a foe.
+            hits.puppets_killed += self.gameplay.remove_lost_enemies();
             // T09-020a: what the boss scripts did to the fight.
             hits.puppets_killed += self.gameplay.take_script_kills();
             // T09-172: the world info's `macAddScore` (no multiplier, no kill counted).
