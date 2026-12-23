@@ -3763,11 +3763,9 @@ impl App {
                                 playing.session.gameplay(),
                                 &mut playing.item_cache,
                             );
-                            // Items on the move rebuild every frame: say it only when
-                            // what there is to draw changes.
-                            if playing.item_count_at_build.map(|b| (b.0, b.1))
-                                != Some((items_left.0, items_left.1))
-                            {
+                            // Items on the move and props that swing rebuild every frame:
+                            // say it only when an item comes or goes.
+                            if playing.item_count_at_build.map(|b| b.0) != Some(items_left.0) {
                                 tracing::info!(
                                     total = report.total,
                                     resolved = report.resolved,
