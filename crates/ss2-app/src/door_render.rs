@@ -320,6 +320,66 @@ pub(crate) struct DoorModelReport {
     pub(crate) resolved: usize,
 }
 
+/// Give every door the hulls, the open animation and the bounds of its model without drawing it (T08-004: a server has no
+/// renderer), and turn door collision on: what [`rebuild`] and its caller do for the game.
+pub(crate) fn make_solid(vfs: &dyn Vfs, world: &mut GameplayWorld) {
+    let doors: Vec<_> = world
+        .doors()
+        .filter_map(|(id, _)| {
+            let place = world.door_placement(id)?;
+            Some((id, place.model_path.clone(), place.open_anim.clone()))
+        })
+        .chain(
+            world
+                .portal_models()
+                .into_iter()
+                .map(|(id, model, _)| (id, Some(model.to_string()), Some("Activate".to_string()))),
+        )
+        .collect();
+    let mut models = BTreeMap::new();
+    for (id, path, open_anim) in doors {
+        let model = path.and_then(|path| {
+            models
+                .entry(path)
+                .or_insert_with_key(|path| {
+                    let file = VfsPath::new(path).ok()?;
+                    load_standalone_model(vfs, &file, &LoadOptions::default())
+                        .inspect_err(
+                            |e| tracing::warn!(model = %path, error = %e, "door model not loaded"),
+                        )
+                        .ok()
+                })
+                .as_ref()
+        });
+        let animated = model
+            .and_then(|m| m.skinned.as_ref())
+            .filter(|s| !s.animations.is_empty());
+        let bounds = match (animated, model) {
+            (Some(skinned), _) => {
+                let clip = resolve_open_clip(skinned, open_anim.as_deref());
+                if let Some(clip) = skinned.animations.get(clip as usize) {
+                    if clip.duration > 0.0 {
+                        world.set_door_anim_len(id, clip.duration);
+                        world.set_portal_anim_len(id, clip.duration);
+                    }
+                    world.set_door_rig(id, &skinned.skeleton, clip);
+                }
+                skinned.bounds()
+            }
+            (None, Some(m)) if !m.model.parts.is_empty() => static_bounds(&m.model),
+            _ => {
+                world.set_door_model_resolved(id, false);
+                continue;
+            }
+        };
+        if let Some(bounds) = bounds {
+            world.set_door_collider_half_extents(id, bounds.half_extents());
+        }
+        world.set_door_model_resolved(id, true);
+    }
+    world.set_door_collision(true);
+}
+
 /// Resolve and draw every spawned door's own model, posed closed (module docs, [`pose_elapsed`]
 /// at `openness` 0): one skinned draw per part for a door whose model animates, appended to
 /// `base_skinned` (the level's own animated placements, same pool `crate::puppet_render::rebuild`

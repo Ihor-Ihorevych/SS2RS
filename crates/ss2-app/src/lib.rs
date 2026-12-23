@@ -197,6 +197,7 @@ pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
             let audio = audio_out::start_headless(None);
             app::run(app::RunOptions {
                 smoke_frames: Some(frames),
+                dedicated: false,
                 overrides: &[],
                 paths: None,
                 levels: play::Levels::new(None),
@@ -305,11 +306,17 @@ fn launch(
             None,
         ),
     };
+    // T08-004: a server has neither a sound device nor somebody to show a wizard to.
+    let dedicated = coop_runtime::launch_args().is_some_and(|a| a.dedicated);
     // The sound device opens before the window and closes (fading out) after it, with the app (`crate::game_sound`).
-    let audio =
-        audio_out::start_interactive(game.as_ref().map(level_session::GameData::shared_vfs));
+    let audio = if dedicated {
+        None
+    } else {
+        audio_out::start_interactive(game.as_ref().map(level_session::GameData::shared_vfs))
+    };
     app::run(app::RunOptions {
         smoke_frames: None,
+        dedicated,
         overrides: &options.set,
         paths,
         levels: play::Levels::new(game),

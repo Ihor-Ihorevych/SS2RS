@@ -50,6 +50,8 @@ pub struct CoopArgs {
     pub role: CoopRole,
     /// The name this player goes by.
     pub name: String,
+    /// `--dedicated` (T08-004): a host nobody plays on, without a window.
+    pub dedicated: bool,
 }
 
 static LAUNCH: OnceLock<CoopArgs> = OnceLock::new();
@@ -64,7 +66,7 @@ pub fn launch_args() -> Option<&'static CoopArgs> {
     LAUNCH.get()
 }
 
-/// Takes `--host [PORT]` and `--name NAME` out of `args` and returns what is left; `--connect` stays for the
+/// Takes `--host [PORT]`, `--dedicated` and `--name NAME` out of `args` and returns what is left; `--connect` stays for the
 /// shared launch options. `Ok(None)` when no co-op flag is there.
 ///
 /// # Errors
@@ -74,6 +76,7 @@ pub fn extract_args(args: Vec<String>) -> Result<(Option<CoopArgs>, Vec<String>)
     let mut host: Option<u16> = None;
     let mut name: Option<String> = None;
     let mut connect: Option<String> = None;
+    let mut dedicated = false;
     let mut words = args.into_iter().peekable();
     while let Some(word) = words.next() {
         match word.as_str() {
@@ -91,6 +94,7 @@ pub fn extract_args(args: Vec<String>) -> Result<(Option<CoopArgs>, Vec<String>)
                 };
                 host = Some(port);
             }
+            "--dedicated" => dedicated = true,
             "--name" => {
                 let value = words
                     .next_if(|n| !n.starts_with("--"))
@@ -110,7 +114,13 @@ pub fn extract_args(args: Vec<String>) -> Result<(Option<CoopArgs>, Vec<String>)
             }
         }
     }
-    let name = name.unwrap_or_else(|| "Sam".to_owned());
+    if dedicated {
+        if connect.is_some() {
+            return Err("--dedicated and --connect cannot be used together".into());
+        }
+        host = host.or(Some(DEFAULT_PORT));
+    }
+    let name = name.unwrap_or_else(|| if dedicated { "SS2RS server" } else { "Sam" }.to_owned());
     let role = match (host, connect) {
         (Some(_), Some(_)) => return Err("--host and --connect cannot be used together".into()),
         (Some(port), None) => CoopRole::Host { port },
@@ -119,7 +129,12 @@ pub fn extract_args(args: Vec<String>) -> Result<(Option<CoopArgs>, Vec<String>)
         },
         (None, None) => return Ok((None, rest)),
     };
-    Ok((Some(CoopArgs { role, name }), rest))
+    let args = CoopArgs {
+        role,
+        name,
+        dedicated,
+    };
+    Ok((Some(args), rest))
 }
 
 /// `HOST` becomes `HOST:25600`; `HOST:PORT`, `[::1]:PORT` stay.

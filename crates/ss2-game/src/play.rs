@@ -407,6 +407,8 @@ pub struct PlaySession {
     /// The seat whose state the fields above hold right now, and the local player (module
     /// `seats`; they are the same between two public calls).
     active: crate::coop::PlayerSlot,
+    /// T08-004: nobody plays on this machine ([`Self::host_only`], a dedicated server).
+    host_only: bool,
     /// T08-052: whether the blasts of one player hurt the others (off by default).
     coop_friendly_fire: bool,
     /// Who each seat looks like (T09-009), by seat; no entry is Sam.
@@ -544,6 +546,7 @@ impl PlaySession {
             auto_aiming: true,
             auto_aim_hands: false,
             active: crate::coop::PlayerSlot::HOST,
+            host_only: false,
             coop_friendly_fire: false,
             player_looks: Default::default(),
             local: crate::coop::PlayerSlot::HOST,
@@ -3402,6 +3405,10 @@ impl PlaySession {
     pub fn game_over(&self) -> bool {
         if !self.is_coop() {
             return self.game_mode.is_game_over();
+        }
+        // T08-004: a server nobody is on has nobody who could be out of lives.
+        if self.seat_count() == 0 {
+            return false;
         }
         // T08-055: a team is over when every seat is out of lives (the active one's are in
         // the game mode, the others' with the seat).

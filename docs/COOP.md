@@ -48,6 +48,8 @@ ss2-app --connect 192.168.1.20 --name Ann      # joins port 25600
 ss2-app --connect 192.168.1.20:27000 --name Bo
 ```
 
+`ss2-app --dedicated --level 1_1_jungle` hosts without playing and without a window (docs/DEDICATED_SERVER.md).
+
 `--name` defaults to `Sam`. `--host` and `--connect` cannot be combined. The host needs `--level`; whether a client may omit
 `--level` on the command line is covered by T08-058 (a test task); not verified here, use the menu if it does not work.
 
@@ -237,7 +239,7 @@ address kept (Enter joins again). Nothing waits longer than the times below. Che
 - The list's version marks compare the same number as the join. The search has not been tried between two real machines.
 - No encryption or authentication (T08-027 is not done): everything is plain UDP, a person who can see the traffic can read it and
   a forged packet is only checked for sanity. Do not host for strangers on a network you do not trust.
-- The dedicated server `ss2-server` does not yet serve a co-op game over the network (T08-020b); the host is always a player.
+- The dedicated server is `ss2-app --dedicated` (T08-004); the older `ss2-server` program still serves no game (T08-020b).
 - The spawn protection value (1.5 s) and a few co-op rules are stand-ins (the roadmap lines T08-052 and T08-055 are done; what
   they and `T08-068` left is listed there). The dead body of another player is a stand-in too.
 - Prediction near enemies, foliage and props still corrects more often than it should on a slow link (T08-071, partly done:

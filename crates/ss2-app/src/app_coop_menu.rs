@@ -27,6 +27,7 @@ pub(crate) fn args_of(request: &CoopRequest) -> CoopArgs {
     CoopArgs {
         role,
         name: request.name.clone(),
+        dedicated: false,
     }
 }
 
