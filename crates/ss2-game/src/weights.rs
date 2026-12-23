@@ -10,9 +10,11 @@
 //! it stays up by itself and goes down under the player (100 kg) or under three of the 33 kg
 //! stones lying beside it.
 //!
-//! **Stand-ins, labelled.** One axis only: a motor moves nothing but a slider (a motor on a free
-//! body does nothing here, and the angular axes none at all). What stands or lies on the plate
-//! adds its mass to it; there is no impact of a landing.
+//! **Stand-ins, labelled.** Here one axis only, on a slider. The one angular case of the retail
+//! levels, the pitch of a hinge platform, is in [`crate::hanging`] and the motor handling of the
+//! gameplay world. A motor on a free body does nothing, and so does the heading axis: no shipped
+//! level has either (measured, T09-293). What stands or lies on the plate adds its mass to it;
+//! there is no impact of a landing.
 //!
 //! Sim-safe: plain arithmetic.
 
