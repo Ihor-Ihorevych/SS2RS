@@ -11,7 +11,7 @@
 //! up for a co-op multiplier, and that code is skipped when the session's enemy multiplier is below 2. A
 //! single-player game therefore never meets a tweak, and the spawners there make exactly what the level stores;
 //! here the folded tweaks are kept per spawner and only take effect when the player count scales the spawn counts
-//! (see [`SpawnerTweakEffects`]). The hard-coded cases for the three arena levels are not part of this table; the world applies them itself (`GameplayWorld::set_arena_level`, T09-560: no multiplier for any spawner of `7_3` to `7_5`; the delay change is still open).
+//! (see [`SpawnerTweakEffects`]). The hard-coded cases for the three arena levels are not part of this table; the world applies them itself (`GameplayWorld::set_arena_level`, T09-560: no multiplier for any spawner of `7_3` to `7_5`, which also keeps the level's delays).
 
 use ss2_format_ep::{ParamObject, ParamValue};
 use ss2_format_rsc::ResourceDatabase;
@@ -25,7 +25,7 @@ pub const SPAWNER_TWEAKS_PATH: &str = "Content/SeriousSam2/Databases/spawnertwea
 pub enum TweakOwner {
     /// The spawnee's entity ids (`ep_ulEntityIDVis` of the placed spawnee).
     Ids(Vec<i64>),
-    /// The spawnee's class or record name.
+    /// The spawnee's own name (`en_idPuppet`: `BoneSnake`, `ZumZumFly`).
     Name(String),
     /// A box (whole units, min then max per axis x, y, z) the spawnee stands in.
     Location {
@@ -372,9 +372,18 @@ pub struct SpawnerTweakEffects {
     pub null_spawn_source: bool,
     /// `BarrierCollision`: the spawnee's barrier mode.
     pub barrier_collision: Option<i64>,
-    /// The tweaks that change the spawnee's own record (tactics, patrol, senses, threat): not applied yet
-    /// (the roadmap line T09-355 keeps them), counted so a level that has them can be told.
-    pub unapplied: u32,
+    /// `IgnoreCantMove`: a spawnee that may not leave its place is multiplied all the same.
+    pub ignore_cant_move: bool,
+    /// `NullTactics`: the spawnee starts without the tactic the level gave it.
+    pub null_tactics: bool,
+    /// `NoAutoPatrol`: whether the spawnee patrols by itself.
+    pub auto_patrol: Option<bool>,
+    /// `ChangeSenseRange`: how near a foe is sensed through walls, metres.
+    pub sense_range: Option<f32>,
+    /// `PatrolSpeed`: the spawnee's walking and turning speed on patrol, as factors.
+    pub patrol_speed: Option<f32>,
+    /// `ThreatSensitivity`: the level of the spawnee's senses.
+    pub threat_sensitivity: Option<i64>,
 }
 
 impl SpawnerTweakEffects {
@@ -411,12 +420,12 @@ impl SpawnerTweakEffects {
                 Tweak::IncreaseY(y) => self.add_to_y = Some(y),
                 Tweak::IgnoreMax => self.ignore_max = true,
                 Tweak::BarrierCollision(mode) => self.barrier_collision = Some(mode),
-                Tweak::IgnoreCantMove
-                | Tweak::NullTactics
-                | Tweak::NoAutoPatrol(_)
-                | Tweak::ChangeSenseRange(_)
-                | Tweak::PatrolSpeed(_)
-                | Tweak::ThreatSensitivity(_) => self.unapplied += 1,
+                Tweak::IgnoreCantMove => self.ignore_cant_move = true,
+                Tweak::NullTactics => self.null_tactics = true,
+                Tweak::NoAutoPatrol(on) => self.auto_patrol = Some(on),
+                Tweak::ChangeSenseRange(range) => self.sense_range = Some(range),
+                Tweak::PatrolSpeed(speed) => self.patrol_speed = Some(speed),
+                Tweak::ThreatSensitivity(level) => self.threat_sensitivity = Some(level),
             }
         }
     }

@@ -33,7 +33,7 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
     view.set_window(size);
     let mut menu = Menu::new(Settings::default());
     menu.set_original(view.ready());
-    // A diagnostic: `SS2_SHOT_SLOTS=save` or `load` draws the save list over made-up saves (`SS2_SHOT_SLOTS_ASK=1` with
+    // A diagnostic: `SS2_SHOT_SLOTS=save` or `load` draws the save list over made-up saves, `movies` the Extras page (`SS2_SHOT_SLOTS_ASK=1` with
     // the overwrite question up), the first one's level picture from the install.
     if let Ok(mode) = std::env::var("SS2_SHOT_SLOTS") {
         return slots_shot(&mode, game, &mut renderer, &mut view, out);
@@ -487,6 +487,7 @@ fn slots_shot(
 ) -> Result<(), String> {
     use ss2_ui::data_wizard::WizardInput;
     use ss2_ui::slot_screen::{SlotEntry, SlotMode, SlotScreen};
+    let movies = mode == "movies";
     let mode = if mode == "save" {
         SlotMode::Save
     } else {
@@ -544,6 +545,14 @@ fn slots_shot(
         screen.handle(UiInput::Nav(NavInput::Down));
     }
     let levels = Levels::new(game);
+    if movies {
+        // T10-091: the Extras page of this install, a few rows down.
+        let entries = crate::app::movies::extras::movie_list(&levels);
+        screen = SlotScreen::new(SlotMode::Movies, entries);
+        for _ in 0..3 {
+            screen.handle(UiInput::Nav(NavInput::Down));
+        }
+    }
     let picture = screen
         .focused()
         .and_then(|e| crate::loading_screen::level_picture(renderer, &levels, &e.level_id));

@@ -12,6 +12,7 @@ use ss2_platform_api::{InputEvent, KeyCode};
 use ss2_ui::slot_screen::{SlotCommand, SlotEntry, SlotMode, SlotScreen};
 use ss2_ui::{DrawList, UiInput};
 
+use super::movies::{MovieAfter, extras};
 use super::saves::SAVE_EXTENSION;
 use super::{App, Phase, Scene};
 use crate::loading_screen::level_picture;
@@ -148,6 +149,12 @@ impl App {
         self.slots = Some(screen);
     }
 
+    /// "Extras": the list of the game's movies, over the menu (T10-091).
+    pub(super) fn open_extras(&mut self) {
+        let entries = extras::movie_list(&self.levels);
+        self.slots = Some(SlotScreen::new(SlotMode::Movies, entries));
+    }
+
     /// Whether a game is being played that a save can be made of (the pause menu is over it).
     fn can_save_now(&self) -> bool {
         matches!(self.phase, Some(Phase::Playing(_))) && self.level_end.is_none()
@@ -175,6 +182,14 @@ impl App {
     fn slots_command(&mut self, command: SlotCommand) {
         match command {
             SlotCommand::Back => self.close_slots(),
+            SlotCommand::Load(movie)
+                if self
+                    .slots
+                    .as_ref()
+                    .is_some_and(|s| s.mode() == SlotMode::Movies) =>
+            {
+                self.begin_movies(vec![movie], MovieAfter::Nothing);
+            }
             SlotCommand::Load(file) => {
                 let path = self.save_dir.as_ref().map(|dir| dir.join(&file));
                 if let Err(e) = self.load_save(path) {

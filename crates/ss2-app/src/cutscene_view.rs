@@ -27,6 +27,8 @@
 //!   jump and does not skip). The press that skipped does not fire the weapon, and a fire key
 //!   held when a camera starts is let go (`OnCameraStarted`): it fires again after a new press. Esc and Start open
 //!   the pause menu as in play: the original's menu key is read apart from the camera.
+//! * **Skip prompt** (ours; the original says nothing, T10-021): a press of any other key or button of the
+//!   controls shows which one skips, for [`SKIP_HINT_SECONDS`]; a scene watched in peace stays clean.
 //! * **Ears.** The sound listener sits at the camera while one plays ([`CutsceneView::listener`]).
 //! * **A camera's own text** (`SetText`): only one retail level uses it, for a placeholder caption
 //!   (T09-540); not drawn.
@@ -60,6 +62,38 @@ pub(crate) fn is_skip_input(input: &InputEvent, keys: &KeyMap) -> bool {
 /// jump, not fire, so it does not skip (T10-121): on the pad the fire commands are the triggers.
 pub(crate) fn is_skip_binding(binding: Binding, keys: &KeyMap) -> bool {
     keys.has(FIRE, binding) || keys.has(ALT_FIRE, binding)
+}
+
+/// How long the skip prompt stays after the press that asked for it, seconds.
+pub(crate) const SKIP_HINT_SECONDS: f32 = 3.0;
+
+/// The skip prompt (T10-021): shown for a while after a press that did not skip.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct SkipHint {
+    left: f32,
+    pad: bool,
+}
+
+impl SkipHint {
+    /// A key or button of the controls went down during a cutscene and did not skip it.
+    pub(crate) fn ask(&mut self, binding: Binding) {
+        self.left = SKIP_HINT_SECONDS;
+        self.pad = matches!(
+            binding,
+            Binding::GamepadButton(_) | Binding::GamepadAxis { .. }
+        );
+    }
+
+    /// `dt` seconds later: whether the prompt shows, and for a gamepad (`Some(true)`) or the keyboard and
+    /// mouse. `skippable` is whether a camera that may be skipped is the view; without one the prompt is over.
+    pub(crate) fn step(&mut self, dt: f32, skippable: bool) -> Option<bool> {
+        if !skippable {
+            self.left = 0.0;
+        }
+        let shown = self.left > 0.0;
+        self.left = (self.left - dt).max(0.0);
+        shown.then_some(self.pad)
+    }
 }
 
 /// What a cutscene leaves of the player's controls (T09-580, T09-581): nothing while a camera is

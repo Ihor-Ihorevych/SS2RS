@@ -253,6 +253,8 @@ struct Playing {
     cutscene: CutsceneView,
     /// What a cutscene leaves of the player's controls (T09-580, T09-581).
     cutscene_lock: crate::cutscene_view::CutsceneLock,
+    /// The prompt that says which key skips a cutscene (T10-021).
+    skip_hint: crate::cutscene_view::SkipHint,
     /// What the HUD shows, as `App::advance` last read it from the session (T10-003).
     hud_state: HudState,
     /// The level's exit has been taken (T09-025b): it is taken once.
@@ -1451,6 +1453,7 @@ impl App {
             pose_memo: PoseMemo::default(),
             cutscene: CutsceneView::default(),
             cutscene_lock: Default::default(),
+            skip_hint: Default::default(),
             hud_state: HudState::default(),
             exit_taken: false,
             the_end: 0.0,
@@ -1769,6 +1772,7 @@ impl App {
                 MenuCommand::OpenOptions => self.open_options(),
                 MenuCommand::OpenProfiles => self.open_profiles(),
                 MenuCommand::OpenCoop => self.open_coop_menu(),
+                MenuCommand::OpenExtras => self.open_extras(),
                 MenuCommand::OptionsApplied => {
                     self.options_applied();
                     continue;
@@ -2235,6 +2239,12 @@ impl App {
     fn bound_input(&mut self, binding: Binding, pressed: bool, repeat: bool, cutscene: bool) {
         use controls::{ALT_FIRE, CHOOSE_LEFT, QUICK_LOAD, QUICK_SAVE, TOGGLE_DUAL};
         if pressed && !repeat {
+            if cutscene
+                && !crate::cutscene_view::is_skip_binding(binding, self.controls.keys())
+                && let Some(Phase::Playing(playing)) = &mut self.phase
+            {
+                playing.skip_hint.ask(binding);
+            }
             // A click also takes the mouse back after a lost focus, whatever the button does.
             if binding == Binding::Mouse(MouseButton::Left) {
                 self.capture_cursor(true);
@@ -3409,8 +3419,26 @@ impl App {
                         .usable_in_view()
                         .then(|| hud_view::use_prompt(self.hud.strings(), &use_key))
                 };
-                self.hud
-                    .set_prompt(ride.or_else(take).or_else(usable).or_else(locked));
+                // T10-021: over a cutscene's shot only the key that skips it.
+                let camera = playing.session.gameplay().current_camera();
+                let hint = playing
+                    .skip_hint
+                    .step(dt, camera.is_some_and(|c| c.user_break));
+                let prompt = if camera.is_some() {
+                    hint.map(|pad| {
+                        let key = if pad {
+                            "RT".to_owned()
+                        } else {
+                            self.controls
+                                .keys()
+                                .first_name(controls::FIRE, "Mouse Button 1")
+                        };
+                        hud_view::skip_prompt(self.hud.strings(), &key)
+                    })
+                } else {
+                    ride.or_else(take).or_else(usable).or_else(locked)
+                };
+                self.hud.set_prompt(prompt);
                 playing.hud_state = state;
             }
             _ => {}
