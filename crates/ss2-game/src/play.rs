@@ -744,6 +744,11 @@ impl PlaySession {
         // T09-560: the three arenas are hard-coded to "no multiplier", whatever the table says.
         self.gameplay
             .set_arena_level(crate::entities::is_arena_level(level));
+        // T09-782: how an enemy multiplier paces the spawners.
+        match crate::spawner_multiplier::SpawnCurves::read(vfs) {
+            Ok(curves) => self.gameplay.set_spawn_curves(curves),
+            Err(e) => tracing::warn!("spawning params: {e}; the retail curves are used"),
+        }
         match crate::spawner_tweaks::SpawnerTweakTable::read(vfs) {
             Ok(table) => self.gameplay.apply_spawner_tweaks(&table.for_level(level)),
             Err(e) => {
