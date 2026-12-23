@@ -1065,6 +1065,38 @@ fn a_spawner_whose_source_died_counts_the_rest_as_killed_and_stops() {
     assert_eq!(world.running_spawner_count(), 0);
 }
 
+/// T09-114: the source dies while the spawner waits for its next spawn.
+#[test]
+fn a_spawner_hears_of_its_source_s_death_at_once() {
+    let mut world = GameplayWorld::new();
+    world.set_spawner_objects([(300, object(300, "CSpawnEffectConfiguration", &[]))].into());
+    let slow = Spec {
+        single: 20.0,
+        ..Spec::new(3, 3)
+    };
+    let slow = with_member(
+        spawner(100, 200, &slow),
+        "SSpawnerEntity",
+        "en_sfcSpawnEffectConfig",
+        RecordValue::Ref(Some(300)),
+    );
+    let report = world.spawn_records(&[slow, puppet(200), puppet(201)]);
+    let (id, source) = (report.entities[0].1.unwrap(), report.entities[2].1.unwrap());
+    world.set_spawn_source(id, Some(source));
+    assert!(world.trigger_spawner_simple(id, &effective()));
+    let made = run_for(&mut world, 1.0);
+    assert!(made.len() < 3, "it still has some to make");
+    assert_eq!(world.running_spawner_count(), 1);
+    world.puppets.get_mut(&source).unwrap().alive = false;
+    assert!(run_for(&mut world, 0.1).is_empty());
+    assert_eq!(world.running_spawner_count(), 0);
+    assert!(run_for(&mut world, 60.0).is_empty(), "nothing comes later");
+    for (_, spawnee) in made {
+        world.credit_spawnee_death(spawnee);
+    }
+    assert_eq!(world.named_event_counts().get("AllKilled"), Some(&1));
+}
+
 /// T03-047: the app reads these weapons as the level starts, so a spawner's must be among them.
 #[test]
 fn the_level_s_weapons_are_those_lying_in_it_and_those_its_spawners_make() {
