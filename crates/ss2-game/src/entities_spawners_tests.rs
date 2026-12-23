@@ -742,6 +742,61 @@ fn a_spawn_effect_delays_the_spawnee_but_not_its_counting() {
     );
 }
 
+/// T09-791: the first enemy of a fight is counted when its spawn effect begins, and forgotten in the next step
+/// because no enemy lives yet: one more than the limit is alive at once, as in the recorded horde of `Demo_0007`.
+#[test]
+fn the_first_enemy_of_a_fight_does_not_count_towards_the_limit() {
+    let mut world = GameplayWorld::new();
+    let effect = Record::new(920, "CSpawnEffectConfiguration")
+        .member(
+            "CSpawnEffectConfiguration",
+            "sfx_fSpawnDelay",
+            RecordValue::Float(0.02),
+        )
+        .member(
+            "CSpawnEffectConfiguration",
+            "sfxc_pefEffect",
+            RecordValue::File("Effect.fx".into()),
+        );
+    world.set_spawner_objects([(920, effect)].into());
+    let spawner = with_member(
+        spawner(100, 200, &Spec::new(30, 1)),
+        "SSpawnerEntity",
+        "en_sfcSpawnEffectConfig",
+        RecordValue::Ref(Some(920)),
+    );
+    // The template belongs to the spawner: it is no enemy that lives.
+    let template = with_member(
+        puppet(200),
+        "SPuppetEntity",
+        "30",
+        RecordValue::Ref(Some(100)),
+    );
+    let report = world.spawn_records(&[spawner, template]);
+    assert_eq!(world.puppet_count(), 0);
+    let id = report.entities[0].1.unwrap();
+    world.set_enemy_multiplier(2);
+    world.set_level_spawn_limit(Some(LevelLimit::Fixed(3)));
+    assert!(world.trigger_spawner_simple(id, &effective()));
+    // A step of the game: the look over the puppets, then the spawners.
+    let play = |world: &mut GameplayWorld, seconds: f64| {
+        let until = world.spawner_time() + seconds;
+        let mut made = Vec::new();
+        while world.spawner_time() < until {
+            world.step_music(TICK as f32);
+            made.extend(world.think_spawners(TICK as f32));
+        }
+        made
+    };
+    let made = play(&mut world, 30.0);
+    assert_eq!(made.len(), 4, "the limit is three");
+    assert_eq!(world.enemy_lag_factor(), 3.0);
+    // From here on one comes for one that goes.
+    world.puppet_mut(made[1]).unwrap().alive = false;
+    assert_eq!(world.sync_deaths(), 1);
+    assert_eq!(play(&mut world, 10.0).len(), 1);
+}
+
 /// A world whose one spawner has a configuration that names the carrying projectile `Capsule.ep`
 /// (life after a touch 0.5 s), flown by a session.
 fn world_with_carrier() -> (GameplayWorld, EntityId) {

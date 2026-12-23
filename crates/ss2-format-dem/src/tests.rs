@@ -128,6 +128,36 @@ fn puppet_state_follows_updates_and_death() {
 }
 
 #[test]
+fn the_game_info_tells_the_settings() {
+    use crate::game_info::GameInfo;
+    let mut w = BitWriter::new();
+    for (index, value) in [(2, 245), (3, 243), (4, 26_600), (5, 445)] {
+        w.put(index, 8);
+        w.ulong(value);
+    }
+    w.put(7, 8);
+    w.put(1, 1); // saving
+    w.put(10, 8);
+    w.ulong(4); // Hard
+    w.put(26, 8);
+    w.put(0, 1); // no lives
+    w.put(29, 8);
+    w.ulong(4); // enemy multiplier
+    w.put(31, 8);
+    w.ulong(50); // enemy max multiplier, per cent
+    w.put(34, 8);
+    w.put(1, 1); // combo weapons
+    let mut game = GameInfo::default();
+    assert_eq!((game.difficulty, game.enemy_multiplier), (3, -1));
+    assert_eq!(game.enemy_max_multiplier, 100);
+    assert!(game.apply(&w.finish()).complete);
+    assert_eq!((game.kills, game.kills_total), (245, 243));
+    assert_eq!((game.score, game.seconds_played), (26_600, 445));
+    assert_eq!((game.game_type, game.difficulty), (1, 4));
+    assert_eq!((game.enemy_multiplier, game.enemy_max_multiplier), (4, 50));
+}
+
+#[test]
 fn bodies_out_of_order_or_past_the_end_stop_cleanly() {
     assert!(decode_members(&[], &PUPPET_KINDS).complete);
     // index 4 then index 3: order broken
@@ -342,6 +372,12 @@ fn every_demo_of_the_install_reads() {
             enemy_deaths,
             tl.puppets().filter(|e| e.role() == Role::Npc).count(),
             tl.player().map_or(0, |p| p.track.len()),
+        );
+        let game = tl.game.expect("one game info entity");
+        println!("  {game:?}");
+        assert!(
+            (1..=5).contains(&game.difficulty) && game.kills_total > 0,
+            "{game:?}"
         );
         let name = path.file_name().unwrap().to_string_lossy().to_string();
         let expect = match name.as_str() {
