@@ -573,6 +573,11 @@ impl SettingsScreen {
                 }
             }
         }
+        if self.defaults[i].parse::<f32>().is_ok_and(|v| v > max)
+            && let Some(capped) = kind.canonical(&max.to_string())
+        {
+            self.defaults[i] = capped;
+        }
         for k in 0..self.presets.len() {
             let row = self.presets[k].row;
             self.applied[row] = self.preset_word(k, &self.applied);
@@ -895,7 +900,10 @@ impl SettingsScreen {
         self.editable()?;
         let i = self.index(id)?;
         self.pending[i].clone_from(&self.defaults[i]);
+        // Putting a value back chooses nothing.
+        let unchosen = self.unchosen.clone();
         self.sync_presets(Some(i));
+        self.unchosen = unchosen;
         Ok(())
     }
 

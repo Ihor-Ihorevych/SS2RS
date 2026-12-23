@@ -2201,3 +2201,31 @@ fn a_word_has_the_originals_option_key_where_its_box_says_the_same() {
     assert_eq!(key("resolution", "1920x1080", "1920x1080"), None);
     assert_eq!(key("language", "deu", "Deutsch"), None);
 }
+
+#[test]
+fn default_settings_keeps_the_cap_and_chooses_no_anti_aliasing() {
+    let mut screen = default_screen();
+    screen.cap_presets("render_scale", 0.75);
+    screen.set_text("quality_preset", "low").unwrap();
+    screen.reset_row("quality_preset").unwrap();
+    assert_eq!(screen.pending("quality_preset"), Some("high"));
+    assert_eq!(
+        pending_settings(&screen).unwrap().quality.render_scale,
+        0.75
+    );
+    let mut untouched = default_screen();
+    untouched.reset_row("quality_preset").unwrap();
+    untouched.reset_row("msaa").unwrap();
+    assert_eq!(
+        pending_settings(&untouched).unwrap().video.anti_aliasing,
+        None
+    );
+}
+
+#[test]
+fn a_hidden_anti_aliasing_row_keeps_the_level_nobody_chose() {
+    let base = GameSettings::default();
+    let screen = build_screen_without(&base, &SIZES, 15.0, &["msaa"]).unwrap();
+    let back = applied_settings_over(&screen, &base).unwrap();
+    assert_eq!(back.video.anti_aliasing, None);
+}

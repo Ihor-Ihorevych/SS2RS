@@ -2276,10 +2276,15 @@ pub fn applied_settings_over(
     screen: &SettingsScreen,
     base: &GameSettings,
 ) -> Result<GameSettings, String> {
-    let msaa_unchosen = screen.is_unchosen_applied("msaa");
+    let msaa_unchosen = screen.is_unchosen_applied("msaa") || hidden_unchosen(screen, base);
     read_back(screen, base, msaa_unchosen, |s, id| {
         s.applied(id).map(str::to_owned)
     })
+}
+
+/// Whether a screen without the anti-aliasing row reads over a `base` whose level nobody chose.
+fn hidden_unchosen(screen: &SettingsScreen, base: &GameSettings) -> bool {
+    screen.row("msaa").is_none() && base.video.anti_aliasing.is_none()
 }
 
 /// The settings with the player's **pending** edits: for a live preview (the UI scale, the text size) before Apply.
@@ -2298,7 +2303,7 @@ pub fn pending_settings_over(
     screen: &SettingsScreen,
     base: &GameSettings,
 ) -> Result<GameSettings, String> {
-    let msaa_unchosen = screen.is_unchosen("msaa");
+    let msaa_unchosen = screen.is_unchosen("msaa") || hidden_unchosen(screen, base);
     read_back(screen, base, msaa_unchosen, |s, id| {
         s.pending(id).map(str::to_owned)
     })
