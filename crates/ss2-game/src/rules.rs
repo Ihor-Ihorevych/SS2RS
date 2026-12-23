@@ -28,7 +28,9 @@
 //! `ExecuteRespawn`** (the page's own test vector 2: "one life is taken first ... -> 1 left") —
 //! and row 4 (`CBT_GAME_OVER_MENU_CONTINUE_PLAYING`) resets lives to the global cap
 //! (`sgp_ctMaxLives`). [`SinglePlayerCampaign::on_player_death`] is `ExecuteRespawn`'s spend, and
-//! [`SinglePlayerCampaign::continue_after_game_over`] is boot type 4's reset. The game over is a
+//! [`SinglePlayerCampaign::continue_after_game_over`] is boot type 4's reset, which only a co-op
+//! team gets here (**stand-in**): nothing in the original asks for that boot type, and its "Continue
+//! playing" is [`SinglePlayerCampaign::continue_without_lives`]. The game over is a
 //! death with **no life left** (T09-571): `ExecuteRespawn` refuses a dead player with fewer than
 //! one life, and the death screen then reads "Game over" instead of "Press fire to respawn", so
 //! three lives are three respawns and the fourth death ends the game (the original's game-over
@@ -366,6 +368,9 @@ pub struct SinglePlayerCampaign {
     /// given to every seat, and the session hands these on (T08-023b; not saved).
     #[serde(skip)]
     shared_lives: u32,
+    /// The statistics stand still since this playing time, in seconds
+    /// ([`Self::continue_without_lives`]).
+    frozen: Option<f32>,
 }
 
 impl SinglePlayerCampaign {
@@ -381,6 +386,7 @@ impl SinglePlayerCampaign {
             lives_added: 0,
             last_life_by_score: false,
             shared_lives: 0,
+            frozen: None,
         }
     }
 
@@ -397,6 +403,29 @@ impl SinglePlayerCampaign {
     pub fn continue_after_game_over(&mut self) {
         self.lives_left = self.rules.max_lives();
         self.game_over = false;
+    }
+
+    /// "Continue playing" of a single player out of lives (T09-802, `chapter-restore-players.md`
+    /// section 5a): he goes on with none and comes back from every death, but from `playing_time`
+    /// on the statistics are frozen: no score, no extra life, no playing time. Without a game over
+    /// it does nothing.
+    pub fn continue_without_lives(&mut self, playing_time: f32) {
+        if self.game_over {
+            self.game_over = false;
+            self.frozen.get_or_insert(playing_time);
+        }
+    }
+
+    /// The playing time the statistics stopped at, while they are frozen
+    /// ([`Self::continue_without_lives`]).
+    #[must_use]
+    pub const fn frozen_at(&self) -> Option<f32> {
+        self.frozen
+    }
+
+    /// The statistics count again (a chapter's saved ones took their place).
+    pub fn unfreeze(&mut self) {
+        self.frozen = None;
     }
 
     /// The lives left and whether none are (T08-055: a team keeps each seat's own, swapped in
@@ -431,6 +460,9 @@ impl SinglePlayerCampaign {
     /// score back down past a threshold never *takes back* a life (`.max(0)` on the crossing
     /// count): the rule only ever grants.
     pub fn add_score(&mut self, delta: i64) -> u32 {
+        if self.frozen.is_some() {
+            return 0;
+        }
         let before = self.score.max(0) / EXTRA_LIFE_SCORE;
         self.score = self.score.saturating_add(delta);
         let after = self.score.max(0) / EXTRA_LIFE_SCORE;
@@ -449,6 +481,9 @@ impl SinglePlayerCampaign {
     /// score-threshold rule [`Self::add_score`] also grants; a pickup's own fixed score still
     /// goes through `add_score` separately, so the two can both fire on the same pickup).
     pub fn grant_life(&mut self, n: u32) {
+        if self.frozen.is_some() {
+            return;
+        }
         self.lives_left += n;
         self.lives_added += n;
         self.shared_lives += n;
@@ -487,7 +522,7 @@ impl GameMode for SinglePlayerCampaign {
     }
 
     fn on_player_death(&mut self) -> DeathOutcome {
-        if !self.rules.use_lives() {
+        if !self.rules.use_lives() || self.frozen.is_some() {
             return DeathOutcome::Respawn;
         }
         if self.game_over {
