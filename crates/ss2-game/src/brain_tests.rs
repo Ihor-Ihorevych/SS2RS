@@ -137,6 +137,17 @@ fn the_plan_walks_the_real_bands_of_the_current_state() {
 }
 
 #[test]
+fn the_next_band_distance_of_the_last_band_is_the_active_range() {
+    let brain = sample_brain();
+    let at = |d: f32| {
+        let p = plan(&brain, 0, Some(d), 8.0, 1.0, 0.9, Medium::Land);
+        p.matched.unwrap().next
+    };
+    assert_eq!(at(2.0), Some(70.0), "`Slash`: the next band is `Middle`");
+    assert_eq!(at(100.0), Some(250.0), "`Far` is last: the active range");
+}
+
+#[test]
 fn the_handlers_are_band_state_and_behavior_wide() {
     let brain = sample_brain();
     let p = plan(&brain, 0, Some(2.0), 8.0, 1.0, 0.0, Medium::Land);

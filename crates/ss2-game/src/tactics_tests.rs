@@ -797,6 +797,114 @@ fn a_mover_object_is_read_with_its_own_members_and_the_base_members() {
     assert!(MoverSpec::from_record(&Record::new(1, "CSomethingElse"), &none).is_none());
 }
 
+fn circler(direction: i32, times: (f32, f32)) -> MoverSpec {
+    let circle = "CMCCircleAroundFoe";
+    MoverSpec::from_record(
+        &mover_record(
+            circle,
+            &[
+                (
+                    circle,
+                    "en_icdInitialDirection",
+                    RecordValue::Int(direction.into()),
+                ),
+                (
+                    circle,
+                    "en_fChangeDirectionTimeMin",
+                    RecordValue::Float(times.0.into()),
+                ),
+                (
+                    circle,
+                    "en_fChangeDirectionTimeMax",
+                    RecordValue::Float(times.1.into()),
+                ),
+            ],
+        ),
+        &BTreeMap::new(),
+    )
+    .unwrap()
+}
+
+/// The way round a circling tactic mover gives the puppet this tick.
+fn way(run: &mut TacticRun, world: &mut World) -> bool {
+    match world.tick(run).0.steer {
+        Steer::Mover(SteerSpec {
+            mover: MoverKind::CircleAroundFoe { circle_right },
+            ..
+        }) => circle_right,
+        other => panic!("not circling: {other:?}"),
+    }
+}
+
+fn circling_world(key: u64) -> World {
+    let mut world = World::new(chain(&[]), None);
+    world.rng = MoverRng::new(key);
+    world.destination = Some(Vec3::new(30.0, 0.0, 0.0));
+    world
+}
+
+#[test]
+fn a_tactic_s_circle_draws_its_first_way_only_when_the_direction_is_random() {
+    let first = |direction: i32, key: u64| {
+        let mut world = circling_world(key);
+        let mut run = run_of(circler(direction, (0.0, 0.0)), &world);
+        way(&mut run, &mut world)
+    };
+    let drawn: Vec<bool> = (0..32).map(|key| first(0, key)).collect();
+    assert!(drawn.contains(&true) && drawn.contains(&false), "{drawn:?}");
+    assert_eq!(drawn, (0..32).map(|key| first(0, key)).collect::<Vec<_>>());
+    for key in 0..8 {
+        assert!(!first(1, key), "left");
+        assert!(first(2, key), "right");
+        assert!(first(3, key), "not altered: the constructor's right");
+    }
+}
+
+#[test]
+fn a_tactic_s_circle_turns_round_on_its_own_times() {
+    let mut world = circling_world(11);
+    let mut run = run_of(circler(2, (4.0, 9.0)), &world);
+    let mut turns = Vec::new();
+    let mut last = true;
+    while world.now < 40.0 {
+        let at = world.now;
+        let right = way(&mut run, &mut world);
+        if right != last {
+            turns.push(at);
+            last = right;
+        }
+    }
+    assert!(turns.len() >= 3, "{turns:?}");
+    let mut before = 0.0;
+    for &turn in &turns {
+        assert!((4.0..=9.2).contains(&(turn - before)), "{turns:?}");
+        before = turn;
+    }
+
+    // A time of 0 never turns it, and a save without the clock does not turn at once.
+    let mut world = circling_world(11);
+    let mut run = run_of(circler(2, (0.0, 9.0)), &world);
+    while world.now < 40.0 {
+        assert!(way(&mut run, &mut world));
+    }
+    let mut run = run_of(circler(2, (4.0, 4.0)), &world);
+    way(&mut run, &mut world);
+    run.circle = CircleClock::default();
+    world.now += 100.0;
+    assert!(way(&mut run, &mut world), "the clock starts, no turn");
+}
+
+#[test]
+fn a_wall_turns_a_tactic_s_circle_round() {
+    let mut world = circling_world(3);
+    let mut run = run_of(circler(2, (0.0, 0.0)), &world);
+    assert!(way(&mut run, &mut world));
+    run.on_wall_hit(world.now);
+    assert!(!way(&mut run, &mut world), "the first hit turns it");
+    run.on_wall_hit(world.now + 0.5);
+    assert!(!way(&mut run, &mut world), "the same contact");
+}
+
 #[test]
 fn a_tactic_record_reads_its_mover_marker_next_tactic_and_end_conditions() {
     let mut movers = BTreeMap::new();

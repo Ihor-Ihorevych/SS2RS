@@ -12,7 +12,7 @@ Sound in the original is **3D positional with a two-radius model** (a *hot spot*
 
 ## Evidence
 
-`tools/re/audio_verify.py` reads the headers of all sound files (numbers only). The classes and members come from the type tables (`classes-catalog.md`); the values come from `GlobalGameParameters.rsc` (`rsc-ctl-schema.md`) and from decoding the five smallest worlds (`dockingbay`, `dm_stadium`, `dm_branchester`, `1_3_village`, `dm_yodeller`; 1,519 sound channels). Nothing from binaries.
+`tools/re/audio_verify.py` reads the headers of all sound files (numbers only). The classes and members come from the type tables (`classes-catalog.md`); the values come from `GlobalGameParameters.rsc` (`rsc-ctl-schema.md`) and from decoding the five smallest worlds (`dockingbay`, `dm_stadium`, `dm_branchester`, `1_3_village`, `dm_yodeller`; 1,519 sound channels). Nothing from binaries, except the section on the player's own cries: its conditions are code, not data (T06-048, read from the game module's behaviour; **high** unless said).
 
 ## Asset formats
 
@@ -78,6 +78,17 @@ A **static sound entity** (`SStaticSoundEntity`, properties `SStaticSoundPropert
 ## Event sounds: schemes and animation events
 
 Sounds that belong to characters and materials are not placed but **requested by term** (`mat.md`: sound scheme `.scs`, 37 files; the class occurs in 449 files): the term (for example `Wound`, `Sight`, a material impact) selects among weighted alternatives (`CWeightedSoundInScheme`, 7 members: weight, sound, flags, pitch, variation, volume), inherited from a base scheme. Behaviors play sound terms (`CBAPlaySound`: volume, pitch, random pitch; `ai.md`), animations carry **sound events** (`CSamSoundAnimEvent`, `SPuppetSoundAnimEvent`: footsteps and so on, `help-digest.md`), destruction effects have `CDFXSound` (11 members, in 464 files) and spawn effects a sound (`.sfc`).
+
+## The player's own cries
+
+The conditions are fixed in the code; no parameter file holds them.
+
+- **Pain.** A hit that hurts cries only if more than 1.5 s passed since the last cry of pain. The amount is the whole-number damage before armour takes its share: below 5 `WoundWeak`, below 25 `WoundMedium`, from 25 `WoundStrong`. With the body wholly under water (the diving pose) it asks for `WoundWater` whatever the amount; the retail player's sound scheme has no such event and the game ships no such file, so a wound under water is silent (a mod's voice may have it). The death cry is `DeathWater` under the same condition, else `Death`.
+- **Jump.** `Jump` is heard when a jump off the ground begins with an upward wish of at least 0.75 (the jump key is 1). An auto-jump works by setting that wish to the share of the full jump it needs, so it cries from 0.75 too. A jump of a swimmer has no cry.
+- **Landing.** `Land` is heard when the body goes from the airborne pose to the standing one, more than 0.4 s after the last jump began (quiet jumps and launch pads count) and more than 0.5 s after the body was born. There is no air-time limit and no gap between landings: a short step off a ledge lands aloud. A touchdown with crouch held, one that jumps again at once, and one into water are silent. Just out of the water (0.5 s) the air does not count as a fall.
+- **Surfacing.** `DiveOut` with one inhale: `InhaleEasy` below a fifth of the breath used, `InhaleMedium` below four fifths, else `InhaleHard`. `DiveIn` and the looped `Diving` on going under.
+
+**Ours.** `ss2_game::world_sounds::PlayerVoice`. Stand-ins: our walker follows a drop of up to 0.45 m without leaving the ground (T09-289), so such a step is silent; a co-op client picks a cry of pain by size only, also under water; another player's low auto-jump is heard with a cry. In ours a launch pad does not count as a jump (its flight is longer than 0.4 s).
 
 ## What is not in the data
 
