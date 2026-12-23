@@ -24,9 +24,8 @@ use ss2_ui::options_panel::OptionsPanel;
 use crate::controls::KeyMap;
 
 /// The rows of the settings screen the app cannot put to work yet, so it does not show them: how the UI meets a wide window and the UI size (the app
-/// lays every screen out on the fixed 16:9 canvas, `ss2_ui::Canvas::fit`), and the maximum number of decals, which the original has no such thing as: it leaves no bullet
-/// hole, scorch or stain on a surface (`docs/re/effects-pipeline.md`, T04-014), so there is nothing to cap (T04-053). They keep the value the options file has.
-pub(crate) const HIDDEN_ROWS: [&str; 3] = ["aspect", "ui_scale", "max_decals"];
+/// lays every screen out on the fixed 16:9 canvas, `ss2_ui::Canvas::fit`). They keep the value the options file has.
+pub(crate) const HIDDEN_ROWS: [&str; 2] = ["aspect", "ui_scale"];
 
 /// How long a changed window mode or resolution is shown before it is put back unless the player keeps it (the model's own number is a guess too).
 pub(crate) const CONFIRM_SECS: f32 = 15.0;
