@@ -160,7 +160,7 @@ The weapon elements add slots after 10: `CWeaponsListHudElement` 11 `TryToChange
 
 Both are plain structures (no registration, no members that the data names) held in two global pointers (`sam_paiAmmoIcons`, `sam_pwiWeaponIcons`) and created by `samInitializeAmmoIcons` / `samInitializeWeaponIcons`, destroyed by the `samCleanup...` twins. Each holds a growing array of texture pointers. The initialiser builds, for each enumeration value, the name `Content/SeriousSam2/Textures/Interface/AmmoIcons/<caption>.tex` (or `.../WeaponIcons/<caption>.tex`) where `<caption>` is the **enumeration caption with blanks replaced by `_`**, and loads the texture. `samGetAmmoIcon(AmmoIndex)` and `samGetWeaponIcon(WeaponIndex)` return it; the ammunition element draws `samGetAmmoIcon(samGetAmmoForWeapon(weapon in the hand))`, the two list elements and the weapon menu draw `samGetWeaponIcon`. In one branch (a build whose name equals `Sam2Renovation`) the weapon initialiser also forms a `<name>_screen.tex` name (no such file is in the install).
 
-Script check (**high**): all **12** `AmmoIndex` captions (`Blades`, `Bullets`, `Cannon balls`, `Grenades`, `Hand grenades`, `Klodovik`, `Plasma`, `Rockets`, `Serious bomb`, `Shells`, `Sniper bullets`, `Napalm`) and all **17** `WeaponIndex` captions (`Circular_Saw` ... `Flamer`) have a file; the folders hold **14** and **21** files, the extra ones (`Copter_Rockets`, `Crossbow_Arrows`; `Circular_saw_blades`, `No_weapons`, `plasma_beam_gun`, `voodoo_gnaar`) are not named by any enumeration value. Whether the loop covers the `none` value (and so `No_weapons`) was not read.
+Script check (**high**): all **12** `AmmoIndex` captions (`Blades`, `Bullets`, `Cannon balls`, `Grenades`, `Hand grenades`, `Klodovik`, `Plasma`, `Rockets`, `Serious bomb`, `Shells`, `Sniper bullets`, `Napalm`) and all **17** `WeaponIndex` captions (`Circular_Saw` ... `Flamer`) have a file; the folders hold **14** and **21** files, the extra ones (`Copter_Rockets`, `Crossbow_Arrows`; `Circular_saw_blades`, `No_weapons`, `plasma_beam_gun`, `voodoo_gnaar`) are not named by any enumeration value. **The rest (T01-194, high)**: the loops run over the values 0 to 16 (weapons) and 0 to 11 (ammunition), so the `none` value is not loaded and `No_weapons.tex` is never used; the getters return no texture for a value below 0 or above the last one. A file that fails to load prints a warning and leaves that entry empty; the loop goes on. The `_screen.tex` name is used only for weapon 4, only when the running mod is `Sam2Renovation` and a global switch (not identified) is set.
 
 ### 11. Strings the HUD classes translate (names of the binary's translation keys; the text after `=` is the English default)
 
@@ -192,7 +192,7 @@ Script check (**high**): all **12** `AmmoIndex` captions (`Blades`, `Bullets`, `
 6. **Special elements' drawing**: damage flashes, freezing, auto-aim, object action, saving, player death, voting, online notification: **T01-191**.
 7. **Message-queue elements** (conversation, item picked, enemy purged, extra life, frags counter, time remain): the text-queue class, accumulation windows, text effects: **T01-192**.
 8. **Run-time check on the running original** (positions, stacks, which values appear): **T01-193**.
-9. **Icon tables**: the loop bounds, fallback for a missing file, the `none` icon, the `Sam2Renovation` branch: **T01-194**.
+9. **Icon tables**: answered (T01-194), section 10.
 10. **Engine pieces the HUD uses**: answered (T01-195), section 12.
 
 ## Test vectors
