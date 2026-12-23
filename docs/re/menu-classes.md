@@ -234,7 +234,7 @@ Ranked by what blocks an implementer; each names the task that will answer it (a
 6. **Multiplayer**: the mapping of every session setting to the session parameters, votes, the server and match list screens: T01-201.
 7. **Xbox Live and the online screens** (15 classes, 234 functions, Xbox only): T01-202. Needed only if the Xbox build is ever a target; the PC build hides their gadgets by the platform mask (`gui.md`).
 8. **Popup details**: answered in `menu-classes-popups.md` (T01-203); the answers of the handler-less `Large` popups belong to T01-197.
-9. **The layout classes and runtime gadget classes without a declared member table** (arranger, image button, name entry, custom keys, list items, ...): T01-204.
+9. **The layout classes and runtime gadget classes without a declared member table**: names and captions are in `menu-gadget-members.md` section 5 (T01-204); the slider arithmetic is still open.
 10. **Layout bookkeeping**: 9 classes without layout, 4 layouts without class, 92 against 93 screen classes, the Renovation options screen: T01-205.
 11. **Unused screens** (the high score screens, the chapter list, the temporary translation screen, the create-match screen): are they reachable at all: T01-206.
 

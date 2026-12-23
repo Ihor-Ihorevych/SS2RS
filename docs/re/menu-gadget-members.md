@@ -92,6 +92,27 @@ The binary declares these runtime classes (the object a layout becomes on screen
 
 **Value classes (declared members).** The custom key candidate (`ckc_strControlName`, `ckc_strControlDevice`, `ckc_strModControlName`, `ckc_strModControlDevice`, `ckc_strTransControlName`, `ckc_strModTransControlName`: a control, its device, the modifier and the translated texts) and the custom key item (`cki_strCommandHRF` the command in human-readable form, `cki_iCommandIndex`). The list item classes are on [`menu-classes-play.md`](menu-classes-play.md) (the save list row 11 members, the demo row 3, the player list row `lrd_iPlayerIndex`, the level items `msli_strWorldPath` and `mselei_strWorldPath`, the character item 4 members, the achievement item 4). `CMenuScreenData` has one member `msd_str` (a string; the screen variable store carries such values). The one base-screen member known by name is **`ms_idCallerGadget`** (the gadget that opened the screen, `menu-classes.md` section 5). The screen classes with declared members: `CMSControllerOptions` 6, `CMSNetworkOptions` and `CMSGamespy` 2 each (`ms_iUpstreamBPS`, `ms_iDownstreamBPS`), `CMSOnlineVoicePlayback` 6, `CPopupMenuPleaseWait` 7 (each on its page) and the exported static `CMainMenu::ms_bInitialInteraction`.
 
+### 5. Classes outside the compared set: names and editor captions (T01-204)
+
+The member name strings in `Sam2Game.dll` stand in one block, each with the editor caption where it has one; a class's members sit next to its class name. The captions give meanings and, twice, units. Read from the strings only: the order within a class and which members are saved data rather than run-time state are **not** established (**medium** for the class they belong to).
+
+| Class | Members (editor caption) |
+|---|---|
+| `CMGArrangerLayout` / `CMGArranger` | `mgl_aidGadgets` ("Gadgets to arrange"), `mgl_fYPadding` ("Y padding"), `mgl_ctVisibleGadgets` ("Visible gadgets count"), `mgl_aidTempGadgets` |
+| `CMGImageRotatingLayout` | `mgl_fRevsPerSec` ("Revolutions per second") |
+| `CMGImageButtonLayout` | none of its own found |
+| `CMGScrollTextLayout` | `mgl_fSpeed` ("Speed [pix/s]"), `mgl_fStep` ("Scroll Step [pix]") |
+| `CMGOnlineStatusBarLayout` | `mgl_colBarColor` ("Bar color") |
+| `CMGOnlineNotificationLayout` | `mgl_uwIconSize` (a `men_bFakeNotification` switch stands beside it) |
+| `CMGOptiMatchDetailsLayout` | `mtxt_idValueFont` ("Data font template") |
+| background gadgets (main menu, in-game, loading) | `mg_ptexBackgroundImage`, `mg_colMultiply` stand beside their class names; which of the variants declares them is not clear |
+| `CMGCustomizeKeys` (run time) | `mgck_ackiCustomKeyItems`, `mgck_ackcControlCandidates`, `mgck_iActiveItem`, `mgck_iFirstToRender`, `mgck_bAddingBinding`, `mgck_ckiRestore`; an item has `cki_strCommandHRF`, `cki_iCommandIndex`, `cki_ackcBoundControls`; a control has `ckc_` device and name strings |
+| `CMGEnterName` | `en_abiButtons`: **51** on-screen buttons, each with position, size, colours, content, description and two flags (command, name holder) |
+
+The eight members of `CMenuLayoutDatabase` all have names: `mld_cmslScreens`, `mld_cfiFontTemplates` ("Font templates"), `mld_idDefaultFontTemplate`, `mld_auwGridSizes` ("Grid sizes"), `mld_iGridSizeIndex`, `mld_ptxMousePointer` ("Mouse pointer texture"), `mld_pbsMenuMusic` ("Menu music") and `mld_mpaMenuParameters`.
+
+The slider box captions are "Num of markers" (`mg_ctMarkers`), "Value Multiplier" and "Value Add". No code of the gadget was located, so how they combine, and what the -1 stored in every slider of the data means, stays open.
+
 ## Invariants
 
 1. For each of the 22 fully matched classes the data's member count equals the binary's declared count, every member the data names itself (for example `mgl_ctColumns`, `mgl_iColor`) is at its declared position, and every type fits the name's prefix (script section 4).
@@ -101,8 +122,8 @@ The binary declares these runtime classes (the object a layout becomes on screen
 ## Open questions
 
 1. The runtime classes' functions (not exported): focus, repeat, drawing: T01-197 (with T01-078).
-2. The classes with a data type table but no declared member table found (the arranger `CMGArrangerLayout`, the image button, name entry, custom keys, background gadgets, status bars, online list layouts), and the `CMenuLayoutDatabase` members without a declared name: T01-204.
-3. What the slider `-1` multiplier and add do: T01-204.
+2. Which of the members in section 5 are saved in the layouts, their types and order: comparing with the data type tables needs the data.
+3. What the slider `-1` multiplier and add do: the gadget run time was not located.
 
 ## Test vectors
 
