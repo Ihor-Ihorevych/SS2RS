@@ -56,7 +56,7 @@ pub(crate) struct ConsoleAudio {
     shown: Option<AudioVars>,
     /// The sound of a `play` that is still loading, and its path.
     pub(crate) loading: Option<(SoundId, String)>,
-    /// The line of the `snd_show_info` overlay.
+    /// The lines of the `snd_show_info` overlay.
     pub(super) info: Vec<String>,
 }
 
@@ -188,9 +188,13 @@ impl DevConsole {
         self.flag(SHOW_INFO)
     }
 
-    /// The line of the `snd_show_info` overlay.
-    pub(crate) fn set_sound_info(&mut self, line: String) {
-        self.audio.info = vec![line];
+    /// The lines of the `snd_show_info` overlay, cut to what its panel holds.
+    pub(crate) fn set_sound_info(&mut self, lines: &[String]) {
+        const COLUMNS: usize = 36;
+        self.audio.info = lines
+            .iter()
+            .map(|line| line.chars().take(COLUMNS).collect())
+            .collect();
     }
 
     /// Remember a sound that is loading for `play`.

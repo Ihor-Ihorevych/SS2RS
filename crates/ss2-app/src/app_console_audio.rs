@@ -13,7 +13,7 @@ use crate::dev_console::AudioVars;
 
 impl App {
     /// Once a frame: take what the player typed into the sound variables, show the settings in force in them, start a
-    /// `play` whose file has loaded and keep the `snd_show_info` line current.
+    /// `play` whose file has loaded and keep the `snd_show_info` lines current.
     pub(super) fn console_audio_tick(&mut self) {
         if let Some((shown, typed)) = self.dev.audio_edit() {
             self.apply_console_audio(shown, typed);
@@ -21,8 +21,8 @@ impl App {
         self.dev.show_audio(AudioVars::of(&self.game.audio));
         self.start_loaded_sound();
         if self.dev.sound_info_on() {
-            let line = self.sound_info_line();
-            self.dev.set_sound_info(line);
+            let lines = self.sound_info_lines();
+            self.dev.set_sound_info(&lines);
         }
     }
 
@@ -139,30 +139,35 @@ impl App {
         self.dev.print(text, kind);
     }
 
-    /// The device, its rate, the voices, the underruns and the mix-ahead, in one line.
-    fn sound_info_line(&mut self) -> String {
+    /// The device, its rate, the voices, the underruns and the mix-ahead.
+    fn sound_info_lines(&mut self) -> Vec<String> {
         let max = self.game.audio.max_sounds;
         let Some(audio) = self.sound.game_audio() else {
-            return "sound: no sound system".to_owned();
+            return vec!["sound: no sound system".to_owned()];
         };
         let status = audio.status();
-        let device = match status.device {
+        let (device, format) = match status.device {
             DeviceState::Open {
                 name,
                 sample_rate,
                 channels,
-            } => format!("{name}, {sample_rate} Hz, {channels} ch"),
-            DeviceState::Closed { reason } => format!("no device ({reason})"),
+            } => (name, format!("{sample_rate} Hz, {channels} ch, ")),
+            DeviceState::Closed { reason } => (format!("no device ({reason})"), String::new()),
         };
-        format!(
-            "sound: {device}; voices {}/{max} ({} more not mixed); underruns {}; mix-ahead {:.0} ms",
-            status.mixer.audible, status.mixer.virtualized, status.underruns, status.latency_ms
-        )
+        vec![
+            format!("sound: {device}"),
+            format!("{format}mix-ahead {:.0} ms", status.latency_ms),
+            format!(
+                "voices {}/{max} ({} more not mixed)",
+                status.mixer.audible, status.mixer.virtualized
+            ),
+            format!("underruns {}", status.underruns),
+        ]
     }
 
     /// `sfxInfo`.
     pub(super) fn print_sound_info(&mut self) {
-        let line = self.sound_info_line();
+        let line = self.sound_info_lines().join("; ");
         self.dev.print(line, LineKind::Output);
     }
 }
