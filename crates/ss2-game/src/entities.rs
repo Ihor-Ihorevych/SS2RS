@@ -7099,7 +7099,37 @@ impl GameplayWorld {
                     top: hull.top,
                 };
                 let key = puppet.entity.to_u64();
-                let wanted = new_position - from;
+                let mut wanted = new_position - from;
+                // T09-411: a swimmer on its way goes up and down too (`ground::water_drive`): to
+                // the marker it is sent to, or to the feet of the foe it goes at. One that goes
+                // some other way keeps its depth.
+                if puppet.medium() == Medium::Water {
+                    let goal = steering.movement_goal_override.or_else(|| {
+                        target
+                            .filter(|_| steering.mover == crate::movers::MoverKind::TowardsFoe)
+                            .map(|t| foe_floor(t, &player_feet))
+                    });
+                    let stays = steering.mover == crate::movers::MoverKind::DontMove
+                        || engagement.chase_speed <= facing::MIN_WANTED_SPEED;
+                    let vertical = match goal {
+                        _ if stays => None,
+                        Some(goal) if thrust => {
+                            let diving = puppet.water_pose() == Some(WaterPose::Dive);
+                            let (flat, vertical) = crate::ground::water_drive(
+                                diving,
+                                from,
+                                goal,
+                                engagement.chase_speed,
+                            );
+                            wanted *= flat;
+                            Some(vertical)
+                        }
+                        // Still turning to its goal.
+                        Some(_) => Some(0.0),
+                        None => (wanted.x != 0.0 || wanted.z != 0.0).then_some(0.0),
+                    };
+                    puppet.ground.drive_in_water(vertical);
+                }
                 puppet.vigour.note_charge(wanted, dt, nominal);
                 let leaping = matches!(action_tick.movement, action_run::Movement::Leap { .. });
                 if let action_run::Movement::Leap { up: Some(up), .. } = action_tick.movement {

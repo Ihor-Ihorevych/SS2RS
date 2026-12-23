@@ -360,6 +360,7 @@ impl GameplayWorld {
                         diving: pose == crate::motion::WaterPose::Dive,
                         rise: env.map_or(DIVE_RISE, |e| e.speed.blend(rnd)),
                         acceleration: env.map_or(DIVE_ACCELERATION, |e| e.acceleration),
+                        drive: None,
                         bed: None,
                     }
                 });

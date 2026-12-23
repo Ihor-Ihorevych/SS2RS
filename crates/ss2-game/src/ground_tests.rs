@@ -1746,11 +1746,19 @@ fn under(world: &GameplayWorld, id: ss2_sim::EntityId) -> f32 {
 
 const FAR: Vec3 = Vec3::new(500.0, 0.0, 500.0);
 
+/// Think with no player in the level: the puppet has nowhere to go.
+fn alone(world: &mut GameplayWorld, physics: &QueryWorld, seconds: f32) {
+    let profile = AiProfile::default();
+    for _ in 0..(seconds / DT).round() as usize {
+        world.think_ai(physics, &[], &profile, DT);
+    }
+}
+
 #[test]
 fn a_swimmer_on_a_deep_bed_floats_up_half_under_and_does_not_drown() {
     let physics = flat_level();
     let (mut world, id) = in_the_pool(crate::motion::MA_WALK | crate::motion::MA_SWIM);
-    think(&mut world, &physics, FAR, 20.0);
+    alone(&mut world, &physics, 20.0);
     let p = world.puppet(id).unwrap();
     assert_eq!(p.health, 100.0);
     assert!(
@@ -1763,7 +1771,7 @@ fn a_swimmer_on_a_deep_bed_floats_up_half_under_and_does_not_drown() {
     // It stays a swimmer while it bobs about the threshold, and it is at rest.
     let y = p.position.y;
     for _ in 0..180 {
-        think(&mut world, &physics, FAR, DT);
+        alone(&mut world, &physics, DT);
         let p = world.puppet(id).unwrap();
         assert_eq!(p.water_pose(), Some(crate::motion::WaterPose::Swim));
         assert!((p.position.y - y).abs() < 0.05, "{}", p.position.y);
@@ -1784,7 +1792,7 @@ fn a_puppet_that_may_not_swim_stays_on_the_bed_and_drowns() {
 fn the_body_of_a_diver_killed_on_its_way_up_is_not_lifted() {
     let physics = flat_level();
     let (mut world, id) = in_the_pool(crate::motion::MA_WALK | crate::motion::MA_SWIM);
-    think(&mut world, &physics, FAR, 0.5);
+    alone(&mut world, &physics, 0.5);
     let died_at = world.puppet(id).unwrap().position.y;
     assert!(died_at > 0.1 && under(&world, id) > 0.99, "{died_at}");
     let puppet = world.puppet_mut(id).unwrap();
@@ -1833,6 +1841,7 @@ fn swim(
             diving: pose == crate::motion::WaterPose::Dive,
             rise: 3.0,
             acceleration: 10.0,
+            drive: None,
             bed: None,
         }));
         at = ground.resolve(&env, &LIMITS, at, at + Vec3::X * speed * DT, DT);
@@ -1954,4 +1963,83 @@ fn a_puppet_whose_hull_reaches_below_its_origin_jumps_a_thin_fence() {
     // Within the contact's own slack it is met.
     assert_eq!(jumps(-0.01), 0);
     assert!(jumps(-0.1) >= 1);
+}
+
+#[test]
+fn a_swimmer_s_way_goes_down_only_where_the_goal_is_steeply_below() {
+    let from = Vec3::ZERO;
+    // Below by less than 30 degrees: over the ground at the flat part of its speed.
+    let shallow = Vec3::new(10.0, -2.0, 0.0);
+    let (flat, vertical) = water_drive(false, from, shallow, 4.0);
+    assert!(
+        flat > 0.9 && flat < 1.0 && vertical == 0.0,
+        "{flat} {vertical}"
+    );
+    // A diver goes straight at it.
+    assert!(water_drive(true, from, shallow, 4.0).1 < -0.5);
+    // Steeply below: a swimmer goes down too; above, only a diver goes up.
+    assert!(water_drive(false, from, Vec3::new(2.0, -10.0, 0.0), 4.0).1 < -3.0);
+    assert_eq!(
+        water_drive(false, from, Vec3::new(2.0, 10.0, 0.0), 4.0).1,
+        0.0
+    );
+    assert!(water_drive(true, from, Vec3::new(2.0, 10.0, 0.0), 4.0).1 > 3.0);
+    assert_eq!(water_drive(true, from, from, 4.0), (1.0, 0.0));
+}
+
+#[test]
+fn a_diver_goes_down_to_a_goal_below_and_stops_at_the_bed() {
+    let physics = flat_level();
+    let env = GroundEnv {
+        physics: &physics,
+        nav: None,
+        gravity: DEFAULT_GRAVITY,
+        platforms: false,
+    };
+    let mut ground = Ground::default();
+    let mut at = Vec3::new(0.0, 0.3, 0.0);
+    for diving in [true, false] {
+        let start = at.y;
+        for _ in 0..60 {
+            ground.set_water(Some(Immersion {
+                ratio: 1.0,
+                density: 1000.0,
+                diving,
+                rise: 3.0,
+                acceleration: 20.0,
+                drive: None,
+                bed: None,
+            }));
+            ground.drive_in_water(Some(-3.0));
+            at = ground.resolve(&env, &LIMITS, at, at, DT);
+        }
+        assert!(at.y.abs() < 1e-3, "diving {diving}: {start} -> {}", at.y);
+        at.y = 0.3;
+        ground = Ground::default();
+    }
+    // With nowhere to go a diver comes up.
+    for _ in 0..30 {
+        ground.set_water(Some(Immersion {
+            ratio: 1.0,
+            density: 1000.0,
+            diving: true,
+            rise: 3.0,
+            acceleration: 20.0,
+            drive: None,
+            bed: None,
+        }));
+        at = ground.resolve(&env, &LIMITS, at, at, DT);
+    }
+    assert!(at.y > 1.0, "{}", at.y);
+}
+
+#[test]
+fn a_diver_on_its_way_to_a_foe_above_the_water_comes_up() {
+    let physics = flat_level();
+    let (mut world, id) = in_the_pool(crate::motion::MA_WALK | crate::motion::MA_SWIM);
+    let start = world.puppet(id).unwrap().position;
+    let foe = Vec3::new(start.x + 6.0, 8.0, start.z);
+    think(&mut world, &physics, foe, 1.0);
+    let p = world.puppet(id).unwrap();
+    assert!(p.position.y > 0.3, "{:?}", p.position);
 }
