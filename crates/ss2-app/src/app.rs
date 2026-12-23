@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::level_records::LevelRecords;
 use ss2_audio::GameAudio;
 use ss2_core::input::NavInput;
 use ss2_core::settings::Settings;
@@ -25,6 +26,7 @@ use ss2_game::entities::level_id_from_next_level_path;
 use ss2_game::play::{Mode, PlaySession};
 use ss2_game::projectile::ProjectileWorld;
 use ss2_game::rules::GameMode;
+use ss2_game::save_game::SaveTotals;
 use ss2_game::settings::{GameSettings, applied_settings_over};
 use ss2_game::sniper_zoom::{self, SniperZoom};
 use ss2_game::weapon_data::{AmmoKind, WeaponDataCache};
@@ -1629,6 +1631,24 @@ impl App {
             return;
         };
         let par = self.levels.par_seconds(&playing.level_id);
+        // T10-155: the level's record, replaced by this result.
+        if let Some(dir) = &self.save_dir {
+            let level = playing.session.level_statistics(par);
+            let bonuses = level.bonuses();
+            let finished = SaveTotals {
+                seconds: level.playing_seconds,
+                score: level.score.saturating_add(i64::from(
+                    bonuses.difficulty
+                        + bonuses.kills
+                        + bonuses.secrets
+                        + bonuses.lives
+                        + bonuses.time,
+                )),
+            };
+            if let Err(e) = LevelRecords::finish(dir, &playing.level_id, finished) {
+                tracing::warn!("cannot keep the level's record: {e}");
+            }
+        }
         self.level_end = Some(LevelEnd::new(&playing.session, par, next));
         self.sound.load_statistics_sounds();
         self.controls.release_all();

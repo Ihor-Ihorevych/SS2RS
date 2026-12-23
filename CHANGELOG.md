@@ -60,6 +60,7 @@ mod author.
 
 ### Fixed
 
+- The save and load lists now show the time played and the score over all levels of your game, not only those of the level saved in.
 - "Continue playing" after running out of lives no longer fills your lives up: as in the original you go on without them, and your score and playing time stop counting until the level ends.
 - Enemies' melee blows now throw you as hard as in the original (about five times harder than before).
 - An enemy's footsteps sound, and raise their dust, at the foot that comes down instead of under the middle of its body.
