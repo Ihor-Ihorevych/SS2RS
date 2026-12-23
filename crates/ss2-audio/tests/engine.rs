@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use ss2_audio::{
     AudioEngine, DeviceCounters, DeviceError, DeviceHealth, DeviceRequest, DeviceState,
-    EngineConfig, NullDevice, OpenedDevice, OutputBackend, SampleBuffer,
+    EngineConfig, NullDevice, OpenedDevice, OutputBackend, SampleBuffer, StreamConfig, StreamHub,
 };
 use ss2_audio_api::{Bus, PlayParams, SoundId, VoiceId};
 
@@ -568,4 +568,36 @@ fn a_chosen_device_is_opened_once_and_one_that_is_gone_falls_back_to_the_default
     assert_eq!(device.opens(), 3);
     engine.set_output_device(Some("Speakers".to_owned()));
     wait_for(5.0, "the speakers", || name(&engine) == "Speakers");
+}
+
+#[test]
+fn a_streamed_voice_goes_on_from_its_place_across_a_change_of_device() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/audio/vorbis_stereo.ogg");
+    let bytes = std::fs::read(&path).unwrap();
+    let dev = NullDevice::manual(44_100);
+    let engine = started(&dev);
+    let hub = StreamHub::new(StreamConfig::default()).unwrap();
+    let (reader, stream) = hub.open_source(Box::new(std::io::Cursor::new(bytes)), true);
+    let voice = engine.play_stream(reader, &PlayParams::sfx()).unwrap();
+    let consumed = || stream.status().consumed_frames;
+    wait_for(10.0, "the stream to play", || {
+        dev.consume(256);
+        consumed() > 4_000
+    });
+    let before = consumed();
+    dev.lose();
+    dev.set_available(false);
+    wait_for(10.0, "the loss", || engine.status().device_losses == 1);
+    // With no device the voice keeps time by the clock.
+    wait_for(10.0, "the stream to go on", || consumed() > before + 4_000);
+    let without = consumed();
+    dev.set_rate(48_000);
+    dev.set_available(true);
+    wait_for(10.0, "the new device", || engine.status().device_opens == 2);
+    wait_for(10.0, "the stream on the new device", || {
+        dev.consume(256);
+        consumed() > without + 4_000
+    });
+    assert!(engine.is_playing(voice));
 }

@@ -400,6 +400,16 @@ fn device_name(device: &cpal::Device) -> Option<String> {
     device.description().ok().map(|d| d.name().to_owned())
 }
 
+/// Whether a stream error leaves the stream alive: a glitch, or a host that follows the new default device by itself.
+/// Everything else, a changed default device on WASAPI included (`StreamInvalidated`), is a lost device: the engine closes
+/// it and opens again.
+fn keeps_stream(kind: cpal::ErrorKind) -> bool {
+    matches!(
+        kind,
+        cpal::ErrorKind::DeviceChanged | cpal::ErrorKind::Xrun | cpal::ErrorKind::RealtimeDenied
+    )
+}
+
 /// Fill the device's buffer from the ring: the left and right of each frame to the first two channels (one channel gets their
 /// mean), anything else silent, a dry ring padded with silence. No allocation, no lock.
 fn fill_buffer<T: Sample + FromSample<f32>>(
@@ -451,17 +461,15 @@ where
         move |data: &mut [T], _info: &cpal::OutputCallbackInfo| {
             fill_buffer(data, channels, &mut reader, &counters);
         },
-        move |err: cpal::Error| match err.kind() {
-            // Informational: the stream follows the new default device or glitched once; it is still alive.
-            cpal::ErrorKind::DeviceChanged
-            | cpal::ErrorKind::Xrun
-            | cpal::ErrorKind::RealtimeDenied => tracing::debug!("audio device: {err}"),
-            _ => {
-                if let Ok(mut reason) = flags.reason.lock() {
-                    *reason = err.to_string();
-                }
-                flags.lost.store(true, Ordering::Release);
+        move |err: cpal::Error| {
+            if keeps_stream(err.kind()) {
+                tracing::debug!("audio device: {err}");
+                return;
             }
+            if let Ok(mut reason) = flags.reason.lock() {
+                *reason = err.to_string();
+            }
+            flags.lost.store(true, Ordering::Release);
         },
         None,
     )
@@ -632,6 +640,14 @@ mod tests {
             [32768, 32768],
             "silence is the middle of an unsigned sample"
         );
+    }
+
+    #[test]
+    fn a_changed_default_device_is_a_lost_stream_and_a_glitch_is_not() {
+        assert!(!keeps_stream(cpal::ErrorKind::StreamInvalidated));
+        assert!(!keeps_stream(cpal::ErrorKind::DeviceNotAvailable));
+        assert!(keeps_stream(cpal::ErrorKind::Xrun));
+        assert!(keeps_stream(cpal::ErrorKind::DeviceChanged));
     }
 
     #[test]
