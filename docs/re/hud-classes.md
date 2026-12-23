@@ -173,7 +173,7 @@ Script check (**high**): all **12** `AmmoIndex` captions (`Blades`, `Bullets`, `
 1. **The container**: where and when its draw function is called, whether `hud_vFirstRelElmPos` and `hud_fVerticalOffset` are reset per frame, what the draw pass flag means exactly, the initial value of the global HUD switch: **T01-186**.
 2. **Simple elements' formulas**: the bar fractions (health, armour, air, time, counter), the texts built from them (the float-to-integer steps were not recoverable from the reading), the bar and text drawing, the shake and the pulses: **T01-187**.
 3. **Netricsa panel**: the 13 `Render*` helpers and the 96 parameters, the statistics, the objective list, the sign and the scroll rules: **T01-188**.
-4. **Scanner** (the radar): range, classes of dots, the five placements, the level counter that hides it: **T01-189**.
+4. **Scanner** (the radar): **answered** for range, dots and placements (T09-291, `hud-classes-special.md` section 3); no level counter that hides it was found in its drawing or its parameters pass.
 5. **Weapon elements**: which of the three weapon elements is used when, the slot table (below), the selection animation, the combo-weapons modes: **T01-190**.
 6. **Special elements' drawing**: damage flashes, freezing, auto-aim, object action, saving, player death, voting, online notification: **T01-191**.
 7. **Message-queue elements** (conversation, item picked, enemy purged, extra life, frags counter, time remain): the text-queue class, accumulation windows, text effects: **T01-192**.
